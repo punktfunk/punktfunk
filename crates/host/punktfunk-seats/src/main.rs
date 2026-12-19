@@ -343,6 +343,8 @@ mod linux {
     /// uinput proxy comes and goes with its unit, and its pads go when it stops.
     fn serve(socket_path: &std::path::Path, steam_source: Option<PathBuf>) -> Result<(), String> {
         pf_seats::logging::to_stderr();
+        // The box's language, for the names a seat's Steam shows: systemd hands down its `LANG`.
+        pf_l10n::set_languages(&pf_l10n::os_languages());
         // Adopts systemd's kept fds close-on-exec before anything here can spawn a child.
         crate::uinput::resume(pads::resume());
         // Before the broker makes a pad: a uhid pad's record waits unbound for the udev helper.

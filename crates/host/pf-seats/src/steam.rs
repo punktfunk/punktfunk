@@ -151,25 +151,52 @@ fn quoted(line: &str) -> Vec<String> {
 pub fn library_folders_vdf(paths: &[String]) -> String {
     let mut out = String::from("\"libraryfolders\"\n{\n");
     for (i, path) in paths.iter().enumerate() {
-        out.push_str(&folder_entry(i, path));
+        out.push_str(&folder_entry(i, &Folder::unnamed(path)));
     }
     out.push_str("}\n");
     out
 }
 
-fn folder_entry(i: usize, path: &str) -> String {
-    let path = path.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\t\"{i}\"\n\t{{\n\t\t\"path\"\t\t\"{path}\"\n\t}}\n")
+/// A folder a library list names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folder {
+    pub path: String,
+    /// What Steam calls the folder on its Storage page. Without one, Steam shows the drive's name.
+    pub label: Option<String>,
+}
+
+impl Folder {
+    pub fn unnamed(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            label: None,
+        }
+    }
+}
+
+/// `text` as a quoted VDF string.
+fn quote(text: &str) -> String {
+    let text = text.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{text}\"")
+}
+
+fn folder_entry(i: usize, folder: &Folder) -> String {
+    let path = quote(&folder.path);
+    let label = (folder.label.as_deref())
+        .map(|label| format!("\t\t\"label\"\t\t{}\n", quote(label)))
+        .unwrap_or_default();
+    format!("\t\"{i}\"\n\t{{\n\t\t\"path\"\t\t{path}\n{label}\t}}\n")
 }
 
 /// `vdf` with the folders `managed` claims listed exactly as `wanted`: a managed folder `wanted`
-/// lacks is dropped, a `wanted` one not listed is added. Every other entry, and every field Steam
-/// keeps in a folder (`contentid`, `apps`), stays as written; folders are renumbered from 0.
-/// `None` when `vdf` isn't a library list.
+/// lacks is dropped, a `wanted` one not listed is added. A listed one with no label gets the
+/// `wanted` one's. Every other entry, and every field Steam keeps in a folder (`contentid`,
+/// `apps`), stays as written; folders are renumbered from 0. `None` when `vdf` isn't a library
+/// list.
 pub fn merge_library_folders(
     vdf: &str,
     managed: impl Fn(&str) -> bool,
-    wanted: &[String],
+    wanted: &[Folder],
 ) -> Option<String> {
     let tokens = tokens(vdf);
     let [first, second, ..] = tokens.as_slice() else {
@@ -197,13 +224,21 @@ pub fn merge_library_folders(
         };
         let numbered = !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit());
         if value.kind == Kind::Open && numbered {
-            let path = path_of(&tokens[i + 2..end]);
-            if path
-                .as_deref()
-                .is_none_or(|p| !managed(p) || wanted.iter().any(|w| w == p))
-            {
+            let inner = &tokens[i + 2..end];
+            let path = text(inner, "path").map(str::to_owned);
+            let want = wanted.iter().find(|w| Some(&w.path) == path.as_ref());
+            if want.is_some() || path.as_deref().is_none_or(|p| !managed(p)) {
                 let n = listed.len();
-                out.push_str(&format!("\t\"{n}\"{}\n", &vdf[key.end..tokens[end].end]));
+                let label = want.and_then(|w| w.label.as_deref());
+                let entry = match label.and_then(|label| label_edit(inner, label)) {
+                    Some((at, label)) => format!(
+                        "{}{label}{}",
+                        &vdf[key.end..at.start],
+                        &vdf[at.end..tokens[end].end]
+                    ),
+                    None => vdf[key.end..tokens[end].end].to_owned(),
+                };
+                out.push_str(&format!("\t\"{n}\"{entry}\n"));
                 listed.push(path);
             }
         } else {
@@ -211,14 +246,37 @@ pub fn merge_library_folders(
         }
         i = end + 1;
     }
-    for path in wanted {
-        if !listed.iter().any(|p| p.as_deref() == Some(path.as_str())) {
-            out.push_str(&folder_entry(listed.len(), path));
-            listed.push(Some(path.clone()));
+    for folder in wanted {
+        if !listed.iter().any(|p| p.as_ref() == Some(&folder.path)) {
+            out.push_str(&folder_entry(listed.len(), folder));
+            listed.push(Some(folder.path.clone()));
         }
     }
     out.push_str("}\n");
     Some(out)
+}
+
+/// Where `label` goes in a folder block that has none, and what to put there: over an empty
+/// label, else after the path. `None` for a block with a label, which may be the player's own.
+fn label_edit(inner: &[Token], label: &str) -> Option<(std::ops::Range<usize>, String)> {
+    if let Some(old) = field(inner, "label") {
+        let empty = old.kind == Kind::Text(String::new());
+        return empty.then(|| (old.start..old.end, quote(label)));
+    }
+    let path = field(inner, "path")?;
+    let line = format!("\n\t\t\"label\"\t\t{}", quote(label));
+    Some((path.end..path.end, line))
+}
+
+/// Whether `vdf`, the `libraryfolder.vdf` Steam keeps in a library, names the library nothing.
+/// Steam takes a label from that file, an empty one too, and from its list only without the file.
+pub fn library_unlabelled(vdf: &str) -> bool {
+    let tokens = tokens(vdf);
+    let [name, open, inner @ ..] = tokens.as_slice() else {
+        return false;
+    };
+    let library = matches!(&name.kind, Kind::Text(n) if n.eq_ignore_ascii_case("libraryfolder"));
+    library && open.kind == Kind::Open && text(inner, "label").is_none_or(str::is_empty)
 }
 
 /// A Windows seat copy's library list: `own`, the copy, then each folder of `shared` it lacks.
@@ -232,10 +290,10 @@ pub fn seat_library_list(vdf: Option<&str>, own: &str, shared: &[String]) -> Str
     };
     let listed = vdf.map(library_paths).unwrap_or_default();
     if listed.first().is_some_and(|first| same(first, own)) {
-        let missing: Vec<String> = shared
+        let missing: Vec<Folder> = shared
             .iter()
             .filter(|path| !listed.iter().any(|have| same(have, path)))
-            .cloned()
+            .map(Folder::unnamed)
             .collect();
         if let Some(merged) = vdf.and_then(|vdf| merge_library_folders(vdf, |_| false, &missing)) {
             return merged;
@@ -319,18 +377,24 @@ fn closing(tokens: &[Token], open: usize) -> Option<usize> {
     None
 }
 
-/// A folder block's own `path`, not one in a nested block.
-fn path_of(inner: &[Token]) -> Option<String> {
+/// The value of a block's own `key`, not of one in a nested block.
+fn field<'a>(inner: &'a [Token], key: &str) -> Option<&'a Token> {
     let mut depth = 0_usize;
     let mut i = 0;
     while let Some(token) = inner.get(i) {
         match &token.kind {
             Kind::Open => depth += 1,
             Kind::Close => depth = depth.saturating_sub(1),
-            Kind::Text(key) if depth == 0 => {
-                if let Some(Kind::Text(value)) = inner.get(i + 1).map(|t| &t.kind) {
-                    if key.eq_ignore_ascii_case("path") {
-                        return Some(value.clone());
+            Kind::Text(name) if depth == 0 => {
+                if let Some(
+                    value @ Token {
+                        kind: Kind::Text(_),
+                        ..
+                    },
+                ) = inner.get(i + 1)
+                {
+                    if name.eq_ignore_ascii_case(key) {
+                        return Some(value);
                     }
                     i += 1;
                 }
@@ -340,6 +404,14 @@ fn path_of(inner: &[Token]) -> Option<String> {
         i += 1;
     }
     None
+}
+
+/// [`field`]'s text.
+fn text<'a>(inner: &'a [Token], key: &str) -> Option<&'a str> {
+    match &field(inner, key)?.kind {
+        Kind::Text(text) => Some(text),
+        Kind::Open | Kind::Close => None,
+    }
 }
 
 #[cfg(test)]
@@ -516,8 +588,8 @@ mod tests {
     #[test]
     fn a_merge_keeps_steam_s_entries_and_lists_exactly_the_box_s() {
         let wanted = [
-            "/var/lib/punktfunk/seats/s/libraries/kept".to_owned(),
-            "/var/lib/punktfunk/seats/s/libraries/new".to_owned(),
+            Folder::unnamed("/var/lib/punktfunk/seats/s/libraries/kept"),
+            Folder::unnamed("/var/lib/punktfunk/seats/s/libraries/new"),
         ];
         let merged = merge_library_folders(SEAT, managed, &wanted).unwrap();
         assert_eq!(
@@ -535,6 +607,53 @@ mod tests {
             merge_library_folders(&merged, managed, &wanted),
             Some(merged)
         );
+    }
+
+    /// A label goes into a new entry, over an empty one and into an entry without the field. One
+    /// already there stays, and so does every field beside it.
+    #[test]
+    fn a_merge_labels_only_folders_without_a_label() {
+        let named = |path: &str| Folder {
+            path: path.to_owned(),
+            label: Some("Host \"library\"".to_owned()),
+        };
+        let (empty, theirs) = (
+            "/run/media/bazzite/QEMU HARDDISK",
+            "/run/media/bazzite/QEMU HARDDISK1",
+        );
+        let wanted = [named(empty), named(theirs), named("/new")];
+        let merged = merge_library_folders(OWNER, |_| false, &wanted).unwrap();
+        let label = "\t\t\"label\"\t\t\"Host \\\"library\\\"\"\n";
+        let before = format!("\t\t\"path\"\t\t\"{empty}\"\n\t\t\"label\"\t\t\"\"\n");
+        let after = format!("\t\t\"path\"\t\t\"{empty}\"\n{label}");
+        let end = OWNER.len() - "}\n".len();
+        let added = format!("\t\"3\"\n\t{{\n\t\t\"path\"\t\t\"/new\"\n{label}\t}}\n}}\n");
+        let expected = format!("{}{added}", &OWNER[..end]).replace(&before, &after);
+        assert_eq!(merged, expected);
+        assert_eq!(
+            merge_library_folders(&merged, |_| false, &wanted),
+            Some(merged)
+        );
+
+        let bare = library_folders_vdf(&["/new".to_owned()]);
+        assert_eq!(
+            merge_library_folders(&bare, |_| false, &[named("/new")]).unwrap(),
+            format!("\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"/new\"\n{label}\t}}\n}}\n")
+        );
+    }
+
+    /// The file Steam keeps at a library's root counts as without a label only when it is that
+    /// file and its label is empty or absent.
+    #[test]
+    fn an_empty_label_at_a_library_s_root_is_seen() {
+        let file =
+            |label: &str| format!("\"libraryfolder\"\n{{\n\t\"contentid\"\t\t\"77\"\n{label}}}\n");
+        assert!(library_unlabelled(&file("\t\"label\"\t\t\"\"\n")));
+        assert!(library_unlabelled(&file("")));
+        assert!(!library_unlabelled(&file("\t\"label\"\t\t\"Games\"\n")));
+        for other in ["", "\"libraryfolder\"", OWNER] {
+            assert!(!library_unlabelled(other), "{other:?}");
+        }
     }
 
     #[test]

@@ -404,5 +404,7 @@
 	"setup_mac_permissions_title": "macOS host setup window: heading of the page that lists the permissions.",
 	"setup_mac_permissions_body": "macOS host setup window: under the heading of the permissions page.",
 	"setup_mac_allow": "macOS host setup window: button beside one permission that asks macOS for it.",
-	"setup_mac_password_hint": "macOS host setup window: under the web console password on the last page."
+	"setup_mac_password_hint": "macOS host setup window: under the web console password on the last page.",
+	"seats_host_library": "Name of a drive on Steam's Storage page, on a Linux seat: the main Steam library of the host's owner. Short.",
+	"seats_shared_games": "Name of a drive on Steam's Storage page, on a Linux seat: the folder where all seats install games together. Short."
 }

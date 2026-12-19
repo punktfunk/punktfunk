@@ -24,6 +24,7 @@
 
 use super::accounts::Passwd;
 use super::layout::{self, make_dir};
+use super::library_copy::names;
 use super::{err, run, safe_open, steam_home, trust_copy};
 use crate::backend::BackendError;
 use crate::model::SeatId;
@@ -58,6 +59,8 @@ pub(super) const IDMAP_FS: [&str; 5] = ["btrfs", "ext4", "xfs", "f2fs", "zfs"];
 const DEFAULTS: &str = "seat-defaults.json";
 
 const LIST: &str = "libraryfolders.vdf";
+/// The file Steam keeps at a library's root, with the library's id and label.
+const ROOT_FILE: &str = "libraryfolder.vdf";
 const LIST_TEMP: &str = "libraryfolders.vdf.punktfunk";
 /// Root tokenises a text VDF whole, at about 40 bytes a byte. A real library list is a few
 /// kilobytes, a real `config.vdf` tens of kilobytes.
@@ -128,6 +131,8 @@ pub(super) struct Shares {
     pub idmap: String,
     /// The box's `seat_library_writable` is off.
     pub read_only: bool,
+    /// Whether the seat sees the shared games folder ([`needs_games`]).
+    pub games: bool,
     pub libraries: Vec<Library>,
     pub roms: Vec<Rom>,
     /// The account that must be able to read each of `roms`: the owner's.
@@ -438,6 +443,7 @@ pub(super) fn share(
     let (roms, home) = owner.map_or_else(Default::default, |owner| {
         granted_roms(state, id, seat, owner, &libraries, steam_root)
     });
+    let games = read_only || libraries.is_empty() || needs_games(state);
     Some(Shares {
         nsenter,
         seats,
@@ -446,12 +452,36 @@ pub(super) fn share(
         steam_owner,
         idmap,
         read_only,
+        games,
         libraries,
         roms,
         reader: owner.map(|owner| owner.name.clone()),
         home,
         overlays: Vec::new(),
     })
+}
+
+/// Whether the shared games folder under `state` holds anything of the seats': a game, or a file
+/// beside Steam's own. A seat that can install into the owner's libraries sees the folder only
+/// then, as Steam would show it as one more drive. A folder that can't be read counts as in use.
+fn needs_games(state: &Path) -> bool {
+    let holds = || -> std::io::Result<bool> {
+        let games = safe_open::dir(&layout::games_dir(state))?;
+        let ours =
+            |name: &String| name == "steamapps" || name == ROOT_FILE || name.starts_with('.');
+        if names(&games)?.iter().any(|name| !ours(name)) {
+            return Ok(true);
+        }
+        let Some(steamapps) = safe_open::dir_at(&games, "steamapps")? else {
+            return Ok(false);
+        };
+        if names(&steamapps)?.iter().any(|name| name.ends_with(".acf")) {
+            return Ok(true);
+        }
+        let common = safe_open::dir_at(&steamapps, "common")?;
+        common.map_or(Ok(false), |common| Ok(!names(&common)?.is_empty()))
+    };
+    holds().unwrap_or_else(|error| error.kind() != std::io::ErrorKind::NotFound)
 }
 
 /// This binary, as the seat unit can name it. A binary an upgrade replaced reads as its path
@@ -1381,20 +1411,50 @@ fn stage_lines(
     )
 }
 
-/// Lists the shared games folder and `libraries` at their [`VIEW`] paths in the seat's Steam.
-/// Drops any other folder under `/run/media`, which a seat never sees, and the host paths of
-/// ours, under `seats/<id>/libraries` and the games folder's, which Steam's client container
+/// Lists `shares`' libraries and the shared games folder at their [`VIEW`] paths in the seat's
+/// Steam. Drops any other folder under `/run/media`, which a seat never sees, and the host paths
+/// of ours, under `seats/<id>/libraries` and the games folder's, which Steam's client container
 /// can't open. Steam's own entries stay as written, and a folder missing from the list goes last:
 /// Steam reads entry `0` as its own install and drops a folder listed there. Each of
-/// [`steam_home::SEAT_STEAMS`] the seat has gets the list. Never fails the start: an unlisted library
-/// is one the seat's Steam doesn't offer.
-pub(super) fn register(state: &Path, id: &SeatId, seat: &Passwd, libraries: &[Library]) {
+/// [`steam_home::SEAT_STEAMS`] the seat has gets the list. Never fails the start: an unlisted
+/// library is one the seat's Steam doesn't offer.
+///
+/// The games folder and the library in the owner's Steam folder, at `steam_root`, get a label:
+/// Steam would name both after the drive they share with the seat's home.
+pub(super) fn register(
+    state: &Path,
+    id: &SeatId,
+    seat: &Passwd,
+    shares: Option<&Shares>,
+    steam_root: Option<&Path>,
+) {
     let ours = libraries_dir(state, id);
     let games = layout::games_dir(state);
-    let wanted: Vec<String> = std::iter::once(games_view())
-        .chain(libraries.iter().map(|l| view_dir(&l.key)))
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect();
+    let libraries = shares.map_or(&[][..], |s| s.libraries.as_slice());
+    let home_library = steam_root
+        .and_then(|root| std::fs::canonicalize(root.join("steamapps")).ok())
+        .map(|steamapps| key(&steamapps));
+    let folder = |path: PathBuf, label: Option<String>| steam::Folder {
+        path: path.to_string_lossy().into_owned(),
+        label,
+    };
+    let mut wanted = Vec::new();
+    if shares.is_none_or(|s| s.games) {
+        drop_empty_label(&games, None);
+        let label = pf_l10n::tools::seats_shared_games();
+        wanted.push(folder(games_view(), Some(label.to_string())));
+    }
+    for library in libraries {
+        let main = home_library.as_ref() == Some(&library.key);
+        if main {
+            match &library.anchor {
+                Some(anchor) => drop_empty_label(anchor, steam_root),
+                None => drop_empty_label(&root_dir(state, id, &library.key), None),
+            }
+        }
+        let label = main.then(|| pf_l10n::tools::seats_host_library().to_string());
+        wanted.push(folder(view_dir(&library.key), label));
+    }
     let managed = |path: &str| {
         let path = Path::new(path);
         path.starts_with(&ours) || path == games || path.starts_with("/run/media")
@@ -1408,6 +1468,42 @@ pub(super) fn register(state: &Path, id: &SeatId, seat: &Passwd, libraries: &[Li
         if let Err(error) = merge_list(&seat.home, root, dir, seat, merge) {
             tracing::warn!(%error, root, dir, "seat's steam library list not updated");
         }
+    }
+}
+
+/// Removes the [`ROOT_FILE`] of the library at `root` while its label is empty, so Steam takes
+/// the label from its list and writes the file again with it. A label stays: it may be the
+/// player's. `owned_by` is a folder of the user who owns `root`, and the file then goes as that
+/// user, who can link `root` elsewhere; without one, only root can change `root`'s path.
+fn drop_empty_label(root: &Path, owned_by: Option<&Path>) {
+    let file = root.join(ROOT_FILE);
+    let empty = match safe_open::read(&file, MAX_TEXT_VDF_BYTES) {
+        Ok(Some((bytes, _))) => steam::library_unlabelled(&String::from_utf8_lossy(&bytes)),
+        Ok(None) => false,
+        Err(error) => {
+            tracing::info!(file = %file.display(), %error, "seat library's label unreadable");
+            false
+        }
+    };
+    if !empty {
+        return;
+    }
+    let removed = match owned_by.map(std::fs::metadata) {
+        None => std::fs::remove_file(&file).map_err(|error| error.to_string()),
+        Some(Err(error)) => Err(error.to_string()),
+        Some(Ok(meta)) if meta.uid() == 0 => Err("the library is root's".to_owned()),
+        Some(Ok(meta)) => {
+            let (uid, gid) = (meta.uid().to_string(), meta.gid().to_string());
+            let path = file.to_string_lossy();
+            let owner = ["--reuid", &uid, "--regid", &gid, "--clear-groups"];
+            let args = [&owner[..], &["rm", "-f", "--", &path]].concat();
+            run("library_dirs", "setpriv", &args)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        }
+    };
+    if let Err(error) = removed {
+        tracing::info!(file = %file.display(), %error, "seat library keeps its drive's name");
     }
 }
 
@@ -1673,6 +1769,7 @@ mod tests {
             steam_owner: 1000,
             idmap: "u:1000:987:1 g:1000:956:1".into(),
             read_only,
+            games: true,
             libraries: vec![Library {
                 steamapps: PathBuf::from("/run/media/bazzite/QEMU HARDDISK/steamapps"),
                 key: "00aa".into(),
@@ -2115,6 +2212,26 @@ mod tests {
         assert_eq!(text, expected);
     }
 
+    /// Without the shared games folder the drop-in binds nothing at its view, since Steam lists
+    /// any mount there. Everything else stays.
+    #[test]
+    fn a_games_folder_left_out_is_not_bound_at_its_view() {
+        let render = |games: bool| {
+            let shown = Shares {
+                games,
+                ..shares(false, Vec::new())
+            };
+            super::super::session::render_binds(Path::new("/b"), &id(), "pf-seat-1", Some(&shown))
+        };
+        let view = "/run/media/punktfunk/games";
+        let expected: String = (render(true).lines())
+            .filter(|line| !line.contains(view))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(render(false), expected);
+        assert!(render(true).contains(view) && expected.contains("/b/games/steamapps/compatdata"));
+    }
+
     /// Read-only, the mount gains `ro`, the staging folders are the seat's own and each spot gets
     /// the seat's copy; nothing else moves.
     #[test]
@@ -2338,33 +2455,30 @@ mod tests {
             std::fs::write(steam_file(&home, dir), &before).unwrap();
         }
         let seat = me(&home);
-        let library = Library {
-            steamapps: PathBuf::from("/x/steamapps"),
-            key: "00aa".into(),
-            spots: Vec::new(),
-            anchor: None,
-        };
-        register(
-            Path::new("/b"),
-            &id(),
-            &seat,
-            std::slice::from_ref(&library),
+        let shown = shares(false, Vec::new());
+        register(Path::new("/b"), &id(), &seat, Some(&shown), None);
+        let (games, library) = ("/run/media/punktfunk/games", "/run/media/punktfunk/00aa");
+        let after = format!(
+            "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{own}\"\n\t}}\n\
+             \t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{games}\"\n\t\t\"label\"\t\t\"Shared games\"\n\t}}\n\
+             \t\"2\"\n\t{{\n\t\t\"path\"\t\t\"{library}\"\n\t}}\n}}\n"
         );
-        let games = "/run/media/punktfunk/games";
-        let after = steam::library_folders_vdf(&[
-            own.clone(),
-            games.to_owned(),
-            "/run/media/punktfunk/00aa".to_owned(),
-        ]);
         for dir in ["steamapps", "config"] {
             assert_eq!(
                 std::fs::read_to_string(steam_file(&home, dir)).unwrap(),
                 after
             );
         }
+        let without = Shares {
+            games: false,
+            ..shares(false, Vec::new())
+        };
+        register(Path::new("/b"), &id(), &seat, Some(&without), None);
+        let text = std::fs::read_to_string(steam_file(&home, "config")).unwrap();
+        assert_eq!(steam::library_paths(&text), [own.as_str(), library]);
 
         std::fs::remove_file(steam_file(&home, "config")).unwrap();
-        register(Path::new("/b"), &id(), &seat, &[]);
+        register(Path::new("/b"), &id(), &seat, None, None);
         assert!(!steam_file(&home, "config").exists());
         let text = std::fs::read_to_string(steam_file(&home, "steamapps")).unwrap();
         assert_eq!(steam::library_paths(&text), [own.as_str(), games]);
@@ -2375,9 +2489,105 @@ mod tests {
             steam::library_folders_vdf(std::slice::from_ref(&own)),
         )
         .unwrap();
-        register(Path::new("/b"), &id(), &seat, &[]);
+        register(Path::new("/b"), &id(), &seat, None, None);
         let text = std::fs::read_to_string(steam_file(&home, "steamapps")).unwrap();
         assert_eq!(steam::library_paths(&text), [own.as_str(), games]);
+    }
+
+    /// The library in the owner's Steam folder is listed as the host's, the owner's other
+    /// libraries without a label. The empty label Steam kept at its root goes, on the drive or
+    /// under the seat's folder; one the player set stays there.
+    #[test]
+    fn the_owner_s_main_library_is_listed_as_the_host_s() {
+        let temp = tempfile::tempdir().unwrap();
+        let (home, state) = (temp.path().join("home"), temp.path().join("state"));
+        let steam_root = temp.path().join("owner/Steam");
+        let steamapps = steam_root.join("steamapps");
+        std::fs::create_dir_all(&steamapps).unwrap();
+        let mut shown = shares(false, Vec::new());
+        shown.games = false;
+        let main = key(&std::fs::canonicalize(&steamapps).unwrap());
+        shown.libraries.push(Library {
+            steamapps,
+            key: main.clone(),
+            spots: Vec::new(),
+            anchor: None,
+        });
+        let list = steam_file(&home, "config");
+        std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+        let seat = me(&home);
+        let root_file = root_dir(&state, &id(), &main).join(ROOT_FILE);
+        std::fs::create_dir_all(root_file.parent().unwrap()).unwrap();
+        let named = |label: &str| {
+            format!(
+                "\"libraryfolder\"\n{{\n\t\"contentid\"\t\t\"7\"\n\t\"label\"\t\t\"{label}\"\n}}\n"
+            )
+        };
+
+        for (label, stays) in [("", false), ("Mine", true)] {
+            std::fs::write(&list, steam::library_folders_vdf(&["/own".to_owned()])).unwrap();
+            std::fs::write(&root_file, named(label)).unwrap();
+            register(&state, &id(), &seat, Some(&shown), Some(&steam_root));
+            assert_eq!(root_file.exists(), stays, "{label:?}");
+            let text = std::fs::read_to_string(&list).unwrap();
+            let entry = |key: &str, label: &str| {
+                format!("\"path\"\t\t\"/run/media/punktfunk/{key}\"\n{label}\t}}")
+            };
+            assert!(text.contains(&entry("00aa", "")), "{text}");
+            let host = entry(&main, "\t\t\"label\"\t\t\"Host library\"\n");
+            assert!(text.contains(&host), "{text}");
+        }
+    }
+
+    /// On the owner's drive an empty label goes as the owner: one in their own folder is removed,
+    /// one behind a link to a folder that is root's stays.
+    #[test]
+    #[ignore = "root only: acts as another user"]
+    fn an_empty_label_on_the_owner_s_drive_goes_as_the_owner() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (owners, roots) = (temp.path().join("owner"), temp.path().join("root"));
+        for dir in [&owners, &roots] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join(ROOT_FILE), "\"libraryfolder\"\n{\n}\n").unwrap();
+        }
+        std::os::unix::fs::chown(&owners, Some(65534), Some(65534)).unwrap();
+        let link = owners.join("anchor");
+        std::os::unix::fs::symlink(&roots, &link).unwrap();
+        drop_empty_label(&link, Some(&owners));
+        assert!(roots.join(ROOT_FILE).exists(), "behind the owner's link");
+        drop_empty_label(&owners, Some(&owners));
+        assert!(!owners.join(ROOT_FILE).exists(), "the owner's own");
+        drop_empty_label(&roots, Some(&roots));
+        assert!(roots.join(ROOT_FILE).exists(), "never as root");
+    }
+
+    /// A seat needs the shared games folder for a game in it, whole or on its way, and for a file
+    /// of the players' own. Steam's own files in an empty library don't count.
+    #[test]
+    fn the_games_folder_is_needed_only_with_something_in_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path();
+        assert!(!needs_games(state), "no folder yet");
+        let games = layout::games_dir(state);
+        let common = games.join("steamapps/common");
+        std::fs::create_dir_all(&common).unwrap();
+        std::fs::create_dir(games.join("steamapps/compatdata")).unwrap();
+        std::fs::write(games.join(ROOT_FILE), "").unwrap();
+        std::fs::write(games.join(".temp_write_0"), "").unwrap();
+        assert!(!needs_games(state), "Steam's own files");
+        for held in [
+            games.join("steamapps/appmanifest_730.acf"),
+            common.join("Some Game"),
+            games.join("roms"),
+        ] {
+            std::fs::write(&held, "").unwrap();
+            assert!(needs_games(state), "{}", held.display());
+            std::fs::remove_file(&held).unwrap();
+        }
+        std::fs::remove_dir_all(&games).unwrap();
+        std::fs::write(&games, "").unwrap();
+        assert!(needs_games(state), "a folder that can't be read");
     }
 
     /// A list past the cap is left as it is, and the seat's other list still follows.
@@ -2395,7 +2605,7 @@ mod tests {
             std::fs::create_dir_all(steam_file(&home, dir).parent().unwrap()).unwrap();
             std::fs::write(steam_file(&home, dir), text).unwrap();
         }
-        register(Path::new("/b"), &id(), &me(&home), &[]);
+        register(Path::new("/b"), &id(), &me(&home), None, None);
         let read = |dir: &str| std::fs::read_to_string(steam_file(&home, dir)).unwrap();
         assert_eq!(read("steamapps"), padded);
         let games = "/run/media/punktfunk/games";

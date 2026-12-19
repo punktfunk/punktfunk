@@ -498,5 +498,7 @@
 	"setup_mac_permissions_title": "Permissões",
 	"setup_mac_permissions_body": "O macOS permite que você decida o que Punktfunk Host pode fazer neste computador.",
 	"setup_mac_allow": "Permitir",
-	"setup_mac_password_hint": "O console web pede essa senha quando você faz login a partir de outro dispositivo."
+	"setup_mac_password_hint": "O console web pede essa senha quando você faz login a partir de outro dispositivo.",
+	"seats_host_library": "Biblioteca do host",
+	"seats_shared_games": "Jogos compartilhados"
 }

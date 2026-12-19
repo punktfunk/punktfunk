@@ -191,8 +191,8 @@ pub(super) fn render_env(
 /// Renders the drop-in with a made seat's bind mounts. It gives the unit an empty `/run/media`
 /// that holds:
 ///
-/// - the shared games folder, at [`libraries::games_view`],
-/// - the seat's private prefix directories, over both paths of that folder,
+/// - the shared games folder, at [`libraries::games_view`], unless `shares` leaves it out,
+/// - the seat's private prefix directories, over each path of that folder the seat sees,
 /// - the owner's libraries and granted roots ([`libraries`]).
 ///
 /// It also puts the supervisor's uinput proxy at `/dev/uinput`. Without the proxy the unit
@@ -200,6 +200,7 @@ pub(super) fn render_env(
 ///
 /// `/run/media` starts empty because a Steam in SteamOS mode adopts every mounted drive that
 /// holds a `steamapps` folder as a library, and a drive as mounted belongs to the owner alone.
+/// For the same reason a games folder left out isn't bound at all.
 pub(super) fn render_binds(
     state: &Path,
     id: &SeatId,
@@ -208,12 +209,17 @@ pub(super) fn render_binds(
 ) -> String {
     let seat = layout::seat_dir(state, id);
     let (games, view) = (layout::games_dir(state), libraries::games_view());
-    let mut out = format!(
-        "[Service]\nTemporaryFileSystem=/run/media:ro\nBindPaths={}:{}\n",
-        games.display(),
-        view.display()
-    );
-    for steamapps in [games.join("steamapps"), view.join("steamapps")] {
+    let mut out = String::from("[Service]\nTemporaryFileSystem=/run/media:ro\n");
+    let mut shown = vec![games.join("steamapps")];
+    if shares.is_none_or(|s| s.games) {
+        out.push_str(&format!(
+            "BindPaths={}:{}\n",
+            games.display(),
+            view.display()
+        ));
+        shown.push(view.join("steamapps"));
+    }
+    for steamapps in shown {
         for name in PRIVATE_DIRS {
             out.push_str(&format!(
                 "BindPaths={}:{}\n",
