@@ -98,6 +98,15 @@ pub(crate) fn is_dropped_datagram(e: &std::io::Error) -> bool {
         || (cfg!(windows) && matches!(e.raw_os_error(), Some(10040 | 10052)))
 }
 
+/// A full send buffer: this packet is lost, the client is still there. Narrower than
+/// `uso::is_transient_io`: a refused or reset send still means the client is gone.
+/// `WSAENOBUFS` has no stable `ErrorKind`, so it is matched raw.
+#[cfg(feature = "gamestream")]
+pub(crate) fn is_buffer_full(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::WouldBlock || (cfg!(windows) && e.raw_os_error() == Some(10055))
+    // WSAENOBUFS
+}
+
 /// Learn a media stream's client UDP endpoint from the first datagram that belongs to this session.
 ///
 /// Source IP is a filter, not a proof: only the launch owner's packets are considered, but a
@@ -650,6 +659,21 @@ mod av_ping_tests {
         assert!(!ping_matches(&near, &P), "last raw byte wrong");
         // Another session's ping does not match.
         assert!(!ping_matches(b"0011223344556677", &[0xAB; AV_PING_LEN]));
+    }
+
+    #[test]
+    fn a_full_buffer_drops_the_packet_but_a_gone_client_stays_fatal() {
+        use super::is_buffer_full;
+        use std::io::{Error, ErrorKind};
+        assert!(is_buffer_full(&Error::from(ErrorKind::WouldBlock)));
+        #[cfg(windows)]
+        assert!(is_buffer_full(&Error::from_raw_os_error(10055)));
+        for k in [ErrorKind::ConnectionRefused, ErrorKind::ConnectionReset] {
+            assert!(
+                !is_buffer_full(&Error::from(k)),
+                "{k:?} must end the session"
+            );
+        }
     }
 
     #[test]

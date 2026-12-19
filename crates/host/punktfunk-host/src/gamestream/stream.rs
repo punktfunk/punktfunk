@@ -1130,7 +1130,7 @@ fn sendmmsg_all(
     let n = super::uso::send_uso_all(sock, pkts, scratch)?;
     for p in &pkts[n..] {
         if let Err(e) = sock.send(p)
-            && !super::uso::is_buffer_full(&e)
+            && !super::is_buffer_full(&e)
         {
             return Err(e);
         }
