@@ -281,6 +281,15 @@ impl VrServer {
         Ok(VrCapturer::new(self.hub.clone(), id))
     }
 
+    /// End the open session, if any, as dropping its capturer does. Its capturer reads as dead
+    /// from then on.
+    pub fn end_session(&self) {
+        let id = self.hub.lock().session.as_ref().map(|s| s.id);
+        if let Some(id) = id {
+            end(&self.hub, id);
+        }
+    }
+
     /// Publish the newest poses to the driver.
     pub fn write_pose(&self, sample: &pf_vr_proto::pose::PoseSample) {
         self.hub

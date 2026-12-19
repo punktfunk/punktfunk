@@ -1305,9 +1305,6 @@ fn prepare_at_welcome(
 
 /// The longest a connect waits for the sessions it stopped: a stuck teardown costs it no more.
 const RELEASE_CAP: std::time::Duration = std::time::Duration::from_millis(1500);
-/// How long a VR reconnect or steal waits for the session it stopped to free the driver's slot.
-/// That session's bring-up sees its stop within a one-second slice, then unwinds.
-const VR_RELEASE_CAP: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// Waits until every stopped session has left the live set, its display lease dropped with it,
 /// or [`RELEASE_CAP`] has passed.
@@ -1474,8 +1471,8 @@ fn game_override_terms(
 
 /// Stop this client's own earlier sessions, which skip their drain: its prior one (QUIC idle has
 /// not fired), and on `punktfunk/2` the exact one a `resume` names. Waits for their release, so
-/// this reconnect reuses the kept display, or the VR driver's slot. Runs before this connect
-/// registers, so it never stops itself.
+/// this reconnect reuses the kept display. Its VR session is evicted from the driver's slot at
+/// once. Runs before this connect registers, so it never stops itself.
 async fn preempt_own(n: &Negotiation<'_>) {
     use crate::vdisplay::admission::{preempt_resumed, preempt_same_identity};
     let peer_fp = n.conn.peer_fingerprint();
@@ -1495,15 +1492,12 @@ async fn preempt_own(n: &Negotiation<'_>) {
         crate::vdisplay::admission::supersede(&own_zombies);
         wait_released(&own_zombies).await;
     }
-    let Some((host, stop)) =
-        n.vr.and_then(|host| Some((host, host.preempt(peer_fp, n.first.resume)?)))
-    else {
-        return;
-    };
-    tracing::info!("reconnect: preempting this client's own vr session so the driver is reused");
-    let deadline = tokio::time::Instant::now() + VR_RELEASE_CAP;
-    while host.holds(&stop) && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    if n.vr
+        .is_some_and(|host| host.preempt(peer_fp, n.first.resume))
+    {
+        tracing::info!(
+            "reconnect: preempting this client's own vr session so the driver is reused"
+        );
     }
 }
 
@@ -1554,8 +1548,12 @@ async fn open_vr(
         stop: n.stop.clone(),
         quit: n.quit.clone(),
     };
-    let opened = match host.open(headset, mode, &n.conn.v2_session().clock, holder) {
-        // Another ask took the slot first, or the session there outlived the wait for it.
+    // The open counts its claim under the run lock, which an evicted session's start holds for
+    // seconds while it creates its kept display or launches SteamVR: off the runtime's workers.
+    let clock = &n.conn.v2_session().clock;
+    let opened = tokio::task::block_in_place(|| host.open(headset, mode, clock, holder));
+    let opened = match opened {
+        // Another ask took the slot first.
         Err(e) if e.is::<super::stream::vr::VrHeld>() => return Err(refuse_vr_busy(n).await),
         opened => opened?,
     };
@@ -1568,7 +1566,8 @@ async fn open_vr(
 }
 
 /// Another client's VR session holds the driver (its stop flag `live`): steal it under this
-/// client's `mode_conflict: steal`, waiting for the slot, else refuse this connect as busy.
+/// client's `mode_conflict: steal`, which frees the slot at once, else refuse this connect as
+/// busy.
 async fn admit_vr(
     n: &Negotiation<'_>,
     host: &super::stream::vr::VrHost,
@@ -1585,11 +1584,7 @@ async fn admit_vr(
     }
     tracing::info!("mode-conflict: STEAL — preempting the live vr session");
     crate::session_status::stolen(std::slice::from_ref(&live));
-    live.store(true, Ordering::SeqCst);
-    let deadline = tokio::time::Instant::now() + VR_RELEASE_CAP;
-    while host.holds(&live) && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    host.steal(&live);
     Ok(())
 }
 

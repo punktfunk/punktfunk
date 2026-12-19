@@ -855,13 +855,7 @@ fn a_vr_ask_steals_the_live_vr_session_under_steal() {
     if child("a_vr_ask_steals_the_live_vr_session_under_steal", true).is_some() {
         return;
     }
-    let config = std::path::PathBuf::from(std::env::var_os("PUNKTFUNK_CONFIG_DIR").unwrap());
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(
-        config.join("display-settings.json"),
-        r#"{"mode_conflict":"steal"}"#,
-    )
-    .unwrap();
+    steal_mode();
     let host = host(19911, 2);
     let (stop, driver) = driver(0, 0);
     let as_new = || {
@@ -881,6 +875,9 @@ fn a_vr_ask_steals_the_live_vr_session_under_steal() {
         wait_for(|| first.end_reason() != punktfunk_core::client::PunktfunkEndReason::None),
         "the live session was not stopped"
     );
+    // A steal is no host error, though the eviction ended the source under the stream.
+    let ended = first.end_reason();
+    assert_eq!(ended, punktfunk_core::client::PunktfunkEndReason::HostEnded);
     let mut frames = 0;
     trailed(&second, |_| {
         frames += 1;
@@ -990,13 +987,7 @@ fn the_hosts_exit_ends_the_steamvr_it_started() {
 /// streams from the SteamVR started once the stop has ended.
 fn bring_up_is_taken(port: u16, steal: bool) {
     if steal {
-        let config = std::path::PathBuf::from(std::env::var_os("PUNKTFUNK_CONFIG_DIR").unwrap());
-        std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(
-            config.join("display-settings.json"),
-            r#"{"mode_conflict":"steal"}"#,
-        )
-        .unwrap();
+        steal_mode();
     }
     // Deaf and stubborn: the stop runs the quit bound and the SIGTERM bound.
     let fake = fake_steamvr(SteamvrSetup {
@@ -1053,6 +1044,68 @@ fn a_steal_takes_a_session_in_bring_up() {
         return;
     }
     bring_up_is_taken(19916, true);
+}
+
+/// Sets this child's `mode_conflict` to steal.
+fn steal_mode() {
+    let config = std::path::PathBuf::from(std::env::var_os("PUNKTFUNK_CONFIG_DIR").unwrap());
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("display-settings.json"),
+        r#"{"mode_conflict":"steal"}"#,
+    )
+    .unwrap();
+}
+
+/// A VR session waits before its bring-up, where nothing reads its stop, until the connect that
+/// takes it has its own session. A reconnect from the same client, or a steal under
+/// `mode_conflict: steal`, frees the driver's slot at once and streams.
+fn taken_before_bring_up(port: u16, steal: bool) {
+    if steal {
+        steal_mode();
+    }
+    let _fake = fake_steamvr(SteamvrSetup::default());
+    let host = host(port, 2);
+    let identity = || punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let (cert, key) = identity();
+    let fp = punktfunk_core::quic::endpoint::fingerprint_of_pem(&cert).unwrap();
+    let connect = |id: (String, String)| {
+        NativeClient::connect(ConnectParams {
+            vr: Some(headset()),
+            identity: Some(id),
+            ..ConnectParams::new("127.0.0.1", port, MODE, HANG)
+        })
+    };
+    let hold = |on: bool| *HELD_BEFORE_BRING_UP.lock().unwrap() = on.then_some(fp);
+    hold(true);
+    let held = connect((cert.clone(), key.clone())).expect("the client connects");
+    let taker = connect(if steal { identity() } else { (cert, key) });
+    hold(false);
+    let taker = taker.expect("the connect that takes the session before its bring-up");
+    trailed(&taker, |n| n >= 10);
+    drop((held, taker));
+    host.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_reconnect_takes_its_session_back_before_its_bring_up() {
+    if child(
+        "a_reconnect_takes_its_session_back_before_its_bring_up",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    taken_before_bring_up(19934, false);
+}
+
+#[test]
+fn a_steal_takes_a_session_before_its_bring_up() {
+    if child("a_steal_takes_a_session_before_its_bring_up", true).is_some() {
+        return;
+    }
+    taken_before_bring_up(19935, true);
 }
 
 /// A redial that came and went inside the first session's keep window has a window of its own:
