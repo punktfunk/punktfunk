@@ -91,8 +91,11 @@ const AXIS_MIN: f64 = 0.3;
 /// Plate growth past its target, design units. A surface that holds a focus target keeps at
 /// least this much room round it.
 const OUTSET: f32 = 7.0;
-/// The plate's rim, design units: centred on the plate's edge.
+/// The plate's rim, design units: centred on the plate's edge, or inside the edge of a flush
+/// target ([`super::El::flush`]).
 const RIM: f32 = 1.5;
+/// A flush plate's rim strength: one bright line in place of the lit glass.
+const FLUSH_RIM: f32 = 0.9;
 /// Stretch and squash saturate toward these fractions of the plate's length.
 const STRETCH_MAX: f64 = 0.5;
 const SQUASH_MAX: f64 = 0.12;
@@ -235,6 +238,10 @@ pub struct Plate {
     fresh: bool,
     /// Reduce Motion as of the last frame that stepped the plate: a press reads it.
     reduced: bool,
+    /// The target takes its focus flush ([`super::El::flush`]), and how far the plate has
+    /// gone there, 0 to 1 on [`TRAVEL`]: the outset, wash and shadow give way to a rim.
+    flush: bool,
+    flat: Spring,
 }
 
 impl Plate {
@@ -314,10 +321,16 @@ impl Plate {
         self.travel(dt, live);
     }
 
-    /// At rest on `at` (left, top, right, bottom, corner), at its own size.
+    /// At rest on `at` (left, top, right, bottom, corner), at its own size and look.
     fn rest_on(&mut self, at: [f64; 5]) {
         self.edges = Some(at.map(Spring::rest));
         self.size = [Spring::rest(at[2] - at[0]), Spring::rest(at[3] - at[1])];
+        self.flat = Spring::rest(f64::from(u8::from(self.flush)));
+    }
+
+    /// Whether the next target takes its focus flush on its edge.
+    pub(crate) fn set_flush(&mut self, flush: bool) {
+        self.flush = flush;
     }
 
     /// No target this frame: the plate glides on to its last goal and fades out, riding
@@ -422,6 +435,9 @@ impl Plate {
             s.step_spec(g, TRAVEL, dt);
             s.settle(g, 0.25, 4.0);
         }
+        let flat = f64::from(u8::from(self.flush));
+        self.flat.step_spec(flat, TRAVEL, dt);
+        self.flat.settle(flat, 0.001, 0.01);
         self.fade_to = if live { 1.0 } else { 0.0 };
         self.shown = crate::anim::approach(self.shown, self.fade_to, dt, fade::STATE);
         if (self.shown - self.fade_to).abs() < 0.01 {
@@ -436,6 +452,7 @@ impl Plate {
             .iter()
             .zip(self.goal)
             .chain(self.size.iter().zip(size))
+            .chain([(&self.flat, flat)])
             .all(|(s, g)| s.pos == g && s.vel == 0.0);
         if landed {
             self.arriving = false;
@@ -491,8 +508,9 @@ impl Plate {
     }
 
     /// A lifted glass plate with a brighter rim; the rim glows as the plate squashes on
-    /// arrival. `k` scales the outset; `cheap` skips the blurred shadow. Under test, each draw
-    /// is recorded for [`cut_plates`].
+    /// arrival. On a flush target the outset, the wash and the shadow give way to one bright
+    /// rim inside the target's edge. `k` scales the outset; `cheap` skips the blurred shadow.
+    /// Under test, each draw is recorded for [`cut_plates`].
     pub(crate) fn draw(&self, canvas: &Canvas, k: f32, cheap: bool, ui: &Frame) {
         let Some((r, corner)) = self.rect().filter(|_| self.visible()) else {
             #[cfg(test)]
@@ -500,8 +518,11 @@ impl Plate {
             return;
         };
         let alpha = self.shown as f32;
-        let out = OUTSET * k;
-        let rr = RRect::new_rect_xy(r.with_outset((out, out)), corner + out, corner + out);
+        let flat = self.flat.pos.clamp(0.0, 1.0) as f32;
+        let glass = alpha * (1.0 - flat);
+        let out = OUTSET * k * (1.0 - flat) - RIM * k / 2.0 * flat;
+        let round = (corner + out).max(0.0);
+        let rr = RRect::new_rect_xy(r.with_outset((out, out)), round, round);
         #[cfg(test)]
         record(
             self.id,
@@ -511,23 +532,21 @@ impl Plate {
                 rr.rect().with_outset((RIM * k / 2.0, RIM * k / 2.0)),
             )),
         );
-        if !cheap {
-            let mut shadow = fill(Color4f::new(0.0, 0.0, 0.0, alpha * ui.shadow(0.4)));
+        if !cheap && glass > 0.0 {
+            let mut shadow = fill(Color4f::new(0.0, 0.0, 0.0, glass * ui.shadow(0.4)));
             shadow.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 12.0 * k, None));
             canvas.draw_rrect(rr.with_offset((0.0, 10.0 * k)), &shadow);
         }
-        canvas.draw_rrect(rr, &fill(ui.fg(0.12 * alpha)));
-        canvas.draw_rrect(rr, &fill(ui.accent(0.10 * alpha)));
+        canvas.draw_rrect(rr, &fill(ui.fg(0.12 * glass)));
+        canvas.draw_rrect(rr, &fill(ui.accent(0.10 * glass)));
         let squash = self.edges.as_ref().map_or(0.0, |e| {
             let rx = shape(e[0].pos, e[2].pos, self.size[0].pos, None).2;
             let ry = shape(e[1].pos, e[3].pos, self.size[1].pos, None).2;
             (1.0 - rx.min(ry)).max(0.0)
         });
         let pulse = (squash / SQUASH_MAX * 0.35).min(0.35) as f32;
-        let rim = [
-            ui.fg((0.62 + pulse) * alpha),
-            ui.fg((0.14 + pulse / 2.0) * alpha),
-        ];
+        let lit = |glass: f32| (glass + (FLUSH_RIM - glass) * flat) * alpha;
+        let rim = [ui.fg(lit(0.62 + pulse)), ui.fg(lit(0.14 + pulse / 2.0))];
         let mut p = stroke(ui.fg(1.0), RIM * k);
         p.set_shader(linear(rr.rect(), &rim, None));
         canvas.draw_rrect(rr, &p);

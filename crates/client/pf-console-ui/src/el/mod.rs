@@ -60,6 +60,8 @@ pub struct El<'a> {
     pub children: Vec<El<'a>>,
     /// A focus target; the plate behind it rounds its corners by this many px.
     pub focus: Option<f32>,
+    /// The target's focus lies flush on its edge ([`El::flush`]).
+    pub flush: bool,
     pub group: Option<Group>,
 }
 
@@ -91,6 +93,7 @@ impl<'a> El<'a> {
             kind,
             children: Vec::new(),
             focus: None,
+            flush: false,
             group: None,
         }
     }
@@ -169,6 +172,13 @@ impl<'a> El<'a> {
     /// A focus target. Needs an id; `corner` rounds the plate, px.
     pub fn focusable(mut self, corner: f32) -> El<'a> {
         self.focus = Some(corner);
+        self
+    }
+
+    /// The focus target's plate lies flush on its edge: a bright rim on the element, no wash,
+    /// no shadow and nothing outside it. For a tile in a grid tighter than a plate's outset.
+    pub fn flush(mut self) -> El<'a> {
+        self.flush = true;
         self
     }
 
