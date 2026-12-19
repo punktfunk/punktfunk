@@ -47,11 +47,10 @@ const MARK: f64 = 44.0;
 const MARK_INK: Tone = Tone::TEXT;
 /// The pad drawing's widest, dp; the room above the card's text clamps it by height.
 const ART_W: f64 = 240.0;
-/// A side's heading over its controllers on a split board, dp: its height, its name's
-/// baseline, and the line's baseline under the name.
-const HEAD_H: f64 = 56.0;
+/// A side's heading over its controllers on a split board, dp: its height, and the baseline of
+/// its one line, the side's name and whom it plays as.
+const HEAD_H: f64 = 34.0;
 const HEAD_TITLE: f64 = 14.0;
-const HEAD_LINE: f64 = 24.0;
 /// The battery share at or under which a card, the chip's tag and one notice call it low.
 pub(crate) const LOW_BATTERY: u8 = 20;
 
@@ -710,7 +709,7 @@ fn group_heads<'a>(
     heads
 }
 
-/// One side's heading in `r`: its name, and the line of whom it plays as, cut to `r`.
+/// One side's heading in `r`: its name, then on the same line whom it plays as, cut to `r`.
 fn group_head(
     canvas: &Canvas,
     ui: &Frame,
@@ -723,38 +722,50 @@ fn group_head(
     use crate::widgets::heading::{self, Kind};
     canvas.save();
     canvas.clip_rect(r, None, None);
-    let x = f64::from(r.left);
     let base = f64::from(r.top) + HEAD_TITLE * k;
-    heading::draw(canvas, ui, fonts, Kind::Band, None, title, x, base, k);
-    if let Some(p) = plays {
-        let base = base + HEAD_LINE * k;
-        match &p.profile {
-            Some(name) => {
-                let line = pf_l10n::console::console_board_plays_as(name, &p.host);
-                let face = |canvas: &Canvas, f: Rect| {
-                    let r = f64::from(f.width()) / 2.0;
-                    let (cx, cy) = (f.center_x(), f.center_y());
-                    crate::widgets::avatar::draw_face(
-                        canvas, ui, fonts, name, None, None, cx, cy, r,
-                    );
-                };
-                heading::draw(
-                    canvas,
-                    ui,
-                    fonts,
-                    Kind::Group,
-                    Some(&face),
-                    &line,
-                    x,
-                    base,
-                    k,
-                );
-            }
-            None => {
-                let line = pf_l10n::console::console_board_plays_on(&p.host);
-                heading::draw(canvas, ui, fonts, Kind::Group, None, &line, x, base, k);
-            }
+    let end = heading::draw(
+        canvas,
+        ui,
+        fonts,
+        Kind::Band,
+        None,
+        title,
+        f64::from(r.left),
+        base,
+        k,
+    );
+    let x = end + space::CONTROL_GAP * k;
+    match plays {
+        Some(Plays {
+            profile: Some(name),
+            host,
+            ..
+        }) => {
+            let line = pf_l10n::console::console_board_plays_as(name, host);
+            let face = |canvas: &Canvas, f: Rect| {
+                let r = f64::from(f.width()) / 2.0;
+                let (cx, cy) = (f.center_x(), f.center_y());
+                crate::widgets::avatar::draw_face(canvas, ui, fonts, name, None, None, cx, cy, r);
+            };
+            let span = (x, f64::from(r.right));
+            heading::draw_to(
+                canvas,
+                ui,
+                fonts,
+                Kind::Group,
+                Some(&face),
+                &line,
+                span,
+                base,
+                k,
+            );
         }
+        Some(p) => {
+            let line = pf_l10n::console::console_board_plays_on(&p.host);
+            let span = (x, f64::from(r.right));
+            heading::draw_to(canvas, ui, fonts, Kind::Group, None, &line, span, base, k);
+        }
+        None => {}
     }
     canvas.restore();
 }
