@@ -421,7 +421,8 @@ mod tests {
     }
 
     /// The chaperone is one universe, the headset's own, with both origins at the raw origin and
-    /// four walls of four corners, each 50 m from the origin.
+    /// four walls 50 m from the origin. Each wall is an upright rectangle whose corners run
+    /// bottom, top, top, bottom, so its outline does not cross itself.
     #[test]
     fn the_chaperone_is_the_headsets_universe_at_the_raw_origin() {
         let json: serde_json::Value = serde_json::from_str(&chaperone()).expect("valid JSON");
@@ -443,12 +444,19 @@ mod tests {
         assert_eq!(numbers(&u["play_area"]), [side, side]);
         let walls = u["collision_bounds"].as_array().expect("collision bounds");
         assert_eq!(walls.len(), 4);
+        let (half, height) = (f64::from(BOUNDS_M) / 2.0, f64::from(WALL_M));
         for wall in walls {
-            let corners = wall.as_array().expect("a wall");
+            let corners = wall.as_array().expect("a wall").iter().map(&numbers);
+            let corners: Vec<Vec<f64>> = corners.collect();
             assert_eq!(corners.len(), 4);
-            assert!(corners.iter().all(|c| numbers(c).len() == 3));
-            let far = |c: &serde_json::Value| numbers(c)[0].abs().max(numbers(c)[2].abs());
-            assert!(corners.iter().all(|c| far(c) == f64::from(BOUNDS_M) / 2.0));
+            assert!(corners.iter().all(|c| c.len() == 3));
+            assert!(corners.iter().all(|c| c[0].abs().max(c[2].abs()) == half));
+            let heights: Vec<f64> = corners.iter().map(|c| c[1]).collect();
+            assert_eq!(heights, [0.0, height, height, 0.0]);
+            let ground = |c: &Vec<f64>| (c[0], c[2]);
+            assert_eq!(ground(&corners[0]), ground(&corners[1]));
+            assert_eq!(ground(&corners[2]), ground(&corners[3]));
+            assert_ne!(ground(&corners[0]), ground(&corners[2]));
         }
     }
 
