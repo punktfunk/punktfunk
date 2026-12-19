@@ -671,6 +671,7 @@
 	"ring_key_group_navigation": "Navegação",
 	"ring_key_group_other": "Outras",
 	"ring_row_title": "Fileira de teclas",
+	"ring_row_show": "Mostrar a fileira de teclas",
 	"ring_row_hint": "Estes botões ficam acima do teclado na tela.",
 	"ring_row_key": "Tecla",
 	"ring_slot_clock": "{hour} horas",

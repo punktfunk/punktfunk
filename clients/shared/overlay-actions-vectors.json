@@ -1,5 +1,5 @@
 {
-  "$comment": "The overlay_actions blob, replayed by pf-client-core overlay_actions::tests, the Android OverlayActionsTest and the Apple OverlayActionsTests. Each case parses `blob` for `platform`, expects the ring's wire ids (null is an empty slot), and expects toJSON of that parse to equal `round_trip` as JSON, numbers compared as f32. `slot_ids` parse and print back unchanged on every client, offered or not, so a rewrite never drops another client's pick. The pad-type rows are the Controller type slot's step order and its words; a type outside the cycle steps to Automatic. `row` is the keyboard row a touch client shows above its on-screen keyboard: a case expects its ids in order, and a case without `row` expects none stored, which follows `default_row`. A row id is a slot id or `key:<name>`, with a name `key_vk` knows. Hand-written: a new slot id or a new parse rule adds a row here first.",
+  "$comment": "The overlay_actions blob, replayed by pf-client-core overlay_actions::tests, the Android OverlayActionsTest and the Apple OverlayActionsTests. Each case parses `blob` for `platform`, expects the ring's wire ids (null is an empty slot), and expects toJSON of that parse to equal `round_trip` as JSON, numbers compared as f32. `slot_ids` parse and print back unchanged on every client, offered or not, so a rewrite never drops another client's pick. The pad-type rows are the Controller type slot's step order and its words; a type outside the cycle steps to Automatic. `row` is the keyboard row a touch client shows above its on-screen keyboard: a case expects its ids in order, and a case without `row` expects none stored, which follows `default_row`. `row_hidden` is the player's switch over the row, stored only while the row is off. A row id is a slot id or `key:<name>`, with a name `key_vk` knows. Hand-written: a new slot id or a new parse rule adds a row here first.",
   "slot_ids": [
     "end_stream", "end_game", "disconnect_linger", "touch_mode", "keyboard", "stats", "mic", "pad",
     "send_text", "guide", "qam", "pad_mouse", "pad_type", "stream_mute", "swap_screens",
@@ -202,6 +202,33 @@
         "shortcuts": [],
         "pad": {"layout": "full", "opacity": 0.45, "scale": 1},
         "row": []
+      }
+    },
+    {
+      "name": "a hidden row keeps its buttons",
+      "platform": "touch",
+      "blob": "{\"v\":2,\"ring\":[\"mic\"],\"row\":[\"key:tab\"],\"row_hidden\":true}",
+      "ring": ["mic", null, null, null, null, null],
+      "row": ["key:tab"],
+      "round_trip": {
+        "v": 2,
+        "ring": ["mic", null, null, null, null, null],
+        "shortcuts": [],
+        "pad": {"layout": "full", "opacity": 0.45, "scale": 1},
+        "row": ["key:tab"],
+        "row_hidden": true
+      }
+    },
+    {
+      "name": "a row that is not hidden stores no flag",
+      "platform": "touch",
+      "blob": "{\"v\":2,\"ring\":[\"mic\"],\"row_hidden\":false}",
+      "ring": ["mic", null, null, null, null, null],
+      "round_trip": {
+        "v": 2,
+        "ring": ["mic", null, null, null, null, null],
+        "shortcuts": [],
+        "pad": {"layout": "full", "opacity": 0.45, "scale": 1}
       }
     }
   ],

@@ -1,7 +1,8 @@
-// The keyboard row's editor on iPhone and iPad: the row's buttons as a list in the row's order.
-// The list is the system's own: Edit moves and deletes, a swipe deletes, a tap changes what a
-// button does. It writes the `row` of the same `overlay_actions` blob the ring's editor holds, so
-// a preset that touches it owns both. visionOS has no keyboard row.
+// The keyboard row's editor on iPhone and iPad: the switch that shows the row, then, while it is
+// on, the row's buttons as a list in the row's order. The list is the system's own: Edit moves and
+// deletes, a swipe deletes, a tap changes what a button does. The editor writes the `row` and
+// `row_hidden` of the same `overlay_actions` blob the ring's editor holds, so a preset that
+// touches it owns both. visionOS has no keyboard row.
 
 #if os(iOS)
 import PunktfunkKit
@@ -29,48 +30,57 @@ struct KeyRowEditor: View {
         let glyphs = faces.contains { $0.symbol != nil }
         List {
             Section {
-                // By place, not by content: a row may hold the same button twice.
-                ForEach(Array(faces.enumerated()), id: \.offset) { i, face in
-                    Button {
-                        picking = PickButton(index: i)
-                    } label: {
-                        if glyphs {
-                            Label {
-                                Text(face.title)
-                            } icon: {
-                                Image(systemName: face.symbol ?? "keyboard")
-                                    .opacity(face.symbol == nil ? 0 : 1)
-                                    .accessibilityHidden(true)
-                            }
-                        } else {
-                            Text(face.title)
-                        }
-                    }
-                    .foregroundStyle(.primary)
-                }
-                .onMove { from, to in write { $0.move(fromOffsets: from, toOffset: to) } }
-                .onDelete { offsets in write { $0.remove(atOffsets: offsets) } }
-                Button {
-                    picking = PickButton(index: buttons.count)
-                } label: {
-                    Label(L10n.commonAdd, systemImage: "plus")
-                }
-            } footer: {
-                Text(L10n.ringRowHint)
-                    .font(.geist(13, relativeTo: .footnote))
-            }
-            Section {
-                // Back to the row nobody edited, which follows the default set.
-                Button(L10n.commonReset, role: .destructive) {
+                Toggle(L10n.ringRowShow, isOn: Binding(get: { !cfg.rowHidden }, set: { show in
                     var c = cfg
-                    c.row = nil
+                    c.rowHidden = !show
                     blob = c.toJSON()
+                }))
+            }
+            if !cfg.rowHidden {
+                Section {
+                    // By place, not by content: a row may hold the same button twice.
+                    ForEach(Array(faces.enumerated()), id: \.offset) { i, face in
+                        Button {
+                            picking = PickButton(index: i)
+                        } label: {
+                            if glyphs {
+                                Label {
+                                    Text(face.title)
+                                } icon: {
+                                    Image(systemName: face.symbol ?? "keyboard")
+                                        .opacity(face.symbol == nil ? 0 : 1)
+                                        .accessibilityHidden(true)
+                                }
+                            } else {
+                                Text(face.title)
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                    .onMove { from, to in write { $0.move(fromOffsets: from, toOffset: to) } }
+                    .onDelete { offsets in write { $0.remove(atOffsets: offsets) } }
+                    Button {
+                        picking = PickButton(index: buttons.count)
+                    } label: {
+                        Label(L10n.commonAdd, systemImage: "plus")
+                    }
+                } footer: {
+                    Text(L10n.ringRowHint)
+                        .font(.geist(13, relativeTo: .footnote))
                 }
-                .disabled(cfg.row == nil)
+                Section {
+                    // Back to the row nobody edited, which follows the default set.
+                    Button(L10n.commonReset, role: .destructive) {
+                        var c = cfg
+                        c.row = nil
+                        blob = c.toJSON()
+                    }
+                    .disabled(cfg.row == nil)
+                }
             }
         }
         .navigationTitle(L10n.ringRowTitle)
-        .toolbar { EditButton() }
+        .toolbar { if !cfg.rowHidden { EditButton() } }
         .sheet(item: $picking) { p in
             RowButtonPicker(groups: slotGroups(for: cfg).filter { $0.id != "empty" },
                             current: p.index < buttons.count ? buttons[p.index].id : nil) { id in
