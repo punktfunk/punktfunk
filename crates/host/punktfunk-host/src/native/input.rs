@@ -2905,6 +2905,34 @@ mod tests {
         assert!(pads.slots.slot_of(1).is_some(), "a device lost its grace");
     }
 
+    /// Every client numbers its first pad 0. With another session on the host, wire pad 0 plays
+    /// a higher OS slot, and its device gets that slot's index and a slot-space mask.
+    #[test]
+    fn a_frame_reaches_its_device_in_slot_space() {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        use punktfunk_core::input::{GamepadEvent, GamepadFrame};
+        static POOL: PadSlotPool = PadSlotPool::new();
+        let mut other_session = PadSlotMap::with_pool(&POOL);
+        let taken = other_session.claim_for(0).expect("a free OS slot");
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        pads.slots = PadSlotMap::with_pool(&POOL);
+        let frame = GamepadEvent::State(GamepadFrame {
+            index: 0,
+            active_mask: 0b1,
+            ..Default::default()
+        });
+        let (slot, _, ev) = pads.place(0, true, &frame).expect("a free OS slot");
+        assert_ne!(slot, taken, "two sessions share an OS slot");
+        let GamepadEvent::State(f) = ev else {
+            panic!("a frame came out as {ev:?}");
+        };
+        assert_eq!(
+            (f.index, f.active_mask),
+            (i16::from(slot), 1 << slot),
+            "the device got the wire index"
+        );
+    }
+
     /// Incremental events fold in, a newer snapshot replaces the pad, and a removal
     /// shares the snapshot seq gate so a reordered packet can't roll state back.
     #[test]
