@@ -1,21 +1,30 @@
-//! The head pose SteamVR gets: the pose plane's newest head, in OpenVR's terms.
+//! The poses SteamVR gets: the head and the controllers of the pose plane's newest sample, in
+//! OpenVR's terms.
 //!
 //! The plane and `DriverPose_t` share the tracking space and the units. Two things differ:
 //! `DriverPose_t` wants the pose's time as `poseTimeOffset`, seconds from the `PoseUpdated` call
 //! to the instant the pose describes: negative for a pose in the past, positive for one the client
 //! predicted ahead, so SteamVR does not predict again over it. It also wants angular velocity
 //! about the device's own axes. The plane carries it about the tracking axes, so it turns by the
-//! inverse orientation. The header says only "axis-angle"; ALVR turns its controllers' velocity
-//! the same way before SteamVR gets it (`offset_controller_motion`). Controllers and eyes stay
-//! unread.
+//! inverse orientation. Valve's driver docs name the driver's world space for it, but both
+//! Monado's SteamVR driver (`ovrd_driver.cpp`) and ALVR (`offset_controller_motion`) turn it so.
+//!
+//! A controller differs in one thing more. The plane holds its OpenXR grip pose, the palm, and
+//! SteamVR wants the raw pose its render model and its tip are measured from ([`raw_of`]).
 
 use crate::ffi::PfPose;
-use pf_vr_proto::pose::{present, tracking, PoseSample};
+use pf_vr_proto::pose::{present, tracking, BodyPose, PoseSample};
 
 /// A pose older than this is tracking lost, not a head held still.
 pub const STALE_NS: u64 = 500_000_000;
 /// The furthest ahead a pose may claim to be: the host's own bound on a client's prediction.
 pub const LEAD_NS: i64 = 100_000_000;
+
+/// Where the OpenXR grip pose lies in the raw pose of SteamVR's Quest 2 controller: metres, x for
+/// the left hand and mirrored for the right, then a turn about x in degrees. Both numbers are
+/// component `openxr_grip` of render models `oculus_quest2_controller_{left,right}`. Monado's
+/// PlayStation VR2 Sense driver uses the same ones for the Sense (`T_steamvrroot_xrgrip`).
+const GRIP_IN_RAW: ([f64; 3], f64) = ([0.007, -0.001_829_41, 0.101_948_2], 20.6);
 
 /// OpenVR's `ETrackingResult`.
 mod result {
@@ -25,7 +34,7 @@ mod result {
     pub const FALLBACK_ROTATION_ONLY: i32 = 300;
 }
 
-/// No headset: outside a session.
+/// No device: outside a session, or a controller the client does not track.
 pub fn disconnected() -> PfPose {
     PfPose {
         rotation: [1.0, 0.0, 0.0, 0.0],
@@ -34,44 +43,88 @@ pub fn disconnected() -> PfPose {
     }
 }
 
-/// The headset during a session, from the plane's newest sample at `now_ns`.
-pub fn head(sample: Option<&PoseSample>, now_ns: u64) -> PfPose {
-    let lost = PfPose {
+/// A connected device with no pose to trust.
+fn lost() -> PfPose {
+    PfPose {
         connected: 1,
         result: result::RUNNING_OUT_OF_RANGE,
         ..disconnected()
-    };
-    let Some(s) = sample.filter(|s| s.present & present::HEAD != 0) else {
-        return lost;
-    };
-    let h = &s.head;
+    }
+}
+
+/// The headset during a session, from the plane's newest sample at `now_ns`.
+pub fn head(sample: Option<&PoseSample>, now_ns: u64) -> PfPose {
+    sample
+        .filter(|s| s.present & present::HEAD != 0)
+        .map_or_else(lost, |s| body(&s.head, s.sample_ns, now_ns))
+}
+
+/// A connected controller of the hand `left` names, its grip pose `grip` sampled at `sample_ns`.
+pub fn controller(grip: &BodyPose, left: bool, sample_ns: u64, now_ns: u64) -> PfPose {
+    let grip = body(grip, sample_ns, now_ns);
+    if grip.valid == 0 {
+        return grip;
+    }
+    raw_of(&grip, left)
+}
+
+/// Whether a sample stamped `sample_ns` is too old to act on, or was never stamped.
+pub fn stale(sample_ns: u64, now_ns: u64) -> bool {
+    sample_ns == 0 || now_ns.saturating_sub(sample_ns) > STALE_NS
+}
+
+/// A connected device's pose as the plane holds it: lost when it is stale, broken or untracked.
+/// With the orientation alone tracked the pose stays valid and carries its own result.
+fn body(b: &BodyPose, sample_ns: u64, now_ns: u64) -> PfPose {
     // Signed, and wide enough for any two stamps: a client's prediction puts `sample_ns` ahead.
-    let ahead = (i128::from(s.sample_ns) - i128::from(now_ns)).min(i128::from(LEAD_NS));
-    let result = match h.tracking {
+    let ahead = (i128::from(sample_ns) - i128::from(now_ns)).min(i128::from(LEAD_NS));
+    let result = match b.tracking {
         tracking::TRACKED => result::RUNNING_OK,
         tracking::ROTATION_ONLY => result::FALLBACK_ROTATION_ONLY,
         tracking::OUT_OF_RANGE => result::RUNNING_OUT_OF_RANGE,
-        _ => return lost,
+        _ => return lost(),
     };
-    let q = h.orientation.map(f64::from);
+    let q = b.orientation.map(f64::from);
     let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let finite = [&h.position[..], &h.linear_velocity, &h.angular_velocity]
+    let finite = [&b.position[..], &b.linear_velocity, &b.angular_velocity]
         .concat()
         .iter()
         .all(|v| v.is_finite());
-    if s.sample_ns == 0 || -ahead > i128::from(STALE_NS) || !(0.5..2.0).contains(&norm) || !finite {
-        return lost;
+    if stale(sample_ns, now_ns) || !(0.5..2.0).contains(&norm) || !finite {
+        return lost();
     }
     let q = q.map(|v| v / norm);
     PfPose {
-        position: h.position.map(f64::from),
-        velocity: h.linear_velocity.map(f64::from),
+        position: b.position.map(f64::from),
+        velocity: b.linear_velocity.map(f64::from),
         rotation: q,
-        angular_velocity: to_local(q, h.angular_velocity.map(f64::from)),
+        angular_velocity: to_local(q, b.angular_velocity.map(f64::from)),
         time_offset: ahead as f64 / 1e9,
         result,
         valid: 1,
         connected: 1,
+    }
+}
+
+/// The raw pose of the controller whose grip pose is `grip`, by [`GRIP_IN_RAW`]. The raw origin
+/// lies about 10 cm ahead of the palm, so a turning wrist moves it: its velocity gains the
+/// turn's share.
+fn raw_of(grip: &PfPose, left: bool) -> PfPose {
+    let ([x, y, z], degrees) = GRIP_IN_RAW;
+    let (sin, cos) = (degrees.to_radians() / 2.0).sin_cos();
+    // The grip's axes in the raw pose's, and back.
+    let (turn, back) = ([cos, sin, 0.0, 0.0], [cos, -sin, 0.0, 0.0]);
+    let origin = [if left { x } else { -x }, y, z];
+    // The raw origin as the grip pose sees it.
+    let arm = rotate(back, origin.map(|v| -v));
+    let add = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|i| a[i] + b[i]);
+    let swing = cross(grip.angular_velocity, arm);
+    PfPose {
+        position: add(grip.position, rotate(grip.rotation, arm)),
+        velocity: add(grip.velocity, rotate(grip.rotation, swing)),
+        rotation: mul(grip.rotation, back),
+        angular_velocity: rotate(turn, grip.angular_velocity),
+        ..*grip
     }
 }
 
@@ -84,17 +137,27 @@ pub fn to_local(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
 /// `v` turned by unit quaternion `q`.
 fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
     let (w, u) = (q[0], [q[1], q[2], q[3]]);
-    let cross = |a: [f64; 3], b: [f64; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
     // v + 2w(u × v) + 2u × (u × v)
     let t = cross(u, v).map(|c| 2.0 * c);
     let ut = cross(u, t);
     [0, 1, 2].map(|i| v[i] + w * t[i] + ut[i])
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The turn `b`, then `a`.
+fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    let (u, v) = ([a[1], a[2], a[3]], [b[1], b[2], b[3]]);
+    let c = cross(u, v);
+    let w = a[0] * b[0] - u[0] * v[0] - u[1] * v[1] - u[2] * v[2];
+    let [x, y, z] = [0, 1, 2].map(|i| a[0] * v[i] + b[0] * u[i] + c[i]);
+    [w, x, y, z]
 }
 
 #[cfg(test)]
@@ -194,6 +257,10 @@ mod tests {
             Some(&sample(now - STALE_NS, tracking::TRACKED)),
             now
         )));
+        assert!(
+            lost(head(Some(&sample(0, tracking::TRACKED)), 1)),
+            "never stamped"
+        );
         let mut no_head = sample(now, tracking::TRACKED);
         no_head.present = present::LEFT;
         assert!(lost(head(Some(&no_head), now)));
@@ -211,5 +278,148 @@ mod tests {
             assert!(lost(head(Some(&s), now)));
         }
         assert_eq!(disconnected().connected, 0);
+    }
+
+    /// The turn by `degrees` about x, as a render model's `rotate_xyz` writes it.
+    fn about_x(degrees: f64) -> [f64; 4] {
+        let (sin, cos) = (degrees.to_radians() / 2.0).sin_cos();
+        [cos, sin, 0.0, 0.0]
+    }
+
+    /// Where a point in the frame at `origin` and `turn`, itself measured from `p`, lies in the
+    /// tracking space.
+    fn out(p: &PfPose, origin: [f64; 3], turn: [f64; 4], point: [f64; 3]) -> [f64; 3] {
+        let in_raw = rotate(turn, point);
+        let turned = rotate(p.rotation, [0, 1, 2].map(|i| origin[i] + in_raw[i]));
+        [0, 1, 2].map(|i| p.position[i] + turned[i])
+    }
+
+    fn grip(position: [f64; 3], orientation: [f64; 4], tracking: u32) -> BodyPose {
+        BodyPose {
+            position: position.map(|v| v as f32),
+            orientation: orientation.map(|v| v as f32),
+            tracking,
+            ..BodyPose::default()
+        }
+    }
+
+    const NOW: u64 = 2_000_000_000;
+
+    /// SteamVR measures the palm, the ray and the model from the raw pose. A Sense points 60°
+    /// below its grip's −z, so one that points level has that axis 60° up: SteamVR's ray then
+    /// starts near the hand and runs level, straight ahead. The ray is component `openxr_aim` of
+    /// the same models.
+    #[test]
+    fn what_lies_ahead_of_the_controller_lies_ahead_in_steamvr() {
+        let palm = [0.3, 1.1, -0.4];
+        for (left, side) in [(true, 1.0), (false, -1.0)] {
+            let body = grip(palm, about_x(60.0), tracking::TRACKED);
+            let p = controller(&body, left, NOW, NOW);
+            assert_eq!((p.valid, p.connected, p.result), (1, 1, result::RUNNING_OK));
+            let (aim, level) = ([side * 0.007, -0.038_947_66, 0.009_496_94], about_x(-39.4));
+            let from = out(&p, aim, level, [0.0; 3]);
+            let to = out(&p, aim, level, [0.0, 0.0, -1.0]);
+            assert!(close([0, 1, 2].map(|i| to[i] - from[i]), [0.0, 0.0, -1.0]));
+            let reach = [0, 1, 2].map(|i| from[i] - palm[i]);
+            assert!(reach[0].abs() < 1e-6, "the ray starts above the palm");
+            assert!((-0.12..-0.05).contains(&reach[2]), "ahead: {reach:?}");
+            assert!(reach[1].abs() < 0.12, "{reach:?}");
+        }
+    }
+
+    /// SteamVR's own step from raw to grip, with the render model's numbers, gives back the pose
+    /// the client sent, in any orientation and for either hand.
+    #[test]
+    fn steamvr_finds_the_grip_where_the_client_had_it() {
+        let palm = [-0.2, 0.9, 0.7];
+        let third = std::f64::consts::FRAC_1_SQRT_2 * 0.5;
+        for turned in [
+            [1.0, 0.0, 0.0, 0.0],
+            [
+                std::f64::consts::FRAC_1_SQRT_2,
+                0.0,
+                0.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+            ],
+            [0.5, third, 0.5, -(0.5 - third * third).sqrt()],
+        ] {
+            for (left, x) in [(true, 0.007), (false, -0.007)] {
+                let body = grip(palm, turned, tracking::TRACKED);
+                let p = controller(&body, left, NOW, NOW);
+                let (origin, turn) = ([x, -0.001_829_41, 0.101_948_2], about_x(20.6));
+                assert!(close(out(&p, origin, turn, [0.0; 3]), palm));
+                for axis in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+                    let want = rotate(turned, axis);
+                    let got = out(&p, origin, turn, axis);
+                    assert!(close([0, 1, 2].map(|i| got[i] - palm[i]), want));
+                }
+            }
+        }
+    }
+
+    /// The velocities are those of the raw pose: what it does in a millisecond of a turning,
+    /// moving palm, measured between two poses.
+    #[test]
+    fn a_turning_wrist_moves_the_raw_pose() {
+        let (dt, rate) = (1e-3, 4.0);
+        let start = about_x(35.0);
+        let pose = |t: f64| {
+            // A turn about the tracking space's +y at `rate`, while the palm moves along +x.
+            let half = rate * t / 2.0;
+            PfPose {
+                position: [0.1 + 0.5 * t, 1.0, -0.3],
+                velocity: [0.5, 0.0, 0.0],
+                rotation: mul([half.cos(), 0.0, half.sin(), 0.0], start),
+                angular_velocity: to_local(start, [0.0, rate, 0.0]),
+                valid: 1,
+                ..PfPose::default()
+            }
+        };
+        let (before, at, after) = (pose(-dt), pose(0.0), pose(dt));
+        for left in [true, false] {
+            let [a, b, c] = [before, at, after].map(|p| raw_of(&p, left));
+            let moved = [0, 1, 2].map(|i| (c.position[i] - a.position[i]) / (2.0 * dt));
+            let off = [0, 1, 2].map(|i| (b.velocity[i] - moved[i]).abs());
+            assert!(off.iter().all(|v| *v < 1e-4), "{:?} {moved:?}", b.velocity);
+            assert!((b.velocity[0] - 0.5).abs() > 0.1, "the turn's share shows");
+            // About the raw pose's own axes: turned back out, it is the turn itself.
+            assert!(close(
+                rotate(b.rotation, b.angular_velocity),
+                [0.0, rate, 0.0]
+            ));
+        }
+    }
+
+    /// The client gives a turn about the tracking axes, SteamVR wants it about the raw pose's own.
+    /// Tilted up by 35°, the grip carries a raw pose tilted by 35° − 20.6°: a turn about the
+    /// tracking space's upright is mostly about the raw pose's +y, and a little about its −z.
+    #[test]
+    fn a_tilted_controller_turns_about_its_own_axes() {
+        let mut body = grip([0.0; 3], about_x(35.0), tracking::TRACKED);
+        body.angular_velocity = [0.0, 2.0, 0.0];
+        let (sin, cos) = 14.4_f64.to_radians().sin_cos();
+        let p = controller(&body, true, NOW, NOW);
+        assert!(close(p.angular_velocity, [0.0, 2.0 * cos, -2.0 * sin]));
+        // A turn about the axis the tilt is about is the same in every one of these frames.
+        body.angular_velocity = [3.0, 0.0, 0.0];
+        let p = controller(&body, true, NOW, NOW);
+        assert!(close(p.angular_velocity, [3.0, 0.0, 0.0]));
+    }
+
+    /// A controller the cameras cannot see keeps its orientation, marked as such; one that is
+    /// lost, stale or broken has no pose and stays connected.
+    #[test]
+    fn a_rotation_only_controller_says_so() {
+        let palm = [0.3, 1.1, -0.4];
+        let body = grip(palm, about_x(0.0), tracking::ROTATION_ONLY);
+        let p = controller(&body, true, NOW, NOW);
+        assert_eq!(p.result, result::FALLBACK_ROTATION_ONLY);
+        assert_eq!((p.valid, p.connected), (1, 1));
+        let late = controller(&body, true, NOW - STALE_NS - 1, NOW);
+        let unseen = grip(palm, about_x(0.0), tracking::LOST);
+        for gone in [late, controller(&unseen, true, NOW, NOW)] {
+            assert_eq!((gone.valid, gone.connected), (0, 1));
+            assert_eq!(gone.position, [0.0; 3]);
+        }
     }
 }

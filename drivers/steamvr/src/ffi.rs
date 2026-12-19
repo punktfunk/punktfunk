@@ -8,7 +8,7 @@ use crate::driver;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-/// One head pose, as the shim turns it into a `DriverPose_t`.
+/// One device's pose, as the shim turns it into a `DriverPose_t`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PfPose {
@@ -34,6 +34,20 @@ pub struct PfDisplay {
     pub eye_height: u32,
     /// Per eye: left, right, top, bottom tangents.
     pub projection: [[f32; 4]; 2],
+}
+
+/// What an input component holds, as `pf_shim_component` numbers the kinds.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Component {
+    /// On or off.
+    Button = 0,
+    /// From 0 to 1.
+    Scalar = 1,
+    /// One axis of a stick, from −1 to 1.
+    Stick = 2,
+    /// A vibration motor: SteamVR drives it.
+    Haptic = 3,
 }
 
 /// OpenVR's `SwapTextureSetDesc_t`. `format` is a `VkFormat` on Linux.
@@ -79,13 +93,18 @@ unsafe extern "C" {
     fn pf_shim_factory(name: *const c_char, code: *mut c_int, calls: *const Calls) -> *mut c_void;
     fn pf_shim_log(line: *const c_char);
     fn pf_shim_add_hmd(serial: *const c_char) -> bool;
+    fn pf_shim_add_controller(hand: u32, serial: *const c_char) -> bool;
     fn pf_shim_pose(id: u32, pose: *const PfPose);
     fn pf_shim_display(id: u32, display: *const PfDisplay);
     pub safe fn pf_shim_prop_f32(container: u64, prop: u32, value: f32);
     pub safe fn pf_shim_prop_bool(container: u64, prop: u32, value: bool);
+    pub safe fn pf_shim_prop_i32(container: u64, prop: u32, value: i32);
     pub safe fn pf_shim_prop_u64(container: u64, prop: u32, value: u64);
     fn pf_shim_prop_str(container: u64, prop: u32, value: *const c_char);
     pub safe fn pf_shim_worn(container: u64);
+    fn pf_shim_component(container: u64, path: *const c_char, kind: u32) -> u64;
+    safe fn pf_shim_button(component: u64, on: bool);
+    safe fn pf_shim_scalar(component: u64, value: f32);
     pub safe fn pf_shim_vsync();
     pub safe fn pf_shim_quit(id: u32);
     fn pf_shim_device(id: u32, serial: *mut c_char, len: u32) -> i32;
@@ -122,9 +141,12 @@ pub struct Calls {
     present: extern "C" fn(),
     post_present: extern "C" fn(),
     wrong_adapter: extern "C" fn(u32),
+    activate_controller: extern "C" fn(u32, u32, u64),
+    deactivate_controller: extern "C" fn(u32),
+    haptic: extern "C" fn(u64, f32, f32, f32),
 }
 
-const _: () = assert!(size_of::<Calls>() == 15 * size_of::<usize>());
+const _: () = assert!(size_of::<Calls>() == 18 * size_of::<usize>());
 
 static CALLS: Calls = Calls {
     init: pf_init,
@@ -142,6 +164,9 @@ static CALLS: Calls = Calls {
     present: pf_present,
     post_present: pf_post_present,
     wrong_adapter: pf_wrong_adapter,
+    activate_controller: pf_activate_controller,
+    deactivate_controller: pf_deactivate_controller,
+    haptic: pf_haptic,
 };
 
 /// A new shared image from vrserver, with the one reference its creation holds.
@@ -164,6 +189,29 @@ pub fn add_hmd(serial: &str) -> bool {
     let serial = CString::new(serial).unwrap_or_default();
     // SAFETY: `serial` is a NUL-terminated string that lives across the call.
     unsafe { pf_shim_add_hmd(serial.as_ptr()) }
+}
+
+/// Adds the controller of `hand`, 0 left and 1 right.
+pub fn add_controller(hand: usize, serial: &str) -> bool {
+    let serial = CString::new(serial).unwrap_or_default();
+    // SAFETY: `serial` is a NUL-terminated string that lives across the call.
+    unsafe { pf_shim_add_controller(hand as u32, serial.as_ptr()) }
+}
+
+/// A new input or output component at `path`: its handle, 0 when vrserver refused it.
+pub fn component(container: u64, path: &str, kind: Component) -> u64 {
+    let path = CString::new(path).unwrap_or_default();
+    // SAFETY: `path` is a NUL-terminated string that lives across the call.
+    unsafe { pf_shim_component(container, path.as_ptr(), kind as u32) }
+}
+
+/// The value of input `component`; a button is down at anything but 0.
+pub fn input_updated(component: u64, kind: Component, value: f32) {
+    match kind {
+        Component::Button => pf_shim_button(component, value != 0.0),
+        Component::Scalar | Component::Stick => pf_shim_scalar(component, value),
+        Component::Haptic => {}
+    }
 }
 
 pub fn pose_updated(id: u32, pose: &PfPose) {
@@ -304,4 +352,225 @@ extern "C" fn pf_post_present() {
 /// GPU than the one the headset names.
 extern "C" fn pf_wrong_adapter(pid: u32) {
     guard((), || driver::wrong_adapter(pid));
+}
+
+/// vrserver activates or drops the controller of `hand`.
+extern "C" fn pf_activate_controller(hand: u32, id: u32, container: u64) {
+    guard((), || {
+        driver::activate_controller(hand as usize, id, container)
+    });
+}
+
+extern "C" fn pf_deactivate_controller(hand: u32) {
+    guard((), || driver::deactivate_controller(hand as usize));
+}
+
+/// vrserver's `VREvent_Input_HapticVibration`, which `RunFrame` polls.
+extern "C" fn pf_haptic(component: u64, seconds: f32, hertz: f32, amplitude: f32) {
+    guard((), || driver::haptic(component, seconds, hertz, amplitude));
+}
+
+/// A vrserver of plain function tables, so a test runs the shim's own C++.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::tests::both;
+    use crate::controller::{kind, Hands, SERIALS};
+    use crate::driver::prop;
+    use std::collections::BTreeMap;
+    use std::sync::{LazyLock, Mutex, MutexGuard};
+
+    /// What the driver told vrserver.
+    struct Seen {
+        refuses: bool,
+        /// Each add's serial number and class, refused ones too.
+        offers: Vec<(String, i32)>,
+        /// The properties by container and number.
+        props: BTreeMap<(u64, u32), Vec<u8>>,
+    }
+
+    static SEEN: Mutex<Seen> = Mutex::new(Seen {
+        refuses: true,
+        offers: Vec::new(),
+        props: BTreeMap::new(),
+    });
+
+    /// No panic, since vrserver's functions call it: one that unwinds out of them ends the process.
+    fn seen() -> MutexGuard<'static, Seen> {
+        SEEN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    static HANDS: LazyLock<Hands> = LazyLock::new(|| Hands::new(kind(None)));
+    /// The interfaces the fake has: the host, the properties, and one that does nothing.
+    static FAKES: LazyLock<[usize; 3]> = LazyLock::new(|| {
+        [
+            object(&[(0, device_added as *const c_void)]),
+            object(&[
+                (1, write_props as *const c_void),
+                (3, container_of as *const c_void),
+            ]),
+            object(&[]),
+        ]
+    });
+
+    /// A C++ object whose virtual functions are `methods`, by their place in the class; any other
+    /// one returns 0. It lives for the rest of the program.
+    fn object(methods: &[(usize, *const c_void)]) -> usize {
+        let mut table = [nothing as *const c_void; 16];
+        for (place, method) in methods {
+            table[*place] = *method;
+        }
+        let table: &'static _ = Box::leak(Box::new(table));
+        std::ptr::from_ref(Box::leak(Box::new(table.as_ptr()))) as usize
+    }
+
+    extern "C" fn nothing() -> u64 {
+        0
+    }
+
+    /// # Safety
+    /// `name` is a NUL-terminated string.
+    unsafe extern "C" fn interface(_: usize, name: *const c_char, _: *mut c_int) -> usize {
+        // SAFETY: the caller's contract.
+        let name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
+        let [host, props, other] = *FAKES;
+        match &*name {
+            "IVRServerDriverHost_006" => host,
+            "IVRProperties_001" => props,
+            _ => other,
+        }
+    }
+
+    /// `TrackedDeviceAdded`. It activates the device before it returns, as vrserver may.
+    ///
+    /// # Safety
+    /// `serial` is a NUL-terminated string and `device` an `ITrackedDeviceServerDriver`.
+    unsafe extern "C" fn device_added(
+        _: usize,
+        serial: *const c_char,
+        class: i32,
+        device: *const *const unsafe extern "C" fn(*const c_void, u32) -> i32,
+    ) -> bool {
+        let id = {
+            let mut seen = seen();
+            // SAFETY: the caller's contract.
+            let serial = unsafe { CStr::from_ptr(serial) }.to_string_lossy();
+            seen.offers.push((serial.into_owned(), class));
+            if seen.refuses {
+                return false;
+            }
+            seen.offers.len() as u32
+        };
+        // SAFETY: the caller's contract; `Activate` is the class's first virtual function.
+        unsafe { (**device)(device.cast(), id) == 0 }
+    }
+
+    extern "C" fn container_of(_: usize, id: u32) -> u64 {
+        1000 + u64::from(id)
+    }
+
+    /// OpenVR's `PropertyWrite_t`.
+    #[repr(C)]
+    struct Write {
+        prop: u32,
+        kind: i32,
+        set_error: i32,
+        value: *const u8,
+        len: u32,
+        tag: u32,
+        error: i32,
+    }
+
+    /// # Safety
+    /// `writes` points to `count` whole records, and each value has the length its record names.
+    unsafe extern "C" fn write_props(_: usize, c: u64, writes: *const Write, count: u32) -> i32 {
+        // SAFETY: the caller's contract.
+        for w in unsafe { std::slice::from_raw_parts(writes, count as usize) } {
+            // SAFETY: the caller's contract.
+            let value = unsafe { std::slice::from_raw_parts(w.value, w.len as usize) };
+            seen().props.insert((c, w.prop), value.to_vec());
+        }
+        0
+    }
+
+    extern "C" fn activated(hand: u32, id: u32, container: u64) {
+        HANDS.activate(hand as usize, id, container);
+    }
+
+    extern "C" fn init() -> bool {
+        true
+    }
+
+    /// Through the shim, each hand's device is its own: the serial number it is added under leads
+    /// to that hand's model, role and charge. A refused add is tried again after a while, and an
+    /// added device never.
+    #[test]
+    fn vrserver_gets_each_hand_as_itself() {
+        let calls: &'static Calls = Box::leak(Box::new(Calls {
+            init,
+            activate_controller: activated,
+            ..CALLS
+        }));
+        let name = c"IServerTrackedDeviceProvider_004".as_ptr();
+        let context = object(&[(0, interface as *const c_void)]);
+        // SAFETY: the name is a string, a null code is allowed, and the table lives on.
+        let provider = unsafe { pf_shim_factory(name, std::ptr::null_mut(), calls) }
+            .cast::<*const extern "C" fn(*const c_void, usize) -> i32>();
+        assert!(!provider.is_null());
+        // SAFETY: the provider's first virtual function is `Init`, which takes the context.
+        assert_eq!(unsafe { (**provider)(provider.cast(), context) }, 0);
+
+        let follow = |now_ns: u64| {
+            let mut s = both(now_ns);
+            (s.left.battery, s.right.battery, s.right.charging) = (80, 55, 1);
+            HANDS.follow(Some(s), true, now_ns);
+            seen().offers.len()
+        };
+        let second = 1_000_000_000;
+        assert_eq!(follow(second), 2);
+        assert_eq!(follow(second + 10_000_000), 2, "refused a frame ago");
+        seen().refuses = false;
+        assert_eq!(follow(60 * second), 4);
+        assert_eq!(follow(120 * second), 4, "added");
+
+        let seen = seen();
+        for (hand, (model, render_model, role, level, charging)) in [
+            (
+                "Oculus Quest2 (Left Controller)",
+                "oculus_quest2_controller_left",
+                1,
+                0.8,
+                0,
+            ),
+            (
+                "Oculus Quest2 (Right Controller)",
+                "oculus_quest2_controller_right",
+                2,
+                0.55,
+                1,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let offer = (SERIALS[hand].to_string(), 2);
+            let id = 1 + seen
+                .offers
+                .iter()
+                .rposition(|o| *o == offer)
+                .expect("added");
+            let value = |prop| seen.props[&(1000 + id as u64, prop)].as_slice();
+            let text = |prop| CStr::from_bytes_with_nul(value(prop)).unwrap().to_str();
+            assert_eq!(text(prop::SERIAL_NUMBER), Ok(SERIALS[hand]));
+            assert_eq!(text(prop::MODEL_NUMBER), Ok(model));
+            assert_eq!(text(prop::RENDER_MODEL_NAME), Ok(render_model));
+            assert_eq!(text(prop::CONTROLLER_TYPE), Ok("oculus_touch"));
+            assert_eq!(value(prop::CONTROLLER_ROLE_HINT), i32::to_ne_bytes(role));
+            assert_eq!(
+                value(prop::DEVICE_BATTERY_PERCENTAGE),
+                f32::to_ne_bytes(level)
+            );
+            assert_eq!(value(prop::DEVICE_IS_CHARGING), [charging]);
+        }
+    }
 }

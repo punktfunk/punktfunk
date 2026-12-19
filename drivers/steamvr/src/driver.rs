@@ -3,19 +3,22 @@
 //! The headset exists only while the host runs a session. OpenVR cannot take a device back once
 //! added, so the driver adds the headset at the first session it sees, and between sessions
 //! reports it disconnected, with no valid pose. Before the first session it adds nothing, and a
-//! headset another driver adds keeps SteamVR to itself.
+//! headset another driver adds keeps SteamVR to itself. The controllers follow their own rule,
+//! in [`controller`].
 //!
 //! The driver looks for such a headset once a second in `RunFrame`, which vrserver first calls
 //! once every driver's `Init` has added its devices, and the link thread tells the host. The
 //! host's quit is raised from `RunFrame` too: only vrserver's own calls into the driver call
 //! back into vrserver.
 
+use crate::controller::{self, Hands};
 use crate::ffi::{self, PfDisplay, PfPose};
 use crate::gpu::Gpu;
 use crate::link::{self, Shared};
 use crate::pose;
 use crate::present::{FrameEvents, Frames};
 use pf_vr_proto::msg::SessionStart;
+use pf_vr_proto::pose::PoseSample;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -41,12 +44,18 @@ const MAX_DEVICES: u32 = 64;
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// OpenVR's `ETrackedDeviceProperty` values the driver sets.
-mod prop {
+pub mod prop {
     pub const TRACKING_SYSTEM_NAME: u32 = 1000;
     pub const MODEL_NUMBER: u32 = 1001;
     pub const SERIAL_NUMBER: u32 = 1002;
     pub const RENDER_MODEL_NAME: u32 = 1003;
     pub const MANUFACTURER_NAME: u32 = 1005;
+    pub const DEVICE_IS_CHARGING: u32 = 1011;
+    /// 0 to 1.
+    pub const DEVICE_BATTERY_PERCENTAGE: u32 = 1012;
+    pub const DEVICE_PROVIDES_BATTERY_STATUS: u32 = 1026;
+    pub const REGISTERED_DEVICE_TYPE: u32 = 1036;
+    pub const INPUT_PROFILE_PATH: u32 = 1037;
     pub const SECONDS_FROM_VSYNC_TO_PHOTONS: u32 = 2001;
     pub const DISPLAY_FREQUENCY: u32 = 2002;
     pub const USER_IPD_METERS: u32 = 2003;
@@ -56,7 +65,12 @@ mod prop {
     pub const DRIVER_DIRECT_MODE_SENDS_VSYNC_EVENTS: u32 = 2043;
     pub const GRAPHICS_ADAPTER_LUID: u32 = 2045;
     pub const DRIVER_PROVIDED_CHAPERONE_JSON: u32 = 2095;
+    pub const SUPPORTED_BUTTONS: u32 = 3001;
+    /// Axis 0's type; those of axes 1 to 4 follow it.
+    pub const AXIS0_TYPE: u32 = 3002;
+    pub const CONTROLLER_ROLE_HINT: u32 = 3007;
     pub const HAS_DISPLAY_COMPONENT: u32 = 6002;
+    pub const CONTROLLER_TYPE: u32 = 7000;
 }
 
 const SERIAL: &str = "punktfunk-headset";
@@ -79,6 +93,7 @@ struct Driver {
     device: Mutex<Device>,
     /// The headset's device index, or [`NO_DEVICE`] before `Activate`.
     id: AtomicU32,
+    hands: Hands,
 }
 
 #[derive(Default)]
@@ -184,6 +199,20 @@ impl Driver {
             _ => pose::disconnected(),
         }
     }
+
+    /// Hands SteamVR the controllers of the newest sample; outside a session there are none.
+    fn follow_hands(&self) {
+        let read = {
+            let state = self.shared.state();
+            match (&state.session, &state.poses) {
+                (Some(_), Some(poses)) => poses.read(),
+                _ => Some(PoseSample::default()),
+            }
+        };
+        let headset = self.id.load(Ordering::Relaxed) != NO_DEVICE;
+        let now = pf_vr_proto::monotonic_ns();
+        self.hands.follow(read, headset, now);
+    }
 }
 
 pub fn init() -> bool {
@@ -232,6 +261,9 @@ pub fn init() -> bool {
         frames,
         device: Mutex::default(),
         id: AtomicU32::new(NO_DEVICE),
+        hands: Hands::new(controller::kind(
+            std::env::var("PUNKTFUNK_VR_CONTROLLER").ok().as_deref(),
+        )),
     });
     *DRIVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(d.clone());
     d.follow();
@@ -281,6 +313,7 @@ pub fn run_frame() {
     if id != NO_DEVICE {
         ffi::pose_updated(id, &d.pose());
     }
+    d.follow_hands();
 }
 
 /// Sets the headset's properties when SteamVR activates it: its names, its universe and that
@@ -334,6 +367,28 @@ pub fn deactivate() {
     if let Some(d) = driver() {
         d.id.store(NO_DEVICE, Ordering::Relaxed);
         d.device().container = None;
+    }
+}
+
+pub fn activate_controller(hand: usize, id: u32, container: u64) {
+    if let Some(d) = driver() {
+        d.hands.activate(hand, id, container);
+    }
+}
+
+pub fn deactivate_controller(hand: usize) {
+    if let Some(d) = driver() {
+        d.hands.deactivate(hand);
+    }
+}
+
+/// A vibration SteamVR asks of `component`, on its way to the host.
+pub fn haptic(component: u64, seconds: f32, hertz: f32, amplitude: f32) {
+    let Some(d) = driver() else { return };
+    let now = pf_vr_proto::monotonic_ns();
+    let pulse = d.hands.pulse(component, seconds, hertz, amplitude, now);
+    if let Some(pulse) = pulse {
+        d.shared.haptic(pulse);
     }
 }
 
