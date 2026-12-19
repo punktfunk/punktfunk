@@ -176,8 +176,8 @@ pub fn sized(base: f64, height: f64, ui: f64) -> f64 {
 /// draws at 0.9 and so lays out at 1066 × 600 dp, where the console's screens still fit.
 pub const SIDE_FLOOR: f64 = 0.9;
 
-/// A modal card's plate over its scrim: the ring editor's picker, the shortcut recorder.
-pub(crate) const SHEET_FILL: Color4f = Color4f::new(0.06, 0.055, 0.1, 0.96);
+/// A sheet's plate, over a screen and over video. Opaque: a sheet hides what it covers.
+pub(crate) const SHEET_FILL: Color4f = Color4f::new(0.06, 0.055, 0.1, 1.0);
 /// A key tray's plate: the on-screen keyboard's and the key combination editor's.
 pub(crate) const TRAY_FILL: Color4f = Color4f::new(0.05, 0.045, 0.09, 0.55);
 

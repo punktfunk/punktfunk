@@ -5,9 +5,10 @@
 //! that inset. The title stands at the card's top left and the hints stand bare at its foot
 //! left, both on the inset words keep.
 //!
-//! Over a screen ([`Look::Modal`]) it scrims the whole canvas and centres a dark plate with the
-//! card edge. Over video ([`Look::Video`]) it draws no scrim: a black plate with a white edge
-//! and a shadow stands at the picture's foot and rises into place. The content paints clipped
+//! The card's plate is opaque, so a sheet hides what it covers. Over a screen ([`Look::Modal`])
+//! it scrims the whole canvas and centres the card with the card edge. Over video
+//! ([`Look::Video`]) it draws no scrim: the card with a white edge and a shadow stands at the
+//! picture's foot and rises into place. The content paints clipped
 //! to the card, and its inset holds a focus plate's outset, so no plate is cut. A list in a
 //! sheet scrolls under its own edge.
 //!
@@ -40,9 +41,8 @@ const VIDEO_SHARE: f32 = 0.6;
 /// content's rectangle, and the canvas may be translated for insets or a transition.
 const SCRIM: Color4f = Color4f::new(0.0, 0.0, 0.0, 0.45);
 const SCRIM_REACH: f32 = 2000.0;
-/// Over video: the plate, the edge, the card's air over the picture's foot and how far it
-/// rises into place, dp; its shadow's drop, blur and strength.
-const VIDEO_FILL: Color4f = Color4f::new(0.0, 0.0, 0.0, 0.78);
+/// Over video: the edge, the card's air over the picture's foot and how far it rises into
+/// place, dp; its shadow's drop, blur and strength.
 const VIDEO_EDGE: Color4f = Color4f::new(1.0, 1.0, 1.0, 0.22);
 const VIDEO_FOOT: f32 = 16.0;
 const VIDEO_RISE: f32 = 28.0;
@@ -190,8 +190,8 @@ pub fn draw(
             let drop = card.with_offset((0.0, SHADOW_DROP * kf));
             canvas.draw_rrect(RRect::new_rect_xy(drop, r, r), &shadow);
             let plate = Color4f {
-                a: VIDEO_FILL.a * rise,
-                ..VIDEO_FILL
+                a: SHEET_FILL.a * rise,
+                ..SHEET_FILL
             };
             canvas.draw_rrect(RRect::new_rect_xy(card, r, r), &fill(plate));
             let edge = Color4f {
