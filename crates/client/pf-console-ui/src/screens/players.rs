@@ -406,10 +406,7 @@ impl PlayersScreen {
                 let n = add::next_number(ctx.pads);
                 Some(pf_l10n::console::console_pad_add_next(n).into())
             }
-            Target::Add => {
-                let (pairs, platform) = (ctx.device.pairs, ctx.device.platform);
-                add::add_foot(self.mode(), pairs, platform).map(Into::into)
-            }
+            Target::Add => add::add_foot(self.mode()).map(Into::into),
             t => detail(t, ctx.device, ctx.ui.glyphs),
         }
     }
