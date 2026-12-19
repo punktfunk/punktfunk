@@ -156,7 +156,7 @@ pub(crate) struct Valid {
 }
 
 impl PluginRegistry {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             inner: RwLock::new(HashMap::new()),
         }
@@ -269,6 +269,14 @@ impl PluginRegistry {
     pub(crate) fn title(&self, id: &str) -> Option<String> {
         let map = self.inner.read().unwrap_or_else(|e| e.into_inner());
         map.get(id).filter(|s| s.is_live()).map(|s| s.title.clone())
+    }
+
+    /// Whether `id` holds a live lease registered or renewed at or after `t`. Read-only.
+    pub(crate) fn registered_since(&self, id: &str, t: Instant) -> bool {
+        let map = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        // Each registration and renewal sets `expires_at` to its own instant plus the lease.
+        map.get(id)
+            .is_some_and(|s| s.is_live() && s.expires_at >= t + LEASE_TTL)
     }
 
     /// Read-only; does not prune or emit.
@@ -669,6 +677,20 @@ mod tests {
         assert_eq!(expired, vec!["p".to_string()]);
         // Second snapshot must not re-announce.
         assert!(r.snapshot().1.is_empty());
+    }
+
+    #[test]
+    fn registered_since_counts_a_registration_or_renewal_from_then_on() {
+        let r = PluginRegistry::new();
+        r.upsert("p", validate(reg("P", 49321, SECRET)).unwrap());
+        std::thread::sleep(Duration::from_millis(2));
+        let t = Instant::now();
+        assert!(!r.registered_since("p", t), "registered before");
+        assert!(!r.registered_since("q", t), "never registered");
+        r.upsert("p", validate(reg("P", 49321, SECRET)).unwrap());
+        assert!(r.registered_since("p", t), "renewed after");
+        r.inner.write().unwrap().get_mut("p").unwrap().expires_at = t;
+        assert!(!r.registered_since("p", t), "expired");
     }
 
     #[test]

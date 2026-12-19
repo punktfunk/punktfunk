@@ -11320,7 +11320,7 @@
           "store"
         ],
         "summary": "Install a plugin",
-        "description": "`{source, id}` installs the catalog pin after re-checking integrity, or `{spec,\naccept_unverified: true}` installs unreviewed code the operator owns. `202` + job id; watch at\n`GET /store/jobs/{id}`. A seat host installs into the seat's own plugins, which its own runner\nruns as the seat's account. On a person's own account it installs for that person's own\nsession, from the built-in source alone: what it installs runs as them. A Windows seat's\nperson installs from the built-in source alone too.\n\nOne package operation at a time (`409` otherwise): `bun` shares a lockfile and `node_modules`.",
+        "description": "`{source, id}` installs the catalog pin after re-checking integrity, or `{spec,\naccept_unverified: true}` installs unreviewed code the operator owns. `202` + job id; watch at\n`GET /store/jobs/{id}`. A seat host installs into the seat's own plugins, which its own runner\nruns as the seat's account. On a person's own account it installs for that person's own\nsession, from the built-in source alone: what it installs runs as them. A Windows seat's\nperson installs from the built-in source alone too.\n\nPackage operations queue and run in order, since `bun` shares a lockfile and `node_modules`;\nstore installs waiting next to each other go in one `bun add`. The same request as the newest\nunfinished job on that package returns that job's id. `409` only while 64 jobs are unfinished.",
         "operationId": "installPlugin",
         "requestBody": {
           "content": {
@@ -11334,7 +11334,7 @@
         },
         "responses": {
           "202": {
-            "description": "Install job started",
+            "description": "Install job queued",
             "content": {
               "application/json": {
                 "schema": {
@@ -11374,7 +11374,7 @@
             }
           },
           "409": {
-            "description": "Another package operation is in flight",
+            "description": "64 package operations are unfinished",
             "content": {
               "application/json": {
                 "schema": {
@@ -11484,7 +11484,7 @@
           "store"
         ],
         "summary": "Follow one package job",
-        "description": "Poll this while `state` is `running`; `log` carries the tail of the package manager's output.",
+        "description": "Poll this while `state` is `running`; `phase` names the step and `log` carries the tail of the\npackage manager's output. An install stays `running` in `starting` until its plugin registers.",
         "operationId": "getPluginJob",
         "parameters": [
           {
@@ -11851,7 +11851,7 @@
           "store"
         ],
         "summary": "Uninstall a plugin",
-        "description": "Drops the package and its provenance, then restarts the runner. Only names the runner would\nsupervise: a shared dependency cannot be ripped out of the tree.",
+        "description": "Drops the package and its provenance, then restarts the runner. Only names the runner would\nsupervise: a shared dependency cannot be ripped out of the tree. Queues as an install does.",
         "operationId": "uninstallPlugin",
         "requestBody": {
           "content": {
@@ -11865,7 +11865,7 @@
         },
         "responses": {
           "202": {
-            "description": "Uninstall job started",
+            "description": "Uninstall job queued",
             "content": {
               "application/json": {
                 "schema": {
@@ -11905,7 +11905,7 @@
             }
           },
           "409": {
-            "description": "Another package operation is in flight",
+            "description": "64 package operations are unfinished",
             "content": {
               "application/json": {
                 "schema": {
@@ -17169,7 +17169,7 @@
       },
       "Job": {
         "type": "object",
-        "description": "Snake_case matches the management API; index/sources/manifest files use npm camelCase.",
+        "description": "One install or uninstall. Snake_case matches the management API; index/sources/manifest files\nuse npm camelCase.\n\n`phase` is an id clients key on: `queued` (waits for the jobs before it), `verifying`,\n`installing`, `removing`, `checking`, `rolling back`, `recording`, `refreshing credentials`,\n`restarting runner`, `starting runner`, `starting` (installed, waiting up to 30 s for the\nplugin to register) and `done`. A failed job keeps the phase it failed in.",
         "required": [
           "id",
           "kind",
@@ -17180,6 +17180,13 @@
           "started_at"
         ],
         "properties": {
+          "entry_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The catalog entry of a store install."
+          },
           "error": {
             "type": [
               "string",
@@ -17208,6 +17215,34 @@
           },
           "phase": {
             "type": "string"
+          },
+          "pkg": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The npm package. A URL or git install has it once the install names it."
+          },
+          "plugin_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The id the plugin registers under: its manifest's id once the package is installed, until\nthen the catalog entry's id or one read from the package name."
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The catalog source of a store install."
+          },
+          "started": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the plugin registered within 30 s of the runner's restart. Absent when nothing\nwaited: a removal, a failure, a runner that did not come up, or no known plugin id."
           },
           "started_at": {
             "type": "integer",
