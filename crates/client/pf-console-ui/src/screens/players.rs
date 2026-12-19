@@ -32,9 +32,11 @@ use pf_client_core::menu_nav::{pad_name, MenuEvent, MenuPulse, PadInfo, PadLink}
 use punktfunk_core::config::GamepadPref;
 use skia_safe::{Canvas, Color4f, Rect};
 
-/// Card size, design units.
-const CARD_W: f64 = 300.0;
-const CARD_H: f64 = 300.0;
+/// A card's side, design units: square, the host card's corner.
+const CARD: f64 = 300.0;
+const CARD_CORNER: f64 = corner::nest(corner::BLOCK, space::CARD_INSET);
+/// The row's top, in from the screen's content.
+const ROW_TOP: f64 = 24.0;
 /// Key-device silhouette box, dp, on the no-pads card.
 const MARK: f64 = 44.0;
 /// The pad drawing's widest, dp; the room above the card's text clamps it by height.
@@ -391,6 +393,26 @@ impl PlayersScreen {
         }
         Some(MenuPulse::Confirm)
     }
+
+    /// The line under the row for `t`: a controller's identity and what it streams as, the
+    /// number a found one takes, why the no-pads and grants cards exist.
+    fn facts(&self, t: Target, ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
+        match t {
+            Target::Pad(i) => {
+                let p = &ctx.pads[i];
+                Some(format!("{} \u{b7} {}", p.name, pad_detail(p, told(p, ctx))).into())
+            }
+            Target::Found(_) => {
+                let n = add::next_number(ctx.pads);
+                Some(pf_l10n::console::console_pad_add_next(n).into())
+            }
+            Target::Add => {
+                let (pairs, platform) = (ctx.device.pairs, ctx.device.platform);
+                add::add_foot(self.mode(), pairs, platform).map(Into::into)
+            }
+            t => detail(t, ctx.device, ctx.ui.glyphs),
+        }
+    }
 }
 
 impl ScreenView for PlayersScreen {
@@ -524,7 +546,7 @@ impl ScreenView for PlayersScreen {
             }
         }
         let drawings = &self.drawings;
-        let (cw, ch, gap) = (CARD_W * k, CARD_H * k, space::CARD_GAP * k);
+        let gap = space::CARD_GAP * k;
         let cards = &all;
         // On a split screen each side's controllers stand under its heading, a gap apart.
         let groups: Vec<Option<usize>> = (cards.iter())
@@ -535,6 +557,13 @@ impl ScreenView for PlayersScreen {
             .collect();
         let grouped = groups.iter().any(Option::is_some);
         let head = if grouped { HEAD_H * k } else { 0.0 };
+        let w = f64::from(rect.width());
+        // The focused card's line stands under the row, on the screen's margin.
+        let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
+        let line_w = w - 2.0 * ui.edge(k);
+        let lines: Vec<_> = (cards.iter()).map(|t| self.facts(*t, ctx)).collect();
+        let top = ROW_TOP * k;
+        let (cw, ch) = (CARD * k, CARD * k);
         let mut xs = Vec::with_capacity(cards.len());
         let mut x = 0.0;
         for (i, g) in groups.iter().enumerate() {
@@ -545,7 +574,6 @@ impl ScreenView for PlayersScreen {
             x += cw + gap;
         }
         let row_w = x - gap;
-        let w = f64::from(rect.width());
         // The viewport reaches past the cards so the plate's lift is not clipped: its shadow
         // sits 10 down with a 12 blur, so the foot needs the plate's reach, not the air.
         let air = 28.0 * k;
@@ -566,7 +594,6 @@ impl ScreenView for PlayersScreen {
             std::mem::take(&mut self.snap) || ui.reduce_motion,
         );
         self.tree.tick(dt as f32);
-        let top = 24.0 * k;
         let row = El::scroll(strip, Axis::Horizontal)
             .group(Group::Row)
             .id(strip)
@@ -596,7 +623,7 @@ impl ScreenView for PlayersScreen {
                     )
                 })
                 .id(target_id(t, pads, found))
-                .focusable((corner::CARD * k) as f32)
+                .focusable((CARD_CORNER * k) as f32)
                 .place(r)
             }))
             .place(Rect::from_xywh(
@@ -608,24 +635,12 @@ impl ScreenView for PlayersScreen {
         let root = El::column().child(row);
         let frame = self.tree.layout(root, rect);
         self.tree.paint_focus(canvas, ui, frame, k as f32, dt);
-    }
-
-    /// A controller's identity and what it streams as; why the no-pads and grants cards exist.
-    fn foot(&self, ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
-        match self.focused(ctx) {
-            Target::Pad(i) => {
-                let p = &ctx.pads[i];
-                Some(format!("{} \u{b7} {}", p.name, pad_detail(p, told(p, ctx))).into())
-            }
-            Target::Found(_) => {
-                let n = add::next_number(ctx.pads);
-                Some(pf_l10n::console::console_pad_add_next(n).into())
-            }
-            Target::Add => {
-                let (pairs, platform) = (ctx.device.pairs, ctx.device.platform);
-                add::add_foot(self.mode(), pairs, platform).map(Into::into)
-            }
-            t => detail(t, ctx.device, ctx.ui.glyphs),
+        let focused =
+            (cards.iter()).position(|t| Some(target_id(*t, pads, found)) == self.tree.focus());
+        if let Some(line) = focused.and_then(|i| lines[i].as_deref()) {
+            let y = f64::from(rect.top) + top + head + ch + gap;
+            let x = f64::from(rect.left) + ui.edge(k);
+            words.leading(canvas, line, ink, x, y, line_w);
         }
     }
 
@@ -892,7 +907,7 @@ fn card(
     r: Rect,
     k: f64,
 ) {
-    let radius = corner::CARD as f32;
+    let radius = CARD_CORNER as f32;
     let face = match t {
         Target::Pad(i) => Some(face(&pads[i], board.steam)),
         _ => None,
@@ -1560,8 +1575,8 @@ mod tests {
             Some("No controller is connected")
         );
         assert!(
-            s.foot(&ctx).is_some(),
-            "the no-pads card explains itself on the foot"
+            s.facts(s.focused(&ctx), &ctx).is_some(),
+            "the no-pads card explains itself under the row"
         );
         assert_eq!(
             others_lines(&s.others),
@@ -2082,7 +2097,7 @@ mod tests {
             ..Ctx::test(&mut ctx_settings, &library)
         };
         assert_eq!(
-            s.foot(&ctx).as_deref(),
+            s.facts(s.focused(&ctx), &ctx).as_deref(),
             Some(c::console_pad_add_next(2).as_str())
         );
         let ask = frame(&mut s, &dev, &pads, &fonts, 0.0, &[OK]);
@@ -2164,7 +2179,7 @@ mod tests {
         };
         s.bluetooth.adapter = BtAdapter::Blocked;
         assert_eq!(
-            s.foot(&ctx).as_deref(),
+            s.facts(s.focused(&ctx), &ctx).as_deref(),
             Some(c::console_pad_add_blocked_detail())
         );
     }
