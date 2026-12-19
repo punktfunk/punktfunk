@@ -398,6 +398,7 @@
 	"console_map_stack": "Empiler",
 	"console_map_side_by_side": "Côte à côte",
 	"console_map_pick_side": "Choisissez la zone où joue cette manette.",
+	"console_map_about": "Chaque zone est une console à part entière. Seuls ses joueurs la commandent.",
 	"console_board_this_side": "Cette zone",
 	"console_board_no_side": "Choisit une zone",
 	"console_board_plays_as": "Joue en tant que {profile} sur {host}",

@@ -11,18 +11,22 @@
 //! [`Split`] is what every console knows of the sides: the board groups by it. Design:
 //! `design/controllers-and-players.md` §8.4 to §8.6 in the planning repo.
 
+use crate::anim::approach;
 use crate::el::{El, Id, Tree};
 use crate::glyphs::{Hint, HintKey};
 use crate::icons;
 use crate::pointer::{Pointer, PointerKind};
-use crate::theme::{card, corner, space, CardState, Fonts, Frame, PanelStroke, Tone, Type, ERROR};
+use crate::theme::{
+    corner, fade, fill, panel, space, stroke, CardState, Fonts, Frame, PanelStroke, Tone, Type,
+    ACCENT_WASH, ERROR, HALF_CAP,
+};
 use crate::widgets::sheet::{self, Sheet};
-use crate::widgets::{keyboard_tag, tag, Lead, Look, Pill, Size, Tag, TAG_ON_STREAM};
+use crate::widgets::{dashed_tag, keyboard_tag, tag, tag_ring, Tag, TAG_ON_STREAM};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, PadInfo};
 pub use pf_client_core::sides::MapAction;
 use pf_client_core::sides::{Rect as Part, SideId, Sides, Who};
 use pf_l10n::console as c;
-use skia_safe::{Canvas, Rect};
+use skia_safe::{Canvas, Color4f, RRect, Rect};
 
 /// The screen the map lays the sides out on, px: the screen in small keeps 16:9.
 pub(crate) const SCREEN: (u32, u32) = (1600, 900);
@@ -34,6 +38,23 @@ const COMPACT_WIDTH: f64 = 392.0;
 const CELL_AIR: f64 = 5.0;
 /// A cell's two lines: the first's baseline over the second's, dp.
 const LINE_STEP: f64 = 15.0;
+/// The "New side" row's height, dp: a touch target's least.
+const NEW_H: f64 = 44.0;
+/// A cell's face: a side that plays, lit; a side armed to close, washed in the error colour.
+const LIT: f32 = 0.16;
+const ARMED_WASH: f32 = 0.14;
+/// The armed cell's rim, dp: wider than the focus rim it lies on.
+const ARMED_RIM: f64 = 2.0;
+/// The console drawn small in a cell that shows it: three tabs over a row of seven tiles, in
+/// shares of the drawing's width. Its width is a share of the cell's, its ink a strength.
+const WIRE_W: f32 = 0.82;
+const WIRE_TABS: usize = 3;
+const WIRE_TILES: usize = 7;
+const WIRE_TAB_H: f32 = 0.03;
+const WIRE_TILE_H: f32 = 0.086;
+const WIRE_GAP: f32 = 0.025;
+const WIRE_CORNER: f32 = 0.3;
+const WIRE_INK: f32 = 0.08;
 
 /// What a side plays: its host, the game when the host names one, and the profile it plays as.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -329,6 +350,8 @@ pub struct Map {
     hints: Vec<(HintKey, Rect)>,
     /// The card, px, as last drawn: a press outside it is Back.
     card: Rect,
+    /// How far the compact map has risen into place, 0 to 1.
+    rise: f64,
 }
 
 impl Map {
@@ -359,6 +382,7 @@ impl Map {
             tree: Tree::new(),
             hints: Vec::new(),
             card: Rect::new_empty(),
+            rise: 0.0,
         }
     }
 
@@ -474,7 +498,8 @@ impl Map {
     }
 
     /// Draws the map in `area`, px: in a console's part as a modal sheet, or the compact one
-    /// at the foot of the window. `pads` names the controllers and their numbers.
+    /// over the window, rising into place. A modal card that would cover the band over `top`,
+    /// px, stands under it. `pads` names the controllers and their numbers.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &mut self,
@@ -482,43 +507,71 @@ impl Map {
         ui: &Frame,
         fonts: &Fonts,
         area: Rect,
+        top: f32,
         pads: &[PadInfo],
         k: f64,
         dt: f64,
     ) {
         let compact = self.facts.compact;
-        let title = match (compact, self.facts.who) {
-            (true, Who::Pad(pad)) => pad_of(pads, pad).map(|p| match p.number {
+        self.rise = match ui.reduce_motion || !compact {
+            true => 1.0,
+            false => approach(self.rise, 1.0, dt, fade::APPEAR),
+        };
+        let joined = (compact.then_some(self.facts.who)).and_then(|who| match who {
+            Who::Pad(pad) => pad_of(pads, pad),
+            Who::Keyboard => None,
+        });
+        let title = match joined {
+            Some(p) => match p.number {
                 Some(n) => c::console_pad_joined(&p.name, n),
                 None => p.name.clone(),
-            }),
-            _ => Some(c::console_map_title().to_owned()),
+            },
+            None => c::console_map_title().to_owned(),
         };
         let hints = self.hint_row();
         let mut s = Sheet {
-            title: title.as_deref(),
-            tag: None,
+            title: Some(&title),
+            tag: joined.and_then(|p| p.number).map(Tag::player),
             hints: &hints,
             width: if compact { COMPACT_WIDTH } else { WIDTH },
             height: 0.0,
             look: match compact {
-                true => sheet::Look::Video { rise: 1.0 },
+                true => sheet::Look::Video {
+                    rise: self.rise as f32,
+                },
                 false => sheet::Look::Modal,
             },
             shape: sheet::Shape::Card,
         };
-        let (room_w, room_h) = sheet::room(fonts, ui, area, &s, k);
         let gap = space::CONTROL_GAP * k;
         let line = fonts.at(Type::BODY, k);
-        let above = if compact { line.size() + gap } else { 0.0 };
+        let about = match compact {
+            true => Some(c::console_map_pick_side()),
+            false => (self.facts.cells.len() == 1).then(c::console_map_about),
+        };
+        let above = about.map_or(0.0, |_| line.size() + gap);
         let below = match self.facts.new {
             _ if compact => 0.0,
-            NewSide::Offered | NewSide::OneStream => gap + Size::Control.h() * k,
+            NewSide::Offered => gap + NEW_H * k,
+            NewSide::OneStream => gap + line.size(),
             NewSide::Full => 0.0,
         };
-        let screen_h = (room_w * 9.0 / 16.0).min(room_h - above - below).max(0.0);
-        let screen_w = room_w.min(screen_h * 16.0 / 9.0);
+        // The screen keeps 16:9 in the room the sheet gives it.
+        let fit = |s: &Sheet, area: Rect| {
+            let (room_w, room_h) = sheet::room(fonts, ui, area, s, k);
+            let screen_h = (room_w * 9.0 / 16.0).min(room_h - above - below).max(0.0);
+            (room_w, screen_h)
+        };
+        let mut area = area;
+        let (mut room_w, mut screen_h) = fit(&s, area);
         s.height = (above + screen_h + below) / k;
+        let card_h = sheet::height(fonts, ui, area, &s, k);
+        if !compact && (area.height() - card_h) / 2.0 < top - area.top {
+            area.top = top;
+            (room_w, screen_h) = fit(&s, area);
+            s.height = (above + screen_h + below) / k;
+        }
+        let screen_w = room_w.min(screen_h * 16.0 / 9.0);
         let focus = match self.state {
             State::At(Spot::New) => new_id(),
             State::At(Spot::Side(side)) | State::Armed(side) => cell_id(side),
@@ -528,80 +581,83 @@ impl Map {
         let tree = &mut self.tree;
         let (facts, state) = (&self.facts, self.state);
         let (card, hint_rects) = sheet::draw(canvas, ui, fonts, area, &s, k, |ui, content| {
-            if compact {
-                let cy = f64::from(content.top) + line.size() / 2.0;
-                let x = f64::from(content.left);
-                let (text, ink) = (c::console_map_pick_side(), ui.ink(Tone::SECOND));
-                line.mid(canvas, text, x, cy, ink);
+            if let Some(text) = about {
+                let base = f64::from(content.top) + line.size() * (0.5 + HALF_CAP);
+                let (x, w) = (f64::from(content.left), f64::from(content.width()));
+                line.draw_clipped(canvas, text, x, base, ui.ink(Tone::SECOND), w);
             }
             let left = f64::from(content.left) + (room_w - screen_w) / 2.0;
             let top = f64::from(content.top) + above;
             let screen = Rect::from_xywh(left as f32, top as f32, screen_w as f32, screen_h as f32);
             let block = corner::BLOCK as f32;
-            crate::theme::panel(canvas, ui, screen, block, None, PanelStroke::Edge, k as f32);
+            panel(canvas, ui, screen, block, None, PanelStroke::Edge, k as f32);
             // The tree places its leaves from the content's corner.
             let local = |r: Rect| r.with_offset((-content.left, -content.top));
             let mut root = El::column();
             for cell in &facts.cells {
                 let r = cell_rect(screen, cell.facts.part, k);
+                face(canvas, ui, facts, state, cell, r, k);
                 let id = cell_id(cell.facts.side);
                 let paint = move |canvas: &Canvas, r: Rect| {
                     draw_cell(canvas, ui, fonts, facts, state, cell, pads, r, k);
                 };
                 let corner = (corner::KEY * k) as f32;
-                root = root.child(El::paint(paint).id(id).focusable(corner).place(local(r)));
+                let el = El::paint(paint).id(id).focusable(corner).flush();
+                root = root.child(el.place(local(r)));
             }
             let row = Rect::from_xywh(
                 content.left,
                 screen.bottom + gap as f32,
-                room_w as f32,
-                (Size::Control.h() * k) as f32,
+                content.width(),
+                (NEW_H * k) as f32,
             );
             match facts.new {
                 _ if compact => {}
                 NewSide::Offered => {
-                    let label = c::console_map_new_side();
-                    let pill =
-                        Pill::new(Size::Control, Look::Quiet, label).lead(Lead::Icon(icons::PLUS));
-                    let corner = (Size::Control.h() * k / 2.0) as f32;
-                    let paint = move |canvas: &Canvas, r: Rect| pill.paint(canvas, ui, fonts, r, k);
-                    root = root.child(
-                        El::paint(paint)
-                            .id(new_id())
-                            .focusable(corner)
-                            .place(local(row)),
-                    );
+                    let lands = (state == State::At(Spot::New)).then_some(facts.who);
+                    let paint = move |canvas: &Canvas, r: Rect| {
+                        new_row(canvas, ui, fonts, lands, pads, r, k);
+                    };
+                    let corner = (corner::BLOCK * k) as f32;
+                    let el = El::paint(paint).id(new_id()).focusable(corner);
+                    root = root.child(el.place(local(row)));
                 }
                 NewSide::OneStream => {
-                    let (cy, x) = (f64::from(row.center_y()), f64::from(row.left));
-                    let ink = ui.ink(Tone::SECOND);
-                    line.draw_clipped(
-                        canvas,
-                        c::console_map_one_stream(),
-                        x,
-                        cy + line.size() * crate::theme::HALF_CAP,
-                        ink,
-                        room_w,
-                    );
+                    let base = f64::from(row.top) + line.size() * (0.5 + HALF_CAP);
+                    let (x, w) = (f64::from(row.left), f64::from(row.width()));
+                    let says = c::console_map_one_stream();
+                    line.draw_clipped(canvas, says, x, base, ui.ink(Tone::SECOND), w);
                 }
                 NewSide::Full => {}
             }
             let frame = tree.layout(root, content);
             tree.paint_focus(canvas, ui, frame, k as f32, dt);
+            // Armed, the cell's rim is the error colour's, over the focus's.
+            if let State::Armed(side) = state {
+                let cell = facts.cell(side).map(|c| cell_rect(screen, c.facts.part, k));
+                if let Some(r) = cell {
+                    let w = (ARMED_RIM * k) as f32;
+                    let rr = RRect::new_rect_xy(r.with_inset((w / 2.0, w / 2.0)), 0.0, 0.0);
+                    let c = (corner::KEY * k) as f32 - w / 2.0;
+                    let rr = RRect::new_rect_xy(rr.rect(), c, c);
+                    canvas.draw_rrect(rr, &stroke(ERROR, w));
+                }
+            }
         });
         self.tree.tick(dt as f32);
         (self.card, self.hints) = (card, hint_rects);
     }
 }
 
-/// What the close hint says while it is armed: the game it ends, else the stream.
+/// What the close hint says while it is armed: the game it ends; with none, the cell's own
+/// line says it ends the stream.
 fn armed_text(cell: Option<&Cell>) -> String {
     let game = cell
         .and_then(|c| c.facts.plays.as_ref())
         .and_then(|p| p.game.as_deref());
     match game {
         Some(game) => c::console_map_end_armed(game),
-        None => pf_l10n::client::ring_end_stream_confirm().to_owned(),
+        None => pf_l10n::client::ring_press_again().to_owned(),
     }
 }
 
@@ -629,8 +685,51 @@ fn cell_rect(screen: Rect, part: Part, k: f64) -> Rect {
     Rect::from_xywh(inner.left + x, inner.top + y, w - air, h - air)
 }
 
-/// One cell: who is on it at its top, what it shows at its foot. The opener's tag stands on the
-/// focused side; on its own side it dims while the focus is away.
+/// A cell's face, under the focus: a side that shows the console holds the console drawn
+/// small, a side that plays is lit, one armed to close is washed in the error colour.
+fn face(canvas: &Canvas, ui: &Frame, f: &Facts, state: State, cell: &Cell, r: Rect, k: f64) {
+    let wash = match (state == State::Armed(cell.facts.side), &cell.facts.plays) {
+        (true, _) => Color4f {
+            a: ARMED_WASH * ui.opacity,
+            ..ERROR
+        },
+        (false, Some(_)) => ui.fg(LIT),
+        (false, None) => ui.accent(ACCENT_WASH),
+    };
+    let key = corner::KEY as f32;
+    panel(canvas, ui, r, key, Some(wash), PanelStroke::Edge, k as f32);
+    if cell.facts.plays.is_some() {
+        return;
+    }
+    // The console between the tags and the words, where it fits.
+    let air = space::MARK_GAP * k;
+    let room_top = f64::from(r.top) + air + TAG_ON_STREAM * k + air;
+    let words = cell_words(f, cell, state == State::Armed(cell.facts.side));
+    let room_foot = f64::from(r.bottom) - air - words * LINE_STEP * k - air;
+    let w = r.width() * WIRE_W;
+    let (tab_h, tile_h, gap) = (WIRE_TAB_H * w, WIRE_TILE_H * w, WIRE_GAP * w);
+    let h = tab_h + gap + tile_h;
+    if f64::from(h) > room_foot - room_top {
+        return;
+    }
+    let top = ((room_top + room_foot) / 2.0) as f32 - h / 2.0;
+    let left = r.center_x() - w / 2.0;
+    let ink = fill(ui.fg(WIRE_INK));
+    let round = WIRE_CORNER * tab_h;
+    let row = |n: usize, y: f32, h: f32| {
+        let one = (w - gap * (n - 1) as f32) / n as f32;
+        for i in 0..n {
+            let x = left + i as f32 * (one + gap);
+            let at = Rect::from_xywh(x, y, one, h);
+            canvas.draw_rrect(RRect::new_rect_xy(at, round, round), &ink);
+        }
+    };
+    row(WIRE_TABS, top, tab_h);
+    row(WIRE_TILES, top + tab_h + gap, tile_h);
+}
+
+/// One cell: who is on it at its top, what it shows at its foot, over the focus. The opener's
+/// tag is dashed on its own side while the focus is away, and ringed where the focus stands.
 #[allow(clippy::too_many_arguments)]
 fn draw_cell(
     canvas: &Canvas,
@@ -646,36 +745,21 @@ fn draw_cell(
     let side = cell.facts.side;
     let armed = state == State::Armed(side);
     let focused = armed || state == State::At(Spot::Side(side));
-    let look = if armed {
-        CardState::Acting(ERROR)
-    } else {
-        CardState::Live
-    };
-    let ink = card(
-        canvas,
-        ui,
-        r,
-        corner::KEY as f32,
-        PanelStroke::Edge,
-        look,
-        k as f32,
-    );
-    // Who stands here, the opener last: dim on its own side while the focus is away, and
-    // visiting the focused side.
-    let mut who: Vec<(Who, bool)> = (cell.facts.pads.iter())
+    // Who stands here, the opener last.
+    let mut who: Vec<(Who, Stand)> = (cell.facts.pads.iter())
         .map(|&pad| Who::Pad(pad))
         .chain(cell.facts.keyboard.then_some(Who::Keyboard))
         .filter(|w| *w != f.who)
-        .map(|w| (w, false))
+        .map(|w| (w, Stand::Here))
         .collect();
-    if f.yours == Some(side) {
-        who.push((f.who, !focused));
-    } else if focused {
-        who.push((f.who, false));
+    if focused {
+        who.push((f.who, Stand::Lands));
+    } else if f.yours == Some(side) {
+        who.push((f.who, Stand::Away));
     }
     let (air, one) = (space::MARK_GAP * k, TAG_ON_STREAM * k);
     let (mut x, top) = (f64::from(r.left) + air, f64::from(r.top) + air);
-    for (w, held) in who {
+    for (w, stand) in who {
         if x + one > f64::from(r.right) - air {
             break;
         }
@@ -685,21 +769,18 @@ fn draw_cell(
                 let Some(n) = pad_of(pads, pad).and_then(|p| p.number) else {
                     continue;
                 };
-                tag(
-                    canvas,
-                    &ink,
-                    fonts,
-                    Tag {
-                        held,
-                        ..Tag::player(n)
-                    },
-                    at,
-                );
+                match stand {
+                    Stand::Away => dashed_tag(canvas, ui, fonts, Tag::player(n), at, k),
+                    _ => tag(canvas, ui, fonts, Tag::player(n), at),
+                }
             }
-            Who::Keyboard if held => {
-                keyboard_tag(canvas, &ink.dim(CardState::Held.share(false)), at, k)
+            Who::Keyboard if stand == Stand::Away => {
+                keyboard_tag(canvas, &ui.dim(CardState::Held.share(false)), at, k)
             }
-            Who::Keyboard => keyboard_tag(canvas, &ink, at, k),
+            Who::Keyboard => keyboard_tag(canvas, ui, at, k),
+        }
+        if stand == Stand::Lands {
+            tag_ring(canvas, ui, at, k);
         }
         x += one + CELL_AIR * k;
     }
@@ -707,21 +788,94 @@ fn draw_cell(
     let w = f64::from(r.width()) - 2.0 * air;
     let foot = f64::from(r.bottom) - air;
     let x = f64::from(r.left) + air;
-    let (one, two) = (fonts.at(Type::LEGEND, k), fonts.at(Type::FINE, k));
-    let second_ink = if armed { ERROR } else { ink.ink(Tone::SECOND) };
-    match second {
+    let (one, two) = (fonts.at(Type::STRONG, k), fonts.at(Type::FINE, k));
+    let second_ink = if armed { ERROR } else { ui.ink(Tone::SECOND) };
+    let first_at = match second {
         Some(line) => {
             two.draw_clipped(canvas, &line, x, foot, second_ink, w);
-            one.draw_clipped(
-                canvas,
-                &first,
-                x,
-                foot - LINE_STEP * k,
-                ink.ink(Tone::FULL),
-                w,
-            );
+            foot - LINE_STEP * k
         }
-        None => one.draw_clipped(canvas, &first, x, foot, ink.ink(Tone::FULL), w),
+        None => foot,
+    };
+    one.draw_clipped(canvas, &first, x, first_at, ui.ink(Tone::FULL), w);
+}
+
+/// Where the opener's tag stands on a cell, beside the players on it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stand {
+    Here,
+    /// On its own side, the focus elsewhere.
+    Away,
+    /// Where the focus stands.
+    Lands,
+}
+
+/// The "New side" row: offered, so dashed while the focus is away; its mark and its label
+/// centred, and the tag of `lands` beside the label while the focus is on it.
+fn new_row(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    lands: Option<Who>,
+    pads: &[PadInfo],
+    r: Rect,
+    k: f64,
+) {
+    if lands.is_none() {
+        let block = corner::BLOCK as f32;
+        panel(
+            canvas,
+            ui,
+            r,
+            block,
+            None,
+            PanelStroke::EdgeDashed,
+            k as f32,
+        );
+    }
+    let label = fonts.at(Type::CONTROL, k);
+    let text = c::console_map_new_side();
+    let (mark, gap) = (Type::CONTROL.size * k, space::MARK_GAP * k);
+    let tag_side = TAG_ON_STREAM * k;
+    let number = match lands {
+        Some(Who::Pad(pad)) => pad_of(pads, pad).and_then(|p| p.number),
+        _ => None,
+    };
+    let text_w = f64::from(label.measure(text));
+    let tail = number.map_or(0.0, |_| gap + tag_side);
+    let mut x = f64::from(r.center_x()) - (mark + gap + text_w + tail) / 2.0;
+    let cy = f64::from(r.center_y());
+    let ink = ui.ink(Tone::FULL);
+    let at = (x + mark / 2.0) as f32;
+    icons::draw_icon(
+        canvas,
+        icons::PLUS,
+        at,
+        cy as f32,
+        mark as f32,
+        k as f32,
+        ink,
+    );
+    x += mark + gap;
+    label.mid(canvas, text, x, cy, ink);
+    if let Some(n) = number {
+        let x = x + text_w + gap;
+        let at = Rect::from_xywh(
+            x as f32,
+            (cy - tag_side / 2.0) as f32,
+            tag_side as f32,
+            tag_side as f32,
+        );
+        tag(canvas, ui, fonts, Tag::player(n), at);
+        tag_ring(canvas, ui, at, k);
+    }
+}
+
+/// How many lines a cell's words take: one, or two.
+fn cell_words(f: &Facts, cell: &Cell, armed: bool) -> f64 {
+    match cell_lines(f, cell, armed).1 {
+        Some(_) => 2.0,
+        None => 1.0,
     }
 }
 

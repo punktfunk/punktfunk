@@ -379,7 +379,7 @@ pub(super) fn own_map(
         return false;
     };
     let area = Rect::from_wh(w as f32, h as f32);
-    map.draw(canvas, &s.ui, fonts, area, pads, k, 1.0 / 60.0);
+    map.draw(canvas, &s.ui, fonts, area, 0.0, pads, k, 1.0 / 60.0);
     true
 }
 
@@ -503,6 +503,13 @@ fn maps(rig: &Rig) {
     let long = || plays(LONG_HOST, Some(LONG_GAME));
 
     still(rig, "sd-map-1-new", || Case::new(1, 1), &[], new);
+    still(
+        rig,
+        "sd-map-1-own",
+        || Case::new(1, 1),
+        &[go(MenuDir::Up)],
+        own,
+    );
     for (tag, stacked) in [("2h", false), ("2v", true)] {
         let case = || match stacked {
             true => Case::new(2, 2).stacked(),
@@ -609,7 +616,7 @@ fn maps(rig: &Rig) {
             case
         },
         &[],
-        pf_l10n::client::ring_end_stream_confirm(),
+        pf_l10n::client::ring_press_again(),
     );
     armed(
         "sd-map-armed-own-stream",

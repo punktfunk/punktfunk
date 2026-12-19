@@ -410,6 +410,7 @@
 	"console_map_stack": "Stack",
 	"console_map_side_by_side": "Side by side",
 	"console_map_pick_side": "Pick the side this controller plays on.",
+	"console_map_about": "A side is a console of its own. Only the players on it steer it.",
 	"console_board_this_side": "This side",
 	"console_board_no_side": "Picking a side",
 	"console_board_plays_as": "Plays as {profile} on {host}",

@@ -146,7 +146,7 @@ impl Shell {
         let dt = self
             .last_frame
             .map_or(0.0, |t| t.elapsed().as_secs_f64().min(0.1));
-        map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
+        map.draw(canvas, &self.ui, fonts, area, 0.0, pads, k, dt);
     }
 
     /// `compact`, else this console's open map, alone in a `w` × `h` canvas at the scale of its
@@ -167,7 +167,7 @@ impl Shell {
         };
         let k = scale_for(f64::from(h));
         let area = Rect::from_wh(w as f32, h as f32);
-        map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
+        map.draw(canvas, &self.ui, fonts, area, 0.0, pads, k, dt);
         true
     }
 
@@ -191,7 +191,7 @@ impl Shell {
         let dt = self
             .last_frame
             .map_or(0.0, |t| t.elapsed().as_secs_f64().min(0.1));
-        map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
+        map.draw(canvas, &self.ui, fonts, area, 0.0, pads, k, dt);
         true
     }
 
@@ -351,8 +351,9 @@ impl Shell {
         let title_max_w = (w - 2.0 * edge - chip_w.unwrap_or(0.0) - gap).max(w * 0.35);
         let games_ok = self.games_host().is_some();
         let (tab, strip_focus) = (self.tab, self.strip_focus);
-        // A takeover owns B/A while up: the screen's legend would name buttons it ignores.
-        let show_hints = self.takeover().is_none();
+        // A takeover or the map owns the buttons while up: the screen's legend would name
+        // buttons it ignores. The map's own hints stand in its sheet.
+        let show_hints = self.takeover().is_none() && self.map.is_none();
         let mut env = LayerEnv {
             strip: &mut self.strip,
             tab,
@@ -500,9 +501,11 @@ impl Shell {
         crate::textprobe::layer();
         let foot = f64::from(tray_reach(&chrome).1);
         self.draw_overlays(canvas, w, h, k, dt, t, fonts, foot);
+        // The map's card stays clear of the tabs and the chip.
         if let Some(map) = &mut self.map {
             let area = Rect::from_wh(w as f32, h as f32);
-            map.draw(canvas, &self.ui, fonts, area, &self.pads, k, dt);
+            let top = (TOP_BAND * k) as f32;
+            map.draw(canvas, &self.ui, fonts, area, top, &self.pads, k, dt);
         }
         if inset {
             canvas.restore();

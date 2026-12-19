@@ -358,5 +358,6 @@
 	"console_side_no_controller_body": "Line under console_side_no_controller_title and console_side_nobody_title. Split screen is the name of the panel that moves players between sides (console_map_title).",
 	"console_profile_other_side": "Line under a profile's picture in Who plays: another side of this split screen already plays as this profile on this host, so this side can't pick it.",
 	"console_side_second_stream_title": "Title of the question a side of a split screen asks when its stream failed to start while another side plays. Its rows name the sides that play (console_side_left and its siblings), then Cancel.",
-	"console_side_second_stream_body": "Under that title. A row below joins the side it names: the people on this side move there, and this side closes."
+	"console_side_second_stream_body": "Under that title. A row below joins the side it names: the people on this side move there, and this side closes.",
+	"console_map_about": "Line under console_map_title while the window shows one side: what a side is. A side is one part of a split window, holding the console or a stream; use the word console_map_new_side uses."
 }

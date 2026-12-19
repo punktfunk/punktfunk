@@ -389,8 +389,9 @@ fn a_side_is_named_by_where_it_lies() {
     );
 }
 
-/// The map at the console's five sizes, open on two sides and on four, and the compact map:
-/// every word and the card inside the window, the cells inside the card.
+/// The map at the console's five sizes and the Deck's quarter, open on two sides and on four,
+/// and the compact map: every word and the card inside the window, the cells inside the card,
+/// a modal card under the console's title band.
 #[test]
 fn the_map_lays_out_at_every_size() {
     let w = world();
@@ -407,6 +408,7 @@ fn the_map_lays_out_at_every_size() {
         (1280, 800, None),
         (710, 800, None),
         (960, 540, Some(0.9)),
+        (640, 400, Some(0.9)),
         (780, 1688, Some(2.0)),
         (2130, 2400, Some(3.0)),
     ];
@@ -444,11 +446,23 @@ fn the_map_lays_out_at_every_size() {
         for (name, mut map) in maps {
             let mut surface = skia_safe::surfaces::raster_n32_premul((sw, sh)).unwrap();
             let ui = Frame::default();
+            let top = (crate::shell::TOP_BAND * k) as f32;
+            let mut draw = |map: &mut Map| {
+                let canvas = surface.canvas();
+                map.draw(canvas, &ui, &fonts, area, top, &pads, k, 1.0 / 60.0);
+            };
+            // The compact map rises into place.
+            for _ in 0..30 {
+                draw(&mut map);
+            }
             crate::textprobe::begin();
-            map.draw(surface.canvas(), &ui, &fonts, area, &pads, k, 1.0 / 60.0);
+            draw(&mut map);
             let runs = crate::textprobe::end();
             let at = format!("{name} at {sw}x{sh}");
             assert!(within(area, map.card), "{at}: the card {:?}", map.card);
+            if name != "compact" {
+                assert!(map.card.top >= top, "{at}: the card covers the tabs");
+            }
             assert!(!runs.is_empty(), "{at}: words are drawn");
             for r in &runs {
                 let inside = r.x0 >= map.card.left - 0.5
@@ -492,6 +506,7 @@ fn a_press_picks_a_side_or_leaves() {
         &Frame::default(),
         &fonts,
         area,
+        0.0,
         &[],
         1.0,
         0.0,
@@ -529,7 +544,16 @@ fn an_opened_map_shows_its_focus_at_once() {
         };
         crate::el::frame_begins();
         let area = Rect::from_wh(1280.0, 800.0);
-        map.draw(surface.canvas(), &ui, &fonts, area, &pads, 1.0, 1.0 / 60.0);
+        map.draw(
+            surface.canvas(),
+            &ui,
+            &fonts,
+            area,
+            0.0,
+            &pads,
+            1.0,
+            1.0 / 60.0,
+        );
         let focus = match map.state {
             State::At(Spot::Side(side)) => cell_id(side),
             other => panic!("the map opens on a cell: {other:?}"),

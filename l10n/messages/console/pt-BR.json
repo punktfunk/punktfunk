@@ -398,6 +398,7 @@
 	"console_map_stack": "Empilhar",
 	"console_map_side_by_side": "Lado a lado",
 	"console_map_pick_side": "Escolha a área em que este controle joga.",
+	"console_map_about": "Cada área é um console próprio. Só quem joga nela a controla.",
 	"console_board_this_side": "Esta área",
 	"console_board_no_side": "Escolhendo uma área",
 	"console_board_plays_as": "Joga como {profile} em {host}",
