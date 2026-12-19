@@ -88,7 +88,8 @@ impl Shell {
     /// to it, at the part's scale ([`part_scale`]). Hit boxes and pointers are in the part's own
     /// pixels. The caller ticks `fonts.begin_frame` once per window frame, before the first
     /// console: consoles that share the fonts then keep each other's paragraphs. A part that is
-    /// the whole canvas draws exactly as [`Self::render_in`] does.
+    /// the whole canvas draws exactly as [`Self::render_in`] does; any other part ends with its
+    /// seam ([`Self::draw_seam`]).
     #[allow(clippy::too_many_arguments)]
     #[cfg(any(
         test,
@@ -124,8 +125,40 @@ impl Shell {
         viewport.scale = Some(part_scale(part.h, size.height as u32));
         self.draw_in(canvas, &viewport, fonts, pad, pad_pref, pads);
         if !whole {
+            self.draw_seam(canvas, part, (size.width, size.height));
             canvas.restore();
         }
+    }
+
+    /// A hairline at the edge strength inside `part`, moved to its origin, along each of its
+    /// edges that is not the `window`'s edge: the seam that tells this side from its
+    /// neighbour. A stream side draws none, so a split of two streams keeps a still overlay.
+    #[cfg(any(
+        test,
+        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+    ))]
+    fn draw_seam(&self, canvas: &Canvas, part: Part, (ww, wh): (i32, i32)) {
+        let line = (crate::theme::HAIRLINE * self.last_k).round().max(1.0) as f32;
+        let (w, h) = (part.w as f32, part.h as f32);
+        let mut seam = skia_safe::PathBuilder::new();
+        let edges = [
+            (part.x > 0, Rect::from_xywh(0.0, 0.0, line, h)),
+            (part.y > 0, Rect::from_xywh(0.0, 0.0, w, line)),
+            (
+                part.x + part.w < ww as u32,
+                Rect::from_xywh(w - line, 0.0, line, h),
+            ),
+            (
+                part.y + part.h < wh as u32,
+                Rect::from_xywh(0.0, h - line, w, line),
+            ),
+        ];
+        for (_, r) in edges.iter().filter(|(inner, _)| *inner) {
+            seam.add_rect(r, None, None);
+        }
+        // One path: where two lines cross, the corner fills once.
+        let ink = crate::theme::fill(self.ui.fg(crate::theme::EDGE));
+        canvas.draw_path(&seam.detach(), &ink);
     }
 
     /// The compact map over the whole `w` × `h` window, at the console's scale for its height,
