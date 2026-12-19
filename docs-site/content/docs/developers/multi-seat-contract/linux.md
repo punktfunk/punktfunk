@@ -201,12 +201,16 @@ the seat's changes in a layer of its own.
   the owner's folder, idmapped           read-only
 ```
 
-- The shortcut's program, start folder and launch options are moved to the view.
-- A game Steam runs in another Proton prefix than the one it was installed into: the view holds
-  the game's folder, and the seat's Steam makes a prefix of its own.
+- The shortcut's program, start folder and launch options are moved to the view. The launch
+  options lose `STEAM_COMPAT_DATA_PATH`, which names a prefix of the owner's.
+- A game Steam runs in another Proton prefix than the one it was installed into, one in the
+  prefix's `users` folder, and one whose prefix holds a signed-in Windows Steam: the view holds the
+  game's folder, and the seat's Steam makes a prefix of its own.
 - A game Steam runs in the Proton prefix that holds it: the view holds that prefix's whole
   `compatdata` folder, and the seat's `steamapps/compatdata/<appid>` is a link to the view.
   A folder the seat already had at that name is renamed `<appid>.earlier`.
+- A start folder that holds more than one game, such as `drive_c` itself: the view holds the whole
+  prefix, masked, since the folder alone would show the owner's profile.
 - The mask hides the prefix's `pfx/drive_c/users`, `pfx/user.reg` and
   `pfx/creation_sync_guard`. Proton finds them missing and writes a fresh profile for the seat's
   user into its own layer, so the seat starts with no sign-ins or saves of the owner's.

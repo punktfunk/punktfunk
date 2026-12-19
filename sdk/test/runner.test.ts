@@ -1,12 +1,18 @@
 // The runner's contract: discovery (scripts + plugin packages + the sshd refusal), both plugin
 // shapes running against a mock host, crash → supervised restart, one-shot scripts, and the
 // M5 heart — structured interruption running scoped finalizers on shutdown.
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { Effect, Fiber } from "effect";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { discoverUnits } from "../src/discover.js";
-import { spawnAgainIfKilled, windowsSddlUnsafeReason } from "../src/file-trust.js";
+import * as fileTrust from "../src/file-trust.js";
+import {
+	filesAreSafe,
+	parseAclBatch,
+	spawnAgainIfKilled,
+	windowsSddlUnsafeReason,
+} from "../src/file-trust.js";
 import {
 	describeFailure,
 	inProcessConnect,
@@ -93,6 +99,29 @@ describe("discovery", () => {
 		]);
 		expect(logs.join("\n")).toContain("REFUSING");
 		expect(logs.join("\n")).toContain("evil.ts");
+	});
+
+	test("checks every unit file in one filesAreSafe call", () => {
+		const d = mkdirs("discover-batch");
+		write(path.join(d.scriptsDir, "a.ts"), "export {};");
+		write(path.join(d.scriptsDir, "b.ts"), "export {};");
+		write(
+			path.join(d.pluginsDir, "node_modules", "punktfunk-plugin-q", "package.json"),
+			JSON.stringify({ name: "punktfunk-plugin-q", main: "index.js" }),
+		);
+		write(path.join(d.pluginsDir, "node_modules", "punktfunk-plugin-q", "index.js"), "");
+		const spy = spyOn(fileTrust, "filesAreSafe");
+		try {
+			expect(discoverUnits(d).map((u) => u.name)).toEqual(["a", "b", "punktfunk-plugin-q"]);
+			expect(spy).toHaveBeenCalledTimes(1);
+			expect(spy.mock.calls[0]?.[0].map((f) => path.basename(f))).toEqual([
+				"a.ts",
+				"b.ts",
+				"index.js",
+			]);
+		} finally {
+			spy.mockRestore();
+		}
 	});
 
 	test("discovers scoped @punktfunk/plugin-* packages (not other scoped pkgs)", () => {
@@ -323,6 +352,76 @@ describe("spawnAgainIfKilled (the ACL read's guard against a misfired timeout)",
 		expect(scripted(1)).toEqual({ status: 1, spawns: 1 });
 		// A real hang is killed twice and the unit is still refused: bounded, fail-closed.
 		expect(scripted(null, null, 0)).toEqual({ status: null, spawns: 2 });
+	});
+});
+
+describe("filesAreSafe", () => {
+	test("an empty list answers empty", () => {
+		expect(filesAreSafe([], () => {})).toEqual([]);
+	});
+});
+
+describe("parseAclBatch (one PowerShell's answer for every file)", () => {
+	const SID = "S-1-5-21-1-2-3-1001";
+	const paths = ["C:\\a.js", "C:\\b.js", "C:\\c.js"];
+
+	test("the SID, then one SDDL per path in order", () => {
+		const out = `${SID}\nO:BAG:SYD:(A;;FA;;;BA)\nO:SYG:SYD:(A;;FA;;;SY)\nO:BAG:SYD:(A;;FR;;;BU)\n`;
+		expect(parseAclBatch(out, paths)).toEqual({
+			sid: SID,
+			sddls: ["O:BAG:SYD:(A;;FA;;;BA)", "O:SYG:SYD:(A;;FA;;;SY)", "O:BAG:SYD:(A;;FR;;;BU)"],
+		});
+	});
+
+	test("a blank line empties only that file", () => {
+		const out = `${SID}\nO:BAG:SYD:(A;;FA;;;BA)\n\nO:SYG:SYD:(A;;FA;;;SY)\n`;
+		expect(parseAclBatch(out, paths).sddls).toEqual([
+			"O:BAG:SYD:(A;;FA;;;BA)",
+			"",
+			"O:SYG:SYD:(A;;FA;;;SY)",
+		]);
+	});
+
+	test("a blank last line is still a valid count", () => {
+		const out = `${SID}\nO:BAG:SYD:(A;;FA;;;BA)\nO:SYG:SYD:(A;;FA;;;SY)\n\n`;
+		expect(parseAclBatch(out, paths).sddls).toEqual([
+			"O:BAG:SYD:(A;;FA;;;BA)",
+			"O:SYG:SYD:(A;;FA;;;SY)",
+			"",
+		]);
+		// the final line break is optional
+		expect(parseAclBatch(`${SID}\nO:BAG:SYD:(A;;FA;;;BA)\n\n`, paths.slice(0, 2)).sddls).toEqual([
+			"O:BAG:SYD:(A;;FA;;;BA)",
+			"",
+		]);
+	});
+
+	test("a missing line refuses every file", () => {
+		const out = `${SID}\nO:BAG:SYD:(A;;FA;;;BA)\nO:SYG:SYD:(A;;FA;;;SY)\n`;
+		expect(parseAclBatch(out, paths)).toEqual({ sid: undefined, sddls: ["", "", ""] });
+	});
+
+	test("a stray line anywhere refuses every file", () => {
+		const a = "O:BAG:SYD:(A;;FA;;;BA)";
+		const none = { sid: undefined, sddls: ["", "", ""] };
+		// before the SID, between the SID and the answers, between answers, after the last
+		expect(parseAclBatch(`stray\n${SID}\n${a}\n${a}\n${a}\n`, paths)).toEqual(none);
+		expect(parseAclBatch(`${SID}\nstray\n${a}\n${a}\n${a}\n`, paths)).toEqual(none);
+		expect(parseAclBatch(`${SID}\n${a}\n\n${a}\n${a}\n`, paths)).toEqual(none);
+		expect(parseAclBatch(`${SID}\n${a}\n${a}\n${a}\n\n`, paths)).toEqual(none);
+		expect(parseAclBatch(`${SID}\n${a}\n${a}\n${a}\nstray\n`, paths)).toEqual(none);
+		// a warning in the middle
+		expect(parseAclBatch(`${SID}\n${a}\nWARNING: slow\n${a}\n${a}\n`, paths)).toEqual(none);
+		// the right count with a line that is no SDDL
+		expect(parseAclBatch(`${SID}\n${a}\nWARNING: slow\n${a}\n`, paths)).toEqual(none);
+	});
+
+	test("CRLF line endings parse the same", () => {
+		const out = `${SID}\r\nO:BAG:SYD:(A;;FA;;;BA)\r\n\r\nO:SYG:SYD:(A;;FA;;;SY)\r\n`;
+		expect(parseAclBatch(out, paths)).toEqual({
+			sid: SID,
+			sddls: ["O:BAG:SYD:(A;;FA;;;BA)", "", "O:SYG:SYD:(A;;FA;;;SY)"],
+		});
 	});
 });
 

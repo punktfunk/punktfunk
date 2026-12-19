@@ -103,20 +103,25 @@ What changes once it is on:
   don't get a game when:
   - Steam starts it from no folder, from your home folder, from a folder directly in it (such as
     Downloads), or from a folder that holds it (such as `/home`)
-  - its folder is inside a Steam library, belongs to another account, or can't be opened by you
-  - its folder holds your Steam folder (such as `~/.local/share`), or lies inside Steam's `config`
-    or `userdata`, which hold your Steam sign-in
+  - its folder belongs to another account, or can't be opened by you
+  - its folder holds your Steam folder (such as `~/.local/share`) or is a whole `steamapps` or
+    `compatdata` folder, or lies inside Steam's `config` or `userdata`, which hold your Steam
+    sign-in
   - its folder's path has `:`, `"`, `\`, `%` or `$` in it
   - its program isn't inside its folder, or its launch options name your home
 
-  A Windows game you installed with Proton sits in a Proton prefix, inside a Steam library, and
-  seats get it too. When Steam runs the game in the prefix it was installed into, a seat starts
-  from a copy of that prefix: the game, and the runtimes and settings its installer put there.
-  The copy leaves out your `users` folder and your per-user registry, which hold your saves and
-  sign-ins, so each player starts with their own, and what a seat changes stays on that seat.
-  When Steam runs the game in another prefix, a seat gets only the game's folder and makes a
-  prefix of its own. Seats don't get a game whose launch options set `STEAM_COMPAT_DATA_PATH`, or
-  one whose prefix holds a Windows Steam you signed in to.
+  A game inside a Steam library reaches seats too, and so does a Windows game you installed with
+  Proton, which sits in a Proton prefix there. When Steam runs the game in the prefix it was
+  installed into, a seat starts from a copy of that prefix: the game, and the runtimes and
+  settings its installer put there. The copy leaves out your `users` folder and your per-user
+  registry, which hold your saves and sign-ins, so each player starts with their own, and what a
+  seat changes stays on that seat. When Steam runs the game in another prefix, or the prefix holds
+  a Windows Steam you signed in to, a seat gets only the game's folder and makes a prefix of its
+  own. Two places in a prefix stay yours:
+  - **The Windows user folder**, `drive_c/users`, unless the game has a folder of its own there,
+    such as `Downloads/My Game` or `AppData/Local/Programs/My Game`. To share a game from
+    elsewhere in it, move its folder next to `Program Files` and set the new path in Steam.
+  - **A Windows Steam you signed in to**, except the games in its `steamapps/common`.
 
   **Doctor** lists the games seats don't get and why. A seat on someone's own account keeps its
   own games.

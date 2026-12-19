@@ -292,11 +292,11 @@ impl PortalCapturer {
         capturer.render_request = opts.render_request;
         capturer.on_silence = opts.on_silence;
         // One reader per stream: a viewer that joined reads the pointer the first one placed.
-        if let (Some(core), Some(targets)) = (&capturer.core, opts.gamescope_cursor) {
+        if let (Some(core), Some(cursor)) = (&capturer.core, opts.gamescope_cursor) {
             let mut reader = core.gs_cursor.lock().unwrap_or_else(|e| e.into_inner());
             if reader.is_none() {
                 *reader = xfixes_cursor::XFixesCursorSource::spawn(
-                    targets,
+                    cursor,
                     capturer.cursor_slot.clone(),
                     Arc::clone(&capturer.shared.negotiation),
                 );

@@ -1026,6 +1026,8 @@ fn gs_capture_output(
     compositor: crate::vdisplay::Compositor,
     route: Option<&crate::vdisplay::GamescopeRoute>,
 ) -> Result<Box<dyn Capturer>> {
+    let captured = crate::vdisplay::GamescopeRoute::captured(route, cfg.mirrored);
+    let route = captured.as_ref();
     let mut plan = gs_session_plan(cfg, gs_cursor_blend(compositor, route, cfg));
     plan.gamescope_cursor =
         crate::session_plan::gamescope_cursor_for(compositor.pointer().has_own_seat(), route);

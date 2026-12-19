@@ -68,6 +68,35 @@ pub(super) fn gamescope_output_size(argv: &[String]) -> Option<(u32, u32)> {
     }
 }
 
+/// How a running gamescope shows the pointer, as its flags say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CapturedPointer {
+    /// It paints the pointer into its capture nodes, so a host that draws one shows two.
+    pub painted: bool,
+    /// `--cursor-scale-height`: it enlarges the pointer by the output's whole multiples of
+    /// this height.
+    pub scale_height: Option<u32>,
+}
+
+impl CapturedPointer {
+    /// gamescope's own flags end at `--`; its child's command line follows.
+    fn of(argv: &[String]) -> Self {
+        let own = argv.split(|a| a == "--").next().unwrap_or_default();
+        CapturedPointer {
+            painted: own.iter().any(|a| a == "--pipewire-composite-cursor"),
+            scale_height: argv_u32(own, &["--cursor-scale-height"]).filter(|&h| h > 0),
+        }
+    }
+}
+
+/// [`CapturedPointer`] of the gamescope that owns the PipeWire node `node_id`. The running
+/// process answers, not the plan: a route or a version probe can be wrong about it.
+pub(crate) fn captured_pointer(node_id: u32) -> CapturedPointer {
+    node_pid(node_id)
+        .and_then(|owner| argvs_where(|pid| pid == owner).pop())
+        .map_or_else(Default::default, |argv| CapturedPointer::of(&argv))
+}
+
 /// Three states: Game Mode routinely runs a session compositor plus a nested per-title gamescope.
 /// Collapsing unknown with a different size would restart the box unit and kill the running game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +275,27 @@ mod tests {
 
     fn argv(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
+    }
+
+    /// The host draws a pointer only beside a gamescope that paints none, at the size its
+    /// `--cursor-scale-height` asks.
+    #[test]
+    fn a_running_gamescope_says_how_it_shows_the_pointer() {
+        let of = |s: &str| CapturedPointer::of(&argv(s));
+        let is = |painted, scale_height| CapturedPointer {
+            painted,
+            scale_height,
+        };
+        let ours = "/home/deck/.local/bin/punktfunk-gamescope -e --cursor-scale-height 950 \
+                    --pipewire-composite-cursor --xwayland-count 2";
+        assert_eq!(of(ours), is(true, Some(950)));
+        assert_eq!(
+            of("gamescope --cursor-scale-height=720"),
+            is(false, Some(720))
+        );
+        assert_eq!(of("gamescope -W 1920 -H 1080"), CapturedPointer::default());
+        let nested = "gamescope -- gamescope --pipewire-composite-cursor --cursor-scale-height 720";
+        assert_eq!(of(nested), is(false, None), "the child's flags are its own");
     }
 
     /// Two gamescopes disagree: "cannot tell" is handleable; a confident wrong number is not.

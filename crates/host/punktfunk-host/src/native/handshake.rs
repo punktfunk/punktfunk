@@ -2015,7 +2015,9 @@ impl FormatFacts {
         encoder: &crate::encode::Resolved,
         mode: punktfunk_core::Mode,
     ) -> Verdict {
-        let (compositor, gamescope_route) = (self.compositor, self.gamescope_route.as_ref());
+        let route = self.gamescope_route.as_ref();
+        let captured = crate::vdisplay::GamescopeRoute::captured(route, self.mirrored.is_some());
+        let (compositor, gamescope_route) = (self.compositor, captured.as_ref());
         // 10-bit only when host, client, codec, capture, and GPU all allow it. Resolved before
         // Welcome so `color` matches the stream (a can't-10-bit GPU yields 8-bit SDR). A shared
         // capture's depth and chroma are a joiner's ceiling: no session converts its samples.

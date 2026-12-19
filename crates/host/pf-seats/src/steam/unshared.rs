@@ -26,7 +26,7 @@ const MAX_NAME_CHARS: usize = 80;
 /// The code of a row about games seats don't get.
 const LEFT_OUT: &str = "shortcut_left_out";
 
-/// Why a seat's Steam didn't get one of the owner's shortcuts. The first four are the owner's
+/// Why a seat's Steam didn't get one of the owner's shortcuts. The first six are the owner's
 /// to fix, so Doctor warns; the others are notes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,12 +39,10 @@ pub enum Unshared {
     ProgramOutsideFolder,
     /// Windows: the seat's account can't open its program.
     AccountCantOpen,
-    /// Linux: its launch options name the Proton prefix it runs in, which a seat can't open.
-    PinnedPrefix,
-    /// Linux: its Proton prefix holds a Windows Steam the owner signed in to.
-    WindowsSteam,
-    /// Its folder is inside a Steam library.
-    SteamLibrary,
+    /// Linux: its folder lies in its Proton prefix's `users`, beside the owner's saves.
+    UserFolder,
+    /// Linux: its folder is in, or holds, a Windows Steam the owner signed in to.
+    InWindowsSteam,
     /// Its folder is a system account's, as `/usr/bin` is for a Flatpak app.
     SystemFolder,
     /// Its folder is another person's.
@@ -54,12 +52,21 @@ pub enum Unshared {
     /// Its folder or program is gone.
     Missing,
     /// It names no folder of its own: none, or one that holds a home or `/`. On Linux, also one
-    /// that holds a Steam folder of the owner's or lies inside its sign-in.
+    /// that holds a Steam folder of the owner's or every game of a library, or lies inside the
+    /// owner's Steam sign-in.
     NoFolder,
     /// Its launch options name the owner's home.
     LaunchOptionsHome,
     /// The catalog lists it and the owner's Steam no longer has it. Doctor shows no row.
     NotInSteam,
+    /// A reason only an earlier version's record gives. The seat's next start takes the game or
+    /// records a reason of today's.
+    #[serde(
+        alias = "steam_library",
+        alias = "pinned_prefix",
+        alias = "windows_steam"
+    )]
+    Retired,
 }
 
 impl Unshared {
@@ -70,6 +77,8 @@ impl Unshared {
                 | Self::PathCharacters
                 | Self::ProgramOutsideFolder
                 | Self::AccountCantOpen
+                | Self::UserFolder
+                | Self::InWindowsSteam
         )
     }
 
@@ -106,23 +115,21 @@ impl Unshared {
                      seats' accounts read the game's folder, then stop and start the seats."
                 ),
             ),
-            Self::PinnedPrefix => (
-                "seatcheck_shortcut_pinned_prefix",
+            Self::UserFolder => (
+                "seatcheck_shortcut_user_folder",
                 format!(
-                    "Seats don't get {game} — its launch options name the Proton prefix it runs \
-                     in, which stays yours."
+                    "Seats don't get {game} — it's in the Windows user folder of its Proton \
+                     prefix, beside your saves. Move its folder next to Program Files, set the new \
+                     path in Steam, then stop and start the seats."
                 ),
             ),
-            Self::WindowsSteam => (
-                "seatcheck_shortcut_windows_steam",
+            Self::InWindowsSteam => (
+                "seatcheck_shortcut_in_windows_steam",
                 format!(
-                    "Seats don't get {game} — its Proton prefix holds a Windows Steam you signed \
-                     in to."
+                    "Seats don't get {game} — it starts in a Windows Steam you signed in to, or \
+                     in a folder that holds one. In Steam, set its start folder to the game's own \
+                     folder, then stop and start the seats."
                 ),
-            ),
-            Self::SteamLibrary => (
-                "seatcheck_shortcut_steam_library",
-                format!("Seats don't get {game} — its folder is inside a Steam library."),
             ),
             Self::SystemFolder => (
                 "seatcheck_shortcut_system_folder",
@@ -153,7 +160,7 @@ impl Unshared {
                 "seatcheck_shortcut_launch_options_home",
                 format!("Seats don't get {game} — its launch options name your home folder."),
             ),
-            Self::NotInSteam => return None,
+            Self::NotInSteam | Self::Retired => return None,
         })
     }
 }
@@ -351,9 +358,16 @@ fn rows(seats: &[SeatView], listed: &BTreeSet<u32>) -> Vec<Diagnostic> {
     out
 }
 
-/// Seat `seat`'s row in a [`RECORD_FILE`].
+/// Seat `seat`'s row in a [`RECORD_FILE`]. A game left out for an [`Unshared::Retired`] reason
+/// reads as one that start never looked at, so Doctor counts it as waiting for the next start.
 pub fn record_of(file: &[u8], seat: &str) -> Option<Record> {
-    shortcuts::row_of(file, seat)
+    let mut record: Record = shortcuts::row_of(file, seat)?;
+    let retired = |skipped: &Skipped| skipped.reason == Unshared::Retired;
+    for skipped in record.skipped.iter().filter(|skipped| retired(skipped)) {
+        record.listed.remove(&skipped.appid);
+    }
+    record.skipped.retain(|skipped| !retired(skipped));
+    Some(record)
 }
 
 #[cfg(test)]
@@ -520,5 +534,30 @@ mod tests {
         assert_eq!(ids(&rows), expected);
         assert_eq!(rows[0].params["game"], "Celeste");
         assert!(doctor_rows(&seats, b"{}", || unreachable!()).is_empty());
+    }
+
+    /// A record from before an update names a reason that is gone. The running seat's row stays
+    /// readable, and says that a new start brings the game.
+    #[test]
+    fn a_retired_reason_waits_for_the_next_start() {
+        for reason in ["steam_library", "pinned_prefix", "windows_steam"] {
+            let file = format!(
+                r#"{{"{A}":{{"at":1,"listed":[7],
+                    "skipped":[{{"appid":7,"name":"G","reason":"{reason}"}}]}}}}"#
+            );
+            let seats = [(SeatId::parse(A).unwrap(), true)];
+            let rows = doctor_rows(&seats, file.as_bytes(), || BTreeSet::from([7]));
+            assert_eq!(ids(&rows), ["seatcheck_shortcuts_pending"], "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_game_the_owner_can_move_is_a_warning() {
+        for reason in [Unshared::UserFolder, Unshared::InWindowsSteam] {
+            let record = start(1, &[1], &[(1, "G", reason)]);
+            let rows = rows(&[seat(A, false, Some(record))], &BTreeSet::from([1]));
+            assert_eq!(rows[0].level, DiagnosticLevel::Warning);
+            assert!(rows[0].message.ends_with("then stop and start the seats."));
+        }
     }
 }

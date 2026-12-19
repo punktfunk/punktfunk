@@ -495,7 +495,7 @@ impl DriverEncodeParams {
 }
 
 /// Discovers gamescope's nested Xwayland cursor targets — `(DISPLAY, XAUTHORITY)`,
-/// one per `--xwayland-count` — for [`crate::VirtualOutputOpts::gamescope_cursor`].
+/// one per `--xwayland-count` — for [`GamescopeCursor::targets`].
 ///
 /// A closure, re-run on a slow cadence: gamescope creates a second Xwayland for
 /// the game but advertises only the first in any child's environ, so a one-shot
@@ -506,6 +506,14 @@ impl DriverEncodeParams {
 #[cfg(target_os = "linux")]
 pub type GamescopeCursorTargets =
     std::sync::Arc<dyn Fn() -> Vec<(String, Option<String>)> + Send + Sync>;
+
+/// The pointer of a gamescope that paints none into its node.
+#[cfg(target_os = "linux")]
+pub struct GamescopeCursor {
+    pub targets: GamescopeCursorTargets,
+    /// That gamescope's `--cursor-scale-height`. `None` shows the pointer at its own size.
+    pub scale_height: Option<u32>,
+}
 
 /// Hardware-cursor channel (`IOCTL_SET_CURSOR_CHANNEL`). Host-built so this
 /// crate never reaches the orchestrator; on IOCTL success the driver owns the

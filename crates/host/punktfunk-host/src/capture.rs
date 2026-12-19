@@ -466,10 +466,22 @@ pub fn capture_virtual_output(
         Box::new(move || pf_vdisplay::log_silent_gamescope(pid)) as Box<dyn Fn() + Send>
     });
     let seat = vout.seat.clone();
-    let gamescope_cursor = gamescope_cursor.then(|| {
-        std::sync::Arc::new(move || pf_vdisplay::gamescope_xwayland_cursor_targets(seat.as_deref()))
-            as pf_capture::GamescopeCursorTargets
-    });
+    // The plan answered before this gamescope ran. One that paints the pointer itself would
+    // show a second one beside the host's.
+    let gamescope_cursor = gamescope_cursor
+        .then(|| pf_vdisplay::gamescope_captured_pointer(vout.node_id))
+        .filter(|pointer| {
+            if pointer.painted {
+                tracing::info!("this gamescope paints the pointer itself; the host draws none");
+            }
+            !pointer.painted
+        })
+        .map(|pointer| pf_capture::GamescopeCursor {
+            targets: std::sync::Arc::new(move || {
+                pf_vdisplay::gamescope_xwayland_cursor_targets(seat.as_deref())
+            }),
+            scale_height: pointer.scale_height,
+        });
     pf_capture::open_virtual_output(
         vout.remote_fd,
         vout.node_id,

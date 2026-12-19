@@ -103,6 +103,8 @@ pub(super) fn plan_for(
     compositor: crate::vdisplay::Compositor,
     route: Option<&crate::vdisplay::GamescopeRoute>,
 ) -> crate::session_plan::SessionPlan {
+    let captured = crate::vdisplay::GamescopeRoute::captured(route, tenure.mirrors());
+    let route = captured.as_ref();
     let blend = crate::session_plan::cursor_blend_for(
         terms.cursor_forward,
         compositor,
