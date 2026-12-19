@@ -18,8 +18,8 @@ use crate::el::El;
 use crate::glyphs;
 use crate::icons::{self, Icon};
 use crate::theme::{
-    corner, fill, panel, space, stroke, CardState, Fonts, Frame, PanelStroke, Tone, Type, ERROR,
-    FLOAT_RAISED, HAIRLINE, HALF_CAP, W,
+    corner, fill, panel, space, stroke, CardState, Fonts, Frame, PanelStroke, Tone, Type, EDGE,
+    ERROR, FLOAT_RAISED, HAIRLINE, HALF_CAP, W,
 };
 use pf_client_core::menu_nav::PadBattery;
 use skia_safe::{Canvas, Color4f, PathEffect, RRect, Rect};
@@ -100,9 +100,11 @@ const VIDEO: Metrics = Metrics {
     mark_air: 14.0,
     gap: space::MARK_GAP,
 };
-/// Over the stream the picture is the ground: a dark plate and white text on any palette.
+/// Over the stream the picture is the ground: a dark plate and white text on any palette. A
+/// white edge keeps the plate whole over a black letterbox bar.
 const VIDEO_FILL: Color4f = Color4f::new(0.0, 0.0, 0.0, 0.62);
 const VIDEO_INK: Color4f = Color4f::new(1.0, 1.0, 1.0, 0.92);
+const VIDEO_EDGE: Color4f = Color4f::new(1.0, 1.0, 1.0, EDGE);
 /// A dot's side, a share of its label's size.
 const DOT: f64 = 0.55;
 /// The chevron's box, design units.
@@ -181,8 +183,8 @@ pub enum Look {
     Raised,
     /// A colour of the caller's under the float outline, with black or white on it.
     Fill(Color4f),
-    /// Over the stream's picture: a dark plate under white text, no outline. One set of text,
-    /// air and height over video, whatever the size.
+    /// Over the stream's picture: a dark plate with a white edge under white text. One set of
+    /// text, air and height over video, whatever the size.
     Video,
 }
 
@@ -342,7 +344,8 @@ impl<'a> Pill<'a> {
         self.content(canvas, ui, fonts, r, k);
     }
 
-    /// The capsule alone: what lies under it and its outline.
+    /// The capsule alone: what lies under it and its outline. A video plate's edge lies inside
+    /// `r`.
     pub fn capsule(&self, canvas: &Canvas, ui: &Frame, r: Rect, k: f64) {
         let under = match self.look {
             Look::Quiet | Look::Float => None,
@@ -363,6 +366,13 @@ impl<'a> Pill<'a> {
                     false => r.height() / 2.0,
                 };
                 canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(under));
+                if self.look == Look::Video {
+                    // Inside the plate, so the pill touches no pixel past its rectangle.
+                    let w = (k as f32).max(1.0);
+                    let (edge, c) = (r.with_inset((w / 2.0, w / 2.0)), c - w / 2.0);
+                    let ink = faded(VIDEO_EDGE, ui);
+                    canvas.draw_rrect(RRect::new_rect_xy(edge, c, c), &stroke(ink, w));
+                }
             }
             (None, None) => {}
         }

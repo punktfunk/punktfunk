@@ -33,7 +33,7 @@ pub use surface::{
 };
 pub use text::{build_fonts, build_fonts_with, Fonts, Styled, W};
 pub use tokens::{
-    corner, fade, scale_for, sized, space, Tone, Type, ACCENT, ACCENT_FILL, ACCENT_WASH,
+    corner, fade, scale_for, sized, space, Tone, Type, ACCENT, ACCENT_FILL, ACCENT_WASH, EDGE,
     EDGE_INSET, FLOAT_RAISED, FLOAT_REST, GLYPH_STROKE, HAIRLINE, HALF_CAP, SIDE_FLOOR,
 };
 

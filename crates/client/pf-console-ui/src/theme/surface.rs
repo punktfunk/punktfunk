@@ -10,7 +10,7 @@ use skia_safe::{Canvas, Color4f, MaskFilter, PathEffect, RRect, Rect};
 pub enum PanelStroke {
     /// Hairline at this alpha (rows, pills).
     Plain(f32),
-    /// Hairline at 0.22: the edge every card shares.
+    /// Hairline at [`super::tokens::EDGE`]: the edge every card shares.
     Edge,
     /// [`Self::Edge`] dashed `[6, 5]` design units.
     EdgeDashed,
@@ -45,7 +45,7 @@ pub fn panel(
             sp.set_color4f(ui.accent(alpha), None);
         }
         PanelStroke::Edge | PanelStroke::EdgeDashed => {
-            sp.set_color4f(ui.fg(0.22), None);
+            sp.set_color4f(ui.fg(super::tokens::EDGE), None);
             if matches!(stroke, PanelStroke::EdgeDashed) {
                 sp.set_path_effect(PathEffect::dash(&[6.0 * k, 5.0 * k], 0.0));
             }

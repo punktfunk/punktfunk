@@ -20,7 +20,7 @@ theme/ink.rs color 5
 theme/paint.rs color 7
 theme/surface.rs accent 1
 theme/surface.rs color 3
-theme/surface.rs fg 2
+theme/surface.rs fg 1
 theme/surface.rs plain 1
 widgets/avatar.rs accent 5
 widgets/avatar.rs color 2

@@ -103,6 +103,10 @@ impl PanelStroke {
     pub const FLOAT: PanelStroke = PanelStroke::Plain(0.12);
 }
 
+/// The strength of the edge every card shares ([`PanelStroke::Edge`]). Over the stream's
+/// picture a plate's edge is white at this strength, so the plate reads whole on black.
+pub const EDGE: f32 = 0.22;
+
 /// The wash under a float that stays put, the hint bar: `ui.shade(FLOAT_REST)`.
 pub const FLOAT_REST: f32 = 0.30;
 /// The wash under a float that arrives and leaves, a toast: `ui.shade(FLOAT_RAISED)`.

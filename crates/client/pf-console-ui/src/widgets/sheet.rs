@@ -19,7 +19,7 @@
 use crate::el::PLATE_OUTSET;
 use crate::glyphs::{hint_row, hint_row_size, Hint, HintKey};
 use crate::theme::{
-    corner, fill, panel, soft_shadow, space, stroke, Fonts, Frame, PanelStroke, Tone, Type,
+    corner, fill, panel, soft_shadow, space, stroke, Fonts, Frame, PanelStroke, Tone, Type, EDGE,
     HALF_CAP, SHEET_FILL,
 };
 use crate::widgets::{tag, Tag, TAG_ON_CARD};
@@ -48,9 +48,8 @@ const VIDEO_SHARE: f32 = 0.6;
 /// content's rectangle, and the canvas may be translated for insets or a transition.
 const SCRIM: Color4f = Color4f::new(0.0, 0.0, 0.0, 0.45);
 const SCRIM_REACH: f32 = 2000.0;
-/// Over video: the edge, the card's air over the picture's foot and how far it rises into
-/// place, dp; its shadow's drop, blur and strength.
-const VIDEO_EDGE: Color4f = Color4f::new(1.0, 1.0, 1.0, 0.22);
+/// Over video: the card's air over the picture's foot and how far it rises into place, dp;
+/// its shadow's drop, blur and strength.
 const VIDEO_FOOT: f32 = 16.0;
 const VIDEO_RISE: f32 = 28.0;
 const SHADOW_DROP: f32 = 4.0;
@@ -270,8 +269,8 @@ pub fn draw(
             };
             canvas.draw_rrect(RRect::new_rect_xy(card, r, r), &fill(plate));
             let edge = Color4f {
-                a: VIDEO_EDGE.a * rise,
-                ..VIDEO_EDGE
+                a: EDGE * rise,
+                ..skia_safe::colors::WHITE
             };
             canvas.draw_rrect(RRect::new_rect_xy(card, r, r), &stroke(edge, kf.max(1.0)));
             card
