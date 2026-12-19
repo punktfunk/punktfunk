@@ -1979,6 +1979,44 @@ fn a_run_kept_after_its_cleanup_takes_in_nothing_of_the_owners() {
     assert_eq!(seen(&fake).0, 1, "steamvr was started again");
 }
 
+/// Once the host's exit has stopped SteamVR, a VR session's start launches nothing: a session in
+/// bring-up has no stop flag the exit could raise.
+#[test]
+fn a_start_after_the_exits_stop_launches_nothing() {
+    if child("a_start_after_the_exits_stop_launches_nothing", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup::default());
+    let host = host(19953, 1);
+    assert!(wait_for(listening), "the vr host did not start");
+    crate::native::stream::vr::stop_on_exit();
+    let client = dial(19953, Some(headset()));
+    assert!(client.next_frame(HANG).is_err(), "the session streamed");
+    drop(client);
+    host.join().unwrap().unwrap();
+    assert_eq!(seen(&fake).0, 0, "steamvr was started");
+}
+
+/// The host's exit begins, as the host begins it, while a VR session's start scans for SteamVR a
+/// last time before its launch: the start launches nothing. A session in bring-up has no stop
+/// flag the exit could raise.
+#[test]
+fn a_start_met_by_the_exit_launches_nothing() {
+    if child("a_start_met_by_the_exit_launches_nothing", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        exit_at_launch_scan: true,
+        ..Default::default()
+    });
+    let host = host(19955, 1);
+    let client = dial(19955, Some(headset()));
+    assert!(client.next_frame(HANG).is_err(), "the session streamed");
+    drop(client);
+    host.join().unwrap().unwrap();
+    assert_eq!(seen(&fake).0, 0, "steamvr was started");
+}
+
 /// What is left below the reaper outlives `SIGKILL`, so the run outlives its stop. The run stays
 /// the host's: a session that waited for the stop ends it again, then says SteamVR did not start
 /// the driver, and starts nothing.

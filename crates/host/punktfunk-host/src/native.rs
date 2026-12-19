@@ -731,6 +731,8 @@ fn install_shutdown_restore() {
         // instead of freezing on a display torn down under it.
         crate::power::set_closing(true);
         crate::session_status::stop_all_quit();
+        // A VR session in bring-up has no stop flag yet: its start reads this one instead.
+        stream::vr::stop_launching();
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         let restore = tokio::task::spawn_blocking(|| {
             crate::audio::restore_audio_defaults();

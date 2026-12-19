@@ -245,6 +245,9 @@ mod imp {
         /// SteamVR as VR sessions hold it; `ran` wakes a wait for a stop to finish.
         run: Mutex<Run>,
         ran: Condvar,
+        /// The host is exiting: no start launches SteamVR. Set without `run`'s lock, so the exit
+        /// raises it while a start holds the lock through its cleanup or SteamVR's display.
+        exiting: AtomicBool,
     }
 
     /// What VR sessions hold of SteamVR.
@@ -313,16 +316,26 @@ mod imp {
     /// The VR host the process runs, for the stop at the host's exit.
     static RUNNING: Mutex<std::sync::Weak<VrHost>> = Mutex::new(std::sync::Weak::new());
 
-    /// End a SteamVR the host started that runs, before the host exits; a run not seen yet is
-    /// left. The stop first waits for the run's lock, which a start holds through its cleanup
-    /// ([`LEFT_WITHIN`] and [`KILL_WITHIN`] and a look) and through creating SteamVR's display,
-    /// which nothing here bounds. Then it takes at most [`QUIT_WITHIN`] and [`END_WITHIN`]:
-    /// behind a cleanup, 17 s and the scans. The host's exit stops waiting for it at
-    /// [`SHUTDOWN_RESTORE_GRACE`](crate::native::SHUTDOWN_RESTORE_GRACE).
+    /// End a SteamVR the host started that runs, before the host exits. A run not seen yet is
+    /// left: a start that read the exit's flag ([`stop_launching`]) just before it went up
+    /// launches a SteamVR this stop forgets. The stop first waits for the run's lock, which a
+    /// start holds through its cleanup ([`LEFT_WITHIN`] and [`KILL_WITHIN`] and a look) and
+    /// through creating SteamVR's display, which nothing here bounds. Then it takes at most
+    /// [`QUIT_WITHIN`] and [`END_WITHIN`]: behind a cleanup, 17 s and the scans. The host's exit
+    /// stops waiting for it at [`SHUTDOWN_RESTORE_GRACE`](crate::native::SHUTDOWN_RESTORE_GRACE).
     pub(crate) fn stop_on_exit() {
         let host = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         if let Some(host) = host {
             host.stop_owned(None);
+        }
+    }
+
+    /// No VR session's start launches SteamVR from now on: the host is exiting. The exit calls
+    /// this as it stops the sessions, a second before [`stop_on_exit`].
+    pub(crate) fn stop_launching() {
+        let host = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+        if let Some(host) = host {
+            host.exiting.store(true, Ordering::SeqCst);
         }
     }
 
@@ -363,6 +376,7 @@ mod imp {
                         steamvr,
                         run: Mutex::default(),
                         ran: Condvar::new(),
+                        exiting: AtomicBool::new(false),
                     });
                     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
                     #[cfg(test)]
@@ -526,17 +540,19 @@ mod imp {
         /// Start SteamVR when none of its processes runs, after any stop in progress has ended,
         /// with a kept display first on a desktop with no screen of its own. While a launch's
         /// window is open, this call's or an earlier one's, the window's end, with whether this
-        /// call launched; `None` when SteamVR runs past it, or is the owner's. `stopping` is read
-        /// each second of the wait for a stop, and again before the display and before the
-        /// launch. A run the host started whose SteamVR has ended while its reaper lingers is
-        /// cleared first ([`Self::clear_left`]), which reads no `stopping`, then started again.
-        /// A start that fails to reach Steam is [`VrRefusal::SteamNotRunning`].
+        /// call launched; `None` when SteamVR runs past it, or is the owner's. `stopping`, and
+        /// whether the host is exiting, are read each second of the wait for a stop, before the
+        /// display, and last after the scan that follows it, just before the launch. A run the
+        /// host started whose SteamVR has ended while its reaper lingers is cleared first
+        /// ([`Self::clear_left`]), which reads neither, then started again. A start that fails to
+        /// reach Steam is [`VrRefusal::SteamNotRunning`].
         fn ensure_running(&self, stopping: &dyn Fn() -> bool) -> Result<Option<(Instant, bool)>> {
+            let called_off = || stopping() || self.exiting.load(Ordering::SeqCst);
             let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
             let deadline = Instant::now() + STOP_WITHIN;
             while run.stopping && Instant::now() < deadline {
-                if stopping() {
-                    anyhow::bail!("the session stopped while its vr source started");
+                if called_off() {
+                    anyhow::bail!("the session or the host stopped while its vr source started");
                 }
                 run = self
                     .ran
@@ -561,8 +577,8 @@ mod imp {
                     Look::Starting | Look::Ended => {}
                 }
             }
-            if stopping() {
-                anyhow::bail!("the session stopped while its vr source started");
+            if called_off() {
+                anyhow::bail!("the session or the host stopped while its vr source started");
             }
             let ended = run.owned.take();
             if self.steamvr_runs() {
@@ -576,14 +592,16 @@ mod imp {
             let compositor = desktop_compositor();
             let kept = kept.or_else(|| compositor.and_then(keep_display));
             // Read again after the display, which takes seconds: a SteamVR the owner started
-            // meanwhile is seen here, not claimed by the launch's window.
+            // meanwhile is seen here, not claimed by the launch's window. The stop and the exit
+            // are read last, so nothing slow sits between that read and the launch.
             let stamp = self.steamvr.stamp();
-            let stopped = stopping();
-            if stopped || self.steamvr_runs() {
+            let owners = self.steamvr_runs();
+            let off = called_off();
+            if off || owners {
                 drop(run);
                 drop(kept);
-                if stopped {
-                    anyhow::bail!("the session stopped while its vr source started");
+                if off {
+                    anyhow::bail!("the session or the host stopped while its vr source started");
                 }
                 return Ok(None);
             }
@@ -780,8 +798,12 @@ mod imp {
         /// ([`Self::end`]) within [`END_WITHIN`], and the kept display goes: 15 s and the scans.
         /// With `epoch`, only when no session claimed the run since. A run already gone is
         /// forgotten, and so is one not yet seen: what Steam starts after this is the owner's.
-        /// Behind a stop in progress this waits for that stop and ends nothing.
+        /// Behind a stop in progress this waits for that stop and ends nothing. With no `epoch`
+        /// the host is exiting, and no start launches SteamVR from then on.
         fn stop_owned(&self, epoch: Option<u64>) {
+            if epoch.is_none() {
+                self.exiting.store(true, Ordering::SeqCst);
+            }
             let mut owned = {
                 let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
                 if epoch.is_some_and(|e| e != run.epoch || run.claims > 0) {
@@ -1781,6 +1803,7 @@ mod imp {
                 steamvr: steamvr(),
                 run: Mutex::default(),
                 ran: Condvar::new(),
+                exiting: AtomicBool::new(false),
             })
         }
 
@@ -1850,6 +1873,7 @@ mod imp {
                 steamvr: fake.clone(),
                 run: Mutex::default(),
                 ran: Condvar::new(),
+                exiting: AtomicBool::new(false),
             };
             fake.owner_starts();
             let now = fake.stamp().expect("the fake's clock");
@@ -2224,6 +2248,9 @@ mod none {
 
     #[cfg_attr(windows, allow(dead_code, reason = "the signal handler is Unix only"))]
     pub(crate) fn stop_on_exit() {}
+
+    #[cfg_attr(windows, allow(dead_code, reason = "the signal handler is Unix only"))]
+    pub(crate) fn stop_launching() {}
 
     impl VrHost {
         pub(in crate::native) fn start(_gate: bool) -> Option<Arc<VrHost>> {

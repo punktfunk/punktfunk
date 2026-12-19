@@ -419,6 +419,11 @@ pub(crate) mod fake {
         /// The first launch client to get `SIGTERM` starts SteamVR's server again, with a driver,
         /// below Steam's launcher service: inside the launch's window when the launch was recent.
         pub(crate) term_relaunches: bool,
+        /// The host's exit begins, as the host begins it ([`stop_launching`]), at the scan for
+        /// SteamVR that follows a launch's stamp: a start's last scan before its launch.
+        ///
+        /// [`stop_launching`]: crate::native::stream::vr::stop_launching
+        pub(crate) exit_at_launch_scan: bool,
     }
 
     impl Default for Setup {
@@ -440,6 +445,7 @@ pub(crate) mod fake {
                 owner_at_scan: false,
                 monitor_restarts: false,
                 term_relaunches: false,
+                exit_at_launch_scan: false,
             }
         }
     }
@@ -657,6 +663,8 @@ pub(crate) mod fake {
         pub(crate) looks: AtomicU32,
         /// While set, a `SIGKILL` waits until it is cleared before it acts.
         pub(crate) kill_held: AtomicBool,
+        /// A launch's stamp was read and no scan for SteamVR followed yet.
+        stamped: AtomicBool,
     }
 
     impl Fake {
@@ -675,6 +683,7 @@ pub(crate) mod fake {
                 clock,
                 looks: AtomicU32::new(0),
                 kill_held: AtomicBool::new(false),
+                stamped: AtomicBool::new(false),
             });
             if fake.setup.owners {
                 fake.owner_starts();
@@ -913,6 +922,10 @@ pub(crate) mod fake {
         }
 
         fn processes(&self) -> Vec<ProcRef> {
+            let stamped = self.stamped.swap(false, Ordering::SeqCst);
+            if stamped && self.setup.exit_at_launch_scan {
+                crate::native::stream::vr::stop_launching();
+            }
             self.state().some(Role::steamvr)
         }
 
@@ -925,6 +938,7 @@ pub(crate) mod fake {
         }
 
         fn stamp(&self) -> Option<f64> {
+            self.stamped.store(true, Ordering::SeqCst);
             Some(self.micros(Duration::ZERO) as f64 / 1e6)
         }
 
