@@ -431,25 +431,25 @@ start_plasmashell() {
     SHELL_PID=$!
 }
 
-# Runs the host, restarting it with a backoff, for as long as the desktop lives. Waits on both, so
-# a desktop that ends stops the host and ends the seat with the desktop's status: a logout (0)
-# leaves the unit stopped for the next connect to start afresh; a crash lets Restart= start it.
-# PUNKTFUNK_SEAT_HEADLESS tells the owner's host it runs here, not at the desk, so Game Mode is
-# its own.
+# Runs the host, restarting it with a backoff, until the desktop ends, and returns the desktop's
+# status. After a crash, Restart= starts the seat again. A logout (0) leaves the seat stopped,
+# except the owner's row: its host runs the box's plugins, hooks and Moonlight, so a logout
+# there returns 1.
 serve() {
     local delay=1 started host status ended
     while alive; do
         started=$SECONDS
+        # PUNKTFUNK_SEAT_HEADLESS tells the owner's host it runs here, not at the desk, so Game
+        # Mode is its own.
         PUNKTFUNK_SEAT_HEADLESS=1 PUNKTFUNK_MGMT_TOKEN="$TOKEN" "$HOST" serve &
         host=$!
         ended=
         wait -n -p ended "$host" ${KWIN_PID:+"$KWIN_PID"}
         status=$?
         if [[ -n $KWIN_PID && $ended == "$KWIN_PID" ]]; then
-            echo "seat-session: the desktop ended with $status; stopping the host" >&2
             kill -TERM "$host" 2>/dev/null
             wait "$host" 2>/dev/null
-            return "$status"
+            break
         fi
         echo "seat-session: host exited with $status; restarting in ${delay}s" >&2
         # This loop outlives the host, so systemd won't reap what a dead host started. Its
@@ -463,23 +463,24 @@ serve() {
         wait -n "$!" ${KWIN_PID:+"$KWIN_PID"}
         ((delay = delay * 2 > 30 ? 30 : delay * 2))
     done
-    # The desktop ended between hosts: bash still holds its status.
-    [[ -n $KWIN_PID ]] && wait "$KWIN_PID" 2>/dev/null && return 0
+    # Bash keeps the status of a child it already waited for.
+    wait "$KWIN_PID" 2>/dev/null
     status=$?
-    echo "seat-session: the compositor exited with $status" >&2
-    return $((status ? status : 1))
+    echo "seat-session: the desktop ended with $status" >&2
+    [[ -n $OWNER && $status == 0 ]] && status=1
+    return "$status"
 }
 
 # `seat-session --self-test-serve`, which --self-test runs: with a fake desktop and host, a logout
 # stops the host and ends the seat with 0, a crash with the desktop's code, and a host that exits
-# on its own starts again while the desktop lives.
+# on its own starts again while the desktop lives. On the owner's row a logout ends it with 1.
 if [[ ${1-} == --self-test-serve ]]; then
     dir=$(mktemp -d)
     trap 'rm -rf "$dir"' EXIT
     printf '#!/bin/sh\necho $$ >>"%s/hosts"\nexec sleep "${PF_TEST_HOST_FOR:-60}"\n' "$dir" \
         >"$dir/host"
     chmod 755 "$dir/host"
-    HOST=$dir/host TOKEN='' OWN=1
+    HOST=$dir/host TOKEN='' OWN=1 OWNER=''
     case_fails=0
     check() {
         # $1: what the desktop does, $2: the seat's expected status, $3: hosts expected.
@@ -507,6 +508,8 @@ if [[ ${1-} == --self-test-serve ]]; then
     check 'sleep 1; exit 0' 0 1
     check 'sleep 1; exit 3' 3 1
     PF_TEST_HOST_FOR=0.2 check 'sleep 2; exit 0' 0 2
+    PF_TEST_HOST_FOR=0.2 check 'sleep 2; exit 3' 3 2
+    OWNER=1 check 'sleep 1; exit 0' 1 1
     exit "$case_fails"
 fi
 

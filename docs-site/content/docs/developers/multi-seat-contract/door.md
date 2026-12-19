@@ -127,6 +127,7 @@ SHA-256, one hex line each, to `/run/punktfunk/console-pins` (root's, `0644`), a
 the console against those.
 
 The owner's row never stops for being idle, because it runs the plugins and keeps the library. A
+logout on its Linux desktop starts it again; any other Linux seat stays stopped after one. A
 seat host whose binary an update replaced restarts once nobody plays on it, and its runner starts
 the new binary.
 
