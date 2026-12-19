@@ -228,9 +228,8 @@ impl ControlTask {
             pyrowave: self.task.codec == crate::encode::Codec::PyroWave,
             ramp_open: shared.ramp_open.load(Ordering::SeqCst),
             live_kbps: live,
-            cadence_degraded: shared.cadence_degraded.load(Ordering::Relaxed),
-            encode_near_interval: shared.encode_near_interval.load(Ordering::Relaxed),
-            behind_score: shared.cadence_behind_score.load(Ordering::Relaxed),
+            encode_limit_kbps: shared.encode_limit_kbps.load(Ordering::Relaxed),
+            encode_unproven: shared.encode_unproven.load(Ordering::Relaxed),
             share_kbps: self.task.counters.share.share_kbps(),
         };
         let ceiling = &shared.encoder_ceiling;
@@ -244,7 +243,11 @@ impl ControlTask {
         );
         let ack = bitrate_ack(want, why, self.task.ack_reason);
         self.send(&ack).await?;
-        self.task.ends.bitrate_tx.send(want)?;
+        // An ask answered with the live rate has nothing to apply. Sent on, it would undo a
+        // step the stream thread took in the meantime.
+        if want != live {
+            self.task.ends.bitrate_tx.send(want)?;
+        }
         Ok(())
     }
 

@@ -627,7 +627,7 @@ impl SendLoop {
         let shape = sp::Shape::from_u8(stats.shape.load(Ordering::Relaxed));
         let wall = sp::pinned_wall(stats.link_paced, reported, bitrate_kbps);
         // Bound one frame's spread to ~2 intervals so a big IDR cannot back the channel
-        // into `cadence_degraded`. hz 0 = not yet known → the absolute ceiling alone.
+        // up into the encode loop. hz 0 = not yet known → the absolute ceiling alone.
         let (_, _, hz) = unpack_mode(stats.mode.load(Ordering::Relaxed));
         let max_spread = if hz > 0 {
             std::time::Duration::from_secs_f64(2.0 / hz as f64)

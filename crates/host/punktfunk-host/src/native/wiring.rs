@@ -81,19 +81,16 @@ impl ScreenWire {
 #[derive(Clone)]
 pub(crate) struct SessionShared {
     /// The encoder-applied rate, not the request. With [`Self::encoder_ceiling`] and
-    /// [`Self::cadence_degraded`], the encoder truth a `SetBitrate` resolves against.
+    /// [`Self::encode_limit_kbps`], the encoder truth a `SetBitrate` resolves against.
     pub(crate) live_bitrate: Arc<AtomicU32>,
     /// A ceiling the encoder taught and re-tests. The data plane learns it; the
     /// control task is the one place it decides an ask.
     pub(crate) encoder_ceiling: Arc<std::sync::Mutex<EncoderCeiling>>,
-    /// Encode is behind cadence or frames queue in the encoder. While set, climbs are refused:
-    /// more bits are not the fix.
-    pub(crate) cadence_degraded: Arc<AtomicBool>,
-    /// The rate has brought sync encode within a tenth of the frame interval. While set,
-    /// climbs are refused: more bits take more encode time, and cadence breaks next.
-    pub(crate) encode_near_interval: Arc<AtomicBool>,
-    /// Behind-cadence score for the climb-refusal log (the flag alone has no evidence).
-    pub(crate) cadence_behind_score: Arc<AtomicU32>,
+    /// The most a climb may be granted by the encoder's frame budget
+    /// ([`punktfunk_core::abr::headroom`]). `u32::MAX` is no bound; the live rate refuses.
+    pub(crate) encode_limit_kbps: Arc<AtomicU32>,
+    /// The limit stands for want of full frames at the live rate, not for a measured cost.
+    pub(crate) encode_unproven: Arc<AtomicBool>,
     /// Client-received packet count, `u32::MAX` until the first feedback window. Tells a clean
     /// link from a dead one: `loss_ppm = 0` means both.
     pub(crate) client_packets_received: Arc<AtomicU32>,
@@ -340,9 +337,8 @@ impl SessionWiring {
             shared: SessionShared {
                 live_bitrate: Arc::new(AtomicU32::new(welcome.bitrate_kbps)),
                 encoder_ceiling: Arc::new(std::sync::Mutex::new(EncoderCeiling::new())),
-                cadence_degraded: Arc::new(AtomicBool::new(false)),
-                encode_near_interval: Arc::new(AtomicBool::new(false)),
-                cadence_behind_score: Arc::new(AtomicU32::new(0)),
+                encode_limit_kbps: Arc::new(AtomicU32::new(u32::MAX)),
+                encode_unproven: Arc::new(AtomicBool::new(false)),
                 client_packets_received: Arc::new(AtomicU32::new(u32::MAX)),
                 fec_target,
                 fec_requested,

@@ -155,6 +155,12 @@ impl StreamState {
             self.live.enc_src = enc_src_of(&self.live.frame);
         }
         self.live.applied_share = self.enc_now().share_permille();
+        // Another encoder, perhaps another mode: what the last one's frames cost is gone.
+        let steps = super::state::steps_rate(&self.facts.terms, &*self.live.enc);
+        let now = std::time::Instant::now();
+        self.headroom
+            .reopen(self.live.geometry.interval(), steps, now);
+        self.au_done_ns = 0;
         // The new encoder opened on an IDR: the keyframe cooldown counts from it, and a host
         // repair it covers is owed no longer.
         self.clock.last_forced_idr = Some(std::time::Instant::now());
@@ -227,13 +233,13 @@ impl StreamState {
 
     /// A fresh encoder retrieves synchronously, and gets the feed's AU wake. The session's
     /// pipelined escalation carries onto it, or the flags claim a mode the encoder is not in
-    /// and escalation never fires again. What the old encoder's queue delivered and how fast
-    /// its chain ran do not carry: the new one may run another mode.
+    /// and escalation never fires again. What the old encoder's queue delivered does not
+    /// carry: the new one may run another mode.
     fn carry_pipelining(&mut self) {
         self.hand_au_wake();
         let p = &mut self.pipelining;
         (p.run, p.queued_fps, p.verdict_fps, p.no_gain) = (None, None, None, None);
-        (p.chain_floor_us, p.near_interval_at) = (None, None);
+        p.clean_since = None;
         self.diag.chain = Default::default();
         p.held_to_one = false;
         if self.pipelining.deescalating {
@@ -564,7 +570,7 @@ pub(super) mod tests {
                 pipeline_asked: true,
                 pipelined_active: true,
                 deescalating: true,
-                ahead_run: 0,
+                clean_since: None,
                 deescalate_not_before: None,
                 deescalate_backoff: Duration::from_secs(60),
                 queued: false,
@@ -574,13 +580,16 @@ pub(super) mod tests {
                 queued_fps: None,
                 verdict_fps: None,
                 no_gain: None,
-                collect_ns: 0,
-                queue_score: 0,
                 degraded_at: None,
-                climb: None,
-                chain_floor_us: None,
-                near_interval_at: None,
             },
+            // Opened long enough ago for the encoder's warm-up to be over.
+            headroom: punktfunk_core::abr::headroom::EncodeHeadroom::new(
+                INTERVAL,
+                false,
+                now - std::time::Duration::from_secs(3),
+            ),
+            au_done_ns: 0,
+            stepped: false,
             fec: FecState {
                 requested: Arc::new(AtomicU8::new(20)),
                 target: Arc::new(AtomicU8::new(10)),
@@ -668,9 +677,8 @@ pub(super) mod tests {
                 resize_ms: Default::default(),
                 live_bitrate: Arc::new(AtomicU32::new(20_000)),
                 encoder_ceiling: Arc::new(Mutex::new(ceiling)),
-                cadence_degraded: Default::default(),
-                encode_near_interval: Default::default(),
-                cadence_behind_score: Default::default(),
+                encode_limit_kbps: Arc::new(AtomicU32::new(u32::MAX)),
+                encode_unproven: Default::default(),
                 client_packets_received: Default::default(),
                 cursor_client_draws: Default::default(),
                 tenure: Arc::new(crate::native::geometry::TenureCell::new(&own)),

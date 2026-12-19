@@ -8,14 +8,14 @@ use crate::encode_recovery::{
 };
 use crate::stats_recorder::DriverSample;
 
-// ~20 net behind-frames (≈0.3 s) escalates; warmup skips the first ~1 s of bring-up.
-const ESCALATE_BEHIND_SCORE: u32 = 20;
-const BEHIND_SCORE_CAP: u32 = 60;
+// A third of a second of net behind-ticks escalates, 20 ticks at the least: the same hitch
+// at any refresh. Half of that refuses climbs. Warmup skips the first ~1 s of bring-up.
+const ESCALATE_AFTER: std::time::Duration = std::time::Duration::from_millis(333);
+const ESCALATE_BEHIND_MIN: u32 = 20;
 const CADENCE_WARMUP_FRAMES: u64 = 60;
-const DEGRADE_BEHIND_SCORE: u32 = 10;
-// ~5 s clean at 120 fps earns one wind-back, a minute after the escalation at the earliest.
-// Backoff 1 → 5 → 25 min; never a permanent latch.
-const DEESCALATE_CLEAN_FRAMES: u32 = 600;
+// 5 s on cadence that sync retrieve would have fitted earns one wind-back, a minute after
+// the escalation at the earliest. Backoff 1 → 5 → 25 min; never a permanent latch.
+const DEESCALATE_CLEAN: std::time::Duration = std::time::Duration::from_secs(5);
 pub(super) const DEESCALATE_BACKOFF_START: std::time::Duration = std::time::Duration::from_secs(60);
 const DEESCALATE_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(25 * 60);
 // A frame queued behind another at every submit for this long is a standing queue. One slow
@@ -34,9 +34,9 @@ const VERDICT_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 // is another load, and the retrieve is judged again.
 const LOAD_CHANGE: f64 = 1.5;
 const CADENCE_LOG_MIN_GAP: std::time::Duration = std::time::Duration::from_secs(5);
-// The climb gate stays shut this long after a score last stood at the degrade line, and a
-// climb the encoder answers inside it is taken back. A queue one slow frame filled drains in
-// about a second, and a client's climbs come 1.5 s apart at the least.
+// Climbs stay refused this long after the behind score last stood at the degrade line, or an
+// ask would pass on the one clear tick of a score that hovers there. A client's climbs come
+// 1.5 s apart at the least.
 const VERDICT_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
 // Without `PUNKTFUNK_PERF` a stage histogram keeps at most this many samples; a trim keeps
 // the newer half. 256 is ~4 s at 60 fps.
@@ -144,12 +144,27 @@ fn cadence_budget(
     }
 }
 
+/// The behind score at which pipelined retrieve escalates, for this frame interval.
+fn escalate_at(interval: std::time::Duration) -> u32 {
+    let ticks = ESCALATE_AFTER.as_nanos() / interval.as_nanos().max(1);
+    (ticks.min(u128::from(u32::MAX)) as u32).max(ESCALATE_BEHIND_MIN)
+}
+
+/// Whether a tick's work, `tick` long from its grab, left the loop no room in `budget`, its
+/// own period. The loop that sets its period fills it: a source the encoder throttles shows
+/// the encoder's period, not its own. A loop that waits for its source, by a thirty-second
+/// of the period or more, loses no frame, however near the frame interval its work came.
+fn tick_fills(budget: std::time::Duration, tick: std::time::Duration) -> bool {
+    tick + budget / 32 >= budget
+}
+
 /// Encode pressure from the host's submit+poll chain, not the consumed-frame clock: a chain at
-/// the bottleneck still reads ≥80% of a budget it stretched. A tick that ends inside the frame
-/// interval is ready for the next frame however much of the budget the chain took, so only a
-/// tick that `overran` the interval is pressure. Pipelined retrieve takes the wait off the
-/// loop but blocks submit on the input copy, so its chain reads high while cadence holds;
-/// there only a chain that fills the budget is pressure, or the escalation could never unwind.
+/// the bottleneck still reads ≥80% of a budget it stretched. A tick that leaves room in the
+/// loop's period is ready for the next frame however much of the budget the chain took, so
+/// only a tick that `overran` ([`tick_fills`]) is pressure. Pipelined retrieve takes the wait
+/// off the loop but blocks submit on the input copy, so its chain reads high while cadence
+/// holds; there only a chain that fills the budget is pressure, or the escalation could
+/// never unwind.
 fn encode_chain_pressure(
     budget: std::time::Duration,
     chain_ns: u64,
@@ -164,36 +179,7 @@ fn encode_chain_pressure(
     }
 }
 
-/// Whether sync retrieve would have had a fifth of the frame interval to spare on an access
-/// unit that took `collect_ns` from its submit to the loop. Above that line sync retrieve
-/// escalates again at the next heavier scene, after a third of a second behind. The line is
-/// the interval's, not the budget's: a slow source stretches the budget, and the session
-/// still owes its own rate. Zero is no measurement, and holds.
-fn sync_has_headroom(interval: std::time::Duration, collect_ns: u64) -> bool {
-    u128::from(collect_ns).saturating_mul(5) < interval.as_nanos().saturating_mul(4)
-}
-
-/// Whether the rate has brought a sync submit+poll chain of `chain_us` near the frame
-/// interval: under a tenth of the interval is left, and a tenth or more lies over
-/// `floor_us`, the fastest median chain this encoder has shown. A climb adds encode time,
-/// and from there the next heavier scene breaks cadence. An encoder near the interval at
-/// its fastest is there at any rate, and holding its climbs would pin the session where it
-/// started. The line is the interval's, as [`sync_has_headroom`]'s is.
-fn chain_near_interval(interval: std::time::Duration, floor_us: u32, chain_us: u32) -> bool {
-    let (chain, tenth) = (u128::from(chain_us), interval.as_micros() / 10);
-    chain + tenth >= interval.as_micros() && chain >= u128::from(floor_us) + tenth
-}
-
 impl super::state::Pipelining {
-    /// The encoder took `to_kbps` in place of `from_kbps`. A climb goes on trial
-    /// ([`super::StreamState::adapt_to_cadence`]) once the cadence scores are past their
-    /// warmup: before it, nothing says the rate below held cadence. Any other change ends a
-    /// trial.
-    pub(super) fn note_retarget(&mut self, from_kbps: u32, to_kbps: u32) {
-        self.climb = (to_kbps > from_kbps && self.depth_frames > CADENCE_WARMUP_FRAMES)
-            .then(|| (from_kbps, std::time::Instant::now()));
-    }
-
     /// Whether a behind score at the escalation line may escalate now. After a queue that
     /// bought no frames, none does while encode stays behind, nor for a backoff step after.
     fn may_escalate(&mut self, now: std::time::Instant) -> bool {
@@ -432,7 +418,8 @@ impl StreamState {
         self.facts.perf || (self.diag.stages_owed && self.pipelining.adaptive)
     }
 
-    /// The stage percentiles over the histograms' window, which then starts over.
+    /// The stage percentiles over the histograms' window, which then starts over. Under
+    /// `PUNKTFUNK_PERF` the headroom's last answer follows them.
     fn log_stage_perf(&mut self) {
         let wait_max = self.diag.st_wait.iter().copied().max().unwrap_or(0);
         tracing::info!(
@@ -451,6 +438,21 @@ impl StreamState {
         self.diag.st_submit.clear();
         self.diag.st_wait.clear();
         self.diag.st_queue.clear();
+        if let Some(room) = self.diag.room.filter(|_| self.facts.perf) {
+            tracing::info!(
+                zone = ?room.zone,
+                live_kbps = self.live.bitrate_kbps,
+                limit_kbps = room.limit_kbps,
+                full_us_p50 = room.full_us.map(|f| f.0),
+                full_us_p90 = room.full_us.map(|f| f.1),
+                floor_us = room.floor_us,
+                idle_us = room.idle_us,
+                line_us = room.line_us,
+                pipelined = self.pipelining.pipelined_active,
+                behind_score = self.pipelining.behind_score,
+                "encode headroom (µs): full=frames that used their allowance at this rate"
+            );
+        }
     }
 
     /// Submit this tick's frame (or wait on the driver's owed AUs), then poll every ready AU
@@ -706,6 +708,7 @@ impl StreamState {
         let mut waited = std::time::Duration::ZERO;
         let mut first_chunk_us = 0u32;
         let mut flags = 0u32;
+        let (mut bytes, mut keyframe) = (0usize, false);
         loop {
             let t_poll = std::time::Instant::now();
             let polled = self.live.enc.poll_chunk();
@@ -727,7 +730,9 @@ impl StreamState {
                 self.clock.au_seq = self.clock.au_seq.wrapping_add(1);
             }
             self.clock.wire_frame_open = !c.last;
+            bytes += c.data.len();
             if c.first {
+                keyframe = c.keyframe;
                 first_chunk_us = t_wait.elapsed().as_micros() as u32;
                 let caps = self.live.enc.caps();
                 flags = au_flags(
@@ -771,6 +776,9 @@ impl StreamState {
                 self.clock.inflight.pop_front();
                 self.clock.au_seq = self.clock.au_seq.wrapping_add(1);
                 self.sent += 1;
+                // The polls alone: the sends between the chunks are the wire's time.
+                self.au_done_ns = now_ns();
+                self.note_service(st, waited, bytes, keyframe);
                 if self.stages_sampled() {
                     push_stage(&mut self.diag.st_wait, wait_total_us, self.facts.perf);
                 }
@@ -809,10 +817,13 @@ impl StreamState {
         };
         self.clock.watchdog.on_au();
         let inflight = self.clock.inflight.pop_front().expect("inflight non-empty");
-        if self.au_rings && !st.owed {
-            let p = &mut self.pipelining;
-            p.collect_ns = p.collect_ns.max(now_ns().saturating_sub(inflight.1));
-        }
+        // From this frame's submit returning, or from the frame before it leaving, to now.
+        // Sync retrieve waited that long in `poll`; pipelined, the input copy is not in it.
+        let done_ns = now_ns();
+        let submitted_ns = inflight.1 + st.submit_elapsed.as_nanos() as u64;
+        let began_ns = submitted_ns.max(std::mem::replace(&mut self.au_done_ns, done_ns));
+        let encoding = std::time::Duration::from_nanos(done_ns.saturating_sub(began_ns));
+        self.note_service(st, encoding, au.data.len(), au.keyframe);
         let caps = self.live.enc.caps();
         let flags = au_flags(
             &caps,
@@ -841,6 +852,28 @@ impl StreamState {
         self.clock.au_seq = self.clock.au_seq.wrapping_add(1);
         self.sent += 1;
         Polled::Au
+    }
+
+    /// One access unit's service time to the headroom: the input copy and `encoding`, the
+    /// encoder's time on that frame alone. Together they are what the frame takes of the loop
+    /// in sync retrieve. Not the driver's access units, whose stages are its own. Not a repeat
+    /// of the last picture, which costs less than any frame. Not a pipelined retrieve that
+    /// rings no wake: its access units reach the loop a tick late.
+    fn note_service(
+        &mut self,
+        st: &Stamps,
+        encoding: std::time::Duration,
+        bytes: usize,
+        keyframe: bool,
+    ) {
+        if st.owed || st.repeat || (self.pipelining.pipelined_active && !self.au_rings) {
+            return;
+        }
+        let service = encoding.saturating_add(st.submit_elapsed);
+        let us = service.as_micros().min(u128::from(u32::MAX)) as u32;
+        let bytes = bytes.min(u32::MAX as usize) as u32;
+        self.headroom
+            .note_au(bytes, us, keyframe, std::time::Instant::now());
     }
 
     /// The last bytes of an AU on stream 0, whose encoder echoed `pts_ns`: in a VR session they
@@ -897,32 +930,30 @@ impl StreamState {
         Ok(())
     }
 
-    /// Pipelined-retrieve escalation on a sustained behind-cadence score, wound back after a
-    /// clean run with a growing backoff; pipelined retrieve is judged on a full-budget chain
-    /// (see [`encode_chain_pressure`]). `t_cap` is this tick's grab: a tick still inside the
-    /// frame interval is not behind. A tick a full encoder skipped is behind. A clean run is
-    /// also one sync retrieve would have held with room ([`sync_has_headroom`]).
+    /// Once a tick, after its access units: the headroom's answer, then the retrieve switch.
+    ///
+    /// The headroom ([`punktfunk_core::abr::headroom`]) says how far a climb may go, and its
+    /// own step down reaches the encoder here ([`Self::judge_headroom`]). Pipelined retrieve
+    /// answers an encoder that loses frames at any rate: a behind score at the escalation
+    /// line escalates, unless the rate is about to answer first. It is wound back after
+    /// [`DEESCALATE_CLEAN`] on cadence that sync retrieve would have fitted, with a growing
+    /// backoff. `t_cap` is this tick's grab: a tick that leaves room in the loop's period
+    /// ([`tick_fills`]) is not behind, and one a full encoder skipped is.
     ///
     /// A pipelined retrieve whose submits stay `queued` for [`QUEUED_RUN`] is held to one frame
     /// in flight, as sync retrieve is, with no session change. The queue costs latency on
     /// every frame, and only one frame in flight shows what it bought ([`Self::judge_retrieve`]).
     ///
-    /// Also publishes the verdict the ABR climb gate reads, and logs its flips
-    /// ([`Self::log_cadence_flip`]): encode behind cadence, or a queue standing in the encoder
-    /// (`queue_score`), which holds cadence and costs latency instead. A score at the degrade
-    /// line holds the verdict for [`VERDICT_HOLD`], or an ask would pass on the one clear tick
-    /// of a score that hovers there. A climb that score answers inside the hold is taken back
-    /// ([`Self::take_back_climb`]) before it can escalate. The gate reads a second verdict,
-    /// held as long: the rate has brought sync retrieve's median chain near the frame interval
-    /// ([`chain_near_interval`]). A client asks to climb on a window the encoder filled, so
-    /// that median is a loaded one. With `PUNKTFUNK_IDD_ADAPTIVE` off it does none of this.
+    /// While encode is behind cadence no climb is granted, whatever the cause, and for
+    /// [`VERDICT_HOLD`] after. The flips are logged ([`Self::log_cadence_flip`]). With
+    /// `PUNKTFUNK_IDD_ADAPTIVE` off only the headroom runs.
     pub(super) fn adapt_to_cadence(&mut self, t_cap: std::time::Instant) {
+        let now = std::time::Instant::now();
+        let room = self.judge_headroom(now);
         let p = &mut self.pipelining;
-        if !p.adaptive {
-            return;
-        }
         p.depth_frames += 1;
-        if p.depth_frames <= CADENCE_WARMUP_FRAMES {
+        if !p.adaptive || p.depth_frames <= CADENCE_WARMUP_FRAMES {
+            self.publish_encode_limit(&room, false);
             return;
         }
         self.diag
@@ -930,67 +961,30 @@ impl StreamState {
             .push((self.encode_chain_ns / 1_000).min(u64::from(u32::MAX)) as u32);
         let interval = self.live.geometry.interval();
         let budget = cadence_budget(interval, self.src_period_ns);
-        let schedule_behind = std::time::Instant::now() >= self.next + (budget - interval);
+        let escalate_at = escalate_at(interval);
+        let schedule_behind = now >= self.next + (budget - interval);
         let encode_pressure = p.submission_blocked
             || encode_chain_pressure(
                 budget,
                 self.encode_chain_ns,
                 p.pipelined_active && !p.held_to_one,
-                t_cap.elapsed() >= interval,
+                tick_fills(budget, t_cap.elapsed()),
             );
         let behind = schedule_behind || encode_pressure;
         p.behind_score = if behind {
-            (p.behind_score + 1).min(BEHIND_SCORE_CAP)
+            (p.behind_score + 1).min(escalate_at * 3)
         } else {
             p.behind_score.saturating_sub(1)
         };
-        // After the poll: two frames still in the encoder means one waits behind another.
-        p.queue_score = if self.clock.inflight.len() >= 2 {
-            (p.queue_score + 1).min(BEHIND_SCORE_CAP)
-        } else {
-            p.queue_score.saturating_sub(1)
-        };
-        let now = std::time::Instant::now();
-        if p.behind_score.max(p.queue_score) >= DEGRADE_BEHIND_SCORE {
+        if p.behind_score >= escalate_at / 2 {
             p.degraded_at = Some(now);
-            let on_trial = p
-                .climb
-                .take()
-                .filter(|c| now.duration_since(c.1) < VERDICT_HOLD);
-            if let Some((from_kbps, _)) = on_trial {
-                self.take_back_climb(from_kbps);
-            }
         }
-        let p = &mut self.pipelining;
         let escalated = p.pipelined_active || p.deescalating;
-        // Pipelined, the chain is the input copy and says nothing of the encode. Zero is a
-        // window of ticks that submitted nothing.
-        let median_us = self.diag.chain.percentile(0.50);
-        if let Some(us) = median_us.filter(|&us| us > 0 && !escalated) {
-            let floor_us = p.chain_floor_us.map_or(us, |f| f.min(us));
-            p.chain_floor_us = Some(floor_us);
-            if chain_near_interval(interval, floor_us, us) {
-                p.near_interval_at = Some(now);
-            }
-        }
-        self.shared.encode_near_interval.store(
-            p.near_interval_at
-                .is_some_and(|t| now.duration_since(t) < VERDICT_HOLD),
-            Ordering::Relaxed,
-        );
-        let degraded = encode_behind_cadence(
-            escalated && !p.held_to_one,
-            p.behind_score,
-            DEGRADE_BEHIND_SCORE,
-        ) || p
-            .degraded_at
-            .is_some_and(|t| now.duration_since(t) < VERDICT_HOLD);
-        self.shared
-            .cadence_degraded
-            .store(degraded, Ordering::Relaxed);
-        self.shared
-            .cadence_behind_score
-            .store(p.behind_score, Ordering::Relaxed);
+        let degraded =
+            encode_behind_cadence(escalated && !p.held_to_one, p.behind_score, escalate_at / 2)
+                || p.degraded_at
+                    .is_some_and(|t| now.duration_since(t) < VERDICT_HOLD);
+        self.publish_encode_limit(&room, degraded);
         if degraded != self.diag.was_degraded {
             self.log_cadence_flip(degraded, encode_pressure, budget);
             self.diag.was_degraded = degraded;
@@ -1029,10 +1023,11 @@ impl StreamState {
                 );
                 p.behind_score = 0;
                 p.depth_frames = 0;
-                p.ahead_run = 0;
+                p.clean_since = None;
             }
-        } else if p.behind_score >= ESCALATE_BEHIND_SCORE
+        } else if p.behind_score >= escalate_at
             && !p.pipeline_asked
+            && !self.headroom.switch_waits(now)
             && p.may_escalate(now)
         {
             p.pipeline_asked = true;
@@ -1051,16 +1046,19 @@ impl StreamState {
                 );
             }
             p.behind_score = 0;
-            p.ahead_run = 0;
+            p.clean_since = None;
         } else if escalated {
-            let roomy = sync_has_headroom(interval, std::mem::take(&mut p.collect_ns));
-            p.ahead_run = if behind || !roomy { 0 } else { p.ahead_run + 1 };
-            self.judge_retrieve(now);
+            // An encoder that rings no wake shows no service time while pipelined: there a
+            // run on cadence is all there is to go by.
+            let fits = !self.au_rings || self.headroom.sync_fits(now) == Some(true);
+            p.clean_since = (!behind && fits).then(|| p.clean_since.unwrap_or(now));
+            self.judge_retrieve(now, escalate_at);
             let p = &mut self.pipelining;
-            if p.ahead_run >= DEESCALATE_CLEAN_FRAMES
+            if p.clean_since
+                .is_some_and(|t| now.duration_since(t) >= DEESCALATE_CLEAN)
                 && p.deescalate_not_before.is_none_or(|t| now >= t)
             {
-                p.ahead_run = 0;
+                p.clean_since = None;
                 p.deescalate_not_before = Some(now + p.deescalate_backoff);
                 p.deescalate_backoff = (p.deescalate_backoff * 5).min(DEESCALATE_BACKOFF_MAX);
                 tracing::info!(
@@ -1072,15 +1070,70 @@ impl StreamState {
         }
     }
 
+    /// Read the headroom for this tick, and move the encoder where it asks for a step
+    /// ([`Self::step_rate`]). A client's rate change reaches the headroom here, a tick's
+    /// access units after the encoder took it.
+    fn judge_headroom(
+        &mut self,
+        now: std::time::Instant,
+    ) -> punktfunk_core::abr::headroom::Outcome {
+        use punktfunk_core::abr::headroom::Zone;
+        self.note_headroom_rate(false);
+        let mut out = self.headroom.tick(now);
+        if let Some(to_kbps) = out.step_kbps {
+            self.step_rate(to_kbps, &out);
+            out.limit_kbps = self.live.bitrate_kbps;
+        }
+        self.diag.room = Some(out);
+        // One line per zone change, a second apart at the least: a rate at the line's edge
+        // changes zone tick by tick.
+        let logged = self.diag.zone;
+        let due = logged.is_none_or(|(zone, at)| {
+            zone != out.zone && now.duration_since(at) >= std::time::Duration::from_secs(1)
+        });
+        if due && (logged.is_some() || out.zone != Zone::Open) {
+            self.diag.zone = Some((out.zone, now));
+            tracing::info!(
+                zone = ?out.zone,
+                live_kbps = self.live.bitrate_kbps,
+                limit_kbps = out.limit_kbps,
+                full_us_p50 = out.full_us.map(|f| f.0),
+                full_us_p90 = out.full_us.map(|f| f.1),
+                floor_us = out.floor_us,
+                idle_us = out.idle_us,
+                line_us = out.line_us,
+                "encode headroom: where full frames at this rate stand in the frame interval"
+            );
+        }
+        out
+    }
+
+    /// What a `SetBitrate` resolves against: the headroom's limit, or the live rate while
+    /// encode is behind cadence.
+    fn publish_encode_limit(&self, room: &punktfunk_core::abr::headroom::Outcome, behind: bool) {
+        use punktfunk_core::abr::headroom::Held;
+        let (limit, unproven) = if behind {
+            (self.live.bitrate_kbps, true)
+        } else {
+            (room.limit_kbps, room.held == Held::Unproven)
+        };
+        self.shared
+            .encode_limit_kbps
+            .store(limit, Ordering::Relaxed);
+        self.shared
+            .encode_unproven
+            .store(unproven, Ordering::Relaxed);
+    }
+
     /// Judge the escalated retrieve: whether its queue buys frames.
     ///
     /// A standing queue is held to one frame in flight, and one frame in flight is measured
     /// over its first second behind. The queue returns only where it delivered [`KEEP_GAIN`]
     /// more. The verdict holds until the rate moves [`LOAD_CHANGE`] from it. A queue rate
     /// older than [`VERDICT_WINDOW`] decides nothing, and the queue returns to be measured.
-    fn judge_retrieve(&mut self, now: std::time::Instant) {
+    fn judge_retrieve(&mut self, now: std::time::Instant, escalate_at: u32) {
         let p = &mut self.pipelining;
-        if p.held_to_one && p.behind_score >= ESCALATE_BEHIND_SCORE {
+        if p.held_to_one && p.behind_score >= escalate_at {
             if let Some((_, behind)) = p.no_gain.as_mut() {
                 *behind = now;
             }
@@ -1178,12 +1231,8 @@ impl StreamState {
             return;
         }
         let p = &self.pipelining;
-        let (behind_score, queue_score, pipelined, submission_blocked) = (
-            p.behind_score,
-            p.queue_score,
-            p.pipelined_active,
-            p.submission_blocked,
-        );
+        let (behind_score, pipelined, submission_blocked) =
+            (p.behind_score, p.pipelined_active, p.submission_blocked);
         let escalated = p.pipelined_active || p.deescalating;
         let (capture, capture_modifier) = capture_path(&self.live.frame);
         let capture_format = self.live.frame.format;
@@ -1193,7 +1242,6 @@ impl StreamState {
             ($msg:literal) => {
                 tracing::info!(
                     behind_score,
-                    queue_score,
                     escalated,
                     pipelined,
                     encode_pressure,
@@ -1216,13 +1264,11 @@ impl StreamState {
             };
         }
         if degraded {
-            cadence_line!(
-                "encode behind cadence or queued — ABR climbs will be refused until it recovers"
-            );
+            cadence_line!("encode behind cadence — ABR climbs are refused until it recovers");
             // Name any other encoder on the engine; Windows pauses Instant Replay there.
             crate::encoder_sessions::on_behind_cadence();
         } else {
-            cadence_line!("encode cadence recovered — ABR climbs allowed again");
+            cadence_line!("encode cadence recovered — ABR climbs go by the encoder's headroom");
         }
         self.diag.last_cadence_log = Some(now);
         self.diag.cadence_flips_suppressed = 0;
@@ -1457,8 +1503,8 @@ mod tests {
         );
     }
 
-    /// A chain at 90% of the budget escalates only from ticks that overran the interval. The
-    /// escalation then outlasts the clean run that would earn a later wind-back.
+    /// A chain at 90% of the budget escalates only from ticks that filled the loop's period.
+    /// The escalation then outlasts the clean run that would earn a later wind-back.
     #[test]
     fn an_escalation_needs_an_overrun_tick_then_holds() {
         let mut f = super::super::swap::tests::fake();
@@ -1479,7 +1525,7 @@ mod tests {
         ticks(&mut f.st, false);
         assert!(
             !f.st.pipelining.pipeline_asked,
-            "a tick inside the interval escalated"
+            "a tick with room in its period escalated"
         );
         ticks(&mut f.st, true);
         assert!(
@@ -1488,107 +1534,106 @@ mod tests {
         );
     }
 
-    /// A queue standing in the encoder refuses climbs while every tick holds cadence; one frame
-    /// in flight does not. A drained queue allows them again once the verdict's hold is over.
+    /// `n` ticks on cadence, each after one frame the encoder took `share` of the interval
+    /// over, `full` of its allowance or empty. The limit and the reason then published.
+    fn fed_ticks(st: &mut super::StreamState, n: u32, full: bool, share: f32) -> (u32, bool) {
+        let interval = st.live.geometry.interval();
+        for _ in 0..n {
+            let now = std::time::Instant::now();
+            st.next = now + interval;
+            let us = interval.mul_f32(share).as_micros() as u32;
+            let bytes = if full { u32::MAX } else { 0 };
+            st.headroom.note_au(bytes, us, false, now);
+            st.adapt_to_cadence(now);
+        }
+        (
+            st.shared.encode_limit_kbps.load(Ordering::Relaxed),
+            st.shared.encode_unproven.load(Ordering::Relaxed),
+        )
+    }
+
+    /// A headroom whose encoder opened long enough ago for its frames to count.
+    fn warm_headroom(st: &mut super::StreamState) {
+        let opened = std::time::Instant::now() - std::time::Duration::from_secs(3);
+        st.headroom = punktfunk_core::abr::headroom::EncodeHeadroom::new(
+            st.live.geometry.interval(),
+            false,
+            opened,
+        );
+    }
+
+    /// While encode is behind cadence no climb is granted, and for the verdict's hold after.
+    /// Then the headroom's limit is published again.
     #[test]
-    fn a_standing_encoder_queue_refuses_climbs() {
+    fn encode_behind_cadence_refuses_climbs() {
         let mut f = super::super::swap::tests::fake();
         f.st.live.enc = Box::new(Pipelines);
         let p = &mut f.st.pipelining;
         (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
         let interval = f.st.live.geometry.interval();
-        let ticks = |st: &mut super::StreamState, in_flight: usize, n: usize| {
-            st.clock.inflight = std::iter::repeat_n((0, 0), in_flight).collect();
+        let live = f.st.live.bitrate_kbps;
+        // `n` ticks on a chain at 90% of the budget: behind only where the tick was late.
+        let ticks = |st: &mut super::StreamState, n: u32, late: bool| {
             for _ in 0..n {
                 let now = std::time::Instant::now();
                 st.next = now + interval;
-                st.encode_chain_ns = interval.mul_f32(0.1).as_nanos() as u64;
-                st.adapt_to_cadence(now);
+                st.encode_chain_ns = interval.mul_f32(0.9).as_nanos() as u64;
+                st.adapt_to_cadence(if late { now - interval } else { now });
             }
-            st.shared.cadence_degraded.load(Ordering::Relaxed)
+            (
+                st.shared.encode_limit_kbps.load(Ordering::Relaxed),
+                st.shared.encode_unproven.load(Ordering::Relaxed),
+            )
         };
-        assert!(
-            !ticks(&mut f.st, 1, 200),
-            "one frame in flight refused climbs"
-        );
-        assert!(ticks(&mut f.st, 2, 10), "a standing queue allowed climbs");
-        assert_eq!(f.st.pipelining.behind_score, 0, "cadence held");
-        assert!(
-            ticks(&mut f.st, 0, super::BEHIND_SCORE_CAP as usize),
-            "a drained queue opened the gate inside the hold"
-        );
+        assert_eq!(ticks(&mut f.st, 200, false).0, u32::MAX, "on cadence");
+        let behind = super::escalate_at(interval) / 2 + 2;
+        assert_eq!(ticks(&mut f.st, behind, true), (live, true), "behind");
+        assert_eq!(ticks(&mut f.st, behind, false), (live, true), "the hold");
+        assert!(!f.st.pipelining.pipeline_asked, "escalated under the line");
         let p = &mut f.st.pipelining;
         p.degraded_at = p.degraded_at.map(|t| t - super::VERDICT_HOLD);
-        assert!(!ticks(&mut f.st, 0, 1), "a drained queue stuck");
+        assert_eq!(ticks(&mut f.st, 1, false).0, u32::MAX, "a recovery stuck");
     }
 
-    /// Sync encode whose chain the rate brought within a tenth of the interval refuses climbs
-    /// while every tick holds cadence, and allows them again once the hold is over. A chain
-    /// that near at its fastest refuses none, and a pipelined retrieve's chain is not read.
+    /// The published limit is the headroom's. Full frames that leave the frame interval no
+    /// room hold a climb at the live rate, as an encoder limit, and full frames with room
+    /// grant one.
     #[test]
-    fn sync_encode_near_its_interval_refuses_climbs() {
-        // 200 ticks inside the interval: past the warmup, and the chain window three times.
-        let ticks = |st: &mut super::StreamState, chain: f32| {
-            let interval = st.live.geometry.interval();
-            for _ in 0..200 {
-                let now = std::time::Instant::now();
-                st.next = now + interval;
-                st.encode_chain_ns = interval.mul_f32(chain).as_nanos() as u64;
-                st.adapt_to_cadence(now);
-            }
-            st.shared.encode_near_interval.load(Ordering::Relaxed)
-        };
-        for (fastest, held) in [(0.8, true), (0.95, false)] {
-            let mut f = super::super::swap::tests::fake();
-            f.st.live.enc = Box::new(Pipelines);
-            let p = &mut f.st.pipelining;
-            (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
-            f.st.clock.inflight.clear();
-            assert!(
-                !ticks(&mut f.st, fastest),
-                "the fastest chain refused climbs"
-            );
-            assert_eq!(
-                ticks(&mut f.st, 0.95),
-                held,
-                "over a chain at {fastest} of the interval"
-            );
-            if !held {
-                continue;
-            }
-            let degraded = f.st.shared.cadence_degraded.load(Ordering::Relaxed);
-            assert!(!degraded, "cadence held");
-            assert!(ticks(&mut f.st, 0.8), "the gate opened inside the hold");
-            let p = &mut f.st.pipelining;
-            p.near_interval_at = p.near_interval_at.map(|t| t - super::VERDICT_HOLD);
-            assert!(!ticks(&mut f.st, 0.8), "a chain with room stuck");
-            f.st.pipelining.pipelined_active = true;
-            assert!(!ticks(&mut f.st, 0.95), "a pipelined chain was read");
-        }
+    fn full_frames_bound_the_published_limit() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Pipelines);
+        let p = &mut f.st.pipelining;
+        (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
+        warm_headroom(&mut f.st);
+        let live = f.st.live.bitrate_kbps;
+        assert_eq!(fed_ticks(&mut f.st, 130, false, 0.6).0, u32::MAX);
+        assert_eq!(fed_ticks(&mut f.st, 64, true, 0.94), (live, false));
+        let (limit, _) = fed_ticks(&mut f.st, 64, true, 0.7);
+        assert!(limit > live && limit < u32::MAX, "limit {limit}");
+        assert_eq!(f.st.live.bitrate_kbps, live, "a fixed rate was stepped");
     }
 
-    /// An escalated session winds back only after a clean run in which every access unit
-    /// reached the loop with a fifth of the interval to spare.
+    /// An escalated session winds back after [`super::DEESCALATE_CLEAN`] on cadence in which
+    /// the slow end of the encoder's frames stayed a margin under the interval.
     #[test]
-    fn a_wind_back_needs_headroom_for_sync_retrieve() {
-        for (collect, winds_back) in [(0.85, false), (0.5, true)] {
+    fn a_wind_back_needs_frames_that_fit_sync_retrieve() {
+        for (share, winds_back) in [(0.97, false), (0.5, true)] {
             let mut f = super::super::swap::tests::fake();
             f.st.live.enc = Box::new(Pipelines);
             let st = &mut f.st;
             let p = &mut st.pipelining;
             (p.pipeline_asked, p.pipelined_active, p.deescalating) = (true, true, false);
             p.deescalate_not_before = None;
-            let interval = st.live.geometry.interval();
-            for _ in 0..60 + super::DEESCALATE_CLEAN_FRAMES + 1 {
-                let now = std::time::Instant::now();
-                st.next = now + interval;
-                st.encode_chain_ns = interval.mul_f32(0.1).as_nanos() as u64;
-                st.pipelining.collect_ns = interval.mul_f32(collect).as_nanos() as u64;
-                st.adapt_to_cadence(now);
-            }
+            st.au_rings = true;
+            warm_headroom(st);
+            // Past the warmup, and a whole window of frames.
+            fed_ticks(st, 60 + 130, false, share);
+            let p = &mut st.pipelining;
+            p.clean_since = p.clean_since.map(|t| t - super::DEESCALATE_CLEAN);
+            fed_ticks(st, 2, false, share);
             assert_eq!(
                 st.pipelining.pipelined_active, !winds_back,
-                "access units at {collect} of the interval"
+                "frames at {share} of the interval"
             );
         }
     }
@@ -1637,7 +1682,7 @@ mod tests {
             };
 
             // The warmup, then the escalation line.
-            ticks(st, 60 + super::ESCALATE_BEHIND_SCORE, 0.9);
+            ticks(st, 60 + super::escalate_at(interval), 0.9);
             assert!(st.pipelining.pipelined_active, "did not escalate");
             st.pipelining.queued = true;
             judge(st, 52, one_fps);
@@ -1661,7 +1706,10 @@ mod tests {
             // Clean, the wind-back runs its course. Behind again, no escalation follows until
             // the backoff step is over.
             st.pipelining.deescalate_not_before = None;
-            ticks(st, super::DEESCALATE_CLEAN_FRAMES + 1, 0.5);
+            ticks(st, 2, 0.5);
+            let p = &mut st.pipelining;
+            p.clean_since = p.clean_since.map(|t| t - super::DEESCALATE_CLEAN);
+            ticks(st, 2, 0.5);
             assert!(
                 !st.pipelining.pipelined_active,
                 "a clean run was not wound back"
@@ -2154,9 +2202,9 @@ mod tests {
         assert!(!encode_behind_cadence(true, 0, DEGRADE));
     }
 
-    /// In a tick that overran the interval, 80% of budget spent in the submit+poll chain is
-    /// pressure — boundary inclusive — and a chain that stretched the budget to itself cannot
-    /// hide behind it. A tick inside the interval is no pressure at any share of the budget.
+    /// In a tick that overran, 80% of budget spent in the submit+poll chain is pressure —
+    /// boundary inclusive — and a chain that stretched the budget to itself cannot hide
+    /// behind it. A tick that did not overrun is no pressure at any share of the budget.
     #[test]
     fn encode_chain_pressure_fires_at_eighty_percent_of_budget() {
         let ms = std::time::Duration::from_millis;
@@ -2171,6 +2219,29 @@ mod tests {
         ));
         assert!(encode_chain_pressure(ms(13), 13_000_000, false, true));
         assert!(!encode_chain_pressure(ms(10), 9_900_000, false, false));
+    }
+
+    /// A game at 166 fps in a 175 Hz mode: work that ends past the frame interval still
+    /// waits for the game's next frame, and loses none. Work that fills the game's period
+    /// does.
+    #[test]
+    fn a_tick_is_late_against_the_loops_period_not_the_frame_interval() {
+        let us = std::time::Duration::from_micros;
+        let (interval, period) = (us(5_714), us(6_030));
+        assert!(!tick_fills(period, us(5_800)));
+        assert!(tick_fills(period, us(5_900)));
+        assert!(tick_fills(interval, us(5_600)));
+        assert!(!tick_fills(interval, us(5_400)));
+    }
+
+    /// A third of a second behind escalates at any refresh, and 20 ticks at the least.
+    #[test]
+    fn the_escalation_line_is_a_time_not_a_tick_count() {
+        let hz = |hz: u64| std::time::Duration::from_nanos(1_000_000_000 / hz);
+        assert_eq!(escalate_at(hz(30)), 20);
+        assert_eq!(escalate_at(hz(60)), 20);
+        assert_eq!(escalate_at(hz(120)), 39);
+        assert_eq!(escalate_at(hz(175)), 58);
     }
 
     /// Pipelined, a blocking 7 ms copy at 120 Hz holds cadence; only a full budget is behind.

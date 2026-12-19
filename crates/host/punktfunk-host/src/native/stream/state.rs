@@ -119,7 +119,10 @@ pub(super) struct Pipelining {
     pub(super) pipeline_asked: bool,
     pub(super) pipelined_active: bool,
     pub(super) deescalating: bool,
-    pub(super) ahead_run: u32,
+    /// Since when every tick held cadence and sync retrieve would have fitted
+    /// ([`punktfunk_core::abr::headroom::EncodeHeadroom::sync_fits`]). A wind-back needs
+    /// `DEESCALATE_CLEAN` of it.
+    pub(super) clean_since: Option<std::time::Instant>,
     pub(super) deescalate_not_before: Option<std::time::Instant>,
     pub(super) deescalate_backoff: std::time::Duration,
     /// This tick's frame waits behind another: its submit found two or more frames still in
@@ -142,26 +145,20 @@ pub(super) struct Pipelining {
     /// The last queue bought no frames: the backoff step without another escalation, and when
     /// encode was last behind since.
     pub(super) no_gain: Option<(std::time::Duration, std::time::Instant)>,
-    /// The longest time from a submit to its access unit in the loop's hands since the last
-    /// cadence tick, in nanoseconds: the chain sync retrieve would have had, or longer. Zero
-    /// is none measured. Only an encoder that rings the loop is measured, as any other hands
-    /// its access unit over a tick late.
-    pub(super) collect_ns: u64,
-    /// Ticks that ended with two or more frames still in the encoder, net of those that did
-    /// not, capped like `behind_score`. A queue that stands adds a frame interval of latency
-    /// per frame in it while cadence holds, and refuses ABR climbs.
-    pub(super) queue_score: u32,
-    /// When a score last stood at the degrade line. The climb gate stays shut for
+    /// When the behind score last stood at the degrade line. Climbs stay refused for
     /// `VERDICT_HOLD` after it.
     pub(super) degraded_at: Option<std::time::Instant>,
-    /// A climb on trial: the rate before it, and when the encoder took it.
-    pub(super) climb: Option<(u32, std::time::Instant)>,
-    /// The fastest median sync chain since this encoder opened, in microseconds: what its
-    /// encode costs before the rate adds to it.
-    pub(super) chain_floor_us: Option<u32>,
-    /// When the rate last had sync encode near the frame interval
-    /// (`chain_near_interval`). The climb gate stays shut for `VERDICT_HOLD` after it.
-    pub(super) near_interval_at: Option<std::time::Instant>,
+}
+
+/// Whether the loop may step this session's rate itself: an Automatic rate, on an encoder
+/// that takes one at once. PyroWave's rate is its picture quality, and the pin holds it.
+pub(super) fn steps_rate(
+    terms: &crate::native::handshake::SessionTerms,
+    enc: &dyn crate::encode::Encoder,
+) -> bool {
+    terms.bitrate_auto()
+        && terms.codec != crate::encode::Codec::PyroWave
+        && enc.bitrate_retarget_is_synchronous()
 }
 
 /// A run of ticks in one state, with its fastest whole second. A hiccup slows a second, and
@@ -183,7 +180,7 @@ impl Pipelining {
             pipeline_asked: false,
             pipelined_active: false,
             deescalating: false,
-            ahead_run: 0,
+            clean_since: None,
             deescalate_not_before: None,
             deescalate_backoff: super::encode::DEESCALATE_BACKOFF_START,
             queued: false,
@@ -193,12 +190,7 @@ impl Pipelining {
             queued_fps: None,
             verdict_fps: None,
             no_gain: None,
-            collect_ns: 0,
-            queue_score: 0,
             degraded_at: None,
-            climb: None,
-            chain_floor_us: None,
-            near_interval_at: None,
         }
     }
 }
@@ -239,6 +231,10 @@ pub(super) struct Diag {
     /// without `PUNKTFUNK_PERF` too.
     pub(super) stages_owed: bool,
     pub(super) was_degraded: bool,
+    /// The headroom's zone as last logged, and when.
+    pub(super) zone: Option<(punktfunk_core::abr::headroom::Zone, std::time::Instant)>,
+    /// The headroom's last answer, for the stage log.
+    pub(super) room: Option<punktfunk_core::abr::headroom::Outcome>,
     pub(super) last_cadence_log: Option<std::time::Instant>,
     pub(super) cadence_flips_suppressed: u32,
     pub(super) chain: super::encode::ChainWindow,
@@ -258,6 +254,8 @@ impl Diag {
             st_queue: Vec::new(),
             stages_owed: true,
             was_degraded: false,
+            zone: None,
+            room: None,
             last_cadence_log: None,
             cadence_flips_suppressed: 0,
             chain: Default::default(),
@@ -367,6 +365,15 @@ pub(super) struct StreamState {
     /// submit.
     pub(super) wave_open: bool,
     pub(super) pipelining: Pipelining,
+    /// What the rate costs the encoder inside its frame interval: how far a climb may go,
+    /// and when this loop steps the rate down itself.
+    pub(super) headroom: punktfunk_core::abr::headroom::EncodeHeadroom,
+    /// When the last access unit left the encoder, [`now_ns`]. The next one's service time
+    /// starts no earlier.
+    pub(super) au_done_ns: u64,
+    /// The loop stepped the rate itself since it last applied a client's ask. That ask's ack
+    /// and the step's may have crossed, so the next ask applied is acked again.
+    pub(super) stepped: bool,
     pub(super) fec: FecState,
     /// EMA of real-frame arrivals. Negotiated refresh is the wrong deadline when the game is slower.
     pub(super) src_period_ns: Option<u64>,
@@ -540,6 +547,17 @@ impl StreamState {
                     (compositor, params, plan, bit_depth, hz);
             });
         }
+    }
+
+    /// The rate and the bytes it gives one frame, to the headroom. `own` is a step the
+    /// headroom asked for. The encoder's rate control spends the rate over the mode's frames,
+    /// whatever the source delivers.
+    pub(super) fn note_headroom_rate(&mut self, own: bool) {
+        let kbps = self.live.bitrate_kbps;
+        let per_frame = u128::from(self.enc_now().enc_kbps(kbps))
+            * self.live.geometry.interval().as_micros()
+            / 8_000;
+        self.headroom.note_rate(kbps, per_frame as u32, own);
     }
 
     /// [`Self::enc_derive`] at the FEC target in force now.
@@ -764,6 +782,11 @@ impl StreamState {
         // The `seconds` cap counts from a stream that is up.
         facts.deadline = now + std::time::Duration::from_secs(u64::from(c.seconds));
         let kf_gate = super::recovery::KeyframeGate::new(c.shared.refuted.clone());
+        let headroom = punktfunk_core::abr::headroom::EncodeHeadroom::new(
+            live.geometry.interval(),
+            steps_rate(&facts.terms, &*live.enc),
+            now,
+        );
         let mut st = Self {
             plan,
             facts,
@@ -816,6 +839,9 @@ impl StreamState {
             ir_wave_pos: 0,
             wave_open: false,
             pipelining: Pipelining::new(ctx.host_knobs.idd_adaptive),
+            headroom,
+            au_done_ns: 0,
+            stepped: false,
             fec,
             src_period_ns: None,
             encode_chain_ns: 0,
@@ -1208,9 +1234,8 @@ fn shared_handles(ctx: &SessionContext) -> (Shared, FecState) {
         resize_ms: ctx.resize_ms.clone(),
         live_bitrate: s.live_bitrate.clone(),
         encoder_ceiling: s.encoder_ceiling.clone(),
-        cadence_degraded: s.cadence_degraded.clone(),
-        encode_near_interval: s.encode_near_interval.clone(),
-        cadence_behind_score: s.cadence_behind_score.clone(),
+        encode_limit_kbps: s.encode_limit_kbps.clone(),
+        encode_unproven: s.encode_unproven.clone(),
         client_packets_received: s.client_packets_received.clone(),
         cursor_client_draws: s.cursor_client_draws.clone(),
         tenure: s.tenure.clone(),
@@ -1732,9 +1757,8 @@ mod tests {
             encoder_ceiling: Arc::new(std::sync::Mutex::new(
                 crate::native::bitrate::EncoderCeiling::new(),
             )),
-            cadence_degraded: Arc::default(),
-            encode_near_interval: Arc::default(),
-            cadence_behind_score: Arc::default(),
+            encode_limit_kbps: Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX)),
+            encode_unproven: Arc::default(),
             client_packets_received: Arc::default(),
             fec_target: Arc::default(),
             fec_requested: Arc::default(),
