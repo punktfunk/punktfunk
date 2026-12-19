@@ -55,10 +55,21 @@ mod prop {
     pub const USER_HEAD_TO_EYE_DEPTH_METERS: u32 = 2026;
     pub const DRIVER_DIRECT_MODE_SENDS_VSYNC_EVENTS: u32 = 2043;
     pub const GRAPHICS_ADAPTER_LUID: u32 = 2045;
+    pub const DRIVER_PROVIDED_CHAPERONE_JSON: u32 = 2095;
     pub const HAS_DISPLAY_COMPONENT: u32 = 6002;
 }
 
 const SERIAL: &str = "punktfunk-headset";
+
+/// The headset's tracking universe, and the one its chaperone describes. OpenVR's universe ids
+/// are uint32, 0 is invalid and 1 is Oculus's. 2, the docs' example, is ALVR's too; this is the
+/// bytes of `pfvr`.
+const UNIVERSE_ID: u32 = 0x7066_7672;
+const _: () = assert!(UNIVERSE_ID > 1);
+/// The play area's side, the side of the square of walls around it, and their height, in metres.
+const PLAY_AREA_M: f32 = 2.0;
+const BOUNDS_M: f32 = 100.0;
+const WALL_M: f32 = 2.5;
 
 struct Driver {
     shared: Arc<Shared>,
@@ -272,6 +283,8 @@ pub fn run_frame() {
     }
 }
 
+/// Sets the headset's properties when SteamVR activates it: its names, its universe and that
+/// universe's chaperone, and the display of the session running then, if one is.
 pub fn activate(id: u32, container: u64) {
     let Some(d) = driver() else { return };
     d.id.store(id, Ordering::Relaxed);
@@ -285,7 +298,12 @@ pub fn activate(id: u32, container: u64) {
     for (p, v) in str_props {
         ffi::prop_str(container, p, v);
     }
-    ffi::pf_shim_prop_u64(container, prop::CURRENT_UNIVERSE_ID, 2);
+    ffi::prop_str(
+        container,
+        prop::DRIVER_PROVIDED_CHAPERONE_JSON,
+        &chaperone(),
+    );
+    ffi::pf_shim_prop_u64(container, prop::CURRENT_UNIVERSE_ID, UNIVERSE_ID.into());
     ffi::pf_shim_prop_u64(container, prop::GRAPHICS_ADAPTER_LUID, d.gpu.adapter_id());
     ffi::pf_shim_prop_f32(container, prop::USER_HEAD_TO_EYE_DEPTH_METERS, 0.0);
     ffi::pf_shim_prop_bool(container, prop::IS_ON_DESKTOP, false);
@@ -336,6 +354,28 @@ fn display_of(s: &SessionStart) -> PfDisplay {
     }
 }
 
+/// The headset's chaperone, in the shape OpenVR's driver docs give it: one universe whose
+/// standing and seated origins are the raw origin, so a pose reaches an app as the driver
+/// reports it. OpenVR has a calibration error for missing collision bounds
+/// (`ChaperoneCalibrationState_Error_CollisionBoundsInvalid`), so the universe has walls.
+/// The host does not know the player's room, so the walls stand out of anyone's reach.
+/// It never changes, so its time is fixed.
+fn chaperone() -> String {
+    let h = BOUNDS_M / 2.0;
+    let corners = [(-h, -h), (h, -h), (h, h), (-h, h)];
+    let walls: Vec<String> = (0..4)
+        .map(|i| {
+            let ((x0, z0), (x1, z1)) = (corners[i], corners[(i + 1) % 4]);
+            format!("[[{x0},0,{z0}],[{x0},{WALL_M},{z0}],[{x1},{WALL_M},{z1}],[{x1},0,{z1}]]")
+        })
+        .collect();
+    let origin = r#"{"translation":[0,0,0],"yaw":0}"#;
+    format!(
+        r#"{{"json_id":"chaperone_info","version":5,"time":"2026-12-18T00:00:00","universes":[{{"collision_bounds":[{}],"play_area":[{PLAY_AREA_M},{PLAY_AREA_M}],"seated":{origin},"standing":{origin},"universeID":{UNIVERSE_ID}}}]}}"#,
+        walls.join(",")
+    )
+}
+
 fn set_session_props(container: u64, s: &SessionStart) {
     ffi::pf_shim_prop_f32(
         container,
@@ -376,6 +416,38 @@ mod tests {
         ]));
         assert!(other_headset([dev(CLASS_HMD, "Null Serial Number")]));
         assert!(other_headset([dev(CLASS_HMD, SERIAL), dev(CLASS_HMD, "")]));
+    }
+
+    /// The chaperone is one universe, the headset's own, with both origins at the raw origin and
+    /// four walls of four corners, each 50 m from the origin.
+    #[test]
+    fn the_chaperone_is_the_headsets_universe_at_the_raw_origin() {
+        let json: serde_json::Value = serde_json::from_str(&chaperone()).expect("valid JSON");
+        assert_eq!(json["json_id"], "chaperone_info");
+        assert_eq!(json["version"], 5);
+        let universes = json["universes"].as_array().expect("universes");
+        assert_eq!(universes.len(), 1);
+        let u = &universes[0];
+        assert_eq!(u["universeID"].as_u64(), Some(u64::from(UNIVERSE_ID)));
+        let numbers = |v: &serde_json::Value| -> Vec<f64> {
+            let all = v.as_array().expect("an array").iter();
+            all.map(|n| n.as_f64().expect("a number")).collect()
+        };
+        for origin in [&u["standing"], &u["seated"]] {
+            assert_eq!(numbers(&origin["translation"]), [0.0; 3]);
+            assert_eq!(origin["yaw"].as_f64(), Some(0.0));
+        }
+        let side = f64::from(PLAY_AREA_M);
+        assert_eq!(numbers(&u["play_area"]), [side, side]);
+        let walls = u["collision_bounds"].as_array().expect("collision bounds");
+        assert_eq!(walls.len(), 4);
+        for wall in walls {
+            let corners = wall.as_array().expect("a wall");
+            assert_eq!(corners.len(), 4);
+            assert!(corners.iter().all(|c| numbers(c).len() == 3));
+            let far = |c: &serde_json::Value| numbers(c)[0].abs().max(numbers(c)[2].abs());
+            assert!(corners.iter().all(|c| far(c) == f64::from(BOUNDS_M) / 2.0));
+        }
     }
 
     /// The headset is added once, at the first session; each later session shows its display
