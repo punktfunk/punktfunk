@@ -4,7 +4,8 @@
 //! Over a screen ([`Look::Modal`]) it scrims the whole canvas and centres a dark plate with the
 //! card edge. Over video ([`Look::Video`]) it draws no scrim: a black plate with a white edge
 //! and a shadow stands at the picture's foot and rises into place. The content paints clipped
-//! to its rectangle, so a list in a sheet scrolls under the sheet's edge.
+//! to the card, and its inset holds a focus plate's outset, so no plate is cut. A list in a
+//! sheet scrolls under its own edge.
 //!
 //! The plate is dark on every ground, so the sheet's ink is light on every ground: on a pale
 //! one its edge, title, hints and content paint with the dark look's ink.
@@ -17,7 +18,7 @@ use skia_safe::{Canvas, Color4f, RRect, Rect};
 use std::cell::Cell;
 
 /// The content's inset from the card's sides, dp: rows of the block corner, so the card's
-/// corner nests theirs.
+/// corner nests theirs. More than a focus plate's outset, so the plate lies inside the card.
 const SIDE: f64 = 8.0;
 /// The content's inset from the card's top and foot, dp.
 const END: f64 = 12.0;
@@ -104,8 +105,8 @@ pub fn room(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, f
 }
 
 /// Draws `s` in `area` and its content through `body`, which takes the frame to paint with
-/// and the content's rectangle, px. Returns the card's rectangle and each hint's
-/// box, px.
+/// and the content's rectangle, px, and paints clipped to the card. The title paints over the
+/// content. Returns the card's rectangle and each hint's box, px.
 pub fn draw(
     canvas: &Canvas,
     ui: &Frame,
@@ -165,6 +166,17 @@ pub fn draw(
             card
         }
     };
+    let content = Rect::from_ltrb(
+        card.left + SIDE as f32 * kf,
+        card.top + (END + title) as f32 * kf,
+        card.right - SIDE as f32 * kf,
+        card.bottom - END as f32 * kf - (hints_h + air) as f32,
+    );
+    let r = corner::CARD as f32 * kf;
+    canvas.save();
+    canvas.clip_rrect(RRect::new_rect_xy(card, r, r), None, true);
+    body(ui, content);
+    canvas.restore();
     if let Some(text) = s.title {
         let name = fonts.at(Type::NAME, k);
         let tw = f64::from(name.measure(text));
@@ -174,16 +186,6 @@ pub fn draw(
         let max_w = f64::from(w) - 2.0 * TITLE_SIDE * k;
         name.draw_clipped(canvas, text, x, base, ui.ink(Tone::FULL), max_w);
     }
-    let content = Rect::from_ltrb(
-        card.left + SIDE as f32 * kf,
-        card.top + (END + title) as f32 * kf,
-        card.right - SIDE as f32 * kf,
-        card.bottom - END as f32 * kf - (hints_h + air) as f32,
-    );
-    canvas.save();
-    canvas.clip_rect(content, None, None);
-    body(ui, content);
-    canvas.restore();
     let mut hints = Vec::new();
     if hints_h > 0.0 {
         let x = f64::from(card.center_x()) - hints_w / 2.0;
@@ -191,4 +193,47 @@ pub fn draw(
         hints = hint_bar(canvas, ui, fonts, s.hints, ui.glyphs, x, foot, k).rects;
     }
     (card, hints)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::el::{El, Id, Tree};
+
+    /// A sheet whose content is one focus target flush with the content's edges, at two scales:
+    /// the target's plate lies whole inside the card.
+    #[test]
+    fn a_sheet_never_cuts_the_plate_of_its_content() {
+        let fonts = crate::theme::test_fonts(&[]);
+        let ui = Frame::default();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((900, 700)).unwrap();
+        let c = surface.canvas();
+        let area = Rect::from_wh(900.0, 700.0);
+        let hints = [Hint::new(HintKey::Back, "Back")];
+        let id = Id::new("only", 0);
+        for k in [0.75, 1.35] {
+            let s = Sheet {
+                title: Some("Title"),
+                hints: &hints,
+                width: 400.0,
+                height: 120.0,
+                look: Look::Modal,
+            };
+            let mut tree = Tree::new();
+            tree.set_focus(Some(id));
+            for _ in 0..30 {
+                crate::el::frame_begins();
+                draw(c, &ui, &fonts, area, &s, k, |ui, content| {
+                    let whole = Rect::from_wh(content.width(), content.height());
+                    let corner = (corner::BLOCK * k) as f32;
+                    let target = El::paint(|_, _| {}).id(id).focusable(corner);
+                    let frame = tree.layout(El::column().child(target.place(whole)), content);
+                    tree.paint_focus(c, ui, frame, k as f32, 1.0 / 60.0);
+                });
+            }
+            let drawn = crate::el::drawn();
+            assert_eq!(drawn.len(), 1, "at {k}: one plate");
+            assert!(!drawn[0].cut(), "at {k}: {:?}", drawn[0]);
+        }
+    }
 }

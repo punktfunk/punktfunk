@@ -21,6 +21,8 @@ mod focus;
 mod layout;
 
 pub(crate) use focus::score;
+#[cfg(test)]
+pub(crate) use focus::{cut_plates, drawn, frame_begins};
 pub use focus::{Group, Ledger, Plate};
 pub use layout::{Frame, Tree};
 

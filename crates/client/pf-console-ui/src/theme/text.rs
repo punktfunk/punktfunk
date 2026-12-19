@@ -473,8 +473,11 @@ impl Fonts {
 
     /// Bump the paragraph-cache clock. Entries not drawn this frame or the last
     /// are eviction candidates. Called once per window frame, however many consoles it draws.
+    /// Under test, the frame's record of focus plates starts empty here.
     pub fn begin_frame(&self) {
         self.frame.set(self.frame.get().wrapping_add(1));
+        #[cfg(test)]
+        crate::el::frame_begins();
     }
 
     #[cfg(test)]

@@ -88,8 +88,11 @@ const TRAIL: SpringSpec = SpringSpec {
 };
 /// An axis leads and trails only when the hop's unit direction moves along it this much.
 const AXIS_MIN: f64 = 0.3;
-/// Plate growth past its target, design units.
+/// Plate growth past its target, design units. A surface that holds a focus target keeps at
+/// least this much room round it.
 const OUTSET: f32 = 7.0;
+/// The plate's rim, design units: centred on the plate's edge.
+const RIM: f32 = 1.5;
 /// Stretch and squash saturate toward these fractions of the plate's length.
 const STRETCH_MAX: f64 = 0.5;
 const SQUASH_MAX: f64 = 0.12;
@@ -123,9 +126,6 @@ pub struct Ledger {
     handoff: Cell<Option<Handoff>>,
     /// Frames since the first; a handoff keeps for its frame and the next.
     frame: u64,
-    /// Every plate drawn this frame, device px, in draw order.
-    #[cfg(test)]
-    pub(crate) drawn: std::cell::RefCell<Vec<Rect>>,
 }
 
 impl Ledger {
@@ -491,19 +491,26 @@ impl Plate {
     }
 
     /// A lifted glass plate with a brighter rim; the rim glows as the plate squashes on
-    /// arrival. `k` scales the outset; `cheap` skips the blurred shadow.
+    /// arrival. `k` scales the outset; `cheap` skips the blurred shadow. Under test, each draw
+    /// is recorded for [`cut_plates`].
     pub(crate) fn draw(&self, canvas: &Canvas, k: f32, cheap: bool, ui: &Frame) {
         let Some((r, corner)) = self.rect().filter(|_| self.visible()) else {
+            #[cfg(test)]
+            record(self.id, None);
             return;
         };
-        #[cfg(test)]
-        {
-            let m = canvas.local_to_device_as_3x3();
-            ui.el.drawn.borrow_mut().push(m.map_rect(r).0);
-        }
         let alpha = self.shown as f32;
         let out = OUTSET * k;
         let rr = RRect::new_rect_xy(r.with_outset((out, out)), corner + out, corner + out);
+        #[cfg(test)]
+        record(
+            self.id,
+            Some(Drawn::of(
+                canvas,
+                r,
+                rr.rect().with_outset((RIM * k / 2.0, RIM * k / 2.0)),
+            )),
+        );
         if !cheap {
             let mut shadow = fill(Color4f::new(0.0, 0.0, 0.0, alpha * ui.shadow(0.4)));
             shadow.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 12.0 * k, None));
@@ -521,10 +528,80 @@ impl Plate {
             ui.fg((0.62 + pulse) * alpha),
             ui.fg((0.14 + pulse / 2.0) * alpha),
         ];
-        let mut p = stroke(ui.fg(1.0), 1.5 * k);
+        let mut p = stroke(ui.fg(1.0), RIM * k);
         p.set_shader(linear(rr.rect(), &rim, None));
         canvas.draw_rrect(rr, &p);
     }
+}
+
+/// One plate as drawn, device px: the focused element, the plate with its outset and rim, the
+/// clip it was drawn under and the canvas. The plate's soft shadow is not in it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Drawn {
+    pub rect: Rect,
+    pub plate: Rect,
+    pub clip: Rect,
+    pub canvas: Rect,
+}
+
+#[cfg(test)]
+impl Drawn {
+    /// `rect` and `plate`, local to `canvas`, as they draw now.
+    fn of(canvas: &Canvas, rect: Rect, plate: Rect) -> Drawn {
+        let m = canvas.local_to_device_as_3x3();
+        let size = canvas.base_layer_size();
+        Drawn {
+            rect: m.map_rect(rect).0,
+            plate: m.map_rect(plate).0,
+            clip: canvas
+                .device_clip_bounds()
+                .map_or_else(Rect::new_empty, Rect::from_irect),
+            canvas: Rect::from_iwh(size.width, size.height),
+        }
+    }
+
+    /// Some of the plate lies outside its clip or the canvas. Half a pixel is rounding.
+    pub(crate) fn cut(&self) -> bool {
+        let p = self.plate.with_inset((0.5, 0.5));
+        let inside = |o: Rect| {
+            p.left >= o.left && p.top >= o.top && p.right <= o.right && p.bottom <= o.bottom
+        };
+        !(inside(self.clip) && inside(self.canvas))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Each plate's last draw on this thread since the window frame began, by the plate's id.
+    static DRAWN: std::cell::RefCell<Vec<(u64, Drawn)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Plate `id` drew as `d` this frame; `None`, it drew nothing.
+#[cfg(test)]
+fn record(id: u64, d: Option<Drawn>) {
+    DRAWN.with_borrow_mut(|all| {
+        all.retain(|e| id == 0 || e.0 != id);
+        all.extend(d.map(|d| (id, d)));
+    });
+}
+
+/// The plates drawn on this thread since the window frame began, each as it last drew.
+#[cfg(test)]
+pub(crate) fn drawn() -> Vec<Drawn> {
+    DRAWN.with_borrow(|all| all.iter().map(|e| e.1).collect())
+}
+
+/// The plates of [`drawn`] that their clip or the canvas cuts.
+#[cfg(test)]
+pub(crate) fn cut_plates() -> Vec<Drawn> {
+    drawn().into_iter().filter(Drawn::cut).collect()
+}
+
+/// A window frame begins: the plates drawn before it are forgotten.
+#[cfg(test)]
+pub(crate) fn frame_begins() {
+    DRAWN.with_borrow_mut(Vec::clear);
 }
 
 /// The spring for one edge: `hi` is the right or bottom edge, `along` the hop's unit
