@@ -38,6 +38,8 @@ const COMPACT_WIDTH: f64 = 392.0;
 const CELL_AIR: f64 = 5.0;
 /// A cell's two lines: the first's baseline over the second's, dp.
 const LINE_STEP: f64 = 15.0;
+/// A wrapped line under the title steps this many of its type's size.
+const LEADING: f64 = 1.45;
 /// The "New side" row's height, dp: a touch target's least.
 const NEW_H: f64 = 44.0;
 /// A cell's face: a side that plays, lit; a side armed to close, washed in the error colour.
@@ -549,7 +551,16 @@ impl Map {
             true => Some(c::console_map_pick_side()),
             false => (self.facts.cells.len() == 1).then(c::console_map_about),
         };
-        let above = about.map_or(0.0, |_| line.size() + gap);
+        // The line wraps on the content's width, which the line's height does not change.
+        let (room_w, _) = sheet::room(fonts, ui, area, &s, k);
+        let about: Vec<String> = about.map_or_else(Vec::new, |text| {
+            crate::screens::licenses::wrap(text, room_w as f32, |t| line.measure(t))
+        });
+        let step = line.size() * LEADING;
+        let above = match about.len() {
+            0 => 0.0,
+            n => line.size() + (n - 1) as f64 * step + gap,
+        };
         let below = match self.facts.new {
             _ if compact => 0.0,
             NewSide::Offered => gap + NEW_H * k,
@@ -581,8 +592,9 @@ impl Map {
         let tree = &mut self.tree;
         let (facts, state) = (&self.facts, self.state);
         let (card, hint_rects) = sheet::draw(canvas, ui, fonts, area, &s, k, |ui, content| {
-            if let Some(text) = about {
-                let base = f64::from(content.top) + line.size() * (0.5 + HALF_CAP);
+            for (i, text) in about.iter().enumerate() {
+                let base =
+                    f64::from(content.top) + line.size() * (0.5 + HALF_CAP) + i as f64 * step;
                 let (x, w) = (f64::from(content.left), f64::from(content.width()));
                 line.draw_clipped(canvas, text, x, base, ui.ink(Tone::SECOND), w);
             }
@@ -596,7 +608,7 @@ impl Map {
             let mut root = El::column();
             for cell in &facts.cells {
                 let r = cell_rect(screen, cell.facts.part, k);
-                face(canvas, ui, facts, state, cell, r, k);
+                face(canvas, ui, fonts, facts, state, cell, r, k);
                 let id = cell_id(cell.facts.side);
                 let paint = move |canvas: &Canvas, r: Rect| {
                     draw_cell(canvas, ui, fonts, facts, state, cell, pads, r, k);
@@ -687,7 +699,17 @@ fn cell_rect(screen: Rect, part: Part, k: f64) -> Rect {
 
 /// A cell's face, under the focus: a side that shows the console holds the console drawn
 /// small, a side that plays is lit, one armed to close is washed in the error colour.
-fn face(canvas: &Canvas, ui: &Frame, f: &Facts, state: State, cell: &Cell, r: Rect, k: f64) {
+#[allow(clippy::too_many_arguments)]
+fn face(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    f: &Facts,
+    state: State,
+    cell: &Cell,
+    r: Rect,
+    k: f64,
+) {
     let wash = match (state == State::Armed(cell.facts.side), &cell.facts.plays) {
         (true, _) => Color4f {
             a: ARMED_WASH * ui.opacity,
@@ -704,7 +726,8 @@ fn face(canvas: &Canvas, ui: &Frame, f: &Facts, state: State, cell: &Cell, r: Re
     // The console between the tags and the words, where it fits.
     let air = space::MARK_GAP * k;
     let room_top = f64::from(r.top) + air + TAG_ON_STREAM * k + air;
-    let words = cell_words(f, cell, state == State::Armed(cell.facts.side));
+    let (_, second) = cell_text(fonts, f, cell, state, r, k);
+    let words = 1.0 + second.len() as f64;
     let room_foot = f64::from(r.bottom) - air - words * LINE_STEP * k - air;
     let w = r.width() * WIRE_W;
     let (tab_h, tile_h, gap) = (WIRE_TAB_H * w, WIRE_TILE_H * w, WIRE_GAP * w);
@@ -784,20 +807,17 @@ fn draw_cell(
         }
         x += one + CELL_AIR * k;
     }
-    let (first, second) = cell_lines(f, cell, armed);
+    let (first, second) = cell_text(fonts, f, cell, state, r, k);
     let w = f64::from(r.width()) - 2.0 * air;
-    let foot = f64::from(r.bottom) - air;
+    let mut at = f64::from(r.bottom) - air;
     let x = f64::from(r.left) + air;
     let (one, two) = (fonts.at(Type::STRONG, k), fonts.at(Type::FINE, k));
     let second_ink = if armed { ERROR } else { ui.ink(Tone::SECOND) };
-    let first_at = match second {
-        Some(line) => {
-            two.draw_clipped(canvas, &line, x, foot, second_ink, w);
-            foot - LINE_STEP * k
-        }
-        None => foot,
-    };
-    one.draw_clipped(canvas, &first, x, first_at, ui.ink(Tone::FULL), w);
+    for line in second.iter().rev() {
+        two.draw_clipped(canvas, line, x, at, second_ink, w);
+        at -= LINE_STEP * k;
+    }
+    one.draw_clipped(canvas, &first, x, at, ui.ink(Tone::FULL), w);
 }
 
 /// Where the opener's tag stands on a cell, beside the players on it.
@@ -871,12 +891,26 @@ fn new_row(
     }
 }
 
-/// How many lines a cell's words take: one, or two.
-fn cell_words(f: &Facts, cell: &Cell, armed: bool) -> f64 {
-    match cell_lines(f, cell, armed).1 {
-        Some(_) => 2.0,
-        None => 1.0,
-    }
+/// A cell's words as drawn in `r`: the first line, then the lines under it. A warning wraps;
+/// a name stays one line.
+fn cell_text(
+    fonts: &Fonts,
+    f: &Facts,
+    cell: &Cell,
+    state: State,
+    r: Rect,
+    k: f64,
+) -> (String, Vec<String>) {
+    let armed = state == State::Armed(cell.facts.side);
+    let (first, second) = cell_lines(f, cell, armed);
+    let w = r.width() - 2.0 * (space::MARK_GAP * k) as f32;
+    let two = fonts.at(Type::FINE, k);
+    let second = match second {
+        Some(line) if armed => crate::screens::licenses::wrap(&line, w, |t| two.measure(t)),
+        Some(line) => vec![line],
+        None => Vec::new(),
+    };
+    (first, second)
 }
 
 /// A cell's words: what it shows, then whose it is, the host a game plays on, or that closing
