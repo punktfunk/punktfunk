@@ -501,6 +501,25 @@ fn codec_ext(codec: Codec) -> &'static str {
     }
 }
 
+/// The picture formats the environment claims, each switch set to any value:
+/// `PUNKTFUNK_CLIENT_10BIT` (Main10), `PUNKTFUNK_CLIENT_444` (HEVC 4:4:4), and
+/// `PUNKTFUNK_CLIENT_HDR` (BT.2020 PQ, which takes 10-bit with it; its panel volume comes from
+/// `PUNKTFUNK_CLIENT_PEAK_NITS`). Nothing here decodes, so any of them can be claimed.
+fn colour_caps() -> u8 {
+    let set = |name: &str| std::env::var_os(name).is_some();
+    let mut caps = 0;
+    if set("PUNKTFUNK_CLIENT_10BIT") {
+        caps |= punktfunk_core::quic::VIDEO_CAP_10BIT;
+    }
+    if set("PUNKTFUNK_CLIENT_444") {
+        caps |= punktfunk_core::quic::VIDEO_CAP_444;
+    }
+    if set("PUNKTFUNK_CLIENT_HDR") {
+        caps |= punktfunk_core::quic::VIDEO_CAP_HDR | punktfunk_core::quic::VIDEO_CAP_10BIT;
+    }
+    caps
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -564,6 +583,8 @@ fn run(args: Args) -> Result<()> {
             args.tap_test,
             args.bitrate_kbps,
             args.preferred_codec,
+            args.launch.clone(),
+            colour_caps(),
         );
     }
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -926,10 +947,8 @@ async fn handshake(
             name: Some(args.name.clone()),
             // `--launch ID` — host resolves it against its own library and runs it this session.
             launch: args.launch.clone(),
-            // This headless tool dumps the bitstream (no decode), so it can claim 10-bit / 4:4:4.
-            // Each PUNKTFUNK_CLIENT_* switch in this block counts when set, any value (even 0);
-            // unset keeps latency runs on 8-bit 4:2:0. _10BIT advertises VIDEO_CAP_10BIT (Main10),
-            // _444 VIDEO_CAP_444 (HEVC 4:4:4): check its chroma with `ffprobe` on the `--out` file.
+            // The colour formats come from the environment ([`colour_caps`]); unset keeps
+            // latency runs on 8-bit 4:2:0. Check 4:4:4 with `ffprobe` on the `--out` file.
             video_caps: {
                 // Always ask for per-AU host timings (0xCF) — this is a measurement tool, and the
                 // host/network split is exactly what it exists to report. Old hosts ignore the bit.
@@ -940,19 +959,7 @@ async fn handshake(
                 let mut caps = punktfunk_core::quic::VIDEO_CAP_HOST_TIMING
                     | punktfunk_core::quic::VIDEO_CAP_PROBE_SEQ
                     | punktfunk_core::quic::VIDEO_CAP_STREAMED_AU;
-                if std::env::var_os("PUNKTFUNK_CLIENT_10BIT").is_some() {
-                    caps |= punktfunk_core::quic::VIDEO_CAP_10BIT;
-                }
-                if std::env::var_os("PUNKTFUNK_CLIENT_444").is_some() {
-                    caps |= punktfunk_core::quic::VIDEO_CAP_444;
-                }
-                // PUNKTFUNK_CLIENT_HDR advertises VIDEO_CAP_HDR (BT.2020 PQ), and 10-bit
-                // with it — the host needs both for an HDR session. Pairs with
-                // PUNKTFUNK_CLIENT_PEAK_NITS, which carries the panel's ST.2086 volume.
-                if std::env::var_os("PUNKTFUNK_CLIENT_HDR").is_some() {
-                    caps |=
-                        punktfunk_core::quic::VIDEO_CAP_HDR | punktfunk_core::quic::VIDEO_CAP_10BIT;
-                }
+                caps |= colour_caps();
                 // PUNKTFUNK_CLIENT_CHACHA20 advertises VIDEO_CAP_CHACHA20 — drives the
                 // host's ChaCha20-Poly1305 session-cipher resolution (the soft-AES armv7
                 // negotiation, design/chacha20-session-cipher.md §7) without a webOS build;
