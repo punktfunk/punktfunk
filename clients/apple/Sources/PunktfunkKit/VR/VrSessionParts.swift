@@ -19,7 +19,7 @@ protocol VrHeadsetPort: AnyObject, Sendable {
 
 /// The VR presenter, as the session drives it.
 protocol VrPresenting: AnyObject {
-    @MainActor func start(refreshHz: Int, onRefresh: ((Psvr2Pose, Int64) -> Void)?,
+    @MainActor func start(refreshHz: Int, onRefresh: ((Psvr2Pose?, Int64) -> Void)?,
                           onEnd: ((VrPresenterError) -> Void)?) throws
     @MainActor func stop()
     func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?)
@@ -44,6 +44,9 @@ protocol VrStreamLink: AnyObject, Sendable {
                           onEnd: @escaping @Sendable (VrStreamEnd) -> Void) -> Bool
     /// False outside VR and after close.
     func send(_ pose: VrPose) -> Bool
+    /// The next haptic pulse that waits; nil when none does, outside VR and after close. One
+    /// caller.
+    func nextPulse() -> VrHapticPulse?
     /// Stops decode and audio, then closes the connection; `quit` first tells the host the user
     /// quit, so it holds no session for a redial. Blocks for the joins, part of them on the main
     /// thread, so never call it there.
@@ -137,6 +140,7 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
     var clockOffsetNs: Int64 { connection.clockOffsetNs }
 
     func send(_ pose: VrPose) -> Bool { connection.sendVrPose(pose) }
+    func nextPulse() -> VrHapticPulse? { try? connection.nextHapticPulse() }
 
     @MainActor
     func start(onFrame: @escaping @Sendable (ReadyImage, VrRenderPose?) -> Void,

@@ -64,6 +64,8 @@ final class VrWrapperTests: XCTestCase {
         assertBody(c.head, 100, PUNKTFUNK_VR_TRACKING_TRACKED)
         assertController(c.left, 200)
         assertController(c.right, 300)
+        XCTAssertEqual(VrController(c.left), pose.left, "a controller reads back as it was written")
+        XCTAssertEqual(VrController(c.right), pose.right)
         XCTAssertEqual([c.left.battery, c.left.charging], [55, 1])
         XCTAssertEqual(Int32(c.right.battery), PUNKTFUNK_VR_BATTERY_UNKNOWN)
         XCTAssertEqual(c.right.charging, 0)
@@ -149,7 +151,7 @@ final class VrWrapperTests: XCTestCase {
 
     #if os(macOS)
     /// `crates/client/pf-psvr2/tests/fixtures/still-desk.hallrec`: stream, arrival, bytes.
-    private func still() throws -> [(stream: UInt8, ns: Int64, data: Data)] {
+    static func still() throws -> [(stream: UInt8, ns: Int64, data: Data)] {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // PunktfunkKitTests
             .deletingLastPathComponent() // Tests
@@ -181,7 +183,7 @@ final class VrWrapperTests: XCTestCase {
         let tracker = try XCTUnwrap(Psvr2Tracker())
         var last: Int64 = 0
         var status: Psvr2Status?
-        for (stream, ns, data) in try still() {
+        for (stream, ns, data) in try Self.still() {
             switch stream {
             case 1: status = try tracker.feedMotion(data, arrivalNs: ns)
             case 2: try tracker.feedPose(data, arrivalNs: ns)
@@ -201,7 +203,7 @@ final class VrWrapperTests: XCTestCase {
     }
 
     func testTheGazeParserReadsTheCapturedReport() throws {
-        let report = try XCTUnwrap(try still().first { $0.stream == 5 }).data
+        let report = try XCTUnwrap(try Self.still().first { $0.stream == 5 }).data
         let gaze = try XCTUnwrap(Psvr2Reports.parseGaze(report))
         XCTAssertNil(gaze.left.direction, "no eye in the fixture is valid")
         XCTAssertFalse(gaze.valid)

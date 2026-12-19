@@ -88,6 +88,13 @@ public struct VrBody: Sendable, Equatable {
         self.tracking = tracking
     }
 
+    init(_ c: PunktfunkVrBody) {
+        self.init(
+            position: vec3(c.position), orientation: quat(c.orientation),
+            linearVelocity: vec3(c.linear_velocity), angularVelocity: vec3(c.angular_velocity),
+            tracking: Tracking(rawValue: c.tracking) ?? .lost)
+    }
+
     var c: PunktfunkVrBody {
         PunktfunkVrBody(
             position: cVec3(position), orientation: cQuat(orientation),
@@ -96,7 +103,7 @@ public struct VrBody: Sendable, Equatable {
     }
 }
 
-/// One hand's controller: its pose and every input. `buttons` and `touches` are
+/// One hand's controller: its OpenXR grip pose and every input. `buttons` and `touches` are
 /// `PUNKTFUNK_VR_BUTTON_*` bits.
 public struct VrController: Sendable, Equatable {
     public var pose: VrBody
@@ -127,6 +134,15 @@ public struct VrController: Sendable, Equatable {
         self.gripProximity = gripProximity
         self.battery = battery
         self.charging = charging
+    }
+
+    init(_ c: PunktfunkVrController) {
+        self.init(
+            pose: VrBody(c.pose), buttons: c.buttons, touches: c.touches,
+            stick: SIMD2(c.stick.0, c.stick.1), trigger: c.trigger, grip: c.grip,
+            triggerProximity: c.trigger_proximity, gripProximity: c.grip_proximity,
+            battery: c.battery == UInt8(PUNKTFUNK_VR_BATTERY_UNKNOWN) ? nil : c.battery,
+            charging: c.charging != 0)
     }
 
     var c: PunktfunkVrController {

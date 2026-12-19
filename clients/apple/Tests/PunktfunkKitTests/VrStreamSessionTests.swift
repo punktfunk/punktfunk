@@ -17,7 +17,8 @@ final class VrStreamSessionTests: XCTestCase {
         let rig = VrRig([.success(FakeVrLink())])
         rig.session.start()
         try rig.waitFor { rig.states.last == .streaming }
-        XCTAssertEqual(rig.events.all, ["headset.open", "presenter.start", "dial", "link.start"])
+        XCTAssertEqual(
+            rig.events.all, ["headset.open", "presenter.start", "dial", "controllers.open", "link.start"])
         XCTAssertEqual(rig.states.all, [.openingHeadset, .connecting, .streaming])
         XCTAssertEqual(rig.asked.last, rig.headset.optics.headset(refreshMilliHz: [90_000]))
         rig.session.stop()
@@ -32,6 +33,7 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(rig.states.last, .ended(.hostAnsweredPlain))
         XCTAssertFalse(rig.events.all.contains("link.start"))
         XCTAssertFalse(rig.events.all.contains("presenter.submit"))
+        XCTAssertFalse(rig.events.all.contains("controllers.open"))
         rig.assertTeardown(quits: [true])
     }
 
@@ -370,6 +372,75 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(link.sent.count, 10)
     }
 
+    /// The pose carries both controllers at the head's own moment; the pulses that came reach them
+    /// in order, and none does after the end.
+    func testThePoseCarriesTheControllersAndThePulsesReachThem() throws {
+        let link = FakeVrLink()
+        let rig = VrRig([.success(link)])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let presenter = try XCTUnwrap(rig.presenter)
+        let hand = { (x: Float) in
+            VrController(pose: VrBody(
+                position: SIMD3(x, 1, 0), orientation: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1),
+                tracking: .rotationOnly))
+        }
+        rig.controllers.hands = (hand(-1), nil)
+        link.pulses = [pulse(.left, 0.25), pulse(.right, 0.5)]
+        let at = Int64(Psvr2Device.now()) + 10_000_000
+        presenter.refresh(generation: 1, at: at)
+        try rig.waitFor { rig.controllers.played.count == 2 }
+        XCTAssertEqual(link.sent.last?.left, hand(-1))
+        XCTAssertNil(link.sent.last?.right)
+        XCTAssertEqual(rig.controllers.asked, [at])
+        XCTAssertEqual(rig.controllers.played.map(\.hand), [.left, .right])
+        XCTAssertEqual(rig.controllers.played.map(\.amplitude), [0.25, 0.5])
+        rig.session.stop()
+        try rig.waitForEnd()
+        link.pulses = [pulse(.left, 1)]
+        presenter.refresh(generation: 1, at: at)
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertEqual(rig.controllers.played.count, 2)
+    }
+
+    /// A stop that comes while the headset has no pose still reaches its motor, and no pose is
+    /// made up for the host.
+    func testThePulsesReachTheControllersWithoutAHeadPose() throws {
+        let link = FakeVrLink()
+        let rig = VrRig([.success(link)])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        link.pulses = [pulse(.left, 1), pulse(.left, 0)]
+        try XCTUnwrap(rig.presenter).onRefresh?(nil, Int64(Psvr2Device.now()))
+        try rig.waitFor { rig.controllers.played.count == 2 }
+        XCTAssertEqual(rig.controllers.played.map(\.amplitude), [1, 0])
+        XCTAssertTrue(link.sent.isEmpty)
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    /// The controllers stay taken through a redial, and go back before the last link closes.
+    func testTheControllersAreHeldFromTheFirstLinkToTheEnd() throws {
+        let rig = VrRig([.success(FakeVrLink()), .success(FakeVrLink())], waits: [.zero])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        rig.link(0).onEnd?(.connectionLost)
+        try rig.waitFor { rig.events.all.filter { $0 == "link.start" }.count == 2 }
+        XCTAssertFalse(rig.events.all.contains("controllers.close"))
+        rig.session.stop()
+        try rig.waitForEnd()
+        let events = rig.events.all
+        XCTAssertLessThan(try XCTUnwrap(events.firstIndex(of: "controllers.close")),
+                          try XCTUnwrap(events.lastIndex(of: "link.close")))
+        rig.assertTeardown(quits: [false, true])
+    }
+
+    private func pulse(_ hand: VrHapticPulse.Hand, _ amplitude: Float) -> VrHapticPulse {
+        VrHapticPulse(PunktfunkVrHapticPulse(
+            hand: hand.rawValue, reserved: (0, 0, 0), frequency_hz: 160, amplitude: amplitude,
+            duration_s: 0.1))!
+    }
+
     func testTheNewestPoseWinsWhileASendIsSlow() throws {
         let gate = DispatchSemaphore(value: 0)
         let link = FakeVrLink(sendGate: gate)
@@ -446,6 +517,7 @@ final class VrEvents: @unchecked Sendable {
 final class VrRig: @unchecked Sendable {
     let events = VrEvents()
     let headset: FakeVrHeadset
+    let controllers: FakeVrControllers
     let redial: FakeVrRedial
     var session: VrStreamSession!
     var presenterFails = false
@@ -460,10 +532,11 @@ final class VrRig: @unchecked Sendable {
 
     init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], refreshHz: Int = 90) {
         headset = FakeVrHeadset(events: events)
+        controllers = FakeVrControllers(events: events)
         redial = FakeVrRedial(waits: waits)
         pending = links
         session = VrStreamSession(
-            refreshHz: refreshHz, headset: headset,
+            refreshHz: refreshHz, headset: headset, controllers: controllers,
             makePresenter: { [unowned self] _ in
                 let made = FakeVrPresenter(events: events, fails: presenterFails)
                 presenter = made
@@ -514,10 +587,13 @@ final class VrRig: @unchecked Sendable {
     }
 
     /// Each link closed once, told of a quit or not as `quits` says, then the presenter stopped
-    /// and the USB session closed, once.
+    /// and the USB session closed, once. The controllers, where a link took them, went back once.
     func assertTeardown(quits: [Bool], file: StaticString = #filePath, line: UInt = #line) {
         let links = quits.flatMap { $0 ? ["link.quit", "link.close"] : ["link.close"] }
         XCTAssertEqual(teardownSteps, links + ["presenter.stop", "headset.close"], file: file, line: line)
+        let controllers = events.all.filter { $0.hasPrefix("controllers.") }
+        XCTAssertTrue([[], ["controllers.open", "controllers.close"]].contains(controllers),
+                      "\(controllers)", file: file, line: line)
     }
 }
 
@@ -542,6 +618,38 @@ final class FakeVrHeadset: VrHeadsetPort, @unchecked Sendable {
     var ipdMM: UInt8 { 63 }
 }
 
+final class FakeVrControllers: VrControllersPort, @unchecked Sendable {
+    let events: VrEvents
+    /// What every ask answers.
+    var hands: (left: VrController?, right: VrController?) = (nil, nil)
+    private let lock = NSLock()
+    private var isOpen = false
+    private var asks: [Int64] = []
+    private var pulses: [VrHapticPulse] = []
+
+    init(events: VrEvents) { self.events = events }
+
+    func open() {
+        guard lock.withLock({ () -> Bool in defer { isOpen = true }; return !isOpen }) else { return }
+        events.add("controllers.open")
+    }
+
+    func close() {
+        guard lock.withLock({ () -> Bool in defer { isOpen = false }; return isOpen }) else { return }
+        events.add("controllers.close")
+    }
+
+    func at(_ ns: Int64) -> (left: VrController?, right: VrController?) {
+        lock.withLock { asks.append(ns) }
+        return hands
+    }
+
+    func play(_ pulse: VrHapticPulse) { lock.withLock { pulses.append(pulse) } }
+
+    var asked: [Int64] { lock.withLock { asks } }
+    var played: [VrHapticPulse] { lock.withLock { pulses } }
+}
+
 /// Holds `onRefresh` after its stop, as `VrPresenter` does.
 final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     struct Submit {
@@ -553,7 +661,7 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     let fails: Bool
     /// How long each submit takes.
     var submitDelay: TimeInterval = 0
-    private(set) var onRefresh: ((Psvr2Pose, Int64) -> Void)?
+    private(set) var onRefresh: ((Psvr2Pose?, Int64) -> Void)?
     private(set) var onEnd: ((VrPresenterError) -> Void)?
     private let lock = NSLock()
     private var submits: [Submit] = []
@@ -564,7 +672,7 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     }
 
     @MainActor
-    func start(refreshHz: Int, onRefresh: ((Psvr2Pose, Int64) -> Void)?,
+    func start(refreshHz: Int, onRefresh: ((Psvr2Pose?, Int64) -> Void)?,
                onEnd: ((VrPresenterError) -> Void)?) throws {
         events.add("presenter.start")
         if fails || refreshHz <= 0 { throw VrPresenterError.noDisplay }
@@ -607,6 +715,7 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
     private(set) var onEnd: (@Sendable (VrStreamEnd) -> Void)?
     private let lock = NSLock()
     private var poses: [VrPose] = []
+    private var waiting: [VrHapticPulse] = []
 
     init(eyeSize: (width: UInt32, height: UInt32)? = (2000, 2040), offsetNs: Int64 = 0,
          startFails: Bool = false, framesOnStart: Int = 0, sendGate: DispatchSemaphore? = nil) {
@@ -644,6 +753,15 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
     }
 
     var sent: [VrPose] { lock.withLock { poses } }
+    /// The host's haptic pulses not yet pulled.
+    var pulses: [VrHapticPulse] {
+        get { lock.withLock { waiting } }
+        set { lock.withLock { waiting = newValue } }
+    }
+
+    func nextPulse() -> VrHapticPulse? {
+        lock.withLock { waiting.isEmpty ? nil : waiting.removeFirst() }
+    }
 
     /// One decoded frame, as a decoder's callback thread hands it on.
     func frame(renderPose: VrRenderPose?) {
