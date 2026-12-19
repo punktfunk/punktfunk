@@ -127,9 +127,9 @@ impl Lifecycle {
 }
 
 /// `pf-console-ui`'s idle threshold (`console::IDLE_AFTER`, private to it).
-const IDLE_AFTER: Duration = Duration::from_secs(60);
+const IDLE_AFTER: Duration = Duration::from_secs(10);
 
-/// Draw at half rate: no input for a minute (`console_idle`), and the surface up as long. A
+/// Draw at half rate: no input for `IDLE_AFTER` (`console_idle`), and the surface up as long. A
 /// console back from a stream starts at full rate, whenever its last input was.
 pub(crate) fn half_rate(console_idle: bool, attached_for: Duration) -> bool {
     console_idle && attached_for >= IDLE_AFTER
