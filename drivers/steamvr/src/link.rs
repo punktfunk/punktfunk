@@ -9,7 +9,7 @@
 
 use crate::ffi::log;
 use pf_vr_proto::driver::{DriverLink, Event, Lent, LinkError};
-use pf_vr_proto::msg::{FormatModifier, Health, Pool, SessionStart};
+use pf_vr_proto::msg::{FormatModifier, Haptic, Health, Pool, SessionStart};
 use pf_vr_proto::shm::PoseReader;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
@@ -96,6 +96,14 @@ impl Shared {
     pub fn set_other_headset(&self, active: bool) -> bool {
         let v = 1 + u8::from(active);
         self.other_headset.swap(v, Ordering::Relaxed) != v
+    }
+
+    /// Sends a vibration to the host, which drops one it cannot take at once. With no link it
+    /// goes nowhere, and the link thread finds a broken link itself.
+    pub fn haptic(&self, h: Haptic) {
+        if let Some(link) = self.link().as_mut() {
+            let _ = link.haptic(h);
+        }
     }
 
     fn other_headset(&self) -> Option<bool> {
@@ -403,6 +411,90 @@ mod tests {
         assert!(!shared.set_other_headset(true));
         assert!(shared.set_other_headset(false));
         until("the other headset's end", || !server.other_headset());
+
+        shared.stop();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A game's vibration reaches the host as the hand that owns the component, inside the bounds
+    /// the host holds a driver to: it ends the link over any other value. So does the stop of one
+    /// that may still run. A controller that is gone gets neither.
+    #[test]
+    fn a_vibration_reaches_the_host_and_keeps_the_link() {
+        use crate::controller::tests::{both, both_there};
+        let dir = std::env::temp_dir().join(format!("pf-vr-driver-buzz-{}", std::process::id()));
+        let path = dir.join("vr.sock");
+        let server = VrServer::bind(&path).unwrap();
+        let shared = Arc::new(Shared::default());
+        let thread = spawn(shared.clone(), path, Vec::new(), ()).unwrap();
+        until("the driver", || server.driver_connected());
+        until("the link", || shared.link().is_some());
+
+        let (hands, [left, right]) = both_there();
+        hands.steps(Some(both(1)), true, 1);
+        let buzz = |component, seconds, hertz, amplitude, now_ns| {
+            let pulse = hands.pulse(component, seconds, hertz, amplitude, now_ns);
+            pulse.into_iter().for_each(|p| shared.haptic(p));
+        };
+        let inf = f32::INFINITY;
+        // Each call, and what the host must hear: hand, hertz, amplitude, seconds. The stops come
+        // after the left hand's later, shorter vibrations end and before its first one does.
+        let heard = [
+            ((left, 0.25, 160.0, 0.5), (0, 160.0, 0.5, 0.25)),
+            ((right, 0.0, 200.0, 1.0), (1, 200.0, 1.0, 0.005)),
+            ((left, -1.0, 200.0, 9.0), (0, 200.0, 1.0, 0.005)),
+            ((left, f32::NAN, 200.0, 1.0), (0, 200.0, 1.0, 0.005)),
+            ((right, 99.0, 1e9, 0.1), (1, 1e6 / 300.0, 0.1, 10.0)),
+            ((right, inf, inf, inf), (1, 1e6 / 300.0, 1.0, 10.0)),
+            ((left, 0.0, 1e-9, 1.0), (0, 1e6 / 65535.0, 1.0, 0.065_535)),
+            ((left, 0.1, 160.0, 0.0), (0, 160.0, 0.0, 0.1)),
+            ((left, 0.0, 0.0, -1.0), (0, 1e6 / 65535.0, 0.0, 0.065_535)),
+        ];
+        for ((component, seconds, hertz, amplitude), _) in heard {
+            let now_ns = if amplitude > 0.0 { 1 } else { 200_000_000 };
+            buzz(component, seconds, hertz, amplitude, now_ns);
+        }
+        let mut got = Vec::new();
+        until("every vibration", || {
+            got.extend(server.drain_haptics());
+            got.len() >= heard.len()
+        });
+        for (h, (_, (device, hertz, amplitude, seconds))) in got.iter().zip(heard) {
+            assert_eq!(
+                (h.device, h.frequency_hz, h.amplitude),
+                (device, hertz, amplitude)
+            );
+            assert!((h.duration_s - seconds).abs() < 1e-6, "{h:?}");
+        }
+
+        // The host hears only the last of these. The left controller is gone, and the right one's
+        // vibration of 10 s has ended when its stop comes.
+        let mut gone = both(1);
+        gone.present = present::RIGHT;
+        hands.steps(Some(gone), true, 1);
+        let end = 1 + 10_000_000_000;
+        for (component, hertz, amplitude, now_ns) in [
+            (left, 160.0, 1.0, 1),
+            (left, 160.0, 0.0, 1),
+            (0, 160.0, 1.0, 1),
+            (right - 1, 160.0, 1.0, 1),
+            (right, 0.0, 1.0, 1),
+            (right, f32::NAN, 1.0, 1),
+            (right, f32::NAN, 0.0, 1),
+            (right, 160.0, f32::NAN, 1),
+            (right, 160.0, 0.0, end),
+            (right, 170.0, 1.0, end),
+        ] {
+            buzz(component, 0.1, hertz, amplitude, now_ns);
+        }
+        let mut got = Vec::new();
+        until("the last vibration", || {
+            got.extend(server.drain_haptics());
+            got.iter().any(|h| h.frequency_hz == 170.0)
+        });
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(server.driver_connected());
 
         shared.stop();
         thread.join().unwrap();

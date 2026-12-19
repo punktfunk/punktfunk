@@ -11,7 +11,7 @@
 
 using namespace vr;
 
-// What Rust hands over for one head pose.
+// What Rust hands over for one pose of one device.
 struct PfPose {
     double position[3];
     double velocity[3];
@@ -49,6 +49,9 @@ struct PfCalls {
     void (*present)();
     void (*post_present)();
     void (*wrong_adapter)(uint32_t pid);
+    void (*activate_controller)(uint32_t hand, uint32_t id, uint64_t container);
+    void (*deactivate_controller)(uint32_t hand);
+    void (*haptic)(uint64_t component, float seconds, float hertz, float amplitude);
 };
 
 // Set by the factory call, before vrserver can call anything else.
@@ -61,7 +64,7 @@ static_assert(sizeof(IVRDriverDirectModeComponent::SwapTextureSetDesc_t) == 16, 
 static_assert(sizeof(IVRDriverDirectModeComponent::SwapTextureSet_t) == 32, "set layout");
 static_assert(sizeof(IVRDriverDirectModeComponent::SubmitLayerPerEye_t) == 152, "layer layout");
 static_assert(offsetof(IVRDriverDirectModeComponent::SubmitLayerPerEye_t, mHmdPose) == 96, "pose offset");
-static_assert(sizeof(PfCalls) == 15 * sizeof(void *), "calls layout");
+static_assert(sizeof(PfCalls) == 18 * sizeof(void *), "calls layout");
 
 // A pure virtual call can only come from a broken vtable; the C++ runtime is not linked.
 extern "C" void __cxa_pure_virtual() { abort(); }
@@ -178,6 +181,33 @@ public:
     }
 };
 
+// A controller. Its inputs, its battery and its poses go to vrserver from `RunFrame`.
+class Controller final : public ITrackedDeviceServerDriver {
+public:
+    constexpr explicit Controller(uint32_t hand) : hand_(hand) {}
+    EVRInitError Activate(uint32_t id) override {
+        CVRPropertyHelpers *props = VRProperties();
+        pf->activate_controller(hand_, id, props ? props->TrackedDeviceToPropertyContainer(id) : 0);
+        return VRInitError_None;
+    }
+    void Deactivate() override { pf->deactivate_controller(hand_); }
+    void EnterStandby() override {}
+    void *GetComponent(const char *) override { return nullptr; }
+    void DebugRequest(const char *, char *response, uint32_t size) override {
+        if (size > 0) response[0] = 0;
+    }
+    // OpenVR never calls it; the pose reads as a device that is not there.
+    DriverPose_t GetPose() override {
+        PfPose p;
+        memset(&p, 0, sizeof p);
+        p.rotation[0] = 1;
+        return driver_pose(p);
+    }
+
+private:
+    uint32_t hand_; // 0 left, 1 right
+};
+
 class Provider final : public IServerTrackedDeviceProvider {
 public:
     EVRInitError Init(IVRDriverContext *context) override {
@@ -194,6 +224,10 @@ public:
         VREvent_t event;
         while (host && host->PollNextEvent(&event, sizeof event)) {
             if (event.eventType == VREvent_SceneApplicationUsingWrongGraphicsAdapter) pf->wrong_adapter(event.data.process.pid);
+            if (event.eventType == VREvent_Input_HapticVibration) {
+                const VREvent_HapticVibration_t &h = event.data.hapticVibration;
+                pf->haptic(h.componentHandle, h.fDurationSeconds, h.fFrequency, h.fAmplitude);
+            }
         }
         pf->run_frame();
     }
@@ -203,6 +237,7 @@ public:
 };
 
 static Hmd g_hmd;
+static Controller g_controllers[2] = {Controller(0), Controller(1)};
 static Provider g_provider;
 
 // Whether vrserver's interfaces can be asked for: between `Init` and `Cleanup`.
@@ -226,6 +261,12 @@ bool pf_shim_add_hmd(const char *serial) {
     if (!live()) return false;
     IVRServerDriverHost *host = VRServerDriverHost();
     return host && host->TrackedDeviceAdded(serial, TrackedDeviceClass_HMD, &g_hmd);
+}
+
+bool pf_shim_add_controller(uint32_t hand, const char *serial) {
+    if (!live() || hand > 1) return false;
+    IVRServerDriverHost *host = VRServerDriverHost();
+    return host && host->TrackedDeviceAdded(serial, TrackedDeviceClass_Controller, &g_controllers[hand]);
 }
 
 void pf_shim_pose(uint32_t id, const PfPose *pose) {
@@ -289,6 +330,11 @@ void pf_shim_prop_bool(uint64_t c, uint32_t prop, bool v) {
     if (CVRPropertyHelpers *p = VRProperties()) p->SetBoolProperty(c, (ETrackedDeviceProperty)prop, v);
 }
 
+void pf_shim_prop_i32(uint64_t c, uint32_t prop, int32_t v) {
+    if (!live()) return;
+    if (CVRPropertyHelpers *p = VRProperties()) p->SetInt32Property(c, (ETrackedDeviceProperty)prop, v);
+}
+
 void pf_shim_prop_u64(uint64_t c, uint32_t prop, uint64_t v) {
     if (!live()) return;
     if (CVRPropertyHelpers *p = VRProperties()) p->SetUint64Property(c, (ETrackedDeviceProperty)prop, v);
@@ -308,6 +354,33 @@ void pf_shim_worn(uint64_t c) {
     p->SetBoolProperty(c, Prop_ContainsProximitySensor_Bool, true);
     VRInputComponentHandle_t worn = 0;
     if (input->CreateBooleanComponent(c, "/proximity", &worn) == VRInputError_None) input->UpdateBooleanComponent(worn, true, 0.0);
+}
+
+// A new component at `path` of the device whose properties are `c`: its handle, 0 when vrserver
+// refuses it. The kinds are `Component` in `ffi.rs`.
+uint64_t pf_shim_component(uint64_t c, const char *path, uint32_t kind) {
+    if (!live()) return 0;
+    IVRDriverInput *input = VRDriverInput();
+    if (!input) return 0;
+    VRInputComponentHandle_t handle = 0;
+    EVRInputError e = VRInputError_InvalidParam;
+    switch (kind) {
+    case 0: e = input->CreateBooleanComponent(c, path, &handle); break;
+    case 1: e = input->CreateScalarComponent(c, path, &handle, VRScalarType_Absolute, VRScalarUnits_NormalizedOneSided); break;
+    case 2: e = input->CreateScalarComponent(c, path, &handle, VRScalarType_Absolute, VRScalarUnits_NormalizedTwoSided); break;
+    case 3: e = input->CreateHapticComponent(c, path, &handle); break;
+    }
+    return e == VRInputError_None ? handle : 0;
+}
+
+void pf_shim_button(uint64_t component, bool on) {
+    if (!live()) return;
+    if (IVRDriverInput *input = VRDriverInput()) input->UpdateBooleanComponent(component, on, 0.0);
+}
+
+void pf_shim_scalar(uint64_t component, float v) {
+    if (!live()) return;
+    if (IVRDriverInput *input = VRDriverInput()) input->UpdateScalarComponent(component, v, 0.0);
 }
 
 bool pf_shim_new_image(uint32_t format, uint32_t width, uint32_t height, uint32_t usage, SharedTextureHandle_t *out) {
