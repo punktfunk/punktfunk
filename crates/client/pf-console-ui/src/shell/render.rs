@@ -42,6 +42,8 @@ const ROOT_TAB: Type = Type {
 const TAB_PAD: f64 = 10.0;
 const TAB_GAP: f64 = 4.0;
 const TAB_CORNER: f64 = 10.0;
+/// From the title's baseline to the baseline of the facts line under it, design units.
+const TITLE_LINE_DROP: f64 = 22.0;
 
 impl Shell {
     #[allow(clippy::too_many_arguments)]
@@ -573,6 +575,8 @@ struct Chrome {
     title: Option<String>,
     /// A player's tag before the title.
     tag: Option<Tag>,
+    /// The facts line under the title.
+    line: Option<String>,
     hints: Vec<Hint>,
     /// How far into the content the top and bottom trays reach for this screen, and the
     /// screen's own chrome to draw over them, recorded while the layer painted.
@@ -598,17 +602,18 @@ pub(super) fn pill_id(tab: Tab) -> Id {
 
 /// The legend keeps the shortcuts the device in hand has: Y, X, the shoulders (tabs, on a
 /// root) and named keys. OK and the directions are what the focus plate already says; a
-/// pad's Back is on the pad. A remote has none of these, so it shows no bar. A keyboard
-/// keeps Back: for a mouse the legend is the only exit. So does a device keyed as a remote
-/// with no Back button to press (`no_back_button`): a tap on the legend is its way back. Where
-/// the host splits the screen (`map`), the legend ends on ☰, the map: a pad's button, or a
-/// keyboard's click.
+/// pad's Back is on the pad. A screen that `names_every_key` keeps those too. A remote has
+/// none of these, so it shows no bar. A keyboard keeps Back: for a mouse the legend is the
+/// only exit. So does a device keyed as a remote with no Back button to press
+/// (`no_back_button`): a tap on the legend is its way back. Where the host splits the screen
+/// (`map`), the legend ends on ☰, the map: a pad's button, or a keyboard's click.
 fn shortcuts(
     hints: Vec<Hint>,
     glyphs: GlyphStyle,
     root: bool,
     no_back_button: bool,
     map: bool,
+    names_every_key: bool,
 ) -> Vec<Hint> {
     if glyphs == GlyphStyle::Remote {
         return if no_back_button {
@@ -623,6 +628,7 @@ fn shortcuts(
     let mut kept: Vec<Hint> = hints
         .into_iter()
         .filter(|h| match h.key {
+            _ if names_every_key => true,
             HintKey::Secondary | HintKey::Tertiary | HintKey::Key(_) => true,
             HintKey::Back => glyphs == GlyphStyle::Keyboard,
             _ => false,
@@ -785,6 +791,9 @@ impl LayerEnv<'_> {
         let tag = (band == Band::Title)
             .then(|| screen.view().title_tag(&ctx))
             .flatten();
+        let line = (band == Band::Title)
+            .then(|| screen.view().title_line(&ctx))
+            .flatten();
         let hints = if self.show_hints {
             shortcuts(
                 screen.view().hints(&ctx),
@@ -792,6 +801,7 @@ impl LayerEnv<'_> {
                 band == Band::Strip,
                 no_back_button(ctx.device),
                 self.split.is_some(),
+                screen.view().names_every_key(),
             )
         } else {
             Vec::new()
@@ -803,6 +813,7 @@ impl LayerEnv<'_> {
             band,
             title,
             tag,
+            line,
             hints,
             pinned,
             pinned_pic,
@@ -854,10 +865,11 @@ impl LayerEnv<'_> {
                 let (weight, size) = (Type::TITLE.weight, Type::TITLE.size * k);
                 let ink = self.ui.ink(Tone::FULL);
                 let mut max_w = self.title_max_w;
-                // The tag's middle on the title's capitals: the first baseline is its ascent down.
+                // The first baseline is the title's ascent down.
+                let ascent = -f64::from(self.fonts.font(weight, size).metrics().1.ascent);
+                // The tag's middle on the title's capitals.
                 if let Some(t) = c.tag {
                     let side = TAG_ON_CARD * k;
-                    let ascent = -f64::from(self.fonts.font(weight, size).metrics().1.ascent);
                     let cy = top + ascent - size * HALF_CAP;
                     let at = Rect::from_xywh(
                         x as f32,
@@ -871,6 +883,11 @@ impl LayerEnv<'_> {
                 }
                 self.fonts
                     .heading(canvas, title, weight, size, ink, x, top, max_w);
+                if let Some(line) = c.line.as_deref() {
+                    let base = top + ascent + TITLE_LINE_DROP * k;
+                    let facts = self.fonts.at(Type::CAPTION, k);
+                    facts.draw_clipped(canvas, line, x, base, self.ui.ink(Tone::SECOND), max_w);
+                }
                 canvas.restore();
             }
         }
@@ -967,8 +984,8 @@ mod glyph_style_tests {
                 Hint::new(HintKey::Secondary, "Edit"),
             ]
         };
-        assert!(shortcuts(hints(), GlyphStyle::Remote, false, false, true).is_empty());
-        let kept = shortcuts(hints(), GlyphStyle::Remote, false, true, true);
+        assert!(shortcuts(hints(), GlyphStyle::Remote, false, false, true, false).is_empty());
+        let kept = shortcuts(hints(), GlyphStyle::Remote, false, true, true, false);
         assert_eq!(
             kept.iter().map(|h| h.key).collect::<Vec<_>>(),
             [HintKey::Back]
@@ -980,7 +997,7 @@ mod glyph_style_tests {
     #[test]
     fn the_legend_offers_the_map_where_the_screen_splits() {
         let last = |glyphs, map| {
-            shortcuts(Vec::new(), glyphs, false, false, map)
+            shortcuts(Vec::new(), glyphs, false, false, map, false)
                 .last()
                 .map(|h| h.key)
         };
@@ -1073,6 +1090,7 @@ mod tray_tests {
             band: Band::Strip,
             title: None,
             tag: None,
+            line: None,
             hints: Vec::new(),
             pinned: (0.0, bottom),
             pinned_pic: None,

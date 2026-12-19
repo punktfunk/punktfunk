@@ -702,6 +702,9 @@ pub struct MenuList {
     /// Rows run on past the list's rect to the layer's edges, under whatever the screen
     /// draws after the list; a [`tray`] there treats them. The resting layout does not move.
     pub bleed: bool,
+    /// Rows stand in a card the screen draws: they take the whole rect handed to
+    /// [`Self::render`] and draw no outline of their own.
+    pub in_card: bool,
     /// The caret row's slot over a keyboard tray, set each frame: its top, device px, and
     /// how far the row has come, 0–1. The row leaves its cell for it and paints past the
     /// soft edges, so no fade ever covers the field being typed.
@@ -740,6 +743,7 @@ impl MenuList {
             geom_k: 1.0,
             settled: false,
             bleed: false,
+            in_card: false,
             lift: None,
             lifted: None,
             spoken: None,
@@ -1086,7 +1090,11 @@ impl MenuList {
         // Rows are cells in a scroll column, `space::ROW_GAP` apart, a header band above a
         // sectioned row. Each cell's painter draws one row.
         let list = Id::new(LIST, 0);
-        let col = column(ui, rect, k);
+        let col = if self.in_card {
+            rect
+        } else {
+            column(ui, rect, k)
+        };
         let row_w = f64::from(col.width());
         let dot_gutter = dot_gutter(rows, k);
         let snap = std::mem::take(&mut self.snap);
@@ -1097,21 +1105,17 @@ impl MenuList {
         // Bleeding, the viewport reaches the layer's edges and pads back to `rect`; else it
         // holds the plate's outset. Without a band to treat them, rows stay in their rect.
         let bleed = self.bleed && crate::blur::active();
+        let right = rect.right.max(col.right + air);
         let view = if bleed {
             let clip = canvas.local_clip_bounds().unwrap_or(rect);
             Rect::from_ltrb(
                 rect.left - air,
                 clip.top.min(rect.top - air),
-                rect.right,
+                right,
                 clip.bottom.max(rect.bottom + air),
             )
         } else {
-            Rect::from_ltrb(
-                rect.left - air,
-                rect.top - air,
-                rect.right,
-                rect.bottom + air,
-            )
+            Rect::from_ltrb(rect.left - air, rect.top - air, right, rect.bottom + air)
         };
         let (pad_top, pad_bottom) = (rect.top - view.top, view.bottom - rect.bottom);
         let this = &*self;
@@ -1264,8 +1268,10 @@ impl MenuList {
         } else {
             (PanelStroke::QUIET, None)
         };
-        let plate = corner::BLOCK as f32;
-        crate::theme::panel(canvas, ui, r, plate, tint, stroke, k as f32);
+        if !self.in_card || row.caret {
+            let plate = corner::BLOCK as f32;
+            crate::theme::panel(canvas, ui, r, plate, tint, stroke, k as f32);
+        }
 
         // A note under the label lifts the label; the two share the row's height. The value
         // stays on the row's centre line with the switch and the chevrons: lifted with the

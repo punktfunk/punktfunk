@@ -352,6 +352,7 @@
 	"console_change_order_prompt": "Premi un pulsante qualsiasi sul tuo controller",
 	"console_change_order_all_in": "Tutti hanno un numero",
 	"console_change_order_keep": "Mantieni l’ordine precedente",
+	"console_pad_this_controller": "Questo controller",
 	"console_pad_row_turn_off": "Spegni",
 	"console_pad_turn_off_detail": "Scollega questo controller. Premi un pulsante sul controller per ricollegarlo.",
 	"console_pad_forget_paired_detail": "Toglie questo controller dall’ordine ricordato e rimuove il suo abbinamento Bluetooth.",

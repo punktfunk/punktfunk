@@ -316,6 +316,7 @@
 	"console_change_order_prompt": "Change order, full screen: the line under the title \"Player 2\". Each controller presses in turn to take that number.",
 	"console_change_order_all_in": "Change order, full screen: the title once every controller has pressed and has its number.",
 	"console_change_order_keep": "Change order: the hint that leaves it and puts the order from before back.",
+	"console_pad_this_controller": "A controller's menu: the name under this controller's player number, in the row of every player's number beside the drawing of the controller.",
 	"console_pad_row_turn_off": "Row in a pad's menu: disconnects a Bluetooth controller, which the controller wakes from.",
 	"console_pad_turn_off_detail": "Foot text for the 'Turn off' row.",
 	"console_pad_forget_paired_detail": "Foot text for the 'Forget this controller' row on a Bluetooth controller the console can unpair.",

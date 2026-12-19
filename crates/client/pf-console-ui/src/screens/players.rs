@@ -1040,7 +1040,7 @@ fn ident(pads: &[PadInfo], i: usize) -> String {
 }
 
 /// The type the host builds for `p`: the one the settings ask for, else its own.
-fn told(p: &PadInfo, ctx: &Ctx) -> GamepadPref {
+pub(super) fn told(p: &PadInfo, ctx: &Ctx) -> GamepadPref {
     told_by(p, GamepadPref::from_name(&ctx.settings.gamepad))
 }
 
@@ -1281,7 +1281,7 @@ fn in_use(pads: &[PadInfo]) -> usize {
 /// A controller card's line, as parts joined by a dot; `true` marks a warning. Live: how it is
 /// connected, what it streams as when the host builds another type, and a low battery. A line
 /// with nothing to say says what it streams as.
-fn card_line(p: &PadInfo, face: Face, told: GamepadPref) -> Vec<(String, bool)> {
+pub(super) fn card_line(p: &PadInfo, face: Face, told: GamepadPref) -> Vec<(String, bool)> {
     use pf_l10n::console as c;
     if !p.forwarded {
         return vec![(c::console_pad_not_forwarded().into(), false)];
@@ -1362,7 +1362,7 @@ fn others_lines(others: &[OtherDevice]) -> (String, String) {
 }
 
 /// What a pad streams as: its kind, or the Xbox 360 pad a plain one becomes.
-fn streams_as(told: GamepadPref) -> &'static str {
+pub(super) fn streams_as(told: GamepadPref) -> &'static str {
     match told {
         GamepadPref::Auto | GamepadPref::Xbox360 => "Xbox 360",
         kind @ (GamepadPref::DualSense
