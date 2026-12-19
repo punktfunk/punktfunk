@@ -34,6 +34,8 @@ mod shots;
 mod board;
 mod consoles;
 mod dial_end;
+mod dump_sides_map;
+mod dump_sides_window;
 mod launch_hold;
 mod legend;
 mod profile_gate;
