@@ -660,7 +660,7 @@ fn split_beside_kid(s: &mut Shell) -> pf_client_core::sides::SideId {
 }
 
 /// `ids` listed, each profile on a seat of its own: a box's door.
-fn on_seats(ids: &[(&str, &str)]) -> ProfilesAnswer {
+pub(super) fn on_seats(ids: &[(&str, &str)]) -> ProfilesAnswer {
     let ProfilesAnswer::Listed(rows) = listed(ids) else {
         unreachable!()
     };

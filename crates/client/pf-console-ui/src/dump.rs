@@ -6,6 +6,12 @@
 //! a dump with neither variable is the frames it always was. A test whose size is its subject
 //! takes [`Dump::fixed`] and ignores both.
 //!
+//! `PF_DUMP_LANG=<code>` (en, de, es, fr, it, pt-BR) draws every message in that language. It
+//! sets the process's language, so a test gets it by taking [`Dump::from_env`] or
+//! [`Dump::fixed`] and does nothing else. `PF_DUMP_GROUND=pale` draws on the pale background:
+//! a test that builds a shell calls [`Dump::ground`] on the shell's settings before its first
+//! frame. A test with no shell chooses its ground by [`Dump::ground_id`].
+//!
 //! [`dump_diff`] compares two folders of such frames.
 
 use crate::console::{Insets, Viewport};
@@ -18,10 +24,31 @@ pub(crate) struct Dump {
     pub(crate) h: i32,
     /// `None` leaves the scale to the shell's rule on the height.
     pub(crate) scale: Option<f64>,
+    /// `PF_DUMP_GROUND=pale`: the frames stand on the pale background.
+    pale: bool,
 }
+
+/// The palette `PF_DUMP_GROUND=pale` draws on, and the one it leaves alone.
+const PALE: &str = "paper";
 
 fn out_dir() -> String {
     std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir")
+}
+
+/// Reads `PF_DUMP_LANG` into the process's language, and `PF_DUMP_GROUND`: whether it is pale.
+fn look() -> bool {
+    if let Ok(tag) = std::env::var("PF_DUMP_LANG") {
+        let said = pf_l10n::set_languages(&[tag.as_str()]);
+        assert!(
+            said.eq_ignore_ascii_case(&tag),
+            "PF_DUMP_LANG is a shipped language such as en, de, es, fr, it or pt-BR, not {tag:?}"
+        );
+    }
+    match std::env::var("PF_DUMP_GROUND").as_deref() {
+        Err(_) => false,
+        Ok("pale") => true,
+        Ok(other) => panic!("PF_DUMP_GROUND is pale, not {other:?}"),
+    }
 }
 
 impl Dump {
@@ -43,6 +70,7 @@ impl Dump {
             w,
             h,
             scale,
+            pale: look(),
         }
     }
 
@@ -53,6 +81,25 @@ impl Dump {
             w: size.0,
             h: size.1,
             scale: None,
+            pale: look(),
+        }
+    }
+
+    /// The palette id a frame stands on: the pale one under `PF_DUMP_GROUND=pale`, else
+    /// `dark`, the id the test would use without the switch.
+    pub(crate) fn ground_id(&self, dark: &'static str) -> &'static str {
+        if self.pale {
+            PALE
+        } else {
+            dark
+        }
+    }
+
+    /// Puts a shell's settings on the pale background under `PF_DUMP_GROUND=pale`, and leaves
+    /// them alone otherwise.
+    pub(crate) fn ground(&self, settings: &mut pf_client_core::trust::Settings) {
+        if self.pale {
+            settings.ui_palette = PALE.into();
         }
     }
 

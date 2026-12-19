@@ -424,7 +424,7 @@ fn dump_walk(
 }
 
 /// Walks the home row to the tile `key` names, or to Add Host for `None`.
-fn focus_tile(s: &mut Shell, key: Option<&str>) {
+pub(super) fn focus_tile(s: &mut Shell, key: Option<&str>) {
     let place = |s: &Shell, k: Option<&str>| {
         (k.and_then(|k| s.hosts.iter().position(|h| h.key == k))).unwrap_or(s.hosts.len())
     };
@@ -447,7 +447,7 @@ fn focus_tile(s: &mut Shell, key: Option<&str>) {
 }
 
 /// Walks Settings to row `id` of `section`, through the section strip when another shows.
-fn focus_row(s: &mut Shell, section: Section, id: RowId) {
+pub(super) fn focus_row(s: &mut Shell, section: Section, id: RowId) {
     let showing = |s: &Shell| match s.stack.last() {
         Some(Screen::Settings(st)) => st.section_for_test() == section,
         _ => false,
