@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unom <packages@unom.io>
 Date: Wed, 23 Sep 2026 23:22:06 +0200
-Subject: [PATCH 13/38] pipewire: repaint the capture on the Steam overlay's
- commits
+Subject: [PATCH] pipewire: repaint the capture on the Steam overlay's commits
 
 paint_pipewire() pushes a frame only when the focus or override window
 commits. The Steam overlay is painted into that frame but never triggers
@@ -17,29 +16,14 @@ capture size.
 
 Stamp pfhdr11 so a box upgrades to it. No new capability.
 ---
- src/meson.build      |  3 ++-
  src/steamcompmgr.cpp | 38 +++++++++++++++++++++++++++++++-------
- 2 files changed, 33 insertions(+), 8 deletions(-)
+ 1 file changed, 31 insertions(+), 7 deletions(-)
 
-diff --git a/src/meson.build b/src/meson.build
-index 56ef305d..ac3bfddc 100644
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -200,7 +200,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr8 — …and the seat's keyboard carries the XKB_DEFAULT_* keymap (honours the box layout)
- #   +pfhdr9 — …and the headless connector supports adaptive sync (paint on game commit)
- #   +pfhdr10 — …and the CLI framerate limit persists across paints without switching refresh
--version_tag = vcs_tag + '+pfhdr10' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr11 — …and the Steam overlay repaints the capture on its own commits (no new capability)
-+version_tag = vcs_tag + '+pfhdr11' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 3aa59e80..9f91d1c0 100644
+index 0d6a1af5..816af0be 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -3158,11 +3158,19 @@ static void paint_pipewire()
+@@ -3177,11 +3177,19 @@ static void paint_pipewire()
  	// WHILE the picture behind them is static, which is the case the test would otherwise skip.
  	const uint64_t ulExternalOverlayCommitId = window_last_done_commit_id( pExternalOverlay );
  
@@ -57,9 +41,9 @@ index 3aa59e80..9f91d1c0 100644
  	     ulExternalOverlayCommitId == s_ulLastExternalOverlayCommitId &&
 +	     ulOverlayCommitId == s_ulLastOverlayCommitId &&
  	     bDrawCursor == s_bLastCursorDrawn &&
- 	     nCursorX == s_nLastCursorX && nCursorY == s_nLastCursorY )
- 		return;
-@@ -3172,6 +3180,7 @@ static void paint_pipewire()
+ 	     nCursorX == s_nLastCursorX && nCursorY == s_nLastCursorY &&
+ 	     ulCursorImage == s_ulLastCursorImage )
+@@ -3192,6 +3200,7 @@ static void paint_pipewire()
  	s_ulLastUnderlayCommitId = ulUnderlayCommitId;
  	s_ulLastDecorationCommitId = ulDecorationCommitId;
  	s_ulLastExternalOverlayCommitId = ulExternalOverlayCommitId;
@@ -67,7 +51,7 @@ index 3aa59e80..9f91d1c0 100644
  	s_bLastCursorDrawn = bDrawCursor;
  	s_nLastCursorX = nCursorX;
  	s_nLastCursorY = nCursorY;
-@@ -3187,14 +3196,29 @@ static void paint_pipewire()
+@@ -3208,14 +3217,29 @@ static void paint_pipewire()
  	currentOutputWidth = uWidth;
  	currentOutputHeight = uHeight;
  
@@ -101,7 +85,7 @@ index 3aa59e80..9f91d1c0 100644
  
  	if ( !pFocus->focusWindow->isSteamStreamingClient )
  		paint_override_underlays( pFocus, pFocus->focusWindow, &frameInfo, nullptr, nReservedLayers );
-@@ -3215,9 +3239,9 @@ static void paint_pipewire()
+@@ -3236,9 +3260,9 @@ static void paint_pipewire()
  		}
  	}
  
@@ -113,7 +97,7 @@ index 3aa59e80..9f91d1c0 100644
  				( cv_overlay_unmultiplied_alpha ? PaintWindowFlag::CoverageMode : 0 )  );
  	}
  
-@@ -3227,7 +3251,7 @@ static void paint_pipewire()
+@@ -3248,7 +3272,7 @@ static void paint_pipewire()
  	// would otherwise get the overlay at the wrong size in the corner.
  	if ( pExternalOverlay )
  	{
@@ -122,3 +106,6 @@ index 3aa59e80..9f91d1c0 100644
  				( cv_overlay_unmultiplied_alpha ? PaintWindowFlag::CoverageMode : 0 ) );
  	}
  
+-- 
+2.54.0 (Apple Git-157)
+

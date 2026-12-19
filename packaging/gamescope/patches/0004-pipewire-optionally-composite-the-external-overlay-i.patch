@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Sat, 8 Aug 2026 13:17:14 +0000
-Subject: [PATCH 04/38] pipewire: optionally composite the external overlay
- into the capture stream
+Subject: [PATCH] pipewire: optionally composite the external overlay into the
+ capture stream
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -62,10 +62,10 @@ index c977b82d..cf481c40 100644
  	"                                 If this is not set, and there is a HDR client, it will be tonemapped SDR.\n"
  	"  --sdr-gamut-wideness           Set the 'wideness' of the gamut for SDR comment. 0 - 1.\n"
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 8dc8c512..63db5c40 100644
+index 9dc5aa17..31b1b734 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -2995,6 +2995,12 @@ gamescope::ConVar<bool> cv_pipewire_composite_cursor{ "pipewire_composite_cursor
+@@ -2996,6 +2996,12 @@ gamescope::ConVar<bool> cv_pipewire_composite_cursor{ "pipewire_composite_cursor
  	"default: the node has never carried the pointer, and a consumer that draws its own would get "
  	"two." };
  
@@ -78,7 +78,7 @@ index 8dc8c512..63db5c40 100644
  static void paint_pipewire()
  {
  	static struct pipewire_buffer *s_pPipewireBuffer = nullptr;
-@@ -3136,10 +3142,26 @@ static void paint_pipewire()
+@@ -3142,10 +3148,26 @@ static void paint_pipewire()
  		}
  	}
  
@@ -103,9 +103,9 @@ index 8dc8c512..63db5c40 100644
  	     ulDecorationCommitId == s_ulLastDecorationCommitId &&
 +	     ulExternalOverlayCommitId == s_ulLastExternalOverlayCommitId &&
  	     bDrawCursor == s_bLastCursorDrawn &&
- 	     nCursorX == s_nLastCursorX && nCursorY == s_nLastCursorY )
- 		return;
-@@ -3148,6 +3170,7 @@ static void paint_pipewire()
+ 	     nCursorX == s_nLastCursorX && nCursorY == s_nLastCursorY &&
+ 	     ulCursorImage == s_ulLastCursorImage )
+@@ -3155,6 +3177,7 @@ static void paint_pipewire()
  	s_ulLastOverrideCommitId = ulOverrideCommitId;
  	s_ulLastUnderlayCommitId = ulUnderlayCommitId;
  	s_ulLastDecorationCommitId = ulDecorationCommitId;
@@ -113,7 +113,7 @@ index 8dc8c512..63db5c40 100644
  	s_bLastCursorDrawn = bDrawCursor;
  	s_nLastCursorX = nCursorX;
  	s_nLastCursorY = nCursorY;
-@@ -3197,6 +3220,16 @@ static void paint_pipewire()
+@@ -3205,6 +3228,16 @@ static void paint_pipewire()
  				( cv_overlay_unmultiplied_alpha ? PaintWindowFlag::CoverageMode : 0 )  );
  	}
  
@@ -130,7 +130,7 @@ index 8dc8c512..63db5c40 100644
  	// The cursor, when this stream was asked for it. gamescope keeps the pointer OUT of the
  	// PipeWire node by default — it lives on a hardware plane for scanout, and a remote-play
  	// consumer that draws its own would end up with two — so a consumer that has no cursor of
-@@ -10456,6 +10489,12 @@ steamcompmgr_main(int argc, char **argv)
+@@ -10464,6 +10497,12 @@ steamcompmgr_main(int argc, char **argv)
  					cv_pipewire_composite_cursor = true;
  #else
  					fprintf( stderr, "gamescope: --pipewire-composite-cursor ignored (built without PipeWire)\n" );
@@ -143,3 +143,6 @@ index 8dc8c512..63db5c40 100644
  #endif
  				} else if (strcmp(opt_name, "hdr-enabled") == 0 || strcmp(opt_name, "hdr-enable") == 0) {
  					cv_hdr_enabled = true;
+-- 
+2.54.0 (Apple Git-157)
+

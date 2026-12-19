@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unom <packages@unom.io>
 Date: Sun, 13 Dec 2026 12:00:00 +0100
-Subject: [PATCH 59/62] layer: pace a frame-limited game before it starts a
- frame
+Subject: [PATCH] layer: pace a frame-limited game before it starts a frame
 
 With the frame limiter on, a game is shown only FIFO or has its presents
 turned into FIFO, and the compositor holds each finished commit until
@@ -18,11 +17,29 @@ vkQueuePresentKHR there. The commit reaches the compositor as MAILBOX
 and is latched when it arrives.
 
 The game still sees FIFO where it did, and still runs at the limit.
+
+Folded in, 0065: layer: hold a present once the limiter's clock is three cycles ahead
+
+0059 adds one refresh cycle to a swapchain's release for each present
+and expects a wait for presentation to hold the game there. Two waits
+hold nothing: a poll with a zero timeout, and a wait for a present
+older than the eight the layer remembers. Such a game ran past the
+limit, and each present moved the release further ahead: 40 s after a
+minute at 200 fps. The first wait that did block, or the first present
+after the game stopped waiting, then slept the whole lead, and the
+game showed no frame for that long.
+
+The present call now sleeps while the release is more than three
+cycles ahead, DXGI's default frame latency. No sleep is longer than a
+few cycles, and such a game runs at the limit again. A game that is
+held in its wait keeps its release within its frame latency and is not
+touched.
 ---
- layer/VkLayer_FROG_gamescope_wsi.cpp | 83 +++++++++++++++++++++++++++-
- 1 file changed, 81 insertions(+), 2 deletions(-)
+ layer/VkLayer_FROG_gamescope_wsi.cpp | 93 +++++++++++++++++++++++++++-
+ 1 file changed, 91 insertions(+), 2 deletions(-)
 
 diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope_wsi.cpp
+index ddde2c76..dbc04c5b 100644
 --- a/layer/VkLayer_FROG_gamescope_wsi.cpp
 +++ b/layer/VkLayer_FROG_gamescope_wsi.cpp
 @@ -806,6 +806,17 @@ namespace GamescopeWSILayer {
@@ -43,7 +60,7 @@ diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope
    struct GamescopeSwapchainData {
      gamescope_swapchain *object;
      wl_display* display;
-@@ -826,8 +837,49 @@ namespace GamescopeWSILayer {
+@@ -826,8 +837,59 @@ namespace GamescopeWSILayer {
      std::unique_ptr<std::mutex> presentTimingMutex = std::make_unique<std::mutex>();
      std::vector<VkPastPresentationTimingGOOGLE> pastPresentTimings;
      uint64_t refreshCycle = 16'666'666;
@@ -56,17 +73,27 @@ diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope
 +    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {}
 +  }
 +
-+  // Takes this present's release. Returns it when the present call itself must wait for it:
-+  // a game that waits for presentation is held there instead, so its own frame queue stays empty.
++  // The refresh cycles a release may lie ahead when its present call returns. A game that waits
++  // for presentation runs its frame latency ahead, and DXGI's default is 3.
++  static constexpr uint64_t s_maxPaceLead = 3;
++
++  // Takes this present's release. Returns the time the present call itself must sleep to, or
++  // zero. A game that waits for presentation is held in that wait instead, so its own frame
++  // queue stays empty. A wait that holds nothing, a poll or a present the ring has dropped,
++  // lets the clock run ahead, and then the present call sleeps off what is over the lead.
 +  static uint64_t takePresentRelease(GamescopeSwapchainData& swapchain, uint64_t presentId) {
 +    PresentPace& pace = *swapchain.pace;
 +    std::lock_guard lock(pace.mutex);
-+    pace.release = std::max(getTimeMonotonic(), pace.release + swapchain.refreshCycle);
++    const uint64_t now = getTimeMonotonic();
++    pace.release = std::max(now, pace.release + swapchain.refreshCycle);
 +    pace.presents++;
 +    if (presentId)
 +      pace.ids[pace.presents % pace.ids.size()] = { presentId, pace.release };
 +    const bool waits = pace.waitedAt && pace.presents - pace.waitedAt <= 4;
-+    return waits ? 0 : pace.release;
++    if (!waits)
++      return pace.release;
++    const uint64_t lead = s_maxPaceLead * swapchain.refreshCycle;
++    return pace.release - now > lead ? pace.release - lead : 0;
 +  }
 +
 +  // Holds a finished present wait until the limiter releases that present.
@@ -93,7 +120,7 @@ diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope
    static constexpr gamescope_swapchain_listener s_swapchainListener = {
      .past_present_timing = [](
              void *data,
-@@ -2275,6 +2327,7 @@ namespace GamescopeWSILayer {
+@@ -2275,6 +2337,7 @@ namespace GamescopeWSILayer {
          return false;
        }();
  
@@ -101,7 +128,7 @@ diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope
        for (uint32_t i = 0; i < presentInfo.swapchainCount; i++) {
          if (auto gamescopeSwapchain = gamescopeSwapchains.find(presentInfo.pSwapchains[i])) {
            auto gamescopeSurface = gamescopeSurfaces.find(gamescopeSwapchain->surface);
-@@ -2283,8 +2336,11 @@ namespace GamescopeWSILayer {
+@@ -2283,8 +2346,11 @@ namespace GamescopeWSILayer {
                gamescope_swapchain_override_window_content(gamescopeSwapchain->object, gamescopeSwapchain->serverId, gamescopeSurface->window);
              }
              VkPresentModeKHR presentMode = oOriginalPresentModeInfo ? oOriginalPresentModeInfo->pPresentModes[i] : gamescopeSwapchain->presentMode;
@@ -115,7 +142,7 @@ diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope
              gamescope_swapchain_set_present_mode(gamescopeSwapchain->object, uint32_t(presentMode));
            }
          }
-@@ -2295,6 +2351,8 @@ namespace GamescopeWSILayer {
+@@ -2295,6 +2361,8 @@ namespace GamescopeWSILayer {
          presentInfo.pResults = driverResults.data();
        VkResult result = pDispatch.QueuePresentKHR(queue, &presentInfo);
        const bool driverFailed = result < VK_SUCCESS;
@@ -124,7 +151,7 @@ diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope
  
        for (uint32_t i = 0; i < presentInfo.swapchainCount; i++) {
          VkSwapchainKHR swapchain = presentInfo.pSwapchains[i];
-@@ -2455,6 +2513,27 @@ namespace GamescopeWSILayer {
+@@ -2455,6 +2523,27 @@ namespace GamescopeWSILayer {
          device, count, infos, timestamps, maxDeviation);
      }
  
@@ -153,5 +180,5 @@ diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope
        const vkroots::VkDeviceDispatch &      pDispatch,
              VkDevice                        device,
 -- 
-2.47.0
+2.54.0 (Apple Git-157)
 

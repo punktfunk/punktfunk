@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: enricobuehler <enrico.buehler@unom.io>
 Date: Sat, 15 Aug 2026 20:15:12 +0200
-Subject: [PATCH 10/38] wlserver: give the seat's stub keyboard the compiled
- keymap
+Subject: [PATCH] wlserver: give the seat's stub keyboard the compiled keymap
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -26,24 +25,9 @@ which is how a remote client with a German keyboard ends up typing US characters
 
 Set the keymap on the stub too.
 ---
- src/meson.build  | 3 ++-
  src/wlserver.cpp | 9 +++++++++
- 2 files changed, 11 insertions(+), 1 deletion(-)
+ 1 file changed, 9 insertions(+)
 
-diff --git a/src/meson.build b/src/meson.build
-index de190dc3..23c9d9c1 100644
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -197,7 +197,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr5 — …and the PipeWire buffer use-after-free is fixed (no new capability)
- #   +pfhdr6 — …and GAMESCOPE_NO_FOCUS windows are never focus candidates (no new capability)
- #   +pfhdr7 — …and PipeWire teardown cannot SIGSEGV a lingering compositor (no new capability)
--version_tag = vcs_tag + '+pfhdr7' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr8 — …and the seat's keyboard carries the XKB_DEFAULT_* keymap (honours the box layout)
-+version_tag = vcs_tag + '+pfhdr8' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
 diff --git a/src/wlserver.cpp b/src/wlserver.cpp
 index dbb2c4d5..6d9f9806 100644
 --- a/src/wlserver.cpp
@@ -64,3 +48,6 @@ index dbb2c4d5..6d9f9806 100644
  	}
  	else
  	{
+-- 
+2.54.0 (Apple Git-157)
+

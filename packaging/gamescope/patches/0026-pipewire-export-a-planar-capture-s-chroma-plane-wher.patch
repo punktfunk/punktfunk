@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Wed, 23 Sep 2026 23:33:57 +0200
-Subject: [PATCH 26/38] pipewire: export a planar capture's chroma plane where
- the driver put it
+Subject: [PATCH] pipewire: export a planar capture's chroma plane where the
+ driver put it
 
 An NV12 or P010 capture buffer is one LINEAR Vulkan image with two
 planes, exported as a single-plane dmabuf: plane 0's offset, and a
@@ -22,26 +22,11 @@ through these layouts and keeps its one contiguous block.
 Stamp pfhdr22. A consumer that reads the second block needs nothing
 else.
 ---
- src/meson.build      |  3 ++-
  src/pipewire.cpp     | 55 ++++++++++++++++++++++++++++++++++++--------
  src/pipewire.hpp     |  4 ++++
  src/rendervulkan.cpp | 36 +++++++++++++++--------------
- 4 files changed, 71 insertions(+), 27 deletions(-)
+ 3 files changed, 69 insertions(+), 26 deletions(-)
 
-diff --git a/src/meson.build b/src/meson.build
-index 880e8412..e9f38a2c 100644
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -212,7 +212,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr19 — …and GAMESCOPE_SET_OUTPUT_MODE changes a headless output's mode at runtime
- #   +pfhdr20 — …and dmabuf capture buffers live in device memory, not system RAM
- #   +pfhdr21 — …and a packed RGB capture dmabuf takes a tiled modifier its consumer accepts
--version_tag = vcs_tag + '+pfhdr21' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr22 — …and a planar capture dmabuf exports its chroma plane where the driver put it
-+version_tag = vcs_tag + '+pfhdr22' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
 diff --git a/src/pipewire.cpp b/src/pipewire.cpp
 index d6d2cc7f..d16554dc 100644
 --- a/src/pipewire.cpp
@@ -165,7 +150,7 @@ index 5ec3c1dd..52ef316d 100644
  
  	// The PipeWire buffer, or nullptr if it's been destroyed.
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index 68ad45dd..d2ec2604 100644
+index f80ae47f..051d0baf 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -2609,27 +2609,29 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
@@ -215,3 +200,6 @@ index 68ad45dd..d2ec2604 100644
  	}
  	
  	if ( flags.bExportable == true )
+-- 
+2.54.0 (Apple Git-157)
+

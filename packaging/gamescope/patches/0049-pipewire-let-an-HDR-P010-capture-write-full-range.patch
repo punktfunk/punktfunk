@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unom <packages@unom.io>
 Date: Sat, 21 Nov 2026 17:13:19 +0100
-Subject: [PATCH 49/50] pipewire: let an HDR P010 capture write full range
+Subject: [PATCH] pipewire: let an HDR P010 capture write full range
 
 A consumer that encodes HDR at full range found no P010 pod it could take:
 the pass pinned BT.2020 limited, so the capture fell back to packed 10-bit
@@ -53,7 +53,7 @@ index 49d4f0d1..f8902ad0 100644
  		break;
  	}
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index 78c3bcf8..05d77454 100644
+index 73cfc95e..df51f255 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -97,6 +97,13 @@ static constexpr mat3x4 g_rgb2yuv_pq_to_bt2020_limited = {{
@@ -104,5 +104,5 @@ index 1d6150c0..79c6a597 100644
  
  #include <memory>
 -- 
-2.56.0
+2.54.0 (Apple Git-157)
 

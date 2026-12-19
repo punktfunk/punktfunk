@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: punktfunk <packages@unom.io>
 Date: Sat, 7 Nov 2026 12:00:00 +0100
-Subject: [PATCH 35/38] pipewire: write NVIDIA's planar capture into a buffer
+Subject: [PATCH] pipewire: write NVIDIA's planar capture into a buffer
 
 With 0035 a GTX 1080 Ti still streamed the NV12 capture striped: 32-byte
 sectors moved inside each KiB. An EGL import, a map of the allocation's own
@@ -17,19 +17,36 @@ consumer is told they are. A driver that cannot export such a buffer keeps
 the LINEAR-modifier image of 0035.
 
 punktfunk: also stamps the version banner +pfhdr33.
+
+Folded in, 0034: pipewire: give a planar capture DRM LINEAR's layout on NVIDIA
+
+A planar capture dmabuf came from a plain VK_IMAGE_TILING_LINEAR image: no
+modifier, no VkExternalMemoryImageCreateInfo, and STORAGE usage NV12 and P010
+do not have. The driver promises nothing about that image, while a consumer
+imports it as DRM_FORMAT_MOD_LINEAR, which means pitch page kind. Page kind
+sets the layout of bits in memory. On a pre-Turing NVIDIA GPU the kinds differ
+and the consumer reads a picture with its address bits 5 to 9 permuted.
+
+On NVIDIA, ask for what the consumer imports: the LINEAR modifier, external
+memory, and the planes' R8/RG8 views listed with MUTABLE_FORMAT and
+EXTENDED_USAGE, which is where the storage usage comes from. A driver that
+cannot make that promise does not get the format offered, so the consumer
+negotiates packed RGB. Other vendors keep the plain image.
+
+punktfunk: also stamps the version banner +pfhdr32.
 ---
- src/meson.build                     |   5 +-
- src/pipewire.cpp                    |   5 +-
- src/rendervulkan.cpp                | 207 ++++++++++++++++++++++++++--
- src/rendervulkan.hpp                |  20 ++-
- src/shaders/cs_rgb_to_nv12_buf.comp |  88 ++++++++++++
- src/shaders/cs_rgb_to_p010_buf.comp |  83 +++++++++++
- 6 files changed, 394 insertions(+), 14 deletions(-)
+ src/meson.build                     |   2 +
+ src/pipewire.cpp                    |  16 +-
+ src/rendervulkan.cpp                | 288 ++++++++++++++++++++++++++--
+ src/rendervulkan.hpp                |  26 +++
+ src/shaders/cs_rgb_to_nv12_buf.comp |  88 +++++++++
+ src/shaders/cs_rgb_to_p010_buf.comp |  83 ++++++++
+ 6 files changed, 483 insertions(+), 20 deletions(-)
  create mode 100644 src/shaders/cs_rgb_to_nv12_buf.comp
  create mode 100644 src/shaders/cs_rgb_to_p010_buf.comp
 
 diff --git a/src/meson.build b/src/meson.build
-index bd1d8ff3..81a5a335 100644
+index 23fce353..ac6334ce 100644
 --- a/src/meson.build
 +++ b/src/meson.build
 @@ -75,6 +75,8 @@ shader_src = [
@@ -41,36 +58,57 @@ index bd1d8ff3..81a5a335 100644
  ]
  
  spirv_shaders = glsl_generator.process(shader_src)
-@@ -223,7 +225,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr30 — …on upstream 3.16.31 (28 and 29 are upstream there); builds against a vendored wayland
- #   +pfhdr31 — …and each uploaded constant block meets the device's uniform offset alignment
- #   +pfhdr32 — …and a planar capture dmabuf on NVIDIA carries DRM_FORMAT_MOD_LINEAR's layout
--version_tag = vcs_tag + '+pfhdr32' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr33 — …written into a storage buffer, so its bytes sit where the export says
-+version_tag = vcs_tag + '+pfhdr33' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
 diff --git a/src/pipewire.cpp b/src/pipewire.cpp
-index 84b7256c..77d9de81 100644
+index 37ab0f1e..77d9de81 100644
 --- a/src/pipewire.cpp
 +++ b/src/pipewire.cpp
-@@ -810,9 +810,12 @@ static void stream_handle_add_buffer(void *user_data, struct pw_buffer *pw_buffe
+@@ -250,6 +250,9 @@ static void add_format_color_params(struct spa_pod_builder *builder, spa_video_f
+ // `pFixated` builds the one pod that answers a DONT_FIXATE negotiation: the dmabuf offer with the
+ // modifier this stream settled on, and no SHM twin. `bHDR` picks a 10-bit format's colorimetry.
+ static void build_format_params(struct spa_pod_builder *builder, spa_video_format format, std::vector<const struct spa_pod *> &params, const uint64_t *pFixated = nullptr, bool bHDR = true) {
++	if (is_planar_video_format(format) && vulkan_get_planar_capture_alloc(spa_format_to_drm(format)) == EPlanarCaptureAlloc::Unavailable)
++		return;
++
+ 	struct spa_rectangle size = SPA_RECTANGLE(s_nCaptureWidth, s_nCaptureHeight);
+ 	struct spa_rectangle min_requested_size = { 0, 0 };
+ 	struct spa_rectangle max_requested_size = { UINT32_MAX, UINT32_MAX };
+@@ -444,7 +447,7 @@ static void copy_buffer(struct pipewire_state *state, struct pipewire_buffer *bu
+ 		break;
+ 	case SPA_DATA_DmaBuf:
+ 		dmabuf = tex->dmabuf();
+-		assert(dmabuf.n_planes == 1);
++		assert(dmabuf.n_planes == 1 || is_planar_video_format(state->video_info.format));
+ 		if (is_planar_video_format(state->video_info.format)) {
+ 			// Each plane where the driver put it. Chroma is not always right after the luma rows,
+ 			// and a consumer that assumed so read luma bytes as chroma.
+@@ -806,8 +809,14 @@ static void stream_handle_add_buffer(void *user_data, struct pw_buffer *pw_buffe
+ 	if (is_dmabuf || drmFormat == DRM_FORMAT_NV12 || drmFormat == DRM_FORMAT_P010)
  	{
  		screenshotImageFlags.bExportable = true;
- 		const bool bPlanar = is_planar_video_format(state->video_info.format);
+-		if (is_dmabuf && !is_planar_video_format(state->video_info.format) && state->modifier != DRM_FORMAT_MOD_LINEAR)
++		const bool bPlanar = is_planar_video_format(state->video_info.format);
 +		const EPlanarCaptureAlloc ePlanarAlloc = is_dmabuf && bPlanar ? vulkan_get_planar_capture_alloc(drmFormat) : EPlanarCaptureAlloc::PlainLinear;
- 		if (is_dmabuf && !bPlanar && state->modifier != DRM_FORMAT_MOD_LINEAR)
++		if (is_dmabuf && !bPlanar && state->modifier != DRM_FORMAT_MOD_LINEAR)
  			screenshotImageFlags.ulDrmModifier = state->modifier;
--		else if (is_dmabuf && bPlanar && vulkan_get_planar_capture_alloc(drmFormat) == EPlanarCaptureAlloc::LinearModifier)
 +		else if (ePlanarAlloc == EPlanarCaptureAlloc::Buffer)
 +			screenshotImageFlags.bPlanarBuffer = true;
 +		else if (ePlanarAlloc == EPlanarCaptureAlloc::LinearModifier)
- 			screenshotImageFlags.ulDrmModifier = DRM_FORMAT_MOD_LINEAR;
++			screenshotImageFlags.ulDrmModifier = DRM_FORMAT_MOD_LINEAR;
  		else
  			screenshotImageFlags.bLinear = true;
+ 	}
+@@ -821,7 +830,8 @@ static void stream_handle_add_buffer(void *user_data, struct pw_buffer *pw_buffe
+ 
+ 	if (is_dmabuf) {
+ 		const struct wlr_dmabuf_attributes dmabuf = buffer->texture->dmabuf();
+-		if (dmabuf.n_planes != 1)
++		// A planar export names both planes; the second data block repeats the first's fd.
++		if (dmabuf.n_planes != 1 && !is_planar_video_format(state->video_info.format))
+ 		{
+ 			pwr_log.errorf("dmabuf.n_planes != 1");
+ 			goto error;
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index da20be21..19c15d96 100644
+index d16bd13e..19c15d96 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -53,6 +53,8 @@
@@ -215,10 +253,28 @@ index da20be21..19c15d96 100644
  }
  
  namespace { CNoDestroy<CVulkanDevice> g_deviceHolder; }
-@@ -2199,6 +2247,18 @@ EPlanarCaptureAlloc vulkan_get_planar_capture_alloc( uint32_t drmFormat )
- 	if ( g_device.vendorID() != k_uNvidiaVendorID )
- 		return EPlanarCaptureAlloc::PlainLinear;
+@@ -2181,6 +2229,68 @@ static VkImageViewType VulkanImageTypeToViewType(VkImageType type)
+ 	}
+ }
  
++// A planar capture image and the views its planes are written through. The format itself has no
++// storage feature: the image takes that usage from these views.
++static std::array<VkFormat, 3> planar_capture_formats( uint32_t drmFormat )
++{
++	const bool bTenBit = drmFormat == DRM_FORMAT_P010;
++	return {
++		DRMFormatToVulkan( drmFormat, false ),
++		bTenBit ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM,
++		bTenBit ? VK_FORMAT_R16G16_UNORM : VK_FORMAT_R8G8_UNORM,
++	};
++}
++
++EPlanarCaptureAlloc vulkan_get_planar_capture_alloc( uint32_t drmFormat )
++{
++	static constexpr uint32_t k_uNvidiaVendorID = 0x10DE;
++	if ( g_device.vendorID() != k_uNvidiaVendorID )
++		return EPlanarCaptureAlloc::PlainLinear;
++
 +	const VkPhysicalDeviceExternalBufferInfo bufferInfo = {
 +		.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
 +		.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -231,10 +287,42 @@ index da20be21..19c15d96 100644
 +	if ( bufferProps.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT )
 +		return EPlanarCaptureAlloc::Buffer;
 +
- 	if ( !g_device.supportsModifiers() )
- 		return EPlanarCaptureAlloc::Unavailable;
- 
-@@ -2278,6 +2338,9 @@ std::vector<uint64_t> vulkan_get_capture_modifiers( uint32_t drmFormat )
++	if ( !g_device.supportsModifiers() )
++		return EPlanarCaptureAlloc::Unavailable;
++
++	const std::array<VkFormat, 3> formats = planar_capture_formats( drmFormat );
++	const VkImageFormatListCreateInfo formatList = {
++		.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
++		.viewFormatCount = uint32_t( formats.size() ),
++		.pViewFormats = formats.data(),
++	};
++	// The usage a PipeWire capture texture is created with.
++	const VkImageCreateInfo imageInfo = {
++		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++		.pNext = &formatList,
++		.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT,
++		.imageType = VK_IMAGE_TYPE_2D,
++		.format = formats[0],
++		.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
++		.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
++		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++	};
++
++	VkExternalImageFormatProperties externalFormatProps = {
++		.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
++	};
++	if ( getModifierProps( &imageInfo, DRM_FORMAT_MOD_LINEAR, &externalFormatProps ) != VK_SUCCESS )
++		return EPlanarCaptureAlloc::Unavailable;
++	if ( !( externalFormatProps.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT ) )
++		return EPlanarCaptureAlloc::Unavailable;
++
++	return EPlanarCaptureAlloc::LinearModifier;
++}
++
+ std::vector<uint64_t> vulkan_get_capture_modifiers( uint32_t drmFormat )
+ {
+ 	std::vector<uint64_t> modifiers;
+@@ -2228,6 +2338,9 @@ std::vector<uint64_t> vulkan_get_capture_modifiers( uint32_t drmFormat )
  
  bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uint32_t drmFormat, createFlags flags, wlr_dmabuf_attributes *pDMA /* = nullptr */,  uint32_t contentWidth /* = 0 */, uint32_t contentHeight /* =  0 */, CVulkanTexture *pExistingImageToReuseMemory, gamescope::OwningRc<gamescope::IBackendFb> pBackendFb )
  {
@@ -244,7 +332,68 @@ index da20be21..19c15d96 100644
  	m_pBackendFb = std::move( pBackendFb );
  	m_drmFormat = drmFormat;
  	VkResult res = VK_ERROR_INITIALIZATION_FAILED;
-@@ -2912,7 +2975,115 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
+@@ -2319,7 +2432,16 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
+ 		.pViewFormats = formats.data(),
+ 	};
+ 
+-	if ( formats[0] != formats[1] )
++	const std::array<VkFormat, 3> planarFormats = planar_capture_formats( drmFormat );
++
++	if ( flags.ulDrmModifier != DRM_FORMAT_MOD_INVALID && ( drmFormat == DRM_FORMAT_NV12 || drmFormat == DRM_FORMAT_P010 ) )
++	{
++		formatList.viewFormatCount = uint32_t( planarFormats.size() );
++		formatList.pViewFormats = planarFormats.data();
++		formatList.pNext = std::exchange(imageInfo.pNext, &formatList);
++		imageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
++	}
++	else if ( formats[0] != formats[1] )
+ 	{
+ 		formatList.pNext = std::exchange(imageInfo.pNext, &formatList);
+ 		imageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+@@ -2634,10 +2756,11 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
+ 
+ 	// A LINEAR two-plane image has one layout per plane, and the driver may pad the first. The
+ 	// CPU copy reads through these, and a dmabuf export hands them on to the consumer.
+-	if ( tiling == VK_IMAGE_TILING_LINEAR && isYcbcr() )
++	const bool bLinearModifier = tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT && flags.ulDrmModifier == DRM_FORMAT_MOD_LINEAR;
++	if ( ( tiling == VK_IMAGE_TILING_LINEAR || bLinearModifier ) && isYcbcr() )
+ 	{
+ 		const VkImageSubresource lumaSubresource = {
+-			.aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT,
++			.aspectMask = bLinearModifier ? VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT : VK_IMAGE_ASPECT_PLANE_0_BIT,
+ 		};
+ 		VkSubresourceLayout lumaLayout;
+ 		g_device.vk.GetImageSubresourceLayout(g_device.device(), m_vkImage, &lumaSubresource, &lumaLayout);
+@@ -2646,7 +2769,7 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
+ 		m_lumaPitch = lumaLayout.rowPitch;
+ 
+ 		const VkImageSubresource chromaSubresource = {
+-			.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT,
++			.aspectMask = bLinearModifier ? VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT : VK_IMAGE_ASPECT_PLANE_1_BIT,
+ 		};
+ 		VkSubresourceLayout chromaLayout;
+ 		g_device.vk.GetImageSubresourceLayout(g_device.device(), m_vkImage, &chromaSubresource, &chromaLayout);
+@@ -2780,10 +2903,15 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
+ 			},
+ 		};
+ 
+-		res = g_device.vk.CreateImageView(g_device.device(), &createInfo, nullptr, &m_srgbView);
+-		if ( res != VK_SUCCESS ) {
+-			vk_errorf( res, "vkCreateImageView failed" );
+-			return false;
++		// A planar export is only written, through its plane views below. The whole image has no
++		// storage feature for a view to inherit.
++		if ( !( bLinearModifier && isYcbcr() ) )
++		{
++			res = g_device.vk.CreateImageView(g_device.device(), &createInfo, nullptr, &m_srgbView);
++			if ( res != VK_SUCCESS ) {
++				vk_errorf( res, "vkCreateImageView failed" );
++				return false;
++			}
+ 		}
+ 
+ 		if ( flags.bSampled )
+@@ -2847,7 +2975,115 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
  	}
  	
  	m_bInitialized = true;
@@ -361,7 +510,7 @@ index da20be21..19c15d96 100644
  	return true;
  }
  
-@@ -3031,6 +3202,12 @@ CVulkanTexture::~CVulkanTexture( void )
+@@ -2966,6 +3202,12 @@ CVulkanTexture::~CVulkanTexture( void )
  	if ( m_pBackendFb != nullptr )
  		m_pBackendFb = nullptr;
  
@@ -374,7 +523,7 @@ index da20be21..19c15d96 100644
  	if ( m_vkImageMemory != VK_NULL_HANDLE )
  	{
  		if ( m_vkImage != VK_NULL_HANDLE )
-@@ -4201,6 +4378,10 @@ struct CaptureConvertBlitData_t
+@@ -4136,6 +4378,10 @@ struct CaptureConvertBlitData_t
  	mat3x4 outputCTM;
  	uint32_t borderMask;
  	uint32_t halfExtent[2];
@@ -385,7 +534,7 @@ index da20be21..19c15d96 100644
  
  	explicit CaptureConvertBlitData_t(float blit_scale, const mat3x4 &color_matrix) {
  		scale[0] = { blit_scale, blit_scale };
-@@ -4410,15 +4591,21 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
+@@ -4345,15 +4591,21 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
  		float scale = (float)pScreenshotTexture->width() / pYUVOutTexture->width();
  
  		const bool bTenBit = pYUVOutTexture->isYcbcr10();
@@ -408,7 +557,7 @@ index da20be21..19c15d96 100644
  		cmdBuffer->bindTexture(0, pScreenshotTexture);
  		cmdBuffer->setTextureSrgb(0, !bTenBit);
  		cmdBuffer->setSamplerNearest(0, false);
-@@ -4431,10 +4618,12 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
+@@ -4366,10 +4618,12 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
  
  		const int pixelsPerGroup = 8;
  
@@ -424,28 +573,30 @@ index da20be21..19c15d96 100644
  
  	uint64_t sequence = g_device.submit(std::move(cmdBuffer));
 diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
-index 2479b4b7..c1b81ba0 100644
+index 1918426f..c1b81ba0 100644
 --- a/src/rendervulkan.hpp
 +++ b/src/rendervulkan.hpp
-@@ -134,12 +134,14 @@ inline GamescopeAppTextureColorspace VkColorSpaceToGamescopeAppTextureColorSpace
+@@ -134,6 +134,19 @@ inline GamescopeAppTextureColorspace VkColorSpaceToGamescopeAppTextureColorSpace
  // take. Empty without VK_EXT_image_drm_format_modifier.
  std::vector<uint64_t> vulkan_get_capture_modifiers( uint32_t drmFormat );
  
--// How a planar capture dmabuf is allocated. A consumer imports DRM_FORMAT_MOD_LINEAR, which means
--// pitch page kind. On NVIDIA a plain LINEAR image promises neither, and a kind that differs moves
--// bytes below 1 KiB. Unavailable: that driver cannot make the promise, so the format is not offered.
 +// How a planar capture dmabuf is allocated; the consumer imports DRM_FORMAT_MOD_LINEAR.
 +// Buffer, on NVIDIA: a storage buffer the pass addresses itself, so the bytes sit at the exported
 +// layout, which a pre-Turing image's do not. LinearModifier: the image, where no such buffer
 +// exports. Unavailable: neither, so the format is not offered.
- enum class EPlanarCaptureAlloc
- {
- 	PlainLinear,
++enum class EPlanarCaptureAlloc
++{
++	PlainLinear,
 +	Buffer,
- 	LinearModifier,
- 	Unavailable,
- };
-@@ -162,6 +164,7 @@ public:
++	LinearModifier,
++	Unavailable,
++};
++EPlanarCaptureAlloc vulkan_get_planar_capture_alloc( uint32_t drmFormat );
++
+ class CVulkanTexture : public gamescope::RcObject
+ {
+ public:
+@@ -151,6 +164,7 @@ public:
  			bExportable = false;
  			bOutputImage = false;
  			bColorAttachment = false;
@@ -453,7 +604,7 @@ index 2479b4b7..c1b81ba0 100644
  			imageType = VK_IMAGE_TYPE_2D;
  		}
  
-@@ -175,6 +178,9 @@ public:
+@@ -164,6 +178,9 @@ public:
  		bool bExportable : 1;
  		bool bOutputImage : 1;
  		bool bColorAttachment : 1;
@@ -463,7 +614,7 @@ index 2479b4b7..c1b81ba0 100644
  		VkImageType imageType;
  		// Allocate with exactly this DRM format modifier, in device memory, and export it.
  		// INVALID leaves the choice to bLinear or the backend's list.
-@@ -206,6 +212,8 @@ public:
+@@ -195,6 +212,8 @@ public:
  	inline bool transferSrc() const { return m_bTransferSrc; }
  	inline const struct wlr_dmabuf_attributes& dmabuf() { return m_dmabuf; }
  	inline VkImage vkImage() { return m_vkImage; }
@@ -472,7 +623,7 @@ index 2479b4b7..c1b81ba0 100644
  	inline bool outputImage() { return m_bOutputImage; }
  	inline bool externalImage() { return m_bExternal; }
  	inline VkDeviceSize totalSize() const { return m_size; }
-@@ -238,6 +246,8 @@ public:
+@@ -227,6 +246,8 @@ public:
  	uint32_t queueFamily = VK_QUEUE_FAMILY_IGNORED;
  
  private:
@@ -481,7 +632,7 @@ index 2479b4b7..c1b81ba0 100644
  	bool m_bInitialized = false;
  	bool m_bExternal = false;
  	bool m_bTransferSrc = false;
-@@ -246,6 +256,7 @@ private:
+@@ -235,6 +256,7 @@ private:
  	uint32_t m_drmFormat = DRM_FORMAT_INVALID;
  
  	VkImage m_vkImage = VK_NULL_HANDLE;
@@ -489,7 +640,7 @@ index 2479b4b7..c1b81ba0 100644
  	VkDeviceMemory m_vkImageMemory = VK_NULL_HANDLE;
  	
  	VkImageView m_srgbView = VK_NULL_HANDLE;
-@@ -655,6 +666,8 @@ enum ShaderType {
+@@ -644,6 +666,8 @@ enum ShaderType {
  	SHADER_TYPE_RGB_TO_NV12,
  	SHADER_TYPE_SGSR,
  	SHADER_TYPE_RGB_TO_P010,
@@ -498,7 +649,7 @@ index 2479b4b7..c1b81ba0 100644
  
  	SHADER_TYPE_COUNT
  };
-@@ -753,6 +766,7 @@ static inline uint32_t div_roundup(uint32_t x, uint32_t y)
+@@ -742,6 +766,7 @@ static inline uint32_t div_roundup(uint32_t x, uint32_t y)
  	VK_FUNC(EnumerateDeviceExtensionProperties) \
  	VK_FUNC(EnumeratePhysicalDevices) \
  	VK_FUNC(GetDeviceProcAddr) \
@@ -506,6 +657,14 @@ index 2479b4b7..c1b81ba0 100644
  	VK_FUNC(GetPhysicalDeviceFeatures2) \
  	VK_FUNC(GetPhysicalDeviceFormatProperties) \
  	VK_FUNC(GetPhysicalDeviceFormatProperties2) \
+@@ -876,6 +901,7 @@ public:
+ 
+ 	inline VkDevice device() { return m_device; }
+ 	inline VkPhysicalDevice physDev() {return m_physDev; }
++	inline uint32_t vendorID() {return m_uVendorID;}
+ 	inline VkInstance instance() { return m_instance; }
+ 	inline VkQueue queue() {return m_queue;}
+ 	inline VkQueue generalQueue() {return m_generalQueue;}
 diff --git a/src/shaders/cs_rgb_to_nv12_buf.comp b/src/shaders/cs_rgb_to_nv12_buf.comp
 new file mode 100644
 index 00000000..53442662
@@ -689,3 +848,6 @@ index 00000000..e127ac90
 +  dst_words[row + u_pitchWords] = lumaCode(bottom_left) | (lumaCode(bottom_right) << 16);
 +  dst_words[u_chromaOffsetWords + thread_id.y * u_pitchWords + thread_id.x] = uv.y | (uv.z << 16);
 +}
+-- 
+2.54.0 (Apple Git-157)
+

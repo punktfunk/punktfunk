@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Thu, 12 Nov 2026 16:00:00 +0100
-Subject: [PATCH 36/38] pipewire: give a streaming host a private capture node
+Subject: [PATCH] pipewire: give a streaming host a private capture node
 
 Steam's Game Recording links to the node the gamescope_pipewire protocol
 announces as soon as a game starts, and sets the stream's focus appid to
@@ -17,26 +17,11 @@ vblank.
 
 Stamp pfhdr34.
 ---
- src/meson.build      |   3 +-
  src/pipewire.cpp     | 285 +++++++++++++++++++++++--------------------
  src/pipewire.hpp     |  40 +++++-
  src/steamcompmgr.cpp |  58 ++++++---
- 4 files changed, 230 insertions(+), 156 deletions(-)
+ 3 files changed, 228 insertions(+), 155 deletions(-)
 
-diff --git a/src/meson.build b/src/meson.build
-index 81a5a335..72f2019a 100644
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -226,7 +226,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr31 — …and each uploaded constant block meets the device's uniform offset alignment
- #   +pfhdr32 — …and a planar capture dmabuf on NVIDIA carries DRM_FORMAT_MOD_LINEAR's layout
- #   +pfhdr33 — …written into a storage buffer, so its bytes sit where the export says
--version_tag = vcs_tag + '+pfhdr33' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr34 — …and a private reliable capture node beside the public one Steam reads
-+version_tag = vcs_tag + '+pfhdr34' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
 diff --git a/src/pipewire.cpp b/src/pipewire.cpp
 index 77d9de81..addf9afb 100644
 --- a/src/pipewire.cpp
@@ -761,3 +746,6 @@ index 96950000..7acd15ba 100644
  		}
  #endif
  
+-- 
+2.54.0 (Apple Git-157)
+

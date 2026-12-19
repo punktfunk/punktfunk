@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Thu, 17 Sep 2026 12:00:00 +0200
-Subject: [PATCH 16/38] headless: report HDR10 under --hdr-debug-force-support
+Subject: [PATCH] headless: report HDR10 under --hdr-debug-force-support
 
 Steam offers its HDR setting only on a display that says it has HDR:
 GAMESCOPE_DISPLAY_SUPPORTS_HDR, written from the connector's SupportsHDR(),
@@ -23,8 +23,7 @@ bHDR10, so g_bOutputHDREnabled turning true alters only what Steam and
 the WSI layer are told. Without the flag nothing changes.
 ---
  src/Backends/HeadlessBackend.cpp | 14 ++++++++++++--
- src/meson.build                  |  3 ++-
- 2 files changed, 14 insertions(+), 3 deletions(-)
+ 1 file changed, 12 insertions(+), 2 deletions(-)
 
 diff --git a/src/Backends/HeadlessBackend.cpp b/src/Backends/HeadlessBackend.cpp
 index 1de15403..48af2e99 100644
@@ -81,17 +80,6 @@ index 1de15403..48af2e99 100644
          std::vector<BackendMode> m_Modes;
          std::vector<uint32_t> m_ValidDynamicRefreshRates;
      };
-diff --git a/src/meson.build b/src/meson.build
-index 2ea7b8b6..7b339d2c 100644
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -204,7 +204,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr11 — …and the Steam overlay repaints the capture on its own commits (no new capability)
- #   +pfhdr12 — …and the capture push honours the consumer's maxFramerate
- #   +pfhdr13 — …and a P010 capture format (BT.2020 PQ, 4:2:0)
--version_tag = vcs_tag + '+pfhdr13' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr14 — …and the headless connector reports HDR10 under --hdr-debug-force-support
-+version_tag = vcs_tag + '+pfhdr14' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
+-- 
+2.54.0 (Apple Git-157)
+

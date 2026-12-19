@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unom <packages@unom.io>
 Date: Sun, 13 Dec 2026 12:00:00 +0100
-Subject: [PATCH 61/62] steamcompmgr: let the capture push schedule fall back
- onto a game
+Subject: [PATCH] steamcompmgr: let the capture push schedule fall back onto a
+ game
 
 The capture push gate steps a fixed schedule, one interval a push, and
 defers a frame that is more than half an interval early. The schedule
@@ -18,6 +18,7 @@ from it. A source above the consumer's rate gains one push a second.
  1 file changed, 9 insertions(+), 1 deletion(-)
 
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index c96b2b68..4d6bd5c6 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
 @@ -3059,6 +3059,7 @@ struct PipewirePaint_t
@@ -45,5 +46,5 @@ diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
  		}
  	}
 -- 
-2.47.0
+2.54.0 (Apple Git-157)
 
