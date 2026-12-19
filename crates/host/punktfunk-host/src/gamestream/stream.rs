@@ -103,6 +103,9 @@ pub struct GameLifetime {
     pub quit: Arc<AtomicBool>,
     /// [`super::GsState::preempted`]: the stop flag admission raises on a steal.
     pub preempted: Arc<AtomicBool>,
+    /// The launch's row in the display table ([`super::GsState::hold`]), which the stream
+    /// registers with its display. `None` on a resume.
+    pub hold: std::sync::Mutex<Option<crate::vdisplay::admission::Reservation>>,
     /// Paired client's cert fingerprint; only it can reclaim the launch. `None` if unread.
     pub fingerprint: Option<String>,
     /// Launching peer's source IP ([`super::LaunchSession::peer_ip`]). Bound when the video
@@ -364,8 +367,8 @@ fn run(
         } = open_gs_virtual_source(&cfg, app, command.as_deref(), life, true, device, &ending)?;
         cfg.encoder = encoder;
         // GameStream holds a real display; without this, Windows `admit` budgets cannot see it.
-        // `None` identity is the anonymous slot. A joiner's row is the owner's display at the
-        // owner's mode. Dropped at the end of `run`.
+        // The launch's row takes the display, or a resume adds an anonymous one. A joiner's row
+        // is the owner's display at the owner's mode. Dropped at the end of `run`.
         let (row_mode, row_display) = match &cfg.joined {
             Some((mode, display)) => (*mode, display.clone()),
             None => (
@@ -381,14 +384,18 @@ fn run(
                 },
             ),
         };
-        let _admission_guard = crate::vdisplay::admission::register(
-            None,
-            row_mode,
-            life.preempted.clone(),
-            "gamestream".to_string(),
-            row_display,
-            None,
-        );
+        let label = "gamestream".to_string();
+        let _admission_guard = match life.hold.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            Some(hold) => hold.register(row_mode, label, row_display, None),
+            None => crate::vdisplay::admission::register(
+                None,
+                row_mode,
+                life.preempted.clone(),
+                label,
+                row_display,
+                None,
+            ),
+        };
         tracing::info!(
             ?compositor,
             app = ?app.map(|a| &a.title),
@@ -484,6 +491,8 @@ fn run(
         );
     }
 
+    // A stream of an existing monitor holds no row in the display table.
+    drop(life.hold.lock().unwrap_or_else(|e| e.into_inner()).take());
     // Reuse gated on HDR + cursor mode + range + pin. Depth is a PipeWire-negotiation property;
     // mismatch needs a fresh session. The pointer follows the compositor that is up now.
     #[cfg(target_os = "linux")]
@@ -3016,6 +3025,7 @@ mod tests {
                 life: GameLifetime {
                     quit,
                     preempted: Arc::new(AtomicBool::new(false)),
+                    hold: Default::default(),
                     fingerprint: Some(FP.into()),
                     owner_ip: launch_rows::PEER.parse().ok(),
                     av_ping: [0; crate::gamestream::AV_PING_LEN],
@@ -3394,6 +3404,7 @@ mod tests {
             GameLifetime {
                 quit: Arc::new(AtomicBool::new(false)),
                 preempted: Arc::new(AtomicBool::new(false)),
+                hold: Default::default(),
                 fingerprint: None,
                 owner_ip: None,
                 av_ping: [0; crate::gamestream::AV_PING_LEN],

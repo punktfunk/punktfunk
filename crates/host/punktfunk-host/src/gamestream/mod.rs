@@ -380,6 +380,9 @@ pub struct GsState {
     pub video_cap: stream::CapturerSlot,
     /// The native session this launch shares a screen with, set by every `/launch`.
     pub joined: std::sync::Mutex<Option<GsJoin>>,
+    /// This launch's row in the display table, from `/launch` until PLAY hands it to the
+    /// stream: a native connect in between conflicts with it. The session's end drops it.
+    pub hold: std::sync::Mutex<Option<crate::vdisplay::admission::Reservation>>,
 }
 
 /// `mode_conflict: join` onto a native session: the owner's mode and display.
@@ -401,6 +404,7 @@ impl GsState {
             video_poke: Default::default(),
             video_cap: std::sync::Arc::new(std::sync::Mutex::new(None)),
             joined: std::sync::Mutex::new(None),
+            hold: std::sync::Mutex::new(None),
         }
     }
 }

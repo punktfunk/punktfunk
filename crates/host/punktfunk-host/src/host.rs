@@ -170,7 +170,8 @@ impl AppState {
         }
     }
 
-    /// Stop both media threads and clear launch + negotiated stream config. Idempotent.
+    /// Stop both media threads and clear the launch, its hold on the display and the negotiated
+    /// stream config. Idempotent.
     ///
     /// Anything less leaves a stale session: a lingering `launch` 503-blocks another
     /// client's `/launch` under `mode_conflict = reject`, and `streaming = true` makes a
@@ -187,11 +188,18 @@ impl AppState {
             .take()
             .is_some();
         #[cfg(feature = "gamestream")]
-        self.gs
-            .stream
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        {
+            self.gs
+                .stream
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            self.gs
+                .hold
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+        }
         if was_streaming || was_audio || had_launch {
             tracing::info!(
                 reason,
