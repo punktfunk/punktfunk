@@ -204,6 +204,8 @@ pub fn start(
             // The control loop bumps these without a session handle, so they are cleared
             // here rather than made fresh: the summary must not carry the last session's input.
             counters.reset();
+            // The control thread finds this row within a tick and takes its `grants` as the
+            // mask its input filter reads, with the owner's record as `ceiling` and deadline.
             let controls = crate::session_status::SessionControls {
                 fingerprint: life.fingerprint.clone(),
                 ..crate::session_status::SessionControls::open()

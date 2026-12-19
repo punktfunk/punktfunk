@@ -31,7 +31,7 @@ use punktfunk_core::quic::{
 };
 use rusty_enet::{Event, Host, HostSettings, Packet, PeerID};
 use std::net::{IpAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -67,10 +67,10 @@ struct Running {
     thread: std::thread::JoinHandle<()>,
 }
 
-/// Session owner's grants from [`GsState::access`]. The control thread is the only
-/// reader/writer, so a plain value stands in for the native plane's `Arc<AtomicU32>`.
-/// Resolve at session start, take console edits via the watch (within one 2 ms tick),
-/// one mask test per event; the wall-clock deadline cuts the session.
+/// Session owner's grants from [`GsState::access`]. Resolve at session start, take console
+/// edits via the watch (within one 2 ms tick), one mask test per event; the wall-clock
+/// deadline cuts the session. Once the stream registers its session row, the mask the filter
+/// reads is that row's `controls.grants`, as on the native plane.
 struct SessionAccess {
     /// Launch-owner fingerprint (lowercase hex). A different owner re-resolves from scratch.
     fp_hex: String,
@@ -79,6 +79,11 @@ struct SessionAccess {
     rx: Option<tokio::sync::watch::Receiver<crate::native_pairing::AccessState>>,
     /// The owner's record as last read: its mask, its deadline, and whether it is gone.
     state: crate::native_pairing::AccessState,
+    /// The mask the input filter reads per event: this session's own until the stream
+    /// registers, then the row's `controls.grants`.
+    grants: Arc<AtomicU32>,
+    /// The stream's session row, once registered. A stream that ends lets go of it.
+    row: Option<crate::session_status::SessionControls>,
     /// When the owner's lock was last asked about this device ([`LOCK_EVERY`]).
     lock_asked: Option<std::time::Instant>,
     /// The owner's profile no longer opens for this device. Terminal, like expiry.
@@ -103,6 +108,8 @@ impl SessionAccess {
                 deadline_unix: None,
                 revoked: false,
             },
+            grants: Arc::new(AtomicU32::new(GRANT_ALL)),
+            row: None,
             lock_asked: None,
             locked_out: false,
         };
@@ -116,6 +123,7 @@ impl SessionAccess {
                 access.state = st;
             }
         }
+        access.publish();
         access
     }
 
@@ -127,9 +135,35 @@ impl SessionAccess {
         if let Some(rx) = self.rx.as_mut() {
             if rx.has_changed().unwrap_or(false) {
                 self.state = *rx.borrow_and_update();
+                self.publish();
             }
         }
         before & !self.state.grants
+    }
+
+    /// Store the record as last read where the filter and the row read it. Its mask is the
+    /// row's ceiling too, so a record edit wins over a per-session re-point, as on native.
+    fn publish(&self) {
+        self.grants.store(self.state.grants, Ordering::Relaxed);
+        if let Some(row) = &self.row {
+            row.ceiling.store(self.state.grants, Ordering::Relaxed);
+            let deadline = self.state.deadline_unix.unwrap_or(0);
+            row.deadline_unix.store(deadline, Ordering::Relaxed);
+        }
+    }
+
+    /// Adopt the stream's session row once it registers: from then on the filter reads the
+    /// row's own mask. A stream that ends lets go of it, so the next PLAY's row is adopted.
+    fn follow_row(&mut self, streaming: bool) {
+        if !streaming {
+            self.row = None;
+        } else if self.row.is_none() {
+            self.row = moonlight_row(&self.fp_hex);
+            if let Some(row) = &self.row {
+                self.grants = row.grants.clone();
+                self.publish();
+            }
+        }
     }
 
     /// Asks the owner's lock about this device once per [`LOCK_EVERY`]: a lock or a sign-out
@@ -596,15 +630,12 @@ fn spawn(state: Arc<GsState>) -> Result<Running> {
                                     continue;
                                 }
 
-                                // Missing SessionAccess → GRANT_ALL. Input decrypts only
-                                // under the `/launch` key, so this is the ≤2 ms sliver
-                                // before the next tick's resolve (or an ungoverned session).
                                 on_receive(
                                     &state,
                                     packet.data(),
                                     &mut peer,
                                     &inj_tx,
-                                    access.as_ref().map(|a| a.state.grants).unwrap_or(GRANT_ALL),
+                                    filter_mask(&access),
                                 );
                             }
                         },
@@ -628,13 +659,32 @@ fn spawn(state: Arc<GsState>) -> Result<Running> {
                     peer.reset(&inj_tx);
                 }
                 peer.pump_outbound(&mut host, &state);
-                peer.pump_repeat(&inj_tx, access.as_ref().map(|a| a.state.grants).unwrap_or(GRANT_ALL));
+                peer.pump_repeat(&inj_tx, filter_mask(&access));
                 // ENet handshake/keepalive/retransmit pacing is the receive pass's idle wait
                 // above. Do not sleep on top of it.
             }
         })
         .context("spawn control thread")?;
     Ok(Running { stop, thread })
+}
+
+/// The mask the input filter judges each event against. With no session resolved it is full
+/// control: input decrypts only under the `/launch` key, so that is the ≤2 ms before the next
+/// tick's resolve, or a launch with no owner fingerprint.
+fn filter_mask(access: &Option<SessionAccess>) -> u32 {
+    access
+        .as_ref()
+        .map(|a| a.grants.load(Ordering::Relaxed))
+        .unwrap_or(GRANT_ALL)
+}
+
+/// The live Moonlight row of the owner `fp_hex`. Asked each tick from PLAY until the stream
+/// registers it, which is a few ticks.
+fn moonlight_row(fp_hex: &str) -> Option<crate::session_status::SessionControls> {
+    let row = crate::session_status::snapshot().into_iter().find(|s| {
+        s.plane == Plane::Gamestream && crate::session_status::is_client(&s.client, fp_hex)
+    })?;
+    crate::session_status::controls(row.id)
 }
 
 /// Each 2 ms tick: resolve on a new owner, fold a console edit (watch poll), and cut the
@@ -665,6 +715,7 @@ fn tick_access(
         }
     }
     if let Some(a) = access.as_mut() {
+        a.follow_row(state.streaming.load(Ordering::SeqCst));
         a.ask_lock(state);
     }
     if let Some(a) = access
@@ -2354,6 +2405,57 @@ mod tests {
         assert!(access.is_none());
         let operator = Some(crate::events::SessionEndReason::StoppedByOperator);
         assert_eq!(life.reason(), operator);
+    }
+
+    /// A Moonlight session's row shows the mask its input filter reads: the owner's gamepad-only
+    /// record, then a console edit of it, each within a tick.
+    #[test]
+    fn the_session_row_shows_the_mask_the_input_filter_reads() {
+        use crate::native_pairing::{Access, NativePairing};
+        let _registry = crate::session_status::tests::registry_lock();
+        let owner = [0x5a; 32];
+        let fp_hex = hex::encode(owner);
+        let p = crate::test_support::scratch().join("pf-gs-row-mask.json");
+        let np =
+            std::sync::Arc::new(NativePairing::load_with(Some(p.clone()), None, false).unwrap());
+        let only = |grants| Access {
+            grants,
+            expires_unix: None,
+            until_disconnect: false,
+        };
+        np.add_with_access("Deck", &fp_hex, Some(only(GRANT_GAMEPAD)))
+            .unwrap();
+        let state = launched_state();
+        *state.launch.lock().unwrap() = launched(None).map(|l| super::LaunchSession {
+            gcm_key: KEY,
+            owner_fp: Some(owner),
+            ..l
+        });
+        let _ = state.access.set(np.clone());
+        state.streaming.store(true, Ordering::SeqCst);
+        let _row = crate::session_status::register(crate::session_status::Registration {
+            plane: crate::events::Plane::Gamestream,
+            ..crate::session_status::Registration::fake(&fp_hex[..12])
+        });
+        let row_mask = || {
+            crate::session_status::snapshot()
+                .iter()
+                .find(|s| s.client == fp_hex[..12])
+                .map(|s| s.grants)
+        };
+        let mut access = None;
+        let mut peer = super::ControlPeer::new();
+        let (tx, _rx) = channel();
+        let (mut filter, mut rows) = (Vec::new(), Vec::new());
+        for grants in [GRANT_GAMEPAD, GRANT_GAMEPAD | GRANT_KEYBOARD] {
+            assert!(np.set_access(&fp_hex, only(grants)).unwrap());
+            super::tick_access(&mut access, &state, &mut peer, &tx);
+            filter.push(super::filter_mask(&access));
+            rows.push(row_mask());
+        }
+        assert_eq!(filter, [GRANT_GAMEPAD, GRANT_GAMEPAD | GRANT_KEYBOARD]);
+        assert_eq!(rows, filter.into_iter().map(Some).collect::<Vec<_>>());
+        let _ = std::fs::remove_file(&p);
     }
 
     /// A grant withdrawn mid-press lets go of what it covered: the key-up the client can no
