@@ -88,7 +88,8 @@ const RAISED: Metrics = Metrics {
     gap: 9.0,
     ..CONTROL
 };
-/// Over the stream: one line of Geist, 1.3 em high, in 14 by 8 of air. A dot leads it.
+/// Over the stream: one line of Geist, 1.3 em high, in 14 by 8 of air. A pad's mark takes the
+/// chip's box and air, so the stream's chip is the console's.
 const VIDEO: Metrics = Metrics {
     h: 14.0 * 1.3 + 2.0 * 8.0,
     text: Type {
@@ -96,8 +97,8 @@ const VIDEO: Metrics = Metrics {
         weight: W::Medium,
     },
     air: 14.0,
-    mark: 8.0,
-    mark_air: 14.0,
+    mark: CHIP.mark,
+    mark_air: CHIP.mark_air,
     gap: space::MARK_GAP,
 };
 /// Over the stream the picture is the ground: a dark plate and white text on any palette. A
