@@ -146,12 +146,24 @@ pub fn room(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, f
     let (_, hints_h) = hint_row_size(fonts, s.hints, ui.glyphs, k);
     let (top, foot) = ends(s, hints_h, k);
     let w = (s.width * k).min(f64::from(area.width() * WIDTH_SHARE));
-    let share = match s.look {
+    let tall = f64::from(area.height() * share(s.look));
+    (w - 2.0 * s.shape.inset() * k, (tall - top - foot).max(0.0))
+}
+
+/// The card's height in `area`, px: its title, content and hints, at most the look's share of
+/// the area.
+pub fn height(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> f32 {
+    let (_, hints_h) = hint_row_size(fonts, s.hints, ui.glyphs, k);
+    let (top, foot) = ends(s, hints_h, k);
+    ((top + s.height * k + foot) as f32).min(area.height() * share(s.look))
+}
+
+/// The most of the area's height a card in `look` takes.
+fn share(look: Look) -> f32 {
+    match look {
         Look::Modal => MODAL_SHARE,
         Look::Video { .. } => VIDEO_SHARE,
-    };
-    let tall = f64::from(area.height() * share);
-    (w - 2.0 * s.shape.inset() * k, (tall - top - foot).max(0.0))
+    }
 }
 
 /// Draws `s` in `area` and its content through `body`, which takes the frame to paint with
@@ -172,7 +184,7 @@ pub fn draw(
     let (_, hints_h) = hint_row_size(fonts, s.hints, ui.glyphs, k);
     let (top, foot) = ends(s, hints_h, k);
     let w = (s.width as f32 * kf).min(area.width() * WIDTH_SHARE);
-    let tall = (top + s.height * k + foot) as f32;
+    let h = height(fonts, ui, area, s, k);
     let corner = s.shape.corner() as f32;
     let card = match s.look {
         Look::Modal => {
@@ -180,14 +192,12 @@ pub fn draw(
                 area.with_outset((SCRIM_REACH * kf, SCRIM_REACH * kf)),
                 &fill(SCRIM),
             );
-            let h = tall.min(area.height() * MODAL_SHARE);
             let card = Rect::from_xywh(area.center_x() - w / 2.0, area.center_y() - h / 2.0, w, h);
             let edge = PanelStroke::Edge;
             panel(canvas, ui, card, corner, Some(SHEET_FILL), edge, kf);
             card
         }
         Look::Video { rise } => {
-            let h = tall.min(area.height() * VIDEO_SHARE);
             let x = area.left + (area.width() - w) / 2.0;
             let y = area.bottom - h - VIDEO_FOOT * kf + (1.0 - rise) * VIDEO_RISE * kf;
             let card = Rect::from_xywh(x, y, w, h);
