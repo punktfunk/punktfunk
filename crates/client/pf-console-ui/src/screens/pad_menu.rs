@@ -27,9 +27,9 @@ use skia_safe::{Canvas, Rect};
 
 /// One Left or Right on the volume row, percent; a pointer seek lands on a multiple of it.
 const VOLUME_STEP: i32 = 10;
-/// The card's width, and the rows' inset in it, design units.
+/// The card's width, design units. The rows stand `space::CONTROL_GAP` in, so the focus plate
+/// keeps air to the card's line.
 const CARD_W: f64 = 520.0;
-const ROW_INSET: f64 = 8.0;
 /// Between the card and the right column, and the least width that column needs to show.
 const COLUMN_GAP: f64 = 48.0;
 const COLUMN_MIN: f64 = 240.0;
@@ -59,8 +59,8 @@ pub(crate) enum Row {
 }
 
 impl Row {
-    /// Every row, as the shell's screen tests open a menu that offers them all.
-    #[cfg(test)]
+    /// Every row: the shell's screen tests open a menu that offers them all, and the card keeps
+    /// room for the tallest note of any.
     pub(crate) const ALL: [Row; 8] = [
         Row::Player,
         Row::Identify,
@@ -277,6 +277,7 @@ impl PadMenuScreen {
                 fonts,
                 d,
                 &PadTestState::default(),
+                None,
                 x,
                 top,
                 fit,
@@ -512,7 +513,8 @@ impl ScreenView for PadMenuScreen {
     }
 
     /// The card at the column's top, as tall as its rows or as the room under it leaves after
-    /// the tallest note, so the card holds still as focus moves; its rows scroll inside it.
+    /// the tallest note any row has, so the card holds still as focus moves and every menu at
+    /// one size gets the same room; its rows scroll inside it.
     fn render(
         &mut self,
         canvas: &Canvas,
@@ -527,14 +529,14 @@ impl ScreenView for PadMenuScreen {
         let edge = ui.edge(k);
         let left = f64::from(rect.left) + edge;
         let card_w = (CARD_W * k).min(f64::from(rect.width()) - 2.0 * edge);
-        let inset = ROW_INSET * k;
+        let inset = space::CONTROL_GAP * k;
         let top = f64::from(rect.top) + space::CARD_GAP * k;
         let n = rows.len() as f64;
         let full = n * ROW_H * k + (n - 1.0).max(0.0) * space::ROW_GAP * k + 2.0 * inset;
         let (note, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::SECOND));
-        let unpairs = unpairs(self.link, ctx);
-        let tallest = (self.rows.iter())
-            .map(|r| note.leading_height(&r.detail(self.style, unpairs), ink, card_w))
+        let tallest = (Row::ALL.iter())
+            .flat_map(|r| [r.detail(self.style, false), r.detail(self.style, true)])
+            .map(|d| note.leading_height(&d, ink, card_w))
             .fold(0.0, f64::max);
         let note_gap = space::CONTROL_GAP * k;
         let room = f64::from(rect.bottom) - top - note_gap - tallest;
@@ -544,7 +546,7 @@ impl ScreenView for PadMenuScreen {
         self.list
             .render(canvas, ui, inner, &rows, fonts, k, dt, true);
         // After the rows, so a row's soft edge never blurs the card's line.
-        let round = corner::nest(corner::BLOCK, ROW_INSET) as f32;
+        let round = corner::nest(corner::BLOCK, space::CONTROL_GAP) as f32;
         panel(canvas, ui, card, round, None, PanelStroke::Edge, k as f32);
         note.leading(
             canvas,

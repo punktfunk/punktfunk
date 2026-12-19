@@ -730,6 +730,28 @@ fn change_order(rig: &Rig) {
         let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), menu]);
         rig.shot("pn-menu-player", &mut s, &pads, 60);
     });
+    // Six players, the focused one in the middle: the row of tags at its widest.
+    rig.scene("pn-menu-six", || {
+        let more = [
+            ("Xbox Elite Controller", GamepadPref::XboxElite),
+            ("DUALSHOCK 4 Wireless Controller", GamepadPref::DualShock4),
+            ("8BitDo Ultimate 2", GamepadPref::EightBitDoUltimate2),
+        ];
+        let mut pads = trio().to_vec();
+        for (i, (name, pref)) in more.into_iter().enumerate() {
+            pads.push(PadInfo {
+                id: (i + 4).to_string(),
+                name: name.into(),
+                pref,
+                number: Some(i as u8 + 4),
+                ..pads[0].clone()
+            });
+        }
+        let rows = vec![Row::Player, Row::Identify, Row::ChangeOrder, Row::Forget];
+        let menu = Screen::PadMenu(PadMenuScreen::new(&pads[2], rows));
+        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), menu]);
+        rig.shot("pn-menu-six", &mut s, &pads, 60);
+    });
     let waiting = |n: u8| {
         trio().map(|p| PadInfo {
             waits_on: Some(n),
