@@ -24,7 +24,7 @@ use crate::screens::add_controller::{self as add, AddCard, Adding, Mode};
 use crate::screens::map::{side_name, Plays, SideFacts};
 use crate::screens::{Ctx, Outbox, Pairs, Screen, ScreenView};
 use crate::theme::{
-    corner, space, CardState, Fonts, Frame, PanelStroke, Styled, Tone, Type, ACCENT, ERROR,
+    corner, space, CardState, Fonts, Frame, PanelStroke, Styled, Tone, Type, ERROR,
 };
 use crate::widgets::pad::{art_for, draw_pad, Drawing};
 use crate::widgets::{open_tag, tag, Tag, TAG_ON_CARD};
@@ -42,6 +42,9 @@ const CARD_CORNER: f64 = corner::nest(corner::BLOCK, space::CARD_INSET);
 const ROW_TOP: f64 = 24.0;
 /// Key-device silhouette box, dp, on the no-pads card.
 const MARK: f64 = 44.0;
+/// A card's mark, the `+` or the `?`: ink, as its title is. The no-pads card's stays at its
+/// title's rank.
+const MARK_INK: Tone = Tone::TEXT;
 /// The pad drawing's widest, dp; the room above the card's text clamps it by height.
 const ART_W: f64 = 240.0;
 /// A side's heading over its controllers on a split board, dp: its height, its name's
@@ -928,11 +931,15 @@ fn card(
     };
     let state = match (t, face) {
         (Target::Pad(i), Some(face)) => card_state(&pads[i], face, in_use(pads)),
-        (Target::Found(_), _) => CardState::Offered,
-        (Target::Add, _) if add.card.howto => CardState::Offered,
+        (Target::Found(_) | Target::Add, _) => CardState::Offered,
         _ => CardState::Live,
     };
-    let ui = &crate::theme::card(canvas, ui, r, radius, PanelStroke::Edge, state, k as f32);
+    // "Not showing?" is a way to help, not a thing on the row: the quiet edge.
+    let edge = match t {
+        Target::Grants => PanelStroke::QUIET,
+        _ => PanelStroke::Edge,
+    };
+    let ui = &crate::theme::card(canvas, ui, r, radius, edge, state, k as f32);
     let pad = space::CARD_INSET * k;
     let (l, t0) = (f64::from(r.left) + pad, f64::from(r.top) + pad);
     let max_w = f64::from(r.width()) - 2.0 * pad;
@@ -959,13 +966,13 @@ fn card(
                 _ => "pointer",
             };
             let (title, said) = others_lines(others);
-            return plain(icon, &title, &said, ui.ink(Tone::THIRD));
+            return plain(icon, &title, &said, ui.ink(MARK_INK));
         }
         Target::Add => {
             let AddCard {
                 icon, title, line, ..
             } = add.card;
-            plain(icon, title, line, ui.accent(ACCENT));
+            plain(icon, title, line, ui.ink(MARK_INK));
             // Under the icon, above the title: the warning before OK, or while it searches what
             // each family's pair button is called. A line that would reach the title is left out.
             let lines = match add.card.warn {
@@ -1001,7 +1008,7 @@ fn card(
                 line,
                 l,
                 base,
-                ui.accent(ACCENT),
+                ui.ink(Tone::SECOND),
                 max_w,
             );
             return;
@@ -1011,7 +1018,7 @@ fn card(
                 "circle-help",
                 pf_l10n::console::console_pad_grants_card_title(),
                 pf_l10n::console::console_pad_grants_card_line(),
-                ui.accent(ACCENT),
+                ui.ink(MARK_INK),
             );
         }
         _ => {}
@@ -1019,7 +1026,7 @@ fn card(
     let (Target::Pad(i), Some(face)) = (t, face) else {
         // No pad: the key device that drives instead, and where to look when one is missing.
         let mark = device_icon(None, device.platform);
-        crate::glyphs::pad_mark(canvas, mark, l, mark_cy, MARK * k, k, ui.ink(Tone::THIRD));
+        crate::glyphs::pad_mark(canvas, mark, l, mark_cy, MARK * k, k, ui.ink(Tone::SECOND));
         let title = pf_l10n::console::console_pad_none_title();
         name.draw_clipped(canvas, title, l, title_y, ui.ink(Tone::SECOND), max_w);
         let said = match device.pad_rows() {
