@@ -1328,8 +1328,9 @@ fn spawn_sender(
                     }
                     Err(e) => {
                         tracing::info!(error = %e, sent, "video: client unreachable — ending session");
-                        running.store(false, Ordering::SeqCst);
+                        // The reason first: a loop that sees `running` drop ends as `host_ended`.
                         on_lost();
+                        running.store(false, Ordering::SeqCst);
                         return;
                     }
                 }
@@ -1823,10 +1824,10 @@ impl GsLoop<'_> {
         capture::publish_poke(&mut **self.capturer, &self.live.poke);
         while self.running.load(Ordering::SeqCst) {
             self.publish_health();
-            // An operator stop ends the session the way a lost client does — `on_lost` clears
-            // the launch and the audio plane too, so nothing is left claiming the host is busy.
+            // An end from outside the loop (a stop, a quit, a steal) has set its reason. `on_lost`
+            // clears the launch and the audio plane too, so nothing claims the host is busy.
             if self.stop.load(Ordering::SeqCst) {
-                tracing::info!("gamestream: stopping this session — the operator asked");
+                tracing::info!("gamestream: this session was ended — stopping");
                 (self.on_lost)();
                 break;
             }

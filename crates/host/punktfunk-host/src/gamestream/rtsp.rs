@@ -318,7 +318,7 @@ fn handle_request(req: &Request, state: &Arc<AppState>, peer: Option<SocketAddr>
             let on_lost: super::OnSessionLost = {
                 let st = state.clone();
                 Arc::new(move || {
-                    st.end_session("client unreachable");
+                    st.end_lost("client unreachable");
                 })
             };
             // A launch that joined a native session shares its screen: it launches no app of its

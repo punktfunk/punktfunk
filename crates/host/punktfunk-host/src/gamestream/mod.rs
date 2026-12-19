@@ -422,9 +422,18 @@ impl AppState {
         {
             return false;
         }
-        crate::session_status::stolen_on(crate::events::Plane::Gamestream);
+        let stolen = crate::events::SessionEndReason::Stolen;
+        crate::session_status::end_on(crate::events::Plane::Gamestream, stolen);
         self.end_session("another client took the display");
         true
+    }
+
+    /// End the session because the client is gone: its control stream closed, or a send to it
+    /// failed. A drop, not a quit, as a native session's lost link.
+    pub(crate) fn end_lost(&self, why: &str) {
+        let lost = crate::events::SessionEndReason::Lost;
+        crate::session_status::end_on(crate::events::Plane::Gamestream, lost);
+        self.end_session(why);
     }
 
     /// Mint a fresh A/V ping for `/launch` or `/resume`. Must run before the client's RTSP SETUP.
@@ -447,7 +456,7 @@ impl AppState {
 }
 
 /// Callback media threads invoke on a UDP send error: ends the whole session via
-/// [`AppState::end_session`], not just the noticing thread. Built by the RTSP PLAY handler.
+/// [`AppState::end_lost`], not just the noticing thread. Built by the RTSP PLAY handler.
 #[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
 pub(crate) type OnSessionLost = Arc<dyn Fn() + Send + Sync>;
 
@@ -622,6 +631,26 @@ pub(crate) fn test_state() -> Arc<AppState> {
         std::env::temp_dir().join(format!("pf-gs-stats-{}", std::process::id())),
     );
     Arc::new(AppState::new(host, stats, GsState::new(identity)))
+}
+
+#[cfg(all(test, feature = "gamestream"))]
+mod end_tests {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    /// A closed control stream and a failed send end the session as a native session's
+    /// dropped connection does: its summary says `lost`, and the end is not a quit.
+    #[test]
+    fn a_lost_link_ends_the_session_as_lost() {
+        let _registry = crate::session_status::tests::registry_lock();
+        let (_row, life) = crate::session_status::tests::fake_compat();
+        let st = super::test_state();
+        st.streaming.store(true, SeqCst);
+        st.end_lost("control stream disconnected");
+        assert!(!st.streaming.load(SeqCst));
+        let lost = Some(crate::events::SessionEndReason::Lost);
+        assert_eq!(life.reason(), lost);
+        assert!(!st.quit.load(SeqCst), "a drop, not a quit");
+    }
 }
 
 #[cfg(all(test, feature = "gamestream"))]

@@ -7,6 +7,7 @@ use super::*;
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn paired_clients_list_and_unpair() {
+    let _registry = crate::session_status::tests::REGISTRY.lock().await;
     // Unpair writes paired.json; the override keeps this off the real config dir.
     let tmp = ConfigDirOverride::new();
 
@@ -56,6 +57,7 @@ async fn paired_clients_list_and_unpair() {
         });
     }
 
+    let (_row, life) = crate::session_status::tests::fake_compat();
     // Path is case-insensitive; uppercase hex must match too.
     let del = |fp: String| {
         axum::http::Request::delete(format!("/api/v1/clients/{fp}"))
@@ -78,6 +80,8 @@ async fn paired_clients_list_and_unpair() {
             "the teardown is deliberate (quit), not a drop"
         );
     }
+    let operator = Some(crate::events::SessionEndReason::StoppedByOperator);
+    assert_eq!(life.reason(), operator, "the summary names an unpair");
     let (_, body) = send(&app, get_req("/api/v1/clients")).await;
     assert_eq!(body, serde_json::json!([]));
     assert_eq!(send(&app, del(fingerprint)).await.0, StatusCode::NOT_FOUND);
@@ -119,6 +123,7 @@ async fn paired_clients_list_and_unpair() {
         });
     }
 
+    let (_row, life) = crate::session_status::tests::fake_compat();
     let del_all = || {
         axum::http::Request::delete("/api/v1/clients")
             .body(Body::empty())
@@ -138,6 +143,7 @@ async fn paired_clients_list_and_unpair() {
         );
         assert!(state.quit.load(Ordering::SeqCst));
     }
+    assert_eq!(life.reason(), operator, "the summary names an unpair-all");
     // Same persist check: a resurrected pairing would re-open the control port.
     let disk = std::fs::read(tmp.path().join("paired.json")).unwrap();
     assert_eq!(

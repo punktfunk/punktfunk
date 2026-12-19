@@ -583,8 +583,8 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                                 // This stream is the session's liveness. Moonlight holds it
                                 // for the whole stream; a quit or drop often sends no RTSP
                                 // TEARDOWN / `/cancel`. UDP send only errors on ICMP, so
-                                // without `end_session` media would stream at a dead peer.
-                                state.end_session("control stream disconnected");
+                                // without this end media would stream at a dead peer.
+                                state.end_lost("control stream disconnected");
                             }
                             Event::Receive {
                                 peer: p, packet, ..
@@ -682,6 +682,8 @@ fn tick_access(
             "gamestream access expired"
         };
         tracing::info!(reason = why, "gamestream: ending the session");
+        let operator = crate::events::SessionEndReason::StoppedByOperator;
+        crate::session_status::end_on(crate::events::Plane::Gamestream, operator);
         state.quit_session(why);
         *access = None;
     }
@@ -2300,9 +2302,12 @@ mod tests {
     }
 
     /// A live session ends within a second once the owner's profile stops opening for its
-    /// device: a lock without it, or a sign-out. A listed device plays on.
+    /// device: a lock without it, or a sign-out, and its summary says `stopped_by_operator`. A
+    /// listed device plays on.
     #[test]
     fn a_session_ends_when_the_owner_s_lock_shuts_its_device_out() {
+        let _registry = crate::session_status::tests::registry_lock();
+        let (_row, life) = crate::session_status::tests::fake_compat();
         let owner = [0xcd; 32];
         let fp_hex = hex::encode(owner);
         let dir = crate::test_support::scratch();
@@ -2347,6 +2352,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(access.is_none());
+        let operator = Some(crate::events::SessionEndReason::StoppedByOperator);
+        assert_eq!(life.reason(), operator);
     }
 
     /// A grant withdrawn mid-press lets go of what it covered: the key-up the client can no
@@ -2512,10 +2519,12 @@ mod tests {
     }
 
     /// A live session ends on the tick its owner's access runs out: on the deadline's own
-    /// second, and once the record is deleted. Both end it as a quit. Before that it plays on.
+    /// second, and once the record is deleted. Both end it as a quit, and its summary says
+    /// `stopped_by_operator` as a native session's does. Before that it plays on.
     #[test]
     fn a_live_session_ends_the_tick_its_access_runs_out() {
         use crate::native_pairing::{Access, NativePairing};
+        let _registry = crate::session_status::tests::registry_lock();
         let owner = [0xef; 32];
         let fp_hex = hex::encode(owner);
         let p = crate::test_support::scratch().join("pf-gs-access-ends.json");
@@ -2543,6 +2552,7 @@ mod tests {
                 ..l
             });
             let _ = state.access.set(np.clone());
+            let (_row, life) = crate::session_status::tests::fake_compat();
             let mut access = None;
             let mut peer = super::ControlPeer::new();
             let (tx, _rx) = channel();
@@ -2559,6 +2569,8 @@ mod tests {
                 "{why}: a quit, not a drop"
             );
             assert!(access.is_none(), "{why}");
+            let operator = Some(crate::events::SessionEndReason::StoppedByOperator);
+            assert_eq!(life.reason(), operator, "{why}");
         }
         let _ = std::fs::remove_file(&p);
     }
