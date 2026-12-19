@@ -21,7 +21,7 @@ use crate::pointer::Pointer;
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
 use crate::theme::Fonts;
 use crate::widgets::picker::{Picked, Picker};
-use crate::widgets::sheet::{self, Look, Sheet};
+use crate::widgets::sheet::{self, Look, Shape, Sheet};
 use crate::widgets::{blurb, KeyTray, ListMsg, MenuList, RowSpec, TrayMsg, LIST_FLOOR};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
@@ -880,6 +880,7 @@ impl ShortcutRowScreen {
             width: RECORDER_W,
             height: RECORDER_H,
             look: Look::Modal,
+            shape: Shape::Card,
         };
         let chord = self.recorder.as_ref().map(|r| r.chord.clone());
         sheet::draw(canvas, ctx.ui, fonts, rect, &s, k, |ui, inner| {

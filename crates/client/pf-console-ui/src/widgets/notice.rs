@@ -280,6 +280,7 @@ pub fn draw_card(canvas: &Canvas, ui: &Frame, fonts: &Fonts, n: &Notice, area: R
         width: CARD_W,
         height: 0.0,
         look: sheet::Look::Modal,
+        shape: sheet::Shape::Rows,
     };
     let (room, _) = sheet::room(fonts, ui, area, &s, k);
     s.height = height(fonts, ui, n, Stand::Region, room, k) / k;

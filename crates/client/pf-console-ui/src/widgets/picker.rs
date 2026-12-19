@@ -4,7 +4,7 @@
 use crate::glyphs::{Hint, HintKey};
 use crate::pointer::{Pointer, PointerKind};
 use crate::theme::{Fonts, Frame};
-use crate::widgets::sheet::{self, Look, Sheet};
+use crate::widgets::sheet::{self, Look, Shape, Sheet};
 use crate::widgets::{ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{CatalogueEntry, CatalogueGroup};
@@ -134,6 +134,7 @@ impl Picker {
             width: PICKER_W,
             height: self.rows.len() as f64 * PICKER_ROW + PICKER_AIR,
             look: Look::Modal,
+            shape: Shape::Rows,
         };
         let list = &mut self.list;
         let (card, _) = sheet::draw(canvas, ui, fonts, rect, &s, k, |ui, inner| {

@@ -499,8 +499,8 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     (right.max(x), y * k)
 }
 
-/// What lies over a screen and the cards under it: a sheet bare and with a title and hints, ☰
-/// among them, each scrimming only its own box; a notice whose line wraps over two buttons; the
+/// What lies over a screen and the cards under it: a sheet of rows bare, and a sheet of the
+/// card's shape with a title and hints, ☰ among them, each scrimming only its own box; a notice whose line wraps over two buttons; the
 /// two headings and one with a lead; a card in each state.
 fn over(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     use crate::glyphs::{Hint, HintKey};
@@ -513,14 +513,15 @@ fn over(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         Hint::new(HintKey::Menu, "Split screen"),
     ];
     let sheets = [
-        (None, &hints[..0], "Mouse mode"),
+        (None, &hints[..0], "Mouse mode", sheet::Shape::Rows),
         (
             Some("Press the buttons or keys now"),
             &hints[..],
             "Select + A",
+            sheet::Shape::Card,
         ),
     ];
-    for (i, (title, hints, row)) in sheets.into_iter().enumerate() {
+    for (i, (title, hints, row, shape)) in sheets.into_iter().enumerate() {
         let area = dp(i as f64 * (BOX.0 + GAP), 0.0, BOX.0, BOX.1, k);
         let s = sheet::Sheet {
             title,
@@ -528,6 +529,7 @@ fn over(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
             width: 480.0,
             height: 60.0,
             look: sheet::Look::Modal,
+            shape,
         };
         c.save();
         c.clip_rect(area, None, None);

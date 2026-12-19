@@ -1,6 +1,10 @@
 //! A sheet: a modal card over a screen or over video. It holds an optional title, its content
 //! and an optional row of hints, and grows round the content by its own insets.
 //!
+//! Its [`Shape`] is one inset on every side, and the card's corner nests the block corner at
+//! that inset. The title stands at the card's top left and the hints stand bare at its foot
+//! left, both on the inset words keep.
+//!
 //! Over a screen ([`Look::Modal`]) it scrims the whole canvas and centres a dark plate with the
 //! card edge. Over video ([`Look::Video`]) it draws no scrim: a black plate with a white edge
 //! and a shadow stands at the picture's foot and rises into place. The content paints clipped
@@ -10,25 +14,22 @@
 //! The plate is dark on every ground, so the sheet's ink is light on every ground: on a pale
 //! one its edge, title, hints and content paint with the dark look's ink.
 
-use crate::glyphs::{hint_bar, hint_bar_size, Hint, HintKey};
+use crate::glyphs::{hint_row, hint_row_size, Hint, HintKey};
 use crate::theme::{
-    corner, fill, panel, soft_shadow, stroke, Fonts, Frame, PanelStroke, Tone, Type, SHEET_FILL,
+    corner, fill, panel, soft_shadow, space, stroke, Fonts, Frame, PanelStroke, Tone, Type,
+    HALF_CAP, SHEET_FILL,
 };
 use skia_safe::{Canvas, Color4f, RRect, Rect};
 use std::cell::Cell;
 
-/// The content's inset from the card's sides, dp: rows of the block corner, so the card's
-/// corner nests theirs. More than a focus plate's outset, so the plate lies inside the card.
-const SIDE: f64 = 8.0;
-/// The content's inset from the card's top and foot, dp.
-const END: f64 = 12.0;
-/// The title's band over the content, dp, and its baseline in it.
-const TITLE_BAND: f64 = 50.0;
-const TITLE_BASE: f64 = 38.0;
-/// The title's least inset from the card's sides, dp.
-const TITLE_SIDE: f64 = 16.0;
-/// Air between the content and the row of hints, dp.
-const HINT_AIR: f64 = 8.0;
+/// The content's inset in [`Shape::Rows`], dp. More than a focus plate's outset, so the plate
+/// of a row lies inside the card.
+const ROWS_INSET: f64 = 8.0;
+/// The least inset of the title and the hints from the card's edge, dp: words stand further in
+/// than rows do.
+const WORDS_INSET: f64 = 16.0;
+/// Air between the title and the content, and between the content and the hints, dp.
+const AIR: f64 = space::CONTROL_GAP;
 /// The most of the area's width a card takes.
 const WIDTH_SHARE: f32 = 0.92;
 /// The most of the area's height a card takes over a screen, and over video, where the ring
@@ -58,6 +59,34 @@ pub enum Look {
     Video { rise: f32 },
 }
 
+/// How far in a sheet holds its content: one inset on every side.
+#[derive(Clone, Copy, Debug)]
+pub enum Shape {
+    /// Rows of the block corner, 8 in: the card's corner is [`corner::CARD`].
+    Rows,
+    /// Anything else, a card's inset in ([`space::CARD_INSET`]), as a host card holds its badge.
+    Card,
+}
+
+impl Shape {
+    fn inset(self) -> f64 {
+        match self {
+            Shape::Rows => ROWS_INSET,
+            Shape::Card => space::CARD_INSET,
+        }
+    }
+
+    /// The card's corner, dp: the block corner nested at the inset.
+    pub fn corner(self) -> f64 {
+        corner::nest(corner::BLOCK, self.inset())
+    }
+
+    /// The title's and the hints' inset from the card's edge, dp.
+    fn words(self) -> f64 {
+        self.inset().max(WORDS_INSET)
+    }
+}
+
 /// What a sheet holds besides its content.
 pub struct Sheet<'a> {
     /// A sheet's title: what it asks or names.
@@ -69,6 +98,7 @@ pub struct Sheet<'a> {
     /// The content's height, dp.
     pub height: f64,
     pub look: Look,
+    pub shape: Shape,
 }
 
 /// The frame a sheet paints with on `ui`'s ground: `None` where `ui`'s ink is light already,
@@ -88,20 +118,34 @@ fn ink(ui: &Frame) -> Option<Frame> {
     })
 }
 
+/// The card's height above the content and below it, px: the inset, or the title and the
+/// hints on the words' inset, each with the air between it and the content. `hints_h` is the
+/// row of hints' height, px.
+fn ends(s: &Sheet, hints_h: f64, k: f64) -> (f64, f64) {
+    let (inset, words) = (s.shape.inset(), s.shape.words());
+    let top = match s.title {
+        Some(_) => words + Type::NAME.size + AIR,
+        None => inset,
+    };
+    let foot = match hints_h > 0.0 {
+        true => (AIR + words) * k + hints_h,
+        false => inset * k,
+    };
+    (top * k, foot)
+}
+
 /// The most room `s` gives its content in `area`, px: its card's width less its insets, and the
 /// card's tallest less its title, its hints and its insets. A content that takes more is cut.
 pub fn room(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, f64) {
-    let (_, hints_h) = hint_bar_size(fonts, s.hints, ui.glyphs, k);
-    let air = if hints_h > 0.0 { HINT_AIR * k } else { 0.0 };
-    let title = if s.title.is_some() { TITLE_BAND } else { 0.0 };
+    let (_, hints_h) = hint_row_size(fonts, s.hints, ui.glyphs, k);
+    let (top, foot) = ends(s, hints_h, k);
     let w = (s.width * k).min(f64::from(area.width() * WIDTH_SHARE));
     let share = match s.look {
         Look::Modal => MODAL_SHARE,
         Look::Video { .. } => VIDEO_SHARE,
     };
     let tall = f64::from(area.height() * share);
-    let h = tall - (2.0 * END + title) * k - hints_h - air;
-    (w - 2.0 * SIDE * k, h.max(0.0))
+    (w - 2.0 * s.shape.inset() * k, (tall - top - foot).max(0.0))
 }
 
 /// Draws `s` in `area` and its content through `body`, which takes the frame to paint with
@@ -119,11 +163,11 @@ pub fn draw(
     let light = ink(ui);
     let ui = light.as_ref().unwrap_or(ui);
     let kf = k as f32;
-    let (hints_w, hints_h) = hint_bar_size(fonts, s.hints, ui.glyphs, k);
-    let title = if s.title.is_some() { TITLE_BAND } else { 0.0 };
-    let air = if hints_h > 0.0 { HINT_AIR * k } else { 0.0 };
+    let (_, hints_h) = hint_row_size(fonts, s.hints, ui.glyphs, k);
+    let (top, foot) = ends(s, hints_h, k);
     let w = (s.width as f32 * kf).min(area.width() * WIDTH_SHARE);
-    let tall = ((END + title + s.height + END) as f32 * kf) + (hints_h + air) as f32;
+    let tall = (top + s.height * k + foot) as f32;
+    let corner = s.shape.corner() as f32;
     let card = match s.look {
         Look::Modal => {
             canvas.draw_rect(
@@ -133,15 +177,7 @@ pub fn draw(
             let h = tall.min(area.height() * MODAL_SHARE);
             let card = Rect::from_xywh(area.center_x() - w / 2.0, area.center_y() - h / 2.0, w, h);
             let edge = PanelStroke::Edge;
-            panel(
-                canvas,
-                ui,
-                card,
-                corner::CARD as f32,
-                Some(SHEET_FILL),
-                edge,
-                kf,
-            );
+            panel(canvas, ui, card, corner, Some(SHEET_FILL), edge, kf);
             card
         }
         Look::Video { rise } => {
@@ -149,7 +185,7 @@ pub fn draw(
             let x = area.left + (area.width() - w) / 2.0;
             let y = area.bottom - h - VIDEO_FOOT * kf + (1.0 - rise) * VIDEO_RISE * kf;
             let card = Rect::from_xywh(x, y, w, h);
-            let r = corner::CARD as f32 * kf;
+            let r = corner * kf;
             let shadow = soft_shadow(SHADOW * rise, SHADOW_BLUR * kf);
             let drop = card.with_offset((0.0, SHADOW_DROP * kf));
             canvas.draw_rrect(RRect::new_rect_xy(drop, r, r), &shadow);
@@ -166,32 +202,28 @@ pub fn draw(
             card
         }
     };
+    let inset = (s.shape.inset() * k) as f32;
     let content = Rect::from_ltrb(
-        card.left + SIDE as f32 * kf,
-        card.top + (END + title) as f32 * kf,
-        card.right - SIDE as f32 * kf,
-        card.bottom - END as f32 * kf - (hints_h + air) as f32,
+        card.left + inset,
+        card.top + top as f32,
+        card.right - inset,
+        card.bottom - foot as f32,
     );
-    let r = corner::CARD as f32 * kf;
+    let r = corner * kf;
     canvas.save();
     canvas.clip_rrect(RRect::new_rect_xy(card, r, r), None, true);
     body(ui, content);
     canvas.restore();
+    let words = s.shape.words() * k;
+    let x = f64::from(card.left) + words;
     if let Some(text) = s.title {
         let name = fonts.at(Type::NAME, k);
-        let tw = f64::from(name.measure(text));
-        let (cx, left) = (f64::from(card.center_x()), f64::from(card.left));
-        let x = (cx - tw / 2.0).max(left + TITLE_SIDE * k);
-        let base = f64::from(card.top) + (END + TITLE_BASE) * k;
-        let max_w = f64::from(w) - 2.0 * TITLE_SIDE * k;
+        let base = f64::from(card.top) + words + name.size() * (0.5 + HALF_CAP);
+        let max_w = f64::from(w) - 2.0 * words;
         name.draw_clipped(canvas, text, x, base, ui.ink(Tone::FULL), max_w);
     }
-    let mut hints = Vec::new();
-    if hints_h > 0.0 {
-        let x = f64::from(card.center_x()) - hints_w / 2.0;
-        let foot = f64::from(card.bottom) - END * k;
-        hints = hint_bar(canvas, ui, fonts, s.hints, ui.glyphs, x, foot, k).rects;
-    }
+    let foot = f64::from(card.bottom) - words;
+    let hints = hint_row(canvas, ui, fonts, s.hints, ui.glyphs, x, foot, k);
     (card, hints)
 }
 
@@ -200,8 +232,8 @@ mod tests {
     use super::*;
     use crate::el::{El, Id, Tree};
 
-    /// A sheet whose content is one focus target flush with the content's edges, at two scales:
-    /// the target's plate lies whole inside the card.
+    /// A sheet whose content is one focus target flush with the content's edges, in each shape
+    /// at two scales: the target's plate lies whole inside the card.
     #[test]
     fn a_sheet_never_cuts_the_plate_of_its_content() {
         let fonts = crate::theme::test_fonts(&[]);
@@ -211,13 +243,17 @@ mod tests {
         let area = Rect::from_wh(900.0, 700.0);
         let hints = [Hint::new(HintKey::Back, "Back")];
         let id = Id::new("only", 0);
-        for k in [0.75, 1.35] {
+        for (shape, k) in [Shape::Rows, Shape::Card]
+            .map(|s| [(s, 0.75), (s, 1.35)])
+            .concat()
+        {
             let s = Sheet {
                 title: Some("Title"),
                 hints: &hints,
                 width: 400.0,
                 height: 120.0,
                 look: Look::Modal,
+                shape,
             };
             let mut tree = Tree::new();
             tree.set_focus(Some(id));
@@ -232,8 +268,8 @@ mod tests {
                 });
             }
             let drawn = crate::el::drawn();
-            assert_eq!(drawn.len(), 1, "at {k}: one plate");
-            assert!(!drawn[0].cut(), "at {k}: {:?}", drawn[0]);
+            assert_eq!(drawn.len(), 1, "{shape:?} at {k}: one plate");
+            assert!(!drawn[0].cut(), "{shape:?} at {k}: {:?}", drawn[0]);
         }
     }
 }

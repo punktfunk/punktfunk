@@ -504,6 +504,7 @@ impl Map {
                 true => sheet::Look::Video { rise: 1.0 },
                 false => sheet::Look::Modal,
             },
+            shape: sheet::Shape::Card,
         };
         let (room_w, room_h) = sheet::room(fonts, ui, area, &s, k);
         let gap = space::CONTROL_GAP * k;
