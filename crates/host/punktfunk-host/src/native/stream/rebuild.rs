@@ -659,10 +659,12 @@ impl StreamState {
         let moved = self.display.compositor != prep.before.compositor;
         if moved || self.display.vd_params.route != prep.before.params.route {
             let d = &self.display;
+            let mirrors = d.vd.kind().mirrors();
+            let route = d.vd_params.route.as_ref();
             crate::vdisplay::admission::publish_display(
                 self.facts.life.stop_flag(),
                 d.compositor,
-                d.vd_params.route.clone(),
+                crate::vdisplay::GamescopeRoute::captured(route, mirrors),
                 d.vd_params.hdr,
                 format,
             );

@@ -263,7 +263,9 @@ pub fn launch_hdr_capable(
             )
             .is_some_and(|(c, dedicated)| {
                 let route = crate::vdisplay::resolve_gamescope_route(c, dedicated);
-                crate::capture::capturer_supports_hdr_for(Some(c), route.as_ref(), encoder)
+                let mirrors = crate::vdisplay::mirrors_pinned();
+                let captured = crate::vdisplay::GamescopeRoute::captured(route.as_ref(), mirrors);
+                crate::capture::capturer_supports_hdr_for(Some(c), captured.as_ref(), encoder)
             }),
         };
         // Which bits get advertised is `serverinfo::apply_hdr`; whether this session's codec

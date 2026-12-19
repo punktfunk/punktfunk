@@ -118,6 +118,9 @@ impl StreamState {
         c: crate::vdisplay::Compositor,
         route: Option<&crate::vdisplay::GamescopeRoute>,
     ) -> bool {
+        let mirrors = self.display.vd.kind().mirrors();
+        let captured = crate::vdisplay::GamescopeRoute::captured(route, mirrors);
+        let route = captured.as_ref();
         self.plan.cursor_blend = crate::session_plan::cursor_blend_for(
             self.plan.cursor_forward,
             c,

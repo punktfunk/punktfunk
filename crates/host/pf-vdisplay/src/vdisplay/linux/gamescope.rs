@@ -43,6 +43,8 @@ mod takeover;
 #[path = "gamescope/wsi.rs"]
 mod wsi;
 // One namespace across the split: the submodules `use super::*` and see each other through here.
+pub(crate) use argv::captured_pointer;
+pub use argv::CapturedPointer;
 pub use discovery::HdrContent;
 pub(crate) use discovery::{
     display_presenting, foreign_gamescope_running, game_session_exited,
