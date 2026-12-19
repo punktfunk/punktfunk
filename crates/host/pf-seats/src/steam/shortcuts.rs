@@ -289,6 +289,49 @@ pub fn moved(fields: &Fields, from: &str, to: &str) -> Option<Fields> {
     Some(out)
 }
 
+const PREFIX_OPTION: &str = "STEAM_COMPAT_DATA_PATH=";
+
+/// Where launch `options` set `STEAM_COMPAT_DATA_PATH`: the start of the name, the start of the
+/// value, and its end, which is the first blank or `;` that is neither quoted nor escaped.
+fn prefix_option(options: &str) -> Option<(usize, usize, usize)> {
+    let name = options.find(PREFIX_OPTION)?;
+    let value = name + PREFIX_OPTION.len();
+    let (mut quote, mut escaped) = (None, false);
+    let end = options[value..].find(|c: char| {
+        match (c, quote) {
+            _ if escaped => escaped = false,
+            ('\\', None | Some('"')) => escaped = true,
+            ('"' | '\'', None) => quote = Some(c),
+            (c, Some(open)) if c == open => quote = None,
+            (c, None) => return c.is_whitespace() || c == ';',
+            _ => {}
+        }
+        false
+    });
+    Some((name, value, end.map_or(options.len(), |end| value + end)))
+}
+
+/// The Proton prefix launch `options` set in `STEAM_COMPAT_DATA_PATH`, without quotes or escapes.
+pub fn pinned_prefix(options: &str) -> Option<String> {
+    let (_, value, end) = prefix_option(options)?;
+    Some(options[value..end].replace(['"', '\'', '\\'], ""))
+}
+
+/// `fields` without the `STEAM_COMPAT_DATA_PATH` of its launch options: that path is the owner's,
+/// and a seat's Steam runs the shortcut in the seat's `compatdata/<appid>`.
+pub fn unpinned(mut fields: Fields) -> Fields {
+    let mut options = text(&fields, "LaunchOptions").unwrap_or_default();
+    while let Some((name, _, end)) = prefix_option(&options) {
+        options.replace_range(name..end, "");
+        set(
+            &mut fields,
+            "LaunchOptions",
+            Value::Str(options.clone().into_bytes()),
+        );
+    }
+    fields
+}
+
 /// `text` with each whole path `from`, or one inside it, starting at `to` instead.
 fn repoint(text: &str, from: &str, to: &str) -> String {
     let path_char = |c: char| c == '/' || c == '.' || c == '_' || c == '-' || c.is_alphanumeric();
@@ -688,6 +731,43 @@ mod tests {
         fields.push((b"StartDir".to_vec(), s(start)));
         fields.push((b"LaunchOptions".to_vec(), s(options)));
         fields
+    }
+
+    /// The owner's Proton prefix is read from the launch options however a shell would quote it,
+    /// and leaves the seat's copy with nothing else changed.
+    #[test]
+    fn launch_options_lose_the_owner_s_prefix() {
+        for (options, prefix, left) in [
+            ("STEAM_COMPAT_DATA_PATH=/p/1 %command%", "/p/1", "%command%"),
+            (
+                "A=1 STEAM_COMPAT_DATA_PATH=\"/p/a b\" %command% -x",
+                "/p/a b",
+                "A=1  %command% -x",
+            ),
+            (
+                "STEAM_COMPAT_DATA_PATH='/p/a b'/c %command%",
+                "/p/a b/c",
+                "%command%",
+            ),
+            (
+                r"STEAM_COMPAT_DATA_PATH=/p/a\ b %command%",
+                "/p/a b",
+                "%command%",
+            ),
+            (
+                "export STEAM_COMPAT_DATA_PATH=/p/1; %command%",
+                "/p/1",
+                "export ; %command%",
+            ),
+            ("STEAM_COMPAT_DATA_PATH=", "", ""),
+        ] {
+            assert_eq!(pinned_prefix(options).as_deref(), Some(prefix), "{options}");
+            let fields = unpinned(linux_entry("/g/x", "/g", options));
+            assert_eq!(text(&fields, "LaunchOptions").as_deref(), Some(left));
+        }
+        assert_eq!(pinned_prefix("-windowed %command%"), None);
+        let plain = linux_entry("/g/x", "/g", "-windowed");
+        assert_eq!(unpinned(plain.clone()), plain);
     }
 
     /// The folder is the start folder, else the program's; a relative one is none. A move
