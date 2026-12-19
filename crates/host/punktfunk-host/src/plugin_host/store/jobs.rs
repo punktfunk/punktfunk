@@ -31,6 +31,10 @@ const JOB_HISTORY: usize = 20;
 /// Unfinished jobs the queue holds before it refuses a request.
 const MAX_UNFINISHED: usize = 64;
 
+/// How long a fresh worker waits before its first batch. Requests one page sends together arrive
+/// within it, and next to an install that takes seconds nobody notices it.
+const GATHER: Duration = Duration::from_millis(250);
+
 /// How long an installed plugin has to register after the runner restarted.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -258,7 +262,7 @@ fn enqueue(work: Work, tokens: PluginTokens) -> Result<String> {
     if start {
         let spawned = std::thread::Builder::new()
             .name("pf-store-jobs".into())
-            .spawn(|| drain(run_live));
+            .spawn(|| drain(GATHER, run_live));
         if let Err(e) = spawned {
             let stranded: Vec<String> = {
                 let mut g = lock();
@@ -273,10 +277,13 @@ fn enqueue(work: Work, tokens: PluginTokens) -> Result<String> {
     Ok(id)
 }
 
-/// Runs the queue's batches in order until it is empty. The worker decides to stop under the
-/// lock [`admit`] takes, so a request queued meanwhile finds no worker and starts one. A
-/// panicking batch ends its unfinished jobs `Failed`; the next batch still runs.
-fn drain(run: impl Fn(Vec<Queued>)) {
+/// Runs the queue's batches in order until it is empty. A fresh worker first waits `gather`, so
+/// requests sent together land in its first batch; each later batch gathers while the one before
+/// it runs. The worker decides to stop under the lock [`admit`] takes, so a request queued
+/// meanwhile finds no worker and starts one. A panicking batch ends its unfinished jobs `Failed`;
+/// the next batch still runs.
+fn drain(gather: Duration, run: impl Fn(Vec<Queued>)) {
+    std::thread::sleep(gather);
     loop {
         let batch: Vec<Queued> = {
             let mut g = lock();
@@ -298,9 +305,10 @@ fn drain(run: impl Fn(Vec<Queued>)) {
     }
 }
 
-/// How many jobs from the queue's front run as one batch. A store install takes the store
-/// installs right behind it while no package repeats and no scope names two registries: the
-/// plugins folder's `bunfig.toml` maps one registry per scope. Anything else runs alone.
+/// How many jobs from the queue's front run as one batch, out of what arrived while the worker
+/// gathered or ran the batch before. A store install takes the store installs right behind it
+/// while no package repeats and no scope names two registries: the plugins folder's
+/// `bunfig.toml` maps one registry per scope. Anything else runs alone.
 fn batch_len<'a>(queue: impl IntoIterator<Item = &'a Work>) -> usize {
     let mut queue = queue.into_iter();
     let Some(first) = queue.next() else {
@@ -1771,7 +1779,7 @@ mod tests {
         }
         assert!(busy());
         let batches = Mutex::new(Vec::new());
-        drain(|batch| {
+        drain(Duration::ZERO, |batch| {
             let ids: Vec<String> = batch.iter().map(|q| q.id.clone()).collect();
             for id in &ids {
                 finish(id, Ok(()));
@@ -2039,12 +2047,37 @@ mod tests {
     }
 
     #[test]
+    fn a_burst_of_installs_lands_in_one_batch() {
+        let _g = exclusive();
+        let (tmp, fake) = (folder(), Fake::default());
+        queue(Work::Install(store("alpha", "1.0.0")));
+        let late = std::thread::spawn(|| {
+            for name in ["beta", "gamma"] {
+                std::thread::sleep(Duration::from_millis(20));
+                queue(Work::Install(store(name, "1.0.0")));
+            }
+        });
+        // Two seconds against 40 ms of sends: a loaded test run still lands them inside the wait.
+        drain(Duration::from_secs(2), |batch| {
+            drop(run_batch(&fake, tmp.path(), batch))
+        });
+        late.join().unwrap();
+        assert_eq!(
+            fake.ops(),
+            ["add @p/plugin-alpha@1.0.0 @p/plugin-beta@1.0.0 @p/plugin-gamma@1.0.0"]
+        );
+        assert_eq!(fake.restarts.get(), 1);
+    }
+
+    #[test]
     fn a_job_waiting_for_its_plugin_does_not_hold_the_folder() {
         let _g = exclusive();
         let (tmp, fake) = (folder(), Fake::default());
         let id = queue(Work::Install(store("beta", "1.0.0")));
         assert!(busy(), "a queued job counts");
-        drain(|batch| drop(run_batch(&fake, tmp.path(), batch)));
+        drain(Duration::ZERO, |batch| {
+            drop(run_batch(&fake, tmp.path(), batch))
+        });
         let j = job(&id);
         assert_eq!((j.state, j.phase.as_str()), (State::Running, "starting"));
         assert!(!busy());
@@ -2112,7 +2145,7 @@ mod tests {
         let _g = exclusive();
         let first = queue(removal("alpha"));
         let second = queue(removal("beta"));
-        drain(|batch| {
+        drain(Duration::ZERO, |batch| {
             if batch[0].id == first {
                 panic!("worker panic");
             }
