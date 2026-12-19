@@ -22,6 +22,7 @@
 // plugin store (crates/host/punktfunk-host/src/plugin_host/store), which installs one reviewed version
 // of a package that may live on somebody else's registry — but they are ordinary CLI flags too.
 import { Effect, Fiber } from "effect";
+import { compileUnit, UNCOMPILABLE_EXIT, Uncompilable } from "./compile.js";
 import { publishedMgmtUrl } from "./config.js";
 import { installLogShipper } from "./log-ship.js";
 import {
@@ -149,6 +150,25 @@ switch (process.argv[2]) {
 			}
 		}
 		process.exit(0);
+	}
+}
+
+// ---- one plugin's compile, inside the compile sandbox (spawned by the supervisor) --------------
+//
+// Writes the program file `--out` names, and nothing else: the work folder is the only path the
+// sandbox can write. One stderr line says why a compile failed (compile.ts logs it).
+const compileEntry = arg("--compile-unit");
+if (compileEntry) {
+	try {
+		await compileUnit(compileEntry, arg("--out") ?? "", process.argv[1] ?? "");
+		process.exit(0);
+	} catch (e) {
+		if (e instanceof Uncompilable) {
+			console.error(e.message);
+			process.exit(UNCOMPILABLE_EXIT);
+		}
+		console.error(`compile ${compileEntry}: ${e instanceof Error ? e.message : e}`);
+		process.exit(1);
 	}
 }
 

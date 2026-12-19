@@ -265,6 +265,25 @@ export const lockedEntry = (lock: string, pkg: string): [string, string] | undef
 };
 
 /**
+ * Each `[key, line]` of `lock`'s `packages` section, one entry per line as in {@link lockedEntry}.
+ * A nested copy's key is `parent/pkg`. `undefined` when the section is missing or a line in it
+ * is not one entry.
+ */
+export const lockedPackages = (lock: string): [string, string][] | undefined => {
+	const lines = lock.split("\n").map((l) => l.trim());
+	const at = lines.indexOf('"packages": {');
+	if (at < 0) return undefined;
+	const entries: [string, string][] = [];
+	for (const line of lines.slice(at + 1)) {
+		if (line === "}" || line === "},") return entries;
+		const key = /^"([^"]+)": \[.*\],?$/.exec(line)?.[1];
+		if (key) entries.push([key, line.replace(/,$/, "")]);
+		else if (line !== "") return undefined;
+	}
+	return undefined;
+};
+
+/**
  * The root dependencies of `dir` whose pinned bytes moved from lock `before` to lock `after`:
  * gone from the lock, or locked at the same version with another integrity.
  */
