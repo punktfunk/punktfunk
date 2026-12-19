@@ -15,7 +15,7 @@ can hold: how the packages are built, and the traps.
 | Output | Contents |
 | --- | --- |
 | `packages.…punktfunk-host` | `punktfunk-host` + `punktfunk-tray`, built with `nvenc` + `vulkan-encode` like CI |
-| `packages.…punktfunk-client` | `punktfunk-client` (GTK4 shell) + `punktfunk-session` (without the Skia OSD — see below) |
+| `packages.…punktfunk-client` | `punktfunk-client` (GTK4 shell) + `punktfunk-session` + the `punktfunk` CLI |
 | `packages.…punktfunk-web` | the management console (bun-built Nitro SSR bundle) |
 | `packages.…punktfunk-scripting` | the plugin/script runner (bun-bundled Effect SDK) |
 | `packages.…punktfunk-seats` | the seat supervisor, the door's helper, their units, tmpfiles rules and polkit rule, rewritten to the store path. The module points the door's host and console units at its own packages |
@@ -141,13 +141,11 @@ GPU driver. `nix fmt` formats the `.nix` files.
   the rendered text — systemd renders `After=` as one space-separated line, so an `hasInfix` on it
   silently depends on ordering.
 
-- **The session's Skia OSD is off under Nix.** `skia-safe`'s build *downloads* a prebuilt Skia,
-  which the network-less build sandbox forbids, and a from-source build pulls the whole
-  gn/ninja/python toolchain. The feature is explicitly droppable, so the Nix build compiles the
-  session `--no-default-features --features pyrowave`. Everything streams; only the optional
-  on-glass stats overlay and the console are absent. The GTK shell builds without its `console`
-  feature too, so it shows no Console button, and this build does **not** install
-  `io.unom.punktfunk.console.desktop`.
+- **The prebuilt Skia is pinned by hand.** `skia-safe`'s build downloads an archive, which the
+  network-less sandbox forbids, so `packages.nix` fetches it by hash. Bump `skiaKey`, the URL and the
+  hash with `skia-safe`; they match [`ci/skia-binaries.sh`](../../ci/skia-binaries.sh). A stale pin
+  fails the client build. Never drop the session's `ui` feature to get past it: that removes the
+  stats overlay and the gamepad console.
 
 - **Commit `flake.lock`.** It pins nixpkgs, crane, rust-overlay and bun2nix.
 
