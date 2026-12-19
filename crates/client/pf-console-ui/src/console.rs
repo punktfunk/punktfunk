@@ -107,7 +107,7 @@ impl Viewport {
 
 /// No input for this long: the console is being looked at, not used, and a host may
 /// draw it at a reduced rate. Any input restores full rate on its own frame.
-pub(crate) const IDLE_AFTER: Duration = Duration::from_secs(60);
+pub(crate) const IDLE_AFTER: Duration = Duration::from_secs(10);
 
 /// What console frames cost, closed once a [`FrameCost::WINDOW`]. Time the draw and its
 /// flush, never the swap: a swap blocks on vsync and always reads as one panel period.
@@ -408,7 +408,7 @@ impl Console {
         self.shell.focus_announcement()
     }
 
-    /// No menu, pointer, key or text input for `IDLE_AFTER` (a minute).
+    /// No menu, pointer, key or text input for `IDLE_AFTER` (10 s).
     pub fn idle(&self) -> bool {
         self.shell.idle()
     }

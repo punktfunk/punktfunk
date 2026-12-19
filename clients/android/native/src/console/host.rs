@@ -235,7 +235,7 @@ fn render_loop(
             }
         }
 
-        // Half rate a minute after the last input and the attach — one extra frame period
+        // Half rate 10 s after the last input and the attach — one extra frame period
         // between swaps, so an idle carousel stops redrawing a phone's panel at full rate; the
         // aurora still breathes, at half tempo. Any input restores full rate on its own frame.
         if half_rate(console.idle(), glass.attached_at.elapsed()) {
