@@ -226,10 +226,8 @@ impl LinuxBackend {
         if let Some(shares) = shares.as_mut() {
             let door = door_reader(&self.inner);
             let (owner, libraries) = (owner.as_ref(), &shares.libraries);
-            let prefix = shortcuts::prefix_games(box_dir);
-            shares.overlays = shortcuts::share(
-                state, &seat.id, passwd, owner, root, libraries, &prefix, door,
-            );
+            shares.overlays =
+                shortcuts::share(state, &seat.id, passwd, owner, root, libraries, door);
         } else {
             shortcuts::record(state, &seat.id, &Record::blocked());
         }
