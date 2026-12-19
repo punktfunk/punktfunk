@@ -75,6 +75,8 @@ The patches here add the missing half, and nothing else. See
 | `0062-punktfunk-stamp-pfhdr46.patch` | Stamp `+pfhdr46`, so a banner shows whether the box has `0059` to `0061` | **No** — ours only, as `0005` |
 | `0063-steamcompmgr-move-the-framerate-limit-fallback-with-.patch` | `0032` keeps `--framerate-limit` as the cap Steam's "Off" falls back to, and `0023` moved only the overrides when the mode changed. A kept display started at 120 Hz and moved to 175 Hz fell back to 120 fps. The fallback now follows the mode when it equals the refresh left behind; any other limit stays | **No** — fixes `0023` with `0032` |
 | `0064-punktfunk-stamp-pfhdr47.patch` | Stamp `+pfhdr47`, so a banner shows whether the box has `0063` | **No** — ours only, as `0005` |
+| `0065-layer-hold-a-present-once-the-limiter-s-clock-is-thr.patch` | `0059` adds a refresh cycle to a swapchain's release per present and relies on the game's wait for presentation to hold it there. A poll with a zero timeout holds nothing, nor does a wait for a present older than the eight the layer remembers: such a game ran past the limit while its release moved ahead, 40 s after a minute at 200 fps, and its next blocking wait or its first present without a wait slept all of it. The present call sleeps while the release is more than three cycles ahead | **No** — fixes `0059` |
+| `0066-punktfunk-stamp-pfhdr48.patch` | Stamp `+pfhdr48`, so a banner shows whether the box has `0065` | **No** — ours only, as `0005` |
 
 ### Why the headless patch matters
 
@@ -198,10 +200,11 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 | `+pfhdr45` | …and in Game Mode Steam's own Xwayland keeps the headless output's size; `+pfhdr44` lets Steam draw itself and default its games at 1080p on a larger client (no new capability) |
 | `+pfhdr46` | …and the frame limiter holds a game before it starts a frame; `+pfhdr45` holds the finished frame, which adds 20 to 70 ms to a game at the client's refresh rate (no new capability) |
 | `+pfhdr47` | …and a kept display's `--framerate-limit` fallback follows a mode change; `+pfhdr46` keeps the first rate's cap when Steam's limit is Off (no new capability) |
+| `+pfhdr48` | …and the WSI layer holds a present once the limiter's clock is three cycles ahead; on `+pfhdr46` and `+pfhdr47` a game that polls for presentation above the limit can stop showing frames for as long as it ran ahead (no new capability) |
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.0.pfhdr47-1`; its build checks the complete upstream version and capability level.
+`3.17.0.pfhdr48-1`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 
@@ -387,6 +390,17 @@ for adaptive_sync in (False, True):
     if elapsed < 3.5:
         raise SystemExit("FAIL: the CLI framerate limit did not pace FIFO presents")
 PY
+```
+
+### Limiter clock regression
+
+`check-present-pace.sh` cuts the WSI layer's limiter clock out of a patched gamescope tree and
+runs it on a clock of its own: games that poll for presentation, wait on an old present or stop
+waiting, at 200 fps under a 120 Hz limit. It needs a C++ compiler and no GPU. A tree below
+`+pfhdr48` fails three lines, one with a sleep of 66 s.
+
+```sh
+sh "$PF/packaging/gamescope/check-present-pace.sh" /path/to/patched/gamescope
 ```
 
 ### Injected modifiers regression
