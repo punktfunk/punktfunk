@@ -60,6 +60,7 @@ pub(super) struct Shared {
     pub(super) live_bitrate: Arc<AtomicU32>,
     pub(super) encoder_ceiling: Arc<std::sync::Mutex<EncoderCeiling>>,
     pub(super) cadence_degraded: Arc<AtomicBool>,
+    pub(super) encode_near_interval: Arc<AtomicBool>,
     pub(super) cadence_behind_score: Arc<AtomicU32>,
     pub(super) client_packets_received: Arc<AtomicU32>,
     pub(super) cursor_client_draws: Arc<AtomicBool>,

@@ -1,10 +1,10 @@
 //! The host's answer to a `SetBitrate` ask: the rate the encoder is sent and the ack's reason.
 //!
 //! In order: the PyroWave pin answers first, and a pinned answer is final. Then a climb is
-//! held at the live rate while encode is behind cadence or frames queue in the encoder, then
-//! the path share binds (PyroWave's floor under it), then the encoder's learned ceiling. The
-//! ceiling comes last, so it is asked about the rate the encoder will run and spends its
-//! re-test on nothing else.
+//! held at the live rate while encode is behind cadence, frames queue in the encoder or sync
+//! encode is near the frame interval. Then the path share binds (PyroWave's floor under it),
+//! then the encoder's learned ceiling. The ceiling comes last, so it is asked about the rate
+//! the encoder will run and spends its re-test on nothing else.
 //!
 //! [`resolve`] reads [`RateFacts`], moves the pin, and asks the ceiling at most once; it logs
 //! but does no I/O. The table in `tests` pins the order, its rows named after the fixes.
@@ -21,6 +21,8 @@ pub(super) struct RateFacts {
     /// The encoder-applied rate; `0` before the first apply.
     pub(super) live_kbps: u32,
     pub(super) cadence_degraded: bool,
+    /// The rate has brought sync encode within a tenth of the frame interval.
+    pub(super) encode_near_interval: bool,
     /// Named on the hold's log line: without it an ABR floor and the network look alike.
     pub(super) behind_score: u32,
     /// This session's share of a path it is not alone on; `0` when it is.
@@ -57,15 +59,17 @@ pub(super) fn resolve(
         }
         return (want, why);
     }
-    // Past the compute knee more bits deepen the miss, and on a fat LAN nothing else stops
-    // the climb. Descents pass.
+    // Past the compute knee more bits deepen the miss, near it they cause it, and on a fat
+    // LAN nothing else stops the climb. Descents pass.
     let live = facts.live_kbps;
-    if facts.cadence_degraded && live != 0 && want > live {
+    let held = facts.cadence_degraded || facts.encode_near_interval;
+    if held && live != 0 && want > live {
         tracing::info!(
             requested_kbps = ask,
             held_kbps = live,
             behind_score = facts.behind_score,
-            "bitrate climb refused — encode is behind cadence or queued"
+            near_interval = facts.encode_near_interval,
+            "bitrate climb refused — encode is behind cadence, queued or near its interval"
         );
         want = live;
         why = AckReason::Cadence;
@@ -244,6 +248,7 @@ mod tests {
         ramp_open: false,
         live_kbps: 20_000,
         cadence_degraded: false,
+        encode_near_interval: false,
         behind_score: 0,
         share_kbps: 0,
     };
@@ -289,6 +294,9 @@ mod tests {
                 Ceiling::None, (20_000, Cadence), Some(20_000)),
             row("cadence hold: a descent passes", 15_000, BEHIND, NO_PIN, Ceiling::None,
                 (15_000, Granted), Some(15_000)),
+            row("cadence hold: encode near its interval holds a climb", 30_000,
+                RateFacts { encode_near_interval: true, ..CALM }, NO_PIN, Ceiling::Due(25_000),
+                (20_000, Cadence), Some(20_000)),
             row("cadence hold: nothing to hold before the first apply", 30_000,
                 RateFacts { live_kbps: 0, ..BEHIND }, NO_PIN, Ceiling::None,
                 (30_000, Granted), Some(30_000)),

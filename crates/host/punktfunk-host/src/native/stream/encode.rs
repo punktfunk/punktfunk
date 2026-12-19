@@ -173,6 +173,17 @@ fn sync_has_headroom(interval: std::time::Duration, collect_ns: u64) -> bool {
     u128::from(collect_ns).saturating_mul(5) < interval.as_nanos().saturating_mul(4)
 }
 
+/// Whether the rate has brought a sync submit+poll chain of `chain_us` near the frame
+/// interval: under a tenth of the interval is left, and a tenth or more lies over
+/// `floor_us`, the fastest median chain this encoder has shown. A climb adds encode time,
+/// and from there the next heavier scene breaks cadence. An encoder near the interval at
+/// its fastest is there at any rate, and holding its climbs would pin the session where it
+/// started. The line is the interval's, as [`sync_has_headroom`]'s is.
+fn chain_near_interval(interval: std::time::Duration, floor_us: u32, chain_us: u32) -> bool {
+    let (chain, tenth) = (u128::from(chain_us), interval.as_micros() / 10);
+    chain + tenth >= interval.as_micros() && chain >= u128::from(floor_us) + tenth
+}
+
 impl super::state::Pipelining {
     /// The encoder took `to_kbps` in place of `from_kbps`. A climb goes on trial
     /// ([`super::StreamState::adapt_to_cadence`]) once the cadence scores are past their
@@ -896,8 +907,10 @@ impl StreamState {
     /// (`queue_score`), which holds cadence and costs latency instead. A score at the degrade
     /// line holds the verdict for [`VERDICT_HOLD`], or an ask would pass on the one clear tick
     /// of a score that hovers there. A climb that score answers inside the hold is taken back
-    /// ([`Self::take_back_climb`]) before it can escalate. With `PUNKTFUNK_IDD_ADAPTIVE` off
-    /// it does none of this.
+    /// ([`Self::take_back_climb`]) before it can escalate. The gate reads a second verdict,
+    /// held as long: the rate has brought sync retrieve's median chain near the frame interval
+    /// ([`chain_near_interval`]). A client asks to climb on a window the encoder filled, so
+    /// that median is a loaded one. With `PUNKTFUNK_IDD_ADAPTIVE` off it does none of this.
     pub(super) fn adapt_to_cadence(&mut self, t_cap: std::time::Instant) {
         let p = &mut self.pipelining;
         if !p.adaptive {
@@ -945,6 +958,21 @@ impl StreamState {
         }
         let p = &mut self.pipelining;
         let escalated = p.pipelined_active || p.deescalating;
+        // Pipelined, the chain is the input copy and says nothing of the encode. Zero is a
+        // window of ticks that submitted nothing.
+        let median_us = self.diag.chain.percentile(0.50);
+        if let Some(us) = median_us.filter(|&us| us > 0 && !escalated) {
+            let floor_us = p.chain_floor_us.map_or(us, |f| f.min(us));
+            p.chain_floor_us = Some(floor_us);
+            if chain_near_interval(interval, floor_us, us) {
+                p.near_interval_at = Some(now);
+            }
+        }
+        self.shared.encode_near_interval.store(
+            p.near_interval_at
+                .is_some_and(|t| now.duration_since(t) < VERDICT_HOLD),
+            Ordering::Relaxed,
+        );
         let degraded = encode_behind_cadence(
             escalated && !p.held_to_one,
             p.behind_score,
@@ -1476,6 +1504,51 @@ mod tests {
         let p = &mut f.st.pipelining;
         p.degraded_at = p.degraded_at.map(|t| t - super::VERDICT_HOLD);
         assert!(!ticks(&mut f.st, 0, 1), "a drained queue stuck");
+    }
+
+    /// Sync encode whose chain the rate brought within a tenth of the interval refuses climbs
+    /// while every tick holds cadence, and allows them again once the hold is over. A chain
+    /// that near at its fastest refuses none, and a pipelined retrieve's chain is not read.
+    #[test]
+    fn sync_encode_near_its_interval_refuses_climbs() {
+        // 200 ticks inside the interval: past the warmup, and the chain window three times.
+        let ticks = |st: &mut super::StreamState, chain: f32| {
+            let interval = st.live.geometry.interval();
+            for _ in 0..200 {
+                let now = std::time::Instant::now();
+                st.next = now + interval;
+                st.encode_chain_ns = interval.mul_f32(chain).as_nanos() as u64;
+                st.adapt_to_cadence(now);
+            }
+            st.shared.encode_near_interval.load(Ordering::Relaxed)
+        };
+        for (fastest, held) in [(0.8, true), (0.95, false)] {
+            let mut f = super::super::swap::tests::fake();
+            f.st.live.enc = Box::new(Pipelines);
+            let p = &mut f.st.pipelining;
+            (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
+            f.st.clock.inflight.clear();
+            assert!(
+                !ticks(&mut f.st, fastest),
+                "the fastest chain refused climbs"
+            );
+            assert_eq!(
+                ticks(&mut f.st, 0.95),
+                held,
+                "over a chain at {fastest} of the interval"
+            );
+            if !held {
+                continue;
+            }
+            let degraded = f.st.shared.cadence_degraded.load(Ordering::Relaxed);
+            assert!(!degraded, "cadence held");
+            assert!(ticks(&mut f.st, 0.8), "the gate opened inside the hold");
+            let p = &mut f.st.pipelining;
+            p.near_interval_at = p.near_interval_at.map(|t| t - super::VERDICT_HOLD);
+            assert!(!ticks(&mut f.st, 0.8), "a chain with room stuck");
+            f.st.pipelining.pipelined_active = true;
+            assert!(!ticks(&mut f.st, 0.95), "a pipelined chain was read");
+        }
     }
 
     /// An escalated session winds back only after a clean run in which every access unit

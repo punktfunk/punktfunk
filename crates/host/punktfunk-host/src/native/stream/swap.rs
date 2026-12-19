@@ -227,12 +227,14 @@ impl StreamState {
 
     /// A fresh encoder retrieves synchronously, and gets the feed's AU wake. The session's
     /// pipelined escalation carries onto it, or the flags claim a mode the encoder is not in
-    /// and escalation never fires again. What the old encoder's queue delivered does not
-    /// carry: the new one may run another mode.
+    /// and escalation never fires again. What the old encoder's queue delivered and how fast
+    /// its chain ran do not carry: the new one may run another mode.
     fn carry_pipelining(&mut self) {
         self.hand_au_wake();
         let p = &mut self.pipelining;
         (p.run, p.queued_fps, p.verdict_fps, p.no_gain) = (None, None, None, None);
+        (p.chain_floor_us, p.near_interval_at) = (None, None);
+        self.diag.chain = Default::default();
         p.held_to_one = false;
         if self.pipelining.deescalating {
             // The wind-back the old encoder owed: the new one is already there.
@@ -575,6 +577,8 @@ pub(super) mod tests {
                 queue_score: 0,
                 degraded_at: None,
                 climb: None,
+                chain_floor_us: None,
+                near_interval_at: None,
             },
             fec: FecState {
                 requested: Arc::new(AtomicU8::new(20)),
@@ -664,6 +668,7 @@ pub(super) mod tests {
                 live_bitrate: Arc::new(AtomicU32::new(20_000)),
                 encoder_ceiling: Arc::new(Mutex::new(ceiling)),
                 cadence_degraded: Default::default(),
+                encode_near_interval: Default::default(),
                 cadence_behind_score: Default::default(),
                 client_packets_received: Default::default(),
                 cursor_client_draws: Default::default(),
