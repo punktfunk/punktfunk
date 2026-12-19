@@ -984,22 +984,30 @@ fn card(
             let AddCard {
                 icon, title, line, ..
             } = add.card;
-            plain(icon, title, line, ui.ink(MARK_INK));
             // Under the icon, above the title: the warning before OK, or while it searches what
-            // each family's pair button is called. A line that would reach the title is left out.
-            let lines = match add.card.warn {
-                Some(warn) => vec![warn.to_owned()],
-                None if add.card.howto => add::howto().to_vec(),
-                None => Vec::new(),
+            // each family's pair button is called. A search line that would reach the title is
+            // left out. The warning always stands: in a short card it rises toward the top, and
+            // where it reaches the icon's place the icon gives way.
+            let (body, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::SECOND));
+            let (top, floor) = (t0 + 52.0 * k, title_y - 28.0 * k);
+            let warn =
+                (add.card.warn).map(|w| (w, (floor - body.leading_height(w, ink, max_w)).min(top)));
+            let under_icon = mark_cy + (MARK * 0.62 / 2.0 + space::MARK_GAP) * k;
+            let icon = match warn {
+                Some((_, y)) if y < under_icon => "",
+                _ => icon,
             };
-            let body = fonts.at(Type::CAPTION, k);
-            let (mut y, floor) = (t0 + 52.0 * k, title_y - 28.0 * k);
-            for said in &lines {
-                let ink = ui.ink(Tone::SECOND);
-                if y + body.leading_height(said, ink, max_w) > floor {
-                    break;
+            plain(icon, title, line, ui.ink(MARK_INK));
+            if let Some((warn, y)) = warn {
+                body.leading(canvas, warn, ink, l, y.max(t0), max_w);
+            } else if add.card.howto {
+                let mut y = top;
+                for said in &add::howto() {
+                    if y + body.leading_height(said, ink, max_w) > floor {
+                        break;
+                    }
+                    y += body.leading(canvas, said, ink, l, y, max_w) + 6.0 * k;
                 }
-                y += body.leading(canvas, said, ink, l, y, max_w) + 6.0 * k;
             }
             return;
         }
