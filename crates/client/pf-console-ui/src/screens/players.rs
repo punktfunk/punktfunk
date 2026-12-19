@@ -568,13 +568,14 @@ impl ScreenView for PlayersScreen {
         let head = if grouped { HEAD_H * k } else { 0.0 };
         let w = f64::from(rect.width());
         // The focused card's line stands under the row, on the screen's margin. The row keeps
-        // room for the tallest line any card has, so the cards keep their size as focus moves;
-        // in a short side the cards give way to it.
+        // room for the tallest line the board can show ([`fixed_lines`]); in a short side the
+        // cards give way to it.
         let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
         let line_w = w - 2.0 * ui.edge(k);
         let lines: Vec<_> = (cards.iter()).map(|t| self.facts(*t, ctx)).collect();
-        let line_h = (lines.iter().flatten())
-            .map(|l| words.leading_height(l, ink, line_w))
+        let fixed = fixed_lines(ctx.ui.glyphs).map(Some);
+        let line_h = (lines.iter().cloned().chain(fixed).flatten())
+            .map(|l| words.leading_height(&l, ink, line_w))
             .fold(0.0, f64::max);
         let under = if line_h > 0.0 { gap + line_h } else { 0.0 };
         let top = ROW_TOP * k;
@@ -1244,22 +1245,40 @@ fn detail(
     style: GlyphStyle,
 ) -> Option<std::borrow::Cow<'static, str>> {
     use pf_l10n::console as c;
-    let ok = button_name(HintKey::Confirm, style);
     match t {
         Target::Pad(_) | Target::Found(_) | Target::Add | Target::Others => None,
         Target::NoPads => Some(c::console_pad_none_detail().into()),
         Target::Grants if device.pad_rows().contains(&PadRow::Sc2Switch) => {
             Some(c::console_pad_switch_detail().into())
         }
-        Target::Grants => Some(
-            format!(
-                "{} {}",
-                c::console_pad_grants_detail(),
-                c::console_pad_grants_detail_open(ok)
-            )
-            .into(),
-        ),
+        Target::Grants => Some(grants_detail(style).into()),
     }
+}
+
+/// The "Not showing?" card's line where its rows are Android's grants; a button in it is
+/// named in `style`.
+fn grants_detail(style: GlyphStyle) -> String {
+    use pf_l10n::console as c;
+    let ok = button_name(HintKey::Confirm, style);
+    format!(
+        "{} {}",
+        c::console_pad_grants_detail(),
+        c::console_pad_grants_detail_open(ok)
+    )
+}
+
+/// Every line under the row that is not a controller's own, whichever cards stand now. The row
+/// keeps room for the tallest of these and of the controllers' lines, so on one device at one
+/// size it keeps one height whatever is focused or connected.
+fn fixed_lines(style: GlyphStyle) -> [std::borrow::Cow<'static, str>; 5] {
+    use pf_l10n::console as c;
+    [
+        c::console_pad_none_detail().into(),
+        c::console_pad_switch_detail().into(),
+        grants_detail(style).into(),
+        c::console_pad_add_blocked_detail().into(),
+        c::console_pad_add_next(u8::MAX).into(),
+    ]
 }
 
 /// What a controller is and does, for its foot line and a screen reader: its ids, why it is
@@ -1991,6 +2010,44 @@ mod tests {
                 on_card(&runs, line, add);
             }
         }
+    }
+
+    /// In a short side the cards give way to the line under the row, and every board on one
+    /// device keeps one height: the line the device's "Not showing?" card would show is room
+    /// the row keeps whether that card stands, and whatever is focused.
+    #[test]
+    fn a_short_board_keeps_one_row_height() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let height = |platform, pads: &[PadInfo], right: usize| {
+            let device = device(platform, Pairs::Here);
+            let mut settings = Settings::default();
+            let library = crate::library::LibraryShared::default();
+            let mut ctx = Ctx {
+                pads,
+                device: &device,
+                ..Ctx::test(&mut settings, &library)
+            };
+            let mut s = PlayersScreen::new();
+            let mut surface = skia_safe::surfaces::raster_n32_premul((711, 444)).unwrap();
+            let rect = Rect::from_xywh(0.0, 88.0, 711.0, 270.0);
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+            for _ in 0..right {
+                s.menu(RIGHT, &mut ctx, &mut Outbox::default());
+            }
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+            let add = s.tree.rect(target_id(Target::Add, pads, &[])).unwrap();
+            add.height()
+        };
+        let two = [pad("DualSense", true), pad("Edge", true)];
+        let first = height(Platform::Desktop, &two, 0);
+        assert!(first < CARD as f32, "the card gives way: {first}");
+        assert_eq!(height(Platform::Desktop, &two, 2), first, "focus on Add");
+        assert_eq!(
+            height(Platform::Android, &two, 3),
+            first,
+            "the grants card focused"
+        );
+        assert_eq!(height(Platform::Desktop, &[], 0), first, "no controller");
     }
 
     /// Before OK, the Add card says a search can slow the other game while another side plays,
