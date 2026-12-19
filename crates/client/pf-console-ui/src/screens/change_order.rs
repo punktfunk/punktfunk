@@ -20,8 +20,9 @@ use crate::widgets::{tag, Tag, TAG_ON_CARD};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
 use skia_safe::{Canvas, Rect};
 
-/// A player's place: its side at most, design units.
-const SLOT: f64 = 170.0;
+/// A player's place: its side at most, and the share of its width the drawing takes.
+const SLOT: f64 = 190.0;
+const ART_SHARE: f64 = 0.62;
 /// The shade the takeover lies on.
 const SCRIM: f32 = 0.55;
 /// The least height worth drawing a controller at in its place, and the least place that
@@ -124,7 +125,8 @@ impl ChangeOrderScreen {
     /// once taken, the words to press while it waits, nothing while it is still to come. The
     /// place that waits wears its player's colour; one still to come is dashed, its tag dim.
     /// The words stand at the foot in `band`, which every place of the grid keeps alike; a
-    /// place with no band shows its tag alone, in its middle.
+    /// place with no band shows its tag alone, in its middle. Where the room under the tag
+    /// holds no drawing beside the band, the drawing goes and the name stays.
     #[allow(clippy::too_many_arguments)]
     fn slot(
         &mut self,
@@ -187,10 +189,10 @@ impl ChangeOrderScreen {
         let art = art_for(Some(pad.pref));
         let below_tag = f64::from(square.bottom) + space::MARK_GAP * k;
         let room = bottom - band - space::MARK_GAP * k - below_tag;
-        let fit = (w / f64::from(art.w)).min(room / f64::from(art.h));
-        if f64::from(art.h) * fit < ART_MIN * k {
+        if room < ART_MIN * k {
             return;
         }
+        let fit = (ART_SHARE * side / f64::from(art.w)).min(room / f64::from(art.h));
         if !self.drawings.iter().any(|d| std::ptr::eq(d.art, art)) {
             self.drawings.push(Drawing::new(art));
         }
@@ -200,17 +202,19 @@ impl ChangeOrderScreen {
         let (aw, ah) = (f64::from(art.w) * fit, f64::from(art.h) * fit);
         let y = below_tag + (room - ah) / 2.0;
         let rest = PadTestState::default();
-        draw_pad(canvas, ui, fonts, d, &rest, cx - aw / 2.0, y, fit, k);
+        draw_pad(canvas, ui, fonts, d, &rest, None, cx - aw / 2.0, y, fit, k);
     }
 }
 
-/// A place's inset, equal on every side: a card's, less in a small place.
+/// A place's inset, equal on every side: a control's gap, less in a small place, so the
+/// drawing has the room to take its share of the width.
 fn inset(side: f64, k: f64) -> f64 {
-    (space::CARD_INSET * k).min(side / 8.0)
+    (space::CONTROL_GAP * k).min(side / 8.0)
 }
 
 /// The words' band every place of a grid of `side` keeps at its foot: the tallest of `said`
-/// wrapped, else one line where a wrap does not fit. `None` in a place too small for words.
+/// wrapped, else one line where a wrap does not fit. `said` is every word the run can show, so
+/// the band holds still from the first press to the last. `None` in a place too small for words.
 fn band(fonts: &Fonts, ui: &Frame, said: &[&str], side: f64, k: f64) -> Option<f64> {
     if side < WORDS_MIN * k {
         return None;
@@ -274,17 +278,24 @@ impl ScreenView for ChangeOrderScreen {
         let field = canvas.local_clip_bounds().unwrap_or(rect);
         canvas.draw_rect(field, &fill(ui.shade(SCRIM)));
         let (title, line) = Self::copy(ctx.pads);
-        let (hero, body) = (fonts.at(Type::HERO, k), fonts.at(Type::BODY, k));
+        let (hero, body) = (fonts.at(Type::HERO, k), fonts.at(Type::ROW, k));
         let (title_ink, line_ink) = (ui.ink(Tone::FULL), ui.ink(Tone::SECOND));
         let w = f64::from(rect.width()) - 2.0 * ui.edge(k);
-        let title_h = hero.leading_height(&title, title_ink, w);
-        let line_h = match line {
-            "" => 0.0,
-            line => space::MARK_GAP * k + body.leading_height(line, line_ink, w),
-        };
+        // The room of both titles and the line, so the places hold still as the last presses.
+        let players = players(ctx.pads);
+        let last = pf_l10n::console::console_pad_player(players.len().max(1) as u8);
+        let title_h = [
+            title.as_str(),
+            pf_l10n::console::console_change_order_all_in(),
+            &last,
+        ]
+        .iter()
+        .map(|t| hero.leading_height(t, title_ink, w))
+        .fold(0.0, f64::max);
+        let prompt = pf_l10n::console::console_change_order_prompt();
+        let line_h = space::MARK_GAP * k + body.leading_height(prompt, line_ink, w);
         let air = 2.0 * space::CARD_GAP * k;
         let gap = space::CARD_GAP * k;
-        let players = players(ctx.pads);
         let n = players.len().max(1);
         let room = f64::from(rect.height()) - title_h - line_h - air;
         let (side, rows) = grid(n, w, room, gap, SLOT * k);
@@ -297,14 +308,8 @@ impl ScreenView for ChangeOrderScreen {
         body.centered(canvas, line, line_ink, cx, line_top, w);
 
         let waits = waits_on(ctx.pads).unwrap_or(1);
-        // The words the taken places and the waiting one say.
-        let said: Vec<&str> = (players.iter())
-            .filter_map(|p| match p.number?.cmp(&waits) {
-                std::cmp::Ordering::Less => Some(p.name.as_str()),
-                std::cmp::Ordering::Equal => Some(pf_l10n::console::console_change_order_press()),
-                std::cmp::Ordering::Greater => None,
-            })
-            .collect();
+        let mut said: Vec<&str> = players.iter().map(|p| p.name.as_str()).collect();
+        said.push(pf_l10n::console::console_change_order_press());
         let band = band(fonts, ui, &said, side, k);
         let grid_top = top + title_h + line_h + air;
         for (i, p) in players.iter().enumerate() {
