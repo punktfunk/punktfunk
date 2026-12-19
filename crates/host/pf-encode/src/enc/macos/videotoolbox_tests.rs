@@ -248,6 +248,7 @@ fn the_loop_can_hold_a_live_videotoolbox_queue_to_one_frame() {
     let p = uhd_hdr();
     let mut enc = VtEncoder::open(&p).unwrap();
     enc.set_au_wake(Some(Arc::new(|| {})));
+    assert!(!enc.pipelined);
     let frame = |n| {
         pixel_frame(
             p.width,
@@ -261,6 +262,11 @@ fn the_loop_can_hold_a_live_videotoolbox_queue_to_one_frame() {
     let second = frame(2);
     assert!(enc.can_submit());
     enc.submit(&first).unwrap();
+    assert!(
+        !enc.can_submit(),
+        "a wake alone must leave one frame in flight"
+    );
+    assert!(enc.set_pipelined(true));
     assert!(enc.can_submit());
     enc.submit(&second).unwrap();
     assert!(!enc.can_submit());
@@ -691,8 +697,8 @@ fn h264_at_1440p_200_fps_shows_each_picture_in_its_own_au() {
     assert_eq!(unstated, 0, "AUs whose SPS states no zero reorder bound");
 }
 
-/// With a wake, `poll` does not wait for a lone frame and its output rings the wake, through a
-/// reset too. Wound back, `poll` waits for the frame again.
+/// With pipelined retrieve, a lone frame rings the wake without waiting, through a reset too.
+/// Replacing the wake preserves the retrieve mode; clearing it returns to sync retrieve.
 #[test]
 #[ignore = "needs the media engine"]
 fn each_output_rings_the_wake_across_a_reset() {
@@ -705,6 +711,7 @@ fn each_output_rings_the_wake_across_a_reset() {
     enc.set_au_wake(Some(Arc::new(move || {
         r.fetch_add(1, Ordering::SeqCst);
     })));
+    assert!(enc.set_pipelined(true));
     for round in 1..=2 {
         let f = pixel_frame(w, h, round, format);
         enc.submit(&f).unwrap();
@@ -726,8 +733,23 @@ fn each_output_rings_the_wake_across_a_reset() {
         assert!(enc.reset());
     }
     assert!(!enc.set_pipelined(false));
+    enc.set_au_wake(Some(Arc::new(|| {})));
+    assert!(
+        !enc.pipelined,
+        "replacing the wake enabled pipelined retrieve"
+    );
     enc.submit(&pixel_frame(w, h, 3, format)).unwrap();
     assert!(enc.poll().unwrap().is_some(), "wound back, poll waits");
+    assert!(enc.set_pipelined(true));
+    enc.set_au_wake(Some(Arc::new(|| {})));
+    assert!(
+        enc.pipelined,
+        "replacing the wake disabled pipelined retrieve"
+    );
+    enc.hold_to_one(true);
+    enc.set_au_wake(None);
+    assert!(!enc.pipelined);
+    assert!(!enc.held_to_one);
 }
 
 #[test]
