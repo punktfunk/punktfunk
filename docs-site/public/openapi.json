@@ -17228,7 +17228,7 @@
               "string",
               "null"
             ],
-            "description": "The plugin's runtime id, as an installed plugin's `plugin_id` names it."
+            "description": "The id the plugin registers under: its manifest's id once the package is installed, until\nthen the catalog entry's id or one read from the package name."
           },
           "source": {
             "type": [
@@ -17242,7 +17242,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether the plugin registered within 30 s of the runner's restart. Absent when nothing\nwaited: a removal, a failure, or a runner that did not come up."
+            "description": "Whether the plugin registered within 30 s of the runner's restart. Absent when nothing\nwaited: a removal, a failure, a runner that did not come up, or no known plugin id."
           },
           "started_at": {
             "type": "integer",

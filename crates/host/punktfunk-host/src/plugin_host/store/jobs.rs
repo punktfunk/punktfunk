@@ -76,11 +76,12 @@ pub(crate) struct Job {
     /// The catalog entry of a store install.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry_id: Option<String>,
-    /// The plugin's runtime id, as an installed plugin's `plugin_id` names it.
+    /// The id the plugin registers under: its manifest's id once the package is installed, until
+    /// then the catalog entry's id or one read from the package name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
     /// Whether the plugin registered within 30 s of the runner's restart. Absent when nothing
-    /// waited: a removal, a failure, or a runner that did not come up.
+    /// waited: a removal, a failure, a runner that did not come up, or no known plugin id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started: Option<bool>,
 }
@@ -232,7 +233,9 @@ fn admit(g: &mut Jobs, work: Work, tokens: PluginTokens) -> Result<(String, bool
         started_at: crate::clock::unix_secs_u64(),
         finished_at: None,
         walk: None,
-        plugin_id: pkg.as_deref().and_then(super::plugin_id_for_pkg),
+        plugin_id: entry_id
+            .clone()
+            .or_else(|| pkg.as_deref().and_then(super::plugin_id_for_pkg)),
         pkg,
         source,
         entry_id,
@@ -574,7 +577,7 @@ impl Outside for Live {
     }
 }
 
-/// A batch as the host runs it. Each installed plugin is then awaited on a thread of its own, so
+/// A batch as the host runs it. One thread per batch then waits for its installed plugins, so
 /// the worker can take the next batch.
 fn run_live(batch: Vec<Queued>) {
     let Some(tokens) = batch.first().map(|q| q.tokens.clone()) else {
@@ -608,13 +611,15 @@ struct Starting {
 }
 
 /// Ends each starting job `done`: `started` once `registered(plugin, since)` holds, not started
-/// once `timeout` has passed since its restart.
+/// once `timeout` has passed since its restart. A panic ends every job not yet ended `Failed`.
 fn wait_started(
-    mut starting: Vec<Starting>,
+    starting: Vec<Starting>,
     timeout: Duration,
     registered: impl Fn(&str, Instant) -> bool,
 ) {
-    loop {
+    let ids: Vec<String> = starting.iter().map(|s| s.id.clone()).collect();
+    let mut starting = starting;
+    let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loop {
         starting.retain(|s| {
             let started = registered(&s.plugin, s.since);
             if !started && s.since.elapsed() < timeout {
@@ -632,6 +637,11 @@ fn wait_started(
             return;
         }
         std::thread::sleep(Duration::from_millis(250));
+    }));
+    if waited.is_err() {
+        for id in &ids {
+            finish(id, Err(anyhow!("the plugin start watch panicked")));
+        }
     }
 }
 
@@ -667,8 +677,9 @@ fn install_alone(out: &dyn Outside, dir: &Path, id: &str, plan: &Plan) -> Vec<St
 }
 
 /// Store installs in one `bun add`. A package whose pin its registry no longer serves fails
-/// alone first. When the add or any package's check fails, the batch is undone and each job
-/// installs alone, so a bad package fails by itself.
+/// alone first. When the add or a package's check fails and the folder is back as it was, each
+/// job installs alone and the runner restarts once for those that installed, so a bad package
+/// fails by itself. When the folder could not be put back, every job of the batch fails.
 fn install_together(out: &dyn Outside, dir: &Path, jobs: &[(&str, &Plan)]) -> Vec<Starting> {
     let mut verified = Vec::new();
     for &(id, plan) in jobs {
@@ -678,16 +689,20 @@ fn install_together(out: &dyn Outside, dir: &Path, jobs: &[(&str, &Plan)]) -> Ve
         }
     }
     let one_by_one = |verified: &[(&str, &Plan)]| -> Vec<Starting> {
-        verified
-            .iter()
-            .flat_map(|&(id, plan)| install_alone(out, dir, id, plan))
-            .collect()
+        let mut installed = Vec::new();
+        for &(id, plan) in verified {
+            match install(out, dir, id, plan) {
+                Ok(()) => installed.push(id.to_string()),
+                Err(e) => finish(id, Err(e)),
+            }
+        }
+        activate(out, &installed)
     };
     if verified.len() < 2 {
         return one_by_one(&verified);
     }
     match add_together(out, dir, &verified) {
-        Ok(versions) => {
+        Together::Installed(versions) => {
             let mut recorded = Vec::new();
             for (&(id, plan), version) in verified.iter().zip(versions) {
                 let pkg = plan.pkg.as_deref().unwrap_or_default();
@@ -698,7 +713,7 @@ fn install_together(out: &dyn Outside, dir: &Path, jobs: &[(&str, &Plan)]) -> Ve
             }
             activate(out, &recorded)
         }
-        Err(e) => {
+        Together::Undone(e) => {
             for &(id, _) in &verified {
                 log_line(
                     id,
@@ -707,28 +722,51 @@ fn install_together(out: &dyn Outside, dir: &Path, jobs: &[(&str, &Plan)]) -> Ve
             }
             one_by_one(&verified)
         }
+        Together::Stuck(e) => {
+            for &(id, _) in &verified {
+                finish(id, Err(anyhow!("{e:#}")));
+            }
+            Vec::new()
+        }
     }
 }
 
-/// One `bun add` of every plan, each package checked as [`install`] checks one. Returns the
-/// installed versions in plan order. On a failure the folder goes back to how it was.
-fn add_together(
-    out: &dyn Outside,
-    dir: &Path,
-    jobs: &[(&str, &Plan)],
-) -> Result<Vec<Option<String>>> {
+/// How the one `bun add` of a batch ended.
+enum Together {
+    /// The installed version of each package, in plan order.
+    Installed(Vec<Option<String>>),
+    /// The add or a check failed, and the folder is back as it was before the batch.
+    Undone(anyhow::Error),
+    /// The add or a check failed, and the folder could not be put back. Bytes the batch fetched
+    /// and refused may still be there, where a single install would take them for kept ones.
+    Stuck(anyhow::Error),
+}
+
+/// One `bun add` of every plan, each package checked as [`install`] checks one. On a failure the
+/// replaced packages, `package.json` and `bun.lock` go back and the new packages are deleted.
+fn add_together(out: &dyn Outside, dir: &Path, jobs: &[(&str, &Plan)]) -> Together {
     let ids: Vec<String> = jobs.iter().map(|(id, _)| id.to_string()).collect();
     let plans: Vec<&Plan> = jobs.iter().map(|&(_, plan)| plan).collect();
     let pkgs: Vec<&str> = plans.iter().filter_map(|p| p.pkg.as_deref()).collect();
     set_phases(&ids, "installing");
-    super::ensure_plugin_root(dir).with_context(|| format!("prepare {}", dir.display()))?;
-    let before = super::installed_packages(dir);
-    let replaced: Vec<&str> = pkgs
-        .iter()
-        .copied()
-        .filter(|pkg| before.iter().any(|b| b.pkg == *pkg))
-        .collect();
-    let kept = Kept::take(dir, &replaced).context("keep the installed packages for a rollback")?;
+    let prepared = super::ensure_plugin_root(dir)
+        .with_context(|| format!("prepare {}", dir.display()))
+        .and_then(|()| {
+            let before = super::installed_packages(dir);
+            let replaced: Vec<&str> = pkgs
+                .iter()
+                .copied()
+                .filter(|pkg| before.iter().any(|b| b.pkg == *pkg))
+                .collect();
+            let kept =
+                Kept::take(dir, &replaced).context("keep the installed packages for a rollback")?;
+            Ok((replaced, kept))
+        });
+    // No package has changed yet.
+    let (replaced, kept) = match prepared {
+        Ok(prepared) => prepared,
+        Err(e) => return Together::Undone(e),
+    };
 
     let added = (|| -> Result<Vec<Option<String>>> {
         for plan in &plans {
@@ -753,17 +791,22 @@ fn add_together(
         }
         Ok(versions)
     })();
-    if added.is_err() {
-        set_phases(&ids, "rolling back");
-        let undone = kept.put_back(dir);
-        for pkg in pkgs.iter().filter(|pkg| !replaced.contains(pkg)) {
-            let _ = std::fs::remove_dir_all(dir.join("node_modules").join(pkg));
-        }
-        if let Err(e) = undone {
-            log_lines(&ids, &format!("the batch was not put back: {e}"));
+    let why = match added {
+        Ok(versions) => return Together::Installed(versions),
+        Err(why) => why,
+    };
+    set_phases(&ids, "rolling back");
+    let mut undone = kept.put_back(dir);
+    for pkg in pkgs.iter().filter(|pkg| !replaced.contains(pkg)) {
+        match std::fs::remove_dir_all(dir.join("node_modules").join(pkg)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => undone = undone.and(Err(e)),
+            _ => {}
         }
     }
-    added
+    match undone {
+        Ok(()) => Together::Undone(why),
+        Err(e) => Together::Stuck(anyhow!("undo the batch after {why:#}: {e}")),
+    }
 }
 
 /// Checks a pinned plan against what its registry serves now. A raw spec has no pin.
@@ -1012,9 +1055,14 @@ fn install(out: &dyn Outside, dir: &Path, id: &str, plan: &Plan) -> Result<()> {
     record(dir, id, plan, &pkg, installed.version.clone())
 }
 
-/// Install provenance of `pkg`, which `plan` installed at `version`.
+/// Install provenance of `pkg`, which `plan` installed at `version`, and the id its plugin
+/// registers under: the runner keys a plugin's lease by its manifest's id.
 fn record(dir: &Path, id: &str, plan: &Plan, pkg: &str, version: Option<String>) -> Result<()> {
     set_phase(id, "recording");
+    let plugin_id = crate::plugins::manifest::id_of_package(dir, pkg)
+        .or_else(|| plan.entry_id.clone())
+        .or_else(|| super::plugin_id_for_pkg(pkg));
+    update(id, |j| j.plugin_id = plugin_id);
     manifest::record(
         dir,
         pkg,
@@ -1143,6 +1191,9 @@ fn uninstall(
     let ids = [id.to_string()];
     // Its titles leave with it: nothing would launch an exec tile of a removed plugin.
     let provider = crate::plugins::manifest::id_of_package(dir, pkg);
+    if provider.is_some() {
+        update(id, |j| j.plugin_id = provider.clone());
+    }
     set_phase(id, "removing");
     out.runner(
         &ids,
@@ -1611,6 +1662,10 @@ mod tests {
         fail_together: bool,
         /// The registry serves other bytes for this package than its pin.
         republished: Option<&'static str>,
+        /// An `add` also deletes the copies a batch keeps for its undo.
+        lose_kept: bool,
+        /// A package and the id its manifest gives, when that differs from its name.
+        manifest_id: Option<(&'static str, &'static str)>,
         /// Each runner call, with the packages installed when it began.
         calls: RefCell<Vec<(String, Vec<String>)>>,
         refreshes: Cell<usize>,
@@ -1661,8 +1716,14 @@ mod tests {
                     false => pin(pkg),
                 };
                 std::fs::create_dir_all(&at)?;
-                let manifest = serde_json::json!({"version": version, "integrity": integrity});
+                let mut manifest = serde_json::json!({"version": version, "integrity": integrity});
+                if let Some((_, id)) = self.manifest_id.filter(|(named, _)| *named == pkg) {
+                    manifest["punktfunk"] = serde_json::json!({"schema": 1, "id": id});
+                }
                 std::fs::write(at.join("package.json"), manifest.to_string())?;
+            }
+            if self.lose_kept && args[0] == "add" {
+                let _ = std::fs::remove_dir_all(dir.join(".kept-for-rollback"));
             }
             sync(dir);
             if self.fail_together && ops.len() > 1 {
@@ -1811,7 +1872,7 @@ mod tests {
             assert_eq!((j.state, j.phase.as_str()), (State::Running, "starting"));
             assert!(j.log.iter().any(|l| l.contains("installing alone")));
         }
-        assert_eq!((fake.refreshes.get(), fake.restarts.get()), (2, 2));
+        assert_eq!((fake.refreshes.get(), fake.restarts.get()), (1, 1));
         assert_eq!(
             installed(tmp.path()),
             ["@p/plugin-alpha@1.0.0", "@p/plugin-gamma@1.0.0"]
@@ -1829,12 +1890,114 @@ mod tests {
         let (ids, starting) = run_together(&fake, tmp.path(), &["alpha", "beta", "gamma"]);
         assert_eq!(fake.ops().len(), 4);
         assert_eq!(fake.calls.borrow()[1].1, ["@p/plugin-alpha@0.9.0"]);
-        assert_eq!(starting.len(), 3);
         for id in &ids {
             assert_eq!(job(id).phase, "starting");
         }
-        assert_eq!((fake.refreshes.get(), fake.restarts.get()), (3, 3));
+        assert_eq!((fake.refreshes.get(), fake.restarts.get()), (1, 1));
+        assert_eq!(starting.len(), 3);
+        assert!(
+            starting.iter().all(|s| s.since == starting[0].since),
+            "every job waits from the one restart"
+        );
         assert_eq!(installed(tmp.path()).len(), 3);
+    }
+
+    #[test]
+    fn an_undo_that_does_not_complete_fails_the_whole_batch() {
+        let _g = exclusive();
+        let fake = Fake {
+            fail_together: true,
+            lose_kept: true,
+            ..Fake::default()
+        };
+        let tmp = folder();
+        let (ids, starting) = run_together(&fake, tmp.path(), &["alpha", "beta", "gamma"]);
+        assert_eq!(fake.ops().len(), 1, "no package installs alone");
+        assert!(starting.is_empty());
+        assert_eq!(fake.restarts.get(), 0);
+        for id in &ids {
+            let j = job(id);
+            assert_eq!(j.state, State::Failed);
+            assert!(j.error.unwrap().contains("undo the batch"));
+        }
+    }
+
+    #[test]
+    fn a_drifted_update_in_a_batch_keeps_the_old_version() {
+        let _g = exclusive();
+        let fake = Fake {
+            bad: Some("@p/plugin-alpha"),
+            ..Fake::default()
+        };
+        let tmp = folder();
+        let (ids, _) = run_together(&fake, tmp.path(), &["alpha", "beta"]);
+        assert_eq!(
+            fake.ops(),
+            [
+                "add @p/plugin-alpha@1.0.0 @p/plugin-beta@1.0.0",
+                "add @p/plugin-alpha@1.0.0",
+                "add @p/plugin-alpha@0.9.0",
+                "add @p/plugin-beta@1.0.0",
+            ]
+        );
+        assert_eq!(
+            fake.calls.borrow()[1].1,
+            ["@p/plugin-alpha@0.9.0"],
+            "the undo puts the old version back"
+        );
+        let alpha = job(&ids[0]);
+        assert_eq!(alpha.state, State::Failed);
+        assert!(alpha.error.unwrap().contains("kept @p/plugin-alpha@0.9.0"));
+        assert_eq!(job(&ids[1]).phase, "starting");
+        assert_eq!(
+            installed(tmp.path()),
+            ["@p/plugin-alpha@0.9.0", "@p/plugin-beta@1.0.0"]
+        );
+        // One restart for the kept version, one for the installed plugins.
+        assert_eq!((fake.refreshes.get(), fake.restarts.get()), (1, 2));
+    }
+
+    #[test]
+    fn the_job_waits_for_the_id_the_manifest_gives() {
+        use crate::plugin_host::registry::{validate, PluginRegistration, PluginRegistry};
+        let _g = exclusive();
+        let fake = Fake {
+            manifest_id: Some(("@p/plugin-beta", "beta-runner")),
+            ..Fake::default()
+        };
+        let tmp = folder();
+        let (ids, starting) = run_together(&fake, tmp.path(), &["beta"]);
+        assert_eq!(job(&ids[0]).plugin_id.as_deref(), Some("beta-runner"));
+        let reg = PluginRegistry::new();
+        let plugin = PluginRegistration {
+            title: "Beta".into(),
+            version: None,
+            ui: None,
+            category: None,
+            holds: Vec::new(),
+            hold_timeout_ms: None,
+        };
+        reg.upsert("beta-runner", validate(plugin, false).unwrap());
+        wait_started(starting, Duration::from_millis(300), |id, since| {
+            reg.registered_since(id, since)
+        });
+        assert_eq!(job(&ids[0]).started, Some(true));
+    }
+
+    #[test]
+    fn a_panicking_start_watch_leaves_no_job_running() {
+        let _g = exclusive();
+        let (tmp, fake) = (folder(), Fake::default());
+        let (ids, starting) = run_together(&fake, tmp.path(), &["beta", "gamma"]);
+        assert_eq!(starting.len(), 2);
+        wait_started(starting, Duration::from_secs(5), |_, _| {
+            panic!("registry panic")
+        });
+        for id in &ids {
+            let j = job(id);
+            assert_eq!(j.state, State::Failed);
+            assert!(j.error.unwrap().contains("panicked"));
+        }
     }
 
     #[test]
