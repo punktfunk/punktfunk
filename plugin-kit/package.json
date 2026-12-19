@@ -71,7 +71,7 @@
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.9",
 		"@punktfunk/host": "file:../sdk",
-		"@types/bun": "^1.4.5",
+		"@types/bun": "^1.5.0",
 		"@types/react": "^19.3.3",
 		"effect": "4.0.1",
 		"typescript": "^7.0.2"

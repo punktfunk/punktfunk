@@ -147,7 +147,7 @@ jobs:
         tree: [web, sdk, plugin-kit, docs-site]
     runs-on: ubuntu-24.04
     container:
-      image: oven/bun:1.4.5
+      image: oven/bun:1.5.0
     timeout-minutes: 15
     defaults:
       run:
