@@ -276,6 +276,7 @@ pub fn draw_card(canvas: &Canvas, ui: &Frame, fonts: &Fonts, n: &Notice, area: R
     use crate::widgets::sheet::{self, Sheet};
     let mut s = Sheet {
         title: None,
+        tag: None,
         hints: &[],
         width: CARD_W,
         height: 0.0,

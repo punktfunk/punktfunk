@@ -876,6 +876,7 @@ impl ShortcutRowScreen {
     fn draw_recorder(&self, canvas: &Canvas, rect: Rect, k: f64, fonts: &Fonts, ctx: &Ctx) {
         let s = Sheet {
             title: Some(c::shortcuts_record_prompt()),
+            tag: None,
             hints: &[],
             width: RECORDER_W,
             height: RECORDER_H,

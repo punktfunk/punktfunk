@@ -130,6 +130,7 @@ impl Picker {
         let specs: Vec<RowSpec> = self.rows.iter().map(|(_, r)| r.clone()).collect();
         let s = Sheet {
             title: None,
+            tag: None,
             hints: &[],
             width: PICKER_W,
             height: self.rows.len() as f64 * PICKER_ROW + PICKER_AIR,

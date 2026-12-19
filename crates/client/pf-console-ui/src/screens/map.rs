@@ -497,6 +497,7 @@ impl Map {
         let hints = self.hint_row();
         let mut s = Sheet {
             title: title.as_deref(),
+            tag: None,
             hints: &hints,
             width: if compact { COMPACT_WIDTH } else { WIDTH },
             height: 0.0,

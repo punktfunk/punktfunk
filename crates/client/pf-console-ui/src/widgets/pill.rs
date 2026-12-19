@@ -1,7 +1,7 @@
 //! The pill: one capsule with a lead, a label and a trail. Every capsule the console draws is
 //! one: a button, a filter, the controller chip, a badge on a cover, the toast, the hint bar's
-//! body, a pill over the stream. And the tag: a player's number on a square, the dashed place
-//! for one, or the keyboard's.
+//! body, a pill over the stream. And the tag: a player's number on a square, dashed while its
+//! player looks elsewhere, ringed where it lands; the dashed place for one; the keyboard's.
 //!
 //! A [`Pill`] is a value: a [`Size`], a [`Look`], a [`Lead`], a label and a [`Trail`]. It
 //! measures its width ([`Pill::measure`]), paints into a rectangle ([`Pill::paint`]) and makes a
@@ -18,11 +18,11 @@ use crate::el::El;
 use crate::glyphs;
 use crate::icons::{self, Icon};
 use crate::theme::{
-    corner, fill, panel, space, CardState, Fonts, Frame, PanelStroke, Tone, Type, ERROR,
-    FLOAT_RAISED, HALF_CAP, W,
+    corner, fill, panel, space, stroke, CardState, Fonts, Frame, PanelStroke, Tone, Type, ERROR,
+    FLOAT_RAISED, HAIRLINE, HALF_CAP, W,
 };
 use pf_client_core::menu_nav::PadBattery;
-use skia_safe::{Canvas, Color4f, RRect, Rect};
+use skia_safe::{Canvas, Color4f, PathEffect, RRect, Rect};
 
 use super::{switch, SWITCH_W};
 
@@ -131,6 +131,11 @@ const TAG_TYPE: Type = Type {
 const KEYBOARD_MARK: f64 = 0.68;
 /// Between two tags, design units.
 const TAG_GAP: f64 = 4.0;
+/// A dashed tag's dash and gap, design units: three dashes to a side.
+const TAG_DASH: [f64; 2] = [3.0, 2.0];
+/// A landing tag's ring: its air round the tag and its line, design units.
+const TAG_RING_GAP: f64 = 2.0;
+const TAG_RING: f64 = 1.5;
 /// A low battery's dot and the ring of ground round it, shares of the tag's side.
 const LOW_DOT: f64 = 0.4;
 const LOW_RING: f64 = 0.075;
@@ -583,16 +588,7 @@ pub fn tag(canvas: &Canvas, ui: &Frame, fonts: &Fonts, t: Tag, r: Rect) {
     let side = f64::from(r.width());
     let c = (TAG_CORNER * side) as f32;
     canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(faded(t.colour, ui)));
-    let number = Type {
-        size: TAG_TYPE.size * side,
-        ..TAG_TYPE
-    };
-    let mut buf = [0u8; 3];
-    let (cx, cy) = (f64::from(r.center_x()), f64::from(r.center_y()));
-    let ink = ui.on(t.colour);
-    fonts
-        .at(number, 1.0)
-        .mid_centered(canvas, digits(t.number, &mut buf), cx, cy, ink);
+    number(canvas, fonts, t.number, r, ui.on(t.colour));
     if t.low {
         let (dot, at) = ((LOW_DOT * side) as f32, (r.right, r.top));
         canvas.draw_circle(
@@ -602,6 +598,33 @@ pub fn tag(canvas: &Canvas, ui: &Frame, fonts: &Fonts, t: Tag, r: Rect) {
         );
         canvas.draw_circle(at, dot / 2.0, &fill(faded(ERROR, ui)));
     }
+}
+
+/// Where a player stands while looking elsewhere: the tag's square dashed in the player's
+/// colour, the number in it in that colour, nothing filled.
+pub fn dashed_tag(canvas: &Canvas, ui: &Frame, fonts: &Fonts, t: Tag, r: Rect, k: f64) {
+    let side = f64::from(r.width());
+    let c = (TAG_CORNER * side) as f32;
+    let colour = faded(t.colour, ui);
+    let mut edge = stroke(colour, (HAIRLINE * k) as f32);
+    let dash = TAG_DASH.map(|d| (d * k) as f32);
+    edge.set_path_effect(PathEffect::dash(&dash, 0.0));
+    let inner = (HAIRLINE * k / 2.0) as f32;
+    canvas.draw_rrect(
+        RRect::new_rect_xy(r.with_inset((inner, inner)), c, c),
+        &edge,
+    );
+    number(canvas, fonts, t.number, r, colour);
+}
+
+/// The ring round the tag in `r` of a player landing where the focus stands, in the focus's
+/// ink.
+pub fn tag_ring(canvas: &Canvas, ui: &Frame, r: Rect, k: f64) {
+    let gap = (TAG_RING_GAP * k) as f32;
+    let ring = r.with_outset((gap, gap));
+    let c = (TAG_CORNER * f64::from(r.width())) as f32 + gap;
+    let line = stroke(ui.ink(Tone::FULL), (TAG_RING * k) as f32);
+    canvas.draw_rrect(RRect::new_rect_xy(ring, c, c), &line);
 }
 
 /// The place a number takes once its controller is in use: the tag's square, dashed and empty.
@@ -637,6 +660,20 @@ pub fn keyboard_tag(canvas: &Canvas, ui: &Frame, r: Rect, k: f64) {
     let mark = (side * KEYBOARD_MARK) as f32;
     let ink = ui.ink(Tone::TEXT);
     icons::draw_icon(canvas, icons::KEYBOARD, cx, cy, mark, k as f32, ink);
+}
+
+/// A tag's number `n`, centred in its square `r`, px, Bold at 0.6 of its side.
+fn number(canvas: &Canvas, fonts: &Fonts, n: u8, r: Rect, ink: Color4f) {
+    let size = TAG_TYPE.size * f64::from(r.width());
+    let mut buf = [0u8; 3];
+    let (cx, cy) = (f64::from(r.center_x()), f64::from(r.center_y()));
+    (fonts.at(Type { size, ..TAG_TYPE }, 1.0)).mid_centered(
+        canvas,
+        digits(n, &mut buf),
+        cx,
+        cy,
+        ink,
+    );
 }
 
 /// `n` in decimal, written into `buf`: a tag's number with no allocation.

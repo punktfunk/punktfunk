@@ -1475,6 +1475,7 @@ impl Ring {
         let k = f64::from(scale);
         let s = Sheet {
             title: None,
+            tag: None,
             hints: &[],
             width: SHEET_W,
             height: list_height(rows.len()),

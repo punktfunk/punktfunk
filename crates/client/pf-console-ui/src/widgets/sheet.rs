@@ -2,8 +2,8 @@
 //! and an optional row of hints, and grows round the content by its own insets.
 //!
 //! Its [`Shape`] is one inset on every side, and the card's corner nests the block corner at
-//! that inset. The title stands at the card's top left and the hints stand bare at its foot
-//! left, both on the inset words keep.
+//! that inset. The title stands at the card's top left, after a player's tag when the sheet
+//! asks one player, and the hints stand bare at its foot left, both on the inset words keep.
 //!
 //! The card's plate is opaque, so a sheet hides what it covers. Over a screen ([`Look::Modal`])
 //! it scrims the whole canvas and centres the card with the card edge. Over video
@@ -21,6 +21,7 @@ use crate::theme::{
     corner, fill, panel, soft_shadow, space, stroke, Fonts, Frame, PanelStroke, Tone, Type,
     HALF_CAP, SHEET_FILL,
 };
+use crate::widgets::{tag, Tag, TAG_ON_CARD};
 use skia_safe::{Canvas, Color4f, RRect, Rect};
 use std::cell::Cell;
 
@@ -92,6 +93,8 @@ impl Shape {
 pub struct Sheet<'a> {
     /// A sheet's title: what it asks or names.
     pub title: Option<&'a str>,
+    /// A player's tag before the title: the player the sheet asks.
+    pub tag: Option<Tag>,
     /// The keys the sheet answers to, in a row at its foot.
     pub hints: &'a [Hint],
     /// The card's width, dp.
@@ -221,8 +224,21 @@ pub fn draw(
     let x = f64::from(card.left) + words;
     if let Some(text) = s.title {
         let name = fonts.at(Type::NAME, k);
-        let base = f64::from(card.top) + words + name.size() * (0.5 + HALF_CAP);
-        let max_w = f64::from(w) - 2.0 * words;
+        let mid = f64::from(card.top) + words + name.size() / 2.0;
+        let (mut x, mut max_w) = (x, f64::from(w) - 2.0 * words);
+        if let Some(t) = s.tag {
+            let side = TAG_ON_CARD * k;
+            let at = Rect::from_xywh(
+                x as f32,
+                (mid - side / 2.0) as f32,
+                side as f32,
+                side as f32,
+            );
+            tag(canvas, ui, fonts, t, at);
+            let step = side + space::MARK_GAP * k;
+            (x, max_w) = (x + step, max_w - step);
+        }
+        let base = mid + name.size() * HALF_CAP;
         name.draw_clipped(canvas, text, x, base, ui.ink(Tone::FULL), max_w);
     }
     let foot = f64::from(card.bottom) - words;
@@ -258,6 +274,7 @@ mod tests {
         {
             let s = Sheet {
                 title,
+                tag: None,
                 hints,
                 width: 400.0,
                 height: 120.0,
