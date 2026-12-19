@@ -93,6 +93,8 @@ pub struct PunktfunkVrBody {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PunktfunkVrController {
+    /// The OpenXR grip pose: the origin in the closed palm, +x to the right with the thumbs up,
+    /// −z from the little finger to the thumb. Velocities are in tracking axes.
     pub pose: PunktfunkVrBody,
     /// `PUNKTFUNK_VR_BUTTON_*` bits held down.
     pub buttons: u32,

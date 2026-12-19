@@ -136,6 +136,23 @@ pub mod button {
 }
 
 /// One hand's controller: its pose and every input. 87 bytes on the wire.
+///
+/// The pose is the OpenXR grip pose (`/input/grip/pose`) in this module's tracking space:
+/// - `position`: the grip's origin, metres, at the centre of the palm closed around the handle.
+/// - `orientation`: turns the grip's axes into tracking axes. The grip's +x is normal to the palm,
+///   leaving the left palm and entering the right one: to the right, with the thumbs up. Its −z
+///   runs through the closed hand from the little finger to the thumb. Its +y completes the
+///   right-handed frame: towards the player, with the thumbs up.
+/// - `linear_velocity`: that origin's, m/s along tracking axes.
+/// - `angular_velocity`: rad/s as axis × rate about tracking axes, not the grip's own.
+///
+/// A PS VR2 Sense points along the −z of `orientation × Rx(−60°)`: this pose turned 60° down
+/// about its own +x.
+///
+/// With [`Tracking::RotationOnly`] the orientation and its rate are measured, their heading is
+/// set by the client, and the position is assumed beside the head, its velocity 0. With
+/// [`Tracking::Lost`] the pose says nothing and the inputs hold. A controller that is off or has
+/// stopped reporting is absent from the datagram.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Controller {
     pub pose: BodyPose,

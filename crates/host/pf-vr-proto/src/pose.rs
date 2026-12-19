@@ -83,6 +83,8 @@ pub const BATTERY_UNKNOWN: u32 = 0xFF;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct Controller {
+    /// The OpenXR grip pose. Its origin, axes and units: `punktfunk-core`'s
+    /// `quic::v2::vr::Controller`.
     pub pose: BodyPose,
     /// [`button`] bits held down.
     pub buttons: u32,

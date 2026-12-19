@@ -541,6 +541,19 @@
 // 512 × 508 fisheye pictures, top and bottom pairs in turn.
 #define PUNKTFUNK_PSVR2_CAMERAS_CONTROLLERS 4
 
+// [`punktfunk_psvr2_controllers_feed`]: the left controller's input report.
+#define PUNKTFUNK_PSVR2_SOURCE_LEFT 0
+
+// [`punktfunk_psvr2_controllers_feed`]: the right controller's input report.
+#define PUNKTFUNK_PSVR2_SOURCE_RIGHT 1
+
+// [`punktfunk_psvr2_controllers_feed`]: a picture of the headset's tracking cameras, as their
+// bulk endpoint gave it. `Unsupported`: this library has no camera tracker.
+#define PUNKTFUNK_PSVR2_SOURCE_CAMERA 2
+
+// Bytes of every report [`punktfunk_psvr2_controllers_next_output`] makes, report id first.
+#define PUNKTFUNK_PSVR2_OUTPUT_REPORT_SIZE 78
+
 // C-ABI generation. Mirrors `punktfunk_abi_version()`; embedders abort on mismatch.
 //
 // Bump on any breaking change to the C ABI (`punktfunk-ffi`). Additive bumps add
@@ -553,7 +566,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 95
+#define PUNKTFUNK_ABI_VERSION 96
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1862,6 +1875,12 @@ typedef struct PunktfunkH265Concealer PunktfunkH265Concealer;
 typedef struct PunktfunkLibraryWatch PunktfunkLibraryWatch;
 #endif
 
+// Both Sense controllers of one headset, from [`punktfunk_psvr2_controllers_new`]. Any thread but
+// a real-time one may call: a camera feed takes as long as its tracker needs, every other call
+// holds a lock for a few microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one
+// monotonic clock, the one the headset's reports are fed with: `CLOCK_UPTIME_RAW` on a Mac.
+typedef struct PunktfunkPsvr2Controllers PunktfunkPsvr2Controllers;
+
 // A PS VR2 head tracker from [`punktfunk_psvr2_headset_new`]. Feed it from the USB threads, ask
 // it from one real-time thread.
 typedef struct PunktfunkPsvr2Headset PunktfunkPsvr2Headset;
@@ -2652,6 +2671,8 @@ typedef struct {
 #if defined(PUNKTFUNK_FEATURE_QUIC)
 // One hand's controller: its pose and every input.
 typedef struct {
+    // The OpenXR grip pose: the origin in the closed palm, +x to the right with the thumbs up,
+    // −z from the little finger to the thumb. Velocities are in tracking axes.
     PunktfunkVrBody pose;
     // `PUNKTFUNK_VR_BUTTON_*` bits held down.
     uint32_t buttons;
@@ -5513,6 +5534,100 @@ PunktfunkStatus punktfunk_psvr2_camera_mode_request(uint32_t mode,
                                                     uint8_t *out,
                                                     uintptr_t cap,
                                                     uintptr_t *len_out);
+
+// Both Sense controllers beside `headset`, whose head pose places them. They keep the tracker
+// alive: either handle may be freed first. Null for a null `headset`. Free with
+// [`punktfunk_psvr2_controllers_free`].
+//
+// # Safety
+// `headset` is null or a live handle.
+PunktfunkPsvr2Controllers *punktfunk_psvr2_controllers_new(const PunktfunkPsvr2Headset *headset);
+
+// Free both controllers. NULL is a no-op.
+//
+// # Safety
+// `c` came from [`punktfunk_psvr2_controllers_new`], no other call on it is running, and it is
+// not used after this call.
+void punktfunk_psvr2_controllers_free(PunktfunkPsvr2Controllers *c);
+
+// Feed `len` bytes of `source` (`PUNKTFUNK_PSVR2_SOURCE_*`) that arrived at `arrival_ns`. A
+// controller's input report goes in as HID gives it, report id first: 78 bytes over Bluetooth,
+// 64 on a cable. `BadPacket` for anything else or a wrong checksum, which changes nothing.
+// `Unsupported` for the camera, `InvalidArg` for an unknown source.
+//
+// # Safety
+// `c` is a live handle; `bytes` is readable for `len` bytes.
+PunktfunkStatus punktfunk_psvr2_controllers_feed(const PunktfunkPsvr2Controllers *c,
+                                                 uint8_t source,
+                                                 const uint8_t *bytes,
+                                                 uintptr_t len,
+                                                 int64_t arrival_ns);
+
+// Take the motion sensor's calibration of the controller in `hand` (`PUNKTFUNK_VR_HAND_*`): its
+// feature report `0x05`, 64 bytes, read twice in a row, since each read gives one half. Until
+// then an average calibration serves. `BadPacket` when the two are not both halves, as while the
+// controller wakes: read them again.
+//
+// # Safety
+// `c` is a live handle; `first` and `second` are readable for `len` bytes each.
+PunktfunkStatus punktfunk_psvr2_controllers_calibrate(const PunktfunkPsvr2Controllers *c,
+                                                      uint8_t hand,
+                                                      const uint8_t *first,
+                                                      const uint8_t *second,
+                                                      uintptr_t len);
+
+// The controller in `hand` (`PUNKTFUNK_VR_HAND_*`) is gone, or another one took its place: its
+// orientation, calibration and vibration are forgotten.
+//
+// # Safety
+// `c` is a live handle.
+PunktfunkStatus punktfunk_psvr2_controllers_detach(const PunktfunkPsvr2Controllers *c,
+                                                   uint8_t hand);
+
+// Vibrate the controller in `hand` (`PUNKTFUNK_VR_HAND_*`) from `now_ns`, in place of what it
+// plays: the values of a [`PunktfunkVrHapticPulse`]. An `amplitude` of 0 stops it, a
+// `duration_s` of 0 is the shortest pulse. Dropped, with `Ok`, for a controller that is silent
+// or on a cable. [`punktfunk_psvr2_controllers_next_output`] makes its reports: call it next.
+//
+// # Safety
+// `c` is a live handle.
+PunktfunkStatus punktfunk_psvr2_controllers_play(const PunktfunkPsvr2Controllers *c,
+                                                 uint8_t hand,
+                                                 float frequency_hz,
+                                                 float amplitude,
+                                                 float duration_s,
+                                                 int64_t now_ns);
+
+// The output report to send to the controller in `hand` (`PUNKTFUNK_VR_HAND_*`) now, into `out`.
+// `NoFrame`, with `out` untouched, when none is due. Either way `due_ns` (null skips it) is when
+// to ask again, `INT64_MAX` with nothing under way; ask again in any case after each play and each
+// camera feed. Send the reports in the order they come, one sender per controller: each carries
+// a running number.
+//
+// # Safety
+// `c` is a live handle; `out` is writable for [`PUNKTFUNK_PSVR2_OUTPUT_REPORT_SIZE`] bytes;
+// `due_ns` is null or writable.
+PunktfunkStatus punktfunk_psvr2_controllers_next_output(const PunktfunkPsvr2Controllers *c,
+                                                        uint8_t hand,
+                                                        int64_t now_ns,
+                                                        uint8_t *out,
+                                                        int64_t *due_ns);
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Both controllers at `at_ns` as `punktfunk_connection_send_vr_pose` takes them: their grip
+// poses and every input. `present` gets [`PUNKTFUNK_VR_POSE_LEFT`] and
+// [`PUNKTFUNK_VR_POSE_RIGHT`] for those that reported in the last 500 ms; the other's struct is
+// untouched, as both are while the headset has no pose.
+//
+// # Safety
+// `c` is a live handle; `left` and `right` are writable for one [`PunktfunkVrController`] each;
+// `present` is writable.
+PunktfunkStatus punktfunk_psvr2_controllers_at(const PunktfunkPsvr2Controllers *c,
+                                               int64_t at_ns,
+                                               PunktfunkVrController *left,
+                                               PunktfunkVrController *right,
+                                               uint8_t *present);
+#endif
 
 #ifdef __cplusplus
 }  // extern "C"
