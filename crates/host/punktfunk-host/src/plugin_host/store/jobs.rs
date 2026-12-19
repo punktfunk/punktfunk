@@ -653,8 +653,69 @@ fn wait_started(
     }
 }
 
+/// The plugins folder's change counter, which the runner reads: odd while a job changes the
+/// folder, even while it is idle.
+const CHANGES: &str = ".changes";
+
+/// The counter of `dir`: 0 for a missing file, `None` for a file that holds no number.
+fn changes(dir: &Path) -> Option<u64> {
+    match std::fs::read_to_string(dir.join(CHANGES)) {
+        Ok(text) => text.trim().parse().ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
+    }
+}
+
+/// Makes the counter of the plugins folder `dir` odd before a job changes the folder.
+fn changing(dir: &Path) {
+    mark(dir, true);
+}
+
+/// Makes the counter of `dir` even: before each runner restart, so a runner that starts then
+/// reads the folder idle, and when a batch ends.
+pub(crate) fn settled(dir: &Path) {
+    mark(dir, false);
+}
+
+/// Steps the counter of `dir` to the next number when its parity is not `odd` yet. The value
+/// goes to a temporary name and is renamed into place, so a reader never sees half of it.
+fn mark(dir: &Path, odd: bool) {
+    let n = changes(dir);
+    if n.is_some_and(|n| (n % 2 == 1) == odd) {
+        return;
+    }
+    // The runner compiles nothing beside a file that holds no number, so that file starts over.
+    let next = n.map_or(u64::from(odd), |n| n + 1);
+    let (path, tmp) = (dir.join(CHANGES), dir.join(".changes.tmp"));
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(&tmp, format!("{next}\n"))?;
+        // The runner may run as another account.
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            &tmp,
+            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o644),
+        )?;
+        std::fs::rename(&tmp, &path)
+    };
+    if let Err(e) = write() {
+        let path = path.display();
+        tracing::warn!(%path, error = %e, "plugins folder change counter not written");
+    }
+}
+
+/// Settles the plugins folder when a batch ends, whichever way it ends, a panic included.
+struct Settle<'a>(&'a Path);
+
+impl Drop for Settle<'_> {
+    fn drop(&mut self) {
+        settled(self.0);
+    }
+}
+
 /// Runs one batch from [`batch_len`] and returns the installed plugins to wait for.
 fn run_batch(out: &dyn Outside, dir: &Path, batch: Vec<Queued>) -> Vec<Starting> {
+    let _settle = Settle(dir);
     let installs: Vec<(&str, &Plan)> = batch
         .iter()
         .filter_map(|q| Some((q.id.as_str(), q.work.catalog()?)))
@@ -676,7 +737,7 @@ fn run_batch(out: &dyn Outside, dir: &Path, batch: Vec<Queued>) -> Vec<Starting>
 
 fn install_alone(out: &dyn Outside, dir: &Path, id: &str, plan: &Plan) -> Vec<Starting> {
     match install(out, dir, id, plan) {
-        Ok(()) => activate(out, &[id.to_string()]),
+        Ok(()) => activate(out, dir, &[id.to_string()]),
         Err(e) => {
             finish(id, Err(e));
             Vec::new()
@@ -704,7 +765,7 @@ fn install_together(out: &dyn Outside, dir: &Path, jobs: &[(&str, &Plan)]) -> Ve
                 Err(e) => finish(id, Err(e)),
             }
         }
-        activate(out, &installed)
+        activate(out, dir, &installed)
     };
     if verified.len() < 2 {
         return one_by_one(&verified);
@@ -719,7 +780,7 @@ fn install_together(out: &dyn Outside, dir: &Path, jobs: &[(&str, &Plan)]) -> Ve
                     Err(e) => finish(id, Err(e)),
                 }
             }
-            activate(out, &recorded)
+            activate(out, dir, &recorded)
         }
         Together::Undone(e) => {
             for &(id, _) in &verified {
@@ -757,6 +818,7 @@ fn add_together(out: &dyn Outside, dir: &Path, jobs: &[(&str, &Plan)]) -> Togeth
     let plans: Vec<&Plan> = jobs.iter().map(|&(_, plan)| plan).collect();
     let pkgs: Vec<&str> = plans.iter().filter_map(|p| p.pkg.as_deref()).collect();
     set_phases(&ids, "installing");
+    changing(dir);
     let prepared = super::ensure_plugin_root(dir)
         .with_context(|| format!("prepare {}", dir.display()))
         .and_then(|()| {
@@ -970,6 +1032,7 @@ fn restore(
 /// caller's.
 fn install(out: &dyn Outside, dir: &Path, id: &str, plan: &Plan) -> Result<()> {
     verify(out, id, plan)?;
+    changing(dir);
 
     set_phase(id, "installing");
     // Without a `package.json` here, `bun add` walks up and installs into the
@@ -1043,6 +1106,7 @@ fn install(out: &dyn Outside, dir: &Path, id: &str, plan: &Plan) -> Result<()> {
             let public = !plan.spec.starts_with("@punktfunk/");
             match restore(out, id, dir, (&pkg, version), kept, public) {
                 Ok(()) => {
+                    settled(dir);
                     out.restart(&ids, false);
                     bail!("{why} — kept {pkg}@{version}");
                 }
@@ -1094,7 +1158,7 @@ fn record(dir: &Path, id: &str, plan: &Plan, pkg: &str, version: Option<String>)
 
 /// Refreshes the plugin tokens and restarts the runner once for the installed jobs `ids`. Each
 /// then waits in `starting` for its plugin, unless the runner did not come up.
-fn activate(out: &dyn Outside, ids: &[String]) -> Vec<Starting> {
+fn activate(out: &dyn Outside, dir: &Path, ids: &[String]) -> Vec<Starting> {
     if ids.is_empty() {
         return Vec::new();
     }
@@ -1105,6 +1169,7 @@ fn activate(out: &dyn Outside, ids: &[String]) -> Vec<Starting> {
         }
         return Vec::new();
     }
+    settled(dir);
     let up = out.restart(ids, true);
     // A registration from before this instant is the old runner's.
     let since = Instant::now();
@@ -1203,6 +1268,7 @@ fn uninstall(
         update(id, |j| j.plugin_id = provider.clone());
     }
     set_phase(id, "removing");
+    changing(dir);
     out.runner(
         &ids,
         &[
@@ -1236,6 +1302,7 @@ fn uninstall(
     {
         crate::events::emit(crate::events::EventKind::PluginsChanged { id: provider });
     }
+    settled(dir);
     out.restart(&ids, false);
     Ok(())
 }
@@ -1680,9 +1747,23 @@ mod tests {
         restarts: Cell<usize>,
         /// What the old runner does while the restart stops it.
         on_restart: Option<Box<dyn Fn()>>,
+        /// The runner's CLI panics.
+        panics: bool,
+        /// The plugins folder of the last runner call.
+        folder: RefCell<Option<PathBuf>>,
+        /// The folder's change counter at each runner call and each restart, in order.
+        counters: RefCell<Vec<(String, u64)>>,
     }
 
     impl Fake {
+        /// Every `add` and `remove` met an odd counter, every restart an even one.
+        fn assert_marked(&self) {
+            for (call, n) in self.counters.borrow().iter() {
+                let odd = call != "restart";
+                assert_eq!(n % 2 == 1, odd, "{call} met the counter at {n}");
+            }
+        }
+
         fn ops(&self) -> Vec<String> {
             self.calls
                 .borrow()
@@ -1709,6 +1790,13 @@ mod tests {
                 .collect();
             let call = format!("{} {}", args[0], ops.join(" "));
             self.calls.borrow_mut().push((call, installed(dir)));
+            *self.folder.borrow_mut() = Some(dir.to_path_buf());
+            self.counters
+                .borrow_mut()
+                .push((args[0].clone(), changes(dir).unwrap_or(0)));
+            if self.panics {
+                panic!("runner panic");
+            }
             for op in &ops {
                 let (pkg, version) = op
                     .rsplit_once('@')
@@ -1747,6 +1835,13 @@ mod tests {
 
         fn restart(&self, _: &[String], _: bool) -> bool {
             self.restarts.set(self.restarts.get() + 1);
+            let n = self
+                .folder
+                .borrow()
+                .as_deref()
+                .and_then(changes)
+                .unwrap_or(0);
+            self.counters.borrow_mut().push(("restart".into(), n));
             if let Some(old_runner) = &self.on_restart {
                 old_runner();
             }
@@ -2044,6 +2139,87 @@ mod tests {
             })
             .collect();
         assert_eq!(started, [Some(false), Some(true), Some(false)]);
+    }
+
+    #[test]
+    fn the_folder_is_odd_at_each_change_and_even_at_each_restart() {
+        let _g = exclusive();
+        // An update that drifts falls back to installing alone, restoring between two installs.
+        let fake = Fake {
+            bad: Some("@p/plugin-alpha"),
+            ..Fake::default()
+        };
+        let tmp = folder();
+        run_together(&fake, tmp.path(), &["alpha", "beta"]);
+        fake.assert_marked();
+        let calls: Vec<String> = fake.counters.borrow().iter().map(|c| c.0.clone()).collect();
+        assert_eq!(calls, ["add", "add", "add", "restart", "add", "restart"]);
+        assert_eq!(changes(tmp.path()), Some(4), "the folder ends idle");
+
+        let fake = Fake::default();
+        queue(removal("beta"));
+        let batch: Vec<Queued> = lock().queue.drain(..).collect();
+        run_batch(&fake, tmp.path(), batch);
+        fake.assert_marked();
+        assert_eq!(fake.counters.borrow().len(), 2, "a remove and a restart");
+        assert_eq!(changes(tmp.path()), Some(6));
+    }
+
+    #[test]
+    fn the_folder_ends_idle_after_a_failed_batch() {
+        let _g = exclusive();
+        let fake = Fake {
+            fail_together: true,
+            lose_kept: true,
+            ..Fake::default()
+        };
+        let tmp = folder();
+        run_together(&fake, tmp.path(), &["alpha", "beta"]);
+        fake.assert_marked();
+        assert_eq!(
+            changes(tmp.path()),
+            Some(2),
+            "an undo that did not complete"
+        );
+
+        let fake = Fake {
+            panics: true,
+            ..Fake::default()
+        };
+        let id = queue(Work::Install(store("gamma", "1.0.0")));
+        drain(Duration::ZERO, |batch| {
+            drop(run_batch(&fake, tmp.path(), batch))
+        });
+        assert_eq!(job(&id).state, State::Failed);
+        assert_eq!(changes(tmp.path()), Some(4), "a panicking batch");
+    }
+
+    #[test]
+    fn a_counter_left_odd_is_settled_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        settled(dir);
+        assert!(!dir.join(CHANGES).exists(), "missing reads as idle");
+        std::fs::write(dir.join(CHANGES), "7\n").unwrap();
+        settled(dir);
+        settled(dir);
+        assert_eq!(std::fs::read_to_string(dir.join(CHANGES)).unwrap(), "8\n");
+        changing(dir);
+        changing(dir);
+        assert_eq!(changes(dir), Some(9));
+        // A power cut can leave the file empty.
+        std::fs::write(dir.join(CHANGES), "").unwrap();
+        settled(dir);
+        assert_eq!(changes(dir), Some(0), "a file with no number starts over");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(CHANGES))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o644);
+        }
     }
 
     #[test]
