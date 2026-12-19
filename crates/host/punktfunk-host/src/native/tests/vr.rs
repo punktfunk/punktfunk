@@ -773,16 +773,17 @@ fn the_owners_headset_in_use_refuses_vr() {
 }
 
 /// In a child: a VR ask on `port` whose SteamVR start, under `setup`, brings up no driver that
-/// draws. The session is answered, then ends within the start's wait with the words `id`. A
-/// SteamVR the host started is stopped after.
+/// draws. The session is answered, then ends with the words `id` within the start's wait,
+/// counted from the launch as the host counts it. A SteamVR the host started is stopped after.
 fn a_start_fails(port: u16, setup: SteamvrSetup, id: &str) {
     let fake = fake_steamvr(setup);
     let host = host(port, 1);
-    let asked = std::time::Instant::now();
     let client = dial(port, Some(headset()));
     assert!(client.vr().is_some());
+    assert!(wait_for(|| seen(&fake).0 == 1), "steamvr was not started");
+    let launched = Instant::now();
     assert_eq!(ended_with(&client), id);
-    assert!(asked.elapsed() < START_WITHIN + MARGIN);
+    assert!(launched.elapsed() < START_WITHIN + MARGIN);
     drop(client);
     host.join().unwrap().unwrap();
     assert!(wait_for(|| !fake.running()), "steamvr still runs");
