@@ -356,8 +356,10 @@ fn display_of(s: &SessionStart) -> PfDisplay {
 
 /// The headset's chaperone, in the shape OpenVR's driver docs give it: one universe whose
 /// standing and seated origins are the raw origin, so a pose reaches an app as the driver
-/// reports it. OpenVR has a calibration error for missing collision bounds
-/// (`ChaperoneCalibrationState_Error_CollisionBoundsInvalid`), so the universe has walls.
+/// reports it. The docs name the first key `json_id`, but SteamVR reads `jsonid`, as in its
+/// other JSON files, and refuses a chaperone without it. OpenVR has a calibration error for
+/// missing collision bounds (`ChaperoneCalibrationState_Error_CollisionBoundsInvalid`), so
+/// the universe has walls.
 /// The host does not know the player's room, so the walls stand out of anyone's reach.
 /// It never changes, so its time is fixed.
 fn chaperone() -> String {
@@ -371,7 +373,7 @@ fn chaperone() -> String {
         .collect();
     let origin = r#"{"translation":[0,0,0],"yaw":0}"#;
     format!(
-        r#"{{"json_id":"chaperone_info","version":5,"time":"2026-12-18T00:00:00","universes":[{{"collision_bounds":[{}],"play_area":[{PLAY_AREA_M},{PLAY_AREA_M}],"seated":{origin},"standing":{origin},"universeID":{UNIVERSE_ID}}}]}}"#,
+        r#"{{"jsonid":"chaperone_info","version":5,"time":"2026-12-18T00:00:00","universes":[{{"collision_bounds":[{}],"play_area":[{PLAY_AREA_M},{PLAY_AREA_M}],"seated":{origin},"standing":{origin},"universeID":{UNIVERSE_ID}}}]}}"#,
         walls.join(",")
     )
 }
@@ -423,7 +425,7 @@ mod tests {
     #[test]
     fn the_chaperone_is_the_headsets_universe_at_the_raw_origin() {
         let json: serde_json::Value = serde_json::from_str(&chaperone()).expect("valid JSON");
-        assert_eq!(json["json_id"], "chaperone_info");
+        assert_eq!(json["jsonid"], "chaperone_info");
         assert_eq!(json["version"], 5);
         let universes = json["universes"].as_array().expect("universes");
         assert_eq!(universes.len(), 1);
