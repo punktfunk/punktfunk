@@ -128,13 +128,14 @@ the folders it declared and the ones you allowed, and it can change only its own
 A plugin is still code on your host: install only plugins you trust. On a Mac, don't count on a
 service that listens only on `localhost` to keep a plugin out ([Security](/docs/security#plugins-run-code-on-your-host)).
 
-On Linux the runner also compiles each plugin ahead of time, in a sandbox of its own: a compiled
-plugin needs less memory. A newly installed or updated plugin compiles when the runner starts,
-just before its own first start, and only if nobody is streaming. When that takes too long or
-doesn't work, the plugin starts as before and compiles at the next runner start. A plugin whose
-code Bun can't compile faithfully runs as before. A compiled plugin that doesn't start runs as
-before. `Environment=PUNKTFUNK_PLUGIN_COMPILE=off` in
-`systemctl --user edit punktfunk-scripting` turns compiling off.
+On Linux and macOS the runner also compiles each plugin ahead of time, in a sandbox of its own: a
+compiled plugin needs less memory. A newly installed or updated plugin compiles when the runner
+starts, just before its own first start, and only if nobody is streaming. When that takes too
+long or doesn't work, the plugin starts as before and compiles at the next runner start. A plugin
+whose code Bun can't compile faithfully runs as before. A compiled plugin that doesn't start runs
+as before. To turn compiling off on Linux, add `Environment=PUNKTFUNK_PLUGIN_COMPILE=off` in
+`systemctl --user edit punktfunk-scripting`. On a Mac, add `PUNKTFUNK_PLUGIN_COMPILE=off` to
+`host.env` and restart the host.
 
 Scripts you put in `scripts` in the config directory (`~/.config/punktfunk` on Linux and macOS,
 `%ProgramData%\punktfunk` on Windows) are your own code. They run in the runner itself, not in a

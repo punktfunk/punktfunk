@@ -1,10 +1,10 @@
 // Plugins compiled ahead of time. Bun compiles one plugin together with the runner bundle into a
 // program file, which the same Bun runs with `--aot-program-file`. At runner start, a plugin with
-// no current file compiles in a sandbox of its own before its first start. Linux only, with the
-// sandbox on; `PUNKTFUNK_PLUGIN_COMPILE=off` turns it off. Pin: compile.test.ts.
+// no current file compiles in a sandbox of its own before its first start. Linux and macOS, with
+// the sandbox on; `PUNKTFUNK_PLUGIN_COMPILE=off` turns it off. Pin: compile.test.ts.
 import { Effect, Schedule } from "effect";
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -15,10 +15,18 @@ import { httpRequest } from "./http.js";
 import { lockedEntry, lockedPackages } from "./plugins.js";
 import type { Unit } from "./runner.js";
 import type { LogSink } from "./runner-log.js";
-import { compileArgv, homeLink, netlinkFilter, onPath } from "./sandbox.js";
+import {
+	compileArgv,
+	homeLink,
+	netlinkFilter,
+	onPath,
+	SANDBOX_EXEC,
+	sandboxEnv,
+	seatbeltCompileProfile,
+} from "./sandbox.js";
 
 /** The platforms a plugin runs compiled on. Another platform joins here. */
-export const COMPILE_PLATFORMS: readonly string[] = ["linux"];
+export const COMPILE_PLATFORMS: readonly string[] = ["linux", "darwin"];
 
 /** Whether this runner compiles plugins: the sandbox on, a listed platform, the switch not off. */
 export const compiles = (
@@ -197,7 +205,7 @@ export const compileUnit = async (entry: string, out: string, runner: string): P
 
 /**
  * Each `.compiled` entry that goes at runner start: a program file or marker not in `keep`, a work
- * folder.
+ * folder or a program file half installed (`.work-<random>.aot`).
  */
 export const staleEntries = (names: readonly string[], keep: ReadonlySet<string>): string[] =>
 	names.filter((n) => n.startsWith(".work-") || (/\.(aot|skip)$/.test(n) && !keep.has(n)));
@@ -253,16 +261,10 @@ export const removeStale = (dir: string, keep: ReadonlySet<string>, log: LogSink
 export const MAX_PROGRAM_BYTES = 512 * 2 ** 20;
 
 /**
- * Why the compile's output at `file` is not taken, or `undefined`: it must be a regular file
- * with one link, not empty and not oversized. Read with `lstat`, so a link is refused.
+ * Why the compile's output, with stats `st` of its open handle, is not taken, or `undefined`: it
+ * must be a regular file with one link, not empty and not oversized.
  */
-export const programFault = (file: string): string | undefined => {
-	let st: fs.Stats;
-	try {
-		st = fs.lstatSync(file);
-	} catch {
-		return "it wrote no program";
-	}
+export const programFault = (st: fs.Stats): string | undefined => {
 	if (!st.isFile() || st.nlink !== 1) return "its output is not a plain file";
 	if (st.size === 0) return "its output is empty";
 	if (st.size > MAX_PROGRAM_BYTES) return `its output is ${Math.round(st.size / 2 ** 20)} MB`;
@@ -282,17 +284,42 @@ export const fallsBack = (code: number | null, ranMs: number): boolean =>
 export const refusedProgram = (stderr: string): boolean =>
 	/compiled by another build|is not a program file/.test(stderr);
 
+/**
+ * Whether Bun's last words say it can't map any program as executable memory: a hardened Bun
+ * without `com.apple.security.cs.disable-library-validation`. Compiling again never helps.
+ */
+export const unmappable = (stderr: string): boolean =>
+	/could not be mapped as executable memory/.test(stderr);
+
 /** Whether `GET /status` says a client streams. */
 export const isStreaming = (status: unknown): boolean => {
 	const s = (status ?? {}) as { active_sessions?: unknown; video_streaming?: unknown };
 	return (typeof s.active_sessions === "number" && s.active_sessions > 0) || s.video_streaming === true;
 };
 
-/** The box's available memory in bytes, from procfs; 0 when unreadable. */
+/**
+ * The box's available memory in bytes; 0 when unreadable. Linux: procfs's `MemAvailable`. macOS:
+ * the share of `hw.memsize` that `memory_pressure` calls free (`kern.memorystatus_level`, the
+ * pages neither wired nor compressed), and 0 while the OS reports memory pressure.
+ */
 export const availableMemory = (
-	read: () => string = () => fs.readFileSync("/proc/meminfo", "utf8"),
+	platform: string = process.platform,
+	read: () => string = platform === "darwin"
+		? () =>
+				execFileSync(
+					"/usr/sbin/sysctl",
+					["-n", "kern.memorystatus_vm_pressure_level", "kern.memorystatus_level", "hw.memsize"],
+					{ encoding: "utf8" },
+				)
+		: () => fs.readFileSync("/proc/meminfo", "utf8"),
 ): number => {
 	try {
+		if (platform === "darwin") {
+			const [pressure, percent, total] = read().trim().split("\n").map(Number);
+			// 1 is kVMPressureNormal; 2 and 4 are warning and critical.
+			if (pressure !== 1 || !(percent >= 0 && percent <= 100) || !(total > 0)) return 0;
+			return Math.floor((total * percent) / 100);
+		}
 		const kb = /^MemAvailable:\s+(\d+) kB/m.exec(read())?.[1];
 		return kb ? Number(kb) * 1024 : 0;
 	} catch {
@@ -337,6 +364,13 @@ export const MIN_AVAILABLE_BYTES = 2 ** 30;
 /** How long units wait for their turn to compile, counted from the first compile's start. */
 export const COMPILE_BUDGET_MS = 20_000;
 
+/** One start of a plugin from its program file ({@link CompiledPlugins.launch}). */
+export interface CompiledStart {
+	file: string;
+	stop(): void;
+	fallsBack(code: number | null, stderr: string): boolean;
+}
+
 /**
  * One runner run's compiled plugins: the plugins folder's `.compiled`, and the units this run no
  * longer starts compiled. The host's install job writes the plugins folder and its `.changes`;
@@ -371,6 +405,39 @@ export class CompiledPlugins {
 		if (this.refused.has(unit.name)) return undefined;
 		const file = this.target(unit);
 		return file && isFile(file) ? file : undefined;
+	}
+
+	/**
+	 * Whether a start of `unit` from its program `file`, which exited with `code` after `ranMs`
+	 * and last wrote `stderr`, runs it as before at once ({@link fallsBack}). The file is not used
+	 * again in this run. It goes when Bun refuses it ({@link refusedProgram}). When this Bun can't
+	 * map a program ({@link unmappable}), it goes and a marker keeps the plugin from compiling again.
+	 */
+	fallBack(unit: Unit, file: string, code: number | null, ranMs: number, stderr: string): boolean {
+		if (!fallsBack(code, ranMs)) return false;
+		const cannotMap = unmappable(stderr);
+		if (cannotMap) this.markUncompilable(file, "this Bun can't map a program as executable memory");
+		this.refuse(unit, cannotMap || refusedProgram(stderr) ? file : undefined);
+		return true;
+	}
+
+	/**
+	 * One start of `unit` from its current program, or `undefined` when it starts as before. After
+	 * `stop`, the runner's own stop of it, `fallsBack` is always `false`; before, it is
+	 * {@link CompiledPlugins.fallBack} with the time since this call.
+	 */
+	launch(unit: Unit): CompiledStart | undefined {
+		const file = this.fileFor(unit);
+		if (!file) return undefined;
+		const started = Date.now();
+		let stopping = false;
+		return {
+			file,
+			stop: () => {
+				stopping = true;
+			},
+			fallsBack: (code, stderr) => !stopping && this.fallBack(unit, file, code, Date.now() - started, stderr),
+		};
 	}
 
 	/** Run `unit` as before for the rest of this run, and delete `remove` when given. */
@@ -451,10 +518,52 @@ export const staleCompile = (
 };
 
 /**
- * Compile `unit` into `target` in a sandbox ({@link compileArgv}) at the lowest CPU priority:
- * `undefined` once the file is in place, else why not. The work folder is the sandbox's only
- * writable path. Its output is checked outside it before the rename ({@link staleCompile},
- * {@link installProgram}), and the folder is deleted either way.
+ * Start `command` in this platform's compile sandbox at the lowest CPU priority, `work` its only
+ * writable path and its working folder; or say why none starts. Its stderr is a pipe.
+ */
+type SpawnCompile = (compiled: CompiledPlugins, work: string, command: string[]) => ChildProcess | string;
+
+/** Linux: `bwrap` ({@link compileArgv}) with the syscall filter on fd 3. */
+const spawnBwrap: SpawnCompile = (compiled, work, command) => {
+	const filter = netlinkFilter();
+	if (!filter) return `no sandbox syscall filter for ${process.arch}`;
+	const argv = compileArgv({ pluginsDir: compiled.pluginsDir, bun: process.execPath, runner: compiled.runner, work, homeLink: homeLink() });
+	const bwrap = ["bwrap", ...argv, ...command];
+	// `nice` lowers bwrap before it runs, so every process in the sandbox inherits the priority.
+	const nice = onPath("nice");
+	const child = spawn(nice ?? "bwrap", nice ? ["-n", "19", ...bwrap] : bwrap.slice(1), {
+		env: { PATH: process.env.PATH ?? "" },
+		stdio: ["ignore", "ignore", "pipe", "pipe"],
+	});
+	try {
+		// Without `nice`, a process bwrap forked before this call keeps the normal priority.
+		if (!nice && child.pid) os.setPriority(child.pid, 19);
+	} catch {
+		// It compiles at normal priority.
+	}
+	// A bwrap that dies before reading surfaces through `exit`, not an EPIPE here.
+	(child.stdio[3] as Writable).on("error", () => {}).end(filter);
+	return child;
+};
+
+/**
+ * macOS: `sandbox-exec` with {@link seatbeltCompileProfile}, in the runner's process group. Both
+ * `nice` and `sandbox-exec` exec, so Bun's parent is the runner, whose death it watches for
+ * (`--compile-unit` in runner-cli.ts).
+ */
+const spawnSeatbelt: SpawnCompile = (compiled, work, command) => {
+	const profile = seatbeltCompileProfile({ pluginsDir: compiled.pluginsDir, bun: process.execPath, runner: compiled.runner, work });
+	return spawn("/usr/bin/nice", ["-n", "19", SANDBOX_EXEC, "-p", profile, ...command], {
+		cwd: work,
+		env: { PATH: sandboxEnv(work).PATH, HOME: work },
+		stdio: ["ignore", "ignore", "pipe"],
+	});
+};
+
+/**
+ * Compile `unit` into `target` in this platform's sandbox ({@link SpawnCompile}): `undefined` once
+ * the file is in place, else why not. Its output is checked outside the sandbox before the rename
+ * ({@link staleCompile}, {@link installProgram}), and the work folder is deleted either way.
  */
 const compileOne = (
 	compiled: CompiledPlugins,
@@ -462,11 +571,6 @@ const compileOne = (
 	target: string,
 ): Effect.Effect<string | undefined> =>
 	Effect.callback<string | undefined>((resume) => {
-		const filter = netlinkFilter();
-		if (!filter) {
-			resume(Effect.succeed(`no sandbox syscall filter for ${process.arch}`));
-			return;
-		}
 		const count = changeCount(compiled.pluginsDir);
 		if (!idle(count)) {
 			resume(Effect.succeed("the plugins folder is changing"));
@@ -482,26 +586,23 @@ const compileOne = (
 			return;
 		}
 		const out = path.join(work, "unit.aot");
-		const bun = process.execPath;
-		const argv = compileArgv({ pluginsDir: compiled.pluginsDir, bun, runner: compiled.runner, work, homeLink: homeLink() });
-		const bwrap = ["bwrap", ...argv, bun, compiled.runner, "--compile-unit", path.join(work, "entry.js"), "--out", out];
-		// `nice` lowers bwrap before it runs, so every process in the sandbox inherits the priority.
-		const nice = onPath("nice");
-		const child = spawn(nice ?? "bwrap", nice ? ["-n", "19", ...bwrap] : bwrap.slice(1), {
-			env: { PATH: process.env.PATH ?? "" },
-			stdio: ["ignore", "ignore", "pipe", "pipe"],
-		});
+		const spawnCompile = process.platform === "darwin" ? spawnSeatbelt : spawnBwrap;
+		let started: ChildProcess | string;
 		try {
-			// Without `nice`, a process bwrap forked before this call keeps the normal priority.
-			if (!nice && child.pid) os.setPriority(child.pid, 19);
-		} catch {
-			// It compiles at normal priority.
+			started = spawnCompile(compiled, work, [process.execPath, compiled.runner, "--compile-unit", path.join(work, "entry.js"), "--out", out]);
+		} catch (e) {
+			started = String(e);
 		}
+		if (typeof started === "string") {
+			removeWork(work);
+			resume(Effect.succeed(started));
+			return;
+		}
+		const child = started;
 		let tail = "";
 		child.stderr?.on("data", (chunk: Buffer) => {
 			tail = (tail + chunk.toString()).slice(-2000);
 		});
-		(child.stdio[3] as Writable).on("error", () => {}).end(filter);
 		let late = false;
 		const timer = setTimeout(() => {
 			late = true;
@@ -529,24 +630,86 @@ const compileOne = (
 	});
 
 /**
- * Move a checked compile output into place as `0644`, whatever mode the compile sandbox left on
- * it, a setuid bit included.
+ * The compile's output `out`, opened for reading without following a link, or why it is not
+ * taken ({@link programFault}). Non-blocking, so a FIFO there never stalls the runner.
+ */
+export const openProgram = (out: string): number | string => {
+	let fd: number;
+	try {
+		fd = fs.openSync(out, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") return "it wrote no program";
+		return code === "ELOOP" ? "its output is not a plain file" : `open its output: ${code ?? e}`;
+	}
+	try {
+		const fault = programFault(fs.fstatSync(fd));
+		if (!fault) return fd;
+		fs.closeSync(fd);
+		return fault;
+	} catch (e) {
+		fs.closeSync(fd);
+		return `read its output: ${e}`;
+	}
+};
+
+/**
+ * Copy the open program `fd` into a new `0644` file beside `target`, then rename it to `target`:
+ * `undefined` once it is in place, else why not. At most `max` bytes are copied. The new file
+ * shares no inode with what the compile sandbox wrote, so nothing there reaches it.
+ */
+export const copyProgram = (fd: number, target: string, max = MAX_PROGRAM_BYTES): string | undefined => {
+	const temp = path.join(path.dirname(target), `.work-${randomBytes(6).toString("hex")}.aot`);
+	let into: number | undefined;
+	let fault: string | undefined;
+	try {
+		into = fs.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o644);
+		// The umask may narrow the mode it was created with.
+		fs.fchmodSync(into, 0o644);
+		const buf = Buffer.allocUnsafe(2 ** 20);
+		let total = 0;
+		for (let n = fs.readSync(fd, buf, 0, buf.length, 0); n > 0; n = fs.readSync(fd, buf, 0, buf.length, total)) {
+			total += n;
+			if (total > max) {
+				fault = `its output is over ${max} bytes`;
+				break;
+			}
+			for (let off = 0; off < n; ) off += fs.writeSync(into, buf, off, n - off);
+		}
+		if (!fault && total === 0) fault = "its output is empty";
+		fs.closeSync(into);
+		into = undefined;
+		if (!fault) fs.renameSync(temp, target);
+	} catch (e) {
+		fault = `install ${target}: ${e}`;
+	}
+	try {
+		if (into !== undefined) fs.closeSync(into);
+		if (fault) fs.rmSync(temp, { force: true });
+	} catch {
+		// A half-installed file goes at the next runner start (staleEntries).
+	}
+	return fault;
+};
+
+/**
+ * Install a finished compile's output `out` as `target`: open it ({@link openProgram}) and copy
+ * what was opened ({@link copyProgram}). Nothing here follows, changes or renames `out` by path:
+ * the compile sandbox could swap a link in for it.
  */
 export const installProgram = (
 	out: string,
 	target: string,
 	compiled: CompiledPlugins,
 ): string | undefined => {
-	const fault = programFault(out);
-	if (fault) return fault;
-	// The key names the bundle that runs; one replaced on disk since would compile other code.
-	if (hashFile(compiled.runner) !== compiled.runnerHash) return "the runner bundle changed on disk";
+	const fd = openProgram(out);
+	if (typeof fd === "string") return fd;
 	try {
-		fs.chmodSync(out, 0o644);
-		fs.renameSync(out, target);
-		return undefined;
-	} catch (e) {
-		return `install ${target}: ${e}`;
+		// The key names the bundle that runs; one replaced on disk since would compile other code.
+		if (hashFile(compiled.runner) !== compiled.runnerHash) return "the runner bundle changed on disk";
+		return copyProgram(fd, target);
+	} finally {
+		fs.closeSync(fd);
 	}
 };
 

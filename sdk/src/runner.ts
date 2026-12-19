@@ -31,7 +31,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { PunktfunkHost } from "./client.js";
-import { CompiledPlugins, compileFirst, compiles, removeStale } from "./compile.js";
+import { COMPILE_PLATFORMS, CompiledPlugins, compileFirst, compiles, removeStale } from "./compile.js";
 import { discoverUnits } from "./discover.js";
 import { layer as hostLayer } from "./effect.js";
 import { type ConnectOptions, configDir } from "./config.js";
@@ -513,8 +513,9 @@ export const runnerExitStatus = (exit: Exit.Exit<void, SandboxRefused>): number 
  * at once and runs their finalizers: one after another, each sandbox's stop grace would add up.
  * On a Mac it first ends every process an earlier runner's sandboxes left running (`reapAll`).
  * On Linux, before the first plugin starts, it asks how a folder inside a write grant or `/tmp`
- * binds ({@link probeBindFd}) and deletes stale compiled plugins. A plugin that compiles but has
- * no current file starts once its compile ends ({@link compileFirst}); every other unit at once.
+ * binds ({@link probeBindFd}). On Linux and macOS it then deletes stale compiled plugins. A plugin
+ * that compiles but has no current file starts once its compile ends ({@link compileFirst});
+ * every other unit at once.
  *
  * Fails with `SandboxRefused` before anything starts when a plugin is installed and this box
  * builds no sandbox. With no plugin installed there is nothing to refuse, and scripts run.
@@ -572,7 +573,7 @@ export const runner = (
 					: undefined);
 			if (compiled) compiled.clean(units, log);
 			// Compiling off: no compiled file is used, so every one goes.
-			else if (process.platform === "linux" && !options.sandboxProbe)
+			else if (COMPILE_PLATFORMS.includes(process.platform) && !options.sandboxProbe)
 				removeStale(path.join(pluginsDir, ".compiled"), new Set(), log);
 			const supervised = {
 				...options,
