@@ -3402,6 +3402,22 @@ pub(super) fn fail_at_launch(
     }
 }
 
+/// The device whose sessions wait before their bring-up while it is set.
+static HELD_BEFORE_BRING_UP: std::sync::Mutex<Option<[u8; 32]>> = std::sync::Mutex::new(None);
+
+/// The armed device's stream thread waits here, before its bring-up reads the session's stop,
+/// until the test clears the device. Keyed by fingerprint, so no other test's session waits.
+pub(super) fn held_before_bring_up(conn: &link::SessionLink) {
+    let held = || {
+        *HELD_BEFORE_BRING_UP
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    };
+    while conn.peer_fingerprint().is_some_and(|fp| held() == Some(fp)) {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// A session that fails once its input thread and watchers run is torn down like any other:
 /// ended as the host's error, its threads joined, and the client hears a typed setup failure
 /// and the message that says why.

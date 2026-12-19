@@ -907,12 +907,16 @@ impl StreamState {
             .map(drop)
     }
 
-    /// Capture failed. A VR session waits for a new source ([`Self::on_vr_lost`]). On Linux a
-    /// dedicated game session whose game exited emits `game.exited` and ends cleanly
-    /// (`Ok(false)`); otherwise [`rebuild_after_capture_loss`], re-detecting the live compositor
-    /// each attempt. `Err` = the rebuild budget or the rebuild count is exhausted.
+    /// Capture failed. A VR session ends cleanly (`Ok(false)`) once stopped: an eviction raises
+    /// the stop before it ends the source. Else it waits for a new source
+    /// ([`Self::on_vr_lost`]). On Linux a dedicated game session whose game exited emits
+    /// `game.exited` and ends cleanly; otherwise [`rebuild_after_capture_loss`], re-detecting the
+    /// live compositor each attempt. `Err` = the rebuild budget or the rebuild count is exhausted.
     pub(super) fn on_capture_lost(&mut self, e: anyhow::Error) -> Result<bool> {
         if self.vr.is_some() {
+            if self.facts.life.stopping() {
+                return Ok(false);
+            }
             return self.on_vr_lost(e).map(|()| true);
         }
         if self.end_on_game_exit() {
