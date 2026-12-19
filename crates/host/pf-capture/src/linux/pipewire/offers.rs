@@ -40,6 +40,8 @@ pub(super) struct ProducerProbe {
     /// Its `EnumFormat` states `maxFramerate` in millihertz: KWin 6.8+, which paces the
     /// cast at the ceiling that fixates. Older KWin offers whole hertz and throttles.
     pub(super) framerate_mhz: bool,
+    /// The daemon listed every object it shows us and the node was not among them.
+    pub(super) gone: bool,
 }
 
 pub(super) fn probe_producer(
@@ -54,6 +56,7 @@ pub(super) fn probe_producer(
     };
     let found: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
     let mhz: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
+    let listed = Rc::new(Cell::new(false));
     // The bound proxy and its listener must outlive the round trips that deliver `info`.
     let bound: Rc<RefCell<Option<(pw::node::Node, pw::node::NodeListener)>>> = Rc::default();
     let _reg = registry
@@ -61,10 +64,12 @@ pub(super) fn probe_producer(
         .global({
             let (registry, found, mhz, bound) =
                 (registry.clone(), found.clone(), mhz.clone(), bound.clone());
+            let listed = listed.clone();
             move |g| {
                 if g.id != node_id || g.type_ != pw::types::ObjectType::Node {
                     return;
                 }
+                listed.set(true);
                 let Ok(node) = registry.bind::<pw::node::Node, _>(g) else {
                     found.set(Some(false));
                     return;
@@ -144,6 +149,7 @@ pub(super) fn probe_producer(
     ProducerProbe {
         supports_request: supports.unwrap_or(false),
         framerate_mhz: framerate_mhz.unwrap_or(false),
+        gone: !listed.get() && !timed_out.get(),
     }
 }
 
@@ -371,6 +377,35 @@ fn dmabuf_modifiers_for_producer(egl: &[u64], advertise: bool, linear_only: bool
 mod tests {
     use super::{dmabuf_modifiers_for_producer, encoder_modifiers_for, offer_pacing, Pacing};
     use crate::ZeroCopyPolicy;
+
+    /// Every daemon runs a dummy driver node, so one live id is always there to compare with.
+    #[test]
+    #[ignore = "needs a PipeWire daemon"]
+    fn a_node_the_daemon_does_not_list_is_gone() {
+        use pipewire as pw;
+        use std::{cell::Cell, rc::Rc};
+        crate::pwinit::ensure_init();
+        let mainloop = pw::main_loop::MainLoopRc::new(None).unwrap();
+        let context = pw::context::ContextRc::new(&mainloop, None).unwrap();
+        let core = context.connect_rc(None).unwrap();
+        let registry = core.get_registry_rc().unwrap();
+        let live = Rc::new(Cell::new(None));
+        let _listener = registry
+            .add_listener_local()
+            .global({
+                let live = live.clone();
+                move |g| {
+                    if g.type_ == pw::types::ObjectType::Node {
+                        live.set(Some(g.id));
+                    }
+                }
+            })
+            .register();
+        // The probe's own round trips also deliver this listener's globals.
+        assert!(super::probe_producer(&core, &mainloop, 0xfff_fff0).gone);
+        let live = live.get().expect("the daemon lists a node");
+        assert!(!super::probe_producer(&core, &mainloop, live).gone);
+    }
 
     /// gamescope and KWin 6.8 are capped at the wire rate, older KWin never; a missing
     /// rate caps nothing.

@@ -22,7 +22,7 @@ use crate::linux::pw_pods::{
 };
 use crate::linux::sync_timeline::{StreamBuffers, SyncDevice};
 use crate::linux::{CursorSlot, Fixated, ImporterCell, StreamShared, StreamStatus};
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use pf_zerocopy::Ladder;
 use pipewire as pw;
 use pw::{properties::properties, spa};
@@ -122,6 +122,8 @@ pub(super) fn pipewire_thread(
         })
     };
     let context = pw::context::ContextRc::new(&mainloop, None).context("pw Context")?;
+    // A portal's remote may hide nodes from us; the session's own daemon lists every one.
+    let sees_all_nodes = fd.is_none();
     let core = connect_core(&context, fd)?;
     // Lazy driver (PipeWire ≥ 1.2.7 "headless server" scheduling): the producer paints only
     // in a graph cycle this stream starts, so the encode loop owns the tick and no second
@@ -132,6 +134,13 @@ pub(super) fn pipewire_thread(
     if quit_seen.get() {
         return Ok(());
     }
+    // A gamescope whose game quit at once takes its node along. An ended thread blames no
+    // offer; a stream connected to nothing would time out and cost HDR or zero-copy.
+    ensure!(
+        !(sees_all_nodes && probe.gone),
+        "capture node {} is gone from PipeWire: its compositor ended",
+        cfg.node_id
+    );
 
     let mut importer = open_importer(&cfg.plan, cfg.opts.full_range);
     let ladder = ends.shared.health.ladder();
@@ -250,6 +259,9 @@ fn capture_stream(core: &pw::core::Core, lazy: bool) -> Result<pw::stream::Strea
         // a fresh Video/Source wedges that node and head-blocks the daemon work queue,
         // stalling all new link negotiation system-wide.
         "node.dont-reconnect"     => "true",
+        // The node can also go between the probe and the link. WirePlumber 0.5 would then link
+        // any other Video/Source: the box's own Game Mode, or a webcam. This makes it an error.
+        "node.dont-fallback"      => "true",
     };
     if lazy {
         // "2" outranks the producer's supports-request, so PipeWire picks this node as the
@@ -1590,6 +1602,7 @@ mod tests {
         let probe = ProducerProbe {
             supports_request: producer == Mutter,
             framerate_mhz: kwin,
+            gone: false,
         };
         let importer = plan.build_importer;
         let lists = DeviceModifiers {
