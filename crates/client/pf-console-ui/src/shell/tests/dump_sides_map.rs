@@ -28,6 +28,8 @@ pub(super) const RUN: [usize; 9] = [0, 1, 2, 3, 4, 6, 8, 12, 24];
 /// landed by the 24th, its shadow is gone by the 36th.
 pub(super) const CONSOLE_SETTLE: usize = 30;
 pub(super) const SETTLE: usize = 36;
+/// One frame of the dumps' clock, s.
+pub(super) const STEP: f64 = 1.0 / 60.0;
 
 /// The dump's folder, size and fonts, and the guard around each scene.
 pub(super) struct Rig {
@@ -702,7 +704,8 @@ fn compacts(rig: &Rig) {
                 let mut surface = rig.d.surface();
                 for _ in 0..SETTLE {
                     frames(rig, &mut s, &mut surface, (&pads, false), 1);
-                    s.draw_map(surface.canvas(), &mut map, width, height, &rig.fonts, &pads);
+                    let canvas = surface.canvas();
+                    s.draw_map(canvas, &mut map, width, height, &rig.fonts, &pads, STEP);
                 }
                 rig.d.save(&mut surface, &name);
             });

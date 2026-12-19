@@ -128,7 +128,10 @@ impl Shell {
         }
     }
 
-    /// The compact map over the whole `w` × `h` window, at the console's scale for its height.
+    /// The compact map over the whole `w` × `h` window, at the console's scale for its height,
+    /// `dt` seconds after it last drew. It stands over the band each console keeps for its hint
+    /// bar, so no bar shows cut beside it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_map(
         &mut self,
         canvas: &Canvas,
@@ -137,12 +140,10 @@ impl Shell {
         h: u32,
         fonts: &Fonts,
         pads: &[PadInfo],
+        dt: f64,
     ) {
         let k = sized(scale_for(f64::from(h)), f64::from(h), self.ui_size());
-        let area = Rect::from_wh(w as f32, h as f32);
-        let dt = self
-            .last_frame
-            .map_or(0.0, |t| t.elapsed().as_secs_f64().min(0.1));
+        let area = Rect::from_wh(w as f32, (f64::from(h) - BOTTOM_BAND * k) as f32);
         map.draw(canvas, &self.ui, fonts, area, 0.0, pads, k, dt);
     }
 

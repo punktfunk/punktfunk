@@ -8,7 +8,7 @@
 //! real video, its Vulkan blend, and the exit banner.
 
 use super::dump_sides_map::{
-    console, picture, plays, plays_in, ring_open, world, Rig, World, CONSOLE_SETTLE, SETTLE,
+    console, picture, plays, plays_in, ring_open, world, Rig, World, CONSOLE_SETTLE, SETTLE, STEP,
 };
 use crate::shell::{Shell, Tab};
 use crate::stream_chrome::{draw_hud, Hud};
@@ -184,7 +184,7 @@ impl<'a> Win<'a> {
             }
         }
         if let Some(map) = &mut self.compact {
-            self.shells[0].draw_map(canvas, map, w, h, fonts, &self.pads);
+            self.shells[0].draw_map(canvas, map, w, h, fonts, &self.pads, STEP);
         }
     }
 
