@@ -352,6 +352,7 @@
 	"console_change_order_prompt": "Pulsa cualquier botón de tu mando",
 	"console_change_order_all_in": "Todos tienen un número",
 	"console_change_order_keep": "Mantener el orden anterior",
+	"console_change_order_press": "Pulsa cualquier botón",
 	"console_pad_this_controller": "Este mando",
 	"console_pad_row_turn_off": "Apagar",
 	"console_pad_turn_off_detail": "Desconecta este mando. Pulsa un botón en él para volver a conectarlo.",

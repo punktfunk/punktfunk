@@ -5,45 +5,46 @@
 //!
 //! The shell starts Change order while this screen is on top, and keeps the old order when the
 //! screen leaves any way but Done. Every other console side opens this screen while the ask
-//! runs, and its Done and Back act on everyone. Two buttons under the row, Done and Keep the
-//! old order, show a pad and a remote how to leave: their legend has no OK or Back. A stream
-//! that starts ends Change order in the worker, and the screen closes
-//! ([`ChangeOrderScreen::ended`]).
+//! runs, and its Done and Back act on everyone. Done and Keep the old order are the legend's OK
+//! and Back, and a pointer presses them there. A stream that starts ends Change order in the
+//! worker, and the screen closes ([`ChangeOrderScreen::ended`]).
 
-use crate::el::{El, Id, Tree};
 use crate::glyphs::{Hint, HintKey};
-use crate::model::ConsoleCmd;
-use crate::pointer::{Pointer, PointerKind};
+use crate::model::{ConsoleCmd, PadTestState};
+use crate::pointer::Pointer;
 use crate::screens::players::PadAction;
 use crate::screens::{Ctx, Outbox, ScreenView};
-use crate::theme::{space, Fonts, Tone, Type};
-use crate::widgets::notice::{self, Lead, Notice, Stand};
-use crate::widgets::{button, button_w, open_tag, tag, Tag, BUTTON_H, TAG_ON_CARD};
-use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
+use crate::theme::{card, corner, fill, space, CardState, Fonts, Frame, PanelStroke, Tone, Type};
+use crate::widgets::pad::{art_for, draw_pad, Drawing};
+use crate::widgets::{tag, Tag, TAG_ON_CARD};
+use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
 use skia_safe::{Canvas, Rect};
 
-/// The widest a player's place in the row runs, dp: its tag over its controller's name.
-const SLOT_W: f64 = 150.0;
+/// A player's place: its side at most, design units.
+const SLOT: f64 = 170.0;
+/// The shade the takeover lies on.
+const SCRIM: f32 = 0.55;
+/// The least height worth drawing a controller at in its place, and the least place that
+/// holds words under its tag, design units.
+const ART_MIN: f64 = 24.0;
+const WORDS_MIN: f64 = 110.0;
 
 pub(crate) struct ChangeOrderScreen {
     /// The worker published a wait: its end without Done closes the screen.
     seen: bool,
-    /// Focus is on Keep the old order, else on Done.
-    keep: bool,
-    tree: Tree,
+    /// The drawings of the controllers that pressed, parsed once each.
+    drawings: Vec<Drawing>,
 }
 
-/// Done's id in the tree, and Keep the old order's.
-fn button_id(keep: bool) -> Id {
-    Id::new("change_order_button", usize::from(keep))
-}
-
-/// The buttons' labels, Done first.
-fn labels() -> [&'static str; 2] {
-    [
-        pf_l10n::common::common_done(),
-        pf_l10n::console::console_change_order_keep(),
-    ]
+/// Where a place stands in the turn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Turn {
+    /// Its controller pressed and has the number.
+    Taken,
+    /// The number the worker waits on.
+    Waits,
+    /// A number still to come.
+    Later,
 }
 
 /// The number Change order waits on, as the pad list carries it.
@@ -51,38 +52,40 @@ fn waits_on(pads: &[PadInfo]) -> Option<u8> {
     pads.iter().find_map(|p| p.waits_on)
 }
 
-/// The controllers in use, in number order: `(number, name)`.
-fn players(pads: &[PadInfo]) -> Vec<(u8, &str)> {
-    let mut out: Vec<(u8, &str)> = (pads.iter())
-        .filter(|p| p.held.is_none())
-        .filter_map(|p| Some((p.number?, p.name.as_str())))
+/// The controllers in use, in number order.
+fn players(pads: &[PadInfo]) -> Vec<&PadInfo> {
+    let mut out: Vec<&PadInfo> = (pads.iter())
+        .filter(|p| p.held.is_none() && p.number.is_some())
         .collect();
-    out.sort_by_key(|p| p.0);
+    out.sort_by_key(|p| p.number);
     out
+}
+
+/// The side of a place and how many rows the places take: the largest side up to `most` at
+/// which `n` places fit `w` × `h`, `gap` apart. A tie keeps fewer rows.
+fn grid(n: usize, w: f64, h: f64, gap: f64, most: f64) -> (f64, usize) {
+    let fit = |rows: usize| {
+        let per = n.div_ceil(rows);
+        let by_w = (w - (per - 1) as f64 * gap) / per as f64;
+        let by_h = (h - (rows - 1) as f64 * gap) / rows as f64;
+        by_w.min(by_h).min(most)
+    };
+    (2..=n.max(1)).fold((fit(1), 1), |best, rows| {
+        let side = fit(rows);
+        if side > best.0 + 0.5 {
+            (side, rows)
+        } else {
+            best
+        }
+    })
 }
 
 impl ChangeOrderScreen {
     pub(crate) fn new() -> ChangeOrderScreen {
         ChangeOrderScreen {
             seen: false,
-            keep: false,
-            tree: Tree::new(),
+            drawings: Vec::new(),
         }
-    }
-
-    /// Where the last frame drew Keep the old order, or Done, px.
-    #[cfg(test)]
-    pub(crate) fn button(&self, keep: bool) -> Option<Rect> {
-        self.tree.rect(button_id(keep))
-    }
-
-    /// Done keeps the order as pressed; Keep the old order only leaves, and the shell keeps the
-    /// old one.
-    fn act(keep: bool, fx: &mut Outbox) {
-        if !keep {
-            fx.cmds.push(Self::command(PadAction::OrderDone));
-        }
-        fx.pop();
     }
 
     /// The shell's check each frame: true once the worker ended Change order without OK.
@@ -116,26 +119,120 @@ impl ChangeOrderScreen {
             )
         }
     }
+
+    /// One player's place in `r`: its tag at the top, and under it the controller and its name
+    /// once taken, the words to press while it waits, nothing while it is still to come. The
+    /// place that waits wears its player's colour; one still to come is dashed, its tag dim.
+    /// The words stand at the foot in `band`, which every place of the grid keeps alike; a
+    /// place with no band shows its tag alone, in its middle.
+    #[allow(clippy::too_many_arguments)]
+    fn slot(
+        &mut self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        r: Rect,
+        pad: (u8, &PadInfo),
+        turn: Turn,
+        band: Option<f64>,
+        k: f64,
+    ) {
+        let (number, pad) = pad;
+        let player = Tag::player(number);
+        let state = match turn {
+            Turn::Taken => CardState::Live,
+            Turn::Waits => CardState::Acting(player.colour),
+            Turn::Later => CardState::Offered,
+        };
+        let round = corner::CARD as f32;
+        let ui = &card(canvas, ui, r, round, PanelStroke::Edge, state, k as f32);
+        let side = f64::from(r.width());
+        let inset = inset(side, k);
+        let (cx, w) = (f64::from(r.center_x()), side - 2.0 * inset);
+        let t = TAG_ON_CARD * k;
+        let tag_top = match band {
+            Some(_) => f64::from(r.top) + inset,
+            None => f64::from(r.center_y()) - t / 2.0,
+        };
+        let square = Rect::from_xywh((cx - t / 2.0) as f32, tag_top as f32, t as f32, t as f32);
+        let dim;
+        let tag_ui = if turn == Turn::Later {
+            dim = ui.dim(CardState::Resting.share(false));
+            &dim
+        } else {
+            ui
+        };
+        tag(canvas, tag_ui, fonts, player, square);
+        let Some(band) = band.filter(|_| turn != Turn::Later) else {
+            return;
+        };
+        let said = match turn {
+            Turn::Waits => pf_l10n::console::console_change_order_press(),
+            _ => pad.name.as_str(),
+        };
+        let words = fonts.at(Type::STRONG, k);
+        let ink = ui.ink(Tone::FULL);
+        let bottom = f64::from(r.bottom) - inset;
+        let wrapped = words.leading_height(said, ink, w);
+        if wrapped <= band + 0.5 {
+            words.centered(canvas, said, ink, cx, bottom - wrapped, w);
+        } else {
+            let one = f64::from(words.measure(said)).min(w);
+            let base = bottom - band + words.size();
+            words.draw_clipped(canvas, said, cx - one / 2.0, base, ink, w);
+        }
+        if turn != Turn::Taken {
+            return;
+        }
+        let art = art_for(Some(pad.pref));
+        let below_tag = f64::from(square.bottom) + space::MARK_GAP * k;
+        let room = bottom - band - space::MARK_GAP * k - below_tag;
+        let fit = (w / f64::from(art.w)).min(room / f64::from(art.h));
+        if f64::from(art.h) * fit < ART_MIN * k {
+            return;
+        }
+        if !self.drawings.iter().any(|d| std::ptr::eq(d.art, art)) {
+            self.drawings.push(Drawing::new(art));
+        }
+        let Some(d) = self.drawings.iter().find(|d| std::ptr::eq(d.art, art)) else {
+            return;
+        };
+        let (aw, ah) = (f64::from(art.w) * fit, f64::from(art.h) * fit);
+        let y = below_tag + (room - ah) / 2.0;
+        let rest = PadTestState::default();
+        draw_pad(canvas, ui, fonts, d, &rest, cx - aw / 2.0, y, fit, k);
+    }
+}
+
+/// A place's inset, equal on every side: a card's, less in a small place.
+fn inset(side: f64, k: f64) -> f64 {
+    (space::CARD_INSET * k).min(side / 8.0)
+}
+
+/// The words' band every place of a grid of `side` keeps at its foot: the tallest of `said`
+/// wrapped, else one line where a wrap does not fit. `None` in a place too small for words.
+fn band(fonts: &Fonts, ui: &Frame, said: &[&str], side: f64, k: f64) -> Option<f64> {
+    if side < WORDS_MIN * k {
+        return None;
+    }
+    let (words, ink) = (fonts.at(Type::STRONG, k), ui.ink(Tone::FULL));
+    let w = side - 2.0 * inset(side, k);
+    let room = side - 2.0 * inset(side, k) - TAG_ON_CARD * k - space::MARK_GAP * k;
+    let tallest = (said.iter())
+        .map(|s| words.leading_height(s, ink, w))
+        .fold(0.0, f64::max);
+    let one = words.leading_height("0", ink, w);
+    Some(if tallest <= room { tallest } else { one })
 }
 
 impl ScreenView for ChangeOrderScreen {
-    /// Left and Right move focus between the buttons and OK presses the focused one. Back
-    /// leaves, and the shell keeps the old order.
+    /// OK is Done. Back leaves, and the shell keeps the old order.
     fn menu(&mut self, ev: MenuEvent, _ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         match ev {
-            MenuEvent::Move(dir @ (MenuDir::Left | MenuDir::Right)) => {
-                let keep = dir == MenuDir::Right;
-                let moved = keep != self.keep;
-                self.keep = keep;
-                Some(if moved {
-                    MenuPulse::Move
-                } else {
-                    MenuPulse::Boundary
-                })
-            }
             MenuEvent::Move(_) => Some(MenuPulse::Boundary),
             MenuEvent::Confirm => {
-                Self::act(self.keep, fx);
+                fx.cmds.push(Self::command(PadAction::OrderDone));
+                fx.pop();
                 Some(MenuPulse::Confirm)
             }
             MenuEvent::Back => {
@@ -146,25 +243,9 @@ impl ScreenView for ChangeOrderScreen {
         }
     }
 
-    /// A pointer over a button focuses it; a press presses it. A stray tap stays here.
-    fn pointer(&mut self, p: Pointer, _ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let hit = self.tree.hit(p.x as f32, p.y as f32);
-        let Some(keep) = [false, true]
-            .into_iter()
-            .find(|&b| hit == Some(button_id(b)))
-        else {
-            return true;
-        };
-        self.keep = keep;
-        if p.kind == PointerKind::Press {
-            Self::act(keep, fx);
-        }
+    /// The places take no press: a stray tap stays here. The legend's are the shell's.
+    fn pointer(&mut self, _p: Pointer, _ctx: &mut Ctx, _fx: &mut Outbox) -> bool {
         true
-    }
-
-    /// OK went down: the plate dips under the focused button.
-    fn press(&mut self) {
-        self.tree.press();
     }
 
     fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
@@ -174,85 +255,76 @@ impl ScreenView for ChangeOrderScreen {
         ]
     }
 
-    /// The notice, a row of places under it, one per controller in use, then the buttons. A
-    /// place is a tag with its controller's name once it pressed, the dashed place before.
+    fn names_every_key(&self) -> bool {
+        true
+    }
+
+    /// On a shade over the field: the title, the line, and one place per controller in use, in
+    /// as many rows as keep the places largest. The block stands in the middle.
     fn render(
         &mut self,
         canvas: &Canvas,
         rect: Rect,
         k: f64,
-        dt: f64,
+        _dt: f64,
         fonts: &Fonts,
         ctx: &mut Ctx,
     ) {
         let ui = ctx.ui;
+        let field = canvas.local_clip_bounds().unwrap_or(rect);
+        canvas.draw_rect(field, &fill(ui.shade(SCRIM)));
         let (title, line) = Self::copy(ctx.pads);
-        let n = Notice {
-            lead: Lead::None,
-            title: &title,
-            line,
-            buttons: &[],
+        let (hero, body) = (fonts.at(Type::HERO, k), fonts.at(Type::BODY, k));
+        let (title_ink, line_ink) = (ui.ink(Tone::FULL), ui.ink(Tone::SECOND));
+        let w = f64::from(rect.width()) - 2.0 * ui.edge(k);
+        let title_h = hero.leading_height(&title, title_ink, w);
+        let line_h = match line {
+            "" => 0.0,
+            line => space::MARK_GAP * k + body.leading_height(line, line_ink, w),
         };
-        let width = f64::from(rect.width());
-        let copy_h = notice::height(fonts, ui, &n, Stand::Region, width, k);
-        let name = fonts.at(Type::CAPTION, k);
-        let side = TAG_ON_CARD * k;
-        // The row runs to the bottom of the names' line, its descent under the baseline.
-        let descent = fonts
-            .font(Type::CAPTION.weight, name.size())
-            .metrics()
-            .1
-            .descent;
-        let row_h = side + space::MARK_GAP * k + name.size() + f64::from(descent);
+        let air = 2.0 * space::CARD_GAP * k;
         let gap = space::CARD_GAP * k;
-        let air = notice::BUTTON_AIR * k;
-        let button_h = BUTTON_H * k;
-        let block = copy_h + gap + row_h + air + button_h;
-        let top = (f64::from(rect.center_y()) - block / 2.0).max(f64::from(rect.top));
-        let area = Rect::from_ltrb(rect.left, top as f32, rect.right, (top + copy_h) as f32);
-        notice::draw(canvas, ui, fonts, &n, Stand::Region, area, k, ctx.t);
-
         let players = players(ctx.pads);
-        let waits = waits_on(ctx.pads).unwrap_or(1);
-        let slot = (SLOT_W * k).min(width / players.len().max(1) as f64);
+        let n = players.len().max(1);
+        let room = f64::from(rect.height()) - title_h - line_h - air;
+        let (side, rows) = grid(n, w, room, gap, SLOT * k);
+        let per = n.div_ceil(rows);
+        let block = title_h + line_h + air + rows as f64 * side + (rows - 1) as f64 * gap;
+        let top = (f64::from(rect.center_y()) - block / 2.0).max(f64::from(rect.top));
         let cx = f64::from(rect.center_x());
-        let row_top = top + copy_h + gap;
-        let ink = ui.ink(Tone::SECOND);
-        for (i, (number, label)) in players.iter().enumerate() {
-            let mid = cx + slot * (i as f64 + 0.5 - players.len() as f64 / 2.0);
-            let square = Rect::from_xywh(
-                (mid - side / 2.0) as f32,
-                row_top as f32,
+        hero.centered(canvas, &title, title_ink, cx, top, w);
+        let line_top = top + title_h + space::MARK_GAP * k;
+        body.centered(canvas, line, line_ink, cx, line_top, w);
+
+        let waits = waits_on(ctx.pads).unwrap_or(1);
+        // The words the taken places and the waiting one say.
+        let said: Vec<&str> = (players.iter())
+            .filter_map(|p| match p.number?.cmp(&waits) {
+                std::cmp::Ordering::Less => Some(p.name.as_str()),
+                std::cmp::Ordering::Equal => Some(pf_l10n::console::console_change_order_press()),
+                std::cmp::Ordering::Greater => None,
+            })
+            .collect();
+        let band = band(fonts, ui, &said, side, k);
+        let grid_top = top + title_h + line_h + air;
+        for (i, p) in players.iter().enumerate() {
+            let Some(number) = p.number else { continue };
+            let (row, col) = (i / per, i % per);
+            let in_row = per.min(players.len() - row * per);
+            let left = cx - (in_row as f64 * side + (in_row - 1) as f64 * gap) / 2.0;
+            let r = Rect::from_xywh(
+                (left + col as f64 * (side + gap)) as f32,
+                (grid_top + row as f64 * (side + gap)) as f32,
                 side as f32,
                 side as f32,
             );
-            if *number >= waits {
-                open_tag(canvas, ui, square, k);
-                continue;
-            }
-            tag(canvas, ui, fonts, Tag::player(*number), square);
-            let max_w = slot - space::MARK_GAP * k;
-            let x = mid - f64::from(name.measure(label)).min(max_w) / 2.0;
-            let baseline = row_top + side + space::MARK_GAP * k + name.size();
-            name.draw_clipped(canvas, label, x, baseline, ink, max_w);
+            let turn = match number.cmp(&waits) {
+                std::cmp::Ordering::Less => Turn::Taken,
+                std::cmp::Ordering::Equal => Turn::Waits,
+                std::cmp::Ordering::Greater => Turn::Later,
+            };
+            self.slot(canvas, ui, fonts, r, (number, p), turn, band, k);
         }
-
-        let labels = labels();
-        let widths = labels.map(|l| button_w(fonts, l, k));
-        let control_gap = space::CONTROL_GAP * k;
-        let mut x = width / 2.0 - (widths[0] + widths[1] + control_gap) / 2.0;
-        let y = row_top + row_h + air - f64::from(rect.top);
-        let mut root = El::column();
-        for (i, (label, w)) in labels.into_iter().zip(widths).enumerate() {
-            let r = Rect::from_xywh(x as f32, y as f32, w as f32, button_h as f32);
-            let node = El::paint(move |canvas, r| button(canvas, ui, fonts, label, r, k));
-            let corner = (button_h / 2.0) as f32;
-            root = root.child(node.id(button_id(i == 1)).focusable(corner).place(r));
-            x += w + control_gap;
-        }
-        let frame = self.tree.layout(root, rect);
-        self.tree.set_focus(Some(button_id(self.keep)));
-        self.tree.paint_focus(canvas, ui, frame, k as f32, dt);
     }
 
     fn title(&self) -> String {
@@ -300,35 +372,41 @@ mod tests {
         assert!(line.is_empty());
     }
 
-    /// Focus starts on Done, and OK there asks the worker to keep the order as pressed, then
-    /// leaves. Right moves focus to Keep the old order, and OK there only leaves, as Back does:
-    /// the shell keeps the old order. Up moves nothing.
+    /// OK asks the worker to keep the order as pressed, then leaves. Back only leaves: the shell
+    /// keeps the old order. A direction moves nothing.
     #[test]
-    fn ok_presses_the_focused_button_and_back_only_leaves() {
+    fn ok_is_done_and_back_only_leaves() {
         use pf_client_core::menu_nav::MenuDir::{Right, Up};
         let mut settings = Settings::default();
         let library = crate::library::LibraryShared::default();
         let mut ctx = Ctx::test(&mut settings, &library);
         let mut run = |events: &[MenuEvent]| {
             let (mut s, mut fx) = (ChangeOrderScreen::new(), Outbox::default());
-            assert!(!s.keep, "focus starts on Done");
             for ev in events {
                 s.menu(*ev, &mut ctx, &mut fx);
             }
             fx
         };
-        let fx = run(&[MenuEvent::Move(Up)]);
+        let fx = run(&[MenuEvent::Move(Up), MenuEvent::Move(Right)]);
         assert!(fx.cmds.is_empty() && fx.nav.is_none());
         let fx = run(&[MenuEvent::Confirm]);
         assert_eq!(fx.cmds, [ChangeOrderScreen::command(PadAction::OrderDone)]);
         assert!(matches!(fx.nav, Some(Nav::Pop)));
-        for events in [
-            &[MenuEvent::Move(Right), MenuEvent::Confirm][..],
-            &[MenuEvent::Back],
-        ] {
-            let fx = run(events);
-            assert!(fx.cmds.is_empty() && matches!(fx.nav, Some(Nav::Pop)));
-        }
+        let fx = run(&[MenuEvent::Back]);
+        assert!(fx.cmds.is_empty() && matches!(fx.nav, Some(Nav::Pop)));
+    }
+
+    /// Three places stand in one row at their full size; eight in a narrow side take the rows
+    /// that keep them largest, never wider than the room.
+    #[test]
+    fn the_places_take_the_rows_that_keep_them_largest() {
+        assert_eq!(grid(3, 1200.0, 400.0, 24.0, 170.0), (170.0, 1));
+        let (side, rows) = grid(8, 560.0, 500.0, 24.0, 170.0);
+        assert_eq!(rows, 3);
+        assert!(side * 3.0 + 48.0 <= 500.0, "three rows fit the height");
+        let (side, rows) = grid(8, 1200.0, 200.0, 24.0, 170.0);
+        assert_eq!(rows, 1, "a short wide side keeps one row");
+        assert!(side * 8.0 + 7.0 * 24.0 <= 1200.0);
     }
 
     /// The screen ends once the worker published a wait and then none: not before the first.
