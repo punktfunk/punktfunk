@@ -204,7 +204,7 @@ pub(super) struct Case {
     /// The keyboard drives: the hints draw as key caps.
     pub keys: bool,
     pub reduce: bool,
-    /// The opener's side plays: the map lies over its picture, drawn as `draw_own_map` does.
+    /// The opener's side plays: the map lies over its picture, drawn by `draw_own_map`.
     pub stream: bool,
 }
 
@@ -273,15 +273,12 @@ impl Open<'_> {
                     h: self.rig.d.h as u32,
                 };
                 picture(self.surface.canvas(), part, 0);
-                let size = (part.w, part.h);
                 let (fonts, pads) = (&self.rig.fonts, &self.pads);
-                assert!(own_map(
-                    &mut self.s,
-                    self.surface.canvas(),
-                    size,
-                    fonts,
-                    pads
-                ));
+                let canvas = self.surface.canvas();
+                // A set scale stands for a side shorter than its window.
+                let window = self.rig.d.scale.map_or(part.h, |_| u32::MAX);
+                let size = (part.w, part.h);
+                assert!(self.s.draw_own_map(canvas, size, window, fonts, pads));
             } else {
                 frames(
                     self.rig,
@@ -358,29 +355,6 @@ impl Open<'_> {
         };
         assert!(self.s.pointer(at));
     }
-}
-
-/// [`Shell::draw_own_map`] (shell/render.rs), which builds only with `vulkan-overlay`: this
-/// console's open map over its stream, in a `w` × `h` part, at the scale for the part's
-/// height with no floor for a side.
-pub(super) fn own_map(
-    s: &mut Shell,
-    canvas: &Canvas,
-    (w, h): (u32, u32),
-    fonts: &Fonts,
-    pads: &[PadInfo],
-) -> bool {
-    let k = crate::theme::sized(
-        crate::theme::scale_for(f64::from(h)),
-        f64::from(h),
-        s.ui_size(),
-    );
-    let Some(map) = &mut s.map else {
-        return false;
-    };
-    let area = Rect::from_wh(w as f32, h as f32);
-    map.draw(canvas, &s.ui, fonts, area, 0.0, pads, k, 1.0 / 60.0);
-    true
 }
 
 // --- The stand-in for a stream ---------------------------------------------------------------

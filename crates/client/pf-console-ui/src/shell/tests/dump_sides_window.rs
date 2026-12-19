@@ -8,8 +8,7 @@
 //! real video, its Vulkan blend, and the exit banner.
 
 use super::dump_sides_map::{
-    console, own_map, picture, plays, plays_in, ring_open, world, Rig, World, CONSOLE_SETTLE,
-    SETTLE,
+    console, picture, plays, plays_in, ring_open, world, Rig, World, CONSOLE_SETTLE, SETTLE,
 };
 use crate::shell::{Shell, Tab};
 use crate::stream_chrome::{draw_hud, Hud};
@@ -243,7 +242,7 @@ fn chrome(
         let image = ring.get_or_insert_with(|| ring_open(rig, &s.ui, size, (0.5, 0.5), *sheet));
         canvas.draw_image(&*image, (0, 0), None);
     }
-    own_map(s, canvas, size, &rig.fonts, pads);
+    s.draw_own_map(canvas, size, rig.d.h as u32, &rig.fonts, pads);
     canvas.restore();
 }
 

@@ -634,7 +634,7 @@ impl Side {
             self.ring_k = f64::from(scale);
         }
         let map = (self.shell.as_mut())
-            .is_some_and(|s| s.draw_own_map(canvas, size.0, size.1, fonts, ctx.pads));
+            .is_some_and(|s| s.draw_own_map(canvas, size, ctx.height, fonts, ctx.pads));
         let hud_only = c.resize_phase.is_none() && !banner && c.ring_key == 0 && !map;
         (hud_rects, hud_only)
     }
