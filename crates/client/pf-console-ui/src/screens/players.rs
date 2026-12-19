@@ -581,16 +581,19 @@ impl ScreenView for PlayersScreen {
         let top = ROW_TOP * k;
         let room = f64::from(rect.height()) - top - head - under;
         let (cw, ch) = (CARD * k, room.clamp(CARD_MIN * k, CARD * k));
-        let mut xs = Vec::with_capacity(cards.len());
-        let mut x = 0.0;
+        // A group is as wide as the wider of its cards and its heading, and a gap more apart.
+        let heads = group_heads(ctx, &groups, fonts, k);
+        let head_w = |i: usize| (heads.iter()).find(|h| h.first == i).map_or(0.0, |h| h.w);
+        let (mut xs, mut x, mut first) = (Vec::with_capacity(cards.len()), 0.0, 0);
         for (i, g) in groups.iter().enumerate() {
             if i > 0 && grouped && *g != groups[i - 1] {
-                x += gap;
+                x = f64::max(x, xs[first] + head_w(first) + gap) + gap;
+                first = i;
             }
             xs.push(x);
             x += cw + gap;
         }
-        let row_w = x - gap;
+        let row_w = f64::max(x - gap, xs.get(first).map_or(0.0, |x| x + head_w(first)));
         // The viewport reaches past the cards so the plate's lift is not clipped: its shadow
         // sits 10 down with a 12 blur, so the foot needs the plate's reach, not the air.
         let air = 28.0 * k;
@@ -615,16 +618,24 @@ impl ScreenView for PlayersScreen {
             .group(Group::Row)
             .id(strip)
             .child(El::column().place(Rect::from_xywh(0.0, 0.0, (x0 * 2.0 + row_w) as f32, 1.0)))
-            .children(group_heads(
-                ctx,
-                &groups,
-                &xs,
-                (x0, air),
-                cw,
-                head,
-                fonts,
-                k,
-            ))
+            .children(heads.into_iter().map(|h| {
+                let end = (h.first..groups.len())
+                    .take_while(|j| groups[*j] == groups[h.first])
+                    .last()
+                    .unwrap_or(h.first);
+                let width = f64::max(xs[end] + cw - xs[h.first], h.w);
+                let r = Rect::from_xywh(
+                    (x0 + xs[h.first]) as f32,
+                    air as f32,
+                    width as f32,
+                    head as f32,
+                );
+                let column = (
+                    f64::from(rect.left) + ui.edge(k),
+                    f64::from(rect.right) - ui.edge(k),
+                );
+                El::paint(move |canvas, r| group_head(canvas, ui, fonts, &h, r, column, k)).place(r)
+            }))
             .children(cards.iter().enumerate().map(|(i, t)| {
                 let r = Rect::from_xywh(
                     (x0 + xs[i]) as f32,
@@ -666,32 +677,26 @@ impl ScreenView for PlayersScreen {
     }
 }
 
-/// Each side's heading over its controllers, `groups` and `xs` as the row places the cards:
-/// the side's name, and under it whom it plays as on which host, the profile's face leading.
-#[allow(clippy::too_many_arguments)]
-fn group_heads<'a>(
-    ctx: &Ctx<'a>,
-    groups: &[Option<usize>],
-    xs: &[f64],
-    (x0, top): (f64, f64),
-    cw: f64,
-    head: f64,
-    fonts: &'a Fonts,
-    k: f64,
-) -> Vec<El<'a>> {
+/// A side's heading over its controllers on a split board: the card it starts over, the
+/// side's name, whom the side plays as, and the heading's width, px.
+struct Head {
+    first: usize,
+    title: &'static str,
+    plays: Option<Plays>,
+    w: f64,
+}
+
+/// Each side's heading, `groups` as the row orders the cards: the side's name, then on the same
+/// line whom it plays as on which host, the profile's face leading.
+fn group_heads(ctx: &Ctx, groups: &[Option<usize>], fonts: &Fonts, k: f64) -> Vec<Head> {
+    use crate::widgets::heading::{width, Kind};
     let sides = sides(ctx);
-    let ui = ctx.ui;
     let mut heads = Vec::new();
     for (i, g) in groups.iter().enumerate() {
         let Some(g) = *g else { continue };
         if i > 0 && groups[i - 1] == Some(g) {
             continue;
         }
-        let end = (i..groups.len())
-            .take_while(|j| groups[*j] == Some(g))
-            .last()
-            .unwrap_or(i);
-        let width = xs[end] + cw - xs[i];
         let facts = sides.get(g);
         let title = match facts {
             Some(f) if f.side == ctx.split.map_or(f.side, |s| s.this) && g == 0 => {
@@ -701,74 +706,71 @@ fn group_heads<'a>(
             None => pf_l10n::console::console_board_no_side(),
         };
         let plays = facts.and_then(|f| f.plays.clone());
-        let r = Rect::from_xywh((x0 + xs[i]) as f32, top as f32, width as f32, head as f32);
-        heads.push(
-            El::paint(move |canvas, r| group_head(canvas, ui, fonts, title, plays.as_ref(), r, k))
-                .place(r),
-        );
+        let mut w = width(fonts, Kind::Band, false, title, k);
+        if let Some(p) = &plays {
+            let (lead, line) = plays_line(p);
+            w += space::CONTROL_GAP * k + width(fonts, Kind::Group, lead, &line, k);
+        }
+        heads.push(Head {
+            first: i,
+            title,
+            plays,
+            w,
+        });
     }
     heads
 }
 
-/// One side's heading in `r`: its name, then on the same line whom it plays as, cut to `r`.
+/// Whom a side plays as on which host, and whether the profile's face leads it.
+fn plays_line(p: &Plays) -> (bool, String) {
+    match &p.profile {
+        Some(name) => (
+            true,
+            pf_l10n::console::console_board_plays_as(name, &p.host),
+        ),
+        None => (false, pf_l10n::console::console_board_plays_on(&p.host)),
+    }
+}
+
+/// Heading `h` over its group `r`, on one line. It ends in an ellipsis only where the
+/// `column` is narrower than the heading.
 fn group_head(
     canvas: &Canvas,
     ui: &Frame,
     fonts: &Fonts,
-    title: &str,
-    plays: Option<&Plays>,
+    h: &Head,
     r: Rect,
+    (_, right): (f64, f64),
     k: f64,
 ) {
-    use crate::widgets::heading::{self, Kind};
-    canvas.save();
-    canvas.clip_rect(r, None, None);
+    use crate::widgets::heading::{draw_to, Kind};
+    let x = f64::from(r.left);
+    let right = right.min(f64::from(r.right));
     let base = f64::from(r.top) + HEAD_TITLE * k;
-    let end = heading::draw(
+    let end = draw_to(
         canvas,
         ui,
         fonts,
         Kind::Band,
         None,
-        title,
-        f64::from(r.left),
+        h.title,
+        (x, right),
         base,
         k,
     );
-    let x = end + space::CONTROL_GAP * k;
-    match plays {
-        Some(Plays {
-            profile: Some(name),
-            host,
-            ..
-        }) => {
-            let line = pf_l10n::console::console_board_plays_as(name, host);
-            let face = |canvas: &Canvas, f: Rect| {
-                let r = f64::from(f.width()) / 2.0;
-                let (cx, cy) = (f.center_x(), f.center_y());
-                crate::widgets::avatar::draw_face(canvas, ui, fonts, name, None, None, cx, cy, r);
-            };
-            let span = (x, f64::from(r.right));
-            heading::draw_to(
-                canvas,
-                ui,
-                fonts,
-                Kind::Group,
-                Some(&face),
-                &line,
-                span,
-                base,
-                k,
-            );
-        }
-        Some(p) => {
-            let line = pf_l10n::console::console_board_plays_on(&p.host);
-            let span = (x, f64::from(r.right));
-            heading::draw_to(canvas, ui, fonts, Kind::Group, None, &line, span, base, k);
-        }
-        None => {}
+    let Some(p) = &h.plays else { return };
+    let (lead, line) = plays_line(p);
+    let span = (end + space::CONTROL_GAP * k, right);
+    if span.0 >= span.1 {
+        return;
     }
-    canvas.restore();
+    let face = |canvas: &Canvas, f: Rect| {
+        let (cx, cy, r) = (f.center_x(), f.center_y(), f64::from(f.width()) / 2.0);
+        let name = p.profile.as_deref().unwrap_or_default();
+        crate::widgets::avatar::draw_face(canvas, ui, fonts, name, None, None, cx, cy, r);
+    };
+    let lead = lead.then_some(&face as crate::widgets::heading::Lead);
+    draw_to(canvas, ui, fonts, Kind::Group, lead, &line, span, base, k);
 }
 
 /// What the whole board shares: Steam's order, and the controller type the settings ask for.

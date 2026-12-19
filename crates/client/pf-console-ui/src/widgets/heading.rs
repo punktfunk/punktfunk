@@ -56,6 +56,17 @@ pub fn draw(
     )
 }
 
+/// How wide [`draw`] paints `text`, after a lead when `lead` is set, px.
+pub fn width(fonts: &Fonts, kind: Kind, lead: bool, text: &str, k: f64) -> f64 {
+    let words = fonts.at(kind.style().0, k);
+    let lead = if lead {
+        (LEAD + space::MARK_GAP) * k
+    } else {
+        0.0
+    };
+    lead + f64::from(words.measure(text))
+}
+
 /// [`draw`] between `left` and `right`, px: words that run past `right` end in an ellipsis.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_to(
