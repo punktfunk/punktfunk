@@ -350,16 +350,18 @@ fn run(
             prepare_gs_launch(&cfg, app, &client_label, controls, life, lifecycle);
         // Kept for the rebuild, which re-opens the source after the launch has started.
         let command = launch.command().map(str::to_owned);
+        let ending = || !running.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst);
         // Re-runnable: the encode loop calls it again on a mid-stream capture loss.
         let GsSource {
             mut capturer,
+            frame,
             encoder,
             compositor,
             route: gamescope_route,
             landed,
             #[cfg(target_os = "linux")]
             lease,
-        } = open_gs_virtual_source(&cfg, app, command.as_deref(), life, true, device)?;
+        } = open_gs_virtual_source(&cfg, app, command.as_deref(), life, true, device, &ending)?;
         cfg.encoder = encoder;
         // GameStream holds a real display; without this, Windows `admit` budgets cannot see it.
         // `None` identity is the anonymous slot. A joiner's row is the owner's display at the
@@ -400,25 +402,29 @@ fn run(
         let attached = std::cell::RefCell::new((compositor, gamescope_route.clone(), lease));
         // A handed-back keepalive re-attaches to its output: on KWin every create is a new
         // virtual output, and a burst of them wedges the compositor. `None` re-detects the live
-        // compositor so a Desktop↔Game switch is followed. WxH is locked at ANNOUNCE.
+        // compositor so a Desktop↔Game switch is followed. WxH is locked at ANNOUNCE. A miss of
+        // the first frame fails the pass, which the capture-loss budget retries.
         let rebuild = |keepalive: Option<Box<dyn Send>>| {
             if let Some(keepalive) = keepalive {
                 #[cfg(target_os = "linux")]
                 {
                     let (c, route, lease) = attached.borrow().clone();
                     let lease = lease.context("no output to re-attach to")?;
-                    return match gs_capture_output(
-                        lease.into_output(keepalive),
-                        &cfg,
-                        c,
-                        route.as_ref(),
+                    let output = lease.into_output(keepalive);
+                    return match gs_capture_output(output, &cfg, c, route.as_ref()).and_then(
+                        |mut capturer| {
+                            let frame = capturer
+                                .next_frame(pf_capture::FirstFrame::Default)
+                                .context("first frame")?;
+                            Ok((capturer, frame))
+                        },
                     ) {
-                        Ok(capturer) => {
+                        Ok((capturer, frame)) => {
                             tracing::info!(
                                 "gamestream: capture loss — re-attached to the live output, no \
                                  new display"
                             );
-                            Ok((capturer, gs_cursor_blend(c, route.as_ref(), &cfg)))
+                            Ok((capturer, gs_cursor_blend(c, route.as_ref(), &cfg), frame))
                         }
                         Err(e) => {
                             tracing::warn!(error = %format!("{e:#}"),
@@ -433,7 +439,15 @@ fn run(
                     anyhow::bail!("no output to re-attach to");
                 }
             }
-            let s = open_gs_virtual_source(&cfg, app, command.as_deref(), life, false, device)?;
+            let s = open_gs_virtual_source(
+                &cfg,
+                app,
+                command.as_deref(),
+                life,
+                false,
+                device,
+                &ending,
+            )?;
             // A native client joining this display next finds it where it moved.
             crate::vdisplay::admission::publish_display(
                 &life.preempted,
@@ -447,10 +461,11 @@ fn run(
             {
                 *attached.borrow_mut() = (s.compositor, s.route, s.lease);
             }
-            Ok((s.capturer, blend))
+            Ok((s.capturer, blend, s.frame))
         };
         return stream_body(
             &mut capturer,
+            frame,
             Some(&rebuild),
             gs_cursor_blend(compositor, gamescope_route.as_ref(), &cfg),
             &sock,
@@ -553,24 +568,28 @@ fn run(
         feed.set_active(true);
     }
     // Portal/synthetic: no virtual output to re-detect.
-    let result = stream_body(
-        &mut capturer,
-        None,
-        metadata_cursor,
-        &sock,
-        cfg.clone(),
-        running,
-        stop,
-        force_idr,
-        rfi_range,
-        loss,
-        video_hdr,
-        gcm_key,
-        stats,
-        &client_label,
-        on_lost,
-        live,
-    );
+    let first = capturer.next_frame(pf_capture::FirstFrame::Default);
+    let result = first.context("capture first frame").and_then(|frame| {
+        stream_body(
+            &mut capturer,
+            frame,
+            None,
+            metadata_cursor,
+            &sock,
+            cfg.clone(),
+            running,
+            stop,
+            force_idr,
+            rfi_range,
+            loss,
+            video_hdr,
+            gcm_key,
+            stats,
+            &client_label,
+            on_lost,
+            live,
+        )
+    });
     if let Some(feed) = capturer.feed() {
         feed.set_active(false);
     }
@@ -794,6 +813,8 @@ fn blend_capable_metadata_cursor(cfg: &StreamConfig) -> bool {
 /// An opened virtual source.
 struct GsSource {
     capturer: Box<dyn Capturer>,
+    /// The capture's first frame, which the encoder opens on.
+    frame: capture::CapturedFrame,
     /// The resolution the capture opened against, which the stream's encoder opens with.
     encoder: Arc<encode::Resolved>,
     compositor: crate::vdisplay::Compositor,
@@ -811,7 +832,7 @@ struct GsSource {
 /// (`revive`) may revive a session, and only its display starts the launch: a rebuild never
 /// starts the game again. A connect's encoder is its route's session GPU's, which [`GsSource`]
 /// returns. Re-run on mid-stream capture loss to follow a Desktop↔Game switch. The display it
-/// opens comes up in [`open_gs_source_on`].
+/// opens comes up in [`open_gs_source_on`], which stops retrying once `ending` says so.
 fn open_gs_virtual_source(
     cfg: &StreamConfig,
     app: Option<&super::apps::AppEntry>,
@@ -820,6 +841,7 @@ fn open_gs_virtual_source(
     life: &GameLifetime,
     revive: bool,
     device: Option<[u8; 32]>,
+    ending: &dyn Fn() -> bool,
 ) -> Result<GsSource> {
     // The owner moves on a Desktop↔Game switch; once it is gone, the display joined at launch.
     let joined = (cfg.joined.as_ref()).map(|at_launch| {
@@ -866,14 +888,30 @@ fn open_gs_virtual_source(
     };
     let vd = crate::vdisplay::open_for(compositor, device, None).context("open virtual display")?;
     let launch = command.filter(|_| revive);
-    open_gs_source_on(vd, cfg, launch, life, joined, compositor, gamescope_route)
+    open_gs_source_on(
+        vd,
+        cfg,
+        launch,
+        life,
+        joined,
+        compositor,
+        gamescope_route,
+        revive,
+        ending,
+    )
 }
 
 /// The source on `vd`, opened on `compositor` and `gamescope_route`, or on the display `joined`
 /// shares. `vd` takes the session's display request before the registry acquires it. Does not
 /// launch the app — a rebuild must not re-spawn it — but hands `command` to a display that
-/// starts the launch with itself, and says where a launch lands. The capturer owns the output
-/// keepalive; the factory is dropped here.
+/// starts the launch with itself, and says where a launch lands. Each attempt acquires an
+/// output and waits for its first frame ([`build_with_retry`]), with an IDD-push capture's
+/// lease held across them ([`idd_retry_hold`]); a `connect` gets a native bring-up's attempts.
+/// The capturer owns the output keepalive; the factory is dropped here.
+///
+/// [`build_with_retry`]: crate::encode_recovery::build_with_retry
+/// [`idd_retry_hold`]: crate::encode_recovery::idd_retry_hold
+#[allow(clippy::too_many_arguments)]
 fn open_gs_source_on(
     mut vd: Box<dyn crate::vdisplay::VirtualDisplay>,
     cfg: &StreamConfig,
@@ -882,6 +920,8 @@ fn open_gs_source_on(
     joined: Option<super::GsJoin>,
     compositor: crate::vdisplay::Compositor,
     gamescope_route: Option<crate::vdisplay::GamescopeRoute>,
+    connect: bool,
+    ending: &dyn Fn() -> bool,
 ) -> Result<GsSource> {
     // The display is nobody's screen: no identity, topology, glass, isolation or start report.
     let params = crate::vdisplay::SessionParams {
@@ -908,8 +948,9 @@ fn open_gs_source_on(
     params.apply(&mut *vd);
     // Register an unread stop flag so a later session can preempt (3 s grace, then force).
     // Anonymous slot 0 — only another slot-0 connect preempts it.
+    let capture = gs_session_plan(cfg, false).capture;
     let _idd_setup_guard = crate::windows::idd::setup_guard(
-        gs_session_plan(cfg, false).capture,
+        capture,
         None,
         (cfg.width, cfg.height),
         &std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -917,38 +958,51 @@ fn open_gs_source_on(
     let (width, height, refresh_hz) = joined
         .as_ref()
         .map_or((cfg.width, cfg.height, cfg.fps), |(m, _)| *m);
-    let vout = crate::vdisplay::registry::acquire(
-        &mut vd,
-        punktfunk_core::Mode {
-            width,
-            height,
-            refresh_hz,
-            refresh_mhz: 0,
-        },
-        params.client_fp,
-        params.glass(),
-        params.quit.clone(),
-        None,
-    )
-    .context("create virtual output at client resolution")?;
-    let landed = crate::session_launch::Landed::of(
-        &*vd,
-        compositor,
-        gamescope_route.as_ref(),
-        vout.pool_gen,
-        cfg.joined.is_some(),
-    );
-    #[cfg(target_os = "linux")]
-    let lease = crate::capture::OutputLease::of(&vout);
-    let capturer = gs_capture_output(vout, cfg, compositor, gamescope_route.as_ref())?;
-    Ok(GsSource {
-        capturer,
-        encoder: cfg.encoder.clone(),
-        compositor,
-        route: gamescope_route,
-        landed,
+    let mode = punktfunk_core::Mode {
+        width,
+        height,
+        refresh_hz,
+        refresh_mhz: 0,
+    };
+    let (who, glass, quit) = (params.client_fp, params.glass(), params.quit.clone());
+    let _retry_hold =
+        crate::encode_recovery::idd_retry_hold(&mut vd, capture, mode, who, glass, quit)?;
+    // A connect tries as a native session's bring-up does. A rebuild tries once at the
+    // capturer's full wait: the capture-loss budget retries it.
+    let attempts = if connect { 1..=8 } else { 2..=2 };
+    crate::encode_recovery::build_with_retry(&mut vd, ending, attempts, &|e| e, |vd, budget| {
+        let vout = crate::vdisplay::registry::acquire(
+            vd,
+            mode,
+            params.client_fp,
+            params.glass(),
+            params.quit.clone(),
+            None,
+        )
+        .context("create virtual output at client resolution")?;
+        let landed = crate::session_launch::Landed::of(
+            &**vd,
+            compositor,
+            gamescope_route.as_ref(),
+            vout.pool_gen,
+            cfg.joined.is_some(),
+        );
         #[cfg(target_os = "linux")]
-        lease,
+        let (lease, reused) = (crate::capture::OutputLease::of(&vout), vout.reused_gen);
+        #[cfg(not(target_os = "linux"))]
+        let reused = None;
+        let mut capturer = gs_capture_output(vout, cfg, compositor, gamescope_route.as_ref())?;
+        let frame = crate::encode_recovery::first_frame(&**vd, &mut *capturer, budget, reused)?;
+        Ok(GsSource {
+            capturer,
+            frame,
+            encoder: cfg.encoder.clone(),
+            compositor,
+            route: gamescope_route.clone(),
+            landed,
+            #[cfg(target_os = "linux")]
+            lease,
+        })
     })
 }
 
@@ -1419,9 +1473,13 @@ impl GsEncoder {
     }
 }
 
-/// Re-opens the virtual source on capture loss: the new capturer and its `cursor_blend`. With
-/// the old capturer's keepalive it only re-attaches to the output the loss left up.
-type GsRebuild<'a> = &'a dyn Fn(Option<Box<dyn Send>>) -> Result<(Box<dyn Capturer>, bool)>;
+/// What a capture-loss rebuild hands the loop: the new capturer, its `cursor_blend` and its
+/// first frame.
+type GsRebuilt = (Box<dyn Capturer>, bool, capture::CapturedFrame);
+
+/// Re-opens the virtual source on capture loss. With the old capturer's keepalive it only
+/// re-attaches to the output the loss left up.
+type GsRebuild<'a> = &'a dyn Fn(Option<Box<dyn Send>>) -> Result<GsRebuilt>;
 
 /// GameStream's side of [`rebuild_after_capture_loss`]: the loop's re-open closure, judged on
 /// the compositor live at the loss.
@@ -1432,7 +1490,7 @@ struct GsLossRebuild<'a> {
 }
 
 impl CaptureLossRebuild for GsLossRebuild<'_> {
-    type Built = (Box<dyn Capturer>, bool);
+    type Built = GsRebuilt;
 
     fn plane(&self) -> crate::events::Plane {
         crate::events::Plane::Gamestream
@@ -1461,6 +1519,8 @@ impl CaptureLossRebuild for GsLossRebuild<'_> {
 fn stream_body(
     // `&mut Box` so a capture-loss rebuild can swap the capturer in place.
     capturer: &mut Box<dyn Capturer>,
+    // The capturer's first frame: the encoder opens on it.
+    frame: capture::CapturedFrame,
     // Virtual-display: re-open on capture loss. `None` for portal/synthetic — propagate.
     rebuild: Option<GsRebuild<'_>>,
     // Encoder composites cursor bitmaps. `false` = pointer is embedded (or absent).
@@ -1482,9 +1542,6 @@ fn stream_body(
     on_lost: &super::OnSessionLost,
     live: &LiveTelemetry,
 ) -> Result<()> {
-    let frame = capturer
-        .next_frame(pf_capture::FirstFrame::Default)
-        .context("capture first frame")?;
     // A mirror and a joined display are sized by `open_encoder_fitted`. A virtual display was
     // created at the negotiated size, so a mismatch is a backend fault — not fatal, the encoder
     // opens at the captured size.
@@ -1862,8 +1919,9 @@ impl GsLoop<'_> {
 
     /// Rebuild a lost source in place ([`rebuild_after_capture_loss`]) — send, packetizer,
     /// socket and RTP survive — publish its poke, and reopen the encoder on its first frame.
-    /// `Err` with no rebuild to run, once [`count_capture_loss`] has spent the rebuilds, or
-    /// when no source comes up within the budget.
+    /// A source counts as up once that frame arrives. `Err` with no rebuild to run, once
+    /// [`count_capture_loss`] has spent the rebuilds, or when no source comes up within the
+    /// budget.
     fn rebuild_source(&mut self, e: anyhow::Error) -> Result<()> {
         let Some(rebuild) = self.rebuild else {
             return Err(e).context("capture frame");
@@ -1884,7 +1942,7 @@ impl GsLoop<'_> {
                 crate::vdisplay::detect_active_session().kind,
             ),
         };
-        let (new_cap, blend) = rebuild_after_capture_loss(&mut loss, keepalive, &budget)?;
+        let (new_cap, blend, frame) = rebuild_after_capture_loss(&mut loss, keepalive, &budget)?;
         self.plan = gs_session_plan(&self.cfg, blend);
         *self.capturer = new_cap;
         self.asks = SourceAsks::default();
@@ -1892,10 +1950,7 @@ impl GsLoop<'_> {
             feed.set_active(true);
         }
         capture::publish_poke(&mut **self.capturer, &self.live.poke);
-        self.frame = self
-            .capturer
-            .next_frame(pf_capture::FirstFrame::Default)
-            .context("first frame after rebuild")?;
+        self.frame = frame;
         self.reopen_encoder()
             .context("reopen encoder after rebuild")?;
         self.next_frame = Instant::now();
@@ -3359,7 +3414,18 @@ mod tests {
             let life = lifetime();
             let vd = Box::new(Recorder(DisplayKind::Own(compositor), held.clone()));
             let joined = cfg.joined.clone();
-            let opened = open_gs_source_on(vd, cfg, command, &life, joined, compositor, route);
+            let connect = false;
+            let opened = open_gs_source_on(
+                vd,
+                cfg,
+                command,
+                &life,
+                joined,
+                compositor,
+                route,
+                connect,
+                &|| false,
+            );
             assert!(opened.is_err(), "the recorder never comes up");
             let (handed, quit) = std::mem::take(&mut *held.lock().unwrap());
             let session = Arc::as_ptr(&life.quit) as usize;
@@ -3444,6 +3510,54 @@ mod tests {
                     isolation: None,
                     start_report: false,
                 }
+            );
+        }
+
+        /// A display that fails its first create for a moment and every later one for good.
+        struct Flaky(Arc<std::sync::atomic::AtomicUsize>);
+
+        impl crate::vdisplay::VirtualDisplay for Flaky {
+            fn kind(&self) -> DisplayKind {
+                DisplayKind::Own(Compositor::Kwin)
+            }
+            fn name(&self) -> &'static str {
+                "gamestream-flaky"
+            }
+            fn create(
+                &mut self,
+                _: &crate::vdisplay::Screen,
+            ) -> anyhow::Result<crate::vdisplay::VirtualOutput> {
+                match self.0.fetch_add(1, Ordering::SeqCst) {
+                    0 => anyhow::bail!("no picture yet"),
+                    _ => anyhow::bail!("virtual displays require Linux"),
+                }
+            }
+        }
+
+        /// A Moonlight connect whose display misses an attempt tries it again, as a native
+        /// session's bring-up does, until an error that a retry cannot help.
+        #[test]
+        fn a_moonlight_connect_tries_its_display_again() {
+            let creates = Arc::default();
+            let vd = Box::new(Flaky(Arc::clone(&creates)));
+            let cfg = cfg(1, false);
+            let (compositor, connect) = (Compositor::Kwin, true);
+            let opened = open_gs_source_on(
+                vd,
+                &cfg,
+                None,
+                &lifetime(),
+                None,
+                compositor,
+                None,
+                connect,
+                &|| false,
+            );
+            assert!(opened.is_err());
+            assert_eq!(
+                creates.load(Ordering::SeqCst),
+                2,
+                "one retry, then for good"
             );
         }
 
