@@ -480,7 +480,9 @@ pub(crate) async fn list_installed() -> Response {
 /// session, from the built-in source alone: what it installs runs as them. A Windows seat's
 /// person installs from the built-in source alone too.
 ///
-/// One package operation at a time (`409` otherwise): `bun` shares a lockfile and `node_modules`.
+/// Package operations queue and run in order, since `bun` shares a lockfile and `node_modules`;
+/// store installs waiting next to each other go in one `bun add`. The same request as the newest
+/// unfinished job on that package returns that job's id. `409` only while 64 jobs are unfinished.
 #[utoipa::path(
     post,
     path = "/store/install",
@@ -488,9 +490,9 @@ pub(crate) async fn list_installed() -> Response {
     operation_id = "installPlugin",
     request_body = InstallRequest,
     responses(
-        (status = ACCEPTED, description = "Install job started", body = JobRef),
+        (status = ACCEPTED, description = "Install job queued", body = JobRef),
         (status = BAD_REQUEST, description = "Unknown entry, bad spec, or missing acknowledgement", body = ApiError),
-        (status = CONFLICT, description = "Another package operation is in flight", body = ApiError),
+        (status = CONFLICT, description = "64 package operations are unfinished", body = ApiError),
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
         (status = FORBIDDEN, description = "Not authorized for the plugin token, or a plugin from outside the built-in source on a seat host on a person's own account or for a Windows seat's person", body = ApiError),
     )
@@ -563,7 +565,7 @@ pub(crate) async fn install_plugin(
     if let Some(said) = unreviewed(plan.tier, own, windows_seat, lane == AuthLane::Person) {
         return api_error_coded(StatusCode::FORBIDDEN, said.0);
     }
-    match jobs::spawn_install(plan, st.plugin_tokens.clone()) {
+    match jobs::queue_install(plan, st.plugin_tokens.clone()) {
         Ok(job) => (StatusCode::ACCEPTED, Json(JobRef { job })).into_response(),
         Err(e) => job_running(&e),
     }
@@ -572,7 +574,7 @@ pub(crate) async fn install_plugin(
 /// Uninstall a plugin
 ///
 /// Drops the package and its provenance, then restarts the runner. Only names the runner would
-/// supervise: a shared dependency cannot be ripped out of the tree.
+/// supervise: a shared dependency cannot be ripped out of the tree. Queues as an install does.
 #[utoipa::path(
     post,
     path = "/store/uninstall",
@@ -580,9 +582,9 @@ pub(crate) async fn install_plugin(
     operation_id = "uninstallPlugin",
     request_body = UninstallRequest,
     responses(
-        (status = ACCEPTED, description = "Uninstall job started", body = JobRef),
+        (status = ACCEPTED, description = "Uninstall job queued", body = JobRef),
         (status = BAD_REQUEST, description = "Not a plugin package name", body = ApiError),
-        (status = CONFLICT, description = "Another package operation is in flight", body = ApiError),
+        (status = CONFLICT, description = "64 package operations are unfinished", body = ApiError),
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
         (status = FORBIDDEN, description = "Not authorized for the plugin token", body = ApiError),
     )
@@ -614,7 +616,7 @@ pub(crate) async fn uninstall_plugin(
              removed",
         );
     }
-    match jobs::spawn_uninstall(
+    match jobs::queue_uninstall(
         req.pkg,
         st.plugin_tokens.clone(),
         crate::library::delete_provider,
@@ -624,7 +626,7 @@ pub(crate) async fn uninstall_plugin(
     }
 }
 
-/// The `409` for a plugin job refused because another one runs; which one goes to the log.
+/// The `409` for a plugin job refused because 64 are unfinished; the count goes to the log.
 fn job_running(e: &anyhow::Error) -> Response {
     api_error_logged(
         StatusCode::CONFLICT,
@@ -651,7 +653,8 @@ pub(crate) async fn list_jobs() -> Json<Vec<jobs::Job>> {
 
 /// Follow one package job
 ///
-/// Poll this while `state` is `running`; `log` carries the tail of the package manager's output.
+/// Poll this while `state` is `running`; `phase` names the step and `log` carries the tail of the
+/// package manager's output. An install stays `running` in `starting` until its plugin registers.
 #[utoipa::path(
     get,
     path = "/store/jobs/{id}",
