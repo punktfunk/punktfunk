@@ -32,8 +32,11 @@ use pf_client_core::menu_nav::{pad_name, MenuEvent, MenuPulse, PadInfo, PadLink}
 use punktfunk_core::config::GamepadPref;
 use skia_safe::{Canvas, Color4f, Rect};
 
-/// A card's side, design units: square, the host card's corner.
+/// A card's side, design units: square, the host card's corner. In a short side it keeps its
+/// width, so its name stays whole, and loses height down to `CARD_MIN`, where its tag, name and
+/// line still stand: the drawing gives way.
 const CARD: f64 = 300.0;
+const CARD_MIN: f64 = 120.0;
 const CARD_CORNER: f64 = corner::nest(corner::BLOCK, space::CARD_INSET);
 /// The row's top, in from the screen's content.
 const ROW_TOP: f64 = 24.0;
@@ -555,12 +558,19 @@ impl ScreenView for PlayersScreen {
         let grouped = groups.iter().any(Option::is_some);
         let head = if grouped { HEAD_H * k } else { 0.0 };
         let w = f64::from(rect.width());
-        // The focused card's line stands under the row, on the screen's margin.
+        // The focused card's line stands under the row, on the screen's margin. The row keeps
+        // room for the tallest line any card has, so the cards keep their size as focus moves;
+        // in a short side the cards give way to it.
         let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
         let line_w = w - 2.0 * ui.edge(k);
         let lines: Vec<_> = (cards.iter()).map(|t| self.facts(*t, ctx)).collect();
+        let line_h = (lines.iter().flatten())
+            .map(|l| words.leading_height(l, ink, line_w))
+            .fold(0.0, f64::max);
+        let under = if line_h > 0.0 { gap + line_h } else { 0.0 };
         let top = ROW_TOP * k;
-        let (cw, ch) = (CARD * k, CARD * k);
+        let room = f64::from(rect.height()) - top - head - under;
+        let (cw, ch) = (CARD * k, room.clamp(CARD_MIN * k, CARD * k));
         let mut xs = Vec::with_capacity(cards.len());
         let mut x = 0.0;
         for (i, g) in groups.iter().enumerate() {
