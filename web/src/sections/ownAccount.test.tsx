@@ -81,7 +81,9 @@ function render(page: ReactNode, on: SeatPage, own?: OwnAccount): string {
 const UNMANAGED =
 	"Mia&#x27;s desktop runs on their own account, so the web console doesn&#x27;t manage plugins or emulators there.";
 const sources = <SourcesSection activeFilter={null} onFilter={() => {}} />;
-const browse = <BrowseTab onInstall={() => {}} onInstallSpec={() => {}} />;
+const browse = (
+	<BrowseTab jobs={[]} onInstall={() => {}} onInstallSpec={() => {}} />
+);
 
 test("a profile's library view switches its sources and installs nothing", () => {
 	for (const own of [undefined, "linux", "windows"] as const) {

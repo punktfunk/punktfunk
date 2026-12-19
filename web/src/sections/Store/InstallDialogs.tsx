@@ -94,17 +94,17 @@ export const InstallDialog: FC<{
 };
 
 /**
- * "Update all": one confirmation for a whole run of catalog installs.
+ * "Update all": one confirmation for several catalog installs.
  *
  * It is the same trust decision as `InstallDialog`, taken once for several packages, so it keeps
- * the same escalation rule — if ANY entry in the run comes from an operator-added source, the whole
- * dialog wears the external treatment and names those sources. A bulk action must not be a way to
- * wave through, in one click, a warning each package would have shown on its own.
+ * the same escalation rule — if ANY entry comes from an operator-added source, the whole dialog
+ * wears the external treatment and names those sources. A bulk action must not be a way to wave
+ * through, in one click, a warning each package would have shown on its own.
  */
 export const UpdateAllDialog: FC<{
-	/** The updates to run, in order — null when the dialog is closed. */
+	/** The updates to send — null when the dialog is closed. */
 	updates: PendingUpdate[] | null;
-	/** Plugins with an update the run will not attempt; named so the count adds up on screen. */
+	/** Plugins with an update this will not attempt; named so the count adds up on screen. */
 	skipped: string[];
 	onCancel: () => void;
 	onConfirm: (updates: PendingUpdate[]) => void;
@@ -112,7 +112,7 @@ export const UpdateAllDialog: FC<{
 }> = ({ updates, skipped, onCancel, onConfirm, isPending }) => {
 	const external = (updates ?? []).filter((u) => u.entry.tier === "external");
 	const person = usePerson() !== null;
-	// Each source named once, in the order the run meets it.
+	// Each source named once, in the installed list's order.
 	const sources = [...new Set(external.map((u) => u.entry.source))];
 	return (
 		<Dialog
@@ -130,7 +130,9 @@ export const UpdateAllDialog: FC<{
 							)}
 							{m.store_update_all_title()}
 						</DialogTitle>
-						<DialogDescription>{m.store_update_all_body()}</DialogDescription>
+						<DialogDescription>
+							{m.store_update_all_queued_body()}
+						</DialogDescription>
 					</DialogHeader>
 
 					{/* Every version change, spelled out: a bulk confirm that only says "3 plugins" is

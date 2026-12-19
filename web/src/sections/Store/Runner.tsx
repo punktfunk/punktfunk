@@ -1,5 +1,5 @@
 import { toast } from "@unom/ui/toast";
-import { Container, Play, Power, PowerOff } from "lucide-react";
+import { ChevronRight, Container, Play, Power, PowerOff } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type { FC } from "react";
 import type { RuntimeView } from "@/api/gen/model";
@@ -12,8 +12,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { m } from "@/paraglide/messages";
 
 // The plugin/script runner is the service every plugin actually executes inside. Installing a plugin
-// while it's switched off silently gets you nothing running, so Browse carries a banner and the
-// Installed tab carries the full switch.
+// while it's off or missing gets you nothing running, so Browse and Installed carry a banner and
+// Installed carries the full switch.
 
 /** Small helper both surfaces share: fire the toggle, surface a failure as a toast. */
 function useRunnerToggle() {
@@ -30,31 +30,38 @@ function useRunnerToggle() {
 }
 
 /**
- * Browse-tab banner: the runner is installed but not running, so nothing an operator installs
- * here would start. A runner the host reports as failing says that instead of "switched off".
- * Renders nothing in every other state (including "not installed" — the Installed tab's card
- * explains that case properly). It fades out once the runner comes up.
+ * Banner at the top of Browse and Installed: nothing installed here would start. An installed
+ * runner that is not running offers Enable, and a failing one says why instead of "switched off";
+ * a missing runner gets the "not installed" sentence and no button. Renders nothing while the
+ * runner runs, and fades out once it comes up.
  */
 export const RunnerBanner: FC = () => {
 	const runtime = useGetPluginRuntime();
 	const { toggle, isPending } = useRunnerToggle();
 	const s = runtime.data;
+	const off = s?.installed === true && !s.running;
 
 	return (
 		<AnimatePresence>
-			{s?.installed && !s.running && (
+			{s && !s.running && (
 				<motion.div
-					key="runner-off"
+					key={off ? "runner-off" : "runner-missing"}
 					variants={ROW}
 					exit={ROW_EXIT}
 					className="flex flex-col gap-3 rounded-lg border border-amber-600/40 bg-amber-500/10 p-4 text-sm text-amber-600 sm:flex-row sm:items-center dark:border-amber-500/40 dark:text-amber-500"
 				>
 					<PowerOff className="size-5 shrink-0" />
-					<p className="flex-1">{s.detail || m.store_runner_banner()}</p>
-					<Button size="sm" disabled={isPending} onClick={() => toggle(true)}>
-						<Play className="size-4" />
-						{m.store_runner_enable()}
-					</Button>
+					<p className="flex-1">
+						{off
+							? s.detail || m.store_runner_banner()
+							: m.store_runner_not_installed()}
+					</p>
+					{off && (
+						<Button size="sm" disabled={isPending} onClick={() => toggle(true)}>
+							<Play className="size-4" />
+							{m.store_runner_enable()}
+						</Button>
+					)}
 				</motion.div>
 			)}
 		</AnimatePresence>
@@ -62,9 +69,9 @@ export const RunnerBanner: FC = () => {
 };
 
 /**
- * Container: the runner switch at the top of the Installed tab. Like the library's source toggles
- * this is a secondary control — it stays out of the way until the query resolves rather than
- * stacking a second error banner on top of the installed list's own.
+ * Container: the runner switch below the installed list. Like the library's source toggles this is
+ * a secondary control — it stays out of the way until the query resolves rather than stacking a
+ * second error banner on top of the installed list's own.
  */
 export const RunnerCardSection: FC = () => {
 	const runtime = useGetPluginRuntime();
@@ -76,9 +83,10 @@ export const RunnerCardSection: FC = () => {
 };
 
 /**
- * The runner card: what the service is, whether it's up, and the one switch that changes it.
- * The switch follows `running`, not `enabled`: an enabled-but-stopped runner must offer a
- * way back up, and enable is what starts it.
+ * The runner card: what the service is, whether it's up, and the one switch that changes it. Its
+ * service name, account and the host's detail sit folded under Details. The switch follows
+ * `running`, not `enabled`: an enabled-but-stopped runner must offer a way back up, and enable is
+ * what starts it.
  */
 export const RunnerCard: FC<{
 	status: RuntimeView;
@@ -109,21 +117,6 @@ export const RunnerCard: FC<{
 					? m.store_runner_help()
 					: m.store_runner_not_installed()}
 			</p>
-			<dl className="flex flex-wrap gap-x-8 gap-y-1 text-xs text-muted-foreground">
-				<div className="flex gap-2">
-					<dt>{m.store_runner_unit()}</dt>
-					<dd className="font-mono text-foreground">{status.unit}</dd>
-				</div>
-				{status.principal && (
-					<div className="flex gap-2">
-						<dt>{m.store_runner_principal()}</dt>
-						<dd className="font-mono text-foreground">{status.principal}</dd>
-					</div>
-				)}
-			</dl>
-			{status.detail && (
-				<p className="text-xs text-muted-foreground">{status.detail}</p>
-			)}
 			{status.installed && (
 				<Button
 					size="sm"
@@ -139,6 +132,29 @@ export const RunnerCard: FC<{
 					{status.running ? m.store_runner_disable() : m.store_runner_enable()}
 				</Button>
 			)}
+			<details className="group text-xs text-muted-foreground">
+				<summary className="flex cursor-pointer list-none items-center gap-1 transition-colors marker:content-none hover:text-foreground [&::-webkit-details-marker]:hidden">
+					<ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />
+					{m.common_details()}
+				</summary>
+				<div className="mt-2 space-y-1">
+					<dl className="flex flex-wrap gap-x-8 gap-y-1">
+						<div className="flex gap-2">
+							<dt>{m.store_runner_unit()}</dt>
+							<dd className="font-mono text-foreground">{status.unit}</dd>
+						</div>
+						{status.principal && (
+							<div className="flex gap-2">
+								<dt>{m.store_runner_principal()}</dt>
+								<dd className="font-mono text-foreground">
+									{status.principal}
+								</dd>
+							</div>
+						)}
+					</dl>
+					{status.detail && <p>{status.detail}</p>}
+				</div>
+			</details>
 		</CardContent>
 	</Card>
 );

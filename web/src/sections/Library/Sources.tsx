@@ -181,7 +181,7 @@ export const SourcesSection: FC<{
 			{!view && migratable.length > 0 && (
 				<MigrationBanner
 					rows={migratable}
-					busy={catalog.data?.busy === true || install.isPending}
+					busy={install.isPending}
 					onInstall={onInstall}
 				/>
 			)}
@@ -191,7 +191,7 @@ export const SourcesSection: FC<{
 				running={running}
 				absent={absent}
 				busyId={toggle.isPending ? (toggle.variables?.id ?? null) : null}
-				installBusy={catalog.data?.busy === true || install.isPending}
+				installBusy={install.isPending}
 				activeFilter={activeFilter}
 				onToggle={onToggle}
 				onFilter={onFilter}

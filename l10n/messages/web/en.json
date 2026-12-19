@@ -1078,14 +1078,12 @@
 		}
 	],
 	"store_update_all_title": "Update these plugins?",
-	"store_update_all_body": "The plugins update one at a time to their catalog version. The plugin runner restarts after each one.",
+	"store_update_all_queued_body": "The plugins update to their catalog version. The plugin runner restarts when they're done.",
 	"store_update_all_external_note": "Some of these come from catalogs you added yourself ({sources}). unom has not reviewed that code; it is pinned and integrity-checked, but it will run on this host with the plugin runner's privileges.",
 	"store_update_all_confirm": "Update all",
 	"store_update_all_external_confirm": "Update all anyway",
 	"store_update_all_skipped": "Not included: {names}. They aren't in any catalog, or this host can't install their new version.",
-	"store_update_all_step": "Update {index} of {total}",
-	"store_update_all_running": "Starting the next update",
-	"store_update_all_finished": [
+	"store_update_all_refused": [
 		{
 			"declarations": [
 				"input count",
@@ -1095,12 +1093,11 @@
 				"n"
 			],
 			"match": {
-				"n=one": "Updated {count} plugin.",
-				"n=*": "Updated {count} plugins."
+				"n=one": "Couldn't start {count} update. Try again from the list.",
+				"n=*": "Couldn't start {count} updates. Try again from the list."
 			}
 		}
 	],
-	"store_update_all_stopped": "An update failed, so the rest were skipped. {done} updated, {left} not updated. Retry them from the list below.",
 	"store_sources_title": "Catalog sources",
 	"store_sources_help": "The built-in unom catalog is always present. Every other source is one you added.",
 	"store_refresh_all": "Refresh all",
@@ -1150,7 +1147,7 @@
 	"store_install_external_note": "unom has not reviewed this code. The package is pinned and integrity-checked, but it will run on this host with the plugin runner's privileges.",
 	"store_install_external_confirm": "Install anyway",
 	"store_install_failed": "Couldn't start the install",
-	"store_busy": "The host is already installing or removing a plugin. Try again once it's finished.",
+	"store_queue_full": "Too many plugin installs and removals are waiting. Try again once some have finished.",
 	"store_spec_title": "Install from a package spec",
 	"store_spec_lead": "This installs code straight from a package registry. It is in no catalog, nobody has reviewed it, and it will run on this host with the plugin runner's privileges — the same access it has to your files and your session.",
 	"store_spec_permanent": "A plugin installed this way stays marked Unverified until you uninstall it.",
@@ -1161,25 +1158,19 @@
 	"store_spec_confirm": "Install unverified",
 	"store_spec_password": "Console password",
 	"store_spec_password_help": "Running unreviewed code needs the password again, even while you're signed in.",
-	"store_job_install": "Installing {target}",
-	"store_job_uninstall": "Removing {target}",
-	"store_job_done_install": "Installed.",
-	"store_job_done_uninstall": "Removed.",
-	"store_job_failed": "The job failed.",
-	"store_job_restarting": "The plugin runner is restarting. The sidebar updates in a moment.",
 	"store_job_lost": "Lost track of this job",
 	"store_job_lost_hint": "The host restarted while this job was running. Check the Installed tab to see whether it finished.",
 	"store_job_log": "Show log",
-	"store_phase_queued": "Queued",
-	"store_phase_verifying": "Verifying the package",
+	"store_step_waiting": "Waiting",
+	"store_step_checking": "Checking",
+	"store_step_starting": "Starting",
+	"store_step_ready": "Ready",
+	"store_step_not_running": "Installed, but not running yet",
+	"store_step_removed": "Removed",
+	"store_step_failed": "Failed",
 	"store_phase_installing": "Installing",
 	"store_phase_removing": "Removing",
-	"store_phase_checking": "Checking the install",
-	"store_phase_rolling_back": "Rolling back",
-	"store_phase_recording": "Recording where the package came from",
-	"store_phase_restarting": "Restarting the plugin runner",
 	"store_job_walk": "Changing access to {path}: {seconds} s",
-	"store_phase_done": "Done",
 	"games_state_launching": "Starting",
 	"games_state_running": "Running",
 	"games_state_exited": "Ended",

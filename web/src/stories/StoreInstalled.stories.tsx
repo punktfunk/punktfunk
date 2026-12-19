@@ -1,22 +1,57 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import type { InstalledView } from "@/api/gen/model";
+import type {
+	CatalogEntry,
+	InstalledView,
+	Job,
+	PluginSummary,
+} from "@/api/gen/model";
 import type { PluginAccessSnapshot } from "@/api/gen/model/pluginAccessSnapshot";
 import { InstalledList } from "@/sections/Store/Installed";
+import { Routed } from "./lib/routed";
 
 // The installed-plugins list, driven straight from fixtures — it fetches nothing, so the header's
-// "Update all" affordance can be checked in every state it has (absent, offered, and disabled
-// because a run is already working through the queue) without a host or a catalog.
+// "Update all" affordance and a row whose job is running can be checked without a host.
 
 const meta = {
 	title: "Store/InstalledList",
 	component: InstalledList,
 	parameters: { layout: "padded" },
+	decorators: [
+		(Story) => (
+			<Routed>
+				<Story />
+			</Routed>
+		),
+	],
 	args: {
 		onUpdate: () => {},
 		onUpdateAll: () => {},
 		onUninstall: () => {},
-		busyPkg: null,
-		batchRunning: false,
+		jobs: [],
+		entries: [
+			{
+				id: "rom-manager",
+				pkg: "@punktfunk/plugin-rom-manager",
+				title: "ROM Manager",
+				description: "",
+				icon: "gamepad-2",
+				author: "unom",
+				version: "0.3.2",
+				source: "unom official",
+				tier: "verified",
+				platforms: ["linux"],
+				compatible: true,
+				update_available: true,
+				categories: [],
+			} satisfies CatalogEntry,
+		],
+		plugins: [
+			{
+				id: "rom-manager",
+				title: "ROM Manager",
+				ui: { config: false, game: false, install: false, page: true, port: 1 },
+			} satisfies PluginSummary,
+		],
 	},
 } satisfies Meta<typeof InstalledList>;
 
@@ -94,18 +129,22 @@ export const UpdatesAvailable: Story = {
 	args: { installed: loaded(ROWS), updateCount: 2 },
 };
 
-/** A run is working through the queue: every action here waits for it, bulk included. */
-export const RunInFlight: Story = {
-	args: { installed: loaded(ROWS), updateCount: 2, batchRunning: true },
+const JOB: Job = {
+	id: "job-1",
+	kind: "install",
+	target: "@punktfunk/plugin-playnite",
+	pkg: "@punktfunk/plugin-playnite",
+	source: "community catalog",
+	entry_id: "playnite",
+	state: "running",
+	phase: "restarting runner",
+	log: [],
+	started_at: 1_900_000_000,
 };
 
-/** One plugin's own uninstall is in flight — only that row's actions go quiet. */
-export const RowBusy: Story = {
-	args: {
-		installed: loaded(ROWS),
-		updateCount: 2,
-		busyPkg: "@punktfunk/plugin-playnite",
-	},
+/** Playnite's update is starting: its step stands where Update was, and only its row waits. */
+export const RowInProgress: Story = {
+	args: { installed: loaded(ROWS), updateCount: 1, jobs: [JOB] },
 };
 
 export const RecordedFolderAccess: Story = {
