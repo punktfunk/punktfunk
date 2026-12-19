@@ -6,11 +6,12 @@
 //! `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_sides_board`.
 //! Size and scale follow [`Dump::from_env`] (1280x800 when unset); `PF_DUMP_LANG` and
 //! `PF_DUMP_GROUND` as in [`crate::dump`]. A frame that cannot be drawn at the size prints
-//! `dump: <scene> at <size>: <reason>` and the dump goes on.
+//! `dump: <scene> at <size>: <reason>` and the dump goes on. `PF_DUMP_ONLY=<text>` runs the
+//! scenes whose name holds the text.
 
 use super::board::{handled, trio};
 use super::profile_gate::on_seats;
-use super::shots::{focus_row, focus_tile};
+use super::shots::{answered, focus_row, focus_tile};
 use super::{fake_home, finish_motion, test_options, Shell};
 use crate::dump::Dump;
 use crate::model::{
@@ -29,16 +30,6 @@ use pf_client_core::sides::{SideId, Sides, Who};
 use pf_client_core::trust::Settings;
 use punktfunk_core::config::GamepadPref;
 use skia_safe::Surface;
-
-/// The invented library every games frame lists.
-const TITLES: [&str; 6] = [
-    "Aurora Drift",
-    "Ember Keep",
-    "Tidewalker",
-    "Paper Moons",
-    "Night Market",
-    "Glass Orchard",
-];
 
 /// The step every frame advances the clock by.
 const STEP: f64 = 1.0 / 60.0;
@@ -64,7 +55,7 @@ struct Rig {
     renders: std::cell::Cell<usize>,
 }
 
-/// A shell over the dump's hosts, with the shared library and the model the frames read.
+/// A shell over the dump's hosts, with the shared library answered and the model the frames read.
 type Made = (Shell, ConsoleShared, crate::library::LibraryShared);
 
 /// A Controllers tab, settled, and the surface it was drawn on.
@@ -84,7 +75,11 @@ impl Rig {
     }
 
     /// Runs one scene; a panic in it is a line of the dump, never the end of the dump.
+    /// `PF_DUMP_ONLY=<text>` runs the scenes whose name holds the text.
     fn scene(&self, name: &str, f: impl FnOnce()) {
+        if (std::env::var("PF_DUMP_ONLY")).is_ok_and(|only| !name.contains(&only)) {
+            return;
+        }
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
         if let Err(payload) = ran {
             let owned = payload.downcast_ref::<String>().cloned();
@@ -127,6 +122,7 @@ impl Rig {
         let bus = ConsoleBus::default();
         let mut s = Shell::new(console.clone(), library.clone(), bus, options, stack).unwrap();
         s.fake_clock = Some((100.0, STEP));
+        answered(&mut s, &library);
         (s, console, library)
     }
 
@@ -384,17 +380,7 @@ fn neighbours(rig: &Rig) {
         rig.d.save(&mut surface, "nb-host-menu");
     });
     rig.scene("nb-games", || {
-        let (mut s, _c, library) = rig.shell(vec![Screen::Home(HomeScreen::new())]);
-        let list = TITLES
-            .iter()
-            .enumerate()
-            .map(|(i, t)| crate::library::LibraryGame {
-                id: format!("steam:{i}"),
-                title: (*t).to_string(),
-                store: "steam".into(),
-                ..Default::default()
-            });
-        library.set_games(&library.req(), list.collect());
+        let (mut s, _c, _library) = rig.shell(vec![Screen::Home(HomeScreen::new())]);
         let mut surface = rig.d.surface();
         rig.settle(&mut s, &mut surface, &[]);
         assert!(s.switch_tab(Tab::Games));
@@ -1085,29 +1071,51 @@ fn toasts(rig: &Rig) {
 
 /// The Hosts tab where a card says which side already plays on it.
 fn host_cards(rig: &Rig) {
-    // The left side plays on Living Room, the second card: focused, and with the focus beside it.
-    let join = |s: &mut Shell| {
+    // The left side plays on Living Room, which is up: a side cannot play on a host that
+    // sleeps. The frames are the focus on its card and on the card before it.
+    let (hosts, plays) = (
+        hosts(),
+        plays("Living Room", Some("Aurora Drift"), Some("Anna")),
+    );
+    let joined = || {
+        let (mut s, console, library) = rig.shell(vec![Screen::Home(HomeScreen::new())]);
+        let mut rows = hosts.clone();
+        (rows[1].online, rows[1].can_wake) = (true, false);
+        console.set_hosts(rows);
         let (sides, ids) = split(2, &[2]);
         s.set_sides(&sides, ids[1], |side| {
             (side == ids[0]).then(|| Plays {
                 fp_hex: "bb22".into(),
-                ..plays("Living Room", Some("Aurora Drift"), Some("Anna"))
+                ..plays.clone()
             })
         });
+        answered(&mut s, &library);
+        (s, library)
     };
+    rig.scene("pn-host-joins", || {
+        let (mut s, _library) = joined();
+        rig.shot("pn-host-joins", &mut s, &[], 60);
+    });
     rig.scene("pn-host-joins-focused", || {
-        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new())]);
-        join(&mut s);
+        let (mut s, library) = joined();
         let mut surface = rig.d.surface();
         rig.settle(&mut s, &mut surface, &[]);
         focus_tile(&mut s, Some("bb22"));
+        // The shell asks for the focused host's library once the focus has rested.
+        for _ in 0..60 {
+            if library.req().host == "bb22" {
+                break;
+            }
+            rig.draw(&mut s, &mut surface, &[], 1);
+        }
+        assert_eq!(
+            library.req().host,
+            "bb22",
+            "the shell asked for its library"
+        );
+        answered(&mut s, &library);
         rig.settle(&mut s, &mut surface, &[]);
         rig.d.save(&mut surface, "pn-host-joins-focused");
-    });
-    rig.scene("pn-host-joins", || {
-        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new())]);
-        join(&mut s);
-        rig.shot("pn-host-joins", &mut s, &[], 60);
     });
 }
 

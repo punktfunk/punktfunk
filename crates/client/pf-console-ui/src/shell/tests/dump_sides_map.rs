@@ -6,6 +6,7 @@
 //! A scene that panics prints `dump: <scene> at <size>: <reason>` and the dump goes on.
 //! `PF_DUMP_ONLY=<text>` runs the scenes whose name holds the text.
 
+use super::shots::answered;
 use super::{finish_motion, shell};
 use crate::dump::Dump;
 use crate::model::HostRow;
@@ -76,10 +77,12 @@ fn hosts() -> Vec<HostRow> {
     ]
 }
 
-/// A console on the Hosts tab with three hosts, its clock fake: two runs give the same frames.
+/// A console on the Hosts tab with three hosts and a loaded library, its clock fake: two runs
+/// give the same frames.
 pub(super) fn console() -> Shell {
-    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let (mut s, console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
     console.set_hosts(hosts());
+    answered(&mut s, &library);
     s.fake_clock = Some((100.0, 1.0 / 60.0));
     s
 }
@@ -340,10 +343,11 @@ impl Open<'_> {
         crate::textprobe::end()
     }
 
-    /// A pointer over the middle of `text`, as drawn.
+    /// A pointer over the middle of `text`, as drawn. The last run is the topmost: the map
+    /// draws over the tab's own titles.
     pub(super) fn hover(&mut self, text: &str) {
         let runs = self.words();
-        let run = runs.iter().find(|r| r.text == text);
+        let run = runs.iter().rfind(|r| r.text == text);
         let run = run.unwrap_or_else(|| panic!("{text:?} is drawn"));
         let (x, y) = ((run.x0 + run.x1) / 2.0, (run.y0 + run.y1) / 2.0);
         let kind = crate::pointer::PointerKind::Move;
