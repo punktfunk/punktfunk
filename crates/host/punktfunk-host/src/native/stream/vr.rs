@@ -183,6 +183,8 @@ mod imp {
     #[cfg(test)]
     use tests::open_video;
     #[cfg(test)]
+    pub(in crate::native::stream) use tests::session as vr_session;
+    #[cfg(test)]
     pub(in crate::native) use tests::{
         driver_connected, fake_steamvr, listening, opened, started_host, AU_LEN,
     };
@@ -1825,7 +1827,7 @@ mod imp {
         }
 
         /// A VR session on a driver socket in `dir`, with no driver: its source waits.
-        fn session(dir: &std::path::Path) -> VrSession {
+        pub(in crate::native::stream) fn session(dir: &std::path::Path) -> VrSession {
             let host = host(VrServer::bind(&dir.join("vr.sock")).expect("bind the vr socket"));
             let spec = SessionSpec {
                 headset: SessionStart {

@@ -596,6 +596,9 @@ pub(crate) struct CaptureCredit {
     busy: Duration,
     /// The last tick that heard a poke: the next poke-caused tick waits a window after it.
     poked: Option<Instant>,
+    /// The source keeps the stream's rate on its own clock, as a VR driver does: no grab waits.
+    /// A gate on a second clock would hold its frames back, or let one replace another.
+    pub(crate) ungated: bool,
 }
 
 /// The shortest gap between two ticks a poke causes, when an interval is shorter. 100 ms is the
@@ -614,6 +617,7 @@ impl CaptureCredit {
             idle: 0,
             busy: Duration::ZERO,
             poked: None,
+            ungated: false,
         }
     }
 
@@ -654,14 +658,15 @@ impl CaptureCredit {
     }
 
     /// Spend one frame for the grab at `t_cap` and return the earliest next grab: the 0.9×
-    /// floor or the credit gate, whichever is later. A sync encoder folds its encode into
-    /// both.
+    /// floor or the credit gate, whichever is later, or at once when [`Self::ungated`]. A sync
+    /// encoder folds its encode into both.
     pub(crate) fn next_grab(&mut self, t_cap: Instant, interval: Duration) -> Instant {
         self.charge();
-        std::cmp::max(
-            t_cap + interval.mul_f32(0.9),
-            self.earliest(t_cap, interval),
-        )
+        let earliest = self.earliest(t_cap, interval);
+        if self.ungated {
+            return t_cap;
+        }
+        earliest.max(t_cap + interval.mul_f32(0.9))
     }
 
     /// `grab` once a full frame is banked, else later by the missing fraction of an interval.
@@ -710,10 +715,10 @@ fn keepalive_wait(interval: Duration, src_period_ns: Option<u64>, idle_repeats: 
     }
 }
 
-/// How long past `next` the arrival wait runs while the encoder owes an access unit that
-/// rings the loop: the idle keep-alive, or two source periods when those are longer. Only a
-/// ring that never comes gets this far.
-fn owed_wait(interval: Duration, period: Duration) -> Duration {
+/// How long past `next` the arrival wait runs while the loop holds its repeat: the idle
+/// keep-alive, or two source periods when those are longer. Only a source with a real gap, or
+/// a ring that never comes, gets this far.
+fn held_wait(interval: Duration, period: Duration) -> Duration {
     (interval * 3).max(period * 2)
 }
 
@@ -776,8 +781,8 @@ pub(crate) enum Waited {
 pub(crate) struct TickGate {
     not_before: Instant,
     deadline: Instant,
-    /// The deadline while the encoder owes an access unit that ends this wait itself. It
-    /// bounds a ring that never comes: the tick after it runs the stall watch.
+    /// The deadline while the loop holds its repeat. It bounds a ring that never comes: the
+    /// tick after it runs the stall watch.
     held: Instant,
     period: Duration,
     /// An interval or [`ASK_EVERY`], whichever is longer.
@@ -797,9 +802,9 @@ pub(crate) struct TickGate {
 /// or [`ASK_EVERY`], whichever is longer. An encoder's finished access unit ends the wait too,
 /// as [`Waited::AuReady`].
 ///
-/// `owed`: the encoder still holds an access unit whose completion ends this wait. No repeat
-/// goes out ahead of it: a repeat then costs a busy encoder one frame's work, and a late
-/// source frame behind a full encoder is not a stalled source.
+/// `hold`: a repeat now would only take the encoder from the next new frame, so none goes out
+/// before [`held_wait`] runs out. The encoder still holds an access unit whose completion ends
+/// this wait, or the stream is a VR session's, whose client needs no repeat of a late frame.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn wait_tick_or_au(
     capturer: &mut dyn crate::capture::Capturer,
@@ -810,7 +815,7 @@ pub(crate) fn wait_tick_or_au(
     fresh: Option<Instant>,
     interval: Duration,
     src_period_ns: Option<u64>,
-    owed: bool,
+    hold: bool,
 ) -> Waited {
     if !frame_driven_enabled() {
         sleep_to_grid(next);
@@ -832,12 +837,12 @@ pub(crate) fn wait_tick_or_au(
         let gate = TickGate {
             not_before,
             deadline: *next + keepalive_wait(interval, src_period_ns, credit.idle),
-            held: *next + owed_wait(interval, period),
+            held: *next + held_wait(interval, period),
             period,
             window,
             heard: false,
         };
-        return gate.resume(capturer, credit, next, owed);
+        return gate.resume(capturer, credit, next, hold);
     }
     // No feed: an answer of 0 before `until` is a poke, held while the poke window is open.
     let (mut until, mut heard) = (*next, false);
@@ -864,18 +869,18 @@ pub(crate) fn wait_tick_or_au(
 
 impl TickGate {
     /// The feed wait under this gate, until the tick is due, an access unit is ready or the
-    /// pointer moved. `owed` as [`wait_tick_or_au`] takes it, read again on every resume. A
+    /// pointer moved. `hold` as [`wait_tick_or_au`] takes it, read again on every resume. A
     /// tick that ends a wait which heard a poke stamps `credit`'s poke window.
     pub(crate) fn resume(
         mut self,
         capturer: &mut dyn crate::capture::Capturer,
         credit: &mut CaptureCredit,
         next: &mut Instant,
-        owed: bool,
+        hold: bool,
     ) -> Waited {
         if let Some(feed) = capturer.feed() {
             loop {
-                let deadline = if owed {
+                let deadline = if hold {
                     self.deadline.max(self.held)
                 } else {
                     self.deadline
@@ -1604,8 +1609,9 @@ mod tests {
     }
 
     /// A fresh tick that grabbed `ago` before the wait, on a 100 ms source at the rate: the
-    /// waits it asked of a feed that pokes once.
-    fn poked_tick(ago: Duration) -> (Instant, Vec<(Instant, Instant)>) {
+    /// waits it asked of a feed that pokes once. `vr`: ungated and with the repeat held, as a VR
+    /// session waits.
+    fn poked_tick(ago: Duration, vr: bool) -> (Instant, Vec<(Instant, Instant)>) {
         let interval = Duration::from_millis(100);
         let t_cap = Instant::now() - ago;
         let mut feed = Scripted {
@@ -1613,6 +1619,7 @@ mod tests {
             waits: Vec::new(),
         };
         let mut credit = CaptureCredit::new(t_cap - interval * 4);
+        credit.ungated = vr;
         let mut next = Instant::now() + interval * 2;
         let frame = crate::capture::CapturedFrame {
             width: 4,
@@ -1629,7 +1636,7 @@ mod tests {
         };
         let period = Some(interval.as_nanos() as u64);
         let fresh = Some(t_cap);
-        wait_next_tick(
+        let waited = wait_tick_or_au(
             &mut feed,
             &mut enc,
             &frame,
@@ -1638,7 +1645,9 @@ mod tests {
             fresh,
             interval,
             period,
+            vr,
         );
+        assert!(matches!(waited, Waited::Tick));
         (t_cap, feed.waits)
     }
 
@@ -1647,7 +1656,7 @@ mod tests {
     #[test]
     fn a_poke_ends_the_gate_unless_the_next_frame_is_closer() {
         let interval = Duration::from_millis(100);
-        let (t_cap, waits) = poked_tick(Duration::ZERO);
+        let (t_cap, waits) = poked_tick(Duration::ZERO, false);
         assert_eq!(waits.len(), 1, "the poke ended the wait");
         assert_eq!(
             waits[0].0,
@@ -1655,11 +1664,24 @@ mod tests {
             "the gate it ended"
         );
         let busy = Duration::from_millis(95);
-        let (t_cap, waits) = poked_tick(busy);
+        let (t_cap, waits) = poked_tick(busy, false);
         assert_eq!(waits.len(), 2, "the wait went on after the poke");
         let latest = waits[1].1.duration_since(t_cap + interval);
         assert!(waits[1].1 < waits[0].1, "bounded past the frame");
         assert!(latest >= busy && latest < busy * 2, "{latest:?}");
+    }
+
+    /// A VR session's wait: a new frame ends it from the start, however soon after the last
+    /// grab, a repeat only three intervals past `next`, and a poke at once.
+    #[test]
+    fn a_vr_wait_gates_no_frame_and_holds_the_repeat() {
+        let interval = Duration::from_millis(100);
+        let (t_cap, waits) = poked_tick(Duration::ZERO, true);
+        assert_eq!(waits.len(), 1, "the poke ended the wait");
+        let (not_before, deadline) = waits[0];
+        assert!(not_before <= t_cap, "a frame that lands now waits");
+        let held = deadline.duration_since(t_cap + interval * 2);
+        assert!((interval * 3..interval * 4).contains(&held), "{held:?}");
     }
 
     /// How the arrival wait meets a poke: `Asleep` sleeps out the credit gate (the default

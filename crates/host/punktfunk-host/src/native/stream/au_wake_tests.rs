@@ -2,7 +2,8 @@
 //! `sleep_to_next`), in real time: a feed whose frames arrive at the stream rate, and a fake
 //! encoder whose "GPU" finishes each encode `E` after it starts, two slots deep. Each run
 //! measures how long an AU waits between its encode finishing and its hand-off to the send
-//! thread, with a backend that rings the wake and with one that does not.
+//! thread, with a backend that rings the wake and with one that does not. The same loop as a VR
+//! session runs it ([`run_vr`]) shows which of its source's frames it sends, and how late.
 
 use super::super::send::{SendMsg, SendThread};
 use super::super::swap::tests::fake;
@@ -13,11 +14,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+/// A frame that lands now, stamped as it does.
 fn frame() -> CapturedFrame {
     CapturedFrame {
         width: 4,
         height: 4,
-        pts_ns: 0,
+        pts_ns: super::now_ns(),
         format: crate::capture::PixelFormat::Bgrx,
         payload: pf_frame::FramePayload::Cpu(vec![0; 64]),
         cursor: None,
@@ -33,6 +35,8 @@ struct FeedState {
     took: bool,
     encoded: bool,
     waits: Vec<(Instant, Instant, Paced)>,
+    /// The stamp of every frame a [`Feed::landing`] source landed.
+    landed: Vec<u64>,
 }
 
 type Shared<T> = Arc<(Mutex<T>, Condvar)>;
@@ -47,15 +51,25 @@ struct Feed {
 
 impl Feed {
     fn start(period: Duration) -> Feed {
+        Feed::landing((1..).map(move |k| period * k))
+    }
+
+    /// A source whose frames land `at` after its start.
+    fn landing(at: impl Iterator<Item = Duration> + Send + 'static) -> Feed {
         let st: Shared<FeedState> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let (s, quit) = (st.clone(), stop.clone());
         let producer = std::thread::spawn(move || {
-            let mut at = Instant::now();
-            while !quit.load(Ordering::Relaxed) {
-                at += period;
-                std::thread::sleep(at.saturating_duration_since(Instant::now()));
-                s.0.lock().unwrap().frame = Some(frame());
+            let begin = Instant::now();
+            for at in at {
+                std::thread::sleep((begin + at).saturating_duration_since(Instant::now()));
+                if quit.load(Ordering::Relaxed) {
+                    return;
+                }
+                let mut st = s.0.lock().unwrap();
+                let frame = frame();
+                st.landed.push(frame.pts_ns);
+                st.frame = Some(frame);
                 s.1.notify_all();
             }
         });
@@ -188,7 +202,10 @@ struct Pipelined {
     encode: Duration,
     pipelined: bool,
     seq: u32,
-    submits: Arc<AtomicU32>,
+    /// Every submit: the stamp of its frame, and when it came.
+    submits: Arc<Mutex<Vec<(u64, u64)>>>,
+    /// The submits whose access units open and close a recovery wave.
+    wave: Option<(u32, u32)>,
     /// The source's free buffers and its mailbox, when it waits for buffers
     /// ([`Feed::start_on_return`]), and whether each submit not yet polled holds one.
     pool: Option<(Shared<usize>, Shared<FeedState>)>,
@@ -234,6 +251,7 @@ impl Pipelined {
             pipelined,
             seq: 0,
             submits: Arc::default(),
+            wave: None,
             pool: None,
             holds: VecDeque::new(),
             busy_repeats: Arc::default(),
@@ -252,8 +270,9 @@ impl Drop for Pipelined {
 }
 
 impl crate::encode::Encoder for Pipelined {
-    fn submit(&mut self, _frame: &CapturedFrame) -> anyhow::Result<()> {
-        self.submits.fetch_add(1, Ordering::Relaxed);
+    fn submit(&mut self, frame: &CapturedFrame) -> anyhow::Result<()> {
+        let submit = (frame.pts_ns, super::now_ns());
+        self.submits.lock().unwrap().push(submit);
         if let Some((_, feed)) = &self.pool {
             let fresh = std::mem::take(&mut feed.0.lock().unwrap().took);
             self.holds.push_back(fresh);
@@ -293,8 +312,10 @@ impl crate::encode::Encoder for Pipelined {
             pts_ns: 0,
             keyframe: false,
             recovery_anchor: false,
-            recovery_point: false,
-            recovery_close: false,
+            recovery_point: self
+                .wave
+                .is_some_and(|(start, close)| [start, close].contains(&seq)),
+            recovery_close: self.wave.is_some_and(|(_, close)| seq == close),
             chunk_aligned: false,
         }))
     }
@@ -367,31 +388,7 @@ fn run_fed(
         }
     };
     let feed_st = feed.st.clone();
-    f.st.live.capturer = Box::new(feed);
-    f.st.live.enc = Box::new(enc);
-    let g = f.st.live.geometry;
-    let size = (g.delivered().width, g.delivered().height);
-    f.st.live.geometry =
-        crate::native::geometry::Geometry::of(g.intent(), size, period, g.reframe());
-    f.st.src_period_ns = Some(period.as_nanos() as u64);
-    f.st.clock.inflight.clear();
-    f.st.next = Instant::now();
-    f.st.publish_arrival_poke();
-    let end = Instant::now() + run_for;
-    let mut ticks = 0;
-    while Instant::now() < end {
-        let tick = f.st.capture_tick().unwrap().expect("the session runs");
-        let (t_cap, repeat) = (tick.t_cap, tick.repeat);
-        ticks += 1;
-        match f.st.encode_and_send(tick).unwrap() {
-            super::Flow::Next => {}
-            _ => panic!("the tick ended the session"),
-        }
-        match f.st.sleep_to_next(t_cap, repeat).unwrap() {
-            super::Flow::Next => {}
-            _ => panic!("the wait ended the session"),
-        }
-    }
+    let ticks = drive(&mut f.st, feed, enc, period, run_for);
     let (fresh, repeats) = (f.st.diag.diag_new, f.st.diag.diag_repeat);
     drop(f);
     let finished = gpu.0.lock().unwrap().finished.clone();
@@ -418,13 +415,48 @@ fn run_fed(
     Run {
         ages,
         ticks,
-        submits: submits.load(Ordering::Relaxed),
+        submits: submits.lock().unwrap().len() as u32,
         fresh,
         repeats,
         encoded,
         moved_gates,
         busy_repeats: busy_repeats.load(Ordering::Relaxed),
     }
+}
+
+/// Run the loop over `feed` and `enc` at `period` for `run_for`; its ticks.
+fn drive(
+    st: &mut super::StreamState,
+    feed: Feed,
+    enc: Pipelined,
+    period: Duration,
+    run_for: Duration,
+) -> u32 {
+    st.live.capturer = Box::new(feed);
+    st.live.enc = Box::new(enc);
+    let g = st.live.geometry;
+    let size = (g.delivered().width, g.delivered().height);
+    st.live.geometry = crate::native::geometry::Geometry::of(g.intent(), size, period, g.reframe());
+    st.src_period_ns = Some(period.as_nanos() as u64);
+    st.clock.inflight.clear();
+    st.next = Instant::now();
+    st.publish_arrival_poke();
+    let end = Instant::now() + run_for;
+    let mut ticks = 0;
+    while Instant::now() < end {
+        let tick = st.capture_tick().unwrap().expect("the session runs");
+        let (t_cap, repeat) = (tick.t_cap, tick.repeat);
+        ticks += 1;
+        match st.encode_and_send(tick).unwrap() {
+            super::Flow::Next => {}
+            _ => panic!("the tick ended the session"),
+        }
+        match st.sleep_to_next(t_cap, repeat).unwrap() {
+            super::Flow::Next => {}
+            _ => panic!("the wait ended the session"),
+        }
+    }
+    ticks
 }
 
 fn pct(v: &[f64], q: f64) -> f64 {
@@ -579,4 +611,149 @@ fn sync_retrieve_waits_once_a_tick() {
         pct(&r.ages, 0.5) < 1.5,
         "a sync AU goes out in its own tick"
     );
+}
+
+/// What a VR session's loop did with its source's frames.
+#[cfg(target_os = "linux")]
+struct VrRun {
+    /// The stamp of every frame that landed before the loop's last submit.
+    landed: Vec<u64>,
+    /// Every submit: its frame's stamp, and when it came.
+    submits: Vec<(u64, u64)>,
+}
+
+#[cfg(target_os = "linux")]
+impl VrRun {
+    /// How long each frame waited from landing to its first submit, ms, and the repeats.
+    fn waits(&self) -> (Vec<f64>, usize) {
+        let opening = self.submits.partition_point(|s| s.0 < self.landed[0]);
+        let sent = &self.submits[opening..];
+        let waits: Vec<f64> = sent
+            .chunk_by(|a, b| a.0 == b.0)
+            .map(|s| (s[0].1 - s[0].0) as f64 / 1e6)
+            .collect();
+        let repeats = sent.len() - waits.len();
+        (waits, repeats)
+    }
+
+    /// The frames no submit took. A busy box oversleeps and lands two at once: one replaced
+    /// within a millisecond is the source's loss, not the loop's.
+    fn lost(&self) -> usize {
+        self.landed
+            .windows(2)
+            .filter(|l| l[1] - l[0] > 1_000_000)
+            .filter(|l| self.submits.binary_search_by_key(&l[0], |s| s.0).is_err())
+            .count()
+    }
+
+    /// From submit `i` to the next one, ms.
+    fn gap(&self, i: usize) -> f64 {
+        (self.submits[i + 1].1 - self.submits[i].1) as f64 / 1e6
+    }
+}
+
+/// 90 Hz, the rate of [`run_vr`]'s stream.
+#[cfg(target_os = "linux")]
+const VR_PERIOD: Duration = Duration::from_nanos(11_111_111);
+/// What an RTX 4090 takes for one HEVC frame of a PS VR2.
+#[cfg(target_os = "linux")]
+const VR_ENCODE: Duration = Duration::from_micros(5_300);
+
+/// The loop of a VR session over `enc`, whose source lands a frame at each of `at`.
+#[cfg(target_os = "linux")]
+fn run_vr(enc: Pipelined, at: Vec<Duration>) -> VrRun {
+    let dir = tempfile::tempdir().expect("a runtime dir");
+    let mut f = fake();
+    let (tx, rx) = std::sync::mpsc::sync_channel::<SendMsg>(256);
+    let consumer = std::thread::spawn(move || rx.into_iter().for_each(drop));
+    f.st.send = SendThread::new(Arc::new(tx), consumer);
+    f.st.vr = Some(super::super::vr::vr_session(dir.path()));
+    let submits = enc.submits.clone();
+    let run_for = *at.last().expect("a frame lands");
+    let feed = Feed::landing(at.into_iter());
+    let feed_st = feed.st.clone();
+    drive(&mut f.st, feed, enc, VR_PERIOD, run_for);
+    drop(f);
+    let mut landed = std::mem::take(&mut feed_st.0.lock().unwrap().landed);
+    let submits = std::mem::take(&mut *submits.lock().unwrap());
+    let last = submits.last().expect("the loop submitted").0;
+    landed.retain(|&l| l <= last);
+    VrRun { landed, submits }
+}
+
+/// A VR source at the stream's rate, two of whose every ten frames land 5 and 8 ms late: each
+/// frame it lands goes out, at once, with no repeat in front of it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_vr_stream_sends_every_frame_its_source_lands() {
+    let late = |k: u32| match k % 10 {
+        3 => 5_000,
+        7 => 8_000,
+        _ => u64::from(k * 7 % 5) * 200,
+    };
+    let at = (1..=270).map(|k| VR_PERIOD * k + Duration::from_micros(late(k)));
+    let r = run_vr(Pipelined::new(VR_ENCODE, false, false), at.collect());
+    let (waits, repeats) = r.waits();
+    let lost = r.lost();
+    println!(
+        "{} frames landed, {lost} lost, {repeats} repeats; landing to submit mean {:.2} p50 {:.2} \
+         p90 {:.2} max {:.2} ms",
+        r.landed.len(),
+        mean(&waits),
+        pct(&waits, 0.5),
+        pct(&waits, 0.9),
+        pct(&waits, 1.0)
+    );
+    // The flat stream's pace loses one in ten. A loop starved of CPU loses up to one in thirty.
+    let few = r.landed.len() / 15;
+    assert!(lost <= few, "{lost} of {} frames lost", r.landed.len());
+    assert!(repeats <= 3, "{repeats} repeats of a source at the rate");
+    assert!(pct(&waits, 0.5) < 1.0, "a frame that landed waited");
+}
+
+/// A VR source that stops for 400 ms. Repeats fill the hole, each inside the 100 ms after which
+/// a client fades out a frame it can't turn, and the first frame after it goes out at once. The
+/// repeats come at the flat stream's pace only while one carries something: an open recovery
+/// wave, or the access unit a pipelined encoder with no ring gives out at the next submit.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hole_in_a_vr_source_is_filled_with_few_repeats() {
+    let hole = Duration::from_millis(400);
+    let at = || {
+        (1..=60)
+            .map(|k| VR_PERIOD * k + hole * u32::from(k > 30))
+            .collect::<Vec<_>>()
+    };
+    let close = 36;
+    let mut waving = Pipelined::new(VR_ENCODE, false, false);
+    waving.wave = Some((20, close));
+    let runs = [
+        ("sync", Pipelined::new(VR_ENCODE, false, false)),
+        ("wave", waving),
+        ("no ring", Pipelined::new(VR_ENCODE, true, false)),
+    ];
+    for (name, enc) in runs {
+        let r = run_vr(enc, at());
+        // The last frame before the hole, and the first one after it.
+        let begin = r.submits.partition_point(|s| s.0 < r.landed[29]);
+        let first = r.submits.partition_point(|s| s.0 <= r.landed[29]);
+        // The hole's end cuts the last gap short.
+        let gaps: Vec<f64> = (begin..first - 1).map(|i| r.gap(i)).collect();
+        let after = (r.submits[first].1 - r.submits[first].0) as f64 / 1e6;
+        println!("{name}: gaps {gaps:.1?} ms, the next frame after {after:.2} ms");
+        let (flat, slow) = match name {
+            "sync" => (&gaps[..0], &gaps[..]),
+            "wave" => gaps.split_at(close as usize - begin),
+            _ => (&gaps[..], &gaps[..0]),
+        };
+        assert!(
+            slow.iter().all(|&g| (40.0..100.0).contains(&g)),
+            "{name}: {gaps:?}"
+        );
+        assert!(flat.is_empty() || pct(flat, 0.5) < 25.0, "{name}: {gaps:?}");
+        assert!(
+            after < 15.0,
+            "{name}: the frame after the hole waited {after:.2} ms"
+        );
+    }
 }

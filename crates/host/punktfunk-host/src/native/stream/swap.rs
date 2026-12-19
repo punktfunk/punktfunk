@@ -556,6 +556,7 @@ pub(super) mod tests {
             kf_gate: Default::default(),
             recovery_cadence: pf_frame::metronome::Metronome::new(),
             ir_wave_pos: 0,
+            wave_open: false,
             pipelining: Pipelining {
                 adaptive: true,
                 behind_score: 0,

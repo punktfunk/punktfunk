@@ -363,6 +363,9 @@ pub(super) struct StreamState {
     pub(super) kf_gate: super::recovery::KeyframeGate,
     pub(super) recovery_cadence: pf_frame::metronome::Metronome,
     pub(super) ir_wave_pos: u32,
+    /// A recovery wave's start went out and its close has not: the picture heals with each
+    /// submit.
+    pub(super) wave_open: bool,
     pub(super) pipelining: Pipelining,
     pub(super) fec: FecState,
     /// EMA of real-frame arrivals. Negotiated refresh is the wrong deadline when the game is slower.
@@ -811,6 +814,7 @@ impl StreamState {
             kf_gate,
             recovery_cadence: pf_frame::metronome::Metronome::new(),
             ir_wave_pos: 0,
+            wave_open: false,
             pipelining: Pipelining::new(ctx.host_knobs.idd_adaptive),
             fec,
             src_period_ns: None,
