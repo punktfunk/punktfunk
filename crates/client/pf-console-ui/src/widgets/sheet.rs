@@ -233,7 +233,9 @@ mod tests {
     use crate::el::{El, Id, Tree};
 
     /// A sheet whose content is one focus target flush with the content's edges, in each shape
-    /// at two scales: the target's plate lies whole inside the card.
+    /// at two scales: the target's plate lies whole inside the card. Then the content splits in
+    /// two targets, top and foot, and the plate's hop between them, its landing's bulge
+    /// included, stays whole in every frame.
     #[test]
     fn a_sheet_never_cuts_the_plate_of_its_content() {
         let fonts = crate::theme::test_fonts(&[]);
@@ -242,7 +244,7 @@ mod tests {
         let c = surface.canvas();
         let area = Rect::from_wh(900.0, 700.0);
         let hints = [Hint::new(HintKey::Back, "Back")];
-        let id = Id::new("only", 0);
+        let (whole, top, foot) = (Id::new("whole", 0), Id::new("top", 0), Id::new("foot", 0));
         for (shape, k) in [Shape::Rows, Shape::Card]
             .map(|s| [(s, 0.75), (s, 1.35)])
             .concat()
@@ -256,20 +258,42 @@ mod tests {
                 shape,
             };
             let mut tree = Tree::new();
-            tree.set_focus(Some(id));
-            for _ in 0..30 {
+            let frame = |tree: &mut Tree, split: bool| {
                 crate::el::frame_begins();
                 draw(c, &ui, &fonts, area, &s, k, |ui, content| {
-                    let whole = Rect::from_wh(content.width(), content.height());
+                    let (w, h) = (content.width(), content.height());
                     let corner = (corner::BLOCK * k) as f32;
-                    let target = El::paint(|_, _| {}).id(id).focusable(corner);
-                    let frame = tree.layout(El::column().child(target.place(whole)), content);
-                    tree.paint_focus(c, ui, frame, k as f32, 1.0 / 60.0);
+                    let target = |id, r| El::paint(|_, _| {}).id(id).focusable(corner).place(r);
+                    let root = match split {
+                        false => El::column().child(target(whole, Rect::from_wh(w, h))),
+                        true => El::column()
+                            .child(target(top, Rect::from_wh(w, h / 3.0)))
+                            .child(target(
+                                foot,
+                                Rect::from_xywh(0.0, h * 2.0 / 3.0, w, h / 3.0),
+                            )),
+                    };
+                    let laid = tree.layout(root, content);
+                    tree.paint_focus(c, ui, laid, k as f32, 1.0 / 60.0);
                 });
+                crate::el::drawn()
+            };
+            tree.set_focus(Some(whole));
+            let mut drawn = Vec::new();
+            for _ in 0..30 {
+                drawn = frame(&mut tree, false);
             }
-            let drawn = crate::el::drawn();
             assert_eq!(drawn.len(), 1, "{shape:?} at {k}: one plate");
             assert!(!drawn[0].cut(), "{shape:?} at {k}: {:?}", drawn[0]);
+            tree.set_focus(Some(top));
+            for _ in 0..30 {
+                frame(&mut tree, true);
+            }
+            tree.set_focus(Some(foot));
+            for i in 0..40 {
+                let cut = frame(&mut tree, true).into_iter().find(|d| d.cut());
+                assert!(cut.is_none(), "{shape:?} at {k}, frame {i}: {cut:?}");
+            }
         }
     }
 }

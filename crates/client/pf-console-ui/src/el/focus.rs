@@ -487,6 +487,11 @@ impl Plate {
     /// travel by where its edges are, the cross axis thinning or bulging to match, dipped by
     /// a press.
     pub(crate) fn rect(&self) -> Option<(Rect, f32)> {
+        self.shaped().map(|(r, corner, _)| (r, corner))
+    }
+
+    /// [`Self::rect`], and how far a squash bulges each side of it across the travel, px.
+    fn shaped(&self) -> Option<(Rect, f32, (f32, f32))> {
         let e = self.edges.as_ref()?;
         let (w, h) = (self.size[0].pos, self.size[1].pos);
         let (l, r, rx) = shape(e[0].pos, e[2].pos, w, leader(self.axis.0));
@@ -504,15 +509,16 @@ impl Plate {
             r.with_inset((dx, dy))
                 .with_offset((-self.shift.0, -self.shift.1)),
             e[4].pos.max(0.0) as f32 * s,
+            (qx.max(0.0) as f32, qy.max(0.0) as f32),
         ))
     }
 
     /// A lifted glass plate with a brighter rim; the rim glows as the plate squashes on
-    /// arrival. On a flush target the outset, the wash and the shadow give way to one bright
+    /// arrival, and its bulge stops at the clip. On a flush target the outset, the wash and the shadow give way to one bright
     /// rim inside the target's edge. `k` scales the outset; `cheap` skips the blurred shadow.
     /// Under test, each draw is recorded for [`cut_plates`].
     pub(crate) fn draw(&self, canvas: &Canvas, k: f32, cheap: bool, ui: &Frame) {
-        let Some((r, corner)) = self.rect().filter(|_| self.visible()) else {
+        let Some((r, corner, bulge)) = self.shaped().filter(|_| self.visible()) else {
             #[cfg(test)]
             record(self.id, None);
             return;
@@ -521,6 +527,7 @@ impl Plate {
         let flat = self.flat.pos.clamp(0.0, 1.0) as f32;
         let glass = alpha * (1.0 - flat);
         let out = OUTSET * k * (1.0 - flat) - RIM * k / 2.0 * flat;
+        let r = held(canvas, r, bulge, out + RIM * k / 2.0);
         let round = (corner + out).max(0.0);
         let rr = RRect::new_rect_xy(r.with_outset((out, out)), round, round);
         #[cfg(test)]
@@ -551,6 +558,26 @@ impl Plate {
         p.set_shader(linear(rr.rect(), &rim, None));
         canvas.draw_rrect(rr, &p);
     }
+}
+
+/// `r` less as much of its squash's `bulge`, px a side, as would carry it past the canvas's
+/// clip by `reach`: a landing plate presses against the edge of the surface it lies on.
+fn held(canvas: &Canvas, r: Rect, (bx, by): (f32, f32), reach: f32) -> Rect {
+    let m = canvas.local_to_device_as_3x3();
+    let (Some(inv), Some(clip)) = (m.invert(), canvas.device_clip_bounds()) else {
+        return r;
+    };
+    let room = inv
+        .map_rect(Rect::from_irect(clip))
+        .0
+        .with_inset((reach, reach));
+    let give = |past: f32, bulge: f32| past.clamp(0.0, bulge);
+    Rect::from_ltrb(
+        r.left + give(room.left - r.left, bx),
+        r.top + give(room.top - r.top, by),
+        r.right - give(r.right - room.right, bx),
+        r.bottom - give(r.bottom - room.bottom, by),
+    )
 }
 
 /// One plate as drawn, device px: the focused element, the plate with its outset and rim, the
