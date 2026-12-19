@@ -76,7 +76,8 @@ const ALLOW_FRAME_REORDERING: bool = false;
 /// control holds QP 51 after a rate change, a keyframe or a scene cut, from 60 to 240 fps.
 const HEVC_LIMIT_WINDOW_S: f64 = 0.5;
 
-/// The profile a session opens at: H.264 High, HEVC Main, Main 10 or the 4:4:4 pair.
+/// The profile a session opens at: H.264 High, HEVC Main, Main 10 or the 4:4:4 pair. H.264 at
+/// 4:4:4, AV1 and PyroWave are refused.
 fn profile(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> Result<CFRetained<CFString>> {
     // SAFETY: the profile constants are immutable CFStrings VideoToolbox exports.
     let (high, main, main10) = unsafe {
@@ -92,7 +93,9 @@ fn profile(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> Result<CFRetain
         (Codec::H265, true, ChromaFormat::Yuv420) => main10.retain(),
         (Codec::H265, false, ChromaFormat::Yuv444) => CFString::from_static_str(HEVC_MAIN_444),
         (Codec::H265, true, ChromaFormat::Yuv444) => CFString::from_static_str(HEVC_MAIN_444_10),
-        _ => bail!("VideoToolbox encodes H.264 4:2:0 and HEVC only, not {codec:?} {chroma:?}"),
+        (Codec::H264, _, ChromaFormat::Yuv444) | (Codec::Av1 | Codec::PyroWave, _, _) => {
+            bail!("VideoToolbox encodes H.264 4:2:0 and HEVC only, not {codec:?} {chroma:?}")
+        }
     })
 }
 
@@ -100,7 +103,9 @@ fn codec_type(codec: Codec) -> Result<u32> {
     match codec {
         Codec::H264 => Ok(kCMVideoCodecType_H264),
         Codec::H265 => Ok(kCMVideoCodecType_HEVC),
-        _ => bail!("VideoToolbox encodes H.264 and HEVC only, not {codec:?}"),
+        Codec::Av1 | Codec::PyroWave => {
+            bail!("VideoToolbox encodes H.264 and HEVC only, not {codec:?}")
+        }
     }
 }
 
@@ -347,7 +352,7 @@ impl Session {
         let vbv = crate::vbv_frames_env() / f64::from(cfg.fps.max(1));
         let window = match cfg.codec {
             Codec::H265 => vbv.max(HEVC_LIMIT_WINDOW_S),
-            _ => vbv,
+            Codec::H264 | Codec::Av1 | Codec::PyroWave => vbv,
         };
         let bytes = (bps as f64 / 8.0 * window).round().max(1.0) as i64;
         let limits = CFArray::<CFType>::from_retained_objects(&[
@@ -620,7 +625,8 @@ unsafe fn is_sync(sample: &CMSampleBuffer) -> bool {
         .unwrap_or(false)
 }
 
-/// Hand each parameter set of `format` to `each`, and return the NAL length field size.
+/// Hand each parameter set of `format` to `each`, and return the NAL length field size. Only
+/// H.264 and HEVC have a getter; any other codec is refused.
 ///
 /// # Safety
 /// `format` is a live H.264 or HEVC video format description; `each` must not keep the slice.
@@ -631,7 +637,10 @@ unsafe fn parameter_sets(
 ) -> Result<usize> {
     let get = match codec {
         Codec::H264 => CMVideoFormatDescriptionGetH264ParameterSetAtIndex,
-        _ => CMVideoFormatDescriptionGetHEVCParameterSetAtIndex,
+        Codec::H265 => CMVideoFormatDescriptionGetHEVCParameterSetAtIndex,
+        Codec::Av1 | Codec::PyroWave => {
+            bail!("VideoToolbox encodes H.264 and HEVC only, not {codec:?}")
+        }
     };
     let (mut count, mut len_size) = (0usize, 0i32);
     // SAFETY: null outputs are allowed; the count and length size are written.

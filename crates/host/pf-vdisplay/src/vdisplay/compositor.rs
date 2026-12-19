@@ -772,6 +772,17 @@ impl Compositor {
         })
     }
 
+    /// The backend a pin names, in every spelling [`CompositorPref::from_name`] takes. `None` for
+    /// `auto`, `detect`, `default` and `windows`, which name no backend, and for any other text.
+    /// `PUNKTFUNK_COMPOSITOR` and the `compositor` of an `apps.json` entry are pins.
+    pub fn from_pin(v: &str) -> Option<Compositor> {
+        use punktfunk_core::CompositorPref as P;
+        match P::from_name(v)? {
+            P::Auto | P::Windows => None,
+            named => Compositor::from_pref(named),
+        }
+    }
+
     /// Every Linux compositor, in the order core declares their names: the `/compositors` order.
     pub fn all() -> Vec<Compositor> {
         CompositorPref::ALL
@@ -887,7 +898,7 @@ pub fn available() -> Vec<Compositor> {
         let pinned = pf_host_config::config()
             .compositor
             .as_deref()
-            .and_then(compositor_from_pin);
+            .and_then(Compositor::from_pin);
         Compositor::all()
             .into_iter()
             .filter(|&c| {
@@ -913,18 +924,6 @@ pub fn available() -> Vec<Compositor> {
     #[cfg(not(target_os = "linux"))]
     {
         Vec::new()
-    }
-}
-
-/// Backend named by an explicit `PUNKTFUNK_COMPOSITOR` pin, in every spelling
-/// [`CompositorPref::from_name`](punktfunk_core::CompositorPref::from_name) takes. The wire's
-/// `auto`, `detect`, `default` and `windows` name no backend.
-/// [`detect`] errors on `None`; [`available`] ignores a typo.
-fn compositor_from_pin(v: &str) -> Option<Compositor> {
-    use punktfunk_core::CompositorPref as P;
-    match P::from_name(v)? {
-        P::Auto | P::Windows => None,
-        named => Compositor::from_pref(named),
     }
 }
 
@@ -954,7 +953,7 @@ pub fn detect() -> Result<Compositor> {
     #[cfg(target_os = "linux")]
     {
         if let Some(v) = pf_host_config::config().compositor.as_deref() {
-            return compositor_from_pin(v).ok_or_else(|| unknown_pin_error(v));
+            return Compositor::from_pin(v).ok_or_else(|| unknown_pin_error(v));
         }
         let active = detect_active_session();
         if let Some(c) = compositor_for_kind(active.kind) {
@@ -986,7 +985,7 @@ pub fn to_probe() -> Result<Compositor> {
 #[cfg(target_os = "linux")]
 pub fn in_use() -> Option<Compositor> {
     match pf_host_config::config().compositor.as_deref() {
-        Some(v) => compositor_from_pin(v),
+        Some(v) => Compositor::from_pin(v),
         None => compositor_for_kind(detect_active_session().kind),
     }
 }
@@ -1013,7 +1012,7 @@ fn unknown_pin_error(v: &str) -> anyhow::Error {
     let accepted = punktfunk_core::CompositorPref::ALL
         .iter()
         .map(|p| p.as_str())
-        .filter(|name| compositor_from_pin(name).is_some())
+        .filter(|name| Compositor::from_pin(name).is_some())
         .collect::<Vec<_>>()
         .join("|");
     anyhow::anyhow!("unknown PUNKTFUNK_COMPOSITOR '{v}' ({accepted})")
@@ -1074,7 +1073,7 @@ mod tests {
     /// The operator pin and the wire byte both name Umbriel.
     #[test]
     fn umbriel_is_named_by_its_pin_and_its_byte() {
-        assert_eq!(compositor_from_pin(" Umbriel "), Some(Compositor::Umbriel));
+        assert_eq!(Compositor::from_pin(" Umbriel "), Some(Compositor::Umbriel));
         let byte = punktfunk_core::CompositorPref::from_u8(8);
         assert_eq!(Compositor::from_pref(byte), Some(Compositor::Umbriel));
         assert_eq!(Compositor::Umbriel.id(), "umbriel");
@@ -1086,7 +1085,7 @@ mod tests {
     #[test]
     fn mango_is_named_by_its_pin_and_its_byte() {
         for pin in ["mango", " MangoWM ", "mangowc"] {
-            assert_eq!(compositor_from_pin(pin), Some(Compositor::Mango), "{pin}");
+            assert_eq!(Compositor::from_pin(pin), Some(Compositor::Mango), "{pin}");
         }
         let byte = punktfunk_core::CompositorPref::from_u8(9);
         assert_eq!(Compositor::from_pref(byte), Some(Compositor::Mango));
@@ -1915,7 +1914,7 @@ mod tests {
             ("nope", None),
         ];
         for (spelling, want) in rows {
-            assert_eq!(compositor_from_pin(spelling), *want, "{spelling:?}");
+            assert_eq!(Compositor::from_pin(spelling), *want, "{spelling:?}");
         }
     }
 
@@ -1940,7 +1939,7 @@ mod tests {
         ];
         assert_eq!(list.split('|').collect::<Vec<_>>(), want);
         for name in want {
-            assert!(compositor_from_pin(name).is_some(), "{name}");
+            assert!(Compositor::from_pin(name).is_some(), "{name}");
         }
     }
 
