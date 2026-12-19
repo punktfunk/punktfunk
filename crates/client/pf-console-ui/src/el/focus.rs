@@ -90,7 +90,7 @@ const TRAIL: SpringSpec = SpringSpec {
 const AXIS_MIN: f64 = 0.3;
 /// Plate growth past its target, design units. A surface that holds a focus target keeps at
 /// least this much room round it.
-const OUTSET: f32 = 7.0;
+pub(crate) const OUTSET: f32 = 7.0;
 /// The plate's rim, design units: centred on the plate's edge, or inside the edge of a flush
 /// target ([`super::El::flush`]).
 const RIM: f32 = 1.5;

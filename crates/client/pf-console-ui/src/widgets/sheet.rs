@@ -15,6 +15,7 @@
 //! The plate is dark on every ground, so the sheet's ink is light on every ground: on a pale
 //! one its edge, title, hints and content paint with the dark look's ink.
 
+use crate::el::PLATE_OUTSET;
 use crate::glyphs::{hint_row, hint_row_size, Hint, HintKey};
 use crate::theme::{
     corner, fill, panel, soft_shadow, space, stroke, Fonts, Frame, PanelStroke, Tone, Type,
@@ -118,18 +119,20 @@ fn ink(ui: &Frame) -> Option<Frame> {
     })
 }
 
-/// The card's height above the content and below it, px: the inset, or the title and the
-/// hints on the words' inset, each with the air between it and the content. `hints_h` is the
-/// row of hints' height, px.
+/// The card's height above the content and below it, px: the title and the hints on the words'
+/// inset, each with the air between it and the content. An open end holds a focus plate's
+/// outset and the rows' inset past it, so a plate there keeps the air it keeps at the sides.
+/// `hints_h` is the row of hints' height, px.
 fn ends(s: &Sheet, hints_h: f64, k: f64) -> (f64, f64) {
-    let (inset, words) = (s.shape.inset(), s.shape.words());
+    let words = s.shape.words();
+    let open = s.shape.inset().max(ROWS_INSET + f64::from(PLATE_OUTSET));
     let top = match s.title {
         Some(_) => words + Type::NAME.size + AIR,
-        None => inset,
+        None => open,
     };
     let foot = match hints_h > 0.0 {
         true => (AIR + words) * k + hints_h,
-        false => inset * k,
+        false => open * k,
     };
     (top * k, foot)
 }
@@ -233,9 +236,10 @@ mod tests {
     use crate::el::{El, Id, Tree};
 
     /// A sheet whose content is one focus target flush with the content's edges, in each shape
-    /// at two scales: the target's plate lies whole inside the card. Then the content splits in
-    /// two targets, top and foot, and the plate's hop between them, its landing's bulge
-    /// included, stays whole in every frame.
+    /// at two scales, with a title and hints and with neither: the target's plate lies whole
+    /// inside the card, and an untitled card keeps the rows' inset above and below it. Then the
+    /// content splits in two targets, top and foot, and the plate's hop between them, its
+    /// landing's bulge included, stays whole in every frame.
     #[test]
     fn a_sheet_never_cuts_the_plate_of_its_content() {
         let fonts = crate::theme::test_fonts(&[]);
@@ -245,13 +249,16 @@ mod tests {
         let area = Rect::from_wh(900.0, 700.0);
         let hints = [Hint::new(HintKey::Back, "Back")];
         let (whole, top, foot) = (Id::new("whole", 0), Id::new("top", 0), Id::new("foot", 0));
-        for (shape, k) in [Shape::Rows, Shape::Card]
+        let ends: [(Option<&str>, &[Hint]); 2] = [(Some("Title"), &hints), (None, &[])];
+        for ((shape, k), (title, hints)) in [Shape::Rows, Shape::Card]
             .map(|s| [(s, 0.75), (s, 1.35)])
             .concat()
+            .into_iter()
+            .flat_map(|sk| ends.map(|e| (sk, e)))
         {
             let s = Sheet {
-                title: Some("Title"),
-                hints: &hints,
+                title,
+                hints,
                 width: 400.0,
                 height: 120.0,
                 look: Look::Modal,
@@ -260,7 +267,7 @@ mod tests {
             let mut tree = Tree::new();
             let frame = |tree: &mut Tree, split: bool| {
                 crate::el::frame_begins();
-                draw(c, &ui, &fonts, area, &s, k, |ui, content| {
+                let (card, _) = draw(c, &ui, &fonts, area, &s, k, |ui, content| {
                     let (w, h) = (content.width(), content.height());
                     let corner = (corner::BLOCK * k) as f32;
                     let target = |id, r| El::paint(|_, _| {}).id(id).focusable(corner).place(r);
@@ -276,22 +283,32 @@ mod tests {
                     let laid = tree.layout(root, content);
                     tree.paint_focus(c, ui, laid, k as f32, 1.0 / 60.0);
                 });
-                crate::el::drawn()
+                (crate::el::drawn(), card)
             };
             tree.set_focus(Some(whole));
-            let mut drawn = Vec::new();
+            let (mut drawn, mut card) = (Vec::new(), Rect::new_empty());
             for _ in 0..30 {
-                drawn = frame(&mut tree, false);
+                (drawn, card) = frame(&mut tree, false);
             }
             assert_eq!(drawn.len(), 1, "{shape:?} at {k}: one plate");
             assert!(!drawn[0].cut(), "{shape:?} at {k}: {:?}", drawn[0]);
+            // The drawn plate holds half its rim: a dp of slack.
+            let air = ((ROWS_INSET - 1.0) * k) as f32;
+            let p = drawn[0].plate;
+            if title.is_none() {
+                let (above, below) = (p.top - card.top, card.bottom - p.bottom);
+                assert!(
+                    above >= air && below >= air,
+                    "{shape:?} at {k}: {p:?} in {card:?}"
+                );
+            }
             tree.set_focus(Some(top));
             for _ in 0..30 {
                 frame(&mut tree, true);
             }
             tree.set_focus(Some(foot));
             for i in 0..40 {
-                let cut = frame(&mut tree, true).into_iter().find(|d| d.cut());
+                let cut = frame(&mut tree, true).0.into_iter().find(|d| d.cut());
                 assert!(cut.is_none(), "{shape:?} at {k}, frame {i}: {cut:?}");
             }
         }
