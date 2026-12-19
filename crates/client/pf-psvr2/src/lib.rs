@@ -16,13 +16,17 @@
 //! reader is then refused as stale. The gaze stream stops after a display change: send its SET
 //! again when it has been silent for 500 ms.
 //!
+//! The Sense controllers are HID devices of their own: [`Controllers`] takes their input reports
+//! and gives their poses and the output reports due.
 //! [`Headset::pose_at`] is the presenter's call: OpenVR's tracking space, metres, right-handed,
 //! +x right, +y up, -z forward. The tracker under it is Halliday's (`tracking::head`), copied with
 //! its notices under `src/vendor/halliday`.
 
+mod controllers;
 mod gaze;
 mod headset;
 
+pub use controllers::{ControllerPose, Controllers, Output, Side};
 pub use gaze::{parse_gaze, Eye, Gaze, GAZE_REPORT_SIZE};
 pub use headset::{Headset, PredictedPose, Refused};
 
@@ -33,6 +37,12 @@ pub mod math;
 #[rustfmt::skip]
 #[path = "vendor/halliday/recording.rs"]
 pub mod recording;
+#[rustfmt::skip]
+#[path = "vendor/halliday/sense.rs"]
+pub mod sense;
+#[rustfmt::skip]
+#[path = "vendor/halliday/sense_orientation_history.rs"]
+mod sense_orientation_history;
 
 #[rustfmt::skip]
 #[path = "vendor/halliday/psvr2"]

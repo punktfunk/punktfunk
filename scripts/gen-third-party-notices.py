@@ -90,12 +90,13 @@ VENDORED_TREES = [
     ("Vulkan-Headers (vendored, crates/codec/pyrowave-sys)",
      "crates/codec/pyrowave-sys/vendor/pyrowave/Granite/third_party/khronos/vulkan-headers/LICENSE.md",
      "https://github.com/KhronosGroup/Vulkan-Headers"),
-    # PS VR2 protocol and head tracker, copied as source into crates/client/pf-psvr2. Halliday's
-    # files carry what it took from Monado and GAV PSVR2 Player, so those notices travel too.
+    # PS VR2 protocol, head tracker and controllers, copied as source into crates/client/pf-psvr2.
+    # Halliday's files carry what it took from Monado and GAV PSVR2 Player, so those notices
+    # travel too.
     ("Halliday (copied source, crates/client/pf-psvr2)",
      "crates/client/pf-psvr2/src/vendor/halliday/LICENSE",
      "https://github.com/ThiagoTelho/halliday"),
-    ("Monado psvr2 driver (through Halliday, crates/client/pf-psvr2)",
+    ("Monado psvr2 and pssense drivers (through Halliday, crates/client/pf-psvr2)",
      "crates/client/pf-psvr2/src/vendor/halliday/LICENSE-MONADO",
      "https://gitlab.freedesktop.org/monado/monado"),
     ("GAV PSVR2 Player (through Halliday, crates/client/pf-psvr2)",
