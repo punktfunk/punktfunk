@@ -1056,6 +1056,7 @@ fn draw_art(
         fonts,
         d,
         &PadTestState::default(),
+        None,
         x,
         y,
         scale,
