@@ -18,6 +18,8 @@
 //! - A seventh word, `<upper>`, makes the folder the lower layer of an overlay at `<stage>` that
 //!   writes into `<upper>/upper`. Where the kernel refuses the overlay, the seat gets the folder
 //!   read-only. A stage that is already mounted is left as it is.
+//! - A Proton prefix has a middle layer, `<upper>/mask` ([`libraries::make_mask`]). Where the
+//!   kernel refuses that overlay, the stage stays empty: the prefix is never shown without it.
 
 use super::libraries::IDMAP_FS;
 use std::path::{Component, Path};
@@ -151,13 +153,21 @@ mod linux {
         }
     }
 
-    /// An overlay of `lower` and `<upper>/upper` at `stage`, else `lower` itself, read-only.
+    /// An overlay at `stage`: `lower`, the mask `<upper>/mask` above it where there is one, and
+    /// `<upper>/upper` on top. Else `lower` itself, read-only, unless a mask must hide part of it.
     /// The last run's overlay lives on in the seat user's manager until it stops, up to logind's
     /// 10 s delay later; the kernel refuses the upper folder with `EBUSY` till then.
     fn overlay(mount: &str, lower: &str, upper: &str, stage: &str) -> Result<(), String> {
+        let mask = format!("{upper}/{}", libraries::MASK);
+        let masked = Path::new(&mask).is_dir();
+        let lowers = if masked {
+            format!("{mask}:{lower}")
+        } else {
+            lower.to_owned()
+        };
         let mut refused = rustix::io::Errno::BUSY;
         for _ in 0..30 {
-            match overlay_once(lower, upper, stage) {
+            match overlay_once(&lowers, upper, stage) {
                 Ok(()) => return Ok(()),
                 Err(e) if e == rustix::io::Errno::BUSY => refused = e,
                 Err(e) => {
@@ -166,6 +176,11 @@ mod linux {
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        if masked {
+            return Err(format!(
+                "overlay refused, so the prefix stays hidden: {refused}"
+            ));
         }
         eprintln!("seat stage: {stage} read-only, overlay refused: {refused}");
         let args = ["--bind", lower, stage];

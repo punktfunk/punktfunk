@@ -1744,13 +1744,6 @@
 	"profiles_doctor_box": "This host",
 	"profiles_doctor_seat": "Seat",
 	"profiles_doctor_again": "Check again",
-	"profiles_doctor_prefix_give": "Give to seats",
-	"profiles_doctor_prefix_take_back": "Take back",
-	"profiles_doctor_prefix_title": "Give seats {game}?",
-	"profiles_doctor_prefix_body": "{game} runs in the Proton prefix it was installed into. A seat runs it in a prefix of its own, without what the installer put into yours, so it may not start there. Seats get it when they next start.",
-	"profiles_doctor_prefix_giving": "Giving…",
-	"profiles_doctor_prefix_failed": "Couldn't change which games seats get",
-	"profiles_doctor_prefix_taken_back": "Seats stop getting {game} when they next start.",
 	"profiles_doctor_notes": [
 		{
 			"declarations": [

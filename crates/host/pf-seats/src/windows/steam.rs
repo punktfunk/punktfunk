@@ -768,8 +768,7 @@ pub(super) fn doctor_rows(seats: &[(SeatId, bool)]) -> Vec<Diagnostic> {
     let config = pf_paths::config_dir();
     let records = read_capped(&config.join(unshared::RECORD_FILE), MAX_STEAM_FILE_BYTES);
     let records = records.ok().flatten().unwrap_or_default();
-    let none = unshared::PrefixGames::default();
-    unshared::doctor_rows(seats, &records, || box_listed(&config), &none)
+    unshared::doctor_rows(seats, &records, || box_listed(&config))
 }
 
 /// One owner's shortcut a seat may get: its entry, and each grid art file by name, opened as the

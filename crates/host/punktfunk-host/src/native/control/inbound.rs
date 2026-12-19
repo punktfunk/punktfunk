@@ -229,6 +229,7 @@ impl ControlTask {
             ramp_open: shared.ramp_open.load(Ordering::SeqCst),
             live_kbps: live,
             cadence_degraded: shared.cadence_degraded.load(Ordering::Relaxed),
+            encode_near_interval: shared.encode_near_interval.load(Ordering::Relaxed),
             behind_score: shared.cadence_behind_score.load(Ordering::Relaxed),
             share_kbps: self.task.counters.share.share_kbps(),
         };

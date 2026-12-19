@@ -89,6 +89,9 @@ pub(crate) struct SessionShared {
     /// Encode is behind cadence or frames queue in the encoder. While set, climbs are refused:
     /// more bits are not the fix.
     pub(crate) cadence_degraded: Arc<AtomicBool>,
+    /// The rate has brought sync encode within a tenth of the frame interval. While set,
+    /// climbs are refused: more bits take more encode time, and cadence breaks next.
+    pub(crate) encode_near_interval: Arc<AtomicBool>,
     /// Behind-cadence score for the climb-refusal log (the flag alone has no evidence).
     pub(crate) cadence_behind_score: Arc<AtomicU32>,
     /// Client-received packet count, `u32::MAX` until the first feedback window. Tells a clean
@@ -338,6 +341,7 @@ impl SessionWiring {
                 live_bitrate: Arc::new(AtomicU32::new(welcome.bitrate_kbps)),
                 encoder_ceiling: Arc::new(std::sync::Mutex::new(EncoderCeiling::new())),
                 cadence_degraded: Arc::new(AtomicBool::new(false)),
+                encode_near_interval: Arc::new(AtomicBool::new(false)),
                 cadence_behind_score: Arc::new(AtomicU32::new(0)),
                 client_packets_received: Arc::new(AtomicU32::new(u32::MAX)),
                 fec_target,
