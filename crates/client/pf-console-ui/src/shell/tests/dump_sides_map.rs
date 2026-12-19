@@ -647,7 +647,7 @@ fn maps(rig: &Rig) {
     });
     rig.scene("sd-map-hover-new", || {
         let mut m = Case::new(2, 2).open(rig);
-        m.hover("New side");
+        m.hover(pf_l10n::console::console_map_new_side());
         m.focus(new);
         m.save("sd-map-hover-new");
     });
