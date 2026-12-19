@@ -559,10 +559,33 @@ pub(super) struct GamescopeProc {
 /// A launch that fails ends within seconds; a game that ran this long logs nothing at teardown.
 const EARLY_END: Duration = Duration::from_secs(60);
 
-/// About forty lines: enough for the game's own last words and gamescope's exit.
-const LOG_TAIL_BYTES: u64 = 4096;
+/// About twenty lines. The host log keeps the first 2048 bytes of an event, and the last lines
+/// of a tail are the ones that matter, so the tail fits with room for the event's other fields.
+const LOG_TAIL_BYTES: u64 = 1800;
 
-/// The end of `log`, cut at a line start. Empty when it cannot be read.
+/// Every live spawn's log, by the pid its output carries. An entry leaves with its
+/// [`GamescopeProc`], whose unreaped child keeps the pid from being reused.
+static LIVE_LOGS: std::sync::Mutex<Vec<(u32, std::path::PathBuf)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Put the end of the log of the spawn `pid` into the host log. The file goes with the session.
+pub(crate) fn log_silent_spawn(pid: u32) {
+    let logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, log)) = logs.iter().find(|(p, _)| *p == pid) {
+        tracing::info!(pid, tail = %log_tail(log), "gamescope capture went silent");
+    }
+}
+
+impl GamescopeProc {
+    /// Keep this spawn's log findable by its pid until the drop.
+    pub(super) fn list_log(&self) {
+        let mut logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
+        logs.push((self.child.id(), self.log.clone()));
+    }
+}
+
+/// The end of `log`, cut at a line start unless its last line alone is longer. Empty when it
+/// cannot be read.
 fn log_tail(log: &std::path::Path) -> String {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut f) = std::fs::File::open(log) else {
@@ -575,11 +598,11 @@ fn log_tail(log: &std::path::Path) -> String {
         return String::new();
     }
     let text = String::from_utf8_lossy(&buf);
-    let text = match from {
-        0 => &text[..],
-        _ => text.split_once('\n').map_or("", |(_, rest)| rest),
-    };
-    text.trim_end().to_string()
+    let text = text.trim_end();
+    match text.split_once('\n') {
+        Some((_, rest)) if from > 0 => rest.to_string(),
+        _ => text.to_string(),
+    }
 }
 
 impl Drop for GamescopeProc {
@@ -599,6 +622,10 @@ impl Drop for GamescopeProc {
                 shut_steam_down(pid, STEAM_STOP_WAIT);
             }
         }
+        let pid = self.child.id();
+        let mut logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
+        logs.retain(|(p, _)| *p != pid);
+        drop(logs);
         let _ = self.child.kill();
         let _ = self.child.wait();
         if self.freed_desktop_steam {
@@ -737,6 +764,8 @@ mod tests {
             "{tail}"
         );
         assert!(tail.len() as u64 <= LOG_TAIL_BYTES);
+        std::fs::write(&path, "x".repeat(3000) + "\n").unwrap();
+        assert!(!log_tail(&path).is_empty(), "one long last line");
         std::fs::remove_file(&path).unwrap();
         assert_eq!(log_tail(&path), "");
     }
