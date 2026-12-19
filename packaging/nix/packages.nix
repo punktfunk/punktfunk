@@ -62,6 +62,9 @@
   librsvg,
   gsettings-desktop-schemas,
   adwaita-icon-theme,
+  fontconfig,
+  freetype,
+  fetchurl,
   # web console (punktfunk-web): a bun-built Nitro SSR bundle, run on bun.
   bun,
   nodejs,
@@ -344,16 +347,17 @@ in
     commonArgs
     // {
       pname = "punktfunk-client";
-      # The session's default `ui` feature pulls skia-safe, whose build DOWNLOADS a prebuilt Skia
-      # (rust-skia releases) — impossible in Nix's network-less build sandbox, and a from-source Skia
-      # build needs the full gn/ninja/python toolchain + network-fetched third-party. The `ui` feature
-      # is explicitly droppable (clients/session/Cargo.toml: "same streaming, stats on stdout only"),
-      # so build the session without it. The GTK shell (punktfunk-client-linux) is skia-free; its
-      # `console` feature goes with the session's, so the shell drops the Console doorway.
-      # The Skia OSD being off under Nix is noted in packaging/nix/README.md.
-      cargoExtraArgs =
-        "--locked -p punktfunk-client-linux -p punktfunk-client-session -p punktfunk-cli "
-        + "--no-default-features --features punktfunk-client-session/pyrowave";
+      cargoExtraArgs = "--locked -p punktfunk-client-linux -p punktfunk-client-session -p punktfunk-cli";
+
+      # skia-bindings downloads its prebuilt Skia in the build script, which the sandbox forbids;
+      # it reads a file:// URL from disk instead. The same archive as ci/skia-binaries.sh: bump
+      # both with skia-safe, or the build stops on mismatched bindings.
+      SKIA_BINARIES_URL = "file://${
+        fetchurl {
+          url = "https://github.com/rust-skia/skia-binaries/releases/download/0.158.0/skia-binaries-92f4495fa0fd94959e3b-x86_64-unknown-linux-gnu-ganesh-jpegd-jpege-pdf-textlayout-vulkan.tar.gz";
+          hash = "sha256-7PgH12dS0UHzwrotANpyARttmTgs2blUpRKh3bbh+wE=";
+        }
+      }";
 
       nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ wrapGAppsHook4 ];
 
@@ -372,6 +376,8 @@ in
         libGL
         vulkan-loader # ash presenter + Vulkan-Video decode (loaded at runtime)
         libva # pf-vaapi decode; dlopen'd, so the postFixup below is what actually finds it
+        fontconfig # Skia, for the console and the in-stream overlay
+        freetype
       ];
 
       # wrapGApp needs to run on the real ELF, and addDriverRunpath must run post-shrink — so disable
@@ -388,11 +394,12 @@ in
         # The CamelCase icon name, which desktop entries users already have still name.
         ln -s io.unom.punktfunk.svg "$out/share/icons/hicolor/scalable/apps/io.unom.Punktfunk.svg"
 
-        # Desktop launcher — point Exec at the store binary (wrapped below).
-        install -Dm0644 packaging/linux/io.unom.punktfunk.desktop \
-          "$out/share/applications/io.unom.punktfunk.desktop"
-        substituteInPlace "$out/share/applications/io.unom.punktfunk.desktop" \
-          --replace-fail "Exec=punktfunk-client" "Exec=$out/bin/punktfunk-client"
+        # The app and the console launchers, with Exec at the store binary (wrapped below).
+        for f in io.unom.punktfunk.desktop io.unom.punktfunk.console.desktop; do
+          install -Dm0644 "packaging/linux/$f" "$out/share/applications/$f"
+          substituteInPlace "$out/share/applications/$f" \
+            --replace-fail "Exec=punktfunk-client" "Exec=$out/bin/punktfunk-client"
+        done
       '';
 
       postFixup = ''
