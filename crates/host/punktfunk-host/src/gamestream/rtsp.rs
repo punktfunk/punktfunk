@@ -1254,6 +1254,63 @@ mod tests {
         assert_eq!((format.bit_depth, format.hdr), (8, false));
     }
 
+    /// Each ANNOUNCE streams what its launch was advertised: HDR exactly when asked, where the
+    /// entry's `IsHdrSupported` and the codec's 10-bit bit both say yes; 10 bits only with HDR;
+    /// 4:4:4 only for a PyroWave ask. The portal source has more gates and is not run here.
+    #[test]
+    fn each_announce_streams_the_format_its_launch_was_advertised() {
+        use crate::encode::ChromaFormat::{Yuv420, Yuv444};
+        use crate::vdisplay::Compositor;
+        let app = |compositor, cmd: Option<&str>| super::super::apps::AppEntry {
+            id: 1,
+            title: "t".into(),
+            compositor,
+            cmd: cmd.map(str::to_owned),
+            library_id: None,
+            icon: None,
+            prep: Vec::new(),
+        };
+        let launches = [
+            None,
+            Some(app(None, None)),
+            Some(app(Some(Compositor::Gamescope), Some("game"))),
+            Some(app(Some(Compositor::Kwin), None)),
+        ];
+        let codecs = [
+            ("0", Codec::H264),
+            ("1", Codec::H265),
+            ("2", Codec::Av1),
+            ("3", Codec::PyroWave),
+        ];
+        let encoder = crate::encode::resolve();
+        for (launch, (format, codec)) in launches
+            .iter()
+            .flat_map(|l| codecs.iter().map(move |c| (l, *c)))
+        {
+            let pin = launch.as_ref().and_then(|a| a.compositor);
+            let runs = launch.as_ref().is_some_and(|a| a.launches());
+            let advertised = codec != Codec::H264
+                && crate::gamestream::launch_hdr_capable(pin, runs, &encoder)
+                && crate::encode::offer_10bit(codec);
+            for (hdr_asked, chroma_asked) in [("0", "0"), ("0", "1"), ("1", "0"), ("1", "1")] {
+                let map = announce(&[
+                    ("x-nv-vqos[0].bitStreamFormat", format),
+                    ("x-nv-video[0].dynamicRangeMode", hdr_asked),
+                    ("x-ss-video[0].chromaSamplingType", chroma_asked),
+                ]);
+                let cfg = stream_config(&map, launch.as_ref()).unwrap();
+                let samples = super::super::stream::sample_format(&cfg);
+                let row = format!("{codec:?} hdr {hdr_asked} 444 {chroma_asked} {pin:?}");
+                let hdr = hdr_asked == "1" && advertised;
+                assert_eq!((cfg.hdr, samples.hdr), (hdr, hdr), "{row}");
+                assert_eq!(samples.bit_depth, if hdr { 10 } else { 8 }, "{row}");
+                let full_chroma = codec == Codec::PyroWave && chroma_asked == "1";
+                let chroma = if full_chroma { Yuv444 } else { Yuv420 };
+                assert_eq!(cfg.chroma, chroma, "{row}");
+            }
+        }
+    }
+
     #[test]
     fn announce_missing_required_keys() {
         let mut map = announce(&[]);
