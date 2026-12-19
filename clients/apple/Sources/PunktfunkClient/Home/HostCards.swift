@@ -181,7 +181,7 @@ struct HostActions {
     var screenPreset: BoundPreset?
     /// Writes the row's pick on the host; a row without one does nothing.
     var pickScreen: (ScreenRow) -> Void = { _ in }
-    /// Starts the host in VR; nil unless a headset is plugged in and the host offers VR.
+    /// Starts the host in VR; nil unless this Mac has seen a headset and the host offers VR.
     var startVr: (() -> Void)?
 }
 
@@ -225,8 +225,8 @@ extension HostActions {
     /// browses and starts VR with ITS preset. `screens` is the host's answer for this device, the
     /// pick it streams; the pinned or bound preset's `host_screen` may decide it. `profiles` is how
     /// many profiles the host listed (`HostProfileStore`). Copy Link tells `surface` once it copied.
-    /// Start in VR needs this Mac's headset (`VrStreamDriver.canStart`) and a host no window
-    /// dials or streams.
+    /// Start in VR needs a Mac that has seen a headset (`VrStreamDriver.canStart`) and a host no
+    /// window dials or streams.
     @MainActor init(
         host: StoredHost, pinned: StreamPreset?, online: Bool, store: HostStore,
         presets: [StreamPreset], power: [HostAction], screens: DisplayTargets?,

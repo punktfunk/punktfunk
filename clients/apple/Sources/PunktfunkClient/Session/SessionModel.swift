@@ -432,7 +432,7 @@ final class SessionModel: ObservableObject {
     /// over (the Wake-on-LAN wait). It never fires for `requestAccess`.
     ///
     /// A host another window or the Mac's VR stream already streams is refused: the host would
-    /// end that stream for this one.
+    /// end that stream for this one. A VR stream that still waits for its headset gives way.
     func connect(to host: StoredHost, effective: EffectiveSettings,
                  gamepad: PunktfunkConnection.GamepadType = .auto,
                  /// The host's overrides for the launched game; `effective` already carries
@@ -470,6 +470,7 @@ final class SessionModel: ObservableObject {
                  onUnreachable: (@MainActor () -> Void)? = nil) {
         guard phase == .idle else { return }
         #if os(macOS)
+        VrStreamDriver.shared.yieldHost(host.id)
         let streamsVr = VrStreamDriver.shared.live?.hostID == host.id
         #else
         let streamsVr = false

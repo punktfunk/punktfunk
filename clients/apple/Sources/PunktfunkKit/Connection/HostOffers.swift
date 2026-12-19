@@ -25,8 +25,8 @@ public struct HostOffers: OptionSet, Sendable {
     /// identity, so they wait for a pairing; the demo host has no speed test, log inbox or
     /// profiles. `canWake` is `WakePolicy.canWake` for the host's MACs. `profiles` is how many
     /// profiles the host listed: as on the console, Switch profile needs a remembered pick or two.
-    /// `vrReady`: this device can start a VR stream now (`VrStreamDriver.canStart`); VR then
-    /// needs a paired host that answers and says it offers VR.
+    /// `vrReady`: this device may start a VR stream (`VrStreamDriver.canStart`), the headset up or
+    /// not; VR then needs a paired host that answers and says it offers VR.
     public static func resolve(
         host: StoredHost, pinned: Bool, online: Bool, isDemo: Bool, canWake: Bool,
         profiles: Int = 0, vrReady: Bool = false

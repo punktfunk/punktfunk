@@ -40,7 +40,7 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
-    /// A headset plugged in or a VR stream ending changes what a card's menu offers.
+    /// The first headset this Mac sees, and a VR stream's start and end, change a card's menu.
     @ObservedObject private var vr = VrStreamDriver.shared
     #else
     /// The host whose page is pushed.

@@ -28,7 +28,7 @@ struct HostSectionsView: View {
     @ObservedObject private var hostPower = HostPowerStore.shared
     @ObservedObject private var hostScreens = HostScreenStore.shared
     #if os(macOS)
-    /// A headset plugged in or a VR stream ending changes what the page offers.
+    /// The first headset this Mac sees, and a VR stream's start and end, change the page.
     @ObservedObject private var vr = VrStreamDriver.shared
     #endif
     @Environment(\.dismiss) private var dismiss

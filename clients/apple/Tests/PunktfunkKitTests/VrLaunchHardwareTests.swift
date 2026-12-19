@@ -1,8 +1,9 @@
 // The Mac app's Start in VR on real hardware:
 // `PUNKTFUNK_VR_HOST=host[:port] PUNKTFUNK_VR_SECONDS=60 swift test --filter VrLaunchHardwareTests`
-// waits for the plugged-in PS VR2 as the app's headset watch sees it, prints whether a host on the
-// network advertises VR, then runs the stream through `VrStreamDriver` with the app's dial and
-// window, and prints the overlay lines and the end's message. The guard of
+// waits until the app's headset watch sees a PS VR2, prints whether a host on the network
+// advertises VR, then runs the stream through `VrStreamDriver` with the app's dial and window, and
+// prints the states, the overlay lines and the end's message. With only part of the headset up the
+// stream waits for the rest within the same seconds. The guard of
 // `VrPresenterHardwareTests` applies: only while the Punktfunk app is closed or idle.
 
 #if os(macOS)
@@ -26,10 +27,15 @@ final class VrLaunchHardwareTests: XCTestCase {
             throw XCTSkip("the Punktfunk app is busy, and a stream may be live: no picture on the headset")
         }
 
-        let driver = VrStreamDriver(access: VrUsbAccess.current, watches: true)
+        // Defaults of its own: a headset remembered from an earlier run would hide a blind watch.
+        let suite = "vr-launch-hardware-tests"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let driver = VrStreamDriver(access: VrUsbAccess.current, watches: true, defaults: defaults)
         spin(5) { driver.canStart }
-        print("vr: USB access \(VrUsbAccess.current), headset ready \(driver.canStart)")
-        XCTAssertTrue(driver.canStart, "the watch saw the headset's display and USB")
+        print("vr: USB access \(VrUsbAccess.current), headset seen \(driver.canStart), display \(VrDisplay.place())")
+        XCTAssertTrue(driver.canStart, "the watch saw a headset")
 
         let discovery = HostDiscovery()
         discovery.start()
@@ -63,7 +69,7 @@ final class VrLaunchHardwareTests: XCTestCase {
             if driver.status.state == .streaming { streamed = true }
             if Date() > printed + 5 {
                 printed = Date()
-                print("vr: \(driver.status.lines.map(\.text).joined(separator: " · "))")
+                print("vr: \(driver.status.state) \(driver.status.lines.map(\.text).joined(separator: " · "))")
             }
             spin(0.25) { false }
         }
