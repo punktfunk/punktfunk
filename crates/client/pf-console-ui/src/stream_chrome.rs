@@ -55,6 +55,11 @@ pub(crate) struct Hud<'a> {
 /// Draw `hud` on a `width`×`height` canvas at display `scale`, its pills at `ui`'s opacity, over
 /// the loss card when there is one. Returns one rect per element drawn, each holding every
 /// pixel that element touched; the rest of the canvas is untouched.
+///
+/// The pills stand in the two top corners, never under the stats panel. The players' chip and
+/// their held places take the top left, the top right while the panel holds the top left. The
+/// mute and access pills take the top right, the top left while the panel holds the top right;
+/// in the chip's corner they stack under the held places.
 pub(crate) fn draw_hud(
     canvas: &Canvas,
     ui: &Frame,
@@ -76,61 +81,60 @@ pub(crate) fn draw_hud(
             canvas, fonts, stats, size, osd_scale, corner,
         ));
     }
-    // Top-right, stacked in a fixed order, and top-left while the stats panel holds the
-    // top right: never under the panel or the bottom pill, even at stats Off. A host
-    // mute stands; the player's own switches say so for a moment and go.
+    let chip_left = hud
+        .stats
+        .is_none_or(|_| hud.stats_corner != HudCorner::TopLeft);
     let left = hud.stats.is_some() && hud.stats_corner == HudCorner::TopRight;
-    let mut row = 0;
-    // The players' chip stands top-left, else heads the stack where the panel holds that corner.
+    // Rows taken so far, top right and top left.
+    let mut rows = [0usize; 2];
+    let mut pill = |p: Pill<'_>, ui: &Frame, left: bool| {
+        let row = &mut rows[usize::from(left)];
+        drawn.push(corner_pill(
+            canvas,
+            ui,
+            fonts,
+            p,
+            (width, *row, left),
+            scale,
+        ));
+        *row += 1;
+    };
     if !hud.tags.is_empty() {
         let tags: Vec<Tag> = hud.tags.iter().map(|&n| Tag::player(n)).collect();
         let chip = Pill::new(Size::Chip, Look::Video, "")
             .lead(Lead::Mark(Mark::Pad(pad_icon(hud.pad))))
             .trail(Trail::Tags(&tags));
-        let corner_free = hud.stats.is_none_or(|_| hud.stats_corner.bottom());
-        let faded = ui.dim(hud.tags_alpha);
-        let at = (width, 0, corner_free || left);
-        drawn.push(corner_pill(canvas, &faded, fonts, chip, at, scale));
-        row = usize::from(!corner_free);
-    }
-    let mut pill = |text: &str, lead: Lead, row: usize| {
-        let p = Pill::new(Size::Chip, Look::Video, text).lead(lead);
-        drawn.push(corner_pill(canvas, ui, fonts, p, (width, row, left), scale));
-    };
-    let dot = |on: bool| match on {
-        true => Lead::Mark(Mark::Dot(ERROR)),
-        false => Lead::None,
-    };
-    if let Some(muted) = hud.mic_notice {
-        pill(
-            punktfunk_core::audio::mic_mute_label(muted),
-            dot(muted),
-            row,
-        );
-        row += 1;
-    }
-    if !hud.audio_mute.is_empty() {
-        pill(hud.audio_mute, dot(true), row);
-        row += 1;
-    }
-    // The access chip (preset label + countdown) stacks under them. A full-control
-    // permanent session has none.
-    if let Some(access) = hud.access {
-        pill(access, Lead::None, row);
-        row += 1;
+        pill(chip, &ui.dim(hud.tags_alpha), chip_left);
     }
     // Each held place: the player's tag, dimmed, and the time it still waits.
-    for &(number, left) in hud.held {
+    for &(number, waits) in hud.held {
         let tag = Tag {
             held: true,
             ..Tag::player(number)
         };
-        pill(
-            &pf_client_core::players::held_line(left),
-            Lead::Tag(tag),
-            row,
-        );
-        row += 1;
+        let line = pf_client_core::players::held_line(waits);
+        let held = Pill::new(Size::Chip, Look::Video, &line).lead(Lead::Tag(tag));
+        pill(held, ui, chip_left);
+    }
+    // A host mute stands; the player's own switches say so for a moment and go.
+    fn said(text: &str, dot: bool) -> Pill<'_> {
+        let p = Pill::new(Size::Chip, Look::Video, text);
+        match dot {
+            true => p.lead(Lead::Mark(Mark::Dot(ERROR))),
+            false => p,
+        }
+    }
+    if let Some(muted) = hud.mic_notice {
+        let text = punktfunk_core::audio::mic_mute_label(muted);
+        pill(said(text, muted), ui, left);
+    }
+    if !hud.audio_mute.is_empty() {
+        pill(said(hud.audio_mute, true), ui, left);
+    }
+    // The access chip (preset label + countdown) stacks under them. A full-control
+    // permanent session has none.
+    if let Some(access) = hud.access {
+        pill(said(access, false), ui, left);
     }
     if let Some(text) = hud.pill {
         let at = draw_hint_pill(canvas, ui, fonts, text, (width, height), scale);
@@ -538,22 +542,24 @@ mod tests {
         });
     }
 
-    /// A held place stacks under the other corner pills, one row each, with the place's tag
-    /// and its time left; nothing held draws nothing.
+    /// A held place stacks under the players' chip in the chip's corner, one row each, with the
+    /// place's tag and its time left; the mute stays in its own corner. With the stats panel
+    /// top right, the mute stacks under the held places. Nothing held draws nothing.
     #[test]
-    fn a_held_place_stacks_under_the_corner_pills() {
+    fn a_held_place_stacks_under_the_chip() {
         let fonts = test_fonts(&[TEST_FALLBACK]);
-        let draw = |held: &[(u8, u32)]| {
+        let lines = format(&snapshot(), StatsVerbosity::Compact, false);
+        let draw = |held: &[(u8, u32)], stats: Option<&[HudLine]>| {
             let hud = Hud {
-                stats: None,
-                stats_corner: HudCorner::TopLeft,
+                stats,
+                stats_corner: HudCorner::TopRight,
                 stats_scale: 1.0,
                 mic_notice: Some(true),
                 audio_mute: "",
                 access: None,
                 pill: None,
                 held,
-                tags: &[],
+                tags: &[1],
                 tags_alpha: 1.0,
                 pad: GamepadPref::Auto,
                 lost: false,
@@ -568,23 +574,29 @@ mod tests {
                 1.0,
             )
         };
-        assert_eq!(draw(&[]).len(), 1);
-        let rects = draw(&[(2, 272), (3, 9)]);
-        assert_eq!(rects.len(), 3);
-        let pitch = rects[1].top - rects[0].top;
+        assert_eq!(draw(&[], None).len(), 2);
+        // The chip, two held places, the mute.
+        let rects = draw(&[(2, 272), (3, 9)], None);
+        assert_eq!(rects.len(), 4);
+        let (chip, held, mute) = (rects[0], &rects[1..3], rects[3]);
+        let pitch = held[0].top - chip.top;
+        assert!(pitch > 0 && held[1].top - held[0].top == pitch, "{rects:?}");
         assert!(
-            pitch > 0 && rects[2].top - rects[1].top == pitch,
+            held.iter().all(|r| r.left == chip.left),
+            "in the chip's corner"
+        );
+        assert!(
+            mute.top == chip.top && mute.left > held[0].right,
+            "the mute keeps its corner: {rects:?}"
+        );
+        // The panel holds the top right: the mute comes after the held places, top left.
+        let rects = draw(&[(2, 272)], Some(&lines));
+        let (chip, held, mute) = (rects[1], rects[2], rects[3]);
+        assert!(
+            chip.left == held.left && held.left == mute.left,
             "{rects:?}"
         );
-        assert!(
-            rects[1..].iter().all(|r| r.right == rects[0].right),
-            "right-aligned"
-        );
-        let wider = |r: &IRect| r.width() > rects[0].width();
-        assert!(
-            rects[1..].iter().all(wider),
-            "a tag and a sentence: {rects:?}"
-        );
+        assert!(chip.top < held.top && held.top < mute.top, "{rects:?}");
     }
 
     /// A side's sizes, px, and the chrome's scale there: a half, a stacked half, and a quarter of
