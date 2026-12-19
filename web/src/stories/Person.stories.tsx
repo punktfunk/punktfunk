@@ -25,6 +25,7 @@ import type {
 	CatalogResponse,
 	EmulatorStatus,
 	InstalledView,
+	Job,
 	RuntimeView,
 	ScannerInfo,
 } from "@/api/gen/model";
@@ -727,6 +728,22 @@ const INSTALLED: InstalledView[] = [
 	},
 ];
 
+/** Lutris installing on her desktop: her console reads the job list from her seat host. */
+const JOBS: Job[] = [
+	{
+		id: "job-1",
+		kind: "install",
+		target: "@punktfunk/plugin-lutris",
+		pkg: "@punktfunk/plugin-lutris",
+		source: "unom",
+		entry_id: "lutris",
+		state: "running",
+		phase: "installing",
+		log: [],
+		started_at: 1_900_000_000,
+	},
+];
+
 /** Her plugins: the unom catalog, installed on her own desktop, on her session. */
 export const Plugins: Story = {
 	render: () => (
@@ -736,7 +753,7 @@ export const Plugins: Story = {
 					[getGetPluginRuntimeQueryKey(), RUNTIME],
 					[getGetPluginCatalogQueryKey(), CATALOG],
 					[getListInstalledPluginsQueryKey(), INSTALLED],
-					[getListPluginJobsQueryKey(), []],
+					[getListPluginJobsQueryKey(), JOBS],
 					[
 						getListPluginsQueryKey(),
 						[{ id: "heroic", title: "Heroic", category: "library" }],
