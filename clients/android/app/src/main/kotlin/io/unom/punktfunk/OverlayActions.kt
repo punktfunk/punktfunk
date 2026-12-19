@@ -122,10 +122,12 @@ data class OverlayConfig(
     /** The keyboard row in order. `null` is a row the player never edited, which follows
      *  [DEFAULT_ROW]; an empty list is no row. */
     val row: List<RowSlot>? = null,
+    /** The player switched the row off; [row] keeps its buttons. */
+    val rowHidden: Boolean = false,
 ) {
     fun shortcut(id: String): Shortcut? = shortcuts.firstOrNull { it.id == id }
 
-    /** The row the stream shows. */
+    /** The row's buttons, which the stream shows unless [rowHidden]. */
     val rowButtons: List<RowSlot> get() = row ?: DEFAULT_ROW
 
     /** The blob to store — always the current schema version. */
@@ -164,6 +166,7 @@ data class OverlayConfig(
         if (pad.controlsNarrow.isNotEmpty()) padOut.put("controls_narrow", tweaks(pad.controlsNarrow))
         j.put("pad", padOut)
         row?.let { buttons -> j.put("row", JSONArray(buttons.map(RowSlot::id))) }
+        if (rowHidden) j.put("row_hidden", true)
         return j.toString()
     }
 
@@ -241,7 +244,7 @@ data class OverlayConfig(
                 controls = tweaks("controls"),
                 controlsNarrow = tweaks("controls_narrow"),
             )
-            return OverlayConfig(ring, shortcuts, pad, row)
+            return OverlayConfig(ring, shortcuts, pad, row, rowHidden = j.optBoolean("row_hidden", false))
         }
     }
 }

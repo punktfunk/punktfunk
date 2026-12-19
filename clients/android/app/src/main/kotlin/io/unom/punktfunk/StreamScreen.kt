@@ -1025,7 +1025,7 @@ fun StreamScreen(
             }
         }
         // Over everything while the summoned keyboard is up. A TV's remote cannot reach its keys.
-        if (!isTv && keyCapture?.imeShown == true) {
+        if (!isTv && !overlayCfg.rowHidden && keyCapture?.imeShown == true) {
             KeyRow(
                 overlayCfg.rowButtons, overlayCfg, ringActions, peripherals.keyLatch, haptics,
                 onPress = { keyCapture?.settleIme() },

@@ -266,16 +266,19 @@ public struct OverlayConfig: Equatable, Sendable {
     /// The keyboard row in order. `nil` is a row the player never edited, which follows
     /// `RowSlot.defaultRow`; an empty list is no row.
     public var row: [RowSlot]?
+    /// The player switched the row off; `row` keeps its buttons.
+    public var rowHidden: Bool
 
     public init(ring: [SlotId?], shortcuts: [OverlayShortcut] = [], pad: PadConfig = PadConfig(),
-                row: [RowSlot]? = nil) {
+                row: [RowSlot]? = nil, rowHidden: Bool = false) {
         self.ring = ring
         self.shortcuts = shortcuts
         self.pad = pad
         self.row = row
+        self.rowHidden = rowHidden
     }
 
-    /// The row the stream shows.
+    /// The row's buttons, which the stream shows unless `rowHidden`.
     public var rowButtons: [RowSlot] { row ?? RowSlot.defaultRow }
 
     public func shortcut(_ id: String) -> OverlayShortcut? {
@@ -386,7 +389,8 @@ public struct OverlayConfig: Equatable, Sendable {
         }
         pad.controls = tweaks("controls")
         pad.controlsNarrow = tweaks("controls_narrow")
-        return OverlayConfig(ring: ring, shortcuts: shortcuts, pad: pad, row: row)
+        return OverlayConfig(ring: ring, shortcuts: shortcuts, pad: pad, row: row,
+                             rowHidden: obj["row_hidden"] as? Bool ?? false)
     }
 
     /// The blob to store — always the current schema version.
@@ -412,6 +416,7 @@ public struct OverlayConfig: Equatable, Sendable {
             "pad": padOut,
         ]
         if let row { obj["row"] = row.map(\.id) }
+        if rowHidden { obj["row_hidden"] = true }
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
               let text = String(data: data, encoding: .utf8)
         else { return "" } // plain data always serialises

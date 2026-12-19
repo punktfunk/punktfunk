@@ -671,6 +671,7 @@
 	"ring_key_group_navigation": "Navigazione",
 	"ring_key_group_other": "Altro",
 	"ring_row_title": "Riga di tasti",
+	"ring_row_show": "Mostra la riga di tasti",
 	"ring_row_hint": "Questi pulsanti compaiono sopra la tastiera su schermo.",
 	"ring_row_key": "Tasto",
 	"ring_slot_clock": "Ore {hour}",

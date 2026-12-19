@@ -671,6 +671,7 @@
 	"ring_key_group_navigation": "Navigation",
 	"ring_key_group_other": "Autres",
 	"ring_row_title": "Rangée de touches",
+	"ring_row_show": "Afficher la rangée de touches",
 	"ring_row_hint": "Ces boutons s’affichent au-dessus du clavier à l’écran.",
 	"ring_row_key": "Touche",
 	"ring_slot_clock": "{hour} heures",

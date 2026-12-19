@@ -50,10 +50,11 @@ import io.unom.punktfunk.kit.keyLegend
 import kotlin.math.roundToInt
 
 /**
- * The key row's editor: the row as the stream draws it, wrapped onto lines so every button
- * shows. A tap on a button changes or removes it, a button held and dragged onto another takes
- * its place, and the plus adds one. [cfg] is the quick actions being edited and [onChange] takes
- * them with the new row. Reset drops the row, which then follows [DEFAULT_ROW] again.
+ * The key row's editor: the switch that shows the row, then, while it is on, the row as the
+ * stream draws it, wrapped onto lines so every button shows. A tap on a button changes or removes
+ * it, a button held and dragged onto another takes its place, and the plus adds one. [cfg] is the
+ * quick actions being edited and [onChange] takes them with the new row. Reset drops the row,
+ * which then follows [DEFAULT_ROW] again.
  */
 @Composable
 internal fun KeyRowEditor(cfg: OverlayConfig, onChange: (OverlayConfig) -> Unit, onBack: () -> Unit) {
@@ -78,17 +79,27 @@ internal fun KeyRowEditor(cfg: OverlayConfig, onChange: (OverlayConfig) -> Unit,
             }
             Text(stringResource(R.string.ring_row_title), style = MaterialTheme.typography.headlineMedium)
         }
-        SettingsGroup(footer = stringResource(R.string.ring_row_hint)) {
-            RowCaps(
-                buttons, cfg, preview,
-                onTap = { picking = it },
-                onMove = { from, to -> write(buttons.toMutableList().apply { add(to, removeAt(from)) }) },
-                onAdd = { picking = buttons.size },
+        SettingsGroup {
+            ToggleRow(
+                title = stringResource(R.string.ring_row_show),
+                subtitle = null,
+                checked = !cfg.rowHidden,
+                onCheckedChange = { onChange(cfg.copy(rowHidden = !it)) },
             )
         }
-        SettingsGroup {
-            TextButton(onClick = { onChange(cfg.copy(row = null)) }, enabled = cfg.row != null) {
-                Text(stringResource(R.string.common_reset))
+        if (!cfg.rowHidden) {
+            SettingsGroup(footer = stringResource(R.string.ring_row_hint)) {
+                RowCaps(
+                    buttons, cfg, preview,
+                    onTap = { picking = it },
+                    onMove = { from, to -> write(buttons.toMutableList().apply { add(to, removeAt(from)) }) },
+                    onAdd = { picking = buttons.size },
+                )
+            }
+            SettingsGroup {
+                TextButton(onClick = { onChange(cfg.copy(row = null)) }, enabled = cfg.row != null) {
+                    Text(stringResource(R.string.common_reset))
+                }
             }
         }
     }

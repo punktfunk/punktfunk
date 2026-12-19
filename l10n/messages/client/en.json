@@ -714,6 +714,7 @@
 	"ring_key_group_navigation": "Navigation",
 	"ring_key_group_other": "Other",
 	"ring_row_title": "Keyboard row",
+	"ring_row_show": "Show keyboard row",
 	"ring_row_hint": "These buttons sit above the on-screen keyboard.",
 	"ring_row_key": "Key",
 	"ring_slot_clock": "{hour} o'clock",

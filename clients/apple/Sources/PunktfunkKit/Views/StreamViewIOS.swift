@@ -1780,7 +1780,7 @@ final class StreamLayerUIView: UIView {
     var keyRowClient: KeyRowClient? {
         didSet { keyRow?.client = keyRowClient }
     }
-    /// The keyboard row, while the player has the keyboard up and the row has buttons.
+    /// The keyboard row, while the player has the keyboard up and the row is on and has buttons.
     private var keyRow: KeyRowView?
     /// The player asked for the keyboard. First responder does not say so: under Full Keyboard
     /// Access the view holds the key chain beside a hardware keyboard with no keyboard asked for.
@@ -1796,8 +1796,9 @@ final class StreamLayerUIView: UIView {
         keyboardSummoned = visible
         keyRow?.releaseAll()
         keyRow = nil
-        let buttons = OverlayConfig.parse(settings.overlayActions).rowButtons
-        guard visible, !buttons.isEmpty else { return }
+        let cfg = OverlayConfig.parse(settings.overlayActions)
+        let buttons = cfg.rowButtons
+        guard visible, !cfg.rowHidden, !buttons.isEmpty else { return }
         let row = KeyRowView(buttons: buttons)
         row.client = keyRowClient
         row.sendKey = { [weak self] vk, down, tap in
