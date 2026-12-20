@@ -3,14 +3,15 @@
 //!
 //! `Present` has 5 ms before the compositor gives up on it, so it only records the copy. A
 //! submit thread waits, bounded, for SteamVR's per-texture semaphores, then submits the copy with
-//! no GPU wait: nothing unbounded is ever queued. A completion thread waits for the copy's fence,
-//! then tells the host the buffer is ready, unless a texture got a new write submitted meanwhile.
-//! `PostPresent` holds until that fence too, bounded, because SteamVR may write the next frame
-//! once it returns; then it sleeps to the next vsync of the driver's own timer and reports it.
-//! When the compositor's `Present` was already waiting three times in a row, it skips that sleep
-//! once, so the compositor falls back into step. Every Vulkan object a submitted copy reads is held by its job until the fence signals, so
-//! a destroyed texture set or a replaced pool goes away only after the GPU is done with it. A copy
-//! whose fence never signals keeps them, and its slot, for good.
+//! no GPU wait: nothing unbounded is ever queued. `PostPresent` holds until the copy's fence,
+//! bounded, because SteamVR may write the next frame once it returns; then it sleeps to the next
+//! vsync of the driver's own timer and reports it. The end of that hold wakes the completion
+//! thread, which tells the host the buffer is ready, unless a texture got a new write submitted
+//! meanwhile. When the compositor's `Present` was already waiting three times in a row, it skips
+//! that sleep once, so the compositor falls back into step. Every Vulkan object a submitted copy
+//! reads is held by its job until the fence signals, so a destroyed texture set or a replaced pool
+//! goes away only after the GPU is done with it. A copy whose fence never signals keeps them, and
+//! its slot, for good.
 
 use crate::ffi::{self, LayerEye, SwapDesc, SwapSet};
 use crate::gpu::{Gpu, FORMATS};
@@ -213,6 +214,14 @@ fn hold(slot: &Slot, wait: impl FnOnce(Duration) -> bool) -> bool {
     !done
 }
 
+/// The completion thread's `wait` for a copy's fence, once `PostPresent`'s hold on the copy is over
+/// (the sender of `hold_over` is gone) or `limit` has passed. On NVIDIA a second wait on the fence
+/// beside the hold can return 10 ms after the signal, and the host gets the frame that much later.
+fn follow<T>(hold_over: &Receiver<()>, limit: Duration, wait: impl FnOnce() -> T) -> T {
+    let _ = hold_over.recv_timeout(limit);
+    wait()
+}
+
 /// One recorded copy, through the submit and completion threads.
 struct Job {
     slot: Arc<Slot>,
@@ -228,6 +237,8 @@ struct Job {
     began: Instant,
     /// When the submit thread submitted the copy: its fence will signal.
     submitted: Option<Instant>,
+    /// Its sender goes when `PostPresent`'s hold on the copy ends.
+    hold_over: Receiver<()>,
     _held: (Arc<Targets>, Vec<Arc<Texture>>),
 }
 
@@ -332,8 +343,9 @@ struct Counts {
     /// From `Present` to its copy's submit: the wait for SteamVR's writes, with the hand-over to
     /// the submit thread in it.
     writes: Times,
-    /// From that submit to the copy's fence: the driver's part. `writes` and `copy` count the same
-    /// frames, whole copies only: one that is given back does not count.
+    /// From that submit until the completion thread saw the copy's fence: the driver's part.
+    /// `writes` and `copy` count the same frames, whole copies only: one that is given back does
+    /// not count.
     copy: Times,
     waited: AtomicU64,
     unwaited: AtomicU64,
@@ -385,7 +397,8 @@ pub struct Frames {
     targets: Mutex<Option<Arc<Targets>>>,
     submitted: Mutex<Submitted>,
     ring: Mutex<Ring>,
-    held: Mutex<Option<Arc<Slot>>>,
+    /// The copy `PostPresent` holds for. Dropping the sender lets the completion thread go on.
+    held: Mutex<Option<(Arc<Slot>, Sender<()>)>>,
     pace: Mutex<Pace>,
     frame: AtomicU64,
     counts: Arc<Counts>,
@@ -622,7 +635,8 @@ impl Frames {
     }
 
     pub fn post_present(&self) {
-        if let Some(slot) = lock(&self.held).take() {
+        let held = lock(&self.held).take();
+        if let Some((slot, holds)) = held {
             let wait = |limit: Duration| {
                 // SAFETY: a fence of the live device; waiting needs no exclusion.
                 let done = unsafe {
@@ -635,6 +649,8 @@ impl Frames {
             if hold(&slot, wait) {
                 self.counts.held_out.fetch_add(1, Ordering::Relaxed);
             }
+            // Before the sleep below: the completion thread hands the frame on from here.
+            drop(holds);
         }
         let hz = self
             .shared
@@ -764,7 +780,8 @@ impl Frames {
         marks[2] = Instant::now();
         slot.suspect.store(false, Ordering::Relaxed);
         slot.busy.store(true, Ordering::Release);
-        *lock(&self.held) = Some(slot.clone());
+        let (holds, hold_over) = channel();
+        *lock(&self.held) = Some((slot.clone(), holds));
         let job = Job {
             slot,
             ready: FrameReady {
@@ -779,6 +796,7 @@ impl Frames {
             },
             waits: waits.iter().map(|w| (w.0, w.1)).collect(),
             submitted: None,
+            hold_over,
             waited: waits.into_iter().map(|w| (w.2, w.1)).collect(),
             missing: !found,
             began,
@@ -1235,10 +1253,11 @@ fn submit(gpu: &Gpu, counts: &Counts, jobs: Receiver<Job>, completion: SyncSende
     }
 }
 
-/// Each copy's end: the fence, then the host told. A copy that never reached the GPU, that
-/// `PostPresent` gave up on or that carries a broken pose hands its buffer back unwritten. A copy
-/// whose fence does not signal within [`COPY_WAIT`] is stuck: it keeps its buffer and slot until
-/// the fence signals, and at unload whatever it holds is left undestroyed.
+/// Each copy's end: `PostPresent`'s hold over ([`follow`]), the fence, then the host told. A copy
+/// that never reached the GPU, that `PostPresent` gave up on or that carries a broken pose hands
+/// its buffer back unwritten. A copy whose fence does not signal within [`COPY_WAIT`] is stuck: it
+/// keeps its buffer and slot until the fence signals, and at unload whatever it holds is left
+/// undestroyed.
 fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
     use std::sync::mpsc::RecvTimeoutError;
     let mut report_at = Instant::now() + REPORT_EVERY;
@@ -1278,11 +1297,13 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
         };
         let submitted = job.submitted.is_some();
         let done = submitted && {
-            // SAFETY: a fence of the live device; the job holds its slot.
-            let waited = unsafe {
-                gpu.dev
-                    .wait_for_fences(&[job.slot.fence], true, COPY_WAIT.as_nanos() as u64)
-            };
+            let waited = follow(&job.hold_over, HOLD, || {
+                // SAFETY: a fence of the live device; the job holds its slot.
+                unsafe {
+                    gpu.dev
+                        .wait_for_fences(&[job.slot.fence], true, COPY_WAIT.as_nanos() as u64)
+                }
+            });
             match waited {
                 Err(vk::Result::TIMEOUT) | Ok(()) => {}
                 Err(e) => fence_error(e),
@@ -2122,6 +2143,24 @@ mod tests {
         assert!(!s.suspect.load(Ordering::Relaxed));
         assert!(hold(&s, |_| false));
         assert!(s.suspect.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn the_completion_thread_leaves_the_fence_to_a_running_hold() {
+        let (holds, hold_over) = channel();
+        let over = Arc::new(AtomicBool::new(false));
+        let seen = over.clone();
+        let long = Duration::from_secs(60);
+        let wait = move || seen.load(Ordering::Relaxed);
+        let t = std::thread::spawn(move || follow(&hold_over, long, wait));
+        std::thread::sleep(Duration::from_millis(20));
+        over.store(true, Ordering::Relaxed);
+        drop(holds);
+        assert!(t.join().unwrap(), "waited for the fence beside the hold");
+
+        // A compositor that never calls `PostPresent` does not keep the copy from the host.
+        let (_holds, hold_over) = channel();
+        assert!(follow(&hold_over, Duration::ZERO, || true));
     }
 
     #[test]
