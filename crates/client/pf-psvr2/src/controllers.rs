@@ -1,16 +1,20 @@
-//! [`Controllers`]: both Sense controllers as bytes. Input reports go in; a grip pose with every
-//! input, and the vibration reports to send, come out. The tracker under it is Halliday's
-//! (`sense`).
+//! [`Controllers`]: both Sense controllers as bytes. Input reports go in; a grip pose, every
+//! input, and the output reports to send come out. The tracker under it is Halliday's (`sense`).
 //!
 //! A controller has a gyro and an accelerometer and no compass. Its orientation is measured, its
 //! heading is set by [`Hand::face_head`], and its position is assumed beside the head.
+//!
+//! An output report always tells a controller everything: vibration, trigger effect and tracking
+//! LEDs. [`Hand::report`] makes every one, so none can undo a part that another one set. The
+//! layout, the battery states and the trigger modes are from Monado's `pssense_protocol.h`
+//! (BSL-1.0, `vendor/halliday/LICENSE-MONADO`).
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::headset::{lock, Headset, PredictedPose};
 use crate::math::{add, scale, Quat, Vec3};
 use crate::sense::{
-    self, buttons, Calibration, Controller, InputReport, ReportError, OUTPUT_REPORT_LEN,
+    self, buttons, led_phase, Calibration, Controller, InputReport, ReportError, OUTPUT_REPORT_LEN,
     REPORT_ID_BLUETOOTH,
 };
 
@@ -41,16 +45,46 @@ const ASSUMED_HAND_M: Vec3 = [0.18, -0.32, -0.32];
 /// this often.
 const RESEND_NS: i64 = 2_000_000_000;
 
-/// The longest pulse the wire carries.
-const MAX_PULSE_S: f32 = 5.0;
+/// The longest pulse, whatever the host asks.
+const MAX_PULSE_US: u32 = 10_000_000;
 
-/// What a pulse of duration 0 plays, and the floor for any other: about one Bluetooth report
-/// interval for the start and the stop to leave in separate reports.
+/// The floor of a pulse's length: about one Bluetooth report interval, for the start and the stop
+/// to leave in separate reports.
 const SHORTEST_PULSE_NS: i64 = 20_000_000;
 
-/// One controller at one moment.
+/// Trigger modes a report may carry: every one Monado lists. Modes 0xFC to 0xFE are not among
+/// them: they corrupt the trigger until the reset button is pressed.
+const TRIGGER_MODES: [u8; 12] = [
+    0x01, 0x02, 0x05, 0x06, 0x11, 0x12, 0x21, 0x22, 0x23, 0x25, 0x26, 0x27,
+];
+/// The trigger moves freely.
+const NO_EFFECT: [u8; 11] = [0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// Bytes of an output report on a cable. One over Bluetooth has [`OUTPUT_REPORT_LEN`].
+pub const CABLE_REPORT_LEN: usize = 39;
+
+/// The settings every output report carries: flags, vibration, trigger block, time, LEDs.
+const SETTINGS_LEN: usize = 38;
+
+/// The flags that make a controller take the vibration (bits 0 and 1) and the trigger block (bit
+/// 2) of a report. Bits 5 and 6 are the vibration's mode.
+const TAKE_VIBRATION_AND_TRIGGER: u8 = 0b111;
+
+/// Where a controller's power comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Power {
+    #[default]
+    Unknown = 0,
+    Battery = 1,
+    Charging = 2,
+    Full = 3,
+    /// On a charger, and not charging: an abnormal voltage or temperature, or a charging error.
+    Fault = 4,
+}
+
+/// Where a hand is at one moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ControllerPose {
+pub struct HandPose {
     /// Metres, tracking axes: an assumed place beside the head.
     pub position: Vec3,
     /// Turns the grip pose's axes into tracking axes.
@@ -60,40 +94,98 @@ pub struct ControllerPose {
     pub angular_velocity: Vec3,
     /// False until a report at rest has shown which way is up: `orientation` then says nothing.
     pub oriented: bool,
-    pub inputs: InputReport,
+}
+
+/// The newest of what a hand's controller reported.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Inputs {
+    /// How often each button was pressed or released, wrapping at 256: odd while it is down. A
+    /// [`buttons`] bit's place is the button's place here. The count belongs to the hand and goes
+    /// on when another controller takes the place of the first.
+    pub edges: [u8; 8],
+    /// The buttons a finger rests on, in the same places.
+    pub touched: u8,
+    /// Percent; `None` when the controller does not say.
+    pub charge: Option<u8>,
+    pub power: Power,
+    /// When the report arrived.
+    pub reported_ns: i64,
+    pub report: InputReport,
+}
+
+/// What the host wants one hand's controller to play, as its output datagram has it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Play {
+    /// The pulse's number. The same one again changes nothing.
+    pub pulse: u8,
+    pub frequency_hz: f32,
+    /// 0..1; 0 is silence.
+    pub amplitude: f32,
+    pub remaining_us: u32,
+    /// The trigger's mode and its ten parameters.
+    pub trigger_effect: [u8; 11],
+}
+
+/// One output report, report id first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Report {
+    bytes: [u8; OUTPUT_REPORT_LEN],
+    len: usize,
+}
+
+impl Report {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
 }
 
 /// What [`Controllers::next_output`] answers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Output {
     /// The report to send now.
-    pub report: Option<[u8; OUTPUT_REPORT_LEN]>,
-    /// When to ask again; `None` until the next [`Controllers::play`].
+    pub report: Option<Report>,
+    /// When to ask again; `None` while nothing plays.
     pub due_ns: Option<i64>,
 }
 
-/// A vibration between its first report and its stop.
+/// A pulse under way.
 #[derive(Debug, Clone, Copy)]
 struct Vibration {
-    frequency_hz: f32,
-    amplitude: f32,
+    /// The flag bits of one of the controller's fixed modes.
+    mode: u8,
+    strength: u8,
     end_ns: i64,
-    /// When its settings are next sent.
-    due_ns: i64,
+}
+
+/// What one report tells the controller to play.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Told {
+    mode: u8,
+    strength: u8,
+    effect: [u8; 11],
 }
 
 struct Hand {
     side: Side,
+    // The hand's own, whichever controller is in it.
+    edges: [u8; 8],
+    /// The number of the pulse that plays or last played; `None` after silence.
+    pulse: Option<u8>,
+    vibration: Option<Vibration>,
+    effect: [u8; 11],
+    // The controller's.
     sense: Controller,
+    touched: u8,
+    charge: Option<u8>,
+    power: Power,
     /// When the newest report arrived.
     heard_ns: Option<i64>,
-    /// The newest report came over Bluetooth. A controller on a cable takes no vibration.
+    /// The newest report came over Bluetooth, not on a cable.
     bluetooth: bool,
     /// [`Hand::face_head`] still sets the heading.
     heading_due: bool,
-    vibration: Option<Vibration>,
-    /// The motor runs: a vibration was sent and its stop was not.
-    running: bool,
+    /// What its newest output report said and when; `None` before the first.
+    told: Option<(Told, i64)>,
     /// Output reports made, wrapping. The controller counts them.
     sent: u8,
 }
@@ -102,24 +194,58 @@ impl Hand {
     fn new(side: Side) -> Hand {
         Hand {
             side,
+            edges: [0; 8],
+            pulse: None,
+            vibration: None,
+            effect: NO_EFFECT,
             sense: Controller::new(side),
+            touched: 0,
+            charge: None,
+            power: Power::Unknown,
             heard_ns: None,
             bluetooth: false,
             heading_due: true,
-            vibration: None,
-            running: false,
+            told: None,
             sent: 0,
         }
     }
 
-    fn feed(&mut self, report: &[u8], arrival_ns: i64) -> Result<(), ReportError> {
-        let ps = |r: InputReport| r.buttons & buttons::PS != 0;
-        let was_pressed = self.sense.newest().is_some_and(ps);
+    /// The hand without its controller. A press it left open is closed by one edge, and what the
+    /// hand plays stays for the next controller.
+    fn emptied(&self) -> Hand {
+        Hand {
+            edges: self.edges.map(|n| n.wrapping_add(n & 1)),
+            pulse: self.pulse,
+            vibration: self.vibration,
+            effect: self.effect,
+            ..Hand::new(self.side)
+        }
+    }
+
+    /// Takes a report; whether a button or a touch changed.
+    fn feed(&mut self, report: &[u8], arrival_ns: i64) -> Result<bool, ReportError> {
         let newest = self.sense.ingest_at(report, arrival_ns)?;
-        self.heading_due |= ps(newest) && !was_pressed;
+        let before = (self.edges, self.touched);
+        for (n, count) in self.edges.iter_mut().enumerate() {
+            let down = (newest.buttons >> n & 1) as u8;
+            *count = count.wrapping_add((*count & 1) ^ down);
+        }
+        self.touched = touched(newest.buttons);
+        let pressed = |edges: [u8; 8]| edges[PS] & 1 != 0;
+        self.heading_due |= pressed(self.edges) && !pressed(before.0);
         self.heard_ns = Some(arrival_ns);
         self.bluetooth = report.first() == Some(&REPORT_ID_BLUETOOTH);
-        Ok(())
+        // The battery byte, 41 bytes into what both forms share: the state, then the level.
+        let battery = report[if self.bluetooth { 43 } else { 42 }];
+        self.power = match battery >> 4 {
+            0x0 => Power::Battery,
+            0x1 => Power::Charging,
+            0x2 => Power::Full,
+            0xA | 0xB | 0xF => Power::Fault,
+            _ => Power::Unknown,
+        };
+        self.charge = (battery & 0x0F <= 10).then_some(newest.battery_percent);
+        Ok(before != (self.edges, self.touched))
     }
 
     fn reports_at(&self, ns: i64) -> bool {
@@ -149,8 +275,22 @@ impl Hand {
             .is_some_and(|r| r.buttons != 0 || r.trigger_proximity > 0.0 || r.grip_proximity > 0.0)
     }
 
-    fn pose_at(&mut self, at_ns: i64, head: &PredictedPose) -> Option<ControllerPose> {
-        let inputs = self.sense.newest().filter(|_| self.reports_at(at_ns))?;
+    fn inputs_at(&self, at_ns: i64) -> Option<Inputs> {
+        let report = self.sense.newest().filter(|_| self.reports_at(at_ns))?;
+        Some(Inputs {
+            edges: self.edges,
+            touched: self.touched,
+            charge: self.charge,
+            power: self.power,
+            reported_ns: self.heard_ns?,
+            report,
+        })
+    }
+
+    fn pose_at(&mut self, at_ns: i64, head: &PredictedPose) -> Option<HandPose> {
+        if !self.reports_at(at_ns) {
+            return None;
+        }
         self.face_head(head);
         let own = self.sense.orientation();
         let rate = self.sense.angular_velocity();
@@ -163,7 +303,7 @@ impl Hand {
             hand[0] = -hand[0];
         }
         let heading = Quat::from_axis_angle([0.0, 1.0, 0.0], head.orientation.yaw());
-        Some(ControllerPose {
+        Some(HandPose {
             position: add(head.position, heading.rotate(hand)),
             orientation: (turned * about_x(SENSOR_TO_AIM_DEG + AIM_TO_GRIP_DEG)).normalized(),
             // The host carries a pose along its rate, and this one no longer turns.
@@ -173,78 +313,120 @@ impl Hand {
                 own.rotate(rate)
             },
             oriented: self.sense.is_settled(),
-            inputs,
         })
     }
 
-    fn play(&mut self, frequency_hz: f32, amplitude: f32, duration_s: f32, now_ns: i64) {
-        if !self.bluetooth {
+    /// Takes what the host wants played from `now_ns` on. Silence also forgets the pulse's number,
+    /// so a pulse that is told again after it plays.
+    fn play(&mut self, p: &Play, now_ns: i64) {
+        self.effect = match TRIGGER_MODES.contains(&p.trigger_effect[0]) {
+            true => p.trigger_effect,
+            false => NO_EFFECT,
+        };
+        // False for NaN too.
+        let sounds = p.amplitude > 0.0;
+        if sounds && self.pulse == Some(p.pulse) {
             return;
         }
-        // False for NaN too, which then stops the motor.
-        let on = amplitude > 0.0;
-        let lasts_ns = (duration_s.clamp(0.0, MAX_PULSE_S) * 1e9) as i64;
-        let end_ns = now_ns
-            + if on {
-                lasts_ns.max(SHORTEST_PULSE_NS)
-            } else {
-                0
-            };
-        match &mut self.vibration {
-            // A game that repeats a pulse every frame moves its end and sends nothing more.
-            Some(v) if on && v.amplitude == amplitude && v.frequency_hz == frequency_hz => {
-                v.end_ns = end_ns;
-            }
-            v => {
-                *v = Some(Vibration {
-                    frequency_hz,
-                    amplitude,
-                    end_ns,
-                    due_ns: now_ns,
-                });
-            }
-        }
+        self.pulse = sounds.then_some(p.pulse);
+        let lasts_ns = i64::from(p.remaining_us.min(MAX_PULSE_US)) * 1000;
+        self.vibration = (sounds && lasts_ns > 0).then(|| Vibration {
+            mode: vibration_mode(p.frequency_hz),
+            strength: (p.amplitude.min(1.0) * 255.0) as u8,
+            end_ns: now_ns + lasts_ns.max(SHORTEST_PULSE_NS),
+        });
     }
 
+    /// The controller is told again when what it should play differs from what it was told last,
+    /// which is so for each controller's first report: that one also ends what an earlier run of
+    /// the app left on. A pulse that ended before a report could leave is never told late.
     fn next_output(&mut self, now_ns: i64) -> Output {
-        // A pulse played while the controller was already silent is dropped here too.
-        let gone = !self.reports_at(now_ns);
-        let Some(mut v) = self.vibration else {
+        if self.heard_ns.is_none() {
+            // Nothing says yet whether it takes the Bluetooth form or the cable's.
             return Output {
                 report: None,
                 due_ns: None,
             };
+        }
+        let vibration = self.vibration.filter(|v| now_ns < v.end_ns);
+        let (mode, strength) = vibration.map_or((0, 0), |v| (v.mode, v.strength));
+        let now = Told {
+            mode,
+            strength,
+            effect: self.effect,
         };
-        // A pulse that ended before its first report left is never played late.
-        if gone || now_ns >= v.end_ns {
-            self.vibration = None;
-            let stop = std::mem::take(&mut self.running);
-            return Output {
-                report: stop.then(|| self.vibrate(0.0, 0.0, now_ns)),
-                due_ns: None,
-            };
-        }
-        let due = now_ns >= v.due_ns;
-        if due {
-            v.due_ns = now_ns + RESEND_NS;
-            self.vibration = Some(v);
-            self.running = true;
-        }
+        let due = match self.told {
+            Some((told, at)) if told == now => vibration.is_some() && now_ns >= at + RESEND_NS,
+            _ => true,
+        };
+        let told_ns = match self.told {
+            Some((_, at)) if !due => at,
+            _ => now_ns,
+        };
+        self.told = Some((now, told_ns));
         Output {
-            report: due.then(|| self.vibrate(v.amplitude, v.frequency_hz, now_ns)),
-            due_ns: Some(v.due_ns.min(v.end_ns)),
+            report: due.then(|| self.report(now, now_ns)),
+            due_ns: vibration.map(|v| v.end_ns.min(told_ns + RESEND_NS)),
         }
     }
 
-    fn vibrate(
-        &mut self,
-        amplitude: f32,
-        frequency_hz: f32,
-        now_ns: i64,
-    ) -> [u8; OUTPUT_REPORT_LEN] {
+    /// The one maker of output reports, in the form the controller's transport takes. Flags 2, the
+    /// strength reduction and the status LED stay 0, which leaves them as the controller has them.
+    fn report(&mut self, told: Told, now_ns: i64) -> Report {
         let n = self.sent;
         self.sent = n.wrapping_add(1);
-        sense::vibration_report(n, n, amplitude, frequency_hz, (now_ns / 1000) as u32)
+        let mut settings = [0; SETTINGS_LEN];
+        settings[0] = TAKE_VIBRATION_AND_TRIGGER | told.mode;
+        settings[2] = told.strength;
+        settings[4..15].copy_from_slice(&told.effect);
+        settings[15..19].copy_from_slice(&((now_ns / 1000) as u32).to_le_bytes());
+        // Zeros would be a command to the LEDs too: their start-up phase.
+        settings[19] = led_phase::ALL_OFF;
+        let mut bytes = [0; OUTPUT_REPORT_LEN];
+        if !self.bluetooth {
+            // The cable's form has no report id: HID sends the first byte as one.
+            bytes[0] = n << 4 | 0x02;
+            bytes[1..CABLE_REPORT_LEN].copy_from_slice(&settings);
+            return Report {
+                bytes,
+                len: CABLE_REPORT_LEN,
+            };
+        }
+        bytes[..3].copy_from_slice(&[REPORT_ID_BLUETOOTH, n << 4, 0x10]);
+        bytes[3..41].copy_from_slice(&settings);
+        bytes[41] = n;
+        let crc = sense::crc32(&[0xA2], &bytes[..74]);
+        bytes[74..].copy_from_slice(&crc.to_le_bytes());
+        Report {
+            bytes,
+            len: OUTPUT_REPORT_LEN,
+        }
+    }
+}
+
+/// The place of PS in [`Hand::edges`].
+const PS: usize = buttons::PS.trailing_zeros() as usize;
+
+/// The buttons a finger rests on, each in its own button's place.
+fn touched(pressed: u32) -> u8 {
+    let on = |touch: u32, button: u32| if pressed & touch != 0 { button } else { 0 };
+    let all = on(buttons::TRIGGER_TOUCH, buttons::TRIGGER)
+        | on(buttons::GRIP_TOUCH, buttons::GRIP)
+        | on(buttons::STICK_TOUCH, buttons::STICK)
+        | on(buttons::LOWER_TOUCH, buttons::LOWER)
+        | on(buttons::UPPER_TOUCH, buttons::UPPER);
+    all as u8
+}
+
+/// The fixed mode nearest a pulse's pitch, as flag bits: 60 Hz, 120 Hz, or the classic rumble
+/// between them and for a pitch that is not a number. Monado's limits.
+fn vibration_mode(frequency_hz: f32) -> u8 {
+    if frequency_hz <= 70.0 {
+        0x20
+    } else if frequency_hz >= 110.0 {
+        0x00
+    } else {
+        0x40
     }
 }
 
@@ -267,8 +449,9 @@ impl Controllers {
         lock(&self.hands)
     }
 
-    /// Takes one input report, report id first, that arrived at `arrival_ns`.
-    pub fn feed(&self, side: Side, report: &[u8], arrival_ns: i64) -> Result<(), ReportError> {
+    /// Takes one input report, report id first, that arrived at `arrival_ns`. Whether it changed
+    /// a button or a touch, which the host should hear of at once.
+    pub fn feed(&self, side: Side, report: &[u8], arrival_ns: i64) -> Result<bool, ReportError> {
         self.hands()[side as usize].feed(report, arrival_ns)
     }
 
@@ -282,35 +465,36 @@ impl Controllers {
         true
     }
 
-    /// Forgets the controller in this hand. Another one, or the same one back, starts afresh.
+    /// Forgets the controller in this hand. Another one, or the same one back, starts afresh; the
+    /// hand's edge counts and what it plays go on.
     pub fn detach(&self, side: Side) {
-        self.hands()[side as usize] = Hand::new(side);
+        let hand = &mut self.hands()[side as usize];
+        *hand = hand.emptied();
     }
 
-    /// Both controllers at `at_ns`, left first. `None` for one that has not reported in the last
-    /// 500 ms, and for both while the headset has no pose.
-    pub fn poses_at(&self, at_ns: i64) -> [Option<ControllerPose>; 2] {
+    /// What both controllers last reported, left first. `None` for one that has not reported in
+    /// the 500 ms before `at_ns`.
+    pub fn inputs_at(&self, at_ns: i64) -> [Option<Inputs>; 2] {
+        self.hands().each_ref().map(|h| h.inputs_at(at_ns))
+    }
+
+    /// Both hands at `at_ns`, left first. `None` for one whose controller has not reported in the
+    /// last 500 ms, and for both while the headset has no pose.
+    pub fn poses_at(&self, at_ns: i64) -> [Option<HandPose>; 2] {
         let Some(head) = self.headset.pose_beside(at_ns) else {
             return [None, None];
         };
         self.hands().each_mut().map(|h| h.pose_at(at_ns, &head))
     }
 
-    /// Plays a vibration from `now_ns`, replacing the one under way; an amplitude of 0 stops it.
-    /// Dropped for a controller that is silent or on a cable. [`Controllers::next_output`] makes
-    /// its reports.
-    pub fn play(
-        &self,
-        side: Side,
-        frequency_hz: f32,
-        amplitude: f32,
-        duration_s: f32,
-        now_ns: i64,
-    ) {
-        self.hands()[side as usize].play(frequency_hz, amplitude, duration_s, now_ns);
+    /// Takes what the host wants this hand's controller to play, from `now_ns` on. It holds while
+    /// no controller is there. `Play::default()` stops the motor and frees the trigger.
+    pub fn play(&self, side: Side, play: &Play, now_ns: i64) {
+        self.hands()[side as usize].play(play, now_ns);
     }
 
-    /// The report to send to this controller now, and when to ask again.
+    /// The report to send to this controller now, and when to ask again. Ask after each
+    /// [`Controllers::play`] too, and after the controller's first input report.
     pub fn next_output(&self, side: Side, now_ns: i64) -> Output {
         self.hands()[side as usize].next_output(now_ns)
     }
@@ -327,6 +511,8 @@ mod tests {
     const T0: i64 = 1_000_000_000_000;
     const MS: i64 = 1_000_000;
     const PS: [u8; 3] = [0, 0x10, 0];
+    /// Resistance from the middle of the trigger's way.
+    const STIFF: [u8; 11] = [0x21, 0xE0, 3, 0, 0, 0, 0, 0, 0, 0, 0];
     const GRIP_TOUCH: [u8; 3] = [0, 0, 0x08];
 
     /// The world's up in the sensor's axes while the aim is level.
@@ -346,6 +532,7 @@ mod tests {
         ns: i64,
         /// The byte of a proximity sensor that feels a hand.
         near_sensor: Option<usize>,
+        battery: u8,
     }
 
     impl Rig {
@@ -355,6 +542,7 @@ mod tests {
                 seq: 0,
                 ns: T0,
                 near_sensor: None,
+                battery: 0,
             }
         }
 
@@ -366,8 +554,9 @@ mod tests {
         }
 
         /// `n` Bluetooth reports: buttons, the rate in rad/s about the sensor's axes and the
-        /// acceleration in g.
-        fn feed(&mut self, n: u32, pressed: [u8; 3], rate: Vec3, accel: Vec3) {
+        /// acceleration in g. Whether the last one changed a button or a touch.
+        fn feed(&mut self, n: u32, pressed: [u8; 3], rate: Vec3, accel: Vec3) -> bool {
+            let mut changed = false;
             for _ in 0..n {
                 self.seq += 1;
                 self.ns += 15 * MS;
@@ -388,19 +577,48 @@ mod tests {
                     b[23 + k * 2..25 + k * 2].copy_from_slice(&accel.to_le_bytes());
                 }
                 b[29..33].copy_from_slice(&(self.seq * 45_000).to_le_bytes());
+                b[43] = self.battery;
                 let crc = sense::crc32(&[0xA1], &b[..74]);
                 b[74..].copy_from_slice(&crc.to_le_bytes());
-                self.hand.feed(&b, self.ns).unwrap();
+                changed = self.hand.feed(&b, self.ns).unwrap();
             }
+            changed
         }
 
-        fn pose(&mut self, ahead_ms: i64, head_yaw: f32) -> Option<ControllerPose> {
+        fn press(&mut self, pressed: [u8; 3]) -> bool {
+            self.feed(1, pressed, [0.0; 3], LEVEL)
+        }
+
+        fn inputs(&self) -> Inputs {
+            self.hand.inputs_at(self.ns).unwrap()
+        }
+
+        fn pose(&mut self, ahead_ms: i64, head_yaw: f32) -> Option<HandPose> {
             self.hand.pose_at(self.ns + ahead_ms * MS, &head(head_yaw))
         }
 
+        /// The strength the controller is told at `ns`, and when to ask again.
         fn out(&mut self, ns: i64) -> (Option<u8>, Option<i64>) {
             let out = self.hand.next_output(ns);
-            (out.report.map(|r| r[5]), out.due_ns)
+            (out.report.map(|r| r.bytes()[5]), out.due_ns)
+        }
+    }
+
+    /// 160 Hz, no trigger effect.
+    fn pulse(number: u8, amplitude: f32, ms: u32) -> Play {
+        Play {
+            pulse: number,
+            frequency_hz: 160.0,
+            amplitude,
+            remaining_us: ms * 1000,
+            trigger_effect: NO_EFFECT,
+        }
+    }
+
+    fn effect(trigger_effect: [u8; 11]) -> Play {
+        Play {
+            trigger_effect,
+            ..Play::default()
         }
     }
 
@@ -423,7 +641,7 @@ mod tests {
         (0..3).all(|i| (a[i] - b[i]).abs() < 0.01)
     }
 
-    fn aim_yaw(p: &ControllerPose) -> f32 {
+    fn aim_yaw(p: &HandPose) -> f32 {
         (p.orientation * about_x(-AIM_TO_GRIP_DEG)).yaw()
     }
 
@@ -482,7 +700,7 @@ mod tests {
         rig.feed(1, PS, [0.0; 3], LEVEL);
         let p = rig.pose(0, -0.5).unwrap();
         assert!((aim_yaw(&p) + 0.5).abs() < 0.01, "{}", aim_yaw(&p));
-        assert!(p.inputs.buttons & buttons::PS != 0);
+        assert!(rig.inputs().report.buttons & buttons::PS != 0);
         // Held, it sets nothing more: the controller turns, and so does its aim.
         rig.feed(30, PS, turning, LEVEL);
         let held = aim_yaw(&rig.pose(0, -0.5).unwrap());
@@ -567,7 +785,7 @@ mod tests {
         rig.feed(3, PS, [0.0; 3], [0.0, 2.0, 0.0]);
         let p = rig.pose(0, 0.7).unwrap();
         assert!(!p.oriented);
-        assert!(p.inputs.buttons & buttons::PS != 0);
+        assert!(rig.inputs().report.buttons & buttons::PS != 0);
         // It aims where the head looks then, not where it looked while up was unknown.
         rig.feed(1, [0; 3], [0.0; 3], LEVEL);
         let p = rig.pose(0, -0.4).unwrap();
@@ -602,48 +820,124 @@ mod tests {
     }
 
     #[test]
+    fn edges_count_every_press_and_release() {
+        const CROSS: [u8; 3] = [0x02, 0, 0];
+        let mut rig = Rig::new(Side::Right);
+        let lower = |rig: &Rig| rig.inputs().edges[5];
+        assert!(!rig.press([0; 3]));
+        assert_eq!(rig.inputs().edges, [0; 8]);
+        for presses in 1..=127u8 {
+            assert!(rig.press(CROSS) && !rig.press(CROSS));
+            assert_eq!(lower(&rig), presses * 2 - 1);
+            assert!(rig.press([0; 3]) && !rig.press([0; 3]));
+            assert_eq!(lower(&rig), presses * 2);
+        }
+        // The count wraps between a press and its release.
+        assert!(rig.press(CROSS));
+        assert_eq!(lower(&rig), 255);
+        assert!(rig.press([0; 3]));
+        assert_eq!(rig.inputs().edges, [0; 8]);
+        // Each button counts for itself.
+        assert!(rig.press(PS));
+        assert_eq!(rig.inputs().edges, [0, 0, 0, 1, 0, 0, 0, 0]);
+        assert!(rig.press(CROSS));
+        assert_eq!(rig.inputs().edges, [0, 0, 0, 2, 0, 1, 0, 0]);
+        assert_eq!(rig.inputs().reported_ns, rig.ns);
+    }
+
+    #[test]
+    fn a_touch_is_told_in_its_buttons_place() {
+        let mut rig = Rig::new(Side::Left);
+        rig.press([0; 3]);
+        for (pressed, button) in [
+            ([0, 0x80, 0], 0),
+            (GRIP_TOUCH, 1),
+            ([0, 0, 0x04], 2),
+            ([0, 0, 0x02], 5),
+            ([0, 0, 0x01], 6),
+        ] {
+            assert!(rig.press(pressed) && !rig.press(pressed));
+            assert_eq!(rig.inputs().touched, 1 << button);
+        }
+        assert!(rig.press([0; 3]));
+        assert_eq!((rig.inputs().touched, rig.inputs().edges), (0, [0; 8]));
+    }
+
+    #[test]
+    fn the_battery_byte_gives_the_charge_and_the_power_state() {
+        let mut rig = Rig::new(Side::Left);
+        for (battery, charge, power) in [
+            (0x00, Some(5), Power::Battery),
+            (0x07, Some(75), Power::Battery),
+            (0x1A, Some(100), Power::Charging),
+            (0x2A, Some(100), Power::Full),
+            (0xA3, Some(35), Power::Fault),
+            (0xB3, Some(35), Power::Fault),
+            (0xF3, Some(35), Power::Fault),
+            (0x3F, None, Power::Unknown),
+        ] {
+            rig.battery = battery;
+            rig.press([0; 3]);
+            let i = rig.inputs();
+            assert_eq!((i.charge, i.power), (charge, power), "{battery:#x}");
+        }
+    }
+
+    #[test]
     fn a_silent_controller_leaves_and_returns_with_its_next_report() {
         let mut rig = Rig::resting(Side::Left);
-        rig.hand.play(160.0, 1.0, 5.0, rig.ns);
+        rig.hand.play(&pulse(1, 1.0, 5_000), rig.ns);
         let quiet = rig.ns;
         assert_eq!(rig.out(quiet), (Some(255), Some(quiet + RESEND_NS)));
         assert!(rig.pose(500, 0.0).is_some());
+        assert!(rig.hand.inputs_at(quiet + 500 * MS).is_some());
         assert!(rig.pose(501, 0.0).is_none());
-        // Its motor is stopped, and a pulse for it is dropped.
+        assert!(rig.hand.inputs_at(quiet + 501 * MS).is_none());
+        // It may still hear: its pulse goes on until the host falls silent or takes it back.
+        assert_eq!(rig.out(quiet + RESEND_NS).0, Some(255));
+        rig.hand.play(&Play::default(), quiet + RESEND_NS);
         assert_eq!(rig.out(quiet + RESEND_NS), (Some(0), None));
-        rig.hand.play(160.0, 1.0, 1.0, quiet + RESEND_NS);
-        assert_eq!(rig.out(quiet + RESEND_NS), (None, None));
         rig.ns += 3_000 * MS;
-        rig.feed(1, [0; 3], [0.0; 3], LEVEL);
+        rig.press([0; 3]);
         assert!(rig.pose(0, 0.0).unwrap().oriented);
-        rig.hand.play(160.0, 1.0, 1.0, rig.ns);
-        assert_eq!(rig.out(rig.ns).0, Some(255));
     }
 
+    /// The first report to a controller silences it and frees its trigger: an app that crashed may
+    /// have left both on.
     #[test]
     fn a_vibration_is_sent_sent_again_and_stopped() {
         let mut rig = Rig::resting(Side::Right);
         let t = rig.ns;
+        let release = rig.hand.next_output(t);
+        let r = release.report.unwrap();
+        let r = r.bytes();
+        assert_eq!((r.len(), r[0], r[1], r[2], r[41]), (78, 0x31, 0, 0x10, 0));
+        assert_eq!((r[3], r[5], &r[7..18]), (0x07, 0, &NO_EFFECT[..]));
+        assert_eq!(release.due_ns, None);
         assert_eq!(rig.out(t), (None, None));
-        rig.hand.play(60.0, 0.5, 3.0, t);
+
+        let low = Play {
+            frequency_hz: 60.0,
+            ..pulse(1, 0.5, 3_000)
+        };
+        rig.hand.play(&low, t);
         let first = rig.hand.next_output(t);
         let r = first.report.unwrap();
-        assert_eq!((r[0], r[1], r[41], r[3], r[5]), (0x31, 0x00, 0, 0x23, 127));
+        let r = r.bytes();
+        assert_eq!((r[1], r[41], r[3], r[5]), (0x10, 1, 0x27, 127));
         assert_eq!(r[18..22], ((t / 1000) as u32).to_le_bytes());
         assert_eq!(r[74..], sense::crc32(&[0xA2], &r[..74]).to_le_bytes());
         assert_eq!(first.due_ns, Some(t + 2_000 * MS));
         rig.ns = t + 1_900 * MS;
-        rig.feed(1, [0; 3], [0.0; 3], LEVEL);
+        rig.press([0; 3]);
         assert_eq!(rig.out(t + 1_999 * MS), (None, Some(t + 2_000 * MS)));
-        let again = rig.hand.next_output(t + 2_000 * MS);
-        let r = again.report.unwrap();
-        assert_eq!((r[1], r[41], r[5]), (0x10, 1, 127));
-        assert_eq!(again.due_ns, Some(t + 3_000 * MS));
+        assert_eq!(rig.out(t + 2_000 * MS), (Some(127), Some(t + 3_000 * MS)));
         rig.ns = t + 2_900 * MS;
-        rig.feed(1, [0; 3], [0.0; 3], LEVEL);
+        rig.press([0; 3]);
         assert_eq!(rig.out(t + 2_999 * MS), (None, Some(t + 3_000 * MS)));
         let stop = rig.hand.next_output(t + 3_000 * MS).report.unwrap();
-        assert_eq!((stop[1], stop[41], stop[5]), (0x20, 2, 0));
+        let stop = stop.bytes();
+        assert_eq!((stop[1], stop[41], stop[5]), (0x30, 3, 0));
         assert_eq!(rig.out(t + 3_001 * MS), (None, None));
     }
 
@@ -651,50 +945,170 @@ mod tests {
     fn a_pulse_plays_at_its_time_or_never() {
         let mut rig = Rig::resting(Side::Right);
         let t = rig.ns;
-        // A duration of 0 is the shortest pulse, and so is one below the floor or not a number.
-        for duration_s in [0.0, 0.004, f32::NAN] {
-            rig.hand.play(160.0, 1.0, duration_s, t);
-            assert_eq!(rig.out(t), (Some(255), Some(t + SHORTEST_PULSE_NS)));
-            assert_eq!(rig.out(t + SHORTEST_PULSE_NS), (Some(0), None));
-        }
+        rig.out(t);
+        // 5 ms is below the floor of a pulse's length.
+        rig.hand.play(&pulse(1, 1.0, 5), t);
+        assert_eq!(rig.out(t), (Some(255), Some(t + SHORTEST_PULSE_NS)));
+        // A copy of it neither plays it again nor moves its end.
+        rig.hand.play(&pulse(1, 1.0, 5), t + 4 * MS);
+        assert_eq!(rig.out(t + 4 * MS), (None, Some(t + SHORTEST_PULSE_NS)));
+        assert_eq!(rig.out(t + SHORTEST_PULSE_NS), (Some(0), None));
+        rig.hand.play(&pulse(1, 1.0, 5), t + 250 * MS);
+        assert_eq!(rig.out(t + 250 * MS), (None, None));
         // Over before its first report could leave.
-        rig.hand.play(160.0, 1.0, 0.05, t);
+        rig.hand.play(&pulse(2, 1.0, 50), t);
         assert_eq!(rig.out(t + 50 * MS), (None, None));
-        // The same pulse again moves the end and sends nothing; another one replaces it.
-        rig.hand.play(160.0, 1.0, 0.05, t);
+        // A pulse with no time left is silence.
+        rig.hand.play(&pulse(3, 1.0, 0), t);
+        assert_eq!(rig.out(t), (None, None));
+        // Another number replaces what plays, also by the same strength and pitch.
+        rig.hand.play(&pulse(4, 1.0, 50), t);
         assert_eq!(rig.out(t), (Some(255), Some(t + 50 * MS)));
-        rig.hand.play(160.0, 1.0, 0.05, t + 40 * MS);
+        rig.hand.play(&pulse(5, 1.0, 50), t + 40 * MS);
         assert_eq!(rig.out(t + 50 * MS), (None, Some(t + 90 * MS)));
-        rig.hand.play(160.0, 0.2, 0.05, t + 60 * MS);
+        rig.hand.play(&pulse(6, 0.2, 50), t + 60 * MS);
         assert_eq!(rig.out(t + 60 * MS), (Some(51), Some(t + 110 * MS)));
-        rig.hand.play(60.0, 0.2, 0.05, t + 61 * MS);
-        let other = rig.hand.next_output(t + 61 * MS).report.unwrap();
-        assert_eq!((other[3], other[5]), (0x23, 51));
-        // Five seconds is the longest one.
-        rig.hand.play(160.0, 1.0, 9.0, t);
-        assert_eq!(rig.hand.vibration.unwrap().end_ns, t + 5_000 * MS);
-        // No amplitude, or one that is not a number, stops the motor once.
-        for amplitude in [0.0, f32::NAN] {
-            rig.hand.play(160.0, 0.2, 1.0, t + 60 * MS);
-            rig.out(t + 60 * MS);
-            rig.hand.play(160.0, amplitude, 1.0, t + 70 * MS);
-            assert_eq!(rig.out(t + 70 * MS), (Some(0), None));
-            rig.hand.play(160.0, amplitude, 1.0, t + 71 * MS);
-            assert_eq!(rig.out(t + 71 * MS), (None, None));
+        // Ten seconds is the longest one, and 1 the greatest strength.
+        rig.hand.play(&pulse(7, 9.0, 99_000), t);
+        let longest = rig.hand.vibration.unwrap();
+        assert_eq!((longest.strength, longest.end_ns), (255, t + 10_000 * MS));
+    }
+
+    /// Silence, and an amplitude that is not a number, stop the motor once and forget the number.
+    #[test]
+    fn a_pulse_resumes_after_silence() {
+        let mut rig = Rig::resting(Side::Right);
+        let t = rig.ns;
+        for (k, amplitude) in [0.0, f32::NAN].into_iter().enumerate() {
+            let at = t + k as i64 * 100 * MS;
+            rig.hand.play(&pulse(9, 0.2, 5_000), at);
+            assert_eq!(rig.out(at).0, Some(51));
+            rig.hand.play(&pulse(9, amplitude, 5_000), at);
+            assert_eq!(rig.out(at), (Some(0), None));
+            rig.hand.play(&pulse(9, amplitude, 5_000), at);
+            assert_eq!(rig.out(at), (None, None));
+        }
+    }
+
+    /// Pitches outside 15.26 to 1,500 Hz fall in the outer modes.
+    #[test]
+    fn a_pitch_picks_the_nearest_fixed_mode() {
+        for (hz, mode) in [
+            (0.0, 0x20),
+            (70.0, 0x20),
+            (71.0, 0x40),
+            (f32::NAN, 0x40),
+            (109.0, 0x40),
+            (110.0, 0x00),
+            (9_000.0, 0x00),
+        ] {
+            assert_eq!(vibration_mode(hz), mode, "{hz}");
         }
     }
 
     #[test]
-    fn a_controller_on_a_cable_reports_and_takes_no_vibration() {
+    fn a_trigger_mode_off_the_list_frees_the_trigger() {
+        for mode in 0..=255u8 {
+            let mut rig = Rig::resting(Side::Left);
+            let asked = [mode, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+            rig.hand.play(&effect(asked), rig.ns);
+            let told = rig.hand.next_output(rig.ns).report.unwrap();
+            let listed = [1, 2, 5, 6, 0x11, 0x12, 0x21, 0x22, 0x23, 0x25, 0x26, 0x27];
+            let expected = match listed.contains(&mode) {
+                true => asked,
+                false => [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            };
+            assert_eq!(told.bytes()[7..18], expected, "{mode:#x}");
+        }
+    }
+
+    /// The cable's form: 39 bytes with the same settings behind one byte, which is never 0, the
+    /// report id that a controller on a cable refuses.
+    #[test]
+    fn a_controller_on_a_cable_takes_its_own_form() {
         let mut hand = Hand::new(Side::Left);
         let mut b = [0u8; 64];
         b[0] = 1;
         b[8] = 0x40;
-        hand.feed(&b, T0).unwrap();
-        let p = hand.pose_at(T0, &head(0.0)).unwrap();
-        assert!(p.inputs.buttons & buttons::TRIGGER != 0);
-        hand.play(160.0, 1.0, 1.0, T0);
-        assert_eq!(hand.next_output(T0).report, None);
+        b[42] = 0x14;
+        assert!(hand.feed(&b, T0).unwrap());
+        let i = hand.inputs_at(T0).unwrap();
+        assert_eq!((i.edges[0], i.charge), (1, Some(45)));
+        assert_eq!(i.power, Power::Charging);
+        let play = Play {
+            trigger_effect: STIFF,
+            ..pulse(1, 1.0, 1_000)
+        };
+        hand.play(&play, T0);
+        let r = hand.next_output(T0).report.unwrap();
+        let r = r.bytes();
+        assert_eq!((r.len(), r[0], r[1], r[2], r[3]), (39, 0x02, 0x07, 0, 255));
+        assert_eq!(r[5..16], STIFF);
+        assert_eq!(r[16..20], ((T0 / 1000) as u32).to_le_bytes());
+        assert_eq!(r[20], led_phase::ALL_OFF);
+        for n in 1..=16u8 {
+            hand.play(&pulse(1 + n, f32::from(n) / 16.0, 1_000), T0);
+            let r = hand.next_output(T0).report.unwrap();
+            assert_eq!(r.bytes()[0], n << 4 | 0x02);
+        }
+    }
+
+    /// Whatever is called in whatever order, a report tells the newest effect, the LED settings
+    /// and no more strength than the running pulse has.
+    #[test]
+    fn every_report_holds_the_effect_and_the_led_settings() {
+        for (side, cable) in [(Side::Left, false), (Side::Right, true)] {
+            let mut rig = Rig::resting(side);
+            let mut random = 0x2545_F491_4F6C_DD1Du64;
+            let mut next = |below: u64| {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                random % below
+            };
+            let (mut holds, mut reports) = (NO_EFFECT, 0);
+            for _ in 0..5_000 {
+                match next(5) {
+                    0 => {
+                        let play = Play {
+                            pulse: next(3) as u8,
+                            frequency_hz: next(200) as f32,
+                            amplitude: next(3) as f32 / 2.0,
+                            remaining_us: next(60_000) as u32,
+                            trigger_effect: [STIFF, NO_EFFECT, [0xFC; 11]][next(3) as usize],
+                        };
+                        rig.hand.play(&play, rig.ns);
+                        holds = match play.trigger_effect[0] {
+                            0xFC => NO_EFFECT,
+                            _ => play.trigger_effect,
+                        };
+                    }
+                    1 => {
+                        rig.hand = rig.hand.emptied();
+                        assert_eq!(rig.hand.next_output(rig.ns).report, None);
+                    }
+                    2 => rig.ns += next(40) as i64 * MS,
+                    _ => {
+                        rig.press([0; 3]);
+                    }
+                }
+                rig.hand.bluetooth &= !cable;
+                let Some(r) = rig.hand.next_output(rig.ns).report else {
+                    continue;
+                };
+                reports += 1;
+                let settings = &r.bytes()[if cable { 1 } else { 3 }..][..SETTINGS_LEN];
+                assert_eq!(settings[0] & 0b1001_1111, TAKE_VIBRATION_AND_TRIGGER);
+                assert_eq!((settings[1], settings[3]), (0, 0));
+                assert_eq!(settings[4..15], holds);
+                let mut leds = [0; 19];
+                leds[0] = led_phase::ALL_OFF;
+                assert_eq!(settings[19..], leds);
+                let runs = rig.hand.vibration.filter(|v| rig.ns < v.end_ns);
+                assert_eq!(settings[2], runs.map_or(0, |v| v.strength));
+            }
+            assert!(reports > 500, "{reports}");
+        }
     }
 
     /// Half the counts for 540°/s make the same report twice the rate.
@@ -738,19 +1152,36 @@ mod tests {
         );
     }
 
+    /// The controller's state goes with it. The hand's goes on: its counts, with a press left open
+    /// closed, the pulse that runs, and the trigger effect, which the next controller's first
+    /// report carries.
     #[test]
-    fn a_detached_controller_comes_back_afresh() {
+    fn a_hand_goes_on_when_its_controller_is_swapped() {
         let controllers = Controllers::new(Arc::new(Headset::new()));
         let mut rig = Rig::resting(Side::Right);
-        rig.hand.play(160.0, 1.0, 5.0, rig.ns);
+        rig.press(PS);
+        rig.press([0; 3]);
+        rig.press([0x80, 0x80, 0]);
+        let play = Play {
+            trigger_effect: STIFF,
+            ..pulse(1, 1.0, 5_000)
+        };
         let ns = rig.ns;
-        controllers.hands()[1] = rig.hand;
+        std::mem::swap(&mut rig.hand, &mut controllers.hands()[1]);
+        controllers.play(Side::Right, &play, ns);
+        assert_eq!(controllers.inputs_at(ns)[1].unwrap().edges[0], 1);
         assert!(controllers.next_output(Side::Right, ns).report.is_some());
-        controllers.detach(Side::Right);
         assert!(controllers.next_output(Side::Right, ns).report.is_none());
-        let hand = &controllers.hands()[1];
-        assert!(hand.heard_ns.is_none() && hand.heading_due && hand.sent == 0);
-        assert_eq!(hand.sense.newest(), None);
-        assert!(!hand.running);
+
+        controllers.detach(Side::Right);
+        assert_eq!(controllers.inputs_at(ns), [None, None]);
+        assert!(controllers.next_output(Side::Right, ns).report.is_none());
+        std::mem::swap(&mut rig.hand, &mut controllers.hands()[1]);
+        assert!(rig.hand.heading_due && rig.hand.sent == 0);
+        assert_eq!(rig.hand.sense.newest(), None);
+        assert!(!rig.press([0; 3]));
+        assert_eq!(rig.inputs().edges, [2, 0, 0, 2, 0, 0, 0, 0]);
+        let r = rig.hand.next_output(ns).report.unwrap();
+        assert_eq!((r.bytes()[5], &r.bytes()[7..18]), (255, &STIFF[..]));
     }
 }

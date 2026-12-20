@@ -249,7 +249,7 @@ pub enum Power {
 }
 
 impl Power {
-    fn from_u8(v: u8) -> Power {
+    pub fn from_u8(v: u8) -> Power {
         match v {
             1 => Power::Battery,
             2 => Power::Charging,

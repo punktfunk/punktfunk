@@ -548,9 +548,36 @@ pub const PUNKTFUNK_PSVR2_SOURCE_RIGHT: u8 = 1;
 /// bulk endpoint gave it. `Unsupported`: this library has no camera tracker.
 pub const PUNKTFUNK_PSVR2_SOURCE_CAMERA: u8 = 2;
 
-/// Bytes of every report [`punktfunk_psvr2_controllers_next_output`] makes, report id first.
-pub const PUNKTFUNK_PSVR2_OUTPUT_REPORT_SIZE: usize = 78;
-const _: () = assert!(PUNKTFUNK_PSVR2_OUTPUT_REPORT_SIZE == sense::OUTPUT_REPORT_LEN);
+/// Bytes of the longest report for a controller.
+pub const PUNKTFUNK_PSVR2_REPORT_MAX: usize = 78;
+
+/// [`PunktfunkPsvr2Report::kind`]: nothing to send.
+pub const PUNKTFUNK_PSVR2_REPORT_NONE: u8 = 0;
+/// [`PunktfunkPsvr2Report::kind`]: a HID output report.
+pub const PUNKTFUNK_PSVR2_REPORT_OUTPUT: u8 = 1;
+/// [`PunktfunkPsvr2Report::kind`]: a HID feature report, to be set.
+pub const PUNKTFUNK_PSVR2_REPORT_FEATURE: u8 = 2;
+
+/// A report for a controller. The library writes it whole; growing it is an ABI bump.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PunktfunkPsvr2Report {
+    /// `PUNKTFUNK_PSVR2_REPORT_*`.
+    pub kind: u8,
+    /// How many of `bytes` to send: 78, or 39 to a controller on a cable.
+    pub length: u8,
+    /// The report id is the first byte, which is sent too.
+    pub bytes: [u8; PUNKTFUNK_PSVR2_REPORT_MAX],
+    /// When to ask for the next one, on the clock the call was given; `INT64_MAX` with nothing
+    /// under way.
+    pub due_ns: i64,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<PunktfunkPsvr2Report>() == 88
+        && core::mem::offset_of!(PunktfunkPsvr2Report, due_ns) == 80
+);
+const _: () = assert!(PUNKTFUNK_PSVR2_REPORT_MAX == sense::OUTPUT_REPORT_LEN);
 
 /// Both Sense controllers beside `headset`, whose head pose places them. They keep the tracker
 /// alive: either handle may be freed first. Null for a null `headset`. Free with
@@ -612,8 +639,11 @@ unsafe fn one_controller<'a>(
 /// 64 on a cable. `BadPacket` for anything else or a wrong checksum, which changes nothing.
 /// `Unsupported` for the camera, `InvalidArg` for an unknown source.
 ///
+/// `changed` (null skips it) gets 1 when a button or a touch changed, and 0 otherwise: the state
+/// then leaves at once, with [`punktfunk_connection_send_vr_state`].
+///
 /// # Safety
-/// `c` is a live handle; `bytes` is readable for `len` bytes.
+/// `c` is a live handle; `bytes` is readable for `len` bytes; `changed` is null or writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn punktfunk_psvr2_controllers_feed(
     c: *const PunktfunkPsvr2Controllers,
@@ -621,6 +651,7 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_feed(
     bytes: *const u8,
     len: usize,
     arrival_ns: i64,
+    changed: *mut u8,
 ) -> PunktfunkStatus {
     answer(|| {
         if source == PUNKTFUNK_PSVR2_SOURCE_CAMERA {
@@ -630,8 +661,10 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_feed(
         let (c, side) = unsafe { one_controller(c, source) }?;
         // SAFETY: null or readable for `len` bytes (contract).
         let bytes = unsafe { in_bytes(bytes, len) }?;
-        c.feed(side, bytes, arrival_ns)
-            .map_err(|_| PunktfunkStatus::BadPacket)
+        let fed = c.feed(side, bytes, arrival_ns);
+        // SAFETY: null or writable for one value (contract).
+        unsafe { put(changed, u8::from(fed == Ok(true))) };
+        fed.map(|_| ()).map_err(|_| PunktfunkStatus::BadPacket)
     })
 }
 
@@ -661,7 +694,8 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_calibrate(
 }
 
 /// The controller in `hand` (`PUNKTFUNK_VR_HAND_*`) is gone, or another one took its place: its
-/// orientation, calibration and vibration are forgotten.
+/// orientation and calibration are forgotten. The hand's edge counts go on, and the next
+/// controller's first report carries the trigger effect and the pulse that still run.
 ///
 /// # Safety
 /// `c` is a live handle.
@@ -678,46 +712,53 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_detach(
     })
 }
 
-/// Vibrate the controller in `hand` (`PUNKTFUNK_VR_HAND_*`) from `now_ns`, in place of what it
-/// plays: the values of a [`PunktfunkVrHapticPulse`]. An `amplitude` of 0 stops it, a
-/// `duration_s` of 0 is the shortest pulse. Dropped, with `Ok`, for a controller that is silent
-/// or on a cable. [`punktfunk_psvr2_controllers_next_output`] makes its reports: call it next.
+/// Take what one hand's controller shall play from `now_ns` on, as
+/// [`punktfunk_connection_next_vr_output`] gave it. It holds while no controller is there. A
+/// state with nothing but its size and hand set stops the motor and frees the trigger: give that
+/// before the device is closed. [`punktfunk_psvr2_controllers_next_output`] makes the reports:
+/// call it next. `InvalidArg` for an unknown hand or a short `struct_size`.
 ///
 /// # Safety
-/// `c` is a live handle.
+/// `c` is a live handle; `output` is null or readable for its own `struct_size` bytes.
+#[cfg(feature = "quic")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn punktfunk_psvr2_controllers_play(
+pub unsafe extern "C" fn punktfunk_psvr2_controllers_output(
     c: *const PunktfunkPsvr2Controllers,
-    hand: u8,
-    frequency_hz: f32,
-    amplitude: f32,
-    duration_s: f32,
+    output: *const PunktfunkVrOutput,
     now_ns: i64,
 ) -> PunktfunkStatus {
     answer(|| {
+        // SAFETY: null or readable for its own `struct_size` bytes (contract); integers and
+        // floats alone, so any bytes are valid.
+        let o = unsafe { sized(output, VR_OUTPUT_MIN_SIZE) }?;
         // SAFETY: null or a live handle (contract).
-        let (c, side) = unsafe { one_controller(c, hand) }?;
-        c.play(side, frequency_hz, amplitude, duration_s, now_ns);
+        let (c, side) = unsafe { one_controller(c, o.hand) }?;
+        let play = pf_psvr2::Play {
+            pulse: o.pulse,
+            frequency_hz: o.frequency_hz,
+            amplitude: o.amplitude,
+            remaining_us: o.remaining_us,
+            trigger_effect: o.trigger_effect,
+        };
+        c.play(side, &play, now_ns);
         Ok(())
     })
 }
 
-/// The output report to send to the controller in `hand` (`PUNKTFUNK_VR_HAND_*`) now, into `out`.
-/// `NoFrame`, with `out` untouched, when none is due. Either way `due_ns` (null skips it) is when
-/// to ask again, `INT64_MAX` with nothing under way; ask again in any case after each play and each
-/// camera feed. Send the reports in the order they come, one sender per controller: each carries
-/// a running number.
+/// The report to send to the controller in `hand` (`PUNKTFUNK_VR_HAND_*`) now, into `out`.
+/// `NoFrame` when none is due: `out` then holds only `due_ns`. Ask again at `due_ns`, after each
+/// [`punktfunk_psvr2_controllers_output`], after a controller's first report and after each camera
+/// feed. Send the reports in the order they come, one sender per controller: each carries a
+/// running number.
 ///
 /// # Safety
-/// `c` is a live handle; `out` is writable for [`PUNKTFUNK_PSVR2_OUTPUT_REPORT_SIZE`] bytes;
-/// `due_ns` is null or writable.
+/// `c` is a live handle; `out` is writable for one [`PunktfunkPsvr2Report`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn punktfunk_psvr2_controllers_next_output(
     c: *const PunktfunkPsvr2Controllers,
     hand: u8,
     now_ns: i64,
-    out: *mut u8,
-    due_ns: *mut i64,
+    out: *mut PunktfunkPsvr2Report,
 ) -> PunktfunkStatus {
     answer(|| {
         // SAFETY: null or a live handle (contract).
@@ -726,109 +767,108 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_next_output(
             return Err(PunktfunkStatus::NullPointer);
         }
         let next = c.next_output(side, now_ns);
-        // SAFETY: null or writable for one value (contract).
-        unsafe { put(due_ns, next.due_ns.unwrap_or(i64::MAX)) };
-        let report = next.report.ok_or(PunktfunkStatus::NoFrame)?;
-        // SAFETY: `out` is non-null and writable for the report's 78 bytes (contract), and a byte
-        // array has alignment 1.
-        unsafe {
-            put(
-                out.cast::<[u8; PUNKTFUNK_PSVR2_OUTPUT_REPORT_SIZE]>(),
-                report,
-            )
+        let mut report = PunktfunkPsvr2Report {
+            kind: PUNKTFUNK_PSVR2_REPORT_NONE,
+            length: 0,
+            bytes: [0; PUNKTFUNK_PSVR2_REPORT_MAX],
+            due_ns: next.due_ns.unwrap_or(i64::MAX),
         };
-        Ok(())
+        if let Some(r) = &next.report {
+            let r = r.bytes();
+            report.kind = PUNKTFUNK_PSVR2_REPORT_OUTPUT;
+            report.length = r.len() as u8;
+            report.bytes[..r.len()].copy_from_slice(r);
+        }
+        // SAFETY: `out` is non-null and writable for one struct (contract).
+        unsafe { put(out, report) };
+        next.report.map(|_| ()).ok_or(PunktfunkStatus::NoFrame)
     })
 }
 
-/// A controller as the pose datagram carries it.
 #[cfg(feature = "quic")]
-fn wire_controller(p: &pf_psvr2::ControllerPose) -> PunktfunkVrController {
-    use sense::buttons as from;
-    let i = &p.inputs;
-    let bits = |table: &[(u32, u32)]| {
-        let held = table.iter().filter(|(from, _)| i.buttons & from != 0);
-        held.fold(0, |bits, (_, to)| bits | to)
-    };
+fn hand_body(p: &pf_psvr2::HandPose) -> PunktfunkVrBody {
     let q = p.orientation;
-    PunktfunkVrController {
-        pose: PunktfunkVrBody {
-            position: p.position,
-            orientation: [q.w, q.x, q.y, q.z],
-            linear_velocity: [0.0; 3],
-            angular_velocity: p.angular_velocity,
-            tracking: if p.oriented {
-                PUNKTFUNK_VR_TRACKING_ROTATION_ONLY
-            } else {
-                PUNKTFUNK_VR_TRACKING_LOST
-            },
-            reserved: [0; 3],
+    PunktfunkVrBody {
+        position: p.position,
+        orientation: [q.w, q.x, q.y, q.z],
+        linear_velocity: [0.0; 3],
+        angular_velocity: p.angular_velocity,
+        tracking: if p.oriented {
+            PUNKTFUNK_VR_TRACKING_ROTATION_ONLY
+        } else {
+            PUNKTFUNK_VR_TRACKING_LOST
         },
-        buttons: bits(&[
-            (from::TRIGGER, PUNKTFUNK_VR_BUTTON_TRIGGER),
-            (from::GRIP, PUNKTFUNK_VR_BUTTON_GRIP),
-            (from::STICK, PUNKTFUNK_VR_BUTTON_STICK),
-            (from::PS, PUNKTFUNK_VR_BUTTON_SYSTEM),
-            (from::MENU, PUNKTFUNK_VR_BUTTON_MENU),
-            (from::LOWER, PUNKTFUNK_VR_BUTTON_A),
-            (from::UPPER, PUNKTFUNK_VR_BUTTON_B),
-        ]),
-        touches: bits(&[
-            (from::TRIGGER_TOUCH, PUNKTFUNK_VR_BUTTON_TRIGGER),
-            (from::GRIP_TOUCH, PUNKTFUNK_VR_BUTTON_GRIP),
-            (from::STICK_TOUCH, PUNKTFUNK_VR_BUTTON_STICK),
-            (from::LOWER_TOUCH, PUNKTFUNK_VR_BUTTON_A),
-            (from::UPPER_TOUCH, PUNKTFUNK_VR_BUTTON_B),
-        ]),
-        stick: i.stick,
-        trigger: i.trigger,
-        // The Sense's grip is a button with a proximity sensor.
-        grip: f32::from(u8::from(i.buttons & from::GRIP != 0)),
-        trigger_proximity: i.trigger_proximity,
-        grip_proximity: i.grip_proximity,
-        battery: i.battery_percent,
-        charging: u8::from(i.charging),
-        reserved: [0; 2],
+        reserved: [0; 3],
     }
 }
 
-/// Both controllers at `at_ns` as `punktfunk_connection_send_vr_pose` takes them: their grip
-/// poses and every input. `present` gets [`PUNKTFUNK_VR_POSE_LEFT`] and
-/// [`PUNKTFUNK_VR_POSE_RIGHT`] for those that reported in the last 500 ms; the other's struct is
-/// untouched, as both are while the headset has no pose.
+/// A controller as the wire has it. Its arrival clock plus `to_host_ns` is host time.
+#[cfg(feature = "quic")]
+fn wire_controller(i: &pf_psvr2::Inputs, to_host_ns: i64) -> PunktfunkVrController {
+    let grip = i.report.buttons & sense::buttons::GRIP != 0;
+    PunktfunkVrController {
+        model: PUNKTFUNK_VR_MODEL_PSVR2_SENSE,
+        plays: PUNKTFUNK_VR_PLAYS_PULSES | PUNKTFUNK_VR_PLAYS_TRIGGER_EFFECTS,
+        charge: i.charge.unwrap_or(PUNKTFUNK_VR_BATTERY_UNKNOWN),
+        power: i.power as u8,
+        touched: i.touched,
+        edges: i.edges,
+        reserved: [0; 2],
+        reported_ns: i.reported_ns.saturating_add(to_host_ns) as u64,
+        stick: i.report.stick,
+        trigger: i.report.trigger,
+        // The Sense's grip is a button with a proximity sensor.
+        grip: f32::from(u8::from(grip)),
+        trigger_near: i.report.trigger_proximity,
+        grip_near: i.report.grip_proximity,
+    }
+}
+
+/// Both hands at `at_ns`, into `state`: each controller that reported in the 500 ms before it,
+/// and its grip pose while the headset has a pose. Their four `present` bits are set or cleared;
+/// the rest of `state` is the caller's and stays. `to_host_ns` is what turns a time on the
+/// clock of the arrival times into host time, for `reported_ns`.
 ///
 /// # Safety
-/// `c` is a live handle; `left` and `right` are writable for one [`PunktfunkVrController`] each;
-/// `present` is writable.
+/// `c` is a live handle; `state` is null or writable for its own `struct_size` bytes, which is
+/// set.
 #[cfg(feature = "quic")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn punktfunk_psvr2_controllers_at(
     c: *const PunktfunkPsvr2Controllers,
     at_ns: i64,
-    left: *mut PunktfunkVrController,
-    right: *mut PunktfunkVrController,
-    present: *mut u8,
+    to_host_ns: i64,
+    state: *mut PunktfunkVrState,
 ) -> PunktfunkStatus {
     answer(|| {
         // SAFETY: null or a live handle (contract).
         let c = &unsafe { live(c) }?.inner;
-        if left.is_null() || right.is_null() || present.is_null() {
-            return Err(PunktfunkStatus::NullPointer);
+        // SAFETY: null or readable for its own `struct_size` bytes (contract).
+        let mut s = unsafe { sized(state, VR_STATE_MIN_SIZE) }?;
+        let mut put_bit = |there: bool, bit: u8| match there {
+            true => s.present |= bit,
+            false => s.present &= !bit,
+        };
+        let (poses, inputs) = (c.poses_at(at_ns), c.inputs_at(at_ns));
+        put_bit(poses[0].is_some(), PUNKTFUNK_VR_STATE_LEFT_HAND);
+        put_bit(poses[1].is_some(), PUNKTFUNK_VR_STATE_RIGHT_HAND);
+        put_bit(inputs[0].is_some(), PUNKTFUNK_VR_STATE_LEFT);
+        put_bit(inputs[1].is_some(), PUNKTFUNK_VR_STATE_RIGHT);
+        for (pose, out) in poses.iter().zip([&mut s.left_hand, &mut s.right_hand]) {
+            *out = pose.as_ref().map_or(*out, hand_body);
         }
-        let mut bits = 0;
-        let slots = [
-            (left, PUNKTFUNK_VR_POSE_LEFT),
-            (right, PUNKTFUNK_VR_POSE_RIGHT),
-        ];
-        for (pose, (out, bit)) in c.poses_at(at_ns).iter().zip(slots) {
-            if let Some(pose) = pose {
-                // SAFETY: `out` is non-null and writable for one struct (contract).
-                unsafe { put(out, wire_controller(pose)) };
-                bits |= bit;
-            }
+        for (i, out) in inputs.iter().zip([&mut s.left, &mut s.right]) {
+            *out = i.as_ref().map_or(*out, |i| wire_controller(i, to_host_ns));
         }
-        // SAFETY: `present` is non-null and writable (contract).
-        unsafe { put(present, bits) };
+        // SAFETY: `state` is non-null and writable for the bytes it declares, which cover the
+        // first form of the struct (contract, and `sized` took it); `s` is a local.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                (&raw const s).cast::<u8>(),
+                state.cast::<u8>(),
+                VR_STATE_MIN_SIZE,
+            )
+        };
         Ok(())
     })
 }
@@ -1092,7 +1132,7 @@ mod tests {
     }
 
     /// A right controller's `n`th Bluetooth report, 15 ms after the one before it: its aim level,
-    /// every input held but the trigger's click, turning left at 2 rad/s from the second on.
+    /// every input held but the trigger's click, charging, turning left at 2 rad/s from the second on.
     #[cfg(feature = "quic")]
     fn sense_report(n: u32) -> [u8; 78] {
         let mut b = [0u8; 78];
@@ -1130,7 +1170,7 @@ mod tests {
     }
 
     /// A report fed through the C calls comes back as the wire's controller, field by field, and
-    /// a pulse as its output reports; the left hand, the camera and a detached hand have none.
+    /// an output as its reports; the left hand, the camera and a detached hand have none.
     #[cfg(feature = "quic")]
     #[test]
     fn a_controller_crosses_field_by_field() {
@@ -1159,39 +1199,56 @@ mod tests {
             punktfunk_psvr2_headset_free(h);
 
             let report = sense_report(0);
-            let feed = |source, len| {
-                punktfunk_psvr2_controllers_feed(c, source, report.as_ptr(), len, last)
+            let mut changed = 0xEE;
+            let mut feed = |source, len| {
+                let p = report.as_ptr();
+                let s = punktfunk_psvr2_controllers_feed(c, source, p, len, last, &mut changed);
+                (s, changed)
             };
-            assert_eq!(feed(PUNKTFUNK_PSVR2_SOURCE_RIGHT, 78), PunktfunkStatus::Ok);
+            let right_hand = PUNKTFUNK_PSVR2_SOURCE_RIGHT;
+            assert_eq!(feed(right_hand, 78), (PunktfunkStatus::Ok, 1));
+            assert_eq!(feed(right_hand, 78), (PunktfunkStatus::Ok, 0));
+            let left_hand = PUNKTFUNK_PSVR2_SOURCE_LEFT;
+            assert_eq!(feed(left_hand, 77), (PunktfunkStatus::BadPacket, 0));
             assert_eq!(
-                feed(PUNKTFUNK_PSVR2_SOURCE_LEFT, 77),
-                PunktfunkStatus::BadPacket
-            );
-            assert_eq!(
-                feed(PUNKTFUNK_PSVR2_SOURCE_CAMERA, 78),
+                feed(PUNKTFUNK_PSVR2_SOURCE_CAMERA, 78).0,
                 PunktfunkStatus::Unsupported
             );
-            assert_eq!(feed(3, 78), PunktfunkStatus::InvalidArg);
+            assert_eq!(feed(3, 78).0, PunktfunkStatus::InvalidArg);
+            assert_eq!(feed(left_hand, 78).0, PunktfunkStatus::Ok);
 
-            let untouched = PunktfunkVrController {
-                battery: 7,
+            let hands = PUNKTFUNK_VR_STATE_LEFT_HAND | PUNKTFUNK_VR_STATE_RIGHT_HAND;
+            let controllers = PUNKTFUNK_VR_STATE_LEFT | PUNKTFUNK_VR_STATE_RIGHT;
+            let others = PUNKTFUNK_VR_STATE_HEAD | PUNKTFUNK_VR_STATE_COMPLETE;
+            let mut asked = PunktfunkVrState {
+                struct_size: VR_STATE_MIN_SIZE as u32,
+                present: others,
+                pose_ns: 5,
                 ..Default::default()
             };
-            let (mut left, mut right, mut present) = (untouched, untouched, 0xEE);
-            assert_eq!(feed(PUNKTFUNK_PSVR2_SOURCE_LEFT, 78), PunktfunkStatus::Ok);
-            punktfunk_psvr2_controllers_at(c, last, &mut left, &mut right, &mut present);
-            assert_eq!(present, PUNKTFUNK_VR_POSE_LEFT | PUNKTFUNK_VR_POSE_RIGHT);
-            assert_ne!(left.pose.position, right.pose.position);
+            asked.left.charge = 7;
+            const TO_HOST: i64 = 3_000;
+            let at = |ns: i64| {
+                let mut state = asked;
+                let s = punktfunk_psvr2_controllers_at(c, ns, TO_HOST, &mut state);
+                assert_eq!(s, PunktfunkStatus::Ok);
+                state
+            };
+            let both = at(last);
+            assert_eq!(both.present, others | hands | controllers);
+            assert_ne!(both.left_hand.position, both.right_hand.position);
             let s = punktfunk_psvr2_controllers_detach(c, PUNKTFUNK_VR_HAND_LEFT);
             assert_eq!(s, PunktfunkStatus::Ok);
-            (left, right) = (untouched, untouched);
-            let s = punktfunk_psvr2_controllers_at(c, last, &mut left, &mut right, &mut present);
-            assert_eq!((s, present), (PunktfunkStatus::Ok, PUNKTFUNK_VR_POSE_RIGHT));
-            assert_eq!(left, untouched);
-            assert_eq!(right.pose.tracking, PUNKTFUNK_VR_TRACKING_ROTATION_ONLY);
-            assert_eq!(right.pose.linear_velocity, [0.0; 3]);
-            assert_ne!(right.pose.position, [0.0; 3]);
-            assert!(near(right.pose.angular_velocity, [0.0; 3]));
+            // What is not there is cleared and not written; the caller's own part stays.
+            let state = at(last);
+            let right_bits = PUNKTFUNK_VR_STATE_RIGHT_HAND | PUNKTFUNK_VR_STATE_RIGHT;
+            assert_eq!((state.present, state.pose_ns), (others | right_bits, 5));
+            assert_eq!((state.left, state.left_hand), (asked.left, asked.left_hand));
+            let (right, hand) = (state.right, state.right_hand);
+            assert_eq!(hand.tracking, PUNKTFUNK_VR_TRACKING_ROTATION_ONLY);
+            assert_eq!(hand.linear_velocity, [0.0; 3]);
+            assert_ne!(hand.position, [0.0; 3]);
+            assert!(near(hand.angular_velocity, [0.0; 3]));
             // Aimed level where the head looks, the grip's -z points up and 30° ahead.
             let q = head.orientation;
             let ahead = [
@@ -1200,85 +1257,114 @@ mod tests {
             ];
             let flat = ahead[0].hypot(ahead[1]);
             assert!(flat > 0.5);
-            let thumb = thumb_side(right.pose.orientation);
+            let thumb = thumb_side(hand.orientation);
             let expected = [0.5 * ahead[0] / flat, 0.866, 0.5 * ahead[1] / flat];
             assert!(near(thumb, expected), "{thumb:?} {expected:?}");
 
             // A turn to the left is a positive rate about the world's up.
             let turning = sense_report(1);
             let later = last + 15_000_000;
-            let right_hand = PUNKTFUNK_PSVR2_SOURCE_RIGHT;
-            punktfunk_psvr2_controllers_feed(c, right_hand, turning.as_ptr(), 78, later);
-            let mut turned = untouched;
-            punktfunk_psvr2_controllers_at(c, later, &mut left, &mut turned, &mut present);
-            let rate = turned.pose.angular_velocity;
+            let skip = ptr::null_mut();
+            let p = turning.as_ptr();
+            punktfunk_psvr2_controllers_feed(c, right_hand, p, 78, later, skip);
+            let turned = at(later).right_hand;
+            let rate = turned.angular_velocity;
             assert!(near(rate, [0.0, 2.0, 0.0]), "{rate:?}");
-            let thumb = thumb_side(turned.pose.orientation);
+            let thumb = thumb_side(turned.orientation);
             assert!(expected[2] * thumb[0] - expected[0] * thumb[2] > 0.002);
+            let plays = PUNKTFUNK_VR_PLAYS_PULSES | PUNKTFUNK_VR_PLAYS_TRIGGER_EFFECTS;
+            assert_eq!((right.model, right.plays), (1, plays));
+            assert_eq!(right.reported_ns, (last + TO_HOST) as u64);
+            // Every button but the trigger, every touch there is.
+            assert_eq!(right.edges, [0, 1, 1, 1, 1, 1, 1, 0]);
             assert_eq!(
-                right.buttons,
-                PUNKTFUNK_VR_BUTTON_GRIP
-                    | PUNKTFUNK_VR_BUTTON_STICK
-                    | PUNKTFUNK_VR_BUTTON_SYSTEM
-                    | PUNKTFUNK_VR_BUTTON_MENU
-                    | PUNKTFUNK_VR_BUTTON_A
-                    | PUNKTFUNK_VR_BUTTON_B
-            );
-            assert_eq!(
-                right.touches,
+                u32::from(right.touched),
                 PUNKTFUNK_VR_BUTTON_TRIGGER
                     | PUNKTFUNK_VR_BUTTON_GRIP
                     | PUNKTFUNK_VR_BUTTON_STICK
-                    | PUNKTFUNK_VR_BUTTON_A
-                    | PUNKTFUNK_VR_BUTTON_B
+                    | PUNKTFUNK_VR_BUTTON_LOWER
+                    | PUNKTFUNK_VR_BUTTON_UPPER
             );
             assert_eq!(right.stick, [0.5, 0.5]);
             let analog = [
                 right.trigger,
                 right.grip,
-                right.trigger_proximity,
-                right.grip_proximity,
+                right.trigger_near,
+                right.grip_near,
             ];
             assert_eq!(analog, [0.2, 1.0, 0.4, 0.6]);
-            assert_eq!((right.battery, right.charging), (65, 1));
+            let charging = PUNKTFUNK_VR_POWER_CHARGING;
+            assert_eq!((right.charge, right.power), (65, charging));
 
-            let hand = PUNKTFUNK_VR_HAND_RIGHT;
-            let (mut out, mut due) = ([0xEEu8; PUNKTFUNK_PSVR2_OUTPUT_REPORT_SIZE], 0);
-            let mut next = |hand, now| {
-                let s = punktfunk_psvr2_controllers_next_output(
-                    c,
-                    hand,
-                    now,
-                    out.as_mut_ptr(),
-                    &mut due,
-                );
-                (s, out[0], out[5], due)
+            let mut out = PunktfunkPsvr2Report {
+                kind: 0xEE,
+                length: 0xEE,
+                bytes: [0xEE; PUNKTFUNK_PSVR2_REPORT_MAX],
+                due_ns: 0,
             };
-            assert_eq!(
-                next(hand, last),
-                (PunktfunkStatus::NoFrame, 0xEE, 0xEE, i64::MAX)
-            );
-            let s = punktfunk_psvr2_controllers_play(c, hand, 160.0, 1.0, 0.25, last);
-            assert_eq!(s, PunktfunkStatus::Ok);
+            let mut next = |hand, now| {
+                let s = punktfunk_psvr2_controllers_next_output(c, hand, now, &mut out);
+                (s, out)
+            };
+            let hand = PUNKTFUNK_VR_HAND_RIGHT;
+            // The first report frees what an earlier run left on.
+            let (s, r) = next(hand, last);
+            assert_eq!((s, r.kind), (PunktfunkStatus::Ok, 1));
+            assert_eq!((r.length, r.bytes[0], r.bytes[5]), (78, 0x31, 0));
+            let (s, r) = next(hand, last);
+            assert_eq!((s, r.kind), (PunktfunkStatus::NoFrame, 0));
+            assert_eq!((r.length, r.due_ns), (0, i64::MAX));
+
+            let mut output = PunktfunkVrOutput {
+                struct_size: VR_OUTPUT_MIN_SIZE as u32,
+                hand,
+                pulse: 3,
+                frequency_hz: 160.0,
+                amplitude: 1.0,
+                remaining_us: 250_000,
+                trigger_effect: [0x21, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+                ..Default::default()
+            };
+            let play = |o: &PunktfunkVrOutput| punktfunk_psvr2_controllers_output(c, o, last);
+            assert_eq!(play(&output), PunktfunkStatus::Ok);
             let end = last + 250_000_000;
-            assert_eq!(next(hand, last), (PunktfunkStatus::Ok, 0x31, 255, end));
-            assert_eq!(next(hand, end), (PunktfunkStatus::Ok, 0x31, 0, i64::MAX));
+            let (s, r) = next(hand, last);
+            assert_eq!((s, r.due_ns, r.bytes[5]), (PunktfunkStatus::Ok, end, 255));
+            assert_eq!(r.bytes[7..18], output.trigger_effect);
+            let (s, r) = next(hand, end);
+            assert_eq!((s, r.due_ns), (PunktfunkStatus::Ok, i64::MAX));
+            assert_eq!((r.bytes[5], r.bytes[7]), (0, 0x21));
+            output = PunktfunkVrOutput {
+                struct_size: VR_OUTPUT_MIN_SIZE as u32,
+                hand,
+                ..Default::default()
+            };
+            assert_eq!(play(&output), PunktfunkStatus::Ok);
+            assert_eq!(next(hand, end).1.bytes[7], 0x05);
             assert_eq!(next(2, end).0, PunktfunkStatus::InvalidArg);
+            output.hand = 2;
+            assert_eq!(play(&output), PunktfunkStatus::InvalidArg);
+            (output.hand, output.struct_size) = (hand, 31);
+            assert_eq!(play(&output), PunktfunkStatus::InvalidArg);
 
             assert_eq!(
                 punktfunk_psvr2_controllers_detach(c, hand),
                 PunktfunkStatus::Ok
             );
-            let s = punktfunk_psvr2_controllers_at(c, last, &mut left, &mut right, &mut present);
-            assert_eq!((s, present), (PunktfunkStatus::Ok, 0));
-            let s =
-                punktfunk_psvr2_controllers_at(c, last, &mut left, ptr::null_mut(), &mut present);
+            assert_eq!(at(last).present, others);
+            let s = punktfunk_psvr2_controllers_at(c, last, 0, ptr::null_mut());
             assert_eq!(s, PunktfunkStatus::NullPointer);
+            let mut short = PunktfunkVrState {
+                struct_size: VR_STATE_MIN_SIZE as u32 - 1,
+                ..asked
+            };
+            let s = punktfunk_psvr2_controllers_at(c, last, 0, &mut short);
+            assert_eq!(s, PunktfunkStatus::InvalidArg);
             let half = [0u8; 64];
             let s =
                 punktfunk_psvr2_controllers_calibrate(c, hand, half.as_ptr(), half.as_ptr(), 64);
             assert_eq!(s, PunktfunkStatus::BadPacket);
-            let s = punktfunk_psvr2_controllers_feed(ptr::null(), 0, report.as_ptr(), 78, last);
+            let s = punktfunk_psvr2_controllers_feed(ptr::null(), 0, p, 78, last, skip);
             assert_eq!(s, PunktfunkStatus::NullPointer);
             punktfunk_psvr2_controllers_free(c);
             punktfunk_psvr2_controllers_free(ptr::null_mut());

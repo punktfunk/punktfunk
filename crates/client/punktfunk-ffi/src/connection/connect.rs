@@ -2318,7 +2318,7 @@ mod tests {
             vr_projection: [-1.2, 1.0, -1.1, 1.1, -1.0, 1.2, -1.1, 1.1],
             vr_eye_offset: [-0.032, 0.0, 0.0, 0.032, 0.0, 0.0],
             vr_refresh_mhz: [90_000, 0, 120_000, 0, 0, 0, 0, 0],
-            vr_devices: PUNKTFUNK_VR_GAZE | PUNKTFUNK_VR_RIGHT_CONTROLLER,
+            vr_devices: PUNKTFUNK_VR_GAZE,
             ..Default::default()
         };
         // SAFETY: every pointer field is null or a live C-string literal.

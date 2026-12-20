@@ -26,7 +26,9 @@ mod controllers;
 mod gaze;
 mod headset;
 
-pub use controllers::{ControllerPose, Controllers, Output, Side};
+pub use controllers::{
+    Controllers, HandPose, Inputs, Output, Play, Power, Report, Side, CABLE_REPORT_LEN,
+};
 pub use gaze::{parse_gaze, Eye, Gaze, GAZE_REPORT_SIZE};
 pub use headset::{Headset, PredictedPose, Refused};
 
