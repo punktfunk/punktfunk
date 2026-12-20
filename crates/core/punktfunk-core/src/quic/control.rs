@@ -158,10 +158,13 @@ pub enum AckReason {
     /// absolute rate bound still reads as granted: that constant bounds the
     /// absurd, not the link.
     Granted,
-    /// The driver or the codec level applied less than the ask.
+    /// The encoder holds the rate: the driver or the codec level applied less than
+    /// the ask, or full frames at a higher rate would not fit the frame interval.
+    /// Also the reason on a rate the host moved to itself for that.
     EncoderLimit,
-    /// Encode is behind the frame cadence, so the climb is refused for now.
-    /// A GPU fact, not a rate the encoder cannot hold.
+    /// The climb is refused for now: encode is behind the frame cadence, or no full
+    /// frame has shown what the live rate costs. A GPU fact, not a rate the encoder
+    /// cannot hold.
     Cadence,
     /// The host divided a shared path between sessions.
     Governor,

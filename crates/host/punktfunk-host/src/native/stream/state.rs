@@ -112,7 +112,7 @@ impl AuClock {
 /// pipelined retrieve, wound back after a clean run. Where its queue delivers no more frames,
 /// it is held to one frame in flight until then.
 pub(super) struct Pipelining {
-    /// `PUNKTFUNK_IDD_ADAPTIVE`: off, `adapt_to_cadence` does nothing.
+    /// `PUNKTFUNK_IDD_ADAPTIVE`: off, `adapt_to_cadence` runs the headroom alone.
     pub(super) adaptive: bool,
     pub(super) behind_score: u32,
     pub(super) depth_frames: u64,

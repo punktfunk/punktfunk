@@ -562,10 +562,11 @@ impl BitrateController {
     /// host cap (`host_cap`); one can be a failed rebuild.
     ///
     /// [`AckReason`] says which limit answered. A pinned session has no rate to
-    /// control; a cadence refusal is a busy GPU, held on a clock and never
-    /// latched; a governor share is a ceiling, not an answer to anything this
-    /// session asked. An ack with no reason (an older host, or a code this
-    /// build does not know) reads as an encoder limit.
+    /// control; a cadence refusal is a busy GPU or a rate no full frame has
+    /// judged yet, held on a clock and never latched; a governor share is a
+    /// ceiling, not an answer to anything this session asked. An ack with no
+    /// reason (an older host, or a code this build does not know) reads as an
+    /// encoder limit.
     pub(crate) fn on_ack(&mut self, kbps: u32, why: Option<AckReason>) {
         if why == Some(AckReason::Pinned) {
             self.on_pinned(kbps);

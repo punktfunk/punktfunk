@@ -389,9 +389,9 @@ fn mixed() -> Vec<ContentPhase> {
     }]
 }
 
-/// The encoder Automatic climbed past in the field, 12-19: 3440×1440 at 175 Hz, HEVC
-/// 10-bit 4:4:4. A frame takes 4.25–4.5 ms of the 5.71 ms interval up to 250 Mbit/s of
-/// frame size, then 2.6 µs for every Mbit/s past it.
+/// A measured encoder with a knee: 3440×1440 at 175 Hz, HEVC 10-bit 4:4:4. A frame
+/// takes 4.25–4.5 ms of the 5.71 ms interval up to 250 Mbit/s of frame size, then 2.6 µs
+/// for every Mbit/s past it.
 fn knee_175() -> HostCfg {
     HostCfg {
         fps: 175,
