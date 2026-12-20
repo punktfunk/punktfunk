@@ -2139,12 +2139,13 @@ mod tests {
                     let cards = targets(&ctx, &[], &[]);
                     let heads = group_heads(&ctx, &groups_of(&ctx, &cards));
                     assert_eq!(heads.len(), 4, "{at}");
-                    let mut drawn = 0;
+                    let (mut drawn, mut scrolled) = (0, false);
                     for step in 0..cards.len() * 8 {
                         if step % 8 == 7 {
                             s.menu(RIGHT, &mut ctx, &mut Outbox::default());
                         }
                         s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
+                        scrolled |= s.tree.offset(strip()) > 0.0;
                         let rects: Vec<Rect> = (cards.iter())
                             .map(|t| s.tree.rect(target_id(*t, &pads, &[])).unwrap())
                             .collect();
@@ -2169,6 +2170,8 @@ mod tests {
                         }
                     }
                     assert!(drawn >= cards.len() * 8, "{at}: {drawn} headings");
+                    // The quarters are narrower than the row: the walk scrolls the board.
+                    assert!(scrolled || w > 1000.0, "{at}: never scrolled");
                 }
             });
         }
