@@ -28,6 +28,8 @@ pub(crate) struct Dump {
     pub(crate) scale: Option<f64>,
     /// `PF_DUMP_GROUND=pale`: the frames stand on the pale background.
     pale: bool,
+    /// The surface keeps no pixels: a walk that reads only plates and text.
+    blind: bool,
 }
 
 /// The palette `PF_DUMP_GROUND=pale` draws on, and the one it leaves alone.
@@ -73,6 +75,7 @@ impl Dump {
             h,
             scale,
             pale: look(),
+            blind: false,
         }
     }
 
@@ -84,6 +87,16 @@ impl Dump {
             h: size.1,
             scale,
             pale: false,
+            blind: false,
+        }
+    }
+
+    /// A probe whose surface keeps no pixels: the frame's plates, clips and text are all its
+    /// walk reads, and nothing is rastered.
+    pub(crate) fn blind(size: (i32, i32), scale: Option<f64>) -> Dump {
+        Dump {
+            blind: true,
+            ..Dump::probe(size, scale)
         }
     }
 
@@ -95,6 +108,7 @@ impl Dump {
             h: size.1,
             scale: None,
             pale: look(),
+            blind: false,
         }
     }
 
@@ -134,6 +148,9 @@ impl Dump {
     }
 
     pub(crate) fn surface(&self) -> Surface {
+        if self.blind {
+            return surfaces::null((self.w, self.h)).expect("a surface with no pixels");
+        }
         surfaces::raster_n32_premul((self.w, self.h)).expect("a raster surface")
     }
 

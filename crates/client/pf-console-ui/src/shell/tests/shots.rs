@@ -72,7 +72,7 @@ fn the_dump_walk_reaches_every_screen() {
 /// Every console screen in turn. `dump` takes a shell, a frame count, a sleep per frame, a
 /// name and whether a pad is in hand; `short` draws Settings on a short window. Each step
 /// reaches its screen, row or card by what it is, never by a count of presses.
-fn dump_walk(
+pub(super) fn dump_walk(
     dump: &mut dyn FnMut(&mut Shell, usize, u64, &str, bool),
     short: &mut dyn FnMut(&mut Shell, &str),
 ) {
