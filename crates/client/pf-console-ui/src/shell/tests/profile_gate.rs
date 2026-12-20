@@ -716,8 +716,8 @@ fn a_host_card_names_the_side_that_plays_on_it() {
 }
 
 /// A stream that fails before its first picture while another side plays offers that side: its
-/// row moves everyone here there and closes this side. An end, a stream that played, or a
-/// screen of one side keeps the toast alone.
+/// row moves everyone here there and closes this side, and no toast says the failure twice. An
+/// end, a stream that played, or a screen of one side keeps the toast alone.
 #[test]
 fn a_failed_second_stream_offers_to_join_the_side_that_plays() {
     use pf_client_core::connect::ConnectOutcome;
@@ -734,8 +734,10 @@ fn a_failed_second_stream_offers_to_join_the_side_that_plays() {
     s.in_stream = true;
     s.session_ended(failed());
     assert_eq!(s.stack.len(), depth, "a stream that played dropped");
+    s.toast = None;
     s.session_ended(failed());
     assert!(matches!(s.stack.last(), Some(Screen::Prompt(_))));
+    assert!(s.toast.is_none(), "the question says the failure, no toast");
     finish_motion(&mut s);
     draw(&mut s);
     let say = s.focus_announcement().unwrap_or_default();
