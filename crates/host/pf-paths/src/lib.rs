@@ -668,30 +668,31 @@ pub fn replace_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<
     replace(path, contents, Temp::Plain)
 }
 
-/// [`replace_file`] for a file another program or the user owns. The new file has the old one's
-/// mode. A link at `path` stays and its target is written: stow, chezmoi and home-manager keep
-/// files under `~/.config` as links. A target whose folder takes no new file, as one in
-/// `/nix/store`, is an error.
+/// [`replace_file`] for a file another program or the user owns: [`link_target`] of `path` is
+/// written, and the new file has the old one's mode. A target whose folder takes no new file, as
+/// one in `/nix/store`, is an error.
 pub fn replace_through_link(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
-    replace(&follow_link(path), contents, Temp::SameMode)
+    replace(&link_target(path)?, contents, Temp::SameMode)
 }
 
-/// `path` itself when it is not a link, including when it does not exist yet.
-///
-/// `symlink_metadata`, not `metadata`: the question is what `path` is. A
-/// dangling link is resolved from its target text — `canonicalize` refuses a
-/// missing target, but `fs::write` through such a link creates it.
-fn follow_link(path: &std::path::Path) -> PathBuf {
-    match std::fs::symlink_metadata(path) {
-        Ok(md) if md.file_type().is_symlink() => std::fs::canonicalize(path)
-            .or_else(|_| {
-                // A relative link is relative to the folder that holds it.
-                let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-                std::fs::read_link(path).map(|target| dir.join(target))
-            })
-            .unwrap_or_else(|_| path.to_path_buf()),
-        _ => path.to_path_buf(),
+/// The path that the links from `path` end at, there or not: `path` itself when it is no link.
+/// Stow, chezmoi and home-manager keep files under `~/.config` as links. An error when the folder
+/// at a link's end is missing: that is a share not mounted or a repository not cloned, and a
+/// folder made in its place would be in the way of either.
+pub fn link_target(path: &std::path::Path) -> std::io::Result<PathBuf> {
+    let mut at = path.to_path_buf();
+    // Linux follows 40 links at most.
+    for _ in 0..40 {
+        let Ok(next) = std::fs::read_link(&at) else {
+            if at != path {
+                std::fs::metadata(at.parent().unwrap_or(&at))?;
+            }
+            return Ok(at);
+        };
+        // A relative link is relative to the folder that holds it.
+        at = at.parent().unwrap_or(std::path::Path::new(".")).join(next);
     }
+    Err(std::io::Error::other("too many links"))
 }
 
 /// [`replace_file`] for an owner-only file: the parent is a [`create_private_dir`] and the temp
@@ -1429,6 +1430,38 @@ mod tests {
         assert!(std::fs::symlink_metadata(&dangling).unwrap().is_symlink());
         assert_eq!(std::fs::read(dir.join("repo/missing")).unwrap(), b"made");
         assert_eq!(names(&dir.join("repo")), ["missing", "real"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Links whose end is missing: the file is made at the end, and every link on the way stays.
+    /// With the folder at the end missing too, or links in a ring, nothing is made.
+    #[cfg(unix)]
+    #[test]
+    fn links_to_nothing_are_never_replaced() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("pf-paths-chain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("repo")).unwrap();
+        let links = [
+            ("a", "repo/b"),
+            ("repo/b", "c"),
+            ("unmounted", "repo/x/f"),
+            ("ring", "ring"),
+        ];
+        for (link, target) in links {
+            symlink(target, dir.join(link)).unwrap();
+        }
+        replace_through_link(&dir.join("a"), b"made").unwrap();
+        assert_eq!(std::fs::read(dir.join("repo/c")).unwrap(), b"made");
+        for link in ["unmounted", "ring"] {
+            assert!(replace_through_link(&dir.join(link), b"x").is_err());
+        }
+        for (link, target) in links {
+            let still = std::fs::read_link(dir.join(link)).unwrap();
+            assert_eq!(still, std::path::Path::new(target));
+        }
+        assert_eq!(names(&dir), ["a", "repo", "ring", "unmounted"]);
+        assert_eq!(names(&dir.join("repo")), ["b", "c"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
