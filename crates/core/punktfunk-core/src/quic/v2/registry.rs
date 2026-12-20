@@ -294,8 +294,8 @@ pub const DGRAM_CURSOR_STATE: u64 = 0x07;
 pub const DGRAM_HOST_TIMING: u64 = 0x08;
 /// Host → client HDR mastering metadata.
 pub const DGRAM_HDR_META: u64 = 0x09;
-/// Client → host head, hand and eye poses ([`super::vr::Pose`]). The host hands them to its VR
-/// driver, never to an injector. Newest wins by `seq`.
+/// Client → host VR state ([`super::vr::State`]): head, hands, gaze and controllers. The host
+/// hands it to its VR driver, never to an injector. [`super::vr::NewestState`] orders it.
 pub const DGRAM_POSE: u64 = 0x0A;
 
 /// The clock a datagram's host stamp is mapped onto as it leaves ([`super::clock::SessionClock`]).
@@ -332,10 +332,24 @@ pub const TAGS: &[(&str, u8, u64, Option<Stamp>)] = {
         ("AUDIO_PCM_MAGIC", AUDIO_PCM_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
         ("AUDIO_BITSTREAM_MAGIC", AUDIO_BITSTREAM_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
         ("AUDIO_PCM_PARTS_MAGIC", AUDIO_PCM_PARTS_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
-        ("POSE_MAGIC", super::vr::POSE_MAGIC, DGRAM_POSE, None),
-        ("HAPTIC_PULSE_MAGIC", super::vr::HAPTIC_PULSE_MAGIC, DGRAM_RUMBLE, None),
+        ("STATE_MAGIC", super::vr::STATE_MAGIC, DGRAM_POSE, None),
+        ("OUTPUT_MAGIC", super::vr::OUTPUT_MAGIC, DGRAM_RUMBLE, None),
     ]
 };
+
+/// Payload tags no build sends and no other message may take: retired, or kept for a message
+/// whose layout is not set. No kind carries one, so a datagram with it is dropped.
+pub const UNUSED_TAGS: &[(&str, u8)] = &[
+    ("VR pose, retired", 0xD6),
+    ("VR haptic pulse, retired", 0xD7),
+    ("VR waveform, kept", 0xDA),
+];
+
+/// [`Controller::model`](super::vr::Controller::model): some controller. A reader takes a number
+/// it does not know as this one.
+pub const VR_MODEL_OTHER: u16 = 0;
+/// [`Controller::model`](super::vr::Controller::model): a PlayStation VR2 Sense controller.
+pub const VR_MODEL_PSVR2_SENSE: u16 = 1;
 
 /// The kind that carries payload tag `tag`; `None` for a tag no kind carries.
 pub fn tag_kind(tag: u8) -> Option<u64> {
@@ -427,15 +441,19 @@ pub const FEATURE_TOUCHPAD_TAPS: u32 = 46;
 /// the connect asked for, on the running stream (`Reconfigure::hdr`). A host without it reads
 /// the ask as a mode switch.
 pub const FEATURE_HDR_ASK: u32 = 47;
+/// Retired: a VR session whose poses and haptic pulses ride the retired [`UNUSED_TAGS`].
+pub const FEATURE_VR_RETIRED: u32 = 48;
+/// Retired: the host's offer of [`FEATURE_VR_RETIRED`].
+pub const FEATURE_VR_OFFER_RETIRED: u32 = 49;
 /// Both ends: a VR session. The client has a headset and describes it
 /// ([`super::vr::VrHeadset`]); the host runs SteamVR for it and answers
 /// ([`super::vr::VrAnswer`]). Every unit of the first video stream then ends in a frame
-/// trailer, and no other stream's does; poses ride [`DGRAM_POSE`], and haptic pulses ride
-/// [`DGRAM_RUMBLE`].
-pub const FEATURE_VR: u32 = 48;
+/// trailer, and no other stream's does; [`super::vr::State`] rides [`DGRAM_POSE`], and
+/// [`super::vr::Output`] rides [`DGRAM_RUMBLE`].
+pub const FEATURE_VR: u32 = 50;
 /// Host: it serves VR, with the gate on and SteamVR installed. The client offers it to read it,
 /// with or without a headset; an old host drops it.
-pub const FEATURE_VR_OFFER: u32 = 49;
+pub const FEATURE_VR_OFFER: u32 = 51;
 
 #[cfg(test)]
 mod tests {
@@ -487,8 +505,15 @@ mod tests {
         ("FEATURE_TOUCHPAD", FEATURE_TOUCHPAD),
         ("FEATURE_TOUCHPAD_TAPS", FEATURE_TOUCHPAD_TAPS),
         ("FEATURE_HDR_ASK", FEATURE_HDR_ASK),
+        ("FEATURE_VR_RETIRED", FEATURE_VR_RETIRED),
+        ("FEATURE_VR_OFFER_RETIRED", FEATURE_VR_OFFER_RETIRED),
         ("FEATURE_VR", FEATURE_VR),
         ("FEATURE_VR_OFFER", FEATURE_VR_OFFER),
+    ];
+
+    const VR_MODELS: &[(&str, u16)] = &[
+        ("VR_MODEL_OTHER", VR_MODEL_OTHER),
+        ("VR_MODEL_PSVR2_SENSE", VR_MODEL_PSVR2_SENSE),
     ];
 
     /// Every close and stop code either wire uses: each refusal by its token, then the codes
@@ -628,8 +653,8 @@ mod tests {
         ]
     };
 
-    /// A VR controller's buttons; its touches take the same bits.
-    const VR_BUTTONS: &[(&str, u32)] = {
+    /// A VR controller's buttons: numbers, each a place in its eight edge counts.
+    const VR_BUTTONS: &[(&str, usize)] = {
         use crate::quic::v2::vr::button::*;
         &[
             ("TRIGGER", TRIGGER),
@@ -637,8 +662,18 @@ mod tests {
             ("STICK", STICK),
             ("SYSTEM", SYSTEM),
             ("MENU", MENU),
-            ("A", A),
-            ("B", B),
+            ("LOWER", LOWER),
+            ("UPPER", UPPER),
+        ]
+    };
+
+    /// What a VR controller can play.
+    const VR_PLAYS: &[(&str, u32)] = {
+        use crate::quic::v2::vr::plays::*;
+        &[
+            ("PULSES", PULSES as u32),
+            ("WAVEFORMS", WAVEFORMS as u32),
+            ("TRIGGER_EFFECTS", TRIGGER_EFFECTS as u32),
         ]
     };
 
@@ -659,7 +694,8 @@ mod tests {
         assert_unique("frame type", FRAMES.iter().map(|&(n, t, ..)| (n, t)));
         assert_unique("stream type", STREAMS.iter().copied());
         assert_unique("datagram kind", DGRAMS.iter().copied());
-        assert_unique("payload tag", TAGS.iter().map(|&(n, t, _, _)| (n, t)));
+        let tags = TAGS.iter().map(|&(n, t, _, _)| (n, t));
+        assert_unique("payload tag", tags.chain(UNUSED_TAGS.iter().copied()));
         assert_unique("close code", codes().into_iter());
         assert_unique("feature bit", FEATURES.iter().copied());
         assert_unique("rich-input kind", RICH_KINDS.iter().copied());
@@ -676,8 +712,11 @@ mod tests {
         );
         assert_unique("cursor flag", CURSOR_FLAGS.iter().copied());
         assert_unique("media flag", MEDIA_FLAGS.iter().copied());
+        assert_unique("VR controller model", VR_MODELS.iter().copied());
         assert_unique("VR button", VR_BUTTONS.iter().copied());
-        for &(name, bit) in CURSOR_FLAGS.iter().chain(MEDIA_FLAGS).chain(VR_BUTTONS) {
+        assert!(VR_BUTTONS.iter().all(|&(_, n)| n < 8));
+        assert_unique("VR controller output", VR_PLAYS.iter().copied());
+        for &(name, bit) in CURSOR_FLAGS.iter().chain(MEDIA_FLAGS).chain(VR_PLAYS) {
             assert!(bit.is_power_of_two(), "{name} is not one bit");
         }
         // A bit of its own never lands inside one of the four capability bytes.
@@ -685,6 +724,22 @@ mod tests {
             .iter()
             .filter(|(n, _)| !n.starts_with("FEATURE_V1_"))
             .all(|&(_, bit)| (32..128).contains(&bit)));
+    }
+
+    /// A number on the wire is never given a second meaning: these stay what they are.
+    #[test]
+    fn the_vr_numbers_are_pinned() {
+        let unused: Vec<u8> = UNUSED_TAGS.iter().map(|&(_, t)| t).collect();
+        assert_eq!(unused, [0xD6, 0xD7, 0xDA]);
+        assert!(unused.iter().all(|&t| tag_kind(t).is_none()));
+        assert_eq!((tag_kind(0xD8), tag_kind(0xD9)), (Some(0x0A), Some(0x05)));
+        assert_eq!((FEATURE_VR_RETIRED, FEATURE_VR_OFFER_RETIRED), (48, 49));
+        assert_eq!((FEATURE_VR, FEATURE_VR_OFFER), (50, 51));
+        assert_eq!((VR_MODEL_OTHER, VR_MODEL_PSVR2_SENSE), (0, 1));
+        let buttons: Vec<usize> = VR_BUTTONS.iter().map(|&(_, n)| n).collect();
+        assert_eq!(buttons, [0, 1, 2, 3, 4, 5, 6]);
+        let plays: Vec<u32> = VR_PLAYS.iter().map(|&(_, b)| b).collect();
+        assert_eq!(plays, [1, 2, 4]);
     }
 
     /// `from_u8` is a second list of each enum's bytes: every byte it takes is a tabled kind,
@@ -732,6 +787,8 @@ mod tests {
                 codes.iter().any(|(n, _)| *n == name)
             } else if name.starts_with("FEATURE_") {
                 FEATURES.iter().any(|(n, _)| *n == name)
+            } else if name.starts_with("VR_MODEL_") {
+                VR_MODELS.iter().any(|(n, _)| *n == name)
             } else {
                 true
             };
@@ -757,13 +814,14 @@ mod tests {
             ("HID_RAW_", HID_RAW_KINDS),
             ("PAD_AUDIO_KIND_", PAD_AUDIO_KINDS),
         ];
-        // The only indented constants in `vr.rs` are the button bits of `vr::button`.
+        // The only indented constants in `vr.rs` are those of `vr::button` and `vr::plays`.
         let indented = include_str!("vr.rs")
             .lines()
             .filter(|l| l.starts_with("    pub const "));
         for name in indented.filter_map(|l| const_name(l.trim_start())) {
-            let tabled = VR_BUTTONS.iter().any(|&(n, _)| n == name);
-            assert!(tabled, "{name} is missing from VR_BUTTONS");
+            let tabled = VR_BUTTONS.iter().any(|&(n, _)| n == name)
+                || VR_PLAYS.iter().any(|&(n, _)| n == name);
+            assert!(tabled, "{name} is missing from VR_BUTTONS and VR_PLAYS");
         }
         for line in include_str!("../datagram.rs").lines() {
             let Some(name) = const_name(line).filter(|n| !n.ends_with("_MAGIC")) else {

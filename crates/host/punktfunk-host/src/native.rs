@@ -77,6 +77,8 @@ mod cursor_fwd;
 mod geometry;
 
 mod stream;
+#[cfg(target_os = "linux")]
+pub(crate) use stream::vr::running as running_vr;
 use stream::{
     reconfig_allowed, software_stream, synthetic_abr_stream, synthetic_stream, virtual_stream,
     SessionContext, StreamCommon, SynthAbrContext,
@@ -510,7 +512,7 @@ fn crossed_public_internet(incoming: &quinn::Incoming) -> bool {
     true
 }
 
-/// The `_punktfunk._udp` advert, with `vr=1` when the host `offers_vr`. None on a seat host,
+/// The `_punktfunk._udp` advert, with `vr=2` when the host `offers_vr`. None on a seat host,
 /// with `--no-mdns`, or when discovery fails: a client still connects by address.
 fn advertise(
     opts: &Punktfunk1Options,

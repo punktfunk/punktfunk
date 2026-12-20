@@ -16,8 +16,8 @@ use crate::pool::{BufHold, LentPool, PoolKind};
 use anyhow::{anyhow, bail, Context, Result};
 use pf_frame::{CapturedFrame, DmabufFrame, FramePayload, PixelFormat, Provenance};
 use pf_vr_proto::msg::{
-    decode, range, refuse, FormatModifier, FrameReady, Haptic, Health, Msg, Pool, Quit, Refuse,
-    Sender, SessionEnd, SessionStart, Welcome, MAX_MSG,
+    decode, device, range, refuse, FormatModifier, FrameReady, Haptic, Health, Msg, Pool, Quit,
+    Refuse, Sender, SessionEnd, SessionStart, Welcome, HAPTIC_HZ, MAX_MSG,
 };
 use pf_vr_proto::shm::PoseWriter;
 use pf_vr_proto::{monotonic_ns, seqpacket, MAX_POOL, VERSION, XB24, XB30};
@@ -28,7 +28,7 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 /// How long a connection has to say hello.
@@ -158,9 +158,26 @@ pub(crate) struct Hub {
     pub(crate) cond: Condvar,
     poses: Mutex<PoseWriter>,
     uid: u32,
+    /// [`VrServer::on_haptic`].
+    heard: OnceLock<Box<dyn Fn(bool) + Send + Sync>>,
 }
 
 impl Hub {
+    /// Queues `haptics` in `st`, then says so with the lock dropped. `driver` is whether the
+    /// driver is still there.
+    fn vibrate(&self, mut st: MutexGuard<'_, State>, haptics: &[Haptic], driver: bool) {
+        for h in haptics {
+            if st.haptics.len() == HAPTICS_KEPT {
+                st.haptics.pop_front();
+            }
+            st.haptics.push_back(*h);
+        }
+        drop(st);
+        if let Some(heard) = self.heard.get() {
+            heard(driver);
+        }
+    }
+
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -220,6 +237,7 @@ impl VrServer {
             cond: Condvar::new(),
             poses: Mutex::new(PoseWriter::create().context("create the pose plane")?),
             uid,
+            heard: OnceLock::new(),
         });
         let (wake_r, wake) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
             .context("create the vr accept pipe")?;
@@ -303,7 +321,20 @@ impl VrServer {
         self.hub.lock().driver.is_some()
     }
 
-    /// The haptic pulses the driver sent since the last call, oldest first.
+    /// Call `heard` after every haptic that is ready to drain, with `true`, and after the driver
+    /// left, with `false`. It runs on the driver's reader thread and must not wait. One caller,
+    /// once.
+    pub fn on_haptic(&self, heard: impl Fn(bool) + Send + Sync + 'static) {
+        let _ = self.hub.heard.set(Box::new(heard));
+    }
+
+    /// Queue `h` as if the driver had sent it.
+    pub fn vibrate(&self, h: Haptic) {
+        self.hub.vibrate(self.hub.lock(), &[h], true);
+    }
+
+    /// The haptic pulses the driver sent since the last call, oldest first. A driver that left
+    /// has stopped both hands last.
     pub fn drain_haptics(&self) -> Vec<Haptic> {
         self.hub.lock().haptics.drain(..).collect()
     }
@@ -557,10 +588,8 @@ fn on_message(hub: &Hub, conn: &Arc<Conn>, msg: Msg) -> Result<(), String> {
         }
         Msg::FrameReady(ready) => on_ready(&mut st, conn, &ready)?,
         Msg::Haptic(h) => {
-            if st.haptics.len() == HAPTICS_KEPT {
-                st.haptics.pop_front();
-            }
-            st.haptics.push_back(h);
+            hub.vibrate(st, &[h], true);
+            return Ok(());
         }
         Msg::Health(h) => st.health = Some(h),
         Msg::OtherHeadset(h) => st.other_headset = h.active != 0,
@@ -571,14 +600,14 @@ fn on_message(hub: &Hub, conn: &Arc<Conn>, msg: Msg) -> Result<(), String> {
     Ok(())
 }
 
-/// The driver at `conn` left: its session ends.
+/// The driver at `conn` left: its session ends, and nothing vibrates for it any longer.
 fn gone(hub: &Hub, conn: &Arc<Conn>) {
     let mut st = hub.lock();
-    if st
+    let left = st
         .driver
         .as_ref()
-        .is_some_and(|d| Arc::ptr_eq(&d.conn, conn))
-    {
+        .is_some_and(|d| Arc::ptr_eq(&d.conn, conn));
+    if left {
         st.driver = None;
         st.other_headset = false;
         tracing::info!("vr driver disconnected");
@@ -590,7 +619,17 @@ fn gone(hub: &Hub, conn: &Arc<Conn>) {
         s.ended = Some("the vr driver disconnected".into());
         s.mailbox = None;
     }
-    drop(st);
+    if left {
+        let stop = |device| Haptic {
+            device,
+            frequency_hz: HAPTIC_HZ.0,
+            amplitude: 0.0,
+            duration_s: 0.0,
+        };
+        hub.vibrate(st, &[device::LEFT, device::RIGHT].map(stop), false);
+    } else {
+        drop(st);
+    }
     hub.cond.notify_all();
 }
 

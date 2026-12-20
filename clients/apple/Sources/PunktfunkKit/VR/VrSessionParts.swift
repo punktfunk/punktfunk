@@ -5,6 +5,7 @@
 #if os(macOS)
 import Foundation
 import os
+import PunktfunkCore
 
 /// The headset on USB with its reports flowing into the head tracker.
 protocol VrHeadsetPort: AnyObject, Sendable {
@@ -19,7 +20,7 @@ protocol VrHeadsetPort: AnyObject, Sendable {
 
 /// The VR presenter, as the session drives it.
 protocol VrPresenting: AnyObject {
-    @MainActor func start(refreshHz: Int, onRefresh: ((Psvr2Pose, Int64) -> Void)?,
+    @MainActor func start(refreshHz: Int, onRefresh: ((Psvr2Pose?, Int64) -> Void)?,
                           onEnd: ((VrPresenterError) -> Void)?) throws
     @MainActor func stop()
     func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?)
@@ -43,7 +44,10 @@ protocol VrStreamLink: AnyObject, Sendable {
     @MainActor func start(onFrame: @escaping @Sendable (ReadyImage, VrRenderPose?) -> Void,
                           onEnd: @escaping @Sendable (VrStreamEnd) -> Void) -> Bool
     /// False outside VR and after close.
-    func send(_ pose: VrPose) -> Bool
+    func send(_ state: PunktfunkVrState) -> Bool
+    /// Waits up to 100 ms for the next change of what one hand's controller shall play; nil when
+    /// none came. Throws once the session ended. One caller.
+    func nextOutput() throws -> PunktfunkVrOutput?
     /// Stops decode and audio, then closes the connection; `quit` first tells the host the user
     /// quit, so it holds no session for a redial. Blocks for the joins, part of them on the main
     /// thread, so never call it there.
@@ -136,7 +140,8 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
     var codec: VideoCodec { connection.videoCodec }
     var clockOffsetNs: Int64 { connection.clockOffsetNs }
 
-    func send(_ pose: VrPose) -> Bool { connection.sendVrPose(pose) }
+    func send(_ state: PunktfunkVrState) -> Bool { connection.sendVrState(state) }
+    func nextOutput() throws -> PunktfunkVrOutput? { try connection.nextVrOutput(timeoutMs: 100) }
 
     @MainActor
     func start(onFrame: @escaping @Sendable (ReadyImage, VrRenderPose?) -> Void,

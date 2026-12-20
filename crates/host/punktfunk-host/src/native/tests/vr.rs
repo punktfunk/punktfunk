@@ -13,9 +13,10 @@ use crate::native::stream::vr::{
 };
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::hello::ServerHello;
-use punktfunk_core::quic::v2::registry::{FEATURE_VR, FEATURE_VR_OFFER};
+use punktfunk_core::quic::v2::registry::{FEATURE_VR, FEATURE_VR_OFFER, FEATURE_VR_RETIRED};
 use punktfunk_core::quic::v2::vr::{
-    BodyPose, DynamicRange, Hand, HapticPulse, Pose, Tracking, VrAnswer, VrHeadset,
+    BodyPose, Controller, DynamicRange, Hand, HandOutput, Head, Moment, State, Tracking, VrAnswer,
+    VrHeadset,
 };
 use std::time::{Duration, Instant};
 
@@ -140,14 +141,19 @@ type Driver = std::thread::JoinHandle<vr_fake_driver::Report>;
 /// every `haptic_every` frames and numbering its frames from one past `frame_base`. Raising the
 /// flag stops it; the report comes back either way.
 fn driver(haptic_every: u64, frame_base: u64) -> (Arc<AtomicBool>, Driver) {
-    assert!(wait_for(listening), "the host never listened for a driver");
     let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
     let mut opts = vr_fake_driver::Options::new(path);
     (opts.haptic_every, opts.frame_base) = (haptic_every, frame_base);
     let stop = opts.stop.clone();
+    (stop, drive(opts))
+}
+
+/// The fake driver with `opts`, connected to the host.
+fn drive(opts: vr_fake_driver::Options) -> Driver {
+    assert!(wait_for(listening), "the host never listened for a driver");
     let run = std::thread::spawn(move || vr_fake_driver::run(&opts).unwrap_or_else(|e| e.1));
     assert!(wait_for(driver_connected), "the driver never connected");
-    (stop, run)
+    run
 }
 
 /// The headset the client describes: 64 mm between the eyes.
@@ -158,7 +164,6 @@ fn headset() -> VrHeadset {
         refresh_mhz: vec![90_000, 120_000],
         peak_over_sdr_white: 1.0,
         gaze: false,
-        controllers: [true, true],
     }
 }
 
@@ -199,6 +204,39 @@ fn trailed(client: &NativeClient, mut done: impl FnMut(u64) -> bool) {
         }
     }
     panic!("900 frames and none was the last one wanted");
+}
+
+/// Send one state: `head`, and both controllers when `hands`.
+fn show(client: &NativeClient, head: BodyPose, hands: bool) {
+    let now = punktfunk_core::quic::wall_clock_ns() as i64;
+    let state = State {
+        moment: Some(Moment {
+            pose_ns: (now + client.clock_offset_now_ns()) as u64,
+            photon_latency_us: 0,
+        }),
+        head: Some(Head {
+            pose: head,
+            lens_distance_m: 0.0,
+        }),
+        controllers: [hands.then(Controller::default); 2],
+        ..Default::default()
+    };
+    client.send_vr_state(&state).expect("a state leaves");
+}
+
+/// What a controller plays once `done` holds for it, within [`HANG`], while the client shows both
+/// controllers.
+fn played(client: &NativeClient, done: impl Fn(Hand, &HandOutput) -> bool) -> HandOutput {
+    let deadline = Instant::now() + HANG;
+    while Instant::now() < deadline {
+        show(client, BodyPose::default(), true);
+        if let Ok((hand, out)) = client.next_vr_output(Duration::from_millis(10)) {
+            if done(hand, &out) {
+                return out;
+            }
+        }
+    }
+    panic!("no such output");
 }
 
 /// What the host answers `hello`. The connection closes before `Ready`.
@@ -361,6 +399,17 @@ fn a_vr_session_streams_the_drivers_frames_with_their_poses() {
         "a second VR ask while one is live"
     );
 
+    // The first output may carry what is left of a pulse from before the controllers appeared.
+    let output = played(&client, |_, out| out.remaining_us == 10_000);
+    let want = HandOutput {
+        pulse: output.pulse,
+        frequency_hz: 160.0,
+        amplitude: 0.5,
+        remaining_us: 10_000,
+        trigger_effect: [0; 11],
+    };
+    assert_eq!(output, want, "a driver haptic reaches the client");
+
     let head = BodyPose {
         position: [0.25, 1.5, -0.5],
         orientation: [1.0, 0.0, 0.0, 0.0],
@@ -368,25 +417,9 @@ fn a_vr_session_streams_the_drivers_frames_with_their_poses() {
         ..Default::default()
     };
     for _ in 0..20 {
-        let now = punktfunk_core::quic::wall_clock_ns() as i64;
-        let pose = Pose {
-            sample_ns: (now + client.clock_offset_now_ns()) as u64,
-            head: Some(head),
-            ..Default::default()
-        };
-        client.send_vr_pose(&pose).expect("a pose leaves");
+        show(&client, head, true);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let pulse = client
-        .next_haptic_pulse(HANG)
-        .expect("a driver haptic reaches the client");
-    let want = HapticPulse {
-        hand: Hand::Right,
-        frequency_hz: 160.0,
-        amplitude: 0.5,
-        duration_s: 0.01,
-    };
-    assert_eq!(pulse, want);
 
     stop_a.store(true, Ordering::Relaxed);
     let report_a = driver_a.join().expect("driver A");
@@ -464,6 +497,95 @@ fn a_vr_session_whose_driver_draws_nothing_ends() {
     assert!(took < std::time::Duration::from_secs(10), "{took:?}");
 }
 
+/// A controller plays while no frame flows: the driver's pulse reaches the client from a session
+/// whose driver never draws. A driver that leaves mid-pulse ends the pulse.
+#[test]
+fn a_pulse_needs_no_video_frame() {
+    if child("a_pulse_needs_no_video_frame", true).is_some() {
+        return;
+    }
+    use pf_vr::proto::msg::{device, Haptic};
+    use pf_vr::proto::{driver::DriverLink, msg::FormatModifier, XB24};
+    let host = host(19925, 1);
+    assert!(wait_for(listening), "the host never listened for a driver");
+    let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
+    let mut link = DriverLink::connect(&path, &[FormatModifier::new(XB24, 0)]).expect("connect");
+    assert!(wait_for(driver_connected), "the driver never connected");
+    let client = dial(19925, Some(headset()));
+    assert!(client.vr().is_some());
+    played(&client, |_, out| out.amplitude == 0.0);
+    link.haptic(Haptic {
+        device: device::LEFT,
+        frequency_hz: 80.0,
+        amplitude: 1.0,
+        duration_s: 9.0,
+    })
+    .expect("the pulse leaves the driver");
+    let pulse = played(&client, |hand, out| {
+        hand == Hand::Left && out.amplitude > 0.0
+    });
+    assert_eq!((pulse.frequency_hz, pulse.amplitude), (80.0, 1.0));
+    assert!((1..=9_000_000).contains(&pulse.remaining_us), "{pulse:?}");
+    drop(link);
+    let stop = played(&client, |hand, _| hand == Hand::Left);
+    assert_eq!((stop.amplitude, stop.remaining_us), (0.0, 0));
+    assert!(client.next_frame(HANG).is_err(), "a driver drew nothing");
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
+/// Withdrawing the live gamepad grant silences the controllers, releases them in the plane and
+/// sends no more output. Giving it back shows them again and lets the next pulse out. A client
+/// falls silent by itself after 1 s, so this does not prove that the host sends a silence.
+#[test]
+fn a_withdrawn_gamepad_grant_silences_the_controllers() {
+    if child("a_withdrawn_gamepad_grant_silences_the_controllers", true).is_some() {
+        return;
+    }
+    use crate::session_status::{controls, snapshot};
+    use pf_vr::proto::pose::present;
+    let host = host(19926, 1);
+    let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
+    let mut opts = vr_fake_driver::Options::new(path);
+    opts.haptic_every = 5;
+    let plane = opts.present.clone();
+    let _driver = drive(opts);
+    let client = dial(19926, Some(headset()));
+    // The host lists a session from its first frame on.
+    trailed(&client, |n| n >= 5);
+    let in_plane = |bodies: u32| {
+        let seen = wait_for(|| {
+            show(&client, BodyPose::default(), true);
+            plane.load(Ordering::Relaxed) == bodies
+        });
+        assert!(seen, "{bodies:#b} never stood in the plane");
+    };
+    let all = present::HEAD | present::LEFT_CONTROLLER | present::RIGHT_CONTROLLER;
+    in_plane(all);
+    played(&client, |_, out| out.amplitude > 0.0);
+    let live = &snapshot()[0];
+    let session = controls(live.id).expect("the live session");
+    session.set_grants(0);
+    played(&client, |hand, out| {
+        hand == Hand::Right && out.amplitude == 0.0
+    });
+    in_plane(present::HEAD);
+    let quiet = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < quiet {
+        show(&client, BodyPose::default(), true);
+        if let Ok((_, out)) = client.next_vr_output(Duration::from_millis(10)) {
+            assert_eq!(out.amplitude, 0.0, "a pulse without the grant");
+        }
+    }
+    session.set_grants(live.grants);
+    in_plane(all);
+    played(&client, |hand, out| {
+        hand == Hand::Right && out.amplitude > 0.0
+    });
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
 /// A host without the gate binds no driver socket, and answers a VR ask with a plain session and
 /// no VR bit.
 #[test]
@@ -522,6 +644,12 @@ fn the_vr_answer_needs_the_bit_and_a_description() {
     assert!(
         plain(&server_hello(19895, vr_hello(false, true))),
         "the headset alone"
+    );
+    let mut before = vr_hello(false, true);
+    before.features = before.features.with(FEATURE_VR_RETIRED);
+    assert!(
+        plain(&server_hello(19895, before)),
+        "the bit of the layouts before"
     );
     let probe = ClientHello {
         probe_only: true,

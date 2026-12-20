@@ -19,6 +19,14 @@ pub const MIC_MAGIC: u8 = 0xCB;
 pub const RICH_INPUT_MAGIC: u8 = 0xCC;
 pub const HIDOUT_MAGIC: u8 = 0xCD;
 
+/// How long after a change's first datagram each of its copies follows. A datagram can be lost,
+/// so what a pad's buttons or a VR controller's output changed to goes out again at these times.
+/// A copy says what the first said: a receiver that heard the first takes nothing new from it.
+pub const CHANGE_REPEATS: [std::time::Duration; 2] = [
+    std::time::Duration::from_millis(4),
+    std::time::Duration::from_millis(16),
+];
+
 /// `[tag][u32 seq LE][u64 pts_ns LE][payload]`: the audio, PCM and mic planes.
 const SEQ_PTS_HEADER: usize = 1 + 4 + 8;
 

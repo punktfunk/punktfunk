@@ -20,7 +20,7 @@ pub(crate) struct DatagramTx {
     pub(crate) hdr_meta: SyncSender<HdrMeta>,
     pub(crate) host_timing: SyncSender<HostTiming>,
     pub(crate) cursor_state: SyncSender<CursorState>,
-    pub(crate) haptic: SyncSender<crate::quic::v2::vr::HapticPulse>,
+    pub(crate) vr_output: super::vr::OutputSender,
 }
 
 /// The worker's halves. Dropping one closes its plane, which the embedder reads as the end.
@@ -54,8 +54,8 @@ pub(crate) struct PlaneRx {
     pub(crate) host_timing: Mutex<Receiver<HostTiming>>,
     /// Per-frame cursor state (`0xD0`). Same negotiation gate as shapes.
     pub(crate) cursor_state: Mutex<Receiver<CursorState>>,
-    /// VR controller pulses (`0xD7`). Empty unless VR is in force.
-    pub(crate) haptic: Mutex<Receiver<crate::quic::v2::vr::HapticPulse>>,
+    /// What each VR controller plays (`0xD9`). Nothing unless VR is in force.
+    pub(crate) vr_output: super::vr::OutputReceiver,
     pub(crate) clip: Mutex<Receiver<ClipEventCore>>,
     /// Control-stream shapes. Empty unless [`crate::quic::CLIENT_CAP_CURSOR`] met
     /// [`crate::quic::HOST_CAP_CURSOR`].
@@ -79,7 +79,7 @@ pub(crate) fn channels() -> (PlaneTx, PlaneRx) {
     let (hdr_meta, hdr_meta_rx) = plane(HDR_META_QUEUE);
     let (host_timing, host_timing_rx) = plane(HOST_TIMING_QUEUE);
     let (cursor_state, cursor_state_rx) = plane(CURSOR_STATE_QUEUE);
-    let (haptic, haptic_rx) = plane(HAPTIC_QUEUE);
+    let (vr_output, vr_output_rx) = super::vr::output_slot();
     let (clip_event, clip_rx) = plane(CLIP_EVENT_QUEUE);
     let (cursor_shape, cursor_shape_rx) = shape_queue();
     let (access, access_rx) = plane(ACCESS_QUEUE);
@@ -93,7 +93,7 @@ pub(crate) fn channels() -> (PlaneTx, PlaneRx) {
             hdr_meta,
             host_timing,
             cursor_state,
-            haptic,
+            vr_output,
         },
         clip_event,
         cursor_shape,
@@ -108,7 +108,7 @@ pub(crate) fn channels() -> (PlaneTx, PlaneRx) {
         hdr_meta: hdr_meta_rx,
         host_timing: host_timing_rx,
         cursor_state: cursor_state_rx,
-        haptic: haptic_rx,
+        vr_output: vr_output_rx,
         clip: clip_rx,
         cursor_shape: cursor_shape_rx,
         access: access_rx,
@@ -123,10 +123,6 @@ pub(crate) fn channels() -> (PlaneTx, PlaneRx) {
 /// then holds ~128 ms, still above the 15–90 ms de-jitter target. A
 /// format-dependent depth would make overflow session-dependent.
 const AUDIO_QUEUE: usize = 64;
-
-/// VR haptic pulses. Overflow drops the newest: a pulse is short, and a late one buzzes for
-/// an event that is over.
-const HAPTIC_QUEUE: usize = 16;
 
 /// Rumble updates for the embedder. Overflow drops the newest; the host
 /// renews (v2) or re-sends (v1), so a dropped transition heals in one period.

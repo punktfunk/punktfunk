@@ -564,7 +564,7 @@ final class Sc2UsbLink {
     /// MANAGER's matched object while `handle` sees the one we minted from the same service
     /// — only the service's id is equal across the two, so any object-derived fallback would
     /// silently split one collection into two keys, dropping its reports and host writes.
-    private static func registryID(_ device: IOHIDDevice) -> UInt64? {
+    static func registryID(_ device: IOHIDDevice) -> UInt64? {
         let service = IOHIDDeviceGetService(device)
         guard service != MACH_PORT_NULL else { return nil }
         var id: UInt64 = 0

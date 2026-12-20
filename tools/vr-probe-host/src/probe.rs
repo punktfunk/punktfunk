@@ -230,7 +230,7 @@ fn write_poses(server: &VrServer, stop: &AtomicBool, poses: Poses, begin: Instan
     while !stop.load(Ordering::Relaxed) {
         let t = begin.elapsed().as_secs_f32();
         let now = pf_vr::proto::monotonic_ns();
-        let sample_ns = match (poses, phase(t)) {
+        let pose_ns = match (poses, phase(t)) {
             (Poses::Mixed, 1) => now - 600_000_000,
             (Poses::Mixed, 2) => now + 300_000_000,
             _ => now,
@@ -245,7 +245,7 @@ fn write_poses(server: &VrServer, stop: &AtomicBool, poses: Poses, begin: Instan
             tracking: tracking::TRACKED,
         };
         server.write_pose(&PoseSample {
-            sample_ns,
+            pose_ns,
             present: present::HEAD,
             head,
             ..PoseSample::default()

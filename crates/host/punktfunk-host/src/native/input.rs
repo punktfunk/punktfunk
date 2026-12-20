@@ -1294,9 +1294,10 @@ fn declare_pad(
 /// The session's one `read_datagram` loop (two would race): 0xCB mic, 0xCC rich, pen and
 /// touchpad, 0xC8 input, magics disjoint. Each is tested against the live grant mask before it
 /// is offered, and a full queue drops rather than block the mic and this reader. The client's
-/// feedback goes to the control task. A VR session's poses go into the pose plane here, their
-/// controllers only under the gamepad grant; any other session drops them. A 0xCC datagram no decoder takes warns once
-/// with its bytes and is counted at the end. Ends with the connection.
+/// feedback goes to the control task. A VR session's state goes into the pose plane here, its
+/// hands and controllers only under the gamepad grant; any other session drops it. A 0xCC
+/// datagram no decoder takes warns once with its bytes and is counted at the end. Ends with the
+/// connection.
 pub(super) fn spawn_datagram_reader(
     conn: super::link::SessionLink,
     grants: Arc<AtomicU32>,
@@ -1331,12 +1332,12 @@ pub(super) fn spawn_datagram_reader(
                     let _ = feedback_tx.try_send(fb);
                     continue;
                 }
-                super::link::Incoming::Pose(p) => {
+                super::link::Incoming::VrState(seq, state) => {
                     if let Some(poses) = poses.as_mut() {
-                        let hands = (p.left.is_some() || p.right.is_some())
+                        let hands = state.has_hands()
                             && denied
                                 .permitted(grants.load(Ordering::Relaxed), GrantClass::Gamepad);
-                        poses.take(&p, hands);
+                        poses.take(seq, if hands { *state } else { state.without_hands() });
                     }
                     continue;
                 }

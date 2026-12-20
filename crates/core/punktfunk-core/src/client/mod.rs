@@ -2043,27 +2043,36 @@ impl NativeClient {
         self.shared.vr.get()?.render_pose(frame_index)
     }
 
-    /// Send the headset's and controllers' newest pose. Core numbers it: the `seq` it holds is
-    /// ignored. It leaves at once unless the congestion window holds sends back; then it waits
-    /// in order in the datagram send buffer, which drops its oldest datagram when full.
-    /// `sample_ns` is host time, this client's clock plus
+    /// Send the newest of everything the client tracks, or the controllers alone the moment a
+    /// button or touch changes. Core numbers it. It leaves at once unless the congestion window
+    /// holds sends back; then it waits in order in the datagram send buffer, which drops its
+    /// oldest datagram when full. Its times are host time, this client's clock plus
     /// [`clock_offset_now_ns`](Self::clock_offset_now_ns). `Unsupported` outside VR.
-    pub fn send_vr_pose(&self, pose: &crate::quic::v2::vr::Pose) -> Result<()> {
+    pub fn send_vr_state(&self, state: &crate::quic::v2::vr::State) -> Result<()> {
         let vr = self
             .shared
             .vr
             .get()
             .ok_or(PunktfunkError::Unsupported("no VR session"))?;
-        vr.send(pose).map_err(|e| match e {
+        vr.send(state).map_err(|e| match e {
             quinn::SendDatagramError::ConnectionLost(_) => PunktfunkError::Closed,
             e => PunktfunkError::Io(std::io::Error::other(e.to_string())),
         })
     }
 
-    /// The next haptic pulse for a VR controller. `NoFrame` on timeout, and until the end
-    /// outside VR; `Closed` once the session ended.
-    pub fn next_haptic_pulse(&self, timeout: Duration) -> Result<crate::quic::v2::vr::HapticPulse> {
-        pull(&self.planes.haptic, timeout)
+    /// Wait until one VR controller's pulse number or trigger effect changes, then return all that
+    /// hand plays. Core keeps the newest of each hand and no queue, so a caller that comes late can
+    /// miss an older pulse but never a stop. A host silent for
+    /// [`OUTPUT_SILENCE`](crate::quic::v2::vr::OUTPUT_SILENCE) reads as amplitude 0 and no effect.
+    /// `NoFrame` on timeout, and until the end outside VR; `Closed` once the session ended.
+    pub fn next_vr_output(
+        &self,
+        timeout: Duration,
+    ) -> Result<(crate::quic::v2::vr::Hand, crate::quic::v2::vr::HandOutput)> {
+        self.planes
+            .vr_output
+            .recv_timeout(timeout)
+            .map_err(plane_err)
     }
 
     /// RGBA cursor bitmap + hotspot, on pointer-bitmap change. Cache by `serial`;
@@ -2107,7 +2116,7 @@ impl NativeClient {
     }
 
     /// Keep the player's input off the host, for a cover that hides the stream: they would act
-    /// on what they can't see. Every sender of this client except [`Self::send_vr_pose`] obeys it,
+    /// on what they can't see. Every sender of this client except [`Self::send_vr_state`] obeys it,
     /// so a press a shortcut makes is held back too. Controllers stay connected and at rest,
     /// touchpads lifted, and releases go out. A pen stroke ends with the host's own timeout.
     ///

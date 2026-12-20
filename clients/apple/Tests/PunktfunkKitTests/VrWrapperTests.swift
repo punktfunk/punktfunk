@@ -1,4 +1,4 @@
-// The VR wrappers over the C ABI: the pose and its C struct, a plain session's VR calls, and on
+// The VR wrappers over the C ABI: the state and its C struct, a plain session's VR calls, and on
 // macOS the PS VR2 tracker fed the headset captured in `pf-psvr2`'s fixture.
 
 import PunktfunkCore
@@ -15,14 +15,6 @@ final class VrWrapperTests: XCTestCase {
             angularVelocity: SIMD3(s + 11, s + 12, s + 13), tracking: tracking)
     }
 
-    private func controller(_ s: Float, battery: UInt8?, charging: Bool) -> VrController {
-        VrController(
-            pose: body(s, .rotationOnly), buttons: UInt32(PUNKTFUNK_VR_BUTTON_A),
-            touches: UInt32(PUNKTFUNK_VR_BUTTON_B), stick: SIMD2(s + 14, s + 15),
-            trigger: s + 16, grip: s + 17, triggerProximity: s + 18,
-            gripProximity: s + 19, battery: battery, charging: charging)
-    }
-
     private func assertBody(
         _ c: PunktfunkVrBody, _ s: Float, _ tracking: Int32, line: UInt = #line
     ) {
@@ -35,54 +27,38 @@ final class VrWrapperTests: XCTestCase {
         XCTAssertEqual(Int32(c.tracking), tracking, line: line)
     }
 
-    private func assertController(_ c: PunktfunkVrController, _ s: Float, line: UInt = #line) {
-        assertBody(c.pose, s, PUNKTFUNK_VR_TRACKING_ROTATION_ONLY, line: line)
-        XCTAssertEqual(c.buttons, UInt32(PUNKTFUNK_VR_BUTTON_A), line: line)
-        XCTAssertEqual(c.touches, UInt32(PUNKTFUNK_VR_BUTTON_B), line: line)
-        XCTAssertEqual([c.stick.0, c.stick.1], [s + 14, s + 15], line: line)
-        XCTAssertEqual(
-            [c.trigger, c.grip, c.trigger_proximity, c.grip_proximity],
-            [s + 16, s + 17, s + 18, s + 19], line: line)
-    }
-
     /// Each Swift field lands in the C field of its name, every value distinct: a dropped or
     /// swapped field fails here.
-    func testAPoseFillsItsCStructFieldByField() {
-        let pose = VrPose(
-            sampleNs: 123_456_789_012, photonLatencyUs: 14_500, lensDistanceM: 0.0635,
-            head: body(100, .tracked), left: controller(200, battery: 55, charging: true),
-            right: controller(300, battery: nil, charging: false),
+    func testAStateFillsItsCStructFieldByField() {
+        let c = VrState(
+            poseNs: 123_456_789_012, photonLatencyUs: 14_500, lensDistanceM: 0.0635,
+            head: body(100, .tracked),
             eyes: VrEyes(
                 leftGaze: SIMD3(0.1, 0.2, -0.97), rightGaze: SIMD3(-0.15, 0.25, -0.96),
-                leftOpenness: 0.8, rightOpenness: 0.9))
-        let c = pose.c
-        XCTAssertEqual(c.struct_size, UInt32(MemoryLayout<PunktfunkVrPose>.size))
-        XCTAssertEqual(Int32(c.present), 0x0F)
-        XCTAssertEqual(c.sample_ns, 123_456_789_012)
+                leftOpenness: 0.8, rightOpenness: 0.9)
+        ).c
+        XCTAssertEqual(c.struct_size, UInt32(MemoryLayout<PunktfunkVrState>.size))
+        XCTAssertEqual(
+            Int32(c.present),
+            PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_HEAD | PUNKTFUNK_VR_STATE_EYES)
+        XCTAssertEqual(c.pose_ns, 123_456_789_012)
         XCTAssertEqual(c.photon_latency_us, 14_500)
         XCTAssertEqual(c.lens_distance_m, 0.0635)
         assertBody(c.head, 100, PUNKTFUNK_VR_TRACKING_TRACKED)
-        assertController(c.left, 200)
-        assertController(c.right, 300)
-        XCTAssertEqual([c.left.battery, c.left.charging], [55, 1])
-        XCTAssertEqual(Int32(c.right.battery), PUNKTFUNK_VR_BATTERY_UNKNOWN)
-        XCTAssertEqual(c.right.charging, 0)
         let (lg, rg) = c.eyes.gaze
         XCTAssertEqual([lg.0, lg.1, lg.2], [0.1, 0.2, -0.97])
         XCTAssertEqual([rg.0, rg.1, rg.2], [-0.15, 0.25, -0.96])
         XCTAssertEqual([c.eyes.openness.0, c.eyes.openness.1], [0.8, 0.9])
         XCTAssertEqual(Int32(c.eyes.valid), 0x0F)
 
-        let some = VrPose(
-            sampleNs: 1, right: controller(5, battery: 230, charging: true),
-            eyes: VrEyes(rightOpenness: 0.5)).c
-        XCTAssertEqual(Int32(some.present), PUNKTFUNK_VR_POSE_RIGHT | PUNKTFUNK_VR_POSE_EYES)
-        XCTAssertEqual(some.right.battery, 100, "a charge past 100 crosses as 100")
+        let some = VrState(poseNs: 1, eyes: VrEyes(rightOpenness: 0.5)).c
+        XCTAssertEqual(Int32(some.present), PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_EYES)
         XCTAssertEqual(Int32(some.eyes.valid), PUNKTFUNK_VR_EYE_RIGHT_OPENNESS)
+        XCTAssertEqual(PunktfunkVrState.empty.present, 0)
     }
 
-    /// The render pose and the pulse read each C field into the Swift field of its name.
-    func testTheRenderPoseAndThePulseReadTheirCStructs() throws {
+    /// The render pose reads each C field into the Swift field of its name.
+    func testTheRenderPoseReadsItsCStruct() {
         var t = PunktfunkVrRenderPose()
         t.predicted_ns = 987_654_321
         t.position = (1, 2, 3)
@@ -95,17 +71,15 @@ final class VrWrapperTests: XCTestCase {
         XCTAssertTrue(r.pq)
         t.range = UInt8(PUNKTFUNK_VR_RANGE_SDR)
         XCTAssertFalse(VrRenderPose(t).pq)
+    }
 
-        var c = PunktfunkVrHapticPulse()
-        c.hand = UInt8(PUNKTFUNK_VR_HAND_RIGHT)
-        c.frequency_hz = 160
-        c.amplitude = 0.25
-        c.duration_s = 0.04
-        let p = try XCTUnwrap(VrHapticPulse(c))
-        XCTAssertEqual(p.hand, .right)
-        XCTAssertEqual([p.frequencyHz, p.amplitude, p.durationS], [160, 0.25, 0.04])
-        c.hand = 7
-        XCTAssertNil(VrHapticPulse(c))
+    func testSilenceNamesItsHandAndNothingElse() {
+        XCTAssertEqual(
+            SenseHand.allCases.map { Int32($0.rawValue) }, [PUNKTFUNK_VR_HAND_LEFT, PUNKTFUNK_VR_HAND_RIGHT])
+        let o = PunktfunkVrOutput.silence(.right)
+        XCTAssertEqual(o.struct_size, UInt32(MemoryLayout<PunktfunkVrOutput>.size))
+        XCTAssertEqual([o.hand, o.trigger_effect.0], [1, 0])
+        XCTAssertEqual(o.amplitude, 0)
     }
 
     /// The demo host offers no VR: a connect that describes a headset runs plain, and each VR
@@ -116,7 +90,7 @@ final class VrWrapperTests: XCTestCase {
         let headset = VrHeadset(
             leftProjection: SIMD4(-1.2, 1, -1.1, 1.1), rightProjection: SIMD4(-1, 1.2, -1.1, 1.1),
             leftEyeOffset: SIMD3(-0.032, 0, 0), rightEyeOffset: SIMD3(0.032, 0, 0),
-            refreshMilliHz: [90_000, 120_000], leftController: true, rightController: true)
+            refreshMilliHz: [90_000, 120_000])
         let connection = try PunktfunkConnection(
             host: "127.0.0.1", port: host.port, width: 1280, height: 720, refreshHz: 60,
             pinSHA256: host.fingerprint, videoCodecs: PunktfunkConnection.codecH264,
@@ -124,10 +98,10 @@ final class VrWrapperTests: XCTestCase {
         defer { connection.close() }
         XCTAssertNil(connection.vrEyeSize)
         XCTAssertNil(connection.renderPose(frameIndex: 0))
-        XCTAssertFalse(connection.sendVrPose(VrPose(sampleNs: 1, head: body(0, .tracked))))
-        XCTAssertNil(try connection.nextHapticPulse(timeoutMs: 10))
+        XCTAssertFalse(connection.sendVrState(VrState(poseNs: 1, head: body(0, .tracked)).c))
+        XCTAssertNil(try connection.nextVrOutput(timeoutMs: 10))
         connection.close()
-        XCTAssertThrowsError(try connection.nextHapticPulse(timeoutMs: 10))
+        XCTAssertThrowsError(try connection.nextVrOutput(timeoutMs: 10))
         XCTAssertNil(connection.renderPose(frameIndex: 0))
     }
 
@@ -149,7 +123,7 @@ final class VrWrapperTests: XCTestCase {
 
     #if os(macOS)
     /// `crates/client/pf-psvr2/tests/fixtures/still-desk.hallrec`: stream, arrival, bytes.
-    private func still() throws -> [(stream: UInt8, ns: Int64, data: Data)] {
+    static func still() throws -> [(stream: UInt8, ns: Int64, data: Data)] {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // PunktfunkKitTests
             .deletingLastPathComponent() // Tests
@@ -181,7 +155,7 @@ final class VrWrapperTests: XCTestCase {
         let tracker = try XCTUnwrap(Psvr2Tracker())
         var last: Int64 = 0
         var status: Psvr2Status?
-        for (stream, ns, data) in try still() {
+        for (stream, ns, data) in try Self.still() {
             switch stream {
             case 1: status = try tracker.feedMotion(data, arrivalNs: ns)
             case 2: try tracker.feedPose(data, arrivalNs: ns)
@@ -201,7 +175,7 @@ final class VrWrapperTests: XCTestCase {
     }
 
     func testTheGazeParserReadsTheCapturedReport() throws {
-        let report = try XCTUnwrap(try still().first { $0.stream == 5 }).data
+        let report = try XCTUnwrap(try Self.still().first { $0.stream == 5 }).data
         let gaze = try XCTUnwrap(Psvr2Reports.parseGaze(report))
         XCTAssertNil(gaze.left.direction, "no eye in the fixture is valid")
         XCTAssertFalse(gaze.valid)

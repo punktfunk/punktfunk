@@ -75,7 +75,7 @@ public struct Psvr2Pose: Sendable, Equatable {
 /// One PS VR2 head tracker. Feed it from the USB threads; ask `pose(at:)` from one real-time
 /// thread, the presenter's.
 public final class Psvr2Tracker: @unchecked Sendable {
-    private let handle: OpaquePointer
+    let handle: OpaquePointer
 
     public init?() {
         guard let h = punktfunk_psvr2_headset_new() else { return nil }

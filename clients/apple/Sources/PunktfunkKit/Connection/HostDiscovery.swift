@@ -60,7 +60,7 @@ public struct DiscoveredHost: Identifiable, Sendable, Equatable {
     /// moved its mgmt port (to share a machine with a Sunshine fork, whose web UI owns that
     /// port) shows no library.
     public let mgmtPort: UInt16?
-    /// The host offers VR streaming (mDNS `vr=1` TXT). Advisory like the rest: a host that
+    /// The host offers VR streaming (mDNS `vr=2` TXT). Advisory like the rest: a host that
     /// answers a VR connect without VR ends that stream.
     public var offersVr = false
 }
@@ -504,8 +504,8 @@ public final class HostDiscovery: ObservableObject {
             osChain: osChain, mgmtPort: mgmtPort, offersVr: offersVr(txt: vr))
     }
 
-    /// Only `vr=1` offers VR.
-    nonisolated static func offersVr(txt value: String?) -> Bool { value == "1" }
+    /// Only `vr=2` offers VR: a host that says `vr=1` speaks another VR wire.
+    nonisolated static func offersVr(txt value: String?) -> Bool { value == "2" }
 
     private static func key(_ result: NWBrowser.Result) -> String {
         "\(result.endpoint)"

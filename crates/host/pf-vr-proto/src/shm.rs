@@ -155,9 +155,9 @@ mod tests {
             let _stop = StopOnDrop(&done);
             for _ in 0..200_000 {
                 if let Some(got) = reader.read()
-                    && got.sample_ns != 0
+                    && got.pose_ns != 0
                 {
-                    assert_eq!(got, sample_for(got.sample_ns));
+                    assert_eq!(got, sample_for(got.pose_ns));
                     whole += 1;
                 }
             }

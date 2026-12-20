@@ -17,7 +17,8 @@ final class VrStreamSessionTests: XCTestCase {
         let rig = VrRig([.success(FakeVrLink())])
         rig.session.start()
         try rig.waitFor { rig.states.last == .streaming }
-        XCTAssertEqual(rig.events.all, ["headset.open", "presenter.start", "dial", "link.start"])
+        XCTAssertEqual(
+            rig.events.all, ["headset.open", "presenter.start", "dial", "controllers.open", "link.start"])
         XCTAssertEqual(rig.states.all, [.openingHeadset, .connecting, .streaming])
         XCTAssertEqual(rig.asked.last, rig.headset.optics.headset(refreshMilliHz: [90_000]))
         rig.session.stop()
@@ -32,6 +33,7 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(rig.states.last, .ended(.hostAnsweredPlain))
         XCTAssertFalse(rig.events.all.contains("link.start"))
         XCTAssertFalse(rig.events.all.contains("presenter.submit"))
+        XCTAssertFalse(rig.events.all.contains("controllers.open"))
         rig.assertTeardown(quits: [true])
     }
 
@@ -335,7 +337,8 @@ final class VrStreamSessionTests: XCTestCase {
     // MARK: Poses
 
     func testOnePosePerRefreshWhileStreamingAndNoneAfterTheEnd() throws {
-        let link = FakeVrLink(offsetNs: 5_000_000_000)
+        let hour: Int64 = 3_600_000_000_000
+        let link = FakeVrLink(offsetNs: hour)
         let rig = VrRig([.success(link)])
         let gate = DispatchSemaphore(value: 0)
         rig.dialGate = gate
@@ -351,23 +354,204 @@ final class VrStreamSessionTests: XCTestCase {
             let at = Int64(Psvr2Device.now()) + 10_000_000
             presenter.refresh(generation: 1, at: at)
             try rig.waitFor { link.sent.count == k }
-            // Two readings of two clocks apart: the 5 s offset shows, scheduling noise does not.
-            let expected = VrClock.hostNs(uptimeNs: at, offsetNs: 5_000_000_000)
-            XCTAssertLessThan(abs(Int64(link.sent[k - 1].sampleNs) - expected), 100_000_000)
+            // Two readings of two clocks apart: the hour's offset shows, a slow run does not.
+            let expected = VrClock.hostNs(uptimeNs: at, offsetNs: hour)
+            XCTAssertLessThan(abs(Int64(link.sent[k - 1].pose_ns) - expected), hour / 2)
         }
-        let pose = try XCTUnwrap(link.sent.last)
-        XCTAssertNotNil(pose.head)
-        XCTAssertNil(pose.left)
-        XCTAssertNil(pose.right)
-        XCTAssertNil(pose.eyes)
-        XCTAssertEqual(pose.photonLatencyUs, UInt32((VrPresenter.photonDelayRefreshes / 90 * 1e6).rounded()))
-        XCTAssertEqual(pose.lensDistanceM, 0.063, accuracy: 1e-6)
+        let state = try XCTUnwrap(link.sent.last)
+        XCTAssertEqual(Int32(state.present), PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_HEAD)
+        XCTAssertEqual(
+            state.photon_latency_us, UInt32((VrPresenter.photonDelayRefreshes / 90 * 1e6).rounded()))
+        XCTAssertEqual(state.lens_distance_m, 0.063, accuracy: 1e-6)
         XCTAssertEqual(rig.session.stats().posesSent, 10)
         rig.session.stop()
         try rig.waitForEnd()
         for _ in 0..<5 { presenter.refresh(generation: 1, at: Int64(Psvr2Device.now())) }
         Thread.sleep(forTimeInterval: 0.05)
         XCTAssertEqual(link.sent.count, 10)
+    }
+
+    /// The state carries the controllers at the head's own moment. What the host wants them to play
+    /// reaches them with no refresh at all, in order; the end silences both hands.
+    func testTheStateCarriesTheControllersAndTheOutputsReachThem() throws {
+        let link = FakeVrLink(offsetNs: 5_000_000_000)
+        let rig = VrRig([.success(link)])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        link.outputs = [output(.left, 0.25), output(.right, 0.5)]
+        try rig.waitFor { rig.controllers.played.count == 2 }
+        XCTAssertTrue(link.sent.isEmpty)
+
+        let presenter = try XCTUnwrap(rig.presenter)
+        rig.controllers.trigger = (0.75, nil)
+        let at = Int64(Psvr2Device.now()) + 10_000_000
+        presenter.refresh(generation: 1, at: at)
+        try rig.waitFor { !link.sent.isEmpty }
+        let state = try XCTUnwrap(link.sent.last)
+        XCTAssertEqual(state.left.trigger, 0.75)
+        XCTAssertEqual(
+            Int32(state.present),
+            PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_HEAD | PUNKTFUNK_VR_STATE_LEFT)
+        XCTAssertEqual(rig.controllers.asked.map(\.ns), [at])
+        XCTAssertEqual(rig.controllers.asked.map { $0.ns + $0.toHostNs }, [Int64(state.pose_ns)])
+
+        rig.session.stop()
+        try rig.waitForEnd()
+        try rig.waitFor { rig.controllers.played.count == 4 }
+        XCTAssertEqual(rig.controllers.played.map(\.hand), [0, 1, 0, 1])
+        XCTAssertEqual(rig.controllers.played.map(\.amplitude), [0.25, 0.5, 0, 0])
+        link.outputs = [output(.left, 1)]
+        presenter.refresh(generation: 1, at: at)
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertEqual(rig.controllers.played.count, 4)
+    }
+
+    /// A press sends the controllers alone, at once and at its own moment: no refresh, no pose,
+    /// and not the last refresh's again. Without a link it goes nowhere.
+    func testAPressSendsTheControllersAlone() throws {
+        let link = FakeVrLink()
+        let rig = VrRig([.success(link)])
+        rig.controllers.trigger = (nil, 1)
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let press = try XCTUnwrap(rig.controllers.onPress)
+        let before = Int64(Psvr2Device.now())
+        press()
+        try rig.waitFor { !link.sent.isEmpty }
+        XCTAssertEqual(link.sent.map { Int32($0.present) }, [PUNKTFUNK_VR_STATE_RIGHT])
+        let asked = try XCTUnwrap(rig.controllers.asked.last).ns
+        XCTAssertGreaterThanOrEqual(asked, before)
+        XCTAssertLessThanOrEqual(asked, Int64(Psvr2Device.now()))
+        XCTAssertEqual(rig.session.stats().posesSent, 0)
+        try XCTUnwrap(rig.presenter).refresh(generation: 1, at: asked)
+        try rig.waitFor { link.sent.count == 2 }
+        press()
+        try rig.waitFor { link.sent.count == 3 }
+        XCTAssertEqual(link.sent.last.map { Int32($0.present) }, PUNKTFUNK_VR_STATE_RIGHT)
+        rig.session.stop()
+        try rig.waitForEnd()
+        press()
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertEqual(link.sent.count, 3)
+    }
+
+    /// A refresh without a head pose still tells the host everything else, and that the head is gone.
+    func testARefreshWithoutAHeadPoseSendsTheRest() throws {
+        let link = FakeVrLink()
+        let rig = VrRig([.success(link)])
+        rig.controllers.trigger = (1, nil)
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        try XCTUnwrap(rig.presenter).onRefresh?(nil, Int64(Psvr2Device.now()))
+        try rig.waitFor { !link.sent.isEmpty }
+        XCTAssertEqual(
+            link.sent.map { Int32($0.present) }, [PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_LEFT])
+        XCTAssertEqual(rig.session.stats().posesSent, 0)
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    /// A lost link silences both hands before the next one says what they play.
+    func testALostLinkSilencesTheControllers() throws {
+        let next = FakeVrLink()
+        next.outputs = [output(.right, 0.5)]
+        let rig = VrRig([.success(FakeVrLink()), .success(next)], waits: [.zero])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        rig.link(0).outputs = [output(.right, 1)]
+        try rig.waitFor { rig.controllers.played.count == 1 }
+        rig.link(0).onEnd?(.connectionLost)
+        try rig.waitFor { rig.controllers.played.count == 4 }
+        XCTAssertEqual(rig.controllers.played.map(\.hand), [1, 0, 1, 1])
+        XCTAssertEqual(rig.controllers.played.map(\.amplitude), [1, 0, 0, 0.5])
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    /// The controllers stay taken through a redial, and go back before the last link closes.
+    func testTheControllersAreHeldFromTheFirstLinkToTheEnd() throws {
+        let rig = VrRig([.success(FakeVrLink()), .success(FakeVrLink())], waits: [.zero])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        rig.link(0).onEnd?(.connectionLost)
+        try rig.waitFor { rig.events.all.filter { $0 == "link.start" }.count == 2 }
+        XCTAssertFalse(rig.events.all.contains("controllers.close"))
+        rig.session.stop()
+        try rig.waitForEnd()
+        let events = rig.events.all
+        XCTAssertLessThan(try XCTUnwrap(events.firstIndex(of: "controllers.close")),
+                          try XCTUnwrap(events.lastIndex(of: "link.close")))
+        rig.assertTeardown(quits: [false, true])
+    }
+
+    /// The app may exit at the end it hears of, so a last report still under way comes first. The
+    /// rest of the teardown does not wait for it.
+    func testTheEndWaitsForTheControllersLastReports() throws {
+        let rig = VrRig([.success(FakeVrLink())])
+        let write = DispatchSemaphore(value: 0)
+        rig.controllers.lastWrite = write
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        rig.session.stop()
+        try rig.waitFor { rig.events.all.contains("headset.close") }
+        RunLoop.main.run(until: Date() + 0.1)
+        XCTAssertEqual(rig.states.last, .streaming)
+        write.signal()
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.events.all.last, "released")
+    }
+
+    /// A write to a controller that just died has no time limit; the end has one.
+    func testAControllerThatStallsHoldsUpNoEnd() throws {
+        let rig = VrRig([.success(FakeVrLink())], releaseWaitS: 0.05)
+        let write = DispatchSemaphore(value: 0)
+        rig.controllers.lastWrite = write
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        rig.session.stop()
+        try rig.waitForEnd()
+        rig.session.waitForControllers()
+        XCTAssertFalse(rig.events.all.contains("released"))
+        write.signal()
+        try rig.waitFor { rig.events.all.contains("released") }
+    }
+
+    /// Sleep waits on the main thread, also while a lost link's close waits for that thread.
+    func testTheMainThreadMayWaitForTheControllers() throws {
+        let link = FakeVrLink()
+        link.closesOnMain = true
+        let rig = VrRig([.success(link)])
+        let write = DispatchSemaphore(value: 0)
+        rig.controllers.lastWrite = write
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        link.onEnd?(.connectionLost)
+        // Not `waitFor`: the main thread serves nothing from here to the release.
+        let end = Date() + 60
+        while !rig.events.all.contains("link.closing"), Date() < end { Thread.sleep(forTimeInterval: 0.002) }
+        rig.session.stop()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { write.signal() }
+        rig.session.waitForControllers()
+        XCTAssertTrue(rig.events.all.contains("released"))
+        XCTAssertFalse(rig.events.all.contains("link.close"))
+        try rig.waitForEnd()
+    }
+
+    /// A stop just as the link lands closes the controllers, whichever of the two comes first.
+    func testAStopAsTheLinkLandsTakesNoController() throws {
+        let link = FakeVrLink()
+        let rig = VrRig([.success(link)])
+        link.onLanding = { [weak rig] in rig?.session.stop() }
+        rig.session.start()
+        try rig.waitForEnd()
+        rig.assertTeardown(quits: [true])
+        XCTAssertTrue(rig.events.all.contains("controllers.close"))
+    }
+
+    private func output(_ hand: SenseHand, _ amplitude: Float) -> PunktfunkVrOutput {
+        var o = PunktfunkVrOutput.silence(hand)
+        o.amplitude = amplitude
+        return o
     }
 
     func testTheNewestPoseWinsWhileASendIsSlow() throws {
@@ -383,7 +567,7 @@ final class VrStreamSessionTests: XCTestCase {
         for _ in 0..<5 { gate.signal() }
         try rig.waitFor { link.sent.count == 2 }
         Thread.sleep(forTimeInterval: 0.05)
-        XCTAssertEqual(link.sent.map { $0.head?.position.x }, [1, 4])
+        XCTAssertEqual(link.sent.map { $0.head.position.0 }, [1, 4])
         rig.session.stop()
         try rig.waitForEnd()
     }
@@ -446,6 +630,7 @@ final class VrEvents: @unchecked Sendable {
 final class VrRig: @unchecked Sendable {
     let events = VrEvents()
     let headset: FakeVrHeadset
+    let controllers: FakeVrControllers
     let redial: FakeVrRedial
     var session: VrStreamSession!
     var presenterFails = false
@@ -458,18 +643,21 @@ final class VrRig: @unchecked Sendable {
     private var heard: [VrStreamState] = []
     private var asks: [VrHeadset] = []
 
-    init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], refreshHz: Int = 90) {
+    /// `releaseWaitS` is long here, so no test ends because it ran slowly.
+    init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], refreshHz: Int = 90,
+         releaseWaitS: Double = 60) {
         headset = FakeVrHeadset(events: events)
+        controllers = FakeVrControllers(events: events)
         redial = FakeVrRedial(waits: waits)
         pending = links
         session = VrStreamSession(
-            refreshHz: refreshHz, headset: headset,
+            refreshHz: refreshHz, headset: headset, controllers: controllers,
             makePresenter: { [unowned self] _ in
                 let made = FakeVrPresenter(events: events, fails: presenterFails)
                 presenter = made
                 return made
             },
-            dial: { [unowned self] ask in try self.dial(ask) }, redial: redial,
+            dial: { [unowned self] ask in try self.dial(ask) }, redial: redial, releaseWaitS: releaseWaitS,
             onState: { [unowned self] state in self.lock.withLock { self.heard.append(state) } })
     }
 
@@ -497,7 +685,7 @@ final class VrRig: @unchecked Sendable {
     }
 
     /// Spins the main run loop, which the session's main-thread steps need.
-    func waitFor(_ timeout: TimeInterval = 5, _ condition: () -> Bool) throws {
+    func waitFor(_ timeout: TimeInterval = 60, _ condition: () -> Bool) throws {
         let end = Date() + timeout
         while !condition() {
             guard Date() < end else { throw VrTimeout() }
@@ -514,10 +702,13 @@ final class VrRig: @unchecked Sendable {
     }
 
     /// Each link closed once, told of a quit or not as `quits` says, then the presenter stopped
-    /// and the USB session closed, once.
+    /// and the USB session closed, once. The controllers, where a link took them, went back once.
     func assertTeardown(quits: [Bool], file: StaticString = #filePath, line: UInt = #line) {
         let links = quits.flatMap { $0 ? ["link.quit", "link.close"] : ["link.close"] }
         XCTAssertEqual(teardownSteps, links + ["presenter.stop", "headset.close"], file: file, line: line)
+        let controllers = events.all.filter { $0.hasPrefix("controllers.") }
+        XCTAssertTrue([[], ["controllers.open", "controllers.close"]].contains(controllers),
+                      "\(controllers)", file: file, line: line)
     }
 }
 
@@ -542,6 +733,54 @@ final class FakeVrHeadset: VrHeadsetPort, @unchecked Sendable {
     var ipdMM: UInt8 { 63 }
 }
 
+final class FakeVrControllers: VrControllersPort, @unchecked Sendable {
+    let events: VrEvents
+    /// How far the trigger of each is pulled; nil for one that is off.
+    var trigger: (left: Float?, right: Float?) = (nil, nil)
+    private(set) var onPress: (@Sendable () -> Void)?
+    /// Holds the last report of a close until signalled, or for a minute.
+    var lastWrite: DispatchSemaphore?
+    private let lock = NSLock()
+    private var isOpen = false
+    private var asks: [(ns: Int64, toHostNs: Int64)] = []
+    private var outputs: [PunktfunkVrOutput] = []
+
+    init(events: VrEvents) { self.events = events }
+
+    func open(onPress: @escaping @Sendable () -> Void) {
+        self.onPress = onPress
+        guard lock.withLock({ () -> Bool in defer { isOpen = true }; return !isOpen }) else { return }
+        events.add("controllers.open")
+    }
+
+    func close(in released: DispatchGroup) {
+        guard lock.withLock({ () -> Bool in defer { isOpen = false }; return isOpen }) else { return }
+        events.add("controllers.close")
+        guard let lastWrite else { return }
+        DispatchQueue.global().async(group: released) { [events] in
+            _ = lastWrite.wait(timeout: .now() + 60)
+            events.add("released")
+        }
+    }
+
+    func add(to state: inout PunktfunkVrState, at ns: Int64, toHostNs: Int64) {
+        lock.withLock { asks.append((ns, toHostNs)) }
+        if let left = trigger.left {
+            state.left.trigger = left
+            state.present |= UInt8(PUNKTFUNK_VR_STATE_LEFT)
+        }
+        if let right = trigger.right {
+            state.right.trigger = right
+            state.present |= UInt8(PUNKTFUNK_VR_STATE_RIGHT)
+        }
+    }
+
+    func play(_ output: PunktfunkVrOutput) { lock.withLock { outputs.append(output) } }
+
+    var asked: [(ns: Int64, toHostNs: Int64)] { lock.withLock { asks } }
+    var played: [PunktfunkVrOutput] { lock.withLock { outputs } }
+}
+
 /// Holds `onRefresh` after its stop, as `VrPresenter` does.
 final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     struct Submit {
@@ -553,7 +792,7 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     let fails: Bool
     /// How long each submit takes.
     var submitDelay: TimeInterval = 0
-    private(set) var onRefresh: ((Psvr2Pose, Int64) -> Void)?
+    private(set) var onRefresh: ((Psvr2Pose?, Int64) -> Void)?
     private(set) var onEnd: ((VrPresenterError) -> Void)?
     private let lock = NSLock()
     private var submits: [Submit] = []
@@ -564,7 +803,7 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     }
 
     @MainActor
-    func start(refreshHz: Int, onRefresh: ((Psvr2Pose, Int64) -> Void)?,
+    func start(refreshHz: Int, onRefresh: ((Psvr2Pose?, Int64) -> Void)?,
                onEnd: ((VrPresenterError) -> Void)?) throws {
         events.add("presenter.start")
         if fails || refreshHz <= 0 { throw VrPresenterError.noDisplay }
@@ -598,7 +837,15 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
     var events: VrEvents?
     let eyeSize: (width: UInt32, height: UInt32)?
     let codec = VideoCodec.hevc
-    let clockOffsetNs: Int64
+    /// Runs as the session takes the link in.
+    var onLanding: (() -> Void)?
+    /// The close needs the main thread, as the real link's does.
+    var closesOnMain = false
+    var clockOffsetNs: Int64 {
+        onLanding?()
+        return offsetNs
+    }
+    private let offsetNs: Int64
     private let startFails: Bool
     private let framesOnStart: Int
     /// Each send waits for one signal, and logs its start and end.
@@ -606,12 +853,14 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
     private(set) var onFrame: (@Sendable (ReadyImage, VrRenderPose?) -> Void)?
     private(set) var onEnd: (@Sendable (VrStreamEnd) -> Void)?
     private let lock = NSLock()
-    private var poses: [VrPose] = []
+    private var states: [PunktfunkVrState] = []
+    private var waiting: [PunktfunkVrOutput] = []
+    private var closed = false
 
     init(eyeSize: (width: UInt32, height: UInt32)? = (2000, 2040), offsetNs: Int64 = 0,
          startFails: Bool = false, framesOnStart: Int = 0, sendGate: DispatchSemaphore? = nil) {
         self.eyeSize = eyeSize
-        clockOffsetNs = offsetNs
+        self.offsetNs = offsetNs
         self.startFails = startFails
         self.framesOnStart = framesOnStart
         self.sendGate = sendGate
@@ -628,22 +877,40 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
         return true
     }
 
-    func send(_ pose: VrPose) -> Bool {
+    func send(_ state: PunktfunkVrState) -> Bool {
         if let sendGate {
             events?.add("link.send.begin")
             sendGate.wait()
         }
-        lock.withLock { poses.append(pose) }
+        lock.withLock { states.append(state) }
         if sendGate != nil { events?.add("link.send.end") }
         return true
     }
 
     func close(quit: Bool) {
         if quit { events?.add("link.quit") }
+        lock.withLock { closed = true }
+        if closesOnMain {
+            events?.add("link.closing")
+            DispatchQueue.main.sync {}
+        }
         events?.add("link.close")
     }
 
-    var sent: [VrPose] { lock.withLock { poses } }
+    var sent: [PunktfunkVrState] { lock.withLock { states } }
+    /// The host's outputs not yet pulled.
+    var outputs: [PunktfunkVrOutput] {
+        get { lock.withLock { waiting } }
+        set { lock.withLock { waiting = newValue } }
+    }
+
+    func nextOutput() throws -> PunktfunkVrOutput? {
+        Thread.sleep(forTimeInterval: 0.002)
+        return try lock.withLock {
+            if closed { throw PunktfunkClientError.closed }
+            return waiting.isEmpty ? nil : waiting.removeFirst()
+        }
+    }
 
     /// One decoded frame, as a decoder's callback thread hands it on.
     func frame(renderPose: VrRenderPose?) {

@@ -1,0 +1,659 @@
+// The Sense controllers of a VR stream, with fakes for the HID devices over the real core: which
+// device is which hand, devices that come, go, stall and refuse, the calibration's retries, the
+// presses told at once and the output reports at their times. No controller and no headset.
+
+#if os(macOS)
+import os
+import PunktfunkCore
+import XCTest
+@testable import PunktfunkKit
+
+final class SenseControllersTests: XCTestCase {
+    private let ms: Int64 = 1_000_000
+    private let openWaitsS = [0.05, 0.1]
+    private static let free: [UInt8] = [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    /// Resistance from the middle of the trigger's way.
+    private static let stiff: [UInt8] = [0x21, 0xE0, 3, 0, 0, 0, 0, 0, 0, 0, 0]
+    private let presses = OSAllocatedUnfairLock(initialState: 0)
+    private var pulse: UInt8 = 0
+    /// When every report of a test arrives and every state is asked for, also the head's last
+    /// report: a slow test is no silence.
+    private let t = Int64(Psvr2Device.now())
+    private var bus: FakeSenseBus!
+    private var sense: SenseControllers!
+
+    /// The head lies still: without a head there are no hands.
+    private func stillTracker() throws -> Psvr2Tracker {
+        let tracker = try XCTUnwrap(Psvr2Tracker())
+        let still = try VrWrapperTests.still()
+        let last = try XCTUnwrap(still.last { $0.stream == 1 || $0.stream == 2 }).ns
+        let shift = t - last
+        for (stream, ns, data) in still {
+            switch stream {
+            case 1: try tracker.feedMotion(data, arrivalNs: ns + shift)
+            case 2: try tracker.feedPose(data, arrivalNs: ns + shift)
+            default: continue
+            }
+        }
+        return tracker
+    }
+
+    override func setUpWithError() throws {
+        let tracker = try stillTracker()
+        let bus = FakeSenseBus()
+        self.bus = bus
+        sense = try XCTUnwrap(SenseControllers(tracker: tracker, openWaitsS: openWaitsS, makeBus: { bus }))
+        open()
+        XCTAssertEqual(bus.started.wait(timeout: .now() + 60), .success)
+    }
+
+    override func tearDown() {
+        sense.close()
+        sense = nil
+    }
+
+    private func open() {
+        let presses = presses
+        sense.open(onPress: { presses.withLock { $0 += 1 } })
+    }
+
+    /// The controllers the stream sends at `ns`, of `controllers` or else of the test's own.
+    private func at(
+        _ ns: Int64, of controllers: SenseControllers? = nil
+    ) -> (left: PunktfunkVrController?, right: PunktfunkVrController?) {
+        var s = PunktfunkVrState.empty
+        (controllers ?? sense).add(to: &s, at: ns, toHostNs: 0)
+        let has = { (bit: Int32) in Int32(s.present) & bit != 0 }
+        return (has(PUNKTFUNK_VR_STATE_LEFT) ? s.left : nil, has(PUNKTFUNK_VR_STATE_RIGHT) ? s.right : nil)
+    }
+
+    private func edges(_ c: PunktfunkVrController) -> [UInt8] { withUnsafeBytes(of: c.edges) { [UInt8]($0) } }
+
+    /// A new pulse at 160 Hz, or with no length only the effect.
+    private func play(_ hand: SenseHand, amplitude: Float = 1, seconds: Double = 0, effect: [UInt8] = free) {
+        pulse &+= 1
+        var o = PunktfunkVrOutput.silence(hand)
+        (o.pulse, o.frequency_hz, o.amplitude) = (pulse, 160, amplitude)
+        o.remaining_us = UInt32(seconds * 1e6)
+        withUnsafeMutableBytes(of: &o.trigger_effect) { $0.copyBytes(from: effect) }
+        sense.play(o)
+    }
+
+    /// Its first report, and the one it gets for it: silence and a free trigger.
+    private func wake(_ device: FakeSenseDevice) throws {
+        device.report(at: t)
+        try wait { device.sent.count == 1 }
+        XCTAssertEqual(device.amplitudes, [0])
+        XCTAssertEqual(device.effects, [Self.free])
+    }
+
+    private func wait(_ timeout: TimeInterval = 60, for condition: () -> Bool) throws {
+        let end = Date() + timeout
+        while !condition() {
+            guard Date() < end else { throw VrTimeout() }
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+    }
+
+    func testEachControllerIsTheHandOfItsProduct() throws {
+        XCTAssertEqual(SenseHidBus.hands, [0x0E45: .left, 0x0E46: .right])
+        let left = bus.connect(.left), right = bus.connect(.right)
+        left.report(trigger: 51, at: t)
+        right.report(trigger: 255, buttons: [0x20, 0x10, 0], at: t)
+        let hands = at(t)
+        XCTAssertEqual(try XCTUnwrap(hands.left).trigger, 0.2, accuracy: 1e-6)
+        let r = try XCTUnwrap(hands.right)
+        XCTAssertEqual([r.trigger, r.grip], [1, 1])
+        XCTAssertEqual(edges(r), [0, 1, 0, 1, 0, 0, 0, 0], "grip and PS are down")
+        XCTAssertEqual(Int32(r.model), PUNKTFUNK_VR_MODEL_PSVR2_SENSE)
+        var state = PunktfunkVrState.empty
+        sense.add(to: &state, at: t, toHostNs: 7)
+        XCTAssertEqual(Int32(state.right_hand.tracking), PUNKTFUNK_VR_TRACKING_ROTATION_ONLY)
+        XCTAssertEqual(state.right.reported_ns, r.reported_ns + 7)
+    }
+
+    /// Each press, release and touch is told as its report comes; a report without one is not.
+    func testAPressIsToldAtOnce() throws {
+        let right = bus.connect(.right)
+        let told = { self.presses.withLock { $0 } }
+        right.report(at: t)
+        right.report(trigger: 90, at: t)
+        XCTAssertEqual(told(), 0)
+        right.report(buttons: [0x20, 0, 0], at: t)
+        XCTAssertEqual(told(), 1, "grip pressed")
+        right.report(buttons: [0x20, 0, 0], at: t)
+        XCTAssertEqual(told(), 1)
+        right.report(at: t)
+        XCTAssertEqual(told(), 2, "grip released")
+        right.report(buttons: [0, 0, 0x01], at: t)
+        XCTAssertEqual(told(), 3, "a finger on the upper button")
+    }
+
+    func testACabledControllerGetsTheCablesReport() throws {
+        let left = bus.connect(.left), right = bus.connect(.right)
+        left.reportOnCable(at: t)
+        right.report(at: t)
+        try wait { left.sent.count == 1 && right.sent.count == 1 }
+        XCTAssertEqual([left.sent[0].bytes.count, right.sent[0].bytes.count], [39, 78])
+        XCTAssertEqual([left.sent[0].bytes[0], right.sent[0].bytes[0]], [0x02, 0x31])
+    }
+
+    func testASecondControllerOfAHandWaitsForTheFirstToLeave() throws {
+        let first = bus.connect(.left), second = bus.connect(.left), third = bus.connect(.left)
+        XCTAssertEqual([first.opens, second.opens, third.opens], [1, 0, 0])
+        first.report(trigger: 255, at: t)
+        bus.disconnect(second)
+        bus.disconnect(first)
+        XCTAssertEqual([second.opens, third.opens], [0, 1])
+        try wait { first.closes == 1 }
+        XCTAssertNil(at(t).left, "nothing of the first is left")
+        third.report(trigger: 0, at: t)
+        XCTAssertEqual(at(t).left?.trigger, 0)
+        // A report of the first that was under way changes nothing.
+        first.report(trigger: 255, at: t)
+        XCTAssertEqual(at(t).left?.trigger, 0)
+    }
+
+    func testAControllerThatConnectsMidStreamJoins() throws {
+        let left = bus.connect(.left)
+        left.report(at: t)
+        XCTAssertNil(at(t).right)
+        let right = bus.connect(.right)
+        XCTAssertNil(at(t).right, "connected, and nothing heard yet")
+        right.report(at: t)
+        left.report(at: t)
+        let hands = at(t)
+        XCTAssertNotNil(hands.left)
+        XCTAssertNotNil(hands.right)
+    }
+
+    /// IOKit names a controller that is connected already while the bus starts, once, and no
+    /// later callback repeats it: it has to be opened and its input sent like any other.
+    func testAControllerThatIsConnectedBeforeTheStreamJoins() throws {
+        let left = FakeSenseDevice(.left), right = FakeSenseDevice(.right)
+        let early = FakeSenseBus(present: [left, right])
+        let told = presses
+        let controllers = try XCTUnwrap(
+            SenseControllers(tracker: try stillTracker(), openWaitsS: openWaitsS, makeBus: { early }))
+        defer { controllers.close() }
+        controllers.open(onPress: { told.withLock { $0 += 1 } })
+        XCTAssertEqual(early.started.wait(timeout: .now() + 60), .success)
+        early.settle()
+        XCTAssertEqual([left.opens, right.opens], [1, 1], "both opened, with no callback after the start")
+        left.report(trigger: 51, at: t)
+        right.report(at: t)
+        right.report(trigger: 255, buttons: [0x20, 0, 0], at: t)
+        let hands = at(t, of: controllers)
+        XCTAssertEqual(try XCTUnwrap(hands.left).trigger, 0.2, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(hands.right).grip, 1)
+        XCTAssertEqual(told.withLock { $0 }, 1, "the grip's press is told")
+        try wait { left.sent.count == 1 && right.sent.count == 1 }
+    }
+
+    /// Silence for 500 ms takes the one hand out of the pose; its next report brings it back.
+    func testASilentControllerLeavesThePose() throws {
+        let left = bus.connect(.left), right = bus.connect(.right)
+        left.report(at: t - 495 * ms)
+        right.report(at: t)
+        XCTAssertNotNil(at(t).left)
+        let later = at(t + 10 * ms)
+        XCTAssertNil(later.left)
+        XCTAssertNotNil(later.right)
+        left.report(at: t + 10 * ms)
+        XCTAssertNotNil(at(t + 10 * ms).left)
+        XCTAssertEqual(left.opens, 1)
+    }
+
+    /// An empty battery takes the device away in the middle of an effect and of a press. Nothing more
+    /// is sent to it. Its press ends, and what its hand plays goes on with the next controller,
+    /// from that one's first report on.
+    func testTheNextControllerTakesUpWhatTheHandPlays() throws {
+        let dying = bus.connect(.right)
+        try wake(dying)
+        dying.report(trigger: 255, buttons: [0x20, 0, 0], at: t)
+        play(.right, effect: Self.stiff)
+        try wait { dying.effects == [Self.free, Self.stiff] }
+        bus.disconnect(dying)
+        XCTAssertNil(at(t).right)
+        let back = bus.connect(.right)
+        XCTAssertEqual(back.opens, 1)
+        bus.settle()
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertEqual(back.sent.count, 0, "nothing says yet which report it takes")
+        back.report(at: t)
+        let c = try XCTUnwrap(at(t).right)
+        XCTAssertEqual(c.trigger, 0)
+        XCTAssertEqual(edges(c), [0, 2, 0, 0, 0, 0, 0, 0], "pressed, and let go of")
+        try wait { back.sent.count == 1 }
+        XCTAssertEqual(back.effects, [Self.stiff])
+        XCTAssertEqual(back.sent[0].bytes[41], 0, "its reports are numbered from the start")
+        XCTAssertEqual(dying.sent.count, 2)
+    }
+
+    /// The motor stops by itself and never before the pulse's end, whatever the other hand plays.
+    func testAPulseLastsAsLongAsTheHostSays() throws {
+        let left = bus.connect(.left), right = bus.connect(.right)
+        try wake(left)
+        try wake(right)
+        let pulses: [(SenseHand, FakeSenseDevice, Float, Double)] = [(.left, left, 1, 0.4), (.right, right, 0.5, 0.2)]
+        var ends: [UInt64] = []
+        for (hand, device, amplitude, seconds) in pulses {
+            ends.append(Psvr2Device.now() + UInt64(seconds * 1e9))
+            // One that is over before its report could leave is dropped: then play another.
+            while device.sent.count == 1 {
+                play(hand, amplitude: amplitude, seconds: seconds)
+                let end = Date() + seconds
+                while Date() < end, device.sent.count == 1 { Thread.sleep(forTimeInterval: 0.002) }
+            }
+        }
+        for (device, loud, end) in [(left, UInt8(255), ends[0]), (right, 127, ends[1])] {
+            try wait { device.amplitudes.last == 0 }
+            let stop = try XCTUnwrap(device.amplitudes.dropFirst().firstIndex(of: 0))
+            XCTAssertEqual(Set(device.amplitudes[1..<stop]), [loud])
+            XCTAssertGreaterThanOrEqual(device.sent[stop].ns, end)
+        }
+    }
+
+    func testTheCloseStopsTheMotorsAndReleasesEveryDevice() throws {
+        let left = bus.connect(.left), right = bus.connect(.right), spare = bus.connect(.right)
+        try wake(left)
+        play(.left, seconds: 10, effect: Self.stiff)
+        try wait { left.effects.last == Self.stiff }
+        bus.disconnect(spare)
+        bus.disconnect(right)
+        play(.right, seconds: 10, effect: Self.stiff)
+        sense.close()
+        try wait { left.closes == 1 && right.closes == 1 }
+        bus.settle()
+        XCTAssertEqual(left.log.suffix(2), ["send", "close"])
+        XCTAssertEqual(left.amplitudes.last, 0)
+        XCTAssertEqual(left.effects.last, Self.free)
+        let sent = left.sent.count
+        XCTAssertEqual([spare.opens, bus.stops], [0, 1])
+        left.report(at: t)
+        XCTAssertNil(at(t).left)
+        sense.close()
+        bus.settle()
+        XCTAssertEqual([left.closes, bus.stops], [1, 1])
+        // The host's last output can come after the close.
+        play(.left, seconds: 10, effect: Self.stiff)
+        // Opened again, it starts over with what is connected then, and nothing that played.
+        open()
+        try wake(bus.connect(.left))
+        try wake(bus.connect(.right))
+        XCTAssertNotNil(at(t).left)
+        XCTAssertEqual(left.sent.count, sent)
+    }
+
+    /// A report that macOS refuses goes again as it is, and nothing follows it.
+    func testARefusedReportGoesAgain() throws {
+        let left = bus.connect(.left)
+        try wake(left)
+        play(.left, effect: Self.stiff)
+        try wait { left.sent.count == 2 }
+        left.refuse(1)
+        play(.left)
+        try wait { left.sent.count == 3 }
+        XCTAssertEqual(left.effects, [Self.free, Self.stiff, Self.free])
+        XCTAssertEqual(left.refused, [left.sent[2].bytes])
+    }
+
+    /// A refused report is dropped for a newer one, and never sent after it.
+    func testARefusedReportNeverFollowsANewerOne() throws {
+        let left = bus.connect(.left)
+        try wake(left)
+        left.refuse(1)
+        play(.left, effect: Self.stiff)
+        try wait { left.refused.count == 1 }
+        play(.left)
+        try wait { left.sent.count > 1 && left.effects.last == Self.free }
+        Thread.sleep(forTimeInterval: SenseControllers.resendWaitsS[0] + 0.1)
+        XCTAssertEqual(left.effects.last, Self.free)
+    }
+
+    /// The close says when the last report is out and the device closed, not before a write under
+    /// way returns.
+    func testTheCloseSaysWhenTheLastReportIsOut() throws {
+        let left = bus.connect(.left)
+        try wake(left)
+        let write = DispatchSemaphore(value: 0)
+        left.stallNextWrite(until: write)
+        play(.left, effect: Self.stiff)
+        try wait { left.log.last == "write" }
+        let released = DispatchGroup()
+        sense.close(in: released)
+        XCTAssertEqual(released.wait(timeout: .now()), .timedOut, "the close itself is still to run")
+        bus.settle()
+        XCTAssertEqual(released.wait(timeout: .now()), .timedOut)
+        XCTAssertEqual(left.closes, 0)
+        write.signal()
+        XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
+        XCTAssertEqual(left.log.suffix(3), ["send", "send", "close"])
+        XCTAssertEqual(left.effects, [Self.free, Self.stiff, Self.free])
+    }
+
+    /// The report that frees the trigger goes again at the close too.
+    func testARefusedLastReportGoesAgainBeforeTheDeviceCloses() throws {
+        let left = bus.connect(.left)
+        try wake(left)
+        play(.left, effect: Self.stiff)
+        try wait { left.sent.count == 2 }
+        left.refuse(1)
+        sense.close()
+        try wait { left.closes == 1 }
+        XCTAssertEqual(left.log.suffix(3), ["send", "send", "close"])
+        XCTAssertEqual(left.effects, [Self.free, Self.stiff, Self.free])
+    }
+
+    /// The tries end for a controller that refuses every report. The close tries once more: what
+    /// the controller refused last is all it has to be told. One that left is not tried again.
+    func testTheTriesOfARefusedReportEnd() throws {
+        let left = bus.connect(.left), gone = bus.connect(.right)
+        for (device, hand) in [(left, SenseHand.left), (gone, .right)] {
+            try wake(device)
+            play(hand, effect: Self.stiff)
+            try wait { device.sent.count == 2 }
+            device.refuse(.max)
+            play(hand)
+        }
+        let tries = 1 + SenseControllers.resendWaitsS.count
+        try wait { left.refused.count == tries && gone.refused.count == tries }
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(left.refused.count, tries)
+        bus.disconnect(gone)
+        try wait { gone.closes == 1 }
+        XCTAssertEqual(gone.refused.count, tries)
+
+        let right = bus.connect(.right)
+        try wake(right)
+        play(.right, effect: Self.stiff)
+        try wait { right.sent.count == 2 }
+        right.refuse(.max)
+        left.refuse(0)
+        sense.close()
+        try wait { left.closes == 1 && right.closes == 1 }
+        XCTAssertEqual(left.effects, [Self.free, Self.stiff, Self.free])
+        XCTAssertEqual(right.log.suffix(5), ["send", "send", "send", "send", "close"])
+        XCTAssertEqual(right.refused.count, 4)
+    }
+
+    /// A controller that left is closed without a last report: no write to it has a time limit.
+    func testAControllerThatLeftGetsNoLastReport() throws {
+        let stall = DispatchSemaphore(value: 0)
+        let device = FakeSenseDevice(.left, stall: stall)
+        bus.connectLater(device)
+        try wait { device.reads == 1 }
+        device.report(at: t)
+        play(.left, effect: Self.stiff)
+        bus.disconnect(device)
+        stall.signal()
+        try wait { device.closes == 1 }
+        XCTAssertEqual(device.sent.count, 0)
+    }
+
+    /// A controller that dies in the middle of a read holds up neither the stream nor its end,
+    /// and goes back once the read returns. A call that waited for it would come back with it closed.
+    func testNothingWaitsForAControllerThatStalls() throws {
+        let stall = DispatchSemaphore(value: 0)
+        let device = FakeSenseDevice(.left, stall: stall)
+        bus.connectLater(device)
+        try wait { device.reads == 1 }
+        device.report(at: t)
+        open()
+        play(.left, effect: Self.stiff)
+        XCTAssertNotNil(at(t).left)
+        sense.close()
+        XCTAssertEqual(device.closes, 0, "the read is still under way")
+        stall.signal()
+        try wait { device.closes == 1 }
+        bus.settle()
+        XCTAssertEqual(bus.stops, 1)
+    }
+
+    /// While one controller stalls in a read, the other is told what it plays and goes back.
+    func testAStalledControllerDoesNotHoldUpTheOther() throws {
+        let stall = DispatchSemaphore(value: 0)
+        let stalled = FakeSenseDevice(.left, stall: stall), right = FakeSenseDevice(.right)
+        bus.connectLater(stalled)
+        try wait { stalled.reads == 1 }
+        bus.connectLater(right)
+        try wait { right.opens == 1 }
+        bus.settle()
+        stalled.report(at: t)
+        try wake(right)
+        play(.left, effect: Self.stiff)
+        play(.right, effect: Self.stiff)
+        try wait { right.effects == [Self.free, Self.stiff] }
+        sense.close()
+        try wait { right.closes == 1 }
+        bus.settle()
+        XCTAssertEqual([stalled.closes, bus.stops], [0, 1])
+        stall.signal()
+        try wait { stalled.closes == 1 }
+        XCTAssertEqual(stalled.effects, [Self.free], "an effect that could not start is dropped")
+    }
+
+    /// The app that had the controllers quits: each refused open is tried again after its waits,
+    /// and after those when a controller comes or goes. An open one is left alone.
+    func testARefusedOpenIsTriedAgain() throws {
+        let left = bus.connect(.left, refuses: 2)
+        try wait { left.opens == 3 }
+        bus.settle()
+        left.report(at: t)
+        XCTAssertNotNil(at(t).left)
+
+        let right = bus.connect(.right, refuses: 4)
+        try wait { right.opens == 3 }
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(right.opens, 3, "its waits are over")
+        let spare = bus.connect(.left)
+        try wait { right.opens == 5 }
+        bus.settle()
+        right.report(at: t)
+        XCTAssertNotNil(at(t).right)
+        XCTAssertEqual([left.opens, spare.opens], [3, 0])
+    }
+
+    func testAnOpenThatIsRefusedEndsWithTheStream() throws {
+        let refused = bus.connect(.left, refuses: .max)
+        sense.close()
+        bus.settle()
+        let opens = refused.opens
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(refused.opens, opens)
+        XCTAssertEqual(refused.reads, 0)
+        // The next stream finds its devices itself.
+        open()
+        bus.settle()
+        _ = bus.connect(.right)
+        XCTAssertEqual(refused.opens, opens)
+    }
+
+    func testADeviceThatDoesNotOpenLeavesTheHandFree() throws {
+        _ = bus.connect(.left, refuses: .max)
+        let other = bus.connect(.left)
+        other.report(at: t)
+        XCTAssertNotNil(at(t).left)
+    }
+
+    /// A waking controller refuses the calibration, and one half twice is no calibration: it is
+    /// read again until both came, then no more. One that left is not read.
+    func testTheCalibrationIsReadUntilBothHalvesCame() throws {
+        let a = Self.calibration(part: 0x00), b = Self.calibration(part: 0x81)
+        let waking = bus.connect(.right, halves: [nil, a, a, b, a])
+        try wait { waking.reads == 5 }
+        Thread.sleep(forTimeInterval: SenseControllers.calibrationWaitsS[2] + 0.2)
+        XCTAssertEqual(waking.reads, 5)
+        let gone = bus.connect(.left, halves: [nil])
+        try wait { gone.reads > 0 }
+        bus.disconnect(gone)
+        try wait { gone.closes == 1 }
+        let reads = gone.reads
+        Thread.sleep(forTimeInterval: SenseControllers.calibrationWaitsS[2] + 0.2)
+        XCTAssertEqual(gone.reads, reads)
+    }
+
+    /// One half of a plausible calibration: 540°/s over 4420 counts, 1 g over 4080.
+    private static func calibration(part: UInt8) -> [UInt8] {
+        var data = [UInt8](repeating: 0, count: 116)
+        func put(_ at: Int, _ v: Int16) {
+            data[at] = UInt8(truncatingIfNeeded: v)
+            data[at + 1] = UInt8(truncatingIfNeeded: v >> 8)
+        }
+        for k in 0..<3 {
+            put(k * 14, 4080)
+            put(k * 14 + 6, -4080)
+            put(0x2A + k * 14, 4420)
+            put(0x30 + k * 14, -4420)
+        }
+        put(0x4E, 540)
+        put(0x50, 540)
+        let half = part == 0 ? data[..<58] : data[58...]
+        let body: [UInt8] = [0x05, part] + half
+        let crc = DualSenseHID.crc32(seed: 0xA3, body).littleEndian
+        return body + withUnsafeBytes(of: crc) { [UInt8]($0) }
+    }
+}
+
+/// Connects and disconnects fakes as IOKit's callbacks do, on the queue it was given. `present`
+/// are connected already: `start` names them before it returns, as IOKit does.
+private final class FakeSenseBus: SenseBus {
+    private var queue: DispatchQueue?
+    private var found: ((SenseDevice) -> Void)?
+    private var left: ((SenseDevice) -> Void)?
+    private let present: [FakeSenseDevice]
+    private(set) var stops = 0
+    let started = DispatchSemaphore(value: 0)
+
+    init(present: [FakeSenseDevice] = []) { self.present = present }
+
+    func start(on queue: DispatchQueue, found: @escaping (SenseDevice) -> Void,
+               left: @escaping (SenseDevice) -> Void) {
+        (self.queue, self.found, self.left) = (queue, found, left)
+        present.forEach(found)
+        started.signal()
+    }
+
+    func stop() {
+        stops += 1
+        (found, left) = (nil, nil)
+    }
+
+    func connect(_ hand: SenseHand, refuses: Int = 0, halves: [[UInt8]?] = []) -> FakeSenseDevice {
+        let device = FakeSenseDevice(hand, refuses: refuses, halves: halves)
+        queue?.sync { found?(device) }
+        return device
+    }
+
+    func connectLater(_ device: FakeSenseDevice) { queue?.async { self.found?(device) } }
+
+    func disconnect(_ device: FakeSenseDevice) { queue?.sync { left?(device) } }
+
+    /// Returns once everything queued before has run.
+    func settle() { queue?.sync {} }
+}
+
+/// One controller lying still. It keeps `onReport` past its close, as a report under way does.
+private final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
+    struct Sent {
+        let bytes: [UInt8]
+        let ns: UInt64
+    }
+
+    let hand: SenseHand
+    /// How many opens it refuses first.
+    private let refuses: Int
+    /// Holds the first read until signalled, or for a minute: a call that waits for it fails its
+    /// test and does not hang it.
+    private let stall: DispatchSemaphore?
+    private let lock = NSLock()
+    private var halves: [[UInt8]?]
+    private var onReport: ((UnsafeRawBufferPointer, Int64) -> Void)?
+    private var sequence: UInt32 = 0
+    private var reports: [Sent] = []
+    private var refusals: [[UInt8]] = []
+    /// How many of the next output reports it refuses.
+    private var refusing = 0
+    /// Holds the next write until signalled, or for a minute.
+    private var writeStall: DispatchSemaphore?
+    private var calls: [String] = []
+
+    init(_ hand: SenseHand, refuses: Int = 0, halves: [[UInt8]?] = [],
+         stall: DispatchSemaphore? = nil) {
+        (self.hand, self.refuses, self.halves, self.stall) = (hand, refuses, halves, stall)
+    }
+
+    private func note(_ call: String) { lock.withLock { calls.append(call) } }
+    private func count(_ call: String) -> Int { log.filter { $0 == call }.count }
+    var log: [String] { lock.withLock { calls } }
+    var opens: Int { count("open") }
+    var closes: Int { count("close") }
+    var reads: Int { count("read") }
+    /// The output reports it took, and those it refused.
+    var sent: [Sent] { lock.withLock { reports } }
+    var refused: [[UInt8]] { lock.withLock { refusals } }
+    func refuse(_ count: Int) { lock.withLock { refusing = count } }
+    func stallNextWrite(until signal: DispatchSemaphore) { lock.withLock { writeStall = signal } }
+    var amplitudes: [UInt8] { sent.map { $0.bytes[5] } }
+    var effects: [[UInt8]] { sent.map { [UInt8]($0.bytes[7..<18]) } }
+
+    func open(onReport: @escaping (UnsafeRawBufferPointer, Int64) -> Void) -> Bool {
+        note("open")
+        if opens <= refuses { return false }
+        self.onReport = onReport
+        return true
+    }
+
+    func send(_ report: [UInt8]) -> Bool {
+        if let stall = lock.withLock({ () -> DispatchSemaphore? in defer { writeStall = nil }; return writeStall }) {
+            note("write")
+            _ = stall.wait(timeout: .now() + 60)
+        }
+        return lock.withLock {
+            calls.append("send")
+            guard refusing == 0 else {
+                refusing -= 1
+                refusals.append(report)
+                return false
+            }
+            reports.append(Sent(bytes: report, ns: Psvr2Device.now()))
+            return true
+        }
+    }
+
+    func feature(_ id: UInt8) -> [UInt8]? {
+        note("read")
+        if reads == 1 { _ = stall?.wait(timeout: .now() + 60) }
+        return lock.withLock { halves.isEmpty ? nil : halves.removeFirst() }
+    }
+
+    func close() { note("close") }
+
+    /// A Bluetooth report at rest.
+    func report(trigger: UInt8 = 0, buttons: [UInt8] = [0, 0, 0], at ns: Int64) {
+        sequence += 1
+        var b = [UInt8](repeating: 0, count: 78)
+        b[0] = 0x31
+        b[2] = 128
+        b[3] = 128
+        b[4] = trigger
+        b.replaceSubrange(9..<12, with: buttons)
+        withUnsafeBytes(of: sequence.littleEndian) { b.replaceSubrange(13..<17, with: $0) }
+        withUnsafeBytes(of: Int16(4080).littleEndian) { b.replaceSubrange(25..<27, with: $0) }
+        withUnsafeBytes(of: (sequence * 45_000).littleEndian) { b.replaceSubrange(29..<33, with: $0) }
+        withUnsafeBytes(of: DualSenseHID.crc32(seed: 0xA1, b[..<74]).littleEndian) {
+            b.replaceSubrange(74..<78, with: $0)
+        }
+        b.withUnsafeBytes { onReport?($0, ns) }
+    }
+
+    /// The same on a cable: 64 bytes, without a checksum.
+    func reportOnCable(at ns: Int64) {
+        sequence += 1
+        var b = [UInt8](repeating: 0, count: 64)
+        b[0] = 0x01
+        withUnsafeBytes(of: sequence.littleEndian) { b.replaceSubrange(12..<16, with: $0) }
+        b.withUnsafeBytes { onReport?($0, ns) }
+    }
+}
+#endif

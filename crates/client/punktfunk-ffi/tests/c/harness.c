@@ -57,9 +57,13 @@ int main(void) {
         || offsetof(PunktfunkConnectOpts, monitor_width_mm) != (sizeof(void *) == 8 ? 258u : 178u)
         || offsetof(PunktfunkConnectOpts, vr_projection) != (sizeof(void *) == 8 ? 264u : 184u)
         || offsetof(PunktfunkConnectOpts, vr_headset) != (sizeof(void *) == 8 ? 356u : 276u)
-        || sizeof(PunktfunkVrPose) != 304u || offsetof(PunktfunkVrPose, head) != 24u
-        || offsetof(PunktfunkVrPose, eyes) != 264u || sizeof(PunktfunkVrRenderPose) != 40u
-        || sizeof(PunktfunkVrHapticPulse) != 16u || sizeof(PunktfunkPsvr2Pose) != 72u
+        || sizeof(PunktfunkVrState) != 328u || offsetof(PunktfunkVrState, head) != 24u
+        || offsetof(PunktfunkVrState, eyes) != 192u || offsetof(PunktfunkVrState, left) != 232u
+        || sizeof(PunktfunkVrController) != 48u
+        || offsetof(PunktfunkVrController, reported_ns) != 16u
+        || sizeof(PunktfunkVrOutput) != 32u || offsetof(PunktfunkVrOutput, trigger_effect) != 20u
+        || sizeof(PunktfunkPsvr2Report) != 88u || offsetof(PunktfunkPsvr2Report, due_ns) != 80u
+        || sizeof(PunktfunkVrRenderPose) != 40u || sizeof(PunktfunkPsvr2Pose) != 72u
         || sizeof(PunktfunkPsvr2Gaze) != 84u || sizeof(PunktfunkPsvr2Distortion) != 36u
         || sizeof(PunktfunkProfileUnlock) != (sizeof(void *) == 8 ? 40u : 24u)
         || sizeof(PunktfunkScreen) != 24u || sizeof(PunktfunkScreenView) != 8u

@@ -127,8 +127,8 @@ pub(crate) enum Incoming {
     Plain(Vec<u8>),
     /// The client's receive state.
     Feedback(punktfunk_core::quic::v2::dgram::Feedback),
-    /// A headset's pose, read and checked.
-    Pose(punktfunk_core::quic::v2::vr::Pose),
+    /// A client's VR state with its number, read and checked.
+    VrState(u32, Box<punktfunk_core::quic::v2::vr::State>),
 }
 
 /// What a client's `punktfunk/2` datagram carries, or `None` for a kind the session takes
@@ -140,7 +140,8 @@ fn incoming(b: &[u8]) -> Option<Incoming> {
             Some(Incoming::Plain(p.to_vec()))
         }
         Some(Dgram::Feedback(fb)) => Some(Incoming::Feedback(fb)),
-        Some(Dgram::Pose(p)) => punktfunk_core::quic::v2::vr::Pose::decode(p).map(Incoming::Pose),
+        Some(Dgram::Pose(p)) => punktfunk_core::quic::v2::vr::State::decode(p)
+            .map(|(seq, state)| Incoming::VrState(seq, Box::new(state))),
         _ => None,
     }
 }

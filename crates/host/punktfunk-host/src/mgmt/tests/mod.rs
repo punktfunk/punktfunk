@@ -59,6 +59,8 @@ mod routes;
 mod seat_plugins;
 mod sessions;
 mod tunnel;
+#[cfg(target_os = "linux")]
+mod vr;
 
 use super::*;
 

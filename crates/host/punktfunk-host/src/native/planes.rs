@@ -336,7 +336,9 @@ pub(super) fn spawn_planes(
             .has(punktfunk_core::quic::v2::registry::FEATURE_TOUCHPAD),
         feedback_tx,
         who.knobs,
-        n.vr.as_ref().map(super::stream::vr::VrSession::poses),
+        n.vr.as_ref()
+            .map(super::stream::vr::VrSession::poses)
+            .inspect(|poses| poses.send_output(conn.clone(), controls.grants.clone())),
     )?;
     // Handshake complete: CONNECTED. A client rejected earlier never emits either.
     emit_connected(

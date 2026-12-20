@@ -497,8 +497,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// Same role for each further screen's pump, screens 1 to 3: one screen's poll never waits on
     /// another's.
     private let screenLocks = [NSLock(), NSLock(), NSLock()]
-    /// Same role for the VR haptic puller (`nextHapticPulse`, its own core plane).
-    private let hapticLock = NSLock()
+    /// Same role for the puller of what VR controllers play (`nextVrOutput`, its own core plane).
+    private let vrOutputLock = NSLock()
     /// Held by `renderPose` alone, so the presenter never waits on `abiLock`, which a send
     /// holds across a clipboard copy or a datagram. close() takes it before clearing `handle`.
     private let renderPoseLock = NSLock()
@@ -2504,24 +2504,24 @@ public final class PunktfunkConnection: @unchecked Sendable {
         return VrRenderPose(out)
     }
 
-    /// Send one pose sample; the core numbers it. False outside VR, after close, and for a value
-    /// that is not finite in a present body. Thread-safe.
+    /// Send one VR state; the core numbers it. False outside VR, after close, for a state that says
+    /// nothing, and for a value that is not finite in a present body. Thread-safe.
     @discardableResult
-    public func sendVrPose(_ pose: VrPose) -> Bool {
-        var c = pose.c
+    public func sendVrState(_ state: PunktfunkVrState) -> Bool {
+        var c = state
         return withLiveHandle(or: false) { h in
-            punktfunk_connection_send_vr_pose(h, &c) == statusOK
+            punktfunk_connection_send_vr_state(h, &c) == statusOK
         }
     }
 
-    /// Pull the next haptic pulse for a VR controller; nil on timeout, and always outside VR.
-    /// Throws `.closed` once the session ended. One puller.
-    public func nextHapticPulse(timeoutMs: UInt32 = 0) throws -> VrHapticPulse? {
-        var out = PunktfunkVrHapticPulse()
-        return try poll(hapticLock) { h in
-            punktfunk_connection_next_vr_haptic(h, &out, timeoutMs)
+    /// Wait for the next change of what one hand's controller shall play; nil on timeout, and
+    /// always outside VR. Throws `.closed` once the session ended. One puller.
+    public func nextVrOutput(timeoutMs: UInt32 = 0) throws -> PunktfunkVrOutput? {
+        var out = PunktfunkVrOutput()
+        return try poll(vrOutputLock) { h in
+            punktfunk_connection_next_vr_output(h, &out, timeoutMs)
         } decode: {
-            VrHapticPulse(out)
+            out
         }
     }
 
@@ -2608,14 +2608,14 @@ public final class PunktfunkConnection: @unchecked Sendable {
         cursorLock.lock()
         checkLock.lock()
         screenLocks.forEach { $0.lock() }
-        hapticLock.lock()
+        vrOutputLock.lock()
         renderPoseLock.lock()
         abiLock.lock()
         let h = handle
         handle = nil
         abiLock.unlock()
         renderPoseLock.unlock()
-        hapticLock.unlock()
+        vrOutputLock.unlock()
         screenLocks.reversed().forEach { $0.unlock() }
         checkLock.unlock()
         cursorLock.unlock()

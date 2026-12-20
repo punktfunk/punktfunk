@@ -19,10 +19,10 @@ pub enum Dgram<'a> {
     /// One input event or rich-input datagram.
     InputState(&'a [u8]),
     Feedback(Feedback),
-    /// Rumble, a haptic pulse, HID output, cursor state, host timing or HDR metadata, as its
+    /// Rumble, VR output, HID output, cursor state, host timing or HDR metadata, as its
     /// own datagram.
     HostEvent(&'a [u8]),
-    /// A VR pose ([`super::vr::Pose`]), for the host's VR driver.
+    /// VR state ([`super::vr::State`]), for the host's VR driver.
     Pose(&'a [u8]),
 }
 

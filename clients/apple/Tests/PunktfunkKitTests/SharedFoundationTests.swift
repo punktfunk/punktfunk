@@ -116,7 +116,7 @@ final class SharedFoundationTests: XCTestCase {
     func testAnAdvertOnlySaysYesToVr() {
         var host = StoredHost(name: "Tower", address: "10.0.0.5")
         host.heardVrOffer(atConnect: true)
-        XCTAssertFalse(host.heardVrOffer(inAdvert: false), "an advert without vr=1 changes nothing")
+        XCTAssertFalse(host.heardVrOffer(inAdvert: false), "an advert without vr=2 changes nothing")
         XCTAssertEqual(host.offersVr, true)
         XCTAssertFalse(host.heardVrOffer(inAdvert: true), "an unchanged yes writes nothing")
 

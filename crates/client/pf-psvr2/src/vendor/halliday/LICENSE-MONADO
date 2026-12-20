@@ -1,7 +1,9 @@
 Copyright 2023, Jan Schmidt
+Copyright 2023, Collabora, Ltd.
+Copyright 2023, Jarett Millard
 Copyright 2024, Joel Valenciano
-Copyright 2025, Beyley Cardellio
-(Monado psvr2 driver, https://gitlab.freedesktop.org/monado/monado)
+Copyright 2025, 2026, Beyley Cardellio
+(Monado psvr2 and pssense drivers, https://gitlab.freedesktop.org/monado/monado)
 
 Boost Software License - Version 1.0 - August 17th, 2003
 

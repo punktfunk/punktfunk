@@ -166,12 +166,12 @@ impl State {
     }
 }
 
-/// One headset. Feed it from the USB threads, ask it from one real-time thread: the presenter's.
-/// The pose sender takes its pose from the presenter, not from here.
+/// One headset. Feed it from the USB threads, and ask [`Headset::pose_at`] from one real-time
+/// thread: the presenter's. The pose sender takes the head's pose from the presenter, and
+/// [`Controllers`](crate::Controllers) asks by a call of its own, from any other thread.
 ///
 /// Feeds take a lock for a few microseconds and may allocate (the status report's samples).
-/// [`Headset::pose_at`] never waits for a feed and never allocates. Two threads asking at once
-/// wait for each other.
+/// [`Headset::pose_at`] never waits for that lock and never allocates.
 ///
 /// A report whose headset time is out of step with its arrival time is refused as
 /// [`Refused::OutOfStep`] and changes nothing. Three in a row from one stream mean the headset's
@@ -289,6 +289,16 @@ impl Headset {
         *served = pose.map(|p| (at_ns, p));
         pose
     }
+
+    /// The head predicted for `at_ns`, for a thread other than the presenter's: it waits for a
+    /// feed, and leaves the answer [`Headset::pose_at`] carries on untouched.
+    pub(crate) fn pose_beside(&self, at_ns: i64) -> Option<PredictedPose> {
+        let state = lock(&self.state);
+        state
+            .tracker
+            .predict_tracked(at_ns)
+            .map(PredictedPose::from)
+    }
 }
 
 /// Compares the step in headset time from `last` to `next` with the step in arrival time.
@@ -299,7 +309,7 @@ fn follows(last: Stamp, next: Stamp) -> Option<bool> {
     (ahead_us > -STEP_SLACK_US && ahead_us - arrived_us < STEP_SLACK_US).then_some(ahead_us > 0)
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

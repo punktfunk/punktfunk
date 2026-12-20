@@ -5,6 +5,7 @@
 #if os(macOS)
 import Foundation
 import os
+import PunktfunkCore
 
 /// Where a VR stream is.
 public enum VrStreamState: Sendable, Equatable {
@@ -73,13 +74,17 @@ private let sessionLog = ClientLog(category: "vr")
 /// main thread, the link's `onEnd` on its pump thread and frames on a decoder's callback thread.
 /// Each end, from any of them or `stop`, claims the one end under `shared`'s lock and queues the
 /// teardown; nothing waits on a callback, so `stop` and a callback ending the stream at once
-/// cannot deadlock. The teardown stops the poses, closes the connection, stops the presenter on
-/// the main thread (do not block the main thread on an end) and closes the USB session. Every
-/// end the client decides tells the host the user quit. A session released without `stop` ends
-/// as stopped.
+/// cannot deadlock. An end gives the controllers back at once. The teardown stops the poses,
+/// closes the connection, stops the presenter on the main thread, closes the USB session and
+/// waits for the controllers' last reports. The main thread may wait for those too, with
+/// `waitForControllers`, and for nothing else of an end. Every end the client decides tells the
+/// host the user quit. A session released without `stop` ends as stopped.
 ///
 /// `onRefresh` runs on the presenter's real-time thread: it stores the pose under a lock held for
 /// a few stores and signals the pose queue, which sends it, so no send ever waits on that thread.
+/// The pose queue sends a complete state at every refresh, with a head pose or not, and the
+/// controllers alone the moment a button or a touch changes. A queue of its own waits for what
+/// the controllers shall play and passes it on.
 public final class VrStreamSession: @unchecked Sendable {
     /// Opens a connection at `width` × `height` and `refreshHz` that asks for `headset`. Called
     /// off the main thread for the first connect and for each redial.
@@ -94,8 +99,16 @@ public final class VrStreamSession: @unchecked Sendable {
     /// costs at most `VrFrameRule.heldS`; a turn by a pose in other axes is a visible jump.
     static let generationGuardNs: Int64 = 250_000_000
 
+    /// How long an end waits for the controllers: their last reports free the triggers, and a
+    /// write to a controller that just died has no time limit.
+    static let releaseWaitS = 0.3
+
     private let refreshHz: Int
+    private let releaseWaitS: Double
+    /// Holds the controllers' release while it is under way.
+    private let released = DispatchGroup()
     private let headset: VrHeadsetPort
+    private let controllers: VrControllersPort?
     private let makePresenter: (Psvr2Optics) -> VrPresenting?
     private let dial: (VrHeadset) throws -> VrStreamLink
     private let redial: VrRedialPolicy
@@ -103,6 +116,7 @@ public final class VrStreamSession: @unchecked Sendable {
     private let control = DispatchQueue(label: "io.unom.punktfunk.vr-session")
     private let poseQueue = DispatchQueue(label: "io.unom.punktfunk.vr-pose", qos: .userInteractive)
     private let poseSignal: DispatchSourceUserDataAdd
+    private let outputQueue = DispatchQueue(label: "io.unom.punktfunk.vr-output", qos: .userInteractive)
     private let shared = OSAllocatedUnfairLock(uncheckedState: Shared())
     /// Calls `submit` from one thread at a time, as the presenter asks, and keeps a submit off a
     /// presenter the teardown is stopping. Taken before `shared`.
@@ -117,10 +131,12 @@ public final class VrStreamSession: @unchecked Sendable {
         var stats = VrStreamStats()
         var presenter: VrPresenting?
         var link: VrStreamLink?
-        /// The newest refresh's pose and the moment it was predicted for, until sent.
-        var pose: (pose: Psvr2Pose, ns: Int64)?
+        /// The newest refresh until sent: the head's pose, if it has one, and the moment it is for.
+        var refresh: (pose: Psvr2Pose?, ns: Int64)?
+        /// A button or a touch changed since the last send.
+        var pressed = false
         var generations = VrGenerationLog()
-        /// The live link's clock offset, read when it lands and again before each pose send.
+        /// The live link's clock offset, read when it lands and again before each send.
         var offsetNs: Int64 = 0
     }
 
@@ -129,23 +145,28 @@ public final class VrStreamSession: @unchecked Sendable {
         refreshHz: Int, dial: @escaping Dial,
         onState: @escaping @MainActor (VrStreamState) -> Void
     ) {
-        guard let headset = Psvr2Headset() else { return nil }
+        guard let headset = Psvr2Headset(),
+              let controllers = SenseControllers(tracker: headset.tracker)
+        else { return nil }
         let (w, h) = (UInt32(VrDisplay.panelWidth), UInt32(VrDisplay.panelHeight))
         self.init(
-            refreshHz: refreshHz, headset: headset,
+            refreshHz: refreshHz, headset: headset, controllers: controllers,
             makePresenter: { VrPresenter(tracker: headset.tracker, optics: $0) },
             dial: { VrConnectionLink(try dial($0, w, h, UInt32(refreshHz))) },
             redial: RedialBudget(), onState: onState)
     }
 
     init(
-        refreshHz: Int, headset: VrHeadsetPort,
+        refreshHz: Int, headset: VrHeadsetPort, controllers: VrControllersPort? = nil,
         makePresenter: @escaping (Psvr2Optics) -> VrPresenting?,
         dial: @escaping (VrHeadset) throws -> VrStreamLink, redial: VrRedialPolicy,
+        releaseWaitS: Double = VrStreamSession.releaseWaitS,
         onState: @escaping @MainActor (VrStreamState) -> Void
     ) {
         self.refreshHz = refreshHz
+        self.releaseWaitS = releaseWaitS
         self.headset = headset
+        self.controllers = controllers
         self.makePresenter = makePresenter
         self.dial = dial
         self.redial = redial
@@ -154,7 +175,7 @@ public final class VrStreamSession: @unchecked Sendable {
         photonLatencyUs = refreshHz > 0
             ? UInt32((VrPresenter.photonDelayRefreshes / Double(refreshHz) * 1e6).rounded()) : 0
         poseSignal = DispatchSource.makeUserDataAddSource(queue: poseQueue)
-        poseSignal.setEventHandler { [weak self] in self?.sendPose() }
+        poseSignal.setEventHandler { [weak self] in self?.sendState() }
         poseSignal.activate()
     }
 
@@ -190,6 +211,10 @@ public final class VrStreamSession: @unchecked Sendable {
     /// Ends the stream. Any thread; a second end changes nothing.
     public func stop() { end(.stopped) }
 
+    /// After a `stop`, returns once the controllers had their last reports, or after
+    /// `releaseWaitS`. Any thread, the main thread too.
+    public func waitForControllers() { _ = released.wait(timeout: .now() + releaseWaitS) }
+
     /// After the end, `present` holds the presenter's last numbers.
     public func stats() -> VrStreamStats {
         let (stats, presenter) = shared.withLockUnchecked { ($0.stats, $0.presenter) }
@@ -213,11 +238,11 @@ public final class VrStreamSession: @unchecked Sendable {
             try presenter.start(
                 refreshHz: refreshHz,
                 onRefresh: { pose, ns in
-                    let changed = pose.trackingGeneration != lastGeneration
-                    lastGeneration = pose.trackingGeneration
+                    let changed = pose != nil && pose?.trackingGeneration != lastGeneration
+                    if let pose { lastGeneration = pose.trackingGeneration }
                     shared.withLockUnchecked { s in
-                        if changed { s.generations.note(pose.trackingGeneration, at: ns) }
-                        s.pose = (pose, ns)
+                        if changed, let pose { s.generations.note(pose.trackingGeneration, at: ns) }
+                        s.refresh = (pose, ns)
                     }
                     signal.add(data: 1)
                 },
@@ -279,6 +304,13 @@ public final class VrStreamSession: @unchecked Sendable {
             (s.stats.eyeWidth, s.stats.eyeHeight) = eye
             s.stats.codec = codec
         }
+        // Only now, so a connect the host turns away takes no controller from another app.
+        let shared = shared, signal = poseSignal
+        controllers?.open(onPress: {
+            shared.withLockUnchecked { $0.pressed = true }
+            signal.add(data: 1)
+        })
+        passOutputs(of: link)
         DispatchQueue.main.async { [self, weak link] in
             MainActor.assumeIsolated {
                 // An end since then closes the link from the teardown.
@@ -334,29 +366,54 @@ public final class VrStreamSession: @unchecked Sendable {
         }
     }
 
-    /// The pose queue: sends the newest refresh's pose once, while a link is up. The clock offset
-    /// is read here, live, and kept for the frames: the send waits on the connection anyway.
-    private func sendPose() {
-        guard let (pose, ns, link) = shared.withLockUnchecked({ s -> (Psvr2Pose, Int64, VrStreamLink)? in
-            guard !s.ended, let link = s.link, let p = s.pose else { return nil }
-            s.pose = nil
-            return (p.pose, p.ns, link)
+    /// The pose queue: sends everything once for each refresh, and the controllers alone for a
+    /// press that came since the last one. The clock offset is read here, live, and kept for the
+    /// frames: the send waits on the connection anyway.
+    private func sendState() {
+        typealias Refresh = (pose: Psvr2Pose?, ns: Int64)
+        guard let (link, refresh) = shared.withLockUnchecked({ s -> (VrStreamLink, Refresh?)? in
+            defer { (s.refresh, s.pressed) = (nil, false) }
+            guard !s.ended, let link = s.link, s.refresh != nil || s.pressed else { return nil }
+            return (link, s.refresh)
         }) else { return }
         let offset = link.clockOffsetNs
         shared.withLockUnchecked { s in if s.link === link { s.offsetNs = offset } }
-        let sample = VrClock.hostNs(uptimeNs: ns, offsetNs: offset)
-        let wire = Self.wirePose(pose, sampleNs: sample, photonLatencyUs: photonLatencyUs, ipdMM: headset.ipdMM)
-        if link.send(wire) { shared.withLockUnchecked { $0.stats.posesSent += 1 } }
+        let ns = refresh?.ns ?? Int64(Psvr2Device.now())
+        let hostNs = VrClock.hostNs(uptimeNs: ns, offsetNs: offset)
+        var state = refresh.map {
+            Self.state($0.pose, hostNs: hostNs, photonLatencyUs: photonLatencyUs, ipdMM: headset.ipdMM).c
+        } ?? .empty
+        controllers?.add(to: &state, at: ns, toHostNs: hostNs &- ns)
+        if link.send(state), refresh?.pose != nil {
+            shared.withLockUnchecked { $0.stats.posesSent += 1 }
+        }
     }
 
-    /// One head pose as the wire carries it, with no controllers and no eyes.
-    static func wirePose(_ p: Psvr2Pose, sampleNs: Int64, photonLatencyUs: UInt32, ipdMM: UInt8) -> VrPose {
-        VrPose(
-            sampleNs: UInt64(clamping: sampleNs), photonLatencyUs: photonLatencyUs,
+    /// The head as the wire carries it, with no controllers and no eyes.
+    static func state(_ p: Psvr2Pose?, hostNs: Int64, photonLatencyUs: UInt32, ipdMM: UInt8) -> VrState {
+        VrState(
+            poseNs: UInt64(clamping: hostNs), photonLatencyUs: photonLatencyUs,
             lensDistanceM: Float(ipdMM) / 1000,
-            head: VrBody(
-                position: p.position, orientation: p.orientation,
-                linearVelocity: p.linearVelocity ?? .zero, angularVelocity: p.angularVelocity ?? .zero))
+            head: p.map {
+                VrBody(
+                    position: $0.position, orientation: $0.orientation,
+                    linearVelocity: $0.linearVelocity ?? .zero, angularVelocity: $0.angularVelocity ?? .zero)
+            })
+    }
+
+    /// Passes on what the host wants the controllers to play, each change as it comes, until the
+    /// link ends. Then both fall silent: the next link's host numbers its pulses from the start.
+    private func passOutputs(of link: VrStreamLink) {
+        guard let controllers else { return }
+        let shared = shared
+        outputQueue.async {
+            do {
+                while shared.withLockUnchecked({ !$0.ended && $0.link === link }) {
+                    if let output = try link.nextOutput() { controllers.play(output) }
+                }
+            } catch {} // the session ended
+            for hand in SenseHand.allCases { controllers.play(.silence(hand)) }
+        }
     }
 
     /// The control queue: the link ended by itself. A lost link is dialed again.
@@ -393,12 +450,16 @@ public final class VrStreamSession: @unchecked Sendable {
         }
         guard first else { return }
         sessionLog.info("vr stream ended reason=\(reason)")
+        // Not from the teardown alone: the control queue may be waiting for the main thread, which
+        // may be in `waitForControllers`.
+        controllers?.close(in: released)
         control.async { self.parts.teardown(reason) }
     }
 
     private var parts: Parts {
         Parts(shared: shared, poseSignal: poseSignal, poseQueue: poseQueue, submitLock: submitLock,
-              headset: headset, onState: onState)
+              headset: headset, controllers: controllers, released: released,
+              releaseWaitS: releaseWaitS, onState: onState)
     }
 
     /// What the teardown needs, without the session, so a session released unstopped ends too.
@@ -408,9 +469,12 @@ public final class VrStreamSession: @unchecked Sendable {
         let poseQueue: DispatchQueue
         let submitLock: NSLock
         let headset: VrHeadsetPort
+        let controllers: VrControllersPort?
+        let released: DispatchGroup
+        let releaseWaitS: Double
         let onState: @MainActor (VrStreamState) -> Void
 
-        /// Takes the link out of `shared`, so no pose goes to it, and waits out a send under way.
+        /// Takes the link out of `shared`, so no state goes to it, and waits out a send under way.
         /// Nil when `link` is given and is not the live one.
         func detachLink(if link: VrStreamLink? = nil) -> VrStreamLink? {
             let detached = shared.withLockUnchecked { s -> VrStreamLink? in
@@ -422,11 +486,16 @@ public final class VrStreamSession: @unchecked Sendable {
             return detached
         }
 
-        /// The control queue, once. `ended` already stops new pose sends. The presenter leaves
+        /// The control queue, once. `ended` already stops new sends. The presenter leaves
         /// `shared`, which its `onRefresh` holds, so nothing keeps it after the stop.
         func teardown(_ reason: VrStreamEnd) {
             poseSignal.cancel()
-            detachLink()?.close(quit: true)
+            let link = detachLink()
+            // Again: a link that landed as the stream ended opens them after the end's close. Before
+            // the link's close, which waits for its threads, so a motor stops at once.
+            controllers?.close(in: released)
+            let releaseEnd = DispatchTime.now() + releaseWaitS
+            link?.close(quit: true)
             // On the main thread, after a `startPresenter` already queued there has run.
             let shared = shared, submitLock = submitLock
             DispatchQueue.main.sync {
@@ -444,6 +513,10 @@ public final class VrStreamSession: @unchecked Sendable {
                 }
             }
             headset.close()
+            // The app may exit once it hears of the end.
+            if released.wait(timeout: releaseEnd) == .timedOut {
+                sessionLog.warning("vr controllers not released in time")
+            }
             shared.withLockUnchecked { $0.stats.state = .ended(reason) }
             let onState = onState
             DispatchQueue.main.async { MainActor.assumeIsolated { onState(.ended(reason)) } }

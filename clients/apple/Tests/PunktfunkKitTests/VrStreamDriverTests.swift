@@ -342,6 +342,7 @@ final class VrStreamDriverTests: XCTestCase {
         let fake = start(d)
         center.post(name: NSWorkspace.willSleepNotification, object: nil)
         XCTAssertEqual(fake.stops, 1)
+        XCTAssertEqual(fake.stopsBeforeWait, 1, "the Mac sleeps once the observer returns")
     }
 
     func testAQuitWithNoStreamQuitsAtOnce() {
@@ -556,9 +557,12 @@ final class FakeVrControl: VrStreamControl {
     var statsValue = VrStreamStats()
     private(set) var starts = 0
     private(set) var stops = 0
+    /// The stops it had when asked to wait for the controllers; nil when never asked.
+    private(set) var stopsBeforeWait: Int?
 
     func start() { starts += 1 }
     func stop() { stops += 1 }
+    func waitForControllers() { stopsBeforeWait = stops }
     func stats() -> VrStreamStats { statsValue }
 }
 #endif

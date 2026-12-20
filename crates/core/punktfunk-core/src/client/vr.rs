@@ -1,12 +1,17 @@
 //! The client half of a VR session ([`crate::quic::v2::vr`]). It exists only while VR is in
 //! force: this client described a headset and the host's `ServerHello` both set
 //! [`FEATURE_VR`](crate::quic::v2::registry::FEATURE_VR) and answered it. Every other session
-//! stays plain: no frame loses bytes, no pose leaves, no haptic pulse is handed out.
+//! stays plain: no frame loses bytes, no state leaves, no output is handed out.
 
-use crate::quic::v2::vr::{split_trailer, FrameTrailer, Pose, VrAnswer, TRAILER_LEN};
+use crate::quic::v2::vr::{
+    split_trailer, FrameTrailer, Hand, HandOutput, NewestOutput, Output, State, VrAnswer,
+    TRAILER_LEN,
+};
 use crate::session::Frame;
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// Render poses kept for [`VrLink::render_pose`]. A pose is kept from the frame's arrival, and
 /// before a decoder takes the frame at most the preroll, the format-epoch hold and the full
@@ -16,25 +21,25 @@ pub(crate) const RENDER_POSES: usize = 1
     + super::pump::data::HOLD_MAX
     + super::frame_channel::FRAME_QUEUE_HARD_CAP;
 
-/// Sends one encoded pose datagram at once. It shares the connection's datagram send buffer
+/// Sends one encoded VR state datagram at once. It shares the connection's datagram send buffer
 /// ([`DATAGRAM_SEND_BUFFER`](crate::config::DATAGRAM_SEND_BUFFER)): while the congestion window
-/// holds sends back, about 13 poses queue there in order, and a datagram that does not fit
-/// pushes out the oldest queued one, whatever its kind.
-pub(crate) type PoseTx =
+/// holds sends back, about 11 complete ones queue there in order, and a datagram that does not
+/// fit pushes out the oldest queued one, whatever its kind.
+pub(crate) type StateTx =
     Box<dyn Fn(Vec<u8>) -> std::result::Result<(), quinn::SendDatagramError> + Send + Sync>;
 
-/// A VR session's state on the client: the host's answer, the pose sender with the next pose
-/// number, and the render poses split off the newest frames.
+/// A VR session on the client: the host's answer, the sender of VR state with its next number,
+/// and the render poses split off the newest frames.
 pub(crate) struct VrLink {
     pub(crate) answer: VrAnswer,
-    send: PoseTx,
-    /// The next [`Pose::seq`], held across the send so numbers leave in order.
+    send: StateTx,
+    /// The next datagram's number, held across the send so numbers leave in order.
     next_seq: Mutex<u32>,
     poses: Mutex<VecDeque<(u32, FrameTrailer)>>,
 }
 
 impl VrLink {
-    pub(crate) fn new(answer: VrAnswer, send: PoseTx) -> VrLink {
+    pub(crate) fn new(answer: VrAnswer, send: StateTx) -> VrLink {
         VrLink {
             answer,
             send,
@@ -74,12 +79,74 @@ impl VrLink {
             .map(|&(_, t)| t)
     }
 
-    /// Send `pose` under the next number; the `seq` it holds is ignored.
-    pub(crate) fn send(&self, pose: &Pose) -> std::result::Result<(), quinn::SendDatagramError> {
+    /// Send `state` under the next number.
+    pub(crate) fn send(&self, state: &State) -> std::result::Result<(), quinn::SendDatagramError> {
         let mut seq = self.next_seq.lock().unwrap_or_else(|e| e.into_inner());
-        let numbered = Pose { seq: *seq, ..*pose };
+        let datagram = state.encode(*seq);
         *seq = seq.wrapping_add(1);
-        (self.send)(numbered.encode())
+        (self.send)(datagram)
+    }
+}
+
+/// What each VR controller plays, between the demux and the embedder's thread: the newest of each
+/// hand, no queue. Dropping the sender closes it, as a channel's disconnect does.
+#[derive(Default)]
+struct OutputSlot {
+    /// The outputs, and whether the sender is gone: the session ended.
+    state: Mutex<(NewestOutput, bool)>,
+    changed: Condvar,
+}
+
+pub(crate) fn output_slot() -> (OutputSender, OutputReceiver) {
+    let slot = Arc::new(OutputSlot::default());
+    (OutputSender(slot.clone()), OutputReceiver(slot))
+}
+
+pub(crate) struct OutputSender(Arc<OutputSlot>);
+
+impl OutputSender {
+    /// Take the datagram numbered `seq`, which arrived now.
+    pub(crate) fn take(&self, seq: u32, output: &Output) {
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.0.take(seq, output, Instant::now());
+        drop(state);
+        self.0.changed.notify_one();
+    }
+}
+
+impl Drop for OutputSender {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+        self.0.changed.notify_all();
+    }
+}
+
+pub(crate) struct OutputReceiver(Arc<OutputSlot>);
+
+impl OutputReceiver {
+    /// The next change of one hand, waiting up to `timeout`. The wait itself ends a hand the host
+    /// fell silent about. `Disconnected` once the sender is gone and nothing is left.
+    pub(crate) fn recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> std::result::Result<(Hand, HandOutput), RecvTimeoutError> {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let now = Instant::now();
+            if let Some(change) = state.0.next_change(now) {
+                return Ok(change);
+            }
+            if state.1 {
+                return Err(RecvTimeoutError::Disconnected);
+            }
+            if now >= deadline {
+                return Err(RecvTimeoutError::Timeout);
+            }
+            let until = state.0.silent_at().map_or(deadline, |at| at.min(deadline));
+            let waited = self.0.changed.wait_timeout(state, until - now);
+            state = waited.unwrap_or_else(|e| e.into_inner()).0;
+        }
     }
 }
 
@@ -87,7 +154,6 @@ impl VrLink {
 mod tests {
     use super::*;
     use crate::quic::v2::vr::{append_trailer, DynamicRange};
-    use std::sync::Arc;
 
     fn frame(index: u32, data: Vec<u8>) -> Frame {
         Frame {
@@ -116,7 +182,7 @@ mod tests {
     fn link() -> (VrLink, Arc<Mutex<Vec<Vec<u8>>>>) {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let log = sent.clone();
-        let send: PoseTx = Box::new(move |d| {
+        let send: StateTx = Box::new(move |d| {
             log.lock().unwrap().push(d);
             Ok(())
         });
@@ -175,21 +241,89 @@ mod tests {
         assert_eq!(vr.render_pose(0), Some(trailer(0.0)));
     }
 
-    /// Core numbers the poses: two sends leave as 0 and 1 whatever `seq` the caller gave.
+    /// A thread that waits wakes for a change, for a host that fell silent and for the end. It
+    /// passes each on, and the next step waits for that: no step relies on how fast it ran.
     #[test]
-    fn poses_leave_numbered_in_order() {
-        let (vr, sent) = link();
-        let pose = Pose {
-            seq: 77,
-            ..Pose::default()
+    fn a_waiting_app_wakes_for_every_change() {
+        use crate::quic::v2::vr::OUTPUT_SILENCE;
+        let (tx, rx) = output_slot();
+        let pulse = HandOutput {
+            pulse: 1,
+            amplitude: 0.5,
+            ..HandOutput::default()
         };
-        vr.send(&pose).unwrap();
-        vr.send(&pose).unwrap();
-        let seqs: Vec<u32> = (sent.lock().unwrap().iter())
-            .map(|d| Pose::decode(d).unwrap().seq)
-            .collect();
-        assert_eq!(seqs, [0, 1]);
-        let first = Pose::decode(&sent.lock().unwrap()[0]).unwrap();
-        assert_eq!(first, Pose { seq: 0, ..pose });
+        let right = Output {
+            hands: [None, Some(pulse)],
+        };
+        let played = Ok((Hand::Right, pulse));
+        let silent = Ok((Hand::Right, HandOutput::default()));
+        assert_eq!(
+            rx.recv_timeout(Duration::ZERO),
+            Err(RecvTimeoutError::Timeout)
+        );
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || loop {
+            let change = rx.recv_timeout(Duration::from_secs(3600));
+            if tell.send(change).is_err() || change.is_err() {
+                return;
+            }
+        });
+        let next = || {
+            told.recv_timeout(Duration::from_secs(60))
+                .expect("the app wakes")
+        };
+        // Time for the app to start its wait: the first change then has to wake it.
+        std::thread::sleep(Duration::from_millis(200));
+        for seq in 1..=2 {
+            let before = Instant::now();
+            tx.take(seq, &right);
+            // An app that gets no processor for a whole second is told of the silence alone.
+            let change = next();
+            if change != silent || before.elapsed() < OUTPUT_SILENCE {
+                assert_eq!(change, played);
+                assert_eq!(next(), silent);
+            }
+        }
+        drop(tx);
+        assert_eq!(next(), Err(RecvTimeoutError::Disconnected));
+    }
+
+    /// A change that came before the end is still handed out after it.
+    #[test]
+    fn the_end_hides_no_change() {
+        let (tx, rx) = output_slot();
+        tx.take(
+            1,
+            &Output {
+                hands: [Some(HandOutput::default()), None],
+            },
+        );
+        drop(tx);
+        let hour = Duration::from_secs(3600);
+        assert_eq!(
+            rx.recv_timeout(hour),
+            Ok((Hand::Left, HandOutput::default()))
+        );
+        assert_eq!(rx.recv_timeout(hour), Err(RecvTimeoutError::Disconnected));
+    }
+
+    /// Core numbers what leaves, a complete state and one with a controller alone in one count.
+    #[test]
+    fn states_leave_numbered_in_order() {
+        use crate::quic::v2::vr::{Controller, Moment};
+        let (vr, sent) = link();
+        let complete = State {
+            moment: Some(Moment::default()),
+            ..State::default()
+        };
+        let pressed = State {
+            controllers: [None, Some(Controller::default())],
+            ..State::default()
+        };
+        vr.send(&complete).unwrap();
+        vr.send(&pressed).unwrap();
+        let sent = sent.lock().unwrap();
+        let read: Vec<_> = sent.iter().map(|d| State::decode(d).unwrap()).collect();
+        assert_eq!(read, [(0, complete), (1, pressed)]);
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "pf-psvr2"
-description = "PS VR2 head pose, gaze and status from the headset's raw USB reports."
+description = "PS VR2 head pose, gaze, status and Sense controllers from their raw USB and HID reports."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

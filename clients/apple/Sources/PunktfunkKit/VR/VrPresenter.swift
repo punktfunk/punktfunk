@@ -61,7 +61,7 @@ public final class VrPresenter: @unchecked Sendable {
     private var period: CFTimeInterval = 1.0 / 90
     private var view = VrView.origin
     private var room: (centre: SIMD3<Float>, generation: UInt64)?
-    private var onRefresh: ((Psvr2Pose, Int64) -> Void)?
+    private var onRefresh: ((Psvr2Pose?, Int64) -> Void)?
 
     /// Nil without a Metal device.
     public init?(tracker: Psvr2Tracker, optics: Psvr2Optics) {
@@ -95,11 +95,11 @@ public final class VrPresenter: @unchecked Sendable {
     }
 
     /// Takes the headset's display at `refreshHz`, 90 or 120, and starts drawing. `onRefresh` is
-    /// called on the link thread at every refresh with the pose it drew and the moment that pose
-    /// was predicted for (ns, `CLOCK_UPTIME_RAW`); it must not block. `onEnd` is called on the
-    /// main thread if the presenter stops itself, with why.
+    /// called on the link thread at every refresh with the pose it drew, nil while the headset has
+    /// none, and the moment it was predicted for (ns, `CLOCK_UPTIME_RAW`); it must not block.
+    /// `onEnd` is called on the main thread if the presenter stops itself, with why.
     @MainActor
-    public func start(refreshHz: Int, onRefresh: ((Psvr2Pose, Int64) -> Void)? = nil,
+    public func start(refreshHz: Int, onRefresh: ((Psvr2Pose?, Int64) -> Void)? = nil,
                       onEnd: ((VrPresenterError) -> Void)? = nil) throws {
         guard refreshHz == 90 || refreshHz == 120 else { throw VrPresenterError.badRate(refreshHz) }
         if let thread {
@@ -220,7 +220,7 @@ public final class VrPresenter: @unchecked Sendable {
             at: now, target: target, drawable: drawable.drawableID, use: draw.use,
             poseAgeMs: pose.map { Double($0.poseAgeNs) / 1e6 },
             predictionMs: Double(poseNs - nowNs) / 1e6, cpuMs: (CACurrentMediaTime() - now) * 1000)
-        if let pose { onRefresh?(pose, poseNs) }
+        onRefresh?(pose, poseNs)
     }
 
     /// Frame `f` as a refresh seen at `time` draws it, turned to `head`, the head's orientation,
