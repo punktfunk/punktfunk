@@ -117,6 +117,8 @@ pub(crate) struct Session {
     pub(crate) pool: Option<Arc<LentPool>>,
     /// The newest frame, until the loop takes it. A newer one drops it, which frees its buffer.
     pub(crate) mailbox: Option<CapturedFrame>,
+    /// The format of the frame the loop holds; `None` before the first.
+    pub(crate) holds: Option<PixelFormat>,
     /// Why the session can't deliver again.
     pub(crate) ended: Option<String>,
     pub(crate) active: bool,
@@ -144,6 +146,13 @@ impl Session {
     /// The fourcc the session's pool is in, or its first pool will be.
     pub(crate) fn fourcc(&self) -> u32 {
         self.fourcc
+    }
+
+    /// The newest frame, for the loop to hold.
+    pub(crate) fn take_frame(&mut self) -> Option<CapturedFrame> {
+        let frame = self.mailbox.take()?;
+        self.holds = Some(frame.format);
+        Some(frame)
     }
 }
 
@@ -281,6 +290,7 @@ impl VrServer {
             on: None,
             pool: None,
             mailbox: None,
+            holds: None,
             ended: None,
             active: true,
             poked: false,

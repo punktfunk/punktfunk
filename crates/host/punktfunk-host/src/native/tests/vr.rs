@@ -202,8 +202,10 @@ fn epochs(client: &NativeClient, n: u32) -> Vec<(u8, bool)> {
 
 /// Read frames until `done` holds for one's number, whether it is HDR and its epoch, at most 900
 /// (ten seconds). Each frame is the fake driver's, its render pose is the one the driver reported
-/// for it, its target time on the session clock, and it is in the range its epoch was told for.
+/// for it, its target time on the session clock, it is in the range its epoch was told for, and an
+/// epoch starts with a keyframe.
 fn read(client: &NativeClient, mut done: impl FnMut(u64, bool, u8) -> bool) {
+    let mut last = None;
     for _ in 0..900 {
         let f = client.next_frame(HANG).expect("vr frames arrive");
         assert_eq!(f.data.len(), AU_LEN, "the frame's trailer was taken off");
@@ -229,6 +231,9 @@ fn read(client: &NativeClient, mut done: impl FnMut(u64, bool, u8) -> bool) {
             "frame {n}: {}",
             t.predicted_ns
         );
+        let keyframe = f.flags & u32::from(punktfunk_core::packet::FLAG_SOF) != 0;
+        let new = last.replace(f.epoch).is_some_and(|last| last != f.epoch);
+        assert!(keyframe || !new, "frame {n} starts epoch {}", f.epoch);
         if done(n, hdr, f.epoch) {
             return;
         }
@@ -608,6 +613,97 @@ fn a_change_to_hdr_that_fails_leaves_sdr() {
     assert_eq!((HDR_OPENS.load(Ordering::Relaxed), lent), (1, 1));
 }
 
+/// An HDR encoder that opens and then fails before its first AU takes the stream back to SDR in an
+/// epoch of its own, where it goes on. HDR is not tried twice.
+#[test]
+fn an_hdr_encoder_that_sends_nothing_leaves_sdr() {
+    if let Some(out) = child("an_hdr_encoder_that_sends_nothing_leaves_sdr", true) {
+        let count = |line| out.matches(line).count();
+        assert_eq!(count("vr stream keeps its range"), 3, "{out}");
+        assert_eq!(count("encoder rebuilt in place"), 0, "{out}");
+        return;
+    }
+    let host = host(19966, 3);
+    let (opts, _) = game(true);
+    let driver = drive(opts);
+    for (i, fails) in [Fails::Submit, Fails::Poll, Fails::Silent]
+        .into_iter()
+        .enumerate()
+    {
+        encoders_fail(move |hdr| hdr.then_some(fails));
+        let client = dial_hdr(19966, |_| {});
+        // Epoch 1 was the HDR encoder's, which sent nothing.
+        assert_eq!(epochs(&client, 120), [(0, false), (2, false)], "{fails:?}");
+        assert_eq!(
+            HDR_OPENS.load(Ordering::Relaxed) as usize,
+            i + 1,
+            "{fails:?}"
+        );
+        client.disconnect_quit();
+    }
+    host.join().unwrap().unwrap();
+    assert_eq!(driver.join().expect("the driver").generations.len(), 9);
+}
+
+/// A stream that turns SDR keeps HDR when the SDR encoder sends nothing.
+#[test]
+fn an_sdr_encoder_that_sends_nothing_leaves_hdr() {
+    if child("an_sdr_encoder_that_sends_nothing_leaves_hdr", true).is_some() {
+        return;
+    }
+    let host = host(19967, 1);
+    let (opts, float) = game(true);
+    let _driver = drive(opts);
+    let mut opens = 0;
+    encoders_fail(move |_| {
+        opens += 1;
+        (opens == 3).then_some(Fails::Submit)
+    });
+    let client = dial_hdr(19967, |_| {});
+    assert!(settles(&client, 60), "a float game");
+    float.store(false, Ordering::Relaxed);
+    // Seven seconds: the change back is due after five.
+    assert_eq!(epochs(&client, 630), [(1, true), (3, true)]);
+    drop(client);
+    host.join().unwrap().unwrap();
+    assert_eq!(HDR_OPENS.load(Ordering::Relaxed), 2);
+}
+
+/// On the way back an encoder that does not open is tried again within the resets of any failed
+/// encoder. One that opens and fails spends them and ends the session, with no further change.
+#[test]
+fn a_way_back_that_fails_spends_the_resets() {
+    if let Some(out) = child("a_way_back_that_fails_spends_the_resets", true) {
+        assert_eq!(
+            out.matches("vr stream can't go back yet").count(),
+            1,
+            "{out}"
+        );
+        return;
+    }
+    let host = host(19968, 2);
+    let (opts, _) = game(true);
+    let _driver = drive(opts);
+    let ways = [
+        [None, Some(Fails::Submit), Some(Fails::Open), None],
+        [None, Some(Fails::Submit), Some(Fails::Submit), None],
+    ];
+    for (i, way) in ways.into_iter().enumerate() {
+        let opens = Arc::new(AtomicU32::new(0));
+        let n = opens.clone();
+        encoders_fail(move |_| way[n.fetch_add(1, Ordering::Relaxed) as usize]);
+        let client = dial_hdr(19968, |_| {});
+        if i == 0 {
+            assert_eq!(epochs(&client, 120), [(0, false), (2, false)]);
+        } else {
+            while client.next_frame(HANG).is_ok() {}
+        }
+        assert_eq!(opens.load(Ordering::Relaxed), 4 - i as u32);
+        client.disconnect_quit();
+    }
+    let _ = host.join().unwrap();
+}
+
 /// A stream whose driver goes and comes back goes on in the range it had, and its new game
 /// decides from there.
 #[test]
@@ -683,29 +779,38 @@ fn a_driver_lost_while_the_hdr_encoder_fails_is_replaced() {
     {
         return;
     }
-    let host = host(19965, 1);
-    let (opts, _) = game(true);
-    let stop = opts.stop.clone();
-    let gone = Arc::new(AtomicBool::new(false));
-    let left = gone.clone();
-    encoders_fail(move |hdr| {
-        hdr.then(|| {
-            stop.store(true, Ordering::Relaxed);
-            left.store(wait_for(|| !driver_connected()), Ordering::Relaxed);
-            Fails::Open
-        })
-    });
-    let first = drive(opts);
-    let client = dial_hdr(19965, |_| {});
-    first.join().expect("the first driver");
-    assert!(wait_for(|| gone.load(Ordering::Relaxed)), "the driver left");
-    let (mut opts, _) = game(true);
-    opts.frame_base = 1_000_000;
-    let _second = drive(opts);
-    trailed(&client, |n| n > 1_000_060);
-    drop(client);
+    let host = host(19965, 2);
+    for fails in [Fails::Open, Fails::Submit] {
+        let (opts, _) = game(true);
+        let stop = opts.stop.clone();
+        let gone = Arc::new(AtomicBool::new(false));
+        let left = gone.clone();
+        encoders_fail(move |hdr| {
+            hdr.then(|| {
+                stop.store(true, Ordering::Relaxed);
+                left.store(wait_for(|| !driver_connected()), Ordering::Relaxed);
+                fails
+            })
+        });
+        let first = drive(opts);
+        let client = dial_hdr(19965, |_| {});
+        first.join().expect("the first driver");
+        assert!(wait_for(|| gone.load(Ordering::Relaxed)), "the driver left");
+        let (mut opts, _) = game(true);
+        opts.frame_base = 1_000_000;
+        let stop = opts.stop.clone();
+        let second = drive(opts);
+        trailed(&client, |n| n > 1_000_060);
+        client.disconnect_quit();
+        assert!(wait_for(
+            || started_host().is_none_or(|h| h.held().is_none())
+        ));
+        stop.store(true, Ordering::Relaxed);
+        second.join().expect("the second driver");
+        assert!(wait_for(|| !driver_connected()), "the second driver left");
+    }
     host.join().unwrap().unwrap();
-    assert_eq!(HDR_OPENS.load(Ordering::Relaxed), 1);
+    assert_eq!(HDR_OPENS.load(Ordering::Relaxed), 2);
 }
 
 /// A driver that leaves and does not come back ends the session within the wait.

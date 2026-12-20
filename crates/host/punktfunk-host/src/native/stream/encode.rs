@@ -358,10 +358,10 @@ impl StreamState {
         // frame but never feeds the cadence estimate, new-frame diagnostics, or capture-rebuild
         // reset: regens over one stashed texture would make a dead path look healthy.
         let source = f.provenance.origin == pf_frame::FrameOrigin::Source;
-        self.live.frame = f;
+        let last = std::mem::replace(&mut self.live.frame, f);
         // Under the driver's own stamp: a restamp moves the frame off the key its pose has.
         if source && let Some(vr) = self.vr.as_mut() {
-            vr.on_frame(self.live.frame.pts_ns);
+            vr.on_frame(&self.live.frame, Some(last));
         }
         #[cfg(target_os = "linux")]
         if source && let Some(s) = self.live.restamp.as_mut() {
@@ -461,10 +461,11 @@ impl StreamState {
         self.encode_chain_ns = 0;
         self.pipelining.submission_blocked = false;
         if !self.live.enc.can_submit() {
-            if let Some(stamps) = self.tick_stamps
-                && let Flow::Break = self.drain_ready(&stamps)?
-            {
-                return Ok(Flow::Break);
+            if let Some(stamps) = self.tick_stamps {
+                match self.drain_ready(&stamps)? {
+                    Flow::Next => {}
+                    spent => return Ok(spent),
+                }
             }
             if !self.live.enc.can_submit() {
                 self.pipelining.queued = true;
@@ -543,6 +544,9 @@ impl StreamState {
             None => self.live.enc.submit_indexed(&self.live.frame, wire_index),
         };
         if let Err(e) = submitted {
+            if self.leave_vr_range(&e)? {
+                return Ok(Flow::Continue);
+            }
             let mut was_reset = false;
             let backoff = on_submit_error(
                 &mut self.clock.watchdog,
@@ -599,8 +603,8 @@ impl StreamState {
         };
     }
 
-    /// Poll every ready AU into the send thread, then watch for a stall. `Break` = the send
-    /// thread is gone.
+    /// Poll every ready AU into the send thread, then watch for a stall. `Continue` = the
+    /// encoder is another one and the held frame not for it; `Break` = the send thread is gone.
     fn drain_ready(&mut self, stamps: &Stamps) -> Result<Flow> {
         let mut send_gone = false;
         let mut poll_err: Option<anyhow::Error> = None;
@@ -640,8 +644,7 @@ impl StreamState {
             }
             return Ok(Flow::Break);
         }
-        self.check_encode_stall(poll_err)?;
-        Ok(Flow::Next)
+        self.check_encode_stall(poll_err)
     }
 
     /// Fold the time this AU spent waiting on the encoder into the tick's longest submit+poll
@@ -876,15 +879,27 @@ impl StreamState {
 
     /// A poll failure, or owed frames with no AU for the stall window: reset the encoder in place
     /// and wait out the backoff. The clock drops what it owed after the reset has returned.
-    fn check_encode_stall(&mut self, poll_err: Option<anyhow::Error>) -> Result<()> {
+    /// `Continue` = a VR session went back to the range before instead
+    /// ([`Self::leave_vr_range`]).
+    fn check_encode_stall(&mut self, poll_err: Option<anyhow::Error>) -> Result<Flow> {
+        let (owed, interval) = (self.clock.inflight.len(), self.live.geometry.interval());
+        let watchdog = &self.clock.watchdog;
+        let failed = match &poll_err {
+            Some(e) => Some(anyhow::anyhow!("poll failed: {e:#}")),
+            None => watchdog.stalled(owed, 1, interval).map(anyhow::Error::msg),
+        };
+        if let Some(e) = failed
+            && self.leave_vr_range(&e)?
+        {
+            return Ok(Flow::Continue);
+        }
         let mut was_reset = false;
-        let stalled = self.clock.watchdog.on_stall(
-            self.clock.inflight.len(),
-            self.live.geometry.interval(),
-            poll_err,
-            &mut *self.live.enc,
-            || was_reset = true,
-        )?;
+        let stalled =
+            self.clock
+                .watchdog
+                .on_stall(owed, interval, poll_err, &mut *self.live.enc, || {
+                    was_reset = true
+                })?;
         if was_reset {
             self.clock.after_reset();
         }
@@ -894,7 +909,7 @@ impl StreamState {
             self.next = std::time::Instant::now() + backoff;
             std::thread::sleep(backoff);
         }
-        Ok(())
+        Ok(Flow::Next)
     }
 
     /// Pipelined-retrieve escalation on a sustained behind-cadence score, wound back after a

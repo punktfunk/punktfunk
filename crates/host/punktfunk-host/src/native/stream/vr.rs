@@ -155,6 +155,7 @@ mod imp {
     use super::super::state::StreamState;
     use super::super::swap::{Next, SwapReason};
     use super::*;
+    use crate::capture::CapturedFrame;
     use crate::native::link::SessionLink;
     use crate::session_plan::open_session_encoder_with;
     use anyhow::{Context, Result};
@@ -520,6 +521,7 @@ mod imp {
                 range: GameRange::default(),
                 au_at: None,
                 reopened: None,
+                before: None,
             };
             Ok(Some((answer, session)))
         }
@@ -1201,6 +1203,9 @@ mod imp {
         au_at: Option<Instant>,
         /// The range an encoder reopened for and how long that took, until its first AU leaves.
         reopened: Option<(bool, Duration)>,
+        /// The last frame of the range the stream left, until the new range's first AU leaves:
+        /// an encoder for the way back opens on it ([`StreamState::leave_vr_range`]).
+        before: Option<CapturedFrame>,
     }
 
     impl Drop for VrSession {
@@ -1306,7 +1311,7 @@ mod imp {
         fn pipeline(
             &mut self,
             mut source: VrCapturer,
-            frame: crate::capture::CapturedFrame,
+            frame: CapturedFrame,
             req: &BuildRequest,
         ) -> Result<Pipeline> {
             if let Some(feed) = source.feed() {
@@ -1315,7 +1320,7 @@ mod imp {
             self.control = source.control();
             self.streamed = true;
             self.sent.clear();
-            self.on_frame(frame.pts_ns);
+            self.on_frame(&frame, None);
             let (intent, terms) = (req.intent, &req.terms);
             let mode = intent.mode();
             let built =
@@ -1355,15 +1360,22 @@ mod imp {
             })
         }
 
-        /// The loop took the frame the driver stamped `pts_ns`: hold its render pose for its AUs,
-        /// and lend the driver buffers of the range the game now draws in ([`GameRange`]). Its
-        /// next frames come in them ([`StreamState::follow_vr_range`]); this one is streamed as
-        /// it is. Buffers that can't be lent leave the stream in its range for good, unless the
-        /// source died: the next one decides anew.
-        pub(in crate::native::stream) fn on_frame(&mut self, pts_ns: u64) {
-            let frame = self.control.frame(pts_ns);
-            self.held = frame.and_then(|m| trailer(&m, &self.clock));
-            let Some(m) = frame.filter(|_| self.range.follows) else {
+        /// The loop took `frame`, as the driver stamped it, after `last`: hold its render pose for
+        /// its AUs, and lend the driver buffers of the range the game now draws in
+        /// ([`GameRange`]). Its next frames come in them ([`StreamState::follow_vr_range`]); this
+        /// one is streamed as it is. Buffers that can't be lent leave the stream in its range for
+        /// good, unless the source died: the next one decides anew.
+        pub(in crate::native::stream) fn on_frame(
+            &mut self,
+            frame: &CapturedFrame,
+            last: Option<CapturedFrame>,
+        ) {
+            let meta = self.control.frame(frame.pts_ns);
+            self.held = meta.and_then(|m| trailer(&m, &self.clock));
+            if let Some(last) = last.filter(|last| last.format != frame.format) {
+                self.before = Some(last);
+            }
+            let Some(m) = meta.filter(|_| self.range.follows) else {
                 return;
             };
             let hdr = self.range.hdr(m.scene_float, Instant::now());
@@ -1417,6 +1429,7 @@ mod imp {
         pub(in crate::native::stream) fn seal(&mut self, au: &mut Vec<u8>, pts_ns: u64) {
             let now = Instant::now();
             let last = self.au_at.replace(now);
+            self.before = None;
             if let Some(((hdr, reopen), last)) = self.reopened.take().zip(last) {
                 tracing::info!(
                     hdr,
@@ -1656,6 +1669,47 @@ mod imp {
             }
             Ok(false)
         }
+
+        /// The encoder failed with `e`. One that opened for a new range and has sent no AU yet
+        /// takes the stream back to the range before, for good: an encoder for that range opens
+        /// in an epoch of its own, and the loop waits for its frames
+        /// ([`Self::follow_vr_range`]). `Ok(false)` leaves the failure to the in-place resets:
+        /// any other encoder's, the one on the way back included, and a way back that does not
+        /// open.
+        pub(in crate::native::stream) fn leave_vr_range(
+            &mut self,
+            e: &anyhow::Error,
+        ) -> Result<bool> {
+            let Some((hdr, _)) = self.vr.as_ref().and_then(|vr| vr.reopened) else {
+                return Ok(false);
+            };
+            if !self.swap_before() {
+                return Ok(false);
+            }
+            let rebuilt = self.rebuild(RebuildAsk::Content(!hdr));
+            self.swap_before();
+            if let Rebuilt::Kept(e) = rebuilt? {
+                tracing::warn!(error = %format!("{e:#}"), hdr, "vr stream can't go back yet");
+                return Ok(false);
+            }
+            let vr = self.vr.as_mut().context("a vr session's source")?;
+            (vr.reopened, vr.before) = (None, None);
+            vr.go_back(hdr, e)?;
+            Ok(true)
+        }
+
+        /// Swap the held frame with the last one of the range before. `false` without one.
+        fn swap_before(&mut self) -> bool {
+            let vr = self.vr.as_mut();
+            let Some((before, control)) =
+                vr.and_then(|vr| Some((vr.before.as_mut()?, &vr.control)))
+            else {
+                return false;
+            };
+            std::mem::swap(before, &mut self.live.frame);
+            control.holds(self.live.frame.format);
+            true
+        }
     }
 
     #[cfg(test)]
@@ -1733,6 +1787,11 @@ mod imp {
         #[derive(Clone, Copy, Debug, PartialEq)]
         pub(in crate::native) enum Fails {
             Open,
+            /// At every frame, as an encoder that opens its device session on the first one.
+            Submit,
+            Poll,
+            /// It takes one frame, gives no AU and is full.
+            Silent,
         }
 
         type Faults = Box<dyn FnMut(bool) -> Option<Fails> + Send>;
@@ -1748,9 +1807,11 @@ mod imp {
 
         /// An encoder with no GPU: each AU is the frame number the fake driver wrote into the
         /// first eight bytes of its memfd buffer, padded to [`AU_LEN`]. It takes only frames in
-        /// the format it was opened for.
+        /// the format it was opened for. Its first AU is a keyframe, and the next one after an ask.
         struct FrameNumbers {
             format: pf_frame::PixelFormat,
+            fails: Option<Fails>,
+            keyframe: bool,
             aus: VecDeque<EncodedFrame>,
         }
 
@@ -1769,6 +1830,8 @@ mod imp {
             anyhow::ensure!(fails != Some(Fails::Open), "no encoder");
             Ok(Box::new(FrameNumbers {
                 format: p.format,
+                fails,
+                keyframe: true,
                 aus: VecDeque::new(),
             }))
         }
@@ -1780,13 +1843,14 @@ mod imp {
                     anyhow::bail!("a vr frame is a buffer");
                 };
                 assert_eq!(frame.format, self.format, "a frame the encoder can't take");
+                anyhow::ensure!(self.fails != Some(Fails::Submit), "no device session");
                 let mut data = vec![0u8; AU_LEN];
                 std::fs::File::from(d.fd.try_clone()?)
                     .read_exact_at(&mut data[..8], u64::from(d.offset))?;
                 self.aus.push_back(EncodedFrame {
                     data,
                     pts_ns: frame.pts_ns,
-                    keyframe: true,
+                    keyframe: std::mem::take(&mut self.keyframe),
                     recovery_anchor: false,
                     recovery_point: false,
                     recovery_close: false,
@@ -1796,7 +1860,24 @@ mod imp {
             }
 
             fn poll(&mut self) -> Result<Option<EncodedFrame>> {
+                anyhow::ensure!(self.fails != Some(Fails::Poll), "no picture");
+                if self.fails == Some(Fails::Silent) {
+                    return Ok(None);
+                }
                 Ok(self.aus.pop_front())
+            }
+
+            fn can_submit(&self) -> bool {
+                self.fails != Some(Fails::Silent) || self.aus.is_empty()
+            }
+
+            fn request_keyframe(&mut self) {
+                self.keyframe = true;
+            }
+
+            fn reset(&mut self) -> bool {
+                self.aus.clear();
+                true
             }
 
             fn flush(&mut self) -> Result<()> {
@@ -2213,6 +2294,7 @@ mod imp {
                 range: GameRange::default(),
                 au_at: None,
                 reopened: None,
+                before: None,
             }
         }
 
@@ -2252,7 +2334,7 @@ mod imp {
             while vr.host.server.driver_connected() {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            vr.on_frame(frame.pts_ns);
+            vr.on_frame(&frame, None);
             assert!(vr.range.float_at.is_some(), "the frame was a float one");
             assert!(vr.range.follows, "the next driver is asked again");
         }
@@ -2894,7 +2976,11 @@ mod none {
             match *self {}
         }
 
-        pub(in crate::native::stream) fn on_frame(&mut self, _pts_ns: u64) {
+        pub(in crate::native::stream) fn on_frame(
+            &mut self,
+            _frame: &crate::capture::CapturedFrame,
+            _last: Option<crate::capture::CapturedFrame>,
+        ) {
             match *self {}
         }
 
@@ -2935,6 +3021,13 @@ mod none {
 
         pub(in crate::native::stream) fn follow_vr_range(&mut self) -> anyhow::Result<bool> {
             anyhow::bail!("no vr source off linux")
+        }
+
+        pub(in crate::native::stream) fn leave_vr_range(
+            &mut self,
+            _e: &anyhow::Error,
+        ) -> anyhow::Result<bool> {
+            Ok(false)
         }
     }
 }
