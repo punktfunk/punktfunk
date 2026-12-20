@@ -46,12 +46,13 @@ pub struct Step {
     pub seconds: f32,
 }
 
-/// No step waits longer than this for its controller, its press or the light.
+/// No step waits longer than this for its controller, its press or the light. A press ends work
+/// with both hands: taping two controllers to a board takes minutes.
 fn patience_s(wait: Wait) -> f32 {
-    if wait == Wait::Lit {
-        20.0
-    } else {
-        90.0
+    match wait {
+        Wait::Lit => 20.0,
+        Wait::Ps => 300.0,
+        _ => 90.0,
     }
 }
 
@@ -116,6 +117,13 @@ pub fn sitting() -> Vec<Step> {
         "Slowly now. Move both hands overhead.",
     );
     add(4, Up::Both, Wait::Spoken, 10.0, "Far out to the sides.");
+    add(
+        4,
+        Up::Both,
+        Wait::Spoken,
+        10.0,
+        "And slowly in a big circle.",
+    );
     add(4, Up::Both, Wait::Spoken, 10.0, "Down at your hips.");
     add(
         5,
@@ -133,26 +141,35 @@ pub fn sitting() -> Vec<Step> {
     );
     cold_start(7, &mut add);
     cold_start(7, &mut add);
+    // With the headset on its wearer sees nothing, so nobody leans over the table: the headset goes
+    // around the controllers in the hands, and is never still.
     add(
         8,
-        Up::Both,
-        Wait::Spoken,
-        4.0,
-        "Put both controllers on the table.",
+        Up::Nothing,
+        Wait::Ps,
+        2.0,
+        "Take the headset off. Put both controllers on the table, a forearm apart, and press PS on one of them.",
     );
     add(
         8,
         Up::Both,
         Wait::Spoken,
-        26.0,
-        "Look at them from all sides.",
+        20.0,
+        "Hold the headset by its band, and keep the cameras free. Move it slowly around the controllers, and look at them with it from all sides.",
+    );
+    add(
+        8,
+        Up::Both,
+        Wait::Spoken,
+        20.0,
+        "Now come close, two hand widths. Turn it slowly left, right, up and down, until they leave its view.",
     );
     add(
         9,
         Up::Nothing,
         Wait::Ps,
         2.0,
-        "Tape both controllers to a board or a book. Press PS when they hold.",
+        "Tape both controllers to a board or a book, put the headset on again, and press PS when you are ready.",
     );
     add(9, Up::Both, Wait::Spoken, 20.0, "Wave the board slowly.");
     add(9, Up::Both, Wait::Spoken, 20.0, "Now fast.");
@@ -229,7 +246,9 @@ mod tests {
         let raises = raises.filter(|w| w[0].up == Up::Nothing && w[1].up == Up::Both);
         assert_eq!(raises.count(), 10);
         let seconds: f32 = steps.iter().map(|s| s.seconds).sum();
-        assert!((240.0..270.0).contains(&seconds), "{seconds}");
+        assert!((260.0..290.0).contains(&seconds), "{seconds}");
+        let presses = steps.iter().filter(|s| s.wait == Wait::Ps);
+        assert_eq!(presses.map(|s| s.part).collect::<Vec<_>>(), [8, 9]);
     }
 
     const S: u64 = 1_000_000_000;

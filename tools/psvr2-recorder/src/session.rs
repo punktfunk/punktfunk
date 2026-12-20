@@ -67,6 +67,8 @@ struct Session<'a, W: Write> {
     given_back: bool,
     hands: [Hand; 2],
     ps: bool,
+    /// What the headset's wearing sensor said last.
+    worn: Option<bool>,
     pictures_until: Option<u64>,
 }
 
@@ -97,6 +99,7 @@ pub fn record<W: Write>(
         given_back: false,
         hands: Default::default(),
         ps: false,
+        worn: None,
         pictures_until: None,
     };
     s.note(&format!(
@@ -226,9 +229,15 @@ impl<W: Write> Session<'_, W> {
         let at = at_ns as i64;
         match stream {
             Stream::Status => {
-                let newest = StatusReport::parse(data).ok();
-                if let Some(sample) = newest.and_then(|s| s.imu.last().copied()) {
+                let Ok(status) = StatusReport::parse(data) else {
+                    return Ok(());
+                };
+                if let Some(sample) = status.imu.last() {
                     self.timing.motion(sample.vts_us, at);
+                }
+                if self.worn.replace(status.worn) != Some(status.worn) {
+                    let is = if status.worn { "on" } else { "off" };
+                    return self.note(&format!("headset {is} the head"));
                 }
             }
             Stream::Lights => {
@@ -407,9 +416,7 @@ mod tests {
             self.now += wait.as_nanos() as u64;
             self.ticks += 1;
             if !wait.is_zero() {
-                let mut motion = vec![0; 32 + 24];
-                motion[32..36].copy_from_slice(&((self.now / 1000) as u32).to_le_bytes());
-                (self.events).push_back(Event::Packet(Stream::Status, self.now, motion));
+                self.events.push_back(motion(self.now, false));
             }
             if self.stop_at_ms > 0 && self.now >= self.stop_at_ms * 1_000_000 {
                 self.stop.store(true, Ordering::Relaxed);
@@ -484,11 +491,20 @@ mod tests {
         }
     }
 
+    /// A motion packet with one sample.
+    fn motion(now: u64, worn: bool) -> Event {
+        let mut b = vec![0; 32 + 24];
+        b[1] = u8::from(worn);
+        b[32..36].copy_from_slice(&((now / 1000) as u32).to_le_bytes());
+        Event::Packet(Stream::Status, now, b)
+    }
+
     /// A Bluetooth report, PS held during the step that asks for it.
     fn input(ticks: u32, said: usize) -> Vec<u8> {
         let mut b = vec![0u8; 78];
         b[0] = 0x31;
-        if said == sitting().len() - 2 {
+        let asked = said.checked_sub(1).and_then(|n| sitting().get(n).cloned());
+        if asked.is_some_and(|step| step.wait == Wait::Ps) {
             b[10] = 0x10;
         }
         b[49..53].copy_from_slice(&ticks.to_le_bytes());
@@ -521,7 +537,7 @@ mod tests {
         go(&mut rig, Plan::Sitting(sitting())).unwrap();
         assert_eq!(rig.said.len(), sitting().len());
         // No step ran into its patience.
-        assert!((250 * S..285 * S).contains(&rig.now), "{}", rig.now / S);
+        assert!((272 * S..307 * S).contains(&rig.now), "{}", rig.now / S);
         let kept = rig.did.iter().filter(|d| d.starts_with("pictures"));
         assert_eq!(kept.count(), 2, "{:?}", rig.did);
         all_given_back(&rig);
@@ -630,6 +646,7 @@ mod tests {
             on: [true; 2],
             stop_at_ms: 9_000,
             now: 77 * S,
+            then: Some((85_000, || motion(85 * S, true))),
             ..Default::default()
         };
         rig.stop_at_ms += 77_000;
@@ -670,5 +687,8 @@ mod tests {
             .collect();
         assert!(notes.contains(&"camera mode 4".into()), "{notes:?}");
         assert!(notes.contains(&"stopped by hand".into()));
+        let worn: Vec<_> = notes.iter().filter(|n| n.contains("the head")).collect();
+        let (on, off) = ("headset on the head", "headset off the head");
+        assert_eq!(worn, [off, on, off]);
     }
 }
