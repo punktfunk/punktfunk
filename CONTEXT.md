@@ -204,6 +204,9 @@ without a system call. A read returns one whole sample or none.
 after reports that arrive out of step. Poses of two generations are measured from different
 origins, so a frame drawn for one is never turned by a pose of the other. It stays off the wire.
 
+**Panel code**: the number, 0 to 1,023, that one colour of one pixel gets on the headset's panel.
+The Mac client writes its frames in panel codes, so macOS changes nothing on their way there.
+
 **Waiting room**: a dim, empty space with a floor and a horizon that the client draws in the
 headset, following the head, whenever no fresh frame is there to show. It also fills any part
 of an eye a frame does not cover.

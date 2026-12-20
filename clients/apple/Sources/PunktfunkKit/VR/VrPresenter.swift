@@ -21,6 +21,8 @@ import QuartzCore
 import os
 import simd
 
+private let presenterLog = ClientLog(category: "vr")
+
 public final class VrPresenter: @unchecked Sendable {
     /// The middle panel row lights this many refreshes after the link's target time: the panel
     /// lights 2040 of its 2200 line times a refresh, top to bottom (Monado's timing, which GAV
@@ -32,8 +34,8 @@ public final class VrPresenter: @unchecked Sendable {
     static let constraintNs = 3_000_000.0
 
     private let tracker: Psvr2Tracker
-    private let renderer: VrRenderer
-    private let layer = CAMetalLayer()
+    let renderer: VrRenderer
+    let layer = CAMetalLayer()
     private let tally: VrTally
     private var display: VrDisplay.Taken?
     private var window: NSWindow?
@@ -74,12 +76,22 @@ public final class VrPresenter: @unchecked Sendable {
         completed = { tally.gpu(ms: ($0.gpuEndTime - $0.gpuStartTime) * 1000) }
         layer.device = renderer.device
         layer.pixelFormat = VrRenderer.pixelFormat
-        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         layer.framebufferOnly = true
         layer.isOpaque = true
         layer.displaySyncEnabled = true
         layer.maximumDrawableCount = 2
+        layer.colorspace = renderer.panel.space
         watch.presenter = self
+    }
+
+    /// Frames are written in the codes of a display with this colour space, and the layer says so:
+    /// macOS then changes nothing. With a profile that does not fit, or none, frames stay sRGB
+    /// and macOS converts them.
+    func useColours(of display: CGColorSpace) {
+        let panel = VrPanel(display: display)
+        if panel == nil { presenterLog.warning("vr display profile does not fit: macOS converts its colours") }
+        renderer.panel = panel ?? .srgb
+        layer.colorspace = renderer.panel.space
     }
 
     /// Raises the stop flag; the window closes and the mode returns on the main queue.
@@ -112,6 +124,7 @@ public final class VrPresenter: @unchecked Sendable {
         self.onEnd = onEnd
         self.onRefresh = onRefresh
         CGDisplayRegisterReconfigurationCallback(DisplayWatch.callback, Unmanaged.passUnretained(watch).toOpaque())
+        useColours(of: CGDisplayCopyColorSpace(taken.id))
         let frame = VrDisplay.frame(of: taken.id)
         let window = ScreenWindows.coverWindow(frame)
         window.ignoresMouseEvents = true
