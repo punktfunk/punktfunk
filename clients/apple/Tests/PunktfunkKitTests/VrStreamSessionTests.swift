@@ -589,6 +589,101 @@ final class VrStreamSessionTests: XCTestCase {
                           try XCTUnwrap(events.firstIndex(of: "link.close")))
     }
 
+    // MARK: The panel's level
+
+    /// While nobody has measured the headset's own level, none is sent and HDR is not asked for.
+    func testWithoutAMeasuredLevelNothingIsSentAndNoHdrAskedFor() throws {
+        var hdr = VrLightTests.measured
+        hdr.sdrLevel = nil
+        let rig = VrRig([.success(FakeVrLink())], hdr: hdr)
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        XCTAssertEqual(rig.asked.last?.peakOverSdrWhite, 1)
+        XCTAssertNil(try XCTUnwrap(rig.presenter).setLight)
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertFalse(rig.events.all.contains { $0.hasPrefix("level") })
+    }
+
+    /// The headset's own level goes out before the presenter shows anything, when HDR gives way, and
+    /// after the last picture, before the headset closes.
+    func testTheHeadsetsOwnLevelIsSentAtTheStartAfterHdrAndAtTheEnd() throws {
+        let rig = VrRig([.success(FakeVrLink())], hdr: VrLightTests.measured)
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        XCTAssertEqual(Array(rig.events.all.prefix(4)), ["headset.open", "level 12", "presenter.start", "dial"])
+        XCTAssertEqual(rig.asked.last?.peakOverSdrWhite, 2.4)
+        let setLight = try XCTUnwrap(XCTUnwrap(rig.presenter).setLight)
+        let taken = OSAllocatedUnfairLock(initialState: [Bool]())
+        setLight(.hdr) { ok in taken.withLock { $0.append(ok) } }
+        setLight(.sdr) { ok in taken.withLock { $0.append(ok) } }
+        try rig.waitFor { taken.withLock { $0.count } == 2 }
+        XCTAssertEqual(taken.withLock { $0 }, [true, true])
+        // Still under way at the end: the headset's own level comes after it.
+        rig.headset.levelTakes = 0.1
+        setLight(.hdr) { _ in }
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("level") },
+                       ["level 12", "level 31", "level 12", "level 31", "level 12"])
+        XCTAssertEqual(rig.events.all.filter { !$0.hasPrefix("link") && !$0.hasPrefix("controllers") }.suffix(2),
+                       ["level 12", "headset.close"])
+        XCTAssertLessThan(try XCTUnwrap(rig.events.all.lastIndex(of: "presenter.stop")),
+                          try XCTUnwrap(rig.events.all.lastIndex(of: "level 12")))
+    }
+
+    /// A request that fails may have reached the panel all the same. The level of the light that stays
+    /// goes out before the switch hears of it, again until the headset takes it, and never after the end.
+    func testAfterAFailedLevelTheOneThatStaysIsSentUntilItIsTaken() throws {
+        let events = VrEvents(), headset = FakeVrHeadset(events: events)
+        let levels = VrLevels(VrLightTests.measured, headset: headset)
+        XCTAssertTrue(levels.begin())
+        func set(_ light: VrLight) -> (taken: Bool, sent: [String]) {
+            let heard = DispatchSemaphore(value: 0), answer = OSAllocatedUnfairLock(initialState: (false, [String]()))
+            levels.set(light) { ok in
+                answer.withLock { $0 = (ok, events.all) }
+                heard.signal()
+            }
+            XCTAssertEqual(heard.wait(timeout: .now() + 60), .success)
+            return answer.withLock { $0 }
+        }
+        headset.refusals = 1
+        var got = set(.hdr)
+        XCTAssertFalse(got.taken)
+        XCTAssertEqual(got.sent, ["level 12", "level 31", "level 12"])
+        XCTAssertTrue(set(.hdr).taken)
+        headset.refusals = 3
+        got = set(.sdr)
+        XCTAssertFalse(got.taken)
+        XCTAssertEqual(got.sent.suffix(3), ["level 31", "level 12", "level 31"])
+        let end = Date() + 60
+        while events.all.count < 8, Date() < end { Thread.sleep(forTimeInterval: 0.01) }
+        XCTAssertEqual(events.all.suffix(4), ["level 12", "level 31", "level 31", "level 31"], "until one is taken")
+        headset.refusals = 2
+        _ = set(.sdr)
+        levels.restore()
+        Thread.sleep(forTimeInterval: 0.4) // past the first repeat, 0.25 s
+        XCTAssertEqual(events.all.suffix(3), ["level 12", "level 31", "level 12"], "the headset's own level is the last")
+    }
+
+    /// No HDR is asked for where the headset takes no level or its display's profile does not fit. The
+    /// stream runs as without HDR.
+    func testAHeadsetThatCannotShowHdrIsNotOfferedAsOne() throws {
+        for (refuses, unfit) in [(true, false), (false, true)] {
+            let rig = VrRig([.success(FakeVrLink())], hdr: VrLightTests.measured)
+            rig.headset.refusals = refuses ? 1 : 0
+            rig.presenterDrawsPanelCodes = !unfit
+            rig.session.start()
+            try rig.waitFor { rig.states.last == .streaming }
+            XCTAssertEqual(rig.asked.last?.peakOverSdrWhite, 1)
+            XCTAssertEqual(try XCTUnwrap(rig.presenter).setLight == nil, refuses)
+            rig.session.stop()
+            try rig.waitForEnd()
+            XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("level") }.count, refuses ? 3 : 2)
+            rig.assertTeardown(quits: [true])
+        }
+    }
+
     // MARK: Release
 
     func testAStoppedSessionLeavesNothingBehind() throws {
@@ -634,6 +729,7 @@ final class VrRig: @unchecked Sendable {
     let redial: FakeVrRedial
     var session: VrStreamSession!
     var presenterFails = false
+    var presenterDrawsPanelCodes = true
     /// Holds each dial until signalled.
     var dialGate: DispatchSemaphore?
     private(set) weak var presenter: FakeVrPresenter?
@@ -645,7 +741,7 @@ final class VrRig: @unchecked Sendable {
 
     /// `releaseWaitS` is long here, so no test ends because it ran slowly.
     init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], refreshHz: Int = 90,
-         releaseWaitS: Double = 60) {
+         releaseWaitS: Double = 60, hdr: VrHdr = .psvr2) {
         headset = FakeVrHeadset(events: events)
         controllers = FakeVrControllers(events: events)
         redial = FakeVrRedial(waits: waits)
@@ -654,10 +750,11 @@ final class VrRig: @unchecked Sendable {
             refreshHz: refreshHz, headset: headset, controllers: controllers,
             makePresenter: { [unowned self] _ in
                 let made = FakeVrPresenter(events: events, fails: presenterFails)
+                made.drawsPanelCodes = presenterDrawsPanelCodes
                 presenter = made
                 return made
             },
-            dial: { [unowned self] ask in try self.dial(ask) }, redial: redial, releaseWaitS: releaseWaitS,
+            dial: { [unowned self] ask in try self.dial(ask) }, redial: redial, releaseWaitS: releaseWaitS, hdr: hdr,
             onState: { [unowned self] state in self.lock.withLock { self.heard.append(state) } })
     }
 
@@ -718,6 +815,10 @@ final class FakeVrHeadset: VrHeadsetPort, @unchecked Sendable {
     let events: VrEvents
     let optics = Psvr2Optics(distortion: Psvr2Distortion(params: .zero, version: 4), ipdMM: 63)
     var fails = false
+    /// The next so many levels fail.
+    var refusals = 0
+    /// How long the headset takes for a level, seconds.
+    var levelTakes = 0.0
     private(set) var onGone: (@Sendable () -> Void)?
 
     init(events: VrEvents) { self.events = events }
@@ -727,6 +828,15 @@ final class FakeVrHeadset: VrHeadsetPort, @unchecked Sendable {
         if fails { throw Psvr2Error.notFound }
         self.onGone = onGone
         return optics
+    }
+
+    func setBrightness(_ level: Int) throws {
+        Thread.sleep(forTimeInterval: levelTakes)
+        events.add("level \(level)")
+        guard refusals == 0 else {
+            refusals -= 1
+            throw Psvr2Error.io("refused")
+        }
     }
 
     func close() { events.add("headset.close") }
@@ -792,6 +902,8 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     let fails: Bool
     /// How long each submit takes.
     var submitDelay: TimeInterval = 0
+    var drawsPanelCodes = true
+    private(set) var setLight: VrPresenter.SetLight?
     private(set) var onRefresh: ((Psvr2Pose?, Int64) -> Void)?
     private(set) var onEnd: ((VrPresenterError) -> Void)?
     private let lock = NSLock()
@@ -803,10 +915,11 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     }
 
     @MainActor
-    func start(refreshHz: Int, onRefresh: ((Psvr2Pose?, Int64) -> Void)?,
+    func start(refreshHz: Int, setLight: VrPresenter.SetLight?, onRefresh: ((Psvr2Pose?, Int64) -> Void)?,
                onEnd: ((VrPresenterError) -> Void)?) throws {
         events.add("presenter.start")
         if fails || refreshHz <= 0 { throw VrPresenterError.noDisplay }
+        self.setLight = setLight
         self.onRefresh = onRefresh
         self.onEnd = onEnd
     }

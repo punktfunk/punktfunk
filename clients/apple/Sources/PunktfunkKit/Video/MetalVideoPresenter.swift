@@ -93,7 +93,7 @@ struct HdrTargetUniform {
 
 /// The shaders' `Panel`, as `VrPanel` fills it.
 struct PanelUniform {
-    var fromSrgb: simd_float3x3
+    var toPanel: simd_float3x3
     var white: Float
 }
 
@@ -379,13 +379,21 @@ fragment float4 pf_frag_planar_hdr_linear(VOut in [[stage_in]],
     return float4(pqToLinearP3(pq, target), 1.0);
 }
 
-// A VR headset's frame (`VrRenderer.convert`): an SDR picture in the codes of the headset's panel.
-// `fromSrgb` takes linear sRGB to the panel's linear colours. `white` is the code SDR white gets,
-// 1 being the panel's top code.
-struct Panel { float3x3 fromSrgb; float white; };
+// A VR headset's frame (`VrRenderer.convert`) in the codes of the headset's panel. `toPanel` takes
+// the picture's linear colours to the panel's. `white` is the code SDR white gets, 1 being the
+// panel's top code.
+struct Panel { float3x3 toPanel; float white; };
 
 static inline float3 srgbToPanel(float3 srgb, constant Panel& p) {
-    return p.white * srgbOetf(saturate(p.fromSrgb * srgbEotf(srgb)));
+    return p.white * srgbOetf(saturate(p.toPanel * srgbEotf(srgb)));
+}
+
+// A PQ picture whose SDR white is 80 nits. Up to white it gets the codes `srgbToPanel` gives. The
+// highlights above roll off onto the top code, spread as the panel answers: light is code^2.2.
+static inline float3 pqToPanel(float3 pq, constant Panel& p, constant HdrTarget& t) {
+    float3 lin = max(p.toPanel * float3(pqEotf(pq.r), pqEotf(pq.g), pqEotf(pq.b)), 0.0);
+    lin *= eetfScale(max(lin.r, max(lin.g, lin.b)), t.srcNits, t.dstNits) * (10000.0 / 80.0);
+    return p.white * select(pow(lin, 1.0 / 2.2), srgbOetf(lin), lin <= 1.0);
 }
 
 fragment float4 pf_frag_panel(VOut in [[stage_in]],
@@ -405,6 +413,27 @@ fragment float4 pf_frag_planar_panel(VOut in [[stage_in]],
                                      constant Panel& panel [[buffer(1)]]) {
     float3 srgb = samplePlanarRgb(lumaTex, cbTex, crTex, in.luv, in.uv, in.upscale, csc);
     return float4(srgbToPanel(srgb, panel), 1.0);
+}
+
+fragment float4 pf_frag_pq_panel(VOut in [[stage_in]],
+                                 texture2d<float> lumaTex [[texture(0)]],
+                                 texture2d<float> chromaTex [[texture(1)]],
+                                 constant CscUniform& csc [[buffer(0)]],
+                                 constant Panel& panel [[buffer(1)]],
+                                 constant HdrTarget& target [[buffer(2)]]) {
+    float3 pq = sampleRgb(lumaTex, chromaTex, in.luv, in.uv, in.upscale, csc);
+    return float4(pqToPanel(pq, panel, target), 1.0);
+}
+
+fragment float4 pf_frag_planar_pq_panel(VOut in [[stage_in]],
+                                        texture2d<float> lumaTex [[texture(0)]],
+                                        texture2d<float> cbTex [[texture(1)]],
+                                        texture2d<float> crTex [[texture(2)]],
+                                        constant CscUniform& csc [[buffer(0)]],
+                                        constant Panel& panel [[buffer(1)]],
+                                        constant HdrTarget& target [[buffer(2)]]) {
+    float3 pq = samplePlanarRgb(lumaTex, cbTex, crTex, in.luv, in.uv, in.upscale, csc);
+    return float4(pqToPanel(pq, panel, target), 1.0);
 }
 
 // Late latch: the pass is encoded at the vend and the pick names the frame through `Latch`,

@@ -484,8 +484,30 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(VrDial.codecs(setting: "h264", pyroWave: true).preferred, 0)
     }
 
-    private func dialOffer(_ settings: EffectiveSettings, pyroWave: Bool = true, hw444: Bool = false) -> ConnectOffer {
-        VrDial.offer(settings, mode: (4000, 2040, 90), pyroWave: pyroWave, hw444: hw444)
+    private func dialOffer(_ settings: EffectiveSettings, hdr: Bool = false, pyroWave: Bool = true,
+                           hw444: Bool = false, hw444TenBit: Bool = false) -> ConnectOffer {
+        VrDial.offer(
+            settings, headset: VrPresenterTests.optics.headset(refreshMilliHz: [90_000], peakOverSdrWhite: hdr ? 2.4 : 1),
+            mode: (4000, 2040, 90), pyroWave: pyroWave, hw444: hw444, hw444TenBit: hw444TenBit)
+    }
+
+    /// HDR is asked for only with a headset that shows it and the player's setting on. The 10-bit SDR
+    /// setting asks for nothing in VR.
+    func testTheDialAsksForHdrWhereTheHeadsetShowsItAndThePlayerWantsIt() {
+        let hdr = PunktfunkConnection.videoCap10Bit | PunktfunkConnection.videoCapHDR
+        for tenBitSdr in [false, true] {
+            for (wanted, shows, caps) in [(true, true, hdr), (false, true, 0), (true, false, 0), (false, false, 0)] {
+                var s = EffectiveSettings()
+                (s.hdrEnabled, s.tenBitSdr) = (wanted, tenBitSdr)
+                XCTAssertEqual(dialOffer(s, hdr: shows).videoCaps, caps, "\(wanted) \(shows) \(tenBitSdr)")
+            }
+        }
+        // The stream can be 8-bit SDR or HDR, so 4:4:4 takes a decoder for both depths.
+        var s = EffectiveSettings()
+        s.enable444 = true
+        XCTAssertEqual(dialOffer(s, hdr: true, hw444: true).videoCaps, hdr)
+        XCTAssertEqual(dialOffer(s, hdr: true, hw444: true, hw444TenBit: true).videoCaps, hdr | PunktfunkConnection.videoCap444)
+        XCTAssertEqual(dialOffer(s, hw444: true).videoCaps, PunktfunkConnection.videoCap444)
     }
 
     /// A card's preset decides the codec and the rate of its VR stream, whatever the globals say;
@@ -538,16 +560,6 @@ final class VrStreamDriverTests: XCTestCase {
         let h264 = dialOffer(s)
         XCTAssertEqual(h264.videoCodecs, PunktfunkConnection.codecHEVC | PunktfunkConnection.codecPyroWave)
         XCTAssertEqual(h264.preferredCodec, 0)
-    }
-
-    /// A VR stream is 8-bit SDR: no depth or HDR bit goes out, whatever the player set, and an
-    /// 8-bit decoder is enough for 4:4:4.
-    func testTheDialNeverAsksForHdrOrTenBits() {
-        var s = EffectiveSettings()
-        (s.hdrEnabled, s.tenBitSdr) = (true, true)
-        XCTAssertEqual(dialOffer(s).videoCaps, 0)
-        s.enable444 = true
-        XCTAssertEqual(dialOffer(s, hw444: true).videoCaps, PunktfunkConnection.videoCap444)
     }
 }
 

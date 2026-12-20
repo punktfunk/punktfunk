@@ -186,7 +186,7 @@ final class VrReprojectionTests: XCTestCase {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice(), "no Metal device")
         let one = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
         let texture = try XCTUnwrap(device.makeTexture(descriptor: one))
-        let frame = VrPresenter.Frame(texture: texture, renderOrientation: yaw(10), generation: 4, arrival: 100)
+        let frame = VrPresenter.Frame(texture: texture, light: .sdr, renderOrientation: yaw(10), generation: 4, arrival: 100)
         let head = pitch(5)
         let turned = VrPresenter.frameDraw(frame, seenAt: 100.01, head: head, generation: 4)
         XCTAssertEqual(turned.use, .turned(1))

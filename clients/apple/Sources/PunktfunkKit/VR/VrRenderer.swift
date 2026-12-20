@@ -48,12 +48,11 @@ final class VrRenderer {
 
     let device: MTLDevice
     let queue: MTLCommandQueue
-    /// The panel the codes are for. Set it before the first frame and the first refresh: the
-    /// thread that converts and the thread that draws both read it.
+    /// The panel the codes are for. Set it before the first frame.
     var panel = VrPanel.srgb
     private let pipeline: MTLRenderPipelineState
-    /// `convert`'s passes: a frame in two planes, and one in three.
-    private let biplanar, planar: MTLRenderPipelineState
+    /// `convert`'s passes: a frame in two planes, and one in three, in SDR and in PQ.
+    private let biplanar, planar, pqBiplanar, pqPlanar: MTLRenderPipelineState
     private let cache: CVMetalTextureCache
     private let eyes: [Eye]
     /// Bound in place of a frame, so the shader always has a texture.
@@ -93,7 +92,9 @@ final class VrRenderer {
         }
         guard let pipeline = state(library, "vr_lens_vs", "vr_lens_fs"),
               let biplanar = state(video.library, "pf_vtx", "pf_frag_panel"),
-              let planar = state(video.library, "pf_vtx", "pf_frag_planar_panel")
+              let planar = state(video.library, "pf_vtx", "pf_frag_planar_panel"),
+              let pqBiplanar = state(video.library, "pf_vtx", "pf_frag_pq_panel"),
+              let pqPlanar = state(video.library, "pf_vtx", "pf_frag_planar_pq_panel")
         else { return nil }
         var eyes: [Eye] = []
         for eye in Psvr2Lens.Eye.allCases {
@@ -110,6 +111,8 @@ final class VrRenderer {
         self.pipeline = pipeline
         self.biplanar = biplanar
         self.planar = planar
+        self.pqBiplanar = pqBiplanar
+        self.pqPlanar = pqPlanar
         self.cache = cache
         self.noFrame = noFrame
         self.eyes = eyes
@@ -119,10 +122,11 @@ final class VrRenderer {
     }
 
     /// Encodes both eyes into `target`, a `pixelFormat` texture the panel's size. `room` is the
-    /// floor point the waiting room is centred on. The frame holds both eyes side by side, left
-    /// first, each drawn with that eye's projection. Allocates nothing of its own.
+    /// floor point the waiting room is centred on, `white` the code of SDR white the frame was
+    /// converted with. The frame holds both eyes side by side, left first, each drawn with that
+    /// eye's projection. Allocates nothing of its own.
     func encode(_ cb: MTLCommandBuffer, into target: MTLTexture, view: VrView, room: SIMD3<Float>,
-                frame: VrFrameDraw? = nil) {
+                white: Float = 1, frame: VrFrameDraw? = nil) {
         pass.colorAttachments[0].texture = target
         guard let encoder = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
         encoder.setRenderPipelineState(pipeline)
@@ -134,7 +138,7 @@ final class VrRenderer {
             var u = VrEyeUniform(
                 head: head, toFrame: frame?.toFrame ?? matrix_identity_float3x3, tangents: eye.tangents,
                 origin: SIMD4(view.position + view.orientation.act(eye.offset), frame?.weight ?? 0),
-                frame: SIMD4(side / 2, 0.5, 0.5 / Float(texture.width), 0), room: SIMD4(room, panel.white))
+                frame: SIMD4(side / 2, 0.5, 0.5 / Float(texture.width), 0), room: SIMD4(room, white))
             encoder.setVertexBuffer(eye.vertices, offset: 0, index: 0)
             encoder.setVertexBytes(&side, length: MemoryLayout<Float>.size, index: 1)
             encoder.setFragmentBytes(&u, length: MemoryLayout<VrEyeUniform>.stride, index: 0)
@@ -145,10 +149,18 @@ final class VrRenderer {
         encoder.endEncoding()
     }
 
+    /// Encodes a black `target`.
+    func encodeBlack(_ cb: MTLCommandBuffer, into target: MTLTexture) {
+        pass.colorAttachments[0].texture = target
+        cb.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
+    }
+
     /// Turns a decoded frame into panel codes once, with the video presenter's own sampling, so
-    /// each refresh samples one texture. Call from one thread at a time. The conversion runs on
-    /// the GPU before any refresh encoded after this returns.
-    func convert(_ image: ReadyImage) -> MTLTexture? {
+    /// each refresh samples one texture. SDR white gets the code `white`; a PQ frame's highlights
+    /// lie above it and roll off onto the top code. Call from one thread at a time. The conversion
+    /// runs on the GPU before any refresh encoded after this returns.
+    func convert(_ image: ReadyImage, white: Float = 1) -> MTLTexture? {
+        let pq = image.isHDR
         var csc: CscUniform
         var planes: [MTLTexture]
         var keep: Any
@@ -165,13 +177,13 @@ final class VrRenderer {
             csc = CscRows.rows(CscRows.signal(of: buffer), depth: tenBit ? 10 : 8, msbPacked: tenBit)
             planes = [yt, ct]
             keep = [y, c, buffer]
-            pipeline = biplanar
+            pipeline = pq ? pqBiplanar : biplanar
             CVMetalTextureCacheFlush(cache, 0)
         case .planar(let p):
             csc = p.csc
             planes = [p.y, p.cb, p.cr]
             keep = p
-            pipeline = planar
+            pipeline = pq ? pqPlanar : planar
         }
         let w = planes[0].width, h = planes[0].height
         if frames.first?.width != w || frames.first?.height != h {
@@ -190,12 +202,14 @@ final class VrRenderer {
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = cb.makeRenderCommandEncoder(descriptor: pass) else { return nil }
         var rects = UvRects(frame: SIMD4(0, 0, 1, 1), luma: SIMD4(0, 0, 1, 1), mode: .zero)
-        var codes = PanelUniform(fromSrgb: panel.fromSrgb, white: panel.white)
+        var codes = PanelUniform(toPanel: pq ? panel.fromBt2020 : panel.fromSrgb, white: white)
+        var rollOff = VrPanel.rollOff(white: white)
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&rects, length: MemoryLayout<UvRects>.stride, index: 0)
         for (i, t) in planes.enumerated() { encoder.setFragmentTexture(t, index: i) }
         encoder.setFragmentBytes(&csc, length: MemoryLayout<CscUniform>.stride, index: 0)
         encoder.setFragmentBytes(&codes, length: MemoryLayout<PanelUniform>.stride, index: 1)
+        encoder.setFragmentBytes(&rollOff, length: MemoryLayout<HdrTargetUniform>.stride, index: 2)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         cb.addCompletedHandler { _ in withExtendedLifetime(keep) {} }
