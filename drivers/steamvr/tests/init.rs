@@ -14,11 +14,12 @@ type Object<T> = *const *const T;
 /// The first virtual functions of `IServerTrackedDeviceProvider`.
 #[repr(C)]
 struct Provider {
-    init: unsafe extern "C" fn(Object<Provider>, Object<[Method; 2]>) -> i32,
+    init: unsafe extern "C" fn(Object<Provider>, Object<GetInterface>) -> i32,
     cleanup: unsafe extern "C" fn(Object<Provider>),
 }
 
-type Method = unsafe extern "C" fn(*const c_void, *const c_char) -> *const c_void;
+type Log = unsafe extern "C" fn(*const c_void, *const c_char);
+type GetInterface = unsafe extern "C" fn(*const c_void, *const c_char, *mut c_int) -> *const c_void;
 
 unsafe extern "C" {
     fn HmdDriverFactory(name: *const c_char, code: *mut c_int) -> Object<Provider>;
@@ -30,17 +31,16 @@ const CHILD: &str = "PF_VR_INIT_TEST";
 static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// `IVRDriverLog::Log`, the first function of the one interface the fake vrserver has.
-unsafe extern "C" fn log(_: *const c_void, line: *const c_char) -> *const c_void {
+unsafe extern "C" fn log(_: *const c_void, line: *const c_char) {
     // SAFETY: the shim passes a NUL-terminated string.
     let line = unsafe { CStr::from_ptr(line) }.to_string_lossy();
     let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
     lines.push(line.into_owned());
-    std::ptr::null()
 }
 
 /// `IVRDriverContext::GetGenericInterface`: the log, whatever `name` asks for.
-unsafe extern "C" fn interface(_: *const c_void, _: *const c_char) -> *const c_void {
-    static LOG: &[Method; 1] = &[log];
+unsafe extern "C" fn interface(_: *const c_void, _: *const c_char, _: *mut c_int) -> *const c_void {
+    static LOG: &Log = &(log as Log);
     (&raw const LOG).cast()
 }
 
@@ -70,8 +70,9 @@ fn the_driver_starts_only_beside_a_host() {
     let name = c"IServerTrackedDeviceProvider_004".as_ptr();
     // SAFETY: `name` is a string and a null code is allowed.
     let provider = unsafe { HmdDriverFactory(name, std::ptr::null_mut()) };
-    let table: &[Method; 2] = &[interface, interface];
-    // SAFETY: the provider and the context outlive every call, and their tables are whole.
+    let table = &(interface as GetInterface);
+    // SAFETY: the provider and the context outlive every call, and the shim calls the context's
+    // first function alone.
     let init = || unsafe { ((**provider).init)(provider, &raw const table as _) };
     // SAFETY: as above.
     let cleanup = || unsafe { ((**provider).cleanup)(provider) };
@@ -88,9 +89,10 @@ fn the_driver_starts_only_beside_a_host() {
     }
 
     let _server = VrServer::bind(&path).unwrap();
-    // Without a GPU it fails at the Vulkan device, which is past the host.
+    // Past the host, the first line is about the Vulkan device, found or not.
     let code = init();
     let lines = std::mem::take(&mut *LINES.lock().unwrap());
-    assert!([0, 200].contains(&code), "{code}: {lines:?}");
+    let device = |l: &String| l.starts_with("renders on ") || l.starts_with("vulkan device: ");
+    assert!(lines.first().is_some_and(device), "{code}: {lines:?}");
     cleanup();
 }

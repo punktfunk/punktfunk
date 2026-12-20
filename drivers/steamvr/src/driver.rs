@@ -234,8 +234,8 @@ pub fn init(path: Option<PathBuf>) -> i32 {
         ffi::log("vr link: HOME is not set");
         return INIT_FAILED;
     };
-    if let Err(e) = link::probe(&path) {
-        ffi::log(&format!("stays out of SteamVR, no host listens: {e}"));
+    if link::nobody_listens(&path) {
+        ffi::log("stays out of SteamVR: no host listens");
         return INIT_HMD_NOT_FOUND;
     }
     let gpu = match Gpu::new() {
