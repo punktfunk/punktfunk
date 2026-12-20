@@ -49,7 +49,7 @@ monitors.
 
 ## Install the host
 
-One command on Linux (preview) — it detects your distro, adds the repo, installs the host and
+One command on Linux — it detects your distro, adds the repo, installs the host and
 console, opens the firewall, and tells you how to pair:
 
 ```sh
