@@ -4,6 +4,7 @@
 //! Its [`Shape`] is one inset on every side, and the card's corner nests the block corner at
 //! that inset. The title stands at the card's top left, after a player's tag when the sheet
 //! asks one player, and the hints stand bare at its foot left, both on the inset words keep.
+//! A title is never cut: the card widens to it, up to the screen's margin, then it wraps.
 //!
 //! The card's plate is opaque, so a sheet hides what it covers. Over a screen ([`Look::Modal`])
 //! it scrims the whole canvas and centres the card with the card edge. Over video
@@ -24,6 +25,8 @@ use crate::theme::{
 use crate::widgets::{tag, Tag, TAG_ON_CARD};
 use skia_safe::{Canvas, Color4f, RRect, Rect};
 use std::cell::Cell;
+#[cfg(test)]
+use std::cell::RefCell;
 
 /// The content's inset in [`Shape::Rows`], dp. More than a focus plate's outset, so the plate
 /// of a row lies inside the card.
@@ -31,6 +34,8 @@ const ROWS_INSET: f64 = 8.0;
 /// The least inset of the title and the hints from the card's edge, dp: words stand further in
 /// than rows do.
 const WORDS_INSET: f64 = 16.0;
+/// A wrapped title's line step, in the title's size.
+const TITLE_LEADING: f64 = 1.25;
 /// Air between the title and the content, and between the content and the hints, dp.
 const AIR: f64 = space::CONTROL_GAP;
 /// The most of the area's width a card takes.
@@ -125,13 +130,13 @@ fn ink(ui: &Frame) -> Option<Frame> {
 /// The card's height above the content and below it, px: the title and the hints on the words'
 /// inset, each with the air between it and the content. An open end holds a focus plate's
 /// outset and the rows' inset past it, so a plate there keeps the air it keeps at the sides.
-/// `hints_h` is the row of hints' height, px.
-fn ends(s: &Sheet, hints_h: f64, k: f64) -> (f64, f64) {
+/// `title` is the title's lines and `hints_h` the hints' rows' height, px.
+fn ends(s: &Sheet, title: usize, hints_h: f64, k: f64) -> (f64, f64) {
     let words = s.shape.words();
     let open = s.shape.inset().max(ROWS_INSET + f64::from(PLATE_OUTSET));
-    let top = match s.title {
-        Some(_) => words + Type::NAME.size + AIR,
-        None => open,
+    let top = match title {
+        0 => open,
+        n => words + Type::NAME.size * (1.0 + (n - 1) as f64 * TITLE_LEADING) + AIR,
     };
     let foot = match hints_h > 0.0 {
         true => (AIR + words) * k + hints_h,
@@ -140,9 +145,24 @@ fn ends(s: &Sheet, hints_h: f64, k: f64) -> (f64, f64) {
     (top * k, foot)
 }
 
-/// The card's width in `area`, px.
-fn card_w(area: Rect, s: &Sheet, k: f64) -> f64 {
-    (s.width * k).min(f64::from(area.width() * WIDTH_SHARE))
+/// The card's width in `area`, px, and its title's lines. The card widens to a title wider
+/// than its width, up to the screen's margin on both sides; past that the title wraps.
+fn card_w(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, Vec<String>) {
+    let w = (s.width * k).min(f64::from(area.width() * WIDTH_SHARE));
+    let Some(text) = s.title else {
+        return (w, Vec::new());
+    };
+    let name = fonts.at(Type::NAME, k);
+    let beside = 2.0 * s.shape.words() * k + s.tag.map_or(0.0, |_| tag_step(k));
+    let most = f64::from(area.width()) - 2.0 * ui.edge(k);
+    let w = w.max((name.measure(text) as f64 + beside).min(most));
+    let lines = crate::screens::licenses::wrap(text, (w - beside) as f32, |t| name.measure(t));
+    (w, lines)
+}
+
+/// The room a title's tag takes before the title, px.
+fn tag_step(k: f64) -> f64 {
+    (TAG_ON_CARD + space::MARK_GAP) * k
 }
 
 /// The hints in rows no wider than the words' width on a card `w` px wide: a row breaks before
@@ -174,9 +194,9 @@ fn hints_h(fonts: &Fonts, ui: &Frame, rows: &[&[Hint]], k: f64) -> f64 {
 /// The most room `s` gives its content in `area`, px: its card's width less its insets, and the
 /// card's tallest less its title, its hints and its insets. A content that takes more is cut.
 pub fn room(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, f64) {
-    let w = card_w(area, s, k);
+    let (w, title) = card_w(fonts, ui, area, s, k);
     let rows = hint_rows(fonts, ui, s, w, k);
-    let (top, foot) = ends(s, hints_h(fonts, ui, &rows, k), k);
+    let (top, foot) = ends(s, title.len(), hints_h(fonts, ui, &rows, k), k);
     let tall = f64::from(area.height() * share(s.look));
     (w - 2.0 * s.shape.inset() * k, (tall - top - foot).max(0.0))
 }
@@ -184,8 +204,9 @@ pub fn room(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, f
 /// The card's height in `area`, px: its title, content and hints, at most the look's share of
 /// the area.
 pub fn height(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> f32 {
-    let rows = hint_rows(fonts, ui, s, card_w(area, s, k), k);
-    let (top, foot) = ends(s, hints_h(fonts, ui, &rows, k), k);
+    let (w, title) = card_w(fonts, ui, area, s, k);
+    let rows = hint_rows(fonts, ui, s, w, k);
+    let (top, foot) = ends(s, title.len(), hints_h(fonts, ui, &rows, k), k);
     ((top + s.height * k + foot) as f32).min(area.height() * share(s.look))
 }
 
@@ -195,6 +216,12 @@ fn share(look: Look) -> f32 {
         Look::Modal => MODAL_SHARE,
         Look::Video { .. } => VIDEO_SHARE,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The last drawn title's lines and their boxes, px.
+    pub(crate) static TITLE: RefCell<Vec<(String, Rect)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Draws `s` in `area` and its content through `body`, which takes the frame to paint with
@@ -212,9 +239,9 @@ pub fn draw(
     let light = ink(ui);
     let ui = light.as_ref().unwrap_or(ui);
     let kf = k as f32;
-    let w = card_w(area, s, k);
+    let (w, title) = card_w(fonts, ui, area, s, k);
     let rows = hint_rows(fonts, ui, s, w, k);
-    let (top, foot) = ends(s, hints_h(fonts, ui, &rows, k), k);
+    let (top, foot) = ends(s, title.len(), hints_h(fonts, ui, &rows, k), k);
     let w = w as f32;
     let h = height(fonts, ui, area, s, k);
     let corner = s.shape.corner() as f32;
@@ -264,7 +291,9 @@ pub fn draw(
     canvas.restore();
     let words = s.shape.words() * k;
     let x = f64::from(card.left) + words;
-    if let Some(text) = s.title {
+    #[cfg(test)]
+    TITLE.with_borrow_mut(Vec::clear);
+    if !title.is_empty() {
         let name = fonts.at(Type::NAME, k);
         let mid = f64::from(card.top) + words + name.size() / 2.0;
         let (mut x, mut max_w) = (x, f64::from(w) - 2.0 * words);
@@ -277,11 +306,19 @@ pub fn draw(
                 side as f32,
             );
             tag(canvas, ui, fonts, t, at);
-            let step = side + space::MARK_GAP * k;
-            (x, max_w) = (x + step, max_w - step);
+            (x, max_w) = (x + tag_step(k), max_w - tag_step(k));
         }
-        let base = mid + name.size() * HALF_CAP;
-        name.draw_clipped(canvas, text, x, base, ui.ink(Tone::FULL), max_w);
+        for (i, line) in title.iter().enumerate() {
+            let base = mid + name.size() * (HALF_CAP + i as f64 * TITLE_LEADING);
+            name.draw_clipped(canvas, line, x, base, ui.ink(Tone::FULL), max_w);
+            #[cfg(test)]
+            TITLE.with_borrow_mut(|drawn| {
+                let top = base - name.size() * (0.5 + HALF_CAP);
+                let at =
+                    Rect::from_xywh(x as f32, top as f32, name.measure(line), name.size() as f32);
+                drawn.push((line.clone(), at));
+            });
+        }
     }
     let mut foot = f64::from(card.bottom) - words;
     let mut hints = Vec::with_capacity(s.hints.len());
@@ -416,5 +453,40 @@ mod tests {
             );
         }
         assert!(rects[0].1.top != rects[1].1.top, "two rows");
+    }
+
+    /// A title wider than the screen's margins wraps: every line lies in the card, the lines
+    /// read the whole title, and the content starts under the last line.
+    #[test]
+    fn a_title_too_wide_for_the_screen_wraps() {
+        let fonts = crate::theme::test_fonts(&[]);
+        let ui = Frame::default();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 500)).unwrap();
+        let area = Rect::from_wh(400.0, 500.0);
+        let title = "A title far wider than any card this narrow screen could give it";
+        let s = Sheet {
+            title: Some(title),
+            tag: Some(Tag::player(3)),
+            hints: &[],
+            width: 200.0,
+            height: 80.0,
+            look: Look::Modal,
+            shape: Shape::Card,
+        };
+        let mut content = Rect::new_empty();
+        let (card, _) = draw(surface.canvas(), &ui, &fonts, area, &s, 1.0, |_, c| {
+            content = c;
+        });
+        let drawn = TITLE.with_borrow(Clone::clone);
+        assert!(drawn.len() > 1, "{drawn:?}");
+        let lines: Vec<&str> = drawn.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(lines.join(" "), title);
+        for (line, r) in &drawn {
+            assert!(
+                r.left >= card.left && r.right <= card.right,
+                "{line:?} {r:?} {card:?}"
+            );
+            assert!(r.bottom <= content.top, "{line:?} {r:?} over {content:?}");
+        }
     }
 }
