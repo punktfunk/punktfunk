@@ -132,4 +132,33 @@ switch_case pac-down 'ID=arch\n' etc/pacman.conf '[punktfunk-canary]\nServer = x
 switch_case sys-down 'ID=bazzite\nID_LIKE="fedora"\nVERSION_ID=43\n' etc/punktfunk-sysext.conf 'CHANNEL=canary\n' \
     'punktfunk-sysext.sh install --channel stable' --channel stable
 
+# ------------------------------------------------------------------- the download stub
+# scripts/install.sh against a registry on disk. It must refuse a program whose checksum is
+# wrong, pass the program's exit code on, and leave no temporary folder. Linux only, as the
+# stub is.
+if [ "$(uname -s)" = Linux ]; then
+    reg=$sw/registry/latest
+    prog=$reg/punktfunk-setup_$(uname -m | sed 's/^amd64$/x86_64/; s/^arm64$/aarch64/')
+    mkdir -p "$reg" "$sw/tmp"
+    printf '#!/bin/sh\necho "ran $*"\nexit 7\n' > "$prog"
+    stub() {
+        TMPDIR=$sw/tmp PUNKTFUNK_SETUP_BIN='' PUNKTFUNK_SETUP_REGISTRY=file://$sw/registry \
+            sh scripts/install.sh "$@" 2>&1
+    }
+    echo 0000 > "$prog.sha256"
+    out=$(stub --flag); code=$?
+    case "$code:$out" in
+        *ran*) echo "::error::install.sh ran a program whose checksum was wrong"; fail=1 ;;
+        1:*'checksum mismatch'*) ;;
+        *) echo "::error::install.sh on a wrong checksum exited $code: $out"; fail=1 ;;
+    esac
+    sha256sum "$prog" | cut -d' ' -f1 > "$prog.sha256"
+    out=$(stub --flag 'two words'); code=$?
+    case "$code:$out" in
+        7:*'ran --flag two words') ;;
+        *) echo "::error::install.sh did not pass its arguments and the exit code on ($code): $out"; fail=1 ;;
+    esac
+    [ -z "$(ls -A "$sw/tmp")" ] || { echo "::error::install.sh left a temporary folder behind"; fail=1; }
+fi
+
 exit $fail
