@@ -1,5 +1,5 @@
 // The two PS VR2 Sense controllers of a VR stream: which HID device is which hand, its reports
-// into the core's `punktfunk_psvr2_controllers_*`, and the core's vibration reports back out.
+// into the core's `punktfunk_psvr2_controllers_*`, and the core's output reports back out.
 // `SenseHid.swift` is the devices themselves; `SenseControllersTests` replaces them with fakes.
 
 #if os(macOS)
@@ -11,18 +11,19 @@ import PunktfunkCore
 /// write under way on one that just died has no time limit.
 protocol VrControllersPort: AnyObject, Sendable {
     /// Takes the controllers: those connected now, and each one that connects until `close`. A
-    /// second open changes nothing.
-    func open()
-    /// Stops their motors and gives them back to macOS and to other apps, after any read or write
-    /// under way. Safe when not open.
+    /// second open changes nothing. `onPress` runs at each report that changes a button or a
+    /// touch, on the thread that read it: it must not wait.
+    func open(onPress: @escaping @Sendable () -> Void)
+    /// Stops their motors, frees their triggers and gives them back to macOS and to other apps,
+    /// after any read or write under way. Safe when not open.
     func close()
-    /// Both at `ns` on `CLOCK_UPTIME_RAW`; nil for one that is off or silent.
-    func at(_ ns: Int64) -> (left: VrController?, right: VrController?)
-    /// Plays a pulse from now.
-    func play(_ pulse: VrHapticPulse)
+    /// Adds both to `state` as they are at `ns` on `CLOCK_UPTIME_RAW`, with the poses of their
+    /// hands. One that is off or silent is left out. `toHostNs` turns a time on that clock into
+    /// host time.
+    func add(to state: inout PunktfunkVrState, at ns: Int64, toHostNs: Int64)
+    /// Plays what the host wants from now, also on a controller that connects later.
+    func play(_ output: PunktfunkVrOutput)
 }
-
-typealias SenseHand = VrHapticPulse.Hand
 
 /// One Sense controller on this Mac's HID system. `open` comes from the bus's queue, every later
 /// call from a queue this device has to itself.
@@ -70,10 +71,10 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         /// Fires on `queue` when the next output report is due.
         let timer: DispatchSourceTimer
         /// Holding this lock keeps a report under way out of the next device's state.
-        let reports: OSAllocatedUnfairLock<Reports>
+        let reports = OSAllocatedUnfairLock(initialState: Reports())
 
-        init(_ device: SenseDevice, _ reports: OSAllocatedUnfairLock<Reports>) {
-            (self.device, self.reports) = (device, reports)
+        init(_ device: SenseDevice) {
+            self.device = device
             timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
         }
     }
@@ -91,6 +92,7 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     private let openWaitsS: [Double]
     private let queue = DispatchQueue(label: "io.unom.punktfunk.vr-sense", qos: .userInteractive)
     private var bus: SenseBus?
+    private var onPress: @Sendable () -> Void = {}
     private var held: [SenseHand: Held] = [:]
     /// Connected and not open: the hand has another one, or macOS refused.
     private var spare: [SenseDevice] = []
@@ -111,9 +113,10 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         punktfunk_psvr2_controllers_free(core)
     }
 
-    func open() {
+    func open(onPress: @escaping @Sendable () -> Void) {
         queue.async { [self] in
             guard self.bus == nil else { return }
+            self.onPress = onPress
             // The log names each controller found after this line.
             senseLog.info("sense controllers wanted")
             let bus = makeBus()
@@ -126,6 +129,8 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
 
     func close() {
         queue.async { [self] in
+            // Also for a hand without a controller: an effect waits there for the next one.
+            for hand in SenseHand.allCases { tell(.silence(hand), at: Self.now()) }
             for held in Array(held.values) { release(held, connected: true) }
             spare = []
             attempt += 1
@@ -134,23 +139,24 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         }
     }
 
-    func at(_ ns: Int64) -> (left: VrController?, right: VrController?) {
-        var l = PunktfunkVrController(), r = PunktfunkVrController(), present: UInt8 = 0
-        guard punktfunk_psvr2_controllers_at(core, ns, &l, &r, &present) == PUNKTFUNK_STATUS_OK.rawValue
-        else { return (nil, nil) }
-        let has = { (bit: Int32) in Int32(present) & bit != 0 }
-        return (has(PUNKTFUNK_VR_POSE_LEFT) ? VrController(l) : nil,
-                has(PUNKTFUNK_VR_POSE_RIGHT) ? VrController(r) : nil)
+    func add(to state: inout PunktfunkVrState, at ns: Int64, toHostNs: Int64) {
+        _ = punktfunk_psvr2_controllers_at(core, ns, toHostNs, &state)
     }
 
-    func play(_ pulse: VrHapticPulse) {
+    func play(_ output: PunktfunkVrOutput) {
         let now = Self.now()
         queue.async { [weak self] in
-            guard let self, let held = self.held[pulse.hand] else { return }
-            _ = punktfunk_psvr2_controllers_play(
-                core, pulse.hand.rawValue, pulse.frequencyHz, pulse.amplitude, pulse.durationS, now)
+            guard let self, bus != nil else { return }
+            tell(output, at: now)
+            guard let hand = SenseHand(rawValue: output.hand), let held = held[hand] else { return }
             held.queue.async { [weak self] in self?.sendDue(held) }
         }
+    }
+
+    /// Tells the core what a hand plays from `ns` on. The next report to its controller says so.
+    private func tell(_ output: PunktfunkVrOutput, at ns: Int64) {
+        var output = output
+        _ = punktfunk_psvr2_controllers_output(core, &output, ns)
     }
 
     private static func now() -> Int64 { Int64(Psvr2Device.now()) }
@@ -191,29 +197,36 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
 
     /// False when macOS refuses it.
     private func take(_ device: SenseDevice) -> Bool {
-        let core = core, hand = device.hand.rawValue
-        let reports = OSAllocatedUnfairLock(initialState: Reports())
-        let opened = device.open { bytes, ns in
-            reports.withLockUnchecked { r in
-                guard r.live else { return }
-                let rc = punktfunk_psvr2_controllers_feed(
-                    core, hand, bytes.bindMemory(to: UInt8.self).baseAddress, UInt(bytes.count), ns)
-                if rc == PUNKTFUNK_STATUS_OK.rawValue { r.taken += 1 } else { r.refused += 1 }
-            }
-        }
-        guard opened else { return false }
-        let held = Held(device, reports)
+        let core = core, hand = device.hand.rawValue, onPress = onPress
+        let held = Held(device)
         held.timer.setEventHandler { [weak self, weak held] in
             if let held { self?.sendDue(held) }
         }
         held.timer.activate()
+        let opened = device.open { [weak self, weak held] bytes, ns in
+            guard let held else { return }
+            var changed: UInt8 = 0
+            let first = held.reports.withLockUnchecked { r -> Bool in
+                guard r.live else { return false }
+                let rc = punktfunk_psvr2_controllers_feed(
+                    core, hand, bytes.bindMemory(to: UInt8.self).baseAddress, UInt(bytes.count), ns,
+                    &changed)
+                let took = rc == PUNKTFUNK_STATUS_OK.rawValue
+                if took { r.taken += 1 } else { r.refused += 1 }
+                return took && r.taken == 1
+            }
+            if changed != 0 { onPress() }
+            // It says which form of report the controller takes, so what its hand plays goes out.
+            if first { held.queue.async { self?.sendDue(held) } }
+        }
+        guard opened else { return false }
         self.held[device.hand] = held
         held.queue.async { [weak self] in self?.calibrate(held, waits: Self.calibrationWaitsS[...]) }
         return true
     }
 
     /// Takes a controller out of its hand, and gives it back to macOS once a read or write under
-    /// way on it returns. One still connected has its motor stopped first.
+    /// way on it returns. One still connected gets a last report of what its hand plays.
     private func release(_ old: Held, connected: Bool) {
         let device = old.device, hand = device.hand
         let counts = old.reports.withLock { r -> Reports in
@@ -223,14 +236,10 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         old.timer.cancel()
         held[hand] = nil
         // From here only this queue makes reports for the hand.
-        var stop: [UInt8]?
-        if connected {
-            _ = punktfunk_psvr2_controllers_play(core, hand.rawValue, 0, 0, 0, Self.now())
-            stop = nextOutput(hand).report
-        }
+        let last = connected ? nextOutput(hand).report : nil
         _ = punktfunk_psvr2_controllers_detach(core, hand.rawValue)
         old.queue.async {
-            if let stop { device.send(stop) }
+            if let last { device.send(last) }
             device.close()
             senseLog.info(
                 "sense controller released hand=\(hand) reports=\(counts.taken) refused=\(counts.refused)")
@@ -282,10 +291,12 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     }
 
     private func nextOutput(_ hand: SenseHand) -> (report: [UInt8]?, due: Int64) {
-        var report = [UInt8](repeating: 0, count: Int(PUNKTFUNK_PSVR2_OUTPUT_REPORT_SIZE))
-        var due = Int64.max
-        let rc = punktfunk_psvr2_controllers_next_output(core, hand.rawValue, Self.now(), &report, &due)
-        return (rc == PUNKTFUNK_STATUS_OK.rawValue ? report : nil, due)
+        var out = PunktfunkPsvr2Report()
+        out.due_ns = .max
+        guard punktfunk_psvr2_controllers_next_output(core, hand.rawValue, Self.now(), &out)
+            == PUNKTFUNK_STATUS_OK.rawValue
+        else { return (nil, out.due_ns) }
+        return (withUnsafeBytes(of: out.bytes) { [UInt8]($0.prefix(Int(out.length))) }, out.due_ns)
     }
 }
 #endif

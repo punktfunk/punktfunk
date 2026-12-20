@@ -100,7 +100,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         return setOffersVr(said)
     }
 
-    /// Keeps an advert's yes. An advert without `vr=1` changes nothing: the host builds its
+    /// Keeps an advert's yes. An advert without `vr=2` changes nothing: the host builds its
     /// advert once at its start, so a later connect knows better. Returns whether it changed.
     @discardableResult
     public mutating func heardVrOffer(inAdvert vr: Bool) -> Bool { vr && setOffersVr(true) }

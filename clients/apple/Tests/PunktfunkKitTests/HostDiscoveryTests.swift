@@ -9,10 +9,11 @@ import XCTest
 @testable import PunktfunkKit
 
 final class HostDiscoveryTests: XCTestCase {
-    /// Only `vr=1` offers VR: an absent or other value is a host without it.
-    func testOnlyVrOneOffersVr() {
-        XCTAssertTrue(HostDiscovery.offersVr(txt: "1"))
-        for value in [nil, "", "0", "true", "yes", "2"] {
+    /// Only `vr=2` offers VR: an absent or other value is a host without it, and `1` is one with
+    /// another VR wire.
+    func testOnlyVrTwoOffersVr() {
+        XCTAssertTrue(HostDiscovery.offersVr(txt: "2"))
+        for value in [nil, "", "0", "true", "yes", "1", "3"] {
             XCTAssertFalse(HostDiscovery.offersVr(txt: value), "\(value ?? "nil")")
         }
     }
@@ -37,7 +38,7 @@ final class HostDiscoveryTests: XCTestCase {
         txt["fp"] = String(repeating: "ab", count: 32) // 64 hex chars, like a real cert SHA-256
         txt["pair"] = "required"
         txt["id"] = uniqueid
-        txt["vr"] = "1"
+        txt["vr"] = "2"
 
         let listener = try NWListener(using: .udp)
         listener.service = NWListener.Service(
@@ -69,7 +70,7 @@ final class HostDiscoveryTests: XCTestCase {
         XCTAssertEqual(host.id, uniqueid, "the stable mDNS id should key the host")
         XCTAssertTrue(host.requiresPairing, "pair=required must surface as requiresPairing")
         XCTAssertEqual(host.fingerprintHex, String(repeating: "ab", count: 32))
-        XCTAssertTrue(host.offersVr, "vr=1 must surface as offersVr")
+        XCTAssertTrue(host.offersVr, "vr=2 must surface as offersVr")
         XCTAssertFalse(host.host.isEmpty, "a resolved address is required to connect")
         XCTAssertGreaterThan(host.port, 0, "a resolved port is required to connect")
 

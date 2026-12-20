@@ -1,5 +1,5 @@
 // What a VR session carries across the C ABI, as Swift values: the headset a connect describes,
-// the pose this client sends, each frame's render pose and the controllers' haptic pulses.
+// the state this client sends and each frame's render pose.
 // Space is OpenVR's tracking space: metres, right-handed, +x right, +y up, -z forward.
 
 import PunktfunkCore
@@ -19,14 +19,12 @@ public struct VrHeadset: Sendable, Equatable {
     /// The panel's peak over SDR white.
     public var peakOverSdrWhite: Float
     public var gaze: Bool
-    public var leftController: Bool
-    public var rightController: Bool
 
     public init(
         leftProjection: SIMD4<Float>, rightProjection: SIMD4<Float>,
         leftEyeOffset: SIMD3<Float>, rightEyeOffset: SIMD3<Float>,
         refreshMilliHz: [UInt32], peakOverSdrWhite: Float = 1,
-        gaze: Bool = false, leftController: Bool = false, rightController: Bool = false
+        gaze: Bool = false
     ) {
         self.leftProjection = leftProjection
         self.rightProjection = rightProjection
@@ -35,8 +33,6 @@ public struct VrHeadset: Sendable, Equatable {
         self.refreshMilliHz = refreshMilliHz
         self.peakOverSdrWhite = peakOverSdrWhite
         self.gaze = gaze
-        self.leftController = leftController
-        self.rightController = rightController
     }
 
     /// Writes this headset into the connect options' VR fields.
@@ -48,9 +44,7 @@ public struct VrHeadset: Sendable, Equatable {
         let rate = { (i: Int) in i < refreshMilliHz.count ? refreshMilliHz[i] : 0 }
         o.vr_refresh_mhz = (rate(0), rate(1), rate(2), rate(3), rate(4), rate(5), rate(6), rate(7))
         o.vr_peak_over_sdr_white = peakOverSdrWhite
-        o.vr_devices = (gaze ? UInt8(PUNKTFUNK_VR_GAZE) : 0)
-            | (leftController ? UInt8(PUNKTFUNK_VR_LEFT_CONTROLLER) : 0)
-            | (rightController ? UInt8(PUNKTFUNK_VR_RIGHT_CONTROLLER) : 0)
+        o.vr_devices = gaze ? UInt8(PUNKTFUNK_VR_GAZE) : 0
         o.vr_headset = 1
     }
 }
@@ -103,58 +97,6 @@ public struct VrBody: Sendable, Equatable {
     }
 }
 
-/// One hand's controller: its OpenXR grip pose and every input. `buttons` and `touches` are
-/// `PUNKTFUNK_VR_BUTTON_*` bits.
-public struct VrController: Sendable, Equatable {
-    public var pose: VrBody
-    public var buttons: UInt32
-    public var touches: UInt32
-    /// -1...1, x right, y away from the player.
-    public var stick: SIMD2<Float>
-    public var trigger: Float
-    public var grip: Float
-    public var triggerProximity: Float
-    public var gripProximity: Float
-    /// Percent, at most 100; nil unknown.
-    public var battery: UInt8?
-    public var charging: Bool
-
-    public init(
-        pose: VrBody, buttons: UInt32 = 0, touches: UInt32 = 0, stick: SIMD2<Float> = .zero,
-        trigger: Float = 0, grip: Float = 0, triggerProximity: Float = 0, gripProximity: Float = 0,
-        battery: UInt8? = nil, charging: Bool = false
-    ) {
-        self.pose = pose
-        self.buttons = buttons
-        self.touches = touches
-        self.stick = stick
-        self.trigger = trigger
-        self.grip = grip
-        self.triggerProximity = triggerProximity
-        self.gripProximity = gripProximity
-        self.battery = battery
-        self.charging = charging
-    }
-
-    init(_ c: PunktfunkVrController) {
-        self.init(
-            pose: VrBody(c.pose), buttons: c.buttons, touches: c.touches,
-            stick: SIMD2(c.stick.0, c.stick.1), trigger: c.trigger, grip: c.grip,
-            triggerProximity: c.trigger_proximity, gripProximity: c.grip_proximity,
-            battery: c.battery == UInt8(PUNKTFUNK_VR_BATTERY_UNKNOWN) ? nil : c.battery,
-            charging: c.charging != 0)
-    }
-
-    var c: PunktfunkVrController {
-        PunktfunkVrController(
-            pose: pose.c, buttons: buttons, touches: touches, stick: (stick.x, stick.y),
-            trigger: trigger, grip: grip, trigger_proximity: triggerProximity,
-            grip_proximity: gripProximity,
-            battery: battery.map { min($0, 100) } ?? UInt8(PUNKTFUNK_VR_BATTERY_UNKNOWN),
-            charging: charging ? 1 : 0, reserved: (0, 0))
-    }
-}
-
 /// Both eyes: each gaze a unit vector in head space, each openness 0 closed to 1 open; nil
 /// while the tracker has no reading.
 public struct VrEyes: Sendable, Equatable {
@@ -186,50 +128,52 @@ public struct VrEyes: Sendable, Equatable {
     }
 }
 
-/// One pose sample for `PunktfunkConnection.sendVrPose`: the newest of everything this client
-/// tracks, at one instant. The core numbers the samples.
-public struct VrPose: Sendable, Equatable {
-    /// Host time: this client's clock plus the connection's clock offset.
-    public var sampleNs: UInt64
+/// Everything this client knows at one instant but the controllers, which `SenseControllers` adds
+/// to the C struct: for `PunktfunkConnection.sendVrState`. The core numbers the states.
+public struct VrState: Sendable, Equatable {
+    /// The instant the poses are for, in host time: this client's clock plus the connection's
+    /// clock offset.
+    public var poseNs: UInt64
     /// Frame shown to light leaving the panel; 0 not measured.
     public var photonLatencyUs: UInt32
     /// The distance between the lens centres, metres; 0 not measured.
     public var lensDistanceM: Float
     public var head: VrBody?
-    public var left: VrController?
-    public var right: VrController?
     public var eyes: VrEyes?
 
     public init(
-        sampleNs: UInt64, photonLatencyUs: UInt32 = 0, lensDistanceM: Float = 0,
-        head: VrBody? = nil, left: VrController? = nil, right: VrController? = nil,
-        eyes: VrEyes? = nil
+        poseNs: UInt64, photonLatencyUs: UInt32 = 0, lensDistanceM: Float = 0,
+        head: VrBody? = nil, eyes: VrEyes? = nil
     ) {
-        self.sampleNs = sampleNs
+        self.poseNs = poseNs
         self.photonLatencyUs = photonLatencyUs
         self.lensDistanceM = lensDistanceM
         self.head = head
-        self.left = left
-        self.right = right
         self.eyes = eyes
     }
 
-    var c: PunktfunkVrPose {
-        var p = PunktfunkVrPose()
-        p.struct_size = UInt32(MemoryLayout<PunktfunkVrPose>.size)
-        p.sample_ns = sampleNs
-        p.photon_latency_us = photonLatencyUs
-        p.lens_distance_m = lensDistanceM
+    /// A complete state: the host takes what it lacks for gone.
+    var c: PunktfunkVrState {
+        var s = PunktfunkVrState.empty
+        s.pose_ns = poseNs
+        s.photon_latency_us = photonLatencyUs
+        s.lens_distance_m = lensDistanceM
         let bit = { (on: Bool, b: Int32) in on ? UInt8(b) : 0 }
-        p.present = bit(head != nil, PUNKTFUNK_VR_POSE_HEAD)
-            | bit(left != nil, PUNKTFUNK_VR_POSE_LEFT)
-            | bit(right != nil, PUNKTFUNK_VR_POSE_RIGHT)
-            | bit(eyes != nil, PUNKTFUNK_VR_POSE_EYES)
-        if let head { p.head = head.c }
-        if let left { p.left = left.c }
-        if let right { p.right = right.c }
-        if let eyes { p.eyes = eyes.c }
-        return p
+        s.present = UInt8(PUNKTFUNK_VR_STATE_COMPLETE)
+            | bit(head != nil, PUNKTFUNK_VR_STATE_HEAD)
+            | bit(eyes != nil, PUNKTFUNK_VR_STATE_EYES)
+        if let head { s.head = head.c }
+        if let eyes { s.eyes = eyes.c }
+        return s
+    }
+}
+
+extension PunktfunkVrState {
+    /// Nothing yet, and not complete: what is added is all it tells.
+    static var empty: PunktfunkVrState {
+        var s = PunktfunkVrState()
+        s.struct_size = UInt32(MemoryLayout<PunktfunkVrState>.size)
+        return s
     }
 }
 
@@ -250,25 +194,17 @@ public struct VrRenderPose: Sendable, Equatable {
     }
 }
 
-/// One vibration on one controller.
-public struct VrHapticPulse: Sendable, Equatable {
-    public enum Hand: UInt8, Sendable {
-        case left = 0, right
-    }
+/// Which controller, as the C structs number them.
+enum SenseHand: UInt8, Sendable, CaseIterable {
+    case left = 0, right
+}
 
-    public var hand: Hand
-    /// 0...1000.
-    public var frequencyHz: Float
-    /// 0...1.
-    public var amplitude: Float
-    /// 0...5; 0 is the shortest pulse the controller plays.
-    public var durationS: Float
-
-    init?(_ c: PunktfunkVrHapticPulse) {
-        guard let hand = Hand(rawValue: c.hand) else { return nil }
-        self.hand = hand
-        frequencyHz = c.frequency_hz
-        amplitude = c.amplitude
-        durationS = c.duration_s
+extension PunktfunkVrOutput {
+    /// Stops the motor and frees the trigger.
+    static func silence(_ hand: SenseHand) -> PunktfunkVrOutput {
+        var o = PunktfunkVrOutput()
+        o.struct_size = UInt32(MemoryLayout<PunktfunkVrOutput>.size)
+        o.hand = hand.rawValue
+        return o
     }
 }
