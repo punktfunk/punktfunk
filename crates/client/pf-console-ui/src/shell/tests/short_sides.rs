@@ -185,6 +185,37 @@ fn beside_a_title_the_chip_stays_whole() {
     }
 }
 
+/// The hint bar and a toast in its band never show in one frame, from the toast's arrival
+/// to the bar's return: with motion the bar leaves, then the toast lands; under Reduce
+/// Motion the first frame already shows the toast alone.
+#[test]
+fn a_toast_and_the_hint_bar_never_cross() {
+    for reduce in [false, true] {
+        let (mut s, _console, _library) =
+            shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+        s.settings.reduce_motion = reduce;
+        s.fake_clock = Some((100.0, 1.0 / 60.0));
+        frames(&mut s, &side(640, 400), &[], 2);
+        s.show_toast("Xbox Wireless Controller is Player 2".into());
+        let mut landed = false;
+        for step in 0..300 {
+            frames(&mut s, &side(640, 400), &[], 0);
+            let t = s.t();
+            let (bar, toast) = (1.0 - s.toast_on_bar(444.0, t), s.toast_landed(t));
+            assert!(
+                bar == 0.0 || toast == 0.0,
+                "{reduce}, frame {step}: {bar} and {toast}"
+            );
+            if reduce && step == 0 {
+                assert_eq!((bar, toast), (0.0, 1.0), "one frame swaps them");
+            }
+            landed |= toast == 1.0;
+        }
+        assert!(s.toast.is_none(), "{reduce}: the toast ended");
+        assert!(landed, "{reduce}: the toast landed");
+    }
+}
+
 /// A title longer than its room beside the chip takes the section size, and wraps where that
 /// too is longer: no line of it ends cut.
 #[test]

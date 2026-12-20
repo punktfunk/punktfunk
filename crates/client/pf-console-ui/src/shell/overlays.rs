@@ -257,12 +257,41 @@ impl Shell {
         Some(c)
     }
 
-    /// How much a toast shows in the hint bar's band, 0–1, in a console `tall` design units
-    /// high: in a short side the toast takes the band and the bar yields as it shows.
+    /// How far the hint bar has left its band for a toast, 0–1, in a console `tall` design
+    /// units high: in a short side the toast takes the band. The bar leaves before the toast
+    /// lands and comes back once it has gone ([`Self::toast_landed`]).
     pub(in crate::shell) fn toast_on_bar(&self, tall: f64, t: f64) -> f64 {
         match &self.toast {
-            Some(toast) if tall < crate::theme::LAYOUT_LEAST_H => toast_alpha(toast, t),
+            Some(toast) if tall < crate::theme::LAYOUT_LEAST_H => {
+                let (age, fade) = (t - toast.at, self.bar_fade());
+                match fade > 0.0 {
+                    true => (age.min(fade::NOTICE_LIFE - age) / fade).clamp(0.0, 1.0),
+                    false => 1.0,
+                }
+            }
             _ => 0.0,
+        }
+    }
+
+    /// How much of a toast in the bar's band may show, 0–1: none until the bar has left, and
+    /// none again before it comes back, so the two never cross. One frame swaps them under
+    /// Reduce Motion.
+    pub(in crate::shell) fn toast_landed(&self, t: f64) -> f64 {
+        let (Some(toast), fade) = (&self.toast, self.bar_fade()) else {
+            return 0.0;
+        };
+        let age = t - toast.at;
+        match fade > 0.0 {
+            true => ((age - fade).min(fade::NOTICE_LIFE - fade - age) / fade).clamp(0.0, 1.0),
+            false => 1.0,
+        }
+    }
+
+    /// How long the hint bar takes to leave or come back for a toast, seconds.
+    fn bar_fade(&self) -> f64 {
+        match self.ui.reduce_motion {
+            true => 0.0,
+            false => fade::APPEAR,
         }
     }
 
@@ -357,6 +386,8 @@ impl Shell {
             self.toast = None;
             self.next_pad_toast();
         }
+        let on_bar = h / k < crate::theme::LAYOUT_LEAST_H;
+        let landed = if on_bar { self.toast_landed(t) } else { 1.0 };
         let ui = &self.ui;
         if let Some(toast) = &mut self.toast {
             if ui.reduce_motion {
@@ -366,7 +397,7 @@ impl Shell {
                 toast.seat.settle(1.0, 0.001, 0.01);
             }
             let slide = toast.seat.pos.clamp(0.0, 1.0);
-            let alpha = toast_alpha(toast, t) as f32;
+            let alpha = (toast_alpha(toast, t) * landed) as f32;
             let (tint, mark) = toast.kind.look(ui);
             let paint = |c: &Canvas, cx: f64, cy: f64| draw_toast_mark(c, mark, cx, cy, k, tint);
             let lead = match toast.tag {
@@ -393,7 +424,7 @@ impl Shell {
             };
             let bx = (w - bw) / 2.0;
             let rise = (1.0 - slide) * 12.0 * k;
-            let by = match h / k < crate::theme::LAYOUT_LEAST_H {
+            let by = match on_bar {
                 true => crate::glyphs::hint_bar_mid(h - HINT_FOOT * k, k) - bh / 2.0 + rise,
                 false => h - BOTTOM_BAND * k - foot - bh - 8.0 * k + rise,
             };

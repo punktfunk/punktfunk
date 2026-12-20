@@ -1098,8 +1098,11 @@ fn toasts(rig: &Rig) {
             assert!(s.switch_tab(Tab::Players));
             rig.settle(&mut s, &mut surface, &alone);
             s.toast = None;
-            let at = [0usize, 2, 4, 6, 8, 12, 16, 24];
-            for step in 0..=24 {
+            // Its arrival, then its leaving at the end of its four seconds and the bar's return.
+            let at = [
+                0usize, 2, 4, 6, 8, 12, 16, 24, 228, 232, 234, 236, 238, 240, 244,
+            ];
+            for step in 0..=244 {
                 rig.draw(&mut s, &mut surface, &two, 1);
                 if step == 0 {
                     assert!(s.toast.is_some(), "the second controller raised a notice");
