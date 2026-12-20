@@ -1404,7 +1404,8 @@ mod imp {
         newest: NewestState,
         /// The hands whose controllers the client shows, for the session's output.
         shown: watch::Sender<[bool; 2]>,
-        /// Each hand's controller reports a charging fault.
+        /// The hands whose charging fault is in the log: one line each in a session, because a
+        /// client can report the fault as often as it likes.
         faults: [bool; 2],
     }
 
@@ -1426,15 +1427,14 @@ mod imp {
                 return;
             }
             let state = self.newest.state();
-            let faults = state
-                .controllers
-                .map(|c| c.is_some_and(|c| c.power == Power::Fault));
             for hand in [Hand::Left, Hand::Right] {
-                if faults[hand as usize] && !self.faults[hand as usize] {
+                let controller = state.controllers[hand as usize];
+                let logged = &mut self.faults[hand as usize];
+                if !*logged && controller.is_some_and(|c| c.power == Power::Fault) {
+                    *logged = true;
                     tracing::warn!(?hand, "vr controller charging fault");
                 }
             }
-            self.faults = faults;
             let shown = state.controllers.map(|c| c.is_some());
             self.shown
                 .send_if_modified(|s| std::mem::replace(s, shown) != shown);
@@ -1961,6 +1961,35 @@ mod imp {
             assert_eq!(plane.present, plane::present::HEAD);
             assert_eq!((plane.left, plane.right), Default::default());
             assert_eq!((plane.left_hand, plane.right_hand), Default::default());
+        }
+
+        /// A charging fault is one line in the log per hand, however often the client reports it.
+        #[test]
+        fn a_charging_fault_is_logged_once_for_each_hand() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let mut poses = poses(VrServer::bind(&dir.path().join("vr.sock")).expect("bind"));
+            let path = dir.path().join("log");
+            let file = std::fs::File::create(&path).expect("a log file");
+            let log = tracing_subscriber::fmt().with_writer(Mutex::new(file));
+            tracing::subscriber::with_default(log.finish(), || {
+                for seq in 1..20 {
+                    let faulty = Controller {
+                        power: Power::Fault,
+                        ..Default::default()
+                    };
+                    // The left hand from the start and the right one later, each on and off.
+                    let on = |from| (seq >= from && seq % 2 == 0).then_some(faulty);
+                    let controllers = [on(1), on(9)].map(|c| Some(c.unwrap_or_default()));
+                    let state = State {
+                        controllers,
+                        ..head_at(1.0)
+                    };
+                    poses.take(seq, state);
+                }
+            });
+            let log = std::fs::read_to_string(&path).expect("the log");
+            let lines = log.lines().filter(|l| l.contains("charging fault"));
+            assert_eq!(lines.count(), 2, "{log}");
         }
 
         fn host(server: VrServer) -> Arc<VrHost> {
