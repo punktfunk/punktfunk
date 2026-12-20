@@ -1,7 +1,7 @@
 //! Per-frame screen compose and transition.
 
 use crate::anim::approach;
-use crate::glyphs::{hint_bar, GlyphStyle};
+use crate::glyphs::{hint_bar, hint_bar_size, GlyphStyle};
 use crate::icons::Icon;
 use crate::library::LibraryShared;
 use crate::model::HostRow;
@@ -319,7 +319,6 @@ impl Shell {
         self.last_insets = (ins.left, ins.top);
         self.last_full = (full_w as f32, full_h as f32);
         self.last_k = k;
-        self.ui.short = h / k < crate::theme::LAYOUT_LEAST_H;
         let t = self.t();
 
         // `None` is settled (`Motion::None`). A reversed push pops its screen here;
@@ -345,7 +344,7 @@ impl Shell {
             canvas.translate((ins.left, ins.top));
         }
 
-        // The hint bar's band only where a hint bar can show.
+        // The hint bar's band where a hint bar can show.
         let bottom = if self.glyphs == GlyphStyle::Remote {
             EDGE_INSET
         } else {
@@ -363,8 +362,17 @@ impl Shell {
         let battery = self.pads.first().and_then(|p| p.battery);
         // Where the tabs end unscrolled, with their air and the gap after them: a chip
         // reaching past it gives way, step by step ([`chip_steps`]), until it fits or is least.
+        // Only the tab row takes the chip's room: beside a title the title gives way instead.
+        let n = self.stack.len();
+        let strip = n == 1
+            || matches!(self.motion, Motion::Tab { .. }) && motion_p.is_some()
+            || matches!(&self.motion, Motion::Nav { kind: NavKind::Push, leaving: None, .. }
+                if motion_p.is_some() && n == 2);
         let (edge, gap) = (self.ui.edge(k), space::CONTROL_GAP * k);
-        let tabs_end = edge + tabs_run(fonts, TAB_PAD * k, TAB_GAP * k, k) + gap;
+        let tabs_end = match strip {
+            true => edge + tabs_run(fonts, TAB_PAD * k, TAB_GAP * k, k) + gap,
+            false => 0.0,
+        };
         let tags = player_tags(&self.pads);
         let own: Vec<u8> = (self.pads.iter())
             .filter(|p| this.is_some() && p.side == this)
@@ -393,9 +401,18 @@ impl Shell {
         // A takeover or the map owns the buttons while up: the screen's legend would name
         // buttons it ignores. The map's own hints stand in its sheet.
         let show_hints = self.takeover().is_none() && self.map.is_none();
-        let bar_shown = 1.0 - self.toast_on_bar(h / k, t);
+        let bar_shown = 1.0 - self.toast_on_bar(t);
+        let field_t = self.field_clock(t);
         let mut env = LayerEnv {
             strip: &mut self.strip,
+            field: Field {
+                backdrop: &self.backdrop,
+                size: (full_w, full_h),
+                t: field_t,
+                calm: self.backdrop.bg_mix,
+                reduced: self.ui.reduced_ui,
+                from: (ins.left, ins.top),
+            },
             tab,
             strip_focus,
             games_ok,
@@ -425,6 +442,15 @@ impl Shell {
             bar_shown,
             root_targets: None,
         };
+        // A bar whose hints wrap rises over its band: the content ends above its top row.
+        if let Some(top) = self.stack.last() {
+            let band = if self.stack.len() == 1 {
+                Band::Strip
+            } else {
+                Band::Title
+            };
+            env.content.bottom -= env.bar_rise(top, band) as f32;
+        }
         self.hint_rects.clear();
         // Reduced motion keeps the crossfade (an instant swap loses the only spatial
         // cue) and drops slide/scale.
@@ -541,8 +567,7 @@ impl Shell {
 
         #[cfg(test)]
         crate::textprobe::layer();
-        let foot = f64::from(tray_reach(&chrome).1);
-        self.draw_overlays(canvas, w, h, k, dt, t, fonts, foot);
+        self.draw_overlays(canvas, w, h, k, dt, t, fonts);
         // The map's card stays clear of the tabs and the chip.
         if let Some(map) = &mut self.map {
             let area = Rect::from_wh(w as f32, h as f32);
@@ -808,8 +833,21 @@ fn no_back_button(device: &crate::screens::Device) -> bool {
 }
 
 /// One screen layer's paint args, so each `paint` borrows `Shell` fields disjointly.
+/// The field as the frame drew it: its size, clock, calm and reduced form, and where it stands
+/// from the layers' origin.
+struct Field<'a> {
+    backdrop: &'a super::backdrop::Backdrop,
+    size: (f64, f64),
+    t: f64,
+    calm: f64,
+    reduced: bool,
+    from: (f32, f32),
+}
+
 struct LayerEnv<'a> {
     strip: &'a mut Tree,
+    /// The field, to draw again over a title band.
+    field: Field<'a>,
     tab: Tab,
     strip_focus: bool,
     /// Games has a paired host to show.
@@ -861,6 +899,38 @@ fn open_at(canvas: &Canvas, alpha: f64) -> bool {
 }
 
 impl LayerEnv<'_> {
+    /// How far `screen`'s hint bar in `band` rises over the bar's band, px: the height its
+    /// hints take past one row where they wrap.
+    fn bar_rise(&mut self, screen: &Screen, band: Band) -> f64 {
+        if !self.show_hints {
+            return 0.0;
+        }
+        let ctx = Ctx {
+            hosts: self.hosts,
+            library: self.library,
+            settings: self.settings,
+            store: self.store,
+            pads: self.pads,
+            streaming: self.streaming,
+            device: self.device,
+            t: self.t,
+            profiles: self.profiles,
+            split: self.split,
+            ui: self.ui,
+        };
+        let hints = shortcuts(
+            screen.view().hints(&ctx),
+            self.glyphs,
+            band == Band::Strip,
+            no_back_button(ctx.device),
+            self.split.is_some(),
+            screen.view().names_every_key(),
+        );
+        let (k, room) = (self.k, self.w - 2.0 * self.ui.edge(self.k));
+        let tall = hint_bar_size(self.fonts, &hints, self.glyphs, room, k).1;
+        tall - hint_bar_size(self.fonts, &hints, self.glyphs, f64::INFINITY, k).1
+    }
+
     /// One screen's content as a unit: fade, slide, scale about centre. The band and
     /// legend stay out of the layer; the returned [`Chrome`] draws them in place, so a
     /// tab switch or a push never moves the strip. A tab root records the focus targets
@@ -993,17 +1063,43 @@ impl LayerEnv<'_> {
         let foot = content.bottom - into_bottom;
         let bottom = Rect::from_ltrb(edges.left, foot, edges.right, edges.bottom);
         tray(canvas, self.ui, bottom, Toward::Bottom, k);
+        // On a remote the screen's pinned foot stands in the foot band, and leaves for a toast.
+        let leaves = self.glyphs == GlyphStyle::Remote && self.bar_shown < 1.0;
+        let parts = match leaves {
+            true => vec![
+                (
+                    Rect::from_ltrb(edges.left, edges.top, edges.right, foot),
+                    1.0,
+                ),
+                (
+                    Rect::from_ltrb(edges.left, foot, edges.right, edges.bottom),
+                    self.bar_shown,
+                ),
+            ],
+            false => vec![(edges, 1.0)],
+        };
         for c in layers {
             let Some(pic) = &c.pinned_pic else {
                 continue;
             };
-            if open_at(canvas, c.alpha) {
-                // Recorded in device space (`paint`).
-                canvas.reset_matrix();
-                canvas.draw_picture(pic, None, None);
+            for (part, shown) in &parts {
+                canvas.save();
+                if leaves {
+                    canvas.clip_rect(*part, None, false);
+                }
+                if open_at(canvas, c.alpha * shown) {
+                    // Recorded in device space (`paint`).
+                    canvas.reset_matrix();
+                    canvas.draw_picture(pic, None, None);
+                    canvas.restore();
+                }
                 canvas.restore();
             }
         }
+        let titled: f64 = (layers.iter().filter(|c| c.band == Band::Title))
+            .map(|c| c.alpha)
+            .sum();
+        self.cover_title_band(canvas, titled.min(1.0), edges);
         let strip: f64 = layers
             .iter()
             .filter(|c| c.band == Band::Strip)
@@ -1037,12 +1133,49 @@ impl LayerEnv<'_> {
             if open_at(canvas, c.alpha * self.bar_shown) {
                 let (k, glyphs) = (self.k, self.glyphs);
                 let (x, bottom) = (self.ui.edge(k) - HINT_PAD * k, self.h - HINT_FOOT * k);
-                let bar = hint_bar(canvas, self.ui, self.fonts, &c.hints, glyphs, x, bottom, k);
+                let room = self.w - 2.0 * self.ui.edge(k);
+                let (ui, fonts, hints) = (self.ui, self.fonts, &c.hints);
+                let bar = hint_bar(canvas, ui, fonts, hints, glyphs, x, bottom, room, k);
                 rects = bar.rects;
                 canvas.restore();
             }
         }
         rects
+    }
+
+    /// The field again over a title band, at `strength`: whole behind the title's words and
+    /// fading out above the content's top, so what scrolls up under the band fades before it
+    /// reaches them. A title on two lines or with a facts line reaches past the whole part.
+    fn cover_title_band(&self, canvas: &Canvas, strength: f64, edges: Rect) {
+        use skia_safe::{colors::BLACK, gradient, BlendMode, Color4f, Point, TileMode};
+        if strength < 0.001 {
+            return;
+        }
+        let k = self.k;
+        let clear = self.content.top - (space::CARD_GAP * k / 2.0) as f32;
+        let whole = clear - (space::CARD_GAP * k) as f32;
+        let band = Rect::from_ltrb(edges.left, edges.top, edges.right, clear);
+        let (f, (dx, dy)) = (&self.field, self.field.from);
+        canvas.save();
+        canvas.clip_rect(band, None, false);
+        crate::theme::save_layer_alpha(canvas, band, strength as f32);
+        canvas.translate((-dx, -dy));
+        (f.backdrop).draw(canvas, f.size.0, f.size.1, f.t, f.calm, f.reduced);
+        canvas.translate((dx, dy));
+        let alpha = |a: f32| Color4f { a, ..BLACK };
+        let mut p = crate::theme::fill(alpha(1.0));
+        p.set_blend_mode(BlendMode::DstIn);
+        p.set_shader(gradient::shaders::linear_gradient(
+            (Point::new(0.0, whole), Point::new(0.0, clear)),
+            &gradient::Gradient::new(
+                gradient::Colors::new(&[alpha(1.0), alpha(0.0)], None, TileMode::Clamp, None),
+                gradient::Interpolation::default(),
+            ),
+            None,
+        ));
+        canvas.draw_rect(band, &p);
+        canvas.restore();
+        canvas.restore();
     }
 
     /// The text tabs where a root's title would be, text on the title's margin. The plate

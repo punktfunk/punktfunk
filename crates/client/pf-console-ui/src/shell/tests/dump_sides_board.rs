@@ -1098,11 +1098,50 @@ fn toasts(rig: &Rig) {
             assert!(s.switch_tab(Tab::Players));
             rig.settle(&mut s, &mut surface, &alone);
             s.toast = None;
-            let at = [0usize, 2, 4, 6, 8, 12, 16, 24];
-            for step in 0..=24 {
+            // Its arrival, then its leaving at the end of its four seconds and the bar's return.
+            let at = [
+                0usize, 2, 4, 6, 8, 12, 16, 24, 228, 232, 234, 236, 238, 240, 244,
+            ];
+            for step in 0..=244 {
                 rig.draw(&mut s, &mut surface, &two, 1);
                 if step == 0 {
                     assert!(s.toast.is_some(), "the second controller raised a notice");
+                }
+                if at.contains(&step) {
+                    rig.d.save(&mut surface, &format!("{prefix}-{step:02}"));
+                }
+            }
+        });
+    }
+    // The same on a remote in Settings: the explainer leaves the foot band for the toast.
+    for (prefix, reduce) in [
+        ("pn-toast-run-remote", false),
+        ("pn-toast-run-remote-rm", true),
+    ] {
+        rig.scene(prefix, || {
+            let (mut s, _c, _l) = rig.made(
+                vec![Screen::Home(HomeScreen::new())],
+                |settings| settings.reduce_motion = reduce,
+                |_| {},
+            );
+            s.device.platform = crate::platform::Platform::Android;
+            s.note_input_source(crate::console::InputSource::Keys);
+            let mut surface = rig.d.surface();
+            rig.draw(&mut s, &mut surface, &alone, 30);
+            assert!(s.switch_tab(Tab::Settings));
+            rig.settle(&mut s, &mut surface, &alone);
+            rig.draw(&mut s, &mut surface, &alone, 30);
+            let failed = "Connection timed out".to_string();
+            s.session_ended(pf_client_core::connect::ConnectOutcome::ConnectFailed(
+                failed,
+            ));
+            let at = [
+                0usize, 2, 4, 6, 8, 12, 16, 24, 228, 232, 234, 236, 238, 240, 244,
+            ];
+            for step in 0..=244 {
+                rig.draw(&mut s, &mut surface, &alone, 1);
+                if step == 0 {
+                    assert!(s.toast.is_some(), "the failed connect raised a notice");
                 }
                 if at.contains(&step) {
                     rig.d.save(&mut surface, &format!("{prefix}-{step:02}"));

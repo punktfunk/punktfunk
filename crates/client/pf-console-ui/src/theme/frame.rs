@@ -42,9 +42,6 @@ pub struct Frame {
     /// The part of the surface this console draws in, device px, as the host clipped the
     /// canvas. A band's copy of the surface stays inside it. `None` is the whole surface.
     pub(crate) part: Option<skia_safe::IRect>,
-    /// The side is shorter than the screens are laid out for
-    /// ([`crate::theme::LAYOUT_LEAST_H`]): a list there fades inside its own rows.
-    pub(crate) short: bool,
 }
 
 impl Default for Frame {
@@ -68,7 +65,6 @@ impl Frame {
             preedit: String::new(),
             caret: Cell::new(None),
             part: None,
-            short: false,
         }
     }
 

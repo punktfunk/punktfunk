@@ -891,6 +891,7 @@ impl LibraryScreen {
             title: &g.title,
             meta: &meta,
             focused: self.zone == z && !self.quiet,
+            caption_w: 0.0,
         };
         card.paint(canvas, ui, fonts, slot, ch, k, 1.0);
     }

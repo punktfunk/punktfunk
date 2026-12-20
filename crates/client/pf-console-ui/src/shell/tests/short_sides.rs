@@ -138,6 +138,196 @@ fn the_chip_gives_way_and_no_tab_loses_a_letter() {
     }
 }
 
+/// A pushed screen has no tab row, so its chip stays whole beside the title: a controller's
+/// menu with six players and Change order with eight, at 640 dp and at 593 dp. The chip is as
+/// wide as in a side twice as wide, and no line of the title runs under it or ends cut.
+#[test]
+fn beside_a_title_the_chip_stays_whole() {
+    use crate::screens::change_order::ChangeOrderScreen;
+    use crate::screens::pad_menu::{PadMenuScreen, Row};
+    let k = crate::theme::SIDE_FLOOR;
+    let sizes = [
+        (Viewport::plain(640, 800), Viewport::plain(1280, 800)),
+        (side(534, 450), side(1068, 450)),
+    ];
+    for players in [6, 8] {
+        let pads: Vec<PadInfo> = (1..=players)
+            .map(|n| player(&format!("Pro Controller {n}"), n))
+            .collect();
+        let screen = || match players {
+            6 => Screen::PadMenu(PadMenuScreen::new(&pads[2], vec![Row::Player, Row::Forget])),
+            _ => Screen::ChangeOrder(ChangeOrderScreen::new()),
+        };
+        for (narrow, wide) in &sizes {
+            let home = Screen::Home(crate::screens::home::HomeScreen::new());
+            let (mut s, _console, _library) = shell(vec![home, screen()]);
+            s.fake_clock = Some((100.0, 1.0 / 60.0));
+            frames(&mut s, wide, &pads, 30);
+            let whole = s.chip_rect.expect("a chip").width();
+            let runs = frames(&mut s, narrow, &pads, 30);
+            let chip = s.chip_rect.expect("a chip");
+            let at = narrow.width;
+            assert_eq!(
+                chip.width(),
+                whole,
+                "{players} players at {at} px: the chip gave way"
+            );
+            for r in runs.iter().filter(|r| r.y1 < (TOP_BAND * k) as f32) {
+                assert!(!r.text.ends_with('\u{2026}'), "cut: {:?}", r.text);
+                let beside = r.y0 < chip.bottom && r.y1 > chip.top;
+                assert!(
+                    !beside || r.x0 >= chip.left || r.x1 <= chip.left,
+                    "{:?} runs under the chip",
+                    r.text
+                );
+            }
+        }
+    }
+}
+
+/// The hint bar and a toast in its band never show in one frame, from the toast's arrival
+/// to the bar's return, at 444 dp and at 800 dp: with motion the bar leaves, then the toast
+/// lands; under Reduce Motion the first frame already shows the toast alone.
+#[test]
+fn a_toast_and_the_hint_bar_never_cross() {
+    for (reduce, vp) in [false, true]
+        .into_iter()
+        .flat_map(|r| [(r, side(640, 400)), (r, Viewport::plain(1280, 800))])
+    {
+        let (mut s, _console, _library) =
+            shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+        s.settings.reduce_motion = reduce;
+        s.fake_clock = Some((100.0, 1.0 / 60.0));
+        frames(&mut s, &vp, &[], 2);
+        s.show_toast("Xbox Wireless Controller is Player 2".into());
+        let mut landed = false;
+        for step in 0..300 {
+            frames(&mut s, &vp, &[], 0);
+            let t = s.t();
+            let (bar, toast) = (1.0 - s.toast_on_bar(t), s.toast_landed(t));
+            assert!(
+                bar == 0.0 || toast == 0.0,
+                "{reduce}, frame {step}: {bar} and {toast}"
+            );
+            if reduce && step == 0 {
+                assert_eq!((bar, toast), (0.0, 1.0), "one frame swaps them");
+            }
+            landed |= toast == 1.0;
+        }
+        assert!(s.toast.is_none(), "{reduce}: the toast ended");
+        assert!(landed, "{reduce}: the toast landed");
+    }
+}
+
+/// On a remote the explainer stands in the foot band and a toast takes the band from it: in
+/// Settings at 444, 500, 600 and 800 dp, while the toast shows the explainer has left, and the
+/// toast's pill meets no other word nor the row a word stands on (a 50 dp band across, inside
+/// the word's clip). The
+/// explainer is a recorded picture: its words are known by their message, its share by the
+/// shell's.
+#[test]
+fn a_remote_toast_lands_on_no_word() {
+    let k = crate::theme::SIDE_FLOOR;
+    for (vp, k) in [
+        (side(640, 400), k),
+        (side(534, 450), k),
+        (side(960, 540), k),
+        (Viewport::plain(1280, 800), 1.0),
+    ] {
+        let (mut s, _console, _library) =
+            shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+        s.fake_clock = Some((100.0, 1.0 / 60.0));
+        s.device.platform = crate::platform::Platform::Android;
+        s.note_input_source(crate::console::InputSource::Keys);
+        assert!(s.switch_tab(crate::shell::Tab::Settings));
+        frames(&mut s, &vp, &[], 30);
+        let toast = "Couldn't connect to the host";
+        s.show_toast(toast.into());
+        let mut seen = false;
+        for step in 0..300 {
+            let runs = frames(&mut s, &vp, &[], 0);
+            if s.toast_landed(s.t()) == 0.0 {
+                continue;
+            }
+            assert_eq!(
+                s.toast_on_bar(s.t()),
+                1.0,
+                "frame {step}: the explainer still shows"
+            );
+            let Some(t) = runs.iter().find(|r| r.text == toast) else {
+                continue;
+            };
+            seen = true;
+            // The pill round the words: its height, and its lead mark before them.
+            let (mid, half) = ((t.y0 + t.y1) / 2.0, (17.0 * k) as f32);
+            let pill = (
+                t.x0 - (40.0 * k) as f32,
+                mid - half,
+                t.x1 + (16.0 * k) as f32,
+                mid + half,
+            );
+            let explainer = pf_l10n::client::player_start_in_hint();
+            let words = |r: &&Run| r.text != toast && !explainer.contains(r.text.trim());
+            for r in runs.iter().filter(words) {
+                let (cy, row) = ((r.y0 + r.y1) / 2.0, (25.0 * k) as f32);
+                let clip = r.clip.map_or((f32::MIN, f32::MAX), |c| (c.top, c.bottom));
+                let band = ((cy - row).max(clip.0), (cy + row).min(clip.1));
+                let apart = band.1 <= pill.1 || band.0 >= pill.3;
+                assert!(
+                    apart,
+                    "{}x{}, frame {step}: the toast lies on {:?}",
+                    vp.width, vp.height, r.text
+                );
+            }
+        }
+        assert!(seen, "{}x{}: the toast shows", vp.width, vp.height);
+    }
+}
+
+/// What scrolls up under a title band fades out before the title's words: the Background
+/// picker scrolled to its last row draws the band above the fade as it draws with nothing
+/// scrolled under it.
+#[test]
+fn a_title_band_hides_what_scrolls_under_it() {
+    use crate::screens::palette::PaletteScreen;
+    let fonts = crate::theme::build_fonts().unwrap();
+    let last = crate::palette::PALETTES.last().unwrap().id;
+    let band = |id: &str| {
+        let picker = Screen::Palette(PaletteScreen::new(id));
+        let home = Screen::Home(crate::screens::home::HomeScreen::new());
+        let (mut s, _console, _library) = shell(vec![home, picker]);
+        s.settings.reduce_motion = true;
+        s.fake_clock = Some((100.0, 1.0 / 60.0));
+        let mut surface = skia_safe::surfaces::raster_n32_premul((640, 400)).unwrap();
+        for _ in 0..60 {
+            s.render_in(
+                surface.canvas(),
+                &side(640, 400),
+                &fonts,
+                Some("Xbox"),
+                None,
+                &[],
+            );
+        }
+        // The band from the top down to the fade's whole part: 88 − 36 dp at 0.9.
+        let rows = (52.0 * crate::theme::SIDE_FLOOR) as i32;
+        let info = skia_safe::ImageInfo::new_n32_premul((640, rows), None);
+        let mut px = vec![0u8; (640 * rows * 4) as usize];
+        assert!(surface.read_pixels(&info, &mut px, 640 * 4, (0, 0)));
+        px
+    };
+    let (top, bottom) = (band(""), band(last));
+    let differ = top
+        .chunks(4)
+        .zip(bottom.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        differ, 0,
+        "{differ} px of the band show what scrolled under it"
+    );
+}
+
 /// A title longer than its room beside the chip takes the section size, and wraps where that
 /// too is longer: no line of it ends cut.
 #[test]
@@ -170,37 +360,47 @@ fn a_long_title_beside_the_chip_is_never_cut() {
     }
 }
 
-/// A toast in a short side takes the hint bar's band and the bar yields as the toast shows;
-/// at 600 dp and taller the bar stays.
+/// Settings at 600 dp (a quarter of a 1080p TV) and at 800 dp, the focus deep in a section: the
+/// rows stay between the section strip and the explainer, so no row's words meet the strip's
+/// or the explainer's.
 #[test]
-fn a_toast_in_a_short_side_takes_the_bar_band() {
-    let (mut s, _console, _library) =
-        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
-    s.fake_clock = Some((100.0, 1.0 / 60.0));
-    s.show_toast("Xbox Wireless Controller is Player 2".into());
-    frames(&mut s, &side(640, 400), &[], 60);
-    let t = s.t();
-    assert!(s.toast_on_bar(444.0, t) > 0.99, "the bar yields");
-    assert_eq!(
-        s.toast_on_bar(600.0, t),
-        0.0,
-        "a side 600 dp high keeps its bar"
-    );
-}
-
-/// Settings in a short side: the rows fade inside their own band, so the explainer under them
-/// stands on no row. In a side 600 dp high and more the rows run on under it.
-#[test]
-fn a_short_side_keeps_the_rows_off_the_explainer() {
-    let (mut s, _console, _library) =
-        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
-    s.fake_clock = Some((100.0, 1.0 / 60.0));
-    assert!(s.switch_tab(crate::shell::Tab::Settings));
-    for (vp, bleeds) in [(side(640, 400), false), (Viewport::plain(1280, 800), true)] {
-        frames(&mut s, &vp, &[], 60);
-        let Some(Screen::Settings(st)) = s.stack.last() else {
-            panic!("Settings is on top");
-        };
-        assert_eq!(st.bleeds_for_test(), bleeds, "{}x{}", vp.width, vp.height);
+fn settings_rows_meet_neither_the_strip_nor_the_explainer() {
+    for vp in [side(960, 540), Viewport::plain(1280, 800)] {
+        let (mut s, _console, _library) =
+            shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+        s.fake_clock = Some((100.0, 1.0 / 60.0));
+        assert!(s.switch_tab(crate::shell::Tab::Settings));
+        frames(&mut s, &vp, &[], 30);
+        for _ in 0..5 {
+            s.handle_menu(MenuEvent::Move(MenuDir::Down));
+            frames(&mut s, &vp, &[], 10);
+        }
+        let runs = frames(&mut s, &vp, &[], 60);
+        // Every line between the shell's tabs and the hint bar, as much as its clip shows.
+        let k = crate::theme::scale_for(f64::from(vp.height)).max(0.9);
+        let (top, bottom) = (
+            (TOP_BAND * k) as f32,
+            (f64::from(vp.height) - BOTTOM_BAND * k) as f32,
+        );
+        let shown: Vec<(&str, f32, f32, f32, f32)> = (runs.iter())
+            .map(|r| {
+                let c = r.clip.unwrap_or(skia_safe::Rect::new(0.0, 0.0, 1e6, 1e6));
+                (
+                    r.text.as_str(),
+                    r.x0,
+                    r.x1,
+                    r.y0.max(c.top),
+                    r.y1.min(c.bottom),
+                )
+            })
+            .filter(|&(_, _, _, y0, y1)| y1 > y0 && y0 > top && y1 < bottom)
+            .collect();
+        assert!(shown.len() > 8, "{}: rows show", vp.height);
+        for (i, a) in shown.iter().enumerate() {
+            for b in &shown[i + 1..] {
+                let meets = a.1 < b.2 && a.2 > b.1 && a.3 < b.4 && a.4 > b.3;
+                assert!(!meets, "{}: {:?} meets {:?}", vp.height, a.0, b.0);
+            }
+        }
     }
 }

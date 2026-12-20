@@ -3255,7 +3255,8 @@ fn a_long_toast_wraps_inside_the_margin() {
     );
 }
 
-/// A toast over the Games tab sits above the focused title's band, never on its lines.
+/// A toast over the Games tab takes the foot band under the focused title's band, never its
+/// lines.
 #[test]
 fn a_toast_clears_the_focused_titles_band() {
     let (mut s, _console, library) = shell(vec![
@@ -3296,10 +3297,17 @@ fn a_toast_clears_the_focused_titles_band() {
             .any(|r| r.text != toast.text && r.y0 >= band_top),
         "the focused title's band shows: {runs:?}"
     );
+    let foot = (800.0 - BOTTOM_BAND) as f32;
     assert!(
-        toast.y1 <= band_top,
-        "{toast:?} reaches into the band at {band_top}"
+        toast.y0 >= foot,
+        "{toast:?} stands above the foot band at {foot}"
     );
+    for r in runs
+        .iter()
+        .filter(|r| r.text != toast.text && r.y0 >= band_top)
+    {
+        assert!(r.y1 <= toast.y0, "{toast:?} lies on {:?}", r.text);
+    }
 }
 
 /// ☰ on a device that plays one stream opens the map with no sides from its host: the one side,

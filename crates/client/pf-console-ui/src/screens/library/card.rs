@@ -61,6 +61,8 @@ pub(super) struct Card<'a> {
     /// The line under the title ([`meta`]).
     pub meta: &'a str,
     pub focused: bool,
+    /// The captions' width where it is wider than the card, px; else 0.
+    pub caption_w: f64,
 }
 
 impl Card<'_> {
@@ -81,7 +83,7 @@ impl Card<'_> {
         paint_cover(canvas, ui, fonts, self.game, self.art, cover, k, alpha);
         paint_badges(canvas, ui, fonts, self.game, cover, k, alpha);
         let ui = ui.dim(alpha);
-        let (x, w) = (f64::from(r.left), f64::from(r.width()));
+        let (x, w) = (f64::from(r.left), f64::from(r.width()).max(self.caption_w));
         let foot = f64::from(cover.bottom);
         let title = match self.focused {
             true => ui.ink(Tone::FULL),

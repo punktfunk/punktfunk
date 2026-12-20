@@ -83,6 +83,8 @@ const SHELF_AIR: f64 = 44.0;
 const STATE_H: f64 = 190.0;
 /// Air a scroll keeps round the focused item, design units.
 const REVEAL_AIR: f64 = 20.0;
+/// The least share of their size the covers under the Hosts row shrink to.
+const EMBED_LEAST: f64 = 0.75;
 /// Spinner for list-in-flight and the 400 ms art wait; nothing draws until entrance frame 1.
 fn draw_loading(canvas: &Canvas, ui: &Frame, rect: Rect, k: f64, fonts: &Fonts, t: f64) {
     let w = f64::from(rect.width());
@@ -1068,6 +1070,7 @@ impl LibraryScreen {
             pitch_x,
             gap_y,
             grid_w,
+            caption_w,
             heading_h,
             split_row,
             shelf: geo,
@@ -1156,6 +1159,7 @@ impl LibraryScreen {
                     title: &game.title,
                     meta: &meta,
                     focused: focused && !this.quiet,
+                    caption_w,
                 };
                 let dim = this.dim(focused);
                 card.paint(canvas, ui, fonts, slot, ch, k, ent.fade as f32 * dim);
@@ -1308,6 +1312,18 @@ impl LibraryScreen {
         self.record_frame(painted.take(), shelf_cards.as_deref(), hits.take(), &bands);
     }
 
+    /// How far the covers under the Hosts row shrink, 0–1, where `room` px is left for a cover
+    /// above the hint bar's band. A cover that fits keeps its size. One a little short shrinks
+    /// by what it misses, to [`EMBED_LEAST`] at most; short by more, it keeps its size and the
+    /// row runs on under the band, its captions past the screen's foot.
+    fn embed_fit(room: f64, k: f64) -> f64 {
+        let fit = room / (GRID_H * k);
+        match fit >= EMBED_LEAST {
+            true => fit.min(1.0),
+            false => 1.0,
+        }
+    }
+
     /// This frame's field metrics in `rect`, the lines running on to the canvas clip's foot
     /// `clip_foot`, or to the rect's if that is lower: the sizes the tree is built from.
     /// Navigation reads last-drawn columns, so a resize re-seats the cursor's column.
@@ -1354,12 +1370,17 @@ impl LibraryScreen {
             true => heading_h.max(games::BAND_HEAD * k),
             false => heading_h,
         };
-        let fit_h = match short && !shelf {
-            true => ((usable - row(head, 0.0, breath)) / (GRID_H * k)).min(1.0),
-            false => 1.0,
+        // Under the Hosts row the covers clear the hint bar's band; a remote shows no bar.
+        let barred = ui.glyphs != crate::glyphs::GlyphStyle::Remote;
+        let fit_h = match (short && !shelf, self.embedded && barred) {
+            (true, _) => ((usable - row(head, 0.0, breath)) / (GRID_H * k)).min(1.0),
+            (false, true) => Self::embed_fit(usable - head - text, k),
+            (false, false) => 1.0,
         };
-        // Smaller cards fill the width with more columns.
-        let cols = self.grid_cols(ui, rect, fit_h, k);
+        // Smaller cards fill the width with more columns. Under the Hosts row they keep the
+        // whole cards' columns and captions, so the shrink cuts no caption.
+        let kept = self.embedded && fit_h < 1.0;
+        let cols = self.grid_cols(ui, rect, if kept { 1.0 } else { fit_h }, k);
         if self.grid_cols_last != Some(cols) {
             self.grid_cols_last = Some(cols);
             self.seat_grid_col();
@@ -1367,7 +1388,11 @@ impl LibraryScreen {
         let shape = GridShape::new(self.len(), cols, self.lead_count());
         let fit = fit_w(cols).min(fit_h).clamp(0.25, 1.0);
         let (cw, ch) = (GRID_W * k * fit, GRID_H * k * fit);
-        let pitch_x = cw + GRID_GAP * k * fit;
+        let whole = fit_w(cols).min(1.0);
+        let pitch_x = match kept {
+            true => (GRID_W + GRID_GAP) * k * whole,
+            false => cw + GRID_GAP * k * fit,
+        };
         FieldGeom {
             shape,
             cw,
@@ -1375,7 +1400,11 @@ impl LibraryScreen {
             card_h: ch + card::text_h() * k,
             pitch_x,
             gap_y: ROW_GAP * k,
-            grid_w: cols as f64 * pitch_x - GRID_GAP * k * fit,
+            grid_w: match kept {
+                true => (cols - 1) as f64 * pitch_x + cw,
+                false => cols as f64 * pitch_x - GRID_GAP * k * fit,
+            },
+            caption_w: if kept { GRID_W * k * whole } else { 0.0 },
             heading_h,
             split_row: (shape.split > 0).then(|| shape.split_row()),
             shelf: shelf.then(|| self.shelf_geo(usable, avail, k)),
@@ -2055,6 +2084,8 @@ struct FieldGeom {
     pitch_x: f64,
     gap_y: f64,
     grid_w: f64,
+    /// The width a card's caption takes where it is wider than the card, px; else 0.
+    caption_w: f64,
     heading_h: f64,
     /// The games section's first row when the launchers hold rows of their own.
     split_row: Option<usize>,

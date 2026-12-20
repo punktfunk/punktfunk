@@ -11,7 +11,7 @@
 //! Back changes nothing. The focus plate is the shell's.
 
 use crate::anim::approach;
-use crate::el::{Axis, El, Id, Tree};
+use crate::el::{Axis, El, Group, Id, Tree};
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
 use crate::pointer::{Pointer, PointerKind};
@@ -232,6 +232,8 @@ pub(crate) struct ProfilesScreen {
     tree: Box<Tree>,
     /// What could take focus last frame: [`Self::id_of`] names each one in `tree`.
     targets: Vec<Focus>,
+    /// How deep the grid's top and foot fade last frame, px; 0 where nothing lies past an end.
+    fades: (f32, f32),
 }
 
 impl ProfilesScreen {
@@ -295,6 +297,7 @@ impl ProfilesScreen {
             focus: Focus::Face(0),
             tree: Box::default(),
             targets: Vec::new(),
+            fades: (0.0, 0.0),
         }
     }
 
@@ -792,21 +795,38 @@ impl ScreenView for ProfilesScreen {
         let grid = Id::new(GRID, 0);
         // How much of the circles' room they fill: the switch sits right under them.
         let mut used = 0.0;
+        let mut soft = (crate::widgets::SOFT_EDGE * k) as f32;
+        let mut row_gap = CELL_GAP * k;
         if cells > 0 {
             let avail = width - 2.0 * ui.edge(k);
             let gap = CELL_GAP * k;
             let cols = (((avail + gap) / (CELL_W * k + gap)).floor() as usize).clamp(1, cells);
             let cw = ((avail - gap * (cols - 1) as f64) / cols as f64).min(CELL_W * k);
             let air = (24.0 * k) as f32;
-            // A row's name and note stand whole above the switch: in a short side the faces
-            // shrink, down to half size, before the grid cuts a caption.
-            let room = grid_h - 2.0 * f64::from(air) - (14.0 + 52.0) * k;
-            let face = (FACE * k).min(cw * 0.8).min(room.max(FACE * k / 2.0));
+            // Every row's name and note stand whole above the switch: the faces shrink, down to
+            // half size, before the grid scrolls. Past that floor the grid ends in soft edges.
+            let lines = cells.div_ceil(cols) as f64;
+            let room = (grid_h - 2.0 * f64::from(air) - (lines - 1.0) * gap) / lines;
+            let face = (FACE * k)
+                .min(cw * 0.8)
+                .min((room - (14.0 + 52.0) * k).max(FACE * k / 2.0));
             let grid_w = cw * cols as f64 + gap * (cols - 1) as f64;
             let left = (width - grid_w) / 2.0;
-            let lines = cells.div_ceil(cols) as f64;
             let cell_h = face + (14.0 + 52.0) * k;
-            used = (lines * cell_h + (lines - 1.0) * gap + 2.0 * f64::from(air)).min(grid_h);
+            // While rows lie hidden, the next row peeks half a soft edge past the whole ones,
+            // at either end: the gap between rows takes up the rest. The edge is no deeper
+            // than the room beside a centred cell, so a focused cell stands clear of it.
+            let air_f = f64::from(air);
+            if lines * cell_h + (lines - 1.0) * gap + 2.0 * air_f > grid_h {
+                let whole = ((grid_h - air_f + gap) / (cell_h + gap)).floor().max(1.0);
+                let peek = crate::widgets::SOFT_EDGE * k / 2.0;
+                let rest = grid_h - air_f - whole * cell_h;
+                row_gap = ((rest - peek) / whole).max(0.0);
+                let below = rest - (whole - 1.0) * row_gap;
+                let beside = (grid_h - cell_h) / 2.0;
+                soft = (f64::from(soft)).min(below).min(beside).max(1.0) as f32;
+            }
+            used = (lines * cell_h + (lines - 1.0) * row_gap + 2.0 * air_f).min(grid_h);
             let current: Vec<bool> = (0..cells).map(|i| self.current(i)).collect();
             let current: &[bool] = &current;
             let notes: Vec<Option<String>> = faces.iter().map(|p| self.note(p, ctx)).collect();
@@ -885,9 +905,11 @@ impl ScreenView for ProfilesScreen {
                             )
                     }))
             });
+            // Up and Down stay among the faces while a row lies ahead, hidden or not.
             root = root.child(
                 El::scroll(grid, Axis::Vertical)
-                    .gap(gap as f32)
+                    .group(Group::Column)
+                    .gap(row_gap as f32)
                     .style(|s| {
                         s.align_items = taffy::AlignItems::START;
                         s.padding.left = taffy::LengthPercentage::length(left as f32);
@@ -920,15 +942,18 @@ impl ScreenView for ProfilesScreen {
             );
         }
         let frame = tree.layout(root, rect);
-        // The tree glides the circles to centre the focused row; a finger parks them.
-        if let (Focus::Face(i), Some((view, max))) = (self.focus, frame.scroll(grid)) {
-            if let Some(r) = frame.rect(card_id(i)) {
-                tree.follow(
-                    grid,
-                    (r.center_y() - view.center_y()).clamp(0.0, max),
-                    ui.reduce_motion,
-                );
+        // The tree glides the grid to centre the focused cell, face and caption, and to its
+        // end under Remember; a finger parks it.
+        let caption = ((14.0 + 52.0) * k / 2.0) as f32;
+        match (self.focus, frame.scroll(grid)) {
+            (Focus::Face(i), Some((view, max))) => {
+                if let Some(r) = frame.rect(card_id(i)) {
+                    let to = r.center_y() + caption - view.center_y();
+                    tree.follow(grid, to.clamp(0.0, max), ui.reduce_motion);
+                }
             }
+            (Focus::Remember, Some((_, max))) => tree.follow(grid, max, ui.reduce_motion),
+            _ => {}
         }
         if let (Focus::Host(i), Some((view, max))) = (self.focus, frame.scroll(hosts_id())) {
             if let Some(r) = frame.rect(host_id(i)) {
@@ -940,7 +965,18 @@ impl ScreenView for ProfilesScreen {
             }
         }
         tree.set_focus(Some(self.id_of(self.focus)));
-        tree.paint_focus(canvas, ui, frame, k as f32, dt);
+        let mut ends = (0.0, 0.0);
+        match frame.scroll(grid) {
+            Some((view, max)) => {
+                let scrolled = (tree.offset(grid), max);
+                let fades = |gone: f32| if gone > 0.5 { soft } else { 0.0 };
+                ends = (fades(scrolled.0), fades(max - scrolled.0));
+                crate::widgets::soft_inside(canvas, view, scrolled, soft, || {
+                    tree.paint_focus(canvas, ui, frame, k as f32, dt);
+                });
+            }
+            None => tree.paint_focus(canvas, ui, frame, k as f32, dt),
+        }
         self.targets = (0..hosts.len())
             .map(Focus::Host)
             .chain((0..cells).map(Focus::Face))
@@ -948,6 +984,7 @@ impl ScreenView for ProfilesScreen {
             .chain(failed.then_some(Focus::Retry))
             .collect();
         self.tree = tree;
+        self.fades = ends;
     }
 }
 

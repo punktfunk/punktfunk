@@ -65,15 +65,17 @@ pub(crate) fn text_tab(
     fonts.at(bold, 1.0).mid_centered(canvas, label, cx, cy, ink);
 }
 
-/// Each pill's width and the run's total, device px. Shared with [`TabStrip::width`], so a
-/// caller that trailing-aligns the run measures the edge `render` draws.
-fn pill_widths(labels: &[&str], fonts: &Fonts, k: f64) -> (Vec<f64>, f64) {
+/// Each pill's width and the run's total, device px, with `air` of the pads and gaps, 0–1.
+/// Shared with [`TabStrip::width`], so a caller that trailing-aligns the run measures the edge
+/// `render` draws.
+fn pill_widths(labels: &[&str], fonts: &Fonts, k: f64, air: f64) -> (Vec<f64>, f64) {
     let tab = fonts.at(TAB, k);
     let widths: Vec<f64> = labels
         .iter()
-        .map(|l| f64::from(tab.measure(l)) + 2.0 * PILL_PAD_X * k)
+        .map(|l| f64::from(tab.measure(l)) + 2.0 * PILL_PAD_X * k * air)
         .collect();
-    let total = widths.iter().sum::<f64>() + PILL_GAP * k * (labels.len().saturating_sub(1)) as f64;
+    let gaps = PILL_GAP * k * air * (labels.len().saturating_sub(1)) as f64;
+    let total = widths.iter().sum::<f64>() + gaps;
     (widths, total)
 }
 
@@ -95,7 +97,7 @@ impl Default for TabStrip {
 impl TabStrip {
     /// Drawn width of this pill run, for a caller placing it on a trailing edge.
     pub fn width(labels: &[&str], fonts: &Fonts, k: f64) -> f64 {
-        pill_widths(labels, fonts, k).1
+        pill_widths(labels, fonts, k, 1.0).1
     }
 
     pub fn new() -> TabStrip {
@@ -124,7 +126,9 @@ impl TabStrip {
 
     /// Draw the tabs on the leading edge of `rect`'s top band, the text on [`Frame::edge`].
     /// `focused` is D-pad focus (no-shoulder remote): the plate stands behind the current tab.
-    /// A run wider than `rect` scrolls sideways to keep the current tab in view.
+    /// A run wider than its margins first tightens its air, as the console's tabs do, down to
+    /// the mark gap between two labels; past that it scrolls sideways to keep the current tab
+    /// in view and ends in soft edges.
     #[allow(clippy::too_many_arguments)] // shaped like MenuList::render
     pub fn render(
         &mut self,
@@ -141,13 +145,15 @@ impl TabStrip {
         if labels.is_empty() {
             return;
         }
-        let (pill_h, size, pad) = (TAB_PILL_H * k, TAB.size * k, PILL_PAD_X * k);
-        let (widths, total) = pill_widths(labels, fonts, k);
-        // Text on the heading's column: a centred strip under a left-aligned title reads as
-        // two pieces of chrome. Clamp, not a branch: full inset, then centred, then
-        // flush-left, the overflow scrolling.
-        let slack = f64::from(rect.width()) - total;
-        let inset = (ui.edge(k) - pad).min((slack / 2.0).max(0.0));
+        // The text stands on the heading's column; the air between labels gives way first.
+        let (bare, n) = (pill_widths(labels, fonts, k, 0.0).1, labels.len() as f64);
+        let room = f64::from(rect.width()) - 2.0 * ui.edge(k);
+        let full = (2.0 * n * PILL_PAD_X + (n - 1.0) * PILL_GAP) * k;
+        let least = crate::theme::space::MARK_GAP / (2.0 * PILL_PAD_X + PILL_GAP);
+        let tight = ((room - bare) / full).clamp(least, 1.0);
+        let (pill_h, size, pad) = (TAB_PILL_H * k, TAB.size * k, PILL_PAD_X * k * tight);
+        let (widths, total) = pill_widths(labels, fonts, k, tight);
+        let inset = ui.edge(k) - pad;
         let (air, top) = (TAB_AIR * k, TAB_PILL_TOP * k);
         let sel = selected.min(labels.len() - 1);
         let run = Rect::from_xywh(0.0, 0.0, (2.0 * inset + total) as f32, 1.0);
@@ -167,7 +173,7 @@ impl TabStrip {
                     .focusable((PILL_CORNER * k) as f32)
                     .place(r),
             );
-            x += widths[i] + PILL_GAP * k;
+            x += widths[i] + PILL_GAP * k * tight;
         }
         let view = Rect::from_xywh(
             0.0,
@@ -181,7 +187,21 @@ impl TabStrip {
             .centre_sideways(&frame, strip_id(), tab_id(sel), snap);
         self.tree.tick(dt as f32);
         self.tree.set_focus(focused.then(|| tab_id(sel)));
-        self.tree.paint_focus(canvas, ui, frame, k as f32, dt);
+        let over = (
+            rect.left,
+            rect.top - air as f32,
+            rect.right,
+            rect.bottom + air as f32,
+        );
+        let band = Rect::from_ltrb(over.0, over.1, over.2, over.3);
+        let scrolled = (
+            self.tree.offset(strip_id()),
+            (2.0 * inset + total) as f32 - rect.width(),
+        );
+        let tree = &mut self.tree;
+        super::soft_across(canvas, band, scrolled, k, || {
+            tree.paint_focus(canvas, ui, frame, k as f32, dt);
+        });
         // Full-height hit boxes where the tabs show; width is one tab only, so neighbours
         // cannot both claim a press.
         let hit = rect.height().max((pill_h + 4.0 * k) as f32);
@@ -283,62 +303,65 @@ mod tests {
         );
     }
 
-    /// Same column as the heading ([`Frame::edge`]); a shrinking window gives it
-    /// up as inset, then centred, then flush. Ordering, not three pixel x's,
-    /// so a renamed tab does not break the pin.
+    /// The text starts on the heading's column ([`Frame::edge`]) at every width. A run wider
+    /// than its margins tightens its air first, and in German at 593 dp (534 px at 0.9) it
+    /// still starts on the margin, scrolls to show the last section whole, and fades at the
+    /// end it runs past.
     #[test]
-    fn tab_strip_stands_on_the_edge_inset_and_gives_it_up_in_order() {
+    fn tab_strip_starts_on_the_margin_and_tightens_before_it_scrolls() {
         let ui = &crate::theme::Frame::default();
         let fonts = crate::theme::build_fonts().unwrap();
         let mut surface = skia_safe::surfaces::raster_n32_premul((1400, 160)).unwrap();
         let dt = 1.0 / 60.0;
-        // Measure the actual run so nothing below is a hardcoded pixel.
-        let mut run = |w: f32, k: f64| {
+        let german = [
+            "Allgemein",
+            "Anzeige",
+            "Audio",
+            "Eingabe",
+            "Controller",
+            "Voreinstellungen",
+            "Über",
+        ];
+        for (labels, w, k) in [
+            (&TABS, 1400.0, 1.0),
+            (&TABS, 420.0, 1.0),
+            (&german, 534.0, 0.9),
+        ] {
             let rect = Rect::from_xywh(0.0, 0.0, w, (TAB_STRIP_H * k) as f32);
             let mut strip = TabStrip::new();
-            strip.render(surface.canvas(), ui, rect, &TABS, 0, false, &fonts, k, dt);
-            let first = strip.pill(0).expect("the first section was drawn");
-            let text = f64::from(first.left) + PILL_PAD_X * k;
-            let last = strip
-                .pill(TABS.len() - 1)
-                .expect("the last section was drawn");
-            (rect, f64::from(first.left), f64::from(last.right), text)
-        };
-
-        // Both insets fit: the text starts on the heading column at every scale.
-        for k in [0.75, 1.0, 2.0] {
-            let (rect, _, right, left) = run(1400.0, k);
+            crate::textprobe::begin();
+            strip.render(surface.canvas(), ui, rect, labels, 0, false, &fonts, k, dt);
+            let runs = crate::textprobe::end();
+            let first = runs.iter().find(|r| r.text == labels[0]).expect("drawn");
+            let edge = ui.edge(k) as f32;
             assert!(
-                (left - (f64::from(rect.left) + ui.edge(k))).abs() < 0.5,
-                "k={k}: strip starts at {left}, not on the {} column",
-                ui.edge(k)
+                (first.x0 - edge).abs() < 1.0,
+                "{w}: starts at {}, not {edge}",
+                first.x0
             );
+            let last = labels.len() - 1;
+            for _ in 0..120 {
+                strip.render(
+                    surface.canvas(),
+                    ui,
+                    rect,
+                    labels,
+                    last,
+                    false,
+                    &fonts,
+                    k,
+                    dt,
+                );
+            }
+            let pill = strip.pill(last).expect("the last section was drawn");
             assert!(
-                right <= f64::from(rect.right),
-                "k={k}: strip overran its band"
+                pill.right <= rect.right + 0.5,
+                "{w}: {pill:?} runs past the side"
             );
+            if w < 600.0 {
+                let offset = strip.tree.offset(strip_id());
+                assert!(offset > 0.0, "{w}: the run scrolls, so its ends fade");
+            }
         }
-
-        let (_, wide_left, wide_right, _) = run(1400.0, 1.0);
-        let total = wide_right - wide_left;
-
-        // Narrower than both insets, wider than the run: centre so the shortfall is not all on one edge.
-        let (rect, left, right, _) = run((total + crate::theme::EDGE_INSET) as f32, 1.0);
-        assert!(
-            (left - f64::from(rect.left) - (f64::from(rect.right) - right)).abs() < 0.5,
-            "a squeezed strip should sit even: {left} in from the left, {} from the right",
-            f64::from(rect.right) - right
-        );
-
-        // Wider than the band: flush left, the overflow cut at the right edge only.
-        let (rect, left, right, _) = run((total - 40.0) as f32, 1.0);
-        assert!(
-            (left - f64::from(rect.left)).abs() < 0.5,
-            "an overflowing strip should go flush left, not to {left}"
-        );
-        assert!(
-            (right - f64::from(rect.right)).abs() < 0.5,
-            "the run was supposed to overflow, cut at the edge: {right}"
-        );
     }
 }
