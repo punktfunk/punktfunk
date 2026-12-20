@@ -21,9 +21,9 @@ use tokio::sync::watch;
 const COPIES: [Duration; 2] = [Duration::from_millis(4), Duration::from_millis(16)];
 /// How often the output repeats after that. A client that hears none for 1 s falls silent.
 const REFRESH: Duration = Duration::from_millis(250);
-/// How long a pulse goes out with its whole length: past the last copy, so a pulse whose first
-/// datagrams are lost still plays in full.
-const WHOLE_FOR: Duration = Duration::from_millis(20);
+/// How long a pulse goes out with its whole length: past the last copy, however late the task
+/// sends that one, so a pulse whose first datagrams are lost still plays in full.
+const WHOLE_FOR: Duration = Duration::from_millis(40);
 
 /// The controller's own mode byte and its ten parameters. All zero is no effect.
 pub(super) type Effect = [u8; 11];
@@ -323,8 +323,8 @@ mod tests {
         let short = [pulse(device::RIGHT, 0.5, 0.005)];
         assert_eq!(left(&mut c, 100, &short), (1, 5_000));
         assert_eq!(left(&mut c, 104, &[]), (1, 5_000));
-        assert_eq!(left(&mut c, 119, &[]), (1, 5_000), "the last copy, late");
-        assert_eq!(left(&mut c, 369, &[]), (1, 0));
+        assert_eq!(left(&mut c, 139, &[]), (1, 5_000), "the last copy, late");
+        assert_eq!(left(&mut c, 389, &[]), (1, 0));
         let long = [pulse(device::RIGHT, 0.5, 10.0)];
         assert_eq!(left(&mut c, 1000, &long), (2, 10_000_000));
         assert_eq!(left(&mut c, 1016, &[]), (2, 10_000_000));

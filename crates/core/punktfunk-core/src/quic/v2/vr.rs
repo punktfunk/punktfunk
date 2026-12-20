@@ -554,7 +554,7 @@ pub struct HandOutput {
     pub frequency_hz: f32,
     /// 0..1; 0 is silence, and also "no pulse yet".
     pub amplitude: f32,
-    /// For the first 20 ms of a pulse its full length, later what is left of it; at most 10 s.
+    /// For the first 40 ms of a pulse its full length, later what is left of it; at most 10 s.
     pub remaining_us: u32,
     /// The controller's own mode byte and its ten parameters. Mode 0 or 5 is no effect.
     pub trigger_effect: [u8; 11],
