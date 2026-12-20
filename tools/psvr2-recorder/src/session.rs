@@ -96,12 +96,13 @@ pub fn record<W: Write>(
     light_delays_ms: [Option<f64>; 2],
     stop: &AtomicBool,
 ) -> Result<()> {
+    let timing = Timing::new(light_delays_ms).context("light delay out of range")?;
     let began = rig.now();
     let mut s = Session {
         rig,
         out,
         began,
-        timing: Timing::new(light_delays_ms),
+        timing,
         cameras_on: false,
         ended: false,
         given_back: false,

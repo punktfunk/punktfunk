@@ -30,6 +30,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use pf_psvr2::light_timing::DELAYS_MS;
 use pf_psvr2::recording::{Reader, RecordingError};
 use pf_psvr2::summary::Summary;
 
@@ -68,7 +69,7 @@ fn asked(args: impl IntoIterator<Item = String>) -> Result<Asked> {
             }
             "--light-delay" => {
                 let text = args.next().unwrap_or_default();
-                let ms = |ms: &str| ms.parse().ok().filter(|ms| (0.0..17.0).contains(ms));
+                let ms = |ms: &str| ms.parse().ok().filter(|ms| DELAYS_MS.contains(ms));
                 light_delays_ms = match text.split_once(',') {
                     Some((left, right)) => [ms(left), ms(right)],
                     None => bail!("{USAGE}"),

@@ -129,7 +129,7 @@ pub struct Summary {
 impl Summary {
     pub fn take(&mut self, record: &Record) {
         let Record { stream, t_ns, data } = record;
-        // A time no Mac has: the ages below must not overflow.
+        // A time no Mac has. With the headset's time bounded below, no sum on a clock overflows.
         let at_ns = (*t_ns).min(1 << 60) as i64;
         self.end_ns = self.end_ns.max(*t_ns);
         if let Some(n) = STREAMS.iter().position(|s| s.0 == *stream) {
@@ -143,8 +143,12 @@ impl Summary {
             Stream::Status => {
                 let last = StatusReport::parse(data).ok();
                 if let Some(sample) = last.and_then(|s| s.imu.last().copied()) {
-                    self.clock
-                        .update(self.unwrap.unwrap_ns(sample.vts_us), at_ns);
+                    let vts_ns = self.unwrap.unwrap_ns(sample.vts_us);
+                    // A file can count on for ever. From here the next step can't overflow.
+                    if vts_ns > 1 << 60 {
+                        self.unwrap = VtsUnwrapper::default();
+                    }
+                    self.clock.update(vts_ns, at_ns);
                 }
             }
             Stream::Slam => {
@@ -454,6 +458,36 @@ mod tests {
         }
         assert_eq!((s.exposures, s.refused_lights), (0, 12));
         assert!(s.to_string().contains("camera calibration: not found"));
+    }
+
+    /// Each motion packet steps the headset's clock as far as it can: about 36 minutes.
+    #[test]
+    fn a_headset_clock_that_counts_on_for_ever_does_not_overflow() {
+        let mut s = Summary::default();
+        let mut status = vec![0; 32 + 24];
+        let mut vts = 0u32;
+        for n in 0..4_400_000u64 {
+            vts = vts.wrapping_add(i32::MAX as u32);
+            status[32..36].copy_from_slice(&vts.to_le_bytes());
+            let (stream, data) = (Stream::Status, status.clone());
+            s.take(&Record {
+                stream,
+                t_ns: n,
+                data,
+            });
+        }
+        let mut light = vec![0; 36_944];
+        light[..2].copy_from_slice(b"LD");
+        for t_ns in [0, u64::MAX] {
+            s.lights(&light, t_ns as i64);
+            let data = light.clone();
+            s.take(&Record {
+                stream: Stream::Lights,
+                t_ns,
+                data,
+            });
+        }
+        assert_eq!(s.exposures + s.old_lights, 4);
     }
 
     #[test]

@@ -17,6 +17,7 @@
 //! the controller took it, [`OFFS`] times at most.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use crate::sense::{led_phase, LedBlink};
 use crate::Side;
@@ -59,6 +60,11 @@ const MOVED_NS: i64 = MS / 2;
 /// How long the place of a flash that was seen counts. Two devices' clocks run 0.2 ms apart
 /// meanwhile.
 const GOOD_NS: i64 = 30_000 * MS;
+/// A controller's clock in thirds of a microsecond, about 52 days. One that counts further starts
+/// again, so that the sums on its time stay far from the ends of an `i64`.
+const FAR_TICKS: i64 = 3 * (1 << 52) / 1000;
+/// The delays [`Timing::new`] takes, in ms: one cycle and a little more.
+pub const DELAYS_MS: Range<f64> = 0.0..17.0;
 
 /// A device's clock against the Mac's: the smallest `arrival - device time` of the last
 /// `window_ns`. The first estimate is kept until the window is full, and what it was off by stays
@@ -303,13 +309,17 @@ fn other(side: Side) -> Side {
 }
 
 impl Timing {
-    /// `delays_ms`: left and right, as the `light` notes of an earlier recording say.
-    pub fn new(delays_ms: [Option<f64>; 2]) -> Timing {
+    /// `delays_ms`: left and right, as the `light` notes of an earlier recording say. `None` when
+    /// one is outside [`DELAYS_MS`].
+    pub fn new(delays_ms: [Option<f64>; 2]) -> Option<Timing> {
         let mut timing = Timing::default();
         for (hand, ms) in timing.hands.iter_mut().zip(delays_ms) {
+            if ms.is_some_and(|ms| !DELAYS_MS.contains(&ms)) {
+                return None;
+            }
             hand.known = ms.map(|ms| (ms * MS as f64) as i64);
         }
-        timing
+        Some(timing)
     }
 
     /// Takes the newest sample's time of a motion packet.
@@ -344,6 +354,9 @@ impl Timing {
     /// Takes an input report's `device_ticks`.
     pub fn heard(&mut self, side: Side, device_ticks: u32, arrival_ns: i64) {
         let hand = &mut self.hands[side as usize];
+        if hand.ticks.is_some_and(|t| t.abs() > FAR_TICKS) {
+            (hand.ticks, hand.clock) = (None, Clock::default());
+        }
         let ticks = match hand.ticks {
             Some(t) => t + i64::from(device_ticks.wrapping_sub(t as u32) as i32),
             None => {
@@ -732,7 +745,7 @@ mod tests {
 
         fn with(period: i64, delays_ms: [Option<f64>; 2], seed: u32) -> World {
             let mut w = World {
-                timing: Timing::new(delays_ms),
+                timing: Timing::new(delays_ms).unwrap(),
                 now: 5_000 * MS,
                 seed,
                 period,
@@ -1054,6 +1067,28 @@ mod tests {
         w.run(2_000);
         let (first, found) = w.switch_on(0);
         assert!(first < 1_500 && found < 5_000, "{first} {found}");
+    }
+
+    #[test]
+    fn a_delay_outside_one_cycle_is_refused() {
+        for ms in [f64::NAN, f64::INFINITY, -0.01, 17.0, 1e300] {
+            assert!(Timing::new([None, Some(ms)]).is_none(), "{ms}");
+        }
+        assert!(Timing::new([Some(0.0), Some(16.99)]).is_some());
+    }
+
+    /// Each report steps the clock as far as it can: about 12 minutes.
+    #[test]
+    fn a_controller_clock_that_counts_on_for_ever_starts_again() {
+        let mut w = World::new(KNOWN);
+        w.held(2_000);
+        let mut ticks = 0u32;
+        for _ in 0..4_400_000 {
+            ticks = ticks.wrapping_add(i32::MAX as u32);
+            w.timing.heard(Side::Left, ticks, w.now);
+        }
+        assert!(w.timing.hands[0].ticks.unwrap() <= FAR_TICKS + i64::from(i32::MAX));
+        w.run(3_000);
     }
 
     #[test]
