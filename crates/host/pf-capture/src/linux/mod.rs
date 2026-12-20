@@ -171,6 +171,8 @@ struct Negotiation {
     gpu_offer: bool,
     /// The last Format the producer fixated; `None` until one parses.
     fixated: Option<Fixated>,
+    /// A frame in that Format arrived and the CPU lane could not read it.
+    unread: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,12 +313,19 @@ impl StreamShared {
         *self.negotiation_mut()
     }
 
+    /// Names the offer, not the compositor, when no frame follows.
+    fn note_unread(&self) {
+        self.negotiation_mut().unread = true;
+    }
+
     fn offer_gpu(&self, offered: bool) {
         self.negotiation_mut().gpu_offer = offered;
     }
 
     fn fixate(&self, fixated: Fixated) {
-        self.negotiation_mut().fixated = Some(fixated);
+        let mut negotiation = self.negotiation_mut();
+        negotiation.fixated = Some(fixated);
+        negotiation.unread = false;
     }
 
     fn negotiation_mut(&self) -> std::sync::MutexGuard<'_, Negotiation> {
