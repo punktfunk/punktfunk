@@ -250,8 +250,9 @@ mod imp {
         holder: Mutex<Option<VrHolder>>,
         /// The trigger effects of whoever sets them, for the session that holds the slot.
         effects: Arc<output::Effects>,
-        /// The task that ends the development command's effect when its time is up.
-        test_ends: Mutex<Option<tokio::task::AbortHandle>>,
+        /// The number of the development command's newest effect. The end of an older one's time
+        /// changes nothing.
+        test_effects: Arc<Mutex<u32>>,
         steamvr: Arc<dyn steamvr::Steamvr>,
         /// SteamVR as VR sessions hold it; `ran` wakes a wait for a stop to finish.
         run: Mutex<Run>,
@@ -383,7 +384,7 @@ mod imp {
                 server,
                 holder: Mutex::default(),
                 effects,
-                test_ends: Mutex::default(),
+                test_effects: Arc::default(),
                 steamvr,
                 run: Mutex::default(),
                 ran: Condvar::new(),
@@ -576,18 +577,20 @@ mod imp {
             if slot.is_none() {
                 return false;
             }
-            let effects = self.effects.clone();
-            let ends = tokio::spawn(async move {
-                tokio::time::sleep(lasts).await;
-                effects.end(TEST);
-            });
-            let mut test_ends = self.test_ends.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(last) = test_ends.replace(ends.abort_handle()) {
-                last.abort();
-            }
+            let mut newest = self.test_effects.lock().unwrap_or_else(|e| e.into_inner());
+            *newest = newest.wrapping_add(1);
             for hand in hands {
                 self.effects.set(TEST, *hand, effect);
             }
+            let (number, numbers) = (*newest, self.test_effects.clone());
+            let effects = self.effects.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(lasts).await;
+                let newest = numbers.lock().unwrap_or_else(|e| e.into_inner());
+                if *newest == number {
+                    effects.end(TEST);
+                }
+            });
             true
         }
 
@@ -2512,6 +2515,30 @@ mod imp {
             host.effects.set("another", Hand::Left, STIFF);
             host.steal(&stop);
             assert_eq!(host.effects.now(), [STIFF, NONE], "with the session");
+        }
+
+        /// An effect of no length ends too: its time starts when it is set. The calls and the ends
+        /// run on different threads here, as they do in the host.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_test_effect_of_no_length_ends() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let host = host(VrServer::bind(&dir.path().join("vr.sock")).expect("bind"));
+            *host.holder.lock().unwrap() = Some(VrHolder {
+                identity: None,
+                session: [0; 16],
+                stop: Arc::default(),
+                quit: Arc::default(),
+            });
+            for call in 0..5_000 {
+                assert!(host.test_effect(&[Hand::Right], [1; 11], Duration::ZERO));
+                let ended = async {
+                    while host.effects.now() != [[0; 11]; 2] {
+                        tokio::task::yield_now().await;
+                    }
+                };
+                let in_time = tokio::time::timeout(Duration::from_secs(60), ended).await;
+                assert!(in_time.is_ok(), "call {call} stays");
+            }
         }
 
         /// The driver reads nothing of the session before: a new one starts with no body in the
