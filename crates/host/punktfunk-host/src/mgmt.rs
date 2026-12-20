@@ -73,6 +73,8 @@ mod store;
 mod tests;
 mod theme;
 mod update;
+#[cfg(target_os = "linux")]
+pub(crate) mod vr;
 mod webtransport;
 
 // The Windows uninstall path names the made accounts as the console does.
@@ -718,6 +720,14 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
             "/api/v1/plugins/{id}/ui/{*rest}",
             axum::routing::any(plugin_channel::proxy),
         );
+    // A development command's way in, not an API, so not in the document. The admin lane's, as
+    // no allowlist names it.
+    #[cfg(target_os = "linux")]
+    let router = router.route(
+        "/api/v1/vr/output",
+        axum::routing::post(vr::play_vr_output)
+            .layer(axum::extract::DefaultBodyLimit::max(vr::BODY_MAX)),
+    );
     (router, api)
 }
 

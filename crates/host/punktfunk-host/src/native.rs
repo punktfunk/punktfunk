@@ -77,6 +77,8 @@ mod cursor_fwd;
 mod geometry;
 
 mod stream;
+#[cfg(target_os = "linux")]
+pub(crate) use stream::vr::running as running_vr;
 use stream::{
     reconfig_allowed, software_stream, synthetic_abr_stream, synthetic_stream, virtual_stream,
     SessionContext, StreamCommon, SynthAbrContext,

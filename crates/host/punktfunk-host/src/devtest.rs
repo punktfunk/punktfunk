@@ -489,6 +489,39 @@ pub fn pad_sink_test(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Play a vibration or a trigger effect on the controllers of the running host's VR session.
+///
+/// `<left|right|both> pulse <hz> <amplitude> <ms>`, `<left|right|both> effect <22 hex digits>
+/// [ms]` (5 s when not given), or `off`. It goes through the management API, with the operator's
+/// token.
+#[cfg(target_os = "linux")]
+pub fn vr_output_test(args: &[String]) -> Result<()> {
+    use serde_json::json;
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let ms = |v: &str| v.parse::<u32>().with_context(|| format!("read {v} as ms"));
+    let number = |v: &str| v.parse::<f32>().with_context(|| format!("read {v}"));
+    let body = match words[..] {
+        [hand, "pulse", hz, amplitude, long] => json!({
+            "play": "pulse", "hand": hand, "frequency_hz": number(hz)?,
+            "amplitude": number(amplitude)?, "ms": ms(long)?,
+        }),
+        [hand, "effect", bytes] => json!({"play": "effect", "hand": hand, "bytes": bytes}),
+        [hand, "effect", bytes, long] => {
+            json!({"play": "effect", "hand": hand, "bytes": bytes, "ms": ms(long)?})
+        }
+        ["off"] => json!({"play": "off"}),
+        _ => anyhow::bail!(
+            "usage: vr-output-test <left|right|both> pulse <hz> <amplitude> <ms> | \
+             <left|right|both> effect <22 hex digits> [ms] | off"
+        ),
+    };
+    crate::ctl::client::Client::one_shot()
+        .and_then(|host| host.post("/api/v1/vr/output", &body))
+        .map_err(|e| anyhow::anyhow!(e.message))?;
+    println!("vr-output-test: playing");
+    Ok(())
+}
+
 /// usbip DualSense: real USB + UAC card, capture from the isochronous endpoint. No client.
 ///
 /// Proves what UHID cannot: `vhci_hcd` + `hid-playstation` bind, `snd-usb-audio` ALSA card

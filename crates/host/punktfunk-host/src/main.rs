@@ -637,6 +637,8 @@ fn real_main() -> Result<()> {
         Some("pad-usbip-test") => devtest::pad_usbip_test(&args),
         #[cfg(target_os = "linux")]
         Some("switchpro-test") => devtest::switchpro_test(&args),
+        #[cfg(target_os = "linux")]
+        Some("vr-output-test") => devtest::vr_output_test(&args[1..]),
         Some("spike") => spike::run(spike::parse_spike(&args[1..])?),
         Some("punktfunk1-host") => native::run(parse_punktfunk1(&args[1..])?),
         Some("-h") | Some("--help") | Some("help") | None => {

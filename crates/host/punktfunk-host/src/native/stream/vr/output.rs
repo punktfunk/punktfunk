@@ -44,8 +44,6 @@ impl Default for Effects {
     }
 }
 
-// Nothing sets an effect yet.
-#[allow(dead_code)]
 impl Effects {
     fn hands(&self) -> MutexGuard<'_, [Option<(&'static str, Effect)>; 2]> {
         self.hands.lock().unwrap_or_else(|e| e.into_inner())

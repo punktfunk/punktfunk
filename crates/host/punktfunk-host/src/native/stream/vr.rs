@@ -20,6 +20,8 @@ use super::pipeline::{BuildRequest, Pipeline};
 use crate::vdisplay::{Compositor, DisplayKind, VirtualDisplay, VirtualOutput};
 
 #[cfg(target_os = "linux")]
+pub(crate) use imp::running;
+#[cfg(target_os = "linux")]
 pub(in crate::native) use imp::*;
 #[cfg(not(target_os = "linux"))]
 pub(in crate::native) use none::*;
@@ -248,6 +250,8 @@ mod imp {
         holder: Mutex<Option<VrHolder>>,
         /// The trigger effects of whoever sets them, for the session that holds the slot.
         effects: Arc<output::Effects>,
+        /// The task that ends the development command's effect when its time is up.
+        test_ends: Mutex<Option<tokio::task::AbortHandle>>,
         steamvr: Arc<dyn steamvr::Steamvr>,
         /// SteamVR as VR sessions hold it; `ran` wakes a wait for a stop to finish.
         run: Mutex<Run>,
@@ -320,7 +324,7 @@ mod imp {
         quit: Arc<AtomicBool>,
     }
 
-    /// The VR host the process runs, for the stop at the host's exit.
+    /// [`running`].
     static RUNNING: Mutex<std::sync::Weak<VrHost>> = Mutex::new(std::sync::Weak::new());
 
     /// End a SteamVR the host started that runs, before the host exits. A run not seen yet is
@@ -331,8 +335,7 @@ mod imp {
     /// [`QUIT_WITHIN`] and [`END_WITHIN`]: behind a cleanup, 17 s and the scans. The host's exit
     /// stops waiting for it at [`SHUTDOWN_RESTORE_GRACE`](crate::native::SHUTDOWN_RESTORE_GRACE).
     pub(crate) fn stop_on_exit() {
-        let host = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
-        if let Some(host) = host {
+        if let Some(host) = running() {
             host.stop_owned(None);
         }
     }
@@ -340,8 +343,7 @@ mod imp {
     /// No VR session's start launches SteamVR from now on: the host is exiting. The exit calls
     /// this as it stops the sessions, a second before [`stop_on_exit`].
     pub(crate) fn stop_launching() {
-        let host = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
-        if let Some(host) = host {
+        if let Some(host) = running() {
             host.exiting.store(true, Ordering::SeqCst);
         }
     }
@@ -356,6 +358,14 @@ mod imp {
             + 3
             <= crate::native::SHUTDOWN_RESTORE_GRACE.as_secs()
     );
+
+    /// The VR host the process runs, if it runs one.
+    pub(crate) fn running() -> Option<Arc<VrHost>> {
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
+    }
+
+    /// The source of the development command's trigger effects.
+    const TEST: &str = "test";
 
     impl VrHost {
         /// The host behind `server`'s socket. A haptic wakes the session's output, and a driver
@@ -373,6 +383,7 @@ mod imp {
                 server,
                 holder: Mutex::default(),
                 effects,
+                test_ends: Mutex::default(),
                 steamvr,
                 run: Mutex::default(),
                 ran: Condvar::new(),
@@ -538,8 +549,51 @@ mod imp {
             };
             h.stop.store(true, Ordering::SeqCst);
             self.server.end_session();
-            self.effects.wake();
+            self.effects.end(TEST);
             true
+        }
+
+        /// Play `pulses` as if the driver had sent them, for the development command. `false`,
+        /// and nothing is kept, with no session in the slot.
+        pub(crate) fn test_pulses(&self, pulses: impl Iterator<Item = Haptic>) -> bool {
+            let slot = self.holder.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_some() {
+                pulses.for_each(|h| self.server.vibrate(h));
+            }
+            slot.is_some()
+        }
+
+        /// Give `hands` a trigger effect that `lasts` so long, for the development command, and no
+        /// longer than the session. The newest call's time counts for both hands. `false`, and
+        /// nothing is kept, with no session in the slot.
+        pub(crate) fn test_effect(
+            &self,
+            hands: &[Hand],
+            effect: output::Effect,
+            lasts: Duration,
+        ) -> bool {
+            let slot = self.holder.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                return false;
+            }
+            let effects = self.effects.clone();
+            let ends = tokio::spawn(async move {
+                tokio::time::sleep(lasts).await;
+                effects.end(TEST);
+            });
+            let mut test_ends = self.test_ends.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(last) = test_ends.replace(ends.abort_handle()) {
+                last.abort();
+            }
+            for hand in hands {
+                self.effects.set(TEST, *hand, effect);
+            }
+            true
+        }
+
+        /// End the development command's effect now.
+        pub(crate) fn test_off(&self) {
+            self.effects.end(TEST);
         }
 
         pub(super) fn effects(&self) -> &output::Effects {
@@ -1116,7 +1170,7 @@ mod imp {
                     .is_some_and(|h| Arc::ptr_eq(&h.stop, &self.stop))
                 {
                     *holder = None;
-                    self.host.effects.wake();
+                    self.host.effects.end(TEST);
                 }
             }
             self.host.release(self.quit.load(Ordering::SeqCst));
@@ -2302,7 +2356,9 @@ mod imp {
             let new = open(&new_stop);
             new.poses().take(1, head_at(1.0));
             old_poses.take(2, head_at(2.0));
+            host.effects.set(TEST, Hand::Left, [1; 11]);
             drop(old);
+            assert_eq!(host.effects.now()[0], [1; 11], "the next session's effect");
             let held = host.held().is_some_and(|s| Arc::ptr_eq(&s, &new_stop));
             assert!(held, "the next session holds the slot");
             let source = new.source.as_ref().expect("the next session's source");
@@ -2314,6 +2370,8 @@ mod imp {
             );
             let plane = link.pose_reader().read().expect("the plane holds a pose");
             assert_eq!(plane.head.position[0], 1.0, "the evicted session's pose");
+            drop(new);
+            assert_eq!(host.effects.now()[0], [0; 11], "gone with its session");
         }
 
         /// What a session's output task sends: while the session holds the slot and the grant and
@@ -2419,6 +2477,41 @@ mod imp {
             next(&mut rx, |a, e| (a, e) == (0.0, STIFF)).await;
             drop(shown);
             ends(task, "the task ends with the connection's reader").await;
+        }
+
+        /// The development command's effect ends when its time is up, by `off` and with the
+        /// session, and none is kept without one. A newer one is not ended by the older's time.
+        #[tokio::test(start_paused = true)]
+        async fn a_test_effect_ends_by_itself() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let host = host(VrServer::bind(&dir.path().join("vr.sock")).expect("bind"));
+            const STIFF: output::Effect = [1; 11];
+            const NONE: output::Effect = [0; 11];
+            let play = |ms| host.test_effect(&[Hand::Right], STIFF, Duration::from_millis(ms));
+            let wait = |ms| tokio::time::sleep(Duration::from_millis(ms));
+            assert!(!play(100), "no session");
+            assert_eq!(host.effects.now(), [NONE; 2]);
+            let stop = Arc::new(AtomicBool::new(false));
+            *host.holder.lock().unwrap() = Some(VrHolder {
+                identity: None,
+                session: [0; 16],
+                stop: stop.clone(),
+                quit: Arc::default(),
+            });
+            assert!(play(100));
+            wait(50).await;
+            assert!(play(100), "a newer one");
+            wait(99).await;
+            assert_eq!(host.effects.now(), [NONE, STIFF], "past the older's time");
+            wait(2).await;
+            assert_eq!(host.effects.now(), [NONE; 2], "its time is up");
+            assert!(play(60_000));
+            host.test_off();
+            assert_eq!(host.effects.now(), [NONE; 2], "off");
+            assert!(play(60_000));
+            host.effects.set("another", Hand::Left, STIFF);
+            host.steal(&stop);
+            assert_eq!(host.effects.now(), [STIFF, NONE], "with the session");
         }
 
         /// The driver reads nothing of the session before: a new one starts with no body in the
