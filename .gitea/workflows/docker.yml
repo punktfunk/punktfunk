@@ -140,7 +140,8 @@ jobs:
       - name: Content key
         run: |
           git config --global --add safe.directory "$PWD"
-          echo "KEY=$(.gitea/scripts/content-key.sh "${{ matrix.dockerfile }}" ci "${{ matrix.keysuffix }}")" >> "$GITHUB_ENV"
+          KEY=$(.gitea/scripts/content-key.sh "${{ matrix.dockerfile }}" ci "${{ matrix.keysuffix }}")
+          echo "KEY=$KEY" >> "$GITHUB_ENV"
 
       - name: Check whether this key already exists
         id: exists
@@ -241,7 +242,8 @@ jobs:
         run: |
           git config --global --add safe.directory "$PWD"
           BASE=$(.gitea/scripts/content-key.sh ci/rust-ci.Dockerfile ci)
-          echo "KEY=$(.gitea/scripts/content-key.sh ci/rust-ci-arm64cross.Dockerfile . '' "$BASE")" >> "$GITHUB_ENV"
+          KEY=$(.gitea/scripts/content-key.sh ci/rust-ci-arm64cross.Dockerfile . '' "$BASE")
+          echo "KEY=$KEY" >> "$GITHUB_ENV"
 
       - name: Check whether this key already exists
         id: exists
