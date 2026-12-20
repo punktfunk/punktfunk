@@ -187,10 +187,13 @@ impl Real {
         self.home.join(COPY)
     }
 
-    /// Whether `dir` is the copy, by either path to a linked home. `false` with the copy gone.
+    /// Whether `dir` is the copy's folder, there or not, by either path to a linked home.
     fn is_copy(&self, dir: &str) -> bool {
-        let copy = std::fs::canonicalize(self.copy());
-        copy.is_ok_and(|copy| std::fs::canonicalize(dir).is_ok_and(|dir| dir == copy))
+        let real = |home: &Path| std::fs::canonicalize(home).ok();
+        let home = dir
+            .strip_suffix(COPY)
+            .and_then(|home| real(Path::new(home)));
+        home.is_some() && home == real(&self.home)
     }
 
     /// The package's [`DRIVER_FILES`]; `None` unless it has both.
@@ -216,17 +219,31 @@ impl Real {
         Ok(differed)
     }
 
-    /// Append the copy to the native Steam's paths file, or write the file SteamVR has not made
-    /// yet. Every other key, and the order of the list, stay. A file the host can't read as the
-    /// paths file stays as it is, and so does one that is read-only or another account's: its
-    /// owner keeps it that way, and the rename would not ask.
-    fn list_copy(&self) -> Result<()> {
+    /// Make the copy from `package` and list it in the native Steam's paths file. A file the host
+    /// can't edit is known before anything is written. It is read again after the copy: an entry
+    /// another program adds between that read and the rename is lost.
+    fn add_driver(&self, package: &[Vec<u8>; 2]) -> Result<()> {
+        self.with_copy()?;
+        self.copy_driver(package)?;
+        let Some((target, text)) = self.with_copy()? else {
+            return Ok(());
+        };
+        pf_paths::replace_through_link(&target, &text)
+            .with_context(|| format!("write {}", target.display()))
+    }
+
+    /// The native Steam's paths file with the copy appended, and the path to write it at; `None`
+    /// when it lists the copy. One SteamVR has not made yet is made up. Every other key, and the
+    /// order of the list, stay. A file that is no paths file is an error, and so is one that is
+    /// read-only or another account's: its owner keeps it that way, and a rename would not ask.
+    fn with_copy(&self) -> Result<Option<(PathBuf, Vec<u8>)>> {
         use std::os::unix::fs::MetadataExt;
         let path = self.paths_file();
+        let at = || path.display().to_string();
+        let target = pf_paths::link_target(&path).with_context(|| format!("follow {}", at()))?;
         let copy = self.copy();
         let copy = copy.to_str().context("home folder is not utf-8")?;
-        let at = || path.display().to_string();
-        let mut paths = match std::fs::read_to_string(&path) {
+        let mut paths = match std::fs::read_to_string(&target) {
             Ok(text) => serde_json::from_str(&text).with_context(|| format!("parse {}", at()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let native = self.native_steam();
@@ -251,14 +268,12 @@ impl Real {
         let drivers = drivers.as_array_mut();
         let drivers = drivers.with_context(|| format!("{DRIVERS} of {} is no list", at()))?;
         // Listed already when the copy alone had gone.
-        if drivers
-            .iter()
-            .any(|dir| dir.as_str().is_some_and(|dir| self.is_copy(dir)))
-        {
-            return Ok(());
+        let mut listed = drivers.iter().filter_map(|dir| dir.as_str());
+        if listed.any(|dir| self.is_copy(dir)) {
+            return Ok(None);
         }
         drivers.push(copy.into());
-        if let Ok(file) = std::fs::metadata(&path) {
+        if let Ok(file) = std::fs::metadata(&target) {
             let ours = file.uid() == rustix::process::geteuid().as_raw();
             ensure!(
                 ours && file.mode() & 0o200 != 0,
@@ -266,8 +281,7 @@ impl Real {
                 at()
             );
         }
-        pf_paths::replace_through_link(&path, &serde_json::to_vec_pretty(&paths)?)
-            .with_context(|| format!("write {}", at()))
+        Ok(Some((target, serde_json::to_vec_pretty(&paths)?)))
     }
 
     /// This account's processes named one of `names` whose command line names SteamVR.
@@ -340,7 +354,8 @@ impl Steamvr for Real {
 
     fn renew_driver(&self) {
         let paths = read_json(&self.paths_file()).unwrap_or_default();
-        if !listed(&paths, DRIVERS).any(|dir| self.is_copy(dir)) {
+        // The user deleted a copy that is gone: only an ask makes it again.
+        if !self.copy().is_dir() || !listed(&paths, DRIVERS).any(|dir| self.is_copy(dir)) {
             return;
         }
         let Some(package) = self.package_files() else {
@@ -364,7 +379,7 @@ impl Steamvr for Real {
             return Err(VrRefusal::DriverNotRegistered);
         };
         let copy = self.copy();
-        match self.copy_driver(&package).and_then(|_| self.list_copy()) {
+        match self.add_driver(&package) {
             Ok(()) => {
                 tracing::info!(driver = %copy.display(), "steamvr driver registered");
                 Ok(true)
@@ -591,7 +606,8 @@ mod tests {
     }
 
     /// A paths file that is broken, read-only or another account's stays as it is, and the ask
-    /// is refused. Only root can give a file away, so only a root run checks the last one.
+    /// is refused with nothing written in the home. Only root can give a file away, so only a
+    /// root run checks the last one.
     #[test]
     fn a_paths_file_the_host_cant_edit_stays() {
         use std::os::unix::fs::{chown, PermissionsExt};
@@ -617,11 +633,43 @@ mod tests {
             if given_away {
                 chown(&path, Some(65534), None).unwrap();
             }
-            let before = listing(&home.path().join(".config"));
+            let before = listing(home.path());
             assert_eq!(host.register_driver(), Err(VrRefusal::DriverNotAdded));
-            assert_eq!(listing(&home.path().join(".config")), before, "{mode:o}");
+            assert_eq!(listing(home.path()), before, "{mode:o}");
             assert_eq!(std::fs::read(&path).unwrap(), text);
         }
+    }
+
+    /// A paths file linked into a folder that is missing gets neither the folder nor a copy.
+    #[test]
+    fn a_paths_file_linked_to_no_folder_stays() {
+        let (home, host) = with_steamvr();
+        let path = paths(&host, b"");
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(home.path().join("dotfiles/x/f"), &path).unwrap();
+        let before = listing(home.path());
+        assert_eq!(host.register_driver(), Err(VrRefusal::DriverNotAdded));
+        assert_eq!(listing(home.path()), before);
+    }
+
+    /// A copy listed by the other path to a linked home is the copy: renewed at the host's start,
+    /// and not listed again when it is gone.
+    #[test]
+    fn a_linked_home_has_one_copy() {
+        let (home, host) = with_steamvr();
+        let real = home.path();
+        let linked = tempfile::tempdir().unwrap();
+        let link = linked.path().join("home");
+        std::os::unix::fs::symlink(real, &link).unwrap();
+        let text = serde_json::json!({ "external_drivers": [link.join(COPY)] });
+        paths(&host, text.to_string().as_bytes());
+        driver_in(&host.copy(), DRIVER_NAME);
+        host.renew_driver();
+        assert!(copied(&host));
+        std::fs::remove_dir_all(host.copy()).unwrap();
+        assert_eq!(host.register_driver(), Ok(true));
+        assert!(copied(&host));
+        assert_eq!(drivers(&host).len(), 1);
     }
 
     #[test]
