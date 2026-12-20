@@ -126,7 +126,7 @@ unsafe extern "C" {
 /// `PfCalls` in `shim.cpp`, field for field.
 #[repr(C)]
 pub struct Calls {
-    init: extern "C" fn() -> bool,
+    init: extern "C" fn() -> i32,
     cleanup: extern "C" fn(),
     run_frame: extern "C" fn(),
     activate: extern "C" fn(u32, u64),
@@ -261,8 +261,10 @@ pub unsafe extern "C" fn HmdDriverFactory(name: *const c_char, code: *mut c_int)
     })
 }
 
-extern "C" fn pf_init() -> bool {
-    guard(false, driver::init)
+extern "C" fn pf_init() -> i32 {
+    guard(driver::INIT_FAILED, || {
+        driver::init(pf_vr_proto::default_socket())
+    })
 }
 
 extern "C" fn pf_cleanup() {
@@ -498,8 +500,8 @@ mod tests {
         HANDS.activate(hand as usize, id, container);
     }
 
-    extern "C" fn init() -> bool {
-        true
+    extern "C" fn init() -> i32 {
+        0
     }
 
     /// Through the shim, each hand's device is its own: the serial number it is added under leads

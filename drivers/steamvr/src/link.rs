@@ -11,8 +11,9 @@ use crate::ffi::log;
 use pf_vr_proto::driver::{DriverLink, Event, Lent, LinkError};
 use pf_vr_proto::msg::{FormatModifier, Haptic, Health, Pool, SessionStart};
 use pf_vr_proto::shm::PoseReader;
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -136,6 +137,18 @@ impl Events for () {
     fn gone(&mut self) {}
 }
 
+/// Connects to the host at `path` once and hangs up; an error means that nobody listens there.
+/// The host drops a connection that says nothing, without a log line. The call never waits: a
+/// full queue answers `AGAIN` at once, and behind it is a host that is busy or stopped.
+pub fn probe(path: &Path) -> std::io::Result<()> {
+    let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
+    let sock = rustix::net::socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, flags, None)?;
+    match rustix::net::connect(&sock, &SocketAddrUnix::new(path)?) {
+        Ok(()) | Err(rustix::io::Errno::AGAIN) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub fn spawn(
     shared: Arc<Shared>,
     path: PathBuf,
@@ -148,7 +161,7 @@ pub fn spawn(
         .spawn(move || run(&shared, &path, &caps, events))
 }
 
-fn run(shared: &Shared, path: &std::path::Path, caps: &[FormatModifier], mut events: impl Events) {
+fn run(shared: &Shared, path: &Path, caps: &[FormatModifier], mut events: impl Events) {
     let mut said = String::new();
     let mut say = |line: String| {
         if line != said {
@@ -294,6 +307,7 @@ mod tests {
     use super::*;
     use pf_vr::proto::pose::{present, tracking, BodyPose, PoseSample};
     use pf_vr::{PoolKind, SessionSpec, VrServer};
+    use pf_vr_proto::msg::refuse;
     use pf_vr_proto::XB24;
 
     fn spec() -> SessionSpec {
@@ -501,9 +515,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The probe tells a host from a socket file whose host is gone. The host keeps the driver it
+    /// has: none of another version came, and the one it has did not leave.
     #[test]
-    fn a_host_that_never_accepts_cannot_hold_a_stop() {
-        use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
+    fn a_probe_finds_the_host_and_leaves_its_driver_alone() {
+        let dir = std::env::temp_dir().join(format!("pf-vr-driver-probe-{}", std::process::id()));
+        let path = dir.join("vr.sock");
+        assert!(probe(&path).is_err(), "no file");
+        std::fs::create_dir_all(&dir).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        assert!(path.exists() && probe(&path).is_err(), "a dead file");
+
+        let server = VrServer::bind(&path).unwrap();
+        let left = Arc::new(AtomicBool::new(false));
+        let heard = left.clone();
+        server.on_haptic(move |driver| {
+            heard.fetch_or(!driver, Ordering::Relaxed);
+        });
+        let shared = Arc::new(Shared::default());
+        let thread = spawn(shared.clone(), path.clone(), Vec::new(), ()).unwrap();
+        until("the driver", || server.driver_connected());
+        probe(&path).unwrap();
+        // The host takes connections in order, so it has taken the probe once it answers this one.
+        let next = DriverLink::connect(&path, &[]).err().expect("refused");
+        assert!(matches!(next, LinkError::Refused(r) if r.reason == refuse::BUSY));
+        assert!(server.driver_connected() && server.other_version().is_none());
+        assert!(!left.load(Ordering::Relaxed));
+
+        shared.stop();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_host_that_never_accepts_cannot_hold_a_stop_or_a_probe() {
         let dir = std::env::temp_dir().join(format!("pf-vr-driver-stuck-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("vr.sock");
@@ -512,13 +557,18 @@ mod tests {
         rustix::net::bind(&listener, &SocketAddrUnix::new(&path).unwrap()).unwrap();
         rustix::net::listen(&listener, 0).unwrap();
         let shared = Arc::new(Shared::default());
-        let thread = spawn(shared.clone(), path, Vec::new(), ()).unwrap();
+        let thread = spawn(shared.clone(), path.clone(), Vec::new(), ()).unwrap();
         // Long enough for the first attempt to fill the queue and the next to meet it full.
         std::thread::sleep(pf_vr_proto::driver::HANDSHAKE * 2 + BACKOFF_MIN);
         let start = Instant::now();
         shared.stop();
         thread.join().unwrap();
         assert!(start.elapsed() < pf_vr_proto::driver::HANDSHAKE * 2 + Duration::from_millis(500));
+
+        // The queue is still full. Its host is there all the same.
+        let (said, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || said.send(probe(&path).is_ok()));
+        assert_eq!(heard.recv_timeout(Duration::from_secs(1)), Ok(true));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

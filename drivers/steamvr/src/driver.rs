@@ -1,5 +1,7 @@
 //! The driver's state and what each OpenVR call does with it.
 //!
+//! The driver stays out of a SteamVR that starts while no host listens ([`init`]).
+//!
 //! The headset exists only while the host runs a session. OpenVR cannot take a device back once
 //! added, so the driver adds the headset at the first session it sees, and between sessions
 //! reports it disconnected, with no valid pose. Before the first session it adds nothing, and a
@@ -19,14 +21,15 @@ use crate::pose;
 use crate::present::{FrameEvents, Frames};
 use pf_vr_proto::msg::SessionStart;
 use pf_vr_proto::pose::PoseSample;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How long `Init` waits for a session that is already running, so the headset is there from
-/// SteamVR's start. A host that starts SteamVR for a session has it open by then. With no host
-/// to connect to, `Init` does not wait.
+/// SteamVR's start. A host that starts SteamVR for a session has it open by then. `Init` does
+/// not wait for a host that refuses the driver.
 const INIT_WAIT: Duration = Duration::from_millis(500);
 
 /// The display SteamVR reads before any session: never shown, as no headset exists then.
@@ -35,6 +38,14 @@ pub const FALLBACK_DISPLAY: PfDisplay = PfDisplay {
     eye_height: 1920,
     projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
 };
+
+/// OpenVR's `EVRInitError` values that `Init` returns.
+const INIT_NONE: i32 = 0;
+/// `VRInitError_Init_HmdNotFound`: no hardware here, and nothing broken. vrserver itself gives
+/// apps this error when no driver has a headset, so the owner reads what they would anyway.
+const INIT_HMD_NOT_FOUND: i32 = 108;
+/// `VRInitError_Driver_Failed`: the driver is broken here.
+pub const INIT_FAILED: i32 = 200;
 
 const NO_DEVICE: u32 = u32::MAX;
 /// OpenVR's `TrackedDeviceClass_HMD`, and its `k_unMaxTrackedDeviceCount`.
@@ -215,12 +226,23 @@ impl Driver {
     }
 }
 
-pub fn init() -> bool {
+/// Starts the driver for the host that listens at `path`, and returns an `EVRInitError`. With no
+/// host it opens no Vulkan device and leaves no thread or file behind, because vrserver unloads
+/// a driver whose `Init` fails.
+pub fn init(path: Option<PathBuf>) -> i32 {
+    let Some(path) = path else {
+        ffi::log("vr link: HOME is not set");
+        return INIT_FAILED;
+    };
+    if let Err(e) = link::probe(&path) {
+        ffi::log(&format!("stays out of SteamVR, no host listens: {e}"));
+        return INIT_HMD_NOT_FOUND;
+    }
     let gpu = match Gpu::new() {
         Ok(gpu) => Arc::new(gpu),
         Err(e) => {
             ffi::log(&format!("vulkan device: {e}"));
-            return false;
+            return INIT_FAILED;
         }
     };
     ffi::log(&format!(
@@ -235,19 +257,15 @@ pub fn init() -> bool {
         Ok(f) => f,
         Err(e) => {
             ffi::log(&format!("frame path: {e}"));
-            return false;
+            return INIT_FAILED;
         }
     };
     let events = FrameEvents(frames.clone());
-    let Some(path) = pf_vr_proto::default_socket() else {
-        ffi::log("vr link: HOME is not set");
-        return false;
-    };
     let thread = match link::spawn(shared.clone(), path, gpu.caps.clone(), events) {
         Ok(t) => t,
         Err(e) => {
             ffi::log(&format!("start the vr link thread: {e}"));
-            return false;
+            return INIT_FAILED;
         }
     };
     let end = Instant::now() + INIT_WAIT;
@@ -265,7 +283,7 @@ pub fn init() -> bool {
     });
     *DRIVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(d.clone());
     d.follow();
-    true
+    INIT_NONE
 }
 
 /// The frame path, between `Init` and `Cleanup`.
