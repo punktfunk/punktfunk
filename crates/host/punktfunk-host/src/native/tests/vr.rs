@@ -1318,11 +1318,13 @@ fn block_driver() -> std::path::PathBuf {
     settings
 }
 
-/// A driver that SteamVR has turned off refuses a VR ask with the reason, and nothing is started.
-/// One it turns off under a session ends that session with the same reason.
+/// A driver turned off while it runs serves on until SteamVR ends: a session whose source is lost
+/// gets a new one, and a new ask streams. The next SteamVR does not load it, so the session then
+/// ends with the reason, and an ask is refused with it and starts nothing.
 #[test]
 fn a_blocked_driver_says_so() {
-    if child("a_blocked_driver_says_so", true).is_some() {
+    if let Some(out) = child("a_blocked_driver_says_so", true) {
+        assert_eq!(out.matches("vr source lost: a new one runs").count(), 1);
         return;
     }
     let fake = fake_steamvr(SteamvrSetup {
@@ -1330,9 +1332,23 @@ fn a_blocked_driver_says_so() {
         ..Default::default()
     });
     let _host = host(19977, 0);
+    // The first encoder refuses the driver's buffers, which loses the source.
+    let mut opens = 0;
+    encoders_fail(move |_| {
+        opens += 1;
+        (opens == 1).then(|| {
+            block_driver();
+            Fails::Refused
+        })
+    });
     let client = dial(19977, Some(headset()));
     trailed(&client, |n| n >= 10);
-    block_driver();
+    drop(client);
+    assert!(wait_for(
+        || started_host().is_some_and(|h| h.held().is_none())
+    ));
+    let client = dial(19977, Some(headset()));
+    trailed(&client, |n| n >= 10);
     fake.crash();
     assert_eq!(ended_with(&client), "close_vr_driver_blocked");
     drop(client);

@@ -494,18 +494,20 @@ mod imp {
 
         /// Why SteamVR can serve no session. Another driver's headset is active, which the driver
         /// reports only at its first `RunFrame`, about 0.7 s after it connects. Or SteamVR's
-        /// settings turn the driver off, which only the user takes back there.
+        /// settings turn the driver off, which only the user takes back there. They hold from
+        /// SteamVR's next start, so a connected driver serves on.
         /// Or the driver is of another version than the host, known once it has dialled: it does
         /// at least every 5 s. A restart of SteamVR replaces an older driver, unless the host
         /// started that SteamVR itself: then the driver on disk is the older one. Beside the
-        /// owner's SteamVR the driver on disk is taken for the host's own: both ship in one
-        /// package. A SteamVR that the host stops now refuses no ask: the start waits for its end
+        /// owner's SteamVR the driver on disk is taken for the host's own. That is wrong for an
+        /// older one the user listed, and for a copy the host's start could not renew.
+        /// A SteamVR that the host stops now refuses no ask: the start waits for its end
         /// ([`Self::ensure_running`]).
         fn unfit(&self) -> Option<VrRefusal> {
             if self.server.other_headset() {
                 return Some(VrRefusal::HeadsetInUse);
             }
-            if self.steamvr.driver_blocked() {
+            if !self.server.driver_connected() && self.steamvr.driver_blocked() {
                 return Some(VrRefusal::DriverBlocked);
             }
             let driver = self.server.other_version()?;
