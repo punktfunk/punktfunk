@@ -591,3 +591,86 @@ fn a_hidden_row_of_faces_peeks_at_its_end() {
         }
     }
 }
+
+/// Where the grid rests: on a face, that face's whole cell stands clear of the fading ends; on
+/// Remember, the grid rests on its end, the last row whole and clear of Remember's plate, and
+/// a caption of a part-hidden row shows only inside the fading end. 3 to 8 profiles at 444,
+/// 500 and 600 dp, with and without a line over the circles.
+#[test]
+fn the_grid_rests_with_the_focused_cell_whole() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((960, 540)).unwrap();
+    let k = crate::theme::SIDE_FLOOR;
+    let kf = k as f32;
+    let names = ["Ben", "Mia", "Kid", "Guest", "Ana", "Leo", "Ida", "Max"];
+    // Remember's plate: its outset, and its shadow's reach above it (blur less offset).
+    let plate = (crate::el::PLATE_OUTSET + 14.0) * kf;
+    for (w, h) in [(640.0f32, 400.0f32), (534.0, 450.0), (960.0, 540.0)] {
+        for (n, gone) in (3..=8).flat_map(|n| [(n, None), (n, Some("Theo".to_string()))]) {
+            let rect = Rect::from_ltrb(0.0, 88.0 * kf, w, h - 86.0 * kf);
+            let some = names[..n].iter().map(|m| profile(m, m)).collect();
+            let hh = host(None);
+            let intent = ConnectIntent::to_host(&hh, None);
+            let ask = intent.ask.clone().unwrap();
+            let mut s = ProfilesScreen::before(intent, ask, some, gone.clone(), None);
+            let mut rest = |s: &mut ProfilesScreen, f: Focus| {
+                s.focus = f;
+                for _ in 0..90 {
+                    with_ctx(&[], &NO_PROFILES, |ctx| {
+                        s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, ctx)
+                    });
+                }
+            };
+            // A cell's ink: its circle, then its name and its note, whose baseline lies 42 dp
+            // down the caption and whose descent is under a third of its 14 dp.
+            let cell = |f: Rect| (f.top, f.bottom + ((14.0 + 42.0 + 14.0 / 3.0) * k) as f32);
+            let caption = |f: Rect| (f.bottom + (14.0 * k) as f32, cell(f).1);
+            // Remember last, reached from the first face.
+            let walk = (0..n)
+                .map(Focus::Face)
+                .chain([Focus::Face(0), Focus::Remember]);
+            for focus in walk {
+                let at = format!("{w}x{h}, {n} faces, {gone:?}");
+                rest(&mut s, focus);
+                let grid = Id::new(GRID, 0);
+                let view = s.tree.visible(grid).expect("the grid");
+                let faces: Vec<Rect> = (0..n).filter_map(|j| s.tree.rect(card_id(j))).collect();
+                let (top, foot) = (view.top + s.fades.0, view.bottom - s.fades.1);
+                if let Focus::Face(i) = focus {
+                    let (a, b) = cell(faces[i]);
+                    assert!(
+                        a >= top - 0.5 && b <= foot + 0.5,
+                        "{at}: face {i} spans {a}..{b}, clear {top}..{foot}"
+                    );
+                    continue;
+                }
+                let r = s.tree.rect(remember_id()).expect("Remember");
+                let low = faces.iter().map(|f| f.top).fold(0.0, f32::max);
+                for f in faces.iter().filter(|f| f.top >= low - 0.5) {
+                    let (a, b) = cell(*f);
+                    assert!(
+                        a >= top - 0.5 && b <= foot + 0.5 && b <= r.top - plate + 0.5,
+                        "{at}, on Remember: the last row spans {a}..{b}, clear {top}..{foot}, \
+                         plate from {}",
+                        r.top - plate
+                    );
+                }
+                for f in faces.iter() {
+                    let (a, b) = cell(*f);
+                    if a >= view.top - 0.5 && b <= view.bottom + 0.5 {
+                        continue;
+                    }
+                    let (ca, cb) = caption(*f);
+                    let (ca, cb) = (ca.max(view.top), cb.min(view.bottom));
+                    let soft_top = view.top + s.fades.0;
+                    let soft_foot = view.bottom - s.fades.1;
+                    assert!(
+                        cb <= ca || cb <= soft_top + 0.5 || ca >= soft_foot - 0.5,
+                        "{at}, on Remember: a part-hidden caption shows at {ca}..{cb}, \
+                         fading only above {soft_top} and below {soft_foot}"
+                    );
+                }
+            }
+        }
+    }
+}
