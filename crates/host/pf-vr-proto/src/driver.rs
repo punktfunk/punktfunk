@@ -11,7 +11,6 @@ use crate::msg::{
     decode, Caps, FormatModifier, FrameReady, Haptic, Health, Hello, Msg, OtherHeadset, Pool,
     ProtoError, Refuse, Sender, SessionStart, MAX_MSG,
 };
-use crate::pose::Pose;
 use crate::seqpacket;
 use crate::shm::PoseReader;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
@@ -200,36 +199,21 @@ impl DriverLink {
         Some((lent.pool.generation, i as u32))
     }
 
-    /// Hand a buffer [`Self::take`] gave out to the host, finished. `false`: the frame was dropped
-    /// (the pool changed, or the socket is full) and the buffer is free again.
-    pub fn ready(
-        &mut self,
-        generation: u32,
-        index: u32,
-        frame: u64,
-        pose: Pose,
-        target_ns: u64,
-        range: u32,
-    ) -> Result<bool, LinkError> {
+    /// Hand the buffer `frame` names, which [`Self::take`] gave out, to the host, finished.
+    /// `false`: the frame was dropped (the pool changed, or the socket is full) and the buffer is
+    /// free again.
+    pub fn ready(&mut self, frame: FrameReady) -> Result<bool, LinkError> {
         let Some(lent) = self
             .lent
             .as_mut()
-            .filter(|l| l.pool.generation == generation)
+            .filter(|l| l.pool.generation == frame.generation)
         else {
             return Ok(false);
         };
-        let Some(slot @ Slot::Rendering) = lent.slots.get_mut(index as usize) else {
+        let Some(slot @ Slot::Rendering) = lent.slots.get_mut(frame.index as usize) else {
             return Ok(false);
         };
-        let msg = Msg::FrameReady(FrameReady {
-            frame,
-            target_ns,
-            generation,
-            index,
-            range,
-            pose,
-        });
-        match seqpacket::send(self.sock.as_fd(), &msg, &[]) {
+        match seqpacket::send(self.sock.as_fd(), &Msg::FrameReady(frame), &[]) {
             Ok(()) => {
                 *slot = Slot::WithHost;
                 Ok(true)

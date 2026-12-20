@@ -26,7 +26,7 @@ pub mod seqpacket;
 pub mod shm;
 
 /// The protocol both ends speak. A driver of another version is refused at its hello.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The first four bytes of a hello and of the pose plane, `PFVR`.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"PFVR");
