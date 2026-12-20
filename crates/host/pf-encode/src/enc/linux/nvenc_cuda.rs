@@ -2204,7 +2204,8 @@ impl Encoder for NvencCudaEncoder {
 
     /// The slot device and the convert worker, with its bridge, go to the next encoder: their
     /// bring-up is most of an open's time. Both convert at the range they were made for, so a
-    /// session at another range gets its own.
+    /// session at another range gets its own. A dead worker stays here: the next encoder would
+    /// count its death against the pool it was lent.
     fn hand_over(&mut self, p: &OpenParams) -> Option<Box<dyn Encoder>> {
         let s = &self.s;
         let same = (p.codec, p.width, p.height, p.full_range)
@@ -2241,7 +2242,7 @@ impl Encoder for NvencCudaEncoder {
             next.vk_blend = Some(vk);
             next.step(Observation::SlotDevice(true));
         }
-        next.worker = self.worker.take();
+        next.worker = self.worker.take().filter(|w| !w.dead());
         Some(Box::new(next))
     }
 
