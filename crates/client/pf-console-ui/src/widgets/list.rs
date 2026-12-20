@@ -682,8 +682,9 @@ fn fade_mask(
 
 /// Closes the layer a list painted into with its soft edges. `strength` is how much hides
 /// past the top and the bottom, 0–1, so a list resting on its first row keeps a crisp top.
-/// Rows fade toward an edge and what is left blurs, as a scroll view's edge does on Apple's
-/// systems; pinned text past the list sits on the field, never on a row.
+/// Rows fade toward an edge and what is left blurs on a tray's ramp, as a scroll view's edge
+/// does on Apple's systems. A steeper ramp draws a row's words out toward the edge. Pinned
+/// text past the list sits on the field, never on a row.
 fn soft_edges(
     canvas: &Canvas,
     ui: &Frame,
@@ -697,30 +698,21 @@ fn soft_edges(
     let span = (rect.top, rect.bottom);
     canvas.draw_rect(view, &fade_mask(span, false, depth, strength));
     canvas.restore();
-    let sigma = (TRAY_SIGMA * k) as f32;
     // The blur stays over the list's own rect: past its sides lies what the list does not own.
     let (l, r) = (view.left.max(rect.left), view.right.min(rect.right));
+    let blur = |band: Rect, toward: Toward, strength: f32| {
+        let edge = Rect::from_ltrb(l, band.top.max(rect.top), r, band.bottom.min(rect.bottom));
+        let mut b = tray_band(edge, toward, k);
+        b.sigma *= strength;
+        crate::blur::backdrop(canvas, ui, band, b);
+    };
     if top > 0.0 {
         let band = Rect::from_ltrb(l, view.top, r, rect.top + depth);
-        let clear = rect.top + depth;
-        let b = crate::blur::Band {
-            edge: rect.top,
-            clear,
-            sigma: sigma * top,
-            over: 0.0,
-        };
-        crate::blur::backdrop(canvas, ui, band, b);
+        blur(band, Toward::Top, top);
     }
     if bottom > 0.0 {
         let band = Rect::from_ltrb(l, rect.bottom - depth, r, view.bottom);
-        let clear = rect.bottom - depth;
-        let b = crate::blur::Band {
-            edge: rect.bottom,
-            clear,
-            sigma: sigma * bottom,
-            over: 0.0,
-        };
-        crate::blur::backdrop(canvas, ui, band, b);
+        blur(band, Toward::Bottom, bottom);
     }
 }
 
