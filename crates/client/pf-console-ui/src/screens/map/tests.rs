@@ -684,3 +684,32 @@ fn every_person_on_a_side_shows() {
         }
     });
 }
+
+/// Console cells of one size in one map all draw the console small or none does, each the
+/// same distance under its cell's top.
+#[test]
+fn console_cells_of_one_size_draw_alike() {
+    at_every_size(|at, map, _| {
+        let console: Vec<_> = (map.facts.cells.iter().zip(&map.laid))
+            .filter(|(c, _)| c.facts.plays.is_none())
+            .map(|(_, l)| l)
+            .collect();
+        for (a, la) in &console {
+            for (b, lb) in &console {
+                let alike =
+                    (a.width() - b.width()).abs() < 1.0 && (a.height() - b.height()).abs() < 1.0;
+                if !alike {
+                    continue;
+                }
+                match (la.wire, lb.wire) {
+                    (Some(x), Some(y)) => {
+                        let (dx, dy) = (x.top - a.top, y.top - b.top);
+                        assert!((dx - dy).abs() <= 1.0, "{at}: {dx} against {dy}");
+                    }
+                    (None, None) => {}
+                    _ => panic!("{at}: one cell of a size draws the console, another not"),
+                }
+            }
+        }
+    });
+}

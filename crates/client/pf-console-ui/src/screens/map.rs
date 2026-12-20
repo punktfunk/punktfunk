@@ -628,7 +628,7 @@ impl Map {
                 .map(|cell| cell_rect(screen, cell.facts.part, k))
                 .collect();
             for (cell, &r) in facts.cells.iter().zip(&rects) {
-                let wire = Some(tags_h(people(facts, cell, state, pads).len(), r, k));
+                let wire = wire_tags(facts, state, pads, &rects, r, k);
                 let laid = lay(fonts, facts, cell, state, pads, r, k, wire);
                 face(canvas, ui, cell, state, r, &laid, k);
                 laid_all.push((r, laid.clone()));
@@ -823,9 +823,31 @@ fn least_h(n: usize, r: Rect, k: f64) -> f64 {
     air + tags_h(n, r, k) + CELL_AIR * k + Type::STRONG.size * k + air
 }
 
+/// The tags' height the console drawing measures its room under, for a side that shows the
+/// console: the most of any console cell of `r`'s size, so cells of one size place it alike.
+fn wire_tags(
+    f: &Facts,
+    state: State,
+    pads: &[PadInfo],
+    rects: &[Rect],
+    r: Rect,
+    k: f64,
+) -> Option<f64> {
+    let alike =
+        |o: &Rect| (o.width() - r.width()).abs() < 1.0 && (o.height() - r.height()).abs() < 1.0;
+    let console = f
+        .cells
+        .iter()
+        .zip(rects)
+        .filter(|(c, o)| c.facts.plays.is_none() && alike(o));
+    console
+        .map(|(c, o)| tags_h(people(f, c, state, pads).len(), *o, k))
+        .reduce(f64::max)
+}
+
 /// Lays out one cell `r`: tags in rows from its top, words at its foot, and, on a side that
 /// shows the console, the console drawn small between them where it fits under `wire_tags` of
-/// tags.
+/// tags and two lines of words.
 #[allow(clippy::too_many_arguments)]
 fn lay(
     fonts: &Fonts,
@@ -865,7 +887,7 @@ fn lay(
         .filter(|_| cell.facts.plays.is_none())
         .and_then(|th| {
             let room_top = f64::from(r.top) + air + th + air;
-            let room_foot = first_at - strong - air;
+            let room_foot = foot - step - strong - air;
             let w = r.width() * WIRE_W;
             let h = f64::from((WIRE_TAB_H + WIRE_GAP + WIRE_TILE_H) * w);
             (h <= room_foot - room_top).then(|| {
