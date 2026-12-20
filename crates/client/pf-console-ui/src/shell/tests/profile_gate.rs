@@ -772,10 +772,7 @@ fn a_door_asks_who_plays_with_the_profile_in_use_marked() {
     // Ben leads; Kid beside him plays on the left.
     s.handle_menu(MenuEvent::Move(MenuDir::Right));
     let say = s.focus_announcement().unwrap_or_default();
-    assert!(
-        say.contains(pf_l10n::console::console_profile_other_side()),
-        "{say}"
-    );
+    assert!(say.contains(pf_l10n::console::console_side_left()), "{say}");
     s.handle_menu(MenuEvent::Confirm);
     assert_eq!(launched_as(&mut s), None, "Kid can't be picked here");
     s.handle_menu(MenuEvent::Move(MenuDir::Left));

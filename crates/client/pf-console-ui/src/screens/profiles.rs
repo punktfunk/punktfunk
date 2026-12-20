@@ -22,6 +22,7 @@ use crate::widgets::notice::{self, Lead, Notice};
 use crate::widgets::{Look, Pill, Size, Trail};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::profiles::{ListedProfile, ProfilePick, UnlockNeed};
+use pf_client_core::sides::SideId;
 use skia_safe::{Canvas, RRect, Rect};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -409,26 +410,27 @@ impl ProfilesScreen {
         }
     }
 
-    /// Another side of the split screen plays as `p` on this host.
-    fn elsewhere(&self, p: &ListedProfile, ctx: &Ctx) -> bool {
+    /// The side of the split screen that plays as `p` on this host, if another one does.
+    fn elsewhere(&self, p: &ListedProfile, ctx: &Ctx) -> Option<SideId> {
         let mut on = ctx
             .split
             .into_iter()
             .flat_map(|s| s.others_on(&self.fp_hex));
-        on.any(|(_, id)| id == Some(p.id.as_str()))
+        on.find_map(|(side, id)| (id == Some(p.id.as_str())).then_some(side))
     }
 
-    /// The one line under `p`'s circle: another side plays as it, else its seat's own.
+    /// The one line under `p`'s circle: the side that plays as it, else its seat's own.
     fn note(&self, p: &ListedProfile, ctx: &Ctx) -> Option<String> {
-        match self.elsewhere(p, ctx) {
-            true => Some(pf_l10n::console::console_profile_other_side().into()),
-            false => p.note(),
-        }
+        let Some(side) = self.elsewhere(p, ctx) else {
+            return p.note();
+        };
+        let part = ctx.split?.sides.iter().find(|f| f.side == side)?.part;
+        Some(super::map::side_name(part).unwrap_or_default().into())
     }
 
     /// OK before a connect plays as circle `i`: not a profile another side plays as here.
     fn playable(&self, i: usize, ctx: &Ctx) -> bool {
-        self.faces().get(i).is_some_and(|p| !self.elsewhere(p, ctx))
+        (self.faces().get(i)).is_some_and(|p| self.elsewhere(p, ctx).is_none())
     }
 
     /// Show `h`'s profiles under the hosts line.

@@ -16,7 +16,7 @@
 //! Design: `controllers-and-players.md` §3.1.
 
 use crate::el::{Axis, El, Group, Id, Tree};
-use crate::glyphs::{button_name, device_icon, GlyphStyle, Hint, HintKey};
+use crate::glyphs::{device_icon, Hint, HintKey};
 use crate::model::{BluetoothView, BtStep, ConsoleCmd, FoundPad, OtherDevice, PadTestState};
 use crate::platform::Platform;
 use crate::pointer::{Pointer, PointerKind};
@@ -422,7 +422,7 @@ impl PlayersScreen {
                 Some(pf_l10n::console::console_pad_add_next(n).into())
             }
             Target::Add => add::add_foot(self.mode()).map(Into::into),
-            t => detail(t, ctx.device, ctx.ui.glyphs),
+            t => detail(t, ctx.device),
         }
     }
 }
@@ -578,7 +578,7 @@ impl ScreenView for PlayersScreen {
         let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
         let line_w = w - 2.0 * ui.edge(k);
         let lines: Vec<_> = (cards.iter()).map(|t| self.facts(*t, ctx)).collect();
-        let fixed = fixed_lines(ctx.ui.glyphs).map(Some);
+        let fixed = fixed_lines().map(Some);
         let line_h = (lines.iter().cloned().chain(fixed).flatten())
             .map(|l| words.leading_height(&l, ink, line_w))
             .fold(0.0, f64::max);
@@ -1385,13 +1385,8 @@ pub(super) fn streams_as(told: GamepadPref) -> &'static str {
     }
 }
 
-/// `t`'s line under the cards; a button in it is named in `style`, the device in hand's. The
-/// "Not showing?" card says what its rows are for.
-fn detail(
-    t: Target,
-    device: &crate::screens::Device,
-    style: GlyphStyle,
-) -> Option<std::borrow::Cow<'static, str>> {
+/// `t`'s line under the cards. The "Not showing?" card says what its rows are for.
+fn detail(t: Target, device: &crate::screens::Device) -> Option<std::borrow::Cow<'static, str>> {
     use pf_l10n::console as c;
     match t {
         Target::Pad(_) | Target::Found(_) | Target::Add | Target::Others => None,
@@ -1399,31 +1394,29 @@ fn detail(
         Target::Grants if device.pad_rows().contains(&PadRow::Sc2Switch) => {
             Some(c::console_pad_switch_detail().into())
         }
-        Target::Grants => Some(grants_detail(style).into()),
+        Target::Grants => Some(grants_detail().into()),
     }
 }
 
-/// The "Not showing?" card's line where its rows are Android's grants; a button in it is
-/// named in `style`.
-fn grants_detail(style: GlyphStyle) -> String {
+/// The "Not showing?" card's line where its rows are Android's grants.
+fn grants_detail() -> String {
     use pf_l10n::console as c;
-    let ok = button_name(HintKey::Confirm, style);
     format!(
         "{} {}",
         c::console_pad_grants_detail(),
-        c::console_pad_grants_detail_open(ok)
+        c::console_pad_grants_detail_open()
     )
 }
 
 /// Every line under the row that is not a controller's own, whichever cards stand now. The row
 /// keeps room for the tallest of these and of the controllers' lines, so on one device at one
 /// size it keeps one height whatever is focused or connected.
-fn fixed_lines(style: GlyphStyle) -> [std::borrow::Cow<'static, str>; 5] {
+fn fixed_lines() -> [std::borrow::Cow<'static, str>; 5] {
     use pf_l10n::console as c;
     [
         c::console_pad_none_detail().into(),
         c::console_pad_switch_detail().into(),
-        grants_detail(style).into(),
+        grants_detail().into(),
         c::console_pad_add_blocked_detail().into(),
         c::console_pad_add_next(u8::MAX).into(),
     ]
@@ -1768,7 +1761,7 @@ mod tests {
             targets(&ctx, &[], &[]),
             vec![Target::NoPads, Target::Add, Target::Grants]
         );
-        let foot = detail(Target::Grants, ctx.device, GlyphStyle::Remote).unwrap();
+        let foot = detail(Target::Grants, ctx.device).unwrap();
         assert!(foot.contains("Steam Controller 2 passthrough"), "{foot}");
         let mac = crate::screens::Device {
             screen: None,
@@ -2139,18 +2132,14 @@ mod tests {
     const OK: MenuEvent = MenuEvent::Confirm;
     const RIGHT: MenuEvent = MenuEvent::Move(MenuDir::Right);
 
-    /// Every platform draws the Add card at the row's end, with the line its session earns:
-    /// pairing here, or where to pair. The card says nothing of Bluetooth that it cannot do.
+    /// Every platform draws the Add card at the row's end with one line, wherever the device
+    /// pairs. Pressing the card says where, on a device that pairs in its system settings.
     #[test]
     fn every_platform_lays_out_its_add_card() {
         use pf_l10n::console as c;
-        let cases = [
-            (Pairs::Here, c::console_pad_add_line()),
-            (Pairs::Elsewhere, c::console_pad_add_line_where()),
-            (Pairs::Steam, c::console_pad_add_line_where()),
-        ];
+        let line = c::console_pad_add_line();
         for platform in Platform::ALL {
-            for (pairs, line) in cases {
+            for pairs in [Pairs::Here, Pairs::Elsewhere, Pairs::Steam] {
                 let mut s = PlayersScreen::new();
                 let (runs, rects, _) = board_on(&mut s, &device(platform, pairs), &[], &[]);
                 let add = rects[1];
