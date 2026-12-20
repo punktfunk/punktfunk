@@ -378,7 +378,7 @@ impl<W: Write> Session<'_, W> {
             return (0..3).any(|_| self.set_cameras(0).is_ok());
         }
         match self.rig.reopen() {
-            // Unplugging the headset switches it off, cameras and all.
+            // Off USB nothing reaches the headset.
             Ok(false) => true,
             Ok(true) => self.set_cameras(0).is_ok(),
             Err(e) => {
