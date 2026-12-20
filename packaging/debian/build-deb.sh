@@ -181,6 +181,14 @@ install -Dm0644 packaging/linux/punktfunk-web.xml \
 install -Dm0644 LICENSE-MIT                         "$DOCDIR/LICENSE-MIT"
 install -Dm0644 LICENSE-APACHE                      "$DOCDIR/LICENSE-APACHE"
 install -Dm0644 README.md                           "$DOCDIR/README.md"
+# The SteamVR driver folder, linked for glibc 2.31 by scripts/ci/build-steamvr-driver.sh in the
+# same job and handed over by path. A build without it ships no folder; CI always passes it.
+if [ -n "${PF_PREBUILT_STEAMVR_DRIVER:-}" ]; then
+    install -Dm0644 "$PF_PREBUILT_STEAMVR_DRIVER/driver.vrdrivermanifest" \
+                    "$STAGE/usr/lib/punktfunk/steamvr/driver.vrdrivermanifest"
+    install -Dm0644 "$PF_PREBUILT_STEAMVR_DRIVER/bin/linux64/driver_punktfunk.so" \
+                    "$STAGE/usr/lib/punktfunk/steamvr/bin/linux64/driver_punktfunk.so"
+fi
 # Third-party crate attributions (regenerate with scripts/gen-third-party-notices.sh).
 if [ -f THIRD-PARTY-NOTICES.txt ]; then
     install -Dm0644 THIRD-PARTY-NOTICES.txt "$DOCDIR/THIRD-PARTY-NOTICES.txt"
