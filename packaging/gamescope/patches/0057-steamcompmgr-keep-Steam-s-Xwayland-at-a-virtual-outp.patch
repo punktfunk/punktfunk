@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unom <packages@unom.io>
 Date: Sun, 29 Nov 2026 18:00:00 +0100
-Subject: [PATCH 57/58] steamcompmgr: keep Steam's Xwayland at a virtual output's size
+Subject: [PATCH] steamcompmgr: keep Steam's Xwayland at a virtual output's
+ size
 
 In Game Mode Steam draws its own interface at 1920x1080 on an external
 display larger than 1920x1200. It asks for a smaller server 0 through
@@ -23,9 +24,10 @@ servers and every other backend are unchanged.
  3 files changed, 27 insertions(+), 3 deletions(-)
 
 diff --git a/src/Backends/HeadlessBackend.cpp b/src/Backends/HeadlessBackend.cpp
+index 26facd1e..722c5946 100644
 --- a/src/Backends/HeadlessBackend.cpp
 +++ b/src/Backends/HeadlessBackend.cpp
-@@ -293,6 +293,11 @@
+@@ -293,6 +293,11 @@ namespace gamescope
  			return true;
  		}
  
@@ -38,22 +40,24 @@ diff --git a/src/Backends/HeadlessBackend.cpp b/src/Backends/HeadlessBackend.cpp
  		{
  			return std::exchange( m_bStateDirty, false );
 diff --git a/src/backend.h b/src/backend.h
+index b442e6d0..1aeaa901 100644
 --- a/src/backend.h
 +++ b/src/backend.h
-@@ -340,6 +340,9 @@
-         // Tell such a backend the physical size, in millimetres, its display has on the screen
+@@ -343,6 +343,9 @@ namespace gamescope
          // that shows it. Zero is unknown. `false` means the size is a real connector's.
          virtual bool SetVirtualOutputSizeMM( uint32_t uWidthMM, uint32_t uHeightMM ) { return false; }
-+
+ 
 +        // True when this backend's output is a virtual display, whose size its caller chose.
 +        virtual bool HasVirtualOutput() const { return false; }
- 
++
          virtual std::shared_ptr<BackendBlob> CreateBackendBlob( const std::type_info &type, std::span<const uint8_t> data ) = 0;
          template <typename T>
+         std::shared_ptr<BackendBlob> CreateBackendBlob( const T& thing )
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index a9605e9d..dc6bf6e8 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -7769,14 +7769,30 @@
+@@ -8386,14 +8386,30 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
  				height = std::min<int>(height, currentOutputHeight);
  			}
  
@@ -88,5 +92,5 @@ diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
  				if ( root_size_identical )
  				{
 -- 
-2.47.0
+2.54.0 (Apple Git-157)
 

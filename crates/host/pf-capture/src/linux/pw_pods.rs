@@ -143,9 +143,10 @@ fn mandatory_id(key: u32, id: u32) -> pw::spa::pod::Property {
     }
 }
 
-/// A dmabuf offer: the raw-video base plus a MANDATORY modifier Choice enum. A YUV format
-/// also pins the matrix and range its bitstream declares, at `full_range` or studio: BT.709 for
-/// NV12 and SDR P010, BT.2020 for PQ P010. Packed RGB pins none — it is not YUV.
+/// A dmabuf offer: the raw-video base plus a MANDATORY modifier Choice enum. Empty `modifiers`
+/// leave the enum out, which asks the producer for shared memory. A YUV format also pins the
+/// matrix and range its bitstream declares, at `full_range` or studio: BT.709 for NV12 and SDR
+/// P010, BT.2020 for PQ P010. Packed RGB pins none — it is not YUV.
 fn dmabuf_format(
     format: VideoFormat,
     modifiers: &[u64],
@@ -178,6 +179,9 @@ fn dmabuf_format(
         obj.properties
             .push(mandatory_id(sys::SPA_FORMAT_VIDEO_colorRange, range));
     }
+    let Some(&default) = modifiers.first() else {
+        return obj;
+    };
     obj.properties.push(pw::spa::pod::Property {
         key: sys::SPA_FORMAT_VIDEO_modifier,
         flags: pw::spa::pod::PropertyFlags::MANDATORY,
@@ -185,7 +189,7 @@ fn dmabuf_format(
             pw::spa::utils::Choice(
                 pw::spa::utils::ChoiceFlags::empty(),
                 pw::spa::utils::ChoiceEnum::Enum {
-                    default: modifiers[0] as i64,
+                    default: default as i64,
                     alternatives: modifiers.iter().map(|&m| m as i64).collect(),
                 },
             ),

@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Wed, 23 Sep 2026 23:20:14 +0200
+Subject: [PATCH] steamcompmgr: keep a refresh-only request uncapped under
+ --framerate-limit
+
+Upstream keeps `--framerate-limit` as the cap whenever no refresh-cycle
+override sets one, so Steam's "Framerate limit: Off", a request for 0,
+no longer leaves a headless session unpaced. That was this patch and
+0032 on the 3.17.0 base.
+
+Two rules remain. A request that only changes the refresh rate (Steam's
+"Disable Frame Limiter") stays uncapped as asked: upstream would cap it
+at the command-line value. And the legacy GAMESCOPE_FPS_LIMIT atom at 0
+falls back to the limit at once, not at the next paint, so the WSI
+layer never sees the limiter go off in between.
+---
+ src/steamcompmgr.cpp | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index a6bbbbfe..7b84a44b 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -1253,6 +1253,11 @@ static void _update_app_target_refresh_cycle()
+ 
+ 	g_nDynamicRefreshRate[ type ] = 0;
+ 	g_nSteamCompMgrTargetFPS = g_nSteamCompMgrBaseTargetFPS;
++	// A request that only changes refresh (Steam's "Disable Frame Limiter") stays uncapped as
++	// asked. Any other request for 0 keeps the `--framerate-limit` cap: on a headless output
++	// the limiter is the focused app's only pace.
++	if ( !g_nCombinedAppRefreshCycleChangeFPS[ type ] )
++		g_nSteamCompMgrTargetFPS = 0;
+ 
+ 	if ( !target_fps )
+ 	{
+@@ -8266,6 +8271,9 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+ 	if ( ev->atom == ctx->atoms.gamescopeFPSLimit )
+ 	{
+ 		g_nSteamCompMgrTargetFPS = get_prop( ctx, ctx->root, ctx->atoms.gamescopeFPSLimit, 0 );
++		// The legacy atom's 0 falls back to the CLI limit as well.
++		if ( !g_nSteamCompMgrTargetFPS )
++			g_nSteamCompMgrTargetFPS = g_nSteamCompMgrBaseTargetFPS;
+ 		update_runtime_info();
+ 	}
+ 	for (int i = 0; i < gamescope::GAMESCOPE_SCREEN_TYPE_COUNT; i++)
+-- 
+2.54.0 (Apple Git-157)
+

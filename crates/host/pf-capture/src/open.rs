@@ -184,8 +184,9 @@ pub fn capturer_delivers_sdr10() -> bool {
     false
 }
 
-/// Whether a Linux virtual-output capture can take a producer's 10-bit frames. They arrive only
-/// as dmabufs, mapped on the CPU arm, so `PUNKTFUNK_FORCE_SHM=1` captures 8-bit.
+/// Whether a Linux virtual-output capture can take a producer's 10-bit frames.
+/// `PUNKTFUNK_FORCE_SHM=1` captures 8-bit: of the producers, only gamescope puts 10 bits in
+/// shared memory.
 #[cfg(target_os = "linux")]
 pub fn virtual_output_takes_ten_bit() -> bool {
     !crate::knobs::Knobs::from_env().force_shm

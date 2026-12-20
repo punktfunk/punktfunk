@@ -259,8 +259,9 @@ pub(crate) fn display_settings_state() -> DisplaySettingsState {
     let clients = std::mem::take(&mut settings.clients);
     DisplaySettingsState {
         effective: settings.effective(),
-        // Unconfigured, `effective_topology` honours the legacy `*_VIRTUAL_PRIMARY` pins first.
-        auto_topology: if configured {
+        // Unconfigured or in a seat's own session, `effective_topology` honours the legacy
+        // `*_VIRTUAL_PRIMARY` pins first.
+        auto_topology: if configured && !pf_paths::seat::role().runs_seat_session() {
             crate::vdisplay::resolve_topology(policy::Topology::Auto)
         } else {
             crate::vdisplay::effective_topology(None)
@@ -1019,7 +1020,7 @@ pub(crate) async fn get_display_targets(
     })
     .await?;
     let role = screen_roles(
-        crate::vdisplay::policy::prefs().follows_contract(),
+        pf_paths::seat::role().runs_seat_session(),
         compositor,
         heads.as_ref().ok().map(|h| h.iter().any(|m| !m.managed)),
         me.as_deref()

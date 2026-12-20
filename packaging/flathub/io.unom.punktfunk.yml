@@ -87,7 +87,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/ValveSoftware/gamescope.git
-        commit: 865a71c4048b5137f03b0711bbd80c1d24bc6915
+        commit: 87b52b06af91aaf5339264a437ea97f070793c7e
         disable-submodules: true
       # The submodule and wrap pins at that commit; the layer needs nothing else.
       - type: git

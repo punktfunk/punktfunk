@@ -568,12 +568,54 @@ const LOG_TAIL_BYTES: u64 = 1800;
 static LIVE_LOGS: std::sync::Mutex<Vec<(u32, std::path::PathBuf)>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Put the end of the log of the spawn `pid` into the host log. The file goes with the session.
+/// Put the end of the log of the spawn `pid` into the host log, then what its processes do. The
+/// file goes with the session. The processes are watched on a thread: the caller is the encode loop.
 pub(crate) fn log_silent_spawn(pid: u32) {
     let logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, log)) = logs.iter().find(|(p, _)| *p == pid) {
-        tracing::info!(pid, tail = %log_tail(log), "gamescope capture went silent");
-    }
+    let Some((_, log)) = logs.iter().find(|(p, _)| *p == pid) else {
+        return;
+    };
+    tracing::info!(pid, tail = %log_tail(log), "gamescope capture went silent");
+    let watch = std::thread::Builder::new().name("gamescope-silent".into());
+    let _ = watch.spawn(move || {
+        let processes = tree_activity(pid);
+        tracing::info!(pid, %processes, "processes under the silent gamescope");
+    });
+}
+
+/// `name(pid) state cpu runs (busiest thread)` for `root` and every process under it, over one
+/// second. The most CPU time used so far comes first, so the game and gamescope are in the part
+/// the host log keeps.
+///
+/// A process that hangs has no runs, one that ended within the second reads `gone`. A gamescope
+/// that works runs its `gamescope-xwm` thread at the display's rate, also on a still picture.
+fn tree_activity(root: u32) -> String {
+    // Not `own_pids`: a binary with file capabilities has a `/proc` entry that root owns.
+    let mut before: Vec<_> = crate::proc::pids()
+        .filter(|(pid, _)| descends_from(*pid, root))
+        .filter_map(|(pid, _)| Some((pid, crate::proc::activity(pid)?.2)))
+        .map(|(pid, used)| (pid, used, crate::proc::thread_switches(pid)))
+        .collect();
+    before.sort_by_key(|(_, used, _)| std::cmp::Reverse(*used));
+    std::thread::sleep(Duration::from_secs(1));
+    let after = before.iter().map(|(pid, used, threads)| {
+        let Some((name, state, now)) = crate::proc::activity(*pid) else {
+            return format!("({pid}) gone");
+        };
+        // Linux counts 100 ticks a second, so the ticks of one second are percent of one core.
+        let cpu = now.saturating_sub(*used);
+        let runs = crate::proc::thread_switches(*pid).into_iter();
+        let runs = runs.map(|(tid, n, thread)| {
+            let first = threads.iter().find(|(t, ..)| *t == tid).map_or(0, |t| t.1);
+            (n.saturating_sub(first), thread)
+        });
+        let runs: Vec<_> = runs.collect();
+        let total: u64 = runs.iter().map(|(n, _)| n).sum();
+        let busiest = runs.iter().max().filter(|(n, _)| *n > 0);
+        let busiest = busiest.map_or(String::new(), |(n, thread)| format!(" ({thread} {n})"));
+        format!("{name}({pid}) {state} {cpu}% {total} runs{busiest}")
+    });
+    after.collect::<Vec<_>>().join(", ")
 }
 
 impl GamescopeProc {
@@ -768,6 +810,38 @@ mod tests {
         assert!(!log_tail(&path).is_empty(), "one long last line");
         std::fs::remove_file(&path).unwrap();
         assert_eq!(log_tail(&path), "");
+    }
+
+    /// A process that works shows its CPU, its runs and its thread, and comes before one that
+    /// only waits.
+    #[test]
+    fn a_tree_tells_a_busy_process_from_a_waiting_one() {
+        let mut pipe = std::process::Command::new("sh")
+            .args(["-c", "yes | timeout 4 cat > /dev/null; :"])
+            .spawn()
+            .unwrap();
+        let root = pipe.id();
+        let works = |(pid, _)| {
+            crate::proc::activity(pid).is_some_and(|(name, _, used)| name == "cat" && used > 5)
+                && descends_from(pid, root)
+        };
+        while !crate::proc::pids().any(works) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let seen = tree_activity(root);
+        let seen: Vec<&str> = seen.split(", ").collect();
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(
+            seen.contains(&&*format!("sh({root}) S 0% 0 runs")),
+            "{seen:?}"
+        );
+        for busy in &seen[..2] {
+            let name = &busy[..busy.find('(').unwrap()];
+            assert!(["yes", "cat"].contains(&name), "{seen:?}");
+            assert!(busy.contains(&format!(" runs ({name} ")), "{seen:?}");
+            assert!(!busy.contains(" 0% "), "{seen:?}");
+        }
+        pipe.wait().unwrap();
     }
 
     /// Past the cap the log is emptied under the writer's handle, and the writer's next line

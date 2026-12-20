@@ -278,6 +278,44 @@ pub(crate) fn ppid(pid: u32) -> Option<u32> {
     stat_field(pid, 4)
 }
 
+/// `pid`'s name, its main thread's state letter, and the CPU time all its threads have used, in
+/// clock ticks (`stat` fields 2, 3, 14 and 15). One read, so the three belong together.
+#[cfg(target_os = "linux")]
+pub(crate) fn activity(pid: u32) -> Option<(String, char, u64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let name = stat.split_once('(')?.1.rsplit_once(')')?.0.to_string();
+    let mut fields = stat_fields(&stat)?;
+    let state = fields.next()?.parse().ok()?;
+    let user: u64 = fields.nth(10)?.parse().ok()?;
+    let system: u64 = fields.next()?.parse().ok()?;
+    Some((name, state, user + system))
+}
+
+/// How often each live thread of `pid` has given up its CPU so far: thread id, count, name
+/// (`status`, both context switch counts). A thread that waits for good stops counting.
+#[cfg(target_os = "linux")]
+pub(crate) fn thread_switches(pid: u32) -> Vec<(u32, u64, String)> {
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task"));
+    let of = |task: std::fs::DirEntry| {
+        let tid = task.file_name().to_str()?.parse().ok()?;
+        let status = std::fs::read_to_string(task.path().join("status")).ok()?;
+        let values = |key: &'static str| {
+            let lines = status.lines().filter_map(|line| line.split_once(':'));
+            lines
+                .filter(move |(k, _)| k.ends_with(key))
+                .map(|(_, v)| v.trim())
+        };
+        let switches = values("voluntary_ctxt_switches").filter_map(|v| v.parse::<u64>().ok());
+        Some((tid, switches.sum(), values("Name").next()?.to_string()))
+    };
+    tasks
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(of)
+        .collect()
+}
+
 /// When `pid` started, in clock ticks since boot (`stat` field 22). With the pid it names one
 /// process: a recycled pid starts at another tick.
 #[cfg(target_os = "linux")]

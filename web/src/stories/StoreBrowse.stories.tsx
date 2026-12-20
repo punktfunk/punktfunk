@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import type { CatalogEntry, CatalogResponse } from "@/api/gen/model";
+import type { CatalogEntry, CatalogResponse, Job } from "@/api/gen/model";
 import { getGetPluginCatalogQueryKey } from "@/api/gen/store/store";
 import { BrowseTab } from "@/sections/Store/Browse";
 
@@ -55,7 +55,7 @@ const meta = {
 	title: "Store/Browse",
 	component: BrowseTab,
 	parameters: { layout: "padded" },
-	args: { onInstall: () => {}, onInstallSpec: () => {} },
+	args: { jobs: [], onInstall: () => {}, onInstallSpec: () => {} },
 	decorators: [
 		(Story) => {
 			const qc = useQueryClient();
@@ -75,3 +75,21 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Grouped: Story = {};
+
+const job = (entry: string, phase: string): Job => ({
+	id: `job-${entry}`,
+	kind: "install",
+	target: `@punktfunk/plugin-${entry}`,
+	pkg: `@punktfunk/plugin-${entry}`,
+	source: "unom",
+	entry_id: entry,
+	state: "running",
+	phase,
+	log: [],
+	started_at: 1_900_000_000,
+});
+
+/** Epic installs and IGDB waits behind it: each card shows its step, every other card stays usable. */
+export const CardsInProgress: Story = {
+	args: { jobs: [job("epic", "installing"), job("igdb", "queued")] },
+};

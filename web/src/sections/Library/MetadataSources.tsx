@@ -143,7 +143,7 @@ export const MetadataSourcesSection: FC = () => {
 					)}
 					<AddSourceRail
 						entries={available}
-						busy={catalog.data?.busy === true || install.isPending}
+						busy={install.isPending}
 						onInstall={onInstall}
 					/>
 				</div>

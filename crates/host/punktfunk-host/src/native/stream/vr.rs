@@ -183,6 +183,8 @@ mod imp {
     #[cfg(test)]
     use tests::open_video;
     #[cfg(test)]
+    pub(in crate::native::stream) use tests::session as vr_session;
+    #[cfg(test)]
     pub(in crate::native) use tests::{
         driver_connected, fake_steamvr, listening, opened, started_host, AU_LEN,
     };
@@ -414,7 +416,8 @@ mod imp {
         /// The VR session for `headset` at `mode`, both eyes side by side: answered, opened on
         /// the driver socket and held by `holder`. Its source starts once a driver connects.
         /// `None` is a plain session: an eye size the wire cannot carry. A slot another session
-        /// holds is [`VrHeld`]. Haptics the driver sent before the session opened are dropped.
+        /// holds is [`VrHeld`]. Haptics the driver sent before the session opened are dropped,
+        /// and the driver finds no pose of an earlier session.
         /// The session's claim on SteamVR counts before it takes the slot: a session evicted
         /// for it that drops meanwhile still finds a claim, so its release stops no SteamVR
         /// under this one. An open that fails gives its claim back.
@@ -444,7 +447,12 @@ mod imp {
             let mut slot = self.holder.lock().unwrap_or_else(|e| e.into_inner());
             let source = match slot.is_some() {
                 true => Err(VrHeld.into()),
-                false => self.server.open(spec.clone()).context("open a vr session"),
+                false => {
+                    // The pose plane outlives a session, and the driver reads it as soon as the
+                    // next one opens. No session writes it while the slot is empty.
+                    self.server.write_pose(&plane::PoseSample::default());
+                    self.server.open(spec.clone()).context("open a vr session")
+                }
             };
             let source = match source {
                 Ok(source) => source,
@@ -1858,7 +1866,7 @@ mod imp {
         }
 
         /// A VR session on a driver socket in `dir`, with no driver: its source waits.
-        fn session(dir: &std::path::Path) -> VrSession {
+        pub(in crate::native::stream) fn session(dir: &std::path::Path) -> VrSession {
             let host = host(VrServer::bind(&dir.join("vr.sock")).expect("bind the vr socket"));
             let spec = SessionSpec {
                 headset: SessionStart {
@@ -2250,6 +2258,54 @@ mod imp {
             );
             let plane = link.pose_reader().read().expect("the plane holds a pose");
             assert_eq!(plane.head.position[0], 1.0, "the evicted session's pose");
+        }
+
+        /// The driver reads nothing of the session before: a new one starts with no body in the
+        /// plane, until its own client sends one.
+        #[test]
+        fn a_new_session_starts_with_no_controller_and_no_button() {
+            use pf_vr::proto::driver::DriverLink;
+            use pf_vr::proto::msg::FormatModifier;
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let path = dir.path().join("vr.sock");
+            let host = host(VrServer::bind(&path).expect("bind the vr socket"));
+            let link = DriverLink::connect(&path, &[FormatModifier::new(pf_vr::proto::XB24, 0)])
+                .expect("a driver connects");
+            let headset = VrHeadset {
+                projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+                eye_offset: [[-0.032, 0.0, 0.0], [0.032, 0.0, 0.0]],
+                refresh_mhz: vec![90_000],
+                peak_over_sdr_white: 1.0,
+                gaze: false,
+            };
+            let open = || {
+                let holder = VrHolder {
+                    identity: None,
+                    session: [0; 16],
+                    stop: Arc::default(),
+                    quit: Arc::default(),
+                };
+                let mode = punktfunk_core::Mode::exact(128, 64, 90_000);
+                let opened = host.open(&headset, mode, &Arc::new(SessionClock::new()), holder);
+                opened.expect("the slot is free").expect("a vr session").1
+            };
+            let plane = || link.pose_reader().read().expect("the plane holds a sample");
+            let held = State {
+                hands: [2.0, 3.0].map(|seed| Some(body(seed))),
+                controllers: [2.0, 3.0].map(|seed| Some(hand(seed, None))),
+                ..head_at(1.0)
+            };
+            let first = open();
+            first.poses().take(9, held);
+            assert!(
+                plane().left.buttons != 0,
+                "a button is held as the client leaves"
+            );
+            drop(first);
+            let second = open();
+            assert_eq!(plane(), plane::PoseSample::default());
+            second.poses().take(1, held);
+            assert_eq!(plane().left.pose.position, [2.0, 2.1, 2.2]);
         }
     }
 }

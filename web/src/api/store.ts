@@ -1,12 +1,12 @@
 // The plugin store's rules over the generated client (`@/api/gen/store/store`): provenance tiers,
-// update planning, job polling and re-attach, cache invalidation, and the two writes that carry the
-// console password. Those two stay hand-rolled because the BFF strips a field the spec lacks.
+// update planning, job list polling, cache invalidation, and the two writes that carry the console
+// password. Those two stay hand-rolled because the BFF strips a field the spec lacks.
 import {
 	type QueryClient,
 	useMutation,
 	useQueryClient,
 } from "@tanstack/react-query";
-import { ApiError, apiFetch } from "@/api/fetcher";
+import { apiFetch } from "@/api/fetcher";
 import type {
 	CatalogEntry,
 	InstalledView,
@@ -19,13 +19,14 @@ import {
 	getGetPluginCatalogQueryKey,
 	getGetPluginRuntimeQueryKey,
 	getListInstalledPluginsQueryKey,
+	getListPluginJobsQueryKey,
 	getListPluginSourcesQueryKey,
 	useDeletePluginSource,
-	useGetPluginJob,
 	useListInstalledPlugins,
 	useListPluginJobs,
 	useRefreshPluginCatalog,
 	useSetPluginRuntime,
+	useUninstallPlugin,
 } from "@/api/gen/store/store";
 import { boostPluginPolling } from "@/api/plugins";
 import type { OwnAccount } from "@/api/seat";
@@ -63,23 +64,23 @@ export interface PendingUpdate {
 	entry: CatalogEntry;
 }
 
-/** What "Update all" would do: the run, and what it deliberately left out of it. */
+/** What "Update all" would do: the updates it sends, and what it deliberately leaves out. */
 export interface UpdatePlan {
-	/** Ready to install, in the order the run will work through them. */
+	/** Ready to install, in the installed list's order. */
 	updates: PendingUpdate[];
 	/** Display names of plugins offering an update this host cannot take right now. */
 	skipped: string[];
 }
 
 /**
- * The catalog entry an installed plugin updates FROM.
+ * The catalog entry an installed plugin (or a job) comes from.
  *
  * Resolve by the entry the plugin was actually installed from (source + entry id) before falling
  * back to the package name: two sources may carry the same `pkg`, and matching on the name alone
  * could offer a row badged "verified" an entry from somebody else's source at a different version.
  */
 export function catalogEntryFor(
-	plugin: InstalledView,
+	plugin: Pick<InstalledView, "source" | "entry_id"> & { pkg?: string | null },
 	entries: CatalogEntry[] | undefined,
 ): CatalogEntry | undefined {
 	const list = entries ?? [];
@@ -95,15 +96,12 @@ export function catalogEntryFor(
 }
 
 /**
- * Everything an "Update all" run would install, in the installed list's own order — so the run
- * follows the rows on screen rather than some order of its own.
+ * Everything "Update all" would install, in the installed list's own order.
  *
  * Two things are dropped rather than attempted, and both are reported instead of hidden: an update
  * with no catalog entry to install (the same dead end a single row's button reports on click), and
  * an entry this host will refuse — incompatible ones are a `400` from `POST /store/install`, and a
- * blocked one is what Browse already greys its Install button out for. Either would end the run on
- * a failure card that says nothing about the updates still queued behind it, so they never enter
- * the queue in the first place.
+ * blocked one is what Browse already greys its Install button out for.
  *
  * `plugin.blocked` is NOT a reason to skip: that advisory is against the version installed right
  * now, and updating away from it is the fix, not the risk.
@@ -170,66 +168,38 @@ export function invalidateStore(qc: QueryClient): Promise<void> {
 export const useInstalledPlugins = () =>
 	useListInstalledPlugins({ query: { refetchInterval: 30_000 } });
 
-/** How often a running job is polled. */
+/** How often the job list is polled while a job is unfinished. */
 const JOB_POLL_MS = 1_000;
+/** How often the job list is asked again after its request failed. */
+const JOB_RETRY_MS = 5_000;
 
 /**
- * The host's recent jobs, used to RE-ATTACH after a reload.
- *
- * The in-flight job id is component state, so a reload (or the console opened on another device)
- * has no trace of a running install, while the host takes one job at a time and bounces the next
- * click off a 409. The host keeps the list; ask it rather than remembering.
+ * The wait before the next poll of the job list: a second while any job is unfinished, five while
+ * the last request failed, else none.
  */
-export const useStoreJobs = () =>
-	// Only needed to find an orphaned job on mount; the job query itself does the live polling.
-	useListPluginJobs({ query: { staleTime: 5_000 } });
-
-/** The newest job that is still running, if any — what a fresh page should re-attach to. */
-export function runningJob(jobs: Job[] | undefined): Job | undefined {
-	if (!jobs) return undefined;
-	// The list is oldest-first, so scan from the end for the most recent live one.
-	for (let i = jobs.length - 1; i >= 0; i--) {
-		const j = jobs[i];
-		if (j?.state === "running") return j;
-	}
-	return undefined;
-}
-
-/** The host keeps jobs in memory, so an id it answers 404 for is gone for good. */
-const jobGone = (error: unknown): boolean =>
-	error instanceof ApiError && error.status === 404;
-
-/**
- * The wait before the next poll of a job, or `false` once it settled or the host forgot it.
- *
- * It keys off "not finished yet" rather than off `state === "running"`: `data` is undefined while
- * the first poll has not landed and after the first poll failed, and neither may stop polling.
- */
-export const jobPollMs = (query: {
-	data: Pick<Job, "state"> | undefined;
-	error: unknown;
-}): number | false => {
-	const state = query.data?.state;
-	if (state === "done" || state === "failed" || jobGone(query.error))
-		return false;
-	return JOB_POLL_MS;
+export const jobsPollMs = (
+	jobs: Pick<Job, "state">[] | undefined,
+	failed = false,
+): number | false => {
+	if (jobs?.some((j) => j.state === "running")) return JOB_POLL_MS;
+	return failed ? JOB_RETRY_MS : false;
 };
 
 /**
- * A single install/uninstall job, polled while it runs and left alone once it settles. Pass `null`
- * to park the query (no job in flight).
+ * The host's recent jobs, oldest first. The host keeps them across a reload and another device's
+ * visit, so the page reads every job from here and keeps none of its own.
  */
-export function useStoreJob(id: string | null) {
-	return useGetPluginJob(id ?? "", {
+export const useStoreJobs = () =>
+	useListPluginJobs({
 		query: {
-			enabled: id !== null,
-			refetchInterval: (q) => jobPollMs(q.state),
-			// A blip is retried a few times per poll before the card shows an error; a forgotten
-			// job is not.
-			retry: (failures, error) => failures < 3 && !jobGone(error),
+			refetchInterval: (q) =>
+				jobsPollMs(q.state.data, q.state.status === "error"),
 		},
 	});
-}
+
+/** A write answered with a job: read the list again, so polling starts while it runs. */
+const refetchJobs = (qc: QueryClient) =>
+	qc.invalidateQueries({ queryKey: getListPluginJobsQueryKey() });
 
 /** Re-fetch every source's index; answers with the freshly merged catalog. */
 export function useRefreshCatalog() {
@@ -244,12 +214,20 @@ export function useRefreshCatalog() {
 	});
 }
 
-/** Start an install. Answers 202 with the job to poll; 409 means another op is already running. */
+/** Queue an install. Answers 202 with its job; 409 means 64 jobs are unfinished. */
 export function useInstallPlugin() {
+	const qc = useQueryClient();
 	return useMutation({
 		mutationFn: (body: InstallBody) =>
 			apiFetch<JobRef>(`${BASE}/install`, json("POST", body)),
+		onSuccess: () => refetchJobs(qc),
 	});
+}
+
+/** Queue a removal. Answers 202 with its job, as an install does. */
+export function useUninstall() {
+	const qc = useQueryClient();
+	return useUninstallPlugin({ mutation: { onSuccess: () => refetchJobs(qc) } });
 }
 
 /** Add or update an operator source (the built-in one is not editable). */

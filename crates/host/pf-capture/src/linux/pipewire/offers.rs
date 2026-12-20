@@ -407,6 +407,38 @@ mod tests {
         assert!(!super::probe_producer(&core, &mainloop, live).gone);
     }
 
+    /// A session that copies its frames still gets a gamescope's 10-bit picture, PQ and SDR.
+    #[test]
+    #[ignore = "needs our gamescope: its capture node in PF_GAMESCOPE_NODE"]
+    fn a_cpu_copy_reads_gamescopes_ten_bit_frames() {
+        crate::pwinit::ensure_init();
+        let node = std::env::var("PF_GAMESCOPE_NODE").unwrap().parse().unwrap();
+        for want_hdr in [false, true] {
+            let opts = crate::VirtualOutputOpts {
+                allow_zerocopy: true,
+                want_444: true,
+                want_hdr,
+                ten_bit_sdr: !want_hdr,
+                sdr10_native: !want_hdr,
+                producer: crate::Producer::Gamescope,
+                ..Default::default()
+            };
+            let policy = || ZeroCopyPolicy {
+                cpu_copy: true,
+                ..Default::default()
+            };
+            let mode = Some((1280, 720, 60));
+            let mut cap =
+                crate::open_virtual_output(None, node, mode, Box::new(()), opts, policy).unwrap();
+            let frame = cap.next_frame(crate::FirstFrame::Default).unwrap();
+            assert!(frame.format.is_ten_bit(), "{:?}", frame.format);
+            let crate::FramePayload::Cpu(bytes) = &frame.payload else {
+                panic!("the copy took no CPU frame");
+            };
+            assert!(bytes.iter().any(|&b| b != 0), "want_hdr={want_hdr}: black");
+        }
+    }
+
     /// gamescope and KWin 6.8 are capped at the wire rate, older KWin never; a missing
     /// rate caps nothing.
     #[test]

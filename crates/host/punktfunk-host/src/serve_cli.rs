@@ -244,6 +244,8 @@ pub(crate) fn prepare_serve(args: ServeArgs) -> Result<(mgmt::Options, native::N
         detail = %runner.detail,
         "plugin runner"
     );
+    // A host that stopped during a store job left the plugins folder marked as changing.
+    crate::store::jobs::settled(&crate::store::plugins_dir());
     let (mints, may_restart) = runner_token(pf_paths::seat::role());
     if runner.installed && mints {
         // A seat's runner starts again at each start of its host: its own is started by the host

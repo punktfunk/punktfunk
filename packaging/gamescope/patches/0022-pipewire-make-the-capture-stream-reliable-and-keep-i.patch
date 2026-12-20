@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Thu, 17 Sep 2026 22:48:30 +0200
-Subject: [PATCH 22/38] pipewire: make the capture stream reliable and keep it
+Subject: [PATCH] pipewire: make the capture stream reliable and keep it
  cycling
 
 On an async link, which is what a consumer without RT_PROCESS gets, this
@@ -28,24 +28,9 @@ reliable stream that state is routine, and an uncapped game logged it twenty
 thousand times a second. Older PipeWire ignores the key and keeps the pump.
 Stamp pfhdr18: nothing for a caller to gate on.
 ---
- src/meson.build  |  3 ++-
  src/pipewire.cpp | 25 ++++++++++++++++++++++++-
- 2 files changed, 26 insertions(+), 2 deletions(-)
+ 1 file changed, 24 insertions(+), 1 deletion(-)
 
-diff --git a/src/meson.build b/src/meson.build
-index 7d067bea..f03c5348 100644
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -208,7 +208,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr15 — …and the pointer reaches the whole window of a game whose swapchain is smaller
- #   +pfhdr16 — …and capture maps SDR into BT.2020 colorimetrically at the live SDR-on-HDR nits
- #   +pfhdr17 — …and a capture push never drops a buffer the PipeWire thread has not taken
--version_tag = vcs_tag + '+pfhdr17' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr18 — …and the capture stream is reliable and cycles while it waits for its consumer
-+version_tag = vcs_tag + '+pfhdr18' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
 diff --git a/src/pipewire.cpp b/src/pipewire.cpp
 index e3fffabf..f5f2ac38 100644
 --- a/src/pipewire.cpp
@@ -111,3 +96,6 @@ index e3fffabf..f5f2ac38 100644
  			nullptr));
  	if (!state->stream) {
  		pwr_log.errorf("pw_stream_new failed");
+-- 
+2.54.0 (Apple Git-157)
+

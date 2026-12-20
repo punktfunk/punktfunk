@@ -58,9 +58,10 @@ pf-client-core = { path = "../pf-client-core", default-features = false }
 # 🛑 Check the log for `DOWNLOAD AND INSTALL SUCCEEDED` on every bump: the fallback is a
 # from-source Skia build that turns a 2-minute CI leg into hours.
 #
-# 🛑 Half the bump is by hand: packaging/flatpak/io.unom.punktfunk.yml pins the archives by
-# URL + sha256 (the sandbox is offline) and nothing derives them from this line. A stale pin
-# unpacks the old bindings.rs under the new crate and fails to compile (that is how #193 shipped).
+# 🛑 Half the bump is by hand: packaging/flatpak/io.unom.punktfunk.yml, packaging/nix/packages.nix
+# and ci/skia-binaries.sh pin the archives by URL + sha256 (their builds are offline) and nothing
+# derives them from this line. A stale Flatpak pin unpacks the old bindings.rs under the new crate
+# and fails to compile.
 skia-safe = { version = "0.158", features = ["textlayout"] }
 ash = { workspace = true, features = ["loaded"], optional = true }
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unom <packages@unom.io>
 Date: Wed, 16 Sep 2026 00:51:43 +0200
-Subject: [PATCH 14/38] pipewire: pace the capture push to the consumer's
+Subject: [PATCH] pipewire: pace the capture push to the consumer's
  maxFramerate
 
 With adaptive sync a headless gamescope paints on every game commit, and paint_pipewire composites and pushes a frame each time. A consumer that encodes at its own rate throws the surplus away, so a game at 190 fps costs the box two extra 4K composites per wire frame for nothing.
@@ -10,30 +10,15 @@ The consumer's negotiated maxFramerate names the rate it can use. Skip the push 
 
 Stamp pfhdr12 so a box upgrades to it. No new capability the host has to gate on: an older build ignores the property.
 ---
- src/meson.build      |  3 ++-
  src/steamcompmgr.cpp | 18 ++++++++++++++++++
- 2 files changed, 20 insertions(+), 1 deletion(-)
+ 1 file changed, 18 insertions(+)
 
-diff --git a/src/meson.build b/src/meson.build
-index ac3bfddc..16ef3ed8 100644
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -201,7 +201,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr9 — …and the headless connector supports adaptive sync (paint on game commit)
- #   +pfhdr10 — …and the CLI framerate limit persists across paints without switching refresh
- #   +pfhdr11 — …and the Steam overlay repaints the capture on its own commits (no new capability)
--version_tag = vcs_tag + '+pfhdr11' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr12 — …and the capture push honours the consumer's maxFramerate
-+version_tag = vcs_tag + '+pfhdr12' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 9f91d1c0..0e0d643d 100644
+index ba1366ee..b1496e98 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -3175,6 +3175,24 @@ static void paint_pipewire()
- 	     nCursorX == s_nLastCursorX && nCursorY == s_nLastCursorY )
+@@ -3290,6 +3290,24 @@ static void paint_pipewire()
+ 	     ulCursorImage == s_ulLastCursorImage )
  		return;
  
 +	// The consumer's `maxFramerate` is the rate it can use; with adaptive sync every game commit
@@ -57,3 +42,6 @@ index 9f91d1c0..0e0d643d 100644
  	s_ulLastFocusCommitId = ulFocusCommitId;
  	s_ulLastOverrideCommitId = ulOverrideCommitId;
  	s_ulLastUnderlayCommitId = ulUnderlayCommitId;
+-- 
+2.54.0 (Apple Git-157)
+

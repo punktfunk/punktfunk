@@ -61,10 +61,10 @@ pub(crate) fn session_topology(
 }
 
 /// Whether a session on `compositor` plays on the desk, the desktop that holds the box's
-/// monitors, where a device's own screen takes a role: not a contract `seat`, not a compositor
-/// the host starts itself (gamescope), not a macOS without virtual displays (its own screen is
-/// the main display), and heads that read (`physical`) list a physical monitor. Heads that
-/// cannot be read keep it.
+/// monitors, where a device's own screen takes a role: not a `seat`'s own session
+/// ([`pf_paths::seat::HostRole::runs_seat_session`]), not a compositor the host starts itself
+/// (gamescope), not a macOS without virtual displays (its own screen is the main display), and
+/// heads that read (`physical`) list a physical monitor. Heads that cannot be read keep it.
 pub(crate) fn on_the_desk(
     seat: bool,
     compositor: Option<Compositor>,
@@ -90,7 +90,11 @@ pub(crate) fn desk(compositor: Option<Compositor>, read_heads: bool) -> bool {
         target_os = "linux",
         target_os = "windows",
         target_os = "macos"
-    )) && on_the_desk(policy::prefs().follows_contract(), compositor, physical)
+    )) && on_the_desk(
+        pf_paths::seat::role().runs_seat_session(),
+        compositor,
+        physical,
+    )
 }
 
 /// The role an own screen takes under `topology`. Without a main screen (`primary` false)

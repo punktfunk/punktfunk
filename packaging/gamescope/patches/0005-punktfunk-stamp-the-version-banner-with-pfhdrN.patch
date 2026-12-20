@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Sat, 8 Aug 2026 13:17:37 +0000
-Subject: [PATCH 05/38] punktfunk: stamp the version banner with +pfhdrN
+Subject: [PATCH] punktfunk: stamp the version banner with +pfhdrN
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -22,14 +22,14 @@ The number is a monotonic patch-set revision, so one probe answers all of them:
 NOT for upstream: drop this once the functional patches land there and plain
 version floors answer the same questions.
 ---
- src/meson.build | 10 +++++++++-
- 1 file changed, 9 insertions(+), 1 deletion(-)
+ src/meson.build | 57 ++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 56 insertions(+), 1 deletion(-)
 
 diff --git a/src/meson.build b/src/meson.build
-index adeaa11b..2d737dbe 100644
+index 00c74536..cfbc9cb9 100644
 --- a/src/meson.build
 +++ b/src/meson.build
-@@ -187,7 +187,15 @@ compiler_version = cc.version()
+@@ -196,7 +196,62 @@ compiler_version = cc.version()
  
  vcs_tag_cmd = ['git', 'describe', '--always', '--tags', '--dirty=+']
  vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
@@ -42,7 +42,57 @@ index adeaa11b..2d737dbe 100644
 +#   +pfhdr3 — …and the headless connector advertises its mode + `--custom-refresh-rates`
 +#   +pfhdr4 — …and `--pipewire-composite-external-overlay`
 +#   +pfhdr5 — …and the PipeWire buffer use-after-free is fixed (no new capability)
-+version_tag = vcs_tag + '+pfhdr5' + ' (' + compiler_name + ' ' + compiler_version + ')'
++#   +pfhdr6 — …and GAMESCOPE_NO_FOCUS windows are never focus candidates (no new capability)
++#   +pfhdr7 — …and PipeWire teardown cannot SIGSEGV a lingering compositor (no new capability)
++#   +pfhdr8 — …and the seat's keyboard carries the XKB_DEFAULT_* keymap (honours the box layout)
++#   +pfhdr9 — …and the headless connector supports adaptive sync (paint on game commit)
++#   +pfhdr10 — …and the CLI framerate limit persists across paints without switching refresh
++#   +pfhdr11 — …and the Steam overlay repaints the capture on its own commits (no new capability)
++#   +pfhdr12 — …and the capture push honours the consumer's maxFramerate
++#   +pfhdr13 — …and a P010 capture format (BT.2020 PQ, 4:2:0)
++#   +pfhdr14 — …and the headless connector reports HDR10 under --hdr-debug-force-support
++#   +pfhdr15 — …and the pointer reaches the whole window of a game whose swapchain is smaller
++#   +pfhdr16 — …and capture maps SDR into BT.2020 colorimetrically at the live SDR-on-HDR nits
++#   +pfhdr17 — …and a capture push never drops a buffer the PipeWire thread has not taken
++#   +pfhdr18 — …and the capture stream is reliable and cycles while it waits for its consumer
++#   +pfhdr19 — …and GAMESCOPE_SET_OUTPUT_MODE changes a headless output's mode at runtime
++#   +pfhdr20 — …and dmabuf capture buffers live in device memory, not system RAM
++#   +pfhdr21 — …and a packed RGB capture dmabuf takes a tiled modifier its consumer accepts
++#   +pfhdr22 — …and a planar capture dmabuf exports its chroma plane where the driver put it
++#   +pfhdr23 — …and the composited cursor follows a shape change or a hide, and the pointer bound forgets a closed window
++#   +pfhdr24 — …and input back from an overlay takes the focused game out of iconic
++#   +pfhdr25 — …and a planar capture composites through device memory, not system RAM
++#   +pfhdr26 — …and the 10-bit capture formats are offered as SDR (BT.709) too
++#   +pfhdr27 — …and --framerate-limit is the floor a refresh-cycle request for 0 falls back to
++#   +pfhdr28 — …and the WSI layer accepts its socket under a container alias
++#   +pfhdr29 — …and a focus re-apply keeps CEF's browser subwindow focused
++#   +pfhdr30 — …on upstream 3.16.31 (28 and 29 are upstream there); builds against a vendored wayland
++#   +pfhdr31 — …and each uploaded constant block meets the device's uniform offset alignment
++#   +pfhdr32 — …and a planar capture dmabuf on NVIDIA carries DRM_FORMAT_MOD_LINEAR's layout
++#   +pfhdr33 — …written into a storage buffer, so its bytes sit where the export says
++#   +pfhdr34 — …and a private reliable capture node beside the public one Steam reads
++#   +pfhdr35 — …on upstream 3.17.0 (31 is upstream there)
++#   +pfhdr36 — …and the WSI layer reports an X11 window's size as its extent range
++#   +pfhdr37 — …and a refresh with a fraction (-r 59.94) runs to the millihertz
++#   +pfhdr38 — …and Intel is told a LINEAR capture image is exported (Xe2 compressed it)
++#   +pfhdr39 — …and a planar capture's chroma starts on a 16-row boundary on Intel
++#   +pfhdr40 — …and a planar capture dmabuf takes a tiled modifier its consumer accepts, on Intel
++#   +pfhdr41 — …and an HDR P010 capture writes full range when its consumer names it
++#   +pfhdr42 — …and the WSI layer corrects Proton's fullscreen hack for a game that is not BGRA8
++#   +pfhdr43 — …and a key injected over EIS carries its modifiers
++#   +pfhdr44 — …and the headless display takes the size of the screen it is shown on
++#   +pfhdr45 — …and in Game Mode Steam's own Xwayland keeps the headless output's size
++#   +pfhdr46 — …and the frame limiter paces a game before it starts a frame, not after it finished one
++#   +pfhdr47 — …and the --framerate-limit fallback follows a kept display's mode change
++#   +pfhdr48 — …and the layer holds a present once the limiter's clock is three cycles ahead
++#   +pfhdr49 — …and the capture no longer waits on the fence of a client's popup or subsurface
++#   +pfhdr50 — the same source as +pfhdr49, with corrections folded into the patches they correct
++#   +pfhdr51 — the same patches on upstream 3.17.3, which carries the --framerate-limit cap,
++#              the Steam overlay repaint and the popup capture itself
++version_tag = vcs_tag + '+pfhdr51' + ' (' + compiler_name + ' ' + compiler_version + ')'
  
  gamescope_version_conf = configuration_data()
  gamescope_version_conf.set('VCS_TAG', version_tag)
+-- 
+2.54.0 (Apple Git-157)
+

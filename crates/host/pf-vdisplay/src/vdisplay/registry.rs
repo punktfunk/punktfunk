@@ -2032,7 +2032,7 @@ mod linux {
         node_id: u32,
         (preferred_mode, refresh_mhz): (Option<(u32, u32, u32)>, Option<u32>),
         (output_name, input_output): (Option<String>, Option<String>),
-        (seat, gpu): (Option<String>, Option<std::path::PathBuf>),
+        (seat, pid, gpu): (Option<String>, Option<u32>, Option<std::path::PathBuf>),
         generation: u64,
         quit: Arc<AtomicBool>,
         reused: bool,
@@ -2052,6 +2052,7 @@ mod linux {
         out.input_output = input_output;
         // Same compositor as at create, so its launches and watches stay on this seat.
         out.seat = seat;
+        out.pid = pid;
         out.gpu = gpu;
         // First-frame failure on reuse can `mark_failed` instead of re-wedging.
         out.reused_gen = reused.then_some(generation);
@@ -2378,7 +2379,7 @@ mod linux {
             node_id,
             (e.preferred_mode, Some(e.rate_mhz())),
             (e.output_name.clone(), e.input_output.clone()),
-            (e.seat.clone(), e.gpu.clone()),
+            (e.seat.clone(), e.pid, e.gpu.clone()),
             generation,
             quit.clone(),
             true,
@@ -2501,7 +2502,7 @@ mod linux {
             node_id,
             (preferred_mode, refresh_mhz),
             (output_name, real.input_output.clone()),
-            (real.seat.clone(), real.gpu.clone()),
+            (real.seat.clone(), real.pid, real.gpu.clone()),
             generation,
             quit,
             false,
@@ -2544,7 +2545,7 @@ mod linux {
                 e.node_id,
                 (e.preferred_mode, Some(e.rate_mhz())),
                 (e.output_name.clone(), e.input_output.clone()),
-                (e.seat.clone(), e.gpu.clone()),
+                (e.seat.clone(), e.pid, e.gpu.clone()),
                 e.generation,
                 quit.clone(),
                 true,

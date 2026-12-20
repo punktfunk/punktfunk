@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unom <packages@unom.io>
 Date: Sun, 13 Dec 2026 12:00:00 +0100
-Subject: [PATCH 61/62] steamcompmgr: let the capture push schedule fall back
- onto a game
+Subject: [PATCH] steamcompmgr: let the capture push schedule fall back onto a
+ game
 
 The capture push gate steps a fixed schedule, one interval a push, and
 defers a frame that is more than half an interval early. The schedule
@@ -18,17 +18,18 @@ from it. A source above the consumer's rate gains one push a second.
  1 file changed, 9 insertions(+), 1 deletion(-)
 
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index dc6bf6e8..cc55d18a 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -3059,6 +3059,7 @@ struct PipewirePaint_t
- 	uint64_t ulLastOverlayCommitId = 0;
+@@ -3142,6 +3142,7 @@ struct PipewirePaint_t
+ 	uint32_t uLastOverlayOpacity = 0;
  	uint64_t ulLastSurfaceTreeId = 0;
  	uint64_t ulNextPushNs = 0;
 +	uint64_t ulNextRephaseNs = 0;
  };
  static PipewirePaint_t s_PipewirePaint[ (size_t) PipewireStream::Count ];
  
-@@ -3295,7 +3296,14 @@ static void paint_pipewire( PipewireStream eStream )
+@@ -3389,7 +3390,14 @@ static void paint_pipewire( PipewireStream eStream )
  			const uint64_t ulIntervalNs = ( 1'000'000'000ull * maxFramerate.denom ) / maxFramerate.num;
  			const uint64_t ulNow = get_time_in_nanos();
  			if ( ulNow + ulIntervalNs / 2 < s_ulNextPushNs )
@@ -45,5 +46,5 @@ diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
  		}
  	}
 -- 
-2.47.0
+2.54.0 (Apple Git-157)
 

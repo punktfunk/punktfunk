@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Tue, 28 Jul 2026 15:41:45 +0200
-Subject: [PATCH 02/38] pipewire: optionally composite the cursor into the
- capture stream
+Subject: [PATCH] pipewire: optionally composite the cursor into the capture
+ stream
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -32,13 +32,29 @@ as the scanout path does, so the test and the paint agree on
 The cursor is taken from the global focus rather than the stream's: the pointer
 is one device with one position whatever the stream shows, and the
 focus-appid branch hands back a plain focus_t, which carries no cursor.
+
+Folded in, 0027: pipewire: repaint the composited cursor on a shape change or a hide
+
+`--pipewire-composite-cursor` repaints the capture when the pointer moves
+or its drawn state changes. A shape change without motion (a busy cursor,
+a click that swaps the arrow for an I-beam) makes no commit and moves
+nothing, so the old shape stayed in the stream on a still screen.
+
+The test also asked `ShouldDrawCursor()`, which is policy only: it ignores
+an empty image and `bCursorHidden`, while `MouseCursor::paint` draws
+nothing for either. A cursor hidden without moving was never erased.
+
+`MouseCursor` now counts its image rebuilds. The repaint test compares
+that count, and a hidden or empty image counts as not drawn, as in the
+paint.
 ---
  src/main.cpp         |  2 ++
- src/steamcompmgr.cpp | 63 +++++++++++++++++++++++++++++++++++++++++++-
- 2 files changed, 64 insertions(+), 1 deletion(-)
+ src/steamcompmgr.cpp | 71 +++++++++++++++++++++++++++++++++++++++++++-
+ src/steamcompmgr.hpp |  3 ++
+ 3 files changed, 75 insertions(+), 1 deletion(-)
 
 diff --git a/src/main.cpp b/src/main.cpp
-index 925936bf..f74ad71a 100644
+index 0db40f27..2913b962 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -143,6 +143,7 @@ const struct option *gamescope_options = (struct option[]){
@@ -58,10 +74,18 @@ index 925936bf..f74ad71a 100644
  	"                                 If this is not set, and there is a HDR client, it will be tonemapped SDR.\n"
  	"  --sdr-gamut-wideness           Set the 'wideness' of the gamut for SDR comment. 0 - 1.\n"
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 745fe5d9..8dc8c512 100644
+index a8ffb287..48d72912 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -2988,6 +2988,13 @@ static void carry_override_underlay( focus_t *pFocus, steamcompmgr_win_t *pPrevi
+@@ -2358,6 +2358,7 @@ bool MouseCursor::getTexture()
+ 		cursorBuffer.clear();
+ 
+ 	m_imageEmpty = bNoCursor;
++	m_ulImageGeneration++;
+ 
+ 	m_dirty = false;
+ 	updateCursorFeedback();
+@@ -3080,6 +3081,13 @@ static void carry_override_underlay( focus_t *pFocus, steamcompmgr_win_t *pPrevi
  // Synthetic focus for the capture stream, connector fields never populated.
  static global_focus_t s_PipewireFocus{};
  
@@ -75,17 +99,18 @@ index 745fe5d9..8dc8c512 100644
  static void paint_pipewire()
  {
  	static struct pipewire_buffer *s_pPipewireBuffer = nullptr;
-@@ -3089,6 +3096,9 @@ static void paint_pipewire()
- 	static uint64_t s_ulLastOverrideCommitId = 0;
- 	static uint64_t s_ulLastUnderlayCommitId = 0;
- 	static uint64_t s_ulLastDecorationCommitId = 0;
+@@ -3211,6 +3219,10 @@ static void paint_pipewire()
+ 	static uint64_t s_ulLastExternalOverlayState = 0;
+ 	static uint64_t s_ulLastOverlayCommitId = 0;
+ 	static uint32_t s_uLastOverlayOpacity = 0;
 +	static bool s_bLastCursorDrawn = false;
 +	static int s_nLastCursorX = 0;
 +	static int s_nLastCursorY = 0;
++	static uint64_t s_ulLastCursorImage = 0;
  
  	uint64_t ulFocusCommitId = window_last_done_commit_id( pFocus->focusWindow );
  	uint64_t ulOverrideCommitId = window_last_done_commit_id( pFocus->overrideWindow );
-@@ -3102,16 +3112,45 @@ static void paint_pipewire()
+@@ -3224,13 +3236,44 @@ static void paint_pipewire()
  	for ( steamcompmgr_win_t *decoration : pFocus->decorationWindows )
  		ulDecorationCommitId = ulDecorationCommitId * 31 + window_last_done_commit_id( decoration );
  
@@ -102,37 +127,47 @@ index 745fe5d9..8dc8c512 100644
 +	MouseCursor *pCursor = pGlobalFocus ? pGlobalFocus->cursor : nullptr;
 +	bool bDrawCursor = false;
 +	int nCursorX = 0, nCursorY = 0;
++	uint64_t ulCursorImage = 0;
 +	if ( pCursor )
 +	{
 +		pCursor->undirty();
-+		bDrawCursor = ShouldDrawCursor();
++		// `paint()` draws nothing for an empty or hidden image; the test must agree, or a hide on
++		// a still screen would never erase the composited pointer.
++		bDrawCursor = ShouldDrawCursor() && !pCursor->isHidden();
 +		if ( bDrawCursor )
 +		{
 +			nCursorX = pCursor->x();
 +			nCursorY = pCursor->y();
++			ulCursorImage = pCursor->imageGeneration();
 +		}
 +	}
 +
  	if ( ulFocusCommitId == s_ulLastFocusCommitId &&
  	     ulOverrideCommitId == s_ulLastOverrideCommitId &&
  	     ulUnderlayCommitId == s_ulLastUnderlayCommitId &&
--	     ulDecorationCommitId == s_ulLastDecorationCommitId )
-+	     ulDecorationCommitId == s_ulLastDecorationCommitId &&
+ 	     ulDecorationCommitId == s_ulLastDecorationCommitId &&
+ 	     ulExternalOverlayState == s_ulLastExternalOverlayState &&
+ 	     ulOverlayCommitId == s_ulLastOverlayCommitId &&
+-	     uOverlayOpacity == s_uLastOverlayOpacity )
++	     uOverlayOpacity == s_uLastOverlayOpacity &&
 +	     bDrawCursor == s_bLastCursorDrawn &&
-+	     nCursorX == s_nLastCursorX && nCursorY == s_nLastCursorY )
++	     nCursorX == s_nLastCursorX && nCursorY == s_nLastCursorY &&
++	     ulCursorImage == s_ulLastCursorImage )
  		return;
  
  	s_ulLastFocusCommitId = ulFocusCommitId;
- 	s_ulLastOverrideCommitId = ulOverrideCommitId;
- 	s_ulLastUnderlayCommitId = ulUnderlayCommitId;
- 	s_ulLastDecorationCommitId = ulDecorationCommitId;
+@@ -3240,6 +3283,10 @@ static void paint_pipewire()
+ 	s_ulLastExternalOverlayState = ulExternalOverlayState;
+ 	s_ulLastOverlayCommitId = ulOverlayCommitId;
+ 	s_uLastOverlayOpacity = uOverlayOpacity;
 +	s_bLastCursorDrawn = bDrawCursor;
 +	s_nLastCursorX = nCursorX;
 +	s_nLastCursorY = nCursorY;
++	s_ulLastCursorImage = ulCursorImage;
  
  	uint32_t uWidth = s_pPipewireBuffer->texture->width();
  	uint32_t uHeight = s_pPipewireBuffer->texture->height();
-@@ -3158,6 +3197,22 @@ static void paint_pipewire()
+@@ -3323,6 +3370,22 @@ static void paint_pipewire()
  				( cv_overlay_unmultiplied_alpha ? PaintWindowFlag::CoverageMode : 0 )  );
  	}
  
@@ -155,7 +190,7 @@ index 745fe5d9..8dc8c512 100644
  	gamescope::Rc<CVulkanTexture> pRGBTexture = s_pPipewireBuffer->texture->isYcbcr()
  		? vulkan_acquire_capture_texture( uWidth, uHeight, false, vulkan_get_rgb10_capture_format() )
  		: gamescope::Rc<CVulkanTexture>{ s_pPipewireBuffer->texture };
-@@ -10396,6 +10451,12 @@ steamcompmgr_main(int argc, char **argv)
+@@ -11080,6 +11143,12 @@ steamcompmgr_main(int argc, char **argv)
  					g_FadeOutDuration = atoi(optarg);
  				} else if (strcmp(opt_name, "force-windows-fullscreen") == 0) {
  					bForceWindowsFullscreen = true;
@@ -168,3 +203,27 @@ index 745fe5d9..8dc8c512 100644
  				} else if (strcmp(opt_name, "hdr-enabled") == 0 || strcmp(opt_name, "hdr-enable") == 0) {
  					cv_hdr_enabled = true;
  				} else if (strcmp(opt_name, "hdr-debug-force-support") == 0) {
+diff --git a/src/steamcompmgr.hpp b/src/steamcompmgr.hpp
+index 29ab280d..137c1d25 100644
+--- a/src/steamcompmgr.hpp
++++ b/src/steamcompmgr.hpp
+@@ -89,6 +89,8 @@ public:
+ 
+ 	bool isHidden() { return wlserver.bCursorHidden || m_imageEmpty; }
+ 	bool imageEmpty() const { return m_imageEmpty; }
++	// Bumped on every image rebuild, so a capture can tell a new shape from a moved one.
++	uint64_t imageGeneration() const { return m_ulImageGeneration; }
+ 
+ 	void undirty() { getTexture(); }
+ 
+@@ -115,6 +117,7 @@ private:
+ 	uint64_t m_ulImageSerial = 0;
+ 	uint64_t m_ulClientCursorSerial = 0;
+ 	bool m_imageEmpty;
++	uint64_t m_ulImageGeneration = 0;
+ 
+ 	xwayland_ctx_t *m_ctx;
+ 
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Mon, 10 Aug 2026 01:55:00 +0200
-Subject: [PATCH 07/38] pipewire: never leave pw_buffer->user_data pointing at
- a freed buffer
+Subject: [PATCH] pipewire: never leave pw_buffer->user_data pointing at a
+ freed buffer
 
 A gamescope session driving a PipeWire capture consumer dies as soon as the
 stream renegotiates:
@@ -130,3 +130,6 @@ index c84b19c2..c683b3a5 100644
  
  	buffer->buffer = nullptr;
  
+-- 
+2.54.0 (Apple Git-157)
+

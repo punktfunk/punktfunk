@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: luxus <luxus@users.noreply.github.com>
 Date: Thu, 13 Aug 2026 23:15:48 +0200
-Subject: [PATCH 09/38] pipewire: destroy capture textures on the compositor
- thread
+Subject: [PATCH] pipewire: destroy capture textures on the compositor thread
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -44,26 +43,11 @@ exactly the field report that needs that read (same rule as pfhdr5/6).
 Upstream: yes — the race is upstream's paint_pipewire vs destroy_buffer;
 our HDR/cursor patches only make the paint path heavier.
 ---
- src/meson.build      |  3 ++-
  src/pipewire.cpp     | 28 ++++++++++++++++++++++++++--
  src/pipewire.hpp     |  3 +++
  src/steamcompmgr.cpp | 10 ++++++++--
- 4 files changed, 39 insertions(+), 5 deletions(-)
+ 3 files changed, 37 insertions(+), 4 deletions(-)
 
-diff --git a/src/meson.build b/src/meson.build
-index 595eef22..de190dc3 100644
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -196,7 +196,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr4 — …and `--pipewire-composite-external-overlay`
- #   +pfhdr5 — …and the PipeWire buffer use-after-free is fixed (no new capability)
- #   +pfhdr6 — …and GAMESCOPE_NO_FOCUS windows are never focus candidates (no new capability)
--version_tag = vcs_tag + '+pfhdr6' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr7 — …and PipeWire teardown cannot SIGSEGV a lingering compositor (no new capability)
-+version_tag = vcs_tag + '+pfhdr7' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
 diff --git a/src/pipewire.cpp b/src/pipewire.cpp
 index c683b3a5..3c727e95 100644
 --- a/src/pipewire.cpp
@@ -138,10 +122,10 @@ index b4d7e296..d0b510ca 100644
  void push_pipewire_buffer(struct pipewire_buffer *buffer);
  void nudge_pipewire(void);
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index bc46f77a..335d79d3 100644
+index 9eeea572..e2af5224 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -11424,8 +11424,14 @@ steamcompmgr_main(int argc, char **argv)
+@@ -12098,8 +12098,14 @@ steamcompmgr_main(int argc, char **argv)
  
  #if HAVE_PIPEWIRE
  		// Drive on vblank, not the timer: under VRR the timer starves (page flips re-arm it).
@@ -158,3 +142,6 @@ index bc46f77a..335d79d3 100644
  #endif
  
  		update_vrr_atoms(root_ctx, false, &flush_root);
+-- 
+2.54.0 (Apple Git-157)
+

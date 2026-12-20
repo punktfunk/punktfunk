@@ -27,6 +27,7 @@
 # so `cargoArtifacts = null` keeps deps + crate in one derivation.
 {
   lib,
+  fetchurl,
   craneLib,
   src,
   version,
@@ -55,6 +56,8 @@
   # door-helper's interpreter: NixOS has no /bin/bash.
   bash,
   # client-only libs
+  fontconfig,
+  freetype,
   sdl3,
   gtk4,
   libadwaita,
@@ -125,6 +128,14 @@ let
     ];
     platforms = [ "x86_64-linux" ]; # NVENC desktop host; the RPM's ExclusiveArch also lists aarch64
     maintainers = [ ];
+  };
+
+  # The prebuilt Skia that skia-bindings otherwise downloads, which the sandbox forbids. Same archive
+  # and sum as ci/skia-binaries.sh: bump them together with skia-safe.
+  skiaKey = "92f4495fa0fd94959e3b-x86_64-unknown-linux-gnu-ganesh-jpegd-jpege-pdf-textlayout-vulkan";
+  skiaArchive = fetchurl {
+    url = "https://github.com/rust-skia/skia-binaries/releases/download/0.158.0/skia-binaries-${skiaKey}.tar.gz";
+    hash = "sha256-7PgH12dS0UHzwrotANpyARttmTgs2blUpRKh3bbh+wE=";
   };
 
   # The Linux status tray, built in ISOLATION from the host — this is load-bearing, not tidiness.
@@ -344,16 +355,11 @@ in
     commonArgs
     // {
       pname = "punktfunk-client";
-      # The session's default `ui` feature pulls skia-safe, whose build DOWNLOADS a prebuilt Skia
-      # (rust-skia releases) — impossible in Nix's network-less build sandbox, and a from-source Skia
-      # build needs the full gn/ninja/python toolchain + network-fetched third-party. The `ui` feature
-      # is explicitly droppable (clients/session/Cargo.toml: "same streaming, stats on stdout only"),
-      # so build the session without it. The GTK shell (punktfunk-client-linux) is skia-free; its
-      # `console` feature goes with the session's, so the shell drops the Console doorway.
-      # The Skia OSD being off under Nix is noted in packaging/nix/README.md.
-      cargoExtraArgs =
-        "--locked -p punktfunk-client-linux -p punktfunk-client-session -p punktfunk-cli "
-        + "--no-default-features --features punktfunk-client-session/pyrowave";
+      cargoExtraArgs = "--locked -p punktfunk-client-linux -p punktfunk-client-session -p punktfunk-cli";
+
+      # skia-bindings replaces `{key}` with the key it needs. A stale pin then names a missing file
+      # and fails the build, where a literal path would unpack bindings of another Skia.
+      SKIA_BINARIES_URL = "file://" + builtins.replaceStrings [ skiaKey ] [ "{key}" ] "${skiaArchive}";
 
       nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ wrapGAppsHook4 ];
 
@@ -361,6 +367,8 @@ in
       # / openh264 + rav1d, both built from vendored source).
       buildInputs = [
         pipewire # PipeWire audio playback + mic capture
+        fontconfig # Skia's system fonts (stats overlay + gamepad console)
+        freetype
         sdl3 # window + gamepads (SDL3 HIDAPI: DualSense touchpad/motion/triggers)
         gtk4 # the GTK4 shell (clients/linux, relm4)
         libadwaita
@@ -388,11 +396,13 @@ in
         # The CamelCase icon name, which desktop entries users already have still name.
         ln -s io.unom.punktfunk.svg "$out/share/icons/hicolor/scalable/apps/io.unom.Punktfunk.svg"
 
-        # Desktop launcher — point Exec at the store binary (wrapped below).
-        install -Dm0644 packaging/linux/io.unom.punktfunk.desktop \
-          "$out/share/applications/io.unom.punktfunk.desktop"
-        substituteInPlace "$out/share/applications/io.unom.punktfunk.desktop" \
-          --replace-fail "Exec=punktfunk-client" "Exec=$out/bin/punktfunk-client"
+        # Desktop launchers: the shell, and the gamepad console. Exec names the store binary
+        # (wrapped below).
+        for d in io.unom.punktfunk io.unom.punktfunk.console; do
+          install -Dm0644 "packaging/linux/$d.desktop" "$out/share/applications/$d.desktop"
+          substituteInPlace "$out/share/applications/$d.desktop" \
+            --replace-fail "Exec=punktfunk-client" "Exec=$out/bin/punktfunk-client"
+        done
       '';
 
       postFixup = ''

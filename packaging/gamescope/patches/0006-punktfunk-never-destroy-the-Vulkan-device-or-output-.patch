@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Sat, 8 Aug 2026 19:17:25 +0200
-Subject: [PATCH 06/38] punktfunk: never destroy the Vulkan device or output at
- exit
+Subject: [PATCH] punktfunk: never destroy the Vulkan device or output at exit
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -50,7 +49,7 @@ Both are needed: pinning only the device relocated the fault into
  2 files changed, 35 insertions(+), 4 deletions(-)
 
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index d411417f..2e8ee547 100644
+index f34b2f71..5be5058a 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -123,7 +123,37 @@ static VkResult vulkan_load_module()
@@ -103,10 +102,10 @@ index d411417f..2e8ee547 100644
  static bool allDMABUFsEqual( wlr_dmabuf_attributes *pDMA )
  {
 diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
-index 13df0dc0..4ab7dcc8 100644
+index 538af877..5755c6dd 100644
 --- a/src/rendervulkan.hpp
 +++ b/src/rendervulkan.hpp
-@@ -634,7 +634,7 @@ enum ShaderType {
+@@ -644,7 +644,7 @@ enum ShaderType {
  	SHADER_TYPE_COUNT
  };
  
@@ -115,9 +114,12 @@ index 13df0dc0..4ab7dcc8 100644
  
  struct SamplerState
  {
-@@ -1088,4 +1088,4 @@ bool vulkan_has_drm_props();
+@@ -1098,4 +1098,4 @@ bool vulkan_has_drm_props();
  
  bool vulkan_format_supports_features(VkFormat format, VkFormatFeatureFlags features);
  
 -extern CVulkanDevice g_device;
 +extern CVulkanDevice &g_device;
+-- 
+2.54.0 (Apple Git-157)
+

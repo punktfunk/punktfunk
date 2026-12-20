@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Tue, 1 Sep 2026 16:23:41 +0200
-Subject: [PATCH 11/38] =?UTF-8?q?headless:=20support=20adaptive=20sync=20?=
+Subject: [PATCH] =?UTF-8?q?headless:=20support=20adaptive=20sync=20?=
  =?UTF-8?q?=E2=80=94=20paint=20on=20the=20game's=20commit?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -42,9 +42,8 @@ PipeWire — the moment it lands.
 ---
  src/Backends/HeadlessBackend.cpp | 22 +++++++++++++++++++++-
  src/backend.h                    |  6 ++++++
- src/meson.build                  |  3 ++-
  src/steamcompmgr.cpp             |  6 ++++++
- 4 files changed, 35 insertions(+), 2 deletions(-)
+ 3 files changed, 33 insertions(+), 1 deletion(-)
 
 diff --git a/src/Backends/HeadlessBackend.cpp b/src/Backends/HeadlessBackend.cpp
 index 3168c88f..1de15403 100644
@@ -94,10 +93,10 @@ index 3168c88f..1de15403 100644
              return false;
          }
 diff --git a/src/backend.h b/src/backend.h
-index d55fa8fb..c2190101 100644
+index ed1e30b3..feb3757d 100644
 --- a/src/backend.h
 +++ b/src/backend.h
-@@ -187,6 +187,12 @@ namespace gamescope
+@@ -189,6 +189,12 @@ namespace gamescope
  
          virtual bool SupportsVRR() const = 0;
  
@@ -110,25 +109,11 @@ index d55fa8fb..c2190101 100644
          virtual std::span<const uint8_t> GetRawEDID() const = 0;
          virtual std::span<const uint32_t> GetValidDynamicRefreshRates() const = 0;
  
-diff --git a/src/meson.build b/src/meson.build
-index 23c9d9c1..d124c1bc 100644
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -198,7 +198,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr6 — …and GAMESCOPE_NO_FOCUS windows are never focus candidates (no new capability)
- #   +pfhdr7 — …and PipeWire teardown cannot SIGSEGV a lingering compositor (no new capability)
- #   +pfhdr8 — …and the seat's keyboard carries the XKB_DEFAULT_* keymap (honours the box layout)
--version_tag = vcs_tag + '+pfhdr8' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr9 — …and the headless connector supports adaptive sync (paint on game commit)
-+version_tag = vcs_tag + '+pfhdr9' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 335d79d3..3c27f2f3 100644
+index e2af5224..a6bbbbfe 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -7155,6 +7155,12 @@ static bool steamcompmgr_should_vblank_window( bool bShouldLimitFPS, uint64_t vb
+@@ -7792,6 +7792,12 @@ static bool steamcompmgr_should_vblank_window( bool bShouldLimitFPS, uint64_t vb
  	{
  		bool bCloseEnough = std::abs( g_nSteamCompMgrTargetFPS - nRefreshHz ) < 2;
  
@@ -141,3 +126,6 @@ index 335d79d3..3c27f2f3 100644
  		if ( g_nSteamCompMgrTargetFPS && bShouldLimitFPS && w && !bCloseEnough )
  		{
  			uint64_t schedule = w->last_commit_first_latch_time + g_SteamCompMgrLimitedAppRefreshCycle;
+-- 
+2.54.0 (Apple Git-157)
+

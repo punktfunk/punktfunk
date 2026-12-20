@@ -43,14 +43,14 @@ let
   #
   # Bumping this: move the rev, then `nix-prefetch-git --url https://github.com/ValveSoftware/gamescope
   # --rev <new> --fetch-submodules` for the hash, and keep packaging/gamescope/README.md in step.
-  pfRev = "865a71c4048b5137f03b0711bbd80c1d24bc6915";
-  pfVersion = "3.17.0";
+  pfRev = "87b52b06af91aaf5339264a437ea97f070793c7e";
+  pfVersion = "3.17.3";
   pfSrc = fetchFromGitHub {
     owner = "ValveSoftware";
     repo = "gamescope";
     rev = pfRev;
     fetchSubmodules = true;
-    hash = "sha256-XirUMU+i9LpCxkvVHC0ewaNAMRt7p7EdzFGNSrgPAic=";
+    hash = "sha256-EG1ybkS7I9aCqmbGIZhnmY6V6MlMzY9AJwXhatNYmZ0=";
   };
   # On some nixpkgs revisions `gamescope` IS the buildable derivation, carrying
   # `src`/`patches`/`mesonFlags`. Revisions that wrap it (to wire the WSI layer + capabilities)

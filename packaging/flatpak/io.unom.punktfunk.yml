@@ -261,7 +261,7 @@ modules:
       - type: git
         url: https://github.com/ValveSoftware/gamescope.git
         # KEEP IN SYNC with `_gsrev` in packaging/gamescope/PKGBUILD.
-        commit: 865a71c4048b5137f03b0711bbd80c1d24bc6915
+        commit: 87b52b06af91aaf5339264a437ea97f070793c7e
         # The layer needs only vkroots, pinned below. CI's --disable-updates never mirrors a
         # submodule pin that is new to a warm cache, and wlroots is one the layer never builds.
         disable-submodules: true
