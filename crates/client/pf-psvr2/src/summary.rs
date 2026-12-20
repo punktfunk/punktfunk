@@ -109,6 +109,8 @@ pub struct Summary {
     cameras: [Seen; CAMERAS],
     exposures: u64,
     missed_exposures: u64,
+    /// Light reports that an earlier reader had left in the headset.
+    old_lights: u64,
     /// Between exposures that followed each other: microseconds, and how many.
     steps_us: (u64, u64),
     counter: Option<(u32, u32)>,
@@ -175,8 +177,11 @@ impl Summary {
         }
     }
 
-    fn age(&mut self, vts_us: u32, at_ns: i64) -> Option<i64> {
-        let taken_ns = self.clock.vts_to_host(self.unwrap.unwrap_ns(vts_us))?;
+    /// How long before `at_ns` the headset's clock showed `vts_us`. Motion packets alone move it.
+    fn age(&self, vts_us: u32, at_ns: i64) -> Option<i64> {
+        let taken_ns = self
+            .clock
+            .vts_to_host(self.unwrap.clone().unwrap_ns(vts_us))?;
         Some(at_ns - taken_ns)
     }
 
@@ -186,6 +191,10 @@ impl Summary {
             return;
         };
         let age = self.age(report.time_us(), at_ns);
+        if age.is_some_and(|ns| ns.abs() > 1_000_000_000) {
+            self.old_lights += 1;
+            return;
+        }
         self.light_ages_ns.extend(age);
         let (counter, time_us) = (report.counter(), report.time_us());
         if let Some((last, last_us)) = self.counter.replace((counter, time_us)) {
@@ -357,6 +366,13 @@ impl fmt::Display for Summary {
             self.refused_lights,
             self.steps_us.0 as f64 / self.steps_us.1.max(1) as f64
         )?;
+        if self.old_lights > 0 {
+            writeln!(
+                f,
+                "  {} from before the recording, left out",
+                self.old_lights
+            )?;
+        }
         for (name, seen) in CAMERA_NAMES.iter().zip(&self.cameras) {
             let all = self.exposures.max(1) as f64;
             writeln!(

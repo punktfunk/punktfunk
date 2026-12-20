@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use pf_psvr2::light_timing::Timing;
-use pf_psvr2::psvr2::protocol::{encode_control, report};
+use pf_psvr2::psvr2::protocol::{encode_control, report, StatusReport};
 use pf_psvr2::recording::{Stream, Writer};
 use pf_psvr2::sense::{buttons, led_report, InputReport, LedBlink, REPORT_ID_USB};
 use pf_psvr2::{LightReport, Side, CAMERAS};
@@ -83,7 +83,7 @@ pub fn record<W: Write>(
     out: Writer<W>,
     plan: Plan,
     camera_mode: u32,
-    light_delay_ms: Option<f64>,
+    light_delays_ms: [Option<f64>; 2],
     stop: &AtomicBool,
 ) -> Result<()> {
     let began = rig.now();
@@ -91,7 +91,7 @@ pub fn record<W: Write>(
         rig,
         out,
         began,
-        timing: Timing::new(light_delay_ms),
+        timing: Timing::new(light_delays_ms),
         cameras_on: false,
         headset_gone: false,
         given_back: false,
@@ -103,7 +103,9 @@ pub fn record<W: Write>(
         "recorder version={} mode={} camera_mode={camera_mode} light_delay_ms={} clock=CLOCK_UPTIME_RAW",
         env!("CARGO_PKG_VERSION"),
         if matches!(plan, Plan::Probe) { "probe" } else { "sitting" },
-        light_delay_ms.map_or("unknown".into(), |ms| ms.to_string()),
+        light_delays_ms
+            .map(|ms| ms.map_or("unknown".into(), |ms| ms.to_string()))
+            .join(","),
     ))?;
     s.run(plan, camera_mode, stop)?;
     s.give_back();
@@ -223,6 +225,12 @@ impl<W: Write> Session<'_, W> {
     fn understand(&mut self, stream: Stream, at_ns: u64, data: &[u8]) -> Result<()> {
         let at = at_ns as i64;
         match stream {
+            Stream::Status => {
+                let newest = StatusReport::parse(data).ok();
+                if let Some(sample) = newest.and_then(|s| s.imu.last().copied()) {
+                    self.timing.motion(sample.vts_us, at);
+                }
+            }
             Stream::Lights => {
                 if let Ok(report) = LightReport::parse(data) {
                     let lights = (0..CAMERAS).map(|c| report.count(c)).sum();
@@ -304,6 +312,9 @@ impl<W: Write> Session<'_, W> {
         }
         self.rig.keep_pictures(false);
         self.timing.finish();
+        for line in self.timing.news() {
+            self.keep(Event::Log(line));
+        }
         let mut end = self.timing.finished().then(|| self.rig.now());
         while end.is_none_or(|at| self.rig.now() < at) {
             for (side, blink) in self.timing.due(self.rig.now() as i64) {
@@ -395,6 +406,11 @@ mod tests {
             }
             self.now += wait.as_nanos() as u64;
             self.ticks += 1;
+            if !wait.is_zero() {
+                let mut motion = vec![0; 32 + 24];
+                motion[32..36].copy_from_slice(&((self.now / 1000) as u32).to_le_bytes());
+                (self.events).push_back(Event::Packet(Stream::Status, self.now, motion));
+            }
             if self.stop_at_ms > 0 && self.now >= self.stop_at_ms * 1_000_000 {
                 self.stop.store(true, Ordering::Relaxed);
             }
@@ -487,7 +503,7 @@ mod tests {
 
     fn go(rig: &mut Fake, plan: Plan) -> Result<()> {
         let stop = rig.stop.clone();
-        record(rig, file(), plan, 4, None, &stop)
+        record(rig, file(), plan, 4, [None; 2], &stop)
     }
 
     fn all_given_back(rig: &Fake) {
@@ -580,7 +596,7 @@ mod tests {
         };
         let out = Writer::new(Full(20_000_000), 0).unwrap();
         let stop = AtomicBool::new(false);
-        assert!(record(&mut rig, out, Plan::Probe, 4, None, &stop).is_err());
+        assert!(record(&mut rig, out, Plan::Probe, 4, [None; 2], &stop).is_err());
         assert!(rig.now > 6 * S);
         all_given_back(&rig);
         let off = rig.did.iter().filter(|d| *d == "cameras 0").count();
@@ -620,7 +636,7 @@ mod tests {
         let mut bytes = Vec::new();
         let out = Writer::new(&mut bytes, 5).unwrap();
         let stop = rig.stop.clone();
-        record(&mut rig, out, Plan::Probe, 4, None, &stop).unwrap();
+        record(&mut rig, out, Plan::Probe, 4, [None; 2], &stop).unwrap();
         let records: Vec<_> = Reader::new(&bytes[..])
             .unwrap()
             .map(Result::unwrap)

@@ -3,7 +3,7 @@
 stream            packets  a second    from s longest gap  bytes
 motion sensor         999     500.0      0.00      2.0 ms  80
 head pose              99      50.0      0.02     20.0 ms  512
-lights                 98      49.5      0.02     40.0 ms  36944
+lights                 99      49.6      0.00     40.0 ms  36944
 calibration             1       0.0      0.00      0.0 ms  2560
 pictures                2       0.0      2.00      0.0 ms  256 to 520448
 gaze                    0
@@ -18,6 +18,7 @@ pose: 10.0 ms old on arrival (median), 10.0 ms (95 of 100)
 lights: 25.0 ms old on arrival (median), 25.0 ms (95 of 100)
 
 exposures: 98 read, 1 missed, 0 refused, one every 20000.0 us
+  1 from before the recording, left out
   bottom left     4.9 lights on average,   9 at most, 4 or more in 54 %
   bottom right    3.0 lights on average,   3 at most, 4 or more in 0 %
   top left        4.1 lights on average,   8 at most, 4 or more in 51 %

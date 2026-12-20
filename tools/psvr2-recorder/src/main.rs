@@ -7,9 +7,9 @@
 //! psvr2-recorder --replay FILE               what a recording holds, on any system
 //! ```
 //!
-//! `--light-delay MS` is the `delay_ms` an earlier recording found: the controllers are then lit
-//! within a second instead of up to twelve. `--camera-mode 16` is the second choice if mode 4 gives
-//! no lights.
+//! `--light-delay LEFT,RIGHT` are the `delay_ms` an earlier recording ended with: the controllers
+//! are then lit within a second and a half instead of up to twelve. `--camera-mode 16` is the
+//! second choice if mode 4 gives no lights.
 //!
 //! The file's format is `pf_psvr2::recording`: each packet as it came, with the time it arrived
 //! in front. Nothing is worked out while recording but the light timing. Only macOS can record.
@@ -33,8 +33,9 @@ use anyhow::{bail, Context, Result};
 use pf_psvr2::recording::{Reader, RecordingError};
 use pf_psvr2::summary::Summary;
 
-const USAGE: &str = "usage: psvr2-recorder [--silent] [--light-delay MS] [--camera-mode 4|16] FILE
-       psvr2-recorder --probe [--light-delay MS] [--camera-mode 4|16] FILE
+const USAGE: &str =
+    "usage: psvr2-recorder [--silent] [--light-delay MS,MS] [--camera-mode 4|16] FILE
+       psvr2-recorder --probe [--light-delay MS,MS] [--camera-mode 4|16] FILE
        psvr2-recorder --replay FILE";
 
 #[derive(Debug, PartialEq)]
@@ -44,12 +45,12 @@ struct Asked {
     probe: bool,
     silent: bool,
     camera_mode: u32,
-    light_delay_ms: Option<f64>,
+    light_delays_ms: [Option<f64>; 2],
 }
 
 fn asked(args: impl IntoIterator<Item = String>) -> Result<Asked> {
     let mut args = args.into_iter();
-    let (mut file, mut camera_mode, mut light_delay_ms) = (None, 4, None);
+    let (mut file, mut camera_mode, mut light_delays_ms) = (None, 4, [None; 2]);
     let [mut replay, mut probe, mut silent] = [false; 3];
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -66,10 +67,14 @@ fn asked(args: impl IntoIterator<Item = String>) -> Result<Asked> {
                 }
             }
             "--light-delay" => {
-                let ms = args.next().and_then(|ms| ms.parse().ok());
-                match ms.filter(|ms| (0.0..17.0).contains(ms)) {
-                    Some(ms) => light_delay_ms = Some(ms),
+                let text = args.next().unwrap_or_default();
+                let ms = |ms: &str| ms.parse().ok().filter(|ms| (0.0..17.0).contains(ms));
+                light_delays_ms = match text.split_once(',') {
+                    Some((left, right)) => [ms(left), ms(right)],
                     None => bail!("{USAGE}"),
+                };
+                if light_delays_ms.contains(&None) {
+                    bail!("{USAGE}");
                 }
             }
             flag if flag.starts_with('-') => bail!("{USAGE}"),
@@ -84,7 +89,7 @@ fn asked(args: impl IntoIterator<Item = String>) -> Result<Asked> {
             probe,
             silent,
             camera_mode,
-            light_delay_ms,
+            light_delays_ms,
         }),
         _ => bail!("{USAGE}"),
     }
@@ -157,7 +162,7 @@ fn record(asked: &Asked) -> Result<()> {
         out,
         plan,
         asked.camera_mode,
-        asked.light_delay_ms,
+        asked.light_delays_ms,
         &STOP,
     )
 }
@@ -171,18 +176,19 @@ mod tests {
         let ask = |line: &str| asked(line.split_whitespace().map(String::from));
         let a = ask("--probe a.rec").unwrap();
         assert!(a.probe && !a.replay && !a.silent && a.camera_mode == 4);
-        assert_eq!(a.light_delay_ms, None);
-        let a = ask("a.rec --silent --camera-mode 16 --light-delay 5.23").unwrap();
+        assert_eq!(a.light_delays_ms, [None; 2]);
+        let a = ask("a.rec --silent --camera-mode 16 --light-delay 5.23,16.5").unwrap();
         assert!(!a.probe && a.silent && a.camera_mode == 16);
-        assert_eq!(a.light_delay_ms, Some(5.23));
+        assert_eq!(a.light_delays_ms, [Some(5.23), Some(16.5)]);
         for wrong in [
             "",
             "--probe",
             "a b",
             "--camera-mode 1 a",
-            "--light-delay a",
-            "--light-delay NaN a",
-            "--light-delay 17 a",
+            "--light-delay 1,2",
+            "--light-delay 5 a",
+            "--light-delay 5,NaN a",
+            "--light-delay 17,5 a",
             "--other a",
             "--probe --replay a",
         ] {

@@ -102,6 +102,11 @@ fn recording(left_after_the_end: u8) -> Vec<u8> {
     put(Stream::LeftIn, 1, &controller_calibration(0x81));
     for ms in (2..2000).step_by(2) {
         put(Stream::Status, ms, &motion(time_us(ms)));
+        if ms == 4 {
+            // An earlier reader left this one in the headset 52 minutes ago.
+            let old = lights(time_us(ms).wrapping_sub(3_127_806_279), 9000, [200; 4]);
+            put(Stream::Lights, ms, &old);
+        }
         if ms % 20 == 0 {
             let n = (ms / 20) as u32;
             put(Stream::Slam, ms, &pose(time_us(ms - 10)));
