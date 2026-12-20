@@ -228,6 +228,11 @@ display, for a picture of 4K or more and for a smaller one that is dense enough,
 A device that doesn't report its screen size gets a screen sized at 96 DPI, which keeps a TV at a
 scale that reads well from the couch.
 
+On a macOS host, System Settings → **Displays** lists several sizes for the streamed screen, as it
+does for a monitor. Turn on **Show all resolutions** there to see every one. The stream keeps your
+device's resolution at every size. Sizes between 100% and 200% make the Mac draw more pixels than it
+streams, so they cost it some graphics performance.
+
 With **Match window** on, the size is the window's, and each resize sends the new size. A Windows
 host keeps the scale the screen already has. A macOS host draws a window the way it draws the
 monitor the window is on, so a stream looks the same in a window as in full screen.
@@ -249,6 +254,7 @@ screen, so Steam draws its interface larger on a phone or handheld than on a mon
 | Host | How |
 |---|---|
 | **Windows** | Set scaling in Settings while streaming; Windows remembers it per device. |
+| **macOS** | Pick a size in System Settings → **Displays** while streaming; the host saves it per device and reapplies it. |
 | **KDE Plasma** | Set it in System Settings while streaming; KWin reapplies it per device. |
 | **GNOME** | Set it in Settings while streaming; the host saves it per device and reapplies it. |
 | **niri** | Pick **Scale its screen at** in the device's **Display settings…**; the screen starts at it. |
