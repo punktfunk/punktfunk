@@ -5646,8 +5646,8 @@ void punktfunk_psvr2_controllers_free(PunktfunkPsvr2Controllers *c);
 // 64 on a cable. `BadPacket` for anything else or a wrong checksum, which changes nothing.
 // `Unsupported` for the camera, `InvalidArg` for an unknown source.
 //
-// `changed` (null skips it) gets 1 when a button or a touch changed, and 0 otherwise: the state
-// then leaves at once, with [`punktfunk_connection_send_vr_state`].
+// `changed` (null skips it) gets 1 when a button or a touch changed, and 0 otherwise. A state
+// leaves after each report that is taken, with [`punktfunk_connection_send_vr_state`].
 //
 // # Safety
 // `c` is a live handle; `bytes` is readable for `len` bytes; `changed` is null or writable.

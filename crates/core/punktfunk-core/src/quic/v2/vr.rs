@@ -429,7 +429,7 @@ pub enum Hand {
 ///
 /// A complete one leaves at every refresh, and again the moment a controller reports, with the
 /// refresh's own moment and head. One with only the controllers leaves at a report that comes
-/// after that moment has passed.
+/// before the first refresh, or after that moment has passed.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct State {
     pub moment: Option<Moment>,

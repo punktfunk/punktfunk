@@ -137,8 +137,9 @@ public final class VrStreamSession: @unchecked Sendable {
         var stats = VrStreamStats()
         var presenter: VrPresenting?
         var link: VrStreamLink?
-        /// The newest refresh: the head's pose, if it has one, and the moment it is for.
-        var refresh: (pose: Psvr2Pose?, ns: Int64)?
+        /// The newest refresh: the head's pose, if it has one, and the moment it is for; on the
+        /// host's clock too, once a state on this link has carried it.
+        var refresh: (pose: Psvr2Pose?, ns: Int64, hostNs: Int64?)?
         /// What came since the last send.
         var refreshed = false, reported = false
         var generations = VrGenerationLog()
@@ -253,7 +254,7 @@ public final class VrStreamSession: @unchecked Sendable {
                     if let pose { lastGeneration = pose.trackingGeneration }
                     shared.withLockUnchecked { s in
                         if changed, let pose { s.generations.note(pose.trackingGeneration, at: ns) }
-                        (s.refresh, s.refreshed) = ((pose, ns), true)
+                        (s.refresh, s.refreshed) = ((pose, ns, nil), true)
                     }
                     signal.add(data: 1)
                 },
@@ -314,6 +315,7 @@ public final class VrStreamSession: @unchecked Sendable {
         shared.withLockUnchecked { s in
             s.link = link
             s.offsetNs = offset
+            s.refresh?.hostNs = nil // by the last link's clock offset
             (s.stats.eyeWidth, s.stats.eyeHeight) = eye
             s.stats.codec = codec
         }
@@ -383,9 +385,10 @@ public final class VrStreamSession: @unchecked Sendable {
     /// since the last send. Such a state repeats the refresh's head. Once the refresh's moment has
     /// passed it holds the controllers alone: a hand's pose can't be for a moment before its
     /// report. The clock offset is read here, live, and kept for the frames: the send waits on the
-    /// connection anyway.
+    /// connection anyway. The refresh's first state sets its moment on the host's clock for all of
+    /// them, because each conversion reads two clocks and comes out some microseconds apart.
     private func sendState() {
-        typealias Refresh = (pose: Psvr2Pose?, ns: Int64)
+        typealias Refresh = (pose: Psvr2Pose?, ns: Int64, hostNs: Int64?)
         let now = Int64(Psvr2Device.now())
         guard let (link, refresh, fresh) = shared.withLockUnchecked({ s -> (VrStreamLink, Refresh?, Bool)? in
             let (fresh, due) = (s.refreshed, s.refreshed || s.reported)
@@ -394,9 +397,13 @@ public final class VrStreamSession: @unchecked Sendable {
             return (link, s.refresh.flatMap { fresh || $0.ns > now ? $0 : nil }, fresh)
         }) else { return }
         let offset = link.clockOffsetNs
-        shared.withLockUnchecked { s in if s.link === link { s.offsetNs = offset } }
         let ns = refresh?.ns ?? now
-        let hostNs = VrClock.hostNs(uptimeNs: ns, offsetNs: offset)
+        let hostNs = refresh?.hostNs ?? VrClock.hostNs(uptimeNs: ns, offsetNs: offset)
+        shared.withLockUnchecked { s in
+            guard s.link === link else { return }
+            s.offsetNs = offset
+            if s.refresh?.ns == ns { s.refresh?.hostNs = hostNs }
+        }
         var state = refresh.map {
             Self.state($0.pose, hostNs: hostNs, photonLatencyUs: photonLatencyUs, ipdMM: headset.ipdMM).c
         } ?? .empty

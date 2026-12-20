@@ -1638,7 +1638,7 @@ mod imp {
         /// A state whose report is stamped `stamp` arrived at `now_ns`. `true` when the controller
         /// was not there before.
         fn arrived(&mut self, stamp: u64, now_ns: u64) -> bool {
-            if stamp <= self.stamp {
+            if !plane::newer(stamp, self.stamp) {
                 return false;
             }
             (self.stamp, self.arrived_ns) = (stamp, now_ns);
@@ -2421,14 +2421,17 @@ mod imp {
             let mut hand = Reports::default();
             assert!(!hand.arrived(0, 1000 * MS), "no controller shown");
             assert!(!hand.stopped(9000 * MS), "never there");
-            assert!(hand.arrived(7, 9000 * MS));
-            assert!(!hand.arrived(8, 9400 * MS));
-            assert!(!hand.arrived(8, 9800 * MS), "the same report again");
+            assert!(hand.arrived(7 * MS, 9000 * MS));
+            assert!(!hand.arrived(8 * MS, 9400 * MS));
+            assert!(
+                !hand.arrived(8 * MS + 60_000, 9800 * MS),
+                "the same report again"
+            );
             assert!(!hand.stopped(9900 * MS), "a short silence");
             assert!(hand.stopped(9900 * MS + 1));
             assert!(!hand.stopped(9999 * MS), "once");
-            assert!(!hand.arrived(8, 9999 * MS), "an old report");
-            assert!(hand.arrived(9, 9999 * MS));
+            assert!(!hand.arrived(8 * MS, 9999 * MS), "an old report");
+            assert!(hand.arrived(9 * MS, 9999 * MS));
         }
 
         /// A client that falls silent while it shows a controller: the stream's next frame after
@@ -2453,7 +2456,7 @@ mod imp {
             };
             tracing::subscriber::with_default(log.finish(), || {
                 let shown = Controller {
-                    reported_ns: 1,
+                    reported_ns: 1_000_000,
                     ..Default::default()
                 };
                 let state = State {

@@ -453,6 +453,58 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(link.sent.count, 5)
     }
 
+    /// Every state of one refresh has its moment as the same number, though the clock offset moved
+    /// meanwhile. The next refresh goes by the new offset.
+    func testEveryStateOfARefreshHasTheSameMoment() throws {
+        let hour: Int64 = 3_600_000_000_000
+        let link = FakeVrLink()
+        let rig = VrRig([.success(link)])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let report = try XCTUnwrap(rig.controllers.onReport), presenter = try XCTUnwrap(rig.presenter)
+        let ahead = Int64(Psvr2Device.now()) + 600_000_000_000
+        presenter.refresh(generation: 1, at: ahead)
+        try rig.waitFor { link.sent.count == 1 }
+        link.offsetNs = hour
+        for k in 2...20 {
+            report()
+            try rig.waitFor { link.sent.count == k }
+        }
+        XCTAssertEqual(Set(link.sent.map(\.pose_ns)).count, 1)
+        XCTAssertEqual(Set(rig.controllers.asked.map(\.toHostNs)).count, 1)
+        presenter.refresh(generation: 1, at: ahead + 1)
+        try rig.waitFor { link.sent.count == 21 }
+        XCTAssertGreaterThan(Int64(link.sent[20].pose_ns) - Int64(link.sent[0].pose_ns), hour / 2)
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    /// After a redial a report may come before the new link's first refresh. It repeats the last
+    /// refresh on the new link's clock, or, once that moment has passed, sends the controllers alone.
+    func testAReportAfterARedialGoesByTheNewLinksClock() throws {
+        let hour: Int64 = 3_600_000_000_000
+        let complete = PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_HEAD | PUNKTFUNK_VR_STATE_RIGHT
+        for (lead, present) in [(600_000_000_000, complete), (0, PUNKTFUNK_VR_STATE_RIGHT)] {
+            let links = [FakeVrLink(), FakeVrLink(offsetNs: hour)]
+            let rig = VrRig(links.map { .success($0) }, waits: [.zero])
+            rig.controllers.trigger = (nil, 1)
+            rig.session.start()
+            try rig.waitFor { rig.states.last == .streaming }
+            let at = Int64(Psvr2Device.now()) + Int64(lead)
+            try XCTUnwrap(rig.presenter).refresh(generation: 1, at: at)
+            try rig.waitFor { links[0].sent.count == 1 }
+            links[0].onEnd?(.connectionLost)
+            try rig.waitFor { rig.events.all.filter { $0 == "link.start" }.count == 2 }
+            try XCTUnwrap(rig.controllers.onReport)()
+            try rig.waitFor { links[1].sent.count == 1 }
+            XCTAssertEqual(Int32(links[1].sent[0].present), present)
+            let asked = rig.controllers.asked.map(\.toHostNs)
+            XCTAssertGreaterThan(asked[1] - asked[0], hour / 2)
+            rig.session.stop()
+            try rig.waitForEnd()
+        }
+    }
+
     /// However many reports come while a send is under way, with a refresh or without one, the
     /// next send has them all.
     func testABurstOfReportsIsOneSend() throws {
@@ -484,17 +536,21 @@ final class VrStreamSessionTests: XCTestCase {
         try rig.waitForEnd()
     }
 
-    /// A refresh without a head pose still tells the host everything else, and that the head is gone.
+    /// A refresh without a head pose still tells the host everything else, and that the head is
+    /// gone. So does a report after it.
     func testARefreshWithoutAHeadPoseSendsTheRest() throws {
         let link = FakeVrLink()
         let rig = VrRig([.success(link)])
         rig.controllers.trigger = (1, nil)
         rig.session.start()
         try rig.waitFor { rig.states.last == .streaming }
-        try XCTUnwrap(rig.presenter).onRefresh?(nil, Int64(Psvr2Device.now()))
-        try rig.waitFor { !link.sent.isEmpty }
+        try XCTUnwrap(rig.presenter).onRefresh?(nil, Int64(Psvr2Device.now()) + 600_000_000_000)
+        try rig.waitFor { link.sent.count == 1 }
+        try XCTUnwrap(rig.controllers.onReport)()
+        try rig.waitFor { link.sent.count == 2 }
         XCTAssertEqual(
-            link.sent.map { Int32($0.present) }, [PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_LEFT])
+            link.sent.map { Int32($0.present) },
+            Array(repeating: PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_LEFT, count: 2))
         XCTAssertEqual(rig.session.stats().posesSent, 0)
         rig.session.stop()
         try rig.waitForEnd()
@@ -1007,7 +1063,7 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
         onLanding?()
         return offsetNs
     }
-    private let offsetNs: Int64
+    var offsetNs: Int64
     private let startFails: Bool
     private let framesOnStart: Int
     /// Each send waits for one signal, and logs its start and end.
