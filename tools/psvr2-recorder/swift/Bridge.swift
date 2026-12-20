@@ -17,7 +17,16 @@ private enum Told: UInt8 {
 }
 
 private extension Psvr2Device.Stream {
-    var number: UInt8 { [1, 2, 5, 8, 6, 7][rawValue] }
+    var number: UInt8 {
+        switch self {
+        case .motion: 1
+        case .pose: 2
+        case .gaze: 5
+        case .pictures: 8
+        case .lights: 6
+        case .calibration: 7
+        }
+    }
 }
 
 /// Stands in for the app's log: its lines go to the recorder.

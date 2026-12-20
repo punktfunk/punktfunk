@@ -37,14 +37,50 @@ final class Psvr2Device {
         /// What a VR session reads.
         static let session: [Stream] = [.motion, .pose, .gaze]
 
-        var interface: Int { [7, 3, 5, 6, 8, 10][rawValue] }
+        var interface: Int {
+            switch self {
+            case .motion: 7
+            case .pose: 3
+            case .gaze: 5
+            case .pictures: 6
+            case .lights: 8
+            case .calibration: 10
+            }
+        }
+
         /// The motion stream exists only in interface 7's alternate setting 1.
         var alternateSetting: Int { self == .motion ? 1 : 0 }
-        var endpoint: Int { [0x88, 0x83, 0x85, 0x87, 0x89, 0x8B][rawValue] }
+
+        var endpoint: Int {
+            switch self {
+            case .motion: 0x88
+            case .pose: 0x83
+            case .gaze: 0x85
+            case .pictures: 0x87
+            case .lights: 0x89
+            case .calibration: 0x8B
+            }
+        }
+
         /// The motion endpoint sends at most 1024 bytes an interval. Pose and gaze reports (512
         /// and 328 bytes) end in a short packet only on SuperSpeed, so `open` refuses a slower
         /// link. A picture has up to 1,040,640 bytes and a light report 36,944.
-        var bufferSize: Int { [1024, 1024, 1024, 1 << 20, 1 << 16, 1 << 15][rawValue] }
+        var bufferSize: Int {
+            switch self {
+            case .motion, .pose, .gaze: 1024
+            case .pictures: 1 << 20
+            case .lights: 1 << 16
+            case .calibration: 1 << 15
+            }
+        }
+
+        /// Throws unless `streams` starts with `.motion` and names each stream once: a session
+        /// keeps one buffer set per stream and starts the others at the first motion report.
+        static func check(_ streams: [Stream]) throws {
+            guard streams.first == .motion, Set(streams).count == streams.count else {
+                throw Psvr2Error.io("open psvr2 streams: \(streams) is not motion first, each once")
+            }
+        }
     }
 
     typealias ReportHandler = (Stream, UnsafeRawBufferPointer, UInt64) -> Void
@@ -73,11 +109,13 @@ final class Psvr2Device {
         presence.stop()
     }
 
-    /// Claims the interfaces of `streams`, `.motion` first, and starts the motion stream. Throws
+    /// Claims the interfaces of `streams` and starts the motion stream. `streams` starts with
+    /// `.motion` and names each stream once, else `open` throws before it claims anything. Throws
     /// `busy` while another process holds an interface: try again later. With `onLost`, a read
     /// error on another stream than motion ends that stream alone, and `onLost` hears of it.
     func open(_ streams: [Stream] = Stream.session, onReport: @escaping ReportHandler,
               onLost: ((Psvr2Error) -> Void)? = nil, onEnd: @escaping (Psvr2Error) -> Void) throws {
+        try Stream.check(streams)
         try onQueue {
             if let session, !session.gate.ended { throw Psvr2Error.alreadyOpen }
             let s = Session(queue: queue, streams: streams, onReport: onReport, onLost: onLost, onEnd: onEnd)
