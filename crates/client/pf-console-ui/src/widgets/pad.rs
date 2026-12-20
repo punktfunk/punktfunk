@@ -311,9 +311,7 @@ mod tests {
     /// Every pad kind has its own drawing; only Auto borrows one.
     #[test]
     fn every_pad_kind_has_a_drawing() {
-        for v in 1..=18 {
-            let pref = GamepadPref::from_u8(v);
-            assert_ne!(pref, GamepadPref::Auto, "{v} is a kind");
+        for &pref in &GamepadPref::ALL[1..] {
             assert!(
                 pad_art::art(pref.as_str()).is_some(),
                 "{pref:?} has no master"
@@ -324,8 +322,7 @@ mod tests {
     /// Every part parses and stays in its box, and every pad can light what a test asks for.
     #[test]
     fn every_master_parses_and_carries_the_core_controls() {
-        for v in 1..=18 {
-            let pref = GamepadPref::from_u8(v);
+        for &pref in &GamepadPref::ALL[1..] {
             let art = art_for(Some(pref));
             let d = Drawing::new(art);
             let inside = |r: Rect| {
@@ -396,8 +393,7 @@ mod tests {
                 ("TouchpadY", -0.3),
             ],
         );
-        for v in 1..=18 {
-            let pref = GamepadPref::from_u8(v);
+        for &pref in &GamepadPref::ALL[1..] {
             let d = Drawing::new(art_for(Some(pref)));
             let scale = f64::from(dump.w - 40) / f64::from(d.art.w);
             let h = (f64::from(d.art.h) * scale) as i32 + 40;
