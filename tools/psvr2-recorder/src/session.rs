@@ -1,6 +1,7 @@
 //! One recording: every packet into the file, the controllers' light in step, and everything
 //! given back at the end, however it ends.
 
+use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -12,7 +13,7 @@ use pf_psvr2::recording::{Stream, Writer};
 use pf_psvr2::sense::{buttons, led_report, InputReport, LedBlink, REPORT_ID_USB};
 use pf_psvr2::{LightReport, Side, CAMERAS};
 
-use crate::script::{self, Moment, Player, Step, Wait};
+use crate::script::{self, Moment, Player, Seen, Step};
 
 /// What the headset, the controllers and the Mac tell the recorder.
 pub enum Event {
@@ -46,6 +47,36 @@ pub trait Rig {
     fn release(&mut self);
 }
 
+/// How a recording ended, when it ended without an error.
+#[derive(Debug, PartialEq)]
+pub enum End {
+    Done,
+    Stopped,
+    /// A step waited in vain. The sentence says what for.
+    WaitedInVain(&'static str),
+}
+
+/// The process's exit code after a recording that a step ended.
+pub const WAITED_IN_VAIN: i32 = 3;
+
+impl End {
+    pub fn code(&self) -> i32 {
+        match self {
+            End::WaitedInVain(_) => WAITED_IN_VAIN,
+            _ => 0,
+        }
+    }
+
+    /// Said once cameras and lights are off.
+    fn last_words(&self) -> Option<&'static str> {
+        match self {
+            End::Done => Some(script::DONE),
+            End::Stopped => None,
+            End::WaitedInVain(why) => Some(why),
+        }
+    }
+}
+
 pub enum Plan {
     /// The spoken sitting.
     Sitting(Vec<Step>),
@@ -61,6 +92,8 @@ const PICTURES_NS: u64 = 20 * S;
 const PROBE_PICTURES_NS: u64 = 2 * S;
 /// The cameras stay on this long after the lights' last command: a light that stays shows.
 const LISTEN_NS: u64 = S;
+/// The last sentence is let finish, but not for longer than this.
+const LAST_WORDS_NS: u64 = 30 * S;
 const CAMERAS_MAY_BE_ON: &str =
     "The headset's cameras may still be on. Switch the headset off with its power button.";
 
@@ -81,6 +114,8 @@ struct Session<'a, W: Write> {
     /// What the headset's wearing sensor said last.
     worn: Option<bool>,
     pictures_until: Option<u64>,
+    /// Sentences that wait for the voice to be free.
+    speech: VecDeque<&'static str>,
 }
 
 #[derive(Default)]
@@ -96,7 +131,8 @@ struct Hand {
 /// driver count it. That is 30 reports; the longest gap in a recording so far is 180 ms.
 const SILENT_NS: u64 = pf_psvr2::SILENT_NS as u64;
 
-/// Records until the plan is over or `stop` is set. The recording is whole up to an error.
+/// Records until the plan is over, a step waited in vain, or `stop` is set. The recording is
+/// whole up to an error.
 pub fn record<W: Write>(
     rig: &mut dyn Rig,
     out: Writer<W>,
@@ -104,8 +140,9 @@ pub fn record<W: Write>(
     camera_mode: u32,
     light_delays_ms: [Option<f64>; 2],
     stop: &AtomicBool,
-) -> Result<()> {
+) -> Result<End> {
     let timing = Timing::new(light_delays_ms).context("light delay out of range")?;
+    let spoken = matches!(plan, Plan::Sitting(_));
     let began = rig.now();
     let mut s = Session {
         rig,
@@ -120,6 +157,7 @@ pub fn record<W: Write>(
         ps: false,
         worn: None,
         pictures_until: None,
+        speech: VecDeque::new(),
     };
     s.note(&format!(
         "recorder version={} mode={} camera_mode={camera_mode} light_delay_ms={} clock=CLOCK_UPTIME_RAW",
@@ -129,13 +167,21 @@ pub fn record<W: Write>(
             .map(|ms| ms.map_or("unknown".into(), |ms| ms.to_string()))
             .join(","),
     ))?;
-    s.run(plan, camera_mode, stop)?;
+    let end = s.run(plan, camera_mode, stop)?;
     s.give_back();
-    s.out.flush().context("write the recording")
+    if let Some(last) = end.last_words().filter(|_| spoken) {
+        s.rig.say(last);
+        let until = s.rig.now() + LAST_WORDS_NS;
+        while s.rig.speaking() && s.rig.now() < until && !stop.load(Ordering::Relaxed) {
+            s.rig.next(Duration::from_millis(10));
+        }
+    }
+    s.out.flush().context("write the recording")?;
+    Ok(end)
 }
 
 impl<W: Write> Session<'_, W> {
-    fn run(&mut self, plan: Plan, camera_mode: u32, stop: &AtomicBool) -> Result<()> {
+    fn run(&mut self, plan: Plan, camera_mode: u32, stop: &AtomicBool) -> Result<End> {
         self.rig.keep_pictures(false);
         let mut player = match plan {
             Plan::Sitting(steps) => Some(Player::new(steps)),
@@ -148,7 +194,8 @@ impl<W: Write> Session<'_, W> {
         let mut step: Option<Step> = None;
         loop {
             if stop.load(Ordering::Relaxed) {
-                return self.note("stopped by hand");
+                self.note("stopped by hand")?;
+                return Ok(End::Stopped);
             }
             if let Some(event) = self.rig.next(Duration::from_millis(10)) {
                 self.hear(event)?;
@@ -181,38 +228,58 @@ impl<W: Write> Session<'_, W> {
             }
             let Some(player) = &mut player else {
                 if past >= PROBE_NS {
-                    return Ok(());
+                    return Ok(End::Done);
                 }
                 continue;
             };
-            let speaking = self.rig.speaking();
-            let (hands, ps) = (&self.hands, self.ps);
-            let lit = [Side::Left, Side::Right]
-                .iter()
-                .all(|&s| self.timing.found(s));
-            let came = |wait| match wait {
-                Wait::Spoken => true,
-                Wait::Off => hands.iter().all(|h| !h.on),
-                Wait::On(side) => hands[side as usize].on,
-                Wait::Ps => ps,
-                Wait::Lit => lit,
+            let mut speaking = self.rig.speaking();
+            if !speaking && let Some(text) = self.speech.pop_front() {
+                self.rig.say(text);
+                speaking = true;
+            }
+            let seen = Seen {
+                speaking: speaking || !self.speech.is_empty(),
+                on: self.hands.each_ref().map(|h| h.on),
+                ps: self.ps,
+                lit: [Side::Left, Side::Right]
+                    .iter()
+                    .all(|&s| self.timing.found(s)),
+                worn: self.worn == Some(true),
             };
-            match player.at(now, speaking, came) {
-                None => {}
-                Some(Moment::Over) => return Ok(()),
-                Some(Moment::Begins(next)) => {
+            let Some(moment) = player.at(now, seen) else {
+                continue;
+            };
+            if let Moment::Begins(next) = &moment {
+                step = Some(next.clone());
+            }
+            // Only a plan without steps is over before one began.
+            let Some(step) = &step else {
+                return Ok(End::Done);
+            };
+            match moment {
+                Moment::Over => return Ok(End::Done),
+                Moment::Begins(next) => {
                     self.ps = false;
                     self.mark("begins", &next, &format!(" say={:?}", next.say))?;
                     if next.part == script::PICTURES_FROM_PART {
                         self.keep_pictures(PICTURES_NS)?;
                     }
-                    self.rig.say(next.say);
-                    step = Some(next);
+                    self.speech.push_back(next.say);
                 }
-                Some(Moment::Ready { came }) => {
-                    if let Some(step) = &step {
-                        self.mark("ready", step, if came { "" } else { " gave up waiting" })?;
-                    }
+                Moment::Ready => self.mark("ready", step, "")?,
+                Moment::Remind(text) => self.speech.push_back(text),
+                Moment::Turned(side, on) => self.speech.push_back(script::turned(side, on)),
+                Moment::Lost(side) => {
+                    self.mark("pauses", step, &format!(" hand={side:?}"))?;
+                    self.speech.push_back(script::lost(side).0);
+                }
+                Moment::Back(side) => {
+                    self.mark("resumes", step, &format!(" hand={side:?}"))?;
+                    self.speech.push_back(script::turned(side, true));
+                }
+                Moment::Ends(why) => {
+                    self.mark("waited in vain", step, &format!(" why={why:?}"))?;
+                    return Ok(End::WaitedInVain(why));
                 }
             }
         }
@@ -456,15 +523,15 @@ impl<W: Write> Drop for Session<'_, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::script::sitting;
+    use crate::script::{sentences, sitting, Wait};
     use pf_psvr2::recording::Reader;
     use pf_psvr2::sense::{crc32, led_phase};
     use std::collections::VecDeque;
     use std::io;
     use std::ops::Range;
 
-    /// A headset on a clock that only `next` moves, 10 ms a call. Controllers are on and off as
-    /// the sitting asks.
+    /// A headset on a clock that only `next` moves, 10 ms a call. The wearer does what the
+    /// sitting asks, but `never`.
     #[derive(Default)]
     struct Fake {
         now: u64,
@@ -476,7 +543,18 @@ mod tests {
         on: [bool; 2],
         ticks: u64,
         exposures: u64,
-        said: Vec<String>,
+        /// What the Mac said, when, and whether after the release.
+        said: Vec<(u64, String, bool)>,
+        released: bool,
+        /// How long a sentence takes, per character.
+        talk_ns: u64,
+        talks_until: u64,
+        worn: bool,
+        /// What the last step's sentence asked for.
+        asked: Option<Wait>,
+        never: Option<Wait>,
+        /// When this sentence is said, this controller sends nothing for so many ms.
+        hush: Option<(&'static str, Side, u64)>,
         /// What happens at a moment, in ms.
         then: Option<(u64, fn() -> Event)>,
         stop_at_ms: u64,
@@ -505,9 +583,15 @@ mod tests {
             self.now += wait.as_nanos() as u64;
             self.ticks += 1;
             if !wait.is_zero() {
-                self.events.push_back(motion(self.now, false));
+                self.events.push_back(motion(self.now, self.worn));
             }
-            if self.stop_at_ms > 0 && self.now >= self.stop_at_ms * 1_000_000 {
+            // A sitting that never ends fails its test, and does not hang it.
+            let stop_at_ms = if self.stop_at_ms > 0 {
+                self.stop_at_ms
+            } else {
+                1_500_000
+            };
+            if self.now >= stop_at_ms * 1_000_000 {
                 self.stop.store(true, Ordering::Relaxed);
             }
             if let Some((ms, event)) = self.then
@@ -527,7 +611,12 @@ mod tests {
                 let mut lights = vec![0; 36_944];
                 lights[..2].copy_from_slice(b"LD");
                 lights[8..12].copy_from_slice(&((exposed_ns / 1000) as u32).to_le_bytes());
-                lights[64] = self.lit.iter().filter(|l| **l).count() as u8 * 9;
+                let lit = self.lit.iter().filter(|l| **l).count() as u8;
+                lights[64] = if self.never == Some(Wait::Lit) {
+                    0
+                } else {
+                    lit * 9
+                };
                 return Some(Event::Packet(Stream::Lights, self.now, lights));
             }
             let side = [Side::Left, Side::Right][self.ticks as usize % 2];
@@ -536,7 +625,8 @@ mod tests {
             if self.on[side as usize]
                 && !hushed.is_some_and(|r| r.contains(&(self.now / 1_000_000)))
             {
-                let data = input((self.now / 1000 * 3) as u32, self.said.len());
+                let press = self.asked == Some(Wait::Ps) && self.never != Some(Wait::Ps);
+                let data = input((self.now / 1000 * 3) as u32, press);
                 return Some(Event::Packet(stream, self.now, data));
             }
             None
@@ -582,26 +672,52 @@ mod tests {
                 .push_back(Event::Packet(stream, self.now, report.to_vec()));
         }
         fn say(&mut self, text: &str) {
-            self.said.push(text.into());
-            for (n, side) in [Side::Left, Side::Right].into_iter().enumerate() {
-                let name = ["left", "right"][n];
-                if text.contains("Switch both") && self.on[n] {
-                    (self.on[n], self.lit[n]) = (false, false);
-                    if !self.untold {
-                        self.events.push_back(Event::Gone(side));
+            assert!(sentences().contains(&text), "not in --sentences: {text:?}");
+            assert!(
+                self.now >= self.talks_until,
+                "{text:?} over another sentence"
+            );
+            self.talks_until = self.now + text.len() as u64 * self.talk_ns;
+            self.said.push((self.now, text.into(), self.released));
+            let Some(step) = sitting().into_iter().find(|s| s.say == text) else {
+                return;
+            };
+            self.asked = Some(step.wait);
+            if let Some((say, side, ms)) = self.hush
+                && say == text
+            {
+                let now_ms = self.now / 1_000_000;
+                self.hushed_ms[side as usize] = Some(now_ms..now_ms + ms);
+            }
+            if self.never == Some(step.wait) {
+                return;
+            }
+            match step.wait {
+                Wait::Worn => self.worn = true,
+                Wait::Off => {
+                    for side in [Side::Left, Side::Right] {
+                        let n = side as usize;
+                        if std::mem::take(&mut self.on[n]) {
+                            self.lit[n] = false;
+                            if !self.untold {
+                                self.events.push_back(Event::Gone(side));
+                            }
+                        }
                     }
                 }
-                self.on[n] |= text.contains(&format!("PS on the {name}"));
+                Wait::On(side) => self.on[side as usize] = true,
+                _ => {}
             }
         }
         fn speaking(&mut self) -> bool {
-            false
+            self.now < self.talks_until
         }
         fn warn(&mut self, text: &str) {
             self.did.push(format!("warn {text}"));
         }
         fn release(&mut self) {
             self.did.push("released".into());
+            (self.released, self.talks_until) = (true, 0);
         }
     }
 
@@ -613,12 +729,11 @@ mod tests {
         Event::Packet(Stream::Status, now, b)
     }
 
-    /// A Bluetooth report, PS held during the step that asks for it.
-    fn input(ticks: u32, said: usize) -> Vec<u8> {
+    /// A Bluetooth report, PS held if `press`.
+    fn input(ticks: u32, press: bool) -> Vec<u8> {
         let mut b = vec![0u8; 78];
         b[0] = 0x31;
-        let asked = said.checked_sub(1).and_then(|n| sitting().get(n).cloned());
-        if asked.is_some_and(|step| step.wait == Wait::Ps) {
+        if press {
             b[10] = 0x10;
         }
         b[49..53].copy_from_slice(&ticks.to_le_bytes());
@@ -631,7 +746,7 @@ mod tests {
         Writer::new(Vec::new(), 0).unwrap()
     }
 
-    fn go(rig: &mut Fake, plan: Plan) -> Result<()> {
+    fn go(rig: &mut Fake, plan: Plan) -> Result<End> {
         let stop = rig.stop.clone();
         record(rig, file(), plan, 4, [None; 2], &stop)
     }
@@ -645,16 +760,217 @@ mod tests {
         );
     }
 
+    /// Runs a sitting. How it ended, and its notes with their times.
+    fn sit(rig: &mut Fake) -> (End, Vec<(u64, String)>) {
+        let mut bytes = Vec::new();
+        let stop = rig.stop.clone();
+        let out = Writer::new(&mut bytes, 0).unwrap();
+        let end = record(rig, out, Plan::Sitting(sitting()), 4, [None; 2], &stop).unwrap();
+        let records = Reader::new(&bytes[..]).unwrap().map(Result::unwrap);
+        let notes = records.filter(|r| r.stream == Stream::Note);
+        let notes = notes.map(|r| (r.t_ns, String::from_utf8(r.data).unwrap()));
+        (end, notes.collect())
+    }
+
+    fn said(rig: &Fake, text: &str) -> Vec<u64> {
+        let all = rig.said.iter().filter(|(_, t, _)| t == text);
+        all.map(|(at, _, _)| *at).collect()
+    }
+
     #[test]
     fn the_whole_sitting_runs_and_gives_everything_back() {
-        let mut rig = Fake::default();
-        go(&mut rig, Plan::Sitting(sitting())).unwrap();
-        assert_eq!(rig.said.len(), sitting().len());
+        let mut rig = Fake {
+            on: [true; 2],
+            ..Default::default()
+        };
+        assert_eq!(go(&mut rig, Plan::Sitting(sitting())).unwrap(), End::Done);
+        let steps = rig
+            .said
+            .iter()
+            .filter(|(_, t, _)| sitting().iter().any(|s| s.say == t));
+        let steps: Vec<_> = steps.map(|(_, t, _)| t.as_str()).collect();
+        assert_eq!(steps, sitting().iter().map(|s| s.say).collect::<Vec<_>>());
         // No step ran into its patience.
-        assert!((272 * S..307 * S).contains(&rig.now), "{}", rig.now / S);
+        assert!((272 * S..310 * S).contains(&rig.now), "{}", rig.now / S);
         let kept = rig.did.iter().filter(|d| d.starts_with("pictures"));
         assert_eq!(kept.count(), 2, "{:?}", rig.did);
         all_given_back(&rig);
+        // The last sentence comes once cameras and lights are off.
+        let last = rig.said.last().unwrap();
+        assert_eq!((last.1.as_str(), last.2), (script::DONE, true));
+        assert_eq!(rig.said.iter().filter(|s| s.2).count(), 1);
+        // Each power-off is told once, each power-on that was asked for too.
+        for text in [
+            "Left is off.",
+            "Right is off.",
+            "Left is on.",
+            "Right is on.",
+        ] {
+            assert_eq!(said(&rig, text).len(), 3, "{text}");
+        }
+    }
+
+    /// The first step waits for the headset on a head, and a head that never comes ends the
+    /// recording before any controller is asked for.
+    #[test]
+    fn the_headset_step_waits_for_the_head() {
+        let mut rig = Fake {
+            on: [true; 2],
+            never: Some(Wait::Worn),
+            ..Default::default()
+        };
+        let (end, notes) = sit(&mut rig);
+        let why = "The headset is not on, so the recording stops.";
+        assert_eq!(end, End::WaitedInVain(why));
+        assert_eq!(end.code(), WAITED_IN_VAIN);
+        let begun: Vec<_> = notes.iter().filter(|(_, n)| n.contains("begins")).collect();
+        assert_eq!(begun.len(), 1, "{begun:?}");
+        let last = notes.iter().rfind(|(_, n)| n.starts_with("step=")).unwrap();
+        assert_eq!(
+            last.1,
+            format!("step=0.01 waited in vain up=none why={why:?}")
+        );
+        assert!((90 * S..91 * S).contains(&last.0), "{}", last.0);
+        assert_eq!(said(&rig, "Put the headset on.").len(), 5);
+        assert_eq!(
+            rig.said.last().unwrap(),
+            &(rig.said.last().unwrap().0, why.into(), true)
+        );
+        all_given_back(&rig);
+    }
+
+    /// A press that never comes ends the recording at its patience: one sentence says why, and
+    /// cameras and lights are given back first.
+    #[test]
+    fn a_press_that_never_comes_ends_the_recording() {
+        let mut rig = Fake {
+            never: Some(Wait::Ps),
+            ..Default::default()
+        };
+        let (end, notes) = sit(&mut rig);
+        let why = "No PS press came, so the recording stops.";
+        assert_eq!((end.code(), end), (3, End::WaitedInVain(why)));
+        let begun = notes
+            .iter()
+            .find(|(_, n)| n.starts_with("step=8.01 begins"))
+            .unwrap();
+        let ended = notes
+            .iter()
+            .find(|(_, n)| n.starts_with("step=8.01 waited in vain"));
+        let waited = ended.unwrap().0 - begun.0;
+        assert!((300 * S..301 * S).contains(&waited), "{waited}");
+        assert!(!notes.iter().any(|(_, n)| n.starts_with("step=8.02")));
+        all_given_back(&rig);
+        let after: Vec<_> = rig
+            .said
+            .iter()
+            .filter(|s| s.2)
+            .map(|s| s.1.as_str())
+            .collect();
+        assert_eq!(after, [why]);
+    }
+
+    /// While a step waits, what it waits for is said every twenty seconds, and never over
+    /// another sentence: the fake voice takes 60 ms a character and refuses an overlap.
+    #[test]
+    fn a_wait_is_said_again_every_twenty_seconds() {
+        let mut rig = Fake {
+            never: Some(Wait::Ps),
+            talk_ns: 60_000_000,
+            ..Default::default()
+        };
+        sit(&mut rig);
+        let asked = sitting().iter().find(|s| s.wait == Wait::Ps).unwrap().say;
+        let from = said(&rig, asked)[0] + asked.len() as u64 * 60_000_000;
+        let again = said(&rig, "Waiting for PS on one controller.");
+        assert_eq!(again.len(), 14, "{again:?}");
+        let mut last = from;
+        for at in again {
+            assert!(
+                (20 * S..20 * S + 30_000_000).contains(&(at - last)),
+                "{}",
+                at - last
+            );
+            last = at;
+        }
+    }
+
+    /// A controller that falls silent in the middle of a step that needs it stops the step's
+    /// seconds until it reports again. The Mac names it, and says when it is back.
+    #[test]
+    fn a_silent_controller_stops_the_steps_clock() {
+        let mut rig = Fake {
+            hush: Some(("Down at your hips.", Side::Left, 5_000)),
+            ..Default::default()
+        };
+        let (end, notes) = sit(&mut rig);
+        assert_eq!(end, End::Done);
+        let at = |text: &str| notes.iter().find(|(_, n)| n.starts_with(text)).unwrap().0;
+        let paused = at("step=4.04 resumes up=left,right hand=Left") - at("step=4.04 pauses");
+        assert!((4_400_000_000..4_600_000_000).contains(&paused), "{paused}");
+        let lasted = at("step=4.05 begins") - at("step=4.04 ready");
+        assert!(
+            (10 * S + paused..10 * S + paused + 50_000_000).contains(&lasted),
+            "{lasted}"
+        );
+        assert_eq!(
+            said(&rig, "The left controller is off. Press PS on it.").len(),
+            1
+        );
+        assert_eq!(said(&rig, "Left is on.").len(), 4);
+
+        let mut rig = Fake {
+            hush: Some(("Down at your hips.", Side::Right, 200_000)),
+            ..Default::default()
+        };
+        let why = "The right controller did not come back, so the recording stops.";
+        assert_eq!(sit(&mut rig).0, End::WaitedInVain(why));
+        // The silent one may still be lit, and is named at the end.
+        assert_eq!(
+            (
+                rig.cameras,
+                rig.did.iter().filter(|d| *d == "released").count()
+            ),
+            (0, 1)
+        );
+    }
+
+    /// `--sentences` lists exactly what sittings can say: every way through them says each
+    /// sentence of the list, and the fake voice refuses one that is not in it.
+    #[test]
+    fn the_sentences_are_what_a_sitting_can_say() {
+        let waits = [
+            Wait::Worn,
+            Wait::Off,
+            Wait::On(Side::Left),
+            Wait::On(Side::Right),
+            Wait::Ps,
+            Wait::Lit,
+        ];
+        let mut rigs: Vec<Fake> = waits
+            .into_iter()
+            .map(|wait| Fake {
+                never: Some(wait),
+                ..Default::default()
+            })
+            .collect();
+        for side in [Side::Left, Side::Right] {
+            rigs.push(Fake {
+                hush: Some(("Up.", side, 200_000)),
+                ..Default::default()
+            });
+        }
+        rigs.push(Fake::default());
+        let mut all = std::collections::HashSet::new();
+        for mut rig in rigs {
+            sit(&mut rig);
+            all.extend(rig.said.into_iter().map(|(_, text, _)| text));
+        }
+        let mut listed: Vec<_> = sentences().into_iter().map(String::from).collect();
+        let mut all: Vec<_> = all.into_iter().collect();
+        listed.sort();
+        all.sort();
+        assert_eq!(all, listed);
     }
 
     /// macOS does not always say that a controller went: silence says it, and its next report
@@ -669,7 +985,9 @@ mod tests {
         let mut bytes = Vec::new();
         let stop = rig.stop.clone();
         let out = Writer::new(&mut bytes, 0).unwrap();
-        record(&mut rig, out, Plan::Sitting(sitting()), 4, [None; 2], &stop).unwrap();
+        let end = record(&mut rig, out, Plan::Sitting(sitting()), 4, [None; 2], &stop).unwrap();
+        assert_eq!(end, End::Done);
+        assert_eq!(said(&rig, "Left is off.").len(), 3);
         let records: Vec<_> = Reader::new(&bytes[..])
             .unwrap()
             .map(Result::unwrap)
@@ -688,7 +1006,7 @@ mod tests {
             all.map(|r| r.t_ns).collect()
         };
         let off = at("Left controller off");
-        assert_eq!(off.len(), 2, "{notes:?}");
+        assert_eq!(off.len(), 3, "{notes:?}");
         let last = of(Stream::LeftIn).into_iter().filter(|t| *t < off[0]).max();
         let late = off[0] - last.unwrap();
         assert!(
@@ -697,10 +1015,10 @@ mod tests {
         );
         assert_eq!(at("step=7.01 ready up=none").len(), 1);
         // No step ran into its patience, and each return found its light again.
-        let failed = |n: &str| n.contains("gave up") || n.contains("not seen");
+        let failed = |n: &str| n.contains("in vain") || n.contains("not seen");
         assert!(!notes.iter().any(|(_, n)| failed(n)), "{notes:?}");
         let on = at("Left controller on");
-        assert_eq!(on.len(), 3, "{notes:?}");
+        assert_eq!(on.len(), 4, "{notes:?}");
         // No light goes to a controller that is off, and they go again once it is back.
         let lights = of(Stream::LeftOut);
         for (off, on) in off.iter().zip(&on[1..]) {
@@ -779,6 +1097,7 @@ mod tests {
         // The last light command, then a second of listening.
         assert!((31 * S..33 * S).contains(&rig.now), "{}", rig.now);
         all_given_back(&rig);
+        assert_eq!(rig.said, [], "a probe says nothing");
     }
 
     #[test]

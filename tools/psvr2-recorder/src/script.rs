@@ -18,6 +18,14 @@ impl Up {
             Up::Both => "left,right",
         }
     }
+
+    fn needs(self, side: Side) -> bool {
+        match self {
+            Up::Nothing => false,
+            Up::Left => side == Side::Left,
+            Up::Both => true,
+        }
+    }
 }
 
 /// What a step waits for before its seconds count.
@@ -25,6 +33,8 @@ impl Up {
 pub enum Wait {
     /// For the end of the sentence alone.
     Spoken,
+    /// The headset's wearing sensor says it is on a head.
+    Worn,
     /// Both controllers are off.
     Off,
     /// This controller sends reports.
@@ -33,6 +43,13 @@ pub enum Wait {
     Ps,
     /// Both controllers flash where the cameras see it.
     Lit,
+}
+
+impl Wait {
+    /// A controller switched off or on: the step tells the wearer each one it sees.
+    fn cold_start(self) -> bool {
+        matches!(self, Wait::Off | Wait::On(_))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,15 +63,81 @@ pub struct Step {
     pub seconds: f32,
 }
 
-/// No step waits longer than this for its controller, its press or the light. A press ends work
-/// with both hands: taping two controllers to a board takes minutes.
-fn patience_s(wait: Wait) -> f32 {
+const S: u64 = 1_000_000_000;
+/// While a step waits, what it waits for is said again this often.
+pub const REMIND_NS: u64 = 20 * S;
+/// A controller that a step needs and that stays off this long ends the recording.
+pub const LOST_NS: u64 = 90 * S;
+
+/// How long a step waits after its sentence before the recording ends. A press ends work with
+/// both hands. The light gets one reminder.
+fn patience_ns(wait: Wait) -> u64 {
     match wait {
-        Wait::Lit => 20.0,
-        Wait::Ps => 300.0,
-        _ => 90.0,
+        Wait::Lit => 2 * REMIND_NS,
+        Wait::Ps => 300 * S,
+        _ => 90 * S,
     }
 }
+
+/// What the Mac says again while a step waits, and the sentence that ends the recording when it
+/// waited in vain. `None` for a step that waits for nothing.
+fn waiting(wait: Wait) -> Option<(&'static str, &'static str)> {
+    Some(match wait {
+        Wait::Spoken => return None,
+        Wait::Worn => (
+            "Put the headset on.",
+            "The headset is not on, so the recording stops.",
+        ),
+        Wait::Off => (
+            "Waiting for both controllers to switch off.",
+            "The controllers did not switch off, so the recording stops.",
+        ),
+        Wait::On(Side::Left) => (
+            "Waiting for PS on the left controller.",
+            "The left controller did not come on, so the recording stops.",
+        ),
+        Wait::On(Side::Right) => (
+            "Waiting for PS on the right controller.",
+            "The right controller did not come on, so the recording stops.",
+        ),
+        Wait::Ps => (
+            "Waiting for PS on one controller.",
+            "No PS press came, so the recording stops.",
+        ),
+        Wait::Lit => (
+            "Hold both controllers up in front of you.",
+            "The cameras did not see the lights, so the recording stops.",
+        ),
+    })
+}
+
+/// A controller switched off or on during a cold start.
+pub fn turned(side: Side, on: bool) -> &'static str {
+    match (side, on) {
+        (Side::Left, false) => "Left is off.",
+        (Side::Right, false) => "Right is off.",
+        (Side::Left, true) => "Left is on.",
+        (Side::Right, true) => "Right is on.",
+    }
+}
+
+/// A controller that a step needs is off: what the Mac says, and how the recording ends when it
+/// stays off.
+pub fn lost(side: Side) -> (&'static str, &'static str) {
+    match side {
+        Side::Left => (
+            "The left controller is off. Press PS on it.",
+            "The left controller did not come back, so the recording stops.",
+        ),
+        Side::Right => (
+            "The right controller is off. Press PS on it.",
+            "The right controller did not come back, so the recording stops.",
+        ),
+    }
+}
+
+/// Said once cameras and lights are off after the last step.
+pub const DONE: &str = "That was the last step. You can take the headset off.";
 
 /// The part of the script whose first twenty seconds keep their pictures: hands up and still,
 /// then the first raises.
@@ -80,30 +163,31 @@ pub fn sitting() -> Vec<Step> {
             Up::Nothing,
             Wait::Off,
             1.0,
-            "Switch both controllers off. Hold the PS button of each one until its light goes out.",
+            "Switch both controllers off. Hold PS on each until you hear it is off.",
         );
         add(
             part,
             Up::Left,
             Wait::On(Side::Left),
             5.0,
-            "Press PS on the left controller, and hold it up in front of you.",
+            "Press PS on the left controller. Hold it up in front of you.",
         );
         add(
             part,
             Up::Both,
             Wait::On(Side::Right),
             5.0,
-            "Press PS on the right controller, and hold it up too.",
+            "Press PS on the right controller. Hold it up too.",
         );
     };
+    add(0, Up::Nothing, Wait::Worn, 1.0, "Put the headset on.");
     cold_start(1, &mut add);
     add(
         2,
         Up::Both,
         Wait::Lit,
         10.0,
-        "Keep both up, and hold them still.",
+        "Keep both up. Hold them still.",
     );
     for _ in 0..10 {
         add(3, Up::Nothing, Wait::Spoken, 2.4, "Behind your back.");
@@ -130,7 +214,7 @@ pub fn sitting() -> Vec<Step> {
         Up::Both,
         Wait::Spoken,
         20.0,
-        "Slowly, first one hand, then the other: out to the side, down, back over your shoulder, and in front again.",
+        "Now one hand at a time, slowly. Out to the side, down, back over your shoulder, and to the front.",
     );
     add(
         5,
@@ -144,14 +228,14 @@ pub fn sitting() -> Vec<Step> {
         Up::Both,
         Wait::Spoken,
         10.0,
-        "Swing both hands fast, and stop dead. Again and again.",
+        "Swing both hands fast. Stop dead. Again and again.",
     );
     add(
         6,
         Up::Both,
         Wait::Spoken,
         20.0,
-        "Cross your hands, and cover one controller with the other.",
+        "Cross your hands. Cover one controller with the other.",
     );
     cold_start(7, &mut add);
     cold_start(7, &mut add);
@@ -162,14 +246,14 @@ pub fn sitting() -> Vec<Step> {
         Up::Nothing,
         Wait::Ps,
         2.0,
-        "Take the headset off. Put both controllers on the table, a forearm apart, and press PS on one of them.",
+        "Take the headset off. Put both controllers on the table, a forearm apart. Then press PS on one.",
     );
     add(
         8,
         Up::Both,
         Wait::Spoken,
         20.0,
-        "Hold the headset by its band, and keep the cameras free. Move it slowly around the controllers, and look at them with it from all sides.",
+        "Hold the headset by its band. Keep the cameras free. Move it slowly around the controllers. Look at them from all sides.",
     );
     add(
         8,
@@ -183,28 +267,108 @@ pub fn sitting() -> Vec<Step> {
         Up::Nothing,
         Wait::Ps,
         2.0,
-        "Tape both controllers to a board or a book, put the headset on again, and press PS when you are ready.",
+        "Put the headset on again. Press both controllers firmly together. Then press PS on one.",
     );
-    add(9, Up::Both, Wait::Spoken, 20.0, "Wave the board slowly.");
-    add(9, Up::Both, Wait::Spoken, 20.0, "Now fast.");
+    add(
+        9,
+        Up::Both,
+        Wait::Spoken,
+        20.0,
+        "Keep them pressed together. Move them as one piece, slowly.",
+    );
+    add(
+        9,
+        Up::Both,
+        Wait::Spoken,
+        20.0,
+        "Now fast. Keep them together.",
+    );
     steps
+}
+
+/// Every sentence a sitting can say, each once: the steps', then those the recorder adds.
+pub fn sentences() -> Vec<&'static str> {
+    let steps = sitting();
+    let mut all: Vec<&'static str> = steps.iter().map(|s| s.say).collect();
+    for step in &steps {
+        if let Some((again, end)) = waiting(step.wait) {
+            all.extend([again, end]);
+        }
+    }
+    for side in [Side::Left, Side::Right] {
+        let (off, end) = lost(side);
+        all.extend([turned(side, false), turned(side, true), off, end]);
+    }
+    all.push(DONE);
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|s| seen.insert(*s));
+    all
+}
+
+/// What the recorder knows at a moment.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Seen {
+    /// Something is being said, or waits to be.
+    pub speaking: bool,
+    /// Which controllers send reports, left then right.
+    pub on: [bool; 2],
+    /// PS was pressed since the step began.
+    pub ps: bool,
+    pub lit: bool,
+    pub worn: bool,
+}
+
+impl Seen {
+    fn came(&self, wait: Wait) -> bool {
+        match wait {
+            Wait::Spoken => true,
+            Wait::Worn => self.worn,
+            Wait::Off => self.on == [false; 2],
+            Wait::On(side) => self.on[side as usize],
+            Wait::Ps => self.ps,
+            Wait::Lit => self.lit,
+        }
+    }
 }
 
 /// What changed at one moment of the script.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Moment {
     Begins(Step),
-    /// The sentence is over and what the step waited for is there, or it never came.
-    Ready {
-        came: bool,
-    },
+    /// The sentence is over and what the step waited for is there.
+    Ready,
+    /// Say this: the step still waits.
+    Remind(&'static str),
+    /// A controller went off or came on as the cold start asked.
+    Turned(Side, bool),
+    /// A controller that the step needs is off. Its seconds stop until it comes back.
+    Lost(Side),
+    Back(Side),
+    /// What the step waited for never came. The recording ends with this sentence.
+    Ends(&'static str),
     Over,
+}
+
+/// The step under way, with its clocks. Only time outside a lost controller counts.
+struct Doing {
+    step: Step,
+    /// Since the end of its sentence, while it waits.
+    waited_ns: Option<u64>,
+    /// Since the end of its sentence or the last reminder.
+    quiet_ns: u64,
+    /// Since what it waited for came.
+    counted_ns: Option<u64>,
+    /// A controller it needs that is off, and for how long.
+    lost: Option<(Side, u64)>,
 }
 
 /// Goes through the steps.
 pub struct Player {
     steps: std::vec::IntoIter<Step>,
-    now: Option<(Step, u64, Option<u64>)>,
+    now: Option<Doing>,
+    last_ns: Option<u64>,
+    /// Which controllers were on when last told.
+    was_on: Option<[bool; 2]>,
 }
 
 impl Player {
@@ -212,36 +376,110 @@ impl Player {
         Player {
             steps: steps.into_iter(),
             now: None,
+            last_ns: None,
+            was_on: None,
         }
     }
 
-    /// Call often. `speaking`: the sentence is still being said. `came`: whether what a step
-    /// waits for is there.
-    pub fn at(&mut self, ns: u64, speaking: bool, came: impl Fn(Wait) -> bool) -> Option<Moment> {
-        let past_s = |since: u64| ns.saturating_sub(since) as f32 * 1e-9;
-        match &mut self.now {
-            Some((step, _, Some(ready))) if past_s(*ready) < step.seconds => None,
-            Some((step, began, ready @ None)) => {
-                if speaking {
-                    return None;
-                }
-                let came = came(step.wait);
-                let given_up = past_s(*began) >= patience_s(step.wait);
-                (came || given_up).then(|| {
-                    *ready = Some(ns);
-                    Moment::Ready { came }
-                })
-            }
+    /// Call often.
+    pub fn at(&mut self, ns: u64, seen: Seen) -> Option<Moment> {
+        let dt = ns.saturating_sub(self.last_ns.replace(ns).unwrap_or(ns));
+        if let Some(Doing {
+            counted_ns: Some(counted),
+            lost: None,
+            ..
+        }) = &mut self.now
+        {
+            *counted += dt;
+        }
+        let d = match &mut self.now {
+            Some(d) if d.counted_ns.is_none_or(|c| c < seconds_ns(&d.step)) => d,
             _ => {
                 let Some(step) = self.steps.next() else {
                     self.now = None;
                     return Some(Moment::Over);
                 };
-                self.now = Some((step.clone(), ns, None));
-                Some(Moment::Begins(step))
+                self.now = Some(Doing {
+                    step: step.clone(),
+                    waited_ns: None,
+                    quiet_ns: 0,
+                    counted_ns: None,
+                    lost: None,
+                });
+                return Some(Moment::Begins(step));
+            }
+        };
+        let wait = d.step.wait;
+        let was = self.was_on.get_or_insert(seen.on);
+        let turned = [Side::Left, Side::Right]
+            .into_iter()
+            .find(|&s| was[s as usize] != seen.on[s as usize]);
+        if let Some(side) = turned {
+            was[side as usize] = seen.on[side as usize];
+            let on = seen.on[side as usize];
+            if (wait == Wait::Off && !on) || (wait == Wait::On(side) && on) {
+                return Some(Moment::Turned(side, on));
             }
         }
+        if !wait.cold_start() {
+            if let Some((side, for_ns)) = &mut d.lost {
+                let side = *side;
+                if seen.on[side as usize] {
+                    (d.lost, d.quiet_ns) = (None, 0);
+                    return Some(Moment::Back(side));
+                }
+                *for_ns += dt;
+                d.quiet_ns += dt;
+                let (again, end) = lost(side);
+                if seen.speaking {
+                    return None;
+                }
+                if *for_ns >= LOST_NS {
+                    return Some(Moment::Ends(end));
+                }
+                if d.quiet_ns < REMIND_NS {
+                    return None;
+                }
+                d.quiet_ns = 0;
+                return Some(Moment::Remind(again));
+            }
+            let off = [Side::Left, Side::Right]
+                .into_iter()
+                .find(|&s| d.step.up.needs(s) && !seen.on[s as usize]);
+            if let Some(side) = off {
+                (d.lost, d.quiet_ns) = (Some((side, 0)), 0);
+                return Some(Moment::Lost(side));
+            }
+        }
+        if d.counted_ns.is_some() {
+            return None;
+        }
+        if let Some(waited) = &mut d.waited_ns {
+            *waited += dt;
+            d.quiet_ns += dt;
+        }
+        if seen.speaking {
+            return None;
+        }
+        let waited = *d.waited_ns.get_or_insert(0);
+        if seen.came(wait) {
+            d.counted_ns = Some(0);
+            return Some(Moment::Ready);
+        }
+        let (again, end) = waiting(wait)?;
+        if waited >= patience_ns(wait) {
+            return Some(Moment::Ends(end));
+        }
+        if d.quiet_ns >= REMIND_NS {
+            d.quiet_ns = 0;
+            return Some(Moment::Remind(again));
+        }
+        None
     }
+}
+
+fn seconds_ns(step: &Step) -> u64 {
+    (f64::from(step.seconds) * 1e9) as u64
 }
 
 #[cfg(test)]
@@ -263,48 +501,167 @@ mod tests {
         assert!((290.0..320.0).contains(&seconds), "{seconds}");
         let presses = steps.iter().filter(|s| s.wait == Wait::Ps);
         assert_eq!(presses.map(|s| s.part).collect::<Vec<_>>(), [8, 9]);
+        assert_eq!((steps[0].part, steps[0].wait), (0, Wait::Worn));
     }
 
-    const S: u64 = 1_000_000_000;
-
-    fn step(wait: Wait, seconds: f32) -> Step {
+    fn step(wait: Wait, up: Up, seconds: f32) -> Step {
         Step {
             part: 1,
             number: 1,
             say: "",
-            up: Up::Both,
+            up,
             wait,
             seconds,
         }
     }
 
-    #[test]
-    fn a_steps_seconds_count_from_the_end_of_its_sentence() {
-        let mut p = Player::new(vec![step(Wait::Spoken, 2.0)]);
-        let yes = |_| true;
-        assert!(matches!(p.at(S, false, yes), Some(Moment::Begins(_))));
-        assert_eq!(p.at(4 * S, true, yes), None);
-        assert_eq!(p.at(5 * S, false, yes), Some(Moment::Ready { came: true }));
-        assert_eq!(p.at(6 * S, false, yes), None);
-        assert_eq!(p.at(7 * S, false, yes), Some(Moment::Over));
+    /// Calls the player every 10 ms from `from` to `to` seconds, and keeps what it says.
+    fn run(p: &mut Player, from: f64, to: f64, seen: Seen) -> Vec<(f64, Moment)> {
+        let mut out = Vec::new();
+        let mut ms = (from * 1000.0) as u64;
+        while ms < (to * 1000.0) as u64 {
+            if let Some(m) = p.at(ms * 1_000_000, seen) {
+                let over = matches!(m, Moment::Over | Moment::Ends(_));
+                out.push((ms as f64 / 1000.0, m));
+                if over {
+                    break;
+                }
+            }
+            ms += 10;
+        }
+        out
     }
 
+    const ON: Seen = Seen {
+        speaking: false,
+        on: [true; 2],
+        ps: false,
+        lit: false,
+        worn: false,
+    };
+
     #[test]
-    fn a_step_waits_for_its_controller_but_not_for_ever() {
-        let mut p = Player::new(vec![step(Wait::On(Side::Left), 1.0), step(Wait::Off, 1.0)]);
-        let with = |there: Wait| move |w| w == there;
-        p.at(0, false, with(Wait::Ps));
-        assert_eq!(p.at(30 * S, false, with(Wait::Ps)), None);
-        let left = with(Wait::On(Side::Left));
+    fn a_steps_seconds_count_from_the_end_of_its_sentence() {
+        let mut p = Player::new(vec![step(Wait::Spoken, Up::Both, 2.0)]);
+        assert!(matches!(p.at(S, ON), Some(Moment::Begins(_))));
+        let talking = Seen {
+            speaking: true,
+            ..ON
+        };
+        assert_eq!(run(&mut p, 1.01, 5.0, talking), []);
         assert_eq!(
-            p.at(31 * S, false, left),
-            Some(Moment::Ready { came: true })
+            run(&mut p, 5.0, 8.0, ON),
+            [(5.0, Moment::Ready), (7.0, Moment::Over)]
         );
-        assert!(matches!(p.at(32 * S, false, left), Some(Moment::Begins(_))));
-        assert_eq!(p.at(121 * S, false, left), None);
+    }
+
+    /// A wait is said again every twenty seconds, never while something is said, and ends the
+    /// recording at its patience.
+    #[test]
+    fn a_wait_is_said_again_then_ends_the_recording() {
+        let mut p = Player::new(vec![step(Wait::On(Side::Left), Up::Left, 1.0)]);
+        let off = Seen {
+            on: [false; 2],
+            ..ON
+        };
+        let said = run(&mut p, 0.0, 100.0, off);
+        let again = "Waiting for PS on the left controller.";
+        let end = "The left controller did not come on, so the recording stops.";
+        let times: Vec<f64> = said.iter().map(|(t, _)| *t).collect();
+        assert_eq!(times, [0.0, 20.01, 40.01, 60.01, 80.01, 90.01], "{said:?}");
+        assert!(said[1..5].iter().all(|(_, m)| *m == Moment::Remind(again)));
+        assert_eq!(said[5].1, Moment::Ends(end));
+
+        let mut p = Player::new(vec![step(Wait::Lit, Up::Both, 1.0)]);
+        let said = run(&mut p, 0.0, 50.0, ON);
+        let hint = Moment::Remind("Hold both controllers up in front of you.");
+        let end = Moment::Ends("The cameras did not see the lights, so the recording stops.");
+        assert_eq!(said[1..], [(20.01, hint), (40.01, end)], "{said:?}");
+    }
+
+    /// A reminder that falls while something is said waits for its end.
+    #[test]
+    fn a_reminder_waits_for_the_voice() {
+        let mut p = Player::new(vec![step(Wait::Ps, Up::Nothing, 1.0)]);
+        run(&mut p, 0.0, 19.0, ON);
+        let talking = Seen {
+            speaking: true,
+            ..ON
+        };
+        assert_eq!(run(&mut p, 19.0, 23.0, talking), []);
+        let said = run(&mut p, 23.0, 24.0, ON);
         assert_eq!(
-            p.at(122 * S, false, left),
-            Some(Moment::Ready { came: false })
+            said,
+            [(23.0, Moment::Remind("Waiting for PS on one controller."))]
         );
+    }
+
+    /// A cold start tells of each controller as it goes off, or as the one it asks for comes.
+    #[test]
+    fn a_cold_start_tells_each_controller_that_turns() {
+        let mut p = Player::new(vec![
+            step(Wait::Off, Up::Nothing, 1.0),
+            step(Wait::On(Side::Left), Up::Left, 1.0),
+        ]);
+        let mut seen = ON;
+        let mut said = run(&mut p, 0.0, 1.0, seen);
+        seen.on = [false, true];
+        said.extend(run(&mut p, 1.0, 2.0, seen));
+        seen.on = [false; 2];
+        said.extend(run(&mut p, 2.0, 4.0, seen));
+        // The right one comes, then the left.
+        seen.on = [false, true];
+        said.extend(run(&mut p, 4.0, 5.0, seen));
+        seen.on = [true; 2];
+        said.extend(run(&mut p, 5.0, 6.0, seen));
+        let moments: Vec<_> = said.into_iter().map(|(_, m)| m).collect();
+        assert!(matches!(moments[0], Moment::Begins(_)));
+        assert_eq!(
+            moments[1..4],
+            [
+                Moment::Turned(Side::Left, false),
+                Moment::Turned(Side::Right, false),
+                Moment::Ready
+            ]
+        );
+        assert!(matches!(moments[4], Moment::Begins(_)));
+        assert_eq!(
+            moments[5..],
+            [Moment::Turned(Side::Left, true), Moment::Ready]
+        );
+    }
+
+    /// A controller that a step needs stops the step's seconds while it is off, and ends the
+    /// recording when it stays off.
+    #[test]
+    fn a_lost_controller_stops_the_steps_clock() {
+        let mut p = Player::new(vec![step(Wait::Spoken, Up::Both, 10.0)]);
+        let mut said = run(&mut p, 0.0, 5.0, ON);
+        let lost = Seen {
+            on: [true, false],
+            ..ON
+        };
+        said.extend(run(&mut p, 5.0, 30.0, lost));
+        said.extend(run(&mut p, 30.0, 40.0, ON));
+        let again = Moment::Remind("The right controller is off. Press PS on it.");
+        assert_eq!(
+            said[1..],
+            [
+                (0.01, Moment::Ready),
+                (5.0, Moment::Lost(Side::Right)),
+                (25.0, again),
+                (30.0, Moment::Back(Side::Right)),
+                (35.01, Moment::Over),
+            ],
+        );
+
+        let mut p = Player::new(vec![step(Wait::Spoken, Up::Left, 10.0)]);
+        let left_off = Seen {
+            on: [false, true],
+            ..ON
+        };
+        let said = run(&mut p, 0.0, 100.0, left_off);
+        let end = "The left controller did not come back, so the recording stops.";
+        assert_eq!(said.last(), Some(&(90.01, Moment::Ends(end))));
     }
 }
