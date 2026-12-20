@@ -172,14 +172,16 @@ pub(super) fn stage_dir(id: &SeatId, key: &str) -> PathBuf {
 }
 
 /// Where seat `id` keeps its writes to overlay `key`: `upper` and overlayfs's `work`, and the
-/// [`MASK`] of a prefix.
+/// [`MASK`] and [`HIDE`] of a prefix.
 pub(super) fn overlay_dir(state: &Path, id: &SeatId, key: &str) -> PathBuf {
     layout::seat_dir(state, id).join("overlays").join(key)
 }
 
 /// The folder in an [`overlay_dir`] that holds a prefix's middle layer ([`make_mask`]).
-/// [`super::mount_share`] never shows the prefix without it.
+/// [`super::mount_share`] never shows the prefix without it and [`HIDE`].
 pub(super) const MASK: &str = "mask";
+/// The folder beside [`MASK`] with the layer below it.
+pub(super) const HIDE: &str = "hide";
 
 /// A `user.reg` over this size isn't read: the seat then starts from Wine's defaults alone.
 const MAX_USER_REG_BYTES: u64 = 32 * 1024 * 1024;
@@ -188,7 +190,9 @@ const MAX_USER_REG_BYTES: u64 = 32 * 1024 * 1024;
 /// from the seat. Only root can enter the layer. Its folders are the seat's, so Wine takes the
 /// prefix as the seat's own.
 ///
-/// - `users` is empty, and `user.reg` holds Wine's own settings alone ([`seat_user_reg`]).
+/// - `users` is empty: a whiteout in [`HIDE`], the layer below, ends the owner's there. The
+///   supervisor lacks `CAP_SYS_ADMIN`, which a `trusted.` attribute on `users` would need.
+/// - `user.reg` holds Wine's own settings alone ([`seat_user_reg`]).
 /// - `user.reg` and `creation_sync_guard` exist, so no Proton fills the prefix from its default
 ///   one. That copy stops at the first link into a Proton folder the seat can't reach.
 /// - `.update-timestamp` is gone, so Wine updates the prefix at the seat's first start. The
@@ -201,8 +205,18 @@ pub(super) fn make_mask(
     prefix: &Path,
     owner: u32,
 ) -> std::io::Result<()> {
-    use rustix::fs::{FileType, Mode, XattrFlags};
+    use rustix::fs::{FileType, Mode};
     use std::os::unix::fs::FileTypeExt as _;
+    let whiteout = |path: &Path| match rustix::fs::mknodat(
+        rustix::fs::CWD,
+        path,
+        FileType::CharacterDevice,
+        Mode::empty(),
+        0,
+    ) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => Ok(()),
+        Err(e) => Err(std::io::Error::from(e)),
+    };
     let own = |path: &Path| std::os::unix::fs::chown(path, Some(seat.uid), Some(seat.gid));
     let mask = dir.join(MASK);
     make_dir(&mask, 0o700)?;
@@ -214,7 +228,10 @@ pub(super) fn make_mask(
         }
         own(folder)?;
     }
-    rustix::fs::setxattr(&users, "trusted.overlay.opaque", b"y", XattrFlags::empty())?;
+    let hide = dir.join(HIDE);
+    make_dir(&hide, 0o700)?;
+    std::fs::create_dir_all(hide.join("pfx/drive_c"))?;
+    whiteout(&hide.join("pfx/drive_c/users"))?;
     // A whiteout at `user.reg` is an earlier version's mask, under which Proton couldn't start.
     let earlier = std::fs::symlink_metadata(pfx.join("user.reg"))
         .is_ok_and(|meta| meta.file_type().is_char_device());
@@ -222,12 +239,7 @@ pub(super) fn make_mask(
         forget_unfinished_start(&dir.join("upper"))?;
     }
     mask_files(&pfx, seat, prefix, owner)?;
-    let whiteout = FileType::CharacterDevice;
-    let stamp = pfx.join(".update-timestamp");
-    match rustix::fs::mknodat(rustix::fs::CWD, stamp, whiteout, Mode::empty(), 0) {
-        Ok(()) | Err(rustix::io::Errno::EXIST) => Ok(()),
-        Err(e) => Err(e.into()),
-    }
+    whiteout(&pfx.join(".update-timestamp"))
 }
 
 /// The seat's `user.reg` and `creation_sync_guard` in `pfx`, a mask's `pfx` folder
@@ -2949,6 +2961,34 @@ mod tests {
             std::fs::read_to_string(&target).unwrap(),
             "\"libraryfolders\"\n{\n}\n"
         );
+    }
+
+    /// A prefix's two layers need no right beyond the supervisor's own: no extended attribute and
+    /// no real device node. A later start finds them made.
+    #[test]
+    fn a_prefix_s_mask_is_made_of_plain_files() {
+        use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+        // A container's own root is an overlay, which refuses the markers of another.
+        let temp = tempfile::tempdir_in("/dev/shm").unwrap();
+        let dir = temp.path();
+        let seat = Passwd {
+            name: "s".into(),
+            uid: rustix::process::getuid().as_raw(),
+            gid: rustix::process::getgid().as_raw(),
+            gecos: String::new(),
+            home: dir.into(),
+        };
+        for _ in 0..2 {
+            make_mask(dir, &seat, &dir.join("prefix"), seat.uid).unwrap();
+        }
+        let pfx = dir.join(MASK).join("pfx");
+        let users = dir.join(HIDE).join("pfx/drive_c/users");
+        for hidden in [users, pfx.join(".update-timestamp")] {
+            let meta = std::fs::symlink_metadata(hidden).unwrap();
+            assert!(meta.file_type().is_char_device() && meta.rdev() == 0);
+        }
+        let users = std::fs::read_dir(pfx.join("drive_c/users")).unwrap();
+        assert_eq!(users.count(), 0);
     }
 
     /// A FIFO for a seat's library list or the box's Seat defaults answers at once.
