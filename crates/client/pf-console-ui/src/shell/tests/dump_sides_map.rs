@@ -636,8 +636,8 @@ fn maps(rig: &Rig) {
     });
 }
 
-/// The map opening, focus travelling to the next cell and down to "New side", each as a run of
-/// frames, and again under Reduce Motion.
+/// The map opening, focus travelling to the next cell and down to "New side", and the compact map
+/// rising, each as a run of frames, and again under Reduce Motion.
 fn motion(rig: &Rig) {
     use MenuDir::{Down, Left, Right};
     for (tag, reduce) in [("", false), ("-rm", true)] {
@@ -660,6 +660,33 @@ fn motion(rig: &Rig) {
             m.draw(SETTLE);
             m.go(&[Down]);
             m.run(&format!("sd-map-down{tag}"));
+        });
+        let name = format!("sd-compact-rise{tag}");
+        rig.scene(&name, || {
+            let w = world(2, 4);
+            let mut pads = w.pads(2);
+            pads.push(PadInfo {
+                id: "9".into(),
+                number: Some(3),
+                side: None,
+                ..w.pad(3)
+            });
+            let list = [(w.ids[0], plays("Battlestation", Some("Aurora Drift")))];
+            let mut s = console();
+            s.settings.reduce_motion = reduce;
+            s.set_sides(&w.sides, w.ids[0], |side| plays_in(&list, side));
+            let mut map = crate::Map::compact(&w.sides, 9, |side| plays_in(&list, side));
+            let (width, height) = (rig.d.w as u32, rig.d.h as u32);
+            let mut surface = rig.d.surface();
+            frames(rig, &mut s, &mut surface, (&pads, false), CONSOLE_SETTLE);
+            for step in 0..=RUN[RUN.len() - 1] {
+                frames(rig, &mut s, &mut surface, (&pads, false), 1);
+                let canvas = surface.canvas();
+                s.draw_map(canvas, &mut map, width, height, &rig.fonts, &pads, STEP);
+                if RUN.contains(&step) {
+                    rig.d.save(&mut surface, &format!("{name}-{step:02}"));
+                }
+            }
         });
     }
 }
