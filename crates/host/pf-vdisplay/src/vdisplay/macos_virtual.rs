@@ -5,15 +5,16 @@
 //! verifies every selector's types, and nothing here runs until it has answered `true`.
 //!
 //! Two routes, the first one present wins. SkyLight's `SLVirtualDisplay` takes a strict mode
-//! list ([`STRICT_MODES`]): WindowServer offers only the mode given, so a mode it saved for the
-//! display's identity can't replace it at create. CoreGraphics' `CGVirtualDisplay` wraps the
-//! same server without that option.
+//! list ([`STRICT_MODES`]): WindowServer offers only the sizes given and brings the display up at
+//! the preferred one, never at one it saved for the display's identity. CoreGraphics'
+//! `CGVirtualDisplay` wraps the same server without that option.
 //!
 //! The SkyLight selectors, types and option bits are read off the runtime and WindowServer of
 //! macOS 27.2. The CoreGraphics names follow Chromium's `virtual_display_mac_util.mm` and
 //! DeskPad's headers; its mode initializer that takes a transfer function is in neither, and
 //! [`hdr_modes`] checks it.
 
+use crate::macos_sizes::{Size, Sizes};
 use anyhow::{anyhow, bail, Context, Result};
 use objc2::rc::{autoreleasepool, Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
@@ -33,7 +34,8 @@ const SETTINGS: &CStr = c"CGVirtualDisplaySettings";
 const MODE: &CStr = c"CGVirtualDisplayMode";
 
 /// `SLVirtualDisplayConfiguration` option: WindowServer lists only the modes the settings give
-/// and adds no scaled ones. Without it a scaled mode it saved for the identity wins at create.
+/// and adds no scaled ones. Without it a mode it saved for the identity wins at create, and the
+/// largest listed one becomes the default.
 const STRICT_MODES: u64 = 0x200;
 /// `SLVirtualDisplayConfiguration` option: WindowServer extends the desktop onto the new display
 /// before the host applies its topology.
@@ -53,8 +55,8 @@ pub(crate) struct Spec<'a> {
     /// The size the picture has on the client's glass, the panel this display declares. With
     /// none, the mode sized at [`DPI`].
     pub picture: Option<(u16, u16)>,
-    /// Pixels to a point of its first mode, 1 or 2 ([`Display::apply`]).
-    pub backing: u32,
+    /// The sizes it offers at first ([`Display::apply`]).
+    pub sizes: &'a Sizes,
     /// Extend the desktop onto it at create ([`DEFAULT_EXTEND`]). Only SkyLight takes it.
     pub extend: bool,
 }
@@ -101,6 +103,12 @@ pub(crate) fn available() -> bool {
 
 /// Whether this route takes [`Spec::extend`]: SkyLight has the option, CoreGraphics does not.
 pub(crate) fn extends_at_create() -> bool {
+    route() == Some(Route::SkyLight)
+}
+
+/// Whether a display offers more than one size, and two pixels to a point. A CoreGraphics list
+/// of two aborted the WindowServer, ending the desktop session (macOS 27.2).
+pub(crate) fn offers_sizes() -> bool {
     route() == Some(Route::SkyLight)
 }
 
@@ -327,7 +335,7 @@ impl Display {
             if id == 0 {
                 bail!("the virtual display has no display id");
             }
-            if !display.apply(spec.width, spec.height, spec.refresh_hz, spec.backing)? {
+            if !display.apply(spec.sizes, spec.refresh_hz)? {
                 bail!("the virtual display refused its first mode");
             }
             Ok(display)
@@ -342,27 +350,17 @@ impl Display {
         self.hdr
     }
 
-    /// Set the display's one mode, HDR on an HDR display: `false` when CoreGraphics refuses it,
-    /// or when the mode is past `max`, which macOS refuses by dropping the display to 1x1. A
-    /// SkyLight mode draws `backing` pixels to a point, the screen's scale; a CoreGraphics one
-    /// draws one. One mode only: CoreGraphics lists of two aborted the WindowServer, ending the
-    /// desktop session (macOS 27.2).
-    pub(crate) fn apply(
-        &self,
-        width: u32,
-        height: u32,
-        refresh_hz: f64,
-        backing: u32,
-    ) -> Result<bool> {
+    /// Set the sizes the display offers, HDR on an HDR display, and bring it to the preferred
+    /// one: `false` when CoreGraphics refuses, or when the display's own pixels are past `max`,
+    /// which macOS refuses by dropping the display to 1x1. CoreGraphics takes those pixels alone.
+    pub(crate) fn apply(&self, sizes: &Sizes, refresh_hz: f64) -> Result<bool> {
+        let (width, height) = sizes.native.pixels;
         let object = self.object.as_deref().context("the display is gone")?;
         if width > self.max.0 || height > self.max.1 {
             return Ok(false);
         }
-        let points = (width / backing, height / backing);
         autoreleasepool(|_| match self.route {
-            Route::SkyLight => {
-                apply_skylight(object, (width, height), points, refresh_hz, self.hdr)
-            }
+            Route::SkyLight => apply_skylight(object, sizes, refresh_hz, self.hdr),
             Route::CoreGraphics => apply_coregraphics(object, width, height, refresh_hz, self.hdr),
         })
     }
@@ -392,6 +390,9 @@ fn make_skylight(spec: &Spec) -> Result<(Retained<AnyObject>, u32)> {
     let name: &NSString = &NSString::from_str(spec.name);
     let (w, h) = panel_mm(spec.width, spec.height, spec.picture);
     let chroma = Chroma(SRGB.map(|(x, y)| PairF(x as f32, y as f32)));
+    // A sharp size is drawn larger than the picture, and a display changed in place may stand
+    // on its other side. WindowServer drops a size past this one from the list.
+    let drawn = (spec.width.max(spec.height).saturating_mul(2)).min(MOST_DRAWN);
     // SAFETY: `alloc` on a class `available` found; the initializer takes the allocation and
     // the types `skylight_checks` verified, and answers nil with an error on failure. The
     // configuration copies what it keeps.
@@ -404,7 +405,7 @@ fn make_skylight(spec: &Spec) -> Result<(Retained<AnyObject>, u32)> {
             productID: u64::from(spec.product),
             serialNumber: u64::from(spec.serial),
             sizeInMillimeters: PairF(w as f32, h as f32),
-            maximumSizeInPixels: PairU(spec.width, spec.height),
+            maximumSizeInPixels: PairU(drawn, drawn),
             chromaticities: chroma,
             error: _
         ]
@@ -425,25 +426,17 @@ fn make_skylight(spec: &Spec) -> Result<(Retained<AnyObject>, u32)> {
     Ok((object, id))
 }
 
-/// Give SkyLight display `object` one mode of `pixels` drawn as `points`, its native and
-/// preferred.
-fn apply_skylight(
-    object: &AnyObject,
-    pixels: (u32, u32),
-    points: (u32, u32),
-    refresh_hz: f64,
-    hdr: bool,
-) -> Result<bool> {
+/// A SkyLight mode of `size`.
+fn skylight_mode(size: Size, refresh_hz: f64, hdr: bool) -> Result<Retained<AnyObject>> {
     let mode_class = AnyClass::get(SKY_MODE).context("find SLVirtualDisplayMode")?;
-    let settings_class = AnyClass::get(SKY_SETTINGS).context("find SLVirtualDisplaySettings")?;
     // SAFETY: `alloc` on a class `available` found; the initializer takes the allocation and
     // the types `skylight_checks` verified, and answers nil with an error on failure.
     let mode: Retained<AnyObject> = unsafe {
         let raw: Allocated<AnyObject> = msg_send![mode_class, alloc];
         msg_send![
             raw,
-            initWithSizeInPixels: PairU(pixels.0, pixels.1),
-            sizeInPoints: PairU(points.0, points.1),
+            initWithSizeInPixels: PairU(size.pixels.0, size.pixels.1),
+            sizeInPoints: PairU(size.points.0, size.points.1),
             refreshRate: refresh_hz as f32,
             error: _
         ]
@@ -453,16 +446,26 @@ fn apply_skylight(
         // SAFETY: a verified setter on a mode this function owns.
         let () = unsafe { msg_send![&mode, setEotf: u64::from(HDR_TRANSFER)] };
     }
-    let mode: &AnyObject = &mode;
-    let none: &NSArray<AnyObject> = &NSArray::from_retained_slice(&[]);
-    // SAFETY: as for the mode; the settings retain both modes and the array.
+    Ok(mode)
+}
+
+/// Give SkyLight display `object` the sizes it offers, its preferred one first on screen.
+fn apply_skylight(object: &AnyObject, sizes: &Sizes, refresh_hz: f64, hdr: bool) -> Result<bool> {
+    let settings_class = AnyClass::get(SKY_SETTINGS).context("find SLVirtualDisplaySettings")?;
+    let native: &AnyObject = &*skylight_mode(sizes.native, refresh_hz, hdr)?;
+    let preferred: &AnyObject = &*skylight_mode(sizes.preferred, refresh_hz, hdr)?;
+    let others: Vec<_> = (sizes.others.iter())
+        .map(|size| skylight_mode(*size, refresh_hz, hdr))
+        .collect::<Result<_>>()?;
+    let others: &NSArray<AnyObject> = &NSArray::from_retained_slice(&others);
+    // SAFETY: as for a mode; the settings retain the modes and the array.
     let settings: Retained<AnyObject> = unsafe {
         let raw: Allocated<AnyObject> = msg_send![settings_class, alloc];
         msg_send![
             raw,
-            initWithNativeMode: mode,
-            preferredMode: mode,
-            optionalModes: none,
+            initWithNativeMode: native,
+            preferredMode: preferred,
+            optionalModes: others,
             rotations: 0u64,
             error: _
         ]
@@ -561,6 +564,10 @@ fn apply_coregraphics(
 fn failed(what: &str, error: &NSError) -> anyhow::Error {
     anyhow!("{what}: {}", error.localizedDescription())
 }
+
+/// The most pixels a SkyLight display may draw on a side: the widest surface WindowServer
+/// scales (macOS 27.2).
+const MOST_DRAWN: u32 = 16384;
 
 /// A desktop-size display reads as an ordinary monitor, not a high-density panel.
 const DPI: f64 = 96.0;
