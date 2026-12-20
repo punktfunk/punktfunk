@@ -125,6 +125,7 @@ pub(crate) struct Session {
     pub(crate) poked: bool,
     pub(crate) encoded: bool,
     pub(crate) log: VecDeque<VrFrameMeta>,
+    /// An encoder refused a buffer of the lent pool. Each pool's frames carry a flag of their own.
     pub(crate) rebuild: Arc<AtomicBool>,
     health: pf_zerocopy::ZeroCopyHealth,
     last_pts: u64,
@@ -713,6 +714,7 @@ pub(crate) fn lend(st: &mut State, fourcc: u32) -> Result<()> {
             let fds: Vec<BorrowedFd> = pool.fds.iter().map(|f| f.as_fd()).collect();
             driver.conn.send_fds(&Msg::Pool(pool.record), &fds);
             s.pool = Some(Arc::new(pool));
+            s.rebuild = Arc::default();
             Ok(())
         }
         Err(e) => {

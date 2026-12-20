@@ -629,14 +629,14 @@ fn a_change_to_hdr_that_fails_leaves_sdr() {
 fn an_hdr_encoder_that_sends_nothing_leaves_sdr() {
     if let Some(out) = child("an_hdr_encoder_that_sends_nothing_leaves_sdr", true) {
         let count = |line| out.matches(line).count();
-        assert_eq!(count("vr stream keeps its range"), 3, "{out}");
+        assert_eq!(count("vr stream keeps its range"), 4, "{out}");
         assert_eq!(count("encoder rebuilt in place"), 0, "{out}");
         return;
     }
-    let host = host(19966, 3);
+    let host = host(19966, 4);
     let (opts, float) = game(false);
     let driver = drive(opts);
-    for (i, fails) in [Fails::Submit, Fails::Poll, Fails::Silent]
+    for (i, fails) in [Fails::Submit, Fails::Refused, Fails::Poll, Fails::Silent]
         .into_iter()
         .enumerate()
     {
@@ -654,7 +654,8 @@ fn an_hdr_encoder_that_sends_nothing_leaves_sdr() {
         client.disconnect_quit();
     }
     host.join().unwrap().unwrap();
-    assert_eq!(driver.join().expect("the driver").generations.len(), 9);
+    let seen = driver.join().expect("the driver");
+    assert_eq!((seen.sessions, seen.generations.len()), (4, 12));
 }
 
 /// A stream that turns SDR keeps HDR when the SDR encoder sends nothing.

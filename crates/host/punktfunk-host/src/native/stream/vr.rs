@@ -1204,7 +1204,8 @@ mod imp {
         /// The range an encoder reopened for and how long that took, until its first AU leaves.
         reopened: Option<(bool, Duration)>,
         /// The last frame of the range the stream left, until the new range's first AU leaves:
-        /// an encoder for the way back opens on it ([`StreamState::leave_vr_range`]).
+        /// an encoder for the way back opens on its format and size
+        /// ([`StreamState::leave_vr_range`]). Its payload is gone, which kept the pool allocated.
         before: Option<CapturedFrame>,
     }
 
@@ -1373,7 +1374,10 @@ mod imp {
             let meta = self.control.frame(frame.pts_ns);
             self.held = meta.and_then(|m| trailer(&m, &self.clock));
             if let Some(last) = last.filter(|last| last.format != frame.format) {
-                self.before = Some(last);
+                self.before = Some(CapturedFrame {
+                    payload: pf_frame::FramePayload::Pixelless,
+                    ..last
+                });
             }
             let Some(m) = meta.filter(|_| self.range.follows) else {
                 return;
@@ -1794,6 +1798,8 @@ mod imp {
             Open,
             /// At every frame, as an encoder that opens its device session on the first one.
             Submit,
+            /// [`Fails::Submit`], and it marks the buffer's pool refused, as a failed import does.
+            Refused,
             Poll,
             /// It takes one frame, gives no AU and is full.
             Silent,
@@ -1849,6 +1855,10 @@ mod imp {
                 };
                 assert_eq!(frame.format, self.format, "a frame the encoder can't take");
                 anyhow::ensure!(self.fails != Some(Fails::Submit), "no device session");
+                if self.fails == Some(Fails::Refused) {
+                    d.rebuild.store(true, Ordering::Relaxed);
+                    anyhow::bail!("dmabuf import refused");
+                }
                 let mut data = vec![0u8; AU_LEN];
                 std::fs::File::from(d.fd.try_clone()?)
                     .read_exact_at(&mut data[..8], u64::from(d.offset))?;
@@ -2339,6 +2349,44 @@ mod imp {
             };
             assert!(!asked(Some((true, Duration::ZERO))), "before its first AU");
             assert!(asked(None), "a sending encoder that blocks");
+        }
+
+        /// The frame kept for the way back holds no buffer: its pool frees while a new range's
+        /// encoder opens.
+        #[test]
+        fn the_frame_of_the_range_before_holds_no_buffer() {
+            let dir = tempfile::tempdir().expect("a socket dir");
+            let mut vr = session(dir.path());
+            let frame = |format, payload| CapturedFrame {
+                width: 128,
+                height: 64,
+                pts_ns: 1,
+                format,
+                payload,
+                cursor: None,
+                provenance: pf_frame::Provenance::source(1, 0),
+            };
+            let hold: pf_frame::FrameHold = Arc::new(());
+            let buffer = pf_frame::FramePayload::Dmabuf(pf_frame::DmabufFrame {
+                fd: std::fs::File::open("/dev/null").expect("a file").into(),
+                fourcc: pf_vr::proto::XB24,
+                modifier: 0,
+                plane1: None,
+                offset: 0,
+                stride: 512,
+                hold: Some(hold.clone()),
+                health: pf_zerocopy::zero_copy_health(0),
+                rebuild: Arc::default(),
+            });
+            let last = frame(pf_frame::PixelFormat::Rgbx, buffer);
+            let held = frame(
+                pf_frame::PixelFormat::X2Bgr10,
+                pf_frame::FramePayload::Pixelless,
+            );
+            vr.on_frame(&held, Some(last));
+            let before = vr.before.as_ref().expect("a way back");
+            assert_eq!((before.width, before.height), (128, 64));
+            assert_eq!(Arc::strong_count(&hold), 1, "the old pool stays allocated");
         }
 
         /// A driver that leaves between a float frame and the HDR buffers for it rules HDR out
