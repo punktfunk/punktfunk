@@ -16,7 +16,7 @@ use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{ConnectIntent, Ctx, Outbox, ProfileAsk, Screen, ScreenView, Seated};
-use crate::theme::{fade, fill, Fonts, Frame, Tone, Type, ACCENT, W};
+use crate::theme::{fade, fill, CardState, Fonts, Frame, Tone, Type, ACCENT, W};
 use crate::widgets::avatar::{draw_ask, draw_face, picture_known};
 use crate::widgets::notice::{self, Lead, Notice};
 use crate::widgets::{Look, Pill, Size, Trail};
@@ -808,6 +808,14 @@ impl ScreenView for ProfilesScreen {
             let current: &[bool] = &current;
             let notes: Vec<Option<String>> = faces.iter().map(|p| self.note(p, ctx)).collect();
             let notes: &[Option<String>] = &notes;
+            // A face another side plays as is there and not to be had: it rests.
+            let shares: Vec<f32> = (0..cells)
+                .map(|i| match faces.get(i).is_some() && !self.playable(i, ctx) {
+                    true => CardState::Resting.share(self.focus == Focus::Face(i)),
+                    false => 1.0,
+                })
+                .collect();
+            let shares: &[f32] = &shares;
             let cells_at: Vec<usize> = (0..cells).collect();
             let rows = cells_at.chunks(cols).map(move |chunk| {
                 El::row()
@@ -816,6 +824,7 @@ impl ScreenView for ProfilesScreen {
                         let chosen = current[i];
                         let p = faces.get(i);
                         let note = notes.get(i).cloned().flatten();
+                        let share = shares[i];
                         El::column()
                             .gap((14.0 * k) as f32)
                             .style(|s| s.align_items = taffy::AlignItems::CENTER)
@@ -823,6 +832,7 @@ impl ScreenView for ProfilesScreen {
                                 El::paint(move |canvas, cell| {
                                     let (cx, cy) = (cell.center_x(), cell.center_y());
                                     let r = f64::from(cell.width()) / 2.0;
+                                    let ui = &ui.dim(share);
                                     match p {
                                         Some(p) => draw_face(
                                             canvas,
@@ -856,7 +866,8 @@ impl ScreenView for ProfilesScreen {
                                 El::paint(move |canvas, cell| match p {
                                     Some(p) => {
                                         let (name, note) = (&p.display_name, note.as_deref());
-                                        draw_caption(canvas, ui, fonts, name, note, cell, k)
+                                        let named = (name.as_str(), &ui.dim(share));
+                                        draw_caption(canvas, ui, fonts, named, note, cell, k)
                                     }
                                     None => draw_label(
                                         canvas,
@@ -937,17 +948,18 @@ impl ScreenView for ProfilesScreen {
     }
 }
 
-/// A circle's `name`, and its one line where it has one ([`ProfilesScreen::note`]).
+/// A circle's `name` in the circle's own frame, which rests where the profile is not to be had,
+/// and its one line where it has one ([`ProfilesScreen::note`]), readable in `ui`.
 fn draw_caption(
     canvas: &Canvas,
     ui: &Frame,
     fonts: &Fonts,
-    name: &str,
+    (name, named): (&str, &Frame),
     note: Option<&str>,
     cell: Rect,
     k: f64,
 ) {
-    draw_label(canvas, ui, fonts, name, cell, k);
+    draw_label(canvas, named, fonts, name, cell, k);
     if let Some(note) = note {
         let (w, body) = (f64::from(cell.width()), fonts.at(Type::BODY, k));
         let tw = f64::from(body.measure(note)).min(w);

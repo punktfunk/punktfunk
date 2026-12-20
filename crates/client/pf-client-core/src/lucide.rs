@@ -39,6 +39,9 @@ pub const CIRCLE_HELP: &str =
     "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01";
 /// Lucide `clock`.
 pub const CLOCK: &str = "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M12 6L12 12L16 14";
+/// Lucide `columns-2`.
+pub const COLUMNS_2: &str =
+    "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2zM12 3v18";
 /// Lucide `copy`.
 pub const COPY: &str = "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2zM4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2";
 /// Lucide `corner-down-left`.
@@ -165,6 +168,7 @@ pub const ALL: &[(&str, &str, char)] = &[
     ("chevron-up", CHEVRON_UP, '\u{e074}'),
     ("circle-help", CIRCLE_HELP, '\u{e082}'),
     ("clock", CLOCK, '\u{e08b}'),
+    ("columns-2", COLUMNS_2, '\u{e09c}'),
     ("copy", COPY, '\u{e0a2}'),
     ("corner-down-left", CORNER_DOWN_LEFT, '\u{e0a5}'),
     ("cpu", CPU, '\u{e0ad}'),
