@@ -27,6 +27,8 @@ pub use paint::{
     art_sampling, fill, glow_ring, layer, layer_flags, rim_light, ring_scrim, save_layer_alpha,
     shaded, shaded_stroke, soft_shadow, stroke,
 };
+#[cfg(test)]
+pub(crate) use surface::shapes;
 pub use surface::{
     card, drop_shadow, focus_halo, focus_ring, panel, recede_matrix, spinner, CardState,
     PanelStroke,

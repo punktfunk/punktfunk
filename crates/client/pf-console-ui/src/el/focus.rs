@@ -547,7 +547,7 @@ impl Plate {
             self.id,
             Some(Drawn::of(
                 canvas,
-                r,
+                (r, corner),
                 rr.rect().with_outset((RIM * k / 2.0, RIM * k / 2.0)),
             )),
         );
@@ -592,12 +592,13 @@ fn held(canvas: &Canvas, r: Rect, (bx, by): (f32, f32), reach: f32) -> Rect {
     )
 }
 
-/// One plate as drawn, device px: the focused element, the plate with its outset and rim, the
-/// clip it was drawn under and the canvas. The plate's soft shadow is not in it.
+/// One plate as drawn, device px: the focused element and its corner, the plate with its outset
+/// and rim, the clip it was drawn under and the canvas. The plate's soft shadow is not in it.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Drawn {
     pub rect: Rect,
+    pub corner: f32,
     pub plate: Rect,
     pub clip: Rect,
     pub canvas: Rect,
@@ -605,12 +606,13 @@ pub(crate) struct Drawn {
 
 #[cfg(test)]
 impl Drawn {
-    /// `rect` and `plate`, local to `canvas`, as they draw now.
-    fn of(canvas: &Canvas, rect: Rect, plate: Rect) -> Drawn {
+    /// `rect` with its `corner`, and `plate`, local to `canvas`, as they draw now.
+    fn of(canvas: &Canvas, (rect, corner): (Rect, f32), plate: Rect) -> Drawn {
         let m = canvas.local_to_device_as_3x3();
         let size = canvas.base_layer_size();
         Drawn {
             rect: m.map_rect(rect).0,
+            corner: corner * m.scale_x(),
             plate: m.map_rect(plate).0,
             clip: canvas
                 .device_clip_bounds()

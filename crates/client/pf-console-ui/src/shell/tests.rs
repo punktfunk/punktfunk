@@ -33,6 +33,7 @@ mod shots;
 
 mod board;
 mod consoles;
+mod corners;
 mod dial_end;
 mod dump_sides_board;
 mod dump_sides_map;
