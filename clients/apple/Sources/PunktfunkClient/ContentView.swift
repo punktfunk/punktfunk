@@ -166,7 +166,7 @@ struct ContentView: View {
         !side.consoleFailed
             && GamepadUIEnvironment.isActive(
                 gamepadConnected: gamepadManager.uiPadConnected, enabledSetting: gamepadUIEnabled,
-                mode: gamepadUIMode)
+                mode: gamepadUIMode, holdsStream: model.consoleHold)
     }
 
     // The body is split in two, `driven` and the link prompts below: as ONE expression it blew

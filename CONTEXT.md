@@ -137,6 +137,22 @@ decoders hand back written pixels. A Qualcomm decoder given its output-fence key
 once it has taken the input, with a fence that signals when the pixels are written. Moonlight's
 decode time ends at the hand-back; the `decode` stage ends when the pixels are written.
 
+**Service time**: what one frame takes of the host's encode loop in sync retrieve: the copy of
+the frame into the encoder, then the encoder's time on that frame alone. The wait before a frame
+is not in it.
+
+**Full frame**: a frame, not a keyframe, of at least three quarters of the bytes its rate gives
+one frame. Only a full frame shows what a rate costs the encoder. A **light frame** is under
+half, and shows what the encoder costs with nothing to do.
+
+**Encode headroom**: what a frame interval has left after the service time of a full frame, as
+the host reads it. A climb of the automatic bitrate is granted from it. Where it is gone, the
+host steps the rate down itself, and puts it back if the step bought no encode time.
+
+**Retrieve switch**: the host's change between taking each frame out of the encoder before the
+next goes in (sync retrieve) and keeping two in flight (pipelined retrieve). Pipelined holds the
+frame rate on an encoder that misses its interval, and adds latency.
+
 ## VR
 
 **VR session**: a session where both ends set the VR feature bit. The client has a headset; the

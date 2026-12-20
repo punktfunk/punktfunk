@@ -12,16 +12,20 @@ final class GamepadUIEnvironmentTests: XCTestCase {
     func testWhenConnectedIsAPlainAnd() {
         XCTAssertTrue(
             GamepadUIEnvironment.isActive(
-                gamepadConnected: true, enabledSetting: true, mode: connected))
+                gamepadConnected: true, enabledSetting: true, mode: connected,
+                holdsStream: false))
         XCTAssertFalse(
             GamepadUIEnvironment.isActive(
-                gamepadConnected: true, enabledSetting: false, mode: connected))
+                gamepadConnected: true, enabledSetting: false, mode: connected,
+                holdsStream: false))
         XCTAssertFalse(
             GamepadUIEnvironment.isActive(
-                gamepadConnected: false, enabledSetting: true, mode: connected))
+                gamepadConnected: false, enabledSetting: true, mode: connected,
+                holdsStream: false))
         XCTAssertFalse(
             GamepadUIEnvironment.isActive(
-                gamepadConnected: false, enabledSetting: false, mode: connected))
+                gamepadConnected: false, enabledSetting: false, mode: connected,
+                holdsStream: false))
     }
 
     /// Always drops the controller from the decision entirely — but NOT the switch, which stays
@@ -29,16 +33,31 @@ final class GamepadUIEnvironmentTests: XCTestCase {
     func testAlwaysIgnoresTheControllerButNotTheSwitch() {
         XCTAssertTrue(
             GamepadUIEnvironment.isActive(
-                gamepadConnected: false, enabledSetting: true, mode: always))
+                gamepadConnected: false, enabledSetting: true, mode: always,
+                holdsStream: false))
         XCTAssertTrue(
             GamepadUIEnvironment.isActive(
-                gamepadConnected: true, enabledSetting: true, mode: always))
+                gamepadConnected: true, enabledSetting: true, mode: always,
+                holdsStream: false))
         XCTAssertFalse(
             GamepadUIEnvironment.isActive(
-                gamepadConnected: false, enabledSetting: false, mode: always))
+                gamepadConnected: false, enabledSetting: false, mode: always,
+                holdsStream: false))
         XCTAssertFalse(
             GamepadUIEnvironment.isActive(
-                gamepadConnected: true, enabledSetting: false, mode: always))
+                gamepadConnected: true, enabledSetting: false, mode: always,
+                holdsStream: false))
+    }
+
+    /// A stream takes a Steam Controller 2 from the menus, so no controller is left under the
+    /// console's launch hold. The console stays until the hold lets go, if the switch is on.
+    func testAHeldStreamKeepsTheConsoleWithoutAController() {
+        XCTAssertTrue(
+            GamepadUIEnvironment.isActive(
+                gamepadConnected: false, enabledSetting: true, mode: connected, holdsStream: true))
+        XCTAssertFalse(
+            GamepadUIEnvironment.isActive(
+                gamepadConnected: false, enabledSetting: false, mode: connected, holdsStream: true))
     }
 
     /// A value a newer client wrote must wait for a controller, never strand this build in a
@@ -46,12 +65,15 @@ final class GamepadUIEnvironmentTests: XCTestCase {
     func testUnknownModeWaitsForAController() {
         XCTAssertFalse(
             GamepadUIEnvironment.isActive(
-                gamepadConnected: false, enabledSetting: true, mode: "whenever-i-say-so"))
+                gamepadConnected: false, enabledSetting: true, mode: "whenever-i-say-so",
+                holdsStream: false))
         XCTAssertTrue(
             GamepadUIEnvironment.isActive(
-                gamepadConnected: true, enabledSetting: true, mode: "whenever-i-say-so"))
+                gamepadConnected: true, enabledSetting: true, mode: "whenever-i-say-so",
+                holdsStream: false))
         XCTAssertFalse(
             GamepadUIEnvironment.isActive(
-                gamepadConnected: false, enabledSetting: true, mode: ""))
+                gamepadConnected: false, enabledSetting: true, mode: "",
+                holdsStream: false))
     }
 }
