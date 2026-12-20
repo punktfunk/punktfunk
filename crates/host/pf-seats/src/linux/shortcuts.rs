@@ -1058,7 +1058,8 @@ mod tests {
     #[ignore = "needs root: hands files to another account"]
     fn an_earlier_mask_is_replaced_once() {
         use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-        let temp = tempfile::tempdir().unwrap();
+        // A container's own root is an overlay, which refuses the markers of another.
+        let temp = tempfile::tempdir_in("/dev/shm").unwrap();
         let (prefix, dir) = (temp.path().join("111"), temp.path().join("overlay"));
         let (pfx, upper) = (dir.join("mask/pfx"), dir.join("upper"));
         for folder in [&prefix.join("pfx"), &pfx, &upper.join("pfx")] {
