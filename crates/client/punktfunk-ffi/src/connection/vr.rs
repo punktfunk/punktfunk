@@ -750,17 +750,17 @@ mod tests {
         );
     }
 
-    /// A short `struct_size` and a null pose are statuses; a longer one reads its own prefix.
+    /// A short `struct_size` and a null state are statuses; a longer one reads its own prefix.
     #[test]
     fn a_state_is_read_by_its_own_size() {
         let mut c = full();
         // SAFETY: `c` is a whole struct, readable for any size up to its own.
         unsafe {
-            let read = |c: *const PunktfunkVrState| sized(c, VR_STATE_MIN_SIZE);
-            assert_eq!(read(&c), Ok(c));
+            let state = |c: *const PunktfunkVrState| sized(c, VR_STATE_MIN_SIZE);
+            assert_eq!(state(&c), Ok(c));
             c.struct_size = VR_STATE_MIN_SIZE as u32 - 1;
-            assert_eq!(read(&c), Err(PunktfunkStatus::InvalidArg));
-            assert_eq!(read(std::ptr::null()), Err(PunktfunkStatus::NullPointer));
+            assert_eq!(state(&c), Err(PunktfunkStatus::InvalidArg));
+            assert_eq!(state(std::ptr::null()), Err(PunktfunkStatus::NullPointer));
         }
         // A caller from a later build: its tail past this build's struct is not read.
         #[repr(C, align(8))]
