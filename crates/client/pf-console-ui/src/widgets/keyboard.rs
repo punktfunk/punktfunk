@@ -15,6 +15,8 @@ use skia_safe::{Canvas, Color4f, Paint, PathBuilder, RRect, Rect};
 const KEY_H: f64 = 42.0;
 const KEY_GAP: f64 = 7.0;
 const TRAY_PAD: f64 = 14.0;
+/// The least share of its height a tray lowers to: a key half as tall still holds its glyph.
+const FIT_FLOOR: f64 = 0.5;
 /// The tray's width before the screen narrows it, dp, and its least air from each side.
 const TRAY_W: f64 = 560.0;
 const PAD_W: f64 = 344.0;
@@ -206,6 +208,9 @@ pub struct Keyboard {
     tray_rect: Rect,
     /// Last-drawn key rects. The tray slides, so hit-test what was drawn, not a seated layout.
     keys: Vec<(Rect, Key)>,
+    /// The share of its full height the tray stands at, keys, gaps and padding alike
+    /// ([`Self::fit`]).
+    fit: f64,
 }
 
 impl Default for Keyboard {
@@ -227,6 +232,7 @@ impl Keyboard {
             tree: Box::new(Tree::new()),
             tray_rect: Rect::new_empty(),
             keys: Vec::new(),
+            fit: 1.0,
         }
     }
 
@@ -416,7 +422,14 @@ impl Keyboard {
     /// gaps, inside the tray's padding.
     pub fn tray_height(&self) -> f64 {
         let rows = key_rows(self.layer).len() as f64;
-        rows * KEY_H + (rows - 1.0) * KEY_GAP + 2.0 * TRAY_PAD
+        (rows * KEY_H + (rows - 1.0) * KEY_GAP + 2.0 * TRAY_PAD) * self.fit
+    }
+
+    /// Lowers the tray to stand in `room` dp where its full height does not: keys, gaps and
+    /// padding shrink alike, never under [`FIT_FLOOR`] of their size.
+    pub(crate) fn fit(&mut self, room: f64) {
+        self.fit = 1.0;
+        self.fit = (room / self.tray_height()).clamp(FIT_FLOOR, 1.0);
     }
 
     /// Tray width in design units, before the screen narrows it. The pad's keys are as wide as
@@ -457,6 +470,7 @@ impl Keyboard {
         self.tray_rect = seated.with_offset((0.0, slide));
 
         let (pad, gap, key_h) = (TRAY_PAD * k, KEY_GAP * k, KEY_H * k);
+        let (pad, gap, key_h) = (pad * self.fit, gap * self.fit, key_h * self.fit);
         let corner = (corner::KEY * k) as f32;
         let (shift, layer) = (self.shift, self.layer);
         let mut root = El::column();

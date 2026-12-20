@@ -13,7 +13,7 @@ use crate::glyphs::{Hint, HintKey};
 use crate::pointer::Pointer;
 use crate::screens::{Admits, ConnectIntent, Ctx, EditField, Outbox, ScreenView, TextEntry};
 use crate::theme::{Fonts, Type, ERROR};
-use crate::widgets::{blurb, Entry, ListMsg, MenuList, RowSpec};
+use crate::widgets::{blurb, blurb_below, Entry, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::unlock;
 use punktfunk_core::quic::v2::msg::{Zeroizing, UNLOCK_PASSWORD_MAX};
@@ -288,8 +288,10 @@ impl ScreenView for UnlockScreen {
             true => pf_l10n::client::unlock_pin_intro(&self.host),
             false => pf_l10n::client::unlock_intro(&self.host),
         };
-        let below = blurb(canvas, ui, fonts, &intro, rect, k);
+        // The line goes on after the rows: a row that scrolls up under it never blurs it.
+        let below = blurb_below(ui, fonts, &intro, rect, k);
         self.keyboard.seat(self.editing, ctx, dt);
+        self.keyboard.fit_under(below.top, rect, k);
         let tray_h = self.keyboard.reserve(k);
         // The error band; 34 matches the pair screen's.
         let status_h = 34.0 * k;
@@ -303,6 +305,7 @@ impl ScreenView for UnlockScreen {
         self.list.lift = self.keyboard.lift(rect, k);
         self.list
             .render(canvas, ui, list_rect, &rows, fonts, k, dt, !self.editing);
+        blurb(canvas, ui, fonts, &intro, rect, k);
         if let Some(err) = &self.error {
             let cx = f64::from(rect.left) + f64::from(rect.width()) / 2.0;
             let y = f64::from(rect.bottom) - tray_h - status_h + 6.0 * k;

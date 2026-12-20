@@ -12,7 +12,7 @@ use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
 use crate::screens::{Admits, Ctx, Outbox, ScreenView, TextEntry};
 use crate::theme::Fonts;
-use crate::widgets::{blurb, permits, Charset, Entry, ListMsg, MenuList, RowSpec};
+use crate::widgets::{blurb, blurb_below, permits, Charset, Entry, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::trust::{AddrRow, HostEdit};
 use skia_safe::{Canvas, Rect};
@@ -473,16 +473,12 @@ impl ScreenView for AddHostScreen {
             return;
         }
         self.picked = None;
-        let below = blurb(
-            canvas,
-            ui,
-            fonts,
-            pf_l10n::client::hosts_add_hint(),
-            rect,
-            k,
-        );
+        // The line goes on after the rows: a row that scrolls up under it never blurs it.
+        let line = pf_l10n::client::hosts_add_hint();
+        let below = blurb_below(ui, fonts, line, rect, k);
 
         self.keyboard.seat(self.editing.is_some(), ctx, dt);
+        self.keyboard.fit_under(below.top, rect, k);
         let tray_h = self.keyboard.reserve(k);
         let list_rect = Rect::from_ltrb(
             rect.left,
@@ -502,6 +498,7 @@ impl ScreenView for AddHostScreen {
             dt,
             self.editing.is_none(),
         );
+        blurb(canvas, ui, fonts, line, rect, k);
         self.keyboard.render(canvas, ui, fonts, rect, k);
     }
 

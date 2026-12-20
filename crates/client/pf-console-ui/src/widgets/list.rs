@@ -416,15 +416,34 @@ pub fn column(ui: &Frame, rect: Rect, k: f64) -> Rect {
 /// A form's blurb at the top of `rect`, on the column. Returns what is left below it for
 /// the rows, however many lines it took.
 pub fn blurb(canvas: &Canvas, ui: &Frame, fonts: &Fonts, text: &str, rect: Rect, k: f64) -> Rect {
+    blurb_in(Some(canvas), ui, fonts, text, rect, k)
+}
+
+/// What [`blurb`] leaves below it, without drawing it: a screen whose rows scroll under the
+/// blurb draws it after them.
+pub fn blurb_below(ui: &Frame, fonts: &Fonts, text: &str, rect: Rect, k: f64) -> Rect {
+    blurb_in(None, ui, fonts, text, rect, k)
+}
+
+fn blurb_in(
+    canvas: Option<&Canvas>,
+    ui: &Frame,
+    fonts: &Fonts,
+    text: &str,
+    rect: Rect,
+    k: f64,
+) -> Rect {
     let col = column(ui, rect, k);
     let (x, y, w) = (
         f64::from(col.left),
         f64::from(rect.top) + 2.0 * k,
         f64::from(col.width()),
     );
-    let h = fonts
-        .at(Type::CAPTION, k)
-        .leading(canvas, text, ui.ink(Tone::THIRD), x, y, w);
+    let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
+    let h = match canvas {
+        Some(canvas) => words.leading(canvas, text, ink, x, y, w),
+        None => words.leading_height(text, ink, w),
+    };
     let top = y + h + BLURB_GAP * k;
     Rect::from_ltrb(
         rect.left,

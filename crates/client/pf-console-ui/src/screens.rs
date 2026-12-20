@@ -405,6 +405,13 @@ impl TextEntry {
         (self.keyboard.tray_height() + 12.0 + ROW_H + 12.0) * k * self.seat
     }
 
+    /// Lowers the tray where its full height and the open field's slot over it would rise
+    /// above `top`, px, from the bottom of `rect`: the field then stays under what `top` keeps.
+    pub(crate) fn fit_under(&mut self, top: f32, rect: Rect, k: f64) {
+        let room = f64::from(rect.bottom - top) / k - (12.0 + ROW_H + 12.0);
+        self.keyboard.fit(room);
+    }
+
     /// The open field's slot for [`crate::widgets::MenuList::lift`]: its top, riding the
     /// tray just over the keys, and how far the tray is up. `None` while it is down.
     pub(crate) fn lift(&self, rect: Rect, k: f64) -> Option<(f32, f64)> {
@@ -943,6 +950,31 @@ mod tests {
     use super::*;
     use crate::glyphs::HintKey;
     use crate::platform::Platform;
+
+    /// In a side too short for the keys at full height, the keys lower so the open field still
+    /// stands under the screen's line; where there is room the tray keeps its full height.
+    #[test]
+    fn the_open_field_stays_under_the_line_over_the_keys() {
+        let k = 0.9;
+        for mut entry in [TextEntry::default(), TextEntry::secret_digits()] {
+            entry.seat = 1.0;
+            let full = entry.keyboard.tray_height();
+            // The Deck's quartered side: content 270 dp under the bands, a line on top.
+            let rect = Rect::from_ltrb(0.0, (88.0 * k) as f32, 711.0, (358.0 * k) as f32);
+            let line = rect.top + (38.0 * k) as f32;
+            entry.fit_under(line, rect, k);
+            let (top, _) = entry.lift(rect, k).expect("the tray is up");
+            assert!(top >= line, "the field rises over the line: {top} < {line}");
+            assert!(entry.keyboard.tray_height() < full);
+            let tall = Rect::from_ltrb(0.0, 88.0, 1280.0, 714.0);
+            entry.fit_under(tall.top + 38.0, tall, 1.0);
+            assert_eq!(
+                entry.keyboard.tray_height(),
+                full,
+                "room for the whole tray"
+            );
+        }
+    }
 
     /// A field's legend names Steam's chord on a Steam Deck only: an Apple TV's own
     /// keyboard is not Steam's, and the tray's legend types and deletes.
