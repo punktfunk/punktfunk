@@ -411,6 +411,11 @@ pub struct Settings {
     /// hosts, where broadcast never reaches and the wait only adds delay.
     #[serde(default = "default_true")]
     pub auto_wake: bool,
+    /// A stream keeps this device's Wi-Fi on the access point it is on (`wifi_lock`). Only a
+    /// Linux client under NetworkManager reads it, so the key is written only when on and
+    /// every other device's file stays as it was. Device-wide.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wifi_lock: bool,
     /// Reverse wheel/trackpad scroll sent to the host. Default off = host matches this machine.
     #[serde(default)]
     pub invert_scroll: bool,
@@ -932,6 +937,7 @@ impl Default for Settings {
             start_in: String::new(),
             default_host: None,
             auto_wake: true,
+            wifi_lock: false,
             invert_scroll: false,
             overlay_actions: String::new(),
             shortcuts: String::new(),

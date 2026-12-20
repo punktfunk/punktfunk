@@ -6,7 +6,7 @@
 //! can drop a reply to a question it no longer holds. The shell's own questions answer nobody:
 //! [`PromptScreen::exit`]'s yes quits, [`PromptScreen::reset_settings`]'s resets,
 //! [`PromptScreen::hdr_without_headroom`]'s turns HDR on, [`PromptScreen::second_stream`]'s
-//! joins a side.
+//! joins a side, [`PromptScreen::wifi_lock`]'s keeps the Wi-Fi on one access point.
 
 use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
@@ -39,6 +39,8 @@ enum Own {
     HdrWithoutHeadroom,
     /// Each row but the last joins the side [`PromptScreen::sides`] holds at its index.
     JoinSide,
+    /// Row 0 turns the Wi-Fi lock on; any answer ends the asking.
+    WifiLock,
 }
 
 pub(crate) struct PromptScreen {
@@ -111,6 +113,21 @@ impl PromptScreen {
         }
     }
 
+    /// After a stream that a Wi-Fi scan stalled: whether streams keep this device on one
+    /// access point from now on. Asked once (`rows::wifi_lock_asks`).
+    pub(crate) fn wifi_lock() -> PromptScreen {
+        use pf_l10n::client;
+        Self::own(
+            Own::WifiLock,
+            client::player_wifi_lock_offer_title(),
+            client::player_wifi_lock_offer_body(),
+            &[
+                client::player_wifi_lock_offer_confirm(),
+                client::player_wifi_lock_offer_decline(),
+            ],
+        )
+    }
+
     /// A side's stream failed to start while other sides play: a row for each of `playing`,
     /// by its name, joins it, and Cancel stays.
     pub(crate) fn second_stream(playing: &[(SideId, &str)]) -> PromptScreen {
@@ -160,6 +177,9 @@ impl PromptScreen {
             }
             Some(Own::HdrWithoutHeadroom) => {}
             Some(Own::JoinSide) => fx.join = choice.and_then(|i| self.sides.get(i).copied()),
+            Some(Own::WifiLock) => {
+                super::settings::rows::answer_wifi_lock(choice == Some(0), ctx);
+            }
             None => fx.cmds.push(ConsoleCmd::PromptAnswer {
                 id: self.prompt.id.clone(),
                 choice,

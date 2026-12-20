@@ -106,6 +106,10 @@ mod tests {
     /// the desktop session draws has them.
     const CONSOLE_ONLY: &[(&str, &str)] = &[
         ("follow_os_theme", "the console's own look"),
+        (
+            "wifi_lock",
+            "NetworkManager's scan, which Windows has none of",
+        ),
         ("ui_palette", "the console's own look"),
         ("reduce_motion", "the console's own look"),
         ("library_view", "the console's library"),

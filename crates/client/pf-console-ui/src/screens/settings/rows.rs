@@ -99,6 +99,8 @@ pub enum RowId {
     /// tab shows it in place of [`RowId::Fullscreen`]; a preset still edits that toggle.
     FullscreenMode,
     AutoWake,
+    /// `trust::Settings::wifi_lock`. Shown where `Device::wifi_lock` says the device can.
+    WifiLock,
     /// `trust::Settings::follow_os_theme`. Shown only while the embedder publishes
     /// a theme; [`RowId::Palette`] hides while it is on.
     FollowOsTheme,
@@ -490,6 +492,12 @@ impl RowId {
                 store: flag(|s| s.auto_wake, |s| &mut s.auto_wake),
                 ..setting("power", "auto_wake")
             },
+            RowId::WifiLock => RowFacts {
+                // The scan the lock stops is NetworkManager's, on Linux (`row_applies`).
+                on: &[Desktop],
+                store: flag(|s| s.wifi_lock, |s| &mut s.wifi_lock),
+                ..setting("pin", "wifi_lock")
+            },
             RowId::FollowOsTheme => RowFacts {
                 store: flag(|s| s.follow_os_theme, |s| &mut s.follow_os_theme),
                 ..setting("moon", "follow_os_theme")
@@ -694,6 +702,8 @@ pub(crate) mod device_keys {
     pub const REDUCE_UI_RES: &str = "android.reduce_ui_resolution";
     /// The player's yes to HDR on a display with no headroom for it.
     pub const HDR_WITHOUT_HEADROOM: &str = "android.hdr_without_headroom";
+    /// The console asked once whether to keep the Wi-Fi on one access point.
+    pub const WIFI_LOCK_ASKED: &str = "desktop.wifi_lock_asked";
     /// With `width`/`height` 0: Native narrowed to clear the cutout. Kotlin's `-2`
     /// sentinel, which an unsigned size cannot carry.
     pub const SAFE_AREA_MODE: &str = "android.safe_area_mode";
@@ -786,6 +796,22 @@ pub(super) fn extra_bool(s: &pf_client_core::trust::Settings, key: &str, default
 pub(crate) fn set_extra_bool(s: &mut pf_client_core::trust::Settings, key: &str, value: bool) {
     s.extra
         .insert(key.to_string(), serde_json::Value::Bool(value));
+}
+
+/// The console offers to keep the Wi-Fi on one access point: this device can, the setting is
+/// off, and the console has not asked before.
+pub(crate) fn wifi_lock_asks(device: &crate::screens::Device, s: &Settings) -> bool {
+    device.wifi_lock && !s.wifi_lock && !extra_bool(s, device_keys::WIFI_LOCK_ASKED, false)
+}
+
+/// The player's answer to [`wifi_lock_asks`]. The device keeps either one, so the question
+/// comes once; the row stays for a change of mind.
+pub(crate) fn answer_wifi_lock(yes: bool, ctx: &mut Ctx) {
+    ctx.write(|c| {
+        set_extra_bool(c.settings, device_keys::WIFI_LOCK_ASKED, true);
+        c.settings.wifi_lock |= yes;
+        true
+    });
 }
 
 /// The HDR row asks before it turns on: this display has no headroom, where HDR comes out
@@ -984,6 +1010,7 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
         &[
             RowId::StartIn,
             RowId::AutoWake,
+            RowId::WifiLock,
             RowId::FullscreenMode,
             RowId::Fullscreen,
             RowId::BackgroundKeepAlive,
@@ -1398,6 +1425,7 @@ pub fn row_applies(id: RowId, ctx: &Ctx) -> bool {
         RowId::PyroWaveQuality => pyrowave_rate(ctx),
         // Needs `fallback_ui`; otherwise off strands the user with no UI.
         RowId::GamepadUi => ctx.device.fallback_ui,
+        RowId::WifiLock => ctx.device.wifi_lock,
         // Hidden unless fallback_ui and the switch above is on. Sits below that
         // switch so the cursor is never on a row that vanishes. An Android TV
         // ignores the value (`GamepadUi.kt`: the tv term alone satisfies the OR);
@@ -1970,6 +1998,7 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
             FULLSCREEN_MODES[fullscreen_mode(s)]().into(),
         ),
         RowId::AutoWake => (None, m::player_auto_wake(), extra()),
+        RowId::WifiLock => (None, m::player_wifi_lock(), extra()),
         RowId::LowLatency => (None, m::player_low_latency(), extra()),
         RowId::KeepAwake => (None, m::player_keep_awake(), extra()),
         RowId::SecondScreen => (None, m::player_second_screen(), extra()),
@@ -2167,6 +2196,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         }
         RowId::BackgroundTimeout => m::player_background_timeout_minutes_hint().into(),
         RowId::AutoWake => m::player_auto_wake_hint().into(),
+        RowId::WifiLock => m::player_wifi_lock_hint().into(),
         RowId::LowLatency => m::player_low_latency_hint().into(),
         RowId::KeepAwake => m::player_keep_awake_hint().into(),
         RowId::SecondScreen => m::player_second_screen_hint().into(),

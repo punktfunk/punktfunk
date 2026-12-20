@@ -3376,3 +3376,23 @@ fn menu_on_a_one_stream_device_opens_the_map_that_says_so() {
         "the desktop opens its map from its run loop"
     );
 }
+
+/// A stream that a Wi-Fi scan stalled ends on the question, once: the answer is kept, so the
+/// next stalled stream ends quietly. A device that can't lock is never asked.
+#[test]
+fn a_stalled_stream_asks_about_the_wifi_lock_once() {
+    let (mut shell, _shared, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let over = |shell: &mut Shell| {
+        shell.scan_stalled = true;
+        shell.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
+        matches!(shell.stack.last(), Some(Screen::Prompt(_)))
+    };
+    assert!(!over(&mut shell), "this device can't lock its Wi-Fi");
+    shell.device.wifi_lock = true;
+    assert!(over(&mut shell));
+    finish_motion(&mut shell);
+    shell.handle_menu(MenuEvent::Confirm);
+    assert!(shell.settings.wifi_lock, "the first row turns the lock on");
+    shell.settings.wifi_lock = false;
+    assert!(!over(&mut shell), "asked before");
+}

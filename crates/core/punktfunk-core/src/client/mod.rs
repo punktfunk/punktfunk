@@ -1747,6 +1747,14 @@ impl NativeClient {
             .or(*self.shared.local_ip.lock().unwrap())
     }
 
+    /// Which of this device's Wi-Fi scans last stalled the stream, counted from 1. A scan
+    /// takes the radio off its access point, so nothing arrives. A change means another scan
+    /// did: say so. `0` on a wired path and where the OS doesn't announce scans.
+    pub fn wifi_scan_stalled(&self) -> u32 {
+        let watch = self.shared.wifi_scan.lock().unwrap();
+        watch.as_ref().map_or(0, |w| w.stalled())
+    }
+
     /// Whether a burst is in flight — an embedder speed test or the startup capacity probe. Loss
     /// inside it is the burst's own doing on a link it exceeds, so a "connection issues" notice
     /// gated on this stays quiet for it.
