@@ -678,8 +678,6 @@ pub struct NvencCudaEncoder {
     held_to_one: bool,
     /// The last fused convert's worker round trip, for the sampled submit split.
     rpc_us: u64,
-    /// The session holds the caps of the encoder that handed over: its first open probes none.
-    caps_known: bool,
 }
 
 /// How long a teardown waits for the retrieve thread. On a live driver each queued lock
@@ -763,7 +761,6 @@ impl NvencCudaEncoder {
             encoded: 0,
             held_to_one: false,
             rpc_us: 0,
-            caps_known: false,
         })
     }
 
@@ -991,12 +988,10 @@ impl NvencCudaEncoder {
                 device_type: nv::NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_CUDA,
                 device: self.cu_ctx,
             };
-            if !std::mem::take(&mut self.caps_known) {
-                if let Err(e) = self.s.query_caps(target) {
-                    // First open of any session — one-shot diagnosis before propagating.
-                    self.diagnose_failed_open();
-                    return Err(e);
-                }
+            if let Err(e) = self.s.query_caps(target) {
+                // First open of any session — one-shot diagnosis before propagating.
+                self.diagnose_failed_open();
+                return Err(e);
             }
             let split_mode = self.s.resolve_shape();
             self.s.open(target, split_mode)?;
@@ -2230,10 +2225,6 @@ impl Encoder for NvencCudaEncoder {
             &Knobs::from_env(),
         )
         .ok()?;
-        if self.s.inited() {
-            next.s.take_caps(&self.s);
-            next.caps_known = true;
-        }
         // SAFETY: encode thread, between submit/poll. `teardown` no-ops a closed session.
         if !unsafe { self.teardown() } {
             return None;
