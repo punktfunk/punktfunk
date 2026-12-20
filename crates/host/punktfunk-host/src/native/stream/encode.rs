@@ -945,8 +945,9 @@ impl StreamState {
     /// every frame, and only one frame in flight shows what it bought ([`Self::judge_retrieve`]).
     ///
     /// While encode is behind cadence no climb is granted, whatever the cause, and for
-    /// [`VERDICT_HOLD`] after. The flips are logged ([`Self::log_cadence_flip`]). With
-    /// `PUNKTFUNK_IDD_ADAPTIVE` off only the headroom runs.
+    /// [`VERDICT_HOLD`] after; PyroWave's climbs go on ([`Self::behind_holds_climbs`]). The
+    /// flips are logged ([`Self::log_cadence_flip`]). With `PUNKTFUNK_IDD_ADAPTIVE` off only
+    /// the headroom runs.
     pub(super) fn adapt_to_cadence(&mut self, t_cap: std::time::Instant) {
         let now = std::time::Instant::now();
         let room = self.judge_headroom(now);
@@ -1108,11 +1109,18 @@ impl StreamState {
         out
     }
 
+    /// Whether encode behind cadence refuses this session's climbs. PyroWave's encode time
+    /// follows the GPU's load and hardly its rate, so a refused climb gives its encoder
+    /// nothing back and costs the picture.
+    fn behind_holds_climbs(&self) -> bool {
+        self.facts.terms.codec != crate::encode::Codec::PyroWave
+    }
+
     /// What a `SetBitrate` resolves against: the headroom's limit, or the live rate while
-    /// encode is behind cadence.
+    /// encode is behind cadence and that holds climbs ([`Self::behind_holds_climbs`]).
     fn publish_encode_limit(&self, room: &punktfunk_core::abr::headroom::Outcome, behind: bool) {
         use punktfunk_core::abr::headroom::Held;
-        let (limit, unproven) = if behind {
+        let (limit, unproven) = if behind && self.behind_holds_climbs() {
             (self.live.bitrate_kbps, true)
         } else {
             (room.limit_kbps, room.held == Held::Unproven)
@@ -1264,7 +1272,11 @@ impl StreamState {
             };
         }
         if degraded {
-            cadence_line!("encode behind cadence — ABR climbs are refused until it recovers");
+            if self.behind_holds_climbs() {
+                cadence_line!("encode behind cadence — ABR climbs are refused until it recovers");
+            } else {
+                cadence_line!("encode behind cadence — PyroWave climbs go on");
+            }
             // Name any other encoder on the engine; Windows pauses Instant Replay there.
             crate::encoder_sessions::on_behind_cadence();
         } else {
@@ -1563,7 +1575,8 @@ mod tests {
     }
 
     /// While encode is behind cadence no climb is granted, and for the verdict's hold after.
-    /// Then the headroom's limit is published again.
+    /// Then the headroom's limit is published again. PyroWave behind cadence keeps the
+    /// headroom's limit.
     #[test]
     fn encode_behind_cadence_refuses_climbs() {
         let mut f = super::super::swap::tests::fake();
@@ -1593,6 +1606,11 @@ mod tests {
         let p = &mut f.st.pipelining;
         p.degraded_at = p.degraded_at.map(|t| t - super::VERDICT_HOLD);
         assert_eq!(ticks(&mut f.st, 1, false).0, u32::MAX, "a recovery stuck");
+        std::sync::Arc::get_mut(&mut f.st.facts.terms)
+            .expect("the fake holds the only terms")
+            .codec = crate::encode::Codec::PyroWave;
+        assert_eq!(ticks(&mut f.st, behind, true).0, u32::MAX, "PyroWave");
+        assert!(f.st.diag.was_degraded, "PyroWave was behind");
     }
 
     /// The published limit is the headroom's. Full frames that leave the frame interval no
