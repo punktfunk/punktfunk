@@ -147,8 +147,8 @@ final class SenseHidDevice: SenseDevice {
     }
 
     func send(_ report: [UInt8]) -> Bool {
-        let rc = IOHIDDeviceSetReport(
-            device, kIOHIDReportTypeOutput, CFIndex(report[0]), report, report.count)
+        guard let id = report.first else { return false }
+        let rc = IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, CFIndex(id), report, report.count)
         if rc != kIOReturnSuccess, !sendFailed {
             hidLog.warning("sense controller did not take a report hand=\(hand) result=\(Self.hex(rc))")
         }

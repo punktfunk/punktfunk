@@ -141,7 +141,7 @@ fn record(asked: &Asked) -> Result<()> {
     if let Some(holder) = rig::holder() {
         bail!("another program holds the headset ({holder}): quit it first");
     }
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
         // SAFETY: the handler stores to an atomic, which a signal handler may do.
         unsafe { libc::signal(signal, stop as *const () as libc::sighandler_t) };
     }
