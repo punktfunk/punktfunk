@@ -798,13 +798,15 @@ impl ScreenView for ProfilesScreen {
             let cols = (((avail + gap) / (CELL_W * k + gap)).floor() as usize).clamp(1, cells);
             let cw = ((avail - gap * (cols - 1) as f64) / cols as f64).min(CELL_W * k);
             let air = (24.0 * k) as f32;
-            // A row's name and note stand whole above the switch: in a short side the faces
-            // shrink, down to half size, before the grid cuts a caption.
-            let room = grid_h - 2.0 * f64::from(air) - (14.0 + 52.0) * k;
-            let face = (FACE * k).min(cw * 0.8).min(room.max(FACE * k / 2.0));
+            // Every row's name and note stand whole above the switch: the faces shrink, down to
+            // half size, before the grid scrolls. Past that floor the grid ends in soft edges.
+            let lines = cells.div_ceil(cols) as f64;
+            let room = (grid_h - 2.0 * f64::from(air) - (lines - 1.0) * gap) / lines;
+            let face = (FACE * k)
+                .min(cw * 0.8)
+                .min((room - (14.0 + 52.0) * k).max(FACE * k / 2.0));
             let grid_w = cw * cols as f64 + gap * (cols - 1) as f64;
             let left = (width - grid_w) / 2.0;
-            let lines = cells.div_ceil(cols) as f64;
             let cell_h = face + (14.0 + 52.0) * k;
             used = (lines * cell_h + (lines - 1.0) * gap + 2.0 * f64::from(air)).min(grid_h);
             let current: Vec<bool> = (0..cells).map(|i| self.current(i)).collect();
@@ -940,7 +942,15 @@ impl ScreenView for ProfilesScreen {
             }
         }
         tree.set_focus(Some(self.id_of(self.focus)));
-        tree.paint_focus(canvas, ui, frame, k as f32, dt);
+        match frame.scroll(grid) {
+            Some((view, max)) => {
+                let scrolled = (tree.offset(grid), max);
+                crate::widgets::soft_inside(canvas, view, scrolled, k, || {
+                    tree.paint_focus(canvas, ui, frame, k as f32, dt);
+                });
+            }
+            None => tree.paint_focus(canvas, ui, frame, k as f32, dt),
+        }
         self.targets = (0..hosts.len())
             .map(Focus::Host)
             .chain((0..cells).map(Focus::Face))

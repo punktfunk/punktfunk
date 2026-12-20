@@ -584,21 +584,34 @@ pub fn soft_scroll(
     }
 }
 
-/// Closes the layer a list painted into with its soft edges. `strength` is how much hides
-/// past the top and the bottom, 0–1, so a list resting on its first row keeps a crisp top.
-/// Rows fade toward an edge and what is left blurs, as a scroll view's edge does on Apple's
-/// systems; pinned text past the list sits on the field, never on a row.
-fn soft_edges(
+/// [`soft_scroll`]'s fade for a scroller that shares its drawing with chrome beside it: only
+/// what `paint` draws inside `rect` fades, and nothing blurs.
+pub fn soft_inside(
     canvas: &Canvas,
-    ui: &Frame,
-    view: Rect,
     rect: Rect,
-    depth: f32,
-    strength: (f32, f32),
+    (offset, max): (f32, f32),
     k: f64,
+    paint: impl FnOnce(),
 ) {
+    let soft = (SOFT_EDGE * k) as f32;
+    let strength = (
+        (offset / soft).clamp(0.0, 1.0),
+        ((max - offset) / soft).clamp(0.0, 1.0),
+    );
+    if strength == (0.0, 0.0) {
+        return paint();
+    }
+    let rec = skia_safe::canvas::SaveLayerRec::default().flags(crate::theme::layer_flags(canvas));
+    canvas.save_layer(&rec);
+    paint();
+    canvas.draw_rect(rect, &fade_mask(rect, soft, strength));
+    canvas.restore();
+}
+
+/// A DstIn paint that keeps `rect` whole but for `depth` at each end, where it keeps `1 −
+/// strength` at the edge itself.
+fn fade_mask(rect: Rect, depth: f32, (top, bottom): (f32, f32)) -> skia_safe::Paint {
     use skia_safe::{colors::BLACK, gradient, BlendMode, Point, TileMode};
-    let (top, bottom) = strength;
     let alpha = |a: f32| Color4f { a, ..BLACK };
     let edge = (depth / rect.height().max(1.0)).min(0.5);
     let colors = [
@@ -618,7 +631,24 @@ fn soft_edges(
         ),
         None,
     ));
-    canvas.draw_rect(view, &p);
+    p
+}
+
+/// Closes the layer a list painted into with its soft edges. `strength` is how much hides
+/// past the top and the bottom, 0–1, so a list resting on its first row keeps a crisp top.
+/// Rows fade toward an edge and what is left blurs, as a scroll view's edge does on Apple's
+/// systems; pinned text past the list sits on the field, never on a row.
+fn soft_edges(
+    canvas: &Canvas,
+    ui: &Frame,
+    view: Rect,
+    rect: Rect,
+    depth: f32,
+    strength: (f32, f32),
+    k: f64,
+) {
+    let (top, bottom) = strength;
+    canvas.draw_rect(view, &fade_mask(rect, depth, strength));
     canvas.restore();
     let sigma = (TRAY_SIGMA * k) as f32;
     // The blur stays over the list's own rect: past its sides lies what the list does not own.

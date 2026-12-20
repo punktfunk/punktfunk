@@ -353,6 +353,36 @@ fn a_short_side_keeps_the_captions_above_remember() {
     assert!(face.width() < 132.0, "the face gave way: {}", face.width());
 }
 
+/// In a side 640 dp wide the circles take three rows: every face with its caption stands
+/// above Remember's switch, so none is cut and the grid does not scroll.
+#[test]
+fn a_narrow_side_keeps_every_row_above_remember() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((640, 800)).unwrap();
+    let rect = Rect::from_xywh(0.0, 88.0, 640.0, 626.0);
+    let names = ["Ben", "Kid", "Anna", "Mia", "Leo"];
+    let five: Vec<ListedProfile> = names.iter().map(|n| profile(n, n)).collect();
+    let h = host(None);
+    let intent = ConnectIntent::to_host(&h, None);
+    let ask = intent.ask.clone().unwrap();
+    let mut s = ProfilesScreen::before(intent, ask, five, None, None);
+    with_ctx(&[], &NO_PROFILES, |ctx| {
+        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx)
+    });
+    let switch = s.tree.rect(remember_id()).expect("the switch");
+    let faces: Vec<Rect> = (0..6).filter_map(|i| s.tree.rect(card_id(i))).collect();
+    assert!(faces.len() >= 5, "a circle each: {faces:?}");
+    assert!(
+        faces.last().unwrap().top > faces[0].bottom,
+        "more than one row"
+    );
+    for f in &faces {
+        assert!(f.top >= rect.top, "{f:?} runs over the grid's top");
+        assert!(f.bottom + 66.0 <= switch.top, "{f:?} over {}", switch.top);
+        assert!(f.width() >= 66.0, "under the floor: {f:?}");
+    }
+}
+
 /// Remember's switch glides as a row's does: part way after a frame, on once it lands, and
 /// on at once under Reduce Motion.
 #[test]
