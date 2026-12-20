@@ -56,7 +56,8 @@ pub(crate) enum Order {
     FitsInSteps(u32),
     /// The scale saved for this device at this size, to a whole percent.
     Saved,
-    /// Pixels to a point as macOS draws a monitor of this size: 1 or 2.
+    /// Pixels to a point as macOS draws a monitor of this size, 1 or 2, times the zoom saved
+    /// for the device ([`Screen::note`]).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Backing,
 }
@@ -181,6 +182,12 @@ impl Screen {
         self.glass
     }
 
+    /// Pixels to a point macOS draws this screen at by default: 1 or 2.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn backing(&self) -> u32 {
+        backing_for_panel((self.mode.width, self.mode.height), self.glass)
+    }
+
     /// The scale to put the screen `live` shows at, `None` to leave the one shown. The first
     /// time KWin shows two outputs of ours together is marked in the scale map here.
     pub(crate) fn scale(&self, live: &Live) -> Option<f64> {
@@ -209,7 +216,7 @@ impl Screen {
                 given.saved = live.output.and_then(|o| map.get(&kwin_key(o)));
                 given.last = map.get(KWIN_LAST);
             }
-            Order::SavedThenOperatorsThenFits | Order::Saved => {
+            Order::SavedThenOperatorsThenFits | Order::Saved | Order::Backing => {
                 let key = self.key(live);
                 let map = scales().lock().unwrap_or_else(|e| e.into_inner());
                 given.saved = key.and_then(|k| map.get(&k));
@@ -220,7 +227,9 @@ impl Screen {
     }
 
     /// Remember the scale `live` shows under this screen's key, for the next screen made for
-    /// the same device. On KWin it is the host's own scale, on that output and on any.
+    /// the same device. On KWin it is the host's own scale, on that output and on any. On macOS
+    /// it is the zoom, the shown scale over the one macOS draws at by default: one pick then
+    /// holds at every size the device streams at.
     pub(crate) fn note(&self, live: &Live) {
         let Some(shown) = live.shown else {
             return;
@@ -232,7 +241,11 @@ impl Screen {
                 map.set(KWIN_LAST, shown);
             }
         } else if let Some(key) = self.key(live) {
-            map.set(&key, shown);
+            let by_default = match self.order {
+                Order::Backing => f64::from(backing_for_panel(live.made, self.glass)),
+                _ => 1.0,
+            };
+            map.set(&key, shown / by_default);
         }
     }
 
@@ -254,6 +267,10 @@ impl Screen {
             Order::Saved => {
                 let per_client = crate::policy::Identity::PerClient;
                 sized_scale_key(self.who, live.made, per_client)
+            }
+            Order::Backing => {
+                let per_client = crate::policy::Identity::PerClient;
+                Some(scale_key(self.who, live.made, per_client))
             }
             _ => None,
         }
@@ -300,7 +317,10 @@ fn decide(order: Order, given: &Given) -> Option<f64> {
         Order::FitsAtOne => fits().filter(|_| unscaled),
         Order::FitsInSteps(n) => Some(in_steps(fits(), given.px, n)),
         Order::Saved => given.saved.map(|s| (s * 100.0).round() / 100.0),
-        Order::Backing => Some(f64::from(backing_for_panel(given.px, given.glass))),
+        Order::Backing => {
+            let by_default = f64::from(backing_for_panel(given.px, given.glass));
+            Some(by_default * given.saved.unwrap_or(1.0))
+        }
     }
 }
 

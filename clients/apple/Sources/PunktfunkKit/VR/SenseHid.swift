@@ -39,8 +39,10 @@ final class SenseHidBus: SenseBus {
                 Unmanaged<SenseHidBus>.fromOpaque(ctx).takeUnretainedValue().remove(device)
             }, ctx)
         IOHIDManagerSetDispatchQueue(mgr, queue)
-        IOHIDManagerActivate(mgr)
+        // Activate calls the matching callback for each controller already connected before it
+        // returns, once only, and `add` drops a device while `manager` is nil.
         manager = mgr
+        IOHIDManagerActivate(mgr)
     }
 
     func stop() {

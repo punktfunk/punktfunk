@@ -11,23 +11,22 @@ use super::VrHost;
 use crate::native::link::DatagramSend;
 use pf_vr::proto::msg::Haptic;
 use punktfunk_core::quic::v2::vr::{Hand, HandOutput, Output};
-use punktfunk_core::quic::GRANT_GAMEPAD;
+use punktfunk_core::quic::{CHANGE_REPEATS, GRANT_GAMEPAD, TRIGGER_EFFECT_MAX};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
-/// When a change goes out again after its first datagram: the times a pad's buttons repeat at.
-const COPIES: [Duration; 2] = [Duration::from_millis(4), Duration::from_millis(16)];
-/// How often the output repeats after that. A client that hears none for 1 s falls silent.
+/// How often the output repeats after the last of [`CHANGE_REPEATS`]. A client that hears none
+/// for 1 s falls silent.
 const REFRESH: Duration = Duration::from_millis(250);
 /// How long a pulse goes out with its whole length: past the last copy, however late the task
 /// sends that one, so a pulse whose first datagrams are lost still plays in full.
 const WHOLE_FOR: Duration = Duration::from_millis(40);
 
 /// The controller's own mode byte and its ten parameters. All zero is no effect.
-pub(super) type Effect = [u8; 11];
-const NO_EFFECT: Effect = [0; 11];
+pub(super) type Effect = [u8; TRIGGER_EFFECT_MAX];
+const NO_EFFECT: Effect = [0; TRIGGER_EFFECT_MAX];
 
 /// Each hand's trigger effect, with the source that set it, and the wake of the session's task.
 pub(super) struct Effects {
@@ -126,7 +125,7 @@ impl Outgoing {
         }
         let copy = self
             .changed
-            .and_then(|t| COPIES.iter().map(|d| t + *d).find(|t| *t > now));
+            .and_then(|t| CHANGE_REPEATS.iter().map(|d| t + *d).find(|t| *t > now));
         self.due = Some(copy.unwrap_or(now + REFRESH));
         self.heard = true;
         Some(self.datagram(now))

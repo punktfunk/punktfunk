@@ -2119,9 +2119,8 @@ impl FormatFacts {
         // `can_encode_444`. HDR does not cost chroma (HEVC Main 4:4:4 10).
         let ingest_chain_supports_444 = codec == crate::encode::Codec::PyroWave
             || crate::capture::capturer_supports_444(encoder.ingests_rgb_444());
-        // macOS capture has no 10-bit full-chroma format, so a 10-bit session there stays 4:2:0.
-        let mac_ten_bit = cfg!(target_os = "macos") && bit_depth == 10;
-        let ingest_chain_supports_444 = ingest_chain_supports_444 && !mac_ten_bit;
+        let mac_sdr_10 = mac_sdr_10_stays_420(cfg!(target_os = "macos"), bit_depth, session_hdr);
+        let ingest_chain_supports_444 = ingest_chain_supports_444 && !mac_sdr_10;
         // Probe opens a tiny encoder, short-circuited. A negative latches until
         // restart — a GPU either supports HEVC 4:4:4 or it does not.
         let gpu_supports_444 = if matches!(
@@ -2131,7 +2130,7 @@ impl FormatFacts {
             && client_supports_444
             && ingest_chain_supports_444
         {
-            encoder.can_encode_444(codec)
+            encoder.can_encode_444_at_depth(codec, bit_depth)
         } else {
             false
         };
@@ -2142,8 +2141,8 @@ impl FormatFacts {
                 crate::encode::Codec::H265 | crate::encode::Codec::PyroWave
             ) {
                 "the negotiated codec only carries 4:2:0 — 4:4:4 needs HEVC or PyroWave"
-            } else if mac_ten_bit {
-                "a 10-bit session on macOS stays 4:2:0 — capture has no 10-bit full-chroma format"
+            } else if mac_sdr_10 {
+                "10-bit SDR on macOS stays 4:2:0"
             } else if !ingest_chain_supports_444 {
                 "this host's encoder backend can't ingest full chroma — 4:4:4 needs direct \
                  NVENC (NVIDIA) or the PyroWave codec"
@@ -2290,6 +2289,12 @@ fn linux_depth_under_444(
         "4:4:4 SDR from an 8-bit desktop held at 8 bits"
     );
     8
+}
+
+/// Whether a macOS session stays 4:2:0: macOS capture has no full-chroma buffer for 10-bit
+/// SDR. HDR 4:4:4 arrives as the white lift's P410.
+fn mac_sdr_10_stays_420(mac: bool, bit_depth: u8, session_hdr: bool) -> bool {
+    mac && bit_depth == 10 && !session_hdr
 }
 
 /// Codecs that carry 10-bit SDR. PyroWave on Linux widens 8-bit RGB to 10-bit codes in the
@@ -3095,6 +3100,16 @@ pub(crate) mod tests {
         );
         assert_eq!(linux_depth_under_444(8, Yuv444, false, true, H265), 8);
         assert_eq!(linux_depth_under_444(8, Yuv444, false, false, H265), 8);
+    }
+
+    /// On macOS only 10-bit SDR stays 4:2:0. HDR may take 4:4:4.
+    #[test]
+    fn only_mac_10_bit_sdr_stays_420() {
+        // (macOS, bit depth, HDR) → stays 4:2:0
+        assert!(!mac_sdr_10_stays_420(true, 10, true));
+        assert!(mac_sdr_10_stays_420(true, 10, false));
+        assert!(!mac_sdr_10_stays_420(true, 8, false));
+        assert!(!mac_sdr_10_stays_420(false, 10, false));
     }
 
     /// The Game Mode tile asks for gamescope whatever the device prefers; no other launch does.

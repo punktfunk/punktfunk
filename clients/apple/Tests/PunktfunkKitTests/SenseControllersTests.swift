@@ -22,8 +22,8 @@ final class SenseControllersTests: XCTestCase {
     private var bus: FakeSenseBus!
     private var sense: SenseControllers!
 
-    override func setUpWithError() throws {
-        // The head lies still: without a head there are no hands.
+    /// The head lies still: without a head there are no hands.
+    private func stillTracker() throws -> Psvr2Tracker {
         let tracker = try XCTUnwrap(Psvr2Tracker())
         let still = try VrWrapperTests.still()
         let last = try XCTUnwrap(still.last { $0.stream == 1 || $0.stream == 2 }).ns
@@ -35,6 +35,11 @@ final class SenseControllersTests: XCTestCase {
             default: continue
             }
         }
+        return tracker
+    }
+
+    override func setUpWithError() throws {
+        let tracker = try stillTracker()
         let bus = FakeSenseBus()
         self.bus = bus
         sense = try XCTUnwrap(SenseControllers(tracker: tracker, openWaitsS: openWaitsS, makeBus: { bus }))
@@ -52,10 +57,12 @@ final class SenseControllersTests: XCTestCase {
         sense.open(onPress: { presses.withLock { $0 += 1 } })
     }
 
-    /// The controllers the stream sends at `ns`.
-    private func at(_ ns: Int64) -> (left: PunktfunkVrController?, right: PunktfunkVrController?) {
+    /// The controllers the stream sends at `ns`, of `controllers` or else of the test's own.
+    private func at(
+        _ ns: Int64, of controllers: SenseControllers? = nil
+    ) -> (left: PunktfunkVrController?, right: PunktfunkVrController?) {
         var s = PunktfunkVrState.empty
-        sense.add(to: &s, at: ns, toHostNs: 0)
+        (controllers ?? sense).add(to: &s, at: ns, toHostNs: 0)
         let has = { (bit: Int32) in Int32(s.present) & bit != 0 }
         return (has(PUNKTFUNK_VR_STATE_LEFT) ? s.left : nil, has(PUNKTFUNK_VR_STATE_RIGHT) ? s.right : nil)
     }
@@ -158,6 +165,29 @@ final class SenseControllersTests: XCTestCase {
         let hands = at(t)
         XCTAssertNotNil(hands.left)
         XCTAssertNotNil(hands.right)
+    }
+
+    /// IOKit names a controller that is connected already while the bus starts, once, and no
+    /// later callback repeats it: it has to be opened and its input sent like any other.
+    func testAControllerThatIsConnectedBeforeTheStreamJoins() throws {
+        let left = FakeSenseDevice(.left), right = FakeSenseDevice(.right)
+        let early = FakeSenseBus(present: [left, right])
+        let told = presses
+        let controllers = try XCTUnwrap(
+            SenseControllers(tracker: try stillTracker(), openWaitsS: openWaitsS, makeBus: { early }))
+        defer { controllers.close() }
+        controllers.open(onPress: { told.withLock { $0 += 1 } })
+        XCTAssertEqual(early.started.wait(timeout: .now() + 60), .success)
+        early.settle()
+        XCTAssertEqual([left.opens, right.opens], [1, 1], "both opened, with no callback after the start")
+        left.report(trigger: 51, at: t)
+        right.report(at: t)
+        right.report(trigger: 255, buttons: [0x20, 0, 0], at: t)
+        let hands = at(t, of: controllers)
+        XCTAssertEqual(try XCTUnwrap(hands.left).trigger, 0.2, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(hands.right).grip, 1)
+        XCTAssertEqual(told.withLock { $0 }, 1, "the grip's press is told")
+        try wait { left.sent.count == 1 && right.sent.count == 1 }
     }
 
     /// Silence for 500 ms takes the one hand out of the pose; its next report brings it back.
@@ -485,17 +515,22 @@ final class SenseControllersTests: XCTestCase {
     }
 }
 
-/// Connects and disconnects fakes as IOKit's callbacks do, on the queue it was given.
+/// Connects and disconnects fakes as IOKit's callbacks do, on the queue it was given. `present`
+/// are connected already: `start` names them before it returns, as IOKit does.
 private final class FakeSenseBus: SenseBus {
     private var queue: DispatchQueue?
     private var found: ((SenseDevice) -> Void)?
     private var left: ((SenseDevice) -> Void)?
+    private let present: [FakeSenseDevice]
     private(set) var stops = 0
     let started = DispatchSemaphore(value: 0)
+
+    init(present: [FakeSenseDevice] = []) { self.present = present }
 
     func start(on queue: DispatchQueue, found: @escaping (SenseDevice) -> Void,
                left: @escaping (SenseDevice) -> Void) {
         (self.queue, self.found, self.left) = (queue, found, left)
+        present.forEach(found)
         started.signal()
     }
 

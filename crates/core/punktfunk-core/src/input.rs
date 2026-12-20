@@ -659,6 +659,21 @@ impl InputEvent {
         }
     }
 
+    /// What the host gets of this event while the client masks its input
+    /// (`NativeClient::set_input_masked`): a controller at rest, so a game that looks for one as
+    /// it starts finds it, and every release, so nothing from before the mask stays held.
+    pub fn masked(self) -> Option<InputEvent> {
+        match self.kind {
+            InputKind::GamepadButton | InputKind::GamepadAxis => Some(InputEvent { x: 0, ..self }),
+            InputKind::GamepadArrival
+            | InputKind::GamepadRemove
+            | InputKind::KeyUp
+            | InputKind::MouseButtonUp
+            | InputKind::TouchUp => Some(self),
+            _ => None,
+        }
+    }
+
     /// The capture time of a move that carries a mouse's own counts ([`MOUSE_MOVE_COUNTS`]).
     pub fn mouse_counts_time(&self) -> Option<u16> {
         (self.kind == InputKind::MouseMove && self.flags & MOUSE_MOVE_COUNTS != 0)
@@ -936,6 +951,47 @@ mod tests {
             flags: 0,
         };
         assert_eq!(GamepadSnapshot::from_event(&axis), None);
+    }
+
+    #[test]
+    fn masked_input_keeps_releases_and_a_controller_at_rest() {
+        let ev = |kind: InputKind, code: u32, x: i32| InputEvent {
+            kind,
+            _pad: [0; 3],
+            code,
+            x,
+            y: 0,
+            flags: 2,
+        };
+        for kind in [
+            InputKind::KeyDown,
+            InputKind::TextInput,
+            InputKind::MouseButtonDown,
+            InputKind::MouseMove,
+            InputKind::MouseMoveAbs,
+            InputKind::MouseScroll,
+            InputKind::Scroll,
+            InputKind::TouchDown,
+            InputKind::TouchMove,
+            InputKind::GamepadState,
+        ] {
+            assert_eq!(ev(kind, 1, 1).masked(), None, "{kind:?}");
+        }
+        for kind in [
+            InputKind::KeyUp,
+            InputKind::MouseButtonUp,
+            InputKind::TouchUp,
+            InputKind::GamepadArrival,
+            InputKind::GamepadRemove,
+        ] {
+            assert_eq!(ev(kind, 1, 1).masked(), Some(ev(kind, 1, 1)), "{kind:?}");
+        }
+        for (kind, code) in [
+            (InputKind::GamepadButton, gamepad::BTN_A),
+            (InputKind::GamepadAxis, gamepad::AXIS_LS_X),
+        ] {
+            assert_eq!(ev(kind, code, 900).masked(), Some(ev(kind, code, 0)));
+        }
     }
 
     /// A pad left on the sofa must not hold the screen awake: its sticks drift and its

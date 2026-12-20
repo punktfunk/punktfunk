@@ -75,8 +75,6 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-# Reads the VideoToolbox live tests' access units back (IDR, parameter sets, colour, depth).
-pf-bitstream = { path = "../../codec/pf-bitstream" }
 # EXPERIMENT: the pointer-smear harness runs the real capture into the encoder.
 pf-capture = { path = "../pf-capture" }
 pf-vdisplay = { path = "../pf-vdisplay" }
@@ -88,6 +86,8 @@ objc2-core-foundation = { workspace = true }
 objc2-core-video = { workspace = true }
 objc2-core-media = { workspace = true }
 objc2-video-toolbox = { workspace = true }
+# Repairs missing references in VideoToolbox HEVC access units.
+pf-bitstream = { path = "../../codec/pf-bitstream" }
 # Restates VideoToolbox's H.264 SPS with a reorder bound (`vt_au::restate_sps`).
 cros-codecs = { workspace = true }
 

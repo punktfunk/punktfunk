@@ -21,7 +21,7 @@ reinstall picks up where you left off.
 
 ## Linux hosts
 
-The [guided installer](/docs/install#guided-install-preview) does steps 1 and 2 for apt, dnf,
+The [guided installer](/docs/install#guided-install) does steps 1 and 2 for apt, dnf,
 zypper, pacman and the Bazzite sysext, and also removes a Flatpak client:
 `sh install.sh --uninstall` (fetch it with `curl -fsSLO https://punktfunk.unom.io/install.sh`).
 It asks whether to delete Punktfunk's data as well; `--delete-data` answers yes in a script. That

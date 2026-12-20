@@ -9,7 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { fallsBack, refusedProgram } from "./compile.js";
+import type { CompiledStart } from "./compile.js";
 import { configDir, hostFetch, publishedMgmtUrl } from "./config.js";
 import { type HostProxy, serveHostProxy } from "./host-proxy.js";
 import type { RunnerOptions, Unit } from "./runner.js";
@@ -362,9 +362,8 @@ export const probeBindFd = async (
  * write grant or `/tmp` binds by handle ({@link openNestedBinds}).
  *
  * With a current compiled file (`options.compiled`), the child runs that program instead of the
- * runner bundle. One that exits non-zero within `FALLBACK_MS` is started as before at once, with
- * no crash counted, and the file is not used again in this run: deleted when Bun refuses it
- * ({@link refusedProgram}).
+ * runner bundle. One that exits at start, unless this runner stopped it, is started as before at
+ * once, with no crash counted (`CompiledPlugins.launch` in compile.ts).
  *
  * Resolves when the child exits; a non-zero exit fails the effect, which is what makes the
  * supervisor restart it with the same backoff an in-process failure gets.
@@ -459,10 +458,7 @@ export const runSandboxed = (
 		const byFd = options.bindByFd?.[manifest.network ? "network" : "plain"]
 			? openNestedBinds(optionalBinds(manifest, { home, configDir: config }, grants), id, log)
 			: undefined;
-		const aot = options.compiled?.fileFor(unit);
-		const started = Date.now();
-		// Set once this runner stops the child: an exit it caused is no reason to fall back.
-		let stopping = false;
+		const aot = options.compiled?.launch(unit);
 		let child: ChildProcess;
 		try {
 			const [cmd, args] = sandboxCommand(
@@ -487,7 +483,7 @@ export const runSandboxed = (
 				),
 				tools?.unshare,
 			);
-			child = spawn(cmd, [...args, process.execPath, ...unitArgv(unit, aot), "--stop-on-eof"], {
+			child = spawn(cmd, [...args, process.execPath, ...unitArgv(unit, aot?.file), "--stop-on-eof"], {
 				env: sandboxEnv(os.homedir()),
 				stdio: sandboxStdio(net !== undefined, byFd?.fds),
 			});
@@ -502,7 +498,7 @@ export const runSandboxed = (
 		if (tools && net) {
 			const failed = (why: string): void => {
 				log(`[runner] ${id}: its network did not come up — ${why}`, "error");
-				stopping = true;
+				aot?.stop();
 				stopNet?.();
 				void stopUnitChild(child);
 			};
@@ -516,8 +512,7 @@ export const runSandboxed = (
 		child.on("exit", (code, signal) => {
 			release();
 			const last = lastLines();
-			if (aot && !stopping && fallsBack(code, Date.now() - started)) {
-				options.compiled?.refuse(unit, refusedProgram(last) ? aot : undefined);
+			if (aot?.fallsBack(code, last)) {
 				log(`[runner] ${id}: its compiled form exited at start — running it as before`, "warn");
 				resume(runSandboxed(unit, manifest, options, log, find));
 				return;
@@ -527,7 +522,7 @@ export const runSandboxed = (
 		// Interruption (shutdown, a grant change) waits for the plugin's finalizers, its network and
 		// host proxy still up. `--die-with-parent` is the backstop if this runner is killed outright.
 		return Effect.promise(() => {
-			stopping = true;
+			aot?.stop();
 			return stopUnitChild(child).then(release);
 		});
 	});
@@ -771,13 +766,15 @@ export const unitArgv = (unit: Unit, aot?: string): string[] => [
 /**
  * Spawn a unit's child and resolve when it exits: 0 completes the unit, anything else fails it
  * with `label` and the tail of its stderr. Interruption (shutdown) sends SIGTERM, which runs the
- * child's own finalizers, or ends a helper whose job takes the plugin with it.
+ * child's own finalizers, or ends a helper whose job takes the plugin with it. A compiled start
+ * (`aot`) that falls back resolves to `again()` instead.
  */
 export const spawnUnitChild = (
 	cmd: string,
 	args: string[],
 	env: NodeJS.ProcessEnv,
 	label: string,
+	aot?: { start: CompiledStart; again: () => Effect.Effect<"plugin", unknown> },
 ): Effect.Effect<"plugin", unknown> =>
 	Effect.callback<"plugin", unknown>((resume) => {
 		const child = spawn(cmd, args, {
@@ -787,10 +784,12 @@ export const spawnUnitChild = (
 		});
 		const lastLines = tailStderr(child);
 		child.on("error", (e) => resume(Effect.fail(e)));
-		child.on("exit", (code, signal) =>
-			resume(exitOutcome(label, code, signal, lastLines())),
-		);
+		child.on("exit", (code, signal) => {
+			const last = lastLines();
+			resume(aot?.start.fallsBack(code, last) ? aot.again() : exitOutcome(label, code, signal, last));
+		});
 		return Effect.sync(() => {
+			aot?.start.stop();
 			child.kill("SIGTERM");
 		});
 	});

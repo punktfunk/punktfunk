@@ -346,6 +346,18 @@ jobs:
           echo "web console from the bundle: /login -> $code"
           [ "$code" = 200 ] || { echo "::error::the bundled web console didn't boot"; exit 1; }
 
+      # A plugin runs compiled only where the signed bun maps a program file that no team signed:
+      # disable-library-validation in bun.entitlements.
+      - name: Smoke a compiled program
+        run: |
+          mkdir -p "$RUNNER_TEMP/aot-smoke"
+          cd "$RUNNER_TEMP/aot-smoke"
+          echo 'console.log("compiled program ran")' > entry.js
+          "$APP/Contents/Helpers/bun" -e 'const r = await Bun.build({ entrypoints: ["./entry.js"], compile: { outfile: "./entry.aot", aot: true, runtime: false } }); if (!r.success) throw new AggregateError(r.logs, "build entry.aot")'
+          out=$("$APP/Contents/Helpers/bun" --aot-program-file entry.aot 2>&1) || true
+          echo "$out"
+          printf '%s\n' "$out" | grep -qx 'compiled program ran' || { echo "::error::the bundled bun can't run a compiled plugin"; exit 1; }
+
       - name: Stage App Store Connect API key
         if: startsWith(gitea.ref, 'refs/tags/v') || inputs.dmg == 'true'
         env:

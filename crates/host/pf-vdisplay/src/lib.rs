@@ -457,6 +457,9 @@ pub use macos::{creates_displays, display_hdr, hdr_displays};
 
 // The private CoreGraphics classes behind a macOS virtual display, and nothing else.
 #[cfg(target_os = "macos")]
+#[path = "vdisplay/macos_sizes.rs"]
+mod macos_sizes;
+#[cfg(target_os = "macos")]
 #[path = "vdisplay/macos_virtual.rs"]
 mod macos_virtual;
 

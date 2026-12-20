@@ -15,7 +15,7 @@ On the computer you stream *from*, follow the page for its system:
 | [Ubuntu](/docs/ubuntu) · [Debian](/docs/debian) · [Fedora](/docs/fedora) · [openSUSE](/docs/opensuse) · [Arch / CachyOS](/docs/arch) · [Omarchy](/docs/omarchy) · [Bazzite](/docs/bazzite) · [SteamOS](/docs/steamos-host) · [NixOS](/docs/nixos) | [Windows 11](/docs/windows-host) | [macOS](/docs/macos-host) |
 
 If your computer is older or unusual, check [Requirements](/docs/requirements) first. On Linux, the
-[guided installer](/docs/install#guided-install-preview) does the same in one command.
+[guided installer](/docs/install#guided-install) does the same in one command.
 
 ## 2. Start it
 

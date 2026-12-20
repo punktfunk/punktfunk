@@ -1378,20 +1378,12 @@ mod tests {
         (door, media, endpoint::fingerprint_of_pem(&cert).unwrap())
     }
 
-    /// A host that answers every dial with `hello`, echoes the clock probes, then seals `units`
-    /// onto the media path. A unit marked short leaves without its first 16 data shards, past
-    /// its parity; `nacked` gets whether the client asked for them. It returns at the close.
-    async fn host_session(
-        door: quinn::Endpoint,
-        media: std::net::UdpSocket,
-        hello_out: ServerHello,
-        units: Vec<(Vec<u8>, bool)>,
-        nacked: std::sync::mpsc::Sender<bool>,
-    ) {
-        use crate::quic::v2::{dgram, io, msg::decode};
+    /// Answers one dial at `door` with `hello_out` and echoes its clock probes.
+    async fn answer(door: &quinn::Endpoint, hello_out: &ServerHello) -> quinn::Connection {
+        use crate::quic::v2::{io, msg::decode};
         use crate::quic::{ClockEcho, ClockProbe};
-        let (conn, mut tx, mut r, _) = hello(&door).await;
-        io::send(&mut tx, &hello_out).await.unwrap();
+        let (conn, mut tx, mut r, _) = hello(door).await;
+        io::send(&mut tx, hello_out).await.unwrap();
         tokio::spawn(async move {
             while let Ok((ty, body)) = r.read_frame().await {
                 if let Ok(p) = decode::<ClockProbe>(ty, &body) {
@@ -1409,6 +1401,21 @@ mod tests {
                 }
             }
         });
+        conn
+    }
+
+    /// A host that answers every dial with `hello`, echoes the clock probes, then seals `units`
+    /// onto the media path. A unit marked short leaves without its first 16 data shards, past
+    /// its parity; `nacked` gets whether the client asked for them. It returns at the close.
+    async fn host_session(
+        door: quinn::Endpoint,
+        media: std::net::UdpSocket,
+        hello_out: ServerHello,
+        units: Vec<(Vec<u8>, bool)>,
+        nacked: std::sync::mpsc::Sender<bool>,
+    ) {
+        use crate::quic::v2::dgram;
+        let conn = answer(&door, &hello_out).await;
         let suite = MediaSuite::Aes128Gcm;
         let Some(keys) = endpoint::media_keys(&conn, &hello_out.session_id, suite) else {
             conn.closed().await;
@@ -1562,6 +1569,130 @@ mod tests {
             "{got:?}"
         );
         host.abort();
+    }
+
+    /// Under the mask the host gets controllers at rest, touchpads lifted and nothing else,
+    /// whichever sender an input takes. Once it lifts, the next press goes out.
+    #[test]
+    fn a_masked_client_sends_no_press() {
+        use crate::input::{gamepad, GamepadSnapshot, InputEvent, InputKind as K};
+        use crate::quic::v2::{dgram, features::FeatureSet, registry::FEATURE_TOUCHPAD};
+        use crate::quic::{PenSample, RichInput, TouchpadContact, TouchpadFrame, HID_REPORT_MAX};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let (door, _media, pin) = media_box();
+        let port = door.local_addr().unwrap().port();
+        let mut hello_out = vr_hello(None);
+        hello_out.features = FeatureSet::default().with(FEATURE_TOUCHPAD);
+        hello_out.welcome.host_caps =
+            crate::quic::HOST_CAP_GAMEPAD_STATE | crate::quic::HOST_CAP_PEN;
+        let (seen_tx, seen) = std::sync::mpsc::channel();
+        let host = rt.spawn(async move {
+            let conn = answer(&door, &hello_out).await;
+            while let Ok(d) = conn.read_datagram().await {
+                if let Some(dgram::Dgram::InputState(p)) = dgram::decode(&d) {
+                    let _ = seen_tx.send(p.to_vec());
+                }
+            }
+        });
+        let five = Duration::from_secs(5);
+        let client = crate::client::NativeClient::connect(ConnectParams {
+            pin: Some(pin),
+            ..ConnectParams::new("127.0.0.1", port, mode(), five)
+        })
+        .unwrap();
+        let ev = |kind: K, code: u32, x: i32| InputEvent {
+            kind,
+            _pad: [0; 3],
+            code,
+            x,
+            y: 0,
+            flags: 0,
+        };
+        let touch = |finger: u8| RichInput::Touchpad {
+            pad: 0,
+            finger,
+            active: true,
+            x: 1,
+            y: 1,
+        };
+        let tip = |id: u8| TouchpadContact {
+            id,
+            tip: true,
+            confident: true,
+            ..Default::default()
+        };
+        // A Steam Controller 2's state report with A held.
+        let mut raw = [0u8; HID_REPORT_MAX];
+        (raw[0], raw[2]) = (0x42, 1);
+        client.set_input_masked(true);
+        for e in [
+            ev(K::GamepadButton, gamepad::BTN_A, 1),
+            ev(K::GamepadAxis, gamepad::AXIS_LS_X, 900),
+            ev(K::KeyDown, 0x57, 0),
+            ev(K::MouseMove, 0, 5),
+            ev(K::MouseButtonDown, 2, 0),
+            ev(K::TouchDown, 1, 9),
+            ev(K::TextInput, 0x61, 0),
+        ] {
+            client.send_input(&e).unwrap();
+        }
+        client.send_rich_input(touch(0)).unwrap();
+        client
+            .send_rich_input(RichInput::Motion {
+                pad: 0,
+                gyro: [900; 3],
+                accel: [0; 3],
+            })
+            .unwrap();
+        client.send_pen(&[PenSample::default()]).unwrap();
+        client
+            .send_rich_input(RichInput::HidReport {
+                pad: 1,
+                len: 54,
+                data: raw,
+            })
+            .unwrap();
+        client.send_touchpad(true, 0, 0, &[tip(3)]).unwrap();
+        client.set_input_masked(false);
+        let press = ev(K::KeyDown, 0x42, 0);
+        client.send_input(&press).unwrap();
+        client.send_rich_input(touch(1)).unwrap();
+        client.send_touchpad(true, 0, 0, &[tip(4)]).unwrap();
+
+        let (mut rested, mut key, mut finger) = (false, false, false);
+        let (mut report, mut surface) = (false, false);
+        while !(rested && key && finger && report && surface) {
+            let p = seen.recv_timeout(five).expect("every press after it lifts");
+            if let Some(e) = InputEvent::decode(&p) {
+                if let Some(s) = GamepadSnapshot::from_event(&e) {
+                    assert_eq!((s.buttons, s.ls_x), (0, 0), "a controller at rest");
+                    rested = true;
+                } else {
+                    assert_eq!(e, press);
+                    key = true;
+                }
+            } else if let Some(f) = TouchpadFrame::decode(&p) {
+                assert!(f.contacts().iter().all(|c| c.id == 4), "{f:?}");
+                surface |= f.is_active();
+            } else {
+                match RichInput::decode(&p) {
+                    Some(RichInput::HidReport { data, .. }) => {
+                        assert_eq!((data[0], data[2]), (0x42, 0), "a raw report at rest");
+                        report = true;
+                    }
+                    rich if rich == touch(0).masked() => {}
+                    rich => {
+                        assert_eq!(rich, Some(touch(1)), "{p:02x?}");
+                        finger = true;
+                    }
+                }
+            }
+        }
+        drop(client);
+        rt.block_on(tokio::time::timeout(five, host))
+            .unwrap()
+            .unwrap();
     }
 
     /// Studio range is asked for only on the embedder's report, SDR and HDR each on its own.

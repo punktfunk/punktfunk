@@ -914,6 +914,13 @@ impl Shell {
                 side.let_go = let_go;
                 self.gamepad.set_menu_mode(side.id, !let_go);
             }
+            // While a launch hold covers the stream, nothing reaches the host: not a further
+            // screen's pointer, not a shortcut's or the ring's press. The ring or a map alone
+            // masks nothing here.
+            let hold = (self.overlay.as_ref()).is_some_and(|o| o.holds_stream(side.id));
+            if let Some(c) = side.stream.as_ref().and_then(|st| st.connector.as_ref()) {
+                c.set_input_masked(hold);
+            }
             // While the ring is up, or the console holds a launch over the live stream, the
             // side's pads belong to the overlay: masked off the wire, polled into menu events.
             // The three gates that keep pad input off client UI flip together.
