@@ -77,6 +77,8 @@ The patches here add the missing half, and nothing else. See
 | `0064-punktfunk-stamp-pfhdr47.patch` | Stamp `+pfhdr47`, so a banner shows whether the box has `0063` | **No** — ours only, as `0005` |
 | `0065-layer-hold-a-present-once-the-limiter-s-clock-is-thr.patch` | `0059` adds a refresh cycle to a swapchain's release per present and relies on the game's wait for presentation to hold it there. A poll with a zero timeout holds nothing, nor does a wait for a present older than the eight the layer remembers: such a game ran past the limit while its release moved ahead, 40 s after a minute at 200 fps, and its next blocking wait or its first present without a wait slept all of it. The present call sleeps while the release is more than three cycles ahead | **No** — fixes `0059` |
 | `0066-punktfunk-stamp-pfhdr48.patch` | Stamp `+pfhdr48`, so a banner shows whether the box has `0065` | **No** — ours only, as `0005` |
+| `0067-pipewire-do-not-wait-on-a-client-s-fence-in-the-capt.patch` | `0037` made the capture's composite depend on the acquire point of each popup and subsurface, and the capture waits for its composite on the compositor thread with no timeout. A native Wayland client that never signals its point stopped gamescope for good. The capture reads these layers without the dependency, as upstream's own surface-tree capture does | **No** — fixes `0037` |
+| `0068-punktfunk-stamp-pfhdr49.patch` | Stamp `+pfhdr49`, so a banner shows whether the box has `0067` | **No** — ours only, as `0005` |
 
 ### Why the headless patch matters
 
@@ -201,10 +203,11 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 | `+pfhdr46` | …and the frame limiter holds a game before it starts a frame; `+pfhdr45` holds the finished frame, which adds 20 to 70 ms to a game at the client's refresh rate (no new capability) |
 | `+pfhdr47` | …and a kept display's `--framerate-limit` fallback follows a mode change; `+pfhdr46` keeps the first rate's cap when Steam's limit is Off (no new capability) |
 | `+pfhdr48` | …and the WSI layer holds a present once the limiter's clock is three cycles ahead; on `+pfhdr46` and `+pfhdr47` a game that polls for presentation above the limit can stop showing frames for as long as it ran ahead (no new capability) |
+| `+pfhdr49` | …and the capture no longer waits on the fence of a client's popup or subsurface; from `+pfhdr35` to `+pfhdr48` a native Wayland app that never signals it stops the compositor (no new capability) |
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.0.pfhdr48-1`; its build checks the complete upstream version and capability level.
+`3.17.0.pfhdr49-1`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 
