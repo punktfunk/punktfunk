@@ -2534,7 +2534,7 @@ mod imp {
             let mut range = GameRange::default();
             let mut at = |ms, game| range.hdr(game, t0 + Duration::from_millis(ms));
             assert!(!at(0, false), "a game that draws in 8 bits");
-            assert!(at(1_000, true), "its first float frame");
+            assert!(at(1_000, true), "an HDR game's first frame");
             assert!(at(5_999, false), "its textures are gone");
             assert!(at(6_000, true), "the game again");
             assert!(at(10_999, false));
@@ -2602,8 +2602,8 @@ mod imp {
             assert_eq!(Arc::strong_count(&hold), 1, "the old pool stays allocated");
         }
 
-        /// A driver that leaves between a float frame and the HDR buffers for it rules HDR out
-        /// for no later one.
+        /// A driver that leaves between an HDR game's frame and the HDR buffers for it rules HDR
+        /// out for no later one.
         #[test]
         fn a_driver_that_left_rules_no_range_out() {
             let dir = tempfile::tempdir().expect("a socket dir");
@@ -2615,7 +2615,7 @@ mod imp {
             let stop = opts.stop.clone();
             let driver = std::thread::spawn(move || vr_fake_driver::run(&opts).is_ok());
             let within = FirstFrame::Within(Duration::from_secs(10));
-            let frame = source.next_frame(within).expect("a float frame");
+            let frame = source.next_frame(within).expect("an HDR game's frame");
             stop.store(true, Ordering::Relaxed);
             assert!(driver.join().expect("the driver"));
             while vr.host.server.driver_connected() {

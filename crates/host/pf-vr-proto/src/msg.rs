@@ -163,7 +163,7 @@ impl Caps {
 
 /// [`SessionStart::flags`].
 pub mod session {
-    /// The client shows HDR: a frame the game drew in float may be written in BT.2020 PQ.
+    /// The client shows HDR: while an HDR game runs, frames may be written in BT.2020 PQ.
     pub const HDR: u32 = 1 << 0;
 }
 

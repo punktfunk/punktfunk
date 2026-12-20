@@ -217,8 +217,8 @@ fn epochs(client: &NativeClient, n: u32) -> Vec<(u8, bool)> {
     seen
 }
 
-/// The [`epochs`] of a game that turns `float` after the client's first frame. A client may skip
-/// a lone frame that a newer epoch follows at once.
+/// The [`epochs`] of a game that turns HDR, by `float`, after the client's first frame. A client
+/// may skip a lone frame that a newer epoch follows at once.
 fn turns_float(client: &NativeClient, float: &AtomicBool) -> Vec<(u8, bool)> {
     let mut seen = epochs(client, 1);
     float.store(true, Ordering::Relaxed);
@@ -296,7 +296,7 @@ fn dial_hdr(port: u16, change: impl FnOnce(&mut ConnectParams)) -> NativeClient 
     NativeClient::connect(params).expect("the client connects")
 }
 
-/// The fake driver's options with a game that draws in `float`, and the switch that changes it.
+/// The fake driver's options with an HDR game or another one, and the switch between them.
 fn game(float: bool) -> (vr_fake_driver::Options, Arc<AtomicBool>) {
     let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
     let opts = vr_fake_driver::Options::new(path);
@@ -571,8 +571,8 @@ fn a_vr_session_streams_the_drivers_frames_with_their_poses() {
     );
 }
 
-/// A game that draws in float turns the stream HDR in one new epoch, and five seconds after its
-/// last float frame one more takes it back. The host logs each change once, with its gap. The
+/// An HDR game turns the stream HDR in one new epoch, and five seconds after the last frame that
+/// says one runs, one more takes it back. The host logs each change once, with its gap. The
 /// running encoder hands over at both.
 #[test]
 fn a_game_that_draws_in_float_is_streamed_in_hdr() {
@@ -808,7 +808,7 @@ fn a_returned_driver_goes_on_in_the_streams_range() {
     assert_eq!(HDR_OPENS.load(Ordering::Relaxed), 2);
 }
 
-/// A driver that leaves between the game's first float frame and its first HDR frame: the next
+/// A driver that leaves between an HDR game's first frame and the first one in HDR: the next
 /// one starts in SDR, which the stream's plan still is, and the stream turns HDR from there.
 #[test]
 fn a_driver_lost_before_its_first_hdr_frame_is_replaced() {

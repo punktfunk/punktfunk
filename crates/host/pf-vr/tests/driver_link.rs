@@ -686,20 +686,20 @@ fn a_first_pool_that_cannot_be_lent_ends_the_session() {
     assert!(!cap.is_alive());
 }
 
-/// The host learns from each frame whether the game drew in float, also while the driver writes
+/// The host learns from each frame whether an HDR game runs, also while the driver writes
 /// SDR. A value the protocol does not name ends the link.
 #[test]
-fn a_frame_says_whether_the_game_drew_in_float() {
+fn a_frame_says_whether_an_hdr_game_runs() {
     let path = sock_path();
     let server = VrServer::bind(&path).unwrap();
     let mut cap = server.open(spec(3)).unwrap();
     let control = cap.control();
     let mut raw = Raw::welcomed(&path);
     let g = raw.session();
-    for (n, float) in [(1, 0), (2, 1)] {
-        raw.ready_scene(g, n, n.into(), msg::range::SDR, float);
+    for (n, hdr_game) in [(1, 0), (2, 1)] {
+        raw.ready_scene(g, n, n.into(), msg::range::SDR, hdr_game);
         let frame = cap.next_frame(within(5000)).unwrap();
-        assert_eq!(control.frame(frame.pts_ns).unwrap().hdr_game, float == 1);
+        assert_eq!(control.frame(frame.pts_ns).unwrap().hdr_game, hdr_game == 1);
     }
     raw.ready_scene(g, 0, 3, msg::range::SDR, 2);
     while !matches!(raw.recv().unwrap().0, Msg::Refuse(r) if r.reason == refuse::PROTOCOL) {}
