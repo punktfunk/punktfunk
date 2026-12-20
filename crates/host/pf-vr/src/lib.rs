@@ -20,4 +20,4 @@ pub use pf_vr_proto as proto;
 #[cfg(target_os = "linux")]
 pub use pool::PoolKind;
 #[cfg(target_os = "linux")]
-pub use server::{SessionSpec, VrServer, MAX_PER_SECOND};
+pub use server::{OtherVersion, SessionSpec, VrServer, MAX_PER_SECOND};
