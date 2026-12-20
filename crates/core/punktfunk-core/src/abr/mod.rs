@@ -676,7 +676,7 @@ impl Driver {
                 // The licensed rate is the link cap too, so the re-probe clock asks the
                 // wall again and carries the ceiling up with the answer: a reading is one
                 // moment of a link that moves, re-tested like any cap (§4.1).
-                let licensed = probe::wall_ceiling_kbps(delivered_kbps);
+                let licensed = self.wall_licence_kbps(delivered_kbps);
                 self.set_ceiling(licensed);
                 self.abr.note_measured_wall(licensed, delivered_kbps);
                 delivered_kbps
@@ -700,7 +700,7 @@ impl Driver {
         };
         if self.floor.is_some() {
             let start = match ramped {
-                probe::Ramped::Wall { delivered_kbps } => probe::wall_ceiling_kbps(delivered_kbps),
+                probe::Ramped::Wall { delivered_kbps } => self.wall_licence_kbps(delivered_kbps),
                 probe::Ramped::NoWall { .. } => self.stream_cap_kbps,
             };
             return self.abr.start_from_measurement(start, now);
@@ -713,6 +713,18 @@ impl Driver {
         };
         let start = probe::ramp_start_kbps(basis, self.stream_cap_kbps);
         self.abr.start_from_measurement(start, now)
+    }
+
+    /// The rate a wall the ramp met licenses: 70 % of what the link delivered. Between
+    /// two Ethernet ports, Automatic PyroWave takes its whole pin from a wall the pin
+    /// fits a tenth under: a cable keeps the rate it showed, and a tenth is what the
+    /// controller holds under a wall it finds itself.
+    fn wall_licence_kbps(&self, delivered_kbps: u32) -> u32 {
+        let hold = delivered_kbps - delivered_kbps / controller::LINK_HOLD_DIV;
+        if self.floor.is_some() && self.link.wired() && hold >= self.stream_cap_kbps {
+            return self.stream_cap_kbps;
+        }
+        probe::wall_ceiling_kbps(delivered_kbps)
     }
 
     /// Everything the session owes right now. Called every embedder

@@ -1869,6 +1869,20 @@ pub(super) fn pyrowave_auto_2g5_wall() -> Scenario {
     )
 }
 
+/// 2.5 GbE between two Ethernet ports: the pin fits a tenth under the ramp's wall, so the
+/// wall licenses the whole pin.
+pub(super) fn pyrowave_auto_2g5_wired() -> Scenario {
+    let mut sc = pyrowave_auto(
+        "pyrowave_auto_2g5_wired",
+        0x7A_7C01,
+        60_000,
+        vec![(0, 2_500_000)],
+        PYROWAVE_PIN_KBPS,
+    );
+    sc.sessions[0].client.ports = Some((2_500, 10_000));
+    sc
+}
+
 /// The wall moves under the pin: 10 GbE, 1.5 Gbit/s from 60 s, 10 GbE again
 /// from 120 s. 2.5 GbE would carry the 4K165 pin and move nothing.
 pub(super) fn pyrowave_auto_wall_moves() -> Scenario {
@@ -2164,6 +2178,7 @@ pub(super) fn all() -> Vec<Scenario> {
     }
     table.push(pyrowave_auto_10g());
     table.push(pyrowave_auto_2g5_wall());
+    table.push(pyrowave_auto_2g5_wired());
     table.push(pyrowave_auto_wall_moves());
     table.push(pyrowave_auto_floor());
     table.push(with_ramp(starved_decoder()));
@@ -2321,9 +2336,11 @@ mod tests {
     /// beside the picture, so no later window is ever discarded.
     /// Automatic PyroWave runs between its floor and the host's pin: a fat
     /// link opens at the pin, a 2.5 GbE wall opens at the ceiling the ramp
-    /// licensed and loses no frame, a wall that moves under the pin is cut to
-    /// and climbed back from, and a link under the floor holds the floor and
-    /// tells the player on the fourth judged window.
+    /// licensed and loses no frame, the same wall between two Ethernet ports
+    /// opens at the pin unless the pin sits within a tenth of it, a wall that
+    /// moves under the pin is cut to and climbed back from, and a link under
+    /// the floor holds the floor and tells the player on the fourth judged
+    /// window.
     #[test]
     fn automatic_pyrowave_adapts_between_its_floor_and_its_pin() {
         let floor = pyrowave_floor_kbps();
@@ -2353,6 +2370,24 @@ mod tests {
         assert!(
             r.windows[0].iter().all(|w| w.dropped == 0),
             "the wall's ceiling holds without a lost frame"
+        );
+
+        let r = run(&pyrowave_auto_2g5_wired());
+        assert!(bounded(&r) && quiet(&r));
+        assert!(
+            r.windows[0]
+                .iter()
+                .all(|w| w.rate_kbps == PYROWAVE_PIN_KBPS && w.dropped == 0),
+            "between Ethernet ports a wall the pin fits a tenth under licenses the pin"
+        );
+        let mut near = pyrowave_auto_2g5_wired();
+        near.link.capacity = vec![(0, PYROWAVE_PIN_KBPS / 100 * 110)];
+        let r = run(&near);
+        let (_, s) = r.ramps[0].done.expect("the ramp measured the link");
+        assert_eq!(
+            r.windows[0].last().expect("the session ran").rate_kbps,
+            wall_ceiling_kbps(s.proven_kbps),
+            "a wall within a tenth of the pin licenses 70 %, wired or not"
         );
 
         let r = run(&pyrowave_auto_wall_moves());

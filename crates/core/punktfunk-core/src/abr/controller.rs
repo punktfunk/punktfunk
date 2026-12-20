@@ -99,7 +99,7 @@ pub(super) const DRAIN_FALL_US: i64 = 5_000;
 /// tenth is the room a link that moves by a few percent needs to move in
 /// without the queue answering; climbs stop at the cap, so this is also where
 /// the session rides.
-const LINK_HOLD_DIV: u32 = 10;
+pub(super) const LINK_HOLD_DIV: u32 = 10;
 /// How far over its frozen reference the delay may go at a lifted rate
 /// before the lift is refused, as an absolute floor and as a share of the
 /// reference. 15 ms is past any pacing jitter at any refresh; a quarter of the
