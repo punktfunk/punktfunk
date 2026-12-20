@@ -6,8 +6,9 @@
 //! any window of frames has shown, and the idle cost the best of light frames, those under
 //! half their allowance. From those [`EncodeHeadroom::tick`] answers how far a climb may
 //! go and whether the host steps the rate down itself, [`EncodeHeadroom::switch_waits`]
-//! whether the retrieve switch waits for the rate, and [`EncodeHeadroom::sync_fits`]
-//! whether it may go back to sync.
+//! whether the retrieve switch waits for the rate, [`EncodeHeadroom::sync_misses`]
+//! whether sync retrieve loses frames, and [`EncodeHeadroom::sync_fits`] whether the
+//! switch may go back to sync.
 //!
 //! Climbs stop where the slow end of full frames reaches the line: the frame interval
 //! less a margin of a tenth, and at most half an interval over the floor, where the
@@ -205,8 +206,8 @@ pub struct EncodeHeadroom {
     bar: Duration,
     /// When the last step down that stayed was judged.
     kept_at: Option<Instant>,
-    /// The slow end of all frames, as the last tick read it.
-    last: Option<u32>,
+    /// The median and the slow end of all frames, as the last tick read them.
+    last: Option<(u32, u32)>,
     /// Since when the median full frame has been half a margin past the line, full frames
     /// still coming.
     over_since: Option<Instant>,
@@ -363,7 +364,7 @@ impl EncodeHeadroom {
             }
             return out;
         };
-        self.last = Some(a90);
+        self.last = Some((a50, a90));
         if self.all.len >= EVIDENCE {
             self.roomy = u64::from(a90) * 2 <= u64::from(self.interval_us);
         }
@@ -530,12 +531,26 @@ impl EncodeHeadroom {
     /// Whether sync retrieve fits: the slow end of all frames is a margin under the
     /// interval. `None` without a full window of frames measured in the last second.
     pub fn sync_fits(&self, now: Instant) -> Option<bool> {
+        self.window(now)
+            .map(|(_, a90)| a90 + self.margin() <= self.interval_us)
+    }
+
+    /// Whether sync retrieve loses most frames: the median of all frames is over `period`,
+    /// the time from one frame of the source to the next, so the encoder is still on a
+    /// frame when the next comes. `false` without a full window of frames measured in the
+    /// last second.
+    pub fn sync_misses(&self, now: Instant, period: Duration) -> bool {
+        self.window(now)
+            .is_some_and(|(a50, _)| u128::from(a50) > period.as_micros())
+    }
+
+    /// The median and the slow end of a full window of frames, the newest of them measured
+    /// in the last second.
+    fn window(&self, now: Instant) -> Option<(u32, u32)> {
         let recent = self
             .all_at
             .is_some_and(|t| now.duration_since(t) <= Duration::from_secs(1));
-        self.last
-            .filter(|_| recent && self.all.len == ALL)
-            .map(|a90| a90 + self.margin() <= self.interval_us)
+        self.last.filter(|_| recent && self.all.len == ALL)
     }
 }
 
@@ -957,5 +972,20 @@ mod tests {
         b.run(200, 10);
         assert_eq!(b.h.sync_fits(b.now), Some(false));
         assert_eq!(b.h.sync_fits(b.now + Duration::from_secs(2)), None);
+    }
+
+    /// Frames that outlast the source's period lose frames in sync retrieve, whatever fills
+    /// them. A source half as fast leaves the same frames time to end.
+    #[test]
+    fn sync_misses_once_most_frames_outlast_the_period() {
+        let mut b = tight(false);
+        let interval = Duration::from_micros(1_000_000 / u64::from(HZ175));
+        assert!(!b.h.sync_misses(b.now, interval));
+        b.load_us = 2_500;
+        b.run(200, 10);
+        assert!(b.h.sync_misses(b.now, interval));
+        assert!(!b.h.sync_misses(b.now, interval * 2), "a slower source");
+        let later = b.now + Duration::from_secs(2);
+        assert!(!b.h.sync_misses(later, interval), "old frames");
     }
 }

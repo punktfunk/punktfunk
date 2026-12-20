@@ -887,11 +887,14 @@ impl Encoder for VtEncoder {
         }
     }
 
-    /// Every output rings it. A wake also turns pipelined retrieve on: nothing else would
-    /// bring the loop back for an AU `poll` did not wait for.
+    /// Every output rings the wake. Only `set_pipelined` enables pipelined retrieve;
+    /// clearing the wake returns to sync retrieve.
     fn set_au_wake(&mut self, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
         self.wake_set = wake.is_some();
-        self.pipelined = self.wake_set;
+        if !self.wake_set {
+            self.pipelined = false;
+            self.held_to_one = false;
+        }
         self.au_wake.set(wake);
     }
 
