@@ -1158,8 +1158,8 @@ fn draw_host_tile(
 }
 
 /// A card's line at baseline `base`, `w` wide from `x`: a lock first while OK would pair, the
-/// `side` OK joins in the accent after the hint bar's Split screen mark, the words ([`status`]
-/// of `s`), and the preset chip whole at the end. The words shorten first.
+/// `side` OK joins in the accent after the split screen mark ([`crate::icons::SPLIT`]), the
+/// words ([`status`] of `s`), and the preset chip whole at the end. The words shorten first.
 #[allow(clippy::too_many_arguments)]
 fn draw_line(
     canvas: &Canvas,
@@ -1189,10 +1189,9 @@ fn draw_line(
         Some(side) if end - from >= line.size() => {
             let (mark, accent) = (line.size(), ui.accent(ACCENT));
             let (cx, cy) = (from + mark / 2.0, base - line.size() * HALF_CAP);
-            let menu = crate::icons::MENU;
             crate::icons::draw_icon(
                 canvas,
-                menu,
+                crate::icons::SPLIT,
                 cx as f32,
                 cy as f32,
                 mark as f32,
