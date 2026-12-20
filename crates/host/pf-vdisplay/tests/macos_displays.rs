@@ -31,7 +31,7 @@ mod mac {
     type Check = (&'static str, fn());
 
     /// In run order. The UHD display comes last: after a dense panel it once read its points.
-    const CHECKS: [Check; 4] = [
+    const CHECKS: [Check; 5] = [
         (
             "a_virtual_display_lives_exactly_as_long_as_its_output",
             a_virtual_display_lives_exactly_as_long_as_its_output,
@@ -44,6 +44,7 @@ mod mac {
             "a_size_picked_in_system_settings_comes_back",
             a_size_picked_in_system_settings_comes_back,
         ),
+        ("a_handheld_panel_comes_up", a_handheld_panel_comes_up),
         (
             "a_uhd_display_starts_extended_on_its_own",
             a_uhd_display_starts_extended_on_its_own,
@@ -221,6 +222,22 @@ mod mac {
         assert_eq!(CGDisplayMode::pixel_width(Some(&current)), 1920, "plain");
         assert_eq!(points(id), (1920, 1080));
         assert!((listed_modes(id).iter()).any(|m| CGDisplayMode::width(Some(&m)) == 1280));
+    }
+
+    /// Makes displays as small as a handheld's 16:9 panel: each comes up as a display of its own.
+    fn a_handheld_panel_comes_up() {
+        for (width, height, picture) in [(1280, 720, (155, 87)), (1920, 1080, (133, 75))] {
+            let glass = Glass {
+                picture: Some(picture),
+                monitor: None,
+            };
+            let asked = Screen::resolve(KIND, mode(width, height, 60), None, glass);
+            let out = extend().create(&asked).expect("create");
+            assert!(
+                ours(out.cg_display.expect("display id")),
+                "{width}x{height}"
+            );
+        }
     }
 
     /// Makes a 3840x2160 display at 120 Hz beside the others: it comes online as a display of

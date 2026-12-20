@@ -336,7 +336,7 @@ impl OwnScreen {
             crate::policy::Identity::Shared,
         );
         let taken: Vec<u32> = live().iter().map(|l| l.serial).collect();
-        let extend = starts_extended(mode);
+        let extend = starts_extended(mode, picture);
         let serial = serial(self.slot, mode, self.hdr, extend, &taken);
         let display = Display::create(&Spec {
             name: "Punktfunk",
@@ -496,12 +496,19 @@ fn output(screen: Arc<Screen>, id: u32, made: (u32, u32), asked_mhz: u32) -> Vir
     out
 }
 
-/// Whether a display of `mode` asks WindowServer to extend the desktop onto it at create, under
-/// a serial of its own ([`serial`]). Only a mode 3840 pixels or more on its long side does, and
-/// only on SkyLight: macOS can restore an off or mirror state saved under such a display's old
-/// serial and leave the display offline.
-fn starts_extended(mode: Mode) -> bool {
-    is_uhd(mode) && crate::macos_virtual::extends_at_create()
+/// Whether a display of `mode`, `picture` millimetres large, asks WindowServer to extend the
+/// desktop onto it at create, under a serial of its own ([`serial`]). Only SkyLight takes it.
+///
+/// - 3840 pixels or more on the long side: macOS can restore an off or mirror state saved under
+///   such a display's old serial and leave the display offline.
+/// - A handheld's panel: macOS 27.2 leaves a 16:9 one inactive otherwise.
+fn starts_extended(mode: Mode, picture: Option<(u16, u16)>) -> bool {
+    (is_uhd(mode) || is_handheld(picture)) && crate::macos_virtual::extends_at_create()
+}
+
+/// No longer than 6.5 inches: macOS reads a panel this small as one with no size.
+fn is_handheld(picture: Option<(u16, u16)>) -> bool {
+    picture.is_some_and(|(w, h)| w.max(h) <= 165)
 }
 
 /// At least 3840 pixels on the long side, in either orientation.
@@ -1165,6 +1172,8 @@ mod tests {
         assert_ne!(hd, serial(Some(1), hd_mode, true, false, &[]));
         assert!(is_uhd(mode(3840, 2160, 120)) && is_uhd(mode(2160, 3840, 60)));
         assert!(!is_uhd(mode(3456, 2234, 120)));
+        assert!(is_handheld(Some((155, 87))) && is_handheld(Some((71, 155))));
+        assert!(!is_handheld(Some((217, 136))) && !is_handheld(None));
         let uhd_mode = mode(3840, 2160, 120);
         let uhd = serial(Some(1), uhd_mode, false, true, &[]);
         assert_ne!(uhd, serial(Some(1), uhd_mode, false, false, &[]));
