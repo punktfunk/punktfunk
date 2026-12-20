@@ -495,11 +495,11 @@ final class SenseControllersTests: XCTestCase {
         XCTAssertEqual(gone.reads, reads)
     }
 
-    /// Controllers that count 200 ms without a report as silence, on a bus of their own.
-    private func quick() throws -> (SenseControllers, FakeSenseBus) {
+    /// Controllers that count `silentS` without a report as silence, on a bus of their own.
+    private func quick(silentS: Double = 0.2) throws -> (SenseControllers, FakeSenseBus) {
         let bus = FakeSenseBus()
         let controllers = try XCTUnwrap(SenseControllers(
-            tracker: try stillTracker(), openWaitsS: openWaitsS, silentS: 0.2, makeBus: { bus }))
+            tracker: try stillTracker(), openWaitsS: openWaitsS, silentS: silentS, makeBus: { bus }))
         controllers.open(onPress: {})
         XCTAssertEqual(bus.started.wait(timeout: .now() + 60), .success)
         return (controllers, bus)
@@ -527,9 +527,9 @@ final class SenseControllersTests: XCTestCase {
     }
 
     /// One that comes while the hand's controller reports waits, and takes the hand once that one
-    /// leaves, or falls silent.
+    /// leaves, or falls silent. Twelve reports in each silence: a stalled scheduler opens nothing.
     func testANewControllerWaitsWhileTheHandsOneReports() throws {
-        let (controllers, bus) = try quick()
+        let (controllers, bus) = try quick(silentS: 0.6)
         defer { controllers.close() }
         let first = bus.connect(.left), second = bus.connect(.left)
         XCTAssertEqual(second.opens, 0, "the first one opened just now")
@@ -545,7 +545,7 @@ final class SenseControllersTests: XCTestCase {
         second.report(at: t)
         let quiet = Date()
         try wait(5) { third.opens == 1 }
-        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(quiet), 0.19)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(quiet), 0.59)
         try wait { second.closes == 1 }
         third.report(trigger: 0, at: t)
         XCTAssertNotNil(at(t, of: controllers).left)
@@ -554,7 +554,7 @@ final class SenseControllersTests: XCTestCase {
     /// One that waited behind a reporting controller, and that macOS refuses once that one falls
     /// silent, is opened on a later try without another controller coming or going.
     func testAWaitingControllerRefusedAfterTheSilenceIsTriedAgain() throws {
-        let (controllers, bus) = try quick()
+        let (controllers, bus) = try quick(silentS: 0.6)
         defer { controllers.close() }
         let holder = bus.connect(.left)
         let waiting = bus.connect(.left, refuses: 1)
@@ -567,6 +567,54 @@ final class SenseControllersTests: XCTestCase {
         try wait { holder.closes == 1 }
         waiting.report(trigger: 0, at: t)
         XCTAssertNotNil(at(t, of: controllers).left)
+    }
+
+    /// The same when the silent holder gives way to a controller that comes.
+    func testANewControllerRefusedAfterTheSilenceIsTriedAgain() throws {
+        let (controllers, bus) = try quick()
+        defer { controllers.close() }
+        let holder = bus.connect(.left)
+        Thread.sleep(forTimeInterval: 0.25)
+        let new = bus.connect(.left, refuses: 1)
+        XCTAssertEqual(holder.closes, 1)
+        try wait(5) { new.opens == 2 }
+        new.report(trigger: 0, at: t)
+        XCTAssertNotNil(at(t, of: controllers).left)
+    }
+
+    /// Of two that wait, the newer takes the free hand. The older never displaces it, also not
+    /// across a gap: it may be a device that went without a removal.
+    func testAnOlderSpareNeverDisplacesALaterHolder() throws {
+        let (controllers, bus) = try quick()
+        defer { controllers.close() }
+        let first = bus.connect(.left)
+        let older = bus.connect(.left), newer = bus.connect(.left)
+        bus.disconnect(first)
+        XCTAssertEqual([older.opens, newer.opens], [0, 1])
+        newer.report(at: t)
+        Thread.sleep(forTimeInterval: 0.5)
+        newer.report(trigger: 0, at: t)
+        XCTAssertEqual([older.opens, newer.closes], [0, 0])
+        XCTAssertNotNil(at(t, of: controllers).left)
+    }
+
+    /// A clear while a spare waits for its holder's silence: the look that was due opens nothing.
+    func testAClearStopsTheWatchForSilence() {
+        final class Heard { var ns = Int64(Psvr2Device.now()) }
+        let queue = DispatchQueue(label: "hands"), heard = Heard()
+        let hands = SenseHands(
+            queue: queue, silentS: 0.1, take: { $0.open(onReport: { _, _ in }) },
+            heardNs: { _ in heard.ns }, release: { _ in }, forget: { _ in })
+        let holder = FakeSenseDevice(.left), waiting = FakeSenseDevice(.left)
+        queue.sync {
+            hands.found(holder)
+            hands.found(waiting)
+            hands.clear()
+            heard.ns = 0
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        queue.sync {}
+        XCTAssertEqual([holder.opens, waiting.opens], [1, 0])
     }
 
     /// Controllers switched off and on again whose removals never come leave one device per hand,
