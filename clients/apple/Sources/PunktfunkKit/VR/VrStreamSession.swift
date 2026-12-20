@@ -535,6 +535,12 @@ public final class VrStreamSession: @unchecked Sendable {
                     presenter.stop()
                     let last = presenter.stats()
                     shared.withLockUnchecked { $0.stats.present = last }
+                    // Each as count, least/median/most.
+                    sessionLog.info("""
+                        vr present refreshes=\(last.refreshes) missed=\(last.missedRefreshes) \
+                        prediction_ms=\(last.predictionMs.logged) present_lag_ms=\(last.presentLagMs.logged) \
+                        pose_age_ms=\(last.poseAgeMs.logged) cpu_ms=\(last.cpuMs.logged) gpu_ms=\(last.gpuMs.logged)
+                        """)
                 }
             }
             levels.restore()
