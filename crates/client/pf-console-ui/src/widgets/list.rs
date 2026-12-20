@@ -1891,6 +1891,59 @@ mod tests {
         );
     }
 
+    /// A text row resting across a soft edge's start, at the full depth and in a sliver: the
+    /// first rows past the start match the edge without blur, the blur then grows over the
+    /// glyphs, and below them the blur adds no more than a glow, never the row drawn down.
+    #[test]
+    fn a_row_across_a_soft_edge_ramps_without_a_line_or_streaks() {
+        use crate::blur::{set_style_override, Style};
+        let fonts = crate::theme::build_fonts().unwrap();
+        let (ui, w, h) = (&Frame::default(), 260, 140);
+        let rect = Rect::from_ltrb(10.0, 10.0, 250.0, 120.0);
+        let (words, text) = (fonts.at(Type::ROW, 1.0), "Test controller");
+        let span = 20..20 + words.measure(text) as usize;
+        for depth in [SOFT_EDGE as f32, 6.0] {
+            let clear = rect.bottom - depth;
+            let base = clear + 4.0;
+            let shot = |style: Option<Style>| {
+                set_style_override(style);
+                let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+                let canvas = surface.canvas();
+                canvas.clear(Color4f::new(0.13, 0.11, 0.42, 1.0));
+                soft_scroll_by(canvas, ui, rect, rect, (0.0, 100.0), depth, 1.0, || {
+                    let ink = Color4f::new(1.0, 1.0, 1.0, 1.0);
+                    words.draw(canvas, text, 20.0, f64::from(base), ink);
+                });
+                set_style_override(None);
+                read_back(&mut surface, w, h)
+            };
+            let (sharp, soft) = (shot(Some(Style::Off)), shot(None));
+            let lum = |px: &[u8], x: usize, y: usize| f32::from(px[(y * w as usize + x) * 4 + 1]);
+            let per_x =
+                |f: &dyn Fn(usize) -> f32| span.clone().map(f).sum::<f32>() / span.len() as f32;
+            // The glyphs' own contrast just above the start: what each row is measured against.
+            let c = clear as usize;
+            let detail = per_x(&|x| (lum(&sharp, x + 1, c - 3) - lum(&sharp, x, c - 3)).abs());
+            let change =
+                |y: usize| per_x(&|x| (lum(&soft, x, y) - lum(&sharp, x, y)).abs()) / detail;
+            assert!(
+                change(c + 1) < 0.1,
+                "a line at the start ({depth} px): {}",
+                change(c + 1)
+            );
+            assert!(
+                change(c + 3) > change(c),
+                "no ramp over the glyphs ({depth} px)"
+            );
+            let below = (base as usize + 1..rect.bottom as usize).map(change);
+            let most = below.fold(0.0, f32::max);
+            assert!(
+                most < 0.15,
+                "the row is drawn down the band ({depth} px): {most}"
+            );
+        }
+    }
+
     /// The focus plate's blurred shadow falls below its row, and the reduced interface draws
     /// none, as it draws none under any other plate.
     #[test]
