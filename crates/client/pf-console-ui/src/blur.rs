@@ -1,6 +1,7 @@
 //! Progressive backdrop treatment behind pinned text: what lies under a chrome band
 //! softens with depth into the band — σ grows linearly from nothing at the content edge
-//! toward full strength 60 % into the band plus its overhang past the glass.
+//! toward full strength 60 % into the band plus its overhang past the glass. σ is never more
+//! than a third of its distance into the band (`Band::peak`).
 //!
 //! Explicit surfaces, not an image-filter graph: the band is copied out once, halved
 //! twice (a true box filter down to quarter size), blurred there by two separable
@@ -125,7 +126,7 @@ pub struct Band {
     pub edge: f32,
     /// The content-side edge: untouched here.
     pub clear: f32,
-    /// Full-strength σ.
+    /// Full-strength σ asked for; `Band::peak` holds it to what the band's depth carries.
     pub sigma: f32,
     /// How far past `edge` the band notionally runs on. The ramp reaches full strength
     /// 60 % into that longer span, a gentler rise than a ramp cut at the glass.
@@ -137,6 +138,15 @@ impl Band {
     fn full(self) -> f32 {
         let depth = (self.clear - self.edge).abs().max(1.0);
         0.6 * (depth + self.over) / depth
+    }
+
+    /// The σ the band reaches at full strength: `sigma`, held to a third of the depth where
+    /// full strength starts. σ is then never more than a third of its distance into the band,
+    /// so the blur's 3σ taps stay inside the band's copy, and a band too shallow for `sigma`
+    /// blurs less instead of starting with a step.
+    fn peak(self) -> f32 {
+        let depth = (self.clear - self.edge).abs().max(1.0);
+        self.sigma.min(self.full() * depth / 3.0)
     }
 
     /// The share of full σ at row `y`, as the shaders ramp it.
@@ -289,7 +299,7 @@ fn blur(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band) {
     let m = canvas.local_to_device_as_3x3();
     let to_q = |y: f32| (m.map_point((0.0, y)).y - dev.top as f32) / DOWN;
     let lines = (to_q(band.edge), to_q(band.clear));
-    let sigma = band.sigma * scale / DOWN;
+    let sigma = band.peak() * scale / DOWN;
     let full = band.full();
     let Some(x) = blur_pass(canvas, &small, q, (1.0, 0.0), lines, sigma, 0.0, full) else {
         return;
@@ -320,7 +330,7 @@ fn pixel(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band, stepped: 
     };
     let m = canvas.local_to_device_as_3x3();
     let to_img = |y: f32| m.map_point((0.0, y)).y - dev.top as f32;
-    let block = PIXEL_BLOCK * (band.sigma / 14.0) * scale;
+    let block = PIXEL_BLOCK * (band.peak() / 14.0) * scale;
     let data = uniforms(&[
         to_img(band.edge),
         to_img(band.clear),
@@ -396,6 +406,35 @@ mod tests {
             "contrast falls into the band: {ramp:?}"
         );
         assert!(ramp[0] > ramp[4], "the fall is real, not flat: {ramp:?}");
+    }
+
+    /// A bright row on a band's first line, over a dark field, is not drawn down the band: a
+    /// band asking for far more σ than its depth carries still leaves the row 12 px below it
+    /// what a Gaussian gives one 4 px row that far off, at most 8 % at any σ. Repeating the
+    /// band's first row for every tap that reaches past it gives near half.
+    #[test]
+    fn a_row_at_the_band_start_is_not_drawn_down_the_band() {
+        let mut surface = skia_safe::surfaces::raster_n32_premul((64, 120)).unwrap();
+        let canvas = surface.canvas();
+        canvas.clear(Color::BLACK);
+        let white = crate::theme::fill(skia_safe::Color4f::new(1.0, 1.0, 1.0, 1.0));
+        canvas.draw_rect(Rect::from_xywh(0.0, 80.0, 64.0, 4.0), &white);
+        let band = Band {
+            edge: 96.0,
+            clear: 80.0,
+            sigma: 40.0,
+            over: 0.0,
+        };
+        let rect = Rect::from_ltrb(0.0, 80.0, 64.0, 96.0);
+        backdrop(canvas, &Frame::default(), rect, band);
+        let info = skia_safe::ImageInfo::new_n32_premul((1, 1), None);
+        let mut px = [0u8; 4];
+        assert!(surface.read_pixels(&info, &mut px, 4, (32, 94)));
+        let share = f32::from(px[1]) / 255.0;
+        assert!(
+            share < 0.1,
+            "the band's first row reaches 12 px down at {share}"
+        );
     }
 
     /// The pixel styles snap the band to blocks without touching the clear edge, and
