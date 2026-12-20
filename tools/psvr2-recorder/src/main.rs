@@ -2,7 +2,7 @@
 //! without a person in the headset.
 //!
 //! ```text
-//! psvr2-recorder FILE [--silent] [options]   the spoken sitting, about six minutes
+//! psvr2-recorder FILE [--silent] [options]   the spoken sitting, about eight minutes
 //! psvr2-recorder --probe FILE [options]      thirty seconds: what flows?
 //! psvr2-recorder --replay FILE               what a recording holds, on any system
 //! ```

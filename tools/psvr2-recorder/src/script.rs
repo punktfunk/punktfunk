@@ -60,7 +60,7 @@ fn patience_s(wait: Wait) -> f32 {
 /// then the first raises.
 pub const PICTURES_FROM_PART: u8 = 2;
 
-/// The whole sitting, about six minutes with the sentences.
+/// The whole sitting, about eight minutes with the sentences.
 pub fn sitting() -> Vec<Step> {
     let mut steps: Vec<Step> = Vec::new();
     let mut add = |part: u8, up: Up, wait: Wait, seconds: f32, say: &'static str| {
@@ -126,11 +126,25 @@ pub fn sitting() -> Vec<Step> {
     );
     add(4, Up::Both, Wait::Spoken, 10.0, "Down at your hips.");
     add(
+        4,
+        Up::Both,
+        Wait::Spoken,
+        20.0,
+        "Slowly, first one hand, then the other: out to the side, down, back over your shoulder, and in front again.",
+    );
+    add(
         5,
         Up::Both,
         Wait::Spoken,
         40.0,
         "Fast now, as in Beat Saber.",
+    );
+    add(
+        5,
+        Up::Both,
+        Wait::Spoken,
+        10.0,
+        "Swing both hands fast, and stop dead. Again and again.",
     );
     add(
         6,
@@ -246,7 +260,7 @@ mod tests {
         let raises = raises.filter(|w| w[0].up == Up::Nothing && w[1].up == Up::Both);
         assert_eq!(raises.count(), 10);
         let seconds: f32 = steps.iter().map(|s| s.seconds).sum();
-        assert!((260.0..290.0).contains(&seconds), "{seconds}");
+        assert!((290.0..320.0).contains(&seconds), "{seconds}");
         let presses = steps.iter().filter(|s| s.wait == Wait::Ps);
         assert_eq!(presses.map(|s| s.part).collect::<Vec<_>>(), [8, 9]);
     }
