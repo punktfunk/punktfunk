@@ -1,11 +1,12 @@
 # The file capabilities every Linux channel grants: <binary> <capability> [<channel> ...].
 # '-' is none. A row with channels grants there and nowhere else.
 # scripts/ci/check-packaging-policy.py diffs each channel's recipe against this file before any
-# build; scripts/ci/assert-cap-matrix.sh reads the host and worker rows off the built package.
+# build; scripts/ci/assert-cap-matrix.sh reads the host and worker rows off the built package,
+# and the gamescope row off a sysext image.
 #
 # The host carries none: a capability makes /proc/<pid>/exe unreadable to KWin, which then
-# cannot match the .desktop file and refuses every session. The worker is the one binary that
-# nothing has to identify.
+# cannot match the .desktop file and refuses every session. Nothing has to identify the worker or
+# gamescope. gamescope drops the capability before it starts a child.
 punktfunk-host           -
 punktfunk-encode-worker  cap_sys_nice=ep
-punktfunk-gamescope      cap_sys_nice=eip  arch steamdeck source
+punktfunk-gamescope      cap_sys_nice=eip
