@@ -354,6 +354,9 @@ pub struct Map {
     card: Rect,
     /// How far the compact map has risen into place, 0 to 1.
     rise: f64,
+    /// Each cell as last drawn, px, and where its parts stood.
+    #[cfg(test)]
+    laid: Vec<(Rect, Laid)>,
 }
 
 impl Map {
@@ -385,6 +388,8 @@ impl Map {
             hints: Vec::new(),
             card: Rect::new_empty(),
             rise: 0.0,
+            #[cfg(test)]
+            laid: Vec::new(),
         }
     }
 
@@ -567,11 +572,24 @@ impl Map {
             NewSide::OneStream => gap + line.size(),
             NewSide::Full => 0.0,
         };
-        // The screen keeps 16:9 in the room the sheet gives it.
+        // The screen keeps 16:9 in the room the sheet gives it, and grows taller where a cell
+        // could not hold its tags over one line of words.
+        let (facts, state) = (&self.facts, self.state);
         let fit = |s: &Sheet, area: Rect| {
             let (room_w, room_h) = sheet::room(fonts, ui, area, s, k);
             let screen_h = (room_w * 9.0 / 16.0).min(room_h - above - below).max(0.0);
-            (room_w, screen_h)
+            let screen = Rect::from_wh(room_w.min(screen_h * 16.0 / 9.0) as f32, screen_h as f32);
+            let need = (facts.cells.iter())
+                .map(|cell| {
+                    let part = cell.facts.part;
+                    let r = cell_rect(screen, part, k);
+                    let n = people(facts, cell, state, pads).len();
+                    let h = least_h(n, r, k);
+                    let (air, share) = (CELL_AIR * k, f64::from(part.h) / f64::from(SCREEN.1));
+                    (h + air) / share + air
+                })
+                .fold(0.0, f64::max);
+            (room_w, screen_h.max(need))
         };
         let mut area = area;
         let (mut room_w, mut screen_h) = fit(&s, area);
@@ -590,7 +608,7 @@ impl Map {
         self.tree.land_in_place();
         self.tree.set_focus(Some(focus));
         let tree = &mut self.tree;
-        let (facts, state) = (&self.facts, self.state);
+        let mut laid_all = Vec::with_capacity(facts.cells.len());
         let (card, hint_rects) = sheet::draw(canvas, ui, fonts, area, &s, k, |ui, content| {
             for (i, text) in about.iter().enumerate() {
                 let base =
@@ -606,12 +624,17 @@ impl Map {
             // The tree places its leaves from the content's corner.
             let local = |r: Rect| r.with_offset((-content.left, -content.top));
             let mut root = El::column();
-            for cell in &facts.cells {
-                let r = cell_rect(screen, cell.facts.part, k);
-                face(canvas, ui, fonts, facts, state, cell, r, k);
+            let rects: Vec<Rect> = (facts.cells.iter())
+                .map(|cell| cell_rect(screen, cell.facts.part, k))
+                .collect();
+            for (cell, &r) in facts.cells.iter().zip(&rects) {
+                let wire = Some(tags_h(people(facts, cell, state, pads).len(), r, k));
+                let laid = lay(fonts, facts, cell, state, pads, r, k, wire);
+                face(canvas, ui, cell, state, r, &laid, k);
+                laid_all.push((r, laid.clone()));
                 let id = cell_id(cell.facts.side);
-                let paint = move |canvas: &Canvas, r: Rect| {
-                    draw_cell(canvas, ui, fonts, facts, state, cell, pads, r, k);
+                let paint = move |canvas: &Canvas, _: Rect| {
+                    draw_cell(canvas, ui, fonts, pads, state, cell, &laid, k);
                 };
                 let corner = (corner::KEY * k) as f32;
                 let el = El::paint(paint).id(id).focusable(corner).flush();
@@ -658,6 +681,12 @@ impl Map {
         });
         self.tree.tick(dt as f32);
         (self.card, self.hints) = (card, hint_rects);
+        #[cfg(test)]
+        {
+            self.laid = laid_all;
+        }
+        #[cfg(not(test))]
+        drop(laid_all);
     }
 }
 
@@ -698,18 +727,9 @@ fn cell_rect(screen: Rect, part: Part, k: f64) -> Rect {
 }
 
 /// A cell's face, under the focus: a side that shows the console holds the console drawn
-/// small, a side that plays is lit, one armed to close is washed in the error colour.
-#[allow(clippy::too_many_arguments)]
-fn face(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    f: &Facts,
-    state: State,
-    cell: &Cell,
-    r: Rect,
-    k: f64,
-) {
+/// small where [`lay`] found room, a side that plays is lit, one armed to close is washed in
+/// the error colour.
+fn face(canvas: &Canvas, ui: &Frame, cell: &Cell, state: State, r: Rect, laid: &Laid, k: f64) {
     let wash = match (state == State::Armed(cell.facts.side), &cell.facts.plays) {
         (true, _) => Color4f {
             a: ARMED_WASH * ui.opacity,
@@ -720,55 +740,44 @@ fn face(
     };
     let key = corner::KEY as f32;
     panel(canvas, ui, r, key, Some(wash), PanelStroke::Edge, k as f32);
-    if cell.facts.plays.is_some() {
+    let Some(wire) = laid.wire else {
         return;
-    }
-    // The console between the tags and the words, where it fits.
-    let air = space::MARK_GAP * k;
-    let room_top = f64::from(r.top) + air + TAG_ON_STREAM * k + air;
-    let (_, second) = cell_text(fonts, f, cell, state, r, k);
-    let words = 1.0 + second.len() as f64;
-    let room_foot = f64::from(r.bottom) - air - words * LINE_STEP * k - air;
-    let w = r.width() * WIRE_W;
+    };
+    let w = wire.width();
     let (tab_h, tile_h, gap) = (WIRE_TAB_H * w, WIRE_TILE_H * w, WIRE_GAP * w);
-    let h = tab_h + gap + tile_h;
-    if f64::from(h) > room_foot - room_top {
-        return;
-    }
-    let top = ((room_top + room_foot) / 2.0) as f32 - h / 2.0;
-    let left = r.center_x() - w / 2.0;
     let ink = fill(ui.fg(WIRE_INK));
     let round = WIRE_CORNER * tab_h;
     let row = |n: usize, y: f32, h: f32| {
         let one = (w - gap * (n - 1) as f32) / n as f32;
         for i in 0..n {
-            let x = left + i as f32 * (one + gap);
+            let x = wire.left + i as f32 * (one + gap);
             let at = Rect::from_xywh(x, y, one, h);
             canvas.draw_rrect(RRect::new_rect_xy(at, round, round), &ink);
         }
     };
-    row(WIRE_TABS, top, tab_h);
-    row(WIRE_TILES, top + tab_h + gap, tile_h);
+    row(WIRE_TABS, wire.top, tab_h);
+    row(WIRE_TILES, wire.top + tab_h + gap, tile_h);
 }
 
-/// One cell: who is on it at its top, what it shows at its foot, over the focus. The opener's
-/// tag is dashed on its own side while the focus is away, and ringed where the focus stands.
-#[allow(clippy::too_many_arguments)]
-fn draw_cell(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    f: &Facts,
-    state: State,
-    cell: &Cell,
-    pads: &[PadInfo],
-    r: Rect,
-    k: f64,
-) {
+/// Where one cell's tags, words and console drawing stand, px.
+#[derive(Clone, Debug)]
+pub(crate) struct Laid {
+    /// Each person's tag, how that person stands, and where the tag stands.
+    pub tags: Vec<(Who, Stand, Rect)>,
+    /// The first line and its baseline, then the lines under it and theirs.
+    pub first: (String, f64),
+    pub second: Vec<(String, f64)>,
+    /// From the first line's top to the last line's baseline.
+    pub words: Rect,
+    /// The console drawn small, on a side that shows the console and has room for it.
+    pub wire: Option<Rect>,
+}
+
+/// Who stands on a cell, the opener last, each with a player number or the keyboard. A pad
+/// with no number has no tag to show.
+fn people(f: &Facts, cell: &Cell, state: State, pads: &[PadInfo]) -> Vec<(Who, Stand)> {
     let side = cell.facts.side;
-    let armed = state == State::Armed(side);
-    let focused = armed || state == State::At(Spot::Side(side));
-    // Who stands here, the opener last.
+    let focused = state == State::Armed(side) || state == State::At(Spot::Side(side));
     let mut who: Vec<(Who, Stand)> = (cell.facts.pads.iter())
         .map(|&pad| Who::Pad(pad))
         .chain(cell.facts.keyboard.then_some(Who::Keyboard))
@@ -780,13 +789,114 @@ fn draw_cell(
     } else if f.yours == Some(side) {
         who.push((f.who, Stand::Away));
     }
-    let (air, one) = (space::MARK_GAP * k, TAG_ON_STREAM * k);
-    let (mut x, top) = (f64::from(r.left) + air, f64::from(r.top) + air);
-    for (w, stand) in who {
-        if x + one > f64::from(r.right) - air {
-            break;
-        }
-        let at = Rect::from_xywh(x as f32, top as f32, one as f32, one as f32);
+    who.retain(|(w, _)| match w {
+        Who::Pad(pad) => pad_of(pads, *pad).is_some_and(|p| p.number.is_some()),
+        Who::Keyboard => true,
+    });
+    who
+}
+
+/// `n` tags in rows from `r`'s top left: a row breaks before a tag would cross the cell's air.
+fn tag_places(n: usize, r: Rect, k: f64) -> Vec<Rect> {
+    let (air, one, gap) = (space::MARK_GAP * k, TAG_ON_STREAM * k, CELL_AIR * k);
+    let room = f64::from(r.width()) - 2.0 * air + gap;
+    let per_row = ((room / (one + gap)).floor() as usize).max(1);
+    (0..n)
+        .map(|i| {
+            let (row, col) = ((i / per_row) as f64, (i % per_row) as f64);
+            let x = f64::from(r.left) + air + col * (one + gap);
+            let y = f64::from(r.top) + air + row * (one + gap);
+            Rect::from_xywh(x as f32, y as f32, one as f32, one as f32)
+        })
+        .collect()
+}
+
+/// The height `n` tags' rows take in `r`, px.
+fn tags_h(n: usize, r: Rect, k: f64) -> f64 {
+    let last = tag_places(n, r, k).last().map(|t| t.bottom);
+    last.map_or(0.0, |b| f64::from(b - r.top) - space::MARK_GAP * k)
+}
+
+/// The least height a cell `r` wide holds `n` tags over one line of words in, px.
+fn least_h(n: usize, r: Rect, k: f64) -> f64 {
+    let air = space::MARK_GAP * k;
+    air + tags_h(n, r, k) + CELL_AIR * k + Type::STRONG.size * k + air
+}
+
+/// Lays out one cell `r`: tags in rows from its top, words at its foot, and, on a side that
+/// shows the console, the console drawn small between them where it fits under `wire_tags` of
+/// tags.
+#[allow(clippy::too_many_arguments)]
+fn lay(
+    fonts: &Fonts,
+    f: &Facts,
+    cell: &Cell,
+    state: State,
+    pads: &[PadInfo],
+    r: Rect,
+    k: f64,
+    wire_tags: Option<f64>,
+) -> Laid {
+    let who = people(f, cell, state, pads);
+    let places = tag_places(who.len(), r, k);
+    let mut tag_box = Rect::new_empty();
+    for p in &places {
+        tag_box.join(p);
+    }
+    let tags = who
+        .into_iter()
+        .zip(places)
+        .map(|((w, s), p)| (w, s, p))
+        .collect();
+    let (air, strong, step) = (space::MARK_GAP * k, Type::STRONG.size * k, LINE_STEP * k);
+    let foot = f64::from(r.bottom) - air;
+    let (first, second) = cell_text(fonts, f, cell, state, r, k);
+    let first_at = foot - second.len() as f64 * step;
+    let second = (second.into_iter().enumerate())
+        .map(|(i, l)| (l, first_at + (i + 1) as f64 * step))
+        .collect();
+    let words = Rect::from_ltrb(
+        r.left + air as f32,
+        (first_at - strong) as f32,
+        r.right - air as f32,
+        foot as f32,
+    );
+    let wire = wire_tags
+        .filter(|_| cell.facts.plays.is_none())
+        .and_then(|th| {
+            let room_top = f64::from(r.top) + air + th + air;
+            let room_foot = first_at - strong - air;
+            let w = r.width() * WIRE_W;
+            let h = f64::from((WIRE_TAB_H + WIRE_GAP + WIRE_TILE_H) * w);
+            (h <= room_foot - room_top).then(|| {
+                let top = (room_top + room_foot - h) / 2.0;
+                Rect::from_xywh(r.center_x() - w / 2.0, top as f32, w, h as f32)
+            })
+        });
+    Laid {
+        tags,
+        first: (first, first_at),
+        second,
+        words,
+        wire,
+    }
+}
+
+/// One cell as [`lay`] placed it: who is on it at its top, what it shows at its foot, over
+/// the focus. The opener's tag is dashed on its own side while the focus is away, and ringed
+/// where the focus stands.
+#[allow(clippy::too_many_arguments)]
+fn draw_cell(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    pads: &[PadInfo],
+    state: State,
+    cell: &Cell,
+    laid: &Laid,
+    k: f64,
+) {
+    for &(w, stand, at) in &laid.tags {
         match w {
             Who::Pad(pad) => {
                 let Some(n) = pad_of(pads, pad).and_then(|p| p.number) else {
@@ -805,24 +915,21 @@ fn draw_cell(
         if stand == Stand::Lands {
             tag_ring(canvas, ui, at, k);
         }
-        x += one + CELL_AIR * k;
     }
-    let (first, second) = cell_text(fonts, f, cell, state, r, k);
-    let w = f64::from(r.width()) - 2.0 * air;
-    let mut at = f64::from(r.bottom) - air;
-    let x = f64::from(r.left) + air;
+    let armed = state == State::Armed(cell.facts.side);
+    let (x, w) = (f64::from(laid.words.left), f64::from(laid.words.width()));
     let (one, two) = (fonts.at(Type::STRONG, k), fonts.at(Type::FINE, k));
     let second_ink = if armed { ERROR } else { ui.ink(Tone::SECOND) };
-    for line in second.iter().rev() {
-        two.draw_clipped(canvas, line, x, at, second_ink, w);
-        at -= LINE_STEP * k;
+    for (line, at) in &laid.second {
+        two.draw_clipped(canvas, line, x, *at, second_ink, w);
     }
-    one.draw_clipped(canvas, &first, x, at, ui.ink(Tone::FULL), w);
+    let (first, at) = &laid.first;
+    one.draw_clipped(canvas, first, x, *at, ui.ink(Tone::FULL), w);
 }
 
 /// Where the opener's tag stands on a cell, beside the players on it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stand {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stand {
     Here,
     /// On its own side, the focus elsewhere.
     Away,

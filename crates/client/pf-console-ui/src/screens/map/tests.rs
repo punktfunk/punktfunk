@@ -566,3 +566,121 @@ fn an_opened_map_shows_its_focus_at_once() {
         assert!(on, "reduce {reduce}: {drawn:?} has no plate on {cell:?}");
     }
 }
+
+/// The ten sizes a side is judged at, px, and the scale a short side takes.
+const SIDE_SIZES: [(i32, i32, Option<f64>); 10] = [
+    (1280, 800, None),
+    (640, 800, None),
+    (1280, 400, Some(0.9)),
+    (640, 400, Some(0.9)),
+    (1920, 1080, None),
+    (960, 1080, None),
+    (1920, 540, Some(0.9)),
+    (960, 540, Some(0.9)),
+    (534, 450, None),
+    (534, 450, Some(0.9)),
+];
+
+/// Every map the guards draw: one side to four, a side with eight people on it, and the
+/// compact map over two sides and three.
+fn every_map(w: &World) -> Vec<(&'static str, Map)> {
+    let mut many = Sides::new(4);
+    for pad in 1..=8 {
+        many.came_into_use(pad);
+    }
+    many.open(Who::Pad(8)).unwrap();
+    let open = |sides: &Sides, plays: bool| {
+        let split = Split::of(sides, sides.keyboard(), |_| plays.then(game));
+        Map::open(sides, &split, Who::Pad(1))
+    };
+    let mut many_map = {
+        let split = Split::of(&many, many.keyboard(), |_| None);
+        Map::open(&many, &split, Who::Pad(8))
+    };
+    many_map.menu(MenuEvent::Move(MenuDir::Left));
+    vec![
+        ("one", open(&w.one, false)),
+        ("two", open(&w.two, false)),
+        ("two playing", open(&w.two, true)),
+        ("three", open(&w.three, false)),
+        ("four", open(&w.four, false)),
+        ("many", many_map),
+        (
+            "compact two",
+            Map::compact(&w.two, 9, |s| (s == w.a).then(game)),
+        ),
+        (
+            "compact three",
+            Map::compact(&w.three, 9, |s| (s == w.a).then(game)),
+        ),
+    ]
+}
+
+/// Draws each of [`every_map`] at each of [`SIDE_SIZES`] until it has settled, then hands it
+/// to `check` with the place it is named by.
+fn at_every_size(check: impl Fn(&str, &Map, f64)) {
+    let w = world();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let pads: Vec<PadInfo> = (1..=9)
+        .map(|n| PadInfo {
+            name: format!("Pad {n}"),
+            id: n.to_string(),
+            number: Some(n as u8),
+            ..Default::default()
+        })
+        .collect();
+    for (sw, sh, scale) in SIDE_SIZES {
+        let k = scale.unwrap_or_else(|| crate::theme::scale_for(f64::from(sh)));
+        let area = Rect::from_wh(sw as f32, sh as f32);
+        let top = (crate::shell::TOP_BAND * k) as f32;
+        for (name, mut map) in every_map(&w) {
+            let mut surface = skia_safe::surfaces::raster_n32_premul((sw, sh)).unwrap();
+            let ui = Frame::default();
+            for _ in 0..30 {
+                map.draw(
+                    surface.canvas(),
+                    &ui,
+                    &fonts,
+                    area,
+                    top,
+                    &pads,
+                    k,
+                    1.0 / 60.0,
+                );
+            }
+            check(&format!("{name} at {sw}x{sh} k {k}"), &map, k);
+        }
+    }
+}
+
+/// The people on `cell` as the model holds them: its pads and the keyboard, and the opener
+/// where the focus stands or where it plays.
+fn people_on(map: &Map, cell: &Cell) -> usize {
+    let side = cell.facts.side;
+    let opener = map.facts.who;
+    let here = (cell.facts.pads.iter())
+        .filter(|&&p| Who::Pad(p) != opener)
+        .count()
+        + usize::from(cell.facts.keyboard && opener != Who::Keyboard);
+    let focused = matches!(map.state, State::At(Spot::Side(s)) | State::Armed(s) if s == side);
+    here + usize::from(focused || map.facts.yours == Some(side))
+}
+
+/// Every person on a side has a tag inside its cell.
+#[test]
+fn every_person_on_a_side_shows() {
+    at_every_size(|at, map, _| {
+        assert_eq!(map.laid.len(), map.facts.cells.len(), "{at}");
+        for (cell, (r, laid)) in map.facts.cells.iter().zip(&map.laid) {
+            assert_eq!(
+                laid.tags.len(),
+                people_on(map, cell),
+                "{at}: {:?}",
+                cell.facts
+            );
+            for (_, _, t) in &laid.tags {
+                assert!(within(*r, *t), "{at}: a tag {t:?} leaves {r:?}");
+            }
+        }
+    });
+}
