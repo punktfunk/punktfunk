@@ -257,12 +257,12 @@ impl Shell {
         Some(c)
     }
 
-    /// How far the hint bar has left its band for a toast, 0–1, in a console `tall` design
-    /// units high: in a short side the toast takes the band. The bar leaves before the toast
-    /// lands and comes back once it has gone ([`Self::toast_landed`]).
-    pub(in crate::shell) fn toast_on_bar(&self, tall: f64, t: f64) -> f64 {
+    /// How far what stands in the foot band has left it for a toast, 0–1: the hint bar, or on
+    /// a remote the screen's pinned foot. It leaves before the toast lands and comes back once
+    /// the toast has gone ([`Self::toast_landed`]).
+    pub(in crate::shell) fn toast_on_bar(&self, t: f64) -> f64 {
         match &self.toast {
-            Some(toast) if tall < crate::theme::LAYOUT_LEAST_H => {
+            Some(toast) => {
                 let (age, fade) = (t - toast.at, self.bar_fade());
                 match fade > 0.0 {
                     true => (age.min(fade::NOTICE_LIFE - age) / fade).clamp(0.0, 1.0),
@@ -295,10 +295,9 @@ impl Shell {
         }
     }
 
-    /// `foot`: how far the bottom tray reaches into the content (a screen's pinned band), px.
-    /// A toast sits above it, inside the window's margins, on two lines at most; in a short
-    /// side it sits in the hint bar's band instead ([`Self::toast_on_bar`]). A toast that ends
-    /// hands the toast to the next waiting notice about a controller.
+    /// A toast sits in the foot band, inside the window's margins, on two lines at most, once
+    /// what stands there has left ([`Self::toast_on_bar`]). A toast that ends hands the toast
+    /// to the next waiting notice about a controller.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::shell) fn draw_overlays(
         &mut self,
@@ -309,7 +308,6 @@ impl Shell {
         dt: f64,
         t: f64,
         fonts: &Fonts,
-        foot: f64,
     ) {
         // The fades and the hold's flight advance first: the card reads them.
         match &mut self.connect {
@@ -386,8 +384,7 @@ impl Shell {
             self.toast = None;
             self.next_pad_toast();
         }
-        let on_bar = h / k < crate::theme::LAYOUT_LEAST_H;
-        let landed = if on_bar { self.toast_landed(t) } else { 1.0 };
+        let landed = self.toast_landed(t);
         let ui = &self.ui;
         if let Some(toast) = &mut self.toast {
             if ui.reduce_motion {
@@ -424,10 +421,7 @@ impl Shell {
             };
             let bx = (w - bw) / 2.0;
             let rise = (1.0 - slide) * 12.0 * k;
-            let by = match on_bar {
-                true => crate::glyphs::hint_bar_mid(h - HINT_FOOT * k, k) - bh / 2.0 + rise,
-                false => h - BOTTOM_BAND * k - foot - bh - 8.0 * k + rise,
-            };
+            let by = crate::glyphs::hint_bar_mid(h - HINT_FOOT * k, k) - bh / 2.0 + rise;
             let rect = Rect::from_xywh(bx as f32, by as f32, bw as f32, bh as f32);
             // Bound the fade layer to the pill. Unbounded `save_layer` is a full-surface
             // offscreen every frame. 12 k outset is stroke slack (no blur to reach further).

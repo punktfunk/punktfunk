@@ -319,7 +319,6 @@ impl Shell {
         self.last_insets = (ins.left, ins.top);
         self.last_full = (full_w as f32, full_h as f32);
         self.last_k = k;
-        self.ui.short = h / k < crate::theme::LAYOUT_LEAST_H;
         let t = self.t();
 
         // `None` is settled (`Motion::None`). A reversed push pops its screen here;
@@ -345,9 +344,8 @@ impl Shell {
             canvas.translate((ins.left, ins.top));
         }
 
-        // The hint bar's band where a hint bar can show, and where a toast takes it (a short
-        // side, [`Self::toast_on_bar`]) even with no bar.
-        let bottom = if self.glyphs == GlyphStyle::Remote && !self.ui.short {
+        // The hint bar's band where a hint bar can show.
+        let bottom = if self.glyphs == GlyphStyle::Remote {
             EDGE_INSET
         } else {
             BOTTOM_BAND
@@ -403,7 +401,7 @@ impl Shell {
         // A takeover or the map owns the buttons while up: the screen's legend would name
         // buttons it ignores. The map's own hints stand in its sheet.
         let show_hints = self.takeover().is_none() && self.map.is_none();
-        let bar_shown = 1.0 - self.toast_on_bar(h / k, t);
+        let bar_shown = 1.0 - self.toast_on_bar(t);
         let field_t = self.field_clock(t);
         let mut env = LayerEnv {
             strip: &mut self.strip,
@@ -569,8 +567,7 @@ impl Shell {
 
         #[cfg(test)]
         crate::textprobe::layer();
-        let foot = f64::from(tray_reach(&chrome).1);
-        self.draw_overlays(canvas, w, h, k, dt, t, fonts, foot);
+        self.draw_overlays(canvas, w, h, k, dt, t, fonts);
         // The map's card stays clear of the tabs and the chip.
         if let Some(map) = &mut self.map {
             let area = Rect::from_wh(w as f32, h as f32);
@@ -1066,14 +1063,36 @@ impl LayerEnv<'_> {
         let foot = content.bottom - into_bottom;
         let bottom = Rect::from_ltrb(edges.left, foot, edges.right, edges.bottom);
         tray(canvas, self.ui, bottom, Toward::Bottom, k);
+        // On a remote the screen's pinned foot stands in the foot band, and leaves for a toast.
+        let leaves = self.glyphs == GlyphStyle::Remote && self.bar_shown < 1.0;
+        let parts = match leaves {
+            true => vec![
+                (
+                    Rect::from_ltrb(edges.left, edges.top, edges.right, foot),
+                    1.0,
+                ),
+                (
+                    Rect::from_ltrb(edges.left, foot, edges.right, edges.bottom),
+                    self.bar_shown,
+                ),
+            ],
+            false => vec![(edges, 1.0)],
+        };
         for c in layers {
             let Some(pic) = &c.pinned_pic else {
                 continue;
             };
-            if open_at(canvas, c.alpha) {
-                // Recorded in device space (`paint`).
-                canvas.reset_matrix();
-                canvas.draw_picture(pic, None, None);
+            for (part, shown) in &parts {
+                canvas.save();
+                if leaves {
+                    canvas.clip_rect(*part, None, false);
+                }
+                if open_at(canvas, c.alpha * shown) {
+                    // Recorded in device space (`paint`).
+                    canvas.reset_matrix();
+                    canvas.draw_picture(pic, None, None);
+                    canvas.restore();
+                }
                 canvas.restore();
             }
         }

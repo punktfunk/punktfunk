@@ -186,22 +186,25 @@ fn beside_a_title_the_chip_stays_whole() {
 }
 
 /// The hint bar and a toast in its band never show in one frame, from the toast's arrival
-/// to the bar's return: with motion the bar leaves, then the toast lands; under Reduce
-/// Motion the first frame already shows the toast alone.
+/// to the bar's return, at 444 dp and at 800 dp: with motion the bar leaves, then the toast
+/// lands; under Reduce Motion the first frame already shows the toast alone.
 #[test]
 fn a_toast_and_the_hint_bar_never_cross() {
-    for reduce in [false, true] {
+    for (reduce, vp) in [false, true]
+        .into_iter()
+        .flat_map(|r| [(r, side(640, 400)), (r, Viewport::plain(1280, 800))])
+    {
         let (mut s, _console, _library) =
             shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
         s.settings.reduce_motion = reduce;
         s.fake_clock = Some((100.0, 1.0 / 60.0));
-        frames(&mut s, &side(640, 400), &[], 2);
+        frames(&mut s, &vp, &[], 2);
         s.show_toast("Xbox Wireless Controller is Player 2".into());
         let mut landed = false;
         for step in 0..300 {
-            frames(&mut s, &side(640, 400), &[], 0);
+            frames(&mut s, &vp, &[], 0);
             let t = s.t();
-            let (bar, toast) = (1.0 - s.toast_on_bar(444.0, t), s.toast_landed(t));
+            let (bar, toast) = (1.0 - s.toast_on_bar(t), s.toast_landed(t));
             assert!(
                 bar == 0.0 || toast == 0.0,
                 "{reduce}, frame {step}: {bar} and {toast}"
@@ -216,27 +219,68 @@ fn a_toast_and_the_hint_bar_never_cross() {
     }
 }
 
-/// On a remote in a short side no hint bar shows, and its band still stays free for a toast:
-/// Settings' explainer ends above it, so a toast there covers no word of it.
+/// On a remote the explainer stands in the foot band and a toast takes the band from it: in
+/// Settings at 444, 500, 600 and 800 dp, while the toast shows the explainer has left, and the
+/// toast's pill meets no other word nor the row a word stands on (a 50 dp band across, inside
+/// the word's clip). The
+/// explainer is a recorded picture: its words are known by their message, its share by the
+/// shell's.
 #[test]
-fn a_remote_short_side_keeps_the_explainer_off_the_toast_band() {
-    let (mut s, _console, _library) =
-        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
-    s.fake_clock = Some((100.0, 1.0 / 60.0));
-    s.device.platform = crate::platform::Platform::Android;
-    s.note_input_source(crate::console::InputSource::Keys);
-    assert!(s.switch_tab(crate::shell::Tab::Settings));
-    let toast = "Couldn't connect to the host";
-    s.show_toast(toast.into());
-    let runs = frames(&mut s, &side(640, 400), &[], 60);
-    let band = (400.0 - BOTTOM_BAND * crate::theme::SIDE_FLOOR) as f32;
-    assert!(runs.iter().any(|r| r.text == toast), "the toast shows");
-    for r in runs.iter().filter(|r| r.text != toast) {
-        assert!(
-            r.y1 <= band,
-            "{:?} reaches into the bar's band at {band}",
-            r.text
-        );
+fn a_remote_toast_lands_on_no_word() {
+    let k = crate::theme::SIDE_FLOOR;
+    for (vp, k) in [
+        (side(640, 400), k),
+        (side(534, 450), k),
+        (side(960, 540), k),
+        (Viewport::plain(1280, 800), 1.0),
+    ] {
+        let (mut s, _console, _library) =
+            shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+        s.fake_clock = Some((100.0, 1.0 / 60.0));
+        s.device.platform = crate::platform::Platform::Android;
+        s.note_input_source(crate::console::InputSource::Keys);
+        assert!(s.switch_tab(crate::shell::Tab::Settings));
+        frames(&mut s, &vp, &[], 30);
+        let toast = "Couldn't connect to the host";
+        s.show_toast(toast.into());
+        let mut seen = false;
+        for step in 0..300 {
+            let runs = frames(&mut s, &vp, &[], 0);
+            if s.toast_landed(s.t()) == 0.0 {
+                continue;
+            }
+            assert_eq!(
+                s.toast_on_bar(s.t()),
+                1.0,
+                "frame {step}: the explainer still shows"
+            );
+            let Some(t) = runs.iter().find(|r| r.text == toast) else {
+                continue;
+            };
+            seen = true;
+            // The pill round the words: its height, and its lead mark before them.
+            let (mid, half) = ((t.y0 + t.y1) / 2.0, (17.0 * k) as f32);
+            let pill = (
+                t.x0 - (40.0 * k) as f32,
+                mid - half,
+                t.x1 + (16.0 * k) as f32,
+                mid + half,
+            );
+            let explainer = pf_l10n::client::player_start_in_hint();
+            let words = |r: &&Run| r.text != toast && !explainer.contains(r.text.trim());
+            for r in runs.iter().filter(words) {
+                let (cy, row) = ((r.y0 + r.y1) / 2.0, (25.0 * k) as f32);
+                let clip = r.clip.map_or((f32::MIN, f32::MAX), |c| (c.top, c.bottom));
+                let band = ((cy - row).max(clip.0), (cy + row).min(clip.1));
+                let apart = band.1 <= pill.1 || band.0 >= pill.3;
+                assert!(
+                    apart,
+                    "{}x{}, frame {step}: the toast lies on {:?}",
+                    vp.width, vp.height, r.text
+                );
+            }
+        }
+        assert!(seen, "{}x{}: the toast shows", vp.width, vp.height);
     }
 }
 
@@ -314,24 +358,6 @@ fn a_long_title_beside_the_chip_is_never_cut() {
             assert!(r.x1 <= right + 1.0, "{:?} runs past the chip", r.text);
         }
     }
-}
-
-/// A toast in a short side takes the hint bar's band and the bar yields as the toast shows;
-/// at 600 dp and taller the bar stays.
-#[test]
-fn a_toast_in_a_short_side_takes_the_bar_band() {
-    let (mut s, _console, _library) =
-        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
-    s.fake_clock = Some((100.0, 1.0 / 60.0));
-    s.show_toast("Xbox Wireless Controller is Player 2".into());
-    frames(&mut s, &side(640, 400), &[], 60);
-    let t = s.t();
-    assert!(s.toast_on_bar(444.0, t) > 0.99, "the bar yields");
-    assert_eq!(
-        s.toast_on_bar(600.0, t),
-        0.0,
-        "a side 600 dp high keeps its bar"
-    );
 }
 
 /// Settings at 600 dp (a quarter of a 1080p TV) and at 800 dp, the focus deep in a section: the
