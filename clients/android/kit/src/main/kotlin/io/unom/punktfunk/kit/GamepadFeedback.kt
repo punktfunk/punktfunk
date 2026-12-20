@@ -89,6 +89,10 @@ class GamepadFeedback(
     @Volatile
     var sink: PadFeedbackSink? = null
 
+    /** The link to a Razer Kishi's coils, or null. It plays the rumble of the Kishi it holds. */
+    @Volatile
+    var coils: KishiCoils? = null
+
     private companion object {
         const val TAG = "pf.feedback"
         const val TAG_LED: Byte = 0x01
@@ -281,7 +285,7 @@ class GamepadFeedback(
      * addressed to wire pad [pad]. `durationMs` is the engine command's backstop — the one-shot's
      * self-termination net under a stalled poll thread; the engine emits explicit zero commands at
      * every policy stop (lease expiry, legacy staleness, session close), so cancel-on-zero is the
-     * real stop mechanism.
+     * real stop mechanism. A Razer Kishi held by [coils] plays the command there.
      */
     private fun renderRumble(pad: Int, low: Int, high: Int, durationMs: Long) {
         Log.i(TAG, "rumble pad=$pad low=$low high=$high backstopMs=$durationMs") // verification line — BEFORE any no-op return
@@ -294,6 +298,13 @@ class GamepadFeedback(
         sink?.takeIf { it.ownsPad(pad) }?.let {
             it.rumble(pad, low, high, durationMs)
             return
+        }
+        // A Kishi's coils are no Android vibrator: the bind below would find none.
+        coils?.let { kishi ->
+            if (router?.deviceForPad(pad)?.let(kishi::plays) == true) {
+                kishi.rumble(low, high, durationMs)
+                return
+            }
         }
         val bind = rumbleBindFor(pad) ?: return
         if (mirrored && bind.legacy === bodyVibrator) return // the mirror already drove the body
