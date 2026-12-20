@@ -33,7 +33,8 @@ protocol SenseDevice: AnyObject {
     /// first, with its arrival on `CLOCK_UPTIME_RAW`. False when macOS refuses; ask again later.
     /// `onReport` runs on another queue, and for one report under way even after `close`.
     func open(onReport: @escaping (UnsafeRawBufferPointer, Int64) -> Void) -> Bool
-    func send(_ report: [UInt8])
+    /// False when macOS did not take it.
+    func send(_ report: [UInt8]) -> Bool
     /// Reads one feature report, report id first. Blocks for the radio.
     func feature(_ id: UInt8) -> [UInt8]?
     func close()
@@ -63,6 +64,9 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     /// A refused open is tried again after each of these waits, since the app that has the
     /// controller may quit. After the last one it is tried whenever a controller comes or goes.
     static let openWaitsS = [0.5, 2, 5, 15, 30]
+    /// A refused output report goes again after each of these waits. The last one before a close
+    /// has only the first three: the stream's end waits for it.
+    static let resendWaitsS = [0.02, 0.05, 0.1, 0.5, 2]
     private static let calibrationReport: UInt8 = 0x05
 
     private final class Held {
@@ -72,6 +76,9 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         let timer: DispatchSourceTimer
         /// Holding this lock keeps a report under way out of the next device's state.
         let reports = OSAllocatedUnfairLock(initialState: Reports())
+        /// The newest output report while macOS refuses it, the waits it has left and when it goes
+        /// again. Touched on `queue` alone.
+        var refused: (report: [UInt8], waits: ArraySlice<Double>, due: Int64)?
 
         init(_ device: SenseDevice) {
             self.device = device
@@ -225,7 +232,8 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     }
 
     /// Takes a controller out of its hand, and gives it back to macOS once a read or write under
-    /// way on it returns. One still connected gets a last report of what its hand plays.
+    /// way on it returns. One still connected gets a last report of what its hand plays, or the
+    /// one it refused when that already says so.
     private func release(_ old: Held, connected: Bool) {
         let device = old.device, hand = device.hand
         let counts = old.reports.withLock { r -> Reports in
@@ -238,7 +246,10 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         let last = connected ? nextOutput(hand).report : nil
         _ = punktfunk_psvr2_controllers_detach(core, hand.rawValue)
         old.queue.async {
-            if let last { device.send(last) }
+            if connected, let last = last ?? old.refused?.report {
+                var waits = Self.resendWaitsS.prefix(3)
+                while !device.send(last), let wait = waits.popFirst() { Thread.sleep(forTimeInterval: wait) }
+            }
             device.close()
             senseLog.info(
                 "sense controller released hand=\(hand) reports=\(counts.taken) refused=\(counts.refused)")
@@ -271,21 +282,31 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     }
 
     /// Sends every output report that is due, and sets the timer for the next one. A report is
-    /// made right before it is sent, so none waits behind a stalled write and plays late.
+    /// made right before it is sent, so none waits behind a stalled write and plays late. Each
+    /// says everything its hand plays, so a refused one goes again unless a newer one is due.
     private func sendDue(_ held: Held) {
-        while true {
-            let next: (report: [UInt8]?, due: Int64) = held.reports.withLockUnchecked {
-                $0.live ? nextOutput(held.device.hand) : (nil, .max)
-            }
+        while let next = held.reports.withLockUnchecked({ $0.live ? nextOutput(held.device.hand) : nil }) {
             if let report = next.report {
-                held.device.send(report)
+                send(report, to: held, waits: Self.resendWaitsS[...])
                 continue
             }
+            if let refused = held.refused, refused.due <= Self.now() {
+                send(refused.report, to: held, waits: refused.waits)
+                continue
+            }
+            let due = min(next.due, held.refused?.due ?? .max)
             // `DispatchTime` counts `CLOCK_UPTIME_RAW` too.
             held.timer.schedule(
-                deadline: next.due == .max
-                    ? .distantFuture : DispatchTime(uptimeNanoseconds: UInt64(next.due)))
+                deadline: due == .max ? .distantFuture : DispatchTime(uptimeNanoseconds: UInt64(due)))
             return
+        }
+    }
+
+    private func send(_ report: [UInt8], to held: Held, waits: ArraySlice<Double>) {
+        if held.device.send(report) {
+            held.refused = nil
+        } else {
+            held.refused = (report, waits.dropFirst(), waits.first.map { Self.now() + Int64($0 * 1e9) } ?? .max)
         }
     }
 

@@ -255,6 +255,70 @@ final class SenseControllersTests: XCTestCase {
         XCTAssertEqual(left.sent.count, sent)
     }
 
+    /// A report that macOS refuses goes again as it is, and nothing follows it.
+    func testARefusedReportGoesAgain() throws {
+        let left = bus.connect(.left)
+        try wake(left)
+        play(.left, effect: Self.stiff)
+        try wait { left.sent.count == 2 }
+        left.refuse(1)
+        play(.left)
+        try wait { left.sent.count == 3 }
+        XCTAssertEqual(left.effects, [Self.free, Self.stiff, Self.free])
+        XCTAssertEqual(left.refused, [left.sent[2].bytes])
+    }
+
+    /// A refused report is dropped for a newer one, and never sent after it.
+    func testARefusedReportNeverFollowsANewerOne() throws {
+        let left = bus.connect(.left)
+        try wake(left)
+        left.refuse(1)
+        play(.left, effect: Self.stiff)
+        try wait { left.refused.count == 1 }
+        play(.left)
+        try wait { left.sent.count > 1 && left.effects.last == Self.free }
+        Thread.sleep(forTimeInterval: SenseControllers.resendWaitsS[0] + 0.1)
+        XCTAssertEqual(left.effects.last, Self.free)
+    }
+
+    /// The report that frees the trigger goes again at the close too.
+    func testARefusedLastReportGoesAgainBeforeTheDeviceCloses() throws {
+        let left = bus.connect(.left)
+        try wake(left)
+        play(.left, effect: Self.stiff)
+        try wait { left.sent.count == 2 }
+        left.refuse(1)
+        sense.close()
+        try wait { left.closes == 1 }
+        XCTAssertEqual(left.log.suffix(3), ["send", "send", "close"])
+        XCTAssertEqual(left.effects, [Self.free, Self.stiff, Self.free])
+    }
+
+    /// The tries end for a controller that refuses every report. The close tries once more: what
+    /// the controller refused last is all it has to be told.
+    func testTheTriesOfARefusedReportEnd() throws {
+        let left = bus.connect(.left), right = bus.connect(.right)
+        try wake(left)
+        try wake(right)
+        play(.left, effect: Self.stiff)
+        try wait { left.sent.count == 2 }
+        left.refuse(.max)
+        play(.left)
+        let tries = 1 + SenseControllers.resendWaitsS.count
+        try wait { left.refused.count == tries }
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(left.refused.count, tries)
+        left.refuse(0)
+        play(.right, effect: Self.stiff)
+        try wait { right.sent.count == 2 }
+        right.refuse(.max)
+        sense.close()
+        try wait { left.closes == 1 && right.closes == 1 }
+        XCTAssertEqual(left.effects, [Self.free, Self.stiff, Self.free])
+        XCTAssertEqual(right.log.suffix(5), ["send", "send", "send", "send", "close"])
+        XCTAssertEqual(right.refused.count, 4)
+    }
+
     /// A controller that left is closed without a last report: no write to it has a time limit.
     func testAControllerThatLeftGetsNoLastReport() throws {
         let stall = DispatchSemaphore(value: 0)
@@ -444,6 +508,9 @@ private final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
     private var onReport: ((UnsafeRawBufferPointer, Int64) -> Void)?
     private var sequence: UInt32 = 0
     private var reports: [Sent] = []
+    private var refusals: [[UInt8]] = []
+    /// How many of the next output reports it refuses.
+    private var refusing = 0
     private var calls: [String] = []
 
     init(_ hand: SenseHand, refuses: Int = 0, halves: [[UInt8]?] = [],
@@ -457,7 +524,10 @@ private final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
     var opens: Int { count("open") }
     var closes: Int { count("close") }
     var reads: Int { count("read") }
+    /// The output reports it took, and those it refused.
     var sent: [Sent] { lock.withLock { reports } }
+    var refused: [[UInt8]] { lock.withLock { refusals } }
+    func refuse(_ count: Int) { lock.withLock { refusing = count } }
     var amplitudes: [UInt8] { sent.map { $0.bytes[5] } }
     var effects: [[UInt8]] { sent.map { [UInt8]($0.bytes[7..<18]) } }
 
@@ -468,10 +538,16 @@ private final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
         return true
     }
 
-    func send(_ report: [UInt8]) {
+    func send(_ report: [UInt8]) -> Bool {
         lock.withLock {
             calls.append("send")
+            guard refusing == 0 else {
+                refusing -= 1
+                refusals.append(report)
+                return false
+            }
             reports.append(Sent(bytes: report, ns: Psvr2Device.now()))
+            return true
         }
     }
 
