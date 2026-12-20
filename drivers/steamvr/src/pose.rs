@@ -13,11 +13,11 @@
 //! SteamVR wants the raw pose its render model and its tip are measured from ([`raw_of`]).
 
 use crate::ffi::PfPose;
+pub use pf_vr_proto::pose::stale;
+#[cfg(test)]
+pub use pf_vr_proto::pose::STALE_NS;
 use pf_vr_proto::pose::{present, tracking, BodyPose, PoseSample};
 
-/// A pose older than this is tracking lost, not a head held still, and a controller whose last
-/// report is older holds nothing down.
-pub const STALE_NS: u64 = 500_000_000;
 /// The furthest ahead a pose may claim to be: the host's own bound on a client's prediction.
 pub const LEAD_NS: i64 = 100_000_000;
 
@@ -68,11 +68,6 @@ pub fn controller(grip: &BodyPose, left: bool, pose_ns: u64, now_ns: u64) -> PfP
         return grip;
     }
     raw_of(&grip, left)
-}
-
-/// Whether something stamped `at_ns` is too old to act on, or was never stamped.
-pub fn stale(at_ns: u64, now_ns: u64) -> bool {
-    at_ns == 0 || now_ns.saturating_sub(at_ns) > STALE_NS
 }
 
 /// A connected device's pose as the plane holds it: lost when it is stale, broken or untracked.

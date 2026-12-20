@@ -65,7 +65,8 @@ pub(super) struct DataPump {
     /// All-intra frames short past their parity and asking nothing: each goes up partial
     /// once its head block is whole.
     pub(super) partial_wait: Vec<u32>,
-    /// Frames of an epoch whose config has not arrived, oldest first ([`Self::hand_on`]).
+    /// Frames of an epoch whose config has not arrived, oldest first
+    /// ([`Self::wait_for_config`]).
     pub(super) held: std::collections::VecDeque<Frame>,
     /// When the oldest of them started waiting.
     pub(super) held_since: Option<Instant>,
@@ -369,7 +370,8 @@ impl DataPump {
         // no detector runs.
         if !self.shared.frames.consumer_seen() {
             lp.unconsumed_aus += if lp.unconsumed_aus == 0 {
-                self.shared.frames.preroll(frame) as u64
+                let ready = self.wait_for_config(frame);
+                ready.map_or(0, |f| self.shared.frames.preroll(f) as u64)
             } else {
                 u64::from(is_au)
             };
@@ -402,10 +404,18 @@ impl DataPump {
         self.hand_on(frame);
     }
 
-    /// Queue `frame` for the decoder. Under format epochs a frame whose epoch has no config
-    /// yet waits, and the frames after it with it, so a decoder is never fed a codec or depth
-    /// it was not built for. Everything before this point already counted the frame.
+    /// Queue `frame` for the decoder, after any wait for its epoch's config.
     fn hand_on(&mut self, frame: Frame) {
+        if let Some(frame) = self.wait_for_config(frame) {
+            self.shared.frames.push(frame);
+        }
+    }
+
+    /// `frame` back when it may go to the decoder. Under format epochs a frame whose epoch has no
+    /// config yet waits, and the frames after it with it, so a decoder is never fed a codec or
+    /// depth it was not built for. [`Self::release_held`] queues those. Everything before this
+    /// point already counted the frame.
+    fn wait_for_config(&mut self, frame: Frame) -> Option<Frame> {
         let ready = self.held.is_empty()
             && self
                 .shared
@@ -414,12 +424,12 @@ impl DataPump {
                 .unwrap_or_else(|e| e.into_inner())
                 .ready(frame.epoch);
         if ready {
-            self.shared.frames.push(frame);
-            return;
+            return Some(frame);
         }
         self.held_since.get_or_insert_with(Instant::now);
         self.held.push_back(frame);
         self.release_held(Instant::now());
+        None
     }
 
     /// Hand on each waiting frame whose epoch's config is in. Past [`HOLD_FOR`] or
@@ -758,6 +768,48 @@ mod tests {
         assert!(pump.timer_armed(false, &driver));
         shared.ask_rfi(4, 5);
         assert_eq!(wakes.load(Ordering::Relaxed), after_lost + 1, "an RFI ask");
+    }
+
+    /// The same before the first pop, when the pump only holds the opening GOP: a decoder that
+    /// attaches then gets no frame whose format it was not told.
+    #[test]
+    fn a_frame_waits_for_its_epochs_config_before_the_first_pop() {
+        use crate::packet::{FLAG_PIC, FLAG_SOF};
+        use crate::transport::Transport;
+        let origin = crate::quic::wall_clock_ns();
+        let (host_tp, session) = idle_client_session(origin);
+        let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
+        {
+            let mut a = shared.anchor.lock().unwrap();
+            (a.on, a.formats) = (true, true);
+            a.book(0, crate::quic::VideoFormat::default());
+        }
+        let (pump, _ctrl, _fb) = test_pump(session, shared.clone(), crate::quic::Codec::H265);
+        let pump_thread = std::thread::spawn(move || pump.run());
+        let (spare, _) = crate::transport::loopback_pair(0, 0);
+        let mut host = Session::new(
+            loopback_config(crate::config::Role::Host),
+            loopback_media(origin),
+            Box::new(spare),
+        )
+        .unwrap();
+        for epoch in [0, 1] {
+            host.set_epoch(epoch);
+            let (pts, flags) = (crate::quic::wall_clock_ns(), FLAG_PIC | FLAG_SOF);
+            for p in host.seal_frame(&[9u8; 512], pts, flags.into()).unwrap() {
+                host_tp.send(&p).unwrap();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        for epoch in [0, 1] {
+            let FramePop::Frame(f) = shared.frames.pop(Duration::from_secs(5)) else {
+                panic!("no frame of epoch {epoch}");
+            };
+            assert_eq!(f.epoch, epoch);
+            assert!(shared.anchor.lock().unwrap().ready(epoch), "epoch {epoch}");
+        }
+        shared.shutdown.store(true, Ordering::SeqCst);
+        pump_thread.join().unwrap();
     }
 
     /// Without format epochs nothing waits.
