@@ -617,7 +617,8 @@ impl Shell {
         if hints.is_empty() {
             return Vec::new();
         }
-        let (bar_w, _) = hint_bar_size(fonts, hints, self.glyphs, k);
+        let room = w - 2.0 * self.ui.edge(k);
+        let (bar_w, _) = hint_bar_size(fonts, hints, self.glyphs, room, k);
         let x = w / 2.0 - bar_w / 2.0;
         let rects = hint_bar(
             canvas,
@@ -627,6 +628,7 @@ impl Shell {
             self.glyphs,
             x,
             h - 34.0 * k,
+            room,
             k,
         )
         .rects;

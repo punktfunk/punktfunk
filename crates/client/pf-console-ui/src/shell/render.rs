@@ -1,7 +1,7 @@
 //! Per-frame screen compose and transition.
 
 use crate::anim::approach;
-use crate::glyphs::{hint_bar, GlyphStyle};
+use crate::glyphs::{hint_bar, hint_bar_size, GlyphStyle};
 use crate::icons::Icon;
 use crate::library::LibraryShared;
 use crate::model::HostRow;
@@ -444,6 +444,15 @@ impl Shell {
             bar_shown,
             root_targets: None,
         };
+        // A bar whose hints wrap rises over its band: the content ends above its top row.
+        if let Some(top) = self.stack.last() {
+            let band = if self.stack.len() == 1 {
+                Band::Strip
+            } else {
+                Band::Title
+            };
+            env.content.bottom -= env.bar_rise(top, band) as f32;
+        }
         self.hint_rects.clear();
         // Reduced motion keeps the crossfade (an instant swap loses the only spatial
         // cue) and drops slide/scale.
@@ -893,6 +902,38 @@ fn open_at(canvas: &Canvas, alpha: f64) -> bool {
 }
 
 impl LayerEnv<'_> {
+    /// How far `screen`'s hint bar in `band` rises over the bar's band, px: the height its
+    /// hints take past one row where they wrap.
+    fn bar_rise(&mut self, screen: &Screen, band: Band) -> f64 {
+        if !self.show_hints {
+            return 0.0;
+        }
+        let ctx = Ctx {
+            hosts: self.hosts,
+            library: self.library,
+            settings: self.settings,
+            store: self.store,
+            pads: self.pads,
+            streaming: self.streaming,
+            device: self.device,
+            t: self.t,
+            profiles: self.profiles,
+            split: self.split,
+            ui: self.ui,
+        };
+        let hints = shortcuts(
+            screen.view().hints(&ctx),
+            self.glyphs,
+            band == Band::Strip,
+            no_back_button(ctx.device),
+            self.split.is_some(),
+            screen.view().names_every_key(),
+        );
+        let (k, room) = (self.k, self.w - 2.0 * self.ui.edge(self.k));
+        let tall = hint_bar_size(self.fonts, &hints, self.glyphs, room, k).1;
+        tall - hint_bar_size(self.fonts, &hints, self.glyphs, f64::INFINITY, k).1
+    }
+
     /// One screen's content as a unit: fade, slide, scale about centre. The band and
     /// legend stay out of the layer; the returned [`Chrome`] draws them in place, so a
     /// tab switch or a push never moves the strip. A tab root records the focus targets
@@ -1073,7 +1114,9 @@ impl LayerEnv<'_> {
             if open_at(canvas, c.alpha * self.bar_shown) {
                 let (k, glyphs) = (self.k, self.glyphs);
                 let (x, bottom) = (self.ui.edge(k) - HINT_PAD * k, self.h - HINT_FOOT * k);
-                let bar = hint_bar(canvas, self.ui, self.fonts, &c.hints, glyphs, x, bottom, k);
+                let room = self.w - 2.0 * self.ui.edge(k);
+                let (ui, fonts, hints) = (self.ui, self.fonts, &c.hints);
+                let bar = hint_bar(canvas, ui, fonts, hints, glyphs, x, bottom, room, k);
                 rects = bar.rects;
                 canvas.restore();
             }
