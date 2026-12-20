@@ -803,6 +803,18 @@ impl NvSession {
         })
     }
 
+    /// Store the caps `probed` got from [`Self::query_caps`], which answers one GPU and codec the
+    /// same each time.
+    pub fn take_caps(&mut self, probed: &NvSession) {
+        self.yuv444_supported = probed.yuv444_supported;
+        self.chroma_444 &= probed.yuv444_supported;
+        self.rfi_supported = probed.rfi_supported;
+        self.custom_vbv = probed.custom_vbv;
+        self.subframe_cap = probed.subframe_cap;
+        self.encoder_engines = probed.encoder_engines;
+        self.ltr_frames = probed.ltr_frames;
+    }
+
     /// Split mode, slice count and sub-frame for the next open, from the probed caps.
     /// The slice count is the client's, unless `PUNKTFUNK_NVENC_SLICES` overrides it.
     /// A measured split verdict beats the static rule ([`open_split_mode`]), except on a
@@ -2220,6 +2232,31 @@ mod recovery_tests {
         // SAFETY: the session is open on the stub driver, which reads none of its arguments.
         unsafe { s.encode(input) }?;
         Ok(s.pending.back().expect("the frame is queued"))
+    }
+
+    /// A session that takes a probe's caps knows what the probe found, 4:4:4 included.
+    #[test]
+    fn a_session_takes_the_caps_another_one_probed() {
+        let mut probed = stub_session(Codec::H265, 2048);
+        (probed.custom_vbv, probed.subframe_cap) = (true, true);
+        probed.encoder_engines = 2;
+        for yuv444 in [false, true] {
+            probed.yuv444_supported = yuv444;
+            let mut s = NvSession::new(&API, Codec::H265, 128, 2048, 60, 1_000_000, 1);
+            s.chroma_444 = true;
+            s.take_caps(&probed);
+            let caps = |s: &NvSession| {
+                let flags = [
+                    s.yuv444_supported,
+                    s.rfi_supported,
+                    s.custom_vbv,
+                    s.subframe_cap,
+                ];
+                (flags, s.encoder_engines, s.ltr_frames)
+            };
+            assert_eq!(caps(&s), ([yuv444, true, true, true], 2, 2));
+            assert_eq!(s.chroma_444, yuv444);
+        }
     }
 
     /// The real session behind the table's events. The range plan and the client's

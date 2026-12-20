@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 /// Bumped on any wire change. Host and worker are different files, so a lockstep
 /// miss must fall back to the in-process encoder, never a dead session.
-pub(crate) const PROTO_VERSION: u32 = 4;
+pub(crate) const PROTO_VERSION: u32 = 5;
 
 /// Compile-time `CARGO_PKG_VERSION` of this crate. Handshake compares it too: a
 /// protocol can stay still while the encoder moves, and a stale worker binary
@@ -195,6 +195,14 @@ pub(crate) enum ToWorker {
     /// [`FromWorker::EncodeErr`] with the encoder's reason for declining.
     SetInputCrop {
         rect: [u32; 4],
+    },
+    /// `Encoder::hand_over`: the open encoder goes on at this depth, colour and rate. It has no
+    /// crop and no chunking then, and this side holds no dmabuf. [`FromWorker::Ack`], or
+    /// [`FromWorker::EncodeErr`] from an encoder that runs on as it was.
+    Recolour {
+        bit_depth: u8,
+        hdr: bool,
+        bitrate_bps: u64,
     },
     /// `Encoder::reset` inside the worker so the priority-elevated device survives.
     /// Why a message, not a respawn: [`super::pyrowave_remote::RemotePyroWave::reset`].
@@ -439,6 +447,23 @@ fn serve(sock: &OwnedFd, mut enc: super::pyrowave::PyroWaveEncoder, au_buf: &Fil
                 ok: enc.reconfigure_bitrate(bitrate_bps),
             },
             ToWorker::Reset => FromWorker::Ack { ok: enc.reset() },
+            ToWorker::Recolour {
+                bit_depth,
+                hdr,
+                bitrate_bps,
+            } => match enc.recolour(bit_depth, hdr, bitrate_bps) {
+                Ok(()) => {
+                    // The next frames come from another pool: these would keep the last one's
+                    // memory.
+                    fds.clear();
+                    fd_order.clear();
+                    FromWorker::Ack { ok: true }
+                }
+                Err(e) => FromWorker::EncodeErr {
+                    message: format!("{e:#}"),
+                    capture_rebuild: false,
+                },
+            },
             ToWorker::SetInputCrop { rect } => match enc.set_input_crop(rect) {
                 Ok(()) => FromWorker::Ack { ok: true },
                 Err(e) => FromWorker::EncodeErr {

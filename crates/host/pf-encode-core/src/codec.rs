@@ -203,6 +203,31 @@ impl Acked {
     }
 }
 
+/// What a session opens an encoder for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpenParams {
+    pub codec: Codec,
+    pub format: pf_frame::PixelFormat,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_bps: u64,
+    pub cuda: bool,
+    pub bit_depth: u8,
+    /// The session's colour: BT.2020 PQ, else BT.709 at either depth. Never read off the
+    /// format — gamescope hands 10-bit SDR over as P010 or packed RGB too.
+    pub hdr: bool,
+    pub chroma: ChromaFormat,
+    /// Backends whose fast path can't blend (Vulkan EFC) key off it.
+    pub cursor_blend: bool,
+    /// H.264/HEVC slices per frame the client takes. 1 = single-slice (some TVs wedge on
+    /// multi-slice AUs). Only NVENC slices; `PUNKTFUNK_NVENC_SLICES` overrides.
+    pub slices: u32,
+    /// The range the session advertised: every conversion this encoder runs writes it and the
+    /// bitstream signals it. `false` is studio.
+    pub full_range: bool,
+}
+
 /// Hardware encoder. One per session, on the encode thread.
 pub trait Encoder: Send {
     /// Submit one captured frame. Keep `frame` and its GPU payload alive until
@@ -345,6 +370,15 @@ pub trait Encoder: Send {
     /// Default `false`: treat the stall as fatal.
     fn reset(&mut self) -> bool {
         false
+    }
+    /// An encoder for `params` that takes over what this one keeps beside its session: the GPU
+    /// device, the worker process and their compiled shaders. `params` move the input format,
+    /// the depth, the colour and the rate. This encoder's session closes first, so two are never
+    /// open, and this encoder is then only dropped. The new one is as freshly opened: it has no
+    /// crop, no chunking and no AU wake, and its first AU is a keyframe. `None` (default): the
+    /// caller opens another encoder while this one runs on.
+    fn hand_over(&mut self, _params: &OpenParams) -> Option<Box<dyn Encoder>> {
+        None
     }
     /// Retarget rate control to `bps` (average == max, CBR) in place — same
     /// codec/resolution/fps, only bitrate and derived VBV move. `true` = the
