@@ -499,6 +499,7 @@ pub(super) mod tests {
                     owner_format: None,
                     mirrored: None,
                     follows: false,
+                    vr: false,
                     content_hdr: None,
                 },
             },
@@ -953,11 +954,17 @@ pub(super) mod tests {
                 st.live.frame = frame(WIDE);
             }
             let old_gen = st.live.cur_display_gen;
+            let now = Instant::now();
+            st.note_headroom_rate(false);
+            (0..64).for_each(|_| st.headroom.note_au(u32::MAX, 9_000, false, now));
+            assert!(st.headroom.tick(now).full_us.is_some(), "{site}: evidence");
 
             st.swap_pipeline((row.next)(), row.why);
 
             assert!(st.clock.inflight.is_empty(), "{site}: nothing in flight");
             assert_eq!(st.clock.watchdog.resets(), 0, "{site}: watchdog fed");
+            let full_us = st.headroom.tick(Instant::now()).full_us;
+            assert_eq!(full_us, None, "{site}: the old encoder's times");
             let p = &st.pipelining;
             assert_eq!(
                 (p.deescalating, p.pipelined_active, p.pipeline_asked),

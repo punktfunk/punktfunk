@@ -33,7 +33,7 @@ pub(super) enum RebuildAsk {
     SourceMode(Mode),
     /// A rate the encoder could not take in place, kbps.
     Bitrate(u32),
-    /// Whether the source shows HDR content now, where it says: only gamescope does.
+    /// Whether the source shows HDR content now, where it says: gamescope and a VR game do.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Content(bool),
 }
@@ -59,6 +59,8 @@ pub(super) struct RebuildFacts {
     pub(super) tenure: Tenure,
     /// Another session is on the display: its mode stays put.
     pub(super) hold: Hold,
+    /// A VR session: it has no display, and its driver's frames come in the new range already.
+    pub(super) vr: bool,
     /// The client's abilities the format rule reads now, and those its connect stated.
     pub(super) video_caps: u8,
     pub(super) connect_caps: u8,
@@ -347,6 +349,14 @@ pub(super) fn plan(ask: &RebuildAsk, f: &RebuildFacts) -> Option<RebuildPlan> {
             },
             ..at_live
         },
+        RebuildAsk::Content(hdr) if f.vr => RebuildPlan {
+            reason: SwapReason::Format,
+            build: Build::Encoder,
+            display: Some(DisplayChange::Content(hdr)),
+            trace: Some("format"),
+            epilogue: PIPELINE,
+            ..at_live
+        },
         // A shared capture has one format for every session on it.
         RebuildAsk::Content(_) if !f.tenure.follows_content(f.hold) => return None,
         // gamescope's capture node feeds one link, so the running capture stops before the
@@ -462,6 +472,7 @@ mod tests {
             windows: false,
             tenure: Tenure::of(None, false),
             hold: Hold::Alone,
+            vr: false,
             video_caps: HDR_CLIENT,
             connect_caps: HDR_CLIENT,
         }
@@ -870,6 +881,18 @@ mod tests {
                         ..SURVIVES
                     },
                     ..at_live(SwapReason::Format, Build::CaptureLoss)?
+                })
+            },
+        },
+        Row {
+            name: "a VR game's range: the encoder alone, on the frames that come in it",
+            ask: || RebuildAsk::Content(true),
+            facts: |f| f.vr = true,
+            want: || {
+                Some(RebuildPlan {
+                    display: Some(DisplayChange::Content(true)),
+                    trace: Some("format"),
+                    ..at_live(SwapReason::Format, Build::Encoder)?
                 })
             },
         },

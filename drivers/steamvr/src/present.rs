@@ -17,11 +17,11 @@ use crate::gpu::{Gpu, FORMATS};
 use crate::link::{Events, Shared};
 use crate::sync::State;
 use ash::vk;
-use pf_vr_proto::msg::{range, semaphore, FormatModifier, Pool};
+use pf_vr_proto::msg::{range, semaphore, FormatModifier, FrameReady, Pool};
 use pf_vr_proto::pose::Pose;
 use std::collections::HashMap;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -90,6 +90,7 @@ struct Texture {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    format: vk::Format,
     srgb_codes: bool,
     wait: Mutex<Wait>,
 }
@@ -213,12 +214,8 @@ fn hold(slot: &Slot, wait: impl FnOnce(Duration) -> bool) -> bool {
 /// One recorded copy, through the submit and completion threads.
 struct Job {
     slot: Arc<Slot>,
-    generation: u32,
-    index: u32,
-    frame: u64,
-    pose: Pose,
-    target_ns: u64,
-    range: u32,
+    /// What the host gets once the copy ends well; it names the copy's buffer.
+    ready: FrameReady,
     /// Each semaphore and the value that ends SteamVR's write, for the submit thread's wait.
     waits: Vec<(vk::Semaphore, u64)>,
     /// The same, held, to see a newer write when the copy ends.
@@ -340,6 +337,8 @@ pub struct Frames {
     counts: Arc<Counts>,
     missing_logged: AtomicBool,
     ahead_logged: AtomicBool,
+    /// The scene layer's format in the last frame: a change is logged.
+    scene_logged: AtomicI32,
     /// Recorded copies, to the submit thread, which hands each on to the completion thread.
     jobs: Mutex<Option<SyncSender<Job>>>,
     asks: Mutex<Option<Sender<Arc<Texture>>>>,
@@ -391,6 +390,7 @@ impl Frames {
             counts,
             missing_logged: AtomicBool::new(false),
             ahead_logged: AtomicBool::new(false),
+            scene_logged: AtomicI32::new(0),
             jobs: Mutex::new(Some(tx)),
             asks: Mutex::new(Some(ask)),
             threads: Mutex::new(threads),
@@ -447,6 +447,7 @@ impl Frames {
                     image,
                     memory,
                     view,
+                    format,
                     srgb_codes,
                     wait: Mutex::default(),
                 })
@@ -618,8 +619,14 @@ impl Frames {
             return;
         };
         let layers = self.layers(&frame.layers);
-        if layers.is_empty() {
+        let Some(scene) = layers.first().map(|eyes| eyes[0].0.format) else {
             return;
+        };
+        let scene_float = scene_float(&layers, |(t, _)| t.format);
+        if self.scene_logged.swap(scene.as_raw(), Ordering::Relaxed) != scene.as_raw() {
+            ffi::log(&format!(
+                "scene layer format {scene:?}, float: {scene_float}"
+            ));
         }
         let textures = unique(&layers);
         // Every texture is looked at, so each one not looked up yet is asked for this frame.
@@ -678,12 +685,16 @@ impl Frames {
         *lock(&self.held) = Some(slot.clone());
         let job = Job {
             slot,
-            generation,
-            index,
-            frame: self.frame.fetch_add(1, Ordering::Relaxed),
-            pose: frame.pose,
-            target_ns: frame.target_ns,
-            range: if pq { range::PQ } else { range::SDR },
+            ready: FrameReady {
+                frame: self.frame.fetch_add(1, Ordering::Relaxed),
+                target_ns: frame.target_ns,
+                generation,
+                index,
+                range: if pq { range::PQ } else { range::SDR },
+                scene_float: scene_float.into(),
+                reserved: 0,
+                pose: frame.pose,
+            },
             waits: waits.iter().map(|w| (w.0, w.1)).collect(),
             submitted: false,
             waited: waits.into_iter().map(|w| (w.2, w.1)).collect(),
@@ -696,7 +707,7 @@ impl Frames {
         };
         if let Err(job) = sent {
             lock(&self.held).take();
-            self.abandon(&job.slot, job.generation, job.index);
+            self.abandon(&job.slot, job.ready.generation, job.ready.index);
         }
     }
 
@@ -1197,7 +1208,7 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
         if done && !clean {
             counts.overwritten.fetch_add(1, Ordering::Relaxed);
         }
-        match end(job.submitted, done, clean, job.pose.is_finite()) {
+        match end(job.submitted, done, clean, job.ready.pose.is_finite()) {
             End::Ready => ready(gpu, shared, job),
             End::Back => give_back(gpu, shared, job),
             End::Stuck => {
@@ -1248,17 +1259,10 @@ fn report(shared: &Shared, counts: &Counts) {
 
 /// Hands a finished copy's buffer to the host and frees its slot.
 fn ready(gpu: &Gpu, shared: &Shared, job: Job) {
-    let sent = shared.link().as_mut().is_some_and(|link| {
-        let r = link.ready(
-            job.generation,
-            job.index,
-            job.frame,
-            job.pose,
-            job.target_ns,
-            job.range,
-        );
-        matches!(r, Ok(true))
-    });
+    let sent = shared
+        .link()
+        .as_mut()
+        .is_some_and(|link| matches!(link.ready(job.ready), Ok(true)));
     if !sent {
         shared.stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
     }
@@ -1268,7 +1272,7 @@ fn ready(gpu: &Gpu, shared: &Shared, job: Job) {
 /// Gives a copy's buffer back unshown and frees its slot; the copy is not on the GPU any more.
 fn give_back(gpu: &Gpu, shared: &Shared, job: Job) {
     if let Some(link) = shared.link().as_mut() {
-        link.untake(job.generation, job.index);
+        link.untake(job.ready.generation, job.ready.index);
     }
     shared.stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
     free(gpu, &job.slot);
@@ -1281,6 +1285,14 @@ fn free(gpu: &Gpu, slot: &Slot) {
     // pending; the caller owns the slot, so no other thread uses its pool until `busy` clears.
     let _ = unsafe { gpu.dev.reset_command_pool(slot.pool, Default::default()) };
     slot.busy.store(false, Ordering::Release);
+}
+
+/// Whether the game draws in float, the one format that holds light above SDR white. The scene,
+/// the game's own picture, is the first layer; the others are overlays and do not count.
+/// `A2B10G10R10` is linear but ends at 1.0.
+fn scene_float<T>(layers: &[[T; 2]], format: impl Fn(&T) -> vk::Format) -> bool {
+    let float = |t| format(t) == vk::Format::R16G16B16A16_SFLOAT;
+    layers.first().is_some_and(|eyes| eyes.iter().any(float))
 }
 
 /// Each texture once, in layer order.
@@ -1892,6 +1904,24 @@ mod tests {
         assert!(!ours((4, 3), 4, 3));
     }
 
+    /// Only a float texture of the game itself counts: not its 10-bit one, and no overlay's.
+    #[test]
+    fn only_the_games_own_float_picture_counts() {
+        let [float, codes, ten] = [
+            vk::Format::R16G16B16A16_SFLOAT,
+            vk::Format::R8G8B8A8_SRGB,
+            vk::Format::A2B10G10R10_UNORM_PACK32,
+        ];
+        let fact = |layers: &[[vk::Format; 2]]| scene_float(layers, |f| *f);
+        assert!(fact(&[[float; 2]]));
+        assert!(fact(&[[float; 2], [codes; 2]]));
+        assert!(!fact(&[[codes; 2], [float; 2]]));
+        assert!(!fact(&[[ten; 2]]));
+        assert!(!fact(&[]));
+        let table = TEXTURE_FORMATS.map(|(f, _)| fact(&[[f; 2]]));
+        assert_eq!(table, [false, false, false, false, true, false]);
+    }
+
     /// A copy is clean while no texture got a newer write; without a semaphore, while
     /// `PostPresent` did not give up on it.
     #[test]
@@ -2063,6 +2093,7 @@ mod tests {
                     image,
                     memory,
                     view,
+                    format,
                     srgb_codes,
                     wait: Mutex::new(Wait::Missing),
                 }),
@@ -2088,6 +2119,9 @@ mod tests {
             let FramePayload::Dmabuf(d) = &frame.payload else {
                 panic!("case {n}: not a dmabuf frame");
             };
+            let meta = cap.control().frame(frame.pts_ns).unwrap();
+            let float = format == vk::Format::R16G16B16A16_SFLOAT;
+            assert_eq!(meta.scene_float, float, "case {n}");
             // SAFETY: the device is live; the frame's hold keeps the buffer from the driver.
             let got = unsafe { read_back(&gpu, d, format_of(fourcc), frame.width, frame.height) };
             for (e, px) in got.into_iter().enumerate() {

@@ -1,5 +1,7 @@
 use pf_vr_proto::driver::{DriverLink, Event, LinkError};
-use pf_vr_proto::msg::{device, range, refuse, semaphore, FormatModifier, Haptic, Health};
+use pf_vr_proto::msg::{
+    device, range, refuse, semaphore, FormatModifier, FrameReady, Haptic, Health,
+};
 use pf_vr_proto::pose::{BodyPose, Pose};
 use pf_vr_proto::{monotonic_ns, XB24, XB30};
 use std::path::PathBuf;
@@ -24,6 +26,8 @@ pub struct Options {
     pub haptic_every: u64,
     /// Frames are numbered from one past this, so the frames of two runs tell apart.
     pub frame_base: u64,
+    /// Whether the game draws in float, for a caller to change during the run.
+    pub scene_float: Arc<AtomicBool>,
     /// Report another driver's headset active, as SteamVR with the owner's headset would.
     pub other_headset: bool,
     /// Keep running on the host's quit, as a SteamVR that does not quit would.
@@ -42,6 +46,7 @@ impl Options {
             present: Arc::default(),
             haptic_every: 0,
             frame_base: 0,
+            scene_float: Arc::default(),
             other_headset: false,
             ignore_quit: false,
         }
@@ -131,7 +136,7 @@ fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(
         }
         if link.lent().is_some() {
             frame += 1;
-            hand_over(link, report, frame)?;
+            hand_over(opts, link, report, frame)?;
             if opts.haptic_every != 0 && frame % opts.haptic_every == 0 {
                 link.haptic(Haptic {
                     device: device::RIGHT,
@@ -153,7 +158,12 @@ fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(
     Ok(())
 }
 
-fn hand_over(link: &mut DriverLink, report: &mut Report, frame: u64) -> Result<(), LinkError> {
+fn hand_over(
+    opts: &Options,
+    link: &mut DriverLink,
+    report: &mut Report,
+    frame: u64,
+) -> Result<(), LinkError> {
     let Some((generation, index)) = link.take() else {
         report.dropped += 1;
         return Ok(());
@@ -170,8 +180,17 @@ fn hand_over(link: &mut DriverLink, report: &mut Report, frame: u64) -> Result<(
     } else {
         range::SDR
     };
-    let target = monotonic_ns() + 22_000_000;
-    if link.ready(generation, index, frame, fake_pose(frame), target, range)? {
+    let ready = FrameReady {
+        frame,
+        target_ns: monotonic_ns() + 22_000_000,
+        generation,
+        index,
+        range,
+        scene_float: opts.scene_float.load(Ordering::Relaxed).into(),
+        reserved: 0,
+        pose: fake_pose(frame),
+    };
+    if link.ready(ready)? {
         report.ready.push((frame, generation, index));
     } else {
         report.dropped += 1;

@@ -244,6 +244,11 @@ pub struct FrameReady {
     pub index: u32,
     /// A [`range`] code.
     pub range: u32,
+    /// 1 when the game drew its picture in float, so it may hold light above SDR white; else 0.
+    /// It describes the game's own texture, whatever `range` the driver wrote the frame in.
+    pub scene_float: u32,
+    /// Zero.
+    pub reserved: u32,
     /// The head pose the game rendered for.
     pub pose: Pose,
 }
@@ -578,6 +583,7 @@ fn validate(msg: &Msg) -> Result<(), ProtoError> {
         Msg::FrameReady(m) => {
             check(m.generation != 0, "ready generation")?;
             check(m.range == range::SDR || m.range == range::PQ, "ready range")?;
+            check(m.scene_float <= 1 && m.reserved == 0, "ready scene")?;
             check(m.target_ns != 0, "ready target time")?;
             check(m.pose.is_finite(), "ready pose")
         }
@@ -655,6 +661,8 @@ pub(crate) mod tests {
                 generation: 9,
                 index: 1,
                 range: range::PQ,
+                scene_float: 1,
+                reserved: 0,
                 pose: Pose::IDENTITY,
             }),
             Msg::Haptic(Haptic {
@@ -708,7 +716,7 @@ pub(crate) mod tests {
     fn the_frozen_records_keep_their_bytes() {
         let mut out = [0u8; MAX_MSG];
         let n = Msg::Hello(Hello::ours()).encode(&mut out);
-        assert_eq!(&out[..n], b"\x01\0\0\0\0\0\0\0PFVR\x02\0\0\0");
+        assert_eq!(&out[..n], b"\x01\0\0\0\0\0\0\0PFVR\x03\0\0\0");
         let refuse = Msg::Refuse(Refuse {
             reason: refuse::BUSY,
             host_version: 7,
@@ -759,13 +767,15 @@ pub(crate) mod tests {
             decode(&out[..n], 0, Sender::Driver),
             Err(ProtoError::UnknownKind(99))
         );
-        let rows: [(Msg, &str); 9] = [
+        let rows: [(Msg, &str); 11] = [
             (Msg::Quit(Quit { reserved: 1 }), "quit reserved"),
             (
                 Msg::OtherHeadset(OtherHeadset { active: 2 }),
                 "other headset",
             ),
             (ready(&|r| r.range = 2), "ready range"),
+            (ready(&|r| r.scene_float = 2), "ready scene"),
+            (ready(&|r| r.reserved = 1), "ready scene"),
             (ready(&|r| r.pose.orientation[3] = f32::NAN), "ready pose"),
             (ready(&|r| r.generation = 0), "ready generation"),
             (ready(&|r| r.target_ns = 0), "ready target time"),

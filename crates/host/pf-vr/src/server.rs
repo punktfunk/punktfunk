@@ -117,12 +117,15 @@ pub(crate) struct Session {
     pub(crate) pool: Option<Arc<LentPool>>,
     /// The newest frame, until the loop takes it. A newer one drops it, which frees its buffer.
     pub(crate) mailbox: Option<CapturedFrame>,
+    /// The format of the frame the loop holds; `None` before the first.
+    pub(crate) holds: Option<PixelFormat>,
     /// Why the session can't deliver again.
     pub(crate) ended: Option<String>,
     pub(crate) active: bool,
     pub(crate) poked: bool,
     pub(crate) encoded: bool,
     pub(crate) log: VecDeque<VrFrameMeta>,
+    /// An encoder refused a buffer of the lent pool. Each pool's frames carry a flag of their own.
     pub(crate) rebuild: Arc<AtomicBool>,
     health: pf_zerocopy::ZeroCopyHealth,
     last_pts: u64,
@@ -144,6 +147,13 @@ impl Session {
     /// The fourcc the session's pool is in, or its first pool will be.
     pub(crate) fn fourcc(&self) -> u32 {
         self.fourcc
+    }
+
+    /// The newest frame, for the loop to hold.
+    pub(crate) fn take_frame(&mut self) -> Option<CapturedFrame> {
+        let frame = self.mailbox.take()?;
+        self.holds = Some(frame.format);
+        Some(frame)
     }
 }
 
@@ -281,6 +291,7 @@ impl VrServer {
             on: None,
             pool: None,
             mailbox: None,
+            holds: None,
             ended: None,
             active: true,
             poked: false,
@@ -659,13 +670,13 @@ fn start(st: &mut State) {
 
 /// Lend the session's driver a new pool in `fourcc`; it replaces the last. Before the session
 /// starts on a driver this records the fourcc its first pool takes. A pool that can't be
-/// allocated ends the session. A GBM allocation runs under the session lock, which stalls
-/// `try_latest` for as long as it takes.
+/// allocated leaves the last one lent; a first pool that can't be ends the session. A GBM
+/// allocation runs under the session lock, which stalls `try_latest` for as long as it takes.
 pub(crate) fn lend(st: &mut State, fourcc: u32) -> Result<()> {
     let Some(s) = st.session.as_mut() else {
         return Ok(());
     };
-    s.fourcc = fourcc;
+    let before = std::mem::replace(&mut s.fourcc, fourcc);
     let Some(driver) = st.driver.as_ref() else {
         return Ok(());
     };
@@ -703,13 +714,17 @@ pub(crate) fn lend(st: &mut State, fourcc: u32) -> Result<()> {
             let fds: Vec<BorrowedFd> = pool.fds.iter().map(|f| f.as_fd()).collect();
             driver.conn.send_fds(&Msg::Pool(pool.record), &fds);
             s.pool = Some(Arc::new(pool));
+            s.rebuild = Arc::default();
             Ok(())
         }
         Err(e) => {
             let e = e.context("lend a vr pool");
-            tracing::warn!(error = %format!("{e:#}"), "vr pool not lent");
-            s.ended = Some(format!("{e:#}"));
-            s.pool = None;
+            if s.pool.is_some() {
+                s.fourcc = before;
+            } else {
+                tracing::warn!(error = %format!("{e:#}"), "vr pool not lent");
+                s.ended = Some(format!("{e:#}"));
+            }
             Err(e)
         }
     }
@@ -789,6 +804,7 @@ fn on_ready(st: &mut State, conn: &Arc<Conn>, ready: &FrameReady) -> Result<(), 
         pose: ready.pose,
         target_ns: ready.target_ns,
         range: ready.range,
+        scene_float: ready.scene_float == 1,
         generation: ready.generation,
     });
     s.mailbox = Some(CapturedFrame {

@@ -2381,6 +2381,9 @@ fn display_half(
     format_facts.content_hdr = format_facts
         .follows_content()
         .then_some(welcome.color.is_hdr());
+    if vr.is_some() {
+        format_facts = format_facts.of_vr();
+    }
     // Mid-stream resize counterpart; latest accepted Reconfigure wins.
     let resize_ms: Arc<AtomicU32> = Arc::new(AtomicU32::new(0));
     move |common| SessionContext {

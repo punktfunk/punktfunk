@@ -39,6 +39,7 @@ pub(super) struct Tick {
 }
 
 /// After the encode phase: `Next` runs the tail of the tick, the others skip it.
+#[derive(Debug)]
 pub(super) enum Flow {
     Next,
     Continue,

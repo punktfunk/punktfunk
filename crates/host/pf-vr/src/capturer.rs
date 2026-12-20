@@ -6,7 +6,7 @@
 //! frame's render pose and target time stay out of [`CapturedFrame`]: the session looks them up
 //! by the frame's `pts_ns` through [`VrControl::frame`], which a repeat keeps.
 
-use crate::server::{self, Hub, State};
+use crate::server::{self, Hub, Session, State};
 use anyhow::{anyhow, bail, Result};
 use pf_capture::{Capturer, ColourFacts, Feed, FirstFrame, Paced, PoolUse};
 use pf_frame::{CapturedFrame, PixelFormat};
@@ -30,6 +30,8 @@ pub struct VrFrameMeta {
     pub target_ns: u64,
     /// A [`pf_vr_proto::msg::range`] code.
     pub range: u32,
+    /// The game drew its picture in float, so it may hold light above SDR white.
+    pub scene_float: bool,
     pub generation: u32,
 }
 
@@ -37,8 +39,6 @@ pub struct VrFrameMeta {
 pub struct VrCapturer {
     hub: Arc<Hub>,
     id: u32,
-    /// Whether the frame last handed to the loop is PQ; `None` before the first.
-    pq: Option<bool>,
 }
 
 /// The session's handle beside its capturer, which the stream loop owns.
@@ -57,7 +57,8 @@ impl VrControl {
     }
 
     /// Lend the driver a new pool in `fourcc`, a new generation: what an 8-bit to 10-bit switch
-    /// needs. Readies for the old pool are dropped from now on.
+    /// needs. Readies for the old pool are dropped from now on. On an error the old pool stays and
+    /// keeps delivering.
     pub fn replace_pool(&self, fourcc: u32) -> Result<()> {
         if fourcc != pf_vr_proto::XB24 && fourcc != pf_vr_proto::XB30 {
             bail!("vr pool fourcc {fourcc:#010x} is neither XB24 nor XB30");
@@ -71,11 +72,37 @@ impl VrControl {
         }
         server::lend(&mut st, fourcc)
     }
+
+    /// The loop holds another frame than the one it took last, in `format`:
+    /// [`Capturer::colour`] describes the one it holds.
+    pub fn holds(&self, format: PixelFormat) {
+        if let Some(s) = self.hub.lock().session_mut(self.id) {
+            s.holds = Some(format);
+        }
+    }
+
+    /// Whether the session's source can still deliver: [`Capturer::is_alive`].
+    pub fn is_alive(&self) -> bool {
+        dead(&mut self.hub.lock(), self.id).is_none()
+    }
+}
+
+/// Why the source of session `id` can't deliver, if it can't.
+fn dead(st: &mut State, id: u32) -> Option<String> {
+    let Some(s) = st.session_mut(id) else {
+        return Some("the vr session ended".into());
+    };
+    if let Some(why) = &s.ended {
+        return Some(why.clone());
+    }
+    s.rebuild
+        .load(Ordering::Relaxed)
+        .then(|| "an encoder refused the vr frames".into())
 }
 
 impl VrCapturer {
     pub(crate) fn new(hub: Arc<Hub>, id: u32) -> Self {
-        VrCapturer { hub, id, pq: None }
+        VrCapturer { hub, id }
     }
 
     pub fn control(&self) -> VrControl {
@@ -87,25 +114,6 @@ impl VrCapturer {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.hub.lock()
-    }
-
-    /// Note the colour of a frame on its way to the loop: [`Capturer::colour`] describes it.
-    fn handed(&mut self, frame: CapturedFrame) -> CapturedFrame {
-        self.pq = Some(frame.format == PixelFormat::X2Bgr10);
-        frame
-    }
-
-    /// Why this source can't deliver, if it can't.
-    fn dead(&self, st: &mut State) -> Option<String> {
-        let Some(s) = st.session_mut(self.id) else {
-            return Some("the vr session ended".into());
-        };
-        if let Some(why) = &s.ended {
-            return Some(why.clone());
-        }
-        s.rebuild
-            .load(Ordering::Relaxed)
-            .then(|| "an encoder refused the vr frames".into())
     }
 
     fn nudge(&self, encoded: bool) -> Arc<dyn Fn() + Send + Sync> {
@@ -132,12 +140,11 @@ impl Capturer for VrCapturer {
         let deadline = Instant::now() + budget;
         let mut st = self.lock();
         loop {
-            if let Some(why) = self.dead(&mut st) {
+            if let Some(why) = dead(&mut st, self.id) {
                 bail!("{why}");
             }
-            if let Some(f) = st.session_mut(self.id).and_then(|s| s.mailbox.take()) {
-                drop(st);
-                return Ok(self.handed(f));
+            if let Some(f) = st.session_mut(self.id).and_then(Session::take_frame) {
+                return Ok(f);
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 bail!(
@@ -156,25 +163,25 @@ impl Capturer for VrCapturer {
 
     fn try_latest(&mut self) -> Result<Option<CapturedFrame>> {
         let mut st = self.lock();
-        if let Some(why) = self.dead(&mut st) {
+        if let Some(why) = dead(&mut st, self.id) {
             bail!("{why}");
         }
-        let frame = st.session_mut(self.id).and_then(|s| s.mailbox.take());
-        drop(st);
-        Ok(frame.map(|f| self.handed(f)))
+        Ok(st.session_mut(self.id).and_then(Session::take_frame))
     }
 
     fn is_alive(&self) -> bool {
-        self.dead(&mut self.lock()).is_none()
+        dead(&mut self.lock(), self.id).is_none()
     }
 
     fn colour(&self) -> ColourFacts {
         // The pool only takes PQ in XB30 and SDR in XB24 (`on_ready`), so the format says which.
-        let pq = self.pq.unwrap_or_else(|| {
-            self.lock()
-                .session_mut(self.id)
-                .is_some_and(|s| s.fourcc() == pf_vr_proto::XB30)
-        });
+        let pq = self
+            .lock()
+            .session_mut(self.id)
+            .is_some_and(|s| match s.holds {
+                Some(format) => format == PixelFormat::X2Bgr10,
+                None => s.fourcc() == pf_vr_proto::XB30,
+            });
         ColourFacts {
             hdr_meta: pq.then(pf_frame::hdr::generic_hdr10),
             sdr_fp16: false,
@@ -196,7 +203,7 @@ impl Feed for VrCapturer {
     fn wait_paced(&mut self, not_before: Instant, deadline: Instant) -> Paced {
         let mut st = self.lock();
         loop {
-            let dead = self.dead(&mut st).is_some();
+            let dead = dead(&mut st, self.id).is_some();
             let Some(s) = st.session_mut(self.id) else {
                 return Paced::Due;
             };

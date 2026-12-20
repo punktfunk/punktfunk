@@ -130,8 +130,14 @@ impl StreamState {
     /// The ask arrives already resolved against the ceiling — the control task spends it there so
     /// the ack and the encoder never disagree. Clamping again here would make an ack the client
     /// already holds a promise the encoder was never given.
+    ///
+    /// The ask waits while a VR session holds a frame of the range its encoder left: a rebuild
+    /// would open on that frame.
     pub(super) fn on_bitrate_request(&mut self) {
         self.settle_applied_rate();
+        if self.vr.is_some() && self.live.frame.format != self.live.enc_src.0 {
+            return;
+        }
         let mut want_kbps = None;
         while let Ok(k) = self.ends.bitrate_rx.try_recv() {
             want_kbps = Some(k);
@@ -1311,6 +1317,28 @@ mod tests {
         f.st.on_bitrate_request();
         f.st.on_screens();
         assert_eq!(asked.lock().unwrap().len(), 1, "retargeted twice");
+    }
+
+    /// A rate ask that comes while a VR session holds a frame its encoder can't take is applied
+    /// once it holds one the encoder takes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_rate_ask_waits_for_a_frame_the_vr_encoder_takes() {
+        let dir = tempfile::tempdir().expect("a socket dir");
+        let mut f = super::super::swap::tests::fake();
+        f.st.vr = Some(super::super::vr::vr_session(dir.path()));
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        f.st.live.enc = Box::new(Retargets(asked.clone()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        f.st.ends.bitrate_rx = rx;
+        tx.send(f.st.live.bitrate_kbps / 2)
+            .expect("the loop's end is open");
+        f.st.live.frame.format = pf_frame::PixelFormat::X2Bgr10;
+        f.st.on_bitrate_request();
+        assert!(asked.lock().unwrap().is_empty(), "applied too early");
+        f.st.live.frame.format = f.st.live.enc_src.0;
+        f.st.on_bitrate_request();
+        assert_eq!(asked.lock().unwrap().len(), 1, "the ask was lost");
     }
 
     /// A climb whose full frames miss the frame interval is stepped back in place, and the

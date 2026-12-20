@@ -278,12 +278,18 @@ impl Raw {
     }
 
     fn ready(&self, generation: u32, index: u32, frame: u64, range: u32) {
+        self.ready_scene(generation, index, frame, range, 0);
+    }
+
+    fn ready_scene(&self, generation: u32, index: u32, frame: u64, range: u32, scene_float: u32) {
         self.send(&Msg::FrameReady(FrameReady {
             frame,
             target_ns: monotonic_ns(),
             generation,
             index,
             range,
+            scene_float,
+            reserved: 0,
             pose: fake_pose(frame),
         }));
     }
@@ -365,7 +371,7 @@ fn another_version_is_refused_with_its_reason() {
     }));
     match raw.recv().unwrap().0 {
         Msg::Refuse(r) => {
-            assert_eq!((r.reason, r.host_version), (refuse::VERSION, 2));
+            assert_eq!((r.reason, r.host_version), (refuse::VERSION, 3));
             assert!(r.to_string().contains("install matching versions"), "{r}");
         }
         other => panic!("{other:?}"),
@@ -590,17 +596,52 @@ fn a_pool_replaced_before_the_driver_connects_keeps_its_format() {
     assert_eq!(raw.pool_record().fourcc, XB30);
 }
 
+/// A driver that lists no XB30 keeps the XB24 pool it has, and its frames keep arriving.
 #[test]
-fn a_pool_that_cannot_be_lent_fails_its_replacement() {
+fn a_pool_that_cannot_be_lent_leaves_the_last_one() {
     let path = sock_path();
     let server = VrServer::bind(&path).unwrap();
     let mut cap = server.open(spec(2)).unwrap();
     let mut raw = Raw::welcomed_with(&path, &[FormatModifier::new(XB24, 0)]);
-    raw.session();
+    let g = raw.session();
     let err = cap.control().replace_pool(XB30).unwrap_err().to_string();
     assert!(err.contains("lend a vr pool"), "{err}");
+    assert!(cap.colour().hdr_meta.is_none(), "the pool is still 8-bit");
+    raw.ready(g, 0, 1, msg::range::SDR);
+    let frame = cap.next_frame(within(5000)).unwrap();
+    assert_eq!(frame.format, PixelFormat::Rgbx);
+    assert_eq!(cap.control().frame(frame.pts_ns).unwrap().generation, g);
+}
+
+#[test]
+fn a_first_pool_that_cannot_be_lent_ends_the_session() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut cap = server.open(spec(2)).unwrap();
+    let _raw = Raw::welcomed_with(&path, &[FormatModifier::new(XB30, 0)]);
+    let err = cap.next_frame(within(5000)).err().unwrap().to_string();
+    assert!(err.contains("lend a vr pool"), "{err}");
     assert!(!cap.is_alive());
-    assert!(cap.try_latest().is_err());
+}
+
+/// The host learns from each frame whether the game drew in float, also while the driver writes
+/// SDR. A value the protocol does not name ends the link.
+#[test]
+fn a_frame_says_whether_the_game_drew_in_float() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut cap = server.open(spec(3)).unwrap();
+    let control = cap.control();
+    let mut raw = Raw::welcomed(&path);
+    let g = raw.session();
+    for (n, float) in [(1, 0), (2, 1)] {
+        raw.ready_scene(g, n, n.into(), msg::range::SDR, float);
+        let frame = cap.next_frame(within(5000)).unwrap();
+        assert_eq!(control.frame(frame.pts_ns).unwrap().scene_float, float == 1);
+    }
+    raw.ready_scene(g, 0, 3, msg::range::SDR, 2);
+    while !matches!(raw.recv().unwrap().0, Msg::Refuse(r) if r.reason == refuse::PROTOCOL) {}
+    assert!(cap.next_frame(within(1000)).is_err());
 }
 
 /// The server's drop joins the thread that runs handshakes, so a connection mid-handshake is
