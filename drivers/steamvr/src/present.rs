@@ -497,10 +497,12 @@ impl Frames {
             keep
         });
         drop(map);
-        ffi::log(&format!(
-            "process {pid} released its {} swap textures",
-            gone.len()
-        ));
+        if !gone.is_empty() {
+            ffi::log(&format!(
+                "process {pid} released its {} swap textures",
+                gone.len()
+            ));
+        }
         drop(gone);
     }
 
