@@ -42,6 +42,16 @@ struct ConsoleHomeView: View {
     var sides: WindowSides?
 
     @State private var console: ConsoleModel?
+    @AppStorage(DefaultsKey.gamepadUIMode) private var mode = GamepadUIEnvironment.modeWhenConnected
+
+    /// Only the launch hold keeps this console up, so it closes as the hold lets go. A side other
+    /// than the window's main one keeps its console whatever the controllers do.
+    private var leavesWithHold: Bool {
+        if let sides, sides.main.model !== model { return false }
+        return !GamepadUIEnvironment.isActive(
+            gamepadConnected: GamepadManager.shared.uiPadConnected, enabledSetting: true,
+            mode: mode, holdsStream: false)
+    }
 
     var body: some View {
         content
@@ -64,8 +74,9 @@ struct ConsoleHomeView: View {
             }
             .onChange(of: model.errorMessage) { _, message in
                 // The app's "Connection failed" alert stays down while the console is up, so the
-                // console says it — on the card that asked for the connect.
-                guard let message, !message.isEmpty else { return }
+                // console says it — on the card that asked for the connect. A console about to
+                // close leaves it to the alert.
+                guard let message, !message.isEmpty, !leavesWithHold else { return }
                 console?.session(.failed, message: message)
                 model.errorMessage = nil
             }
@@ -114,7 +125,11 @@ struct ConsoleHomeView: View {
                     launchTitle: launchTitle, connectShelf: connectShelf, wakeOnly: wakeOnly,
                     cancelConnect: { self.model.disconnect() },
                     showStream: { self.model.revealStream() },
-                    holding: { self.model.consoleHold = $0 },
+                    holding: { held in
+                        self.model.consoleHold = held
+                        self.model.consoleNav =
+                            held ? { [weak console = self.console] in console?.nav($0) } : nil
+                    },
                     paired: onPaired, quit: onQuit))
         else {
             entry = opening // the app's own UI takes the shelf, and its stream, instead
@@ -124,9 +139,10 @@ struct ConsoleHomeView: View {
         built.attach()
         if let sides { built.join(sides, side: model.side) }
         console = built
-        // Set while the console was off screen: a session that just ended says why here, since
-        // `onChange` never sees a value that was already there at mount.
-        if let message = model.errorMessage, !message.isEmpty {
+        // `onChange` never sees a session that ended while the console was off screen. Told here,
+        // the console says why, and keeps reading what the host runs for a while.
+        let message = model.errorMessage ?? ""
+        if !message.isEmpty || NowPlayingStore.shared.settling {
             built.session(.ended, message: message)
             model.errorMessage = nil
         }

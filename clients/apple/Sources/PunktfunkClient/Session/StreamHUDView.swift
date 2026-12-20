@@ -241,7 +241,7 @@ struct StreamHUDView: View {
 
 /// The bottom-centre badges over the stream: the transient hints, the access chip and the muted
 /// microphone. One stack, so two badges never land on top of each other while they overlap.
-/// Nothing mounts while `captureEnabled` is off (the trust prompt, the console's launch hold).
+/// Nothing mounts while `captureEnabled` is off (the trust prompt, a launch hold).
 struct StreamBadgeStack: View {
     @ObservedObject var model: SessionModel
     let captureEnabled: Bool

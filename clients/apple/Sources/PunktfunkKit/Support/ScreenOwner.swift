@@ -1,6 +1,6 @@
 // Who draws the window: the app's own SwiftUI screens or the console. `ContentView` reads every
 // hand-off between the two from one `ScreenOwner`, which `resolve` derives from the session's
-// phase, the console's launch hold and a pending error. Pure, so `swift test` covers every
+// phase, the launch holds and a pending error. Pure, so `swift test` covers every
 // combination (`ScreenOwnerTests`).
 
 import Foundation
@@ -33,17 +33,18 @@ public struct ScreenOwner: Equatable {
     public var showsHome: Bool
     /// The console is on screen as home (a phone holds landscape under it).
     public var showsConsole: Bool
-    /// The stream takes input: no trust card over it and no console hold.
+    /// The stream takes input: no trust card and no launch hold over it, the app's or the console's.
     public var streamTakesInput: Bool
     /// The "Connection failed" alert may show.
     public var showsError: Bool
 
     /// `console`: the console is the home screen. `live`: a connection is up. `consoleHold`: the
-    /// console reports its launch hold. `error`: an error waits to be shown. The three fullscreen
-    /// facts are the Mac window's; every other platform passes false.
+    /// console reports its launch hold. `launchHold`: the app's own is up. `error`: an error waits
+    /// to be shown. The three fullscreen facts are the Mac window's; every other platform passes
+    /// false.
     public static func resolve(
-        console: Bool, phase: SessionPhase, live: Bool, consoleHold: Bool, error: Bool,
-        fullscreen: Bool, appDrivenFullscreen: Bool, fullscreenAlways: Bool
+        console: Bool, phase: SessionPhase, live: Bool, consoleHold: Bool, launchHold: Bool,
+        error: Bool, fullscreen: Bool, appDrivenFullscreen: Bool, fullscreenAlways: Bool
     ) -> ScreenOwner {
         let trustCard = if case .awaitingTrust = phase { true } else { false }
         // The trust card is the stream view's, so the hold gives way to it.
@@ -58,7 +59,7 @@ public struct ScreenOwner: Equatable {
             consoleOwnsScreen: owns,
             showsHome: showsHome,
             showsConsole: console && showsHome,
-            streamTakesInput: !trustCard && !holdsStream,
+            streamTakesInput: !trustCard && !holdsStream && !launchHold,
             showsError: error && !leaving && !owns)
     }
 }

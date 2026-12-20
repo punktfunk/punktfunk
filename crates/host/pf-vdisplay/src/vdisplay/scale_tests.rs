@@ -348,9 +348,9 @@ const MACOS_ROWS: &[Row] = &[
     row(MACOS, "nothing known", NOTHING, Some(1.0)),
     row(MACOS, "glass only", GLASS, Some(2.0)),
     row(MACOS, "operator's only", OPERATORS, Some(1.0)),
-    row(MACOS, "saved only", SAVED, Some(1.0)),
+    row(MACOS, "a saved zoom of 1.25", SAVED, Some(1.25)),
     row(MACOS, "shown not 1", SHOWN, Some(2.0)),
-    row(MACOS, "all at once", ALL, Some(2.0)),
+    row(MACOS, "all at once", ALL, Some(2.5)),
     row(
         MACOS,
         "a window on a 32-inch 4K takes its monitor's",

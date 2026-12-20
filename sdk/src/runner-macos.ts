@@ -42,6 +42,10 @@ import { forwardUi, type UiForward } from "./ui-forward.js";
  * The sandbox stays in the runner's process group, which the host ends with the runner. Every
  * process its profile left behind, in that group or out of it, ends before a start and before the
  * view goes ({@link reapSandbox}). A state dir that is a link fails the start.
+ *
+ * With a current compiled file (`options.compiled`), the child runs that program instead of the
+ * runner bundle. One that exits at start, unless this runner stopped it, is started as before at
+ * once, with no crash counted (`CompiledPlugins.launch` in compile.ts).
  */
 export const runSeatbelt = (
 	unit: Unit,
@@ -117,7 +121,8 @@ export const runSeatbelt = (
 			grants,
 			manifest.network ? grantedPorts(config, id) : [],
 		);
-		const args = ["-p", profile, process.execPath, ...unitArgv(unit), "--stop-on-eof"];
+		const aot = options.compiled?.launch(unit);
+		const args = ["-p", profile, process.execPath, ...unitArgv(unit, aot?.file), "--stop-on-eof"];
 		const child = spawn(SANDBOX_EXEC, args, {
 			env: seatbeltEnv(home, view, forward?.port),
 			cwd: stateDir,
@@ -132,9 +137,18 @@ export const runSeatbelt = (
 		});
 		child.on("exit", (code, signal) => {
 			release();
-			resume(exitOutcome("sandboxed plugin", code, signal, lastLines()));
+			const last = lastLines();
+			if (aot?.fallsBack(code, last)) {
+				log(`[runner] ${id}: its compiled form exited at start — running it as before`, "warn");
+				resume(runSeatbelt(unit, manifest, options, log));
+				return;
+			}
+			resume(exitOutcome("sandboxed plugin", code, signal, last));
 		});
 		// Interruption (shutdown, a grant change) waits for the plugin's finalizers, its view and
 		// host proxy still there.
-		return Effect.promise(() => stopUnitChild(child).then(release));
+		return Effect.promise(() => {
+			aot?.stop();
+			return stopUnitChild(child).then(release);
+		});
 	});

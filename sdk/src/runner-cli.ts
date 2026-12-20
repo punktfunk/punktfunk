@@ -153,12 +153,26 @@ switch (process.argv[2]) {
 	}
 }
 
+/**
+ * macOS has no parent-death signal: a sandboxed child whose runner died ends itself within a
+ * second, before the restarted runner starts it again.
+ */
+const endWithRunner = (): void => {
+	if (process.platform !== "darwin") return;
+	const parent = process.ppid;
+	setInterval(() => {
+		if (process.ppid !== parent) process.exit(1);
+	}, 1000).unref();
+};
+
 // ---- one plugin's compile, inside the compile sandbox (spawned by the supervisor) --------------
 //
-// Writes the program file `--out` names, and nothing else: the work folder is the only path the
-// sandbox can write. One stderr line says why a compile failed (compile.ts logs it).
+// Writes the program file `--out` names, and nothing else. The sandbox writes only its work folder,
+// and on Windows the compile container's own profile folder, which the host deletes before and
+// after each compile. One stderr line says why a compile failed (compile.ts logs it).
 const compileEntry = arg("--compile-unit");
 if (compileEntry) {
+	endWithRunner();
 	try {
 		await compileUnit(compileEntry, arg("--out") ?? "", process.argv[1] ?? "");
 		process.exit(0);
@@ -185,14 +199,7 @@ if (runUnit) {
 	// socket: it has no bind to put it at the fixed path.
 	const uiPort = Number(process.env.PUNKTFUNK_UI_PORT);
 	if (uiPort > 0) redirectUiServe(uiPort, process.env.PUNKTFUNK_UI_SOCKET);
-	// macOS has no parent-death signal: a plugin whose runner died ends itself within a second,
-	// before the restarted runner starts it again.
-	if (process.platform === "darwin") {
-		const parent = process.ppid;
-		setInterval(() => {
-			if (process.ppid !== parent) process.exit(1);
-		}, 1000).unref();
-	}
+	endWithRunner();
 	// Set only for a Windows container, whose page goes over the host's channel on its pipe.
 	const channel = process.env.PUNKTFUNK_UI_CHANNEL;
 	const pipe = process.env.PUNKTFUNK_MGMT_UNIX;

@@ -277,7 +277,8 @@ type CodePaths = Pick<SandboxPaths, "pluginsDir" | "bun" | "runner" | "homeLink"
 /**
  * The `bwrap` argv a plugin's compile runs in (compile.ts): the base every sandbox gets, the
  * code {@link bindCode} binds, and `work` as the only writable path and the working folder. No
- * network, token, host socket or plugin state: a plugin's code may run while it compiles.
+ * network, token, host socket or plugin state: the compiler reads untrusted code, so it gets
+ * nothing else.
  */
 export const compileArgv = (paths: CodePaths & { work: string }): string[] => {
 	const argv = [...BASE_ARGV, "--add-seccomp-fd", "3"];
@@ -1014,28 +1015,8 @@ export const seatbeltProfile = (
 	grants: readonly GrantedRoot[] = [],
 	ports: readonly number[] = [],
 ): string => {
-	const read: string[] = [];
+	const { read, meta, add } = seatbeltCode(paths);
 	const write: string[] = [];
-	const meta = new Set<string>();
-	const quotable = (s: string) => !/["\\\p{Cc}]/u.test(s);
-	// Every spelling of `p` (or each of `p`) as `kind` into `into`, and each parent's metadata,
-	// which bwrap's parents give. `false` when `p` was left out.
-	const add = (into: string[] | Set<string>, p: string | string[], kind = "subpath"): boolean => {
-		const all = typeof p === "string" ? spellings(p) : [...new Set(p)];
-		if (!all.every(quotable)) return false;
-		for (const s of all) {
-			const rule = `(${kind} "${s}")`;
-			if (Array.isArray(into)) into.push(rule);
-			else into.add(rule);
-			for (let up = path.dirname(s); up !== "/"; up = path.dirname(up)) meta.add(`(literal "${up}")`);
-		}
-		return true;
-	};
-	add(read, paths.pluginsDir);
-	add(read, paths.bun, "literal");
-	add(read, paths.runner, "literal");
-	// bun lists the directory of the module it starts from, which bwrap leaves holding the bundle.
-	add(read, path.dirname(paths.runner), "literal");
 	add(read, paths.view);
 	// The state dir by its own entry, so a link there leads nowhere it may write.
 	const state = path.basename(paths.stateDir);
@@ -1065,11 +1046,7 @@ export const seatbeltProfile = (
 	const socket: string[] = [];
 	add(socket, path.join(paths.view, VIEW.socket), "literal");
 	const rules = [SEATBELT_BASE.trimEnd()];
-	// An allow with no filter allows everything, so a list that came out empty adds no rule.
-	const allow = (ops: string, filters: Iterable<string>) => {
-		const list = [...filters];
-		if (list.length > 0) rules.push(`(allow ${ops} ${list.join(" ")})`);
-	};
+	const allow = (ops: string, filters: Iterable<string>) => rules.push(...allowRule(ops, filters));
 	allow("file-read* process-exec", read);
 	allow("file-read* file-write* process-exec", write);
 	// Its state dir stays, as a bwrap mount point does: the reaper finds its processes by it.
@@ -1100,6 +1077,65 @@ export const seatbeltProfile = (
 		allow("network-outbound", open.map((p) => `(remote tcp "localhost:${p}")`));
 	}
 	return `${rules.join("\n")}\n`;
+};
+
+const quotable = (s: string) => !/["\\\p{Cc}]/u.test(s);
+
+/** `(allow <ops> <filters>)`, or no rule for no filter: an allow with no filter allows everything. */
+const allowRule = (ops: string, filters: Iterable<string>): string[] => {
+	const list = [...filters];
+	return list.length > 0 ? [`(allow ${ops} ${list.join(" ")})`] : [];
+};
+
+/**
+ * The Seatbelt filters every macOS sandbox reads its code through: the plugins folder, Bun, the
+ * runner bundle and the folder holding it. `add` puts every spelling of a path (or each of a
+ * list) as `kind` into a list, and each parent's metadata into `meta`, which bwrap's parents
+ * give. It returns `false` when a path was left out because a quote, backslash or control
+ * character in it could end an SBPL string.
+ */
+const seatbeltCode = (paths: Pick<SeatbeltPaths, "pluginsDir" | "bun" | "runner">) => {
+	const read: string[] = [];
+	const meta = new Set<string>();
+	const add = (into: string[] | Set<string>, p: string | string[], kind = "subpath"): boolean => {
+		const all = typeof p === "string" ? spellings(p) : [...new Set(p)];
+		if (!all.every(quotable)) return false;
+		for (const s of all) {
+			const rule = `(${kind} "${s}")`;
+			if (Array.isArray(into)) into.push(rule);
+			else into.add(rule);
+			for (let up = path.dirname(s); up !== "/"; up = path.dirname(up)) meta.add(`(literal "${up}")`);
+		}
+		return true;
+	};
+	// The plugins folder holds `.compiled`: Bun maps a program from any file it may read.
+	add(read, paths.pluginsDir);
+	add(read, paths.bun, "literal");
+	add(read, paths.runner, "literal");
+	// bun lists the directory of the module it starts from, which bwrap leaves holding the bundle.
+	add(read, path.dirname(paths.runner), "literal");
+	return { read, meta, add };
+};
+
+/**
+ * The Seatbelt profile a plugin's compile runs in on macOS (compile.ts): {@link SEATBELT_BASE},
+ * the code {@link seatbeltCode} reads, and `work` as the only writable path. No socket, network,
+ * token, host socket, grant or plugin state: the compiler reads untrusted code, so it gets
+ * nothing else. No fork either, so nothing is left running once Bun exits.
+ */
+export const seatbeltCompileProfile = (
+	paths: Pick<SeatbeltPaths, "pluginsDir" | "bun" | "runner"> & { work: string },
+): string => {
+	const { read, meta, add } = seatbeltCode(paths);
+	const write: string[] = [];
+	if (!add(write, paths.work)) throw new Error(`quote ${paths.work} for a sandbox profile`);
+	return `${[
+		SEATBELT_BASE.trimEnd(),
+		...allowRule("file-read* process-exec", read),
+		...allowRule("file-read* file-write*", write),
+		...allowRule("file-read-metadata", meta),
+		"(deny process-fork)",
+	].join("\n")}\n`;
 };
 
 // NixOS has no FHS /bin/true and no ld-linux under /usr. A store `true` needs /nix

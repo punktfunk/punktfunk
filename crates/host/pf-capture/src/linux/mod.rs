@@ -162,8 +162,8 @@ impl StreamStatus {
     }
 }
 
-/// What this capture offered and what the producer fixated, read together by the
-/// first-frame verdict.
+/// What this capture offered, what the producer fixated and whether its node was there, read
+/// together by the first-frame verdict.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Negotiation {
     /// The thread advertised the EGL→CUDA dmabuf-only offer, before connect. A failed
@@ -171,6 +171,10 @@ struct Negotiation {
     gpu_offer: bool,
     /// The last Format the producer fixated; `None` until one parses.
     fixated: Option<Fixated>,
+    /// A frame in that Format arrived and the CPU lane could not read it.
+    unread: bool,
+    /// The stream's first error said it had no target node, so no offer was judged.
+    no_target: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +307,18 @@ impl StreamShared {
             });
     }
 
+    /// Report the stream's `Error` state. WirePlumber sends "defined target not found" or
+    /// "target not found" when it finds no node it may link the stream to, so no offer was
+    /// judged. A node that refuses the offer and then leaves brings that error second, so only
+    /// the first error counts. The flag is written before the status, for the reader that sees
+    /// `Errored`.
+    fn report_error(&self, error: &str) {
+        if self.reported() != StreamStatus::Errored && error.contains("target not found") {
+            self.negotiation_mut().no_target = true;
+        }
+        self.report(StreamStatus::Errored);
+    }
+
     fn mark_broken(&self) {
         self.broken.store(true, Ordering::Relaxed);
     }
@@ -311,12 +327,19 @@ impl StreamShared {
         *self.negotiation_mut()
     }
 
+    /// Names the offer, not the compositor, when no frame follows.
+    fn note_unread(&self) {
+        self.negotiation_mut().unread = true;
+    }
+
     fn offer_gpu(&self, offered: bool) {
         self.negotiation_mut().gpu_offer = offered;
     }
 
     fn fixate(&self, fixated: Fixated) {
-        self.negotiation_mut().fixated = Some(fixated);
+        let mut negotiation = self.negotiation_mut();
+        negotiation.fixated = Some(fixated);
+        negotiation.unread = false;
     }
 
     fn negotiation_mut(&self) -> std::sync::MutexGuard<'_, Negotiation> {

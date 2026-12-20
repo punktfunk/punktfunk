@@ -465,6 +465,8 @@ public final class Sc2Capture {
             // a full table (every player number taken), so a later report retries.
             let shouldClaim = isState && !src.claimPending
             if shouldClaim { src.claimPending = true }
+            // The A that launched the game may still be down: it must not close the console's hold.
+            if isState, ringOpenLocked { src.ring.adopt(state) }
             lock.unlock()
             if shouldClaim { claimSlot(source: source, for: src) }
             return

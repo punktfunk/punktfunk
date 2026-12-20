@@ -16,8 +16,12 @@ AA=packaging/linux/apparmor/punktfunk-scripting
 names=$(grep -rhoE 'path\.join\((configDir\(\)|configDir|config), "[^"]+"' sdk/src |
 	sed -E 's/.*"([^"]+)"/\1/' | sort -u)
 
+# Names only the Windows runner uses: no Linux unit binds them.
+WINDOWS_ONLY="plugin-compiled"
+
 rc=0
 for n in $names; do
+	case " $WINDOWS_ONLY " in *" $n "*) continue ;; esac
 	grep -q "punktfunk/$n" "$UNIT" || {
 		echo "$UNIT: the runner reads \$config/$n and this unit never binds it"
 		rc=1

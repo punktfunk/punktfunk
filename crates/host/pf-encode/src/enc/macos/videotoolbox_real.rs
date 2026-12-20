@@ -237,10 +237,11 @@ fn exp_real_encode() {
         let key = unsafe { kVTCompressionPropertyKey_ExpectedFrameRate };
         assert_eq!(set(&enc.session.vt, key, &number(fps)), 0);
     }
-    // `PF_VT_EXP_PIPE=1`: frames in flight, as the host runs with an AU wake set.
+    // `PF_VT_EXP_PIPE=1`: frames in flight, as the host runs in pipelined retrieve.
     let pipe = std::env::var_os("PF_VT_EXP_PIPE").is_some();
     if pipe {
         enc.set_au_wake(Some(Arc::new(|| {})));
+        assert!(enc.set_pipelined(true));
     }
     let pool: Vec<_> = (0..4)
         .map(|_| new_pixel_buffer(W, H, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange).unwrap())

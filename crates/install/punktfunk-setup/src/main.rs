@@ -1,8 +1,8 @@
 //! The CLI: flags, env twins, the TTY probe, and the mode dispatch.
 //!
-//! Exit codes: 0 done, 1 unsupported system or a step failed, 2 bad usage, as
-//! `scripts/install.sh` documents. That stub execs this binary with every argument and
-//! `PUNKTFUNK_INSTALL_*` variable untouched, so this parser owns the whole interface.
+//! Exit codes: 0 done, 1 unsupported system or a step failed, 2 bad usage.
+//! `scripts/install.sh` runs this binary with every argument and `PUNKTFUNK_INSTALL_*`
+//! variable untouched, so this parser owns the whole interface.
 //!
 //! No TTY behaves exactly like `--yes`. Probe by opening `/dev/tty`: in a container
 //! or under a service the node exists but open returns ENXIO, so `-r`/`-w` still
@@ -34,7 +34,7 @@ fn terminal_width() -> u16 {
     ConsoleTerm::open().map_or(80, |t| t.width())
 }
 
-const USAGE: &str = r#"punktfunk guided installer (preview)
+const USAGE: &str = r#"Punktfunk setup
 
 usage: punktfunk-setup [options]
   -y, --yes             no prompts: take every default (also the behaviour without a terminal)
@@ -73,7 +73,7 @@ PUNKTFUNK_INSTALL_LINGER, PUNKTFUNK_INSTALL_CONSOLE_CERT, PUNKTFUNK_INSTALL_OMAR
 PUNKTFUNK_INSTALL_OMARCHY_TOASTS, PUNKTFUNK_INSTALL_OMARCHY_IDLE, PUNKTFUNK_INSTALL_OMARCHY_THEME,
 PUNKTFUNK_INSTALL_MGMT_PORT, PUNKTFUNK_INSTALL_WEB_BIND (1/0 for the flags). The others have none."#;
 
-/// 2 is bad usage, as `scripts/install.sh` documents.
+/// The exit code for bad usage.
 const BAD_USAGE: u8 = 2;
 
 /// `--web-bind` / its env twin. A value [`parse_web_bind`] refuses fails the run, so a typo

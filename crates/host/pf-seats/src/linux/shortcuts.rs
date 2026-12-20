@@ -5,9 +5,9 @@
 //! the owner's home, and passes the limits of a granted root ([`libraries::shareable`]).
 //!
 //! The seat sees the folder at `/run/media/punktfunk/shortcuts/<key>` as an [`Overlay`]: each
-//! person's saves stay apart, and the owner's folder never changes. For a shortcut that runs in the
-//! Proton prefix that holds its folder, the seat sees that whole prefix there instead, without the
-//! owner's `users` folder and per-user registry, and the seat's `compatdata/<appid>` links to it.
+//! person's saves stay apart, and the owner's folder never changes. The Proton prefix the owner's
+//! Steam runs the shortcut in is an overlay too, without the owner's `users` folder and per-user
+//! registry, and the seat's `compatdata/<appid>` links to it. A folder in that prefix is part of it.
 //! A custom Proton tool a shortcut maps arrives as an overlay too, linked into the seat's
 //! `compatibilitytools.d`. A shortcut whose launch options still name the owner's home after the
 //! move stays off seats.
@@ -73,6 +73,29 @@ struct Picked {
     blocked: bool,
 }
 
+impl Picked {
+    /// Drop the shortcuts whose folder or prefix is in `unstaged`, with their prefix links, and
+    /// the tools there. Such a tile doesn't start, or starts in a prefix of the seat's that the
+    /// next link moves aside.
+    fn leave_out(&mut self, unstaged: &[Overlay]) {
+        let shown = |path: &Path| !unstaged.iter().any(|o| path.starts_with(&o.view));
+        let lost: BTreeSet<String> = (self.prefixes.iter())
+            .filter(|(_, view)| !shown(view))
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.entries.retain(|entry| {
+            shortcuts::folder(entry).is_none_or(|folder| shown(Path::new(&folder)))
+                && shortcuts::appid(entry).is_none_or(|id| !lost.contains(&id.to_string()))
+        });
+        let kept: BTreeSet<String> = (self.entries.iter())
+            .filter_map(shortcuts::appid)
+            .map(|id| id.to_string())
+            .collect();
+        self.prefixes.retain(|(id, _)| kept.contains(id));
+        self.tools.retain(|(_, view)| shown(view));
+    }
+}
+
 /// The owner's shortcuts made seat `id` gets, written into `seat`'s Steam, and the overlays its
 /// unit stages for them. `steam_root` is the owner's Steam, `libraries` what the seat sees of it,
 /// `door` the reader of the box's library copy. What the start looked at and left out, and why,
@@ -103,17 +126,16 @@ pub(super) fn share(
             ..Picked::default()
         },
     };
-    let overlays: Vec<Overlay> = (picked.overlays.iter())
-        .filter(|overlay| match prepare(state, id, seat, overlay) {
-            Ok(()) => true,
-            Err(error) => {
+    let (overlays, unstaged): (Vec<Overlay>, Vec<Overlay>) = (picked.overlays.iter().cloned())
+        .partition(|overlay| {
+            let staged = prepare(state, id, seat, overlay);
+            if let Err(error) = &staged {
                 let folder = overlay.root.display();
                 tracing::warn!(seat = %id, %folder, %error, "shared shortcut folder not staged");
-                false
             }
-        })
-        .cloned()
-        .collect();
+            staged.is_ok()
+        });
+    picked.leave_out(&unstaged);
     let ours = place(seat, &picked, &before);
     publish(state, id, seat, trust.as_ref(), &ours, door);
     let start = if picked.blocked {
@@ -222,7 +244,10 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
                     skip(&entry, id, Unshared::InHome, reason);
                     continue;
                 }
-                Ok(shown) if owns(shown.root(), owner.uid) => shown,
+                Ok(mut shown) if owns(shown.root(), owner.uid) => {
+                    shown.run_in = shown.run_in.filter(|prefix| owns(prefix, owner.uid));
+                    shown
+                }
                 Ok(shown) => {
                     let system = std::fs::symlink_metadata(shown.root())
                         .is_ok_and(|meta| !ordinary_uid(meta.uid()));
@@ -249,7 +274,8 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
         }
     }
     let prefixes: BTreeSet<&Path> = (found.iter())
-        .filter_map(|(.., shown)| shown.prefix.as_deref())
+        .flat_map(|(.., shown)| shown.prefix.iter().chain(&shown.run_in))
+        .map(PathBuf::as_path)
         .collect();
     let folders = outermost(
         (found.iter())
@@ -263,33 +289,44 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
         let Some(root) = view_root(shown, &prefixes, &folders) else {
             continue;
         };
-        let key = libraries::key(root);
-        let view = Path::new(VIEW).join("shortcuts").join(&key);
+        let overlay = |root: &Path| {
+            let key = libraries::key(root);
+            Overlay {
+                root: root.to_path_buf(),
+                view: Path::new(VIEW).join("shortcuts").join(&key),
+                key,
+                owner: owner.uid,
+                idmap: idmap.clone(),
+                prefix: prefixes.contains(root),
+            }
+        };
+        let shows = overlay(root);
         let inside = folder.strip_prefix(root).unwrap_or(Path::new(""));
-        let to = view.join(inside);
+        let to = shows.view.join(inside);
         let moved = (to.to_str()).and_then(|to| shortcuts::moved(entry, stored, to));
         let Some(moved) = moved.map(shortcuts::unpinned) else {
             let reason = "its program isn't in its folder";
             skip(entry, id, Unshared::ProgramOutsideFolder, reason);
             continue;
         };
+        if shows.prefix && program_in_profile(entry, stored, folder, root) {
+            let reason = "its program is in a Proton prefix's users folder, beside the saves";
+            skip(entry, id, Unshared::UserFolder, reason);
+            continue;
+        }
         if names_home(&moved, [owner.home.as_path(), home.as_path()]) {
             let reason = "its launch options name the owner's home";
             skip(entry, id, Unshared::LaunchOptionsHome, reason);
             continue;
         }
-        if shown.runs_there {
-            picked.prefixes.push((id.to_string(), view.clone()));
+        let runs_in = shown.run_in.as_deref().map(overlay);
+        if let Some(prefix) = &runs_in {
+            picked.prefixes.push((id.to_string(), prefix.view.clone()));
         }
-        if !picked.overlays.iter().any(|o| o.key == key) {
-            picked.overlays.push(Overlay {
-                root: root.to_path_buf(),
-                key,
-                view,
-                owner: owner.uid,
-                idmap: idmap.clone(),
-                prefix: prefixes.contains(root),
-            });
+        for overlay in [Some(shows), runs_in].into_iter().flatten() {
+            if !picked.overlays.iter().any(|o| o.key == overlay.key) {
+                picked.overlays.push(overlay);
+            }
         }
         if let Some(grid) = grid {
             let art = shortcuts::art_names(id).map(|name| (id, name, Rc::clone(grid)));
@@ -302,10 +339,14 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
     }
     picked.skipped = skipped;
     let ids = picked.entries.iter().filter_map(shortcuts::appid).collect();
+    let windows = (picked.entries.iter())
+        .filter(|entry| shortcuts::runs_windows(entry))
+        .filter_map(shortcuts::appid)
+        .collect();
     let config = (safe_open::dir_at(&steam, "config").ok().flatten())
         .and_then(|dir| read_owned(&dir, "config.vdf", owner.uid));
-    picked.compat =
-        shortcuts::compat_rows(&String::from_utf8_lossy(&config.unwrap_or_default()), &ids);
+    let config = String::from_utf8_lossy(config.as_deref().unwrap_or_default());
+    picked.compat = shortcuts::compat_rows(&config, &ids, &windows);
     tools(state, owner, root, &steam, libraries, &idmap, &mut picked);
     picked
 }
@@ -388,6 +429,14 @@ fn in_home_itself(folder: &Path, home: &Path) -> bool {
     folder.parent() == Some(home)
 }
 
+/// Whether the program of `entry`, which starts in `stored`, the canonical `folder`, lies in the
+/// `users` folder of `prefix`. A seat shown that prefix doesn't see the program then.
+fn program_in_profile(entry: &Fields, stored: &str, folder: &Path, prefix: &Path) -> bool {
+    let exe = shortcuts::text(entry, "Exe").unwrap_or_default();
+    let inside = exe.strip_prefix(stored).unwrap_or_default();
+    libraries::in_profile(&folder.join(inside.trim_start_matches('/')), prefix)
+}
+
 /// The folder whose overlay shows a seat `shown`: its prefix, the prefix in `prefixes` that holds
 /// its folder, else the one of `folders` that does. A whole prefix hides its `users`, so a game in
 /// there keeps an overlay of its own. A prefix in one of `folders` keeps its own too, since only
@@ -435,7 +484,7 @@ fn prepare(state: &Path, id: &SeatId, seat: &Passwd, overlay: &Overlay) -> std::
         std::os::unix::fs::chown(&upper, Some(seat.uid), Some(seat.gid))?;
     }
     if overlay.prefix {
-        libraries::make_mask(&dir, seat)?;
+        libraries::make_mask(&dir, seat, &overlay.root, overlay.owner)?;
     }
     layout::make_dir(&dir.join("work"), 0o700)
 }
@@ -805,11 +854,11 @@ mod tests {
         pick(&state, &seat, &owner, steam, libraries)
     }
 
-    /// A Proton game reaches a seat from the prefix it was installed into. Run in another prefix,
-    /// the seat gets its folder. Run in that prefix, by appid, through a prefix linked to it or by
-    /// launch options, the seat gets the whole prefix as one masked overlay that holds the other
-    /// folder too, and a `compatdata` link for each appid. No prefix of the owner's stays in the
-    /// launch options. A game in `users` has an overlay of its own, as the mask hides that folder.
+    /// A seat runs a Proton game in the prefix the owner's Steam runs it in: by appid, through a
+    /// prefix linked to it or by launch options. That prefix is one masked overlay with a
+    /// `compatdata` link for each appid, and it holds the games installed into it. A game in its
+    /// `users` has an overlay of its own, as the mask hides that folder, and so has a game outside
+    /// its prefix. No prefix of the owner's stays in the launch options.
     #[test]
     #[ignore = "needs root: reads each folder as the owner through setpriv"]
     fn a_proton_game_reaches_seats_from_its_prefix() {
@@ -834,6 +883,8 @@ mod tests {
         let gone = "STEAM_COMPAT_DATA_PATH=/mnt/compatdata/111 %command%";
         let users = compatdata.join("111/pfx/drive_c/users/steamuser");
         let mine = users.join("Games/G");
+        let apart = base.join("games/Apart");
+        std::fs::create_dir_all(compatdata.join("888/pfx")).unwrap();
         let picked = pick_from(
             &base,
             &steam,
@@ -846,21 +897,35 @@ mod tests {
                 (666, "Mine", mine.clone(), ""),
                 (777, "Elsewhere", game.clone(), gone),
                 (444, "Users", users.join("AppData/Local/G"), ""),
+                (888, "Apart", apart.clone(), ""),
             ],
         );
         let shared: Vec<_> = (picked.entries.iter())
             .filter_map(|entry| shortcuts::text(entry, "AppName"))
             .collect();
-        let all = ["Moved", "Own", "Pinned", "Linked", "Mine", "Elsewhere"];
+        let all = [
+            "Moved",
+            "Own",
+            "Pinned",
+            "Linked",
+            "Mine",
+            "Elsewhere",
+            "Apart",
+        ];
         assert_eq!(shared, all);
         for entry in &picked.entries {
             let options = shortcuts::text(entry, "LaunchOptions").unwrap_or_default();
             assert!(["", "%command%"].contains(&options.as_str()), "{options}");
         }
-        let [overlay, own] = picked.overlays.as_slice() else {
-            panic!("two overlays: {:?}", picked.overlays);
+        let [overlay, own, game, prefix] = picked.overlays.as_slice() else {
+            panic!("four overlays: {:?}", picked.overlays);
         };
         assert_eq!((&own.root, own.prefix), (&mine, false));
+        assert_eq!((&game.root, game.prefix), (&apart, false));
+        assert_eq!(
+            (&prefix.root, prefix.prefix),
+            (&compatdata.join("888"), true)
+        );
         assert_eq!(overlay.root, compatdata.join("111"));
         assert!(overlay.prefix);
         let view = &overlay.view;
@@ -870,6 +935,7 @@ mod tests {
             ("111".to_owned(), view.clone()),
             ("333".to_owned(), view.clone()),
             ("555".to_owned(), view.clone()),
+            ("888".to_owned(), prefix.view.clone()),
         ];
         assert_eq!(picked.prefixes, links);
         let skipped: Vec<_> = (picked.skipped.iter())
@@ -911,6 +977,155 @@ mod tests {
         let tools = [("GE-Proton".into(), Path::new(VIEW).join("tools/00bb"))];
         link_views(&at, &seat, &[TOOLS], "tools", None, &tools).unwrap();
         assert!(steam.join(format!("{TOOLS}/GE-Proton")).is_dir());
+    }
+
+    /// A program in the `users` folder of a prefix shown whole would be a tile that can't start.
+    #[test]
+    fn a_program_in_a_shown_prefix_s_users_folder_is_found() {
+        let s = |v: &str| shortcuts::Value::Str(v.as_bytes().to_vec());
+        let prefix = Path::new("/c/111");
+        for (exe, hidden) in [
+            ("pfx/drive_c/users/steamuser/Desktop/G/g.exe", true),
+            ("pfx/drive_c/Games/G/g.exe", false),
+        ] {
+            let entry: Fields = vec![(b"Exe".to_vec(), s(&format!("\"/c/111/{exe}\"")))];
+            assert_eq!(program_in_profile(&entry, "/c/111", prefix, prefix), hidden);
+        }
+    }
+
+    /// The mask gives a seat Wine's settings from the owner's registry and no other key, in place
+    /// of whatever an earlier version left at the name. A registry that isn't the owner's is not
+    /// read.
+    #[test]
+    fn a_prefix_s_mask_gives_a_seat_a_registry_of_its_own() {
+        let temp = tempfile::tempdir().unwrap();
+        let (prefix, pfx) = (temp.path().join("111"), temp.path().join("mask/pfx"));
+        std::fs::create_dir_all(prefix.join("pfx")).unwrap();
+        std::fs::create_dir_all(&pfx).unwrap();
+        let owner = "WINE REGISTRY Version 2\n\n[Software\\\\Launcher] 1\n\"token\"=\"secret\"\n\n\
+                     [Software\\\\Wine\\\\DllOverrides] 1\n\"quartz\"=\"native\"\n";
+        std::fs::write(prefix.join("pfx/user.reg"), owner).unwrap();
+        for old in ["user.reg", "creation_sync_guard"] {
+            let mode = rustix::fs::Mode::RUSR;
+            let fifo = rustix::fs::FileType::Fifo;
+            rustix::fs::mknodat(rustix::fs::CWD, pfx.join(old), fifo, mode, 0).unwrap();
+        }
+        let me = rustix::process::getuid().as_raw();
+        let seat = Passwd {
+            name: "s".into(),
+            uid: me,
+            gid: rustix::process::getgid().as_raw(),
+            gecos: String::new(),
+            home: temp.path().into(),
+        };
+        for _ in 0..2 {
+            libraries::mask_files(&pfx, &seat, &prefix, me).unwrap();
+            let registry = std::fs::read_to_string(pfx.join("user.reg")).unwrap();
+            assert!(registry.contains("\"quartz\"=\"native\"") && !registry.contains("secret"));
+            let guard = std::fs::metadata(pfx.join("creation_sync_guard")).unwrap();
+            assert!(guard.is_file() && guard.len() == 0);
+        }
+        libraries::mask_files(&pfx, &seat, &prefix, me + 1).unwrap();
+        let other = std::fs::read_to_string(pfx.join("user.reg")).unwrap();
+        assert!(other.starts_with("WINE REGISTRY Version 2") && !other.contains("quartz"));
+    }
+
+    /// A seat's layer keeps its registry once a Proton start finished there. Before that, what
+    /// a failed start left is taken away, so the seat starts from the mask's registry.
+    #[test]
+    fn a_start_that_never_finished_leaves_no_registry() {
+        let temp = tempfile::tempdir().unwrap();
+        let upper = temp.path();
+        let left = [upper.join("pfx/user.reg"), upper.join("tracked_files")];
+        libraries::forget_unfinished_start(upper).unwrap();
+        std::fs::create_dir(upper.join("pfx")).unwrap();
+        for finished in [false, true] {
+            for file in &left {
+                std::fs::write(file, "x").unwrap();
+            }
+            if finished {
+                std::fs::write(upper.join("version"), "10.1000-105\n").unwrap();
+            }
+            libraries::forget_unfinished_start(upper).unwrap();
+            assert!(left.iter().all(|file| file.exists() == finished));
+        }
+    }
+
+    /// An earlier version's mask, with a whiteout at `user.reg`, becomes the mask of today, and
+    /// what the failed start under it left in the seat's layer goes. A later start keeps the
+    /// seat's registry.
+    #[test]
+    #[ignore = "needs root: hands files to another account"]
+    fn an_earlier_mask_is_replaced_once() {
+        use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+        // A container's own root is an overlay, which refuses the markers of another.
+        let temp = tempfile::tempdir_in("/dev/shm").unwrap();
+        let (prefix, dir) = (temp.path().join("111"), temp.path().join("overlay"));
+        let (pfx, upper) = (dir.join("mask/pfx"), dir.join("upper"));
+        for folder in [&prefix.join("pfx"), &pfx, &upper.join("pfx")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let owner = "WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\DllOverrides] 1\n\"quartz\"=\"native\"\n";
+        std::fs::write(prefix.join("pfx/user.reg"), owner).unwrap();
+        for old in ["user.reg", "creation_sync_guard"] {
+            let whiteout = rustix::fs::FileType::CharacterDevice;
+            let none = rustix::fs::Mode::empty();
+            rustix::fs::mknodat(rustix::fs::CWD, pfx.join(old), whiteout, none, 0).unwrap();
+        }
+        let left = [upper.join("pfx/user.reg"), upper.join("tracked_files")];
+        let seat = Passwd {
+            name: "s".into(),
+            uid: 4242,
+            gid: 4242,
+            gecos: String::new(),
+            home: temp.path().into(),
+        };
+        for kept in [false, true] {
+            for file in &left {
+                std::fs::write(file, "x").unwrap();
+            }
+            libraries::make_mask(&dir, &seat, &prefix, 0).unwrap();
+            assert!(left.iter().all(|file| file.exists() == kept));
+            let registry = std::fs::read_to_string(pfx.join("user.reg")).unwrap();
+            assert!(registry.contains("\"quartz\"=\"native\""));
+            for name in ["user.reg", "creation_sync_guard", "drive_c/users"] {
+                let meta = std::fs::symlink_metadata(pfx.join(name)).unwrap();
+                assert!(!meta.file_type().is_char_device() && meta.uid() == 4242);
+            }
+            let stamp = std::fs::symlink_metadata(pfx.join(".update-timestamp")).unwrap();
+            assert!(stamp.file_type().is_char_device());
+        }
+    }
+
+    /// A game whose folder or prefix didn't stage brings no tile or link, and its tool none
+    /// either; the others stay.
+    #[test]
+    fn a_game_without_its_folder_or_prefix_brings_nothing() {
+        let view = |key: &str| Path::new(VIEW).join("shortcuts").join(key);
+        let at = |id: u32, key: &str| -> Fields {
+            let dir = shortcuts::Value::Str(view(key).display().to_string().into_bytes());
+            let mut fields = entry(id);
+            fields.push((b"StartDir".to_vec(), dir));
+            fields
+        };
+        let link = |name: &str, key: &str| (name.to_owned(), view(key));
+        let mut picked = Picked {
+            entries: vec![at(1, "00aa"), at(2, "00bb"), at(3, "00bb"), at(4, "00bb")],
+            prefixes: vec![link("1", "00dd"), link("2", "00aa"), link("3", "00bb")],
+            tools: vec![link("Lost", "00aa"), link("Kept", "00cc")],
+            ..Picked::default()
+        };
+        picked.leave_out(&[Overlay {
+            root: "/g".into(),
+            key: "00aa".into(),
+            view: view("00aa"),
+            owner: 1000,
+            idmap: String::new(),
+            prefix: true,
+        }]);
+        assert_eq!(picked.entries, [at(3, "00bb"), at(4, "00bb")]);
+        assert_eq!(picked.prefixes, [link("3", "00bb")]);
+        assert_eq!(picked.tools, [link("Kept", "00cc")]);
     }
 
     #[test]

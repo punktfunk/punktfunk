@@ -240,6 +240,29 @@ fn the_retrieve_mode_sets_room_and_wait() {
     assert_eq!(retrieve_bounds(false, false, 1, 120), (1, budget));
 }
 
+/// A keyframe starts the HEVC reference repair. A unit it cannot parse goes out as it came,
+/// and only the next keyframe starts the repair again.
+#[test]
+fn a_unit_the_hevc_repair_cannot_parse_goes_out_as_it_came() {
+    // An access unit delimiter, and a P slice that names a PPS nobody sent.
+    let delimiter = [0, 0, 0, 1, 35 << 1, 1, 0x50];
+    let orphan = [0, 0, 0, 1, 1 << 1, 1, 0xd0, 0x80];
+    let mut refs = None;
+    let mut au = delimiter.to_vec();
+    repair_hevc_refs(&mut refs, &mut au, true);
+    assert!(refs.is_some());
+    assert_eq!(au, delimiter);
+    au = orphan.to_vec();
+    repair_hevc_refs(&mut refs, &mut au, false);
+    assert!(refs.is_none());
+    assert_eq!(au, orphan);
+    au = delimiter.to_vec();
+    repair_hevc_refs(&mut refs, &mut au, false);
+    assert!(refs.is_none());
+    repair_hevc_refs(&mut refs, &mut au, true);
+    assert!(refs.is_some());
+}
+
 const CODECS: [Codec; 2] = [Codec::H264, Codec::H265];
 
 #[test]
@@ -248,6 +271,7 @@ fn the_loop_can_hold_a_live_videotoolbox_queue_to_one_frame() {
     let p = uhd_hdr();
     let mut enc = VtEncoder::open(&p).unwrap();
     enc.set_au_wake(Some(Arc::new(|| {})));
+    assert!(!enc.pipelined);
     let frame = |n| {
         pixel_frame(
             p.width,
@@ -261,6 +285,11 @@ fn the_loop_can_hold_a_live_videotoolbox_queue_to_one_frame() {
     let second = frame(2);
     assert!(enc.can_submit());
     enc.submit(&first).unwrap();
+    assert!(
+        !enc.can_submit(),
+        "a wake alone must leave one frame in flight"
+    );
+    assert!(enc.set_pipelined(true));
     assert!(enc.can_submit());
     enc.submit(&second).unwrap();
     assert!(!enc.can_submit());
@@ -606,6 +635,49 @@ fn four_four_four_follows_what_videotoolbox_opens() {
     assert_eq!(reads(Codec::H265, &aus)[0].chroma_idc, 3);
 }
 
+/// Hardware HEVC preserves the actual 10-bit 4:4:4 input, including PQ signalling.
+#[test]
+#[ignore = "needs the media engine"]
+fn hdr_444_encodes_10bit_pq() {
+    for (width, height, fps) in [(1280, 720, 60), (3840, 2160, 120)] {
+        let p = OpenParams {
+            bit_depth: 10,
+            hdr: true,
+            chroma: ChromaFormat::Yuv444,
+            format: PixelFormat::P410,
+            fps,
+            ..params(Codec::H265, width, height, 40_000_000)
+        };
+        let mut enc = VtEncoder::open(&p).unwrap();
+        let (w, h) = (width as usize, height as usize);
+        let buffer = new_pixel_buffer(w, h, u32::from_be_bytes(*b"x444")).unwrap();
+        let y = [512u16 << 6].map(u16::to_le_bytes).concat().repeat(w * h);
+        let uv = [512u16 << 6, 600u16 << 6]
+            .map(u16::to_le_bytes)
+            .concat()
+            .repeat(w * h);
+        copy_into(&buffer, &[(&y, w * 2, h), (&uv, w * 4, h)]).unwrap();
+        let frames = (0..5).map(|n| {
+            let mut f = frame(
+                width,
+                height,
+                n,
+                PixelFormat::P410,
+                FramePayload::PixelBuffer(PixelBufferFrame(buffer.clone())),
+            );
+            f.pts_ns = u64::from(n) * 1_000_000_000 / u64::from(fps);
+            f
+        });
+        let aus = run(&mut enc, frames, |_, _| {});
+        let r = reads(Codec::H265, &aus);
+        println!("{width}x{height}@{fps} actual HDR 4:4:4: {:?}", r[0]);
+        assert_eq!(
+            (r[0].depth, r[0].primaries, r[0].transfer, r[0].chroma_idc),
+            (10, 9, 16, 3)
+        );
+    }
+}
+
 /// Encode time per frame, submit to AU, one frame in flight at 60 Hz, pixel buffers prepared
 /// ahead.
 #[test]
@@ -691,8 +763,8 @@ fn h264_at_1440p_200_fps_shows_each_picture_in_its_own_au() {
     assert_eq!(unstated, 0, "AUs whose SPS states no zero reorder bound");
 }
 
-/// With a wake, `poll` does not wait for a lone frame and its output rings the wake, through a
-/// reset too. Wound back, `poll` waits for the frame again.
+/// With pipelined retrieve, a lone frame rings the wake without waiting, through a reset too.
+/// Replacing the wake preserves the retrieve mode; clearing it returns to sync retrieve.
 #[test]
 #[ignore = "needs the media engine"]
 fn each_output_rings_the_wake_across_a_reset() {
@@ -705,6 +777,7 @@ fn each_output_rings_the_wake_across_a_reset() {
     enc.set_au_wake(Some(Arc::new(move || {
         r.fetch_add(1, Ordering::SeqCst);
     })));
+    assert!(enc.set_pipelined(true));
     for round in 1..=2 {
         let f = pixel_frame(w, h, round, format);
         enc.submit(&f).unwrap();
@@ -726,8 +799,23 @@ fn each_output_rings_the_wake_across_a_reset() {
         assert!(enc.reset());
     }
     assert!(!enc.set_pipelined(false));
+    enc.set_au_wake(Some(Arc::new(|| {})));
+    assert!(
+        !enc.pipelined,
+        "replacing the wake enabled pipelined retrieve"
+    );
     enc.submit(&pixel_frame(w, h, 3, format)).unwrap();
     assert!(enc.poll().unwrap().is_some(), "wound back, poll waits");
+    assert!(enc.set_pipelined(true));
+    enc.set_au_wake(Some(Arc::new(|| {})));
+    assert!(
+        enc.pipelined,
+        "replacing the wake disabled pipelined retrieve"
+    );
+    enc.hold_to_one(true);
+    enc.set_au_wake(None);
+    assert!(!enc.pipelined);
+    assert!(!enc.held_to_one);
 }
 
 #[test]
@@ -768,6 +856,153 @@ fn encode_time_per_frame() {
                 p(0.95),
                 times[times.len() - 1]
             );
+        }
+    }
+}
+
+/// What one 4K HDR frame takes in sync retrieve against its frame interval, and what the
+/// queue delivers at its own pace: HEVC Main 10 from pixel buffers, a ramp at 80 Mbit/s and
+/// noise at 40 Mbit/s. A game sits between.
+#[test]
+#[ignore = "needs the media engine; prints timings"]
+fn hdr_frames_against_the_frame_interval() {
+    let ten = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+    let (w, h) = (3840usize, 2160usize);
+    for fps in [120u32, 240] {
+        for (noise, bitrate_bps) in [(false, 80_000_000u64), (true, 40_000_000)] {
+            let buffers: Vec<CFRetained<CVPixelBuffer>> = (0..4u32)
+                .map(|n| {
+                    let FramePayload::PixelBuffer(b) = pixel_frame(3840, 2160, n, ten).payload
+                    else {
+                        unreachable!()
+                    };
+                    if noise {
+                        let mut s = 0x9E37_79B9u32 ^ n;
+                        let mut plane = |len: usize| -> Vec<u8> {
+                            (0..len)
+                                .flat_map(|_| {
+                                    s ^= s << 13;
+                                    s ^= s >> 17;
+                                    s ^= s << 5;
+                                    ((s as u16) & 0xFFC0).to_le_bytes()
+                                })
+                                .collect()
+                        };
+                        let (y, uv) = (plane(w * h), plane(w * h / 2));
+                        copy_into(&b.0, &[(&y, w * 2, h), (&uv, w * 2, h / 2)]).expect("fill");
+                    }
+                    b.0
+                })
+                .collect();
+            let mut enc = VtEncoder::open(&OpenParams {
+                fps,
+                bitrate_bps,
+                ..uhd_hdr()
+            })
+            .unwrap();
+            let interval = Duration::from_micros(1_000_000 / u64::from(fps));
+            let mut times = Vec::new();
+            for i in 0..230u32 {
+                let b = buffers[i as usize % buffers.len()].clone();
+                let payload = FramePayload::PixelBuffer(PixelBufferFrame(b));
+                let mut f = frame(3840, 2160, i, PixelFormat::P010, payload);
+                f.pts_ns = u64::from(i) * 1_000_000_000 / u64::from(fps);
+                let t = Instant::now();
+                enc.submit(&f).unwrap();
+                while enc.poll().unwrap().is_none() {}
+                times.push(t.elapsed());
+                std::thread::sleep(interval.saturating_sub(t.elapsed()));
+            }
+            times.drain(..30);
+            let late = times.iter().filter(|t| **t > interval).count();
+            times.sort_unstable();
+            let p = |q: f64| times[((times.len() - 1) as f64 * q) as usize].as_micros();
+            // The queue's own pace: a frame goes in whenever one fits.
+            enc.set_au_wake(Some(Arc::new(|| {})));
+            assert!(enc.set_pipelined(true));
+            let (mut sent, mut out, began) = (0u32, 0u32, Instant::now());
+            while out < 200 {
+                if sent < 200 && enc.can_submit() {
+                    let b = buffers[sent as usize % buffers.len()].clone();
+                    let payload = FramePayload::PixelBuffer(PixelBufferFrame(b));
+                    let mut f = frame(3840, 2160, 230 + sent, PixelFormat::P010, payload);
+                    f.pts_ns = u64::from(230 + sent) * 1_000_000_000 / u64::from(fps);
+                    enc.submit(&f).unwrap();
+                    sent += 1;
+                }
+                out += u32::from(enc.poll().unwrap().is_some());
+            }
+            let queued_fps = 200.0 / began.elapsed().as_secs_f64();
+            let content = if noise {
+                "noise 40 Mbit/s"
+            } else {
+                "ramp 80 Mbit/s"
+            };
+            println!(
+                "4K HDR @{fps} {content}: p50 {} µs, p90 {} µs of {} µs; {late} of {} past it; \
+                 one frame at a time {:.0} fps, queued {queued_fps:.0} fps",
+                p(0.5),
+                p(0.9),
+                interval.as_micros(),
+                times.len(),
+                1e6 / p(0.5) as f64,
+            );
+        }
+    }
+}
+
+/// A low-delay HEVC picture at the 11-bit POC wrap must keep only available references.
+#[test]
+#[ignore = "needs the media engine"]
+fn hevc_reference_sets_stay_clean_across_poc_wraps() {
+    for (width, height, count) in [(640, 360, 4100), (3840, 2160, 2054)] {
+        let fps = 120;
+        let p = OpenParams {
+            bit_depth: 10,
+            hdr: true,
+            format: PixelFormat::P010,
+            fps,
+            ..params(Codec::H265, width, height, 80_000_000)
+        };
+        let mut enc = VtEncoder::open(&p).unwrap();
+        let buffers: Vec<_> = (0..4)
+            .map(|n| {
+                let f = pixel_frame(
+                    width,
+                    height,
+                    n,
+                    kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                );
+                let FramePayload::PixelBuffer(buffer) = f.payload else {
+                    unreachable!()
+                };
+                buffer
+            })
+            .collect();
+        let frames = (0..count).map(|n| {
+            let mut f = frame(
+                width,
+                height,
+                n,
+                PixelFormat::P010,
+                FramePayload::PixelBuffer(PixelBufferFrame(buffers[n as usize % 4].0.clone())),
+            );
+            f.pts_ns = u64::from(n) * 1_000_000_000 / u64::from(fps);
+            f
+        });
+        let aus = run(&mut enc, frames, |_, _| {});
+        assert_eq!(aus.len(), count as usize);
+        let mut planner = H265Planner::new();
+        for (i, au) in aus.iter().enumerate() {
+            let plan = planner.plan_au(&au.data).unwrap();
+            assert!(
+                plan.warnings.is_empty(),
+                "{width}x{height} POC {i}: {:?}",
+                plan.warnings
+            );
+            assert!(plan.picture.references_clean);
+            assert_eq!(plan.picture.pic_order_cnt, i as i32);
+            assert_eq!(plan.picture.is_idr, i == 0);
         }
     }
 }

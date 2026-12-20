@@ -264,6 +264,12 @@ const _: () = {
             && offset_of!(PunktfunkVrOutput, frequency_hz) == 8
             && offset_of!(PunktfunkVrOutput, trigger_effect) == 20
     );
+    // C takes `trigger_effect`'s length as a literal. It runs up to `reserved2`, and the wire's
+    // trigger effect is as long.
+    assert!(
+        offset_of!(PunktfunkVrOutput, reserved2) - offset_of!(PunktfunkVrOutput, trigger_effect)
+            == punktfunk_core::quic::TRIGGER_EFFECT_MAX
+    );
 };
 
 /// Smallest `struct_size` of a [`PunktfunkVrState`]. Frozen when the struct grows, so older

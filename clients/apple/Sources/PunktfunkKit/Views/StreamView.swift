@@ -313,8 +313,9 @@ public final class StreamLayerView: NSView {
     /// as the view is in a window with real bounds, then dropped, so it can never fire
     /// surprisingly later (e.g. on a resize).
     private var pendingAutoCapture = false
-    /// The window lost focus or its Space while captured, and takes capture back when it is in
-    /// front again. A manual release, a click into the video and a windowed return clear it.
+    /// The window lost focus or its Space while captured, or was away when `captureEnabled` came
+    /// on, and takes capture when it is in front again. A manual release, a click into the video
+    /// and a windowed return clear it.
     private var captureOwedOnReturn = false
     private var returnCaptureWork: DispatchWorkItem?
     private var returnCaptureDeadline: TimeInterval = 0
@@ -358,12 +359,19 @@ public final class StreamLayerView: NSView {
     }
 
     /// Main-thread only. False = input capture disabled outright (UI layered over the
-    /// stream); flipping to true auto-engages once.
+    /// stream); flipping to true auto-engages once, on return if the window is not in front.
     public var captureEnabled = true {
         didSet {
             guard captureEnabled != oldValue else { return }
             if captureEnabled {
-                requestAutoCapture()
+                if keyboardHere, let window, !Self.inFront(window) {
+                    // The launch cover can lift while the player is in another app or Space.
+                    // Capture is then owed on return, as after a focus loss.
+                    pendingAutoCapture = false
+                    captureOwedOnReturn = true
+                } else {
+                    requestAutoCapture()
+                }
             } else {
                 releaseCapture()
             }
@@ -742,6 +750,11 @@ public final class StreamLayerView: NSView {
         return inFront && !modifierDown && !buttonDown ? .engage : .wait
     }
 
+    /// A Space switch can leave the app active and the window key.
+    private static func inFront(_ window: NSWindow) -> Bool {
+        NSApp.isActive && window.isKeyWindow && window.isOnActiveSpace
+    }
+
     /// Native fullscreen, or the client's panel fullscreen on a notched Mac: a window that can't
     /// move and covers its screen's whole frame. A titled window is kept below the housing.
     private static func isFullscreen(_ window: NSWindow) -> Bool {
@@ -798,8 +811,7 @@ public final class StreamLayerView: NSView {
             fullscreen: Self.isFullscreen(window),
             buttonDown: NSEvent.pressedMouseButtons != 0,
             dialOpen: ringOpen,
-            inFront: NSApp.isActive && window.isKeyWindow && window.isOnActiveSpace
-                && captureEnabled,
+            inFront: Self.inFront(window) && captureEnabled,
             modifierDown: !NSEvent.modifierFlags.isDisjoint(with: modifiers))
         if step == .drop {
             logReturn("capture left to the user")

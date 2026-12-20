@@ -17,9 +17,13 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod mac {
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    use objc2_core_foundation::{
+        kCFBooleanTrue, CFArray, CFBoolean, CFDictionary, CFRetained, CFString,
+    };
     use objc2_core_graphics::{
-        CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMirrorsDisplay, CGDisplayMode,
-        CGDisplayModelNumber, CGDisplayVendorNumber, CGGetOnlineDisplayList,
+        kCGDisplayShowDuplicateLowResolutionModes, CGDisplayBounds, CGDisplayCopyAllDisplayModes,
+        CGDisplayCopyDisplayMode, CGDisplayMirrorsDisplay, CGDisplayMode, CGDisplayModelNumber,
+        CGDisplaySetDisplayMode, CGDisplayVendorNumber, CGGetOnlineDisplayList,
     };
     use pf_vdisplay::policy::Topology;
     use pf_vdisplay::{Compositor, DisplayKind, Glass, Mode, Screen, VirtualDisplay};
@@ -27,8 +31,7 @@ mod mac {
     type Check = (&'static str, fn());
 
     /// In run order. The UHD display comes last: after a dense panel it once read its points.
-
-    const CHECKS: [Check; 3] = [
+    const CHECKS: [Check; 5] = [
         (
             "a_virtual_display_lives_exactly_as_long_as_its_output",
             a_virtual_display_lives_exactly_as_long_as_its_output,
@@ -37,6 +40,11 @@ mod mac {
             "a_dense_panel_gets_two_pixels_to_a_point",
             a_dense_panel_gets_two_pixels_to_a_point,
         ),
+        (
+            "a_size_picked_in_system_settings_comes_back",
+            a_size_picked_in_system_settings_comes_back,
+        ),
+        ("a_handheld_panel_comes_up", a_handheld_panel_comes_up),
         (
             "a_uhd_display_starts_extended_on_its_own",
             a_uhd_display_starts_extended_on_its_own,
@@ -152,6 +160,84 @@ mod mac {
         assert!(listed(id2), "the joiner still holds it");
         drop(joined);
         assert!(!listed(id2));
+    }
+
+    /// Makes a display for a 10-inch tablet, picks the 150 % size as System Settings does, turns
+    /// the tablet, then makes the display again: the stream keeps the tablet's size throughout,
+    /// and the desktop the picked one. A 1080p display starts plain and offers a larger text.
+    /// Saves scales in the host's config folder. Needs the SkyLight route.
+    fn a_size_picked_in_system_settings_comes_back() {
+        let points = |id: u32| {
+            let size = CGDisplayBounds(id).size;
+            (size.width as u32, size.height as u32)
+        };
+        let listed_modes = |id: u32| {
+            // SAFETY: both are immutable constants, defined before any code runs.
+            let (all, yes) = unsafe { (kCGDisplayShowDuplicateLowResolutionModes, kCFBooleanTrue) };
+            let yes = yes.expect("a constant");
+            let options = CFDictionary::<CFString, CFBoolean>::from_slices(&[all], &[yes]);
+            // SAFETY: the options map a CFString to a CFBoolean, as the call documents.
+            let modes = unsafe { CGDisplayCopyAllDisplayModes(id, Some(options.as_opaque())) };
+            let modes = modes.expect("modes");
+            // SAFETY: the call answers an array of CGDisplayMode.
+            unsafe { CFRetained::cast_unchecked::<CFArray<CGDisplayMode>>(modes) }
+        };
+        let tablet = |width, height, mm| {
+            let glass = Glass {
+                picture: Some(mm),
+                monitor: None,
+            };
+            Screen::resolve(KIND, mode(width, height, 60), Some([7; 32]), glass)
+        };
+        let (wide, tall) = (
+            tablet(2560, 1600, (217, 136)),
+            tablet(1600, 2560, (136, 217)),
+        );
+        let mut screen = extend();
+        let first = screen.create(&wide).expect("create");
+        let id = first.cg_display.expect("display id");
+        assert_eq!(points(id), (1280, 800));
+        let picked = (listed_modes(id).iter())
+            .find(|m| CGDisplayMode::width(Some(m)) == 1707)
+            .expect("the 150 % size is listed");
+        // SAFETY: the mode is one this display lists.
+        let err = unsafe { CGDisplaySetDisplayMode(id, Some(&picked), None) };
+        assert_eq!(err.0, 0);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(points(id), (1707, 1067));
+        let turned = screen.create(&tall).expect("turn");
+        let size = |out: &pf_vdisplay::VirtualOutput| out.preferred_mode.map(|m| (m.0, m.1));
+        assert_eq!(size(&turned), Some((1600, 2560)));
+        assert_eq!(points(turned.cg_display.expect("id")), (1067, 1707));
+        drop((first, turned, screen));
+        let again = extend().create(&wide).expect("create again");
+        assert_eq!(size(&again), Some((2560, 1600)));
+        assert_eq!(points(again.cg_display.expect("id")), (1707, 1067));
+        drop(again);
+
+        let hd = Screen::resolve(KIND, mode(1920, 1080, 60), Some([8; 32]), Glass::default());
+        let hd = extend().create(&hd).expect("create");
+        let id = hd.cg_display.expect("display id");
+        let current = CGDisplayCopyDisplayMode(id).expect("a mode");
+        assert_eq!(CGDisplayMode::pixel_width(Some(&current)), 1920, "plain");
+        assert_eq!(points(id), (1920, 1080));
+        assert!((listed_modes(id).iter()).any(|m| CGDisplayMode::width(Some(&m)) == 1280));
+    }
+
+    /// Makes displays as small as a handheld's 16:9 panel: each comes up as a display of its own.
+    fn a_handheld_panel_comes_up() {
+        for (width, height, picture) in [(1280, 720, (155, 87)), (1920, 1080, (133, 75))] {
+            let glass = Glass {
+                picture: Some(picture),
+                monitor: None,
+            };
+            let asked = Screen::resolve(KIND, mode(width, height, 60), None, glass);
+            let out = extend().create(&asked).expect("create");
+            assert!(
+                ours(out.cg_display.expect("display id")),
+                "{width}x{height}"
+            );
+        }
     }
 
     /// Makes a 3840x2160 display at 120 Hz beside the others: it comes online as a display of

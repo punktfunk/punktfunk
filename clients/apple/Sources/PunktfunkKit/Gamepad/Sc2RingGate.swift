@@ -45,6 +45,11 @@ final class Sc2RingGate {
         engine = Shortcuts.Engine(bindings, device: .pad)
     }
 
+    /// Take what `state` holds as held already, so `read` fires nothing for it.
+    func adopt(_ state: Sc2Device.State) {
+        hardware = Sc2Device.wireButtons(state.buttons)
+    }
+
     /// Read one state report's ungated buttons through the engine.
     func read(_ state: Sc2Device.State, at now: ContinuousClock.Instant = .now) -> [Event] {
         let held = Sc2Device.wireButtons(state.buttons)

@@ -118,6 +118,7 @@ final class SessionModel: ObservableObject {
             #if os(macOS)
             Self.liveConnections[ObjectIdentifier(self)] = connection
             #endif
+            maskInput()
         }
     }
     #if os(macOS)
@@ -141,14 +142,25 @@ final class SessionModel: ObservableObject {
     /// tap and holds the screen — through the dial, and then over the stream — until the host's
     /// `/status` says the game left `launching` (`punktfunk-host::game::gamelease`), or the
     /// player asks to see. nil for a desktop connect, a launcher tile, and once revealed.
+    /// The host gets no input while it is set.
     ///
     /// Raised at `connect`, not at first frame: the shelf is still on screen at the tap, which is
     /// the only moment the cover has somewhere to fly FROM, and holding from there means one
     /// unbroken screen from the tap to the game rather than a stream of the launcher in between.
-    private(set) var launchHold: LaunchHoldTarget? { get { ui.launchHold } set { ui.launchHold = newValue } }
+    private(set) var launchHold: LaunchHoldTarget? {
+        get { ui.launchHold }
+        set {
+            ui.launchHold = newValue
+            maskInput()
+        }
+    }
     /// The console's own launch hold is up, as the console reports it: the console stays over
     /// the stream it dialled, and the stream takes no input, until the console lets go.
-    @Published var consoleHold = false
+    @Published var consoleHold = false { didSet { maskInput() } }
+    /// A launch hold hides the stream, so core keeps every input of this session off the host.
+    private func maskInput() {
+        connection?.setInputMasked(launchHold != nil || consoleHold)
+    }
     /// The launched game is up and the host is waiting for its window.
     private(set) var launchWindowWait: Bool { get { ui.launchWindowWait } set { ui.launchWindowWait = newValue } }
     /// The launched title's files, while the host fetches them before it opens the stream.
@@ -288,6 +300,11 @@ final class SessionModel: ObservableObject {
     /// The map of the sides over this stream: while set, the pads are its, as they are an open
     /// ring's, and their presses go to it with their wire pad.
     @Published var mapNav: ((RingNav, UInt32?) -> Void)?
+    /// Set while the console's launch hold covers this stream: a captured Steam Controller is the
+    /// console's then, as it is an open ring's.
+    var consoleNav: ((RingNav) -> Void)? {
+        didSet { sc2Capture?.ringOpen = consoleNav != nil }
+    }
     /// Opens the map of the sides from the ring, for the controller on this wire pad or (nil)
     /// the keyboard. Nil where the ring offers no map.
     var openMap: ((UInt32?) -> Void)?
@@ -311,7 +328,7 @@ final class SessionModel: ObservableObject {
         gamepadCapture?.ringOpen = open
         virtualPad?.masked = open
         // A captured SC2 never enters GamepadCapture, so it hands the ring its pad itself.
-        sc2Capture?.ringOpen = open
+        sc2Capture?.ringOpen = open || consoleNav != nil
         #if os(tvOS)
         remotePointer?.ringOpen = open
         #endif
@@ -1372,7 +1389,10 @@ final class SessionModel: ObservableObject {
             sc2.onDisconnectRequest = { [weak self] in self?.disconnect() }
             // The shortcuts and the ring's pad path, the same hooks GamepadCapture gets below.
             sc2.onShortcut = { [weak self] action, phase in self?.onShortcut?(action, phase, nil) }
-            sc2.onRingNav = { [weak self] nav, pad in self?.onRingNav?(nav, pad) }
+            sc2.onRingNav = { [weak self] nav, pad in
+                if let console = self?.consoleNav { console(nav) } else { self?.onRingNav?(nav, pad) }
+            }
+            sc2.ringOpen = consoleNav != nil
             // Claim/release → the bottom-stack badge (the capture's only UI surface).
             sc2.onPhaseChange = { [weak self] phase in self?.noteSc2Phase(phase) }
             feedback.setHidRawSink(sc2.onHidRaw)
