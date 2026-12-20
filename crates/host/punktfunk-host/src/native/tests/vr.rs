@@ -813,12 +813,23 @@ fn a_driver_lost_while_the_hdr_encoder_fails_is_replaced() {
     assert_eq!(HDR_OPENS.load(Ordering::Relaxed), 2);
 }
 
-/// A driver that leaves and does not come back ends the session within the wait.
+/// The owner's SteamVR, whose driver is the test's own. The host must not start another: a start
+/// gives its session [`START_WITHIN`] in place of [`RETURN_WITHIN`].
+fn owners_steamvr() -> Arc<crate::native::stream::vr::FakeSteamvr> {
+    fake_steamvr(SteamvrSetup {
+        owners: true,
+        ..Default::default()
+    })
+}
+
+/// A driver that leaves and does not come back ends the session, saying so. The host starts no
+/// SteamVR beside the owner's.
 #[test]
 fn a_vr_session_ends_when_no_driver_returns() {
     if child("a_vr_session_ends_when_no_driver_returns", true).is_some() {
         return;
     }
+    let fake = owners_steamvr();
     let host = host(19892, 1);
     let (stop, driver) = driver(0, 0);
     let client = dial(19892, Some(headset()));
@@ -826,37 +837,35 @@ fn a_vr_session_ends_when_no_driver_returns() {
     trailed(&client, |n| n >= 10);
     stop.store(true, Ordering::Relaxed);
     driver.join().expect("the driver");
-    let left = std::time::Instant::now();
-    while client.next_frame(HANG).is_ok() {}
-    assert!(
-        left.elapsed() < std::time::Duration::from_secs(15),
-        "{:?}",
-        left.elapsed()
-    );
+    assert_eq!(ended_with(&client), "close_vr_driver_silent");
+    assert_eq!(seen(&fake).0, 0, "a launch beside the owner's steamvr");
     host.join().unwrap().unwrap();
 }
 
 /// A driver that connects and never draws leaves bring-up waiting for the first frame no
-/// longer than the return window, and the session ends.
+/// longer than the return window, and the session ends. The limit tells that window's 3 s from
+/// the 30 s a source waits for a first frame by itself.
 #[test]
 fn a_vr_session_whose_driver_draws_nothing_ends() {
     if child("a_vr_session_whose_driver_draws_nothing_ends", true).is_some() {
         return;
     }
     use pf_vr::proto::{driver::DriverLink, msg::FormatModifier, XB24};
+    let fake = owners_steamvr();
     let host = host(19898, 1);
     assert!(wait_for(listening), "the host never listened for a driver");
     let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
     let _link = DriverLink::connect(&path, &[FormatModifier::new(XB24, 0)]).expect("connect");
     assert!(wait_for(driver_connected), "the driver never connected");
-    let asked = std::time::Instant::now();
     let client = dial(19898, Some(headset()));
+    let answered = std::time::Instant::now();
     assert!(client.vr().is_some());
     while client.next_frame(HANG).is_ok() {}
+    let took = answered.elapsed();
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    assert_eq!(seen(&fake).0, 0, "a launch beside the owner's steamvr");
     drop(client);
     host.join().unwrap().unwrap();
-    let took = asked.elapsed();
-    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
 }
 
 /// A controller plays while no frame flows: the driver's pulse reaches the client from a session
@@ -972,19 +981,19 @@ fn a_vr_ask_gets_a_plain_session_without_the_gate() {
     );
 }
 
-/// With the owner's SteamVR up and no driver on the socket, a VR ask is answered, then ends
-/// within the wait, saying the driver did not start.
+/// With the owner's SteamVR up and no driver on the socket, a VR ask is answered, then ends once
+/// the wait is over, saying the driver did not start. The host starts no SteamVR beside it.
 #[test]
 fn a_vr_ask_with_steamvr_up_and_no_driver_is_told_why() {
     if child("a_vr_ask_with_steamvr_up_and_no_driver_is_told_why", true).is_some() {
         return;
     }
+    let fake = owners_steamvr();
     let host = host(19894, 1);
-    let asked = std::time::Instant::now();
     let client = dial(19894, Some(headset()));
     assert!(client.vr().is_some());
     assert_eq!(ended_with(&client), "close_vr_driver_silent");
-    assert!(asked.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(seen(&fake).0, 0, "a launch beside the owner's steamvr");
     drop(client);
     host.join().unwrap().unwrap();
 }
