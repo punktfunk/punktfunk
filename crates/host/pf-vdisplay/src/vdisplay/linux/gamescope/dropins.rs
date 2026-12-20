@@ -17,6 +17,9 @@ fn headless_shim_dir() -> std::path::PathBuf {
 /// up to [`HEADLESS_READY_SECS`] and does what the session would: hand the line on, write
 /// `gamescope-environment`, notify systemd. It reads a second at a time and stops once gamescope
 /// is gone, so a start that dies fails the unit at once.
+///
+/// The shim outlives the ready line as gamescope's parent. It renames its process, because
+/// [`crate::detect_active_session`] takes the lowest pid named `gamescope` for the compositor.
 fn headless_shim_body(bin: &str) -> String {
     // `$PF_HDR_ARGS` is unquoted for the same reason as in the GAMESCOPE_BIN wrapper: it is our
     // own flag list ([`hdr_args`]) and must word-split into separate argv entries. `bin` is
@@ -37,6 +40,7 @@ while [ $# -gt 0 ]; do
 done
 set -- --backend headless -W "$W" -H "$H" -w "$W" -h "$H" -r "$HZ" ${{PF_HDR_ARGS}} "${{keep[@]}}"
 [ -n "$ready" ] || exec {bin} "$@"
+printf pf-gs-shim > "/proc/$$/comm"
 own="${{0%/*}}/ready.$$"
 rm -f "$own"; mkfifo "$own"
 {bin} "$@" -R "$own" &
@@ -484,6 +488,7 @@ mod tests {
         script(
             &fake,
             "#!/bin/bash\nprintf '%s\\n' \"$@\" > \"$PF_T/argv\"\n\
+             cp \"/proc/$PPID/comm\" \"$PF_T/parent\"\n\
              while [ $# -gt 0 ]; do [ \"$1\" = -R ] && r=\"$2\"; shift; done\n\
              sleep 1.5; echo ':7 gamescope-7' > \"$r\"; sleep 0.5\n",
         );
@@ -516,6 +521,12 @@ mod tests {
         let argv = std::fs::read_to_string(dir.join("argv")).unwrap();
         let argv: Vec<&str> = argv.lines().collect();
         assert_eq!(&argv[..4], ["--backend", "headless", "-W", "1280"]);
+        let parent = std::fs::read_to_string(dir.join("parent")).unwrap();
+        assert_eq!(
+            crate::session::kind_for_comm(parent.trim()),
+            None,
+            "the shim's process passes for a compositor: {parent}"
+        );
         assert!(
             !argv.contains(&"-O"),
             "panel args must not reach gamescope: {argv:?}"

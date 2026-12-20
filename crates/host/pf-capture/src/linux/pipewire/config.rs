@@ -38,9 +38,17 @@ impl StreamConfig {
             && !ladder.refused(Refusal::HdrTiled)
     }
 
-    /// Explicit sync needs a dmabuf lane, or a 10-bit offer the CPU arm maps, and a DRM node
-    /// that serves syncobjs; whether a buffer then carries sync points is the producer's call.
+    /// The CPU arm takes 10-bit frames in shared memory. Only gamescope fills it with 10 bits,
+    /// and its dmabufs are device memory, which a discrete GPU does not let the CPU map.
+    pub(super) fn ten_bit_shm(&self, want_dmabuf: bool) -> bool {
+        self.ten_bit() && self.opts.producer_is_gamescope && !want_dmabuf
+    }
+
+    /// Explicit sync needs a dmabuf lane, or a 10-bit dmabuf offer the CPU arm maps, and a DRM
+    /// node that serves syncobjs; whether a buffer then carries sync points is the producer's
+    /// call.
     pub(super) fn wants_sync(&self, want_dmabuf: bool) -> bool {
-        self.opts.knobs.explicit_sync && (self.ten_bit() || want_dmabuf)
+        let mapped_ten_bit = self.ten_bit() && !self.ten_bit_shm(want_dmabuf);
+        self.opts.knobs.explicit_sync && (mapped_ten_bit || want_dmabuf)
     }
 }
