@@ -15,8 +15,8 @@ protocol VrControllersPort: AnyObject, Sendable {
     /// touch, on the thread that read it: it must not wait.
     func open(onPress: @escaping @Sendable () -> Void)
     /// Stops their motors, frees their triggers and gives them back to macOS and to other apps,
-    /// after any read or write under way. Safe when not open.
-    func close()
+    /// after any read or write under way. `released` ends when that is done. Safe when not open.
+    func close(in released: DispatchGroup)
     /// Adds both to `state` as they are at `ns` on `CLOCK_UPTIME_RAW`, with the poses of their
     /// hands. One that is off or silent is left out. `toHostNs` turns a time on that clock into
     /// host time.
@@ -134,11 +134,11 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         }
     }
 
-    func close() {
-        queue.async { [self] in
+    func close(in released: DispatchGroup = DispatchGroup()) {
+        queue.async(group: released) { [self] in
             // Also for a hand without a controller: an effect waits there for the next one.
             for hand in SenseHand.allCases { tell(.silence(hand), at: Self.now()) }
-            for held in Array(held.values) { release(held, connected: true) }
+            for held in Array(held.values) { release(held, connected: true, in: released) }
             spare = []
             bus?.stop()
             bus = nil
@@ -234,7 +234,7 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     /// Takes a controller out of its hand, and gives it back to macOS once a read or write under
     /// way on it returns. One still connected gets a last report of what its hand plays, or the
     /// one it refused when that already says so.
-    private func release(_ old: Held, connected: Bool) {
+    private func release(_ old: Held, connected: Bool, in released: DispatchGroup? = nil) {
         let device = old.device, hand = device.hand
         let counts = old.reports.withLock { r -> Reports in
             r.live = false
@@ -245,7 +245,7 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         // From here only this queue makes reports for the hand.
         let last = connected ? nextOutput(hand).report : nil
         _ = punktfunk_psvr2_controllers_detach(core, hand.rawValue)
-        old.queue.async {
+        old.queue.async(group: released) {
             if connected, let last = last ?? old.refused?.report {
                 var waits = Self.resendWaitsS.prefix(3)
                 while !device.send(last), let wait = waits.popFirst() { Thread.sleep(forTimeInterval: wait) }

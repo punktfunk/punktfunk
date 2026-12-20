@@ -4,7 +4,8 @@
 // A start without the headset opens the window and waits, with no session and no dial, until
 // `VrHeadsetWait` says the headset can be opened. Every way out ends the wait or reaches the
 // session's `stop`: the button, closing the window, sleep and quit. An unplugged headset ends the
-// session by itself. Nothing here blocks on a stop: the session tears down on its own queue.
+// session by itself. Only sleep waits here, shortly, for the controllers' last reports: the
+// session tears down on its own queue.
 
 #if os(macOS)
 import AppKit
@@ -14,6 +15,8 @@ import SwiftUI
 public protocol VrStreamControl: AnyObject {
     func start()
     func stop()
+    /// After a `stop`, returns soon: once nothing is left on in a controller, or too late for it.
+    func waitForControllers()
     func stats() -> VrStreamStats
 }
 
@@ -85,7 +88,13 @@ public final class VrStreamDriver: ObservableObject {
         seen = defaults.bool(forKey: DefaultsKey.vrHeadsetSeen)
         sleepObserver = center.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.stop() } }
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.stop()
+                // The Mac sleeps once its observers return.
+                self?.session?.waitForControllers()
+            }
+        }
         guard access, watches else { return }
         // Its first report comes a turn later, so no view sees a change while it draws.
         DispatchQueue.main.async { [weak self] in

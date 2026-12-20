@@ -281,6 +281,26 @@ final class SenseControllersTests: XCTestCase {
         XCTAssertEqual(left.effects.last, Self.free)
     }
 
+    /// The close says when the last report is out and the device closed, not before a write under
+    /// way returns.
+    func testTheCloseSaysWhenTheLastReportIsOut() throws {
+        let left = bus.connect(.left)
+        try wake(left)
+        let write = DispatchSemaphore(value: 0)
+        left.stallNextWrite(until: write)
+        play(.left, effect: Self.stiff)
+        try wait { left.log.last == "write" }
+        let released = DispatchGroup()
+        sense.close(in: released)
+        bus.settle()
+        XCTAssertEqual(released.wait(timeout: .now()), .timedOut)
+        XCTAssertEqual(left.closes, 0)
+        write.signal()
+        XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
+        XCTAssertEqual(left.log.suffix(3), ["send", "send", "close"])
+        XCTAssertEqual(left.effects, [Self.free, Self.stiff, Self.free])
+    }
+
     /// The report that frees the trigger goes again at the close too.
     func testARefusedLastReportGoesAgainBeforeTheDeviceCloses() throws {
         let left = bus.connect(.left)
@@ -511,6 +531,8 @@ private final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
     private var refusals: [[UInt8]] = []
     /// How many of the next output reports it refuses.
     private var refusing = 0
+    /// Holds the next write until signalled, or for a minute.
+    private var writeStall: DispatchSemaphore?
     private var calls: [String] = []
 
     init(_ hand: SenseHand, refuses: Int = 0, halves: [[UInt8]?] = [],
@@ -528,6 +550,7 @@ private final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
     var sent: [Sent] { lock.withLock { reports } }
     var refused: [[UInt8]] { lock.withLock { refusals } }
     func refuse(_ count: Int) { lock.withLock { refusing = count } }
+    func stallNextWrite(until signal: DispatchSemaphore) { lock.withLock { writeStall = signal } }
     var amplitudes: [UInt8] { sent.map { $0.bytes[5] } }
     var effects: [[UInt8]] { sent.map { [UInt8]($0.bytes[7..<18]) } }
 
@@ -539,7 +562,11 @@ private final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
     }
 
     func send(_ report: [UInt8]) -> Bool {
-        lock.withLock {
+        if let stall = lock.withLock({ () -> DispatchSemaphore? in defer { writeStall = nil }; return writeStall }) {
+            note("write")
+            _ = stall.wait(timeout: .now() + 60)
+        }
+        return lock.withLock {
             calls.append("send")
             guard refusing == 0 else {
                 refusing -= 1

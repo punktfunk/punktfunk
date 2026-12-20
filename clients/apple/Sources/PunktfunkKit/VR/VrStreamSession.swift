@@ -74,10 +74,11 @@ private let sessionLog = ClientLog(category: "vr")
 /// main thread, the link's `onEnd` on its pump thread and frames on a decoder's callback thread.
 /// Each end, from any of them or `stop`, claims the one end under `shared`'s lock and queues the
 /// teardown; nothing waits on a callback, so `stop` and a callback ending the stream at once
-/// cannot deadlock. The teardown stops the poses, gives the controllers back, closes the
-/// connection, stops the presenter on the main thread (do not block the main thread on an end)
-/// and closes the USB session. Every end the client decides tells the host the user quit. A
-/// session released without `stop` ends as stopped.
+/// cannot deadlock. An end gives the controllers back at once. The teardown stops the poses,
+/// closes the connection, stops the presenter on the main thread, closes the USB session and
+/// waits for the controllers' last reports. The main thread may wait for those too, with
+/// `waitForControllers`, and for nothing else of an end. Every end the client decides tells the
+/// host the user quit. A session released without `stop` ends as stopped.
 ///
 /// `onRefresh` runs on the presenter's real-time thread: it stores the pose under a lock held for
 /// a few stores and signals the pose queue, which sends it, so no send ever waits on that thread.
@@ -98,7 +99,14 @@ public final class VrStreamSession: @unchecked Sendable {
     /// costs at most `VrFrameRule.heldS`; a turn by a pose in other axes is a visible jump.
     static let generationGuardNs: Int64 = 250_000_000
 
+    /// How long an end waits for the controllers: their last reports free the triggers, and a
+    /// write to a controller that just died has no time limit.
+    static let releaseWaitS = 0.3
+
     private let refreshHz: Int
+    private let releaseWaitS: Double
+    /// Holds the controllers' release while it is under way.
+    private let released = DispatchGroup()
     private let headset: VrHeadsetPort
     private let controllers: VrControllersPort?
     private let makePresenter: (Psvr2Optics) -> VrPresenting?
@@ -152,9 +160,11 @@ public final class VrStreamSession: @unchecked Sendable {
         refreshHz: Int, headset: VrHeadsetPort, controllers: VrControllersPort? = nil,
         makePresenter: @escaping (Psvr2Optics) -> VrPresenting?,
         dial: @escaping (VrHeadset) throws -> VrStreamLink, redial: VrRedialPolicy,
+        releaseWaitS: Double = VrStreamSession.releaseWaitS,
         onState: @escaping @MainActor (VrStreamState) -> Void
     ) {
         self.refreshHz = refreshHz
+        self.releaseWaitS = releaseWaitS
         self.headset = headset
         self.controllers = controllers
         self.makePresenter = makePresenter
@@ -200,6 +210,10 @@ public final class VrStreamSession: @unchecked Sendable {
 
     /// Ends the stream. Any thread; a second end changes nothing.
     public func stop() { end(.stopped) }
+
+    /// After a `stop`, returns once the controllers had their last reports, or after
+    /// `releaseWaitS`. Any thread, the main thread too.
+    public func waitForControllers() { _ = released.wait(timeout: .now() + releaseWaitS) }
 
     /// After the end, `present` holds the presenter's last numbers.
     public func stats() -> VrStreamStats {
@@ -436,12 +450,16 @@ public final class VrStreamSession: @unchecked Sendable {
         }
         guard first else { return }
         sessionLog.info("vr stream ended reason=\(reason)")
+        // Not from the teardown alone: the control queue may be waiting for the main thread, which
+        // may be in `waitForControllers`.
+        controllers?.close(in: released)
         control.async { self.parts.teardown(reason) }
     }
 
     private var parts: Parts {
         Parts(shared: shared, poseSignal: poseSignal, poseQueue: poseQueue, submitLock: submitLock,
-              headset: headset, controllers: controllers, onState: onState)
+              headset: headset, controllers: controllers, released: released,
+              releaseWaitS: releaseWaitS, onState: onState)
     }
 
     /// What the teardown needs, without the session, so a session released unstopped ends too.
@@ -452,6 +470,8 @@ public final class VrStreamSession: @unchecked Sendable {
         let submitLock: NSLock
         let headset: VrHeadsetPort
         let controllers: VrControllersPort?
+        let released: DispatchGroup
+        let releaseWaitS: Double
         let onState: @MainActor (VrStreamState) -> Void
 
         /// Takes the link out of `shared`, so no state goes to it, and waits out a send under way.
@@ -471,8 +491,10 @@ public final class VrStreamSession: @unchecked Sendable {
         func teardown(_ reason: VrStreamEnd) {
             poseSignal.cancel()
             let link = detachLink()
-            // Before the link's close, which waits for its threads, so a motor stops at once.
-            controllers?.close()
+            // Again: a link that landed as the stream ended opens them after the end's close. Before
+            // the link's close, which waits for its threads, so a motor stops at once.
+            controllers?.close(in: released)
+            let releaseEnd = DispatchTime.now() + releaseWaitS
             link?.close(quit: true)
             // On the main thread, after a `startPresenter` already queued there has run.
             let shared = shared, submitLock = submitLock
@@ -491,6 +513,10 @@ public final class VrStreamSession: @unchecked Sendable {
                 }
             }
             headset.close()
+            // The app may exit once it hears of the end.
+            if released.wait(timeout: releaseEnd) == .timedOut {
+                sessionLog.warning("vr controllers not released in time")
+            }
             shared.withLockUnchecked { $0.stats.state = .ended(reason) }
             let onState = onState
             DispatchQueue.main.async { MainActor.assumeIsolated { onState(.ended(reason)) } }
