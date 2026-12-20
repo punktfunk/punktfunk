@@ -200,6 +200,16 @@ fn epochs(client: &NativeClient, n: u32) -> Vec<(u8, bool)> {
     seen
 }
 
+/// The [`epochs`] of a game that turns `float` after the client's first frame. A client may skip
+/// a lone frame that a newer epoch follows at once.
+fn turns_float(client: &NativeClient, float: &AtomicBool) -> Vec<(u8, bool)> {
+    let mut seen = epochs(client, 1);
+    float.store(true, Ordering::Relaxed);
+    seen.extend(epochs(client, 120));
+    seen.dedup();
+    seen
+}
+
 /// Read frames until `done` holds for one's number, whether it is HDR and its epoch, at most 900
 /// (ten seconds). Each frame is the fake driver's, its render pose is the one the driver reported
 /// for it, its target time on the session clock, it is in the range its epoch was told for, and an
@@ -624,16 +634,18 @@ fn an_hdr_encoder_that_sends_nothing_leaves_sdr() {
         return;
     }
     let host = host(19966, 3);
-    let (opts, _) = game(true);
+    let (opts, float) = game(false);
     let driver = drive(opts);
     for (i, fails) in [Fails::Submit, Fails::Poll, Fails::Silent]
         .into_iter()
         .enumerate()
     {
         encoders_fail(move |hdr| hdr.then_some(fails));
+        float.store(false, Ordering::Relaxed);
         let client = dial_hdr(19966, |_| {});
         // Epoch 1 was the HDR encoder's, which sent nothing.
-        assert_eq!(epochs(&client, 120), [(0, false), (2, false)], "{fails:?}");
+        let seen = turns_float(&client, &float);
+        assert_eq!(seen, [(0, false), (2, false)], "{fails:?}");
         assert_eq!(
             HDR_OPENS.load(Ordering::Relaxed) as usize,
             i + 1,
@@ -682,7 +694,7 @@ fn a_way_back_that_fails_spends_the_resets() {
         return;
     }
     let host = host(19968, 2);
-    let (opts, _) = game(true);
+    let (opts, float) = game(false);
     let _driver = drive(opts);
     let ways = [
         [None, Some(Fails::Submit), Some(Fails::Open), None],
@@ -692,10 +704,12 @@ fn a_way_back_that_fails_spends_the_resets() {
         let opens = Arc::new(AtomicU32::new(0));
         let n = opens.clone();
         encoders_fail(move |_| way[n.fetch_add(1, Ordering::Relaxed) as usize]);
+        float.store(false, Ordering::Relaxed);
         let client = dial_hdr(19968, |_| {});
         if i == 0 {
-            assert_eq!(epochs(&client, 120), [(0, false), (2, false)]);
+            assert_eq!(turns_float(&client, &float), [(0, false), (2, false)]);
         } else {
+            float.store(true, Ordering::Relaxed);
             while client.next_frame(HANG).is_ok() {}
         }
         assert_eq!(opens.load(Ordering::Relaxed), 4 - i as u32);
