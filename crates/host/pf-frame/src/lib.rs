@@ -52,6 +52,9 @@ pub enum PixelFormat {
     /// gamescope on Linux. The session's HDR verdict says which, never the format. NVENC
     /// `YUV420_10BIT`.
     P010,
+    /// 10-bit biplanar YUV 4:4:4, with both planes at full resolution and samples in the
+    /// high ten bits of each 16-bit word. macOS CoreVideo x444/xf44.
+    P410,
     /// Linear scRGB half floats (DXGI `R16G16B16A16_FLOAT`), 8 bpp: what Windows composes an
     /// HDR or SDR wide-colour desktop in. 1.0 is 80 nits, BT.709 primaries. GPU-only; AMF
     /// ingests it as `RGBA_F16`.
@@ -75,6 +78,7 @@ impl PixelFormat {
             PixelFormat::Rgb | PixelFormat::Bgr => 3,
             // Three full-res 1-byte planes; GPU-only (no CPU payload).
             PixelFormat::Yuv444 => 3,
+            PixelFormat::P410 => 6,
             PixelFormat::RgbaF16 => 8,
             _ => 4,
         }
@@ -85,10 +89,10 @@ impl PixelFormat {
         matches!(self, PixelFormat::X2Rgb10 | PixelFormat::X2Bgr10)
     }
 
-    /// A 10-bit Linux capture: packed 10-bit RGB or the producer's `P010`. Depth only — the
-    /// colour (BT.2020 PQ or BT.709) is the session's verdict, never read off the format.
+    /// Packed Linux 10-bit RGB or a 10-bit biplanar YUV buffer. The session determines
+    /// its colour space.
     pub fn is_ten_bit(self) -> bool {
-        self.is_rgb10() || self == PixelFormat::P010
+        self.is_rgb10() || matches!(self, PixelFormat::P010 | PixelFormat::P410)
     }
 }
 
@@ -122,6 +126,8 @@ mod pixel_format_tests {
     fn p010_is_ten_bit_but_not_packed_rgb() {
         assert!(PixelFormat::P010.is_ten_bit());
         assert!(!PixelFormat::P010.is_rgb10());
+        assert!(PixelFormat::P410.is_ten_bit());
+        assert!(!PixelFormat::P410.is_rgb10());
         assert!(PixelFormat::X2Bgr10.is_ten_bit());
         assert!(!PixelFormat::Nv12.is_ten_bit());
         assert!(!PixelFormat::Bgrx.is_ten_bit());
@@ -147,7 +153,7 @@ pub fn drm_fourcc(format: PixelFormat) -> Option<u32> {
         // 24-bit packed RGB/BGR have no dmabuf import here; use the CPU path.
         // Rgb10a2/Rgb10a2Sdr/RgbaF16 are Windows formats; Yuv444 is convert output, never a
         // capture source.
-        Rgb | Bgr | Rgb10a2 | Rgb10a2Sdr | RgbaF16 | Yuv444 => return None,
+        Rgb | Bgr | Rgb10a2 | Rgb10a2Sdr | RgbaF16 | Yuv444 | P410 => return None,
     })
 }
 
@@ -180,8 +186,8 @@ mod drm_fourcc_tests {
     fn drm_fourcc_round_trips() {
         use PixelFormat::*;
         let all = [
-            Bgrx, Rgbx, Bgra, Rgba, Rgb, Bgr, Rgb10a2, Rgb10a2Sdr, Nv12, P010, RgbaF16, Yuv444,
-            X2Rgb10, X2Bgr10,
+            Bgrx, Rgbx, Bgra, Rgba, Rgb, Bgr, Rgb10a2, Rgb10a2Sdr, Nv12, P010, P410, RgbaF16,
+            Yuv444, X2Rgb10, X2Bgr10,
         ];
         let mut mapped = 0;
         for f in all {

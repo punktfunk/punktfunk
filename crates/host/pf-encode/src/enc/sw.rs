@@ -191,8 +191,8 @@ impl Encoder for OpenH264Encoder {
                     self.src_format
                 )
             }
-            // NV12/P010/YUV444 are GPU outputs; this path only sees CPU RGB.
-            PixelFormat::Nv12 | PixelFormat::P010 | PixelFormat::Yuv444 => {
+            // These YUV formats are GPU outputs; this path only sees CPU RGB.
+            PixelFormat::Nv12 | PixelFormat::P010 | PixelFormat::P410 | PixelFormat::Yuv444 => {
                 anyhow::bail!(
                     "software encoder takes CPU RGB frames only, got {:?}",
                     self.src_format

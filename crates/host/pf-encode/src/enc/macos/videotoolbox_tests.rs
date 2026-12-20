@@ -629,6 +629,49 @@ fn four_four_four_follows_what_videotoolbox_opens() {
     assert_eq!(reads(Codec::H265, &aus)[0].chroma_idc, 3);
 }
 
+/// Hardware HEVC preserves the actual 10-bit 4:4:4 input, including PQ signalling.
+#[test]
+#[ignore = "needs the media engine"]
+fn hdr_444_encodes_10bit_pq() {
+    for (width, height, fps) in [(1280, 720, 60), (3840, 2160, 120)] {
+        let p = OpenParams {
+            bit_depth: 10,
+            hdr: true,
+            chroma: ChromaFormat::Yuv444,
+            format: PixelFormat::P410,
+            fps,
+            ..params(Codec::H265, width, height, 40_000_000)
+        };
+        let mut enc = VtEncoder::open(&p).unwrap();
+        let (w, h) = (width as usize, height as usize);
+        let buffer = new_pixel_buffer(w, h, u32::from_be_bytes(*b"x444")).unwrap();
+        let y = [512u16 << 6].map(u16::to_le_bytes).concat().repeat(w * h);
+        let uv = [512u16 << 6, 600u16 << 6]
+            .map(u16::to_le_bytes)
+            .concat()
+            .repeat(w * h);
+        copy_into(&buffer, &[(&y, w * 2, h), (&uv, w * 4, h)]).unwrap();
+        let frames = (0..5).map(|n| {
+            let mut f = frame(
+                width,
+                height,
+                n,
+                PixelFormat::P410,
+                FramePayload::PixelBuffer(PixelBufferFrame(buffer.clone())),
+            );
+            f.pts_ns = u64::from(n) * 1_000_000_000 / u64::from(fps);
+            f
+        });
+        let aus = run(&mut enc, frames, |_, _| {});
+        let r = reads(Codec::H265, &aus);
+        println!("{width}x{height}@{fps} actual HDR 4:4:4: {:?}", r[0]);
+        assert_eq!(
+            (r[0].depth, r[0].primaries, r[0].transfer, r[0].chroma_idc),
+            (10, 9, 16, 3)
+        );
+    }
+}
+
 /// Encode time per frame, submit to AU, one frame in flight at 60 Hz, pixel buffers prepared
 /// ahead.
 #[test]
