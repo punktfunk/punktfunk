@@ -546,11 +546,7 @@ pub(crate) fn identity_policy_for(
     default: crate::policy::Identity,
 ) -> crate::policy::Identity {
     crate::policy::prefs()
-        .configured()
-        .map(|p| {
-            p.effective_for(device_of(crate::policy::fp_hex(fp)).as_deref())
-                .identity
-        })
+        .identity_for(device_of(crate::policy::fp_hex(fp)).as_deref())
         .unwrap_or(default)
 }
 

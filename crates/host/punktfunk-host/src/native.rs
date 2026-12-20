@@ -1711,6 +1711,16 @@ struct Agreed {
     screens: Option<Vec<v2msg::Screen>>,
 }
 
+/// Whether device `fp`'s display slot follows its mode (`identity: per-client-mode`), so a
+/// live resize would resolve a different slot.
+fn slot_follows_the_mode(
+    store: &crate::vdisplay::policy::DisplayPolicyStore,
+    fp: Option<[u8; 32]>,
+) -> bool {
+    store.identity_for(fp.map(hex::encode).as_deref())
+        == Some(crate::vdisplay::policy::Identity::PerClientMode)
+}
+
 /// The handshake under [`HANDSHAKE_TIMEOUT`], then [`Phase::BringUp`](crate::lifecycle::Phase).
 async fn negotiate_session(
     scope: &mut SessionScope,
@@ -1753,16 +1763,17 @@ async fn negotiate_session(
         host_mbps = n.host_link.link_mbps,
         "link facts of both ends"
     );
-    // Live reconfigure is off for gamescope (resize must not relaunch the title),
+    // Live reconfigure is off for gamescope (resize must not relaunch the title), this device's
     // `identity: per-client-mode` (resize would resolve a different slot) and a monitor
     // mirror (physical head ignores the requested mode). The tenure is the handshake's: a
     // console change mid-session must not change this session's answer. A `join` session is
     // asked at each switch, by its display's hold.
     let tenure = n.terms.tenure;
     let live_reconfig_ok = {
-        let per_client_mode_identity = crate::vdisplay::policy::prefs()
-            .configured_effective()
-            .is_some_and(|e| e.identity == crate::vdisplay::policy::Identity::PerClientMode);
+        let per_client_mode_identity = slot_follows_the_mode(
+            crate::vdisplay::policy::prefs(),
+            scope.conn().peer_fingerprint(),
+        );
         reconfig_allowed(
             n.terms.compositor,
             per_client_mode_identity,
