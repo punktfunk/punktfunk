@@ -36,10 +36,10 @@ index 5412b01b..f9767000 100644
                  }
                  break;
 diff --git a/src/wlserver.cpp b/src/wlserver.cpp
-index c8448eb6..7420d3c5 100644
+index 95b9ad11..258f3d3d 100644
 --- a/src/wlserver.cpp
 +++ b/src/wlserver.cpp
-@@ -79,6 +79,7 @@
+@@ -80,6 +80,7 @@
  #include "gpuvis_trace_utils.h"
  
  #include <algorithm>
@@ -47,7 +47,7 @@ index c8448eb6..7420d3c5 100644
  #include <cfloat>
  #include <list>
  #include <set>
-@@ -2813,7 +2814,11 @@ bool wlserver_process_hotkeys( wlr_keyboard *keyboard, uint32_t key, bool press
+@@ -3391,7 +3392,11 @@ bool wlserver_process_hotkeys( wlr_keyboard *keyboard, uint32_t key, bool press
  	return false;
  }
  
@@ -60,7 +60,7 @@ index c8448eb6..7420d3c5 100644
  {
  	assert( wlserver_is_lock_held() );
  
-@@ -2826,6 +2831,21 @@ void wlserver_key( uint32_t key, bool press, uint32_t time )
+@@ -3404,6 +3409,21 @@ void wlserver_key( uint32_t key, bool press, uint32_t time )
  		wlr_seat_keyboard_notify_key( wlserver.wlr.seat, time, key, press );
  	}
  
@@ -83,13 +83,13 @@ index c8448eb6..7420d3c5 100644
  }
  
 diff --git a/src/wlserver.hpp b/src/wlserver.hpp
-index 270a772a..d969fc3c 100644
+index f10d0f53..92f9f0ea 100644
 --- a/src/wlserver.hpp
 +++ b/src/wlserver.hpp
-@@ -281,7 +281,7 @@ void wlserver_unlock(bool flush = true);
- bool wlserver_is_lock_held(void);
+@@ -289,7 +289,7 @@ bool wlserver_is_lock_held(void);
  
  void wlserver_keyboardfocus( struct wlr_surface *surface, bool bConstrain = true );
+ void wlserver_release_layer_keyboard_focus();
 -void wlserver_key( uint32_t key, bool press, uint32_t time );
 +void wlserver_key( uint32_t key, bool press, uint32_t time, bool bTrackModifiers = false );
  void wlserver_keyboard_modifiers( uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group );

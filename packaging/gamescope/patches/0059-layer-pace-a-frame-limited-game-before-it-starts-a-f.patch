@@ -39,10 +39,10 @@ touched.
  1 file changed, 91 insertions(+), 2 deletions(-)
 
 diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope_wsi.cpp
-index ddde2c76..dbc04c5b 100644
+index 3a3523d1..bfd271e6 100644
 --- a/layer/VkLayer_FROG_gamescope_wsi.cpp
 +++ b/layer/VkLayer_FROG_gamescope_wsi.cpp
-@@ -806,6 +806,17 @@ namespace GamescopeWSILayer {
+@@ -827,6 +827,17 @@ namespace GamescopeWSILayer {
    };
    static vkroots::ObjectMap<VkSurfaceKHR, GamescopeSurfaceData> gamescopeSurfaces;
  
@@ -60,7 +60,7 @@ index ddde2c76..dbc04c5b 100644
    struct GamescopeSwapchainData {
      gamescope_swapchain *object;
      wl_display* display;
-@@ -826,8 +837,59 @@ namespace GamescopeWSILayer {
+@@ -847,8 +858,59 @@ namespace GamescopeWSILayer {
      std::unique_ptr<std::mutex> presentTimingMutex = std::make_unique<std::mutex>();
      std::vector<VkPastPresentationTimingGOOGLE> pastPresentTimings;
      uint64_t refreshCycle = 16'666'666;
@@ -120,7 +120,7 @@ index ddde2c76..dbc04c5b 100644
    static constexpr gamescope_swapchain_listener s_swapchainListener = {
      .past_present_timing = [](
              void *data,
-@@ -2275,6 +2337,7 @@ namespace GamescopeWSILayer {
+@@ -2307,6 +2369,7 @@ namespace GamescopeWSILayer {
          return false;
        }();
  
@@ -128,7 +128,7 @@ index ddde2c76..dbc04c5b 100644
        for (uint32_t i = 0; i < presentInfo.swapchainCount; i++) {
          if (auto gamescopeSwapchain = gamescopeSwapchains.find(presentInfo.pSwapchains[i])) {
            auto gamescopeSurface = gamescopeSurfaces.find(gamescopeSwapchain->surface);
-@@ -2283,8 +2346,11 @@ namespace GamescopeWSILayer {
+@@ -2315,8 +2378,11 @@ namespace GamescopeWSILayer {
                gamescope_swapchain_override_window_content(gamescopeSwapchain->object, gamescopeSwapchain->serverId, gamescopeSurface->window);
              }
              VkPresentModeKHR presentMode = oOriginalPresentModeInfo ? oOriginalPresentModeInfo->pPresentModes[i] : gamescopeSwapchain->presentMode;
@@ -142,7 +142,7 @@ index ddde2c76..dbc04c5b 100644
              gamescope_swapchain_set_present_mode(gamescopeSwapchain->object, uint32_t(presentMode));
            }
          }
-@@ -2295,6 +2361,8 @@ namespace GamescopeWSILayer {
+@@ -2327,6 +2393,8 @@ namespace GamescopeWSILayer {
          presentInfo.pResults = driverResults.data();
        VkResult result = pDispatch.QueuePresentKHR(queue, &presentInfo);
        const bool driverFailed = result < VK_SUCCESS;
@@ -151,7 +151,7 @@ index ddde2c76..dbc04c5b 100644
  
        for (uint32_t i = 0; i < presentInfo.swapchainCount; i++) {
          VkSwapchainKHR swapchain = presentInfo.pSwapchains[i];
-@@ -2455,6 +2523,27 @@ namespace GamescopeWSILayer {
+@@ -2489,6 +2557,27 @@ namespace GamescopeWSILayer {
          device, count, infos, timestamps, maxDeviation);
      }
  

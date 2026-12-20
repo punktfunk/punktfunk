@@ -26,7 +26,7 @@ set -euo pipefail
 
 # The pinned upstream revision (`_gsver` in the PKGBUILD names the release it follows). Bump
 # together with the patches and the wraps in subprojects/.
-GAMESCOPE_REV="865a71c4048b5137f03b0711bbd80c1d24bc6915"
+GAMESCOPE_REV="87b52b06af91aaf5339264a437ea97f070793c7e"
 GAMESCOPE_REPO="https://github.com/ValveSoftware/gamescope.git"
 
 REV="$GAMESCOPE_REV" PREFIX=/usr DESTDIR="" SRCDIR="" JOBS="" SETCAP=1 EXTRA_FALLBACK=""

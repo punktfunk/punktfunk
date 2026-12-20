@@ -17,10 +17,10 @@ below the old refresh is a deliberate cap and keeps its value.
  1 file changed, 5 insertions(+), 2 deletions(-)
 
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 4d6bd5c6..aaa04342 100644
+index cc55d18a..c396df32 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -7920,8 +7920,9 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+@@ -8537,8 +8537,9 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
  				wlserver_unlock();
  			}
  
@@ -32,12 +32,12 @@ index 4d6bd5c6..aaa04342 100644
  			const int nOldRefreshHz = gamescope::ConvertmHzToHz( nOldRefresh );
  			const int nNewRefreshHz = gamescope::ConvertmHzToHz( g_nOutputRefresh );
  			for ( int i = 0; i < gamescope::GAMESCOPE_SCREEN_TYPE_COUNT; i++ )
-@@ -7929,6 +7930,8 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+@@ -8546,6 +8547,8 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
  				if ( g_nCombinedAppRefreshCycleOverride[ i ] == nOldRefreshHz )
  					g_nCombinedAppRefreshCycleOverride[ i ] = nNewRefreshHz;
  			}
-+			if ( g_nCLIFramerateLimit == nOldRefreshHz )
-+				g_nCLIFramerateLimit = nNewRefreshHz;
++			if ( g_nSteamCompMgrBaseTargetFPS == nOldRefreshHz )
++				g_nSteamCompMgrBaseTargetFPS = nNewRefreshHz;
  			// The connector's valid rates are new, so the dynamic-refresh pick is re-derived too.
  			update_app_target_refresh_cycle();
  

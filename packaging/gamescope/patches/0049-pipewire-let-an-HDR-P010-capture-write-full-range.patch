@@ -53,7 +53,7 @@ index 49d4f0d1..f8902ad0 100644
  		break;
  	}
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index 73cfc95e..df51f255 100644
+index 90c82b8c..b56620b1 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -97,6 +97,13 @@ static constexpr mat3x4 g_rgb2yuv_pq_to_bt2020_limited = {{
@@ -89,10 +89,10 @@ index 73cfc95e..df51f255 100644
  	}
  }
 diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
-index 1d6150c0..79c6a597 100644
+index ab25334b..af4a5e1e 100644
 --- a/src/rendervulkan.hpp
 +++ b/src/rendervulkan.hpp
-@@ -62,7 +62,9 @@ enum EStreamColorspace : int
+@@ -63,7 +63,9 @@ enum EStreamColorspace : int
  	k_EStreamColorspace_BT601 = 1,
  	k_EStreamColorspace_BT601_Full = 2,
  	k_EStreamColorspace_BT709 = 3,

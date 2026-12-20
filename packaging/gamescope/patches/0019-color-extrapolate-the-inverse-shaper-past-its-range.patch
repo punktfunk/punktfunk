@@ -20,7 +20,7 @@ passthrough) never look past their end and do not change.
  1 file changed, 5 insertions(+)
 
 diff --git a/src/color_helpers.cpp b/src/color_helpers.cpp
-index f59c2190..5d7cf69d 100644
+index 037dbc6d..9e6d5078 100644
 --- a/src/color_helpers.cpp
 +++ b/src/color_helpers.cpp
 @@ -476,6 +476,11 @@ inline float FindLutInv(const float * start,

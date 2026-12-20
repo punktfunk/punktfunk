@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Thu, 12 Nov 2026 16:57:20 +0100
+Subject: [PATCH] pipewire: repaint the capture when a popup or subsurface
+ changes
+
+Upstream paints a native Wayland window's popups and subsurfaces into
+the capture now, which was the first half of this patch on the 3.17.0
+base.
+
+They change apart from the toplevel's commits, and the capture repaints
+only on the commits it knows. The repaint test folds the tree in: every
+popup and subsurface, its buffer and its position, plus a count of
+their commits for a client that commits one buffer twice. A popup that
+closes without another commit is erased as well.
+
+The capture reads these layers without waiting on their acquire points,
+as upstream's does: it blocks the compositor thread on its composite,
+and a client that never signals its point would stop the compositor.
+---
+ src/steamcompmgr.cpp | 48 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 48 insertions(+)
+
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index 6dc112ee..26864571 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -2635,6 +2635,9 @@ namespace PaintWindowFlag
+ }
+ using PaintWindowFlags = uint32_t;
+ 
++// Counts popup and subsurface commits; the capture repaints when it moves.
++static uint64_t s_ulNonToplevelCommitSerial = 0;
++
+ wlserver_vk_swapchain_feedback* steamcompmgr_get_base_layer_swapchain_feedback()
+ {
+ 	global_focus_t *pFocus = GetCurrentFocus();
+@@ -3137,10 +3140,49 @@ struct PipewirePaint_t
+ 	uint64_t ulLastExternalOverlayState = 0;
+ 	uint64_t ulLastOverlayCommitId = 0;
+ 	uint32_t uLastOverlayOpacity = 0;
++	uint64_t ulLastSurfaceTreeId = 0;
+ 	uint64_t ulNextPushNs = 0;
+ };
+ static PipewirePaint_t s_PipewirePaint[ (size_t) PipewireStream::Count ];
+ 
++// A native Wayland window's popups and subsurfaces commit apart from its toplevel, and a popup
++// can leave without any commit. This folds each one's surface, buffer and place into one value.
++// The toplevel itself stays out: its buffer changes before its commit is done.
++static uint64_t window_surface_tree_id( steamcompmgr_win_t *w )
++{
++	if ( !w || w->type != steamcompmgr_win_type_t::XDG )
++		return 0;
++
++	struct TreeId_t
++	{
++		struct wlr_surface *pRoot;
++		uint64_t ulId;
++	} tree = { nullptr, s_ulNonToplevelCommitSerial };
++
++	wlserver_lock();
++	tree.pRoot = w->main_surface();
++	struct wlr_xdg_surface *pXdgSurface = tree.pRoot ? wlr_xdg_surface_try_from_wlr_surface( tree.pRoot ) : nullptr;
++	if ( pXdgSurface )
++	{
++		wlr_xdg_surface_for_each_surface( pXdgSurface,
++			[]( struct wlr_surface *pSurface, int nX, int nY, void *pData )
++			{
++				TreeId_t *pTree = static_cast<TreeId_t *>( pData );
++				if ( pSurface == pTree->pRoot )
++					return;
++
++				VulkanWlrTexture_t *pTex = (VulkanWlrTexture_t *) wlr_surface_get_texture( pSurface );
++				const uint64_t ulParts[] = { uint64_t( uintptr_t( pSurface ) ), uint64_t( uintptr_t( pTex ? pTex->buf : nullptr ) ),
++					uint64_t( uint32_t( nX ) ), uint64_t( uint32_t( nY ) ) };
++				for ( uint64_t ulPart : ulParts )
++					pTree->ulId = pTree->ulId * 31 + ulPart;
++			}, &tree );
++	}
++	wlserver_unlock();
++
++	return tree.ulId;
++}
++
+ static void paint_pipewire( PipewireStream eStream )
+ {
+ 	PipewirePaint_t &paint = s_PipewirePaint[ (size_t) eStream ];
+@@ -3318,6 +3360,9 @@ static void paint_pipewire( PipewireStream eStream )
+ 		}
+ 	}
+ 
++	// So do the focus window's popups and subsurfaces: a menu opens over a still window.
++	const uint64_t ulSurfaceTreeId = window_surface_tree_id( pFocus->focusWindow );
++
+ 	if ( ulFocusCommitId == s_ulLastFocusCommitId &&
+ 	     ulOverrideCommitId == s_ulLastOverrideCommitId &&
+ 	     ulUnderlayCommitId == s_ulLastUnderlayCommitId &&
+@@ -3325,6 +3370,7 @@ static void paint_pipewire( PipewireStream eStream )
+ 	     ulExternalOverlayState == s_ulLastExternalOverlayState &&
+ 	     ulOverlayCommitId == s_ulLastOverlayCommitId &&
+ 	     uOverlayOpacity == s_uLastOverlayOpacity &&
++	     ulSurfaceTreeId == paint.ulLastSurfaceTreeId &&
+ 	     bDrawCursor == s_bLastCursorDrawn &&
+ 	     nCursorX == s_nLastCursorX && nCursorY == s_nLastCursorY &&
+ 	     ulCursorImage == s_ulLastCursorImage )
+@@ -3355,6 +3401,7 @@ static void paint_pipewire( PipewireStream eStream )
+ 	s_ulLastExternalOverlayState = ulExternalOverlayState;
+ 	s_ulLastOverlayCommitId = ulOverlayCommitId;
+ 	s_uLastOverlayOpacity = uOverlayOpacity;
++	paint.ulLastSurfaceTreeId = ulSurfaceTreeId;
+ 	s_bLastCursorDrawn = bDrawCursor;
+ 	s_nLastCursorX = nCursorX;
+ 	s_nLastCursorY = nCursorY;
+@@ -9959,6 +10006,7 @@ static void check_new_non_toplevel_res()
+ 		return;
+ 
+ 	hasRepaint = true;
++	s_ulNonToplevelCommitSerial++;
+ 
+ 	// paint_surface_layer only looks textures up by buffer, so a commit whose
+ 	// texture has not been imported yet would not be drawn at all.
+-- 
+2.54.0 (Apple Git-157)
+

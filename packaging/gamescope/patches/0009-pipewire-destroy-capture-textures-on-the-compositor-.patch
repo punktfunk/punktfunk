@@ -122,10 +122,10 @@ index b4d7e296..d0b510ca 100644
  void push_pipewire_buffer(struct pipewire_buffer *buffer);
  void nudge_pipewire(void);
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 54e4df22..5538393c 100644
+index 9eeea572..e2af5224 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -11432,8 +11432,14 @@ steamcompmgr_main(int argc, char **argv)
+@@ -12098,8 +12098,14 @@ steamcompmgr_main(int argc, char **argv)
  
  #if HAVE_PIPEWIRE
  		// Drive on vblank, not the timer: under VRR the timer starves (page flips re-arm it).

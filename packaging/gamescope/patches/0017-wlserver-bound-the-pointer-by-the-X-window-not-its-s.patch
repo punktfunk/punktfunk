@@ -37,12 +37,12 @@ Forget the cached surface when it is destroyed. Stamp pfhdr23.
  3 files changed, 51 insertions(+), 1 deletion(-)
 
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index dcfdbec0..a0802f0d 100644
+index c12c43e6..23cdc8ac 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -5667,6 +5667,17 @@ determine_and_apply_focus( global_focus_t *pFocus )
- 	{
- 		static gamescope::VirtualConnectorKey_t s_ulPreviousGlobalFocusKey;
+@@ -6083,6 +6083,17 @@ determine_and_apply_focus( global_focus_t *pFocus )
+ 		wlserver_set_pointer_overlays( std::move( pointerOverlays ) );
+ 		wlserver_unlock();
  
 +		// The pointer moves in the input window's X coordinates. Runs on every focus pass, so a
 +		// ConfigureNotify (which dirties focus) re-bounds it after a resize.
@@ -59,11 +59,11 @@ index dcfdbec0..a0802f0d 100644
  		if ( pFocus->inputFocusWindow   != previousLocalFocus.inputFocusWindow ||
  			pFocus->overrideWindow      != previousLocalFocus.overrideWindow ||
 diff --git a/src/wlserver.cpp b/src/wlserver.cpp
-index 6d9f9806..c8448eb6 100644
+index ad7f1ea0..95b9ad11 100644
 --- a/src/wlserver.cpp
 +++ b/src/wlserver.cpp
-@@ -664,6 +664,8 @@ static void wlserver_xdg_surface_info_finish( struct wlserver_xdg_surface_info *
- 	wl_list_remove( &info->destroy.link );
+@@ -740,6 +740,8 @@ static void wlserver_xdg_surface_info_finish( struct wlserver_xdg_surface_info *
+ 	xdg_toplevel_remove_listeners( info );
  }
  
 +static void wlserver_forget_cursor_extent( struct wlr_surface *pSurface );
@@ -71,7 +71,7 @@ index 6d9f9806..c8448eb6 100644
  static void handle_wl_surface_destroy( struct wl_listener *l, void *data )
  {
  	wlserver_wl_surface_info *surf = wl_container_of( l, surf, destroy );
-@@ -764,6 +766,9 @@ static void handle_wl_surface_destroy( struct wl_listener *l, void *data )
+@@ -844,6 +846,9 @@ static void handle_wl_surface_destroy( struct wl_listener *l, void *data )
  		wl_resource_set_user_data( pSwapchain, nullptr );
  	}
  
@@ -81,7 +81,7 @@ index 6d9f9806..c8448eb6 100644
  	wl_list_remove( &surf->commit.link );
  	wl_list_remove( &surf->destroy.link );
  
-@@ -2988,10 +2993,22 @@ static void wlserver_drag_anchor_release()
+@@ -3566,10 +3571,22 @@ static void wlserver_drag_anchor_release()
  	MakeFocusDirty();
  	nudge_steamcompmgr();
  }
@@ -104,8 +104,8 @@ index 6d9f9806..c8448eb6 100644
  	for ( auto iter : wlserver.current_dropdown_surfaces )
  	{
  		auto [nDropdownX, nDropdownY] = iter.second;
-@@ -3011,6 +3028,27 @@ static void wlserver_clampcursor()
- 	wlserver.mouse_surface_cursory = std::clamp( wlserver.mouse_surface_cursory, 0.0, double( std::max( nHeight - 1, 0 ) ) );
+@@ -3790,6 +3807,27 @@ static void wlserver_update_pointer_focus( struct wlr_surface *surface, double s
+ 	wlserver_constrain_cursor( wlserver_kb_focus_constraint(), false );
  }
  
 +void wlserver_set_cursor_extent( struct wlr_surface *pSurface, int nWidth, int nHeight )
@@ -132,7 +132,7 @@ index 6d9f9806..c8448eb6 100644
  void wlserver_mousefocus( struct wlr_surface *wlrsurface, int x /* = 0 */, int y /* = 0 */ )
  {
  	assert( wlserver_is_lock_held() );
-@@ -3023,7 +3061,7 @@ void wlserver_mousefocus( struct wlr_surface *wlrsurface, int x /* = 0 */, int y
+@@ -3802,7 +3840,7 @@ void wlserver_mousefocus( struct wlr_surface *wlrsurface, int x /* = 0 */, int y
  	{
  		wlserver.mouse_focus_surface = wlrsurface;
  
@@ -142,17 +142,17 @@ index 6d9f9806..c8448eb6 100644
  		if ( x < nWidth && y < nHeight )
  		{
 diff --git a/src/wlserver.hpp b/src/wlserver.hpp
-index ec2b968f..270a772a 100644
+index 95420464..f10d0f53 100644
 --- a/src/wlserver.hpp
 +++ b/src/wlserver.hpp
-@@ -287,6 +287,7 @@ void wlserver_keyboard_release_modifiers();
+@@ -295,6 +295,7 @@ void wlserver_keyboard_release_modifiers();
  void wlserver_set_keyboard_layout( const char *pszLayout );
  
  void wlserver_mousefocus( struct wlr_surface *wlrsurface, int x = 0, int y = 0 );
 +void wlserver_set_cursor_extent( struct wlr_surface *pSurface, int nWidth, int nHeight );
  void wlserver_clear_dropdowns();
  void wlserver_notify_dropdown( struct wlr_surface *wlrsurface, int nX, int nY );
- void wlserver_mousemotion( double x, double y, uint32_t time );
+ void wlserver_set_pointer_overlays( std::vector<struct wlr_surface *> overlays );
 -- 
 2.54.0 (Apple Git-157)
 
