@@ -616,18 +616,19 @@ impl ScreenView for PlayersScreen {
             std::mem::take(&mut self.snap) || ui.reduce_motion,
         );
         self.tree.tick(dt as f32);
-        // The column's edges in the row's own space: on the screen, x there stands at x - shift.
+        // Where a heading may stand, in the row's own space (on the screen, x there stands at
+        // x - shift): from the column's left to a control gap before the side's right edge.
         let shift = f64::from(self.tree.offset(strip)) - (f64::from(rect.left) - air);
         let edge = ui.edge(k);
-        let column = (
+        let bounds = (
             f64::from(rect.left) + edge + shift,
-            f64::from(rect.right) - edge + shift,
+            f64::from(rect.right) - space::CONTROL_GAP * k + shift,
         );
         let heads = group_heads(ctx, &groups);
-        let heads = heads.into_iter().filter_map(|h| {
-            let group = (x0 + xs[h.first], x0 + xs[h.last] + cw);
-            let next = xs.get(h.last + 1).map(|x| x0 + x);
-            let at = place_head(fonts, &h, group, next, column, k)?;
+        let starts: Vec<f64> = (heads.iter()).map(|h| x0 + xs[h.first]).collect();
+        let heads = heads.into_iter().enumerate().filter_map(|(n, h)| {
+            let group = (starts[n], x0 + xs[h.last] + cw);
+            let at = place_head(fonts, &h, group, starts.get(n + 1).copied(), bounds, k)?;
             Some((h, at))
         });
         let row = El::scroll(strip, Axis::Horizontal)
@@ -751,23 +752,24 @@ struct HeadAt {
 }
 
 /// Lays heading `h` out over its `group` (left, right). Its room starts at the greater of the
-/// group's left and the `column`'s, and ends `CONTROL_GAP` before the `next` card after the
-/// group, where the next heading would start, never past the column. The side's name stands whole or the heading is not drawn; the note keeps at
-/// least its first word, then an ellipsis, or is left out. A group out of view has none.
+/// group's left and `bounds`' left, and ends `CONTROL_GAP` before the `next` heading, or with
+/// none at `bounds`' right, never past it. The side's name stands whole or the heading is not
+/// drawn; the note keeps at least its first word, then an ellipsis, or is left out. A group
+/// out of view has none.
 fn place_head(
     fonts: &Fonts,
     h: &Head,
     (left, right): (f64, f64),
     next: Option<f64>,
-    column: (f64, f64),
+    bounds: (f64, f64),
     k: f64,
 ) -> Option<HeadAt> {
     use crate::widgets::heading::{width, Kind};
     let gap = space::CONTROL_GAP * k;
-    let x = left.max(column.0);
-    let room = next.map_or(column.1, |n| (n - gap).min(column.1));
+    let x = left.max(bounds.0);
+    let room = next.map_or(bounds.1, |n| (n - gap).min(bounds.1));
     let name_end = x + width(fonts, Kind::Band, false, h.title, k);
-    if right <= column.0 || name_end > room {
+    if right <= bounds.0 || name_end > room {
         return None;
     }
     let note = h.plays.as_ref().and_then(|p| {
@@ -2078,8 +2080,9 @@ mod tests {
     }
 
     /// On a split board, at the Deck's quarter, the least quarter and 1080p, in en, de and fr,
-    /// at every focus: the groups stand one gap apart, a heading stays in the column, and a
-    /// heading that shows holds its side's name whole.
+    /// at every focus: the groups stand one gap apart, a heading stays between the column's left
+    /// and a control gap before the side's right edge, and a heading that shows holds its side's
+    /// name whole.
     #[test]
     fn side_headings_keep_to_their_room() {
         use crate::screens::map::{Plays, Split};
@@ -2128,7 +2131,8 @@ mod tests {
                     };
                     let (edge, at) = (ctx.ui.edge(k), format!("{lang} {w}x{h}"));
                     let rect = Rect::from_xywh(0.0, 88.0 * k as f32, w, h - 174.0 * k as f32);
-                    let column = (edge as f32, w - edge as f32);
+                    let gap = (space::CONTROL_GAP * k) as f32;
+                    let column = (edge as f32, w - gap);
                     let mut s = PlayersScreen::new();
                     let mut surface =
                         skia_safe::surfaces::raster_n32_premul((w as i32, h as i32)).unwrap();
