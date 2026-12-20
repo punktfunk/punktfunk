@@ -419,6 +419,25 @@ pub fn blurb(canvas: &Canvas, ui: &Frame, fonts: &Fonts, text: &str, rect: Rect,
     blurb_in(Some(canvas), ui, fonts, text, rect, k)
 }
 
+/// [`blurb`] at `shown` of its strength, 0–1: a line giving way to a keyboard fades out.
+pub fn blurb_shown(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    text: &str,
+    rect: Rect,
+    k: f64,
+    shown: f64,
+) {
+    if shown >= 1.0 {
+        blurb(canvas, ui, fonts, text, rect, k);
+    } else if shown > 0.0 {
+        crate::theme::save_layer_alpha(canvas, None, shown as f32);
+        blurb(canvas, ui, fonts, text, rect, k);
+        canvas.restore();
+    }
+}
+
 /// What [`blurb`] leaves below it, without drawing it: a screen whose rows scroll under the
 /// blurb draws it after them.
 pub fn blurb_below(ui: &Frame, fonts: &Fonts, text: &str, rect: Rect, k: f64) -> Rect {

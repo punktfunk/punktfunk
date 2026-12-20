@@ -15,7 +15,8 @@ use skia_safe::{Canvas, Color4f, Paint, PathBuilder, RRect, Rect};
 const KEY_H: f64 = 42.0;
 const KEY_GAP: f64 = 7.0;
 const TRAY_PAD: f64 = 14.0;
-/// The least share of its height a tray lowers to: a key half as tall still holds its glyph.
+/// The least share of its height a key lowers to: a key half as tall still holds its glyph.
+/// The gap and the padding never lower: the focus plate's outset fills the gap.
 const FIT_FLOOR: f64 = 0.5;
 /// The tray's width before the screen narrows it, dp, and its least air from each side.
 const TRAY_W: f64 = 560.0;
@@ -208,8 +209,7 @@ pub struct Keyboard {
     tray_rect: Rect,
     /// Last-drawn key rects. The tray slides, so hit-test what was drawn, not a seated layout.
     keys: Vec<(Rect, Key)>,
-    /// The share of its full height the tray stands at, keys, gaps and padding alike
-    /// ([`Self::fit`]).
+    /// The share of its full height each key stands at ([`Self::fit`]).
     fit: f64,
 }
 
@@ -422,14 +422,25 @@ impl Keyboard {
     /// gaps, inside the tray's padding.
     pub fn tray_height(&self) -> f64 {
         let rows = key_rows(self.layer).len() as f64;
-        (rows * KEY_H + (rows - 1.0) * KEY_GAP + 2.0 * TRAY_PAD) * self.fit
+        rows * KEY_H * self.fit + (rows - 1.0) * KEY_GAP + 2.0 * TRAY_PAD
     }
 
-    /// Lowers the tray to stand in `room` dp where its full height does not: keys, gaps and
-    /// padding shrink alike, never under [`FIT_FLOOR`] of their size.
+    /// Lowers the tray to stand in `room` dp where its full height does not: the keys shrink,
+    /// never under [`FIT_FLOOR`] of their height, and the gaps and the padding hold.
     pub(crate) fn fit(&mut self, room: f64) {
         self.fit = 1.0;
-        self.fit = (room / self.tray_height()).clamp(FIT_FLOOR, 1.0);
+        let rest = self.tray_height() - self.keys_height();
+        self.fit = ((room - rest) / self.keys_height()).clamp(FIT_FLOOR, 1.0);
+    }
+
+    /// Whether the keys stand at their full height.
+    pub(crate) fn is_full(&self) -> bool {
+        self.fit >= 1.0
+    }
+
+    /// The keys' own height at full size, without the gaps and the padding, dp.
+    fn keys_height(&self) -> f64 {
+        key_rows(self.layer).len() as f64 * KEY_H
     }
 
     /// Tray width in design units, before the screen narrows it. The pad's keys are as wide as
@@ -469,8 +480,7 @@ impl Keyboard {
         let slide = (tray_h * (1.0 - seat)) as f32;
         self.tray_rect = seated.with_offset((0.0, slide));
 
-        let (pad, gap, key_h) = (TRAY_PAD * k, KEY_GAP * k, KEY_H * k);
-        let (pad, gap, key_h) = (pad * self.fit, gap * self.fit, key_h * self.fit);
+        let (pad, gap, key_h) = (TRAY_PAD * k, KEY_GAP * k, KEY_H * k * self.fit);
         let corner = (corner::KEY * k) as f32;
         let (shift, layer) = (self.shift, self.layer);
         let mut root = El::column();
@@ -1006,6 +1016,35 @@ mod tests {
             !k.covers(at(a.center_x(), k.tray_rect.top - 4.0)),
             "above it is not"
         );
+    }
+
+    /// A lowered tray shortens its keys only: the gaps between keys keep their width, so a
+    /// focused key's plate never lies on a neighbour.
+    #[test]
+    fn a_lowered_tray_keeps_the_gaps_between_keys() {
+        let ui = &crate::theme::Frame::default();
+        let mut k = kb();
+        let full = k.tray_height();
+        k.fit(full - 60.0);
+        assert!(k.tray_height() <= full - 60.0 + 1e-9);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((800, 600)).unwrap();
+        let fonts = crate::theme::build_fonts().unwrap();
+        k.render(surface.canvas(), ui, &fonts, 800.0, 600.0, 1.0, 1.0);
+        let gap = KEY_GAP as f32 - 0.01;
+        for (a, _) in &k.keys {
+            for (b, _) in &k.keys {
+                let beside = a.top == b.top && b.left > a.right;
+                let under = b.top > a.bottom && b.left < a.right && b.right > a.left;
+                assert!(
+                    !beside || b.left - a.right >= gap,
+                    "keys {a:?} {b:?} closer than a gap"
+                );
+                assert!(
+                    !under || b.top - a.bottom >= gap,
+                    "rows {a:?} {b:?} closer than a gap"
+                );
+            }
+        }
     }
 
     /// Focus on the keyboard is the plate: it rests on the focused key, travels to the next,

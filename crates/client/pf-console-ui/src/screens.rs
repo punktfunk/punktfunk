@@ -405,11 +405,19 @@ impl TextEntry {
         (self.keyboard.tray_height() + 12.0 + ROW_H + 12.0) * k * self.seat
     }
 
-    /// Lowers the tray where its full height and the open field's slot over it would rise
-    /// above `top`, px, from the bottom of `rect`: the field then stays under what `top` keeps.
-    pub(crate) fn fit_under(&mut self, top: f32, rect: Rect, k: f64) {
-        let room = f64::from(rect.bottom - top) / k - (12.0 + ROW_H + 12.0);
-        self.keyboard.fit(room);
+    /// Seats the tray and the open field's slot over it in `rect`, with the screen's line
+    /// over them ending at `line`, px. Where the whole tray misses the room under the line,
+    /// the line gives way first and the keys shrink only by what is still missing. Returns how
+    /// much of the line shows, 0–1: it fades as the tray rises.
+    pub(crate) fn fit_under(&mut self, line: f32, rect: Rect, k: f64) -> f64 {
+        let slot = 12.0 + ROW_H + 12.0;
+        let room = |top: f32| f64::from(rect.bottom - top) / k - slot;
+        self.keyboard.fit(room(line));
+        if self.keyboard.is_full() {
+            return 1.0;
+        }
+        self.keyboard.fit(room(rect.top));
+        1.0 - self.seat.min(1.0)
     }
 
     /// The open field's slot for [`crate::widgets::MenuList::lift`]: its top, riding the
@@ -951,10 +959,11 @@ mod tests {
     use crate::glyphs::HintKey;
     use crate::platform::Platform;
 
-    /// In a side too short for the keys at full height, the keys lower so the open field still
-    /// stands under the screen's line; where there is room the tray keeps its full height.
+    /// In a side too short for the whole tray under the screen's line, the line gives way first
+    /// and the keys shrink only by what is still missing: the open field stands under the
+    /// title. Where the tray fits under the line, the line stays and the keys keep their height.
     #[test]
-    fn the_open_field_stays_under_the_line_over_the_keys() {
+    fn the_line_gives_way_before_the_keys_shrink() {
         let k = 0.9;
         for mut entry in [TextEntry::default(), TextEntry::secret_digits()] {
             entry.seat = 1.0;
@@ -962,12 +971,19 @@ mod tests {
             // The Deck's quartered side: content 270 dp under the bands, a line on top.
             let rect = Rect::from_ltrb(0.0, (88.0 * k) as f32, 711.0, (358.0 * k) as f32);
             let line = rect.top + (38.0 * k) as f32;
-            entry.fit_under(line, rect, k);
+            assert_eq!(entry.fit_under(line, rect, k), 0.0, "the line gives way");
             let (top, _) = entry.lift(rect, k).expect("the tray is up");
-            assert!(top >= line, "the field rises over the line: {top} < {line}");
+            assert!(top >= rect.top, "the field rises over the title: {top}");
+            // The field's slot keeps its 12 dp of air under the title.
+            let air = f64::from(top - rect.top) / k;
+            assert!((air - 12.0).abs() < 0.01, "and takes all the room: {air}");
             assert!(entry.keyboard.tray_height() < full);
             let tall = Rect::from_ltrb(0.0, 88.0, 1280.0, 714.0);
-            entry.fit_under(tall.top + 38.0, tall, 1.0);
+            assert_eq!(
+                entry.fit_under(tall.top + 38.0, tall, 1.0),
+                1.0,
+                "the line stays"
+            );
             assert_eq!(
                 entry.keyboard.tray_height(),
                 full,
