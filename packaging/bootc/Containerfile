@@ -59,6 +59,8 @@ RUN printf '%s\n' \
 #                                    arrives correctly without anything to do here, and the
 #                                    capability matrix is asserted on the .rpm in CI
 #                                    (scripts/ci/assert-cap-matrix.sh, .gitea/workflows/rpm.yml).
+#   /usr/bin/punktfunk-gamescope     carries cap_sys_nice=eip, declared the same way in
+#                                    packaging/gamescope/punktfunk-gamescope.spec.
 #
 # If a capability is ever wanted in this image, change the SPEC, never this file: a setcap here
 # would apply to one channel and drift from the other four.
