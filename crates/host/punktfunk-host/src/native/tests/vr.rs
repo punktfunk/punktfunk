@@ -686,7 +686,8 @@ fn a_change_to_hdr_that_fails_leaves_sdr() {
 }
 
 /// An HDR encoder that opens and then fails before its first AU takes the stream back to SDR in an
-/// epoch of its own, where it goes on. HDR is not tried twice.
+/// epoch of its own, where it goes on. HDR is not tried twice. The encoder before hands over to
+/// the one that fails, which hands nothing on.
 #[test]
 fn an_hdr_encoder_that_sends_nothing_leaves_sdr() {
     if let Some(out) = child("an_hdr_encoder_that_sends_nothing_leaves_sdr", true) {
@@ -708,11 +709,8 @@ fn an_hdr_encoder_that_sends_nothing_leaves_sdr() {
         // Epoch 1 was the HDR encoder's, which sent nothing.
         let seen = turns_float(&client, &float);
         assert_eq!(seen, [(0, false), (2, false)], "{fails:?}");
-        assert_eq!(
-            HDR_OPENS.load(Ordering::Relaxed) as usize,
-            i + 1,
-            "{fails:?}"
-        );
+        let opened = [&HDR_OPENS, &HANDED_OVER].map(|n| n.load(Ordering::Relaxed) as usize);
+        assert_eq!(opened, [i + 1; 2], "{fails:?}");
         leaves(client);
     }
     host.join().unwrap().unwrap();

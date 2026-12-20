@@ -554,7 +554,8 @@ impl StreamState {
     /// The encoder alone, on the live capture at the rate it runs, through `open_video`, at the
     /// plan's rate as [`Self::pricing`] holds it. Its geometry is the live one reframed. Where
     /// only the content's range moved, the running encoder hands over what it can: every device
-    /// and process opened anew is a frozen picture.
+    /// and process opened anew is a frozen picture. One that has sent nothing in its range hands
+    /// nothing over, since what made it fail may be one of them.
     fn build_encoder(
         &mut self,
         plan: &RebuildPlan,
@@ -566,7 +567,8 @@ impl StreamState {
         let ed = self.enc_now();
         let wire_seq_base = self.clock.next_au();
         let (intent, live, price) = (plan.intent, self.live.geometry, self.pricing(plan));
-        let ranged = matches!(plan.display, Some(DisplayChange::Content(_)));
+        let ranged = matches!(plan.display, Some(DisplayChange::Content(_)))
+            && self.vr.as_ref().is_none_or(|vr| !vr.opening());
         let running = &mut self.live.enc;
         let (enc, framing) = open_session_encoder_with(
             &self.facts.terms.encoder,
