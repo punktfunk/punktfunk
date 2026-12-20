@@ -391,6 +391,12 @@ impl Tree {
         self.plate.press();
     }
 
+    /// The tree appears at once, as a modal sheet does: its first plate lands on the focus in
+    /// the first frame instead of waiting a frame for a plate from another tree.
+    pub fn land_in_place(&mut self) {
+        self.plate.set_in_place(true);
+    }
+
     /// The caller's focus, held through the next paint even when that paint lacks it.
     /// `None` is no focus here: the plate fades out.
     pub fn set_focus(&mut self, id: Option<Id>) {

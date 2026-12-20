@@ -523,6 +523,7 @@ impl Map {
             State::At(Spot::New) => new_id(),
             State::At(Spot::Side(side)) | State::Armed(side) => cell_id(side),
         };
+        self.tree.land_in_place();
         self.tree.set_focus(Some(focus));
         let tree = &mut self.tree;
         let (facts, state) = (&self.facts, self.state);

@@ -506,3 +506,39 @@ fn a_press_picks_a_side_or_leaves() {
     assert_eq!(picked, Some(MapAction::Move(Who::Pad(1), w.b)));
     assert_eq!(map.pointer(press(2.0, 2.0)), Some(MapAction::Cancel));
 }
+/// The first frame of an opened map has its plate on the focused cell, with and without
+/// Reduce Motion.
+#[test]
+fn an_opened_map_shows_its_focus_at_once() {
+    let w = world();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let pads: Vec<PadInfo> = (1..=4)
+        .map(|n| PadInfo {
+            id: n.to_string(),
+            number: Some(n as u8),
+            ..Default::default()
+        })
+        .collect();
+    for reduce in [false, true] {
+        let split = Split::of(&w.two, w.a, |_| None);
+        let mut map = Map::open(&w.two, &split, Who::Pad(1));
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let ui = Frame {
+            reduce_motion: reduce,
+            ..Frame::default()
+        };
+        crate::el::frame_begins();
+        let area = Rect::from_wh(1280.0, 800.0);
+        map.draw(surface.canvas(), &ui, &fonts, area, &pads, 1.0, 1.0 / 60.0);
+        let focus = match map.state {
+            State::At(Spot::Side(side)) => cell_id(side),
+            other => panic!("the map opens on a cell: {other:?}"),
+        };
+        let cell = map.tree.rect(focus).expect("the focused cell");
+        let drawn = crate::el::drawn();
+        let on = drawn
+            .iter()
+            .any(|d| (d.rect.left - cell.left).abs() < 1.0 && (d.rect.top - cell.top).abs() < 1.0);
+        assert!(on, "reduce {reduce}: {drawn:?} has no plate on {cell:?}");
+    }
+}

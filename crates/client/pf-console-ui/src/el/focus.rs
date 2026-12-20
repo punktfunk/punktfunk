@@ -242,6 +242,9 @@ pub struct Plate {
     /// gone there, 0 to 1 on [`TRAVEL`]: the outset, wash and shadow give way to a rim.
     flush: bool,
     flat: Spring,
+    /// Its tree appears at once and takes no plate from another: the first plate lands on
+    /// its target in the frame the tree first paints, with or without Reduce Motion.
+    in_place: bool,
 }
 
 impl Plate {
@@ -300,7 +303,7 @@ impl Plate {
         // Nothing on screen and focus arriving: wait one frame, unseen, for a plate leaving
         // another tree to glide on from. The leaving tree may paint after this one.
         let empty = self.edges.is_none() || self.shown == 0.0;
-        if empty && live && !reduced && !self.waiting {
+        if empty && live && !reduced && !self.waiting && !self.in_place {
             self.waiting = true;
             self.fresh = self.edges.is_none();
             self.rest_on(self.goal);
@@ -313,7 +316,11 @@ impl Plate {
             self.shown = 1.0;
         }
         if self.edges.is_none() {
-            self.shown = if live && !reduced { 1.0 } else { 0.0 };
+            self.shown = if live && (self.in_place || !reduced) {
+                1.0
+            } else {
+                0.0
+            };
         }
         if reduced || self.edges.is_none() || self.shown == 0.0 {
             self.rest_on(self.goal);
@@ -326,6 +333,11 @@ impl Plate {
         self.edges = Some(at.map(Spring::rest));
         self.size = [Spring::rest(at[2] - at[0]), Spring::rest(at[3] - at[1])];
         self.flat = Spring::rest(f64::from(u8::from(self.flush)));
+    }
+
+    /// Whether the first plate lands at once in place, taking none from another tree.
+    pub(crate) fn set_in_place(&mut self, in_place: bool) {
+        self.in_place = in_place;
     }
 
     /// Whether the next target takes its focus flush on its edge.
