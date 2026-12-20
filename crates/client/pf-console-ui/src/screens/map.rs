@@ -572,12 +572,15 @@ impl Map {
             NewSide::OneStream => gap + line.size(),
             NewSide::Full => 0.0,
         };
-        // The screen keeps 16:9 in the room the sheet gives it, and grows taller where a cell
-        // could not hold its tags over one line of words.
+        // The screen keeps 16:9 in the room the sheet gives it, no wider than the card's own
+        // width gives (a long title widens the card, not the screen), and grows taller where a
+        // cell could not hold its tags over one line of words.
         let (facts, state) = (&self.facts, self.state);
+        let own_w = (s.width - 2.0 * space::CARD_INSET) * k;
         let fit = |s: &Sheet, area: Rect| {
             let (room_w, room_h) = sheet::room(fonts, ui, area, s, k);
-            let screen_h = (room_w * 9.0 / 16.0).min(room_h - above - below).max(0.0);
+            let wide = room_w.min(own_w);
+            let screen_h = (wide * 9.0 / 16.0).min(room_h - above - below).max(0.0);
             let screen = Rect::from_wh(room_w.min(screen_h * 16.0 / 9.0) as f32, screen_h as f32);
             let need = (facts.cells.iter())
                 .map(|cell| {

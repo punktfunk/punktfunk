@@ -725,3 +725,62 @@ fn console_cells_of_one_size_draw_alike() {
         }
     });
 }
+
+/// The compact map's title is never cut: with the fixtures' longest controller name and a long
+/// one, in English, German and French at every size, each drawn line of the title lies in the
+/// card and the lines together read the whole message.
+#[test]
+fn the_compact_title_is_never_cut() {
+    let w = world();
+    let fonts = crate::theme::build_fonts().unwrap();
+    for lang in ["en", "de", "fr"] {
+        pf_l10n::with_language(lang, || {
+            for name in ["Stadia Controller", "DualSense Wireless Controller"] {
+                let mut pads: Vec<PadInfo> = (1..=2)
+                    .map(|n| PadInfo {
+                        id: n.to_string(),
+                        number: Some(n as u8),
+                        ..Default::default()
+                    })
+                    .collect();
+                pads.push(PadInfo {
+                    name: name.into(),
+                    id: "9".into(),
+                    number: Some(3),
+                    ..Default::default()
+                });
+                let want = c::console_pad_joined(name, 3);
+                for (sw, sh, scale) in SIDE_SIZES {
+                    let k = scale.unwrap_or_else(|| crate::theme::scale_for(f64::from(sh)));
+                    let area = Rect::from_wh(sw as f32, sh as f32);
+                    let mut map = Map::compact(&w.two, 9, |s| (s == w.a).then(game));
+                    let mut surface = skia_safe::surfaces::raster_n32_premul((sw, sh)).unwrap();
+                    let ui = Frame::default();
+                    for _ in 0..30 {
+                        map.draw(
+                            surface.canvas(),
+                            &ui,
+                            &fonts,
+                            area,
+                            0.0,
+                            &pads,
+                            k,
+                            1.0 / 60.0,
+                        );
+                    }
+                    let at = format!("{lang} {name} at {sw}x{sh} k {k}");
+                    let drawn = crate::widgets::sheet::TITLE.with_borrow(Clone::clone);
+                    let lines: Vec<&str> = drawn.iter().map(|(l, _)| l.as_str()).collect();
+                    assert_eq!(lines.join(" "), want, "{at}");
+                    for (line, r) in &drawn {
+                        assert!(
+                            within(map.card, *r),
+                            "{at}: {line:?} {r:?} leaves {:?}",
+                            map.card
+                        );
+                    }
+                }
+            }
+        });
+    }
+}

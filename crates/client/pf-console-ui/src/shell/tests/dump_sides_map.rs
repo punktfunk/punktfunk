@@ -738,6 +738,30 @@ fn compacts(rig: &Rig) {
             });
         }
     }
+    // A controller with a long name joins as the third player: its title is never cut.
+    rig.scene("sd-compact-long-name", || {
+        let w = world(2, 4);
+        let mut pads = w.pads(2);
+        pads.push(PadInfo {
+            name: "DualSense Wireless Controller".into(),
+            id: "9".into(),
+            number: Some(3),
+            side: None,
+            ..w.pad(1)
+        });
+        let list = [(w.ids[0], plays("Battlestation", Some("Aurora Drift")))];
+        let mut s = console();
+        s.set_sides(&w.sides, w.ids[0], |side| plays_in(&list, side));
+        let mut map = crate::Map::compact(&w.sides, 9, |side| plays_in(&list, side));
+        let (width, height) = (rig.d.w as u32, rig.d.h as u32);
+        let mut surface = rig.d.surface();
+        for _ in 0..SETTLE {
+            frames(rig, &mut s, &mut surface, (&pads, false), 1);
+            let canvas = surface.canvas();
+            s.draw_map(canvas, &mut map, width, height, &rig.fonts, &pads, STEP);
+        }
+        rig.d.save(&mut surface, "sd-compact-long-name");
+    });
 }
 
 /// A stand-in picture over the whole surface, then `over` on it.
