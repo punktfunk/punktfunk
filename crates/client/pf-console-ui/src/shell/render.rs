@@ -404,8 +404,17 @@ impl Shell {
         // buttons it ignores. The map's own hints stand in its sheet.
         let show_hints = self.takeover().is_none() && self.map.is_none();
         let bar_shown = 1.0 - self.toast_on_bar(h / k, t);
+        let field_t = self.field_clock(t);
         let mut env = LayerEnv {
             strip: &mut self.strip,
+            field: Field {
+                backdrop: &self.backdrop,
+                size: (full_w, full_h),
+                t: field_t,
+                calm: self.backdrop.bg_mix,
+                reduced: self.ui.reduced_ui,
+                from: (ins.left, ins.top),
+            },
             tab,
             strip_focus,
             games_ok,
@@ -818,8 +827,21 @@ fn no_back_button(device: &crate::screens::Device) -> bool {
 }
 
 /// One screen layer's paint args, so each `paint` borrows `Shell` fields disjointly.
+/// The field as the frame drew it: its size, clock, calm and reduced form, and where it stands
+/// from the layers' origin.
+struct Field<'a> {
+    backdrop: &'a super::backdrop::Backdrop,
+    size: (f64, f64),
+    t: f64,
+    calm: f64,
+    reduced: bool,
+    from: (f32, f32),
+}
+
 struct LayerEnv<'a> {
     strip: &'a mut Tree,
+    /// The field, to draw again over a title band.
+    field: Field<'a>,
     tab: Tab,
     strip_focus: bool,
     /// Games has a paired host to show.
@@ -1014,6 +1036,10 @@ impl LayerEnv<'_> {
                 canvas.restore();
             }
         }
+        let titled: f64 = (layers.iter().filter(|c| c.band == Band::Title))
+            .map(|c| c.alpha)
+            .sum();
+        self.cover_title_band(canvas, titled.min(1.0), edges);
         let strip: f64 = layers
             .iter()
             .filter(|c| c.band == Band::Strip)
@@ -1053,6 +1079,41 @@ impl LayerEnv<'_> {
             }
         }
         rects
+    }
+
+    /// The field again over a title band, at `strength`: whole behind the title's words and
+    /// fading out above the content's top, so what scrolls up under the band fades before it
+    /// reaches them. A title on two lines or with a facts line reaches past the whole part.
+    fn cover_title_band(&self, canvas: &Canvas, strength: f64, edges: Rect) {
+        use skia_safe::{colors::BLACK, gradient, BlendMode, Color4f, Point, TileMode};
+        if strength < 0.001 {
+            return;
+        }
+        let k = self.k;
+        let clear = self.content.top - (space::CARD_GAP * k / 2.0) as f32;
+        let whole = clear - (space::CARD_GAP * k) as f32;
+        let band = Rect::from_ltrb(edges.left, edges.top, edges.right, clear);
+        let (f, (dx, dy)) = (&self.field, self.field.from);
+        canvas.save();
+        canvas.clip_rect(band, None, false);
+        crate::theme::save_layer_alpha(canvas, band, strength as f32);
+        canvas.translate((-dx, -dy));
+        (f.backdrop).draw(canvas, f.size.0, f.size.1, f.t, f.calm, f.reduced);
+        canvas.translate((dx, dy));
+        let alpha = |a: f32| Color4f { a, ..BLACK };
+        let mut p = crate::theme::fill(alpha(1.0));
+        p.set_blend_mode(BlendMode::DstIn);
+        p.set_shader(gradient::shaders::linear_gradient(
+            (Point::new(0.0, whole), Point::new(0.0, clear)),
+            &gradient::Gradient::new(
+                gradient::Colors::new(&[alpha(1.0), alpha(0.0)], None, TileMode::Clamp, None),
+                gradient::Interpolation::default(),
+            ),
+            None,
+        ));
+        canvas.draw_rect(band, &p);
+        canvas.restore();
+        canvas.restore();
     }
 
     /// The text tabs where a root's title would be, text on the title's margin. The plate

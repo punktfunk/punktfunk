@@ -240,6 +240,50 @@ fn a_remote_short_side_keeps_the_explainer_off_the_toast_band() {
     }
 }
 
+/// What scrolls up under a title band fades out before the title's words: the Background
+/// picker scrolled to its last row draws the band above the fade as it draws with nothing
+/// scrolled under it.
+#[test]
+fn a_title_band_hides_what_scrolls_under_it() {
+    use crate::screens::palette::PaletteScreen;
+    let fonts = crate::theme::build_fonts().unwrap();
+    let last = crate::palette::PALETTES.last().unwrap().id;
+    let band = |id: &str| {
+        let picker = Screen::Palette(PaletteScreen::new(id));
+        let home = Screen::Home(crate::screens::home::HomeScreen::new());
+        let (mut s, _console, _library) = shell(vec![home, picker]);
+        s.settings.reduce_motion = true;
+        s.fake_clock = Some((100.0, 1.0 / 60.0));
+        let mut surface = skia_safe::surfaces::raster_n32_premul((640, 400)).unwrap();
+        for _ in 0..60 {
+            s.render_in(
+                surface.canvas(),
+                &side(640, 400),
+                &fonts,
+                Some("Xbox"),
+                None,
+                &[],
+            );
+        }
+        // The band from the top down to the fade's whole part: 88 − 36 dp at 0.9.
+        let rows = (52.0 * crate::theme::SIDE_FLOOR) as i32;
+        let info = skia_safe::ImageInfo::new_n32_premul((640, rows), None);
+        let mut px = vec![0u8; (640 * rows * 4) as usize];
+        assert!(surface.read_pixels(&info, &mut px, 640 * 4, (0, 0)));
+        px
+    };
+    let (top, bottom) = (band(""), band(last));
+    let differ = top
+        .chunks(4)
+        .zip(bottom.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        differ, 0,
+        "{differ} px of the band show what scrolled under it"
+    );
+}
+
 /// A title longer than its room beside the chip takes the section size, and wraps where that
 /// too is longer: no line of it ends cut.
 #[test]
