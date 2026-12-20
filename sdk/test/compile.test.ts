@@ -14,12 +14,14 @@ import {
 	CompiledPlugins,
 	compileInputs,
 	compileKey,
+	compiledDirs,
 	compiledName,
 	compiles,
 	copyProgram,
 	entryText,
 	fallsBack,
 	installProgram,
+	isRunnerFile,
 	isStreaming,
 	lockFor,
 	markerFor,
@@ -34,7 +36,7 @@ import {
 	unmappable,
 } from "../src/compile.js";
 import { runner, type Unit } from "../src/runner.js";
-import { unitArgv } from "../src/runner-linux.js";
+import { spawnUnitChild, unitArgv } from "../src/runner-linux.js";
 import {
 	BASE_ARGV,
 	compileArgv,
@@ -77,16 +79,54 @@ const installed = (name: string, version = "1.2.3", locked = version) => {
 };
 
 describe("which runners compile", () => {
-	test("Linux and macOS with the sandbox on, unless switched off", () => {
-		expect(compiles("on", "linux", {})).toBe(true);
-		expect(compiles("on", "darwin", {})).toBe(true);
-		expect(compiles("off", "linux", {})).toBe(false);
-		expect(compiles("off", "darwin", {})).toBe(false);
-		expect(compiles("on", "win32", {})).toBe(false);
-		for (const v of ["off", "0", "false", "OFF"]) {
-			expect(compiles("on", "linux", { PUNKTFUNK_PLUGIN_COMPILE: v })).toBe(false);
-			expect(compiles("on", "darwin", { PUNKTFUNK_PLUGIN_COMPILE: v })).toBe(false);
+	test("Linux, macOS and Windows with the sandbox on, unless switched off", () => {
+		for (const platform of ["linux", "darwin", "win32"]) {
+			expect(compiles("on", platform, {})).toBe(true);
+			expect(compiles("off", platform, {})).toBe(false);
+			for (const v of ["off", "0", "false", "OFF"])
+				expect(compiles("on", platform, { PUNKTFUNK_PLUGIN_COMPILE: v })).toBe(false);
 		}
+		expect(compiles("on", "freebsd", {})).toBe(false);
+	});
+
+	test("a Windows seat's runner never compiles", () => {
+		const seat = "0123456789abcdef0123456789abcdef";
+		expect(compiles("on", "win32", { PUNKTFUNK_SEAT_ID: seat })).toBe(false);
+		expect(compiles("on", "win32", { PUNKTFUNK_SEAT_ID: "../x" })).toBe(true);
+		expect(compiles("on", "linux", { PUNKTFUNK_SEAT_ID: seat })).toBe(true);
+	});
+});
+
+describe("where compiled plugins go", () => {
+	test("Linux and macOS in the plugins folder, Windows beside it, with a work folder of its own", () => {
+		const own = path.join("c", "plugins", ".compiled");
+		for (const platform of ["linux", "darwin"])
+			expect(compiledDirs(path.join("c", "plugins"), "c", platform)).toEqual({ dir: own, workRoot: own });
+		expect(compiledDirs(path.join("c", "plugins"), "c", "win32")).toEqual({
+			dir: path.join("c", "plugin-compiled"),
+			workRoot: path.join("c", "plugin-compiled", "work"),
+		});
+	});
+
+	test("Windows empties the work folder at start and keeps it", () => {
+		const config = path.join(ROOT, "win-layout");
+		const pluginsDir = path.join(config, "plugins");
+		const compiled = new CompiledPlugins(pluginsDir, write(path.join(config, "r.js"), "// r"), [], config, "win32");
+		const old = write(path.join(compiled.dir, "x-k.aot"), "program");
+		const copy = write(path.join(compiled.dir, ".work-1a2b.aot"), "half");
+		write(path.join(compiled.workRoot, ".work-1", "f"), "half");
+		write(path.join(compiled.workRoot, "package.json"), '{ "type": "commonjs" }');
+		compiled.clean([], () => {});
+		expect([fs.existsSync(old), fs.existsSync(copy)]).toEqual([false, false]);
+		expect(fs.readdirSync(compiled.workRoot)).toEqual([]);
+	});
+
+	// What a Windows compile container named in a warning: the runner bundle with `/`.
+	test("a warning about the runner bundle is the runner's own in Bun's Windows spelling", () => {
+		const runner = "C:\\Users\\Public\\x\\inst\\scripting\\runner-cli.js";
+		expect(isRunnerFile("C:/Users/Public/x/inst/scripting/runner-cli.js", runner, path.win32)).toBe(true);
+		expect(isRunnerFile("C:/Users/Public/x/cfg/plugins/node_modules/p/index.js", runner, path.win32)).toBe(false);
+		expect(isRunnerFile("", runner, path.win32)).toBe(false);
 	});
 });
 
@@ -313,6 +353,23 @@ describe("the compile output check", () => {
 			expect(installProgram(path.join(dir, name), target, compiled)).toBe("its output is not a plain file");
 	});
 
+	// The work folder's rule names a capability no other folder grants; the installed copy
+	// inherits the program folder's rules alone.
+	test.skipIf(process.platform !== "win32")("the installed file carries no rule of the work folder", () => {
+		const sid = "S-1-15-3-1024-1-2-3-4-5-6-7-8";
+		const dir = path.join(ROOT, "acl");
+		const work = path.join(dir, "work");
+		fs.mkdirSync(work, { recursive: true });
+		expect(Bun.spawnSync(["icacls", work, "/grant", `*${sid}:(OI)(CI)(M)`]).exitCode).toBe(0);
+		const out = write(path.join(work, "unit.aot"), "program");
+		const rules = (file: string) => Bun.spawnSync(["icacls", file]).stdout.toString();
+		expect(rules(out)).toContain(sid);
+		const compiled = new CompiledPlugins(path.join(dir, "plugins"), write(path.join(dir, "r.js"), "// r"));
+		const target = path.join(dir, "x.aot");
+		expect(installProgram(out, target, compiled)).toBeUndefined();
+		expect(rules(target)).not.toContain(sid);
+	});
+
 	test("installs a new 0644 file and leaves the compile's own file as it was", () => {
 		const { dir, compiled, target } = setup("mode");
 		const out = write(path.join(dir, "unit.aot"), "program");
@@ -478,6 +535,29 @@ describe("decisions", () => {
 
 	test.skipIf(process.platform !== "darwin")("this Mac reports its memory", () => {
 		expect(availableMemory()).toBeGreaterThan(0);
+	});
+
+	test("available memory on Windows is the OS's own count", () => {
+		expect(availableMemory("win32", () => "")).toBeGreaterThan(0);
+	});
+
+	test("a launcher takes the run its fallback returns in place of a compiled start's failed exit", async () => {
+		const { plugins, unit } = installed("launcher");
+		const compiled = new CompiledPlugins(plugins, write(path.join(ROOT, "launcher", "r.js"), "// r"));
+		write(compiled.target(unit) as string, "program");
+		const exit = (code: number, start = compiled.launch(unit)) =>
+			Effect.runPromise(
+				spawnUnitChild(
+					process.execPath,
+					["-e", `process.exit(${code})`],
+					process.env,
+					"plugin",
+					start && { start, again: () => Effect.succeed("plugin" as const) },
+				).pipe(Effect.exit),
+			);
+		expect((await exit(3))._tag).toBe("Success");
+		expect(compiled.fileFor(unit)).toBeUndefined();
+		expect((await exit(3, undefined))._tag).toBe("Failure");
 	});
 });
 
@@ -868,13 +948,14 @@ describe("compile before the first start", () => {
 test.skipIf(!COMPILE_PLATFORMS.includes(process.platform))("with compiling off, the runner deletes every compiled file", async () => {
 	const dir = path.join(ROOT, "off");
 	const pluginsDir = path.join(dir, "plugins");
-	const old = write(path.join(pluginsDir, ".compiled", "x-k.aot"), "program");
-	write(path.join(pluginsDir, ".compiled", ".work-1", "f"), "half");
+	const compiledDir = compiledDirs(pluginsDir, dir).dir;
+	const old = write(path.join(compiledDir, "x-k.aot"), "program");
+	write(path.join(compiledDir, ".work-1", "f"), "half");
 	const fiber = Effect.runFork(
 		runner({ scriptsDir: path.join(dir, "scripts"), pluginsDir, configDir: dir, sandbox: "off", log: () => {} }),
 	);
 	try {
-		await waitFor(() => !fs.existsSync(old) && !fs.existsSync(path.join(pluginsDir, ".compiled", ".work-1")));
+		await waitFor(() => !fs.existsSync(old) && !fs.existsSync(path.join(compiledDir, ".work-1")));
 	} finally {
 		await Effect.runPromise(Fiber.interrupt(fiber));
 	}

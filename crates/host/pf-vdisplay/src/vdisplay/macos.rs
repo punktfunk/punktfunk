@@ -19,19 +19,24 @@
 //! AppKit loop runs on its main thread; `punktfunk-host` runs one.
 
 use crate::backend::{VirtualDisplay, VirtualOutput};
+use crate::macos_sizes::{Size, Sizes};
 use crate::macos_virtual::{Display, Spec};
 use crate::monitors::PhysicalMonitor;
 use crate::policy::Topology;
 use crate::{Compositor, Mode};
 use anyhow::{bail, Context, Result};
-use objc2_core_foundation::CFString;
+use objc2_core_foundation::{
+    kCFBooleanTrue, CFBoolean, CFDictionary, CFRetained, CFString, CGRect,
+};
 use objc2_core_graphics::{
-    kCGNullDirectDisplay, CGBeginDisplayConfiguration, CGCancelDisplayConfiguration,
-    CGCompleteDisplayConfiguration, CGConfigureDisplayMirrorOfDisplay, CGConfigureDisplayOrigin,
-    CGConfigureOption, CGDisplayBounds, CGDisplayConfigRef, CGDisplayCopyDisplayMode,
-    CGDisplayIsActive, CGDisplayIsAsleep, CGDisplayMirrorsDisplay, CGDisplayMode,
-    CGDisplayModelNumber, CGDisplayPixelsHigh, CGDisplayPixelsWide, CGDisplayVendorNumber, CGError,
-    CGGetActiveDisplayList, CGGetOnlineDisplayList, CGMainDisplayID,
+    kCGDisplayShowDuplicateLowResolutionModes, kCGNullDirectDisplay, CGBeginDisplayConfiguration,
+    CGCancelDisplayConfiguration, CGCompleteDisplayConfiguration,
+    CGConfigureDisplayMirrorOfDisplay, CGConfigureDisplayOrigin, CGConfigureDisplayWithDisplayMode,
+    CGConfigureOption, CGDisplayBounds, CGDisplayConfigRef, CGDisplayCopyAllDisplayModes,
+    CGDisplayCopyDisplayMode, CGDisplayIsActive, CGDisplayIsAsleep, CGDisplayMirrorsDisplay,
+    CGDisplayMode, CGDisplayModelNumber, CGDisplayPixelsHigh, CGDisplayPixelsWide,
+    CGDisplayVendorNumber, CGError, CGGetActiveDisplayList, CGGetOnlineDisplayList,
+    CGMainDisplayID,
 };
 use objc2_io_kit::{
     kIOReturnSuccess, IOPMAssertionDeclareUserActivity, IOPMAssertionID, IOPMUserActiveType,
@@ -247,32 +252,34 @@ impl VirtualDisplay for OwnScreen {
     }
 
     fn create(&mut self, asked: &crate::Screen) -> Result<VirtualOutput> {
-        let (mode, picture) = (asked.mode(), asked.glass().picture);
+        let mode = asked.mode();
         let made = (mode.width, mode.height);
-        // macOS's order always answers: 1 or 2 pixels to a point.
-        let backing = asked.scale(&crate::screen::Live::new(made, None));
-        let backing = backing.map_or(1, |b| b as u32);
-        if let Some(screen) = self.live.upgrade() {
-            let asked = (mode.width, mode.height, mode.refresh_hz);
+        let live_screen = self.live.upgrade();
+        if let Some(screen) = &live_screen {
+            screen.remember();
+        }
+        let sizes = sizes(asked);
+        if let Some(screen) = live_screen {
+            let want = (mode.width, mode.height, mode.refresh_hz);
             // An SDR display takes no HDR mode, nor the reverse: that one is made again.
             let same_range = screen.hdr() == (self.hdr && crate::macos_virtual::hdr_modes());
             if let Some(l) = (live().into_iter()).find(|l| l.entry == screen.entry && same_range) {
-                if l.mode == asked {
-                    return Ok(output(screen, l.id, mode.millihz()));
+                if l.mode == want {
+                    return Ok(output(screen, l.id, made, mode.millihz()));
                 }
                 let start = Instant::now();
-                match screen.change(mode, backing) {
+                match screen.change(asked, sizes.clone().in_place()) {
                     Ok(()) => {
                         tracing::info!(
                             display_id = l.id,
-                            mode = ?asked,
+                            mode = ?want,
                             ms = start.elapsed().as_millis() as u64,
                             "virtual display changed mode in place"
                         );
-                        return Ok(output(screen, l.id, mode.millihz()));
+                        return Ok(output(screen, l.id, made, mode.millihz()));
                     }
                     Err(e) => tracing::info!(
-                        mode = ?asked,
+                        mode = ?want,
                         error = %format!("{e:#}"),
                         "making the virtual display again at the new mode"
                     ),
@@ -286,11 +293,12 @@ impl VirtualDisplay for OwnScreen {
                 (live().into_iter()).find_map(|l| Some((l.screen.upgrade()?, l)))
         {
             tracing::info!(display_id = l.id, "sharing the live virtual display");
-            return Ok(output(screen, l.id, l.mode.2.saturating_mul(1000)));
+            let made = (l.mode.0, l.mode.1);
+            return Ok(output(screen, l.id, made, l.mode.2.saturating_mul(1000)));
         }
         clear_leftovers();
         wake_displays();
-        match self.make(mode, picture, backing) {
+        match self.make(asked, sizes) {
             Ok(out) => Ok(out),
             Err(e) => {
                 let Some(head) = list_monitors().ok().and_then(|h| mirror_instead(&h)) else {
@@ -316,15 +324,11 @@ impl VirtualDisplay for OwnScreen {
 }
 
 impl OwnScreen {
-    /// Make a display for the client's picture at `mode`, drawing `backing` pixels to a point.
-    /// Once the requested mode is live, arrange the displays around a client's screen
-    /// ([`arrange_live`]).
-    fn make(
-        &mut self,
-        mode: Mode,
-        picture: Option<(u16, u16)>,
-        backing: u32,
-    ) -> Result<VirtualOutput> {
+    /// Make a display for the client's picture that offers `sizes`, or its own size alone where
+    /// macOS brings none of them up. Once it is live, arrange the displays around a client's
+    /// screen ([`arrange_live`]).
+    fn make(&mut self, asked: &crate::Screen, mut sizes: Sizes) -> Result<VirtualOutput> {
+        let (mode, picture) = (asked.mode(), asked.glass().picture);
         let (width, height) = (mode.width, mode.height);
         self.slot = crate::identity::resolve_slot(
             self.client,
@@ -332,7 +336,7 @@ impl OwnScreen {
             crate::policy::Identity::Shared,
         );
         let taken: Vec<u32> = live().iter().map(|l| l.serial).collect();
-        let extend = starts_extended(mode);
+        let extend = starts_extended(mode, picture);
         let serial = serial(self.slot, mode, self.hdr, extend, &taken);
         let display = Display::create(&Spec {
             name: "Punktfunk",
@@ -344,22 +348,23 @@ impl OwnScreen {
             serial,
             hdr: self.hdr,
             picture,
-            backing,
+            sizes: &sizes,
             extend,
         })?;
         let id = display.id();
-        settle(SETTLE, "come online", || {
-            let head = read(id, 0);
-            head.enabled && (head.width, head.height) == (width, height)
-        })
-        .with_context(|| {
-            let head = read(id, 0);
-            let listed = online().unwrap_or_default();
-            format!(
-                "display {id} reads {}x{} of {width}x{height} asked, active={} listed={listed:?}",
-                head.width, head.height, head.enabled
-            )
-        })?;
+        if let Err(e) = come_online(id, &mut sizes) {
+            if sizes.others.is_empty() {
+                return Err(e);
+            }
+            tracing::warn!(
+                display_id = id,
+                error = %format!("{e:#}"),
+                "virtual display not up with its sizes: offering its own alone"
+            );
+            sizes = Sizes::one((width, height), asked.backing());
+            display.apply(&sizes, f64::from(mode.millihz()) / 1000.0)?;
+            come_online(id, &mut sizes)?;
+        }
         let topology = crate::resolve_topology(crate::create_topology(self.topology, self.client));
         let restore = if live().is_empty() {
             arrange(topology, id)
@@ -372,7 +377,8 @@ impl OwnScreen {
             None
         };
         let hdr = display.hdr();
-        let screen = Screen::new(display, restore, mode, (self.client, self.slot), serial);
+        let offer = (asked.clone(), sizes);
+        let screen = Screen::new(display, restore, offer, (self.client, self.slot), serial);
         let label = format!("{width}x{height}@{}", mode.refresh_hz);
         tracing::info!(display_id = id, mode = %label, ?topology, hdr, "virtual display created");
         crate::emit_display_event(crate::DisplayEvent::Created {
@@ -385,36 +391,124 @@ impl OwnScreen {
         if self.client.is_some() {
             arrange_live(Some(screen.entry));
         }
-        Ok(output(screen, id, mode.millihz()))
+        Ok(output(screen, id, (width, height), mode.millihz()))
     }
 }
 
-/// The output streaming display `id`, at the rate it reads back, else `asked_mhz`, the rate it
-/// was set to. Its generation is the live entry, the row [`snapshot`] lists it under.
-fn output(screen: Arc<Screen>, id: u32, asked_mhz: u32) -> VirtualOutput {
+/// The sizes a display for `asked` offers, starting at the scale remembered for its device.
+fn sizes(asked: &crate::Screen) -> Sizes {
+    let made = (asked.mode().width, asked.mode().height);
+    if !crate::macos_virtual::offers_sizes() {
+        return Sizes::one(made, 1);
+    }
+    let backing = asked.backing();
+    let scale = asked.scale(&crate::screen::Live::new(made, None));
+    Sizes::offered(made, backing, scale.unwrap_or(f64::from(backing)))
+}
+
+/// The size display `id` is at now.
+fn size(id: u32) -> Size {
+    let head = read(id, 0);
+    let points = |px: u32| (f64::from(px) / head.scale).round() as u32;
+    Size {
+        pixels: (head.width, head.height),
+        points: (points(head.width), points(head.height)),
+    }
+}
+
+/// Wait for a new display `id` to come up at its preferred size, then put it at its first one.
+fn come_online(id: u32, sizes: &mut Sizes) -> Result<()> {
+    settle(SETTLE, "come online", || {
+        CGDisplayIsActive(id) && size(id) == sizes.preferred
+    })
+    .with_context(|| {
+        let (now, want, active) = (size(id), sizes.preferred, CGDisplayIsActive(id));
+        let listed = online().unwrap_or_default();
+        format!("display {id} reads {now:?}, not {want:?}, active={active} listed={listed:?}")
+    })?;
+    start(id, sizes);
+    Ok(())
+}
+
+/// Put display `id` at the size it starts at, as System Settings would. One that refuses starts
+/// at the preferred size, which streams the same picture at another scale.
+fn start(id: u32, sizes: &mut Sizes) {
+    let want = sizes.start;
+    if want == sizes.preferred {
+        return;
+    }
+    let put = || -> Result<()> {
+        let mode = listed_mode(id, want).context("macOS does not list it")?;
+        configure(|cfg| {
+            // SAFETY: `cfg` is the open configuration `configure` passes in, and the mode is
+            // one this display lists.
+            check(unsafe { CGConfigureDisplayWithDisplayMode(cfg, id, Some(&mode), None) })
+        })?;
+        settle(SETTLE, "take the size", || size(id) == want)
+    };
+    if let Err(e) = put() {
+        let error = format!("{e:#}");
+        tracing::warn!(display_id = id, ?want, %error, "virtual display not put at its size");
+        sizes.start = sizes.preferred;
+    }
+}
+
+/// The mode of `size` display `id` lists. macOS lists a sharp one only to a caller that asks
+/// for duplicates.
+fn listed_mode(id: u32, size: Size) -> Option<CFRetained<CGDisplayMode>> {
+    // SAFETY: both are immutable constants, defined before any code runs.
+    let (all, yes) = unsafe { (kCGDisplayShowDuplicateLowResolutionModes, kCFBooleanTrue) };
+    let options = CFDictionary::<CFString, CFBoolean>::from_slices(&[all], &[yes?]);
+    // SAFETY: the options map a CFString to a CFBoolean, as the call documents.
+    let modes = unsafe { CGDisplayCopyAllDisplayModes(id, Some(options.as_opaque())) }?;
+    // SAFETY: the call answers an array of CGDisplayMode.
+    let modes = unsafe { modes.cast_unchecked::<CGDisplayMode>() };
+    let is = |m: &CGDisplayMode| {
+        let pixels = (
+            CGDisplayMode::pixel_width(Some(m)),
+            CGDisplayMode::pixel_height(Some(m)),
+        );
+        let points = (
+            CGDisplayMode::width(Some(m)),
+            CGDisplayMode::height(Some(m)),
+        );
+        let same = |a: (usize, usize), b: (u32, u32)| a == (b.0 as usize, b.1 as usize);
+        same(pixels, size.pixels) && same(points, size.points)
+    };
+    modes.iter().find(|m| is(m))
+}
+
+/// The output streaming display `id` for a picture of `made` pixels, at the rate it reads back,
+/// else `asked_mhz`, the rate it was set to. The display may be drawn larger or smaller than
+/// `made`: capture scales it. Its generation is the live entry, the row [`snapshot`] lists it
+/// under.
+fn output(screen: Arc<Screen>, id: u32, made: (u32, u32), asked_mhz: u32) -> VirtualOutput {
     let head = read(id, 0);
     let mhz = Some(head.refresh_mhz)
         .filter(|&m| m > 0)
         .unwrap_or(asked_mhz);
     let refresh_hz = mhz.saturating_add(500) / 1000;
     let entry = screen.entry;
-    let mut out = VirtualOutput::owned(
-        0,
-        Some((head.width, head.height, refresh_hz)),
-        Box::new(screen),
-    );
+    let mut out = VirtualOutput::owned(0, Some((made.0, made.1, refresh_hz)), Box::new(screen));
     out.refresh_mhz = Some(mhz).filter(|&m| m > 0);
     out.cg_display = Some(id);
     out.pool_gen = Some(entry);
     out
 }
 
-/// Whether a display of `mode` asks WindowServer to extend the desktop onto it at create, under
-/// a serial of its own ([`serial`]). Only a mode 3840 pixels or more on its long side does, and
-/// only on SkyLight: macOS can restore an off or mirror state saved under such a display's old
-/// serial and leave the display offline.
-fn starts_extended(mode: Mode) -> bool {
-    is_uhd(mode) && crate::macos_virtual::extends_at_create()
+/// Whether a display of `mode`, `picture` millimetres large, asks WindowServer to extend the
+/// desktop onto it at create, under a serial of its own ([`serial`]). Only SkyLight takes it.
+///
+/// - 3840 pixels or more on the long side: macOS can restore an off or mirror state saved under
+///   such a display's old serial and leave the display offline.
+/// - A handheld's panel: macOS 27.2 leaves a 16:9 one inactive otherwise.
+fn starts_extended(mode: Mode, picture: Option<(u16, u16)>) -> bool {
+    (is_uhd(mode) || is_handheld(picture)) && crate::macos_virtual::extends_at_create()
+}
+
+/// No longer than 6.5 inches: macOS reads a panel this small as one with no size.
+fn is_handheld(picture: Option<(u16, u16)>) -> bool {
+    picture.is_some_and(|(w, h)| w.max(h) <= 165)
 }
 
 /// At least 3840 pixels on the long side, in either orientation.
@@ -569,6 +663,8 @@ fn listed(id: u32) -> bool {
 struct Screen {
     display: Mutex<Option<Display>>,
     restore: Mutex<Option<Restore>>,
+    /// What it was last made or changed for, and the sizes it offers since.
+    offer: Mutex<(crate::Screen, Sizes)>,
     entry: u64,
 }
 
@@ -577,16 +673,17 @@ impl Screen {
     fn new(
         display: Display,
         restore: Option<Restore>,
-        mode: Mode,
+        offer: (crate::Screen, Sizes),
         (client, slot): (Option<[u8; 32]>, Option<u32>),
         serial: u32,
     ) -> Arc<Screen> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let entry = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let id = display.id();
+        let (id, mode) = (display.id(), offer.0.mode());
         let screen = Arc::new(Screen {
             display: Mutex::new(Some(display)),
             restore: Mutex::new(restore),
+            offer: Mutex::new(offer),
             entry,
         });
         lock_live().push(Live {
@@ -601,19 +698,39 @@ impl Screen {
         screen
     }
 
-    /// Change the display to `mode` where it stands, drawing `backing` pixels to a point, then
-    /// mirror again each head the change let go.
-    fn change(&self, mode: Mode, backing: u32) -> Result<()> {
+    /// Remember the scale of a display that is about to change or leave, when System Settings
+    /// put it at another of its sizes than the host did.
+    fn remember(&self) {
+        let display = self.display.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(id) = display.as_ref().map(Display::id) else {
+            return;
+        };
+        let mut offer = self.offer.lock().unwrap_or_else(|e| e.into_inner());
+        let (asked, sizes) = &mut *offer;
+        let now = size(id);
+        if now.points == sizes.start.points || !sizes.offers(now.points) {
+            return;
+        }
+        sizes.start = now;
+        let made = (asked.mode().width, asked.mode().height);
+        let scale = f64::from(made.0) / f64::from(now.points.0);
+        asked.note(&crate::screen::Live::new(made, Some(scale)));
+        tracing::info!(scale, "display scale remembered for its device");
+    }
+
+    /// Change the display where it stands to what `asked` asks, offering `sizes`, then mirror
+    /// again each head the change let go.
+    fn change(&self, asked: &crate::Screen, mut sizes: Sizes) -> Result<()> {
+        let mode = asked.mode();
         let display = self.display.lock().unwrap_or_else(|e| e.into_inner());
         let display = display.as_ref().context("the display is gone")?;
         let (id, width, height) = (display.id(), mode.width, mode.height);
-        if !display.apply(width, height, f64::from(mode.millihz()) / 1000.0, backing)? {
+        if !display.apply(&sizes, f64::from(mode.millihz()) / 1000.0)? {
             bail!("the display refused {width}x{height}");
         }
-        settle(SETTLE, "take the mode", || {
-            let head = read(id, 0);
-            (head.width, head.height) == (width, height)
-        })?;
+        settle(SETTLE, "take the mode", || size(id) == sizes.preferred)?;
+        start(id, &mut sizes);
+        *self.offer.lock().unwrap_or_else(|e| e.into_inner()) = (asked.clone(), sizes);
         if let Some(restore) = self
             .restore
             .lock()
@@ -637,6 +754,7 @@ impl Screen {
     /// Put the arrangement back and remove the display now, while outputs may still hold the
     /// screen. Once only; the last drop calls it too.
     fn retire(&self) {
+        self.remember();
         let restore = self
             .restore
             .lock()
@@ -719,7 +837,7 @@ pub(crate) fn snapshot() -> Vec<crate::registry::DisplayInfo> {
         .into_iter()
         .enumerate()
         .map(|(idx, l)| {
-            let origin = CGDisplayBounds(l.id).origin;
+            let CGRect { origin, size } = CGDisplayBounds(l.id);
             crate::registry::DisplayInfo {
                 slot: l.entry,
                 backend: "macos".into(),
@@ -731,7 +849,10 @@ pub(crate) fn snapshot() -> Vec<crate::registry::DisplayInfo> {
                 group: 1,
                 display_index: idx as u32,
                 position: (origin.x as i32, origin.y as i32),
-                scale: read(l.id, 0).scale,
+                scale: match size.width {
+                    0.0 => 1.0,
+                    points => f64::from(l.mode.0) / points,
+                },
                 identity_slot: l.slot,
                 topology: topology.clone(),
             }
@@ -1051,6 +1172,8 @@ mod tests {
         assert_ne!(hd, serial(Some(1), hd_mode, true, false, &[]));
         assert!(is_uhd(mode(3840, 2160, 120)) && is_uhd(mode(2160, 3840, 60)));
         assert!(!is_uhd(mode(3456, 2234, 120)));
+        assert!(is_handheld(Some((155, 87))) && is_handheld(Some((71, 155))));
+        assert!(!is_handheld(Some((217, 136))) && !is_handheld(None));
         let uhd_mode = mode(3840, 2160, 120);
         let uhd = serial(Some(1), uhd_mode, false, true, &[]);
         assert_ne!(uhd, serial(Some(1), uhd_mode, false, false, &[]));

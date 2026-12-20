@@ -167,8 +167,9 @@ const endWithRunner = (): void => {
 
 // ---- one plugin's compile, inside the compile sandbox (spawned by the supervisor) --------------
 //
-// Writes the program file `--out` names, and nothing else: the work folder is the only path the
-// sandbox can write. One stderr line says why a compile failed (compile.ts logs it).
+// Writes the program file `--out` names, and nothing else. The sandbox writes only its work folder,
+// and on Windows the compile container's own profile folder, which the host deletes before and
+// after each compile. One stderr line says why a compile failed (compile.ts logs it).
 const compileEntry = arg("--compile-unit");
 if (compileEntry) {
 	endWithRunner();

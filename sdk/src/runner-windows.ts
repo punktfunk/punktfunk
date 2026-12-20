@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { configDir } from "./config.js";
 import type { RunnerOptions, Unit } from "./runner.js";
+import { windowsSeat } from "./compile.js";
 import { adoptNestedState, spawnUnitChild, unitArgv } from "./runner-linux.js";
 import type { LogSink } from "./runner-log.js";
 import { hostExe, type PluginManifest } from "./sandbox.js";
@@ -39,6 +40,9 @@ export const ownProcessEnv = (options: RunnerOptions): NodeJS.ProcessEnv => {
  * Run one plugin in its own AppContainer: `punktfunk-host plugins spawn` creates the profile for
  * this account and starts this runner's `--run-unit` child inside it, relaying its exit code
  * and ending the child with itself. The child holds no token: its own pipe is its credential.
+ * With a current compiled file (`options.compiled`), the child runs that program instead of the
+ * runner bundle. One that exits at start, unless this runner stopped it, is started as before at
+ * once, with no crash counted (`CompiledPlugins.launch` in compile.ts).
  */
 export const runInContainer = (
 	unit: Unit,
@@ -50,11 +54,19 @@ export const runInContainer = (
 		const id = manifest.id ?? unit.name;
 		const config = options.configDir ?? configDir();
 		adoptNestedState(path.join(config, "plugin-state", id), id, log);
+		const aot = options.compiled?.launch(unit);
 		return spawnUnitChild(
 			hostExe(),
-			["plugins", "spawn", "--package", id, "--", process.execPath, ...unitArgv(unit)],
+			["plugins", "spawn", "--package", id, "--", process.execPath, ...unitArgv(unit, aot?.file)],
 			containerEnv(unit, options),
 			"sandboxed plugin",
+			aot && {
+				start: aot,
+				again: () => {
+					log(`[runner] ${id}: its compiled form exited at start — running it as before`, "warn");
+					return runInContainer(unit, manifest, options, log);
+				},
+			},
 		);
 	});
 
@@ -63,7 +75,7 @@ export const runInContainer = (
  * derives the same name (`mgmt/pipes.rs`).
  */
 export const pipeName = (id: string, seat: string | undefined): string =>
-	seat && /^[0-9a-f]{32}$/.test(seat)
+	windowsSeat({ PUNKTFUNK_SEAT_ID: seat })
 		? `\\\\.\\pipe\\punktfunk-seat-${seat}-plugin-${id}`
 		: `\\\\.\\pipe\\punktfunk-plugin-${id}`;
 
