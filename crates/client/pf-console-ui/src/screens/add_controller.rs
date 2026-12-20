@@ -147,17 +147,10 @@ pub(super) fn where_text(pairs: Pairs, platform: Platform) -> Option<&'static st
     }
 }
 
-/// The line under the Add card.
-pub(super) fn add_foot(
-    mode: Option<Mode>,
-    pairs: Pairs,
-    platform: Platform,
-) -> Option<&'static str> {
-    match mode {
-        Some(Mode::Blocked) => Some(pf_l10n::console::console_pad_add_blocked_detail()),
-        Some(_) => None,
-        None => where_text(pairs, platform),
-    }
+/// The line under the row for the Add card: why a blocked search cannot run. Where pairing is
+/// done is what OK on the card says, once, as a notice.
+pub(super) fn add_foot(mode: Option<Mode>) -> Option<&'static str> {
+    (mode == Some(Mode::Blocked)).then(pf_l10n::console::console_pad_add_blocked_detail)
 }
 
 /// A pair is under way, for any found controller: the adapter pairs one at a time.

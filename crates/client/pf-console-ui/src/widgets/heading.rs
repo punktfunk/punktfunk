@@ -29,7 +29,8 @@ impl Kind {
 /// Paints the lead in its square, px.
 pub type Lead<'a> = &'a dyn Fn(&Canvas, Rect);
 
-/// Paints `text` from `x` on `baseline`, after `lead` when there is one.
+/// Paints `text` from `x` on `baseline`, after `lead` when there is one. Returns where the
+/// words end, px, for what follows on the line.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     canvas: &Canvas,
@@ -41,10 +42,47 @@ pub fn draw(
     x: f64,
     baseline: f64,
     k: f64,
-) {
+) -> f64 {
+    draw_to(
+        canvas,
+        ui,
+        fonts,
+        kind,
+        lead,
+        text,
+        (x, f64::INFINITY),
+        baseline,
+        k,
+    )
+}
+
+/// How wide [`draw`] paints `text`, after a lead when `lead` is set, px.
+pub fn width(fonts: &Fonts, kind: Kind, lead: bool, text: &str, k: f64) -> f64 {
+    let words = fonts.at(kind.style().0, k);
+    let lead = if lead {
+        (LEAD + space::MARK_GAP) * k
+    } else {
+        0.0
+    };
+    lead + f64::from(words.measure(text))
+}
+
+/// [`draw`] between `left` and `right`, px: words that run past `right` end in an ellipsis.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_to(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    kind: Kind,
+    lead: Option<Lead>,
+    text: &str,
+    (left, right): (f64, f64),
+    baseline: f64,
+    k: f64,
+) -> f64 {
     let (style, tone) = kind.style();
     let words = fonts.at(style, k);
-    let mut x = x;
+    let mut x = left;
     if let Some(paint) = lead {
         let (side, cy) = (LEAD * k, baseline - words.size() * HALF_CAP);
         paint(
@@ -53,5 +91,11 @@ pub fn draw(
         );
         x += side + space::MARK_GAP * k;
     }
-    words.draw(canvas, text, x, baseline, ui.ink(tone));
+    let w = f64::from(words.measure(text));
+    if x + w <= right {
+        words.draw(canvas, text, x, baseline, ui.ink(tone));
+    } else {
+        words.draw_clipped(canvas, text, x, baseline, ui.ink(tone), right - x);
+    }
+    (x + w).min(right)
 }

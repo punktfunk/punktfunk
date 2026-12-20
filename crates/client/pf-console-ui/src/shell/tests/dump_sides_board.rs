@@ -633,26 +633,25 @@ fn board_sides(rig: &Rig) {
         rig.keep(&mut b, "pn-sides-three");
     });
     let quad = four();
-    rig.scene("pn-sides-four", || {
-        let mut b = rig.board(&quad, |s, _| {
-            let (sides, ids) = split(4, &[2, 3, 4]);
-            s.set_sides(&sides, ids[3], |side| {
-                if side == ids[0] {
-                    Some(plays("Battlestation", Some("Aurora Drift"), Some("Anna")))
-                } else if side == ids[1] {
-                    Some(plays("Living Room", Some("Ember Keep"), Some("Ben")))
-                } else {
-                    None
-                }
-            });
+    // Four sides, two of them playing; the last-group scene is the same board scrolled.
+    let four_sides = |s: &mut Shell, _: &ConsoleShared| {
+        let (sides, ids) = split(4, &[2, 3, 4]);
+        s.set_sides(&sides, ids[3], |side| {
+            if side == ids[0] {
+                Some(plays("Battlestation", Some("Aurora Drift"), Some("Anna")))
+            } else if side == ids[1] {
+                Some(plays("Living Room", Some("Ember Keep"), Some("Ben")))
+            } else {
+                None
+            }
         });
+    };
+    rig.scene("pn-sides-four", || {
+        let mut b = rig.board(&quad, four_sides);
         rig.keep(&mut b, "pn-sides-four");
     });
     rig.scene("pn-sides-four-last-group", || {
-        let mut b = rig.board(&quad, |s, _| {
-            let (sides, ids) = split(4, &[2, 3, 4]);
-            s.set_sides(&sides, ids[3], |_| None);
-        });
+        let mut b = rig.board(&quad, four_sides);
         rig.press(&mut b, &quad, right(), 3);
         rig.keep(&mut b, "pn-sides-four-last-group");
     });

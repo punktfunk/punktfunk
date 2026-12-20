@@ -24,7 +24,7 @@ use crate::screens::add_controller::{self as add, AddCard, Adding, Mode};
 use crate::screens::map::{side_name, Plays, SideFacts};
 use crate::screens::{Ctx, Outbox, Pairs, Screen, ScreenView};
 use crate::theme::{
-    corner, space, CardState, Fonts, Frame, PanelStroke, Styled, Tone, Type, ACCENT, ERROR,
+    corner, space, CardState, Fonts, Frame, PanelStroke, Styled, Tone, Type, ERROR,
 };
 use crate::widgets::pad::{art_for, draw_pad, Drawing};
 use crate::widgets::{open_tag, tag, Tag, TAG_ON_CARD};
@@ -32,18 +32,25 @@ use pf_client_core::menu_nav::{pad_name, MenuEvent, MenuPulse, PadInfo, PadLink}
 use punktfunk_core::config::GamepadPref;
 use skia_safe::{Canvas, Color4f, Rect};
 
-/// Card size, design units.
-const CARD_W: f64 = 300.0;
-const CARD_H: f64 = 300.0;
+/// A card's side, design units: square, the host card's corner. In a short side it keeps its
+/// width, so its name stays whole, and loses height down to `CARD_MIN`, where its tag, name and
+/// line still stand: the drawing gives way.
+const CARD: f64 = 300.0;
+const CARD_MIN: f64 = 120.0;
+const CARD_CORNER: f64 = corner::nest(corner::BLOCK, space::CARD_INSET);
+/// The row's top, in from the screen's content.
+const ROW_TOP: f64 = 24.0;
 /// Key-device silhouette box, dp, on the no-pads card.
 const MARK: f64 = 44.0;
+/// A card's mark, the `+` or the `?`: ink, as its title is. The no-pads card's stays at its
+/// title's rank.
+const MARK_INK: Tone = Tone::TEXT;
 /// The pad drawing's widest, dp; the room above the card's text clamps it by height.
 const ART_W: f64 = 240.0;
-/// A side's heading over its controllers on a split board, dp: its height, its name's
-/// baseline, and the line's baseline under the name.
-const HEAD_H: f64 = 56.0;
+/// A side's heading over its controllers on a split board, dp: its height, and the baseline of
+/// its one line, the side's name and whom it plays as.
+const HEAD_H: f64 = 34.0;
 const HEAD_TITLE: f64 = 14.0;
-const HEAD_LINE: f64 = 24.0;
 /// The battery share at or under which a card, the chip's tag and one notice call it low.
 pub(crate) const LOW_BATTERY: u8 = 20;
 
@@ -214,6 +221,16 @@ fn group(ctx: &Ctx, p: &PadInfo) -> Option<usize> {
     let handle = p.id.parse::<u32>().ok();
     let on = |f: &&SideFacts| handle.is_some_and(|h| f.pads.contains(&h));
     Some(sides.iter().position(on).unwrap_or(sides.len()))
+}
+
+/// Each card's group in `cards`: a controller's side's place, `None` for every other card.
+fn groups_of(ctx: &Ctx, cards: &[Target]) -> Vec<Option<usize>> {
+    (cards.iter())
+        .map(|t| match t {
+            Target::Pad(i) => group(ctx, &ctx.pads[*i]),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The cards in row order: controllers by number, grouped by side on a split screen, those
@@ -391,6 +408,23 @@ impl PlayersScreen {
         }
         Some(MenuPulse::Confirm)
     }
+
+    /// The line under the row for `t`: a controller's identity and what it streams as, the
+    /// number a found one takes, why the no-pads and grants cards exist.
+    fn facts(&self, t: Target, ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
+        match t {
+            Target::Pad(i) => {
+                let p = &ctx.pads[i];
+                Some(format!("{} \u{b7} {}", p.name, pad_detail(p, told(p, ctx))).into())
+            }
+            Target::Found(_) => {
+                let n = add::next_number(ctx.pads);
+                Some(pf_l10n::console::console_pad_add_next(n).into())
+            }
+            Target::Add => add::add_foot(self.mode()).map(Into::into),
+            t => detail(t, ctx.device, ctx.ui.glyphs),
+        }
+    }
 }
 
 impl ScreenView for PlayersScreen {
@@ -475,8 +509,15 @@ impl ScreenView for PlayersScreen {
         })
     }
 
-    fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
-        Vec::new()
+    /// Y opens a controller's menu, as it opens a host's on Hosts. OK says itself on the plate.
+    fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
+        match self.focused(ctx) {
+            Target::Pad(i) if !super::pad_menu::rows_for(&ctx.pads[i], ctx).is_empty() => {
+                let options = pf_l10n::console::console_hint_options();
+                vec![Hint::new(HintKey::Secondary, options)]
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn render(
@@ -524,17 +565,27 @@ impl ScreenView for PlayersScreen {
             }
         }
         let drawings = &self.drawings;
-        let (cw, ch, gap) = (CARD_W * k, CARD_H * k, space::CARD_GAP * k);
+        let gap = space::CARD_GAP * k;
         let cards = &all;
         // On a split screen each side's controllers stand under its heading, a gap apart.
-        let groups: Vec<Option<usize>> = (cards.iter())
-            .map(|t| match t {
-                Target::Pad(i) => group(ctx, &pads[*i]),
-                _ => None,
-            })
-            .collect();
+        let groups = groups_of(ctx, cards);
         let grouped = groups.iter().any(Option::is_some);
         let head = if grouped { HEAD_H * k } else { 0.0 };
+        let w = f64::from(rect.width());
+        // The focused card's line stands under the row, on the screen's margin. The row keeps
+        // room for the tallest line the board can show ([`fixed_lines`]); in a short side the
+        // cards give way to it.
+        let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
+        let line_w = w - 2.0 * ui.edge(k);
+        let lines: Vec<_> = (cards.iter()).map(|t| self.facts(*t, ctx)).collect();
+        let fixed = fixed_lines(ctx.ui.glyphs).map(Some);
+        let line_h = (lines.iter().cloned().chain(fixed).flatten())
+            .map(|l| words.leading_height(&l, ink, line_w))
+            .fold(0.0, f64::max);
+        let under = if line_h > 0.0 { gap + line_h } else { 0.0 };
+        let top = ROW_TOP * k;
+        let room = f64::from(rect.height()) - top - head - under;
+        let (cw, ch) = (CARD * k, room.clamp(CARD_MIN * k, CARD * k));
         let mut xs = Vec::with_capacity(cards.len());
         let mut x = 0.0;
         for (i, g) in groups.iter().enumerate() {
@@ -545,42 +596,61 @@ impl ScreenView for PlayersScreen {
             x += cw + gap;
         }
         let row_w = x - gap;
-        let w = f64::from(rect.width());
         // The viewport reaches past the cards so the plate's lift is not clipped: its shadow
         // sits 10 down with a 12 blur, so the foot needs the plate's reach, not the air.
         let air = 28.0 * k;
         let reach = 64.0 * k;
-        // On the margin; past the screen's width the row glides to centre the focused card.
-        // A swipe parks it until focus moves.
+        // On the margin. The row stays put while the focused card, with its group and heading
+        // where they fit the column, stands whole; otherwise it glides to centre the focused
+        // card. A swipe parks it until focus moves.
         let x0 = air + ui.edge(k);
         let strip = strip();
-        let focus_x = cards
-            .iter()
-            .position(|t| Some(target_id(*t, pads, found)) == self.tree.focus())
-            .map(|i| x0 + xs[i] + cw / 2.0);
+        let heads = group_heads(ctx, &groups);
         let max = (x0 * 2.0 + row_w - w).max(0.0);
-        let want = focus_x.map_or(0.0, |x| (x - w / 2.0).clamp(0.0, max));
+        let rest = f64::from(self.tree.destination(strip)).clamp(0.0, max);
+        let view = w - 2.0 * ui.edge(k);
+        let focused =
+            (cards.iter()).position(|t| Some(target_id(*t, pads, found)) == self.tree.focus());
+        let want = focused.map_or(0.0, |i| {
+            let span = focus_span(&heads, i, &xs, cw, view, fonts, k);
+            if span.0 >= rest - 0.5 && span.1 <= rest + view + 0.5 {
+                rest
+            } else {
+                (x0 + xs[i] + cw / 2.0 - w / 2.0).clamp(0.0, max)
+            }
+        });
         self.tree.follow(
             strip,
             want as f32,
             std::mem::take(&mut self.snap) || ui.reduce_motion,
         );
         self.tree.tick(dt as f32);
-        let top = 24.0 * k;
+        // Where a heading may stand, in the row's own space (on the screen, x there stands at
+        // x - shift): from the column's left to a control gap before the side's right edge.
+        let shift = f64::from(self.tree.offset(strip)) - (f64::from(rect.left) - air);
+        let edge = ui.edge(k);
+        let bounds = (
+            f64::from(rect.left) + edge + shift,
+            f64::from(rect.right) - space::CONTROL_GAP * k + shift,
+        );
+        let starts: Vec<f64> = (heads.iter()).map(|h| x0 + xs[h.first]).collect();
+        let heads = heads.into_iter().enumerate().filter_map(|(n, h)| {
+            let group = (starts[n], x0 + xs[h.last] + cw);
+            let at = place_head(fonts, &h, group, starts.get(n + 1).copied(), bounds, k)?;
+            Some((h, at))
+        });
         let row = El::scroll(strip, Axis::Horizontal)
             .group(Group::Row)
             .id(strip)
             .child(El::column().place(Rect::from_xywh(0.0, 0.0, (x0 * 2.0 + row_w) as f32, 1.0)))
-            .children(group_heads(
-                ctx,
-                &groups,
-                &xs,
-                (x0, air),
-                cw,
-                head,
-                fonts,
-                k,
-            ))
+            .children(heads.map(|(h, at)| {
+                let r =
+                    Rect::from_xywh(at.x as f32, air as f32, (at.end - at.x) as f32, head as f32);
+                let id = head_id(h.first);
+                El::paint(move |canvas, r| group_head(canvas, ui, fonts, &h, &at, r, k))
+                    .id(id)
+                    .place(r)
+            }))
             .children(cards.iter().enumerate().map(|(i, t)| {
                 let r = Rect::from_xywh(
                     (x0 + xs[i]) as f32,
@@ -596,7 +666,7 @@ impl ScreenView for PlayersScreen {
                     )
                 })
                 .id(target_id(t, pads, found))
-                .focusable((corner::CARD * k) as f32)
+                .focusable((CARD_CORNER * k) as f32)
                 .place(r)
             }))
             .place(Rect::from_xywh(
@@ -608,24 +678,12 @@ impl ScreenView for PlayersScreen {
         let root = El::column().child(row);
         let frame = self.tree.layout(root, rect);
         self.tree.paint_focus(canvas, ui, frame, k as f32, dt);
-    }
-
-    /// A controller's identity and what it streams as; why the no-pads and grants cards exist.
-    fn foot(&self, ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
-        match self.focused(ctx) {
-            Target::Pad(i) => {
-                let p = &ctx.pads[i];
-                Some(format!("{} \u{b7} {}", p.name, pad_detail(p, told(p, ctx))).into())
-            }
-            Target::Found(_) => {
-                let n = add::next_number(ctx.pads);
-                Some(pf_l10n::console::console_pad_add_next(n).into())
-            }
-            Target::Add => {
-                let (pairs, platform) = (ctx.device.pairs, ctx.device.platform);
-                add::add_foot(self.mode(), pairs, platform).map(Into::into)
-            }
-            t => detail(t, ctx.device, ctx.ui.glyphs),
+        let focused =
+            (cards.iter()).position(|t| Some(target_id(*t, pads, found)) == self.tree.focus());
+        if let Some(line) = focused.and_then(|i| lines[i].as_deref()) {
+            let y = f64::from(rect.top) + top + head + ch + gap;
+            let x = f64::from(rect.left) + edge;
+            words.leading(canvas, line, ink, x, y, line_w);
         }
     }
 
@@ -634,32 +692,34 @@ impl ScreenView for PlayersScreen {
     }
 }
 
-/// Each side's heading over its controllers, `groups` and `xs` as the row places the cards:
-/// the side's name, and under it whom it plays as on which host, the profile's face leading.
-#[allow(clippy::too_many_arguments)]
-fn group_heads<'a>(
-    ctx: &Ctx<'a>,
-    groups: &[Option<usize>],
-    xs: &[f64],
-    (x0, top): (f64, f64),
-    cw: f64,
-    head: f64,
-    fonts: &'a Fonts,
-    k: f64,
-) -> Vec<El<'a>> {
+/// A side's heading over its controllers on a split board: the first and last card of its
+/// group, the side's name, and whom the side plays as.
+struct Head {
+    first: usize,
+    last: usize,
+    title: &'static str,
+    plays: Option<Plays>,
+}
+
+/// The element id of the heading over the group that starts at card `first`.
+fn head_id(first: usize) -> Id {
+    Id::new("side-heading", first)
+}
+
+/// Each side's heading, `groups` as the row orders the cards: the side's name, then on the same
+/// line whom it plays as on which host, the profile's face leading.
+fn group_heads(ctx: &Ctx, groups: &[Option<usize>]) -> Vec<Head> {
     let sides = sides(ctx);
-    let ui = ctx.ui;
     let mut heads = Vec::new();
     for (i, g) in groups.iter().enumerate() {
         let Some(g) = *g else { continue };
         if i > 0 && groups[i - 1] == Some(g) {
             continue;
         }
-        let end = (i..groups.len())
+        let last = (i..groups.len())
             .take_while(|j| groups[*j] == Some(g))
             .last()
             .unwrap_or(i);
-        let width = xs[end] + cw - xs[i];
         let facts = sides.get(g);
         let title = match facts {
             Some(f) if f.side == ctx.split.map_or(f.side, |s| s.this) && g == 0 => {
@@ -669,62 +729,186 @@ fn group_heads<'a>(
             None => pf_l10n::console::console_board_no_side(),
         };
         let plays = facts.and_then(|f| f.plays.clone());
-        let r = Rect::from_xywh((x0 + xs[i]) as f32, top as f32, width as f32, head as f32);
-        heads.push(
-            El::paint(move |canvas, r| group_head(canvas, ui, fonts, title, plays.as_ref(), r, k))
-                .place(r),
-        );
+        heads.push(Head {
+            first: i,
+            last,
+            title,
+            plays,
+        });
     }
     heads
 }
 
-/// One side's heading in `r`: its name, and the line of whom it plays as, cut to `r`.
-fn group_head(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    title: &str,
-    plays: Option<&Plays>,
-    r: Rect,
-    k: f64,
-) {
-    use crate::widgets::heading::{self, Kind};
-    canvas.save();
-    canvas.clip_rect(r, None, None);
-    let x = f64::from(r.left);
-    let base = f64::from(r.top) + HEAD_TITLE * k;
-    heading::draw(canvas, ui, fonts, Kind::Band, None, title, x, base, k);
-    if let Some(p) = plays {
-        let base = base + HEAD_LINE * k;
-        match &p.profile {
-            Some(name) => {
-                let line = pf_l10n::console::console_board_plays_as(name, &p.host);
-                let face = |canvas: &Canvas, f: Rect| {
-                    let r = f64::from(f.width()) / 2.0;
-                    let (cx, cy) = (f.center_x(), f.center_y());
-                    crate::widgets::avatar::draw_face(
-                        canvas, ui, fonts, name, None, None, cx, cy, r,
-                    );
-                };
-                heading::draw(
-                    canvas,
-                    ui,
-                    fonts,
-                    Kind::Group,
-                    Some(&face),
-                    &line,
-                    x,
-                    base,
-                    k,
-                );
-            }
-            None => {
-                let line = pf_l10n::console::console_board_plays_on(&p.host);
-                heading::draw(canvas, ui, fonts, Kind::Group, None, &line, x, base, k);
-            }
-        }
+/// Whom a side plays as on which host, and whether the profile's face leads it.
+fn plays_line(p: &Plays) -> (bool, String) {
+    match &p.profile {
+        Some(name) => (
+            true,
+            pf_l10n::console::console_board_plays_as(name, &p.host),
+        ),
+        None => (false, pf_l10n::console::console_board_plays_on(&p.host)),
     }
-    canvas.restore();
+}
+
+/// Where a heading stands, px in the row: the name from `x` to `name_end`, then the note as
+/// `note` shows it, to `end`.
+struct HeadAt {
+    x: f64,
+    name_end: f64,
+    note: Note,
+    end: f64,
+}
+
+/// How much of a heading's note shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Note {
+    Off,
+    /// The profile's dot alone.
+    Dot,
+    /// Cut with an ellipsis: at least half of it fits.
+    Cut,
+    Whole,
+}
+
+/// How wide a heading is with its note whole, and the note alone, px.
+fn head_width(fonts: &Fonts, h: &Head, k: f64) -> (f64, f64) {
+    use crate::widgets::heading::{width, Kind};
+    let name = width(fonts, Kind::Band, false, h.title, k);
+    let note = h.plays.as_ref().map_or(0.0, |p| {
+        let (lead, line) = plays_line(p);
+        width(fonts, Kind::Group, lead, &line, k)
+    });
+    let gap = if note > 0.0 {
+        space::CONTROL_GAP * k
+    } else {
+        0.0
+    };
+    (name + gap + note, note)
+}
+
+/// The width of the profile's dot alone, px.
+fn dot_width(fonts: &Fonts, k: f64) -> f64 {
+    use crate::widgets::heading::{width, Kind};
+    width(fonts, Kind::Group, true, "", k) - space::MARK_GAP * k
+}
+
+/// The part of the row, px from the first card, that must stand in the column for focus on card
+/// `i` to need no scroll: its group's cards and heading, else the group's cards, else the card,
+/// the first of these that fits a column `view` wide.
+fn focus_span(
+    heads: &[Head],
+    i: usize,
+    xs: &[f64],
+    cw: f64,
+    view: f64,
+    fonts: &Fonts,
+    k: f64,
+) -> (f64, f64) {
+    let card = (xs[i], xs[i] + cw);
+    let Some(h) = heads.iter().find(|h| (h.first..=h.last).contains(&i)) else {
+        return card;
+    };
+    let cards = (xs[h.first], xs[h.last] + cw);
+    let whole = (cards.0, cards.1.max(cards.0 + head_width(fonts, h, k).0));
+    [whole, cards]
+        .into_iter()
+        .find(|s| s.1 - s.0 <= view)
+        .unwrap_or(card)
+}
+
+/// Lays heading `h` out over its `group` (left, right). Its room starts at the greater of the
+/// group's left and `bounds`' left, and ends `CONTROL_GAP` before the `next` heading, or with
+/// none at `bounds`' right, never past it. The side's name stands whole or the heading is not
+/// drawn. The note shows with an ellipsis while at least half of it fits; under that the
+/// profile's dot stands alone where it fits, else the name alone. A group out of view has none.
+fn place_head(
+    fonts: &Fonts,
+    h: &Head,
+    (left, right): (f64, f64),
+    next: Option<f64>,
+    bounds: (f64, f64),
+    k: f64,
+) -> Option<HeadAt> {
+    use crate::widgets::heading::{width, Kind};
+    let gap = space::CONTROL_GAP * k;
+    let x = left.max(bounds.0);
+    let room = next.map_or(bounds.1, |n| (n - gap).min(bounds.1));
+    let name_end = x + width(fonts, Kind::Band, false, h.title, k);
+    if right <= bounds.0 || name_end > room {
+        return None;
+    }
+    let from = name_end + gap;
+    let (_, full) = head_width(fonts, h, k);
+    let profile = h.plays.as_ref().is_some_and(|p| p.profile.is_some());
+    let dot = dot_width(fonts, k);
+    let (note, end) = if full == 0.0 {
+        (Note::Off, name_end)
+    } else if from + full <= room {
+        (Note::Whole, from + full)
+    } else if from + full / 2.0 <= room {
+        (Note::Cut, room)
+    } else if profile && from + dot <= room {
+        (Note::Dot, from + dot)
+    } else {
+        (Note::Off, name_end)
+    };
+    Some(HeadAt {
+        x,
+        name_end,
+        note,
+        end,
+    })
+}
+
+/// Heading `h` in `r`, where [`place_head`] put it (`at`): the name, then the note cut to `r`.
+fn group_head(canvas: &Canvas, ui: &Frame, fonts: &Fonts, h: &Head, at: &HeadAt, r: Rect, k: f64) {
+    use crate::widgets::heading::{draw_to, Kind};
+    let (x, right) = (f64::from(r.left), f64::from(r.right));
+    let base = f64::from(r.top) + HEAD_TITLE * k;
+    draw_to(
+        canvas,
+        ui,
+        fonts,
+        Kind::Band,
+        None,
+        h.title,
+        (x, f64::INFINITY),
+        base,
+        k,
+    );
+    let Some(p) = h.plays.as_ref().filter(|_| at.note != Note::Off) else {
+        return;
+    };
+    let (lead, line) = plays_line(p);
+    let line = if at.note == Note::Dot {
+        String::new()
+    } else {
+        line
+    };
+    let face = |canvas: &Canvas, f: Rect| {
+        let (cx, cy, r) = (f.center_x(), f.center_y(), f64::from(f.width()) / 2.0);
+        let name = p.profile.as_deref().unwrap_or_default();
+        crate::widgets::avatar::draw_face(canvas, ui, fonts, name, None, None, cx, cy, r);
+    };
+    let lead = lead.then_some(&face as crate::widgets::heading::Lead);
+    let from = x + at.name_end - at.x + space::CONTROL_GAP * k;
+    // Only a cut note ends at the rect: a whole one is not cut by the rect's rounding to f32.
+    let right = if at.note == Note::Cut {
+        right
+    } else {
+        f64::INFINITY
+    };
+    draw_to(
+        canvas,
+        ui,
+        fonts,
+        Kind::Group,
+        lead,
+        &line,
+        (from, right),
+        base,
+        k,
+    );
 }
 
 /// What the whole board shares: Steam's order, and the controller type the settings ask for.
@@ -892,18 +1076,22 @@ fn card(
     r: Rect,
     k: f64,
 ) {
-    let radius = corner::CARD as f32;
+    let radius = CARD_CORNER as f32;
     let face = match t {
         Target::Pad(i) => Some(face(&pads[i], board.steam)),
         _ => None,
     };
     let state = match (t, face) {
         (Target::Pad(i), Some(face)) => card_state(&pads[i], face, in_use(pads)),
-        (Target::Found(_), _) => CardState::Offered,
-        (Target::Add, _) if add.card.howto => CardState::Offered,
+        (Target::Found(_) | Target::Add, _) => CardState::Offered,
         _ => CardState::Live,
     };
-    let ui = &crate::theme::card(canvas, ui, r, radius, PanelStroke::Edge, state, k as f32);
+    // "Not showing?" is a way to help, not a thing on the row: the quiet edge.
+    let edge = match t {
+        Target::Grants => PanelStroke::QUIET,
+        _ => PanelStroke::Edge,
+    };
+    let ui = &crate::theme::card(canvas, ui, r, radius, edge, state, k as f32);
     let pad = space::CARD_INSET * k;
     let (l, t0) = (f64::from(r.left) + pad, f64::from(r.top) + pad);
     let max_w = f64::from(r.width()) - 2.0 * pad;
@@ -930,28 +1118,36 @@ fn card(
                 _ => "pointer",
             };
             let (title, said) = others_lines(others);
-            return plain(icon, &title, &said, ui.ink(Tone::THIRD));
+            return plain(icon, &title, &said, ui.ink(MARK_INK));
         }
         Target::Add => {
             let AddCard {
                 icon, title, line, ..
             } = add.card;
-            plain(icon, title, line, ui.accent(ACCENT));
             // Under the icon, above the title: the warning before OK, or while it searches what
-            // each family's pair button is called. A line that would reach the title is left out.
-            let lines = match add.card.warn {
-                Some(warn) => vec![warn.to_owned()],
-                None if add.card.howto => add::howto().to_vec(),
-                None => Vec::new(),
+            // each family's pair button is called. A search line that would reach the title is
+            // left out. The warning always stands: in a short card it rises toward the top, and
+            // where it reaches the icon's place the icon gives way.
+            let (body, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::SECOND));
+            let (top, floor) = (t0 + 52.0 * k, title_y - 28.0 * k);
+            let warn =
+                (add.card.warn).map(|w| (w, (floor - body.leading_height(w, ink, max_w)).min(top)));
+            let under_icon = mark_cy + (MARK * 0.62 / 2.0 + space::MARK_GAP) * k;
+            let icon = match warn {
+                Some((_, y)) if y < under_icon => "",
+                _ => icon,
             };
-            let body = fonts.at(Type::CAPTION, k);
-            let (mut y, floor) = (t0 + 52.0 * k, title_y - 28.0 * k);
-            for said in &lines {
-                let ink = ui.ink(Tone::SECOND);
-                if y + body.leading_height(said, ink, max_w) > floor {
-                    break;
+            plain(icon, title, line, ui.ink(MARK_INK));
+            if let Some((warn, y)) = warn {
+                body.leading(canvas, warn, ink, l, y.max(t0), max_w);
+            } else if add.card.howto {
+                let mut y = top;
+                for said in &add::howto() {
+                    if y + body.leading_height(said, ink, max_w) > floor {
+                        break;
+                    }
+                    y += body.leading(canvas, said, ink, l, y, max_w) + 6.0 * k;
                 }
-                y += body.leading(canvas, said, ink, l, y, max_w) + 6.0 * k;
             }
             return;
         }
@@ -972,7 +1168,7 @@ fn card(
                 line,
                 l,
                 base,
-                ui.accent(ACCENT),
+                ui.ink(Tone::SECOND),
                 max_w,
             );
             return;
@@ -982,7 +1178,7 @@ fn card(
                 "circle-help",
                 pf_l10n::console::console_pad_grants_card_title(),
                 pf_l10n::console::console_pad_grants_card_line(),
-                ui.accent(ACCENT),
+                ui.ink(MARK_INK),
             );
         }
         _ => {}
@@ -990,7 +1186,7 @@ fn card(
     let (Target::Pad(i), Some(face)) = (t, face) else {
         // No pad: the key device that drives instead, and where to look when one is missing.
         let mark = device_icon(None, device.platform);
-        crate::glyphs::pad_mark(canvas, mark, l, mark_cy, MARK * k, k, ui.ink(Tone::THIRD));
+        crate::glyphs::pad_mark(canvas, mark, l, mark_cy, MARK * k, k, ui.ink(Tone::SECOND));
         let title = pf_l10n::console::console_pad_none_title();
         name.draw_clipped(canvas, title, l, title_y, ui.ink(Tone::SECOND), max_w);
         let said = match device.pad_rows() {
@@ -1056,6 +1252,7 @@ fn draw_art(
         fonts,
         d,
         &PadTestState::default(),
+        None,
         x,
         y,
         scale,
@@ -1196,22 +1393,40 @@ fn detail(
     style: GlyphStyle,
 ) -> Option<std::borrow::Cow<'static, str>> {
     use pf_l10n::console as c;
-    let ok = button_name(HintKey::Confirm, style);
     match t {
         Target::Pad(_) | Target::Found(_) | Target::Add | Target::Others => None,
         Target::NoPads => Some(c::console_pad_none_detail().into()),
         Target::Grants if device.pad_rows().contains(&PadRow::Sc2Switch) => {
             Some(c::console_pad_switch_detail().into())
         }
-        Target::Grants => Some(
-            format!(
-                "{} {}",
-                c::console_pad_grants_detail(),
-                c::console_pad_grants_detail_open(ok)
-            )
-            .into(),
-        ),
+        Target::Grants => Some(grants_detail(style).into()),
     }
+}
+
+/// The "Not showing?" card's line where its rows are Android's grants; a button in it is
+/// named in `style`.
+fn grants_detail(style: GlyphStyle) -> String {
+    use pf_l10n::console as c;
+    let ok = button_name(HintKey::Confirm, style);
+    format!(
+        "{} {}",
+        c::console_pad_grants_detail(),
+        c::console_pad_grants_detail_open(ok)
+    )
+}
+
+/// Every line under the row that is not a controller's own, whichever cards stand now. The row
+/// keeps room for the tallest of these and of the controllers' lines, so on one device at one
+/// size it keeps one height whatever is focused or connected.
+fn fixed_lines(style: GlyphStyle) -> [std::borrow::Cow<'static, str>; 5] {
+    use pf_l10n::console as c;
+    [
+        c::console_pad_none_detail().into(),
+        c::console_pad_switch_detail().into(),
+        grants_detail(style).into(),
+        c::console_pad_add_blocked_detail().into(),
+        c::console_pad_add_next(u8::MAX).into(),
+    ]
 }
 
 /// What a controller is and does, for its foot line and a screen reader: its ids, why it is
@@ -1448,6 +1663,33 @@ mod tests {
         assert!(matches!(out[0].1, Some(MenuPulse::Boundary)));
     }
 
+    /// Y offers Options on a card with a menu, and nothing where OK thuds.
+    #[test]
+    fn y_offers_options_where_a_card_has_a_menu() {
+        let hints = |platform| {
+            let mut s = PlayersScreen::new();
+            drive(&mut s, platform, &[pad("DualSense", true)], &[]);
+            let mut settings = Settings::default();
+            let library = crate::library::LibraryShared::default();
+            let device = crate::screens::Device {
+                platform,
+                ..crate::screens::Device::test()
+            };
+            let pads = [pad("DualSense", true)];
+            let ctx = Ctx {
+                pads: &pads,
+                device: &device,
+                ..Ctx::test(&mut settings, &library)
+            };
+            (s.hints(&ctx).into_iter())
+                .map(|h| (h.key, h.label))
+                .collect::<Vec<_>>()
+        };
+        let options = pf_l10n::console::console_hint_options().to_string();
+        assert_eq!(hints(Platform::Apple), [(HintKey::Secondary, options)]);
+        assert!(hints(Platform::Web).is_empty());
+    }
+
     /// A pad this client plays audio on opens its menu on a desktop too, for the volume.
     #[test]
     fn a_pad_with_audio_opens_its_menu_on_a_desktop() {
@@ -1559,8 +1801,8 @@ mod tests {
             Some("No controller is connected")
         );
         assert!(
-            s.foot(&ctx).is_some(),
-            "the no-pads card explains itself on the foot"
+            s.facts(s.focused(&ctx), &ctx).is_some(),
+            "the no-pads card explains itself under the row"
         );
         assert_eq!(
             others_lines(&s.others),
@@ -1918,6 +2160,166 @@ mod tests {
         }
     }
 
+    /// On a split board, at the Deck's quarter, the least quarter and 1080p, in en, de and fr,
+    /// at every focus: the groups stand one gap apart, a heading stays between the column's left
+    /// and a control gap before the side's right edge, and a heading that shows holds its side's
+    /// name whole.
+    #[test]
+    fn side_headings_keep_to_their_room() {
+        use crate::screens::map::{Plays, Split};
+        use crate::widgets::heading::{width, Kind};
+        use pf_client_core::sides::{Sides, Who};
+        let fonts = crate::theme::build_fonts().unwrap();
+        let device = device(Platform::Desktop, Pairs::Here);
+        let mut sides = Sides::new(4);
+        for pad in 1..=4 {
+            sides.came_into_use(pad);
+        }
+        let ids: Vec<_> = std::iter::once(sides.keyboard())
+            .chain([2, 3, 4].map(|p| sides.open(Who::Pad(p)).unwrap()))
+            .collect();
+        let plays = |host: &str, who: &str| Plays {
+            host: host.into(),
+            profile: Some(who.into()),
+            ..Plays::default()
+        };
+        let pads: Vec<PadInfo> = (1..=4)
+            .map(|n| PadInfo {
+                id: n.to_string(),
+                number: Some(n as u8),
+                ..pad(&format!("Pad {n}"), true)
+            })
+            .collect();
+        for lang in ["en", "de", "fr"] {
+            pf_l10n::with_language(lang, || {
+                let split = Split::of(&sides, ids[3], |s| {
+                    (s == ids[0])
+                        .then(|| plays("Battlestation", "Anna"))
+                        .or_else(|| (s == ids[1]).then(|| plays("Living Room", "Ben")))
+                });
+                for (w, h, k) in [
+                    (640.0, 400.0, 0.9),
+                    (534.0, 450.0, 0.9),
+                    (1920.0, 1080.0, 1.35),
+                ] {
+                    let mut settings = Settings::default();
+                    let library = crate::library::LibraryShared::default();
+                    let mut ctx = Ctx {
+                        pads: &pads,
+                        device: &device,
+                        split: Some(&split),
+                        ..Ctx::test(&mut settings, &library)
+                    };
+                    let (edge, at) = (ctx.ui.edge(k), format!("{lang} {w}x{h}"));
+                    let rect = Rect::from_xywh(0.0, 88.0 * k as f32, w, h - 174.0 * k as f32);
+                    let gap = (space::CONTROL_GAP * k) as f32;
+                    let column = (edge as f32, w - gap);
+                    let mut s = PlayersScreen::new();
+                    let mut surface =
+                        skia_safe::surfaces::raster_n32_premul((w as i32, h as i32)).unwrap();
+                    let cards = targets(&ctx, &[], &[]);
+                    let heads = group_heads(&ctx, &groups_of(&ctx, &cards));
+                    assert_eq!(heads.len(), 4, "{at}");
+                    let (mut drawn, mut scrolled) = (0, false);
+                    let dot = dot_width(&fonts, k) as f32;
+                    let mut rects: Vec<Rect> = Vec::new();
+                    for step in 0..cards.len() * 8 {
+                        if step % 8 == 7 {
+                            // Focus on a card whose group and heading stand whole moves nothing.
+                            let next = step / 8 + 1;
+                            let whole = (heads.iter())
+                                .find(|h| (h.first..=h.last).contains(&next))
+                                .is_some_and(|h| {
+                                    let (l, r) = (rects[h.first].left, rects[h.last].right);
+                                    let full = l + head_width(&fonts, h, k).0 as f32;
+                                    l >= edge as f32 && r.max(full) <= w - edge as f32
+                                });
+                            let before = s.tree.destination(strip());
+                            s.menu(RIGHT, &mut ctx, &mut Outbox::default());
+                            s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
+                            if whole {
+                                assert_eq!(s.tree.destination(strip()), before, "{at}: {next}");
+                            }
+                        }
+                        s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
+                        scrolled |= s.tree.offset(strip()) > 0.0;
+                        rects = (cards.iter())
+                            .map(|t| s.tree.rect(target_id(*t, &pads, &[])).unwrap())
+                            .collect();
+                        let gaps: Vec<f32> = (heads.iter().skip(1))
+                            .map(|h| rects[h.first].left - rects[h.first - 1].right)
+                            .collect();
+                        assert!(
+                            gaps.windows(2).all(|g| (g[0] - g[1]).abs() < 0.01),
+                            "{at}: {gaps:?}"
+                        );
+                        for h in &heads {
+                            let Some(r) = s.tree.rect(head_id(h.first)) else {
+                                continue;
+                            };
+                            drawn += 1;
+                            assert!(
+                                r.left >= column.0 - 0.01 && r.right <= column.1 + 0.01,
+                                "{at}: {r:?}"
+                            );
+                            let name = width(&fonts, Kind::Band, false, h.title, k) as f32;
+                            assert!(r.width() >= name - 0.01, "{at}: {} in {r:?}", h.title);
+                            // A note shows at least half of itself, or the dot alone, or nothing.
+                            let note = r.width() - name - gap;
+                            let full = head_width(&fonts, h, k).1 as f32;
+                            assert!(
+                                note <= dot + 0.01 || note >= full / 2.0 - 0.01,
+                                "{at}: {} note {note} of {full}",
+                                h.title
+                            );
+                        }
+                    }
+                    assert!(drawn >= cards.len() * 8, "{at}: {drawn} headings");
+                    // The quarters are narrower than the row: the walk scrolls the board.
+                    assert!(scrolled || w > 1000.0, "{at}: never scrolled");
+                }
+            });
+        }
+    }
+
+    /// In a short side the cards give way to the line under the row, and every board on one
+    /// device keeps one height: the line the device's "Not showing?" card would show is room
+    /// the row keeps whether that card stands, and whatever is focused.
+    #[test]
+    fn a_short_board_keeps_one_row_height() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let height = |platform, pads: &[PadInfo], right: usize| {
+            let device = device(platform, Pairs::Here);
+            let mut settings = Settings::default();
+            let library = crate::library::LibraryShared::default();
+            let mut ctx = Ctx {
+                pads,
+                device: &device,
+                ..Ctx::test(&mut settings, &library)
+            };
+            let mut s = PlayersScreen::new();
+            let mut surface = skia_safe::surfaces::raster_n32_premul((711, 444)).unwrap();
+            let rect = Rect::from_xywh(0.0, 88.0, 711.0, 270.0);
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+            for _ in 0..right {
+                s.menu(RIGHT, &mut ctx, &mut Outbox::default());
+            }
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+            let add = s.tree.rect(target_id(Target::Add, pads, &[])).unwrap();
+            add.height()
+        };
+        let two = [pad("DualSense", true), pad("Edge", true)];
+        let first = height(Platform::Desktop, &two, 0);
+        assert!(first < CARD as f32, "the card gives way: {first}");
+        assert_eq!(height(Platform::Desktop, &two, 2), first, "focus on Add");
+        assert_eq!(
+            height(Platform::Android, &two, 3),
+            first,
+            "the grants card focused"
+        );
+        assert_eq!(height(Platform::Desktop, &[], 0), first, "no controller");
+    }
+
     /// Before OK, the Add card says a search can slow the other game while another side plays,
     /// inside the card. A side that shows the console says nothing, nor does one side alone.
     #[test]
@@ -2081,7 +2483,7 @@ mod tests {
             ..Ctx::test(&mut ctx_settings, &library)
         };
         assert_eq!(
-            s.foot(&ctx).as_deref(),
+            s.facts(s.focused(&ctx), &ctx).as_deref(),
             Some(c::console_pad_add_next(2).as_str())
         );
         let ask = frame(&mut s, &dev, &pads, &fonts, 0.0, &[OK]);
@@ -2163,7 +2565,7 @@ mod tests {
         };
         s.bluetooth.adapter = BtAdapter::Blocked;
         assert_eq!(
-            s.foot(&ctx).as_deref(),
+            s.facts(s.focused(&ctx), &ctx).as_deref(),
             Some(c::console_pad_add_blocked_detail())
         );
     }
