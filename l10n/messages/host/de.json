@@ -437,6 +437,7 @@
 	"close_unlock_silent": "Der Host hat den Dienst, der dieses Profil öffnet, nicht erreicht. Versuch es gleich noch einmal.",
 	"close_unlock_unreadable": "Das von diesem Gerät gesendete Passwort ließ sich nicht lesen. Versuch es erneut.",
 	"close_unlock_update_app": "Dieses Profil braucht sein Kontopasswort, und diese Version von Punktfunk kann es nicht senden. Aktualisiere Punktfunk auf diesem Gerät.",
+	"close_vr_driver_blocked": "SteamVR hat den Punktfunk-Treiber auf dem Host ausgeschaltet. Schalte ihn in den SteamVR-Einstellungen unter den Add-ons wieder ein und verbinde dich dann erneut.",
 	"close_vr_driver_mismatch": "Auf dem Host haben Punktfunk und sein SteamVR-Treiber unterschiedliche Versionen. Aktualisiere Punktfunk auf dem Host, starte es neu und verbinde dich dann erneut.",
 	"close_vr_driver_missing": "In SteamVR auf dem Host fehlt der Punktfunk-Treiber. Installiere Punktfunk auf dem Host neu und verbinde dich dann erneut.",
 	"close_vr_driver_not_added": "Punktfunk konnte seinen Treiber auf dem Host nicht zu SteamVR hinzufügen. Prüfe das Host-Log und verbinde dich dann erneut.",

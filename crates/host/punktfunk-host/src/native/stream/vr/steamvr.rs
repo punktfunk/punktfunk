@@ -49,6 +49,9 @@ const COPY: &str = ".local/share/punktfunk/steamvr/punktfunk";
 /// driver, after the library it needs.
 const DRIVER_FILES: [&str; 2] = ["bin/linux64/driver_punktfunk.so", "driver.vrdrivermanifest"];
 
+/// SteamVR's settings, in the config folder the paths file names first.
+const SETTINGS_FILE: &str = "steamvr.vrsettings";
+
 /// The Flatpak Steam's own home, under the account's.
 const FLATPAK_HOME: &str = ".var/app/com.valvesoftware.Steam";
 
@@ -59,6 +62,8 @@ pub(crate) trait Steamvr: Send + Sync {
     fn renew_driver(&self);
     /// Give SteamVR the Punktfunk driver unless it has one, and say whether this call did.
     fn register_driver(&self) -> std::result::Result<bool, VrRefusal>;
+    /// Whether SteamVR's settings keep it from loading the driver.
+    fn driver_blocked(&self) -> bool;
     fn steam_running(&self) -> bool;
     /// This account's SteamVR processes, each pinned to its start time.
     fn processes(&self) -> Vec<ProcRef>;
@@ -348,6 +353,16 @@ impl Steamvr for Real {
                 Err(VrRefusal::DriverNotAdded)
             }
         }
+    }
+
+    /// SteamVR sets `blocked_by_safe_mode` after a crash it blames on a driver, and its add-ons
+    /// page `enable`.
+    fn driver_blocked(&self) -> bool {
+        let paths = read_json(&self.paths_file()).unwrap_or_default();
+        let config = listed(&paths, "config").next().map(Path::new);
+        let settings = config.and_then(|config| read_json(&config.join(SETTINGS_FILE)));
+        let driver = &settings.unwrap_or_default()[format!("driver_{DRIVER_NAME}")];
+        driver["blocked_by_safe_mode"] == true || driver["enable"] == false
     }
 
     fn steam_running(&self) -> bool {
@@ -754,6 +769,44 @@ mod tests {
             );
             let config = std::fs::read_dir(host.paths_file().parent().unwrap()).unwrap();
             assert_eq!(config.count(), 1, "a temporary file was left");
+        }
+    }
+
+    /// Either key turns the driver off. Settings that are missing or broken, or name neither,
+    /// block nothing. Nothing is written.
+    #[test]
+    fn steamvrs_settings_say_whether_the_driver_is_blocked() {
+        let (home, host) = with_steamvr();
+        assert!(!host.driver_blocked(), "no paths file");
+        assert_eq!(host.register_driver(), Ok(true));
+        assert!(!host.driver_blocked(), "no settings");
+        let config = home.path().join(".local/share/Steam/config");
+        std::fs::create_dir(&config).unwrap();
+        // SteamVR reads the first config folder alone.
+        let second = home.path().join("second");
+        std::fs::create_dir(&second).unwrap();
+        let off = r#"{"driver_punktfunk":{"enable":false}}"#;
+        std::fs::write(second.join(SETTINGS_FILE), off).unwrap();
+        let mut listed = read_json(&host.paths_file()).unwrap();
+        listed["config"] = serde_json::json!([config, second]);
+        std::fs::write(host.paths_file(), listed.to_string()).unwrap();
+        assert!(!host.driver_blocked(), "the second folder's settings");
+        for (driver, blocked) in [
+            (r#"{"blocked_by_safe_mode":true}"#, true),
+            (r#"{"enable":false}"#, true),
+            (r#"{"blocked_by_safe_mode":true,"enable":true}"#, true),
+            (r#"{"blocked_by_safe_mode":false,"enable":true}"#, false),
+            (r#"{"blocked_by_safe_mode":false"#, false),
+            ("{}", false),
+            ("[]", false),
+        ] {
+            for (name, ours) in [("driver_punktfunk", true), ("driver_lighthouse", false)] {
+                let text = format!(r#"{{"steamvr":{{"enable":false}},"{name}":{driver}}}"#);
+                std::fs::write(config.join(SETTINGS_FILE), &text).unwrap();
+                let before = listing(home.path());
+                assert_eq!(host.driver_blocked(), blocked && ours, "{text}");
+                assert_eq!(listing(home.path()), before);
+            }
         }
     }
 
@@ -1434,6 +1487,11 @@ pub(crate) mod fake {
             files.map_or(Ok(false), |files| files.register_driver())
         }
 
+        fn driver_blocked(&self) -> bool {
+            let files = self.setup.files.as_ref();
+            files.is_some_and(|files| files.driver_blocked())
+        }
+
         fn steam_running(&self) -> bool {
             self.setup.steam
         }
@@ -1541,7 +1599,7 @@ pub(crate) mod fake {
             }
             st.untouchable.push(procs[0].at);
             let files = self.setup.files.as_ref();
-            let loads = files.is_none_or(|f| f.driver_registered());
+            let loads = files.is_none_or(|f| f.driver_registered() && !f.driver_blocked());
             let driver = (server && loads && self.setup.draws).then(|| driver(&self.setup, slow));
             st.runs.push(Run {
                 procs,

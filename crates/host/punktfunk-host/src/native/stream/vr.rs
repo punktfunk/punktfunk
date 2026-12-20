@@ -40,6 +40,8 @@ pub(crate) enum VrRefusal {
     DriverNotRegistered,
     /// SteamVR's list of drivers did not take the driver.
     DriverNotAdded,
+    /// SteamVR blocked the driver after a crash, or the user turned it off.
+    DriverBlocked,
     SteamNotRunning,
     DriverSilent,
     /// SteamVR still runs the driver of an older Punktfunk than this host's.
@@ -56,6 +58,7 @@ impl std::fmt::Display for VrRefusal {
             VrRefusal::NotInstalled => "steamvr is not installed",
             VrRefusal::DriverNotRegistered => "the punktfunk driver is not registered with steamvr",
             VrRefusal::DriverNotAdded => "the punktfunk driver was not added to steamvr",
+            VrRefusal::DriverBlocked => "steamvr's settings turn off the punktfunk driver",
             VrRefusal::SteamNotRunning => "steam did not start",
             VrRefusal::DriverSilent => "steamvr runs but its punktfunk driver did not connect",
             VrRefusal::DriverOld => "steamvr runs an older punktfunk driver",
@@ -84,6 +87,10 @@ impl VrRefusal {
             VrRefusal::DriverNotAdded => Said::new(
                 "close_vr_driver_not_added",
                 "Punktfunk couldn't add its driver to SteamVR on the host. Check the host log, then connect again.",
+            ),
+            VrRefusal::DriverBlocked => Said::new(
+                "close_vr_driver_blocked",
+                "SteamVR on the host has turned off the Punktfunk driver. Turn it on again among the add-ons in SteamVR's settings, then connect again.",
             ),
             VrRefusal::SteamNotRunning => Said::new(
                 "close_vr_steam_not_running",
@@ -485,8 +492,9 @@ mod imp {
             self.unfit().or(unread.then_some(VrRefusal::DriverSilent))
         }
 
-        /// Why the SteamVR that runs can serve no session. Another driver's headset is active,
-        /// which the driver reports only at its first `RunFrame`, about 0.7 s after it connects.
+        /// Why SteamVR can serve no session. Another driver's headset is active, which the driver
+        /// reports only at its first `RunFrame`, about 0.7 s after it connects. Or SteamVR's
+        /// settings turn the driver off, which only the user takes back there.
         /// Or the driver is of another version than the host, known once it has dialled: it does
         /// at least every 5 s. A restart of SteamVR replaces an older driver, unless the host
         /// started that SteamVR itself: then the driver on disk is the older one. Beside the
@@ -496,6 +504,9 @@ mod imp {
         fn unfit(&self) -> Option<VrRefusal> {
             if self.server.other_headset() {
                 return Some(VrRefusal::HeadsetInUse);
+            }
+            if self.steamvr.driver_blocked() {
+                return Some(VrRefusal::DriverBlocked);
             }
             let driver = self.server.other_version()?;
             let run = self.run.lock().unwrap_or_else(|e| e.into_inner());

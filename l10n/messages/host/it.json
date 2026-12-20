@@ -404,6 +404,7 @@
 	"close_unlock_silent": "L’host non è riuscito a raggiungere il servizio che apre questo profilo. Riprova tra un attimo.",
 	"close_unlock_unreadable": "Impossibile leggere la password inviata da questo dispositivo. Riprova.",
 	"close_unlock_update_app": "Questo profilo richiede la password del suo account, ma questa versione di Punktfunk non può inviarla. Aggiorna Punktfunk su questo dispositivo.",
+	"close_vr_driver_blocked": "SteamVR ha disattivato il driver di Punktfunk sull’host. Riattivalo tra i componenti aggiuntivi nelle impostazioni di SteamVR, poi connettiti di nuovo.",
 	"close_vr_driver_mismatch": "Punktfunk e il suo driver per SteamVR hanno versioni diverse sull’host. Aggiorna e riavvia Punktfunk sull’host, poi connettiti di nuovo.",
 	"close_vr_driver_missing": "In SteamVR sull’host manca il driver di Punktfunk. Reinstalla Punktfunk sull’host, poi connettiti di nuovo.",
 	"close_vr_driver_not_added": "Punktfunk non è riuscito ad aggiungere il suo driver a SteamVR sull’host. Controlla il log dell’host, poi connettiti di nuovo.",
