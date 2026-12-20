@@ -207,6 +207,7 @@ impl StreamState {
             windows: cfg!(target_os = "windows"),
             tenure,
             hold: tenure.hold(generation, crate::vdisplay::registry::shared),
+            vr: self.vr.is_some(),
             video_caps: self.facts.format_facts.video_caps,
             connect_caps: self.facts.terms.hello.video_caps,
         }
@@ -216,9 +217,10 @@ impl StreamState {
     /// build, then commit or roll back. `Err` only where the plan ends the session on a failed
     /// build. The live mode asked again still tells the control task what is delivered (S5-6),
     /// and an HDR ask for the format that runs is answered with the codec that runs.
-    /// A VR session has no display: it rebuilds its encoder for a rate and keeps everything else.
+    /// A VR session has no display: it rebuilds its encoder for a rate or its game's range, and
+    /// keeps everything else.
     pub(super) fn rebuild(&mut self, ask: RebuildAsk) -> Result<Rebuilt> {
-        if self.vr.is_some() && !matches!(ask, RebuildAsk::Bitrate(_)) {
+        if self.vr.is_some() && !matches!(ask, RebuildAsk::Bitrate(_) | RebuildAsk::Content(_)) {
             return Ok(Rebuilt::Kept(anyhow::anyhow!(
                 "a vr session has no display to rebuild"
             )));
@@ -382,12 +384,14 @@ impl StreamState {
             Some(DisplayChange::Content(hdr)) => {
                 self.facts.format_facts.content_hdr = Some(hdr);
                 let v = self.resolve_live(self.plan.codec, plan.intent.mode());
-                self.show(self.display.vd_params.hdr, &mut prep);
+                if self.vr.is_none() {
+                    self.show(self.display.vd_params.hdr, &mut prep);
+                }
                 tracing::info!(
                     content_hdr = hdr,
                     bit_depth = v.bit_depth,
                     hdr = v.hdr,
-                    "the content's HDR state moved — rebuilding the capture in its range"
+                    "the content's HDR state moved — rebuilding in its range"
                 );
             }
             None => {}
@@ -396,7 +400,8 @@ impl StreamState {
     }
 
     /// Run the handshake's depth, HDR and chroma rule on the session's facts for `codec` at
-    /// `mode` (S2-5), and resolve the plan for it on `compositor` and `route`.
+    /// `mode` (S2-5), and resolve the plan for it on `compositor` and `route`, or off any display
+    /// for a VR session.
     fn resolve_format(
         &mut self,
         codec: crate::encode::Codec,
@@ -408,14 +413,11 @@ impl StreamState {
             .facts
             .format_facts
             .resolve(codec, &self.facts.terms.encoder, mode);
-        self.plan = super::pipeline::plan_for(
-            &self.facts.terms,
-            codec,
-            &v,
-            &self.display.tenure,
-            compositor,
-            route,
-        );
+        let (terms, tenure) = (&self.facts.terms, &self.display.tenure);
+        self.plan = match self.vr {
+            Some(_) => super::pipeline::plan_off_display(terms, codec, &v, tenure, false),
+            None => super::pipeline::plan_for(terms, codec, &v, tenure, compositor, route),
+        };
         self.bit_depth = v.bit_depth;
         v
     }
@@ -495,6 +497,11 @@ impl StreamState {
             }
         }
         match (&plan.build, plan.display) {
+            // A VR test's buffers are no GPU's.
+            #[cfg(all(test, target_os = "linux"))]
+            (Build::Encoder, _) if self.vr.is_some() => {
+                self.build_encoder(plan, super::vr::open_video)
+            }
             (Build::Encoder, _) => self.build_encoder(plan, crate::encode::open_video),
             (Build::CaptureLoss, _) => {
                 let pipe = self.build_after_loss(prep.keepalive.take())?;
@@ -973,7 +980,8 @@ impl StreamState {
 
     /// [`follow_source_mode`]: reopen the encoder at the delivered size and make it the
     /// session's mode, PyroWave's rate re-resolved for it as on a mode switch, and tell the
-    /// client. `Ok(false)` = the reopen failed and the tick is spent on the backoff.
+    /// client. `Ok(false)` = the reopen failed and the tick is spent on the backoff. A VR
+    /// session's frames change format with the game's range ([`Self::follow_vr_range`]).
     pub(super) fn follow_source_mode(&mut self) -> Result<bool> {
         let from = self.live.enc_src;
         let to = (
@@ -981,6 +989,9 @@ impl StreamState {
             self.live.frame.width,
             self.live.frame.height,
         );
+        if self.vr.is_some() && from.0 != to.0 {
+            return self.follow_vr_range();
+        }
         // What the live geometry delivers on the source's new frame.
         let source = punktfunk_core::video_fit::Reframe::full((to.1, to.2));
         let reopen = |st: &mut Self| {

@@ -179,7 +179,8 @@ client sent.
 
 **Lent pool**: the buffers the host gives the VR driver to write frames into. Each pool has a
 **generation**, a number that grows with every new pool; a frame for an older generation is
-dropped. A buffer the host holds goes back to the driver when the encoder lets go of it.
+dropped. A buffer the host holds goes back to the driver when the encoder lets go of it. Ten-bit
+buffers make the driver write HDR, eight-bit ones SDR.
 
 **Pose plane**: shared memory the host writes the newest VR state into and the VR driver reads
 without a system call. A read returns one whole sample or none.

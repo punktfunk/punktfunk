@@ -790,7 +790,7 @@ pub(super) async fn negotiate(
         "audio channels"
     );
 
-    let facts = FormatFacts::of(
+    let mut facts = FormatFacts::of(
         &hello,
         crate::session_plan::StudioAsk::of(&n.first.features),
         compositor,
@@ -800,6 +800,9 @@ pub(super) async fn negotiate(
         follows_source(&n.first.features, &tenure),
         mirrored(screen.as_ref()),
     );
+    if vr.is_some() {
+        facts = facts.of_vr();
+    }
     let studio_asked = facts.studio_asked;
     // The range a joiner must stream: a shared capture's own, on a display lit either way.
     let owner_stream = joined.as_ref().map(|d| d.stream_hdr());
@@ -1508,7 +1511,8 @@ async fn preempt_own(n: &Negotiation<'_>) {
 /// cannot serve refuses the connect with the reason ([`VrRefusal`]). A VR session another client
 /// holds is stolen under `mode_conflict: steal`, else this connect is refused as busy: the
 /// driver has one slot. A slot still held when this connect opens is busy too. `hello` then
-/// holds 8-bit SDR and no launch. `None` is a plain session.
+/// holds no launch, and no HDR unless the client follows a format epoch to a panel that goes
+/// above SDR white. `None` is a plain session.
 ///
 /// [`VrRefusal`]: super::stream::vr::VrRefusal
 async fn open_vr(
@@ -1561,7 +1565,13 @@ async fn open_vr(
     let Some(opened) = opened else {
         return Ok(None);
     };
-    hello.video_caps &= !punktfunk_core::quic::VIDEO_CAP_HDR;
+    let follows = n
+        .first
+        .features
+        .has(punktfunk_core::quic::v2::registry::FEATURE_FORMAT_EPOCH);
+    if !follows || headset.peak_over_sdr_white <= 1.0 {
+        hello.video_caps &= !punktfunk_core::quic::VIDEO_CAP_HDR;
+    }
     hello.launch = None;
     Ok(Some(opened))
 }
@@ -1906,6 +1916,8 @@ pub(super) struct FormatFacts {
     /// its content turns HDR or SDR. Only for a client that rebuilds its decoder at an epoch,
     /// on a capture the session does not share.
     pub(super) follows: bool,
+    /// The source is the VR driver, which draws SDR or PQ as the buffers it is lent say.
+    pub(super) vr: bool,
     /// Whether the source shows HDR content now, where it says ([`Self::follows_content`]).
     /// `Some(false)` streams SDR off a display lit in HDR. `None` streams what it is lit in.
     pub(super) content_hdr: Option<bool>,
@@ -1946,7 +1958,17 @@ impl FormatFacts {
             owner_format,
             mirrored: mirrored.map(str::to_owned),
             follows,
+            vr: false,
             content_hdr: None,
+        }
+    }
+
+    /// The facts of a VR session: its stream starts in SDR and can turn HDR with its game.
+    pub(super) fn of_vr(self) -> FormatFacts {
+        FormatFacts {
+            vr: true,
+            content_hdr: Some(false),
+            ..self
         }
     }
 
@@ -2031,8 +2053,8 @@ impl FormatFacts {
         // Source-aware: Linux HDR depends on the compositor just resolved. Gamescope and direct
         // capture fold in `hdr_capture_failed(VirtualOutput)`; GameStream's rtsp.rs check has no
         // twin here: that latch is per-source and this gate already used this session's source.
-        let capture_supports_hdr =
-            crate::capture::capturer_supports_hdr_for(compositor, gamescope_route, encoder)
+        let capture_supports_hdr = self.vr
+            || crate::capture::capturer_supports_hdr_for(compositor, gamescope_route, encoder)
                 && self.mirror_has_hdr();
         // An 8-bit desktop's SDR-10 only widens: a colour pass per frame for no source detail, and
         // the operator opts in (`sdr10_widen`). Our gamescope composites 10-bit SDR, and Windows 11

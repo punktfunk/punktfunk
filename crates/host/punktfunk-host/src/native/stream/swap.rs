@@ -493,6 +493,7 @@ pub(super) mod tests {
                     owner_format: None,
                     mirrored: None,
                     follows: false,
+                    vr: false,
                     content_hdr: None,
                 },
             },

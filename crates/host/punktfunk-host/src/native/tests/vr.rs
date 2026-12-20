@@ -8,8 +8,8 @@
 use super::*;
 use crate::native::stream::vr::{
     driver_connected, fake_steamvr, listening, opened, started_host, SteamvrSetup, AU_LEN,
-    END_WITHIN, KEEP_FOR, KILL_WITHIN, LEFT_WITHIN, QUIT_WITHIN, RETURN_WITHIN, START_WITHIN,
-    TERM_WITHIN,
+    END_WITHIN, HDR_OPENS, HDR_REFUSED, KEEP_FOR, KILL_WITHIN, LEFT_WITHIN, QUIT_WITHIN,
+    RETURN_WITHIN, START_WITHIN, TERM_WITHIN,
 };
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::hello::ServerHello;
@@ -31,8 +31,8 @@ const MODE: punktfunk_core::Mode = punktfunk_core::Mode {
     refresh_mhz: 0,
 };
 
-/// Run `test` in a child with the gate `on`, and return what it printed. `None` in the child,
-/// which runs the body and logs to its standard error.
+/// Run `test` in a child with the gate `on`, and return what it printed and logged. `None` in
+/// the child, which runs the body and logs to its standard error.
 fn child(test: &str, on: bool) -> Option<String> {
     if std::env::var_os(CHILD).is_some() {
         let _ = tracing_subscriber::fmt()
@@ -68,7 +68,7 @@ fn child(test: &str, on: bool) -> Option<String> {
         stdout.contains("1 passed"),
         "the child ran no test: {stdout}"
     );
-    Some(stdout)
+    Some(format!("{stdout}{stderr}"))
 }
 
 /// `child`'s output once it exits, within [`CHILD_WITHIN`]; a child that hangs is killed and
@@ -175,10 +175,18 @@ fn dial(port: u16, vr: Option<VrHeadset>) -> NativeClient {
     .expect("the client connects")
 }
 
-/// Read frames until `done` holds for one's number, at most 900 (ten seconds). Each frame is the
-/// fake driver's, and its render pose is the one the driver reported for it, its target time on
-/// the session clock.
+/// [`ranged`] on a stream that stays SDR.
 fn trailed(client: &NativeClient, mut done: impl FnMut(u64) -> bool) {
+    ranged(client, |n, hdr| {
+        assert!(!hdr, "frame {n} is HDR");
+        done(n)
+    });
+}
+
+/// Read frames until `done` holds for one's number and whether it is HDR, at most 900 (ten
+/// seconds). Each frame is the fake driver's, its render pose is the one the driver reported for
+/// it, its target time on the session clock, and it is in the range its epoch was told for.
+fn ranged(client: &NativeClient, mut done: impl FnMut(u64, bool) -> bool) {
     for _ in 0..900 {
         let f = client.next_frame(HANG).expect("vr frames arrive");
         assert_eq!(f.data.len(), AU_LEN, "the frame's trailer was taken off");
@@ -192,18 +200,63 @@ fn trailed(client: &NativeClient, mut done: impl FnMut(u64) -> bool) {
             (p.position, p.orientation),
             "frame {n}"
         );
-        assert_eq!(t.range, DynamicRange::Sdr);
+        let (hdr, format) = (t.range == DynamicRange::Pq, client.video_format());
+        assert_eq!(
+            (format.color.is_hdr(), format.bit_depth),
+            (hdr, if hdr { 10 } else { 8 }),
+            "frame {n}"
+        );
         let now = punktfunk_core::quic::wall_clock_ns();
         assert!(
             t.predicted_ns.abs_diff(now) < 2_000_000_000,
             "frame {n}: {}",
             t.predicted_ns
         );
-        if done(n) {
+        if done(n, hdr) {
             return;
         }
     }
     panic!("900 frames and none was the last one wanted");
+}
+
+/// A client that shows HDR, in PyroWave: the one codec a host without a GPU gives ten bits.
+/// `change` takes something of it away.
+fn dial_hdr(port: u16, change: impl FnOnce(&mut ConnectParams)) -> NativeClient {
+    use punktfunk_core::quic::{self, Codec, CodecPreference};
+    let mut params = ConnectParams {
+        vr: Some(VrHeadset {
+            peak_over_sdr_white: 2.4,
+            ..headset()
+        }),
+        video_caps: quic::VIDEO_CAP_10BIT | quic::VIDEO_CAP_HDR,
+        video_codecs: quic::CODEC_PYROWAVE | quic::CODEC_HEVC,
+        preferred_codec: CodecPreference::Known(Codec::PyroWave),
+        rebuilds_decoder: true,
+        ..ConnectParams::new("127.0.0.1", port, MODE, HANG)
+    };
+    change(&mut params);
+    NativeClient::connect(params).expect("the client connects")
+}
+
+/// The fake driver's options with a game that draws in `float`, and the switch that changes it.
+fn game(float: bool) -> (vr_fake_driver::Options, Arc<AtomicBool>) {
+    let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
+    let opts = vr_fake_driver::Options::new(path);
+    let draws = opts.scene_float.clone();
+    draws.store(float, Ordering::Relaxed);
+    (opts, draws)
+}
+
+/// Whether the stream is HDR once `n` more frames came, having changed at most once.
+fn settles(client: &NativeClient, n: u32) -> bool {
+    let (mut seen, mut last, mut changes) = (0, None, 0);
+    ranged(client, |_, hdr| {
+        changes += u32::from(last.replace(hdr).is_some_and(|l| l != hdr));
+        seen += 1;
+        seen == n
+    });
+    assert!(changes <= 1, "{changes} changes");
+    last.expect("a frame")
 }
 
 /// Send one state: `head`, and both controllers when `hands`.
@@ -449,6 +502,151 @@ fn a_vr_session_streams_the_drivers_frames_with_their_poses() {
         (1, 1),
         "the session ended on driver B"
     );
+}
+
+/// A game that draws in float turns the stream HDR in one new epoch, and five seconds after its
+/// last float frame one more takes it back. The host logs each change once, with its gap.
+#[test]
+fn a_game_that_draws_in_float_is_streamed_in_hdr() {
+    if let Some(out) = child("a_game_that_draws_in_float_is_streamed_in_hdr", true) {
+        let told = |hdr| format!("vr stream range changed hdr={hdr} gap_ms=");
+        let lines = [true, false].map(|hdr| out.matches(&told(hdr)).count());
+        assert_eq!(lines, [1, 1], "{out}");
+        return;
+    }
+    let host = host(19960, 1);
+    let (opts, float) = game(false);
+    let driver = drive(opts);
+    let client = dial_hdr(19960, |_| {});
+    assert!(!settles(&client, 30), "a game in 8 bits");
+    float.store(true, Ordering::Relaxed);
+    assert!(settles(&client, 60), "a float game");
+    float.store(false, Ordering::Relaxed);
+    let left = Instant::now();
+    ranged(&client, |_, hdr| !hdr);
+    let after = left.elapsed();
+    let bound = Duration::from_millis(4_500)..Duration::from_secs(8);
+    assert!(bound.contains(&after), "back in SDR after {after:?}");
+    assert!(!settles(&client, 30), "the 8-bit game again");
+    drop(client);
+    host.join().unwrap().unwrap();
+    assert_eq!(HDR_OPENS.load(Ordering::Relaxed), 1);
+    assert_eq!(driver.join().expect("the driver").generations.len(), 3);
+}
+
+/// A client that can't show HDR, one that follows no format epoch and a codec without ten bits
+/// each keep SDR while the game draws in float, on the buffers the session started with.
+#[test]
+fn a_float_game_stays_sdr_where_hdr_can_not_go() {
+    if child("a_float_game_stays_sdr_where_hdr_can_not_go", true).is_some() {
+        return;
+    }
+    let host = host(19961, 4);
+    let (opts, _) = game(true);
+    let driver = drive(opts);
+    let without: [fn(&mut ConnectParams); 4] = [
+        |p| p.vr = Some(headset()),
+        |p| p.video_caps &= !punktfunk_core::quic::VIDEO_CAP_HDR,
+        |p| p.rebuilds_decoder = false,
+        |p| p.video_codecs = punktfunk_core::quic::CODEC_HEVC,
+    ];
+    for (i, change) in without.into_iter().enumerate() {
+        let client = dial_hdr(19961, change);
+        assert!(!settles(&client, 60), "client {i}");
+        client.disconnect_quit();
+    }
+    host.join().unwrap().unwrap();
+    assert_eq!(HDR_OPENS.load(Ordering::Relaxed), 0);
+    assert_eq!(driver.join().expect("the driver").generations.len(), 4);
+}
+
+/// An encoder that does not open in HDR, and a driver that takes no ten-bit buffers, leave the
+/// stream in SDR with no new epoch. Neither is tried twice.
+#[test]
+fn a_change_to_hdr_that_fails_leaves_sdr() {
+    if let Some(out) = child("a_change_to_hdr_that_fails_leaves_sdr", true) {
+        assert_eq!(out.matches("vr stream keeps its range").count(), 2, "{out}");
+        return;
+    }
+    let host = host(19962, 2);
+    HDR_REFUSED.store(true, Ordering::Relaxed);
+    let (opts, _) = game(true);
+    let stop = opts.stop.clone();
+    let driver = drive(opts);
+    let client = dial_hdr(19962, |_| {});
+    assert!(!settles(&client, 120), "no encoder");
+    client.disconnect_quit();
+    assert!(wait_for(
+        || started_host().is_some_and(|h| h.held().is_none())
+    ));
+    stop.store(true, Ordering::Relaxed);
+    let lent = driver.join().expect("the driver").generations.len();
+    assert_eq!((HDR_OPENS.load(Ordering::Relaxed), lent), (1, 3));
+
+    assert!(wait_for(|| !driver_connected()), "the first driver left");
+    let (mut opts, _) = game(true);
+    opts.caps.retain(|c| c.fourcc == pf_vr::proto::XB24);
+    let driver = drive(opts);
+    let client = dial_hdr(19962, |_| {});
+    assert!(!settles(&client, 120), "no buffers");
+    drop(client);
+    host.join().unwrap().unwrap();
+    let lent = driver.join().expect("the driver").generations.len();
+    assert_eq!((HDR_OPENS.load(Ordering::Relaxed), lent), (1, 1));
+}
+
+/// A stream whose driver goes and comes back goes on in the range it had, and its new game
+/// decides from there.
+#[test]
+fn a_returned_driver_goes_on_in_the_streams_range() {
+    if child("a_returned_driver_goes_on_in_the_streams_range", true).is_some() {
+        return;
+    }
+    let host = host(19963, 1);
+    let (opts, _) = game(true);
+    let stop = opts.stop.clone();
+    let first = drive(opts);
+    let client = dial_hdr(19963, |_| {});
+    assert!(settles(&client, 60), "a float game");
+    stop.store(true, Ordering::Relaxed);
+    first.join().expect("the first driver");
+    while client.next_frame(Duration::from_millis(500)).is_ok() {}
+    let (mut opts, _) = game(false);
+    opts.frame_base = 1_000_000;
+    let _second = drive(opts);
+    ranged(&client, |n, hdr| {
+        assert!(n > 1_000_000 && hdr, "frame {n}");
+        true
+    });
+    ranged(&client, |_, hdr| !hdr);
+    assert!(!settles(&client, 30), "a game in 8 bits");
+    drop(client);
+    host.join().unwrap().unwrap();
+    assert_eq!(HDR_OPENS.load(Ordering::Relaxed), 2);
+}
+
+/// A driver that leaves between the game's first float frame and its first HDR frame: the next
+/// one starts in SDR, which the stream's plan still is, and the stream turns HDR from there.
+#[test]
+fn a_driver_lost_before_its_first_hdr_frame_is_replaced() {
+    if child("a_driver_lost_before_its_first_hdr_frame_is_replaced", true).is_some() {
+        return;
+    }
+    let host = host(19964, 1);
+    let (mut opts, _) = game(true);
+    // One frame, then half a second in which the host takes it and lends HDR buffers.
+    (opts.frames, opts.tick) = (Some(1), Duration::from_millis(500));
+    let first = drive(opts);
+    let client = dial_hdr(19964, |_| {});
+    let lent = first.join().expect("the first driver").generations.len();
+    assert_eq!(lent, 1, "it left before it read of the HDR buffers");
+    let (mut opts, _) = game(true);
+    opts.frame_base = 1_000_000;
+    let _second = drive(opts);
+    ranged(&client, |n, _| n > 1_000_000);
+    assert!(settles(&client, 60), "a float game");
+    drop(client);
+    host.join().unwrap().unwrap();
 }
 
 /// A driver that leaves and does not come back ends the session within the wait.
