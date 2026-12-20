@@ -36,15 +36,6 @@ struct ClientLog {
     func error(_ line: String) { recorder?.tell(.log, line) }
 }
 
-/// Stands in for the one function `SenseHid.swift` takes from the Steam controllers' code.
-enum Sc2UsbLink {
-    static func registryID(_ device: IOHIDDevice) -> UInt64? {
-        var id: UInt64 = 0
-        let found = IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(device), &id)
-        return found == KERN_SUCCESS ? id : nil
-    }
-}
-
 private var recorder: Recorder?
 
 private final class Recorder {
