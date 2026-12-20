@@ -306,16 +306,21 @@ fn settles(client: &NativeClient, n: u32) -> bool {
 /// Send one state: `head`, and both controllers when `hands`.
 fn show(client: &NativeClient, head: BodyPose, hands: bool) {
     let now = punktfunk_core::quic::wall_clock_ns() as i64;
+    let now = (now + client.clock_offset_now_ns()) as u64;
+    let controller = Controller {
+        reported_ns: now,
+        ..Default::default()
+    };
     let state = State {
         moment: Some(Moment {
-            pose_ns: (now + client.clock_offset_now_ns()) as u64,
+            pose_ns: now,
             photon_latency_us: 0,
         }),
         head: Some(Head {
             pose: head,
             lens_distance_m: 0.0,
         }),
-        controllers: [hands.then(Controller::default); 2],
+        controllers: [hands.then_some(controller); 2],
         ..Default::default()
     };
     client.send_vr_state(&state).expect("a state leaves");
@@ -903,7 +908,11 @@ fn a_vr_session_whose_driver_draws_nothing_ends() {
 /// whose driver never draws. A driver that leaves mid-pulse ends the pulse.
 #[test]
 fn a_pulse_needs_no_video_frame() {
-    if child("a_pulse_needs_no_video_frame", true).is_some() {
+    if let Some(log) = child("a_pulse_needs_no_video_frame", true) {
+        for hand in ["Left", "Right"] {
+            let line = format!("vr controller reports hand={hand}");
+            assert!(log.contains(&line), "{log}");
+        }
         return;
     }
     use pf_vr::proto::msg::{device, Haptic};

@@ -1272,6 +1272,7 @@ mod imp {
                 newest: NewestState::default(),
                 shown: watch::Sender::default(),
                 faults: [false; 2],
+                reports: Default::default(),
             }
         }
 
@@ -1562,6 +1563,25 @@ mod imp {
         /// The hands whose charging fault is in the log: one line each in a session, because a
         /// client can report the fault as often as it likes.
         faults: [bool; 2],
+        reports: [Reports; 2],
+    }
+
+    /// Whether one hand's controller reports, for the log.
+    #[derive(Default)]
+    struct Reports {
+        newest_ns: u64,
+        there: bool,
+    }
+
+    impl Reports {
+        /// The controller's newest report is of `at_ns`, 0 with no controller shown: whether it
+        /// came or went, if it did. It is gone by the rule that has the driver hold nothing down
+        /// ([`plane::stale`]), so a shorter silence changes nothing.
+        fn turned(&mut self, at_ns: u64, now_ns: u64) -> Option<bool> {
+            self.newest_ns = self.newest_ns.max(at_ns);
+            let there = !plane::stale(self.newest_ns, now_ns);
+            (std::mem::replace(&mut self.there, there) != there).then_some(there)
+        }
     }
 
     impl VrPoses {
@@ -1594,6 +1614,14 @@ mod imp {
             self.shown
                 .send_if_modified(|s| std::mem::replace(s, shown) != shown);
             let sample = sample(state, &self.clock);
+            let now = pf_vr::proto::monotonic_ns();
+            for (hand, c) in [(Hand::Left, &sample.left), (Hand::Right, &sample.right)] {
+                match self.reports[hand as usize].turned(c.reported_ns, now) {
+                    Some(true) => tracing::info!(?hand, "vr controller reports"),
+                    Some(false) => tracing::info!(?hand, "vr controller gone"),
+                    None => {}
+                }
+            }
             let host = &self.host;
             host.while_held(&self.stop, || host.server.write_pose(&sample));
         }
@@ -2281,6 +2309,21 @@ mod imp {
             assert_eq!(lines.count(), 2, "{log}");
         }
 
+        /// A controller is there from its first report, gone more than half a second after its last
+        /// one, shown or not, and back with the next.
+        #[test]
+        fn a_controller_is_gone_half_a_second_after_its_last_report() {
+            const MS: u64 = 1_000_000;
+            let mut hand = Reports::default();
+            assert_eq!(hand.turned(0, 1000 * MS), None, "never there");
+            assert_eq!(hand.turned(2000 * MS, 2000 * MS), Some(true));
+            assert_eq!(hand.turned(2010 * MS, 2011 * MS), None);
+            assert_eq!(hand.turned(0, 2510 * MS), None, "a short silence");
+            assert_eq!(hand.turned(2010 * MS, 2510 * MS + 1), Some(false));
+            assert_eq!(hand.turned(0, 9000 * MS), None);
+            assert_eq!(hand.turned(9001 * MS, 9001 * MS), Some(true));
+        }
+
         fn host(server: VrServer) -> Arc<VrHost> {
             Arc::new(VrHost::new(server, steamvr()))
         }
@@ -2301,6 +2344,7 @@ mod imp {
                 newest: NewestState::default(),
                 shown: watch::Sender::default(),
                 faults: [false; 2],
+                reports: Default::default(),
             }
         }
 

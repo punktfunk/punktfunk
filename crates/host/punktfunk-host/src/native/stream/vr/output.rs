@@ -110,7 +110,8 @@ impl Outgoing {
     ) -> Option<Vec<u8>> {
         let appeared = (0..2).any(|i| shown[i] && !self.shown[i]);
         let changed = appeared || !haptics.is_empty() || effects != self.effects;
-        (self.effects, self.shown) = (effects, shown);
+        let before = std::mem::replace(&mut self.effects, effects);
+        let silent = std::mem::replace(&mut self.shown, shown) == [false; 2];
         for h in haptics {
             self.start(Some((*h, now)), h.device as usize);
         }
@@ -120,6 +121,16 @@ impl Outgoing {
         }
         if changed {
             self.changed = Some(now);
+            for (i, hand) in [Hand::Left, Hand::Right].into_iter().enumerate() {
+                if let Some((h, _)) = self.pulses[i].1.filter(|(_, at)| *at == now) {
+                    let (hz, amplitude, seconds) = (h.frequency_hz, h.amplitude, h.duration_s);
+                    tracing::trace!(?hand, hz, amplitude, seconds, "vr vibration sent");
+                }
+                let known = if silent { NO_EFFECT } else { before[i] };
+                if effects[i] != known {
+                    tracing::trace!(?hand, effect = ?effects[i], "vr trigger effect sent");
+                }
+            }
         } else if self.due.is_none_or(|due| due > now) {
             return None;
         }
@@ -360,6 +371,36 @@ mod tests {
             trigger_effect: STIFF,
         };
         assert_eq!(right, want);
+    }
+
+    /// Each vibration and each effect is one line in the log, whatever goes out again, and only
+    /// once the client shows a controller.
+    #[test]
+    fn what_goes_out_is_logged_once() {
+        let dir = tempfile::tempdir().expect("a dir");
+        let path = dir.path().join("log");
+        let file = std::fs::File::create(&path).expect("a log file");
+        let log = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(Mutex::new(file));
+        tracing::subscriber::with_default(log.finish(), || {
+            let mut c = Clocked::new([false; 2]);
+            c.effects[1] = STIFF;
+            c.step(0, &[pulse(device::LEFT, 0.1, 0.005)]);
+            c.shown = RIGHT;
+            c.step(10, &[]);
+            c.step(20, &[pulse(device::RIGHT, 0.5, 5.0)]);
+            c.quiet(21..1000);
+            c.effects[0] = [2; 11];
+            c.step(1000, &[]);
+        });
+        let log = std::fs::read_to_string(&path).expect("the log");
+        let lines = |what: &str| log.lines().filter(|l| l.contains(what)).count();
+        assert_eq!(lines("vibration sent hand=Right hz=160.0 amplitude=0.5"), 1);
+        assert_eq!(lines("vibration"), 1, "{log}");
+        assert_eq!(lines("effect sent hand=Right"), 1, "{log}");
+        assert_eq!(lines("effect sent hand=Left"), 1, "{log}");
     }
 
     /// Nothing goes out while the client shows no controller.
