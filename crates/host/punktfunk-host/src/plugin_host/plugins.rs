@@ -26,6 +26,8 @@ pub(crate) const RUNNER_DATA_DIR: &str = "plugin-run";
 pub mod access;
 #[cfg(any(test, target_os = "windows"))]
 mod ace_plan;
+#[cfg(any(test, target_os = "windows"))]
+mod compiled;
 pub mod manifest;
 pub(crate) mod netfs;
 pub(crate) mod netpath;
@@ -370,26 +372,37 @@ fn access_list(flags: &[String]) -> Result<()> {
 /// `plugins spawn --package <id> -- <exe> [args…]`: the runner's way into a plugin's
 /// AppContainer. Runs as the runner's account, which owns the profile; exits with the
 /// plugin's own code. The capabilities come from the manifest of a plugin that runner runs,
-/// never from argv.
+/// never from argv. `--compile <work>` in place of `--package` runs a plugin's compile in the
+/// compile container instead, in `work`, a folder inside the work folder.
 #[cfg(windows)]
 fn spawn(args: &[String]) -> Result<()> {
-    let (id, rest) = match args {
-        [flag, id, rest @ ..] if flag == "--package" => (id.as_str(), rest),
-        _ => bail!("usage: punktfunk-host plugins spawn --package <id> -- <exe> [args…]"),
+    const USAGE: &str =
+        "usage: punktfunk-host plugins spawn (--package <id> | --compile <work>) -- <exe> [args…]";
+    let (flag, value, rest) = match args {
+        [flag, value, rest @ ..] => (flag.as_str(), value.as_str(), rest),
+        _ => bail!(USAGE),
     };
     let rest = rest.strip_prefix(&["--".to_string()][..]).unwrap_or(rest);
     let Some((exe, exe_args)) = rest.split_first() else {
-        bail!("usage: punktfunk-host plugins spawn --package <id> -- <exe> [args…]");
+        bail!(USAGE);
     };
-    let Some(manifest) = manifest::runner_plugins().remove(id) else {
-        bail!("{id} is not an installed plugin with a manifest");
+    let exe = std::path::Path::new(exe);
+    let code = match flag {
+        "--package" => {
+            let Some(manifest) = manifest::runner_plugins().remove(value) else {
+                bail!("{value} is not an installed plugin with a manifest");
+            };
+            crate::windows::app_container::spawn(value, manifest.network, exe, exe_args)?
+        }
+        "--compile" => {
+            let root = pf_paths::config_dir()
+                .join(compiled::PROGRAM_DIR)
+                .join(compiled::WORK_DIR);
+            let work = compiled::work_inside(std::path::Path::new(value), &root)?;
+            crate::windows::app_container::spawn_compile(&work, exe, exe_args)?
+        }
+        _ => bail!(USAGE),
     };
-    let code = crate::windows::app_container::spawn(
-        id,
-        manifest.network,
-        std::path::Path::new(exe),
-        exe_args,
-    )?;
     std::process::exit(i32::try_from(code).unwrap_or(1));
 }
 

@@ -8,6 +8,7 @@
 //! grepping for a `cfg`.
 
 use super::ace_plan::{self, Aces};
+use super::compiled::{self, Grantee, Right};
 use super::*;
 use crate::windows::folder_ace;
 
@@ -748,13 +749,15 @@ fn note(dir: &std::path::Path, sids: &[String], ace: Option<Ace>) {
 }
 
 /// Whether `path`'s own DACL already gives `sid` what `ace` grants: one descriptor read, where
-/// placing it again would walk the whole tree. A link is read as itself, not followed.
+/// placing it again would walk the whole tree. A link is read as itself, not followed. An
+/// inherit-only ACE is read from the ACEs that reach only what is made inside.
 fn held(path: &str, sid: &str, ace: Ace) -> bool {
+    use crate::windows::registry_ace::{rights, rights_inside};
     use ::windows::Win32::Security::Authorization::SE_FILE_OBJECT;
-    let rights = if ace == Ace::Link {
-        folder_ace::link_rights(std::path::Path::new(path), sid)
-    } else {
-        crate::windows::registry_ace::rights(path, SE_FILE_OBJECT, sid)
+    let rights = match ace {
+        Ace::Link => folder_ace::link_rights(std::path::Path::new(path), sid),
+        Ace::ModifyInside => rights_inside(path, SE_FILE_OBJECT, sid),
+        _ => rights(path, SE_FILE_OBJECT, sid),
     };
     rights.is_ok_and(|mask| mask & ace.mask() == ace.mask())
 }
@@ -786,6 +789,103 @@ mod tests {
         assert_eq!(Hand::of(true, true), Hand::Seat);
         assert_eq!(Hand::of(true, false), Hand::Host);
         assert_eq!(Hand::of(false, true), Hand::Host);
+    }
+
+    /// What each grantee gets on the two compiled-plugin folders, as the converge places it: the
+    /// compile container's rule on the work folder reaches only what is made inside it.
+    #[test]
+    fn compiled_aces_name_each_folder_with_its_ace() {
+        use super::{compiled_aces, Ace, Grantee};
+        use std::path::PathBuf;
+        let (program, work) = (r"C:\cfg\plugin-compiled", r"C:\cfg\plugin-compiled\work");
+        let both = (Some(PathBuf::from(program)), Some(PathBuf::from(work)));
+        let of = |pairs: &[(&str, Ace)]| {
+            pairs
+                .iter()
+                .map(|(p, a)| (p.to_string(), *a))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert!(
+            compiled_aces(Grantee::Runner, true, &both)
+                == of(&[(program, Ace::Modify), (work, Ace::Modify)])
+        );
+        assert!(compiled_aces(Grantee::Plugin, true, &both) == of(&[(program, Ace::Read)]));
+        assert!(compiled_aces(Grantee::Compiler, true, &both) == of(&[(work, Ace::ModifyInside)]));
+        assert_eq!(Ace::ModifyInside.icacls(), "(OI)(CI)(IO)(M)");
+        for who in [Grantee::Runner, Grantee::Plugin, Grantee::Compiler] {
+            assert!(compiled_aces(who, false, &both).is_empty());
+            assert!(compiled_aces(who, true, &(None, None)).is_empty());
+        }
+        let no_work = (Some(PathBuf::from(program)), None);
+        assert!(compiled_aces(Grantee::Compiler, true, &no_work).is_empty());
+    }
+
+    /// A junction in place of either compiled-plugin folder gets no ACE: the runner's account
+    /// writes there, and icacls would follow it.
+    #[test]
+    fn a_junction_in_place_of_a_compiled_folder_gets_no_ace() {
+        use super::{compiled, compiled_aces, Grantee};
+        let junction = |link: &std::path::Path, target: &std::path::Path| {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "mklink /J {}", link.display());
+        };
+        let config = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let program = config.path().join(compiled::PROGRAM_DIR);
+        std::fs::create_dir(&program).unwrap();
+        junction(&program.join(compiled::WORK_DIR), elsewhere.path());
+        let folders = compiled::folders(config.path());
+        assert!(folders.0.is_some() && folders.1.is_none());
+        assert!(compiled_aces(Grantee::Compiler, true, &folders).is_empty());
+        std::fs::remove_dir(program.join(compiled::WORK_DIR)).unwrap();
+        std::fs::remove_dir(&program).unwrap();
+        junction(&program, elsewhere.path());
+        let folders = compiled::folders(config.path());
+        assert!(folders == (None, None));
+        for who in [Grantee::Runner, Grantee::Plugin, Grantee::Compiler] {
+            assert!(compiled_aces(who, true, &folders).is_empty());
+        }
+        std::fs::remove_dir(&program).unwrap();
+    }
+
+    /// The compile container's rule on the work folder: the folder itself holds nothing, a folder
+    /// made inside later holds Modify, and a recheck reads it without a walk. Writes ACLs on a
+    /// scratch folder, so it runs on a Windows box with `--ignored`.
+    #[test]
+    #[ignore = "edits ACLs with icacls; run on a Windows box"]
+    fn the_compile_rule_reaches_only_inside_the_work_folder() {
+        use super::{converge_folders, held, Ace, Hand, Placed, PlacedAces, WALKS};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let path = dir.to_string_lossy().into_owned();
+        let cap = "S-1-15-3-1024-1-2-3-4-5-6-7-8".to_string();
+        let paths = [(path.clone(), Ace::ModifyInside)].into();
+        let keys = Default::default();
+        let want = PlacedAces {
+            grantees: [(cap.clone(), Placed { paths, keys })].into(),
+        };
+        let mut placed = PlacedAces::default();
+        converge_folders(&want, &PlacedAces::default(), &mut placed, false, &|_| {
+            Hand::Host
+        });
+        assert!(placed == want);
+        assert!(held(&path, &cap, Ace::ModifyInside));
+        assert!(
+            !held(&path, &cap, Ace::Read),
+            "the folder itself holds nothing"
+        );
+        let inside = dir.join(".work-1");
+        std::fs::create_dir(&inside).unwrap();
+        assert!(held(&inside.to_string_lossy(), &cap, Ace::Modify));
+        let start = WALKS.with(std::cell::Cell::get);
+        let mut again = want.clone();
+        converge_folders(&want, &want, &mut again, true, &|_| Hand::Host);
+        assert_eq!(WALKS.with(std::cell::Cell::get) - start, 0);
     }
 
     /// A folder's SIDs share one walk; what a grant noted, or the folder still carries on a
@@ -1143,12 +1243,15 @@ pub(super) fn publish_sandbox_override() {
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Ace {
-    /// `(RX)`: a declared read, or a read grant.
+    /// `(RX)`: a declared read, a read grant, or the compiled programs a plugin runs.
     Read,
     /// `(RX,WA)`: code bun loads — its loader opens files with `FILE_WRITE_ATTRIBUTES`.
     Code,
     /// `(M)`: a declared write, a write grant, or the plugin's own state.
     Modify,
+    /// `(OI)(CI)(IO)(M)`: Modify on what is made inside this folder, not on the folder itself:
+    /// the compile container's rule on the work folder.
+    ModifyInside,
     /// `(RX)` on this folder alone: the names in it, none of what they hold. `(RD)` alone
     /// does not open the folder for a listing.
     List,
@@ -1183,7 +1286,7 @@ impl Ace {
 
     fn reach(self) -> Reach {
         match self {
-            Ace::Read | Ace::Code | Ace::Modify | Ace::List => Reach::Tree,
+            Ace::Read | Ace::Code | Ace::Modify | Ace::ModifyInside | Ace::List => Reach::Tree,
             Ace::Files => Reach::Files,
             Ace::Link => Reach::Link,
         }
@@ -1195,6 +1298,7 @@ impl Ace {
             Ace::Read => "(OI)(CI)(RX)",
             Ace::Code => "(OI)(CI)(RX,WA)",
             Ace::Modify => "(OI)(CI)(M)",
+            Ace::ModifyInside => "(OI)(CI)(IO)(M)",
             Ace::List | Ace::Link => "(RX)",
             Ace::Files => "(OI)(NP)(RX)",
         }
@@ -1206,7 +1310,7 @@ impl Ace {
         match self {
             Ace::Read | Ace::List | Ace::Files | Ace::Link => folder_ace::READ_MASK,
             Ace::Code => 0x0012_01A9,
-            Ace::Modify => 0x0013_01BF,
+            Ace::Modify | Ace::ModifyInside => 0x0013_01BF,
         }
     }
 }
@@ -1263,7 +1367,9 @@ pub(super) fn verify_next() {
 /// and [`recheck_next`] read the folders: a plugin without the ACE on its own code can't start.
 /// A seat's runner is the seat's account and gets no ACE; a granted folder's ACE there is placed
 /// as that account ([`Hand::named`]). A root nobody can vouch for yet
-/// ([`access::RunnerRoot::undecided`]) keeps what the record holds and gets nothing new.
+/// ([`access::RunnerRoot::undecided`]) keeps what the record holds and gets nothing new. On a
+/// runner that compiles, the runner's account, each plugin and the compile container also get
+/// what [`compiled::rights`] gives them, and the compile container gets the plugins' code.
 pub(super) fn converge_runner_roots(
     roots: &[access::RunnerRoot],
     home: &std::path::Path,
@@ -1286,10 +1392,18 @@ pub(super) fn converge_runner_roots(
     let empty = Placed::default();
     let had_of = |sid: &str| had.grantees.get(sid).unwrap_or(&empty);
     let mut want = PlacedAces::default();
+    // A seat's runner, and one with the sandbox off, compile no plugin (`sdk/src/compile.ts`).
+    let compiles = !seat_runner() && !runner_sandbox_off();
+    let folders = match compiles {
+        true => compiled::folders(&pf_paths::config_dir()),
+        false => (None, None),
+    };
     if !seat_runner() {
         let sid = LOCAL_SERVICE_SID.trim_start_matches('*').to_string();
+        let mut paths = root_aces(roots, &home, had_of(sid.as_str()));
+        paths.extend(compiled_aces(Grantee::Runner, compiles, &folders));
         let runner = Placed {
-            paths: root_aces(roots, &home, had_of(sid.as_str())),
+            paths,
             keys: declared.values().flatten().cloned().collect(),
         };
         want.grantees.insert(sid, runner);
@@ -1301,6 +1415,7 @@ pub(super) fn converge_runner_roots(
         for (id, m) in manifests {
             let sid = crate::windows::app_container::files_capability_sid(id);
             let mut own = package_dirs(id);
+            own.extend(compiled_aces(Grantee::Plugin, compiles, &folders));
             if m.per_account() {
                 own.extend(profiles_root());
             }
@@ -1312,6 +1427,18 @@ pub(super) fn converge_runner_roots(
             let keys = declared[id].clone();
             want.grantees.insert(sid, Placed { paths, keys });
         }
+    }
+    if compiles {
+        let mut paths = code_dirs();
+        paths.extend(compiled_aces(Grantee::Compiler, compiles, &folders));
+        let sid = crate::windows::app_container::compile_capability_sid();
+        want.grantees.insert(
+            sid,
+            Placed {
+                paths,
+                keys: Default::default(),
+            },
+        );
     }
     let named = Hand::named();
     let hand = |path: &str| match by_host.contains(path) {
@@ -1551,27 +1678,39 @@ fn root_aces(
         .collect()
 }
 
-/// What a plugin's container needs beyond its roots: the runtime, the runner bundle and the
-/// plugin tree it loads code from, its own state, and its inbox when it has one. A state folder
-/// that is a link gets nothing: the runner's account may write in `plugin-state`, and icacls
-/// would follow the link. Each folder is keyed by its real path where that is another spelling
+/// The code a plugin's container and the compile container load: the runtime, the runner bundle
+/// and the plugin tree. Each folder is keyed by its real path where that is another spelling
 /// (a config dir behind a junction): the ACE lands only where a folder's final path is its key.
+fn code_dirs() -> std::collections::BTreeMap<String, Ace> {
+    let bun = runner_command()
+        .ok()
+        .and_then(|(bun, _)| bun.parent().map(Into::into));
+    [
+        bun,
+        runner_bundle_dir(),
+        Some(pf_paths::config_dir().join("plugins")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|d| d.is_dir())
+    .map(|d| {
+        (
+            crate::hostsys::files::real(&d)
+                .to_string_lossy()
+                .into_owned(),
+            Ace::Code,
+        )
+    })
+    .collect()
+}
+
+/// What a plugin's container needs beyond its roots: its code ([`code_dirs`]), its own state, and
+/// its inbox when it has one. A state folder that is a link gets nothing: the runner's account
+/// may write in `plugin-state`, and icacls would follow the link.
 fn package_dirs(id: &str) -> std::collections::BTreeMap<String, Ace> {
     use crate::hostsys::files::real;
     let cfg = pf_paths::config_dir();
-    let mut dirs = std::collections::BTreeMap::new();
-    let mut code = |dir: Option<std::path::PathBuf>| {
-        if let Some(d) = dir.filter(|d| d.is_dir()) {
-            dirs.insert(real(&d).to_string_lossy().into_owned(), Ace::Code);
-        }
-    };
-    code(
-        runner_command()
-            .ok()
-            .and_then(|(bun, _)| bun.parent().map(Into::into)),
-    );
-    code(runner_bundle_dir());
-    code(Some(cfg.join("plugins")));
+    let mut dirs = code_dirs();
     let state = cfg.join("plugin-state").join(id);
     let link = std::fs::symlink_metadata(&state).is_ok_and(|m| m.file_type().is_symlink());
     if !link && (state.is_dir() || std::fs::create_dir_all(&state).is_ok()) {
@@ -1582,6 +1721,26 @@ fn package_dirs(id: &str) -> std::collections::BTreeMap<String, Ace> {
         dirs.insert(real(&inbox).to_string_lossy().into_owned(), Ace::Read);
     }
     dirs
+}
+
+/// The ACEs `who` holds on the compiled-plugin folders that exist ([`compiled::rights`]).
+fn compiled_aces(
+    who: Grantee,
+    compiles: bool,
+    folders: &(Option<std::path::PathBuf>, Option<std::path::PathBuf>),
+) -> std::collections::BTreeMap<String, Ace> {
+    let (program, work) = compiled::rights(who, compiles);
+    [(&folders.0, program), (&folders.1, work)]
+        .into_iter()
+        .filter_map(|(dir, right)| {
+            let ace = match right? {
+                Right::Run => Ace::Read,
+                Right::Modify => Ace::Modify,
+                Right::ModifyInside => Ace::ModifyInside,
+            };
+            Some((dir.as_ref()?.to_string_lossy().into_owned(), ace))
+        })
+        .collect()
 }
 
 /// `%SystemDrive%\Users`, list only: a per-account source finds each profile's folder there

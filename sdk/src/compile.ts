@@ -1,7 +1,7 @@
 // Plugins compiled ahead of time. Bun compiles one plugin together with the runner bundle into a
 // program file, which the same Bun runs with `--aot-program-file`. At runner start, a plugin with
-// no current file compiles in a sandbox of its own before its first start. Linux and macOS, with
-// the sandbox on; `PUNKTFUNK_PLUGIN_COMPILE=off` turns it off. Pin: compile.test.ts.
+// no current file compiles in a sandbox of its own before its first start. Linux, macOS and
+// Windows, with the sandbox on; `PUNKTFUNK_PLUGIN_COMPILE=off` turns it off. Pin: compile.test.ts.
 import { Effect, Schedule } from "effect";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -18,6 +18,7 @@ import type { LogSink } from "./runner-log.js";
 import {
 	compileArgv,
 	homeLink,
+	hostExe,
 	netlinkFilter,
 	onPath,
 	SANDBOX_EXEC,
@@ -26,9 +27,19 @@ import {
 } from "./sandbox.js";
 
 /** The platforms a plugin runs compiled on. Another platform joins here. */
-export const COMPILE_PLATFORMS: readonly string[] = ["linux", "darwin"];
+export const COMPILE_PLATFORMS: readonly string[] = ["linux", "darwin", "win32"];
 
-/** Whether this runner compiles plugins: the sandbox on, a listed platform, the switch not off. */
+/** The seat id a Windows seat's host hands its runner, or `undefined` on the box's runner. */
+export const windowsSeat = (env: NodeJS.ProcessEnv = process.env): string | undefined => {
+	const seat = env.PUNKTFUNK_SEAT_ID;
+	return seat && /^[0-9a-f]{32}$/.test(seat) ? seat : undefined;
+};
+
+/**
+ * Whether this runner compiles plugins: the sandbox on, a listed platform, the switch not off.
+ * A Windows seat's runner runs as the seat's account, which the host gives no compiled-plugin
+ * folder, so it never compiles.
+ */
 export const compiles = (
 	sandbox: "on" | "off",
 	platform: string = process.platform,
@@ -36,7 +47,26 @@ export const compiles = (
 ): boolean =>
 	sandbox === "on" &&
 	COMPILE_PLATFORMS.includes(platform) &&
+	!(platform === "win32" && windowsSeat(env)) &&
 	!/^(0|off|false)$/i.test(env.PUNKTFUNK_PLUGIN_COMPILE ?? "");
+
+/**
+ * Where program files and compile work folders go. Linux and macOS: `<plugins>/.compiled`, work
+ * folders in it. Windows: `<config>\plugin-compiled` and its `work`, which the host makes with
+ * their access rules, since the runner's account can't write the plugins folder there.
+ */
+export const compiledDirs = (
+	pluginsDir: string,
+	config: string,
+	platform: string = process.platform,
+): { dir: string; workRoot: string } => {
+	if (platform !== "win32") {
+		const dir = path.join(pluginsDir, ".compiled");
+		return { dir, workRoot: dir };
+	}
+	const dir = path.join(config, "plugin-compiled");
+	return { dir, workRoot: path.join(dir, "work") };
+};
 
 /** What a compiled file is built from. A change to any of them names another file. */
 export interface CompileInputs {
@@ -156,13 +186,22 @@ export const UNCOMPILABLE_EXIT = 65;
 /** Bun refuses the code, or warns that a line of it may fail at run time once compiled. */
 export class Uncompilable extends Error {}
 
-const realOr = (file: string): string => {
+/**
+ * `file`'s real path, else its plain absolute one in `p`'s spelling. A Windows compile container
+ * can't resolve a path through folders it may not open, and Bun names a warning's file with `/`
+ * where argv has `\`.
+ */
+const realOr = (file: string, p: Pick<typeof path, "resolve">): string => {
 	try {
 		return fs.realpathSync(file);
 	} catch {
-		return file;
+		return p.resolve(file);
 	}
 };
+
+/** Whether Bun's name `warned` for a warning's file is the runner bundle `runner`. */
+export const isRunnerFile = (warned: string, runner: string, p: Pick<typeof path, "resolve"> = path): boolean =>
+	realOr(warned, p) === realOr(runner, p);
 
 /**
  * `--compile-unit`, inside the compile sandbox: compile `entry` into the program file `out`.
@@ -172,8 +211,10 @@ const realOr = (file: string): string => {
 export const compileUnit = async (entry: string, out: string, runner: string): Promise<void> => {
 	const result = await Bun.build({
 		entrypoints: [entry],
-		// The plugin and the runner bundle lie in different trees.
-		root: "/",
+		// The plugin and the runner bundle lie in different trees, so `/` keeps every path whole.
+		// A Windows compile container can't open a drive root: there the root is the entry's
+		// folder, and Bun names the modules outside it with `_.._` steps.
+		root: process.platform === "win32" ? path.dirname(entry) : "/",
 		throw: false,
 		compile: { outfile: out, aot: true, runtime: false },
 		plugins: [
@@ -188,13 +229,12 @@ export const compileUnit = async (entry: string, out: string, runner: string): P
 			},
 		],
 	});
-	const own = realOr(runner);
 	// The runner bundle's warnings are its own code, which the real compile test runs compiled.
 	// Bun 1.5 reports a warning's level as "warn", where its types say "warning".
 	const verdict = result.logs.find(
 		(log) =>
 			log.level === "error" ||
-			(String(log.level).startsWith("warn") && realOr(log.position?.file ?? "") !== own),
+			(String(log.level).startsWith("warn") && !isRunnerFile(log.position?.file ?? "", runner)),
 	);
 	if (verdict || !result.success) {
 		fs.rmSync(out, { force: true });
@@ -204,8 +244,8 @@ export const compileUnit = async (entry: string, out: string, runner: string): P
 };
 
 /**
- * Each `.compiled` entry that goes at runner start: a program file or marker not in `keep`, a work
- * folder or a program file half installed (`.work-<random>.aot`).
+ * Each program folder entry that goes at runner start: a program file or marker not in `keep`, a
+ * work folder or a program file half installed (`.work-<random>.aot`).
  */
 export const staleEntries = (names: readonly string[], keep: ReadonlySet<string>): string[] =>
 	names.filter((n) => n.startsWith(".work-") || (/\.(aot|skip)$/.test(n) && !keep.has(n)));
@@ -245,15 +285,18 @@ export const removeWork = (file: string): boolean => {
 	}
 };
 
-/** Delete each entry of the `.compiled` folder `dir` that {@link staleEntries} names. */
-export const removeStale = (dir: string, keep: ReadonlySet<string>, log: LogSink): void => {
+/**
+ * Delete each entry of the program folder `dir` that {@link staleEntries} names, or every entry
+ * with no `keep`.
+ */
+export const removeStale = (dir: string, keep: ReadonlySet<string> | undefined, log: LogSink): void => {
 	let names: string[];
 	try {
 		names = fs.readdirSync(dir);
 	} catch {
 		return;
 	}
-	for (const name of staleEntries(names, keep))
+	for (const name of keep ? staleEntries(names, keep) : names)
 		if (!removeWork(path.join(dir, name))) log(`[runner] compiled plugin ${name} stays`, "warn");
 };
 
@@ -300,7 +343,8 @@ export const isStreaming = (status: unknown): boolean => {
 /**
  * The box's available memory in bytes; 0 when unreadable. Linux: procfs's `MemAvailable`. macOS:
  * the share of `hw.memsize` that `memory_pressure` calls free (`kern.memorystatus_level`, the
- * pages neither wired nor compressed), and 0 while the OS reports memory pressure.
+ * pages neither wired nor compressed), and 0 while the OS reports memory pressure. Windows: its
+ * available physical memory.
  */
 export const availableMemory = (
 	platform: string = process.platform,
@@ -314,6 +358,7 @@ export const availableMemory = (
 		: () => fs.readFileSync("/proc/meminfo", "utf8"),
 ): number => {
 	try {
+		if (platform === "win32") return os.freemem();
 		if (platform === "darwin") {
 			const [pressure, percent, total] = read().trim().split("\n").map(Number);
 			// 1 is kVMPressureNormal; 2 and 4 are warning and critical.
@@ -372,13 +417,14 @@ export interface CompiledStart {
 }
 
 /**
- * One runner run's compiled plugins: the plugins folder's `.compiled`, and the units this run no
- * longer starts compiled. The host's install job writes the plugins folder and its `.changes`;
- * only the runner writes `.compiled`, and every plugin reads it. `plugins` names every plugin
- * package the runner found ({@link lockFor}).
+ * One runner run's compiled plugins: the program folder ({@link compiledDirs}), and the units this
+ * run no longer starts compiled. The host's install job writes the plugins folder and its
+ * `.changes`; only the runner writes program files, and every plugin reads them. `plugins` names
+ * every plugin package the runner found ({@link lockFor}).
  */
 export class CompiledPlugins {
 	readonly dir: string;
+	readonly workRoot: string;
 	readonly runnerHash: string | undefined;
 	/** Units that run as before for the rest of this run. */
 	readonly refused = new Set<string>();
@@ -388,8 +434,10 @@ export class CompiledPlugins {
 		readonly pluginsDir: string,
 		readonly runner: string,
 		readonly plugins: readonly string[] = [],
+		config: string = path.dirname(pluginsDir),
+		platform: string = process.platform,
 	) {
-		this.dir = path.join(pluginsDir, ".compiled");
+		({ dir: this.dir, workRoot: this.workRoot } = compiledDirs(pluginsDir, config, platform));
 		this.runnerHash = hashFile(runner);
 	}
 
@@ -458,6 +506,9 @@ export class CompiledPlugins {
 		const current = units.flatMap((u) => this.target(u) ?? []);
 		const keep = new Set(current.flatMap((f) => [f, markerFor(f)]).map((f) => path.basename(f)));
 		removeStale(this.dir, keep, log);
+		// Every entry of a work folder of its own: a file a compile left there sits above every
+		// later compile's entry file.
+		if (this.workRoot !== this.dir) removeStale(this.workRoot, undefined, log);
 	}
 
 	/** Whether `unit` compiles before its first start: it compiles, with no current file or marker. */
@@ -561,6 +612,28 @@ const spawnSeatbelt: SpawnCompile = (compiled, work, command) => {
 };
 
 /**
+ * What a Windows compile keeps of the runner's environment. The host finds its config dir by it,
+ * and an AppContainer does not start without `LOCALAPPDATA`: Windows puts the container's TEMP in
+ * its profile there, which the host deletes before and after each compile.
+ */
+const CONTAINER_ENV = ["SystemRoot", "SystemDrive", "windir", "ProgramData", "LOCALAPPDATA", "PATH", "PATHEXT", "PUNKTFUNK_CONFIG_DIR"];
+
+/**
+ * Windows: the host's compile container (`punktfunk-host plugins spawn --compile`), at idle
+ * priority, with no network. The host passes the exit status and stderr through and ends the
+ * compile with itself.
+ */
+const spawnContainer: SpawnCompile = (_compiled, work, command) => {
+	const env: NodeJS.ProcessEnv = {};
+	for (const key of CONTAINER_ENV) if (process.env[key] !== undefined) env[key] = process.env[key];
+	return spawn(hostExe(), ["plugins", "spawn", "--compile", work, "--", ...command], {
+		env,
+		stdio: ["ignore", "ignore", "pipe"],
+		windowsHide: true,
+	});
+};
+
+/**
  * Compile `unit` into `target` in this platform's sandbox ({@link SpawnCompile}): `undefined` once
  * the file is in place, else why not. Its output is checked outside the sandbox before the rename
  * ({@link staleCompile}, {@link installProgram}), and the work folder is deleted either way.
@@ -578,15 +651,16 @@ const compileOne = (
 		}
 		let work: string;
 		try {
-			fs.mkdirSync(compiled.dir, { recursive: true });
-			work = fs.mkdtempSync(path.join(compiled.dir, ".work-"));
+			// On Windows the host makes the program folder and its work folder, each with its rules.
+			if (process.platform !== "win32") fs.mkdirSync(compiled.dir, { recursive: true });
+			work = fs.mkdtempSync(path.join(compiled.workRoot, ".work-"));
 			fs.writeFileSync(path.join(work, "entry.js"), entryText(unit.file, compiled.runner));
 		} catch (e) {
 			resume(Effect.succeed(`prepare its work folder: ${e}`));
 			return;
 		}
 		const out = path.join(work, "unit.aot");
-		const spawnCompile = process.platform === "darwin" ? spawnSeatbelt : spawnBwrap;
+		const spawnCompile = { darwin: spawnSeatbelt, win32: spawnContainer }[process.platform as string] ?? spawnBwrap;
 		let started: ChildProcess | string;
 		try {
 			started = spawnCompile(compiled, work, [process.execPath, compiled.runner, "--compile-unit", path.join(work, "entry.js"), "--out", out]);
@@ -631,11 +705,14 @@ const compileOne = (
 
 /**
  * The compile's output `out`, opened for reading without following a link, or why it is not
- * taken ({@link programFault}). Non-blocking, so a FIFO there never stalls the runner.
+ * taken ({@link programFault}). Non-blocking, so a FIFO there never stalls the runner. Windows
+ * has neither flag and a link is refused by name first: the host's job ends every process of the
+ * compile container when the compile exits, so none can swap a link in after the check.
  */
 export const openProgram = (out: string): number | string => {
 	let fd: number;
 	try {
+		if (process.platform === "win32" && fs.lstatSync(out).isSymbolicLink()) return "its output is not a plain file";
 		fd = fs.openSync(out, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
 	} catch (e) {
 		const code = (e as NodeJS.ErrnoException).code;

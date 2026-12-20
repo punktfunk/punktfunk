@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Readable, Writable } from "node:stream";
+import type { CompiledStart } from "./compile.js";
 import { configDir, hostFetch, publishedMgmtUrl } from "./config.js";
 import { type HostProxy, serveHostProxy } from "./host-proxy.js";
 import type { RunnerOptions, Unit } from "./runner.js";
@@ -765,13 +766,15 @@ export const unitArgv = (unit: Unit, aot?: string): string[] => [
 /**
  * Spawn a unit's child and resolve when it exits: 0 completes the unit, anything else fails it
  * with `label` and the tail of its stderr. Interruption (shutdown) sends SIGTERM, which runs the
- * child's own finalizers, or ends a helper whose job takes the plugin with it.
+ * child's own finalizers, or ends a helper whose job takes the plugin with it. A compiled start
+ * (`aot`) that falls back resolves to `again()` instead.
  */
 export const spawnUnitChild = (
 	cmd: string,
 	args: string[],
 	env: NodeJS.ProcessEnv,
 	label: string,
+	aot?: { start: CompiledStart; again: () => Effect.Effect<"plugin", unknown> },
 ): Effect.Effect<"plugin", unknown> =>
 	Effect.callback<"plugin", unknown>((resume) => {
 		const child = spawn(cmd, args, {
@@ -781,10 +784,12 @@ export const spawnUnitChild = (
 		});
 		const lastLines = tailStderr(child);
 		child.on("error", (e) => resume(Effect.fail(e)));
-		child.on("exit", (code, signal) =>
-			resume(exitOutcome(label, code, signal, lastLines())),
-		);
+		child.on("exit", (code, signal) => {
+			const last = lastLines();
+			resume(aot?.start.fallsBack(code, last) ? aot.again() : exitOutcome(label, code, signal, last));
+		});
 		return Effect.sync(() => {
+			aot?.start.stop();
 			child.kill("SIGTERM");
 		});
 	});
