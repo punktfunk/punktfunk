@@ -44,6 +44,8 @@ const TAB_GAP: f64 = 4.0;
 const TAB_CORNER: f64 = 10.0;
 /// From the title's baseline to the baseline of the facts line under it, design units.
 const TITLE_LINE_DROP: f64 = 22.0;
+/// A title's top under the band's top, design units.
+const TITLE_TOP: f64 = 18.0;
 
 impl Shell {
     #[allow(clippy::too_many_arguments)]
@@ -380,12 +382,12 @@ impl Shell {
             .collect();
         let fewer = fewer_tags(&tags, &own);
         let steps = chip_steps(self.chip.as_deref(), mark, battery, &tags, &fewer);
-        let fits = |c: &Pill| tabs_end <= w - edge - c.measure(fonts, k);
-        let chip = match steps.iter().position(fits) {
-            Some(i) => steps.into_iter().nth(i),
-            None => steps.into_iter().last(),
+        let widths: Vec<f64> = steps.iter().map(|c| c.measure(fonts, k)).collect();
+        let pick = |fits: &dyn Fn(f64) -> bool| {
+            (widths.iter().position(|&cw| fits(cw))).unwrap_or(widths.len().saturating_sub(1))
         };
-        let chip_w = chip.map(|c| c.measure(fonts, k));
+        let mut at = pick(&|cw| tabs_end <= w - edge - cw);
+        let mut chip_w = widths.get(at).copied();
         let chip_left = chip_w.map(|cw| w - edge - cw);
         // Where even the least chip leaves the tabs short, the row's air tightens before the
         // strip scrolls a tab out: the space between two labels never under the mark gap.
@@ -395,7 +397,8 @@ impl Shell {
         let tab_air = (spare / ((air + space::CONTROL_GAP) * k)).clamp(least, 1.0);
         // Heading budget left of the controller chip; the 0.35 w floor stops a long chip
         // from squeezing the title to nothing.
-        let title_max_w = (w - 2.0 * edge - chip_w.unwrap_or(0.0) - gap).max(w * 0.35);
+        let title_w = |cw: Option<f64>| (w - 2.0 * edge - cw.unwrap_or(0.0) - gap).max(w * 0.35);
+        let title_max_w = title_w(chip_w);
         let games_ok = self.games_host().is_some();
         let (tab, strip_focus) = (self.tab, self.strip_focus);
         // A takeover or the map owns the buttons while up: the screen's legend would name
@@ -442,6 +445,16 @@ impl Shell {
             bar_shown,
             root_targets: None,
         };
+        // A title takes two lines at most: before a third, the chip gives way as for the tabs.
+        if let (false, Some(top)) = (strip, self.stack.last()) {
+            let (title, tagged, line) = env.title_of(top);
+            let shape = |cw| title_shape(&self.ui, fonts, &title, tagged, line, title_w(cw), k);
+            at = pick(&|cw| shape(Some(cw)).lines <= 2);
+            chip_w = widths.get(at).copied();
+            env.title_max_w = title_w(chip_w);
+        }
+        let chip = steps.into_iter().nth(at);
+        let chip_left = chip_w.map(|cw| w - edge - cw);
         // A bar whose hints wrap rises over its band: the content ends above its top row.
         if let Some(top) = self.stack.last() {
             let band = if self.stack.len() == 1 {
@@ -641,10 +654,70 @@ fn fewer_tags(tags: &[Tag], own: &[u8]) -> Vec<Vec<Tag>> {
         .collect()
 }
 
-/// A screen's title in the band's top left, `max_w` wide beside the chip, after its player's
-/// `tag` where it has one. It takes the title size where it fits on one line, else the section
-/// size, wrapping over its lines where even that is too long: a title is never cut. A facts
-/// `line` stands under the title's last line.
+/// How a title lies in the band, px: where its words start and how wide they may run, its
+/// type, its lines, and how far its last line lies under its first.
+pub(crate) struct TitleShape {
+    x: f64,
+    max_w: f64,
+    style: Type,
+    pub(crate) lines: usize,
+    below: f64,
+    /// The first baseline, under the band's top.
+    baseline: f64,
+    /// Where its last ink ends, the facts line's included, under the band's top.
+    pub(crate) foot: f64,
+}
+
+/// `title`'s shape `max_w` wide beside the chip, after a player's tag where it has one
+/// (`tagged`), with a facts line under it where it has one (`line`). It takes the title size
+/// where it fits on one line, else the section size, wrapping where even that is too long.
+pub(crate) fn title_shape(
+    ui: &Frame,
+    fonts: &Fonts,
+    title: &str,
+    tagged: bool,
+    line: bool,
+    max_w: f64,
+    k: f64,
+) -> TitleShape {
+    let (mut x, mut max_w) = (ui.edge(k), max_w);
+    if tagged {
+        let step = (TAG_ON_CARD + space::CONTROL_GAP) * k;
+        (x, max_w) = (x + step, max_w - step);
+    }
+    let fits = |t: Type| f64::from(fonts.at(t, k).measure(title)) <= max_w;
+    let style = if fits(Type::TITLE) {
+        Type::TITLE
+    } else {
+        Type::SECTION
+    };
+    let (weight, size, ink) = (style.weight, style.size * k, ui.ink(Tone::FULL));
+    let one = fonts.title_height(title, weight, size, ink, f64::INFINITY);
+    let h = match fits(style) {
+        true => one,
+        false => fonts.title_height(title, weight, size, ink, max_w),
+    };
+    let top = TITLE_TOP * k;
+    let baseline = top - f64::from(fonts.font(weight, size).metrics().1.ascent);
+    let below = h - one;
+    let facts = || {
+        let (w, size) = (Type::CAPTION.weight, Type::CAPTION.size * k);
+        let descent = f64::from(fonts.font(w, size).metrics().1.descent);
+        baseline + below + TITLE_LINE_DROP * k + descent
+    };
+    TitleShape {
+        x,
+        max_w,
+        style,
+        lines: (h / one).round() as usize,
+        below,
+        baseline,
+        foot: if line { facts().max(top + h) } else { top + h },
+    }
+}
+
+/// A screen's title in the band's top left, laid as [`title_shape`] lays it, after its player's
+/// `tag` where it has one: a title is never cut. A facts `line` stands under its last line.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn screen_title(
     canvas: &Canvas,
@@ -656,42 +729,39 @@ pub(crate) fn screen_title(
     max_w: f64,
     k: f64,
 ) {
-    let (mut x, top, mut max_w) = (ui.edge(k), 18.0 * k, max_w);
-    let ink = ui.ink(Tone::FULL);
-    let side = TAG_ON_CARD * k;
-    let room = match tag_before {
-        Some(_) => max_w - side - space::CONTROL_GAP * k,
-        None => max_w,
-    };
-    let fits = |t: Type| f64::from(fonts.at(t, k).measure(title)) <= room;
-    let style = if fits(Type::TITLE) {
-        Type::TITLE
-    } else {
-        Type::SECTION
-    };
+    let shape = title_shape(
+        ui,
+        fonts,
+        title,
+        tag_before.is_some(),
+        line.is_some(),
+        max_w,
+        k,
+    );
+    let TitleShape {
+        x, max_w, style, ..
+    } = shape;
+    let (top, ink) = (TITLE_TOP * k, ui.ink(Tone::FULL));
     let (weight, size) = (style.weight, style.size * k);
-    // The tag's middle on the title's capitals: the first baseline is its ascent down.
-    let ascent = -f64::from(fonts.font(weight, size).metrics().1.ascent);
+    // The tag's middle on the title's capitals.
     if let Some(t) = tag_before {
-        let cy = top + ascent - size * HALF_CAP;
-        let at = Rect::from_xywh(x as f32, (cy - side / 2.0) as f32, side as f32, side as f32);
+        let side = TAG_ON_CARD * k;
+        let cy = shape.baseline - size * HALF_CAP;
+        let left = ui.edge(k);
+        let at = Rect::from_xywh(
+            left as f32,
+            (cy - side / 2.0) as f32,
+            side as f32,
+            side as f32,
+        );
         tag(canvas, ui, fonts, t, at);
-        let step = side + space::CONTROL_GAP * k;
-        (x, max_w) = (x + step, max_w - step);
     }
-    // How far a wrapped title's last line lies under its first.
-    let below = match fits(style) {
-        true => {
-            fonts.heading(canvas, title, weight, size, ink, x, top, max_w);
-            0.0
-        }
-        false => {
-            let h = fonts.title(canvas, title, weight, size, ink, x, top, max_w);
-            h - fonts.title_height(title, weight, size, ink, f64::INFINITY)
-        }
-    };
+    match shape.lines {
+        1 => fonts.heading(canvas, title, weight, size, ink, x, top, max_w),
+        _ => _ = fonts.title(canvas, title, weight, size, ink, x, top, max_w),
+    }
     if let Some(line) = line {
-        let base = top + ascent + below + TITLE_LINE_DROP * k;
+        let base = shape.baseline + shape.below + TITLE_LINE_DROP * k;
         let facts = fonts.at(Type::CAPTION, k);
         facts.draw_clipped(canvas, line, x, base, ui.ink(Tone::SECOND), max_w);
     }
@@ -931,6 +1001,27 @@ impl LayerEnv<'_> {
         tall - hint_bar_size(self.fonts, &hints, self.glyphs, f64::INFINITY, k).1
     }
 
+    /// `screen`'s title, whether a player's tag stands before it, and whether a facts line
+    /// stands under it.
+    fn title_of(&mut self, screen: &Screen) -> (String, bool, bool) {
+        let ctx = Ctx {
+            hosts: self.hosts,
+            library: self.library,
+            settings: self.settings,
+            store: self.store,
+            pads: self.pads,
+            streaming: self.streaming,
+            device: self.device,
+            t: self.t,
+            profiles: self.profiles,
+            split: self.split,
+            ui: self.ui,
+        };
+        let view = screen.view();
+        let tagged = view.title_tag(&ctx).is_some();
+        (view.title(), tagged, view.title_line(&ctx).is_some())
+    }
+
     /// One screen's content as a unit: fade, slide, scale about centre. The band and
     /// legend stay out of the layer; the returned [`Chrome`] draws them in place, so a
     /// tab switch or a push never moves the strip. A tab root records the focus targets
@@ -946,6 +1037,15 @@ impl LayerEnv<'_> {
         band: Band,
     ) -> Chrome {
         let canvas = self.canvas;
+        // Under a title the content starts past the title's last line and a control gap.
+        let mut content = self.content;
+        if band == Band::Title {
+            let (title, tagged, line) = self.title_of(screen);
+            let (ui, k) = (self.ui, self.k);
+            let shape = title_shape(ui, self.fonts, &title, tagged, line, self.title_max_w, k);
+            let clear = shape.foot + space::CONTROL_GAP * k;
+            content.top = content.top.max(clear as f32);
+        }
         // Raise a layer only when alpha/scale/slide actually change. Unbounded
         // `save_layer` is a full-surface offscreen; Skia does not elide alpha ≥ 1.
         // Settled SrcOver draws are pixel-identical without the isolation.
@@ -996,7 +1096,7 @@ impl LayerEnv<'_> {
         let targets = self.ui.el.census(|| {
             screen
                 .view_mut()
-                .render(canvas, self.content, self.k, self.dt, self.fonts, &mut ctx);
+                .render(canvas, content, self.k, self.dt, self.fonts, &mut ctx);
             // Pinned chrome is recorded, not drawn: it goes over the trays, in place, so
             // a slide or a zoom never carries it. Its targets still count here.
             pinned = screen.pinned(self.k, &ctx);
@@ -1007,7 +1107,7 @@ impl LayerEnv<'_> {
                 let mut rec = PictureRecorder::new();
                 let rc = rec.begin_recording(device_edges, false);
                 rc.set_matrix(&base);
-                screen.render_pinned(rc, self.content, self.k, self.dt, self.fonts, &ctx);
+                screen.render_pinned(rc, content, self.k, self.dt, self.fonts, &ctx);
                 pinned_pic = rec.finish_recording_as_picture(None);
             }
         });
