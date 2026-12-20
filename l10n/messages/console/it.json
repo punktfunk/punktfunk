@@ -398,6 +398,7 @@
 	"console_map_stack": "Impila",
 	"console_map_side_by_side": "Affianca",
 	"console_map_pick_side": "Scegli il riquadro in cui gioca questo controller.",
+	"console_map_about": "Ogni riquadro è una console a sé. Lo comanda solo chi ci gioca.",
 	"console_board_this_side": "Questo riquadro",
 	"console_board_no_side": "Sceglie un riquadro",
 	"console_board_plays_as": "Gioca come {profile} su {host}",

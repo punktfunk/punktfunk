@@ -85,11 +85,10 @@ impl Shell {
     }
 
     /// One frame of this console into `part` of the window's one picture, moved and clipped
-    /// to it, at the `k` of its height: at least [`crate::theme::SIDE_FLOOR`] where the part is
-    /// shorter than the window. Hit boxes and pointers are in the part's own pixels. The caller
-    /// ticks `fonts.begin_frame` once per window frame, before the first console: consoles that
-    /// share the fonts then keep each other's paragraphs. A part that is the whole canvas draws
-    /// exactly as [`Self::render_in`] does.
+    /// to it, at the part's scale ([`part_scale`]). Hit boxes and pointers are in the part's own
+    /// pixels. The caller ticks `fonts.begin_frame` once per window frame, before the first
+    /// console: consoles that share the fonts then keep each other's paragraphs. A part that is
+    /// the whole canvas draws exactly as [`Self::render_in`] does.
     #[allow(clippy::too_many_arguments)]
     #[cfg(any(
         test,
@@ -122,16 +121,17 @@ impl Shell {
             canvas.translate((part.x as f32, part.y as f32));
         }
         let mut viewport = crate::console::Viewport::plain(part.w, part.h);
-        if (part.h as i32) < size.height {
-            viewport.scale = Some(scale_for(f64::from(part.h)).max(crate::theme::SIDE_FLOOR));
-        }
+        viewport.scale = Some(part_scale(part.h, size.height as u32));
         self.draw_in(canvas, &viewport, fonts, pad, pad_pref, pads);
         if !whole {
             canvas.restore();
         }
     }
 
-    /// The compact map over the whole `w` × `h` window, at the console's scale for its height.
+    /// The compact map over the whole `w` × `h` window, at the console's scale for its height,
+    /// `dt` seconds after it last drew. It stands over the band each console keeps for its hint
+    /// bar, so no bar shows cut beside it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_map(
         &mut self,
         canvas: &Canvas,
@@ -140,13 +140,11 @@ impl Shell {
         h: u32,
         fonts: &Fonts,
         pads: &[PadInfo],
+        dt: f64,
     ) {
         let k = sized(scale_for(f64::from(h)), f64::from(h), self.ui_size());
-        let area = Rect::from_wh(w as f32, h as f32);
-        let dt = self
-            .last_frame
-            .map_or(0.0, |t| t.elapsed().as_secs_f64().min(0.1));
-        map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
+        let area = Rect::from_wh(w as f32, (f64::from(h) - BOTTOM_BAND * k) as f32);
+        map.draw(canvas, &self.ui, fonts, area, 0.0, pads, k, dt);
     }
 
     /// `compact`, else this console's open map, alone in a `w` × `h` canvas at the scale of its
@@ -159,40 +157,58 @@ impl Shell {
         fonts: &Fonts,
         pads: &[PadInfo],
     ) -> bool {
-        let now = Instant::now();
-        let dt = (self.last_frame.replace(now))
-            .map_or(0.0, |t| (now - t).as_secs_f64().clamp(0.0, 0.05));
+        let dt = self.tick();
         let Some(map) = compact.or(self.map.as_mut()) else {
             return false;
         };
         let k = scale_for(f64::from(h));
         let area = Rect::from_wh(w as f32, h as f32);
-        map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
+        map.draw(canvas, &self.ui, fonts, area, 0.0, pads, k, dt);
         true
     }
 
-    /// This console's open map over its stream, in a `w` × `h` part at the console's scale for
-    /// its height.
-    /// `false` while no map is open.
-    #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
+    /// This console's open map over its stream, in a `w` × `h` part of a window `window_h` px
+    /// high, at the scale this console draws at in that part ([`part_scale`]). While its side
+    /// plays the console draws no frame, so the map keeps the console's clock. `false` while no
+    /// map is open.
+    #[cfg(any(
+        test,
+        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+    ))]
     pub(crate) fn draw_own_map(
         &mut self,
         canvas: &Canvas,
-        w: u32,
-        h: u32,
+        (w, h): (u32, u32),
+        window_h: u32,
         fonts: &Fonts,
         pads: &[PadInfo],
     ) -> bool {
-        let k = sized(scale_for(f64::from(h)), f64::from(h), self.ui_size());
+        let base = part_scale(h, window_h);
+        let k = sized(base, f64::from(h), self.ui_size());
+        let dt = self.tick();
         let Some(map) = &mut self.map else {
             return false;
         };
         let area = Rect::from_wh(w as f32, h as f32);
-        let dt = self
-            .last_frame
-            .map_or(0.0, |t| t.elapsed().as_secs_f64().min(0.1));
-        map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
+        map.draw(canvas, &self.ui, fonts, area, 0.0, pads, k, dt);
         true
+    }
+
+    /// Seconds since this console's last frame, at most 0.05, and the clock set to now; under
+    /// test the fake clock's step.
+    fn tick(&mut self) -> f64 {
+        let now = Instant::now();
+        let dt = (self.last_frame.replace(now))
+            .map_or(1.0 / 60.0, |t| (now - t).as_secs_f64().clamp(0.0, 0.05));
+        #[cfg(test)]
+        let dt = match self.fake_clock.as_mut() {
+            Some((t, step)) => {
+                *t += *step;
+                *step
+            }
+            None => dt,
+        };
+        dt
     }
 
     /// One frame on the canvas as the caller placed and clipped it. The backdrop paints the
@@ -209,19 +225,7 @@ impl Shell {
         pad_pref: Option<punktfunk_core::config::GamepadPref>,
         pads: &[PadInfo],
     ) {
-        let now = Instant::now();
-        let dt = self
-            .last_frame
-            .replace(now)
-            .map_or(1.0 / 60.0, |t| (now - t).as_secs_f64().clamp(0.0, 0.05));
-        #[cfg(test)]
-        let dt = match self.fake_clock.as_mut() {
-            Some((t, step)) => {
-                *t += *step;
-                *step
-            }
-            None => dt,
-        };
+        let dt = self.tick();
         self.sync();
         self.tick_touch();
         self.tick_ok();
@@ -351,8 +355,9 @@ impl Shell {
         let title_max_w = (w - 2.0 * edge - chip_w.unwrap_or(0.0) - gap).max(w * 0.35);
         let games_ok = self.games_host().is_some();
         let (tab, strip_focus) = (self.tab, self.strip_focus);
-        // A takeover owns B/A while up: the screen's legend would name buttons it ignores.
-        let show_hints = self.takeover().is_none();
+        // A takeover or the map owns the buttons while up: the screen's legend would name
+        // buttons it ignores. The map's own hints stand in its sheet.
+        let show_hints = self.takeover().is_none() && self.map.is_none();
         let mut env = LayerEnv {
             strip: &mut self.strip,
             tab,
@@ -500,9 +505,11 @@ impl Shell {
         crate::textprobe::layer();
         let foot = f64::from(tray_reach(&chrome).1);
         self.draw_overlays(canvas, w, h, k, dt, t, fonts, foot);
+        // The map's card stays clear of the tabs and the chip.
         if let Some(map) = &mut self.map {
             let area = Rect::from_wh(w as f32, h as f32);
-            map.draw(canvas, &self.ui, fonts, area, &self.pads, k, dt);
+            let top = (TOP_BAND * k) as f32;
+            map.draw(canvas, &self.ui, fonts, area, top, &self.pads, k, dt);
         }
         if inset {
             canvas.restore();
@@ -582,6 +589,21 @@ struct Chrome {
     /// screen's own chrome to draw over them, recorded while the layer painted.
     pinned: (f32, f32),
     pinned_pic: Option<Picture>,
+}
+
+/// The scale a console draws at in a part `h` px high of a window `window_h` px high, before
+/// the interface size: [`scale_for`] its height, at least [`crate::theme::SIDE_FLOOR`] in a part
+/// shorter than the window.
+#[cfg(any(
+    test,
+    all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+))]
+pub(crate) fn part_scale(h: u32, window_h: u32) -> f64 {
+    let k = scale_for(f64::from(h));
+    match h < window_h {
+        true => k.max(crate::theme::SIDE_FLOOR),
+        false => k,
+    }
 }
 
 /// How far the top and bottom trays reach into the content: the furthest any screen asks,

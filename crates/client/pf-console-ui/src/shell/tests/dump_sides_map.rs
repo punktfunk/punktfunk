@@ -28,6 +28,8 @@ pub(super) const RUN: [usize; 9] = [0, 1, 2, 3, 4, 6, 8, 12, 24];
 /// landed by the 24th, its shadow is gone by the 36th.
 pub(super) const CONSOLE_SETTLE: usize = 30;
 pub(super) const SETTLE: usize = 36;
+/// One frame of the dumps' clock, s.
+pub(super) const STEP: f64 = 1.0 / 60.0;
 
 /// The dump's folder, size and fonts, and the guard around each scene.
 pub(super) struct Rig {
@@ -204,7 +206,7 @@ pub(super) struct Case {
     /// The keyboard drives: the hints draw as key caps.
     pub keys: bool,
     pub reduce: bool,
-    /// The opener's side plays: the map lies over its picture, drawn as `draw_own_map` does.
+    /// The opener's side plays: the map lies over its picture, drawn by `draw_own_map`.
     pub stream: bool,
 }
 
@@ -273,15 +275,12 @@ impl Open<'_> {
                     h: self.rig.d.h as u32,
                 };
                 picture(self.surface.canvas(), part, 0);
-                let size = (part.w, part.h);
                 let (fonts, pads) = (&self.rig.fonts, &self.pads);
-                assert!(own_map(
-                    &mut self.s,
-                    self.surface.canvas(),
-                    size,
-                    fonts,
-                    pads
-                ));
+                let canvas = self.surface.canvas();
+                // A set scale stands for a side shorter than its window.
+                let window = self.rig.d.scale.map_or(part.h, |_| u32::MAX);
+                let size = (part.w, part.h);
+                assert!(self.s.draw_own_map(canvas, size, window, fonts, pads));
             } else {
                 frames(
                     self.rig,
@@ -358,29 +357,6 @@ impl Open<'_> {
         };
         assert!(self.s.pointer(at));
     }
-}
-
-/// [`Shell::draw_own_map`] (shell/render.rs), which builds only with `vulkan-overlay`: this
-/// console's open map over its stream, in a `w` × `h` part, at the scale for the part's
-/// height with no floor for a side.
-pub(super) fn own_map(
-    s: &mut Shell,
-    canvas: &Canvas,
-    (w, h): (u32, u32),
-    fonts: &Fonts,
-    pads: &[PadInfo],
-) -> bool {
-    let k = crate::theme::sized(
-        crate::theme::scale_for(f64::from(h)),
-        f64::from(h),
-        s.ui_size(),
-    );
-    let Some(map) = &mut s.map else {
-        return false;
-    };
-    let area = Rect::from_wh(w as f32, h as f32);
-    map.draw(canvas, &s.ui, fonts, area, pads, k, 1.0 / 60.0);
-    true
 }
 
 // --- The stand-in for a stream ---------------------------------------------------------------
@@ -503,6 +479,13 @@ fn maps(rig: &Rig) {
     let long = || plays(LONG_HOST, Some(LONG_GAME));
 
     still(rig, "sd-map-1-new", || Case::new(1, 1), &[], new);
+    still(
+        rig,
+        "sd-map-1-own",
+        || Case::new(1, 1),
+        &[go(MenuDir::Up)],
+        own,
+    );
     for (tag, stacked) in [("2h", false), ("2v", true)] {
         let case = || match stacked {
             true => Case::new(2, 2).stacked(),
@@ -609,7 +592,7 @@ fn maps(rig: &Rig) {
             case
         },
         &[],
-        pf_l10n::client::ring_end_stream_confirm(),
+        pf_l10n::client::ring_press_again(),
     );
     armed(
         "sd-map-armed-own-stream",
@@ -653,8 +636,8 @@ fn maps(rig: &Rig) {
     });
 }
 
-/// The map opening, focus travelling to the next cell and down to "New side", each as a run of
-/// frames, and again under Reduce Motion.
+/// The map opening, focus travelling to the next cell and down to "New side", and the compact map
+/// rising, each as a run of frames, and again under Reduce Motion.
 fn motion(rig: &Rig) {
     use MenuDir::{Down, Left, Right};
     for (tag, reduce) in [("", false), ("-rm", true)] {
@@ -677,6 +660,33 @@ fn motion(rig: &Rig) {
             m.draw(SETTLE);
             m.go(&[Down]);
             m.run(&format!("sd-map-down{tag}"));
+        });
+        let name = format!("sd-compact-rise{tag}");
+        rig.scene(&name, || {
+            let w = world(2, 4);
+            let mut pads = w.pads(2);
+            pads.push(PadInfo {
+                id: "9".into(),
+                number: Some(3),
+                side: None,
+                ..w.pad(3)
+            });
+            let list = [(w.ids[0], plays("Battlestation", Some("Aurora Drift")))];
+            let mut s = console();
+            s.settings.reduce_motion = reduce;
+            s.set_sides(&w.sides, w.ids[0], |side| plays_in(&list, side));
+            let mut map = crate::Map::compact(&w.sides, 9, |side| plays_in(&list, side));
+            let (width, height) = (rig.d.w as u32, rig.d.h as u32);
+            let mut surface = rig.d.surface();
+            frames(rig, &mut s, &mut surface, (&pads, false), CONSOLE_SETTLE);
+            for step in 0..=RUN[RUN.len() - 1] {
+                frames(rig, &mut s, &mut surface, (&pads, false), 1);
+                let canvas = surface.canvas();
+                s.draw_map(canvas, &mut map, width, height, &rig.fonts, &pads, STEP);
+                if RUN.contains(&step) {
+                    rig.d.save(&mut surface, &format!("{name}-{step:02}"));
+                }
+            }
         });
     }
 }
@@ -721,12 +731,37 @@ fn compacts(rig: &Rig) {
                 let mut surface = rig.d.surface();
                 for _ in 0..SETTLE {
                     frames(rig, &mut s, &mut surface, (&pads, false), 1);
-                    s.draw_map(surface.canvas(), &mut map, width, height, &rig.fonts, &pads);
+                    let canvas = surface.canvas();
+                    s.draw_map(canvas, &mut map, width, height, &rig.fonts, &pads, STEP);
                 }
                 rig.d.save(&mut surface, &name);
             });
         }
     }
+    // A controller with a long name joins as the third player: its title is never cut.
+    rig.scene("sd-compact-long-name", || {
+        let w = world(2, 4);
+        let mut pads = w.pads(2);
+        pads.push(PadInfo {
+            name: "DualSense Wireless Controller".into(),
+            id: "9".into(),
+            number: Some(3),
+            side: None,
+            ..w.pad(1)
+        });
+        let list = [(w.ids[0], plays("Battlestation", Some("Aurora Drift")))];
+        let mut s = console();
+        s.set_sides(&w.sides, w.ids[0], |side| plays_in(&list, side));
+        let mut map = crate::Map::compact(&w.sides, 9, |side| plays_in(&list, side));
+        let (width, height) = (rig.d.w as u32, rig.d.h as u32);
+        let mut surface = rig.d.surface();
+        for _ in 0..SETTLE {
+            frames(rig, &mut s, &mut surface, (&pads, false), 1);
+            let canvas = surface.canvas();
+            s.draw_map(canvas, &mut map, width, height, &rig.fonts, &pads, STEP);
+        }
+        rig.d.save(&mut surface, "sd-compact-long-name");
+    });
 }
 
 /// A stand-in picture over the whole surface, then `over` on it.

@@ -398,6 +398,7 @@
 	"console_map_stack": "Apilar",
 	"console_map_side_by_side": "Lado a lado",
 	"console_map_pick_side": "Elige la zona en la que juega este mando.",
+	"console_map_about": "Cada zona es una consola propia. Solo la manejan quienes juegan en ella.",
 	"console_board_this_side": "Esta zona",
 	"console_board_no_side": "Eligiendo zona",
 	"console_board_plays_as": "Juega como {profile} en {host}",

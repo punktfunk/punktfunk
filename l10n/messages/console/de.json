@@ -410,6 +410,7 @@
 	"console_map_stack": "Übereinander",
 	"console_map_side_by_side": "Nebeneinander",
 	"console_map_pick_side": "Wähle die Seite, auf der dieser Controller spielt.",
+	"console_map_about": "Jede Seite ist eine eigene Konsole. Nur wer auf ihr spielt, steuert sie.",
 	"console_board_this_side": "Diese Seite",
 	"console_board_no_side": "Wählt eine Seite",
 	"console_board_plays_as": "Spielt als {profile} auf {host}",

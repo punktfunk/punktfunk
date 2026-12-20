@@ -239,6 +239,8 @@ pub struct SkiaOverlay {
     console_cost: FrameCost,
     /// The compact map across the window, and the controller it is open for.
     compact: Option<(u32, crate::Map)>,
+    /// When the compact map last drew: its clock, as the ring keeps its own.
+    compact_drawn_at: Option<Instant>,
 }
 
 /// What builds the console of a side opened later: the first console's handles, which give
@@ -280,6 +282,7 @@ impl SkiaOverlay {
             console_at: None,
             console_cost: FrameCost::default(),
             compact: None,
+            compact_drawn_at: None,
         }
     }
 
@@ -634,7 +637,7 @@ impl Side {
             self.ring_k = f64::from(scale);
         }
         let map = (self.shell.as_mut())
-            .is_some_and(|s| s.draw_own_map(canvas, size.0, size.1, fonts, ctx.pads));
+            .is_some_and(|s| s.draw_own_map(canvas, size, ctx.height, fonts, ctx.pads));
         let hud_only = c.resize_phase.is_none() && !banner && c.ring_key == 0 && !map;
         (hud_rects, hud_only)
     }
@@ -922,6 +925,7 @@ impl Overlay for SkiaOverlay {
         let plays = self.plays();
         let map = crate::Map::compact(sides, pad, |side| plays_of(&plays, side));
         self.compact = Some((pad, map));
+        self.compact_drawn_at = None;
     }
 
     fn compact_for(&self) -> Option<u32> {
@@ -1146,6 +1150,7 @@ impl SkiaOverlay {
             sides,
             fonts,
             compact,
+            compact_drawn_at,
             ..
         } = self;
         let gpu = gpu.as_mut().expect("init ran");
@@ -1183,7 +1188,9 @@ impl SkiaOverlay {
         let console = sides.iter_mut().find_map(|s| s.shell.as_mut());
         if let (Some((_, map)), Some(shell)) = (compact.as_mut(), console) {
             let pads = ctxs.iter().map(|c| c.pads).find(|p| !p.is_empty());
-            shell.draw_map(canvas, map, width, height, fonts, pads.unwrap_or_default());
+            let dt = ring_dt(compact_drawn_at);
+            let pads = pads.unwrap_or_default();
+            shell.draw_map(canvas, map, width, height, fonts, pads, dt);
         }
         let budget = match ks.is_empty() {
             true => base,

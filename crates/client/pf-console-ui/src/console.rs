@@ -366,17 +366,18 @@ impl Console {
         self.shell.take_map_action()
     }
 
-    /// Draws the compact map across the foot of a `w` × `h` px window, over every side: the
-    /// run loop calls it on any console after the sides drew.
+    /// Draws the compact map across the foot of a `w` × `h` px window, over every side, `dt`
+    /// seconds after it last drew: the run loop calls it on any console after the sides drew.
     pub fn draw_map(
         &mut self,
         canvas: &Canvas,
         map: &mut crate::Map,
-        w: u32,
-        h: u32,
+        (w, h): (u32, u32),
         pads: &[PadInfo],
+        dt: f64,
     ) {
-        self.shell.draw_map(canvas, map, w, h, &self.fonts, pads);
+        self.shell
+            .draw_map(canvas, map, w, h, &self.fonts, pads, dt);
     }
 
     /// `compact`, else this console's open map, alone in a `w` × `h` canvas over whatever is
