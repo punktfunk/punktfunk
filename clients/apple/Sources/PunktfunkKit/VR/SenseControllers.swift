@@ -28,8 +28,8 @@ protocol VrControllersPort: AnyObject, Sendable {
 
 private let senseLog = ClientLog(category: "vr")
 
-/// The controllers of one VR stream. The first device of a hand keeps that hand; another one of
-/// the same hand stays untouched until the first leaves. A device that comes back is a new one.
+/// The controllers of one VR stream. Which device holds each hand is `SenseHands`'s to say: the
+/// first one, until it leaves or falls silent.
 ///
 /// The state below belongs to `queue`, which never waits for a controller: each one in use has a
 /// queue of its own for its reads, its writes and its close, since it takes one writer and each of
@@ -39,9 +39,6 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     /// Calibration is read again after each of these waits: a controller that is waking refuses
     /// it, and another reader can take one of its two halves.
     static let calibrationWaitsS = [0.25, 0.5, 1, 2, 3]
-    /// A refused open is tried again after each of these waits, since the app that has the
-    /// controller may quit. After the last one it is tried whenever a controller comes or goes.
-    static let openWaitsS = [0.5, 2, 5, 15, 30]
     /// A refused output report goes again after each of these waits. The last one before a close
     /// has only the first three: the stream's end waits for it.
     static let resendWaitsS = [0.02, 0.05, 0.1, 0.5, 2]
@@ -53,7 +50,7 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         /// Fires on `queue` when the next output report is due.
         let timer: DispatchSourceTimer
         /// Holding this lock keeps a report under way out of the next device's state.
-        let reports = OSAllocatedUnfairLock(initialState: Reports())
+        let reports = OSAllocatedUnfairLock(initialState: Reports(heardNs: SenseControllers.now()))
         /// The newest output report while macOS refuses it, the waits it has left and when it goes
         /// again. Touched on `queue` alone.
         var refused: (report: [UInt8], waits: ArraySlice<Double>, due: Int64)?
@@ -67,6 +64,8 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     private struct Reports {
         /// False once the device is released.
         var live = true
+        /// When the newest report came, or the device was opened.
+        var heardNs: Int64
         /// Reports the core took, and those it refused.
         var taken = 0
         var refused = 0
@@ -75,21 +74,19 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     private let core: OpaquePointer
     private let makeBus: () -> SenseBus
     private let openWaitsS: [Double]
+    private let silentS: Double
     private let queue = DispatchQueue(label: "io.unom.punktfunk.vr-sense", qos: .userInteractive)
     private var bus: SenseBus?
+    private var hands: SenseHands?
     private var onPress: @Sendable () -> Void = {}
     private var held: [SenseHand: Held] = [:]
-    /// Connected and not open: the hand has another one, or macOS refused.
-    private var spare: [SenseDevice] = []
-    /// Counts the calls of `openSpares`; only the newest one's wait goes on.
-    private var attempt = 0
 
     /// Nil when the core cannot make its side.
-    init?(tracker: Psvr2Tracker, openWaitsS: [Double] = SenseControllers.openWaitsS,
-          makeBus: @escaping () -> SenseBus = { SenseHidBus() }) {
+    init?(tracker: Psvr2Tracker, openWaitsS: [Double] = SenseHands.openWaitsS,
+          silentS: Double = SenseHands.silentS, makeBus: @escaping () -> SenseBus = { SenseHidBus() }) {
         guard let core = punktfunk_psvr2_controllers_new(tracker.handle) else { return nil }
         self.core = core
-        self.openWaitsS = openWaitsS
+        (self.openWaitsS, self.silentS) = (openWaitsS, silentS)
         self.makeBus = makeBus
     }
 
@@ -105,10 +102,17 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
             // The log names each controller found after this line.
             senseLog.info("sense controllers wanted")
             let bus = makeBus()
-            self.bus = bus
-            bus.start(
-                on: queue, found: { [weak self] in self?.found($0) },
-                left: { [weak self] in self?.left($0) })
+            let hands = SenseHands(
+                queue: queue, openWaitsS: openWaitsS, silentS: silentS,
+                take: { [weak self] in self?.take($0) ?? false },
+                heardNs: { [weak self] in self?.held[$0]?.reports.withLock { $0.heardNs } ?? 0 },
+                release: { [weak self] device in
+                    guard let self, let old = held[device.hand], old.device === device else { return }
+                    release(old, connected: false)
+                },
+                forget: { bus.forget($0) })
+            (self.bus, self.hands) = (bus, hands)
+            bus.start(on: queue, found: { hands.found($0) }, left: { hands.left($0) })
         }
     }
 
@@ -116,10 +120,10 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         queue.async(group: released) { [self] in
             // Also for a hand without a controller: an effect waits there for the next one.
             for hand in SenseHand.allCases { tell(.silence(hand), at: Self.now()) }
+            hands?.clear()
             for held in Array(held.values) { release(held, connected: true, in: released) }
-            spare = []
             bus?.stop()
-            bus = nil
+            (bus, hands) = (nil, nil)
         }
     }
 
@@ -145,39 +149,7 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
 
     private static func now() -> Int64 { Int64(Psvr2Device.now()) }
 
-    // MARK: Which controller is in which hand, on `queue`
-
-    private func found(_ device: SenseDevice) {
-        if held[device.hand] != nil {
-            senseLog.info("sense controller waits hand=\(device.hand): another one is in use")
-        }
-        spare.append(device)
-        openSpares(waits: openWaitsS[...])
-    }
-
-    private func left(_ device: SenseDevice) {
-        spare.removeAll { $0 === device }
-        if let held = held[device.hand], held.device === device {
-            senseLog.info("sense controller disconnected hand=\(device.hand)")
-            release(held, connected: false)
-        }
-        openSpares(waits: openWaitsS[...])
-    }
-
-    /// Opens a spare controller for each hand that has none. While macOS refuses one, it tries
-    /// again after each of `waits`.
-    private func openSpares(waits: ArraySlice<Double>) {
-        attempt += 1
-        for device in spare where held[device.hand] == nil {
-            if take(device) { spare.removeAll { $0 === device } }
-        }
-        guard let wait = waits.first, spare.contains(where: { held[$0.hand] == nil }) else { return }
-        let attempt = attempt
-        queue.asyncAfter(deadline: .now() + wait) { [weak self] in
-            guard let self, self.attempt == attempt else { return }
-            openSpares(waits: waits.dropFirst())
-        }
-    }
+    // MARK: The controller of each hand, on `queue`; `SenseHands` says which
 
     /// False when macOS refuses it.
     private func take(_ device: SenseDevice) -> Bool {
@@ -192,6 +164,7 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
             var changed: UInt8 = 0
             let first = held.reports.withLockUnchecked { r -> Bool in
                 guard r.live else { return false }
+                r.heardNs = Self.now()
                 let rc = punktfunk_psvr2_controllers_feed(
                     core, hand, bytes.bindMemory(to: UInt8.self).baseAddress, UInt(bytes.count), ns,
                     &changed)

@@ -75,6 +75,10 @@ final class SenseHidBus: SenseBus {
         found(device)
     }
 
+    func forget(_ device: SenseDevice) {
+        devices.removeAll { $0.device === device }
+    }
+
     /// The removal passes the object the match passed, so the device is found by that alone. The
     /// log says whether its registry id can still be read through the device's own handle.
     private func remove(_ matched: IOHIDDevice) {

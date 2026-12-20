@@ -29,6 +29,8 @@ protocol SenseBus: AnyObject {
     /// Both callbacks run on `queue`, which also makes every other call.
     func start(on queue: DispatchQueue, found: @escaping (SenseDevice) -> Void,
                left: @escaping (SenseDevice) -> Void)
+    /// Drops a device that went without a removal: one that still comes is not passed on.
+    func forget(_ device: SenseDevice)
     func stop()
 }
 #endif

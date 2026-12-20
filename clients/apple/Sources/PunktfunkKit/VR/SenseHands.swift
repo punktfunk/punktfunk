@@ -1,0 +1,115 @@
+// Which Sense controller holds each hand, and which ones wait for it. `SenseControllers` and the
+// PS VR2 recorder's bridge (`tools/psvr2-recorder`) both decide with it.
+
+#if os(macOS)
+import Foundation
+
+private let handsLog = ClientLog(category: "vr")
+
+/// The first controller of a hand holds it. Another one of that hand waits, and takes the hand when
+/// the first leaves or falls silent: macOS may not say that a controller went. A device that comes
+/// back is a new one. Every call comes from `queue`, and so does every callback.
+final class SenseHands {
+    /// A held controller without a report for this long gives way to another one of its hand. The
+    /// core counts a hand this silent as lost (`SILENT_NS` in `pf-psvr2`).
+    static let silentS = 0.5
+    /// A refused open is tried again after each of these waits, since the app that has the
+    /// controller may quit. After the last one it is tried whenever a controller comes or goes.
+    static let openWaitsS = [0.5, 2, 5, 15, 30]
+
+    private let queue: DispatchQueue
+    private let openWaitsS: [Double]
+    private let silentS: Double
+    /// Opens a controller for its hand. False when macOS refuses.
+    private let take: (SenseDevice) -> Bool
+    /// When the controller that holds a hand last reported, or was opened, on `CLOCK_UPTIME_RAW`.
+    private let heardNs: (SenseHand) -> Int64
+    /// Gives up a held controller that left or was replaced. Called once for each.
+    private let release: (SenseDevice) -> Void
+    /// Tells the bus that a replaced controller is gone: a removal of it that still comes is no news.
+    private let forget: (SenseDevice) -> Void
+    private var held: [SenseHand: SenseDevice] = [:]
+    /// Connected and not open: the hand has another one, or macOS refused.
+    private var spare: [SenseDevice] = []
+    /// Counts the calls of `openSpares`; only the newest one's wait goes on.
+    private var attempt = 0
+    private var watching = false
+
+    init(queue: DispatchQueue, openWaitsS: [Double] = SenseHands.openWaitsS,
+         silentS: Double = SenseHands.silentS, take: @escaping (SenseDevice) -> Bool,
+         heardNs: @escaping (SenseHand) -> Int64, release: @escaping (SenseDevice) -> Void,
+         forget: @escaping (SenseDevice) -> Void) {
+        (self.queue, self.openWaitsS, self.silentS) = (queue, openWaitsS, silentS)
+        (self.take, self.heardNs, self.release, self.forget) = (take, heardNs, release, forget)
+    }
+
+    func found(_ device: SenseDevice) {
+        if held[device.hand] != nil {
+            handsLog.info("sense controller waits hand=\(device.hand): another one is in use")
+        }
+        spare.append(device)
+        openSpares(waits: openWaitsS[...])
+    }
+
+    func left(_ device: SenseDevice) {
+        spare.removeAll { $0 === device }
+        if held[device.hand] === device {
+            handsLog.info("sense controller disconnected hand=\(device.hand)")
+            give(up: device)
+        }
+        openSpares(waits: openWaitsS[...])
+    }
+
+    /// Forgets every controller and stops every wait. The caller closes the ones it holds.
+    func clear() {
+        attempt += 1
+        (held, spare) = ([:], [])
+    }
+
+    /// Takes the hands that are free, and while macOS refuses one, tries again after each of `waits`.
+    private func openSpares(waits: ArraySlice<Double>) {
+        attempt += 1
+        seat()
+        guard let wait = waits.first, spare.contains(where: { held[$0.hand] == nil }) else { return }
+        let attempt = attempt
+        queue.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, self.attempt == attempt else { return }
+            openSpares(waits: waits.dropFirst())
+        }
+    }
+
+    /// Opens the newest spare of each hand that is free, or whose controller is silent: a device
+    /// whose removal never came is older than the one that replaced it.
+    private func seat() {
+        let silentNs = Int64(silentS * 1e9)
+        for device in spare.reversed() {
+            if let old = held[device.hand], Int64(Psvr2Device.now()) - heardNs(device.hand) >= silentNs {
+                handsLog.info("sense controller silent hand=\(device.hand): another one takes the hand")
+                give(up: old)
+                forget(old)
+            }
+            if held[device.hand] == nil, take(device) {
+                held[device.hand] = device
+                spare.removeAll { $0 === device }
+            }
+        }
+        watch()
+    }
+
+    private func give(up device: SenseDevice) {
+        held[device.hand] = nil
+        release(device)
+    }
+
+    /// While a spare waits for a hand that is held, looks again once the holder can be silent.
+    private func watch() {
+        guard !watching, spare.contains(where: { held[$0.hand] != nil }) else { return }
+        watching = true
+        queue.asyncAfter(deadline: .now() + silentS) { [weak self] in
+            guard let self else { return }
+            watching = false
+            seat()
+        }
+    }
+}
+#endif

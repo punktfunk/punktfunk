@@ -5,7 +5,12 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const VR: &str = "../../clients/apple/Sources/PunktfunkKit/VR";
-const SOURCES: [&str; 3] = ["Psvr2Device.swift", "SenseDevice.swift", "SenseHid.swift"];
+const SOURCES: [&str; 4] = [
+    "Psvr2Device.swift",
+    "SenseDevice.swift",
+    "SenseHands.swift",
+    "SenseHid.swift",
+];
 /// The app's own lowest macOS (`clients/apple/Package.swift`).
 const MACOS: &str = "14.0";
 

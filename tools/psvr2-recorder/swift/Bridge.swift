@@ -7,6 +7,7 @@ import Foundation
 import IOKit
 import IOKit.hid
 import IOUSBHost
+import os
 
 typealias Sink = @convention(c) (UInt8, UnsafePointer<UInt8>?, Int, UInt64) -> Void
 
@@ -43,10 +44,13 @@ private final class Recorder {
         let device: SenseDevice
         /// A controller takes one writer, and each write waits for the radio.
         let queue = DispatchQueue(label: "io.unom.punktfunk.psvr2-recorder.out", qos: .userInteractive)
+        /// When the newest report came, or the device was opened.
+        let heardNs = OSAllocatedUnfairLock(initialState: Int64(Psvr2Device.now()))
         init(_ device: SenseDevice) { self.device = device }
     }
 
-    private static let openAgainS = 1.0
+    /// A refused open is tried again once a second, for an hour: no sitting is longer.
+    private static let openWaitsS = Array(repeating: 1.0, count: 3_600)
     private static let reopenS = 3.0
     private static let calibrationWaitsS = [0.25, 0.5, 1, 2, 3]
 
@@ -55,7 +59,7 @@ private final class Recorder {
     private let bus = SenseHidBus()
     private let queue = DispatchQueue(label: "io.unom.punktfunk.psvr2-recorder", qos: .userInteractive)
     private var held: [SenseHand: Held] = [:] // `queue`
-    private var refused: [SenseDevice] = [] // `queue`
+    private var hands: SenseHands? // `queue`
 
     init(_ sink: @escaping Sink) { self.sink = sink }
 
@@ -97,36 +101,37 @@ private final class Recorder {
 
     // MARK: The controllers
 
+    /// `SenseHands` says which controller holds each hand. The recorder hears once of each one
+    /// that leaves the hand, whether it left or fell silent.
     func startControllers() {
         queue.async { [self] in
-            bus.start(
-                on: queue, found: { [unowned self] in take($0) },
-                left: { [unowned self] device in
-                    refused.removeAll { $0 === device }
+            let hands = SenseHands(
+                queue: queue, openWaitsS: Self.openWaitsS, take: { [unowned self] in take($0) },
+                heardNs: { [unowned self] in held[$0]?.heardNs.withLock { $0 } ?? 0 },
+                release: { [unowned self] device in
                     guard let old = held[device.hand], old.device === device else { return }
                     held[device.hand] = nil
                     old.queue.async { device.close() }
                     tell(device.hand == .left ? .leftGone : .rightGone)
-                })
+                },
+                forget: { [unowned self] in bus.forget($0) })
+            self.hands = hands
+            bus.start(on: queue, found: { hands.found($0) }, left: { hands.left($0) })
         }
     }
 
-    /// The first controller of a hand keeps it. One that macOS refuses is tried again.
-    private func take(_ device: SenseDevice) {
-        guard held[device.hand] == nil else { return }
+    /// False when macOS refuses it.
+    private func take(_ device: SenseDevice) -> Bool {
         let number: UInt8 = device.hand == .left ? 9 : 10
-        let opened = device.open { [unowned self] bytes, ns in pass(number, bytes, UInt64(ns)) }
-        guard opened else {
-            if !refused.contains(where: { $0 === device }) { refused.append(device) }
-            queue.asyncAfter(deadline: .now() + Self.openAgainS) { [self] in
-                if refused.contains(where: { $0 === device }) { take(device) }
-            }
-            return
-        }
-        refused.removeAll { $0 === device }
         let held = Held(device)
+        let opened = device.open { [unowned self, weak held] bytes, ns in
+            held?.heardNs.withLock { $0 = Int64(Psvr2Device.now()) }
+            pass(number, bytes, UInt64(ns))
+        }
+        guard opened else { return false }
         self.held[device.hand] = held
         held.queue.async { [self] in readCalibration(held, number, waits: Self.calibrationWaitsS[...]) }
+        return true
     }
 
     /// Feature report `0x05` holds half of the motion sensor's calibration, and each read gives
@@ -156,7 +161,8 @@ private final class Recorder {
         headset.close()
         let released = DispatchGroup()
         queue.sync {
-            refused = []
+            hands?.clear()
+            hands = nil
             bus.stop()
             for old in held.values { old.queue.async(group: released) { old.device.close() } }
             held = [:]
