@@ -588,6 +588,8 @@ pub(crate) fn is_permanent_build_error(chain: &str) -> bool {
         "its virtual outputs are windows",
         // The screen's one stream stays in the other session's format while that one lives.
         "shared capture is taken",
+        // A box whose Vulkan loader finds no driver aborts every gamescope it spawns.
+        "no vulkan driver loads",
     ];
     let lower = chain.to_ascii_lowercase();
     PERMANENT.iter().any(|p| lower.contains(p))
@@ -1055,6 +1057,17 @@ pub(crate) mod tests {
         let chain = format!(
             "{:#}",
             anyhow::Error::new(pf_vdisplay::NoVirtualOutputs).context("create virtual output")
+        );
+        assert!(is_permanent_build_error(&chain), "{chain}");
+    }
+
+    /// A box with no Vulkan driver gets none between attempts. Reads the real error's chain.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_vulkan_driver_is_permanent() {
+        let chain = format!(
+            "{:#}",
+            anyhow::Error::new(pf_vdisplay::NoVulkanDriver).context("create virtual output")
         );
         assert!(is_permanent_build_error(&chain), "{chain}");
     }
