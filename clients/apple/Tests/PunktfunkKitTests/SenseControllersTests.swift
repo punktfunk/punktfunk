@@ -277,7 +277,6 @@ final class SenseControllersTests: XCTestCase {
         bus.connectLater(device)
         try wait { device.reads == 1 }
         device.report(at: t)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 60) { stall.signal() }
         open()
         play(.left, effect: Self.stiff)
         XCTAssertNotNil(at(t).left)
@@ -437,7 +436,8 @@ private final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
     let hand: SenseHand
     /// How many opens it refuses first.
     private let refuses: Int
-    /// Holds the first read until signalled.
+    /// Holds the first read until signalled, or for a minute: a call that waits for it fails its
+    /// test and does not hang it.
     private let stall: DispatchSemaphore?
     private let lock = NSLock()
     private var halves: [[UInt8]?]
@@ -477,7 +477,7 @@ private final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
 
     func feature(_ id: UInt8) -> [UInt8]? {
         note("read")
-        if reads == 1 { stall?.wait() }
+        if reads == 1 { _ = stall?.wait(timeout: .now() + 60) }
         return lock.withLock { halves.isEmpty ? nil : halves.removeFirst() }
     }
 
