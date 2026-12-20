@@ -4575,3 +4575,22 @@ fn a_client_that_stops_reading_its_control_stream_is_closed() {
 pub(in crate::native) enum Verdict {
     Wanted,
 }
+
+/// A door gives nothing back on a stop: it exits at once, with the stop's code. The test has
+/// its own stop, so it never wakes the shutdown task of a host another test is serving.
+#[tokio::test]
+async fn a_door_exits_on_a_stop_with_its_code() {
+    static STOP: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    static CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    exit_on_stop(&STOP, &CODE, move |code| {
+        let _ = tx.send(code);
+    });
+    CODE.store(3, std::sync::atomic::Ordering::SeqCst);
+    STOP.notify_one();
+    let code = tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+        .await
+        .expect("the door heard the stop")
+        .unwrap();
+    assert_eq!(code, 3);
+}

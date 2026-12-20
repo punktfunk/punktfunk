@@ -45,6 +45,15 @@ fn host_unit(cgroup: &str) -> Option<String> {
     })
 }
 
+/// Whether a `/proc/self/cgroup` places this process in `punktfunk-door.service`, the unit
+/// that starts a door again after any exit (`Restart=always`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn in_door_unit(cgroup: &str) -> bool {
+    cgroup
+        .lines()
+        .any(|line| line.rsplit('/').next() == Some("punktfunk-door.service"))
+}
+
 /// The door's unit restarts it (`Restart=always`), and a seat's runner starts its host over
 /// whenever it exits: both restart by stopping.
 #[cfg(target_os = "linux")]
@@ -53,16 +62,23 @@ fn restarts_by_stopping() -> bool {
     role.is_door() || role.is_seat_host()
 }
 
+/// Yes only where something starts this host again. A door stops by exiting, so a door
+/// outside its unit would stay down.
 #[cfg(target_os = "linux")]
 fn restart_probe() -> Availability {
-    if restarts_by_stopping() {
+    let role = pf_paths::seat::role();
+    if role.is_seat_host() {
         return Availability::yes();
     }
-    match std::fs::read_to_string("/proc/self/cgroup")
-        .ok()
-        .as_deref()
-        .and_then(host_unit)
-    {
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    if role.is_door() {
+        return if in_door_unit(&cgroup) {
+            Availability::yes()
+        } else {
+            Availability::refused("host_restart_no_service")
+        };
+    }
+    match host_unit(&cgroup) {
         Some(_) => Availability::yes(),
         None => Availability::refused("host_restart_no_user_service"),
     }
@@ -71,7 +87,7 @@ fn restart_probe() -> Availability {
 #[cfg(target_os = "linux")]
 fn restart_act() -> Result<(), String> {
     if restarts_by_stopping() {
-        // Its own stop signal: the handler gives the box back, then exits.
+        // Its own stop signal. A seat host gives the box back, then exits; a door exits at once.
         return crate::native::stop_self();
     }
     let unit = std::fs::read_to_string("/proc/self/cgroup")
@@ -441,7 +457,7 @@ pub fn set_closing(closing: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::host_unit;
+    use super::{host_unit, in_door_unit};
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -499,6 +515,20 @@ mod tests {
             "",
         ] {
             assert_eq!(host_unit(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_door_restarts_only_from_its_unit() {
+        assert!(in_door_unit("0::/system.slice/punktfunk-door.service\n"));
+        // A terminal, a unit of another name, and the door's console.
+        for other in [
+            "0::/user.slice/user-1000.slice/session-3.scope",
+            "0::/system.slice/my-door.service",
+            "0::/system.slice/punktfunk-web-door.service",
+            "",
+        ] {
+            assert!(!in_door_unit(other), "{other}");
         }
     }
 }
