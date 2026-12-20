@@ -40,7 +40,7 @@ pub(crate) enum VrRefusal {
     DriverNotRegistered,
     /// SteamVR's list of drivers did not take the driver.
     DriverNotAdded,
-    /// SteamVR blocked the driver after a crash, or the user turned it off.
+    /// SteamVR's settings turn the driver off: SteamVR did after a crash, or the user.
     DriverBlocked,
     SteamNotRunning,
     DriverSilent,
@@ -90,7 +90,7 @@ impl VrRefusal {
             ),
             VrRefusal::DriverBlocked => Said::new(
                 "close_vr_driver_blocked",
-                "SteamVR on the host has turned off the Punktfunk driver. Turn it on again among the add-ons in SteamVR's settings, then connect again.",
+                "The Punktfunk driver is turned off in SteamVR on the host. Turn it on again among the add-ons in SteamVR's settings, then connect again.",
             ),
             VrRefusal::SteamNotRunning => Said::new(
                 "close_vr_steam_not_running",
