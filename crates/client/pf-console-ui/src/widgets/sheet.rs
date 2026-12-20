@@ -140,12 +140,43 @@ fn ends(s: &Sheet, hints_h: f64, k: f64) -> (f64, f64) {
     (top * k, foot)
 }
 
+/// The card's width in `area`, px.
+fn card_w(area: Rect, s: &Sheet, k: f64) -> f64 {
+    (s.width * k).min(f64::from(area.width() * WIDTH_SHARE))
+}
+
+/// The hints in rows no wider than the words' width on a card `w` px wide: a row breaks before
+/// a hint that would run past it.
+fn hint_rows<'h>(fonts: &Fonts, ui: &Frame, s: &Sheet<'h>, w: f64, k: f64) -> Vec<&'h [Hint]> {
+    let room = w - 2.0 * s.shape.words() * k;
+    let mut rows = Vec::new();
+    let mut start = 0;
+    for end in 1..=s.hints.len() {
+        let wide = hint_row_size(fonts, &s.hints[start..end], ui.glyphs, k).0 > room;
+        if wide && end - start > 1 {
+            rows.push(&s.hints[start..end - 1]);
+            start = end - 1;
+        }
+    }
+    if start < s.hints.len() {
+        rows.push(&s.hints[start..]);
+    }
+    rows
+}
+
+/// The height of the hints' rows, px, with the air between rows.
+fn hints_h(fonts: &Fonts, ui: &Frame, rows: &[&[Hint]], k: f64) -> f64 {
+    let row_h = rows.iter().map(|r| hint_row_size(fonts, r, ui.glyphs, k).1);
+    let gaps = rows.len().saturating_sub(1) as f64 * space::MARK_GAP * k;
+    row_h.sum::<f64>() + gaps
+}
+
 /// The most room `s` gives its content in `area`, px: its card's width less its insets, and the
 /// card's tallest less its title, its hints and its insets. A content that takes more is cut.
 pub fn room(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, f64) {
-    let (_, hints_h) = hint_row_size(fonts, s.hints, ui.glyphs, k);
-    let (top, foot) = ends(s, hints_h, k);
-    let w = (s.width * k).min(f64::from(area.width() * WIDTH_SHARE));
+    let w = card_w(area, s, k);
+    let rows = hint_rows(fonts, ui, s, w, k);
+    let (top, foot) = ends(s, hints_h(fonts, ui, &rows, k), k);
     let tall = f64::from(area.height() * share(s.look));
     (w - 2.0 * s.shape.inset() * k, (tall - top - foot).max(0.0))
 }
@@ -153,8 +184,8 @@ pub fn room(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, f
 /// The card's height in `area`, px: its title, content and hints, at most the look's share of
 /// the area.
 pub fn height(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> f32 {
-    let (_, hints_h) = hint_row_size(fonts, s.hints, ui.glyphs, k);
-    let (top, foot) = ends(s, hints_h, k);
+    let rows = hint_rows(fonts, ui, s, card_w(area, s, k), k);
+    let (top, foot) = ends(s, hints_h(fonts, ui, &rows, k), k);
     ((top + s.height * k + foot) as f32).min(area.height() * share(s.look))
 }
 
@@ -181,9 +212,10 @@ pub fn draw(
     let light = ink(ui);
     let ui = light.as_ref().unwrap_or(ui);
     let kf = k as f32;
-    let (_, hints_h) = hint_row_size(fonts, s.hints, ui.glyphs, k);
-    let (top, foot) = ends(s, hints_h, k);
-    let w = (s.width as f32 * kf).min(area.width() * WIDTH_SHARE);
+    let w = card_w(area, s, k);
+    let rows = hint_rows(fonts, ui, s, w, k);
+    let (top, foot) = ends(s, hints_h(fonts, ui, &rows, k), k);
+    let w = w as f32;
     let h = height(fonts, ui, area, s, k);
     let corner = s.shape.corner() as f32;
     let card = match s.look {
@@ -251,8 +283,12 @@ pub fn draw(
         let base = mid + name.size() * HALF_CAP;
         name.draw_clipped(canvas, text, x, base, ui.ink(Tone::FULL), max_w);
     }
-    let foot = f64::from(card.bottom) - words;
-    let hints = hint_row(canvas, ui, fonts, s.hints, ui.glyphs, x, foot, k);
+    let mut foot = f64::from(card.bottom) - words;
+    let mut hints = Vec::with_capacity(s.hints.len());
+    for row in rows.iter().rev() {
+        hints.extend(hint_row(canvas, ui, fonts, row, ui.glyphs, x, foot, k));
+        foot -= hint_row_size(fonts, row, ui.glyphs, k).1 + space::MARK_GAP * k;
+    }
     (card, hints)
 }
 
@@ -339,5 +375,46 @@ mod tests {
                 assert!(cut.is_none(), "{shape:?} at {k}, frame {i}: {cut:?}");
             }
         }
+    }
+
+    /// Hints wider than a narrow card break onto a second row: every hint stays inside the
+    /// card, and the content still stands above them.
+    #[test]
+    fn hints_too_wide_for_the_card_wrap() {
+        let fonts = crate::theme::test_fonts(&[]);
+        let ui = Frame::default();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 500)).unwrap();
+        let area = Rect::from_wh(400.0, 500.0);
+        let long = "Press again to end a game with a long name";
+        let hints = [
+            Hint::new(HintKey::Confirm, long),
+            Hint::new(HintKey::Back, "Back"),
+        ];
+        let s = Sheet {
+            title: Some("Title"),
+            tag: None,
+            hints: &hints,
+            width: 400.0,
+            height: 80.0,
+            look: Look::Modal,
+            shape: Shape::Card,
+        };
+        let mut content = Rect::new_empty();
+        let (card, rects) = draw(surface.canvas(), &ui, &fonts, area, &s, 1.0, |_, c| {
+            content = c;
+        });
+        assert_eq!(rects.len(), 2);
+        for (key, r) in &rects {
+            assert!(
+                r.right <= card.right && r.left >= card.left,
+                "{key:?}: {r:?}"
+            );
+            // A hint's box reaches past its badge by half a gap.
+            assert!(
+                r.center_y() > content.bottom,
+                "{key:?}: {r:?} under {content:?}"
+            );
+        }
+        assert!(rects[0].1.top != rects[1].1.top, "two rows");
     }
 }
