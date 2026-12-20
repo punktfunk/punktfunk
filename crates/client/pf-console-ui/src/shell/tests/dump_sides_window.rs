@@ -250,12 +250,16 @@ fn chrome(
 #[test]
 #[ignore]
 fn dump_sides_window() {
-    let rig = Rig::new((1280, 800));
+    scenes(&Rig::new(crate::dump::Dump::from_env((1280, 800))));
+}
+
+/// Every scene of the window's dump.
+pub(super) fn scenes(rig: &Rig) {
     let tabs = [Tab::Hosts, Tab::Players, Tab::Settings, Tab::Hosts];
     let consoles = |n: usize| (0..n).map(|i| Show::Console(tabs[i])).collect::<Vec<_>>();
     let scene = |name: &str, n: usize, stacked: bool, show: Vec<Show>, then: &dyn Fn(&mut Win)| {
         rig.scene(name, || {
-            let mut w = Win::new(&rig, n, stacked, show);
+            let mut w = Win::new(rig, n, stacked, show);
             then(&mut w);
             w.shoot(name);
         });

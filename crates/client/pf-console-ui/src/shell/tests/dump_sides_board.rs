@@ -48,7 +48,7 @@ fn hosts() -> Vec<HostRow> {
 }
 
 /// What one frame of the dump needs: the size and scale it draws at, and the fonts.
-struct Rig {
+pub(super) struct Rig {
     d: Dump,
     fonts: Fonts,
     /// Frames rendered so far, for the dump's closing line.
@@ -66,9 +66,9 @@ struct Board {
 }
 
 impl Rig {
-    fn new() -> Rig {
+    pub(super) fn new(d: Dump) -> Rig {
         Rig {
-            d: Dump::from_env((1280, 800)),
+            d,
             fonts: crate::theme::build_fonts().unwrap(),
             renders: std::cell::Cell::new(0),
         }
@@ -86,7 +86,7 @@ impl Rig {
             let said = owned.or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()));
             let (w, h) = (self.d.w, self.d.h);
             let why = said.unwrap_or_else(|| "panicked".into()).replace('\n', " ");
-            println!("dump: {name} at {w}x{h}: {why}");
+            crate::dump::say(format!("dump: {name} at {w}x{h}: {why}"));
         }
     }
 
@@ -131,13 +131,15 @@ impl Rig {
         let first = pads.first();
         let (name, pref) = first.map_or((None, None), |p| (Some(p.name.as_str()), Some(p.pref)));
         self.renders.set(self.renders.get() + n);
+        // The backdrop's CPU shader is most of a frame; only the last frames show it, and none
+        // on a thread that skips it.
+        let bare = crate::textprobe::bare();
         for i in 0..n {
-            // The backdrop's CPU shader is most of a frame; only the last frames show it.
-            crate::textprobe::set_bare(i + 2 < n);
+            crate::textprobe::set_bare(bare || i + 2 < n);
             let viewport = self.d.viewport();
             s.render_in(surface.canvas(), &viewport, &self.fonts, name, pref, pads);
         }
-        crate::textprobe::set_bare(false);
+        crate::textprobe::set_bare(bare);
     }
 
     /// Frames until no transition runs, then the springs' settling frames.
@@ -342,24 +344,31 @@ fn text_of(
     crate::textprobe::end()
 }
 
+/// The dump's scenes, a group at a time, in the order it draws them.
+pub(super) const GROUPS: [fn(&Rig); 12] = [
+    neighbours,
+    board_states,
+    board_focus,
+    board_sides,
+    menus,
+    change_order,
+    add_controller,
+    help,
+    toasts,
+    host_cards,
+    who_plays,
+    ring,
+];
+
 /// Ignored eyeball dump of every controllers screen and state.
 #[test]
 #[ignore]
 fn dump_sides_board() {
     let started = std::time::Instant::now();
-    let rig = Rig::new();
-    neighbours(&rig);
-    board_states(&rig);
-    board_focus(&rig);
-    board_sides(&rig);
-    menus(&rig);
-    change_order(&rig);
-    add_controller(&rig);
-    help(&rig);
-    toasts(&rig);
-    host_cards(&rig);
-    who_plays(&rig);
-    ring(&rig);
+    let rig = Rig::new(Dump::from_env((1280, 800)));
+    for group in GROUPS {
+        group(&rig);
+    }
     let secs = started.elapsed().as_secs();
     println!("time: {} renders in {secs} s", rig.renders.get());
 }

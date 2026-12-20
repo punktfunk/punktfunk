@@ -12,14 +12,16 @@
 //! a test that builds a shell calls [`Dump::ground`] on the shell's settings before its first
 //! frame. A test with no shell chooses its ground by [`Dump::ground_id`].
 //!
-//! [`dump_diff`] compares two folders of such frames.
+//! [`Dump::probe`] writes nothing: a guard walks a dump's scenes with it and reads the lines
+//! the walk said ([`said`]). [`dump_diff`] compares two folders of such frames.
 
 use crate::console::{Insets, Viewport};
 use skia_safe::{surfaces, EncodedImageFormat, Surface};
 
 /// The folder, the size and the scale one dump test draws at.
 pub(crate) struct Dump {
-    dir: String,
+    /// `None`: a probe, which writes no file.
+    dir: Option<String>,
     pub(crate) w: i32,
     pub(crate) h: i32,
     /// `None` leaves the scale to the shell's rule on the height.
@@ -66,7 +68,7 @@ impl Dump {
                 .unwrap_or_else(|| panic!("PF_DUMP_SCALE is a positive number, not {s:?}"))
         });
         Dump {
-            dir: out_dir(),
+            dir: Some(out_dir()),
             w,
             h,
             scale,
@@ -74,10 +76,21 @@ impl Dump {
         }
     }
 
+    /// A dump at `size` and `scale` that reads no variable and writes no file.
+    pub(crate) fn probe(size: (i32, i32), scale: Option<f64>) -> Dump {
+        Dump {
+            dir: None,
+            w: size.0,
+            h: size.1,
+            scale,
+            pale: false,
+        }
+    }
+
     /// A dump at `size`, whatever the variables say.
     pub(crate) fn fixed(size: (i32, i32)) -> Dump {
         Dump {
-            dir: out_dir(),
+            dir: Some(out_dir()),
             w: size.0,
             h: size.1,
             scale: None,
@@ -124,24 +137,42 @@ impl Dump {
         surfaces::raster_n32_premul((self.w, self.h)).expect("a raster surface")
     }
 
-    /// Writes `surface` as `<dir>/<name>.png`, and a `dump:` line for each focus plate of the
-    /// frame that its clip or the canvas cuts.
+    /// Writes `surface` as `<dir>/<name>.png`, and says a `dump:` line for each focus plate of
+    /// the frame that its clip or the canvas cuts.
     pub(crate) fn save(&self, surface: &mut Surface, name: &str) {
-        let png = (surface.image_snapshot())
-            .encode(None, EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{}/{name}.png", self.dir), png.as_bytes()).unwrap();
+        if let Some(dir) = &self.dir {
+            let png = (surface.image_snapshot())
+                .encode(None, EncodedImageFormat::PNG, 100)
+                .unwrap();
+            std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        }
         for d in crate::el::cut_plates() {
             let (p, c) = (d.plate, d.clip);
-            println!(
+            say(format!(
                 "dump: {name} at {}x{}: focus plate cut, plate {:?} px, clip {:?} px",
                 self.w,
                 self.h,
                 (p.left, p.top, p.right, p.bottom),
                 (c.left, c.top, c.right, c.bottom),
-            );
+            ));
         }
     }
+}
+
+thread_local! {
+    /// The `dump:` lines said on this thread since [`said`] last took them.
+    static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Prints `line` and keeps it for [`said`].
+pub(crate) fn say(line: String) {
+    println!("{line}");
+    SAID.with_borrow_mut(|all| all.push(line));
+}
+
+/// The lines [`say`] printed on this thread since the last call.
+pub(crate) fn said() -> Vec<String> {
+    SAID.with_borrow_mut(std::mem::take)
 }
 
 /// A frame decoded to straight RGBA, 4 bytes a pixel.

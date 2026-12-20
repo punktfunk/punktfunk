@@ -33,8 +33,8 @@ thread_local! {
     static BARE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Skips the backdrop on this thread. Its SkSL runs on the CPU here, a frame each, and none of
-/// what it draws is text.
+/// Skips the backdrop and the bands' blur on this thread. Their SkSL runs on the CPU here, a
+/// frame each, and none of what they draw is text or a focus plate.
 pub(crate) fn set_bare(on: bool) {
     BARE.with(|b| b.set(on));
 }

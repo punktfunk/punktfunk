@@ -38,9 +38,9 @@ pub(super) struct Rig {
 }
 
 impl Rig {
-    pub(super) fn new(size: (i32, i32)) -> Rig {
+    pub(super) fn new(d: Dump) -> Rig {
         Rig {
-            d: Dump::from_env(size),
+            d,
             fonts: crate::theme::build_fonts().unwrap(),
         }
     }
@@ -59,7 +59,7 @@ impl Rig {
             .or_else(|| why.downcast_ref::<&str>().map(|s| (*s).to_owned()))
             .unwrap_or_default();
         let why: String = why.replace('\n', " ").chars().take(240).collect();
-        println!("dump: {name} at {}x{}: {why}", self.d.w, self.d.h);
+        crate::dump::say(format!("dump: {name} at {}x{}: {why}", self.d.w, self.d.h));
     }
 }
 
@@ -910,9 +910,11 @@ pub(super) fn ring_open(
 #[test]
 #[ignore]
 fn dump_sides_map() {
-    let rig = Rig::new((1280, 800));
-    maps(&rig);
-    motion(&rig);
-    compacts(&rig);
-    streams(&rig);
+    let rig = Rig::new(Dump::from_env((1280, 800)));
+    for group in GROUPS {
+        group(&rig);
+    }
 }
+
+/// The dump's scenes, a group at a time, in the order it draws them.
+pub(super) const GROUPS: [fn(&Rig); 4] = [maps, motion, compacts, streams];

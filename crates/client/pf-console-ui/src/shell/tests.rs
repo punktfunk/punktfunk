@@ -39,6 +39,7 @@ mod dump_sides_map;
 mod dump_sides_window;
 mod launch_hold;
 mod legend;
+mod plates;
 mod profile_gate;
 mod pseudo;
 mod short_sides;
