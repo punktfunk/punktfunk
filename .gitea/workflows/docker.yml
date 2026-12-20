@@ -4,9 +4,9 @@
 #
 #   BUILDER images (every image in the `builders` matrix and `builders-arm64cross` below)
 #     live on the LAN registry (home-ci-core — unom/infra runners/ci-core/) and are
-#     CONTENT-KEYED: the tag is a hash of what they are built from (the ci/ tree +
-#     rust-toolchain.toml), and a build only happens when that key
-#     has no manifest yet. An app-only push costs one curl per builder image, pushes
+#     CONTENT-KEYED: the tag is a hash of what each image is built from (its Dockerfile, the
+#     files that Dockerfile COPYs and the Rust pin; .gitea/scripts/content-key.sh), and a build
+#     only happens when that key has no manifest yet. An app-only push costs one curl per builder image, pushes
 #     no builder bytes, and mints no per-SHA tag debris on the runners. `:latest` is
 #     re-pushed alongside every new key and is what the consuming workflows pin.
 #
@@ -65,6 +65,7 @@ on:
       - 'rust-toolchain.toml'
       - '.dockerignore'
       - '.gitea/scripts/reconcile-latest.sh'
+      - '.gitea/scripts/content-key.sh'
       - '.gitea/workflows/docker.yml'
     tags: ['v*']
   workflow_dispatch:
@@ -134,13 +135,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The key hashes the ci/ tree (the build context) and rust-toolchain.toml (baked in as
-      # the default toolchain). One key for the whole family on purpose: a spurious rebuild of
-      # a sibling is cheap and rare, a stale one is not.
+      # One key per image: its Dockerfile, the ci/ files it COPYs and rust-toolchain.toml when it
+      # bakes the pin in. A bun bump rebuilds the images that install bun, not the whole family.
       - name: Content key
         run: |
           git config --global --add safe.directory "$PWD"
-          echo "KEY=ck-$(printf '%s%s' "$(git rev-parse HEAD:ci)" "$(git rev-parse HEAD:rust-toolchain.toml)" | sha256sum | cut -c1-12)${{ matrix.keysuffix }}" >> "$GITHUB_ENV"
+          echo "KEY=$(.gitea/scripts/content-key.sh "${{ matrix.dockerfile }}" ci "${{ matrix.keysuffix }}")" >> "$GITHUB_ENV"
 
       - name: Check whether this key already exists
         id: exists
@@ -225,8 +225,9 @@ jobs:
 
   # The aarch64 CROSS builder — a SEPARATE job because it is `FROM punktfunk-rust-ci:latest`
   # (the LAN copy) and so must not race the matrix entry that publishes that base. Consumed
-  # by the arm64 client legs in ci.yml/deb.yml. Its key also folds in rust-toolchain.toml:
-  # the Dockerfile installs the aarch64 target against the toolchain the workspace pins.
+  # by the arm64 client legs in ci.yml/deb.yml. Its key folds in the key of the rust-ci image it
+  # is built FROM, and rust-toolchain.toml (the Dockerfile installs the aarch64 target against
+  # the toolchain the workspace pins).
   builders-arm64cross:
     runs-on: ubuntu-24.04
     needs: builders
@@ -239,7 +240,8 @@ jobs:
       - name: Content key
         run: |
           git config --global --add safe.directory "$PWD"
-          echo "KEY=ck-$(printf '%s%s' "$(git rev-parse HEAD:ci)" "$(git rev-parse HEAD:rust-toolchain.toml)" | sha256sum | cut -c1-12)" >> "$GITHUB_ENV"
+          BASE=$(.gitea/scripts/content-key.sh ci/rust-ci.Dockerfile ci)
+          echo "KEY=$(.gitea/scripts/content-key.sh ci/rust-ci-arm64cross.Dockerfile . '' "$BASE")" >> "$GITHUB_ENV"
 
       - name: Check whether this key already exists
         id: exists
