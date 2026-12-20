@@ -1,23 +1,24 @@
-//! What a VR session adds to the wire: the headset description in the hellos, the pose
-//! datagram, the frame trailer and the haptic pulse. Everything here is in force only when
-//! both ends set [`FEATURE_VR`](super::registry::FEATURE_VR).
+//! What a VR session adds to the wire: the headset description in the hellos, the VR state and
+//! VR output datagrams, and the frame trailer. Everything here is in force only when both ends
+//! set [`FEATURE_VR`](super::registry::FEATURE_VR).
 //!
 //! Space is OpenVR's tracking space, so the host's driver passes values through: metres,
 //! right-handed, +x right, +y up, −z forward. A quaternion is `[w, x, y, z]`, OpenVR's
-//! `HmdQuaternion_t` order. Velocities are m/s and rad/s, angular velocity as axis × angle.
-//! Integers and floats are little-endian; a float that is not finite refuses what holds it.
+//! `HmdQuaternion_t` order. Velocities are along tracking axes: m/s, and rad/s with the
+//! direction as the axis and the length as the rate. Integers and floats are little-endian.
 //!
-//! Each datagram keeps a fixed layout behind its tag byte, as its neighbours in
-//! `quic/datagram.rs` do: a reader takes the prefix it knows and ignores the rest. A body's
-//! size never changes; something new takes a new presence bit and rides after the last body.
-//! The layouts are pinned byte by byte in this module's tests.
+//! [`State`] and [`Output`] carry state, never an event: the next datagram heals a lost one.
+//! Each is its tag, a `u32` number, then [`Fields`]. A reader skips a field number it does not
+//! know and reads the part it knows of a longer value, so a later build appends to a value or
+//! adds a field. A value shorter than its layout here, a field that occurs twice, or a float
+//! that is not finite refuses the datagram.
 
 use super::field::*;
 
-/// Client → host pose datagram, under [`DGRAM_POSE`](super::registry::DGRAM_POSE).
-pub const POSE_MAGIC: u8 = 0xD6;
-/// Host → client haptic pulse, under [`DGRAM_RUMBLE`](super::registry::DGRAM_RUMBLE).
-pub const HAPTIC_PULSE_MAGIC: u8 = 0xD7;
+/// Client → host [`State`], under [`DGRAM_POSE`](super::registry::DGRAM_POSE).
+pub const STATE_MAGIC: u8 = 0xD8;
+/// Host → client [`Output`], under [`DGRAM_RUMBLE`](super::registry::DGRAM_RUMBLE).
+pub const OUTPUT_MAGIC: u8 = 0xD9;
 
 /// A position or direction: x, y, z.
 pub type Vec3 = [f32; 3];
@@ -32,6 +33,10 @@ fn finite(v: &[f32]) -> bool {
 struct Take<'a>(&'a [u8]);
 
 impl Take<'_> {
+    /// The first `len` bytes of a field's value; `None` when it is shorter.
+    fn of(value: &[u8], len: usize) -> Option<Take<'_>> {
+        value.get(..len).map(Take)
+    }
     fn bytes<const N: usize>(&mut self) -> [u8; N] {
         let (head, rest) = self.0.split_at(N);
         self.0 = rest;
@@ -58,6 +63,30 @@ fn put_f32s(b: &mut Vec<u8>, v: &[f32]) {
     for x in v {
         b.extend_from_slice(&x.to_le_bytes());
     }
+}
+
+/// `tag ‖ seq ‖ fields`, with each value that is there under its field number.
+fn numbered(
+    tag: u8,
+    seq: u32,
+    values: impl IntoIterator<Item = (u64, Option<Vec<u8>>)>,
+) -> Vec<u8> {
+    let fields = values.into_iter().fold(Fields::new(), |f, (n, v)| match v {
+        Some(v) => f.bytes(n, &v),
+        None => f,
+    });
+    [&[tag][..], &seq.to_le_bytes(), &fields.into_body()].concat()
+}
+
+/// A datagram's number and its fields; `None` for another tag or a number cut short.
+fn split_numbered(tag: u8, b: &[u8]) -> Option<(u32, FieldReader<'_>)> {
+    let (seq, fields) = b.strip_prefix(&[tag])?.split_first_chunk()?;
+    Some((u32::from_le_bytes(*seq), FieldReader::new(fields)))
+}
+
+/// Whether number `seq` comes after `last`, within half the `u32` range of it.
+fn newer(seq: u32, last: Option<u32>) -> bool {
+    last.is_none_or(|last| seq != last && seq.wrapping_sub(last) <= u32::MAX / 2)
 }
 
 /// How well a device is tracked. An unknown byte reads as [`Tracking::Lost`].
@@ -97,15 +126,18 @@ pub struct BodyPose {
 const BODY_LEN: usize = 12 + 16 + 12 + 12 + 1;
 
 impl BodyPose {
-    fn put(&self, b: &mut Vec<u8>) {
-        put_f32s(b, &self.position);
-        put_f32s(b, &self.orientation);
-        put_f32s(b, &self.linear_velocity);
-        put_f32s(b, &self.angular_velocity);
+    fn value(&self) -> Vec<u8> {
+        let mut b = Vec::with_capacity(BODY_LEN);
+        put_f32s(&mut b, &self.position);
+        put_f32s(&mut b, &self.orientation);
+        put_f32s(&mut b, &self.linear_velocity);
+        put_f32s(&mut b, &self.angular_velocity);
         b.push(self.tracking as u8);
+        b
     }
 
-    fn take(t: &mut Take) -> Option<BodyPose> {
+    fn read(v: &[u8]) -> Option<BodyPose> {
+        let mut t = Take::of(v, BODY_LEN)?;
         let p = BodyPose {
             position: t.f32s(),
             orientation: t.f32s(),
@@ -123,100 +155,196 @@ impl BodyPose {
     }
 }
 
-/// [`Controller::buttons`] and [`Controller::touches`] bits. A touch bit is a finger resting on
-/// the control the same bit presses. `A` is the lower face button, `B` the upper one.
-pub mod button {
-    pub const TRIGGER: u32 = 1 << 0;
-    pub const GRIP: u32 = 1 << 1;
-    pub const STICK: u32 = 1 << 2;
-    pub const SYSTEM: u32 = 1 << 3;
-    pub const MENU: u32 = 1 << 4;
-    pub const A: u32 = 1 << 5;
-    pub const B: u32 = 1 << 6;
+/// The instant the poses and the gaze of one datagram describe. 12 bytes on the wire.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Moment {
+    /// The session clock, in a video pts's form. It may lead now by the client's prediction.
+    pub pose_ns: u64,
+    /// From a frame shown to light leaving the panel; 0 not measured.
+    pub photon_latency_us: u32,
 }
 
-/// One hand's controller: its pose and every input. 87 bytes on the wire.
-///
-/// The pose is the OpenXR grip pose (`/input/grip/pose`) in this module's tracking space:
-/// - `position`: the grip's origin, metres, at the centre of the palm closed around the handle.
-/// - `orientation`: turns the grip's axes into tracking axes. The grip's +x is normal to the palm,
-///   leaving the left palm and entering the right one: to the right, with the thumbs up. Its −z
-///   runs through the closed hand from the little finger to the thumb. Its +y completes the
-///   right-handed frame: towards the player, with the thumbs up.
-/// - `linear_velocity`: that origin's, m/s along tracking axes.
-/// - `angular_velocity`: rad/s as axis × rate about tracking axes, not the grip's own.
-///
-/// A PS VR2 Sense points along the −z of `orientation × Rx(−60°)`: this pose turned 60° down
-/// about its own +x.
-///
-/// With [`Tracking::RotationOnly`] the orientation and its rate are measured, their heading is
-/// set by the client, and the position is assumed beside the head, its velocity 0. With
-/// [`Tracking::Lost`] the pose says nothing and the inputs hold. A controller that is off or has
-/// stopped reporting is absent from the datagram.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Controller {
-    pub pose: BodyPose,
-    /// [`button`] bits held down.
-    pub buttons: u32,
-    /// [`button`] bits a finger rests on.
-    pub touches: u32,
-    /// −1..1, x right, y away from the player.
-    pub stick: [f32; 2],
-    /// 0..1.
-    pub trigger: f32,
-    /// 0..1; a grip that is only a button reads 0 or 1.
-    pub grip: f32,
-    /// How near the finger is to the trigger and the hand to the grip, 0..1.
-    pub trigger_proximity: f32,
-    pub grip_proximity: f32,
-    /// Charge in percent; `None` unknown. Rides as `0xFF`; above 100 reads as 100.
-    pub battery: Option<u8>,
-    pub charging: bool,
-}
+const MOMENT_LEN: usize = 8 + 4;
 
-const CONTROLLER_LEN: usize = BODY_LEN + 4 + 4 + 6 * 4 + 1 + 1;
-const BATTERY_UNKNOWN: u8 = 0xFF;
-
-impl Controller {
-    fn put(&self, b: &mut Vec<u8>) {
-        self.pose.put(b);
-        b.extend_from_slice(&self.buttons.to_le_bytes());
-        b.extend_from_slice(&self.touches.to_le_bytes());
-        put_f32s(b, &self.stick);
-        let a = [
-            self.trigger,
-            self.grip,
-            self.trigger_proximity,
-            self.grip_proximity,
-        ];
-        put_f32s(b, &a);
-        b.push(self.battery.map_or(BATTERY_UNKNOWN, |p| p.min(100)));
-        b.push(u8::from(self.charging));
+impl Moment {
+    fn value(&self) -> Vec<u8> {
+        let latency = self.photon_latency_us.to_le_bytes();
+        [&self.pose_ns.to_le_bytes()[..], &latency].concat()
     }
 
-    fn take(t: &mut Take) -> Option<Controller> {
-        let pose = BodyPose::take(t);
-        let (buttons, touches) = (t.u32(), t.u32());
-        let stick = t.f32s::<2>();
-        let a = t.f32s::<4>();
-        let battery = match t.u8() {
-            BATTERY_UNKNOWN => None,
-            p => Some(p.min(100)),
-        };
-        let charging = t.u8() & 1 != 0;
-        (finite(&stick) && finite(&a)).then_some(())?;
-        Some(Controller {
-            pose: pose?,
-            buttons,
-            touches,
-            stick,
-            trigger: a[0],
-            grip: a[1],
-            trigger_proximity: a[2],
-            grip_proximity: a[3],
-            battery,
-            charging,
+    fn read(v: &[u8]) -> Option<Moment> {
+        let mut t = Take::of(v, MOMENT_LEN)?;
+        Some(Moment {
+            pose_ns: t.u64(),
+            photon_latency_us: t.u32(),
         })
+    }
+}
+
+/// The headset. 57 bytes on the wire.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Head {
+    pub pose: BodyPose,
+    /// The distance between the lens centres, metres; 0 not measured.
+    pub lens_distance_m: f32,
+}
+
+const HEAD_LEN: usize = BODY_LEN + 4;
+
+impl Head {
+    fn value(&self) -> Vec<u8> {
+        let mut b = self.pose.value();
+        put_f32s(&mut b, &[self.lens_distance_m]);
+        b
+    }
+
+    fn read(v: &[u8]) -> Option<Head> {
+        let pose = BodyPose::read(v)?;
+        let lens_distance_m = Take(Take::of(v, HEAD_LEN)?.0.split_at(BODY_LEN).1).f32();
+        lens_distance_m.is_finite().then_some(Head {
+            pose,
+            lens_distance_m,
+        })
+    }
+}
+
+/// Button numbers: the place of a button's count in [`Edges`], and its bit in
+/// [`Controller::touched`]. 7 is free.
+pub mod button {
+    pub const TRIGGER: usize = 0;
+    pub const GRIP: usize = 1;
+    pub const STICK: usize = 2;
+    /// PS, on a PS VR2 Sense.
+    pub const SYSTEM: usize = 3;
+    /// Create on the left PS VR2 Sense, Options on the right.
+    pub const MENU: usize = 4;
+    /// The lower face button: Square on the left PS VR2 Sense, Cross on the right.
+    pub const LOWER: usize = 5;
+    /// The upper face button: Triangle on the left PS VR2 Sense, Circle on the right.
+    pub const UPPER: usize = 6;
+}
+
+/// [`Controller::plays`] bits. A reader ignores a bit it does not know.
+pub mod plays {
+    /// A vibration with a pitch, a strength and a length.
+    pub const PULSES: u8 = 1 << 0;
+    /// Vibration as sound samples. No message carries them yet.
+    pub const WAVEFORMS: u8 = 1 << 1;
+    /// Resistance or vibration on the trigger.
+    pub const TRIGGER_EFFECTS: u8 = 1 << 2;
+}
+
+/// Where a controller's power comes from. An unknown byte reads as [`Power::Unknown`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Power {
+    #[default]
+    Unknown = 0,
+    Battery = 1,
+    Charging = 2,
+    /// Full, on a charger.
+    Full = 3,
+    /// On a charger that does not charge it: a voltage, temperature or charging fault.
+    Fault = 4,
+}
+
+impl Power {
+    fn from_u8(v: u8) -> Power {
+        match v {
+            1 => Power::Battery,
+            2 => Power::Charging,
+            3 => Power::Full,
+            4 => Power::Fault,
+            _ => Power::Unknown,
+        }
+    }
+}
+
+/// How often each button was pressed or released in this session, by [`button`] number, wrapping
+/// at 256. Odd is held, even is up, so a press and release that both got lost still show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Edges(pub [u8; 8]);
+
+impl Edges {
+    /// Whether `button` is down.
+    pub fn held(&self, button: usize) -> bool {
+        self.0[button] % 2 == 1
+    }
+
+    /// How many presses and releases of each button came after `seen`.
+    pub fn since(&self, seen: &Edges) -> [u8; 8] {
+        std::array::from_fn(|n| self.0[n].wrapping_sub(seen.0[n]))
+    }
+}
+
+/// One hand's controller: what it is and every input. 46 bytes on the wire. Where the hand is
+/// stands in [`State::hands`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Controller {
+    /// A `VR_MODEL_*` number of the [registry](super::registry). An unknown number is some
+    /// controller.
+    pub model: u16,
+    /// [`plays`] bits: what it can play now.
+    pub plays: u8,
+    /// Charge in percent; `None` unknown. Rides as `0xFF`; above 100 reads as 100.
+    pub charge: Option<u8>,
+    pub power: Power,
+    /// Bit n: a finger rests on [`button`] n.
+    pub touched: u8,
+    pub edges: Edges,
+    /// When the client received the controller's newest report, on the session clock.
+    pub reported_ns: u64,
+    /// −1..1, x right, y away from the player.
+    pub stick: [f32; 2],
+    /// 0 released to 1 fully pulled.
+    pub trigger: f32,
+    /// 0..1; a grip without travel sends 0 or 1.
+    pub grip: f32,
+    /// 0 no finger near, 1 a finger on the trigger.
+    pub trigger_near: f32,
+    /// 0 no hand near, 1 a hand on the grip.
+    pub grip_near: f32,
+}
+
+const CONTROLLER_LEN: usize = 2 + 1 + 1 + 1 + 1 + 8 + 8 + 6 * 4;
+const CHARGE_UNKNOWN: u8 = 0xFF;
+
+impl Controller {
+    fn value(&self) -> Vec<u8> {
+        let mut b = Vec::with_capacity(CONTROLLER_LEN);
+        b.extend_from_slice(&self.model.to_le_bytes());
+        b.push(self.plays);
+        b.push(self.charge.map_or(CHARGE_UNKNOWN, |p| p.min(100)));
+        b.push(self.power as u8);
+        b.push(self.touched);
+        b.extend_from_slice(&self.edges.0);
+        b.extend_from_slice(&self.reported_ns.to_le_bytes());
+        put_f32s(&mut b, &self.stick);
+        let one_axis = [self.trigger, self.grip, self.trigger_near, self.grip_near];
+        put_f32s(&mut b, &one_axis);
+        b
+    }
+
+    fn read(v: &[u8]) -> Option<Controller> {
+        let mut t = Take::of(v, CONTROLLER_LEN)?;
+        let c = Controller {
+            model: u16::from_le_bytes(t.bytes()),
+            plays: t.u8(),
+            charge: match t.u8() {
+                CHARGE_UNKNOWN => None,
+                p => Some(p.min(100)),
+            },
+            power: Power::from_u8(t.u8()),
+            touched: t.u8(),
+            edges: Edges(t.bytes()),
+            reported_ns: t.u64(),
+            stick: t.f32s(),
+            trigger: t.f32(),
+            grip: t.f32(),
+            trigger_near: t.f32(),
+            grip_near: t.f32(),
+        };
+        let one_axis = [c.trigger, c.grip, c.trigger_near, c.grip_near];
+        (finite(&c.stick) && finite(&one_axis)).then_some(c)
     }
 }
 
@@ -237,9 +365,10 @@ pub struct Eyes(pub [Eye; 2]);
 const EYES_LEN: usize = 1 + 2 * 12 + 2 * 4;
 
 impl Eyes {
-    fn put(&self, b: &mut Vec<u8>) {
+    fn value(&self) -> Vec<u8> {
         let [l, r] = self.0;
         let bit = |on: bool, n: u8| u8::from(on) << n;
+        let mut b = Vec::with_capacity(EYES_LEN);
         b.push(
             bit(l.gaze.is_some(), 0)
                 | bit(r.gaze.is_some(), 1)
@@ -247,14 +376,16 @@ impl Eyes {
                 | bit(r.openness.is_some(), 3),
         );
         for e in self.0 {
-            put_f32s(b, &e.gaze.unwrap_or_default());
+            put_f32s(&mut b, &e.gaze.unwrap_or_default());
         }
         for e in self.0 {
-            put_f32s(b, &[e.openness.unwrap_or_default()]);
+            put_f32s(&mut b, &[e.openness.unwrap_or_default()]);
         }
+        b
     }
 
-    fn take(t: &mut Take) -> Option<Eyes> {
+    fn read(v: &[u8]) -> Option<Eyes> {
+        let mut t = Take::of(v, EYES_LEN)?;
         let valid = t.u8();
         let gaze = [t.f32s::<3>(), t.f32s::<3>()];
         let open = [t.f32(), t.f32()];
@@ -273,175 +404,248 @@ impl Eyes {
     }
 }
 
-/// One pose datagram: the newest of everything the client tracks, sampled at one instant.
-/// The client sends each sample once and never queues one; the host takes a datagram only
-/// if its `seq` is newer than the last it took ([`PoseGate`]).
-///
-/// ```text
-/// 0      u8   0xD6
-/// 1..5   u32  seq, +1 a datagram, wrapping
-/// 5..13  u64  sample_ns: the instant the pose describes, on the session clock in a video
-///             pts's form; it may lead now by the client's prediction
-/// 13..17 u32  photon_latency_us: frame shown to light leaving the panel; 0 not measured
-/// 17..21 f32  lens_distance_m: the distance between the lens centres; 0 not measured
-/// 21     u8   bodies present: bit 0 head, 1 left, 2 right, 3 eyes
-/// 22..        each present body in that order: 53, 87, 87 and 33 bytes
-/// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Pose {
-    pub seq: u32,
-    pub sample_ns: u64,
-    pub photon_latency_us: u32,
-    pub lens_distance_m: f32,
-    pub head: Option<BodyPose>,
-    pub left: Option<Controller>,
-    pub right: Option<Controller>,
-    pub eyes: Option<Eyes>,
-}
-
-const POSE_HEADER_LEN: usize = 22;
-/// The longest pose datagram payload, every body present.
-pub const POSE_MAX_LEN: usize = POSE_HEADER_LEN + BODY_LEN + 2 * CONTROLLER_LEN + EYES_LEN;
-
-impl Pose {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut b = Vec::with_capacity(POSE_MAX_LEN);
-        b.push(POSE_MAGIC);
-        b.extend_from_slice(&self.seq.to_le_bytes());
-        b.extend_from_slice(&self.sample_ns.to_le_bytes());
-        b.extend_from_slice(&self.photon_latency_us.to_le_bytes());
-        b.extend_from_slice(&self.lens_distance_m.to_le_bytes());
-        let present = [
-            self.head.is_some(),
-            self.left.is_some(),
-            self.right.is_some(),
-            self.eyes.is_some(),
-        ];
-        b.push((0..4).fold(0, |m, i| m | u8::from(present[i]) << i));
-        if let Some(h) = &self.head {
-            h.put(&mut b);
-        }
-        for c in [&self.left, &self.right].into_iter().flatten() {
-            c.put(&mut b);
-        }
-        if let Some(e) = &self.eyes {
-            e.put(&mut b);
-        }
-        b
-    }
-
-    /// `None` for another tag, a datagram shorter than its bodies, or a float that is not
-    /// finite. A presence bit this build does not know, and bytes after the last body, are
-    /// skipped.
-    pub fn decode(b: &[u8]) -> Option<Pose> {
-        if b.len() < POSE_HEADER_LEN || b[0] != POSE_MAGIC {
-            return None;
-        }
-        let mut t = Take(&b[1..]);
-        let (seq, sample_ns, photon_latency_us) = (t.u32(), t.u64(), t.u32());
-        let lens_distance_m = Some(t.f32()).filter(|f| f.is_finite())?;
-        let present = t.u8();
-        let has = |bit: u8| present & (1 << bit) != 0;
-        let need = [BODY_LEN, CONTROLLER_LEN, CONTROLLER_LEN, EYES_LEN];
-        let len: usize = (0..4).filter(|&i| has(i)).map(|i| need[i as usize]).sum();
-        if t.0.len() < len {
-            return None;
-        }
-        let head = has(0).then(|| BodyPose::take(&mut t));
-        let left = has(1).then(|| Controller::take(&mut t));
-        let right = has(2).then(|| Controller::take(&mut t));
-        let eyes = has(3).then(|| Eyes::take(&mut t));
-        // A body that is present but does not read refuses the datagram.
-        Some(Pose {
-            seq,
-            sample_ns,
-            photon_latency_us,
-            lens_distance_m,
-            head: head.map_or(Some(None), |h| h.map(Some))?,
-            left: left.map_or(Some(None), |c| c.map(Some))?,
-            right: right.map_or(Some(None), |c| c.map(Some))?,
-            eyes: eyes.map_or(Some(None), |e| e.map(Some))?,
-        })
-    }
-}
-
-/// The host's newest-wins rule for poses: a `seq` at or behind the last one taken, within half
-/// the `u32` range, is late and dropped.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PoseGate {
-    last: Option<u32>,
-}
-
-impl PoseGate {
-    /// Whether to take the pose numbered `seq`; taking it makes it the last.
-    pub fn take(&mut self, seq: u32) -> bool {
-        let newer = self
-            .last
-            .is_none_or(|last| seq != last && seq.wrapping_sub(last) <= u32::MAX / 2);
-        if newer {
-            self.last = Some(seq);
-        }
-        newer
-    }
-}
-
-/// A hand, in a haptic pulse.
+/// A hand: its place in every `[left, right]` pair here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hand {
     Left = 0,
     Right = 1,
 }
 
-/// The longest pulse a client plays, seconds. A longer one is cut to it.
-pub const PULSE_MAX_S: f32 = 5.0;
-/// The highest pulse frequency a client plays, Hz: the top of what skin feels as vibration. A
-/// higher one is cut to it.
-pub const PULSE_MAX_HZ: f32 = 1000.0;
-
-/// One vibration on one controller, as OpenVR's `VREvent_HapticVibration_t` asks for it. 14
-/// bytes: `0xD7`, the hand, then frequency (Hz), amplitude (0..1) and duration (s) as `f32`.
-/// A duration of 0 is the shortest pulse the controller plays.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HapticPulse {
-    pub hand: Hand,
-    pub frequency_hz: f32,
-    pub amplitude: f32,
-    pub duration_s: f32,
+/// One VR state datagram. With a [`moment`](Self::moment) it is complete: it speaks about every
+/// field here, and one it lacks is gone. Without one it speaks only about the controllers it
+/// carries, and its poses and gaze are ignored. [`NewestState`] keeps both rules.
+///
+/// ```text
+/// 0      u8   0xD8
+/// 1..5   u32  seq, +1 a datagram, wrapping
+/// field 1     12 bytes  moment
+/// field 2     57 bytes  head
+/// field 3, 4  53 bytes  left hand, right hand
+/// field 5     33 bytes  gaze
+/// field 6, 7  46 bytes  left controller, right controller
+/// ```
+///
+/// A complete one leaves every refresh; one with only the controllers leaves the moment a
+/// controller's report changes its [`Edges`] or touches.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct State {
+    pub moment: Option<Moment>,
+    pub head: Option<Head>,
+    /// Each hand's OpenXR grip pose (`/input/grip/pose`), in this module's tracking space:
+    /// - `position`: the grip's origin, at the centre of the palm closed around the handle.
+    /// - `orientation`: turns the grip's axes into tracking axes. The grip's +x is normal to the
+    ///   palm, leaving the left palm and entering the right one: to the right, with the thumbs
+    ///   up. Its −z runs through the closed hand from the little finger to the thumb. Its +y
+    ///   completes the right-handed frame: towards the player, with the thumbs up.
+    /// - both velocities: that origin's, about and along tracking axes, not the grip's own.
+    ///
+    /// A PS VR2 Sense points along the −z of `orientation × Rx(−60°)`: this pose turned 60° down
+    /// about its own +x. With [`Tracking::RotationOnly`] the orientation and its rate are
+    /// measured, the client sets their heading, and the position is assumed beside the head.
+    pub hands: [Option<BodyPose>; 2],
+    pub gaze: Option<Eyes>,
+    /// A controller that is off or has stopped reporting is absent.
+    pub controllers: [Option<Controller>; 2],
 }
 
-const PULSE_LEN: usize = 14;
-
-impl HapticPulse {
-    pub fn encode(&self) -> [u8; PULSE_LEN] {
-        let mut b = Vec::with_capacity(PULSE_LEN);
-        b.extend_from_slice(&[HAPTIC_PULSE_MAGIC, self.hand as u8]);
-        put_f32s(
-            &mut b,
-            &[self.frequency_hz, self.amplitude, self.duration_s],
-        );
-        b.try_into().expect("fixed layout")
+impl State {
+    /// The datagram, as number `seq`.
+    pub fn encode(&self, seq: u32) -> Vec<u8> {
+        let hands = self.hands.map(|h| h.map(|h| h.value()));
+        let controllers = self.controllers.map(|c| c.map(|c| c.value()));
+        let ([left_hand, right_hand], [left, right]) = (hands, controllers);
+        let values = [
+            (1, self.moment.map(|m| m.value())),
+            (2, self.head.map(|h| h.value())),
+            (3, left_hand),
+            (4, right_hand),
+            (5, self.gaze.map(|g| g.value())),
+            (6, left),
+            (7, right),
+        ];
+        numbered(STATE_MAGIC, seq, values)
     }
 
-    /// `None` for another tag, a short datagram, an unknown hand or a value that is not
-    /// finite. A negative value reads as 0, amplitude past 1 as 1, frequency past
-    /// [`PULSE_MAX_HZ`] and duration past [`PULSE_MAX_S`] as those.
-    pub fn decode(b: &[u8]) -> Option<HapticPulse> {
-        if b.len() < PULSE_LEN || b[0] != HAPTIC_PULSE_MAGIC {
-            return None;
+    /// The datagram's number and what it says. `None` for another tag, a torn, short or repeated
+    /// field, or a float that is not finite.
+    pub fn decode(b: &[u8]) -> Option<(u32, State)> {
+        let (seq, mut fields) = split_numbered(STATE_MAGIC, b)?;
+        let mut s = State::default();
+        while let Some((n, v)) = fields.next_field().ok()? {
+            match n {
+                1 => set_once(&mut s.moment, Moment::read(v)?),
+                2 => set_once(&mut s.head, Head::read(v)?),
+                3 => set_once(&mut s.hands[0], BodyPose::read(v)?),
+                4 => set_once(&mut s.hands[1], BodyPose::read(v)?),
+                5 => set_once(&mut s.gaze, Eyes::read(v)?),
+                6 => set_once(&mut s.controllers[0], Controller::read(v)?),
+                7 => set_once(&mut s.controllers[1], Controller::read(v)?),
+                _ => Ok(()),
+            }
+            .ok()?;
         }
-        let hand = match b[1] {
-            0 => Hand::Left,
-            1 => Hand::Right,
-            _ => return None,
+        Some((seq, s))
+    }
+
+    /// Whether it holds a hand or a controller: what only the gamepad grant lets in.
+    pub fn has_hands(&self) -> bool {
+        self.hands.iter().any(Option::is_some) || self.controllers.iter().any(Option::is_some)
+    }
+
+    /// It with no hand and no controller, as the host reads it without the gamepad grant.
+    pub fn without_hands(self) -> State {
+        State {
+            hands: [None; 2],
+            controllers: [None; 2],
+            ..self
+        }
+    }
+}
+
+/// The newest of everything a client's [`State`]s said: the host's order rule. What a datagram
+/// says about a field, a value or its absence, counts only when its number is newer than the
+/// last one that said something about that field.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NewestState {
+    state: State,
+    /// The newest complete datagram's number. Only a complete one speaks about the moment, the
+    /// poses and the gaze, so those five fields share it.
+    complete: Option<u32>,
+    controllers: [Option<u32>; 2],
+}
+
+impl NewestState {
+    /// Take datagram `seq`; `false` when nothing in it counts.
+    pub fn take(&mut self, seq: u32, s: &State) -> bool {
+        let complete = s.moment.is_some();
+        let mut counts = false;
+        if complete && newer(seq, self.complete) {
+            self.complete = Some(seq);
+            self.state = State {
+                controllers: self.state.controllers,
+                ..*s
+            };
+            counts = true;
+        }
+        for (i, c) in s.controllers.iter().enumerate() {
+            if (complete || c.is_some()) && newer(seq, self.controllers[i]) {
+                self.controllers[i] = Some(seq);
+                self.state.controllers[i] = *c;
+                counts = true;
+            }
+        }
+        counts
+    }
+
+    /// Each field as the newest datagram about it left it. `moment` is `None` before the first
+    /// complete one.
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+}
+
+/// What one hand's controller plays now. 24 bytes on the wire.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HandOutput {
+    /// The newest pulse's number, wrapping. It is compared only for "the same or another".
+    pub pulse: u8,
+    /// 15.26 to 3,333: the range OpenVR's documentation gives a driver.
+    pub frequency_hz: f32,
+    /// 0..1; 0 is silence, and also "no pulse yet".
+    pub amplitude: f32,
+    /// For the first 20 ms of a pulse its full length, later what is left of it; at most 10 s.
+    pub remaining_us: u32,
+    /// The controller's own mode byte and its ten parameters. Mode 0 or 5 is no effect.
+    pub trigger_effect: [u8; 11],
+}
+
+const HAND_OUTPUT_LEN: usize = 1 + 4 + 4 + 4 + 11;
+
+impl HandOutput {
+    fn value(&self) -> Vec<u8> {
+        let mut b = vec![self.pulse];
+        put_f32s(&mut b, &[self.frequency_hz, self.amplitude]);
+        b.extend_from_slice(&self.remaining_us.to_le_bytes());
+        b.extend_from_slice(&self.trigger_effect);
+        b
+    }
+
+    fn read(v: &[u8]) -> Option<HandOutput> {
+        let mut t = Take::of(v, HAND_OUTPUT_LEN)?;
+        let h = HandOutput {
+            pulse: t.u8(),
+            frequency_hz: t.f32(),
+            amplitude: t.f32(),
+            remaining_us: t.u32(),
+            trigger_effect: t.bytes(),
         };
-        let [f, a, d] = Take(&b[2..]).f32s::<3>();
-        finite(&[f, a, d]).then_some(())?;
-        Some(HapticPulse {
-            hand,
-            frequency_hz: f.clamp(0.0, PULSE_MAX_HZ),
-            amplitude: a.clamp(0.0, 1.0),
-            duration_s: d.clamp(0.0, PULSE_MAX_S),
+        finite(&[h.frequency_hz, h.amplitude]).then_some(h)
+    }
+}
+
+/// One VR output datagram: `0xD9`, then `seq` as [`State`] has it, then the left hand as field 1
+/// and the right hand as field 2. A host sends both; a datagram that lacks one says nothing
+/// about that hand. It leaves at once on a change, and repeats while the client shows a
+/// controller.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Output {
+    pub hands: [Option<HandOutput>; 2],
+}
+
+impl Output {
+    /// The datagram, as number `seq`.
+    pub fn encode(&self, seq: u32) -> Vec<u8> {
+        let [left, right] = self.hands.map(|h| h.map(|h| h.value()));
+        numbered(OUTPUT_MAGIC, seq, [(1, left), (2, right)])
+    }
+
+    /// The datagram's number and what it says; `None` as [`State::decode`] has it. Values are
+    /// not cut to a range: the client's controller code does that.
+    pub fn decode(b: &[u8]) -> Option<(u32, Output)> {
+        let (seq, mut fields) = split_numbered(OUTPUT_MAGIC, b)?;
+        let mut o = Output::default();
+        while let Some((n, v)) = fields.next_field().ok()? {
+            match n {
+                1 => set_once(&mut o.hands[0], HandOutput::read(v)?).ok()?,
+                2 => set_once(&mut o.hands[1], HandOutput::read(v)?).ok()?,
+                _ => {}
+            }
+        }
+        Some((seq, o))
+    }
+}
+
+/// The newest output of each hand: the client's order rule. Only a datagram newer than the last
+/// one taken for a hand counts.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NewestOutput {
+    hands: [Option<HandOutput>; 2],
+    taken: [Option<u32>; 2],
+}
+
+impl NewestOutput {
+    /// Take datagram `seq`. For each hand, whether it now has another pulse number or trigger
+    /// effect than the one held, or the first. A copy changes nothing.
+    pub fn take(&mut self, seq: u32, o: &Output) -> [bool; 2] {
+        std::array::from_fn(|i| {
+            let Some(new) = o.hands[i].filter(|_| newer(seq, self.taken[i])) else {
+                return false;
+            };
+            self.taken[i] = Some(seq);
+            let held = self.hands[i].replace(new);
+            held.is_none_or(|h| (h.pulse, h.trigger_effect) != (new.pulse, new.trigger_effect))
         })
+    }
+
+    /// What `hand` plays; `None` before its first output and after [`forget`](Self::forget).
+    pub fn hand(&self, hand: Hand) -> Option<HandOutput> {
+        self.hands[hand as usize]
+    }
+
+    /// Forget what `hand` plays, not which datagrams were taken: the next newer one is then taken
+    /// whole, and an older one still changes nothing.
+    pub fn forget(&mut self, hand: Hand) {
+        self.hands[hand as usize] = None;
     }
 }
 
@@ -556,10 +760,10 @@ pub const REFRESH_RATES_MAX: usize = 8;
 /// | 2 | 6 × f32: each eye's offset from the head, metres, left eye first |
 /// | 3 | n × u32: refresh rates the panel offers, mHz, at most [`REFRESH_RATES_MAX`] |
 /// | 4 | f32: the panel's peak over SDR white; absent reads 1 |
-/// | 5 | u8: bit 0 gaze, bit 1 left controller, bit 2 right controller |
+/// | 5 | u8: bit 0 gaze |
 ///
 /// The panel's size and current rate are `Hello::mode`, both eyes side by side. An eye's x
-/// offset is half the lens distance at start; a pose's `lens_distance_m` moves it later.
+/// offset is half the lens distance at start; [`Head::lens_distance_m`] moves it later.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VrHeadset {
     /// Left, right, top, bottom, per eye.
@@ -568,8 +772,6 @@ pub struct VrHeadset {
     pub refresh_mhz: Vec<u32>,
     pub peak_over_sdr_white: f32,
     pub gaze: bool,
-    /// Left, right.
-    pub controllers: [bool; 2],
 }
 
 /// Decoding refuses a float that is not finite, so equality is total on what crosses the wire.
@@ -588,15 +790,12 @@ impl VrHeadset {
             .take(REFRESH_RATES_MAX)
             .flat_map(|r| r.to_le_bytes())
             .collect();
-        let devices = u8::from(self.gaze)
-            | u8::from(self.controllers[0]) << 1
-            | u8::from(self.controllers[1]) << 2;
         Fields::new()
             .bytes(1, &proj)
             .bytes(2, &eyes)
             .when(!rates.is_empty(), |f| f.bytes(3, &rates))
             .bytes(4, &self.peak_over_sdr_white.to_le_bytes())
-            .u8(5, devices)
+            .u8(5, u8::from(self.gaze))
     }
 
     /// `None` when the projection or the offsets are missing, a field is torn (rates included:
@@ -632,7 +831,6 @@ impl VrHeadset {
             refresh_mhz: rates,
             peak_over_sdr_white: peak,
             gaze: devices & 1 != 0,
-            controllers: [devices & 2 != 0, devices & 4 != 0],
         })
     }
 }
@@ -685,7 +883,7 @@ impl VrAnswer {
 
 /// The VR answer a session runs on: the host's, when both ends set
 /// [`FEATURE_VR`](super::registry::FEATURE_VR). `None` is a plain session: the host appends no
-/// trailer, and the client splits none and sends no pose.
+/// trailer, and the client splits none and sends no state.
 pub fn in_force(sh: &super::hello::ServerHello) -> Option<VrAnswer> {
     sh.vr
         .filter(|_| sh.features.has(super::registry::FEATURE_VR))
@@ -706,25 +904,24 @@ mod tests {
             orientation: [0.92, 0.0, 0.38, 0.0],
             linear_velocity: [0.1, -0.2, seed],
             angular_velocity: [0.0, 1.5, -0.5],
-            tracking: Tracking::Tracked,
+            tracking: Tracking::RotationOnly,
         }
     }
 
-    fn controller(seed: f32) -> Controller {
+    fn controller(model: u16) -> Controller {
         Controller {
-            pose: BodyPose {
-                tracking: Tracking::RotationOnly,
-                ..body(seed)
-            },
-            buttons: button::TRIGGER | button::A,
-            touches: button::TRIGGER | button::STICK,
+            model,
+            plays: plays::PULSES | plays::TRIGGER_EFFECTS,
+            charge: Some(65),
+            power: Power::Fault,
+            touched: 1 << button::TRIGGER | 1 << button::UPPER,
+            edges: Edges([1, 2, 3, 4, 5, 6, 255, 0]),
+            reported_ns: 0x1112_1314_1516_1718,
             stick: [-0.5, 1.0],
             trigger: 0.75,
-            grip: 1.0,
-            trigger_proximity: 0.9,
-            grip_proximity: 0.25,
-            battery: Some(65),
-            charging: true,
+            grip: 0.125,
+            trigger_near: 0.25,
+            grip_near: 0.0625,
         }
     }
 
@@ -741,230 +938,476 @@ mod tests {
         ])
     }
 
-    fn full() -> Pose {
-        Pose {
-            seq: 0xFFFF_FFFE,
-            sample_ns: 1_700_000_000_123_456_000,
-            photon_latency_us: 18_500,
-            lens_distance_m: 0.0635,
-            head: Some(body(0.5)),
-            left: Some(controller(-0.2)),
-            right: Some(controller(0.2)),
-            eyes: Some(eyes()),
+    fn full() -> State {
+        State {
+            moment: Some(Moment {
+                pose_ns: 0x0102_0304_0506_0708,
+                photon_latency_us: 20_000,
+            }),
+            head: Some(Head {
+                pose: body(0.5),
+                lens_distance_m: 0.0635,
+            }),
+            hands: [Some(body(-0.2)), Some(body(0.2))],
+            gaze: Some(eyes()),
+            controllers: [Some(controller(1)), Some(controller(0x0203))],
         }
     }
 
-    /// Every set of bodies, each absent or present, reads back as sent.
+    /// `full()` with its left controller alone, as a press sends it.
+    fn left_only() -> State {
+        State {
+            controllers: [full().controllers[0], None],
+            ..State::default()
+        }
+    }
+
+    fn output() -> Output {
+        let effect = [0x25, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        Output {
+            hands: [
+                Some(HandOutput::default()),
+                Some(HandOutput {
+                    pulse: 200,
+                    frequency_hz: 160.0,
+                    amplitude: 0.5,
+                    remaining_us: 250_000,
+                    trigger_effect: effect,
+                }),
+            ],
+        }
+    }
+
+    /// The start of field `n` in an encoded datagram: its value's place and length.
+    fn field_at(b: &[u8], n: u64) -> (usize, usize) {
+        let mut at = 5;
+        while at < b.len() {
+            let (tag, a) = get_varint(&b[at..]).unwrap();
+            let (len, c) = get_varint(&b[at + a..]).unwrap();
+            if tag == n {
+                return (at + a + c, len as usize);
+            }
+            at += a + c + len as usize;
+        }
+        panic!("no field {n}");
+    }
+
+    /// Every set of fields, each absent or there, reads back as sent, and cut short it reads as
+    /// nothing or as the fields before the cut.
     #[test]
-    fn every_set_of_bodies_round_trips() {
-        for mask in 0u8..16 {
+    fn every_set_of_fields_round_trips() {
+        for mask in 0u8..128 {
             let on = |bit: u8| mask & (1 << bit) != 0;
             let f = full();
-            let p = Pose {
-                head: f.head.filter(|_| on(0)),
-                left: f.left.filter(|_| on(1)),
-                right: f.right.filter(|_| on(2)),
-                eyes: f.eyes.filter(|_| on(3)),
-                ..f
+            let s = State {
+                moment: f.moment.filter(|_| on(0)),
+                head: f.head.filter(|_| on(1)),
+                hands: [f.hands[0].filter(|_| on(2)), f.hands[1].filter(|_| on(3))],
+                gaze: f.gaze.filter(|_| on(4)),
+                controllers: [
+                    f.controllers[0].filter(|_| on(5)),
+                    f.controllers[1].filter(|_| on(6)),
+                ],
             };
-            let b = p.encode();
-            assert_eq!(b[21], mask);
-            let sizes = [BODY_LEN, CONTROLLER_LEN, CONTROLLER_LEN, EYES_LEN];
-            let len: usize = (0..4).filter(|&i| on(i)).map(|i| sizes[i as usize]).sum();
-            assert_eq!(b.len(), POSE_HEADER_LEN + len, "mask {mask:04b}");
-            assert_eq!(Pose::decode(&b), Some(p), "mask {mask:04b}");
-            for n in 0..b.len() {
-                assert_eq!(Pose::decode(&b[..n]), None, "mask {mask:04b}, {n} bytes");
+            let b = s.encode(9);
+            let sizes = [12, 57, 53, 53, 33, 46, 46];
+            let len: usize = (0..7)
+                .filter(|&i| on(i))
+                .map(|i| 2 + sizes[i as usize])
+                .sum();
+            assert_eq!(b.len(), 5 + len, "fields {mask:07b}");
+            assert_eq!(State::decode(&b), Some((9, s)), "fields {mask:07b}");
+            assert_eq!(s.has_hands(), mask & 0b110_1100 != 0, "fields {mask:07b}");
+            assert!(!s.without_hands().has_hands());
+        }
+    }
+
+    /// The bytes on the wire are pinned: a change here is a wire change. One complete state, one
+    /// with a controller alone, one output.
+    #[test]
+    fn the_layouts_are_pinned() {
+        let s = full().encode(7);
+        assert_eq!(s[..5], [0xD8, 7, 0, 0, 0]);
+        assert_eq!(
+            s[5..19],
+            [1, 12, 8, 7, 6, 5, 4, 3, 2, 1, 0x20, 0x4E, 0, 0],
+            "moment"
+        );
+        // Field number, value length, place of the value.
+        let fields = [
+            (2, 57, 21),
+            (3, 53, 80),
+            (4, 53, 135),
+            (5, 33, 190),
+            (6, 46, 225),
+        ];
+        for (n, len, at) in fields {
+            assert_eq!(s[at - 2..at], [n, len], "field {n}");
+            assert_eq!(field_at(&s, n.into()), (at, len.into()));
+        }
+        assert_eq!(s[21..25], 0.5f32.to_le_bytes(), "the head's x");
+        assert_eq!(s[33..37], 0.92f32.to_le_bytes(), "the head's w");
+        assert_eq!(s[21 + 52], 2, "the head's tracking");
+        assert_eq!(
+            s[21 + 53..21 + 57],
+            0.0635f32.to_le_bytes(),
+            "lens distance"
+        );
+        assert_eq!(s[80..84], (-0.2f32).to_le_bytes(), "the left hand's x");
+        assert_eq!(s[190], 0b1101, "which eye values hold");
+        let (right, _) = field_at(&s, 7);
+        assert_eq!(s[right..right + 2], [3, 2], "the right controller's model");
+        assert_eq!(s.len(), 319);
+
+        let pressed = left_only().encode(0x0A0B_0C0D);
+        let head = [0xD8, 0x0D, 0x0C, 0x0B, 0x0A, 6, 46];
+        #[rustfmt::skip]
+        let body = [
+            1, 0, 0b101, 65, 4, 0b100_0001, 1, 2, 3, 4, 5, 6, 255, 0, // model to edges
+            0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, // reported_ns
+            0, 0, 0, 0xBF, 0, 0, 0x80, 0x3F, // stick
+            0, 0, 0x40, 0x3F, 0, 0, 0, 0x3E, // trigger, grip
+            0, 0, 0x80, 0x3E, 0, 0, 0x80, 0x3D, // trigger_near, grip_near
+        ];
+        assert_eq!(pressed, [&head[..], &body].concat());
+
+        #[rustfmt::skip]
+        let out = [
+            0xD9, 1, 0, 0, 0,
+            1, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            2, 24, 200, 0, 0, 0x20, 0x43, 0, 0, 0, 0x3F, 0x90, 0xD0, 3, 0,
+            0x25, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+        ];
+        assert_eq!(output().encode(1), out);
+        assert_eq!(Output::decode(&out), Some((1, output())));
+    }
+
+    /// The largest state fits the smallest datagram a session can send. RFC 9000 §14 guarantees
+    /// a 1200-byte UDP payload; quinn-proto's `Datagrams::max_size` takes off a short header
+    /// with the longest connection id (1 + 20), a 4-byte packet number, the 16-byte AEAD tag
+    /// and its 9-byte DATAGRAM frame bound.
+    #[test]
+    fn the_largest_state_fits_the_smallest_datagram() {
+        const SMALLEST_DATAGRAM: usize = 1200 - (1 + 20 + 4 + 16) - 9;
+        let wire = super::super::dgram::wrap(&full().encode(0)).unwrap();
+        assert_eq!(wire.len(), 320);
+        assert!(wire.len() <= SMALLEST_DATAGRAM);
+        let both = State {
+            controllers: full().controllers,
+            ..State::default()
+        };
+        let wire = super::super::dgram::wrap(&both.encode(0)).unwrap();
+        assert_eq!(wire.len(), 102);
+    }
+
+    /// A value a later build made longer is read by the part this one knows, and a field number it
+    /// does not know is skipped, in both directions.
+    #[test]
+    fn longer_values_and_unknown_fields_are_read_past() {
+        fn grown(b: &[u8]) -> Vec<u8> {
+            let mut out = Fields::new().bytes(90, &[0xAA; 70]);
+            let mut r = FieldReader::new(&b[5..]);
+            while let Some((n, v)) = r.next_field().unwrap() {
+                out = out.bytes(n, &[v, &[0xFF; 9]].concat());
+            }
+            [&b[..5], &out.bytes(8, &[]).into_body()].concat()
+        }
+        let s = grown(&full().encode(3));
+        assert_eq!(State::decode(&s), Some((3, full())));
+        let o = grown(&output().encode(4));
+        assert_eq!(Output::decode(&o), Some((4, output())));
+    }
+
+    /// A short value, a repeated field, a torn field, a float that is not finite or another tag
+    /// refuses the whole datagram.
+    #[test]
+    fn a_datagram_that_does_not_read_is_refused() {
+        let read = |b: &[u8]| State::decode(b).is_some() || Output::decode(b).is_some();
+        for b in [full().encode(1), output().encode(1)] {
+            assert!(read(&b));
+            let mut r = FieldReader::new(&b[5..]);
+            while let Some((n, v)) = r.next_field().unwrap() {
+                let alone = |v: &[u8]| [&b[..5], &Fields::new().bytes(n, v).into_body()].concat();
+                assert!(read(&alone(v)), "field {n}");
+                assert!(!read(&alone(&v[..v.len() - 1])), "field {n}, short");
+                let twice = [&alone(v)[..], &alone(v)[5..]].concat();
+                assert!(!read(&twice), "field {n}, repeated");
+            }
+            assert!(!read(&b[..b.len() - 1]), "torn");
+            assert!(!read(&b[..4]), "a number cut short");
+            assert!(!read(&[&[0xD6], &b[1..]].concat()), "another tag");
+        }
+        // Where each field's floats start, and how many there are.
+        let floats = [
+            (2, 0, 13),
+            (2, 53, 1),
+            (3, 0, 13),
+            (4, 0, 13),
+            (6, 22, 6),
+            (7, 22, 6),
+        ];
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for (n, start, count) in floats {
+                for i in 0..count {
+                    let mut b = full().encode(1);
+                    let at = field_at(&b, n).0 + start + 4 * i;
+                    b[at..at + 4].copy_from_slice(&bad.to_le_bytes());
+                    assert_eq!(State::decode(&b), None, "field {n}, float {i}, {bad}");
+                }
+            }
+            for at in [1, 5] {
+                let mut b = output().encode(1);
+                let at = field_at(&b, 2).0 + at;
+                b[at..at + 4].copy_from_slice(&bad.to_le_bytes());
+                assert_eq!(Output::decode(&b), None, "output float at {at}, {bad}");
             }
         }
     }
 
-    /// The bytes on the wire are pinned: a change here is a wire change.
+    /// A byte with no meaning here reads as unknown, and an eye value that does not hold is not
+    /// read, even when its bytes are not a number.
     #[test]
-    fn the_pose_layout_is_pinned() {
-        let p = Pose {
-            seq: 7,
-            sample_ns: 0x0102_0304_0506_0708,
-            photon_latency_us: 20_000,
-            lens_distance_m: 0.5,
-            head: Some(BodyPose {
-                position: [1.0, 0.0, 0.0],
-                orientation: [1.0, 0.0, 0.0, 0.0],
-                tracking: Tracking::OutOfRange,
-                ..BodyPose::default()
-            }),
-            ..Pose::default()
-        };
-        let b = p.encode();
-        assert_eq!(
-            b[..22],
-            [0xD6, 7, 0, 0, 0, 8, 7, 6, 5, 4, 3, 2, 1, 0x20, 0x4E, 0, 0, 0, 0, 0, 0x3F, 1]
-        );
-        assert_eq!(b[22..26], 1.0f32.to_le_bytes(), "position x");
-        assert_eq!(b[34..38], 1.0f32.to_le_bytes(), "orientation w");
-        assert_eq!(b[22 + 52], 3, "tracking");
-        assert_eq!(b.len(), 22 + 53);
-        let c = Pose {
-            head: None,
-            left: Some(controller(0.0)),
-            ..p
+    fn unknown_bytes_read_as_unknown() {
+        let mut b = full().encode(1);
+        let (hand, eyes_at, left) = (field_at(&b, 3).0, field_at(&b, 5).0, field_at(&b, 6).0);
+        b[hand + 52] = 9;
+        b[eyes_at + 1 + 12..eyes_at + 1 + 16].copy_from_slice(&f32::NAN.to_le_bytes());
+        (b[left + 3], b[left + 4]) = (140, 9);
+        let (_, s) = State::decode(&b).unwrap();
+        assert_eq!(s.hands[0].unwrap().tracking, Tracking::Lost);
+        assert_eq!(s.gaze, Some(eyes()));
+        let c = s.controllers[0].unwrap();
+        assert_eq!((c.charge, c.power), (Some(100), Power::Unknown));
+        b[left + 3] = 0xFF;
+        let (_, s) = State::decode(&b).unwrap();
+        assert_eq!(s.controllers[0].unwrap().charge, None);
+        for (byte, power) in [
+            (0, Power::Unknown),
+            (1, Power::Battery),
+            (2, Power::Charging),
+            (3, Power::Full),
+            (4, Power::Fault),
+        ] {
+            assert_eq!((Power::from_u8(byte), power as u8), (power, byte));
         }
-        .encode();
-        let at = 22 + BODY_LEN;
-        assert_eq!(
-            c[at..at + 8],
-            [0x21, 0, 0, 0, 0x05, 0, 0, 0],
-            "buttons, touches"
-        );
-        assert_eq!(c[at + 32..at + 34], [65, 1], "battery, charging");
+        for (byte, tracking) in [
+            (0, Tracking::Lost),
+            (1, Tracking::Tracked),
+            (2, Tracking::RotationOnly),
+            (3, Tracking::OutOfRange),
+        ] {
+            let read = (Tracking::from_u8(byte), tracking as u8);
+            assert_eq!(read, (tracking, byte));
+        }
     }
 
-    /// The largest pose fits the smallest datagram a session can send. RFC 9000 §14 guarantees
-    /// a 1200-byte UDP payload; quinn-proto's `Datagrams::max_size` takes off a short header
-    /// with the longest connection id (1 + 20), a 4-byte packet number, the 16-byte AEAD tag
-    /// and its 9-byte DATAGRAM frame bound. The kind varint takes one more.
+    /// The count moves by one for a press and by one for a release. Across the wrap, 255 to 0 is
+    /// one release, and a tap lost with both its datagrams is two.
     #[test]
-    fn the_largest_pose_fits_the_smallest_datagram() {
-        const SMALLEST_DATAGRAM: usize = 1200 - (1 + 20 + 4 + 16) - 9;
-        let wire = super::super::dgram::wrap(&full().encode()).unwrap();
-        assert_eq!(full().encode().len(), POSE_MAX_LEN);
-        assert_eq!(POSE_MAX_LEN, 282);
-        assert!(wire.len() <= SMALLEST_DATAGRAM, "{} bytes", wire.len());
+    fn edges_count_what_changed_since() {
+        let seen = Edges([0, 7, 255, 254, 0, 0, 0, 0]);
+        let now = Edges([1, 7, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(now.since(&seen), [1, 0, 1, 2, 0, 0, 0, 0]);
+        assert_eq!(now.since(&now), [0; 8]);
+        assert!(now.held(button::TRIGGER) && now.held(button::GRIP));
+        assert!(seen.held(button::STICK) && !now.held(button::STICK));
     }
 
-    /// A newer reader's body rides after the known ones; this build skips its bit and bytes.
-    /// A float that is not finite, or a present body cut short, refuses the datagram.
     #[test]
-    fn unknown_bodies_are_skipped_and_bad_floats_refused() {
-        let p = Pose {
-            eyes: None,
+    fn a_number_is_newer_across_the_wrap() {
+        assert!(newer(0, None) && newer(u32::MAX, None));
+        assert!(newer(8, Some(7)) && !newer(7, Some(7)) && !newer(6, Some(7)));
+        assert!(newer(2, Some(u32::MAX)) && !newer(u32::MAX, Some(2)));
+        assert!(newer(5 + u32::MAX / 2, Some(5)) && !newer(6 + u32::MAX / 2, Some(5)));
+    }
+
+    /// The right controller alone, its model `n`.
+    fn right(n: u16) -> State {
+        State {
+            controllers: [None, Some(controller(n))],
+            ..State::default()
+        }
+    }
+
+    /// A complete state with the head at `x` and the given controllers.
+    fn complete(x: f32, controllers: [Option<Controller>; 2]) -> State {
+        let head = Head {
+            pose: body(x),
+            ..Head::default()
+        };
+        State {
+            moment: full().moment,
+            head: Some(head),
+            controllers,
+            ..State::default()
+        }
+    }
+
+    fn head_x(n: &NewestState) -> Option<f32> {
+        n.state().head.map(|h| h.pose.position[0])
+    }
+
+    /// A late complete state without the controller does not undo a press that overtook it, and
+    /// its poses still count.
+    #[test]
+    fn a_late_pose_behind_an_early_press_is_taken() {
+        let mut n = NewestState::default();
+        assert!(n.take(9, &complete(9.0, [None; 2])));
+        assert!(n.take(11, &right(11)));
+        assert!(n.take(10, &complete(10.0, [None; 2])));
+        assert_eq!(n.state().controllers, [None, Some(controller(11))]);
+        assert_eq!(head_x(&n), Some(10.0));
+        assert!(!n.take(10, &complete(1.0, [None; 2])), "a copy");
+        assert!(n.take(12, &complete(12.0, [None; 2])));
+        assert_eq!(n.state().controllers, [None; 2], "12 says it is gone");
+    }
+
+    /// A late press behind a complete state that says the controller is gone stays gone.
+    #[test]
+    fn a_late_press_behind_an_absence_changes_nothing() {
+        let mut n = NewestState::default();
+        assert!(n.take(12, &complete(12.0, [None; 2])));
+        assert!(!n.take(11, &right(11)));
+        assert_eq!(n.state().controllers, [None; 2]);
+        assert_eq!(head_x(&n), Some(12.0));
+    }
+
+    /// A complete state speaks about every field: each one it lacks is gone. One without a moment
+    /// speaks about the controllers it carries and nothing else.
+    #[test]
+    fn what_a_state_speaks_about() {
+        let mut n = NewestState::default();
+        assert!(!n.take(0, &State::default()), "it says nothing");
+        let posed = State {
+            moment: None,
             ..full()
         };
-        let mut b = p.encode();
-        b[21] |= 0x30;
-        b.extend_from_slice(&[0xAA; 40]);
-        assert_eq!(Pose::decode(&b), Some(p));
-
-        let mut nan = p.encode();
-        nan[22..26].copy_from_slice(&f32::NAN.to_le_bytes());
-        assert_eq!(Pose::decode(&nan), None);
-        let mut inf = p.encode();
-        inf[17..21].copy_from_slice(&f32::INFINITY.to_le_bytes());
-        assert_eq!(Pose::decode(&inf), None);
-        let mut tag = p.encode();
-        tag[0] = HAPTIC_PULSE_MAGIC;
-        assert_eq!(Pose::decode(&tag), None);
-        // An unknown tracking byte reads as lost, a battery past 100 as 100.
-        let mut odd = Pose {
-            head: None,
-            right: None,
-            ..p
-        }
-        .encode();
-        odd[22 + 52] = 9;
-        odd[22 + 85] = 140;
-        let read = Pose::decode(&odd).unwrap().left.unwrap();
+        assert!(n.take(1, &posed));
+        let bare = State {
+            controllers: full().controllers,
+            ..State::default()
+        };
+        assert_eq!(*n.state(), bare, "poses without a moment are ignored");
+        assert!(n.take(2, &full()));
+        assert_eq!(*n.state(), full());
+        assert!(n.take(3, &right(3)));
+        let want = [full().controllers[0], Some(controller(3))];
         assert_eq!(
-            (read.pose.tracking, read.battery),
-            (Tracking::Lost, Some(100))
+            n.state().controllers,
+            want,
+            "the left one is not spoken about"
         );
-        // An invalid gaze's bytes are not read, even when they are not a number.
-        let mut e = Pose {
-            eyes: Some(eyes()),
-            ..Pose::default()
+        assert_eq!(n.state().gaze, full().gaze);
+        let empty = State {
+            moment: full().moment,
+            ..State::default()
+        };
+        assert!(n.take(4, &empty));
+        assert_eq!(*n.state(), empty);
+    }
+
+    /// Each order of any three datagrams ends in the same state: what arrives last does not win,
+    /// what was sent last does.
+    #[test]
+    fn the_order_of_arrival_does_not_matter() {
+        let sent = [
+            (u32::MAX, complete(1.0, full().controllers)),
+            (0, right(7)),
+            (1, left_only()),
+            (2, complete(2.0, [None, Some(controller(8))])),
+            (3, right(9)),
+        ];
+        for [a, b, c] in [[0, 1, 2], [1, 2, 3], [2, 3, 4], [0, 3, 4], [1, 3, 4]] {
+            let end = |order: [usize; 3]| {
+                let mut n = NewestState::default();
+                for i in order {
+                    n.take(sent[i].0, &sent[i].1);
+                }
+                *n.state()
+            };
+            for order in [[a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]] {
+                assert_eq!(end(order), end([a, b, c]), "{order:?}");
+            }
         }
-        .encode();
-        let right_gaze = 22 + 1 + 12;
-        e[right_gaze..right_gaze + 4].copy_from_slice(&f32::NAN.to_le_bytes());
-        assert_eq!(Pose::decode(&e).unwrap().eyes, Some(eyes()));
     }
 
-    #[test]
-    fn the_newest_pose_wins() {
-        let mut g = PoseGate::default();
-        assert!(g.take(u32::MAX - 1));
-        assert!(!g.take(u32::MAX - 1), "a repeat");
-        assert!(g.take(2), "across the wrap");
-        assert!(!g.take(u32::MAX), "older, across the wrap");
-        assert!(!g.take(1));
-        assert!(g.take(10));
-    }
-
-    #[test]
-    fn a_haptic_pulse_round_trips_and_its_bytes_are_pinned() {
-        let p = HapticPulse {
-            hand: Hand::Right,
+    /// One hand's output with pulse `n` and trigger mode `mode`; both hands alike.
+    fn playing(n: u8, mode: u8) -> Output {
+        let mut trigger_effect = [0; 11];
+        trigger_effect[0] = mode;
+        let hand = HandOutput {
+            pulse: n,
             frequency_hz: 160.0,
-            amplitude: 0.5,
-            duration_s: 0.25,
+            amplitude: 1.0,
+            remaining_us: 5_000,
+            trigger_effect,
         };
-        let b = p.encode();
-        assert_eq!(b[..2], [0xD7, 1]);
-        assert_eq!(b[2..6], 160.0f32.to_le_bytes());
-        assert_eq!(b[6..10], 0.5f32.to_le_bytes());
-        assert_eq!(b[10..14], 0.25f32.to_le_bytes());
-        assert_eq!(HapticPulse::decode(&b), Some(p));
-        let mut longer = b.to_vec();
-        longer.push(9);
-        assert_eq!(
-            HapticPulse::decode(&longer),
-            Some(p),
-            "a longer one keeps its prefix"
-        );
-        for n in 0..b.len() {
-            assert_eq!(HapticPulse::decode(&b[..n]), None);
+        Output {
+            hands: [Some(hand); 2],
         }
-        let mut hand = b;
-        hand[1] = 2;
-        assert_eq!(HapticPulse::decode(&hand), None);
-        let shrill = HapticPulse {
-            frequency_hz: f32::MAX,
-            ..p
-        };
-        let read = HapticPulse::decode(&shrill.encode()).unwrap();
-        assert_eq!(read.frequency_hz, PULSE_MAX_HZ);
-        let loud = HapticPulse {
-            frequency_hz: -3.0,
-            amplitude: 4.0,
-            duration_s: 60.0,
-            ..p
-        };
-        let read = HapticPulse::decode(&loud.encode()).unwrap();
-        assert_eq!(
-            (read.frequency_hz, read.amplitude, read.duration_s),
-            (0.0, 1.0, PULSE_MAX_S)
-        );
-        let nan = HapticPulse {
-            amplitude: f32::NAN,
-            ..p
-        };
-        assert_eq!(HapticPulse::decode(&nan.encode()), None);
     }
 
-    /// A pose rides under its own kind and reaches no client; a pulse rides with rumble.
+    /// A copy never plays twice, an older output behind a newer one changes nothing, and another
+    /// pulse number or another effect does. Each hand has its own order.
     #[test]
-    fn poses_and_pulses_ride_their_kinds() {
-        use super::super::dgram::{client_payload, decode, wrap, Dgram};
-        let pose = full().encode();
-        let w = wrap(&pose).unwrap();
-        assert_eq!(get_varint(&w).unwrap().0, DGRAM_POSE);
-        assert_eq!(decode(&w), Some(Dgram::Pose(&pose)));
-        assert_eq!(client_payload(&w), None);
-        let pulse = HapticPulse {
-            hand: Hand::Left,
-            frequency_hz: 1.0,
-            amplitude: 1.0,
-            duration_s: 0.0,
-        }
-        .encode();
-        let w = wrap(&pulse).unwrap();
-        assert_eq!(get_varint(&w).unwrap().0, DGRAM_RUMBLE);
-        assert_eq!(client_payload(&w), Some(&pulse[..]));
-        // A pose under another kind is dropped.
+    fn the_newest_output_wins_for_each_hand() {
+        let mut n = NewestOutput::default();
+        assert_eq!(n.hand(Hand::Left), None);
+        assert_eq!(n.take(5, &playing(1, 0)), [true; 2], "the first");
         assert_eq!(
-            decode(&super::super::dgram::encode(DGRAM_INPUT_STATE, &pose)),
-            None
+            n.take(5, &playing(2, 0)),
+            [false; 2],
+            "a copy of the datagram"
         );
+        assert_eq!(n.take(6, &playing(1, 0)), [false; 2], "a copy of the pulse");
+        assert_eq!(n.take(4, &playing(0, 0x21)), [false; 2], "an older one");
+        assert_eq!(n.hand(Hand::Right), playing(1, 0).hands[1]);
+        assert_eq!(n.take(7, &playing(2, 0)), [true; 2], "another pulse");
+        assert_eq!(n.take(8, &playing(2, 0x21)), [true; 2], "another effect");
+        let left = Output {
+            hands: [playing(3, 0x21).hands[0], None],
+        };
+        assert_eq!(n.take(10, &left), [true, false]);
+        assert_eq!(n.hand(Hand::Right), playing(2, 0x21).hands[1]);
+        assert_eq!(
+            n.take(9, &playing(4, 0x21)),
+            [false, true],
+            "late for the left"
+        );
+    }
+
+    /// A hand that forgot what it played takes the next newer datagram whole, the same pulse
+    /// included, and still refuses an older one.
+    #[test]
+    fn a_forgotten_output_resumes_with_the_next_newer_one() {
+        let mut n = NewestOutput::default();
+        n.take(5, &playing(1, 0x21));
+        n.forget(Hand::Left);
+        assert_eq!(n.hand(Hand::Left), None);
+        assert_eq!(n.take(5, &playing(1, 0x21)), [false; 2]);
+        assert_eq!(n.take(6, &playing(1, 0x21)), [true, false]);
+    }
+
+    /// State rides under its own kind and reaches no client; output rides with rumble. The tags of
+    /// the first VR builds ride under none.
+    #[test]
+    fn state_and_output_ride_their_kinds() {
+        use super::super::dgram::{client_payload, decode, encode, wrap, Dgram};
+        let state = full().encode(1);
+        let w = wrap(&state).unwrap();
+        assert_eq!(get_varint(&w).unwrap().0, DGRAM_POSE);
+        assert_eq!(decode(&w), Some(Dgram::Pose(&state)));
+        assert_eq!(client_payload(&w), None);
+        let out = output().encode(1);
+        let w = wrap(&out).unwrap();
+        assert_eq!(get_varint(&w).unwrap().0, DGRAM_RUMBLE);
+        assert_eq!(client_payload(&w), Some(&out[..]));
+        assert_eq!(decode(&encode(DGRAM_INPUT_STATE, &state)), None);
+        for tag in [0xD6, 0xD7, 0xDA] {
+            assert_eq!(wrap(&[tag, 0, 0, 0, 0]), None);
+            assert_eq!(decode(&encode(DGRAM_POSE, &[tag, 0])), None);
+            assert_eq!(decode(&encode(DGRAM_RUMBLE, &[tag, 0])), None);
+        }
     }
 
     fn trailer() -> FrameTrailer {
@@ -1049,7 +1492,6 @@ mod tests {
             refresh_mhz: vec![90_000, 120_000],
             peak_over_sdr_white: 4.0,
             gaze: true,
-            controllers: [true, true],
         }
     }
 
@@ -1184,7 +1626,7 @@ mod tests {
         let v = read(bare.bytes(3, &rates).into_body()).unwrap();
         assert_eq!(v.peak_over_sdr_white, 1.0);
         assert_eq!(v.refresh_mhz, (1..=8).map(|r| r * 1000).collect::<Vec<_>>());
-        assert_eq!((v.gaze, v.controllers), (false, [false, false]));
+        assert!(!v.gaze);
 
         let answer = |v: &[u8]| {
             let body = Fields::new().bytes(1, &[0; 16]).bytes(33, v).into_body();
@@ -1212,7 +1654,7 @@ mod tests {
     }
 
     /// VR runs only when both ends set the bit. A host that does not offer it answers with
-    /// the intersection, which lacks it: no trailer, no pose.
+    /// the intersection, which lacks it: no trailer, no state.
     #[test]
     fn vr_is_in_force_only_when_both_ends_set_it() {
         let answer = Some(VrAnswer {
@@ -1247,11 +1689,14 @@ mod tests {
         /// Hostile bytes never panic a VR decoder, and what decodes encodes back the same.
         #[test]
         fn vr_decoders_survive_any_bytes(b in proptest::collection::vec(any::<u8>(), 0..400)) {
-            if let Some(p) = Pose::decode(&b) {
-                prop_assert_eq!(Pose::decode(&p.encode()), Some(p));
-            }
-            if let Some(p) = HapticPulse::decode(&b) {
-                prop_assert_eq!(HapticPulse::decode(&p.encode()), Some(p));
+            for tag in [STATE_MAGIC, OUTPUT_MAGIC] {
+                let d = [&[tag][..], &b].concat();
+                if let Some((seq, s)) = State::decode(&d) {
+                    prop_assert_eq!(State::decode(&s.encode(seq)), Some((seq, s)));
+                }
+                if let Some((seq, o)) = Output::decode(&d) {
+                    prop_assert_eq!(Output::decode(&o.encode(seq)), Some((seq, o)));
+                }
             }
             let (body, t) = split_trailer(&b);
             prop_assert_eq!(body.len(), b.len().saturating_sub(if b.len() >= TRAILER_LEN { TRAILER_LEN } else { 0 }));

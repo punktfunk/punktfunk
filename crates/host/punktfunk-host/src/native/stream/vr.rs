@@ -7,7 +7,7 @@
 //! refused. Each AU of that stream ends in a frame trailer with the render pose of its frame,
 //! looked up by the frame's stamp before any restamp, or a trailer with no pose. The client's
 //! poses go straight into the pose plane on the thread that reads datagrams, and the driver's
-//! haptics go back as haptic pulses beside rumble.
+//! haptics go back as VR output beside rumble.
 //!
 //! A VR ask with SteamVR down starts it through Steam, and a display is kept for it on a
 //! desktop with no screen of its own. A SteamVR the host started stops once no VR session needs
@@ -157,8 +157,8 @@ mod imp {
     use pf_vr::{PoolKind, SessionSpec, VrCapturer, VrControl, VrFrameMeta, VrServer};
     use punktfunk_core::quic::v2::clock::SessionClock;
     use punktfunk_core::quic::v2::vr::{
-        append_trailer, DynamicRange, FrameTrailer, Hand, HapticPulse, Pose, PoseGate, VrAnswer,
-        VrHeadset, TRAILER_LEN,
+        append_trailer, DynamicRange, FrameTrailer, Hand, HandOutput, NewestState, Output, State,
+        VrAnswer, VrHeadset, TRAILER_LEN,
     };
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -475,6 +475,8 @@ mod imp {
                 unmatched: false,
                 streamed: false,
                 relaunched: false,
+                output: Output::default(),
+                output_seq: 0,
             };
             Ok(Some((answer, session)))
         }
@@ -1058,6 +1060,9 @@ mod imp {
         streamed: bool,
         /// The session started SteamVR again after its first frame: it does once.
         relaunched: bool,
+        /// What both hands play, and the number of the next datagram that says so.
+        output: Output,
+        output_seq: u32,
     }
 
     impl Drop for VrSession {
@@ -1087,7 +1092,7 @@ mod imp {
                 host: self.host.clone(),
                 stop: self.stop.clone(),
                 clock: self.clock.clone(),
-                gate: PoseGate::default(),
+                newest: NewestState::default(),
             }
         }
 
@@ -1211,8 +1216,8 @@ mod imp {
                 .and_then(|m| trailer(&m, &self.clock));
         }
 
-        /// The held frame, stamped `pts_ns`, was submitted. The driver's haptic pulses leave
-        /// beside it, while this session holds the slot ([`VrHost::while_held`]).
+        /// The held frame, stamped `pts_ns`, was submitted. What the driver's haptics changed
+        /// leaves beside it, while this session holds the slot ([`VrHost::while_held`]).
         pub(in crate::native::stream) fn submitted(&mut self, pts_ns: u64, conn: &SessionLink) {
             if self.sent.len() == SENT_KEPT {
                 self.sent.pop_front();
@@ -1220,8 +1225,11 @@ mod imp {
             self.sent.push_back((pts_ns, self.held));
             let host = &self.host;
             let haptics = host.while_held(&self.stop, || host.server.drain_haptics());
-            for pulse in haptics.unwrap_or_default().iter().filter_map(pulse) {
-                let _ = conn.send_datagram(pulse.encode().to_vec());
+            for h in &haptics.unwrap_or_default() {
+                if play(&mut self.output, h) {
+                    let _ = conn.send_datagram(self.output.encode(self.output_seq));
+                    self.output_seq = self.output_seq.wrapping_add(1);
+                }
             }
         }
 
@@ -1271,19 +1279,23 @@ mod imp {
         })
     }
 
-    /// A driver haptic as the client's pulse; `None` for a device that is no hand.
-    fn pulse(h: &Haptic) -> Option<HapticPulse> {
+    /// Make driver haptic `h` the newest pulse of its hand in `output`. `false`, and nothing
+    /// changes, for a device that is no hand.
+    fn play(output: &mut Output, h: &Haptic) -> bool {
         let hand = match h.device {
             device::LEFT => Hand::Left,
             device::RIGHT => Hand::Right,
-            _ => return None,
+            _ => return false,
         };
-        Some(HapticPulse {
-            hand,
+        let last = output.hands[hand as usize].unwrap_or_default();
+        output.hands[hand as usize] = Some(HandOutput {
+            pulse: last.pulse.wrapping_add(1),
             frequency_hz: h.frequency_hz,
             amplitude: h.amplitude,
-            duration_s: h.duration_s,
-        })
+            remaining_us: (h.duration_s * 1e6) as u32,
+            ..last
+        });
+        true
     }
 
     /// `t` moved by how far `to` is from `from`, saturating at the ends of `u64`.
@@ -1313,33 +1325,33 @@ mod imp {
     /// How far a pose's stamp may lead the host's now: a client's prediction, with room.
     const LEAD_MAX_NS: u64 = 100_000_000;
 
-    /// The client's poses into the pose plane, newest first: one per connection, on the thread
-    /// that reads its datagrams.
+    /// The client's VR state into the pose plane: one per connection, on the thread that reads
+    /// its datagrams.
     pub(in crate::native) struct VrPoses {
         host: Arc<VrHost>,
         /// The stop flag of the session these poses are for.
         stop: Arc<AtomicBool>,
         clock: Arc<SessionClock>,
-        gate: PoseGate,
+        newest: NewestState,
     }
 
     impl VrPoses {
-        /// Write `p` to the plane unless a newer pose was written, while the session holds the
-        /// slot ([`VrHost::while_held`]). The head and the eyes always go in; the controllers
-        /// only with `hands`, the session's gamepad grant.
-        pub(in crate::native) fn take(&mut self, p: &Pose, hands: bool) {
-            if self.gate.take(p.seq) {
-                let sample = sample(p, &self.clock, hands);
+        /// Take state `seq`, and write the newest of each field to the plane when it counts, while
+        /// the session holds the slot ([`VrHost::while_held`]). The caller took the hands out of
+        /// a session without the gamepad grant.
+        pub(in crate::native) fn take(&mut self, seq: u32, s: State) {
+            if self.newest.take(seq, &s) {
+                let sample = sample(self.newest.state(), &self.clock);
                 let host = &self.host;
                 host.while_held(&self.stop, || host.server.write_pose(&sample));
             }
         }
     }
 
-    /// A pose datagram as the plane holds it, its controllers only with `hands`. The fields
-    /// match one for one; the sample time moves from the session clock to the host's
-    /// monotonic clock.
-    fn sample(p: &Pose, clock: &SessionClock, hands: bool) -> plane::PoseSample {
+    /// The newest state as the plane holds it, its pose time moved from the session clock to the
+    /// host's monotonic clock. A controller with no hand pose is there with its tracking lost, and
+    /// before the first complete state the time is now.
+    fn sample(s: &State, clock: &SessionClock) -> plane::PoseSample {
         use punktfunk_core::quic::v2::vr as wire;
         let body = |b: &wire::BodyPose| plane::BodyPose {
             position: b.position,
@@ -1348,17 +1360,20 @@ mod imp {
             angular_velocity: b.angular_velocity,
             tracking: b.tracking as u32,
         };
-        let hand = |c: &wire::Controller| plane::Controller {
-            pose: body(&c.pose),
-            buttons: c.buttons,
-            touches: c.touches,
-            stick: c.stick,
-            trigger: c.trigger,
-            grip: c.grip,
-            trigger_proximity: c.trigger_proximity,
-            grip_proximity: c.grip_proximity,
-            battery: c.battery.map_or(plane::BATTERY_UNKNOWN, u32::from),
-            charging: u32::from(c.charging),
+        let hand = |h: Hand| {
+            let (pose, c) = (s.hands[h as usize], s.controllers[h as usize]?);
+            Some(plane::Controller {
+                pose: pose.as_ref().map(body).unwrap_or_default(),
+                buttons: (0..8).fold(0, |b, n| b | u32::from(c.edges.held(n)) << n),
+                touches: u32::from(c.touched),
+                stick: c.stick,
+                trigger: c.trigger,
+                grip: c.grip,
+                trigger_proximity: c.trigger_near,
+                grip_proximity: c.grip_near,
+                battery: c.charge.map_or(plane::BATTERY_UNKNOWN, u32::from),
+                charging: u32::from(c.power == wire::Power::Charging),
+            })
         };
         let eyes = |e: &wire::Eyes| {
             let mut out = plane::Eyes::default();
@@ -1373,23 +1388,22 @@ mod imp {
             out
         };
         let bit = |on: bool, b: u32| if on { b } else { 0 };
-        let (left, right) = (
-            p.left.as_ref().filter(|_| hands),
-            p.right.as_ref().filter(|_| hands),
-        );
+        let (left, right) = (hand(Hand::Left), hand(Hand::Right));
         plane::PoseSample {
-            sample_ns: wire_to_mono(clock, p.sample_ns),
-            photon_latency_us: p.photon_latency_us,
-            lens_distance_m: p.lens_distance_m,
-            present: bit(p.head.is_some(), plane::present::HEAD)
+            sample_ns: s.moment.map_or_else(pf_vr::proto::monotonic_ns, |m| {
+                wire_to_mono(clock, m.pose_ns)
+            }),
+            photon_latency_us: s.moment.map_or(0, |m| m.photon_latency_us),
+            lens_distance_m: s.head.map_or(0.0, |h| h.lens_distance_m),
+            present: bit(s.head.is_some(), plane::present::HEAD)
                 | bit(left.is_some(), plane::present::LEFT)
                 | bit(right.is_some(), plane::present::RIGHT)
-                | bit(p.eyes.is_some(), plane::present::EYES),
+                | bit(s.gaze.is_some(), plane::present::EYES),
             reserved: 0,
-            head: p.head.as_ref().map(body).unwrap_or_default(),
-            left: left.map(hand).unwrap_or_default(),
-            right: right.map(hand).unwrap_or_default(),
-            eyes: p.eyes.as_ref().map(eyes).unwrap_or_default(),
+            head: s.head.map(|h| body(&h.pose)).unwrap_or_default(),
+            left: left.unwrap_or_default(),
+            right: right.unwrap_or_default(),
+            eyes: s.gaze.as_ref().map(eyes).unwrap_or_default(),
         }
     }
 
@@ -1425,7 +1439,9 @@ mod imp {
     pub(super) mod tests {
         use super::*;
         use crate::encode::{EncodedFrame, Encoder, OpenParams, Resolved};
-        use punktfunk_core::quic::v2::vr::{BodyPose, Controller, Eye, Eyes, Tracking};
+        use punktfunk_core::quic::v2::vr::{
+            BodyPose, Controller, Edges, Eye, Eyes, Head, Moment, Power, Tracking,
+        };
 
         /// Bytes before the trailer in each of [`FrameNumbers`]' AUs.
         pub(in crate::native) const AU_LEN: usize = 32;
@@ -1539,36 +1555,51 @@ mod imp {
             }
         }
 
-        fn hand(seed: f32, battery: Option<u8>) -> Controller {
+        /// A controller with buttons `seed` and `seed + 2` down.
+        fn hand(seed: f32, charge: Option<u8>) -> Controller {
+            let mut edges = Edges([2; 8]);
+            edges.0[seed as usize] = 3;
+            edges.0[seed as usize + 2] = 255;
             Controller {
-                pose: body(seed),
-                buttons: 0b101 << (seed as u32),
-                touches: 0b11 << (seed as u32),
+                touched: 0b11 << (seed as u32),
+                edges,
                 stick: [seed + 0.01, seed + 0.02],
                 trigger: seed + 0.03,
                 grip: seed + 0.04,
-                trigger_proximity: seed + 0.05,
-                grip_proximity: seed + 0.06,
-                battery,
-                charging: battery.is_some(),
+                trigger_near: seed + 0.05,
+                grip_near: seed + 0.06,
+                charge,
+                power: charge.map_or(Power::Full, |_| Power::Charging),
+                ..Default::default()
             }
         }
 
-        /// Every field of a pose datagram lands in its own place in the plane's sample, and the
-        /// sample time moves onto the host's monotonic clock.
+        /// A complete state with the head at `x` and nothing else.
+        fn head_at(x: f32) -> State {
+            State {
+                moment: Some(Moment::default()),
+                head: Some(Head {
+                    pose: body(x),
+                    lens_distance_m: 0.063,
+                }),
+                ..Default::default()
+            }
+        }
+
+        /// Every field of a complete state lands in its own place in the plane's sample, and the
+        /// pose time moves onto the host's monotonic clock.
         #[test]
         fn a_pose_lands_in_the_plane_field_for_field() {
             let clock = SessionClock::new();
             let at = clock.to_wire(punktfunk_core::quic::wall_clock_ns()) - 5_000_000;
-            let pose = Pose {
-                seq: 9,
-                sample_ns: at,
-                photon_latency_us: 17_000,
-                lens_distance_m: 0.063,
-                head: Some(body(1.0)),
-                left: Some(hand(2.0, Some(40))),
-                right: Some(hand(3.0, None)),
-                eyes: Some(Eyes([
+            let state = State {
+                moment: Some(Moment {
+                    pose_ns: at,
+                    photon_latency_us: 17_000,
+                }),
+                hands: [Some(body(2.0)), Some(body(3.0))],
+                controllers: [Some(hand(2.0, Some(40))), Some(hand(3.0, None))],
+                gaze: Some(Eyes([
                     Eye {
                         gaze: Some([0.1, 0.2, -0.9]),
                         openness: None,
@@ -1578,8 +1609,9 @@ mod imp {
                         openness: Some(0.7),
                     },
                 ])),
+                ..head_at(1.0)
             };
-            let s = sample(&pose, &clock, true);
+            let s = sample(&state, &clock);
             let ago = pf_vr::proto::monotonic_ns() - s.sample_ns;
             assert!((4_000_000..50_000_000).contains(&ago), "{ago} ns ago");
             assert_eq!((s.photon_latency_us, s.lens_distance_m), (17_000, 0.063));
@@ -1608,7 +1640,7 @@ mod imp {
             assert_eq!(s.eyes.eyes[1].openness, 0.7);
             let valid = plane::eye_valid::LEFT_GAZE | plane::eye_valid::RIGHT_OPENNESS;
             assert_eq!(s.eyes.valid, valid);
-            let bare = sample(&Pose::default(), &clock, true);
+            let bare = sample(&State::default(), &clock);
             assert_eq!(
                 (bare.present, bare.head, bare.eyes.valid),
                 (0, Default::default(), 0)
@@ -1750,25 +1782,16 @@ mod imp {
             let link = DriverLink::connect(&path, &[FormatModifier::new(pf_vr::proto::XB24, 0)])
                 .expect("a driver connects");
             let mut poses = poses(server);
-            let at = |seq: u32, x: f32| Pose {
-                seq,
-                head: Some(BodyPose {
-                    position: [x, 0.0, 0.0],
-                    orientation: [1.0, 0.0, 0.0, 0.0],
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
-            poses.take(&at(5, 5.0), true);
-            poses.take(&at(4, 4.0), true);
+            poses.take(5, head_at(5.0));
+            poses.take(4, head_at(4.0));
             let plane = link.pose_reader().read().expect("the plane holds a pose");
             assert_eq!(plane.head.position[0], 5.0);
         }
 
-        /// Without the gamepad grant the head still moves, and the controllers stay out of the
-        /// plane.
+        /// A controller alone changes the plane's controller and keeps its head; a complete state
+        /// with no hands, as a session without the gamepad grant has it, takes both out.
         #[test]
-        fn a_pose_without_the_grant_moves_the_head_alone() {
+        fn a_press_changes_the_controller_alone() {
             use pf_vr::proto::driver::DriverLink;
             use pf_vr::proto::msg::FormatModifier;
             let dir = tempfile::tempdir().expect("a runtime dir");
@@ -1777,23 +1800,33 @@ mod imp {
             let link = DriverLink::connect(&path, &[FormatModifier::new(pf_vr::proto::XB24, 0)])
                 .expect("a driver connects");
             let mut poses = poses(server);
-            let pose = Pose {
-                seq: 1,
-                head: Some(body(1.0)),
-                left: Some(hand(2.0, None)),
-                right: Some(hand(3.0, None)),
-                ..Default::default()
+            let state = State {
+                hands: [Some(body(2.0)), Some(body(3.0))],
+                controllers: [Some(hand(2.0, None)), Some(hand(3.0, None))],
+                ..head_at(1.0)
             };
-            poses.take(&pose, false);
-            let plane = link.pose_reader().read().expect("the plane holds a pose");
-            assert_eq!(plane.head.position, [1.0, 1.1, 1.2]);
-            assert_eq!(plane.present, plane::present::HEAD);
-            assert_eq!((plane.left, plane.right), Default::default());
-            poses.take(&Pose { seq: 2, ..pose }, true);
+            poses.take(1, state);
             let plane = link.pose_reader().read().expect("the plane holds a pose");
             assert_eq!(plane.left.pose.position, [2.0, 2.1, 2.2]);
             let both = plane::present::LEFT | plane::present::RIGHT;
             assert_eq!(plane.present, plane::present::HEAD | both);
+            let pressed = State {
+                controllers: [Some(hand(1.0, None)), None],
+                ..Default::default()
+            };
+            poses.take(2, pressed);
+            let plane = link.pose_reader().read().expect("the plane holds a pose");
+            assert_eq!(
+                (plane.left.buttons, plane.right.buttons),
+                (0b1010, 0b101000)
+            );
+            assert_eq!(plane.left.pose.position, [2.0, 2.1, 2.2]);
+            assert_eq!(plane.present, plane::present::HEAD | both);
+            poses.take(3, state.without_hands());
+            let plane = link.pose_reader().read().expect("the plane holds a pose");
+            assert_eq!(plane.head.position, [1.0, 1.1, 1.2]);
+            assert_eq!(plane.present, plane::present::HEAD);
+            assert_eq!((plane.left, plane.right), Default::default());
         }
 
         fn host(server: VrServer) -> Arc<VrHost> {
@@ -1820,7 +1853,7 @@ mod imp {
                 host,
                 stop,
                 clock: Arc::new(SessionClock::new()),
-                gate: PoseGate::default(),
+                newest: NewestState::default(),
             }
         }
 
@@ -1857,6 +1890,8 @@ mod imp {
                 unmatched: false,
                 streamed: false,
                 relaunched: false,
+                output: Output::default(),
+                output_seq: 0,
             }
         }
 
@@ -1909,7 +1944,6 @@ mod imp {
                 refresh_mhz: vec![90_000],
                 peak_over_sdr_white: 1.0,
                 gaze: false,
-                controllers: [true, true],
             };
             let mode = punktfunk_core::Mode {
                 width: 128,
@@ -2184,7 +2218,6 @@ mod imp {
                 refresh_mhz: vec![90_000],
                 peak_over_sdr_white: 1.0,
                 gaze: false,
-                controllers: [true, true],
             };
             let open = |stop: &Arc<AtomicBool>| {
                 let holder = VrHolder {
@@ -2203,22 +2236,8 @@ mod imp {
             let mut old_poses = old.poses();
             host.steal(&old_stop);
             let new = open(&new_stop);
-            new.poses().take(
-                &Pose {
-                    seq: 1,
-                    head: Some(body(1.0)),
-                    ..Default::default()
-                },
-                true,
-            );
-            old_poses.take(
-                &Pose {
-                    seq: 2,
-                    head: Some(body(2.0)),
-                    ..Default::default()
-                },
-                true,
-            );
+            new.poses().take(1, head_at(1.0));
+            old_poses.take(2, head_at(2.0));
             drop(old);
             let held = host.held().is_some_and(|s| Arc::ptr_eq(&s, &new_stop));
             assert!(held, "the next session holds the slot");
@@ -2325,8 +2344,8 @@ mod none {
     impl VrPoses {
         pub(in crate::native) fn take(
             &mut self,
-            _p: &punktfunk_core::quic::v2::vr::Pose,
-            _hands: bool,
+            _seq: u32,
+            _s: punktfunk_core::quic::v2::vr::State,
         ) {
             match *self {}
         }

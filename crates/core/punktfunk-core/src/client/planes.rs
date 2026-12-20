@@ -20,7 +20,7 @@ pub(crate) struct DatagramTx {
     pub(crate) hdr_meta: SyncSender<HdrMeta>,
     pub(crate) host_timing: SyncSender<HostTiming>,
     pub(crate) cursor_state: SyncSender<CursorState>,
-    pub(crate) haptic: SyncSender<crate::quic::v2::vr::HapticPulse>,
+    pub(crate) haptic: SyncSender<(crate::quic::v2::vr::Hand, crate::quic::v2::vr::HandOutput)>,
 }
 
 /// The worker's halves. Dropping one closes its plane, which the embedder reads as the end.
@@ -54,8 +54,9 @@ pub(crate) struct PlaneRx {
     pub(crate) host_timing: Mutex<Receiver<HostTiming>>,
     /// Per-frame cursor state (`0xD0`). Same negotiation gate as shapes.
     pub(crate) cursor_state: Mutex<Receiver<CursorState>>,
-    /// VR controller pulses (`0xD7`). Empty unless VR is in force.
-    pub(crate) haptic: Mutex<Receiver<crate::quic::v2::vr::HapticPulse>>,
+    /// VR controller output (`0xD9`), each change of one hand. Empty unless VR is in force.
+    pub(crate) haptic:
+        Mutex<Receiver<(crate::quic::v2::vr::Hand, crate::quic::v2::vr::HandOutput)>>,
     pub(crate) clip: Mutex<Receiver<ClipEventCore>>,
     /// Control-stream shapes. Empty unless [`crate::quic::CLIENT_CAP_CURSOR`] met
     /// [`crate::quic::HOST_CAP_CURSOR`].

@@ -234,21 +234,26 @@ impl From<&PunktfunkVrBody> for vr::BodyPose {
     }
 }
 
+/// `c` read at `at`. Its struct holds no edge counts, so each button reads one edge while it is
+/// down and none while it is up: the host sees what is held and no tap between two sends.
 #[cfg(feature = "quic")]
-impl From<&PunktfunkVrController> for vr::Controller {
-    fn from(c: &PunktfunkVrController) -> Self {
-        vr::Controller {
-            pose: (&c.pose).into(),
-            buttons: c.buttons,
-            touches: c.touches,
-            stick: c.stick,
-            trigger: c.trigger,
-            grip: c.grip,
-            trigger_proximity: c.trigger_proximity,
-            grip_proximity: c.grip_proximity,
-            battery: (c.battery != PUNKTFUNK_VR_BATTERY_UNKNOWN).then_some(c.battery.min(100)),
-            charging: c.charging != 0,
-        }
+fn wire_controller(c: &PunktfunkVrController, at: u64) -> vr::Controller {
+    vr::Controller {
+        plays: vr::plays::PULSES,
+        charge: (c.battery != PUNKTFUNK_VR_BATTERY_UNKNOWN).then_some(c.battery),
+        power: match c.charging {
+            0 => vr::Power::Unknown,
+            _ => vr::Power::Charging,
+        },
+        touched: c.touches as u8,
+        edges: vr::Edges(std::array::from_fn(|n| (c.buttons >> n) as u8 & 1)),
+        reported_ns: at,
+        stick: c.stick,
+        trigger: c.trigger,
+        grip: c.grip,
+        trigger_near: c.trigger_proximity,
+        grip_near: c.grip_proximity,
+        ..Default::default()
     }
 }
 
@@ -263,19 +268,26 @@ impl From<&PunktfunkVrEyes> for vr::Eyes {
     }
 }
 
-/// The wire pose `p` asks for, numbered 0: the session numbers it as it leaves.
+/// The complete VR state `p` asks for.
 #[cfg(feature = "quic")]
-fn wire_pose(p: &PunktfunkVrPose) -> vr::Pose {
+fn wire_state(p: &PunktfunkVrPose) -> vr::State {
     let has = |bit: u8| p.present & bit != 0;
-    vr::Pose {
-        seq: 0,
-        sample_ns: p.sample_ns,
-        photon_latency_us: p.photon_latency_us,
-        lens_distance_m: p.lens_distance_m,
-        head: has(PUNKTFUNK_VR_POSE_HEAD).then(|| (&p.head).into()),
-        left: has(PUNKTFUNK_VR_POSE_LEFT).then(|| (&p.left).into()),
-        right: has(PUNKTFUNK_VR_POSE_RIGHT).then(|| (&p.right).into()),
-        eyes: has(PUNKTFUNK_VR_POSE_EYES).then(|| (&p.eyes).into()),
+    let hands = [
+        has(PUNKTFUNK_VR_POSE_LEFT).then_some(&p.left),
+        has(PUNKTFUNK_VR_POSE_RIGHT).then_some(&p.right),
+    ];
+    vr::State {
+        moment: Some(vr::Moment {
+            pose_ns: p.sample_ns,
+            photon_latency_us: p.photon_latency_us,
+        }),
+        head: has(PUNKTFUNK_VR_POSE_HEAD).then(|| vr::Head {
+            pose: (&p.head).into(),
+            lens_distance_m: p.lens_distance_m,
+        }),
+        hands: hands.map(|c| c.map(|c| (&c.pose).into())),
+        gaze: has(PUNKTFUNK_VR_POSE_EYES).then(|| (&p.eyes).into()),
+        controllers: hands.map(|c| c.map(|c| wire_controller(c, p.sample_ns))),
     }
 }
 
@@ -340,15 +352,15 @@ fn c_render_pose(t: &vr::FrameTrailer) -> PunktfunkVrRenderPose {
     }
 }
 
-/// The C form of a haptic pulse.
+/// The C form of the pulse `hand` plays.
 #[cfg(feature = "quic")]
-fn c_pulse(p: &vr::HapticPulse) -> PunktfunkVrHapticPulse {
+fn c_pulse((hand, p): (vr::Hand, vr::HandOutput)) -> PunktfunkVrHapticPulse {
     PunktfunkVrHapticPulse {
-        hand: p.hand as u8,
+        hand: hand as u8,
         reserved: [0; 3],
         frequency_hz: p.frequency_hz,
         amplitude: p.amplitude,
-        duration_s: p.duration_s,
+        duration_s: p.remaining_us as f32 / 1e6,
     }
 }
 
@@ -371,12 +383,12 @@ pub unsafe extern "C" fn punktfunk_connection_send_vr_pose(
             Ok(p) => p,
             Err(s) => return s,
         };
-        let wire = wire_pose(&p);
-        // The host refuses a pose with a value that is not finite: refuse it here, aloud.
-        if vr::Pose::decode(&wire.encode()).is_none() {
+        let wire = wire_state(&p);
+        // The host refuses a state with a value that is not finite: refuse it here, aloud.
+        if vr::State::decode(&wire.encode(0)).is_none() {
             return PunktfunkStatus::InvalidArg;
         }
-        status_of(c.inner.send_vr_pose(&wire))
+        status_of(c.inner.send_vr_state(&wire))
     })
 }
 
@@ -423,11 +435,11 @@ pub unsafe extern "C" fn punktfunk_connection_next_vr_haptic(
         }
         match c
             .inner
-            .next_haptic_pulse(std::time::Duration::from_millis(u64::from(timeout_ms)))
+            .next_vr_output(std::time::Duration::from_millis(u64::from(timeout_ms)))
         {
             Ok(p) => {
                 // SAFETY: `out` is non-null and writable for one struct (caller contract).
-                unsafe { put(out, c_pulse(&p)) };
+                unsafe { put(out, c_pulse(p)) };
                 PunktfunkStatus::Ok
             }
             Err(e) => e.status(),
@@ -499,13 +511,14 @@ mod tests {
     }
 
     fn assert_controller(w: &vr::Controller, c: &PunktfunkVrController, battery: Option<u8>) {
-        assert_eq!((w.buttons, w.touches), (c.buttons, c.touches));
+        let held = (0..8).fold(0, |b, n| b | u32::from(w.edges.held(n)) << n);
+        assert_eq!((held, u32::from(w.touched)), (c.buttons, c.touches));
         assert_eq!(w.stick, c.stick);
         assert_eq!((w.trigger, w.grip), (c.trigger, c.grip));
-        assert_eq!(w.trigger_proximity, c.trigger_proximity);
-        assert_eq!(w.grip_proximity, c.grip_proximity);
-        assert_eq!(w.battery, battery);
-        assert_eq!(w.charging, c.charging != 0);
+        assert_eq!(w.trigger_near, c.trigger_proximity);
+        assert_eq!(w.grip_near, c.grip_proximity);
+        assert_eq!(w.charge, battery);
+        assert_eq!(w.power == vr::Power::Charging, c.charging != 0);
     }
 
     /// Each C field lands in the wire field of its name, and the wire pose survives its own
@@ -513,22 +526,21 @@ mod tests {
     #[test]
     fn a_pose_crosses_into_the_wire_field_by_field() {
         let c = full();
-        let w = wire_pose(&c);
-        assert_eq!(w.seq, 0);
-        assert_eq!(w.sample_ns, c.sample_ns);
-        assert_eq!(w.photon_latency_us, c.photon_latency_us);
-        assert_eq!(w.lens_distance_m, c.lens_distance_m);
-        assert_body(w.head.as_ref().unwrap(), &c.head, vr::Tracking::Tracked);
-        let (l, r) = (w.left.unwrap(), w.right.unwrap());
-        assert_body(&l.pose, &c.left.pose, vr::Tracking::RotationOnly);
-        assert_body(&r.pose, &c.right.pose, vr::Tracking::OutOfRange);
+        let (_, w) = vr::State::decode(&wire_state(&c).encode(0)).unwrap();
+        let (moment, head) = (w.moment.unwrap(), w.head.unwrap());
+        assert_eq!(moment.pose_ns, c.sample_ns);
+        assert_eq!(moment.photon_latency_us, c.photon_latency_us);
+        assert_eq!(head.lens_distance_m, c.lens_distance_m);
+        assert_body(&head.pose, &c.head, vr::Tracking::Tracked);
+        let [left, right] = w.hands.map(Option::unwrap);
+        assert_body(&left, &c.left.pose, vr::Tracking::RotationOnly);
+        assert_body(&right, &c.right.pose, vr::Tracking::OutOfRange);
+        let [l, r] = w.controllers.map(Option::unwrap);
         assert_controller(&l, &c.left, Some(55));
         assert_controller(&r, &c.right, Some(100));
-        let vr::Eyes([le, re]) = w.eyes.unwrap();
+        let vr::Eyes([le, re]) = w.gaze.unwrap();
         assert_eq!((le.gaze, le.openness), (Some(c.eyes.gaze[0]), None));
         assert_eq!((re.gaze, re.openness), (None, Some(c.eyes.openness[1])));
-        assert_eq!((l.charging, r.charging), (true, false));
-        assert_eq!(vr::Pose::decode(&w.encode()), Some(w));
     }
 
     /// Each render-pose field lands in the C field of its name; the range is PQ, not a default.
@@ -555,23 +567,19 @@ mod tests {
     /// Each pulse field lands in the C field of its name, every value distinct.
     #[test]
     fn a_haptic_pulse_crosses_field_by_field() {
-        let p = vr::HapticPulse {
-            hand: vr::Hand::Right,
+        let p = vr::HandOutput {
             frequency_hz: 160.0,
             amplitude: 0.25,
-            duration_s: 0.04,
+            remaining_us: 40_000,
+            ..Default::default()
         };
-        let c = c_pulse(&p);
+        let c = c_pulse((vr::Hand::Right, p));
         assert_eq!(c.hand, PUNKTFUNK_VR_HAND_RIGHT);
         assert_eq!(
             (c.frequency_hz, c.amplitude, c.duration_s),
             (160.0, 0.25, 0.04)
         );
-        let left = vr::HapticPulse {
-            hand: vr::Hand::Left,
-            ..p
-        };
-        assert_eq!(c_pulse(&left).hand, PUNKTFUNK_VR_HAND_LEFT);
+        assert_eq!(c_pulse((vr::Hand::Left, p)).hand, PUNKTFUNK_VR_HAND_LEFT);
     }
 
     /// A clear presence bit sends no body, whatever the struct holds; an unknown tracking value
@@ -582,11 +590,11 @@ mod tests {
         c.present = PUNKTFUNK_VR_POSE_LEFT;
         c.left.pose.tracking = 9;
         c.left.battery = PUNKTFUNK_VR_BATTERY_UNKNOWN;
-        let w = wire_pose(&c);
-        assert!(w.head.is_none() && w.right.is_none() && w.eyes.is_none());
-        let l = w.left.unwrap();
-        assert_eq!(l.pose.tracking, vr::Tracking::Lost);
-        assert_eq!(l.battery, None);
+        let w = wire_state(&c);
+        assert!(w.head.is_none() && w.gaze.is_none());
+        assert!(w.hands[1].is_none() && w.controllers[1].is_none());
+        assert_eq!(w.hands[0].unwrap().tracking, vr::Tracking::Lost);
+        assert_eq!(w.controllers[0].unwrap().charge, None);
     }
 
     #[test]
@@ -608,9 +616,10 @@ mod tests {
                 button::STICK,
                 button::SYSTEM,
                 button::MENU,
-                button::A,
-                button::B,
+                button::LOWER,
+                button::UPPER,
             ]
+            .map(|n| 1 << n)
         );
         assert_eq!(vr::Hand::Right as u8, PUNKTFUNK_VR_HAND_RIGHT);
         assert_eq!(vr::DynamicRange::Pq as u8, PUNKTFUNK_VR_RANGE_PQ);

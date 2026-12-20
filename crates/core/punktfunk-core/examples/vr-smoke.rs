@@ -52,7 +52,6 @@ fn main() {
         refresh_mhz: vec![90_000, 120_000],
         peak_over_sdr_white: 1.0,
         gaze: false,
-        controllers: [true, true],
     };
     let started = Instant::now();
     let client = match NativeClient::connect(ConnectParams {

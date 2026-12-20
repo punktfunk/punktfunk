@@ -144,10 +144,24 @@ host runs SteamVR for it, and a driver there tells SteamVR that headset is plugg
 
 **Headset description**: what the client's hello says about its headset, so the driver can
 describe it to SteamVR: each eye's projection and offset, the panel's refresh rates, its peak
-over SDR white, and whether it tracks gaze and has controllers.
+over SDR white, and whether it tracks gaze.
 
-**Pose datagram**: one datagram from client to host with the newest head, controller and eye
-poses, sampled at one instant. The host keeps only the newest it has seen.
+**VR state**: the datagram from client to host with the newest of everything the client tracks:
+head, hands, gaze and controllers. A **complete** one leaves every refresh, and what it lacks is
+gone. One with only the controllers leaves the moment a button or touch changes. The host keeps
+the newest of each part.
+
+**Edge**: one press or one release of a button. VR state carries each button's count of them, so
+a tap that fell between two datagrams still shows.
+
+**VR output**: the datagram from host to client with what each hand's controller plays now: the
+newest pulse and the trigger effect. It repeats, so the next one heals a lost one.
+
+**Pulse**: one vibration of a VR controller, with a pitch, a strength and a length.
+
+**Trigger effect**: the resistance or vibration a game puts on a controller's trigger.
+
+**Waveform**: a vibration sent as sound samples.
 
 **Render pose**: the head pose a game drew a frame for, as SteamVR predicted it.
 
@@ -167,8 +181,8 @@ client sent.
 **generation**, a number that grows with every new pool; a frame for an older generation is
 dropped. A buffer the host holds goes back to the driver when the encoder lets go of it.
 
-**Pose plane**: shared memory the host writes the newest head, controller and eye poses into and
-the VR driver reads without a system call. A read returns one whole sample or none.
+**Pose plane**: shared memory the host writes the newest VR state into and the VR driver reads
+without a system call. A read returns one whole sample or none.
 
 **Tracking generation**: a number the client's head tracker raises each time it starts over, as
 after reports that arrive out of step. Poses of two generations are measured from different

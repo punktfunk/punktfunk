@@ -223,7 +223,7 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
     // Before `ready_tx`, so the embedder that holds the client sees VR from the start.
     if let Some(answer) = negotiated.vr {
         let conn = conn.clone();
-        let send: super::vr::PoseTx = Box::new(move |pose| conn.send_datagram(pose));
+        let send: super::vr::StateTx = Box::new(move |state| conn.send_datagram(state));
         let _ = shared.vr.set(super::vr::VrLink::new(answer, send));
     }
     // Seed before `ready_tx`: `clock_offset_now_ns` must not read a pre-handshake 0.

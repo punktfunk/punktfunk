@@ -3,6 +3,7 @@
 
 use super::super::planes::DatagramTx;
 use super::*;
+use crate::quic::v2::vr;
 
 /// Demux host datagrams onto `planes` until the connection closes. `encode_lat` is the ABR's
 /// encode and host-timing accumulator, fed here and not from the host-timing plane, which is
@@ -26,6 +27,7 @@ pub(super) async fn run(
     // `0xD4` and `0xD5` parts become one unit. A format mark rides the next whole unit out.
     let mut access_unit = crate::audio::bitstream::AuAssembler::new();
     let mut access_unit_mark = None;
+    let mut vr_output = vr::NewestOutput::default();
     // Under audio epochs a packet passes, opens a new format, or waits out its config.
     let admit = |seq: u32, codec: u8| {
         shared
@@ -122,10 +124,16 @@ pub(super) async fn run(
                     }
                 }
             }
-            // Only a VR session takes pulses; any other drops them with the unknown kinds.
-            Some(&crate::quic::v2::vr::HAPTIC_PULSE_MAGIC) if shared.vr.get().is_some() => {
-                if let Some(p) = crate::quic::v2::vr::HapticPulse::decode(&d) {
-                    let _ = planes.haptic.try_send(p);
+            // Only a VR session takes output; any other drops it with the unknown kinds.
+            Some(&vr::OUTPUT_MAGIC) if shared.vr.get().is_some() => {
+                if let Some((seq, o)) = vr::Output::decode(&d) {
+                    let changed = vr_output.take(seq, &o);
+                    for hand in [vr::Hand::Left, vr::Hand::Right] {
+                        let now = vr_output.hand(hand).filter(|_| changed[hand as usize]);
+                        if let Some(now) = now {
+                            let _ = planes.haptic.try_send((hand, now));
+                        }
+                    }
                 }
             }
             Some(&crate::quic::HIDOUT_MAGIC) => {
@@ -304,16 +312,20 @@ mod tests {
         assert_eq!(got.data, wire, "the payload must cross unmodified");
     }
 
-    /// A haptic pulse reaches its plane in a VR session only. Without VR it is dropped: the
-    /// audio packet sent after it arrives while the plane stays empty.
+    /// VR output reaches its plane in a VR session only. Without VR it is dropped: the audio
+    /// packet sent after it arrives while the plane stays empty.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_haptic_pulse_needs_a_vr_session() {
-        use crate::quic::v2::vr::{Hand, HapticPulse, VrAnswer};
-        let pulse = HapticPulse {
-            hand: Hand::Right,
+    async fn vr_output_needs_a_vr_session() {
+        use crate::quic::v2::vr::{Hand, HandOutput, Output, VrAnswer};
+        let right = HandOutput {
+            pulse: 1,
             frequency_hz: 160.0,
             amplitude: 0.5,
-            duration_s: 0.02,
+            remaining_us: 20_000,
+            ..Default::default()
+        };
+        let output = Output {
+            hands: [None, Some(right)],
         };
         for vr in [false, true] {
             let (_server_ep, _client_ep, host_conn, client_conn) =
@@ -322,7 +334,7 @@ mod tests {
             let shared = ClientShared::new(crate::config::Mode::default());
             if vr {
                 let answer = VrAnswer::new(2000, 2040).unwrap();
-                let send: super::super::vr::PoseTx = Box::new(|_| Ok(()));
+                let send: super::super::vr::StateTx = Box::new(|_| Ok(()));
                 let _ = shared.vr.set(super::super::vr::VrLink::new(answer, send));
             }
             tokio::spawn(run(
@@ -334,7 +346,7 @@ mod tests {
                 Arc::new(shared),
             ));
             for d in [
-                pulse.encode().to_vec(),
+                output.encode(1),
                 crate::quic::encode_audio_datagram(1, 0, &[1, 2, 3]),
             ] {
                 let d = crate::quic::v2::dgram::wrap(&d).expect("both have a kind");
@@ -348,7 +360,7 @@ mod tests {
             })
             .await
             .unwrap();
-            assert_eq!(got, vr.then_some(pulse));
+            assert_eq!(got, vr.then_some((Hand::Right, right)));
         }
     }
 

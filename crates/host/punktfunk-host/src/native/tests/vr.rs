@@ -15,7 +15,7 @@ use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::hello::ServerHello;
 use punktfunk_core::quic::v2::registry::{FEATURE_VR, FEATURE_VR_OFFER};
 use punktfunk_core::quic::v2::vr::{
-    BodyPose, DynamicRange, Hand, HapticPulse, Pose, Tracking, VrAnswer, VrHeadset,
+    BodyPose, DynamicRange, Hand, HandOutput, Head, Moment, State, Tracking, VrAnswer, VrHeadset,
 };
 use std::time::{Duration, Instant};
 
@@ -158,7 +158,6 @@ fn headset() -> VrHeadset {
         refresh_mhz: vec![90_000, 120_000],
         peak_over_sdr_white: 1.0,
         gaze: false,
-        controllers: [true, true],
     }
 }
 
@@ -369,24 +368,31 @@ fn a_vr_session_streams_the_drivers_frames_with_their_poses() {
     };
     for _ in 0..20 {
         let now = punktfunk_core::quic::wall_clock_ns() as i64;
-        let pose = Pose {
-            sample_ns: (now + client.clock_offset_now_ns()) as u64,
-            head: Some(head),
+        let state = State {
+            moment: Some(Moment {
+                pose_ns: (now + client.clock_offset_now_ns()) as u64,
+                photon_latency_us: 0,
+            }),
+            head: Some(Head {
+                pose: head,
+                lens_distance_m: 0.0,
+            }),
             ..Default::default()
         };
-        client.send_vr_pose(&pose).expect("a pose leaves");
+        client.send_vr_state(&state).expect("a state leaves");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let pulse = client
-        .next_haptic_pulse(HANG)
+    let output = client
+        .next_vr_output(HANG)
         .expect("a driver haptic reaches the client");
-    let want = HapticPulse {
-        hand: Hand::Right,
+    let want = HandOutput {
+        pulse: 1,
         frequency_hz: 160.0,
         amplitude: 0.5,
-        duration_s: 0.01,
+        remaining_us: 10_000,
+        trigger_effect: [0; 11],
     };
-    assert_eq!(pulse, want);
+    assert_eq!(output, (Hand::Right, want));
 
     stop_a.store(true, Ordering::Relaxed);
     let report_a = driver_a.join().expect("driver A");

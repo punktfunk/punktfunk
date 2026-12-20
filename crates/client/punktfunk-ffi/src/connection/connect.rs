@@ -1603,10 +1603,6 @@ fn vr_headset_of(
             peak => peak,
         },
         gaze: o.vr_devices & PUNKTFUNK_VR_GAZE != 0,
-        controllers: [
-            o.vr_devices & PUNKTFUNK_VR_LEFT_CONTROLLER != 0,
-            o.vr_devices & PUNKTFUNK_VR_RIGHT_CONTROLLER != 0,
-        ],
     }))
 }
 
@@ -2335,7 +2331,6 @@ mod tests {
             refresh_mhz: vec![90_000, 120_000],
             peak_over_sdr_white: 1.0,
             gaze: true,
-            controllers: [false, true],
         };
         assert_eq!(vr(&o), Ok(Some(want.clone())));
         assert_eq!(

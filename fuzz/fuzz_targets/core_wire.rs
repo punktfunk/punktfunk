@@ -94,8 +94,8 @@ fn payload(b: &[u8]) {
     );
     settle(b, PenBatch::decode, PenBatch::encode);
     settle(b, InputEvent::decode, |e| e.encode().to_vec());
-    settle(b, vr::Pose::decode, vr::Pose::encode);
-    settle(b, vr::HapticPulse::decode, |p| p.encode().to_vec());
+    settle(b, vr::State::decode, |(seq, s)| s.encode(*seq));
+    settle(b, vr::Output::decode, |(seq, o)| o.encode(*seq));
 }
 
 /// The end of a VR stream's unit: a trailer that splits off encodes and reads back the same.

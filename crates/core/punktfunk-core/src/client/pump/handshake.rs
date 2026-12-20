@@ -1245,7 +1245,6 @@ mod tests {
             refresh_mhz: vec![90_000, 120_000],
             peak_over_sdr_white: 1.0,
             gaze: true,
-            controllers: [true, true],
         };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in_rt = rt.enter();
@@ -1275,7 +1274,6 @@ mod tests {
             refresh_mhz: vec![90_000],
             peak_over_sdr_white: 1.0,
             gaze: false,
-            controllers: [true, true],
         }
     }
 
