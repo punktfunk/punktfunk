@@ -154,7 +154,8 @@ pub struct LeaseShared {
     pub profile: Option<crate::events::ProfileRef>,
     kind: LeaseKind,
     state: AtomicU8,
-    /// Watcher stop: session ended, or the lease was terminated.
+    /// Set when the session drops its [`GameLease`]. The watcher stops, at the latest once its
+    /// search for a late start is over.
     cancel: Arc<AtomicBool>,
     /// Recognition. Empty for [`LeaseKind::Nested`] / [`LeaseKind::Untracked`].
     spec: DetectSpec,
@@ -284,11 +285,12 @@ impl LeaseShared {
     }
 }
 
-/// Session handle. Drop stops the watcher; the *game* is the caller's
+/// Session handle. Drop cancels the watcher; the *game* is the caller's
 /// decision via [`crate::session_settings`] at teardown ([`on_session_end`]).
 pub struct GameLease {
     shared: Arc<LeaseShared>,
-    /// Dropped, not joined: the watcher exits on `cancel` within `POLL`.
+    /// Dropped, not joined: after `cancel` the watcher ends by itself, within
+    /// [`crate::launchreg::IN_FLIGHT_WINDOW`].
     watcher: Option<std::thread::JoinHandle<()>>,
     /// Workspace this launch owns on the streamed head
     /// ([`crate::vdisplay::WorkspaceClaim`]). Released in `Drop`, so a game
@@ -314,7 +316,7 @@ impl GameLease {
 impl Drop for GameLease {
     fn drop(&mut self) {
         self.shared.cancel.store(true, Ordering::SeqCst);
-        // Drop the JoinHandle; do not join. The watcher exits within `POLL`.
+        // Drop the JoinHandle; do not join. The watcher may still look for a late start.
         drop(self.watcher.take());
         #[cfg(target_os = "linux")]
         if let Some(ws) = self.workspace.take() {
@@ -1128,6 +1130,7 @@ impl Watcher {
         loop {
             if self.cancelled() {
                 reap_later(self.child.take(), &self.shared);
+                self.record_late_start();
                 return None;
             }
             let child_kind = matches!(self.kind, LeaseKind::Child);
@@ -1192,6 +1195,41 @@ impl Watcher {
                     "the launched game never appeared — leaving the session alone"
                 );
                 return None;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// The session left before its game appeared, and the launch may still bring it up. Record
+    /// what it starts, so the game is listed as left running. The search runs its window out: the
+    /// first process can be a starter that hands over, and a record naming only that one reads as
+    /// gone, so a reconnect would start a second copy. It ends early once a game that comes up is
+    /// not this launch's. The first find sends `game.running`, once.
+    fn record_late_start(&self) {
+        let Some(procs) = (self.procs.as_ref()).filter(|_| !self.shared.spec.is_empty()) else {
+            return;
+        };
+        let left = Instant::now();
+        let mut seen_since: Option<Instant> = None;
+        let mut settled = false;
+        while left.elapsed() < crate::launchreg::IN_FLIGHT_WINDOW
+            && !self.shared.is_terminating()
+            && crate::launchreg::can_start(procs)
+        {
+            let live = self.shared.find_procs(&self.scanner);
+            if live.is_empty() {
+                seen_since = None;
+            } else {
+                let found = settled;
+                settled |= seen_since.get_or_insert_with(Instant::now).elapsed() >= SHIM_WINDOW;
+                if settled {
+                    self.publish(&live);
+                }
+                if settled && !found {
+                    crate::events::emit(crate::events::EventKind::GameRunning {
+                        game: game_event_ref(&self.shared),
+                    });
+                }
             }
             std::thread::sleep(POLL);
         }
@@ -2235,6 +2273,58 @@ mod tests {
         assert!(mine.1 > 290 && mine.1 <= 300, "remaining was {}", mine.1);
         // Clear this entry so a sibling test cannot see it.
         assert_eq!(readopt(Some("fp-140"), Some(id)).len(), 1);
+    }
+
+    /// A player who leaves before the game is up still gets it listed as left running, once it is.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_game_that_starts_after_its_session_left_is_listed() {
+        let (fp, id) = ("fp-late-start", "steam:148");
+        let mut events = crate::events::bus().subscribe_live();
+        let listed = || {
+            let mut all = crate::launchreg::detached().into_iter();
+            all.any(|d| d.game.id.as_deref() == Some(id))
+        };
+        let claim = crate::launchreg::claim(Some(fp), Some(id), false, launch_clock());
+        claim.launched();
+        // This process stands in for the game. Nothing here tells the host to end it.
+        let spec = DetectSpec {
+            exe: Some(std::env::current_exe().expect("the test's own path")),
+            ..Default::default()
+        };
+        let procs = claim.procs().expect("a recordable launch");
+        let mut r = req(id, spec, false);
+        r.procs = Some(procs.clone());
+        let opened = Instant::now();
+        drop(open(r, Box::new(|| {})));
+        drop(claim);
+        assert!(!listed(), "nobody has seen it run yet");
+        while !listed() && opened.elapsed() < SHIM_WINDOW * 4 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(listed());
+        // A starter hands over to the game: what was recorded first is gone.
+        procs.lock().unwrap().clear();
+        let cleared = Instant::now();
+        while !listed() && cleared.elapsed() < SHIM_WINDOW {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(listed(), "the search goes on after its first find");
+        let mut running = 0;
+        while let Ok(ev) = events.try_recv() {
+            if let crate::events::EventKind::GameRunning { game } = ev.kind {
+                running += usize::from(game.app.as_deref() == Some(id));
+            }
+        }
+        assert_eq!(running, 1, "hooks hear it once, not at each find");
+        // The host ends the launch: two polls later nothing has been recorded again.
+        crate::launchreg::ending(&procs);
+        std::thread::sleep(POLL);
+        procs.lock().unwrap().clear();
+        std::thread::sleep(POLL * 2);
+        assert!(procs.lock().unwrap().is_empty(), "the search is over");
+        // Process-global registry; leave it as we found it.
+        crate::launchreg::claim(Some(fp), Some(id), false, launch_clock()).abandon();
     }
 
     /// The reaper ends a game when its window closes, well inside a second.

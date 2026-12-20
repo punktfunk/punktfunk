@@ -124,9 +124,10 @@ struct ConsoleHomeView: View {
         built.attach()
         if let sides { built.join(sides, side: model.side) }
         console = built
-        // Set while the console was off screen: a session that just ended says why here, since
-        // `onChange` never sees a value that was already there at mount.
-        if let message = model.errorMessage, !message.isEmpty {
+        // `onChange` never sees a session that ended while the console was off screen. Told here,
+        // the console says why, and keeps reading what the host runs for a while.
+        let message = model.errorMessage ?? ""
+        if !message.isEmpty || NowPlayingStore.shared.settling {
             built.session(.ended, message: message)
             model.errorMessage = nil
         }
