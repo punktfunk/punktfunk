@@ -159,15 +159,14 @@ fn record(_: &Asked) -> Result<i32> {
 /// Reads the voice's clips, and prints a line for each sentence that has none.
 #[cfg(target_os = "macos")]
 fn voice(dir: &Path) -> voice::Voice {
-    let voice = voice::Voice::from_dir(dir).unwrap_or_else(|_| {
+    let clips = voice::index(dir).unwrap_or_else(|_| {
         let dir = dir.display();
         eprintln!("Couldn't read the voice clips in {dir}. The Mac's own voice says everything.");
-        voice::Voice::plain()
+        Default::default()
     });
-    for sentence in script::sentences() {
-        if voice.clip(sentence).is_none() {
-            eprintln!("No voice clip, so the Mac's own voice says: {sentence}");
-        }
+    let voice = voice::Voice::with_clips(clips);
+    for sentence in voice.lacks(&script::sentences()) {
+        eprintln!("No voice clip, so the Mac's own voice says: {sentence}");
     }
     voice
 }

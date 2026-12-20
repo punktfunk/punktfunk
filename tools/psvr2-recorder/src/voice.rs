@@ -3,17 +3,39 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
+/// A sentence still playing after this is stopped, so that a hung player can't hold a step. The
+/// longest clip is under 8 s.
+const MOST: Duration = Duration::from_secs(15);
+
 pub struct Voice {
-    /// A sentence's text, and its clip.
-    clips: HashMap<String, PathBuf>,
+    /// A sentence's text, and its clip. `None` without `--voice`: no clip is missed then.
+    clips: Option<HashMap<String, PathBuf>>,
     /// Plays a clip given after these.
     play: Vec<String>,
     /// Says a text given after these.
     say: Vec<String>,
-    child: Option<Child>,
+    most: Duration,
+    child: Option<(Child, Instant)>,
+}
+
+/// The clips that `dir/index.tsv` names, as `pf-say --render-list` writes it: hash, file, text, a
+/// tab between them.
+pub fn index(dir: &Path) -> Result<HashMap<String, PathBuf>> {
+    let index = dir.join("index.tsv");
+    let text =
+        std::fs::read_to_string(&index).with_context(|| format!("read {}", index.display()))?;
+    let lines = text
+        .lines()
+        .map(|line| line.splitn(3, '\t').collect::<Vec<_>>());
+    let clips = lines.filter_map(|cells| match cells[..] {
+        [_, file, said] => Some((said.into(), dir.join(file))),
+        _ => None,
+    });
+    Ok(clips.collect())
 }
 
 impl Voice {
@@ -21,68 +43,82 @@ impl Voice {
     /// speaks.
     pub fn plain() -> Voice {
         Voice {
-            clips: HashMap::new(),
+            clips: None,
             play: vec!["afplay".into()],
             say: ["say", "-v", "Samantha"].map(String::from).to_vec(),
+            most: MOST,
             child: None,
         }
     }
 
-    /// Reads `dir/index.tsv`, as `pf-say --render-list` writes it: hash, file, text, a tab
-    /// between them.
-    pub fn from_dir(dir: &Path) -> Result<Voice> {
-        let index = dir.join("index.tsv");
-        let text =
-            std::fs::read_to_string(&index).with_context(|| format!("read {}", index.display()))?;
+    /// Clips where there are, and a note for each sentence said without one.
+    pub fn with_clips(clips: HashMap<String, PathBuf>) -> Voice {
         let mut voice = Voice::plain();
-        for line in text.lines() {
-            if let [_, file, said] = line.splitn(3, '\t').collect::<Vec<_>>()[..] {
-                voice.clips.insert(said.into(), dir.join(file));
-            }
-        }
-        Ok(voice)
+        voice.clips = Some(clips);
+        voice
     }
 
+    /// The clip of `text`, if its file is there.
     pub fn clip(&self, text: &str) -> Option<&Path> {
-        self.clips.get(text).map(PathBuf::as_path)
+        let clip = self.clips.as_ref()?.get(text)?;
+        clip.is_file().then_some(clip.as_path())
+    }
+
+    /// The sentences that `say` would speak.
+    pub fn lacks<'a>(&self, sentences: &[&'a str]) -> Vec<&'a str> {
+        let lacking = sentences.iter().filter(|s| self.clip(s).is_none());
+        lacking.copied().collect()
     }
 
     /// Starts saying `text`, and stops what it said before. A note when no clip could say it.
     pub fn say(&mut self, text: &str) -> Option<String> {
         self.stop();
-        let clip = self.clip(text).filter(|clip| clip.is_file());
-        if let Some(clip) = clip {
+        if let Some(clip) = self.clip(text) {
             self.child = start(&self.play, clip.as_os_str());
             if self.child.is_some() {
                 return None;
             }
         }
         self.child = start(&self.say, text.as_ref());
-        Some(format!("no voice clip for {text:?}"))
+        self.clips
+            .as_ref()
+            .map(|_| format!("no voice clip for {text:?}"))
     }
 
     pub fn speaking(&mut self) -> bool {
-        self.child
-            .as_mut()
-            .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+        let Some((child, since)) = &mut self.child else {
+            return false;
+        };
+        if since.elapsed() > self.most {
+            self.stop();
+            return false;
+        }
+        matches!(child.try_wait(), Ok(None))
     }
 
     pub fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        if let Some((mut child, _)) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
     }
 }
 
-fn start(command: &[String], last: &std::ffi::OsStr) -> Option<Child> {
+impl Drop for Voice {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn start(command: &[String], last: &std::ffi::OsStr) -> Option<(Child, Instant)> {
     let (program, args) = command.split_first()?;
-    Command::new(program)
+    let child = Command::new(program)
         .args(args)
         .arg(last)
         .stdin(Stdio::null())
         .spawn()
-        .ok()
+        .ok()?;
+    Some((child, Instant::now()))
 }
 
 #[cfg(test)]
@@ -96,7 +132,7 @@ mod tests {
         std::fs::write(dir.join("a1.wav"), b"RIFF").unwrap();
         let index = "a1\ta1.wav\tPut the headset on.\nb2\tb2.wav\tUp.\n";
         std::fs::write(dir.join("index.tsv"), index).unwrap();
-        let mut v = Voice::from_dir(&dir).unwrap();
+        let mut v = Voice::with_clips(super::index(&dir).unwrap());
         (v.play, v.say) = (vec![play.into()], vec!["true".into()]);
         (v, dir)
     }
@@ -112,8 +148,17 @@ mod tests {
         assert_eq!(v.say("Down."), Some("no voice clip for \"Down.\"".into()));
         assert!(v.child.is_some(), "say speaks it");
         while v.speaking() {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The check at start finds what `say` would find: a listed clip whose file is gone lacks.
+    #[test]
+    fn the_check_at_start_looks_for_the_file() {
+        let (v, dir) = voice("true", "check");
+        let lacking = v.lacks(&["Put the headset on.", "Up.", "Down."]);
+        assert_eq!(lacking, ["Up.", "Down."]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -130,7 +175,39 @@ mod tests {
     }
 
     #[test]
+    fn without_clips_nothing_is_missed() {
+        let mut v = Voice::plain();
+        v.say = vec!["true".into()];
+        assert_eq!(v.say("Up."), None);
+    }
+
+    /// A sentence that plays too long is stopped. `sleep 5` stands in for a hung player.
+    #[test]
+    fn a_sentence_that_plays_too_long_is_stopped() {
+        let mut v = Voice::plain();
+        (v.say, v.most) = (vec!["sleep".into()], Duration::from_millis(200));
+        v.say("5");
+        assert!(v.speaking());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!v.speaking());
+        assert!(v.child.is_none());
+    }
+
+    /// Ctrl-C during the last words leaves nothing playing.
+    #[test]
+    fn a_dropped_voice_stops_its_sentence() {
+        let mut v = Voice::plain();
+        v.say = vec!["sleep".into()];
+        v.say("5");
+        let pid = v.child.as_ref().unwrap().0.id().to_string();
+        drop(v);
+        let mut alive = Command::new("kill");
+        alive.args(["-0", &pid]).stderr(Stdio::null());
+        assert!(!alive.status().unwrap().success());
+    }
+
+    #[test]
     fn a_missing_folder_is_an_error() {
-        assert!(Voice::from_dir(Path::new("/nonexistent/voice")).is_err());
+        assert!(index(Path::new("/nonexistent/voice")).is_err());
     }
 }
