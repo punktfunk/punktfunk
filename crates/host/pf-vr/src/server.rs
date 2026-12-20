@@ -807,7 +807,7 @@ fn on_ready(st: &mut State, conn: &Arc<Conn>, ready: &FrameReady) -> Result<(), 
         scene_float: ready.scene_float == 1,
         generation: ready.generation,
     });
-    s.mailbox = Some(CapturedFrame {
+    let waiting = s.mailbox.replace(CapturedFrame {
         width: rec.width,
         height: rec.height,
         pts_ns: s.last_pts,
@@ -830,5 +830,9 @@ fn on_ready(st: &mut State, conn: &Arc<Conn>, ready: &FrameReady) -> Result<(), 
         cursor: None,
         provenance: Provenance::source(s.delivered, 0),
     });
+    if let Some(old) = waiting {
+        let waited_us = (s.last_pts - old.pts_ns) / 1000;
+        tracing::debug!(waited_us, "waiting vr frame replaced by a newer one");
+    }
     Ok(())
 }
