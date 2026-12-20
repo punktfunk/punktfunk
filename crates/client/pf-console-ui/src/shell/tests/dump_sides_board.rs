@@ -730,6 +730,28 @@ fn change_order(rig: &Rig) {
         let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), menu]);
         rig.shot("pn-menu-player", &mut s, &pads, 60);
     });
+    // Six players, the focused one in the middle: the row of tags at its widest.
+    rig.scene("pn-menu-six", || {
+        let more = [
+            ("Xbox Elite Controller", GamepadPref::XboxElite),
+            ("DUALSHOCK 4 Wireless Controller", GamepadPref::DualShock4),
+            ("8BitDo Ultimate 2", GamepadPref::EightBitDoUltimate2),
+        ];
+        let mut pads = trio().to_vec();
+        for (i, (name, pref)) in more.into_iter().enumerate() {
+            pads.push(PadInfo {
+                id: (i + 4).to_string(),
+                name: name.into(),
+                pref,
+                number: Some(i as u8 + 4),
+                ..pads[0].clone()
+            });
+        }
+        let rows = vec![Row::Player, Row::Identify, Row::ChangeOrder, Row::Forget];
+        let menu = Screen::PadMenu(PadMenuScreen::new(&pads[2], rows));
+        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), menu]);
+        rig.shot("pn-menu-six", &mut s, &pads, 60);
+    });
     let waiting = |n: u8| {
         trio().map(|p| PadInfo {
             waits_on: Some(n),
@@ -767,6 +789,28 @@ fn change_order(rig: &Rig) {
         s.handle_menu(right());
         rig.draw(&mut s, &mut surface, &pads, 60);
         rig.d.save(&mut surface, "pn-order-keep-focused");
+    });
+    // Eight controllers, more than one row holds in a narrow side; the worker waits on 4.
+    rig.scene("pn-order-eight", || {
+        let more = [
+            ("Xbox Elite Controller", GamepadPref::XboxElite),
+            ("DUALSHOCK 4 Wireless Controller", GamepadPref::DualShock4),
+            ("8BitDo Ultimate 2", GamepadPref::EightBitDoUltimate2),
+            ("Steam Controller", GamepadPref::SteamController2),
+            ("Switch 2 Pro Controller", GamepadPref::Switch2Pro),
+        ];
+        let mut pads = waiting(4).to_vec();
+        for (i, (name, pref)) in more.into_iter().enumerate() {
+            pads.push(PadInfo {
+                id: (i + 4).to_string(),
+                name: name.into(),
+                pref,
+                number: Some(i as u8 + 4),
+                ..pads[0].clone()
+            });
+        }
+        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new()), order()]);
+        rig.shot("pn-order-eight", &mut s, &pads, 60);
     });
     // With two sides on the window.
     let two_sides = |waits: u8, name: &'static str| {

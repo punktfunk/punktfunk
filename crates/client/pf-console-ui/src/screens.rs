@@ -706,6 +706,17 @@ pub(crate) trait ScreenView {
         None
     }
 
+    /// One line of facts under the title, where the screen has them.
+    fn title_line(&self, _ctx: &Ctx) -> Option<String> {
+        None
+    }
+
+    /// The legend keeps OK, the directions and Back, which elsewhere the focus plate and the
+    /// pad say alone: on a screen with no plate to say them, or whose rows step sideways.
+    fn names_every_key(&self) -> bool {
+        false
+    }
+
     /// The menu list this screen steps through now, when it has one.
     fn list(&self) -> Option<&MenuList> {
         None

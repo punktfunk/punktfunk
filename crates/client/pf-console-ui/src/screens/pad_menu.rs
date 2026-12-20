@@ -6,19 +6,41 @@
 //! controller where the console pairs. Forget takes it out of the remembered order, and drops a
 //! Bluetooth pairing there too. One row each; Back leaves. Design: `controllers-and-players.md`
 //! §3.3.
+//!
+//! The title band carries the tag, the name and a line of facts. The rows stand in one card on
+//! the left, the focused row's note under it; on the right, where the side is wide enough, the
+//! controller drawn large over every player's tag.
 
 use crate::glyphs::{button_name, GlyphStyle, Hint, HintKey};
-use crate::model::ConsoleCmd;
+use crate::model::{ConsoleCmd, PadTestState};
 use crate::pointer::Pointer;
-use crate::screens::players::{can_rumble, can_test, face, steam_in_front, Face, PadAction};
+use crate::screens::players::{
+    can_rumble, can_test, card_line, face, steam_in_front, streams_as, told, Face, PadAction,
+};
 use crate::screens::{Ctx, Outbox, Pairs, Screen, ScreenView};
-use crate::theme::Fonts;
-use crate::widgets::{ListMsg, MenuList, RowSpec, Tag};
+use crate::theme::{corner, panel, space, CardState, Fonts, Frame, PanelStroke, Tone, Type};
+use crate::widgets::pad::{art_for, draw_pad, Drawing};
+use crate::widgets::{tag, ListMsg, MenuList, RowSpec, Tag, ROW_H, TAG_ON_CARD};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo, PadLink};
+use punktfunk_core::config::GamepadPref;
 use skia_safe::{Canvas, Rect};
 
 /// One Left or Right on the volume row, percent; a pointer seek lands on a multiple of it.
 const VOLUME_STEP: i32 = 10;
+/// The card's width, design units. The rows stand `space::CONTROL_GAP` in, so the focus plate
+/// keeps air to the card's line.
+const CARD_W: f64 = 520.0;
+/// Between the card and the right column, and the least width that column needs to show.
+const COLUMN_GAP: f64 = 48.0;
+const COLUMN_MIN: f64 = 240.0;
+/// The drawing's widest, the least height worth drawing it at, and its air over the tags.
+const ART_W: f64 = 500.0;
+const ART_MIN: f64 = 90.0;
+const ART_AIR: f64 = 36.0;
+/// This controller's tag, another player's, and the most between two tags' centres.
+const TAG_THIS: f64 = 2.0 * TAG_ON_CARD;
+const TAG_OTHER: f64 = 34.0;
+const TAG_PITCH: f64 = 150.0;
 
 fn percent(v: u8) -> String {
     pf_l10n::common::common_percent(v)
@@ -37,8 +59,8 @@ pub(crate) enum Row {
 }
 
 impl Row {
-    /// Every row, as the shell's screen tests open a menu that offers them all.
-    #[cfg(test)]
+    /// Every row: the shell's screen tests open a menu that offers them all, and the card keeps
+    /// room for the tallest note of any.
     pub(crate) const ALL: [Row; 8] = [
         Row::Player,
         Row::Identify,
@@ -69,7 +91,7 @@ impl Row {
         match self {
             Row::Test | Row::ChangeOrder => pf_l10n::common::common_open(),
             Row::Rumble => pf_l10n::console::console_pad_test(),
-            Row::Player | Row::SpeakerVolume => pf_l10n::common::common_adjust(),
+            Row::Player | Row::SpeakerVolume => pf_l10n::common::common_change(),
             Row::Identify | Row::TurnOff | Row::Forget => pf_l10n::common::common_choose(),
         }
     }
@@ -141,6 +163,20 @@ fn unpairs(link: PadLink, ctx: &Ctx) -> bool {
     link == PadLink::Bluetooth && ctx.device.pairs == Pairs::Here
 }
 
+/// `text` wraps at `max_w` into no more than `most` high, with no word broken.
+fn whole(
+    font: crate::theme::Styled,
+    text: &str,
+    ink: skia_safe::Color4f,
+    max_w: f64,
+    most: f64,
+) -> bool {
+    let words = text
+        .split_whitespace()
+        .all(|w| f64::from(font.measure(w)) <= max_w);
+    words && font.leading_height(text, ink, max_w) <= most + 0.5
+}
+
 pub(crate) struct PadMenuScreen {
     name: String,
     key: String,
@@ -150,6 +186,10 @@ pub(crate) struct PadMenuScreen {
     /// The pad's own letters, whatever drives the menu.
     style: GlyphStyle,
     link: PadLink,
+    /// The family it is drawn as.
+    pref: GamepadPref,
+    /// Its drawing, parsed on the first frame.
+    drawing: Option<Drawing>,
     rows: Vec<Row>,
     list: MenuList,
     /// Forget was pressed once on its row and fires on the next press.
@@ -158,15 +198,158 @@ pub(crate) struct PadMenuScreen {
 
 impl PadMenuScreen {
     pub(crate) fn new(pad: &PadInfo, rows: Vec<Row>) -> PadMenuScreen {
+        let mut list = MenuList::new();
+        list.in_card = true;
         PadMenuScreen {
             name: pad.name.clone(),
             key: pad.key.clone(),
             id: pad.id.clone(),
             style: GlyphStyle::from_pref(Some(pad.pref)),
             link: pad.link,
+            pref: pad.pref,
+            drawing: None,
             rows,
-            list: MenuList::new(),
+            list,
             armed: false,
+        }
+    }
+
+    /// What the focused row does, under the card.
+    pub(crate) fn note(&self, ctx: &Ctx) -> String {
+        self.row().detail(self.style, unpairs(self.link, ctx))
+    }
+
+    /// The rows as the list draws them this frame.
+    fn specs(&self, ctx: &Ctx) -> Vec<RowSpec> {
+        (self.rows.iter())
+            .map(|&r| match r {
+                Row::Player => RowSpec {
+                    label: r.label().into(),
+                    value: Some(self.number(ctx).map(|n| n.to_string()).unwrap_or_default()),
+                    adjustable: true,
+                    ..RowSpec::default()
+                },
+                Row::SpeakerVolume => {
+                    let v = ctx.settings.pad_speaker_volume(&self.key);
+                    RowSpec::slider(r.label(), percent(v), f32::from(v) / 100.0)
+                }
+                Row::Identify | Row::ChangeOrder | Row::TurnOff => RowSpec {
+                    label: r.label().into(),
+                    ..RowSpec::default()
+                },
+                Row::Forget => RowSpec {
+                    label: self.label(r).into(),
+                    danger: true,
+                    ..RowSpec::default()
+                },
+                Row::Test | Row::Rumble => RowSpec {
+                    label: r.label().into(),
+                    value: Some(r.verb().into()),
+                    ..RowSpec::default()
+                },
+            })
+            .collect()
+    }
+
+    /// The controller drawn as large as `room` allows over every player's tag, the block
+    /// centred in it. A room too short for the drawing keeps the tags; one too short for the
+    /// tags draws nothing. "This controller" stands whole under its tag. The other players'
+    /// names wrap to two lines under theirs, and stand only when every one of them is whole.
+    fn draw_players(
+        &mut self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        ctx: &Ctx,
+        room: Rect,
+        k: f64,
+    ) {
+        let mut players: Vec<&PadInfo> = (ctx.pads.iter()).filter(|p| p.number.is_some()).collect();
+        players.sort_by_key(|p| p.number);
+        let (strong, caption) = (fonts.at(Type::STRONG, k), fonts.at(Type::CAPTION, k));
+        let (w, h) = (f64::from(room.width()), f64::from(room.height()));
+        let gap = space::MARK_GAP * k;
+        let this_name = pf_l10n::console::console_pad_this_controller();
+        let this_w = f64::from(strong.measure(this_name));
+        let other = ui.dim(CardState::Resting.share(false));
+        let other_ink = other.ink(Tone::TEXT);
+        let others: Vec<&str> = (players.iter())
+            .filter(|p| p.id != self.id)
+            .map(|p| p.name.as_str())
+            .collect();
+        // One line each where the room allows, else two.
+        let widest = (others.iter())
+            .map(|n| caption.measure(n))
+            .fold(0.0, f32::max);
+        let pitch = (TAG_PITCH * k)
+            .max(f64::from(widest).max(this_w) + gap)
+            .min(w / players.len().max(1) as f64);
+        let name_w = pitch - gap;
+        let line = caption.leading_height("0", other_ink, name_w);
+        let names = this_w <= name_w
+            && others
+                .iter()
+                .all(|n| whole(caption, n, other_ink, name_w, 2.0 * line));
+        let names_h = (others.iter())
+            .filter(|_| names)
+            .map(|n| caption.leading_height(n, other_ink, name_w))
+            .fold(
+                strong.leading_height(this_name, ui.ink(Tone::FULL), this_w + 1.0),
+                f64::max,
+            );
+        let tags_h = TAG_THIS * k + gap + names_h;
+        if h < tags_h {
+            return;
+        }
+        let art = art_for(Some(self.pref));
+        let fit = ((ART_W * k).min(w) / f64::from(art.w))
+            .min((h - tags_h - ART_AIR * k) / f64::from(art.h));
+        let art_h = f64::from(art.h) * fit;
+        let drawn = art_h >= ART_MIN * k;
+        let block = if drawn { art_h + ART_AIR * k } else { 0.0 } + tags_h;
+        let top = f64::from(room.top) + (h - block).max(0.0) / 2.0;
+        let cx = f64::from(room.center_x());
+        if drawn {
+            let d = self.drawing.get_or_insert_with(|| Drawing::new(art));
+            let x = cx - f64::from(art.w) * fit / 2.0;
+            let rest = PadTestState::default();
+            draw_pad(canvas, ui, fonts, d, &rest, None, x, top, fit, k);
+        }
+        // Every player's tag on one line, this one large; the others keep a resting card's share.
+        let cy = top + block - tags_h + TAG_THIS * k / 2.0;
+        let words_top = cy + TAG_THIS * k / 2.0 + gap;
+        for (i, p) in players.iter().enumerate() {
+            let Some(number) = p.number else { continue };
+            let mid = cx + pitch * (i as f64 + 0.5 - players.len() as f64 / 2.0);
+            let this = p.id == self.id;
+            let side = if this { TAG_THIS } else { TAG_OTHER } * k;
+            let square = Rect::from_xywh(
+                (mid - side / 2.0) as f32,
+                (cy - side / 2.0) as f32,
+                side as f32,
+                side as f32,
+            );
+            let tag_ui = if this { ui } else { &other };
+            let held = p.held.is_some();
+            tag(
+                canvas,
+                tag_ui,
+                fonts,
+                Tag {
+                    held,
+                    ..Tag::player(number)
+                },
+                square,
+            );
+            if this {
+                // Whole and inside the room, though it reaches past its pitch.
+                let half = this_w / 2.0;
+                let at = mid.clamp(f64::from(room.left) + half, f64::from(room.right) - half);
+                let ink = ui.ink(Tone::FULL);
+                strong.centered(canvas, this_name, ink, at, words_top, this_w + 1.0);
+            } else if names {
+                caption.centered(canvas, &p.name, other_ink, mid, words_top, name_w);
+            }
         }
     }
 
@@ -339,10 +522,13 @@ impl ScreenView for PadMenuScreen {
         };
         vec![
             Hint::new(key, self.row().verb()),
-            Hint::new(HintKey::Back, pf_l10n::common::common_done()),
+            Hint::new(HintKey::Back, pf_l10n::common::common_back()),
         ]
     }
 
+    /// The card at the column's top, as tall as its rows or as the room under it leaves after
+    /// the tallest note any row has, so the card holds still as focus moves and every menu at
+    /// one size gets the same room; its rows scroll inside it.
     fn render(
         &mut self,
         canvas: &Canvas,
@@ -353,51 +539,78 @@ impl ScreenView for PadMenuScreen {
         ctx: &mut Ctx,
     ) {
         let ui = ctx.ui;
-        let rows: Vec<RowSpec> = self
-            .rows
-            .iter()
-            .map(|&r| match r {
-                Row::Player => RowSpec {
-                    label: r.label().into(),
-                    value: Some(self.number(ctx).map(|n| n.to_string()).unwrap_or_default()),
-                    adjustable: true,
-                    ..RowSpec::default()
-                },
-                Row::SpeakerVolume => {
-                    let v = ctx.settings.pad_speaker_volume(&self.key);
-                    RowSpec::slider(r.label(), percent(v), f32::from(v) / 100.0)
-                }
-                Row::Identify | Row::ChangeOrder | Row::TurnOff => RowSpec {
-                    label: r.label().into(),
-                    ..RowSpec::default()
-                },
-                Row::Forget => RowSpec {
-                    label: self.label(r).into(),
-                    danger: true,
-                    ..RowSpec::default()
-                },
-                Row::Test | Row::Rumble => RowSpec {
-                    label: r.label().into(),
-                    value: Some(r.verb().into()),
-                    ..RowSpec::default()
-                },
-            })
-            .collect();
+        let rows = self.specs(ctx);
+        let edge = ui.edge(k);
+        let left = f64::from(rect.left) + edge;
+        let card_w = (CARD_W * k).min(f64::from(rect.width()) - 2.0 * edge);
+        let inset = space::CONTROL_GAP * k;
+        let top = f64::from(rect.top) + space::CARD_GAP * k;
+        let n = rows.len() as f64;
+        let full = n * ROW_H * k + (n - 1.0).max(0.0) * space::ROW_GAP * k + 2.0 * inset;
+        let (note, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::SECOND));
+        let tallest = (Row::ALL.iter())
+            .flat_map(|r| [r.detail(self.style, false), r.detail(self.style, true)])
+            .map(|d| note.leading_height(&d, ink, card_w))
+            .fold(0.0, f64::max);
+        let note_gap = space::CONTROL_GAP * k;
+        let room = f64::from(rect.bottom) - top - note_gap - tallest;
+        let card_h = full.min(room).max(ROW_H * k + 2.0 * inset);
+        let card = Rect::from_xywh(left as f32, top as f32, card_w as f32, card_h as f32);
+        let inner = card.with_inset((inset as f32, inset as f32));
         self.list
-            .render(canvas, ui, rect, &rows, fonts, k, dt, true);
-    }
+            .render(canvas, ui, inner, &rows, fonts, k, dt, true);
+        // After the rows, so a row's soft edge never blurs the card's line.
+        let round = corner::nest(corner::BLOCK, space::CONTROL_GAP) as f32;
+        panel(canvas, ui, card, round, None, PanelStroke::Edge, k as f32);
+        note.leading(
+            canvas,
+            &self.note(ctx),
+            ink,
+            left,
+            f64::from(card.bottom) + note_gap,
+            card_w,
+        );
 
-    /// What the focused row does.
-    fn foot(&self, ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
-        Some(
-            self.row()
-                .detail(self.style, unpairs(self.link, ctx))
-                .into(),
-        )
+        // Beside the card where it has room, else under the tallest note; a room too short for
+        // the tags there leaves them out. The drawing and the tags give way, the rows never do.
+        let right = rect.right - edge as f32;
+        let beside = Rect::from_ltrb(
+            card.right + (COLUMN_GAP * k) as f32,
+            card.top,
+            right,
+            rect.bottom,
+        );
+        let under_top = f64::from(card.bottom) + note_gap + tallest + space::CARD_GAP * k;
+        let under = Rect::from_ltrb(left as f32, under_top as f32, right, rect.bottom);
+        if f64::from(beside.width()) >= COLUMN_MIN * k {
+            self.draw_players(canvas, ui, fonts, ctx, beside, k);
+        } else {
+            self.draw_players(canvas, ui, fonts, ctx, under, k);
+        }
     }
 
     fn title(&self) -> String {
         self.name.clone()
+    }
+
+    /// How it is connected and what it streams as, or what its face says in their place.
+    fn title_line(&self, ctx: &Ctx) -> Option<String> {
+        let pad = ctx.pads.iter().find(|p| p.id == self.id)?;
+        let face = face(pad, steam_in_front(ctx.pads));
+        let told = told(pad, ctx);
+        let mut parts: Vec<String> = card_line(pad, face, told)
+            .into_iter()
+            .map(|p| p.0)
+            .collect();
+        let streams = pf_l10n::console::console_pad_streams_as(streams_as(told));
+        if face == Face::Live && pad.forwarded && !parts.contains(&streams) {
+            parts.insert(1.min(parts.len()), streams);
+        }
+        Some(parts.join(" \u{b7} "))
+    }
+
+    fn names_every_key(&self) -> bool {
+        true
     }
 
     /// The player's tag, dimmed while held. A resting controller has none.
@@ -707,8 +920,8 @@ mod tests {
             );
             let mut menu = PadMenuScreen::new(&pads[0], vec![Row::TurnOff, Row::Forget]);
             assert_eq!(
-                menu.foot(&ctx).as_deref(),
-                Some(pf_l10n::console::console_pad_turn_off_detail())
+                menu.note(&ctx),
+                pf_l10n::console::console_pad_turn_off_detail()
             );
             let mut fx = Outbox::default();
             let mut ctx = ctx;
@@ -728,7 +941,7 @@ mod tests {
                 &mut ctx,
                 &mut Outbox::default(),
             );
-            let forget = menu.foot(&ctx).unwrap();
+            let forget = menu.note(&ctx);
             let paired = pf_l10n::console::console_pad_forget_paired_detail();
             assert_eq!(forget == paired, want, "{name}");
         }

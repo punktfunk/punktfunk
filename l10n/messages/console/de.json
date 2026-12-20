@@ -364,6 +364,8 @@
 	"console_change_order_prompt": "Drücke eine beliebige Taste auf deinem Controller",
 	"console_change_order_all_in": "Alle haben eine Nummer",
 	"console_change_order_keep": "Alte Reihenfolge behalten",
+	"console_change_order_press": "Drücke eine beliebige Taste",
+	"console_pad_this_controller": "Dieser Controller",
 	"console_pad_row_turn_off": "Ausschalten",
 	"console_pad_turn_off_detail": "Trennt diesen Controller. Drücke eine Taste an ihm, um ihn wieder zu verbinden.",
 	"console_pad_forget_paired_detail": "Nimmt diesen Controller aus der gespeicherten Reihenfolge und entfernt seine Bluetooth-Kopplung.",
