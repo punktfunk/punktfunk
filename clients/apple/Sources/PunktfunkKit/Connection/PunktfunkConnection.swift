@@ -2851,6 +2851,14 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// Keep all of the player's input off the host while a cover hides the stream
+    /// (`punktfunk_connection_set_input_masked`). Controllers stay connected, at rest.
+    public func setInputMasked(_ masked: Bool) {
+        withLiveHandle(or: ()) { h in
+            _ = punktfunk_connection_set_input_masked(h, masked)
+        }
+    }
+
     /// What core holds back of a Steam Controller 2's raw reports on `pad`
     /// (`punktfunk_connection_set_sc2_gate`): everything while the client's overlay owns the pad,
     /// Steam and QAM when they stay local, and the ring's own Select+A. Latest wins.

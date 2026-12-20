@@ -155,7 +155,8 @@ struct ContentView: View {
         #endif
         return ScreenOwner.resolve(
             console: gamepadUIActive, phase: model.phase, live: model.connection != nil,
-            consoleHold: model.consoleHold, error: model.errorMessage != nil,
+            consoleHold: model.consoleHold, launchHold: model.launchHold != nil,
+            error: model.errorMessage != nil,
             fullscreen: fullscreen, appDrivenFullscreen: appDrivenFullscreen,
             fullscreenAlways: fullscreenAlways)
     }
@@ -324,7 +325,8 @@ struct ContentView: View {
     private func sideOwner(_ s: Side) -> ScreenOwner {
         ScreenOwner.resolve(
             console: !s.consoleFailed, phase: s.model.phase, live: s.model.connection != nil,
-            consoleHold: s.model.consoleHold, error: s.model.errorMessage != nil,
+            consoleHold: s.model.consoleHold, launchHold: s.model.launchHold != nil,
+            error: s.model.errorMessage != nil,
             fullscreen: false, appDrivenFullscreen: false, fullscreenAlways: false)
     }
 

@@ -321,6 +321,14 @@ struct LaunchHoldView: View {
                 .padding(.top, 26)
                 Button(L10n.libHoldShowStream, action: onShow)
                     .buttonStyle(.bordered)
+                    #if os(macOS)
+                    // macOS presses a focused button with Space alone. On release: the stream
+                    // takes the keyboard back at once, and a held Return would repeat into the game.
+                    .onKeyPress(.return, phases: .all) { press in
+                        if press.phase == .up { onShow() }
+                        return .handled
+                    }
+                    #endif
                     .padding(.top, 16)
             }
         }
