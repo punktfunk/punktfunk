@@ -290,19 +290,47 @@ fn a_toast_in_a_short_side_takes_the_bar_band() {
     );
 }
 
-/// Settings in a short side: the rows fade inside their own band, so the explainer under them
-/// stands on no row. In a side 600 dp high and more the rows run on under it.
+/// Settings at 600 dp (a quarter of a 1080p TV) and at 800 dp, the focus deep in a section: the
+/// rows stay between the section strip and the explainer, so no row's words meet the strip's
+/// or the explainer's.
 #[test]
-fn a_short_side_keeps_the_rows_off_the_explainer() {
-    let (mut s, _console, _library) =
-        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
-    s.fake_clock = Some((100.0, 1.0 / 60.0));
-    assert!(s.switch_tab(crate::shell::Tab::Settings));
-    for (vp, bleeds) in [(side(640, 400), false), (Viewport::plain(1280, 800), true)] {
-        frames(&mut s, &vp, &[], 60);
-        let Some(Screen::Settings(st)) = s.stack.last() else {
-            panic!("Settings is on top");
-        };
-        assert_eq!(st.bleeds_for_test(), bleeds, "{}x{}", vp.width, vp.height);
+fn settings_rows_meet_neither_the_strip_nor_the_explainer() {
+    for vp in [side(960, 540), Viewport::plain(1280, 800)] {
+        let (mut s, _console, _library) =
+            shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+        s.fake_clock = Some((100.0, 1.0 / 60.0));
+        assert!(s.switch_tab(crate::shell::Tab::Settings));
+        frames(&mut s, &vp, &[], 30);
+        for _ in 0..5 {
+            s.handle_menu(MenuEvent::Move(MenuDir::Down));
+            frames(&mut s, &vp, &[], 10);
+        }
+        let runs = frames(&mut s, &vp, &[], 60);
+        // Every line between the shell's tabs and the hint bar, as much as its clip shows.
+        let k = crate::theme::scale_for(f64::from(vp.height)).max(0.9);
+        let (top, bottom) = (
+            (TOP_BAND * k) as f32,
+            (f64::from(vp.height) - BOTTOM_BAND * k) as f32,
+        );
+        let shown: Vec<(&str, f32, f32, f32, f32)> = (runs.iter())
+            .map(|r| {
+                let c = r.clip.unwrap_or(skia_safe::Rect::new(0.0, 0.0, 1e6, 1e6));
+                (
+                    r.text.as_str(),
+                    r.x0,
+                    r.x1,
+                    r.y0.max(c.top),
+                    r.y1.min(c.bottom),
+                )
+            })
+            .filter(|&(_, _, _, y0, y1)| y1 > y0 && y0 > top && y1 < bottom)
+            .collect();
+        assert!(shown.len() > 8, "{}: rows show", vp.height);
+        for (i, a) in shown.iter().enumerate() {
+            for b in &shown[i + 1..] {
+                let meets = a.1 < b.2 && a.2 > b.1 && a.3 < b.4 && a.4 > b.3;
+                assert!(!meets, "{}: {:?} meets {:?}", vp.height, a.0, b.0);
+            }
+        }
     }
 }

@@ -739,6 +739,8 @@ pub struct MenuList {
     tree: RefCell<Tree>,
     /// The scroll centres the focused row. A finger pan lets go until focus moves.
     follow: Cell<bool>,
+    /// The scroll's furthest offset, as the last frame laid it out.
+    reach: Cell<f32>,
     /// Each row's state as of the last frame, in that frame's row order.
     state: Vec<(RowKey, RowState)>,
     /// Stepped-value displacement, chasing 0 from ±[`SLIP_DP`]. Not reset on a
@@ -768,9 +770,6 @@ pub struct MenuList {
     /// True once nothing is still moving. `false` until the first render so a
     /// fresh list always asks for a frame.
     settled: bool,
-    /// Rows run on past the list's rect to the layer's edges, under whatever the screen
-    /// draws after the list; a [`tray`] there treats them. The resting layout does not move.
-    pub bleed: bool,
     /// Rows stand in a card the screen draws: they take the whole rect handed to
     /// [`Self::render`] and draw no outline of their own.
     pub in_card: bool,
@@ -798,6 +797,7 @@ impl MenuList {
             bump: Spring::rest(0.0),
             tree: RefCell::new(Tree::new()),
             follow: Cell::new(true),
+            reach: Cell::new(0.0),
             state: Vec::new(),
             slip: Spring::rest(0.0),
             slip_prev: None,
@@ -811,7 +811,6 @@ impl MenuList {
             tracks_geom: Vec::new(),
             geom_k: 1.0,
             settled: false,
-            bleed: false,
             in_card: false,
             lift: None,
             lifted: None,
@@ -1171,21 +1170,22 @@ impl MenuList {
         // The viewport holds the plate's outset around the column; rows never reach the
         // chrome past it.
         let air = (PLATE_AIR * k) as f32;
-        // Bleeding, the viewport reaches the layer's edges and pads back to `rect`; else it
-        // holds the plate's outset. Without a band to treat them, rows stay in their rect.
-        let bleed = self.bleed && crate::blur::active();
+        // Rows stay in their rect: what lies past it (a strip, an explainer) is never a row's.
+        // The plate's outset reaches past an end only while the list rests on that end.
         let right = rect.right.max(col.right + air);
-        let view = if bleed {
-            let clip = canvas.local_clip_bounds().unwrap_or(rect);
-            Rect::from_ltrb(
-                rect.left - air,
-                clip.top.min(rect.top - air),
-                right,
-                clip.bottom.max(rect.bottom + air),
-            )
+        let offset = self.tree.get_mut().offset(list);
+        let top_air = if offset > 0.5 { 0.0 } else { air };
+        let bottom_air = if self.reach.get() - offset > 0.5 {
+            0.0
         } else {
-            Rect::from_ltrb(rect.left - air, rect.top - air, right, rect.bottom + air)
+            air
         };
+        let view = Rect::from_ltrb(
+            rect.left - air,
+            rect.top - top_air,
+            right,
+            rect.bottom + bottom_air,
+        );
         let (pad_top, pad_bottom) = (rect.top - view.top, view.bottom - rect.bottom);
         let this = &*self;
         let root = El::scroll(list, Axis::Vertical)
@@ -1217,6 +1217,7 @@ impl MenuList {
         // The tree glides to centre the focused row in `rect` while the list follows focus;
         // a finger parks it until a move asks again.
         let (_, max) = frame.scroll(list).expect("the list is a scroll");
+        this.reach.set(max);
         let target = frame
             .rect(row_id(this.cursor))
             .map_or(0.0, |r| (r.center_y() - rect.center_y()).clamp(0.0, max));
@@ -1225,14 +1226,10 @@ impl MenuList {
         }
         let scroll_settled = !tree.moving(list) && !tree.following(list);
         tree.set_focus(active.then(|| row_id(this.cursor)));
-        if bleed {
+        let scrolled = (tree.offset(list), max);
+        soft_scroll(canvas, ui, view, rect, scrolled, k, || {
             tree.paint_focus(canvas, ui, frame, k as f32, dt);
-        } else {
-            let scrolled = (tree.offset(list), max);
-            soft_scroll(canvas, ui, view, rect, scrolled, k, || {
-                tree.paint_focus(canvas, ui, frame, k as f32, dt);
-            });
-        }
+        });
         // The lifted row travels from its cell, or from the slot if scrolled out of view.
         if let (Some(i), Some((slot, t))) = (this.lifted, this.lift) {
             let from = tree.rect(row_id(i)).map_or(slot, |r| r.top);
@@ -2012,7 +2009,8 @@ mod tests {
                 .set_offset(Id::new(LIST, 0), offset as f32);
             list.render(surface.canvas(), ui, rect, &rows, &fonts, 1.0, 0.0, true);
         }
-        let view_top = rect.top - PLATE_AIR as f32;
+        // Scrolled off its top, the viewport ends at the list's own edge.
+        let view_top = rect.top;
         let laid = |i| {
             list.tree
                 .borrow()
