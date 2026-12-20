@@ -135,7 +135,7 @@ pub(super) fn pipewire_thread(
         return Ok(());
     }
     // A gamescope whose game quit at once takes its node along. An ended thread blames no
-    // offer; a stream connected to nothing would time out and cost HDR or zero-copy.
+    // offer. A stream connected to nothing blames none only if the session manager says so.
     ensure!(
         !(sees_all_nodes && probe.gone),
         "capture node {} is gone from PipeWire: its compositor ended",
@@ -772,11 +772,11 @@ fn on_state_changed(
     // `Streaming` with no buffers is a static desktop. Anything else means the source
     // went away; `try_latest` turns a sustained non-Streaming state into capture-loss
     // so the encode loop rebuilds instead of freezing on the last frame.
-    ud.shared.report(match new {
-        pw::stream::StreamState::Streaming => StreamStatus::Streaming { driving },
-        pw::stream::StreamState::Error(_) => StreamStatus::Errored,
-        _ => StreamStatus::Paused,
-    });
+    match new {
+        pw::stream::StreamState::Streaming => ud.shared.report(StreamStatus::Streaming { driving }),
+        pw::stream::StreamState::Error(error) => ud.shared.report_error(&error),
+        _ => ud.shared.report(StreamStatus::Paused),
+    }
     if let Some(p) = &ud.pacer {
         p.on_streaming(driving);
     }

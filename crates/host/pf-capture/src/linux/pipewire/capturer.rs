@@ -773,10 +773,13 @@ pub(super) enum TimeoutVerdict {
 }
 
 /// Offer a first-frame timeout implicates. Split out so the latch policy
-/// is testable. A negotiated format clears every offer; forced
-/// `PUNKTFUNK_ZEROCOPY=1` keeps both dmabuf arms erroring (operator asked).
+/// is testable. A missing target or a negotiated format clears every offer,
+/// unless frames arrived and none could be read;
+/// forced `PUNKTFUNK_ZEROCOPY=1` keeps both dmabuf arms erroring (operator asked).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TimeoutOffer {
+    /// The session manager found no node to link.
+    NoTarget,
     /// Format negotiated; compositor produced no buffers.
     NoBuffers,
     Hdr,
@@ -794,9 +797,12 @@ fn classify_first_frame_timeout(
     vaapi_dmabuf: bool,
     zerocopy_forced: bool,
 ) -> TimeoutOffer {
-    // An unread frame is the fault of the offer that brought it, as a refused offer is.
+    // An unread frame is the fault of the offer that brought it, as a refused offer is. A node
+    // that leaves afterwards doesn't change that.
     let unread = negotiation.fixated.is_some() && negotiation.unread;
-    if negotiation.fixated.is_some() && !unread {
+    if negotiation.no_target && !unread {
+        TimeoutOffer::NoTarget
+    } else if negotiation.fixated.is_some() && !unread {
         TimeoutOffer::NoBuffers
     } else if hdr_offer {
         TimeoutOffer::Hdr
@@ -1008,6 +1014,11 @@ impl PortalCapturer {
                      decides)"
                 };
                 match offer {
+                    TimeoutOffer::NoTarget => Err(anyhow!(
+                        "PipeWire found no capture target (node {}): the compositor most likely \
+                         exited or removed its output",
+                        self.node_id
+                    )),
                     TimeoutOffer::NoBuffers => Err(anyhow!(
                         "no PipeWire frame within {within}s (node {}): format negotiated but no \
                          buffers arrived — the compositor produced no frames (virtual output \
@@ -1107,6 +1118,7 @@ mod first_frame_timeout_tests {
         // needs longer than that window; a latch would pin SDR + CPU for
         // the process lifetime.
         for offer in [
+            TimeoutOffer::NoTarget,
             TimeoutOffer::NoBuffers,
             TimeoutOffer::Hdr,
             TimeoutOffer::RawDmabuf,
@@ -1135,7 +1147,11 @@ mod first_frame_timeout_tests {
             TimeoutOffer::GpuDmabuf,
             TimeoutVerdict::Conclusive
         ));
-        // Negotiated-but-idle and format mismatch implicate no offer.
+        // A missing target, negotiated-but-idle and format mismatch implicate no offer.
+        assert!(!timeout_convicts(
+            TimeoutOffer::NoTarget,
+            TimeoutVerdict::Conclusive
+        ));
         assert!(!timeout_convicts(
             TimeoutOffer::NoBuffers,
             TimeoutVerdict::Conclusive
@@ -1151,7 +1167,7 @@ mod first_frame_timeout_tests {
     #[test]
     fn classification_mirrors_the_negotiation_state_precedence() {
         use TimeoutOffer::*;
-        let order = [NoBuffers, Hdr, RawDmabuf, GpuDmabuf, NoFormat];
+        let order = [NoTarget, NoBuffers, Hdr, RawDmabuf, GpuDmabuf, NoFormat];
         let fixated = Fixated {
             hdr: false,
             size: (1, 1),
@@ -1162,6 +1178,7 @@ mod first_frame_timeout_tests {
                 gpu_offer: cause(GpuDmabuf),
                 fixated: cause(NoBuffers).then_some(fixated),
                 unread: false,
+                no_target: cause(NoTarget),
             };
             let got =
                 classify_first_frame_timeout(negotiation, cause(Hdr), cause(RawDmabuf), false);
@@ -1180,8 +1197,14 @@ mod first_frame_timeout_tests {
                 size: (1, 1),
             }),
             unread: true,
+            no_target: false,
         };
         let judge = classify_first_frame_timeout;
+        let left = Negotiation {
+            no_target: true,
+            ..unread(true)
+        };
+        assert_eq!(judge(left, false, true, false), RawDmabuf);
         assert_eq!(judge(unread(true), true, true, false), Hdr);
         assert_eq!(judge(unread(true), false, true, false), RawDmabuf);
         assert_eq!(judge(unread(true), false, false, false), GpuDmabuf);
@@ -1536,6 +1559,33 @@ mod status_reader_tests {
                 (want, false),
                 "{at:?} with a frame queued"
             );
+        }
+    }
+
+    /// A first error that names a missing target costs the GPU offer nothing. Any other first
+    /// error on an offer the compositor never took turns it off, whatever error follows.
+    #[test]
+    fn only_a_judged_offer_turns_the_gpu_lane_off() {
+        const GONE: &str = "defined target not found";
+        const GONE_0_4: &str = "target not found";
+        const REFUSED: &str = "no more input formats";
+        let rows: [(&[&str], &str, bool); 4] = [
+            (&[GONE], "found no capture target", false),
+            (&[GONE_0_4], "found no capture target", false),
+            (&[REFUSED], "never accepted the dmabuf-only", true),
+            (&[REFUSED, GONE], "never accepted the dmabuf-only", true),
+        ];
+        for (errors, want, off) in rows {
+            let mut r = rig(At::Fresh, false);
+            r.cap.shared.offer_gpu(true);
+            for error in errors {
+                r.cap.shared.report_error(error);
+            }
+            let answer = r.cap.frame_within(BUDGET, TimeoutVerdict::Conclusive);
+            let answer = format!("{}", answer.err().expect("no frame"));
+            assert!(answer.contains(want), "{errors:?}: {answer}");
+            let ladder = r.cap.shared.health.ladder();
+            assert_eq!(ladder.off(pf_zerocopy::Lane::Gpu), off, "{errors:?}");
         }
     }
 
