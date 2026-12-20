@@ -1,8 +1,7 @@
-// The app's own `Psvr2Device` and `SenseHidBus` as C calls for `src/rig.rs`. One recorder a
-// process: `psvr2_start` is called once, `psvr2_stop` once after it.
-//
-// Every packet goes to one C function, on the thread that read it, with a number that says what it
-// is: the streams of `pf_psvr2::recording::Stream`, or one of `Told`.
+// The app's own `Psvr2Device` and `SenseHidBus` as C calls for `src/rig.rs`. One recorder a process:
+// `psvr2_start` once, `psvr2_stop` once after it. Every packet goes to one C function, on the thread
+// that read it, with a number that says what it is: a stream of `pf_psvr2::recording::Stream`, or
+// one of `Told`.
 
 import Foundation
 import IOKit

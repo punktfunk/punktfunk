@@ -1,7 +1,7 @@
-// The PS VR2 headset over USB, read with IOUSBHost. Interface, endpoint and control-request
-// numbers are Halliday's (MIT, github.com/ThiagoTelho/halliday at 328ce69):
-// `core/halliday-core/src/psvr2/protocol.rs` and `usb.rs`. The gaze SET is GAV PSVR2 Player's
-// (MIT, github.com/GAVProject/gav-psvr2-player-mac at 2dea230): `tools/psvr2_gaze.c`. No code is copied.
+// The PS VR2 headset over USB, read with IOUSBHost. Interfaces 3, 5, 6, 7, their endpoints and the control requests
+// are Halliday's (MIT, github.com/ThiagoTelho/halliday at 328ce69: `core/halliday-core/src/psvr2/`); interfaces 8, 10
+// and endpoints 0x89, 0x8B PSVR2-DriverKit's (BSL-1.0, github.com/mkooner/PSVR2-DriverKit at b7edcf3: `psvr2_protocol.h`).
+// The gaze SET is GAV PSVR2 Player's (MIT, github.com/GAVProject/gav-psvr2-player-mac at 2dea230). No code is copied.
 
 #if os(macOS)
 
@@ -9,14 +9,14 @@ import Foundation
 import IOKit
 import IOUSBHost
 
-/// The PS VR2 headset on USB: notices it come and go, opens its three report streams with
+/// The PS VR2 headset on USB: notices it come and go, opens the report streams it is asked for with
 /// IOUSBHost and hands each report to one callback, unparsed. `pf-psvr2` parses the reports.
 ///
 /// Watching costs IOKit match notifications; nothing is open until `open`. `onPresence(true)`
-/// means interfaces 3, 5 and 7 are registered, so `open` can find them. A session claims those
+/// means interfaces 3, 5 and 7 are registered, so `open` can find them. A VR session claims those
 /// three; the headset's HID, audio and display interfaces stay with macOS. The motion stream is
-/// read first, and the pose and gaze streams start at its first report: a pose that an earlier
-/// reader left in the endpoint then arrives after a motion sample, and the tracker refuses it.
+/// read first, and the other streams start at its first report: a pose that an earlier reader
+/// left in the endpoint then arrives after a motion sample, and the tracker refuses it.
 ///
 /// `onPresence`, `onReport` and `onEnd` run on one private serial queue, one call at a time.
 /// `onReport` must not block: each stream has four reads queued, 8 ms of motion reports. Its
@@ -24,8 +24,9 @@ import IOUSBHost
 /// first thing in the read's completion. A callback may call `open`, `close`, `stopGazeRearm`
 /// and release the device; `send` blocks and is refused there.
 ///
-/// A read error or an unplug ends the session: every stream stops, `onEnd` fires once, and
-/// `open` works again. `close` ends the session without `onEnd`; once it returns, no `onReport`
+/// An unplug, a read that finds the device gone, a failed requeue or a read error on the motion
+/// stream ends the session: every stream stops, `onEnd` fires once, and `open` works again. A read
+/// error on another stream ends it too, or with `onLost` that stream alone. `close` ends the session without `onEnd`; once it returns, no `onReport`
 /// or `onEnd` of that session runs. `onPresence` stops when the device is released.
 final class Psvr2Device {
     enum Stream: Int, CaseIterable, Sendable {
@@ -337,7 +338,8 @@ final class Psvr2Device {
 
         func completed(_ stream: Stream, _ slot: Int, _ status: IOReturn, _ count: Int) {
             let now = Psvr2Device.now()
-            // The reads still queued on a lost stream come back as aborted.
+            // A lost stream's other reads still complete, and are dropped. Its interface stays
+            // claimed until the session ends.
             guard !lost.contains(stream) else { return }
             let buffer = buffers[index(stream)][slot]
             switch gate.completed(stream, status: status, count: count, capacity: buffer.length) {
