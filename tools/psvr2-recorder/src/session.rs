@@ -74,6 +74,9 @@ struct Session<'a, W: Write> {
     ended: bool,
     given_back: bool,
     hands: [Hand; 2],
+    /// The newest arrival of any packet heard. A controller is silent against it, so packets that
+    /// wait in the queue don't count as silence.
+    newest_ns: u64,
     ps: bool,
     /// What the headset's wearing sensor said last.
     worn: Option<bool>,
@@ -83,9 +86,15 @@ struct Session<'a, W: Write> {
 #[derive(Default)]
 struct Hand {
     on: bool,
+    /// When its newest report arrived.
+    heard_ns: u64,
     /// Output reports made; the controller counts them.
     made: u8,
 }
+
+/// A controller without a report for this long is off until its next one, as the VR driver counts
+/// it. That is 30 reports; the longest gap in a recording so far is 180 ms.
+const SILENT_NS: u64 = 500_000_000;
 
 /// Records until the plan is over or `stop` is set. The recording is whole up to an error.
 pub fn record<W: Write>(
@@ -107,6 +116,7 @@ pub fn record<W: Write>(
         ended: false,
         given_back: false,
         hands: Default::default(),
+        newest_ns: 0,
         ps: false,
         worn: None,
         pictures_until: None,
@@ -142,6 +152,12 @@ impl<W: Write> Session<'_, W> {
             }
             if let Some(event) = self.rig.next(Duration::from_millis(10)) {
                 self.hear(event)?;
+            }
+            for side in [Side::Left, Side::Right] {
+                let hand = &self.hands[side as usize];
+                if hand.on && self.newest_ns.saturating_sub(hand.heard_ns) >= SILENT_NS {
+                    self.off(side)?;
+                }
             }
             let now = self.rig.now();
             let past = now.saturating_sub(self.began);
@@ -216,14 +232,15 @@ impl<W: Write> Session<'_, W> {
     fn hear(&mut self, event: Event) -> Result<()> {
         match event {
             Event::Packet(stream, at_ns, data) => {
+                self.newest_ns = self.newest_ns.max(at_ns);
                 self.understand(stream, at_ns, &data)?;
                 self.write(stream, at_ns, &data)
             }
             Event::Log(line) => self.note(&line),
             Event::Gone(side) => {
-                self.timing.gone(side);
-                self.hands[side as usize] = Hand::default();
-                self.note(&format!("{side:?} controller off"))
+                // The next connection counts its reports afresh.
+                self.hands[side as usize].made = 0;
+                self.off(side)
             }
             Event::Ended(why) => {
                 self.ended = true;
@@ -278,6 +295,7 @@ impl<W: Write> Session<'_, W> {
         };
         self.ps |= report.buttons & buttons::PS != 0;
         let hand = &mut self.hands[side as usize];
+        hand.heard_ns = at as u64;
         let first = !std::mem::replace(&mut hand.on, true);
         let cable = data.first() == Some(&REPORT_ID_USB);
         if !cable {
@@ -290,6 +308,15 @@ impl<W: Write> Session<'_, W> {
                 "{side:?} controller on a cable: its light stays off, unplug it"
             )),
         }
+    }
+
+    /// The controller went, or fell silent. Its next report makes it on again.
+    fn off(&mut self, side: Side) -> Result<()> {
+        self.timing.gone(side);
+        if !std::mem::take(&mut self.hands[side as usize].on) {
+            return Ok(());
+        }
+        self.note(&format!("{side:?} controller off"))
     }
 
     fn light(&mut self, side: Side, blink: LedBlink) {
@@ -460,6 +487,8 @@ mod tests {
         /// Per controller: from when on it takes no report, in ms, and how many "off" it was sent.
         deaf_from_ms: [Option<u64>; 2],
         offs: [u32; 2],
+        /// A controller switched off falls silent, and macOS says nothing.
+        untold: bool,
     }
 
     impl Rig for Fake {
@@ -535,7 +564,8 @@ mod tests {
         fn send(&mut self, side: Side, report: &[u8]) {
             self.offs[side as usize] += u32::from(report[22] == led_phase::ALL_OFF);
             let now = self.now;
-            if self.deaf_from_ms[side as usize].is_some_and(|ms| now >= ms * 1_000_000) {
+            let deaf = self.deaf_from_ms[side as usize].is_some_and(|ms| now >= ms * 1_000_000);
+            if deaf || !self.on[side as usize] {
                 return;
             }
             self.lit[side as usize] = report[22] == led_phase::PRESCAN;
@@ -551,7 +581,9 @@ mod tests {
                 let name = ["left", "right"][n];
                 if text.contains("Switch both") && self.on[n] {
                     (self.on[n], self.lit[n]) = (false, false);
-                    self.events.push_back(Event::Gone(side));
+                    if !self.untold {
+                        self.events.push_back(Event::Gone(side));
+                    }
                 }
                 self.on[n] |= text.contains(&format!("PS on the {name}"));
             }
@@ -617,6 +649,58 @@ mod tests {
         let kept = rig.did.iter().filter(|d| d.starts_with("pictures"));
         assert_eq!(kept.count(), 2, "{:?}", rig.did);
         all_given_back(&rig);
+    }
+
+    /// macOS does not always say that a controller went: silence says it, and its next report
+    /// brings it back. The steps and the lights follow.
+    #[test]
+    fn a_silent_controller_is_off_until_it_reports_again() {
+        let mut rig = Fake {
+            on: [true; 2],
+            untold: true,
+            ..Default::default()
+        };
+        let mut bytes = Vec::new();
+        let stop = rig.stop.clone();
+        let out = Writer::new(&mut bytes, 0).unwrap();
+        record(&mut rig, out, Plan::Sitting(sitting()), 4, [None; 2], &stop).unwrap();
+        let records: Vec<_> = Reader::new(&bytes[..])
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let notes: Vec<(u64, String)> = records
+            .iter()
+            .filter(|r| r.stream == Stream::Note)
+            .map(|r| (r.t_ns, String::from_utf8(r.data.clone()).unwrap()))
+            .collect();
+        let at = |text: &str| -> Vec<u64> {
+            let starts = notes.iter().filter(|(_, n)| n.starts_with(text));
+            starts.map(|(t, _)| *t).collect()
+        };
+        let of = |s: Stream| -> Vec<u64> {
+            let all = records.iter().filter(|r| r.stream == s);
+            all.map(|r| r.t_ns).collect()
+        };
+        let off = at("Left controller off");
+        assert_eq!(off.len(), 2, "{notes:?}");
+        let last = of(Stream::LeftIn).into_iter().filter(|t| *t < off[0]).max();
+        let late = off[0] - last.unwrap();
+        assert!(
+            (SILENT_NS..SILENT_NS + 20_000_000).contains(&late),
+            "{late}"
+        );
+        assert_eq!(at("step=7.01 ready up=none").len(), 1);
+        // No step ran into its patience, and each return found its light again.
+        let failed = |n: &str| n.contains("gave up") || n.contains("not seen");
+        assert!(!notes.iter().any(|(_, n)| failed(n)), "{notes:?}");
+        let on = at("Left controller on");
+        assert_eq!(on.len(), 3, "{notes:?}");
+        // No light goes to a controller that is off, and they go again once it is back.
+        let lights = of(Stream::LeftOut);
+        for (off, on) in off.iter().zip(&on[1..]) {
+            assert!(!lights.iter().any(|t| (off..on).contains(&t)), "{lights:?}");
+            assert!(lights.iter().any(|t| t > on), "{lights:?}");
+        }
     }
 
     #[test]
