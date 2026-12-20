@@ -405,8 +405,10 @@ async fn unpairing_a_device_ends_its_stream() {
     let mut body = resp.into_body();
     until_live(&mut body).await;
     assert!(np.remove(&fp).unwrap());
-    let end = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame()).await;
-    assert!(matches!(end, Ok(None)), "the stream ends");
+    // The bus is every test's: a library change from another test may be sent first.
+    let end = async { while body.frame().await.is_some() {} };
+    let end = tokio::time::timeout(std::time::Duration::from_secs(5), end).await;
+    assert!(end.is_ok(), "the stream ends");
 }
 
 /// A device holds four streams; a fifth is refused, and another device is not charged.
