@@ -397,6 +397,8 @@ pub(crate) mod fake {
         pub(crate) draws: bool,
         /// The launched driver reports another driver's headset active.
         pub(crate) other_headset: bool,
+        /// The protocol version of the driver on disk, which each launch starts.
+        pub(crate) driver_version: Arc<AtomicU32>,
         /// The launched SteamVR does not quit when its driver is asked to.
         pub(crate) deaf: bool,
         /// The launched SteamVR outlives `SIGTERM`; only `SIGKILL` ends it.
@@ -436,6 +438,7 @@ pub(crate) mod fake {
                 owners: false,
                 draws: true,
                 other_headset: false,
+                driver_version: Arc::new(AtomicU32::new(pf_vr::proto::VERSION)),
                 deaf: false,
                 stubborn: false,
                 unkillable: false,
@@ -883,23 +886,23 @@ pub(crate) mod fake {
         /// ([`Setup::server_waits`]). Nothing starts once the wrapper has ended.
         pub(crate) fn server_starts(&self) {
             let start = self.micros(Duration::ZERO);
-            let (other, deaf) = (self.setup.other_headset, self.setup.deaf);
             let mut st = self.state();
             let Some(server) = st.below_wrapper(start, Role::Server) else {
                 return;
             };
             let run = st.last();
             st.runs[run].procs.push(server);
-            st.runs[run].driver = Some(driver(other, deaf, Duration::ZERO));
+            st.runs[run].driver = Some(driver(&self.setup, Duration::ZERO));
         }
     }
 
-    /// A stand-in driver on the host's socket.
-    fn driver(other_headset: bool, deaf: bool, after: Duration) -> (Arc<AtomicBool>, Driver) {
+    /// A stand-in driver on the host's socket, `after` from now.
+    fn driver(setup: &Setup, after: Duration) -> (Arc<AtomicBool>, Driver) {
         let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
         let mut opts = vr_fake_driver::Options::new(path);
-        opts.other_headset = other_headset;
-        opts.ignore_quit = deaf;
+        opts.other_headset = setup.other_headset;
+        opts.ignore_quit = setup.deaf;
+        opts.version = setup.driver_version.load(Ordering::Relaxed);
         let stop = opts.stop.clone();
         let driver = std::thread::spawn(move || {
             std::thread::sleep(after);
@@ -1013,7 +1016,7 @@ pub(crate) mod fake {
             if !self.setup.steam || reaper {
                 return Ok(());
             }
-            let (other, deaf, slow) = (self.setup.other_headset, self.setup.deaf, self.setup.slow);
+            let slow = self.setup.slow;
             let server = !self.setup.server_waits;
             st.launched = self.micros(Duration::ZERO);
             let mut procs = st.run(self.micros(slow), Instant::now() + slow, server);
@@ -1023,11 +1026,11 @@ pub(crate) mod fake {
                 top.for_each(|p| (p.at.start, p.from) = (start, now));
             }
             st.untouchable.push(procs[0].at);
-            let driver = (server && self.setup.draws).then(|| driver(other, deaf, slow));
+            let driver = (server && self.setup.draws).then(|| driver(&self.setup, slow));
             st.runs.push(Run {
                 procs,
                 owners: false,
-                deaf,
+                deaf: self.setup.deaf,
                 driver,
             });
             Ok(())
@@ -1095,8 +1098,7 @@ pub(crate) mod fake {
                 if relaunch && std::mem::take(&mut st.relaunches) {
                     let server = st.proc(self.micros(Duration::ZERO), LAUNCHER, Role::Server, now);
                     st.runs[run].procs.push(server);
-                    let (other, deaf) = (self.setup.other_headset, self.setup.deaf);
-                    st.runs[run].driver = Some(driver(other, deaf, Duration::ZERO));
+                    st.runs[run].driver = Some(driver(&self.setup, Duration::ZERO));
                 }
             }
             st.current();

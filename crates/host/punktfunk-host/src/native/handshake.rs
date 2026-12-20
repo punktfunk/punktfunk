@@ -1540,7 +1540,7 @@ async fn open_vr(
     crate::encode::validate_dimensions(codec, mode.width, mode.height)
         .context("client-requested vr mode")?;
     crate::encode::validate_refresh(mode.refresh_hz).context("client-requested vr mode")?;
-    if let Some(refusal) = host.refusal() {
+    if let Some(refusal) = tokio::task::block_in_place(|| host.refusal()) {
         return Err(anyhow::Error::new(refusal).context("vr session refused"));
     }
     if let Some(live) = host.held() {

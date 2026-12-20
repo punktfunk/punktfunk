@@ -40,6 +40,10 @@ pub(crate) enum VrRefusal {
     DriverNotRegistered,
     SteamNotRunning,
     DriverSilent,
+    /// SteamVR still runs the driver of an older Punktfunk than this host's.
+    DriverOld,
+    /// The driver on disk is not this host's: what SteamVR loads next is refused too.
+    DriverMismatch,
     Stopped,
     HeadsetInUse,
 }
@@ -51,6 +55,8 @@ impl std::fmt::Display for VrRefusal {
             VrRefusal::DriverNotRegistered => "the punktfunk driver is not registered with steamvr",
             VrRefusal::SteamNotRunning => "steam did not start",
             VrRefusal::DriverSilent => "steamvr runs but its punktfunk driver did not connect",
+            VrRefusal::DriverOld => "steamvr runs an older punktfunk driver",
+            VrRefusal::DriverMismatch => "the installed punktfunk driver is of another version",
             VrRefusal::Stopped => "steamvr stopped",
             VrRefusal::HeadsetInUse => "steamvr has another headset active",
         })
@@ -79,6 +85,14 @@ impl VrRefusal {
             VrRefusal::DriverSilent => Said::new(
                 "close_vr_driver_silent",
                 "SteamVR on the host didn't start the Punktfunk driver. Restart SteamVR on the host, then connect again.",
+            ),
+            VrRefusal::DriverOld => Said::new(
+                "close_vr_driver_old",
+                "SteamVR on the host is still running an older Punktfunk driver. Restart SteamVR on the host, then connect again.",
+            ),
+            VrRefusal::DriverMismatch => Said::new(
+                "close_vr_driver_mismatch",
+                "Punktfunk and its SteamVR driver on the host are different versions. Update and restart Punktfunk on the host, then connect again.",
             ),
             VrRefusal::Stopped => Said::new(
                 "close_vr_stopped",
@@ -433,18 +447,36 @@ mod imp {
         }
 
         /// Why a VR ask cannot start now, from what can be read at once: SteamVR missing, the
-        /// driver not registered, or another driver's headset active. The driver reports that
-        /// headset only at its first `RunFrame`, about 0.7 s after it connects; before then this
-        /// reads none. Steam itself is started with SteamVR when it is down.
+        /// driver not registered, or a SteamVR that can't serve ([`Self::unfit`]). Steam itself
+        /// is started with SteamVR when it is down. It may wait for the run's lock.
         pub(in crate::native) fn refusal(&self) -> Option<VrRefusal> {
             if !self.steamvr.installed() {
                 Some(VrRefusal::NotInstalled)
             } else if !self.steamvr.driver_registered() {
                 Some(VrRefusal::DriverNotRegistered)
-            } else if self.server.other_headset() {
-                Some(VrRefusal::HeadsetInUse)
             } else {
-                None
+                self.unfit()
+            }
+        }
+
+        /// Why the SteamVR that runs can serve no session. Another driver's headset is active,
+        /// which the driver reports only at its first `RunFrame`, about 0.7 s after it connects.
+        /// Or the driver is of another version than the host, known once it has dialled: it does
+        /// at least every 5 s. A restart of SteamVR replaces an older driver, unless the host
+        /// started that SteamVR itself: then the driver on disk is the older one.
+        fn unfit(&self) -> Option<VrRefusal> {
+            if self.server.other_headset() {
+                return Some(VrRefusal::HeadsetInUse);
+            }
+            let driver = self.server.other_version()?;
+            let run = self.run.lock().unwrap_or_else(|e| e.into_inner());
+            let ours = run.owned.as_ref().is_some_and(|owned| {
+                let process = self.steamvr.resolve(driver.pid);
+                process.is_some_and(|p| owned.procs.contains(&p))
+            });
+            match driver.version < pf_vr::proto::VERSION && !ours {
+                true => Some(VrRefusal::DriverOld),
+                false => Some(VrRefusal::DriverMismatch),
             }
         }
 
@@ -1046,8 +1078,8 @@ mod imp {
 
         /// Why a source did not start in time, from what runs now.
         fn cause(&self) -> anyhow::Error {
-            let cause = if self.server.other_headset() {
-                VrRefusal::HeadsetInUse
+            let cause = if let Some(unfit) = self.unfit() {
+                unfit
             } else if self.server.driver_connected() {
                 return anyhow::anyhow!("the vr driver drew no frame");
             } else if self.steamvr_runs() {
@@ -1288,13 +1320,12 @@ mod imp {
                     }
                     let next =
                         source.next_frame(FirstFrame::Within(left.min(Duration::from_secs(1))));
-                    // Before the other-headset refusal, so a run that ends the session is seen.
+                    // Before the refusal, so a run that ends the session is seen.
                     self.host.look_now();
                     // The driver reports another headset at its first `RunFrame`, before its first
                     // frame, on the same ordered socket.
-                    if self.host.server.other_headset() {
-                        let refusal = anyhow::Error::new(VrRefusal::HeadsetInUse);
-                        return Err(refusal.context("vr source not started"));
+                    if let Some(unfit) = self.host.unfit() {
+                        return Err(anyhow::Error::new(unfit).context("vr source not started"));
                     }
                     match next {
                         Ok(frame) => return self.pipeline(source, frame, req),

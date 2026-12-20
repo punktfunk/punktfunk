@@ -11,6 +11,7 @@ use crate::native::stream::vr::{
     SteamvrSetup, AU_LEN, END_WITHIN, HDR_OPENS, KEEP_FOR, KILL_WITHIN, LEFT_WITHIN, QUIT_WITHIN,
     RETURN_WITHIN, START_WITHIN, TERM_WITHIN,
 };
+use pf_vr::proto::VERSION;
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::hello::ServerHello;
 use punktfunk_core::quic::v2::registry::{FEATURE_VR, FEATURE_VR_OFFER, FEATURE_VR_RETIRED};
@@ -154,6 +155,22 @@ fn drive(opts: vr_fake_driver::Options) -> Driver {
     let run = std::thread::spawn(move || vr_fake_driver::run(&opts).unwrap_or_else(|e| e.1));
     assert!(wait_for(driver_connected), "the driver never connected");
     run
+}
+
+/// The stand-in for a driver of protocol `version`, another than the host's, once the host has
+/// refused it. Raising the flag stops it.
+fn refused_driver(version: u32) -> (Arc<AtomicBool>, Driver) {
+    assert!(wait_for(listening), "the host never listened for a driver");
+    let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
+    let mut opts = vr_fake_driver::Options::new(path);
+    opts.version = version;
+    let (stop, refusals) = (opts.stop.clone(), opts.refusals.clone());
+    let run = std::thread::spawn(move || vr_fake_driver::run(&opts).unwrap_or_else(|e| e.1));
+    assert!(
+        wait_for(|| refusals.load(Ordering::Relaxed) > 0),
+        "the host never refused the driver"
+    );
+    (stop, run)
 }
 
 /// The headset the client describes: 64 mm between the eyes.
@@ -1285,10 +1302,103 @@ fn the_owners_headset_in_use_refuses_vr() {
     assert_eq!(driver.join().expect("the driver").sessions, 0);
 }
 
+/// The owner's SteamVR with a driver of another version refuses a VR ask with the reason and the
+/// move that helps: a restart of SteamVR replaces an older driver, and only an update of
+/// Punktfunk meets a newer one. Restarted with the host's driver, SteamVR serves the next ask.
+#[test]
+fn a_driver_of_another_version_refuses_vr() {
+    if child("a_driver_of_another_version_refuses_vr", true).is_some() {
+        return;
+    }
+    let fake = owners_steamvr();
+    let _host = host(19969, 0);
+    for (version, id) in [
+        (VERSION - 1, "close_vr_driver_old"),
+        (VERSION + 1, "close_vr_driver_mismatch"),
+    ] {
+        let (stop, other) = refused_driver(version);
+        let (reason, said) = refused(19969);
+        assert_eq!(reason, punktfunk_core::reject::RejectReason::SetupFailed);
+        assert_eq!(said, id);
+        stop.store(true, Ordering::Relaxed);
+        other.join().expect("the other driver");
+    }
+    let _driver = driver(0, 0);
+    trailed(&dial(19969, Some(headset())), |n| n >= 10);
+    assert_eq!(seen(&fake).0, 0, "a launch beside the owner's steamvr");
+}
+
+/// A driver of another version that dials beside the session's own changes nothing. Once the
+/// session's driver has gone, the session ends with the reason. The close carries the English
+/// sentence, which a client without the message shows.
+#[test]
+fn a_session_left_with_a_driver_of_another_version_says_so() {
+    if child(
+        "a_session_left_with_a_driver_of_another_version_says_so",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    let fake = owners_steamvr();
+    let host = host(19970, 1);
+    let (stop, driver) = driver(0, 0);
+    let client = dial(19970, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    let _other = refused_driver(VERSION - 1);
+    let mut more = 0;
+    trailed(&client, |_| {
+        more += 1;
+        more == 10
+    });
+    stop.store(true, Ordering::Relaxed);
+    driver.join().expect("the driver");
+    assert_eq!(ended_with(&client), "close_vr_driver_old");
+    let words = client.end_reject_words().expect("words");
+    assert!(words.reason.contains("Restart SteamVR on the host"));
+    assert_eq!(seen(&fake).0, 0, "a launch beside the owner's steamvr");
+    host.join().unwrap().unwrap();
+}
+
+/// SteamVR that the host starts loads an older driver from disk: the session ends long before
+/// the start's wait does. A restart of SteamVR loads the same driver, so the reason names
+/// Punktfunk.
+#[test]
+fn a_start_with_an_older_driver_on_disk_says_so_at_once() {
+    if child("a_start_with_an_older_driver_on_disk_says_so_at_once", true).is_some() {
+        return;
+    }
+    let setup = SteamvrSetup::default();
+    setup.driver_version.store(VERSION - 1, Ordering::Relaxed);
+    let launched = a_start_fails(19971, setup, "close_vr_driver_mismatch");
+    assert!(launched < START_WITHIN - MARGIN, "{launched:?}");
+}
+
+/// Punktfunk was updated under a session: SteamVR ends, and the one the host starts again loads
+/// the newer driver. The session ends with the reason.
+#[test]
+fn a_steamvr_started_again_with_a_newer_driver_says_so() {
+    if child("a_steamvr_started_again_with_a_newer_driver_says_so", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup::default());
+    let host = host(19972, 1);
+    let client = dial(19972, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    let newer = VERSION + 1;
+    fake.setup.driver_version.store(newer, Ordering::Relaxed);
+    fake.crash();
+    assert_eq!(ended_with(&client), "close_vr_driver_mismatch");
+    assert_eq!(seen(&fake).0, 2);
+    host.join().unwrap().unwrap();
+}
+
 /// In a child: a VR ask on `port` whose SteamVR start, under `setup`, brings up no driver that
 /// draws. The session is answered, then ends with the words `id` within the start's wait,
 /// counted from the launch as the host counts it. A SteamVR the host started is stopped after.
-fn a_start_fails(port: u16, setup: SteamvrSetup, id: &str) {
+/// Returns how long after the launch the session ended.
+fn a_start_fails(port: u16, setup: SteamvrSetup, id: &str) -> Duration {
     let fake = fake_steamvr(setup);
     let host = host(port, 1);
     let client = dial(port, Some(headset()));
@@ -1296,11 +1406,13 @@ fn a_start_fails(port: u16, setup: SteamvrSetup, id: &str) {
     assert!(wait_for(|| seen(&fake).0 == 1), "steamvr was not started");
     let launched = Instant::now();
     assert_eq!(ended_with(&client), id);
-    assert!(launched.elapsed() < START_WITHIN + MARGIN);
+    let took = launched.elapsed();
+    assert!(took < START_WITHIN + MARGIN);
     drop(client);
     host.join().unwrap().unwrap();
     assert!(wait_for(|| !fake.running()), "steamvr still runs");
     assert_eq!(seen(&fake).0, 1);
+    took
 }
 
 #[test]
