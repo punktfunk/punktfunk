@@ -1073,7 +1073,9 @@ impl StreamState {
 
     /// Read the headroom for this tick, and move the encoder where it asks for a step
     /// ([`Self::step_rate`]). A client's rate change reaches the headroom here, a tick's
-    /// access units after the encoder took it.
+    /// access units after the encoder took it. Pipelined on an encoder that rings no wake,
+    /// the headroom is shown no frame ([`Self::note_service`]): it holds no climb for want
+    /// of them there, and cadence alone refuses.
     fn judge_headroom(
         &mut self,
         now: std::time::Instant,
@@ -1081,6 +1083,10 @@ impl StreamState {
         use punktfunk_core::abr::headroom::Zone;
         self.note_headroom_rate(false);
         let mut out = self.headroom.tick(now);
+        let unseen = self.pipelining.pipelined_active && !self.au_rings;
+        if unseen && out.zone == Zone::NoEvidence {
+            (out.limit_kbps, out.zone) = (u32::MAX, Zone::Open);
+        }
         if let Some(to_kbps) = out.step_kbps {
             self.step_rate(to_kbps, &out);
             out.limit_kbps = self.live.bitrate_kbps;
@@ -1629,6 +1635,37 @@ mod tests {
         let (limit, _) = fed_ticks(&mut f.st, 64, true, 0.7);
         assert!(limit > live && limit < u32::MAX, "limit {limit}");
         assert_eq!(f.st.live.bitrate_kbps, live, "a fixed rate was stepped");
+    }
+
+    /// A climb waits for full frames at the live rate. Pipelined on an encoder that rings no
+    /// wake, none can reach the headroom, and the climb is not held for want of them.
+    #[test]
+    fn an_encoder_that_shows_no_frames_holds_no_climb_for_want_of_them() {
+        use std::time::{Duration, Instant};
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Pipelines);
+        let st = &mut f.st;
+        let p = &mut st.pipelining;
+        (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
+        let (interval, live) = (st.live.geometry.interval(), st.live.bitrate_kbps);
+        st.headroom = punktfunk_core::abr::headroom::EncodeHeadroom::new(
+            interval,
+            false,
+            Instant::now() - Duration::from_secs(10),
+        );
+        st.note_headroom_rate(false);
+        // Full frames judged the rate three seconds ago: none is fresh now.
+        let then = Instant::now() - Duration::from_secs(3);
+        for _ in 0..64 {
+            let us = interval.mul_f32(0.7).as_micros() as u32;
+            st.headroom.note_au(u32::MAX, us, false, then);
+        }
+        st.headroom.tick(then);
+        assert_eq!(fed_ticks(st, 1, false, 0.7), (live, true), "sync retrieve");
+        (st.pipelining.pipeline_asked, st.pipelining.pipelined_active) = (true, true);
+        assert_eq!(fed_ticks(st, 1, false, 0.7).0, u32::MAX, "no frame shown");
+        st.au_rings = true;
+        assert_eq!(fed_ticks(st, 1, false, 0.7), (live, true), "frames shown");
     }
 
     /// An escalated session winds back after [`super::DEESCALATE_CLEAN`] on cadence in which
