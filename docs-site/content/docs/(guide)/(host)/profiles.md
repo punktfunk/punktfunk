@@ -111,13 +111,16 @@ What changes once it is on:
   - its program isn't inside its folder, or its launch options name your home
 
   A game inside a Steam library reaches seats too, and so does a Windows game you installed with
-  Proton, which sits in a Proton prefix there. When Steam runs the game in the prefix it was
-  installed into, a seat starts from a copy of that prefix: the game, and the runtimes and
-  settings its installer put there. The copy leaves out your `users` folder and your per-user
-  registry, which hold your saves and sign-ins, so each player starts with their own, and what a
-  seat changes stays on that seat. When Steam runs the game in another prefix, or the prefix holds
-  a Windows Steam you signed in to, a seat gets only the game's folder and makes a prefix of its
-  own. Two places in a prefix stay yours:
+  Proton, which sits in a Proton prefix there. A seat runs a Windows game in a copy of the prefix
+  your Steam runs it in, wherever the game's files are. The copy has what you installed into that
+  prefix, such as the runtimes and codecs Protontricks adds, and your Wine settings. It leaves
+  out your `users` folder and the rest of your per-user registry, which hold your saves and
+  sign-ins, so each player starts with their own, and what a seat changes stays on that seat.
+  A prefix belongs to one game, so what you install into it reaches seats for that game. A seat
+  that has already played the game keeps its copy as it was: what you install into the prefix
+  later reaches the seats that start the game for the first time after that. When the prefix
+  holds a Windows Steam you signed in to, or you haven't started the game yet, a seat makes a
+  prefix of its own. Two places in a prefix stay yours:
   - **The Windows user folder**, `drive_c/users`, unless the game has a folder of its own there,
     such as `Downloads/My Game` or `AppData/Local/Programs/My Game`. To share a game from
     elsewhere in it, move its folder next to `Program Files` and set the new path in Steam.
