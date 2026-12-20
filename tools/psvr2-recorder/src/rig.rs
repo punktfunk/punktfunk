@@ -19,6 +19,8 @@ unsafe extern "C" {
     fn psvr2_now() -> u64;
     fn psvr2_start(sink: Sink, out: *mut u8, room: usize) -> usize;
     fn psvr2_camera_mode(packet: *const u8, length: usize, out: *mut u8, room: usize) -> usize;
+    fn psvr2_present() -> bool;
+    fn psvr2_reopen(out: *mut u8, room: usize) -> usize;
     fn psvr2_send(hand: u8, report: *const u8, length: usize);
     fn psvr2_stop();
 }
@@ -129,6 +131,16 @@ impl Rig for Headset {
         }))
     }
 
+    fn reopen(&mut self) -> Result<bool> {
+        // SAFETY: reads macOS's registry.
+        if !unsafe { psvr2_present() } {
+            return Ok(false);
+        }
+        // SAFETY: the buffer is as in `holder`.
+        worked(text(|out, room| unsafe { psvr2_reopen(out, room) }))?;
+        Ok(true)
+    }
+
     fn keep_pictures(&mut self, keep: bool) {
         KEEP_PICTURES.store(keep, Ordering::Relaxed);
     }
@@ -154,6 +166,10 @@ impl Rig for Headset {
         self.voice
             .as_mut()
             .is_some_and(|v| matches!(v.try_wait(), Ok(None)))
+    }
+
+    fn warn(&mut self, text: &str) {
+        eprintln!("{text}");
     }
 
     fn release(&mut self) {

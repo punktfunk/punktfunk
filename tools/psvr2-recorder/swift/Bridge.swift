@@ -57,6 +57,7 @@ private final class Recorder {
     }
 
     private static let openAgainS = 1.0
+    private static let reopenS = 3.0
     private static let calibrationWaitsS = [0.25, 0.5, 1, 2, 3]
 
     private let sink: Sink
@@ -85,6 +86,24 @@ private final class Recorder {
     }
 
     func cameraMode(_ packet: [UInt8]) throws { try headset.send(.cameraMode(packet: packet)) }
+
+    /// Opens the motion interface alone after the session ended, so that `cameraMode` reaches the
+    /// headset again. A headset that does not answer may hold the open, so the wait has an end.
+    func reopen() throws {
+        final class Outcome { var error: Error? }
+        let outcome = Outcome()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async { [headset] in
+            do { try headset.open([.motion], onReport: { _, _, _ in }, onEnd: { _ in }) } catch {
+                outcome.error = error
+            }
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + Self.reopenS) == .success else {
+            throw Psvr2Error.io("open psvr2 motion interface again: no answer in \(Self.reopenS) s")
+        }
+        if let error = outcome.error { throw error }
+    }
 
     // MARK: The controllers
 
@@ -212,6 +231,20 @@ public func psvr2CameraMode(
     _ packet: UnsafePointer<UInt8>, _ length: Int, _ out: UnsafeMutablePointer<UInt8>, _ room: Int
 ) -> Int {
     reason(out, room) { try recorder?.cameraMode(Array(UnsafeBufferPointer(start: packet, count: length))) }
+}
+
+/// Whether the headset's motion interface is on USB, from macOS's registry.
+@_cdecl("psvr2_present")
+public func psvr2Present() -> Bool {
+    let match = Psvr2Device.matching(interface: Psvr2Device.Stream.motion.interface)
+    let service = IOServiceGetMatchingService(kIOMainPortDefault, match)
+    defer { if service != 0 { IOObjectRelease(service) } }
+    return service != 0
+}
+
+@_cdecl("psvr2_reopen")
+public func psvr2Reopen(_ out: UnsafeMutablePointer<UInt8>, _ room: Int) -> Int {
+    reason(out, room) { try recorder?.reopen() }
 }
 
 @_cdecl("psvr2_send")

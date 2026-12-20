@@ -199,7 +199,7 @@ final class Psvr2Device {
 
     /// Plain property matching: the USB family's own rules want `bConfigurationValue` beside
     /// `bInterfaceNumber`.
-    fileprivate static func matching(interface: Int) -> NSMutableDictionary {
+    static func matching(interface: Int) -> NSMutableDictionary {
         let d = IOServiceMatching("IOUSBHostInterface") as NSMutableDictionary
         d[kIOPropertyMatchKey] = ["idVendor": vendorID, "idProduct": productID, "bInterfaceNumber": interface]
         return d

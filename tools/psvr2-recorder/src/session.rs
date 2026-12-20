@@ -20,7 +20,7 @@ pub enum Event {
     Packet(Stream, u64, Vec<u8>),
     Log(String),
     Gone(Side),
-    /// The headset is lost; the text says why.
+    /// The headset's session ended; the text says why. It may still be on USB.
     Ended(String),
 }
 
@@ -31,12 +31,17 @@ pub trait Rig {
     fn next(&mut self, wait: Duration) -> Option<Event>;
     /// Sends the control packet of report `0x0B`, which sets what the cameras do.
     fn camera_mode(&mut self, packet: &[u8]) -> Result<()>;
+    /// After [`Event::Ended`]: opens the headset's motion interface alone, so that `camera_mode`
+    /// reaches it again. `Ok(false)` when the headset is not on USB any more.
+    fn reopen(&mut self) -> Result<bool>;
     /// Whether pictures come whole, or as their header alone.
     fn keep_pictures(&mut self, keep: bool);
     /// Returns at once. The report comes back as a packet when the controller took it.
     fn send(&mut self, side: Side, report: &[u8]);
     fn say(&mut self, text: &str);
     fn speaking(&mut self) -> bool;
+    /// A line the person at the Mac must read.
+    fn warn(&mut self, text: &str);
     /// Gives the interfaces and the controllers back, after the reports already sent.
     fn release(&mut self);
 }
@@ -56,6 +61,8 @@ const PICTURES_NS: u64 = 20 * S;
 const PROBE_PICTURES_NS: u64 = 2 * S;
 /// The cameras stay on this long after the lights' last command: a light that stays shows.
 const LISTEN_NS: u64 = S;
+const CAMERAS_MAY_BE_ON: &str =
+    "The headset's cameras may still be on. Switch the headset off with its power button.";
 
 struct Session<'a, W: Write> {
     rig: &'a mut dyn Rig,
@@ -63,7 +70,8 @@ struct Session<'a, W: Write> {
     began: u64,
     timing: Timing,
     cameras_on: bool,
-    headset_gone: bool,
+    /// The headset's session ended: nothing reaches the headset before it is opened again.
+    ended: bool,
     given_back: bool,
     hands: [Hand; 2],
     ps: bool,
@@ -95,7 +103,7 @@ pub fn record<W: Write>(
         began,
         timing: Timing::new(light_delays_ms),
         cameras_on: false,
-        headset_gone: false,
+        ended: false,
         given_back: false,
         hands: Default::default(),
         ps: false,
@@ -217,7 +225,7 @@ impl<W: Write> Session<'_, W> {
                 self.note(&format!("{side:?} controller off"))
             }
             Event::Ended(why) => {
-                self.headset_gone = true;
+                self.ended = true;
                 self.note(&why)?;
                 bail!("{why}")
             }
@@ -335,21 +343,44 @@ impl<W: Write> Session<'_, W> {
             if let Some(event) = self.rig.next(Duration::from_millis(10)) {
                 self.keep(event);
             }
-            if self.headset_gone && self.timing.finished() {
+            if self.ended && self.timing.finished() {
                 break;
             }
         }
-        if self.cameras_on && !self.headset_gone {
-            let off = (0..3).any(|_| self.set_cameras(0).is_ok());
-            if !off {
-                let line = "the cameras did not take the order to stop: unplug the headset once";
-                let _ = writeln!(std::io::stderr(), "{line}");
-            }
-        }
+        let cameras_off = self.cameras_stopped();
         self.rig.release();
         while let Some(event) = self.rig.next(Duration::ZERO) {
             self.keep(event);
         }
+        if !cameras_off {
+            self.warn(CAMERAS_MAY_BE_ON);
+        }
+    }
+
+    /// Whether the cameras took the order to stop, or went with the headset. An open session asks
+    /// three times; after a session that ended, the headset is opened again and asked once.
+    fn cameras_stopped(&mut self) -> bool {
+        if !self.cameras_on {
+            return true;
+        }
+        if !self.ended {
+            return (0..3).any(|_| self.set_cameras(0).is_ok());
+        }
+        match self.rig.reopen() {
+            // Unplugging the headset switches it off, cameras and all.
+            Ok(false) => true,
+            Ok(true) => self.set_cameras(0).is_ok(),
+            Err(e) => {
+                self.keep(Event::Log(format!("open the headset again: {e}")));
+                false
+            }
+        }
+    }
+
+    /// Prints `text` for the person at the Mac, and keeps it in the file.
+    fn warn(&mut self, text: &str) {
+        self.keep(Event::Log(text.into()));
+        self.rig.warn(text);
     }
 
     /// Writes an event at the end, when an error can change nothing any more.
@@ -362,7 +393,7 @@ impl<W: Write> Session<'_, W> {
                 Ok(())
             }
             Event::Ended(text) => {
-                self.headset_gone = true;
+                self.ended = true;
                 self.write(Stream::Note, self.rig.now(), text.as_bytes())
             }
         };
@@ -403,6 +434,9 @@ mod tests {
         stop_at_ms: u64,
         stop: std::sync::Arc<AtomicBool>,
         refuse_cameras: u32,
+        /// After an end: whether the headset is still on USB, and whether it opens again.
+        there: bool,
+        reopen_fails: bool,
     }
 
     impl Rig for Fake {
@@ -458,6 +492,16 @@ mod tests {
             self.did.push(format!("cameras {}", packet[12]));
             Ok(())
         }
+        fn reopen(&mut self) -> Result<bool> {
+            if !self.there {
+                return Ok(false);
+            }
+            if self.reopen_fails {
+                bail!("no answer");
+            }
+            self.did.push("reopened".into());
+            Ok(true)
+        }
         fn keep_pictures(&mut self, keep: bool) {
             if self.keeps != keep {
                 self.did.push(format!("pictures {keep} {}", self.now / S));
@@ -485,6 +529,9 @@ mod tests {
         }
         fn speaking(&mut self) -> bool {
             false
+        }
+        fn warn(&mut self, text: &str) {
+            self.did.push(format!("warn {text}"));
         }
         fn release(&mut self) {
             self.did.push("released".into());
@@ -586,9 +633,38 @@ mod tests {
         };
         let why = go(&mut rig, Plan::Probe).unwrap_err().to_string();
         assert_eq!(why, "read psvr2 headset: unplugged");
-        // The headset is gone: nothing more is sent to it.
+        // The headset is gone: nothing more is sent to it, and its cameras went with it.
         assert_eq!((rig.cameras, rig.lit), (4, [false; 2]));
         assert_eq!(rig.did.last().unwrap(), "released");
+    }
+
+    /// A read error ends the session with the headset still on USB, its cameras on.
+    #[test]
+    fn an_end_that_is_not_an_unplug_stops_the_cameras_or_says_so() {
+        let error = || Event::Ended("read psvr2 motion stream: not responding".into());
+        let mut rig = Fake {
+            on: [true; 2],
+            then: Some((9_000, error)),
+            there: true,
+            ..Default::default()
+        };
+        assert!(go(&mut rig, Plan::Probe).is_err());
+        assert!(rig
+            .did
+            .ends_with(&["reopened", "cameras 0", "released"].map(String::from)));
+        all_given_back(&rig);
+
+        rig = Fake {
+            on: [true; 2],
+            then: Some((9_000, error)),
+            there: true,
+            reopen_fails: true,
+            ..Default::default()
+        };
+        assert!(go(&mut rig, Plan::Probe).is_err());
+        assert_eq!(rig.cameras, 4);
+        let warning = format!("warn {CAMERAS_MAY_BE_ON}");
+        assert_eq!(rig.did[rig.did.len() - 2..], ["released".into(), warning]);
     }
 
     #[test]
