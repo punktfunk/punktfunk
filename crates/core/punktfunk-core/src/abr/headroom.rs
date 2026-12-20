@@ -194,6 +194,9 @@ pub struct EncodeHeadroom {
     in_flight: bool,
     /// Full frames have judged a rate, or a climb was granted: the first ask is spent.
     judged: bool,
+    /// A frame that is not a keyframe has left an encoder of this session. Until one has,
+    /// no frame can be a full one, and no climb is held for want of them.
+    non_key: bool,
     trial: Option<Trial>,
     /// No step down before this, unless a granted climb landed over.
     barred: Option<Instant>,
@@ -229,6 +232,7 @@ impl EncodeHeadroom {
             prev: None,
             in_flight: false,
             judged: false,
+            non_key: false,
             trial: None,
             barred: None,
             bar: BAR_MIN,
@@ -245,6 +249,7 @@ impl EncodeHeadroom {
             live_kbps: self.live_kbps,
             allowance: self.allowance,
             judged: self.judged || self.in_flight,
+            non_key: self.non_key,
             first: false,
             roomy: self.roomy,
             ..Self::new(interval, cuts, now)
@@ -289,10 +294,12 @@ impl EncodeHeadroom {
 
     /// One access unit left the encoder after `service_us` of its time. A repeat of the last
     /// picture is not passed in: it costs less than any frame. Bring-up frames and keyframes
-    /// are neither what a rate costs nor the best the encoder does.
+    /// are neither what a rate costs nor the best the encoder does. An encoder that makes
+    /// keyframes alone, as PyroWave does, so never shows a full frame.
     pub fn note_au(&mut self, bytes: u32, service_us: u32, keyframe: bool, now: Instant) {
         self.all.push(service_us);
         self.all_at = Some(now);
+        self.non_key |= !keyframe;
         if keyframe || self.allowance == 0 || now.duration_since(self.opened) < WARMUP {
             return;
         }
@@ -335,11 +342,11 @@ impl EncodeHeadroom {
             line_us: top,
         };
         self.last = None;
-        // The first ask of a session has nothing to be judged by, and nor has any while
-        // its first encoder warms up. An encoder that needs under half its interval is
-        // never held.
+        // Nothing judges the first ask of a session, any ask while its first encoder warms
+        // up, or an encoder that makes keyframes alone. An encoder that needs under half
+        // its interval is never held.
         let warming = self.first && now.duration_since(self.opened) < WARMUP;
-        let pass = live == 0 || !self.judged || warming;
+        let pass = live == 0 || !self.judged || warming || !self.non_key;
         let hold = |out: &mut Outcome| (out.limit_kbps, out.zone) = (live, Zone::NoEvidence);
         let since = self.over_since.take();
         let Some((a50, a90)) = self.all.pair() else {
@@ -616,6 +623,23 @@ mod tests {
         let mut b = Enc::new(HZ175, 4_370, 250_000, 2_600, cuts);
         b.run(200, 10);
         b
+    }
+
+    /// PyroWave makes keyframes alone. 3 ms of a 240 Hz interval is not roomy, and no frame
+    /// of that session is ever a full one.
+    #[test]
+    fn an_encoder_of_keyframes_alone_is_never_held() {
+        let (interval, opened) = (Duration::from_micros(4_167), Instant::now());
+        let mut h = EncodeHeadroom::new(interval, false, opened);
+        let mut now = opened + WARMUP;
+        for kbps in [800_000, 1_200_000, 1_600_000] {
+            h.note_rate(kbps, kbps / 2, false);
+            for _ in 0..ALL {
+                now += interval;
+                h.note_au(kbps / 2, 3_000, true, now);
+            }
+            assert_eq!(h.tick(now).limit_kbps, u32::MAX, "at {kbps} kbit/s");
+        }
     }
 
     #[test]
