@@ -1396,6 +1396,21 @@ pub(super) fn idle_steamos_steam(report: Option<&crate::StartReport>) -> Result<
     Ok(())
 }
 
+/// Undo [`idle_steamos_steam`] ahead of a restart of SteamOS's target, which starts the Steam
+/// unit again: under the drop-in that unit only sleeps, and Game Mode comes up without Steam.
+/// The caller reloads systemd, and no [`spawned_steam_pid`] is left. The file goes before the
+/// debt: a host that dies between the two restarts the unit once more.
+pub(super) fn end_steamos_steam_idle(t: &mut Takeover) {
+    if !remove_steamos_idle_dropin() {
+        return;
+    }
+    t.idle_dropin_armed = false;
+    let mut units = t.units();
+    units.retain(|u| u != STEAMOS_STEAM_UNIT);
+    t.owe_units(units);
+    tracing::info!("gamescope (SteamOS): Game Mode's own Steam is no longer idled");
+}
+
 /// Long enough that one legitimate login racing teardown cannot trip it.
 const STORM_PROBE_WINDOW: Duration = Duration::from_secs(5);
 
@@ -2066,6 +2081,11 @@ fn hand_back_steamos(verify: bool) -> bool {
     if write_steamos_handback_dropin().is_err() {
         remove_steamos_dropin();
     }
+    // A game streamed since the takeover idled the Steam this restart starts. While one still
+    // streams, Steam stays idled and owed: the hand-back after that game starts it.
+    if spawned_steam_pid().is_none() {
+        end_steamos_steam_idle(&mut t);
+    }
     systemctl_user(&["daemon-reload"]);
     if crate::session::is_desktop_kind(crate::detect_active_session().kind) {
         if remove_steamos_dropin() {
@@ -2346,6 +2366,24 @@ mod tests {
             assert_eq!(restore_delay(Some(tablet)), Some(Duration::from_secs(30)));
             assert_eq!(restore_delay(Some([0xbb; 32])), None);
             assert_eq!(restore_delay(None), None);
+        });
+    }
+
+    /// A Game Mode restart after a streamed Steam game starts the box's Steam: the idle drop-in
+    /// goes and its unit is no longer owed. What else is owed stays. Runs in a child: the
+    /// takeover, the journal and the runtime folder are process globals.
+    #[test]
+    fn a_game_mode_restart_ends_the_steam_idle() {
+        let name = "a_game_mode_restart_ends_the_steam_idle";
+        crate::fake::in_child(module_path!(), name, &[], || {
+            install_steamos_idle_dropin().expect("idle Steam");
+            let mut t = takeover();
+            assert!(t.idle_dropin_armed);
+            t.owe_units(vec![UNIT.into(), STEAMOS_STEAM_UNIT.into()]);
+            end_steamos_steam_idle(&mut t);
+            assert!(!t.idle_dropin_armed);
+            assert_eq!(t.units(), [UNIT]);
+            assert!(!remove_steamos_idle_dropin(), "the file is gone");
         });
     }
 

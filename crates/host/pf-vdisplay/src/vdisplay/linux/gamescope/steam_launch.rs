@@ -206,6 +206,27 @@ pub(super) fn cgroup_names_unit(cgroup: &str, unit: &str) -> bool {
     cgroup.split(['/', '\n']).any(|seg| seg == name)
 }
 
+/// The box home's Steam, when it runs inside a gamescope this host spawned for a game. The box's
+/// own Steam must not start beside it: it would exit at once, and SteamOS resets a Steam that
+/// keeps doing so.
+pub(super) fn spawned_steam_pid() -> Option<u32> {
+    let home = std::env::var_os("HOME")?;
+    home_steam_pid(std::path::Path::new(&home)).filter(|&p| descends_from(p, std::process::id()))
+}
+
+/// Free [`spawned_steam_pid`] for a Game Mode start. A game kept for a device that left ends; one
+/// that still streams refuses the start.
+pub(super) fn free_spawned_steam() -> Result<()> {
+    let Some(steam) = spawned_steam_pid() else {
+        return Ok(());
+    };
+    crate::registry::retire_kept_compositor(|pid| descends_from(steam, pid));
+    if let Some(pid) = spawned_steam_pid() {
+        bail!("start Game Mode: a game this host still streams holds Steam (pid {pid})");
+    }
+    Ok(())
+}
+
 /// Desktop Steam via `~/.steam/steam.pid`. `None` if stale, our descendant, or in SESSION_UNIT.
 fn desktop_steam_pid() -> Option<u32> {
     let home = std::env::var_os("HOME")?;

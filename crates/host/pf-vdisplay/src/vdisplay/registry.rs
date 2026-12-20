@@ -292,6 +292,12 @@ pub fn retire(generation: u64) {
     let _ = generation;
 }
 
+/// Tear down the kept displays whose compositor's pid `ends` picks. An active one is left alone.
+#[cfg(target_os = "linux")]
+pub(crate) fn retire_kept_compositor(ends: impl Fn(u32) -> bool) {
+    linux::retire_kept_compositor(ends);
+}
+
 /// Another session holds the display of `generation` ([`crate::VirtualOutput::pool_gen`]): a
 /// `join` session shares it, or it shares its owner's. Read under the pool lock on Linux and off
 /// the manager's last commit on Windows. `false` for a generation neither tracks, and elsewhere.
@@ -2825,6 +2831,18 @@ mod linux {
                 Some(g),
                 "retired (a sole-instance backend must not run two)",
             );
+        }
+    }
+
+    /// [`super::retire_kept_compositor`]. `ends` runs outside the pool lock.
+    pub(super) fn retire_kept_compositor(ends: impl Fn(u32) -> bool) {
+        let Some(r) = REG.get() else { return };
+        let pids: Vec<(u64, u32)> = {
+            let es = r.entries.lock().unwrap();
+            (es.iter().filter_map(|e| Some((e.generation, e.pid?)))).collect()
+        };
+        for (g, _) in pids.into_iter().filter(|&(_, pid)| ends(pid)) {
+            release_kept(Some(g), "retired (the box's own session needs its Steam)");
         }
     }
 

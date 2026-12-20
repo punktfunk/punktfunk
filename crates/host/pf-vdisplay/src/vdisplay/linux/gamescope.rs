@@ -842,6 +842,10 @@ fn create_managed_session_steamos(
         ));
     }
     refuse_low_disk_restart()?;
+    // Not under the lock: a game's teardown may take it.
+    drop(t);
+    free_spawned_steam()?;
+    let mut t = takeover();
     let shim_dir = write_headless_shim()?;
     // Owed before the drop-in exists: a crash from here on still owes the box its panel.
     let owed_here = t.owe_once(TakeoverStep::RestoreSteamos);
@@ -851,6 +855,7 @@ fn create_managed_session_steamos(
         }
         return Err(e);
     }
+    end_steamos_steam_idle(&mut t);
     // A hand-back bumps this and ends the wait. Not held across the restart: its budget would
     // pin a shutdown hand-back past its grace.
     let launch_gen = t.generation;
