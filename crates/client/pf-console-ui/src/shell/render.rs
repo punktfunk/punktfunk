@@ -364,7 +364,7 @@ impl Shell {
         // Where the tabs end unscrolled, with their air and the gap after them: a chip
         // reaching past it gives way, step by step ([`chip_steps`]), until it fits or is least.
         let (edge, gap) = (self.ui.edge(k), space::CONTROL_GAP * k);
-        let tabs_end = edge + tabs_run(fonts, k) + gap;
+        let tabs_end = edge + tabs_run(fonts, TAB_PAD * k, TAB_GAP * k, k) + gap;
         let tags = player_tags(&self.pads);
         let own: Vec<u8> = (self.pads.iter())
             .filter(|p| this.is_some() && p.side == this)
@@ -379,6 +379,12 @@ impl Shell {
         };
         let chip_w = chip.map(|c| c.measure(fonts, k));
         let chip_left = chip_w.map(|cw| w - edge - cw);
+        // Where even the least chip leaves the tabs short, the row's air tightens before the
+        // strip scrolls a tab out: the space between two labels never under the mark gap.
+        let air = (2 * TABS.len()) as f64 * TAB_PAD + (TABS.len() - 1) as f64 * TAB_GAP;
+        let spare = chip_left.map_or(f64::INFINITY, |x| x - edge - tabs_run(fonts, 0.0, 0.0, k));
+        let least = space::MARK_GAP / (2.0 * TAB_PAD + TAB_GAP);
+        let tab_air = (spare / ((air + space::CONTROL_GAP) * k)).clamp(least, 1.0);
         // Heading budget left of the controller chip; the 0.35 w floor stops a long chip
         // from squeezing the title to nothing.
         let title_max_w = (w - 2.0 * edge - chip_w.unwrap_or(0.0) - gap).max(w * 0.35);
@@ -400,6 +406,7 @@ impl Shell {
             k,
             title_max_w,
             chip_left,
+            tab_air,
             dt,
             fonts,
             hosts: &self.hosts,
@@ -671,17 +678,18 @@ fn chip_pill(name: &str, mark: Icon, battery: Option<PadBattery>) -> Pill<'_> {
     battery.map_or(pill, |b| pill.trail(Trail::Battery(b)))
 }
 
-/// A root tab's width, px: its label and the air on each side.
-fn tab_width(label: Styled, tab: Tab, k: f64) -> f64 {
-    f64::from(label.measure(tab.name())) + 2.0 * TAB_PAD * k
+/// A root tab's width, px: its label and `pad` px of air on each side.
+fn tab_width(label: Styled, tab: Tab, pad: f64) -> f64 {
+    f64::from(label.measure(tab.name())) + 2.0 * pad
 }
 
-/// The root tabs from the first one's left edge to the last one's right, px.
-fn tabs_run(fonts: &Fonts, k: f64) -> f64 {
+/// The root tabs from the first one's left edge to the last one's right, px, each with `pad`
+/// px of air round its label and `gap` px to the next.
+fn tabs_run(fonts: &Fonts, pad: f64, gap: f64, k: f64) -> f64 {
     let label = fonts.at(ROOT_TAB, k);
-    let gaps = TAB_GAP * k * (TABS.len() - 1) as f64;
+    let gaps = gap * (TABS.len() - 1) as f64;
     TABS.iter()
-        .map(|&tab| tab_width(label, tab, k))
+        .map(|&tab| tab_width(label, tab, pad))
         .sum::<f64>()
         + gaps
 }
@@ -814,6 +822,9 @@ struct LayerEnv<'a> {
     title_max_w: f64,
     /// The controller chip's left edge, px, when it shows: the tabs scroll short of it.
     chip_left: Option<f64>,
+    /// The share of its air the root tabs' row keeps, its tabs' and the gap to the chip
+    /// alike: 1, or less where the row is short of room.
+    tab_air: f64,
     dt: f64,
     fonts: &'a Fonts,
     hosts: &'a [HostRow],
@@ -1041,11 +1052,12 @@ impl LayerEnv<'_> {
         let k = self.k;
         let label = self.fonts.at(ROOT_TAB, k);
         let (h, top) = (STRIP_H * k, STRIP_TOP * k);
-        let lead = self.ui.edge(k) - TAB_PAD * k;
+        let (pad, gap) = (TAB_PAD * k * self.tab_air, TAB_GAP * k * self.tab_air);
+        let lead = self.ui.edge(k) - pad;
         // The scroll stops short of the chip. The air after the last tab keeps the plate's
         // outset inside it, and with no chip mirrors the air before the first.
         let (right, tail) = match self.chip_left {
-            Some(x) => (x - space::CONTROL_GAP * k, TAB_PAD * k),
+            Some(x) => (x - space::CONTROL_GAP * k * self.tab_air, pad),
             None => (self.w, lead),
         };
         // The scroll reaches into a side cutout, as the field does, so the plate's shadow
@@ -1057,7 +1069,7 @@ impl LayerEnv<'_> {
             (s.padding.left, s.padding.top, s.padding.right) = (left, air(top), air(tail));
         };
         let strip = El::scroll(tabs_id(), Axis::Horizontal).style(padding);
-        let strip = strip.gap((TAB_GAP * k) as f32).children(TABS.map(|tab| {
+        let strip = strip.gap(gap as f32).children(TABS.map(|tab| {
             let tone = match (tab != Tab::Games || self.games_ok, tab == self.tab) {
                 (false, _) => Tone::OFF,
                 (true, true) => Tone::FULL,
@@ -1067,7 +1079,7 @@ impl LayerEnv<'_> {
             El::paint(move |canvas, r| text_tab(canvas, fonts, tab.name(), r, size, ink))
                 .id(pill_id(tab))
                 .focusable((TAB_CORNER * k) as f32)
-                .size(tab_width(label, tab, k) as f32, h as f32)
+                .size(tab_width(label, tab, pad) as f32, h as f32)
         }));
         let view = Rect::from_ltrb(-cutout as f32, 0.0, right as f32, self.h as f32);
         let frame = self.strip.layout(strip, view);
@@ -1081,7 +1093,7 @@ impl LayerEnv<'_> {
         // A tab either end of the scroll would cut is left out whole: the kept span runs from
         // the last letter of a tab cut at the start to the first letter of one cut at the end.
         let offset = self.strip.offset(tabs_id());
-        let pad = (TAB_PAD * k) as f32;
+        let pad = pad as f32;
         let letters: Vec<_> = TABS
             .iter()
             .filter_map(|&tab| frame.rect(pill_id(tab)))

@@ -77,15 +77,22 @@ fn a_short_side_shows_the_focused_item_whole_and_no_band_over_it() {
 
 /// The four root tabs' runs on the strip's line, and the chip's left edge.
 fn strip(s: &crate::shell::Shell, runs: &[Run], k: f64) -> (Vec<Run>, f32) {
+    strip_named(s, runs, k, "en")
+}
+
+/// [`strip`], the tabs named in `lang`.
+fn strip_named(s: &crate::shell::Shell, runs: &[Run], k: f64, lang: &str) -> (Vec<Run>, f32) {
+    let names: Vec<&str> = pf_l10n::with_language(lang, || TABS.map(|t| t.name()).to_vec());
     let line = |r: &&Run| r.y1 < (70.0 * k) as f32;
-    let tab = |r: &&Run| TABS.iter().any(|t| t.name() == r.text);
+    let tab = |r: &&Run| names.contains(&r.text.as_str());
     let tabs = runs.iter().filter(line).filter(tab).cloned().collect();
     (tabs, s.chip_rect.expect("a chip").left)
 }
 
 /// Four players in the least quartered side (593 dp wide): the chip gives way, first its mark,
-/// and every tab stands whole left of it. In a side 475 dp wide the tabs alone are wider than
-/// the room: the strip scrolls, and a tab it cannot show whole it leaves out, never cut.
+/// and every tab stands whole left of it. In a side 475 dp wide the tabs' air tightens, and in
+/// English all four still stand whole. Where the tabs are wider still (German), the strip
+/// scrolls, and a tab it cannot show whole it leaves out, never cut.
 #[test]
 fn the_chip_gives_way_and_no_tab_loses_a_letter() {
     let (mut s, _console, _library) =
@@ -97,20 +104,36 @@ fn the_chip_gives_way_and_no_tab_loses_a_letter() {
     assert_eq!(tabs.len(), TABS.len(), "every tab shows: {tabs:?}");
     assert!(tabs.iter().all(|r| r.x1 <= chip), "a tab under the chip");
 
-    // Hosts first, then Settings: the strip scrolls one way, then the other.
-    for tab in [crate::shell::Tab::Hosts, crate::shell::Tab::Settings] {
-        let _ = s.switch_tab(tab);
-        let runs = frames(&mut s, &Viewport::plain(534, 900), &pads, 60);
-        let (tabs, chip) = strip(&s, &runs, 1.125);
-        assert!(tabs.iter().any(|r| r.text == tab.name()), "{tab:?} shows");
-        // A clip's bounds stand a pixel out for antialiasing.
-        for r in tabs {
-            let (left, right) = r
-                .clip
-                .map_or((0.0, chip), |c| (c.left + 1.0, c.right - 1.0));
-            let whole = r.x0 >= left.max(0.0) && r.x1 <= right.min(chip);
-            let hidden = r.x0 >= right - 1.0 || r.x1 <= left + 1.0;
-            assert!(whole || hidden, "{} is cut: {}..{}", r.text, r.x0, r.x1);
+    for lang in ["en", "de"] {
+        // Hosts first, then Settings: a scrolling strip goes one way, then the other.
+        for tab in [crate::shell::Tab::Hosts, crate::shell::Tab::Settings] {
+            let _ = s.switch_tab(tab);
+            let (runs, name) = pf_l10n::with_language(lang, || {
+                let runs = frames(&mut s, &Viewport::plain(534, 900), &pads, 60);
+                (runs, tab.name())
+            });
+            let (tabs, chip) = strip_named(&s, &runs, 1.125, lang);
+            assert!(tabs.iter().any(|r| r.text == name), "{lang}: {tab:?} shows");
+            let mut whole = 0;
+            // A clip's bounds stand a pixel out for antialiasing.
+            for r in &tabs {
+                let (left, right) = r
+                    .clip
+                    .map_or((0.0, chip), |c| (c.left + 1.0, c.right - 1.0));
+                let shown = r.x0 >= left.max(0.0) && r.x1 <= right.min(chip);
+                let hidden = r.x0 >= right - 1.0 || r.x1 <= left + 1.0;
+                assert!(
+                    shown || hidden,
+                    "{lang}: {} is cut: {}..{}",
+                    r.text,
+                    r.x0,
+                    r.x1
+                );
+                whole += usize::from(shown);
+            }
+            if lang == "en" {
+                assert_eq!(whole, TABS.len(), "every tab stands whole: {tabs:?}");
+            }
         }
     }
 }
