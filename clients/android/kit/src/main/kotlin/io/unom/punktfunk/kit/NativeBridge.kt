@@ -1098,6 +1098,10 @@ object NativeBridge {
      */
     external fun nativeSendPadHidReport(handle: Long, pad: Int, buf: java.nio.ByteBuffer, len: Int)
 
+    /** Keep all of the player's input off the host while a cover hides the stream. Controllers
+     *  stay connected, at rest; a new session starts unmasked. */
+    external fun nativeSetInputMasked(handle: Long, masked: Boolean)
+
     /** What core holds back of a Steam Controller 2's raw reports on [pad]: an OR of
      *  [GamepadRouter.SC2_GATE_MASKED] and its siblings, latest wins. */
     external fun nativeSetSc2Gate(handle: Long, pad: Int, gate: Int)
