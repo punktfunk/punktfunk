@@ -697,7 +697,7 @@ mod manifest_tests {
 
     #[test]
     fn installed_means_what_the_runner_discovers() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_support::tempdir().unwrap();
         let plugins = tmp.path();
         let modules = plugins.join("node_modules");
         package(&modules, "@punktfunk/plugin-steam", "steam");
@@ -724,7 +724,7 @@ mod manifest_tests {
     /// a top-level install; the marks live where the runner reads and never writes.
     #[test]
     fn a_person_s_runner_counts_only_what_they_installed() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_support::tempdir().unwrap();
         let config = tmp.path();
         let plugins = config.join("plugins");
         let modules = plugins.join("node_modules");
@@ -759,7 +759,7 @@ mod manifest_tests {
     /// The id comes from the dir the uninstall removes from, under every spelling of the name.
     #[test]
     fn a_package_id_is_read_from_the_dir_given() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_support::tempdir().unwrap();
         let modules = tmp.path().join("node_modules");
         package(&modules, "@punktfunk/plugin-steam", "steam");
         package(&modules, "punktfunk-plugin-x", "x-games");
@@ -809,7 +809,7 @@ mod manifest_tests {
     #[test]
     fn confinement_counts_only_what_the_runner_binds() {
         let Some(home) = home_dir() else { return };
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_support::tempdir().unwrap();
         let games = tmp.path().canonicalize().unwrap();
         let m = manifest(&["~/.config/punktfunk", "~/.ssh", games.to_str().unwrap()]);
         assert!(!m.confines(&home.join(".config/punktfunk/mgmt-token")));
@@ -828,8 +828,8 @@ mod manifest_tests {
         };
         assert!(!m.confines(Path::new("/games/saves/x.sav")));
 
-        let store = tempfile::tempdir().unwrap();
-        let saves = tempfile::tempdir().unwrap();
+        let store = crate::test_support::tempdir().unwrap();
+        let saves = crate::test_support::tempdir().unwrap();
         let saves = saves.path().canonicalize().unwrap();
         AccessStore::open(store.path().to_path_buf())
             .grant(&m.id, &saves, true, "cli")
@@ -843,7 +843,7 @@ mod manifest_tests {
     /// write it declared: by spelling, through a link, or once the write is a link itself.
     #[test]
     fn a_program_never_runs_from_a_declared_write() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_support::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let (reads, granted) = (base.join("reads"), base.join("granted"));
         let declared = reads.join("downloads");
@@ -902,7 +902,7 @@ mod manifest_tests {
     #[cfg(unix)]
     #[test]
     fn the_host_opens_only_what_a_link_leaves_inside_the_roots() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_support::tempdir().unwrap();
         let (root, outside) = (tmp.path().join("root"), tmp.path().join("outside"));
         std::fs::create_dir_all(root.join("game")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
@@ -960,7 +960,7 @@ mod manifest_tests {
     #[test]
     fn a_network_grant_confines_a_launch_path_by_its_spelling() {
         use super::super::netpath::{Drive, FakeNet};
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_support::tempdir().unwrap();
         let net = FakeNet::default();
         net.map('Z', Drive::Share(r"\\nas\games".into()));
         net.answer(r"\\nas\games\roms", Ok(r"\\nas\games\roms"));
@@ -985,7 +985,7 @@ mod manifest_tests {
     #[test]
     fn a_program_on_a_mapped_drive_never_runs() {
         use super::super::netpath::{Drive, FakeNet};
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_support::tempdir().unwrap();
         let net = FakeNet::default();
         net.map('Z', Drive::Share(r"\\nas\games".into()));
         net.map('Y', Drive::SignedOut { host_has: false });
@@ -1003,7 +1003,7 @@ mod manifest_tests {
     #[cfg(unix)]
     #[test]
     fn confinement_sees_through_a_linked_home() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_support::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let roms = root.join("var/home/u/roms");
         std::fs::create_dir_all(&roms).unwrap();

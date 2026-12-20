@@ -354,7 +354,9 @@ const ECHO_LIMIT: usize = 4 << 10;
 
 /// A connection to `addr` from a port this socket bound itself, with no reuse option set. An
 /// explicit bind without one owns its port; a port that `connect` picks can be shared with
-/// another socket's `connect` on Linux and Windows.
+/// another socket's `connect` on Linux and Windows. A peer that accepted and hung up at once
+/// counts as connected: macOS reports it as a failed connect, and the peer's address tells the
+/// two apart.
 fn probe_socket(addr: std::net::SocketAddr) -> std::io::Result<std::net::TcpStream> {
     use socket2::{Domain, Protocol, Socket, Type};
     let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
@@ -363,7 +365,10 @@ fn probe_socket(addr: std::net::SocketAddr) -> std::io::Result<std::net::TcpStre
         std::net::SocketAddr::V6(_) => (std::net::Ipv6Addr::LOCALHOST, 0).into(),
     };
     socket.bind(&local.into())?;
-    socket.connect_timeout(&addr.into(), PROBE_CONNECT)?;
+    match socket.connect_timeout(&addr.into(), PROBE_CONNECT) {
+        Err(_) if socket.peer_addr().is_ok() => {}
+        connected => connected?,
+    }
     Ok(socket.into())
 }
 
@@ -786,15 +791,23 @@ mod tests {
         assert!(err.message.contains("another socket"), "{}", err.message);
     }
 
+    /// A loopback port nothing listens on, for as long as the socket lives. The socket is bound
+    /// and never listens, so no other test is handed the port.
+    fn unheard() -> (socket2::Socket, SocketAddr) {
+        use socket2::{Domain, Socket, Type};
+        let held = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        held.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
+            .unwrap();
+        let at = held.local_addr().unwrap().as_socket().unwrap();
+        (held, at)
+    }
+
     /// Exit 3 only when nothing accepted the connection; any answer that is not a framed echo
     /// of this connection is exit 4.
     #[test]
     fn nothing_listening_is_3_and_a_bad_answer_is_4() {
         let (id, pin) = ours();
-        let free = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        let (_held, free) = unheard();
         assert_eq!(
             console_presents(free, &[pin]).unwrap_err().code,
             EXIT_UNREACHABLE
