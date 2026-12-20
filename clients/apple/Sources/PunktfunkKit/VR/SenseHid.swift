@@ -75,9 +75,16 @@ final class SenseHidBus: SenseBus {
         found(device)
     }
 
-    /// The removal passes the object the match passed, so no registry read is needed.
+    /// The removal passes the object the match passed, so the device is found by that alone. The
+    /// log says whether its registry id can still be read through the device's own handle.
     private func remove(_ matched: IOHIDDevice) {
-        guard let index = devices.firstIndex(where: { $0.matched === matched }) else { return }
+        let index = devices.firstIndex { $0.matched === matched }
+        var id: UInt64 = 0
+        let read = IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(matched), &id)
+        let hand = index.map { "\(devices[$0].device.hand)" } ?? "none"
+        let idRead = read == KERN_SUCCESS ? "ok" : "failed result=\(SenseHidDevice.hex(read))"
+        hidLog.info("sense controller removed hand=\(hand) id_read=\(idRead)")
+        guard let index else { return }
         left(devices.remove(at: index).device)
     }
 }
@@ -178,6 +185,6 @@ final class SenseHidDevice: SenseDevice {
         IOHIDDeviceCancel(device)
     }
 
-    private static func hex(_ rc: IOReturn) -> String { String(format: "0x%08x", UInt32(bitPattern: rc)) }
+    fileprivate static func hex(_ rc: IOReturn) -> String { String(format: "0x%08x", UInt32(bitPattern: rc)) }
 }
 #endif
