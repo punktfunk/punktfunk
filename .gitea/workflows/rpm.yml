@@ -61,6 +61,7 @@ on:
       - 'crates/install/pf-update/**'
       - 'crates/install/punktfunk-tray/**'
       - 'tools/vr-fake-driver/**'
+      - 'drivers/steamvr/**'
       - 'clients/linux/**'
       - 'clients/session/**'
       - 'clients/shared/**'
@@ -120,6 +121,8 @@ on:
       - 'scripts/web-init.sh'
       - 'scripts/ci/assert-cap-matrix.sh'
       - 'scripts/ci/assert-payload-parity.sh'
+      - 'scripts/ci/build-steamvr-driver.sh'
+      - 'scripts/ci/check-steamvr-driver.sh'
       - 'scripts/ci/check-dualsense-ucm.sh'
       - 'scripts/ci/ensure-sccache.sh'
       - 'scripts/ci/gitea-release.sh'
@@ -128,6 +131,8 @@ on:
       - 'scripts/alsa-ucm2/**'
       - 'ci/bun.env'
       - 'ci/install-bun.sh'
+      - 'ci/install-zig.sh'
+      - 'ci/zig.env'
       - '.gitea/workflows/rpm.yml'
     # Single project version: a `vX.Y.Z` tag is THE release. main publishes to the `*-canary` rpm
     # groups, tags to the base groups (`bazzite`/`fedora-44`/`fedora-45`) — separate repos, so a
@@ -294,6 +299,10 @@ jobs:
             echo "::error::web/.output is not a bun bundle (wrong nitro preset)"; exit 1; }
           echo "web console present: $(du -sh web/.output | cut -f1)"
 
+      # Built here, from the checkout the RPM packs, so the driver and the host are one commit.
+      - name: Build SteamVR driver
+        run: sh scripts/ci/build-steamvr-driver.sh /tmp/steamvr-driver
+
       - name: Build RPM
         # PF_WITH_WEB=1 / PF_WITH_SCRIPTING=1 → also build the punktfunk-web console + the
         # punktfunk-scripting runner subpackages, and punktfunk-bun, the runtime both require (the
@@ -303,6 +312,7 @@ jobs:
             PF_RPM_TOPDIR=/tmp/pf-rpmbuild \
             PF_WITH_WEB=1 PF_WITH_SCRIPTING=1 \
             PF_PREBUILT_WEB_OUTPUT="$GITHUB_WORKSPACE/web/.output" \
+            PF_PREBUILT_STEAMVR_DRIVER=/tmp/steamvr-driver \
             bash packaging/rpm/build-rpm.sh
 
       # Visibility only — a cache regression on the long RPM legs is the most expensive one to
