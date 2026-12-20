@@ -73,6 +73,29 @@ struct Picked {
     blocked: bool,
 }
 
+impl Picked {
+    /// Drop the shortcuts whose folder or prefix is in `unstaged`, with their prefix links, and
+    /// the tools there. Such a tile doesn't start, or starts in a prefix of the seat's that the
+    /// next link moves aside.
+    fn leave_out(&mut self, unstaged: &[Overlay]) {
+        let shown = |path: &Path| !unstaged.iter().any(|o| path.starts_with(&o.view));
+        let lost: BTreeSet<String> = (self.prefixes.iter())
+            .filter(|(_, view)| !shown(view))
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.entries.retain(|entry| {
+            shortcuts::folder(entry).is_none_or(|folder| shown(Path::new(&folder)))
+                && shortcuts::appid(entry).is_none_or(|id| !lost.contains(&id.to_string()))
+        });
+        let kept: BTreeSet<String> = (self.entries.iter())
+            .filter_map(shortcuts::appid)
+            .map(|id| id.to_string())
+            .collect();
+        self.prefixes.retain(|(id, _)| kept.contains(id));
+        self.tools.retain(|(_, view)| shown(view));
+    }
+}
+
 /// The owner's shortcuts made seat `id` gets, written into `seat`'s Steam, and the overlays its
 /// unit stages for them. `steam_root` is the owner's Steam, `libraries` what the seat sees of it,
 /// `door` the reader of the box's library copy. What the start looked at and left out, and why,
@@ -103,17 +126,16 @@ pub(super) fn share(
             ..Picked::default()
         },
     };
-    let overlays: Vec<Overlay> = (picked.overlays.iter())
-        .filter(|overlay| match prepare(state, id, seat, overlay) {
-            Ok(()) => true,
-            Err(error) => {
+    let (overlays, unstaged): (Vec<Overlay>, Vec<Overlay>) = (picked.overlays.iter().cloned())
+        .partition(|overlay| {
+            let staged = prepare(state, id, seat, overlay);
+            if let Err(error) = &staged {
                 let folder = overlay.root.display();
                 tracing::warn!(seat = %id, %folder, %error, "shared shortcut folder not staged");
-                false
             }
-        })
-        .cloned()
-        .collect();
+            staged.is_ok()
+        });
+    picked.leave_out(&unstaged);
     let ours = place(seat, &picked, &before);
     publish(state, id, seat, trust.as_ref(), &ours, door);
     let start = if picked.blocked {
@@ -1033,10 +1055,11 @@ mod tests {
     /// what the failed start under it left in the seat's layer goes. A later start keeps the
     /// seat's registry.
     #[test]
-    #[ignore = "needs root: makes whiteouts and a trusted xattr"]
+    #[ignore = "needs root: hands files to another account"]
     fn an_earlier_mask_is_replaced_once() {
         use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-        let temp = tempfile::tempdir().unwrap();
+        // A container's own root is an overlay, which refuses the markers of another.
+        let temp = tempfile::tempdir_in("/dev/shm").unwrap();
         let (prefix, dir) = (temp.path().join("111"), temp.path().join("overlay"));
         let (pfx, upper) = (dir.join("mask/pfx"), dir.join("upper"));
         for folder in [&prefix.join("pfx"), &pfx, &upper.join("pfx")] {
@@ -1072,6 +1095,37 @@ mod tests {
             let stamp = std::fs::symlink_metadata(pfx.join(".update-timestamp")).unwrap();
             assert!(stamp.file_type().is_char_device());
         }
+    }
+
+    /// A game whose folder or prefix didn't stage brings no tile or link, and its tool none
+    /// either; the others stay.
+    #[test]
+    fn a_game_without_its_folder_or_prefix_brings_nothing() {
+        let view = |key: &str| Path::new(VIEW).join("shortcuts").join(key);
+        let at = |id: u32, key: &str| -> Fields {
+            let dir = shortcuts::Value::Str(view(key).display().to_string().into_bytes());
+            let mut fields = entry(id);
+            fields.push((b"StartDir".to_vec(), dir));
+            fields
+        };
+        let link = |name: &str, key: &str| (name.to_owned(), view(key));
+        let mut picked = Picked {
+            entries: vec![at(1, "00aa"), at(2, "00bb"), at(3, "00bb"), at(4, "00bb")],
+            prefixes: vec![link("1", "00dd"), link("2", "00aa"), link("3", "00bb")],
+            tools: vec![link("Lost", "00aa"), link("Kept", "00cc")],
+            ..Picked::default()
+        };
+        picked.leave_out(&[Overlay {
+            root: "/g".into(),
+            key: "00aa".into(),
+            view: view("00aa"),
+            owner: 1000,
+            idmap: String::new(),
+            prefix: true,
+        }]);
+        assert_eq!(picked.entries, [at(3, "00bb"), at(4, "00bb")]);
+        assert_eq!(picked.prefixes, [link("3", "00bb")]);
+        assert_eq!(picked.tools, [link("Kept", "00cc")]);
     }
 
     #[test]

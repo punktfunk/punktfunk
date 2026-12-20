@@ -59,9 +59,9 @@ pub(super) struct Shared {
     pub(super) resize_ms: Arc<AtomicU32>,
     pub(super) live_bitrate: Arc<AtomicU32>,
     pub(super) encoder_ceiling: Arc<std::sync::Mutex<EncoderCeiling>>,
-    pub(super) cadence_degraded: Arc<AtomicBool>,
-    pub(super) encode_near_interval: Arc<AtomicBool>,
-    pub(super) cadence_behind_score: Arc<AtomicU32>,
+    pub(super) encode_limit_kbps: Arc<AtomicU32>,
+    pub(super) encode_unproven: Arc<AtomicBool>,
+    pub(super) client_ask_kbps: Arc<AtomicU32>,
     pub(super) client_packets_received: Arc<AtomicU32>,
     pub(super) cursor_client_draws: Arc<AtomicBool>,
     /// [`crate::native::wiring::SessionShared::tenure`].

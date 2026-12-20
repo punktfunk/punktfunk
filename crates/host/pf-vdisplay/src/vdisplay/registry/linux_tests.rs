@@ -977,6 +977,32 @@ fn a_kept_display_takes_the_new_mode_or_is_retired_for_a_spawn() {
     });
 }
 
+/// Game Mode needs the Steam a kept game holds: that game's display ends. One that streams, or
+/// that another compositor runs, stays.
+#[test]
+fn only_a_kept_compositor_is_retired_for_the_box() {
+    let name = "only_a_kept_compositor_is_retired_for_the_box";
+    in_child(name, &[], || {
+        let fake = spawning("gamescope");
+        fake.script(|s| s.pid = Some(4242));
+        log_events(&fake);
+        let out = acquire(&fake, MODE, false);
+        fake.take_calls();
+        registry::retire_kept_compositor(|pid| pid == 4242);
+        assert_eq!(fake.take_calls(), [], "it still streams");
+        drop(out);
+        assert!(registry::park(&mut fake.boxed(), MODE).expect("park"));
+        fake.take_calls();
+        registry::retire_kept_compositor(|pid| pid == 1);
+        assert_eq!(fake.take_calls(), [], "another compositor");
+        registry::retire_kept_compositor(|pid| pid == 4242);
+        assert_eq!(
+            fake.take_calls(),
+            [Call::KeepaliveDropped(2), note("released 1")]
+        );
+    });
+}
+
 /// One client cycling modes under keep-alive holds one display on a backend that cannot resize
 /// a kept one: each create retires that client's kept display first. Another client's stays.
 #[test]

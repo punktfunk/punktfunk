@@ -197,7 +197,8 @@ the seat's changes in a layer of its own.
 ```text
 /run/media/punktfunk/shortcuts/<key>     what the seat's Steam runs
   seats/<id>/overlays/<key>/upper        the seat's changes
-  seats/<id>/overlays/<key>/mask         a prefix only: hides the owner's profile, root's
+  seats/<id>/overlays/<key>/mask         a prefix only: what stands in for the owner's profile
+  seats/<id>/overlays/<key>/hide         a prefix only: ends the owner's `users`
   the owner's folder, idmapped           read-only
 ```
 
@@ -215,7 +216,8 @@ the seat's changes in a layer of its own.
   prefix, masked, since the folder alone would show the owner's profile.
 - The mask replaces three things in the prefix, so the seat starts with no sign-ins or saves of
   the owner's:
-  - `pfx/drive_c/users` is empty.
+  - `pfx/drive_c/users` is empty. A whiteout in `hide` ends the owner's there, since the
+    supervisor has no right to mark the folder opaque.
   - `pfx/user.reg` holds the owner's keys under `Software\Wine` and nothing else. Those are
     Wine's settings, such as the DLL overrides Protontricks sets.
   - `pfx/.update-timestamp` is hidden, so Wine updates the prefix at the seat's first start. The
@@ -230,6 +232,9 @@ the seat's changes in a layer of its own.
 - A shortcut's Proton tool is the owner's: the shortcut's own row in `CompatToolMapping`, else,
   for a Windows program, a copy of the owner's row `0`. A custom tool arrives as a view, linked
   into the seat's `compatibilitytools.d`.
+
+- A shortcut whose folder or prefix could not be staged brings no tile and no link. The
+  supervisor's log says why.
 
 The rules for which shortcuts reach a seat are in `crates/host/pf-seats/src/linux/shortcuts.rs`.
 

@@ -47,6 +47,7 @@ pub(crate) struct HostKnobs {
     pub(crate) acked_refs: Option<bool>,
     /// `PUNKTFUNK_IDD_ADAPTIVE`, on by default. Off skips the cadence adaptation: no cadence
     /// verdict for the ABR climb gate, and the encoder never escalates to pipelined retrieve.
+    /// The encode headroom bounds the rate either way.
     pub(crate) idd_adaptive: bool,
     /// `PUNKTFUNK_VR=1`, exactly: the host listens for the VR driver and answers a headset.
     pub(crate) vr: bool,

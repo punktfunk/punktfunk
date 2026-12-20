@@ -530,6 +530,16 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         }
     }
 
+    /// A press on a Steam Controller the covered stream has captured, which `pads` cannot read.
+    /// The launch hold answers A and B alone.
+    func nav(_ press: RingNav) {
+        switch press {
+        case .confirm: fromPad(.confirm)
+        case .back: fromPad(.back)
+        default: break
+        }
+    }
+
     @discardableResult
     private func fromPad(_ event: ConsoleBridge.Menu) -> Bool {
         padInputAt = ProcessInfo.processInfo.systemUptime

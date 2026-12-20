@@ -220,8 +220,8 @@ pub(in crate::linux) fn deliver(lanes: Lanes, mut buf: Buffer, path: &mut impl P
             return;
         }
     }
-    if lanes.cpu {
-        copy_depad(path, buf);
+    if lanes.cpu && !copy_depad(path, buf) {
+        path.shared().note_unread();
     }
 }
 
@@ -480,8 +480,8 @@ fn packed_frame_geometry(
 
 /// The CPU lane: wait the render out, de-pad one packed plane out of the mapped buffer (a
 /// dmabuf's CPU read bracketed with `DMA_BUF_IOCTL_SYNC`), blit the pointer the path bakes in,
-/// and publish.
-fn copy_depad(path: &mut impl Path, buf: Buffer) {
+/// and publish. `false` = the frame could not be read and is dropped.
+fn copy_depad(path: &mut impl Path, buf: Buffer) -> bool {
     let Buffer {
         width: w,
         height: h,
@@ -504,22 +504,22 @@ fn copy_depad(path: &mut impl Path, buf: Buffer) {
     // (`region_off`). `needed > avail` cannot catch a miss: `avail` is the whole-fd mapping.
     let map_off = mapoffset as usize;
     let (size, chunk_off, stride) = (size as usize, offset as usize, stride as usize);
-    let Some(fmt) = format else { return }; // unsupported/not negotiated
-                                            // This de-pad assumes one packed plane. `bytes_per_pixel` reports 4 for NV12, so a
-                                            // native NV12 buffer would trip `stride < row` and blame the producer. Arriving here is a
-                                            // host bug (NV12 offer without the raw-dmabuf passthrough that consumes it).
+    let Some(fmt) = format else { return false }; // unsupported/not negotiated
+                                                  // This de-pad assumes one packed plane. `bytes_per_pixel` reports 4 for NV12, so a
+                                                  // native NV12 buffer would trip `stride < row` and blame the producer. Arriving here is a
+                                                  // host bug (NV12 offer without the raw-dmabuf passthrough that consumes it).
     if matches!(fmt, PixelFormat::Nv12 | PixelFormat::P010) {
         warn_once(
             "negotiated a producer-native planar format but this capture fell back to the CPU \
              de-pad path, which handles single-plane packed formats only — frames dropped (the \
              planar offer is only valid under the raw-dmabuf passthrough that imports it)",
         );
-        return;
+        return false;
     }
     let bpp = fmt.bytes_per_pixel();
     let Some((row, stride, needed, tight_len)) = packed_frame_geometry(w, h, bpp, stride) else {
         warn_once("invalid or overflowing packed-frame geometry — frames dropped");
-        return;
+        return false;
     };
     // dmabuf chunks commonly report size 0; fall back to the computed span.
     let size = if size == 0 { needed } else { size };
@@ -548,18 +548,18 @@ fn copy_depad(path: &mut impl Path, buf: Buffer) {
             Some(off) => (b, off),
             None => {
                 warn_once("mapoffset + chunk offset overflows — frames dropped");
-                return;
+                return false;
             }
         }
     } else if let Some(data) = mapped {
         (data, chunk_off)
     } else {
         warn_once("buffer has no mappable data — frames dropped");
-        return;
+        return false;
     };
     // Need stride*(h-1)+row valid bytes within [region_off, region_off+size).
     if region_off > bytes.len() {
-        return;
+        return false;
     }
     let avail = bytes.len() - region_off;
     {
@@ -577,7 +577,7 @@ fn copy_depad(path: &mut impl Path, buf: Buffer) {
     }
     if needed > avail || needed > size {
         warn_once("buffer smaller than frame span — frames dropped");
-        return;
+        return false;
     }
     let region = &bytes[region_off..region_off + size.min(avail)];
     // Appended row by row, not zero-filled first: the fill is a full-frame memset.
@@ -602,6 +602,7 @@ fn copy_depad(path: &mut impl Path, buf: Buffer) {
         cursor: None,
     };
     path.publish(frame, None);
+    true
 }
 
 #[cfg(test)]
@@ -788,6 +789,29 @@ pub mod tests {
         assert_eq!(pixels, &rows);
         assert_eq!((frame.width, frame.height, frame.pts_ns), (2, 2, 7));
         assert!(frame.cursor.is_none() && !fenced);
+    }
+
+    /// A dmabuf this process can't map is dropped and noted, until the producer fixates again.
+    #[test]
+    fn a_frame_the_cpu_lane_cannot_read_is_noted() {
+        let unmappable = std::fs::File::open("/dev/null").unwrap().into();
+        let mut fake = Fake::new();
+        deliver(
+            CPU,
+            buffer(&unmappable, Memory::DmaBuf, (2, 2), 8),
+            &mut fake,
+        );
+        assert!(fake.published.is_empty());
+        assert!(fake.shared.negotiation().unread);
+        fake.shared.fixate(crate::linux::Fixated {
+            hdr: false,
+            size: (2, 2),
+        });
+        assert!(!fake.shared.negotiation().unread);
+        let fd = memfd(&[0; 16]);
+        deliver(CPU, buffer(&fd, Memory::MemFd, (2, 2), 8), &mut fake);
+        assert_eq!(fake.lanes(), ["cpu"]);
+        assert!(!fake.shared.negotiation().unread);
     }
 
     /// The held lane publishes a dup of the dmabuf under the capture's hold, passes the fence
