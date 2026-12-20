@@ -881,6 +881,22 @@ fn a_dead_kept_display_does_not_keep_its_isolation() {
     );
 }
 
+/// A session's output names the compositor the host spawned, on a new display and on a kept one.
+/// The capture finds the compositor's log by it.
+#[test]
+fn an_output_names_its_compositor() {
+    in_child("an_output_names_its_compositor", KEPT, || {
+        let fake = spawning("gamescope");
+        let pid = Some(std::process::id());
+        fake.script(|s| s.pid = pid);
+        let fresh = acquire(&fake, MODE, false);
+        assert_eq!((fresh.reused_gen.is_some(), fresh.pid), (false, pid));
+        drop(fresh);
+        let kept = acquire(&fake, MODE, false);
+        assert_eq!((kept.reused_gen.is_some(), kept.pid), (true, pid));
+    });
+}
+
 /// A pre-warmed display outlives a keep_alive that is off. A second pre-warm adopts
 /// it and leaves it parked. Once a session claims it the policy applies again.
 #[test]
