@@ -1,10 +1,13 @@
 use pf_vr_proto::driver::{DriverLink, Event, LinkError};
 use pf_vr_proto::msg::{
-    device, range, refuse, semaphore, FormatModifier, FrameReady, Haptic, Health,
+    decode, device, range, refuse, semaphore, FormatModifier, FrameReady, Haptic, Health, Hello,
+    Msg, Sender, MAX_MSG,
 };
 use pf_vr_proto::pose::{BodyPose, Pose};
-use pf_vr_proto::{monotonic_ns, XB24, XB30};
-use std::path::PathBuf;
+use pf_vr_proto::{monotonic_ns, seqpacket, MAGIC, VERSION, XB24, XB30};
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,12 +16,19 @@ use std::time::Duration;
 #[derive(Clone, Debug)]
 pub struct Options {
     pub path: PathBuf,
+    /// The protocol version it says it speaks. With any but the host's it is refused, and dials
+    /// again until `stop`.
+    pub version: u32,
+    /// How often the host refused `version`, for a caller to read during the run.
+    pub refusals: Arc<AtomicU32>,
     /// What the driver says it renders into.
     pub caps: Vec<FormatModifier>,
     /// One frame per tick.
     pub tick: Duration,
     /// Stop after this many frames ready or dropped; `None` runs until `stop`.
     pub frames: Option<u64>,
+    /// After [`Options::frames`] the driver keeps its link and reads nothing more, until `stop`.
+    pub lingers: bool,
     pub stop: Arc<AtomicBool>,
     /// What the newest pose sample holds, its `present` bits, for a caller to read during the run.
     pub present: Arc<AtomicU32>,
@@ -39,9 +49,12 @@ impl Options {
     pub fn new(path: PathBuf) -> Options {
         Options {
             path,
+            version: VERSION,
+            refusals: Arc::default(),
             caps: vec![FormatModifier::new(XB24, 0), FormatModifier::new(XB30, 0)],
             tick: Duration::from_micros(11_111),
             frames: None,
+            lingers: false,
             stop: Arc::default(),
             present: Arc::default(),
             haptic_every: 0,
@@ -80,24 +93,45 @@ pub fn fake_pose(frame: u64) -> Pose {
     }
 }
 
-/// How long a driver the host refused as busy waits before it connects again: the real
-/// driver's first pause.
-const BUSY_PAUSE: Duration = Duration::from_millis(250);
+/// How long a driver the host refused waits before it connects again: the real driver's first
+/// pause.
+const PAUSE: Duration = Duration::from_millis(250);
+
+/// Say hello as a driver of `version`: whether the host refuses that version.
+fn refused_as(path: &Path, version: u32) -> std::io::Result<bool> {
+    let kind = (SocketType::SEQPACKET, SocketFlags::CLOEXEC);
+    let sock = rustix::net::socket_with(AddressFamily::UNIX, kind.0, kind.1, None)?;
+    rustix::net::connect(&sock, &SocketAddrUnix::new(path)?)?;
+    let magic = MAGIC;
+    seqpacket::send(sock.as_fd(), &Msg::Hello(Hello { magic, version }), &[])?;
+    let mut buf = [0u8; MAX_MSG];
+    let (n, fds) = seqpacket::recv(sock.as_fd(), &mut buf)?;
+    let answer = decode(&buf[..n], fds.len(), Sender::Host);
+    Ok(matches!(answer, Ok(Msg::Refuse(r)) if r.reason == refuse::VERSION))
+}
 
 /// Connect, then tick until [`Options::frames`], [`Options::stop`] or the host's quit. A refusal
-/// as busy is tried again after [`BUSY_PAUSE`] until [`Options::stop`]: the host frees the slot
+/// as busy is tried again after [`PAUSE`] until [`Options::stop`]: the host frees the slot
 /// of a driver that left only once its reader sees the socket close. An error is the link
 /// ending: the host refused the driver otherwise, left, or sent what the driver does not
 /// accept. The report so far comes with it.
 pub fn run(opts: &Options) -> Result<Report, Box<(LinkError, Report)>> {
     let mut report = Report::default();
+    if opts.version != VERSION {
+        while !opts.stop.load(Ordering::Relaxed) {
+            let refused = refused_as(&opts.path, opts.version).unwrap_or(false);
+            opts.refusals.fetch_add(refused.into(), Ordering::Relaxed);
+            std::thread::sleep(PAUSE);
+        }
+        return Ok(report);
+    }
     let mut link = loop {
         match DriverLink::connect(&opts.path, &opts.caps) {
             Ok(link) => break link,
             Err(LinkError::Refused(r))
                 if r.reason == refuse::BUSY && !opts.stop.load(Ordering::Relaxed) =>
             {
-                std::thread::sleep(BUSY_PAUSE);
+                std::thread::sleep(PAUSE);
             }
             Err(e) => return Err(Box::new((e, report))),
         }
@@ -153,6 +187,9 @@ fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(
                 })?;
             }
         }
+        std::thread::sleep(opts.tick);
+    }
+    while opts.lingers && !opts.stop.load(Ordering::Relaxed) {
         std::thread::sleep(opts.tick);
     }
     Ok(())

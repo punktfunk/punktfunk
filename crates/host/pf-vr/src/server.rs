@@ -21,8 +21,9 @@ use pf_vr_proto::msg::{
 };
 use pf_vr_proto::shm::PoseWriter;
 use pf_vr_proto::{monotonic_ns, seqpacket, MAX_POOL, VERSION, XB24, XB30};
-use rustix::event::{PollFd, PollFlags};
+use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use std::collections::VecDeque;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -107,6 +108,14 @@ struct Driver {
     caps: Option<Vec<FormatModifier>>,
 }
 
+/// A driver the host refused because it speaks another protocol version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OtherVersion {
+    pub version: u32,
+    /// Its process: the SteamVR that loaded it.
+    pub pid: u32,
+}
+
 /// A session's half of the shared state; [`VrCapturer`] reads it.
 pub(crate) struct Session {
     pub(crate) id: u32,
@@ -141,6 +150,8 @@ pub(crate) struct State {
     health: Option<Health>,
     /// The connected driver said SteamVR has another driver's headset active.
     other_headset: bool,
+    /// [`VrServer::other_version`], with its process's pidfd.
+    other_version: Option<(OtherVersion, OwnedFd)>,
 }
 
 impl Session {
@@ -243,6 +254,7 @@ impl VrServer {
                 haptics: VecDeque::new(),
                 health: None,
                 other_headset: false,
+                other_version: None,
             }),
             cond: Condvar::new(),
             poses: Mutex::new(PoseWriter::create().context("create the pose plane")?),
@@ -360,6 +372,17 @@ impl VrServer {
         self.hub.lock().other_headset
     }
 
+    /// The driver of another protocol version refused since a driver last connected, while its
+    /// process runs. `None` while a driver is connected.
+    pub fn other_version(&self) -> Option<OtherVersion> {
+        let st = self.hub.lock();
+        let (other, process) = st.other_version.as_ref()?;
+        // A pidfd reads as ready once its process has ended.
+        let mut ended = [PollFd::new(process, PollFlags::IN)];
+        let runs = rustix::event::poll(&mut ended, Some(&Timespec::default())) == Ok(0);
+        (runs && st.driver.is_none()).then_some(*other)
+    }
+
     /// Ask the connected driver to quit SteamVR when `ours` holds for the pid of its process,
     /// read at accept. `false`, and nothing sent, with no driver, no pid, or `ours` false.
     pub fn quit_steamvr(&self, ours: impl FnOnce(u32) -> bool) -> bool {
@@ -415,7 +438,7 @@ fn accept_loop(hub: &Arc<Hub>, listener: &OwnedFd, wake: &OwnedFd) {
             .iter()
             .map(|(_, due)| *due - now)
             .min()
-            .and_then(|d| rustix::event::Timespec::try_from(d).ok());
+            .and_then(|d| Timespec::try_from(d).ok());
         let mut fds = vec![
             PollFd::new(wake, PollFlags::IN),
             PollFd::new(listener, PollFlags::IN),
@@ -508,6 +531,12 @@ fn on_hello(hub: &Arc<Hub>, conn: &Arc<Conn>) {
                 host = VERSION,
                 "vr driver refused: it speaks another protocol version; install matching versions"
             );
+            let other = conn.pid.and_then(|pid| {
+                let process = pidfd_open(Pid::from_raw(pid as i32)?, PidfdFlags::empty()).ok()?;
+                let version = h.version;
+                Some((OtherVersion { version, pid }, process))
+            });
+            hub.lock().other_version = other;
             return send_refusal(conn, refuse::VERSION);
         }
         other => {
@@ -533,6 +562,7 @@ fn on_hello(hub: &Arc<Hub>, conn: &Arc<Conn>) {
         conn: conn.clone(),
         caps: None,
     });
+    st.other_version = None;
     drop(st);
     tracing::info!("vr driver connected");
     let spawned = std::thread::Builder::new()
@@ -807,7 +837,7 @@ fn on_ready(st: &mut State, conn: &Arc<Conn>, ready: &FrameReady) -> Result<(), 
         hdr_game: ready.hdr_game == 1,
         generation: ready.generation,
     });
-    s.mailbox = Some(CapturedFrame {
+    let waiting = s.mailbox.replace(CapturedFrame {
         width: rec.width,
         height: rec.height,
         pts_ns: s.last_pts,
@@ -830,5 +860,9 @@ fn on_ready(st: &mut State, conn: &Arc<Conn>, ready: &FrameReady) -> Result<(), 
         cursor: None,
         provenance: Provenance::source(s.delivered, 0),
     });
+    if let Some(old) = waiting {
+        let waited_us = (s.last_pts - old.pts_ns) / 1000;
+        tracing::debug!(waited_us, "waiting vr frame replaced by a newer one");
+    }
     Ok(())
 }

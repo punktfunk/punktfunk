@@ -10,6 +10,15 @@
 use bytemuck::{Pod, Zeroable};
 use std::sync::atomic::{fence, AtomicU64, Ordering};
 
+/// A pose older than this is tracking lost, not a head held still, and a controller whose last
+/// report is older holds nothing down.
+pub const STALE_NS: u64 = 500_000_000;
+
+/// Whether something stamped `at_ns` is too old to act on, or was never stamped.
+pub fn stale(at_ns: u64, now_ns: u64) -> bool {
+    at_ns == 0 || now_ns.saturating_sub(at_ns) > STALE_NS
+}
+
 /// A position and an orientation in OpenVR's tracking space.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]

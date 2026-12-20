@@ -160,6 +160,7 @@ required-features = ["quic"]
 [[example]]
 name = "vr-smoke"
 required-features = ["quic"]
+test = true
 
 [[bench]]
 name = "pipeline"

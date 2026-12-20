@@ -18,6 +18,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # zstd: actions/cache compresses with it on all cores. Without it, gzip takes ~8 min to
     # save ci.yml's target cache. Inherited by rust-ci-arm64cross.
     zstd \
+    # xz-utils: unpacks the pinned zig (ci/install-zig.sh); the Ubuntu base has no xz.
+    xz-utils \
     # mold: the link-phase accelerator. Linking is the one thing sccache cannot cache, and this
     # image relinks the whole workspace on every job. Wired via cargo-config-mold.toml below.
     mold \
@@ -36,6 +38,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # ci.yml's web/docs jobs use the oven/bun image instead. The pin lives in ci/bun.env.
 COPY bun.env install-bun.sh /tmp/
 RUN sh /tmp/install-bun.sh && rm /tmp/bun.env /tmp/install-bun.sh
+
+# zig + cargo-zigbuild link the SteamVR driver (scripts/ci/build-steamvr-driver.sh); pins: ci/zig.env.
+COPY zig.env install-zig.sh /tmp/
+RUN sh /tmp/install-zig.sh && rm /tmp/zig.env /tmp/install-zig.sh
 
 # Toolchain shared across CI users (jobs may run as different uids).
 ENV RUSTUP_HOME=/usr/local/rustup \

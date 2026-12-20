@@ -44,6 +44,11 @@ ExclusiveArch:  x86_64 aarch64
 # xorg-x11-drv-nvidia-cuda Recommends below). Kept out, like the Debian package's NVIDIA filter.
 %global __requires_exclude ^libcuda\\.so.*$
 
+# The SteamVR driver is loaded by vrserver inside Steam's runtime container, not by this system, so
+# its glibc symbol versions and its soname stay out of Requires and Provides.
+%global __requires_exclude_from ^%{_prefix}/lib/punktfunk/steamvr/
+%global __provides_exclude_from ^%{_prefix}/lib/punktfunk/steamvr/
+
 # Management web console subpackage (punktfunk-web). OFF by default: building the Nitro SSR bundle
 # (and running it) needs `bun`, which a plain rpmbuild / COPR mock chroot does NOT have. CI's builder
 # image (ci/fedora-rpm.Dockerfile) DOES have bun and builds with `--with web`, so the Gitea RPM
@@ -488,6 +493,16 @@ for sz in 22x22 48x48; do
     install -Dm0644 "$png" %{buildroot}%{_datadir}/icons/hicolor/$sz/apps/"$(basename "$png")"
   done
 done
+
+# The SteamVR driver folder, linked for glibc 2.31 by scripts/ci/build-steamvr-driver.sh and handed
+# over by absolute path (build-rpm.sh), because the driver is not built from this tarball. Undefined
+# (a plain rpmbuild, or COPR) ships no folder.
+%if %{defined pf_prebuilt_steamvr_driver}
+install -Dm0644 %{pf_prebuilt_steamvr_driver}/driver.vrdrivermanifest \
+                %{buildroot}%{_prefix}/lib/punktfunk/steamvr/driver.vrdrivermanifest
+install -Dm0644 %{pf_prebuilt_steamvr_driver}/bin/linux64/driver_punktfunk.so \
+                %{buildroot}%{_prefix}/lib/punktfunk/steamvr/bin/linux64/driver_punktfunk.so
+%endif
 %endif
 
 # --- client subpackage ---
@@ -725,6 +740,10 @@ install -Dm0755 "$(command -v bun)" %{buildroot}%{_libexecdir}/punktfunk-bun/bun
 %{_datadir}/applications/io.unom.punktfunk.starthost.desktop
 %{_datadir}/applications/io.unom.punktfunk.webconsole.desktop
 %{_datadir}/icons/hicolor/*/apps/punktfunk-tray*.png
+%if %{defined pf_prebuilt_steamvr_driver}
+%dir %{_prefix}/lib/punktfunk
+%{_prefix}/lib/punktfunk/steamvr
+%endif
 %dir /etc/gamescope-session-plus
 %dir /etc/gamescope-session-plus/sessions.d
 %config(noreplace) /etc/gamescope-session-plus/sessions.d/steam

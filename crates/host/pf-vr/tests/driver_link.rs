@@ -9,8 +9,8 @@ use pf_vr::proto::msg::{
     OtherHeadset, Sender, SessionStart, MAX_MSG,
 };
 use pf_vr::proto::pose::{tracking, BodyPose, PoseSample};
-use pf_vr::proto::{monotonic_ns, seqpacket, MAX_POOL, XB24, XB30};
-use pf_vr::{PoolKind, SessionSpec, VrCapturer, VrServer};
+use pf_vr::proto::{monotonic_ns, seqpacket, MAX_POOL, VERSION, XB24, XB30};
+use pf_vr::{OtherVersion, PoolKind, SessionSpec, VrCapturer, VrServer};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -364,19 +364,81 @@ fn a_ready_for_a_buffer_the_host_holds_ends_the_link() {
 fn another_version_is_refused_with_its_reason() {
     let path = sock_path();
     let server = VrServer::bind(&path).unwrap();
-    let mut raw = Raw::connect(&path);
-    raw.send(&Msg::Hello(Hello {
-        magic: pf_vr::proto::MAGIC,
-        version: 99,
-    }));
+    let r = dial_as(&path, 99);
+    assert_eq!((r.reason, r.host_version), (refuse::VERSION, 3));
+    assert!(r.to_string().contains("install matching versions"), "{r}");
+    still_serves(&server, &path);
+}
+
+/// The host's refusal of a driver that says it speaks `version`.
+fn dial_as(path: &Path, version: u32) -> msg::Refuse {
+    let mut raw = Raw::connect(path);
+    let magic = pf_vr::proto::MAGIC;
+    raw.send(&Msg::Hello(Hello { magic, version }));
     match raw.recv().unwrap().0 {
-        Msg::Refuse(r) => {
-            assert_eq!((r.reason, r.host_version), (refuse::VERSION, 3));
-            assert!(r.to_string().contains("install matching versions"), "{r}");
-        }
+        Msg::Refuse(r) => r,
         other => panic!("{other:?}"),
     }
-    still_serves(&server, &path);
+}
+
+/// A refused driver of another version counts while no driver is connected and its process
+/// runs. The process here is a second run of this test, which dials once and waits for the end
+/// of its input.
+#[test]
+fn a_refused_version_counts_while_its_process_runs() {
+    const DIALS: &str = "PF_VR_TEST_DIALS";
+    if let Some(path) = std::env::var_os(DIALS) {
+        dial_as(Path::new(&path), VERSION - 1);
+        io::stdin().read_line(&mut String::new()).unwrap();
+        return;
+    }
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    assert_eq!(server.other_version(), None);
+
+    let pid = std::process::id();
+    dial_as(&path, VERSION + 1);
+    let newer = OtherVersion {
+        version: VERSION + 1,
+        pid,
+    };
+    assert_eq!(server.other_version(), Some(newer));
+    let good = Raw::welcomed(&path);
+    assert_eq!(server.other_version(), None, "a driver is connected");
+    drop(good);
+    until(|| !server.driver_connected());
+    assert_eq!(server.other_version(), None, "a driver was connected since");
+    let good = Raw::welcomed(&path);
+    dial_as(&path, VERSION + 1);
+    assert_eq!(server.other_version(), None, "beside a connected driver");
+    drop(good);
+    until(|| !server.driver_connected());
+    assert_eq!(server.other_version(), Some(newer));
+
+    let mut steamvr = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_refused_version_counts_while_its_process_runs"])
+        .env(DIALS, &path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let older = OtherVersion {
+        version: VERSION - 1,
+        pid: steamvr.id(),
+    };
+    until(|| server.other_version() == Some(older));
+    // Closes its input first.
+    assert!(steamvr.wait().unwrap().success());
+    assert_eq!(server.other_version(), None, "its process has ended");
+}
+
+/// Wait for `pred`, at most 30 s.
+fn until(pred: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !pred() {
+        assert!(Instant::now() < deadline, "it never came true");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]

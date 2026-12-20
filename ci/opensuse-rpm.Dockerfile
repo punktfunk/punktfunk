@@ -36,6 +36,10 @@ RUN zypper --non-interactive dist-upgrade \
 COPY bun.env install-bun.sh /tmp/
 RUN sh /tmp/install-bun.sh && rm /tmp/bun.env /tmp/install-bun.sh
 
+# zig + cargo-zigbuild link the SteamVR driver (scripts/ci/build-steamvr-driver.sh); pins: ci/zig.env.
+COPY zig.env install-zig.sh /tmp/
+RUN sh /tmp/install-zig.sh && rm /tmp/zig.env /tmp/install-zig.sh
+
 # Rustup (not openSUSE's packaged rust) so rust-toolchain.toml's pinned channel resolves, matching
 # every other builder. Shared location so jobs running as any uid can use it.
 ENV RUSTUP_HOME=/usr/local/rustup \

@@ -40,6 +40,10 @@ pub(crate) enum VrRefusal {
     DriverNotRegistered,
     SteamNotRunning,
     DriverSilent,
+    /// SteamVR still runs the driver of an older Punktfunk than this host's.
+    DriverOld,
+    /// The driver on disk is not this host's: what SteamVR loads next is refused too.
+    DriverMismatch,
     Stopped,
     HeadsetInUse,
 }
@@ -51,6 +55,8 @@ impl std::fmt::Display for VrRefusal {
             VrRefusal::DriverNotRegistered => "the punktfunk driver is not registered with steamvr",
             VrRefusal::SteamNotRunning => "steam did not start",
             VrRefusal::DriverSilent => "steamvr runs but its punktfunk driver did not connect",
+            VrRefusal::DriverOld => "steamvr runs an older punktfunk driver",
+            VrRefusal::DriverMismatch => "the installed punktfunk driver is of another version",
             VrRefusal::Stopped => "steamvr stopped",
             VrRefusal::HeadsetInUse => "steamvr has another headset active",
         })
@@ -79,6 +85,14 @@ impl VrRefusal {
             VrRefusal::DriverSilent => Said::new(
                 "close_vr_driver_silent",
                 "SteamVR on the host didn't start the Punktfunk driver. Restart SteamVR on the host, then connect again.",
+            ),
+            VrRefusal::DriverOld => Said::new(
+                "close_vr_driver_old",
+                "SteamVR on the host is still running an older Punktfunk driver. Restart SteamVR on the host, then connect again.",
+            ),
+            VrRefusal::DriverMismatch => Said::new(
+                "close_vr_driver_mismatch",
+                "Punktfunk and its SteamVR driver on the host are different versions. Update and restart Punktfunk on the host, then connect again.",
             ),
             VrRefusal::Stopped => Said::new(
                 "close_vr_stopped",
@@ -433,18 +447,40 @@ mod imp {
         }
 
         /// Why a VR ask cannot start now, from what can be read at once: SteamVR missing, the
-        /// driver not registered, or another driver's headset active. The driver reports that
-        /// headset only at its first `RunFrame`, about 0.7 s after it connects; before then this
-        /// reads none. Steam itself is started with SteamVR when it is down.
+        /// driver not registered, or a SteamVR that can't serve ([`Self::unfit`]). Steam itself
+        /// is started with SteamVR when it is down. It may wait for the run's lock.
         pub(in crate::native) fn refusal(&self) -> Option<VrRefusal> {
             if !self.steamvr.installed() {
                 Some(VrRefusal::NotInstalled)
             } else if !self.steamvr.driver_registered() {
                 Some(VrRefusal::DriverNotRegistered)
-            } else if self.server.other_headset() {
-                Some(VrRefusal::HeadsetInUse)
             } else {
-                None
+                self.unfit()
+            }
+        }
+
+        /// Why the SteamVR that runs can serve no session. Another driver's headset is active,
+        /// which the driver reports only at its first `RunFrame`, about 0.7 s after it connects.
+        /// Or the driver is of another version than the host, known once it has dialled: it does
+        /// at least every 5 s. A restart of SteamVR replaces an older driver, unless the host
+        /// started that SteamVR itself: then the driver on disk is the older one. Beside the
+        /// owner's SteamVR the driver on disk is taken for the host's own: both ship in one
+        /// package. A SteamVR that the host stops now refuses no ask: the start waits for its end
+        /// ([`Self::ensure_running`]).
+        fn unfit(&self) -> Option<VrRefusal> {
+            if self.server.other_headset() {
+                return Some(VrRefusal::HeadsetInUse);
+            }
+            let driver = self.server.other_version()?;
+            let run = self.run.lock().unwrap_or_else(|e| e.into_inner());
+            if run.stopping {
+                return None;
+            }
+            let ours = run.owned.as_ref();
+            let ours = ours.is_some_and(|owned| self.among(driver.pid, &owned.procs));
+            match driver.version < pf_vr::proto::VERSION && !ours {
+                true => Some(VrRefusal::DriverOld),
+                false => Some(VrRefusal::DriverMismatch),
             }
         }
 
@@ -522,6 +558,7 @@ mod imp {
                 au_at: None,
                 reopened: None,
                 before: None,
+                reports: Arc::default(),
             };
             Ok(Some((answer, session)))
         }
@@ -836,21 +873,24 @@ mod imp {
             !self.steamvr.processes().is_empty() || !self.steamvr.reapers().is_empty()
         }
 
+        /// Whether process `pid` is one of `procs`.
+        fn among(&self, pid: u32, procs: &[steamvr::ProcRef]) -> bool {
+            let process = self.steamvr.resolve(pid);
+            process.is_some_and(|p| procs.contains(&p))
+        }
+
         /// Ask the connected driver to quit SteamVR when its process is one of `procs`.
         fn quit_ours(&self, procs: &[steamvr::ProcRef]) -> bool {
-            let ours = |pid| {
-                self.steamvr
-                    .resolve(pid)
-                    .is_some_and(|p| procs.contains(&p))
-            };
-            self.server.quit_steamvr(ours)
+            self.server.quit_steamvr(|pid| self.among(pid, procs))
         }
 
         /// A VR session ended: once none is left, stop a SteamVR the host started, at once when
         /// the user ended it (`quit`), else after [`KEEP_FOR`] unless a session came back. A
         /// launch not yet seen is stopped no earlier than its window's end. A run already gone
-        /// is forgotten here.
+        /// is forgotten here. A run whose driver the host refused serves no session: its stop
+        /// begins here, so an ask from now on waits for it, and no driver is there to ask.
         fn release(self: &Arc<Self>, quit: bool) {
+            let mut refused = None;
             let (epoch, wait) = {
                 let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
                 run.claims = run.claims.saturating_sub(1);
@@ -861,7 +901,14 @@ mod imp {
                     return;
                 };
                 let wait = if quit { Duration::ZERO } else { KEEP_FOR };
-                let wait = match self.look(owned) {
+                let look = self.look(owned);
+                let other = self.server.other_version();
+                let wait = match look {
+                    Look::Live if other.is_some_and(|d| self.among(d.pid, &owned.procs)) => {
+                        refused = run.owned.take();
+                        run.stopping = true;
+                        Duration::ZERO
+                    }
                     Look::Live => wait,
                     // A beat past the window, so the stop's look finds the run or its end.
                     Look::Starting => wait.max(
@@ -880,9 +927,13 @@ mod imp {
             };
             let host = self.clone();
             let until = Instant::now() + wait;
+            let stopping = refused.is_some();
             let spawned = std::thread::Builder::new()
                 .name("pf-vr-stop".into())
                 .spawn(move || {
+                    if let Some(owned) = refused {
+                        return host.stop_run(owned, until);
+                    }
                     // A look each second, so the run's processes follow it while nobody streams.
                     while let Some(left) = until.checked_duration_since(Instant::now()) {
                         std::thread::sleep(left.min(Duration::from_secs(1)));
@@ -894,15 +945,15 @@ mod imp {
                 });
             if let Err(e) = spawned {
                 tracing::warn!(error = %e, "steamvr stop thread did not start");
+                if stopping {
+                    let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
+                    run.stopping = false;
+                }
             }
         }
 
-        /// End a SteamVR the host started, while the ownership rule finds it live. Its driver is
-        /// asked to quit it, and the run's SteamVR processes have [`QUIT_WITHIN`] to come up and
-        /// end. The quit's bound looks each second and asks once, as soon as a driver of the run
-        /// is connected; a driver that is not the run's is never asked. Then the run is ended
-        /// ([`Self::end`]) within [`END_WITHIN`], and the kept display goes: 15 s and the scans.
-        /// With `epoch`, only when no session claimed the run since. A run already gone is
+        /// End a SteamVR the host started ([`Self::stop_run`]), while the ownership rule finds it
+        /// live. With `epoch`, only when no session claimed the run since. A run already gone is
         /// forgotten, and so is one not yet seen: what Steam starts after this is the owner's.
         /// Behind a stop in progress this waits for that stop and ends nothing. With no `epoch`
         /// the host is exiting, and no start launches SteamVR from then on.
@@ -910,7 +961,7 @@ mod imp {
             if epoch.is_none() {
                 self.exiting.store(true, Ordering::SeqCst);
             }
-            let mut owned = {
+            let owned = {
                 let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
                 if epoch.is_some_and(|e| e != run.epoch || run.claims > 0) {
                     return;
@@ -938,8 +989,17 @@ mod imp {
                 run.stopping = true;
                 owned
             };
+            self.stop_run(owned, Instant::now() + QUIT_WITHIN);
+        }
+
+        /// End `owned`'s run, which the caller took under [`Run::stopping`]. Its driver is asked
+        /// to quit SteamVR, and the run's SteamVR processes have until `quit_by`, at most
+        /// [`QUIT_WITHIN`], to come up and end. That wait looks each second and asks once, as
+        /// soon as a driver of the run is connected; a driver that is not the run's is never
+        /// asked. Then the run is ended ([`Self::end`]) within [`END_WITHIN`], and the kept
+        /// display goes: 15 s and the scans.
+        fn stop_run(&self, mut owned: Owned, quit_by: Instant) {
             let mut asked = false;
-            let quit_by = Instant::now() + QUIT_WITHIN;
             loop {
                 let ends = self.ends(&owned.procs);
                 if ends.is_empty() && owned.seen_steamvr {
@@ -1044,11 +1104,10 @@ mod imp {
             }
         }
 
-        /// Why a source did not start in time, from what runs now.
+        /// Why a source did not start in time, from what runs now. The caller has ruled out a
+        /// SteamVR that can't serve ([`Self::unfit`]).
         fn cause(&self) -> anyhow::Error {
-            let cause = if self.server.other_headset() {
-                VrRefusal::HeadsetInUse
-            } else if self.server.driver_connected() {
+            let cause = if self.server.driver_connected() {
                 return anyhow::anyhow!("the vr driver drew no frame");
             } else if self.steamvr_runs() {
                 VrRefusal::DriverSilent
@@ -1208,6 +1267,8 @@ mod imp {
         /// an encoder for the way back opens on its format and size
         /// ([`StreamState::leave_vr_range`]). Its payload is gone, which kept the pool allocated.
         before: Option<CapturedFrame>,
+        /// Shared with this session's [`VrPoses`].
+        reports: Arc<Mutex<[Reports; 2]>>,
     }
 
     impl Drop for VrSession {
@@ -1241,6 +1302,7 @@ mod imp {
                 newest: NewestState::default(),
                 shown: watch::Sender::default(),
                 faults: [false; 2],
+                reports: self.reports.clone(),
             }
         }
 
@@ -1284,21 +1346,20 @@ mod imp {
                         }
                     }
                     let left = deadline.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return Err(self.host.cause().context("no vr source started in time"));
-                    }
                     let next =
                         source.next_frame(FirstFrame::Within(left.min(Duration::from_secs(1))));
-                    // Before the other-headset refusal, so a run that ends the session is seen.
+                    // Before the refusal, so a run that ends the session is seen.
                     self.host.look_now();
                     // The driver reports another headset at its first `RunFrame`, before its first
                     // frame, on the same ordered socket.
-                    if self.host.server.other_headset() {
-                        let refusal = anyhow::Error::new(VrRefusal::HeadsetInUse);
-                        return Err(refusal.context("vr source not started"));
+                    if let Some(unfit) = self.host.unfit() {
+                        return Err(anyhow::Error::new(unfit).context("vr source not started"));
                     }
                     match next {
                         Ok(frame) => return self.pipeline(source, frame, req),
+                        Err(_) if left.is_zero() => {
+                            return Err(self.host.cause().context("no vr source started in time"));
+                        }
                         Err(_) if source.is_alive() => {}
                         Err(_) => break,
                     }
@@ -1372,6 +1433,7 @@ mod imp {
             frame: &CapturedFrame,
             last: Option<CapturedFrame>,
         ) {
+            self.log_gone();
             let meta = self.control.frame(frame.pts_ns);
             self.held = meta.and_then(|m| trailer(&m, &self.clock));
             if let Some(last) = last.filter(|last| last.format != frame.format) {
@@ -1388,6 +1450,18 @@ mod imp {
                 && self.control.is_alive()
             {
                 self.rule_out(hdr, &e);
+            }
+        }
+
+        /// Log each controller whose reports stopped. The stream's frames ask, so a client that
+        /// sends nothing more is seen too.
+        fn log_gone(&self) {
+            let now = pf_vr::proto::monotonic_ns();
+            let mut reports = self.reports.lock().unwrap_or_else(|e| e.into_inner());
+            for hand in [Hand::Left, Hand::Right] {
+                if reports[hand as usize].stopped(now) {
+                    tracing::info!(?hand, "vr controller gone");
+                }
             }
         }
 
@@ -1532,6 +1606,39 @@ mod imp {
         /// The hands whose charging fault is in the log: one line each in a session, because a
         /// client can report the fault as often as it likes.
         faults: [bool; 2],
+        reports: Arc<Mutex<[Reports; 2]>>,
+    }
+
+    /// Whether one hand's controller reports, for the log. The client's stamps only tell a new
+    /// report from an old one and the host's clock measures the silence, so a client gets no more
+    /// than two lines a hand in each half second.
+    #[derive(Default)]
+    struct Reports {
+        /// The newest report's stamp, the client's own.
+        stamp: u64,
+        /// When that report arrived, on the host's clock.
+        arrived_ns: u64,
+        there: bool,
+    }
+
+    impl Reports {
+        /// A state whose report is stamped `stamp` arrived at `now_ns`. `true` when the controller
+        /// was not there before.
+        fn arrived(&mut self, stamp: u64, now_ns: u64) -> bool {
+            if stamp <= self.stamp {
+                return false;
+            }
+            (self.stamp, self.arrived_ns) = (stamp, now_ns);
+            !std::mem::replace(&mut self.there, true)
+        }
+
+        /// `true` once the controller sent no new report for as long as has the driver hold
+        /// nothing down ([`plane::stale`]).
+        fn stopped(&mut self, now_ns: u64) -> bool {
+            let stopped = self.there && plane::stale(self.arrived_ns, now_ns);
+            self.there &= !stopped;
+            stopped
+        }
     }
 
     impl VrPoses {
@@ -1558,6 +1665,11 @@ mod imp {
                 if !*logged && controller.is_some_and(|c| c.power == Power::Fault) {
                     *logged = true;
                     tracing::warn!(?hand, "vr controller charging fault");
+                }
+                let mut reports = self.reports.lock().unwrap_or_else(|e| e.into_inner());
+                let stamp = controller.map_or(0, |c| c.reported_ns);
+                if reports[hand as usize].arrived(stamp, pf_vr::proto::monotonic_ns()) {
+                    tracing::info!(?hand, "vr controller reports");
                 }
             }
             let shown = state.controllers.map(|c| c.is_some());
@@ -1834,12 +1946,14 @@ mod imp {
         }
 
         /// An encoder with no GPU: each AU is the frame number the fake driver wrote into the
-        /// first eight bytes of its memfd buffer, padded to [`AU_LEN`]. It takes only frames in
-        /// the format it was opened for. Its first AU is a keyframe, and the next one after an ask.
+        /// first eight bytes of its memfd buffer, then how many AUs ago its last keyframe was,
+        /// padded to [`AU_LEN`]. It takes only frames in the format it was opened for. Its first AU
+        /// is a keyframe, and the next one after an ask. A PyroWave encoder's are all keyframes:
+        /// these are not, so a test sees where an encoder's AUs start.
         struct FrameNumbers {
             format: pf_frame::PixelFormat,
             fails: Option<Fails>,
-            keyframe: bool,
+            since_keyframe: u64,
             aus: VecDeque<EncodedFrame>,
         }
 
@@ -1865,7 +1979,7 @@ mod imp {
                 FrameNumbers {
                     format: p.format,
                     fails,
-                    keyframe: true,
+                    since_keyframe: 0,
                     aus: VecDeque::new(),
                 }
             }
@@ -1896,15 +2010,17 @@ mod imp {
                 let mut data = vec![0u8; AU_LEN];
                 std::fs::File::from(d.fd.try_clone()?)
                     .read_exact_at(&mut data[..8], u64::from(d.offset))?;
+                data[8..16].copy_from_slice(&self.since_keyframe.to_le_bytes());
                 self.aus.push_back(EncodedFrame {
                     data,
                     pts_ns: frame.pts_ns,
-                    keyframe: std::mem::take(&mut self.keyframe),
+                    keyframe: self.since_keyframe == 0,
                     recovery_anchor: false,
                     recovery_point: false,
                     recovery_close: false,
                     chunk_aligned: false,
                 });
+                self.since_keyframe += 1;
                 Ok(())
             }
 
@@ -1921,7 +2037,7 @@ mod imp {
             }
 
             fn request_keyframe(&mut self) {
-                self.keyframe = true;
+                self.since_keyframe = 0;
             }
 
             fn reset(&mut self) -> bool {
@@ -2284,6 +2400,67 @@ mod imp {
             assert_eq!(lines.count(), 2, "{log}");
         }
 
+        /// A controller is there from its first report, and gone more than half a second after a
+        /// new one last arrived, whatever the client stamps them with.
+        #[test]
+        fn a_controller_is_gone_half_a_second_after_its_last_report() {
+            const MS: u64 = 1_000_000;
+            let mut hand = Reports::default();
+            assert!(!hand.arrived(0, 1000 * MS), "no controller shown");
+            assert!(!hand.stopped(9000 * MS), "never there");
+            assert!(hand.arrived(7, 9000 * MS));
+            assert!(!hand.arrived(8, 9400 * MS));
+            assert!(!hand.arrived(8, 9800 * MS), "the same report again");
+            assert!(!hand.stopped(9900 * MS), "a short silence");
+            assert!(hand.stopped(9900 * MS + 1));
+            assert!(!hand.stopped(9999 * MS), "once");
+            assert!(!hand.arrived(8, 9999 * MS), "an old report");
+            assert!(hand.arrived(9, 9999 * MS));
+        }
+
+        /// A client that falls silent while it shows a controller: the stream's next frame after
+        /// half a second logs the controller as gone.
+        #[test]
+        fn a_silent_clients_controller_is_logged_as_gone() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let mut session = session(dir.path());
+            let mut poses = session.poses();
+            let path = dir.path().join("log");
+            let log = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(Mutex::new(std::fs::File::create(&path).expect("a log")));
+            let frame = CapturedFrame {
+                width: 128,
+                height: 64,
+                pts_ns: 1,
+                format: pf_frame::PixelFormat::Rgbx,
+                payload: pf_frame::FramePayload::Pixelless,
+                cursor: None,
+                provenance: pf_frame::Provenance::source(1, 0),
+            };
+            tracing::subscriber::with_default(log.finish(), || {
+                let shown = Controller {
+                    reported_ns: 1,
+                    ..Default::default()
+                };
+                let state = State {
+                    controllers: [Some(shown), None],
+                    ..head_at(1.0)
+                };
+                poses.take(1, state);
+                std::thread::sleep(Duration::from_nanos(plane::STALE_NS + 1));
+                session.on_frame(&frame, None);
+            });
+            let log = std::fs::read_to_string(&path).expect("the log");
+            let lines: Vec<_> = log
+                .lines()
+                .filter(|l| l.contains("vr controller"))
+                .collect();
+            assert_eq!(lines.len(), 2, "{log}");
+            assert!(lines[0].contains("reports hand=Left"), "{log}");
+            assert!(lines[1].contains("gone hand=Left"), "{log}");
+        }
+
         fn host(server: VrServer) -> Arc<VrHost> {
             Arc::new(VrHost::new(server, steamvr()))
         }
@@ -2304,6 +2481,7 @@ mod imp {
                 newest: NewestState::default(),
                 shown: watch::Sender::default(),
                 faults: [false; 2],
+                reports: Arc::default(),
             }
         }
 
@@ -2344,6 +2522,7 @@ mod imp {
                 au_at: None,
                 reopened: None,
                 before: None,
+                reports: Arc::default(),
             }
         }
 
@@ -2476,6 +2655,70 @@ mod imp {
                 matches!(host.look(&mut launched(1.0)), Look::Live),
                 "inside the window"
             );
+        }
+
+        /// A refused driver is the host's own by its process, not by the host having started a
+        /// SteamVR. The host's own is stopped as soon as the last session leaves, with no wait for
+        /// a driver to ask, and an ask then waits for that stop. The owner's refuses each ask, and
+        /// leaves the host's run kept.
+        #[test]
+        fn a_refused_driver_is_the_hosts_by_its_process() {
+            use steamvr::Steamvr;
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let path = dir.path().join("vr.sock");
+            // Its stop waits for a `SIGKILL`, which waits for the test.
+            let fake = steamvr::fake::Fake::new(steamvr::fake::Setup {
+                owners: true,
+                stubborn: true,
+                ..Default::default()
+            });
+            fake.kill_held.store(true, Ordering::SeqCst);
+            let host = VrHost::new(VrServer::bind(&path).expect("bind"), fake.clone());
+            let host = Arc::new(host);
+            let mut opts = vr_fake_driver::Options::new(path);
+            opts.version = pf_vr::proto::VERSION - 1;
+            let stop = opts.stop.clone();
+            let driver = std::thread::spawn(move || vr_fake_driver::run(&opts).is_ok());
+            while host.server.other_version().is_none() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let loaded_it = fake.resolve(0).expect("the driver's process");
+            let mut others = fake.processes();
+            others.retain(|p| *p != loaded_it);
+            // One session holds the host's run of `procs`, and leaves.
+            let left = |procs| {
+                let mut run = host.run.lock().unwrap();
+                (run.claims, run.epoch) = (1, run.epoch + 1);
+                run.owned = Some(Owned {
+                    // No process starts in this launch's window, yet each look reads it.
+                    stamp: Some(1e9),
+                    at: Instant::now(),
+                    procs,
+                    seen_steamvr: true,
+                    kept: None,
+                });
+                drop(run);
+                let during = host.refusal();
+                host.release(false);
+                let run = host.run.lock().unwrap();
+                let after = (run.owned.is_some(), run.stopping);
+                drop(run);
+                (during, after, host.refusal())
+            };
+            let old = Some(VrRefusal::DriverOld);
+            assert_eq!(left(others), (old, (true, false), old), "the owner's");
+            let mismatch = Some(VrRefusal::DriverMismatch);
+            let looks = fake.looks.load(Ordering::Relaxed);
+            assert_eq!(left(vec![loaded_it]), (mismatch, (false, true), None));
+            while fake.state.lock().unwrap().terms == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // A wait for a driver to ask looks once a second for all of `QUIT_WITHIN`.
+            let looks = fake.looks.load(Ordering::Relaxed) - looks;
+            assert!(u64::from(looks) < QUIT_WITHIN.as_secs(), "{looks} looks");
+            fake.kill_held.store(false, Ordering::SeqCst);
+            stop.store(true, Ordering::Relaxed);
+            driver.join().expect("the driver");
         }
 
         /// Two VR asks with no session live: the first takes the slot, the second is busy and
