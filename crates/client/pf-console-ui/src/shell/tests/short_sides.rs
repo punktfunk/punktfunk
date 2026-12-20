@@ -1,12 +1,13 @@
 //! The console in a side shorter or narrower than its screens are laid out for: what gives way
 //! so that nothing is cut and nothing lies on anything.
 
+use super::board::player;
 use super::shell;
 use crate::console::Viewport;
 use crate::library::LibraryGame;
 use crate::screens::library::LibraryScreen;
 use crate::screens::Screen;
-use crate::shell::{BOTTOM_BAND, TOP_BAND};
+use crate::shell::{BOTTOM_BAND, TABS, TOP_BAND};
 use crate::textprobe::Run;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, PadInfo};
 
@@ -72,4 +73,44 @@ fn a_short_side_shows_the_focused_item_whole_and_no_band_over_it() {
         panic!("Games is on top");
     };
     assert_ne!(l.pinned(1.0), (0.0, 0.0), "a whole Deck keeps the band");
+}
+
+/// The four root tabs' runs on the strip's line, and the chip's left edge.
+fn strip(s: &crate::shell::Shell, runs: &[Run], k: f64) -> (Vec<Run>, f32) {
+    let line = |r: &&Run| r.y1 < (70.0 * k) as f32;
+    let tab = |r: &&Run| TABS.iter().any(|t| t.name() == r.text);
+    let tabs = runs.iter().filter(line).filter(tab).cloned().collect();
+    (tabs, s.chip_rect.expect("a chip").left)
+}
+
+/// Four players in the least quartered side (593 dp wide): the chip gives way, first its mark,
+/// and every tab stands whole left of it. In a side 475 dp wide the tabs alone are wider than
+/// the room: the strip scrolls, and a tab it cannot show whole it leaves out, never cut.
+#[test]
+fn the_chip_gives_way_and_no_tab_loses_a_letter() {
+    let (mut s, _console, _library) =
+        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
+    let pads: Vec<PadInfo> = (1..=4).map(|n| player(&format!("Pad {n}"), n)).collect();
+    let runs = frames(&mut s, &side(534, 450), &pads, 30);
+    let (tabs, chip) = strip(&s, &runs, crate::theme::SIDE_FLOOR);
+    assert_eq!(tabs.len(), TABS.len(), "every tab shows: {tabs:?}");
+    assert!(tabs.iter().all(|r| r.x1 <= chip), "a tab under the chip");
+
+    // Hosts first, then Settings: the strip scrolls one way, then the other.
+    for tab in [crate::shell::Tab::Hosts, crate::shell::Tab::Settings] {
+        let _ = s.switch_tab(tab);
+        let runs = frames(&mut s, &Viewport::plain(534, 900), &pads, 60);
+        let (tabs, chip) = strip(&s, &runs, 1.125);
+        assert!(tabs.iter().any(|r| r.text == tab.name()), "{tab:?} shows");
+        // A clip's bounds stand a pixel out for antialiasing.
+        for r in tabs {
+            let (left, right) = r
+                .clip
+                .map_or((0.0, chip), |c| (c.left + 1.0, c.right - 1.0));
+            let whole = r.x0 >= left.max(0.0) && r.x1 <= right.min(chip);
+            let hidden = r.x0 >= right - 1.0 || r.x1 <= left + 1.0;
+            assert!(whole || hidden, "{} is cut: {}..{}", r.text, r.x0, r.x1);
+        }
+    }
 }

@@ -361,25 +361,20 @@ impl Shell {
             crate::glyphs::device_icon(Some(pad_pref.unwrap_or_default()), self.device.platform);
         let battery = self.pads.first().and_then(|p| p.battery);
         // Where the tabs end unscrolled, with their air and the gap after them: a chip
-        // reaching past it gives way to its mark.
+        // reaching past it gives way, step by step ([`chip_steps`]), until it fits or is least.
         let (edge, gap) = (self.ui.edge(k), space::CONTROL_GAP * k);
         let tabs_end = edge + tabs_run(fonts, k) + gap;
         let tags = player_tags(&self.pads);
-        let chip = match tags.len() {
-            0 | 1 => (self.chip.as_deref()).map(|name| {
-                let whole = chip_pill(name, mark, battery);
-                let squeezed = tabs_end > w - edge - whole.measure(fonts, k);
-                if squeezed {
-                    chip_pill("", mark, battery)
-                } else {
-                    whole
-                }
-            }),
-            _ => Some(
-                Pill::new(Size::Chip, Look::Float, "")
-                    .lead(Lead::Mark(Mark::Pad(mark)))
-                    .trail(Trail::Tags(&tags)),
-            ),
+        let own: Vec<u8> = (self.pads.iter())
+            .filter(|p| this.is_some() && p.side == this)
+            .filter_map(|p| p.number)
+            .collect();
+        let fewer = fewer_tags(&tags, &own);
+        let steps = chip_steps(self.chip.as_deref(), mark, battery, &tags, &fewer);
+        let fits = |c: &Pill| tabs_end <= w - edge - c.measure(fonts, k);
+        let chip = match steps.iter().position(fits) {
+            Some(i) => steps.into_iter().nth(i),
+            None => steps.into_iter().last(),
         };
         let chip_w = chip.map(|c| c.measure(fonts, k));
         let chip_left = chip_w.map(|cw| w - edge - cw);
@@ -573,6 +568,42 @@ pub(super) fn player_tags(pads: &[PadInfo]) -> Vec<Tag> {
         .collect();
     tags.sort_by_key(|t| t.number);
     tags
+}
+
+/// The chip's shapes from the widest to the least, in the order they give way to the tabs.
+/// One controller: its mark, name and charge, then the mark and charge. Two or more: the mark
+/// and the tags, then the tags alone, then fewer tags (`fewer`).
+fn chip_steps<'a>(
+    name: Option<&'a str>,
+    mark: Icon,
+    battery: Option<PadBattery>,
+    tags: &'a [Tag],
+    fewer: &'a [Vec<Tag>],
+) -> Vec<Pill<'a>> {
+    if tags.len() < 2 {
+        return name.map_or_else(Vec::new, |name| {
+            vec![chip_pill(name, mark, battery), chip_pill("", mark, battery)]
+        });
+    }
+    let tagged = |tags| Pill::new(Size::Chip, Look::Float, "").trail(Trail::Tags(tags));
+    let mut steps = vec![tagged(tags).lead(Lead::Mark(Mark::Pad(mark))), tagged(tags)];
+    steps.extend(fewer.iter().map(|t| tagged(t)));
+    steps
+}
+
+/// `tags` cut to one fewer at a time, down to one: this side's own players (`own`) stay
+/// longest, then the lowest numbers. Each keeps the number order.
+fn fewer_tags(tags: &[Tag], own: &[u8]) -> Vec<Vec<Tag>> {
+    let mut rank = tags.to_vec();
+    rank.sort_by_key(|t| (!own.contains(&t.number), t.number));
+    (1..tags.len())
+        .rev()
+        .map(|n| {
+            let mut kept = rank[..n].to_vec();
+            kept.sort_by_key(|t| t.number);
+            kept
+        })
+        .collect()
 }
 
 /// The controller chip: the pad's mark, its name, and its charge where it reports one.
@@ -1003,8 +1034,31 @@ impl LayerEnv<'_> {
         // in from the content rather than showing on the pill at once.
         self.strip
             .set_focus(self.strip_focus.then(|| pill_id(self.tab)));
+        // A tab either end of the scroll would cut is left out whole: the kept span runs from
+        // the last letter of a tab cut at the start to the first letter of one cut at the end.
+        let offset = self.strip.offset(tabs_id());
+        let pad = (TAB_PAD * k) as f32;
+        let letters: Vec<_> = TABS
+            .iter()
+            .filter_map(|&tab| frame.rect(pill_id(tab)))
+            .map(|r| (r.left - offset + pad, r.right - offset - pad))
+            .collect();
+        let start = letters.iter().rev().find(|&&(a, _)| a < view.left - 0.5);
+        let end = letters.iter().find(|&&(_, b)| f64::from(b) > right + 0.5);
+        let cut = start.is_some() || end.is_some();
+        if cut {
+            canvas.save();
+            let (l, r) = (
+                start.map_or(view.left, |s| s.1),
+                end.map_or(self.w as f32, |e| e.0),
+            );
+            canvas.clip_rect(Rect::from_ltrb(l, 0.0, r, self.h as f32), None, true);
+        }
         self.strip
             .paint_focus(canvas, self.ui, frame, k as f32, self.dt);
+        if cut {
+            canvas.restore();
+        }
     }
 }
 
