@@ -79,14 +79,18 @@ final class SenseHands {
     }
 
     /// Opens the newest spare of each hand that is free, or whose controller is silent: a device
-    /// whose removal never came is older than the one that replaced it.
-    private func seat() {
+    /// whose removal never came is older than the one that replaced it. True when a silent
+    /// controller gave its hand up.
+    @discardableResult
+    private func seat() -> Bool {
         let silentNs = Int64(silentS * 1e9)
+        var freed = false
         for device in spare.reversed() {
             if let old = held[device.hand], Int64(Psvr2Device.now()) - heardNs(device.hand) >= silentNs {
                 handsLog.info("sense controller silent hand=\(device.hand): another one takes the hand")
                 give(up: old)
                 forget(old)
+                freed = true
             }
             if held[device.hand] == nil, take(device) {
                 held[device.hand] = device
@@ -94,6 +98,7 @@ final class SenseHands {
             }
         }
         watch()
+        return freed
     }
 
     private func give(up device: SenseDevice) {
@@ -101,14 +106,15 @@ final class SenseHands {
         release(device)
     }
 
-    /// While a spare waits for a hand that is held, looks again once the holder can be silent.
+    /// While a spare waits for a hand that is held, looks again once the holder can be silent. A
+    /// spare that macOS refuses once the holder is given up gets the open waits.
     private func watch() {
         guard !watching, spare.contains(where: { held[$0.hand] != nil }) else { return }
         watching = true
         queue.asyncAfter(deadline: .now() + silentS) { [weak self] in
             guard let self else { return }
             watching = false
-            seat()
+            if seat() { openSpares(waits: openWaitsS[...]) }
         }
     }
 }

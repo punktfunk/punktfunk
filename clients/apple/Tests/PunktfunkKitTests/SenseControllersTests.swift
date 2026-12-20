@@ -551,6 +551,24 @@ final class SenseControllersTests: XCTestCase {
         XCTAssertNotNil(at(t, of: controllers).left)
     }
 
+    /// One that waited behind a reporting controller, and that macOS refuses once that one falls
+    /// silent, is opened on a later try without another controller coming or going.
+    func testAWaitingControllerRefusedAfterTheSilenceIsTriedAgain() throws {
+        let (controllers, bus) = try quick()
+        defer { controllers.close() }
+        let holder = bus.connect(.left)
+        let waiting = bus.connect(.left, refuses: 1)
+        for _ in 0..<5 {
+            holder.report(at: t)
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertEqual(waiting.opens, 0)
+        try wait(5) { waiting.opens == 2 }
+        try wait { holder.closes == 1 }
+        waiting.report(trigger: 0, at: t)
+        XCTAssertNotNil(at(t, of: controllers).left)
+    }
+
     /// Controllers switched off and on again whose removals never come leave one device per hand,
     /// on the bus too.
     func testPowerCyclesInARowLeaveOneDevicePerHand() throws {
