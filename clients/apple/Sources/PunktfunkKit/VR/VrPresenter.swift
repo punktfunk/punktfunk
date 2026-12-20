@@ -96,8 +96,8 @@ public final class VrPresenter: @unchecked Sendable {
 
     /// Takes the headset's display at `refreshHz`, 90 or 120, and starts drawing. `onRefresh` is
     /// called on the link thread at every refresh with the pose it drew, nil while the headset has
-    /// none, and the moment it was predicted for (ns, `CLOCK_UPTIME_RAW`); it must not block. `onEnd` is called on the
-    /// main thread if the presenter stops itself, with why.
+    /// none, and the moment it was predicted for (ns, `CLOCK_UPTIME_RAW`); it must not block.
+    /// `onEnd` is called on the main thread if the presenter stops itself, with why.
     @MainActor
     public func start(refreshHz: Int, onRefresh: ((Psvr2Pose?, Int64) -> Void)? = nil,
                       onEnd: ((VrPresenterError) -> Void)? = nil) throws {

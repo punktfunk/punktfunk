@@ -82,13 +82,6 @@ public struct VrBody: Sendable, Equatable {
         self.tracking = tracking
     }
 
-    init(_ c: PunktfunkVrBody) {
-        self.init(
-            position: vec3(c.position), orientation: quat(c.orientation),
-            linearVelocity: vec3(c.linear_velocity), angularVelocity: vec3(c.angular_velocity),
-            tracking: Tracking(rawValue: c.tracking) ?? .lost)
-    }
-
     var c: PunktfunkVrBody {
         PunktfunkVrBody(
             position: cVec3(position), orientation: cQuat(orientation),
