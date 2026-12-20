@@ -105,7 +105,9 @@ LAYER_LIB="$(grep -o '"library_path"[[:space:]]*:[[:space:]]*"[^"]*"' \
 }
 
 %files
-%{_bindir}/punktfunk-gamescope
+# Without CAP_SYS_NICE the driver refuses gamescope a priority queue. On AMD a game that fills the
+# GPU then slows the compositor and the capture.
+%caps(cap_sys_nice=eip) %{_bindir}/punktfunk-gamescope
 /usr/lib/punktfunk/gamescope/gamescopereaper
 /usr/lib/punktfunk/libVkLayer_PUNKTFUNK_gamescope_wsi.so
 /usr/lib/punktfunk/vulkan/implicit_layer.d/punktfunk_gamescope_wsi.json

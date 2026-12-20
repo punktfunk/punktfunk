@@ -110,6 +110,14 @@ let
   # ConditionPathExists) still have to hold, which is the behaviour we want.
   userScope = if cfg.host.users == [ ] then [ "!@system" ] else map (u: "|${u}") cfg.host.users;
 
+  # The gamescope a session starts: the wrapper with CAP_SYS_NICE for a user who may run it, else
+  # the store build at normal priority. A user manager on a person's account lacks the group.
+  gamescopeLauncher = pkgs.writeShellScriptBin "punktfunk-gamescope" ''
+    w=${config.security.wrapperDir}/punktfunk-gamescope
+    [ -x "$w" ] && exec "$w" "$@"
+    exec ${cfg.host.gamescopePackage}/bin/punktfunk-gamescope "$@"
+  '';
+
   # What the seat supervisor, seat-session and the door helper run: useradd/groupadd/usermod,
   # setpriv/runuser, setfacl, loginctl/systemctl, pkill, a compositor. The system
   # profile carries kwin if the desktop has it; the patched gamescope is the same one the host
@@ -123,7 +131,7 @@ let
     pkgs.acl
     pkgs.gawk
   ]
-  ++ optional cfg.host.gamescopeHdr cfg.host.gamescopePackage;
+  ++ optional cfg.host.gamescopeHdr gamescopeLauncher;
 
   # Native punktfunk ports (QUIC control and media + discovery + mgmt API).
   nativeTCP = [ 47990 ]; # mgmt/library REST API (HTTPS + mTLS)
@@ -624,6 +632,16 @@ in
         permissions = "u+rx,g+rx";
       };
 
+      # gamescope takes a high-priority GPU queue with the same capability, and drops it before it
+      # starts a child. Same group as the worker, for the same reason.
+      security.wrappers.punktfunk-gamescope = mkIf cfg.host.gamescopeHdr {
+        source = "${cfg.host.gamescopePackage}/bin/punktfunk-gamescope";
+        capabilities = "cap_sys_nice=eip";
+        owner = "root";
+        group = config.security.wrappers.punktfunk-encode-worker.group;
+        permissions = "u+rx,g+rx";
+      };
+
       # CPU-side thread priority for the host's data-plane threads (capture/encode/send and the
       # audio loop) rides RealtimeKit: the host asks rtkit to renice the thread when a direct
       # setpriority() is refused — the same unprivileged broker PipeWire clients use, so nothing
@@ -659,7 +677,7 @@ in
         ]
         # The HDR-capable gamescope, if enabled. On PATH rather than pinned through
         # PUNKTFUNK_GAMESCOPE_BIN so an operator's own override of that env still wins.
-        ++ optional cfg.host.gamescopeHdr cfg.host.gamescopePackage
+        ++ optional cfg.host.gamescopeHdr gamescopeLauncher
         # The plugin runner, if enabled. Package ops (`plugins add`, and the console's store jobs,
         # which run INSIDE this service) exec `punktfunk-scripting`; its resolution order is
         # PUNKTFUNK_SCRIPTING -> beside the host binary -> PATH -> the /usr and ~/.local layouts.
