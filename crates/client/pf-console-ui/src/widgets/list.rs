@@ -537,7 +537,7 @@ const ROW_RISE: f64 = 12.0;
 const PLATE_AIR: f64 = 12.0;
 /// A scroller's soft edge, design units: where content hides past an edge, this much of
 /// the scroller fades and blurs toward it.
-const SOFT_EDGE: f64 = 40.0;
+pub(crate) const SOFT_EDGE: f64 = 40.0;
 
 /// The viewport a page scrolls in: out to the layer's top and bottom while the trays can
 /// blur what runs past `rect`, so the page fades under the chrome as a list does, else
@@ -601,15 +601,15 @@ fn soft_scroll_by(
 }
 
 /// [`soft_scroll`]'s fade for a scroller that shares its drawing with chrome beside it: only
-/// what `paint` draws inside `rect` fades, and nothing blurs.
+/// what `paint` draws inside `rect` fades, over `depth` px at each end, and nothing blurs.
 pub fn soft_inside(
     canvas: &Canvas,
     rect: Rect,
     scrolled: (f32, f32),
-    k: f64,
+    depth: f32,
     paint: impl FnOnce(),
 ) {
-    soft_inside_on(canvas, rect, scrolled, false, k, paint);
+    soft_inside_on(canvas, rect, scrolled, false, depth, paint);
 }
 
 /// [`soft_inside`] for a scroller that runs sideways: its left and right ends fade.
@@ -620,7 +620,7 @@ pub fn soft_across(
     k: f64,
     paint: impl FnOnce(),
 ) {
-    soft_inside_on(canvas, rect, scrolled, true, k, paint);
+    soft_inside_on(canvas, rect, scrolled, true, (SOFT_EDGE * k) as f32, paint);
 }
 
 fn soft_inside_on(
@@ -628,10 +628,9 @@ fn soft_inside_on(
     rect: Rect,
     (offset, max): (f32, f32),
     across: bool,
-    k: f64,
+    soft: f32,
     paint: impl FnOnce(),
 ) {
-    let soft = (SOFT_EDGE * k) as f32;
     let strength = (
         (offset / soft).clamp(0.0, 1.0),
         ((max - offset) / soft).clamp(0.0, 1.0),

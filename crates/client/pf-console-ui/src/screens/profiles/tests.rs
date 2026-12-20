@@ -534,3 +534,60 @@ fn down_walks_every_row_of_faces_before_remember() {
         }
     }
 }
+
+/// While a row of faces lies hidden past an end of the grid, a face of the next row shows part
+/// drawn at that end: 3 to 8 profiles in the two narrow sides at 444, 500 and 600 dp, with and
+/// without a line over the circles, resting on the first face and on the last.
+#[test]
+fn a_hidden_row_of_faces_peeks_at_its_end() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((640, 540)).unwrap();
+    let k = crate::theme::SIDE_FLOOR;
+    let kf = k as f32;
+    let names = ["Ben", "Mia", "Kid", "Guest", "Ana", "Leo", "Ida", "Max"];
+    for (w, h) in [640.0f32, 534.0]
+        .into_iter()
+        .flat_map(|w| [400.0, 450.0, 540.0].map(|h| (w, h)))
+    {
+        for (n, gone) in (3..=8).flat_map(|n| [(n, None), (n, Some("Theo".to_string()))]) {
+            let rect = Rect::from_ltrb(0.0, 88.0 * kf, w, h - 86.0 * kf);
+            let some = names[..n].iter().map(|m| profile(m, m)).collect();
+            let hh = host(None);
+            let intent = ConnectIntent::to_host(&hh, None);
+            let ask = intent.ask.clone().unwrap();
+            let mut s = ProfilesScreen::before(intent, ask, some, gone.clone(), None);
+            for (end, focus) in [("foot", 0), ("top", n - 1)] {
+                s.focus = Focus::Face(focus);
+                for _ in 0..90 {
+                    with_ctx(&[], &NO_PROFILES, |ctx| {
+                        s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, ctx)
+                    });
+                }
+                let at = format!("{w}x{h}, {n} faces, {gone:?}, at the {end}");
+                let view = s.tree.visible(Id::new(GRID, 0)).expect("the grid");
+                let faces: Vec<Rect> = (0..n).filter_map(|i| s.tree.rect(card_id(i))).collect();
+                // A row's span: its circle and the caption under it.
+                let span = |f: &Rect| (f.top, f.bottom + ((14.0 + 52.0) * k) as f32);
+                let seen = |f: &Rect| {
+                    let (a, b) = span(f);
+                    (b.min(view.bottom) - a.max(view.top)).max(0.0) / (b - a)
+                };
+                let past = |f: &Rect| match end {
+                    "foot" => span(f).0 >= view.bottom,
+                    _ => span(f).1 <= view.top,
+                };
+                if faces.iter().any(past) {
+                    let part = faces.iter().any(|f| (0.05..0.99).contains(&seen(f)));
+                    let shares: Vec<f32> = faces.iter().map(seen).collect();
+                    assert!(part, "{at}: a row hides with none part drawn: {shares:?}");
+                }
+                for f in &faces {
+                    assert!(
+                        f.width() >= (FACE * k / 2.0) as f32 - 0.5,
+                        "{at}: under the floor"
+                    );
+                }
+            }
+        }
+    }
+}

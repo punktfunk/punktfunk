@@ -792,6 +792,8 @@ impl ScreenView for ProfilesScreen {
         let grid = Id::new(GRID, 0);
         // How much of the circles' room they fill: the switch sits right under them.
         let mut used = 0.0;
+        let mut soft = (crate::widgets::SOFT_EDGE * k) as f32;
+        let mut row_gap = CELL_GAP * k;
         if cells > 0 {
             let avail = width - 2.0 * ui.edge(k);
             let gap = CELL_GAP * k;
@@ -808,7 +810,18 @@ impl ScreenView for ProfilesScreen {
             let grid_w = cw * cols as f64 + gap * (cols - 1) as f64;
             let left = (width - grid_w) / 2.0;
             let cell_h = face + (14.0 + 52.0) * k;
-            used = (lines * cell_h + (lines - 1.0) * gap + 2.0 * f64::from(air)).min(grid_h);
+            // While rows lie hidden, the next row peeks into the soft edge under the whole
+            // ones: the gap between rows gives way, and the edge starts under their captions.
+            let air_f = f64::from(air);
+            if lines * cell_h + (lines - 1.0) * gap + 2.0 * air_f > grid_h {
+                let whole = ((grid_h - air_f + gap) / (cell_h + gap)).floor().max(1.0);
+                let peek = crate::widgets::SOFT_EDGE * k / 2.0;
+                let rest = grid_h - air_f - whole * cell_h;
+                row_gap = ((rest - peek) / whole).clamp(0.0, gap);
+                let below = rest - (whole - 1.0) * row_gap;
+                soft = (f64::from(soft)).min(below).max(1.0) as f32;
+            }
+            used = (lines * cell_h + (lines - 1.0) * row_gap + 2.0 * air_f).min(grid_h);
             let current: Vec<bool> = (0..cells).map(|i| self.current(i)).collect();
             let current: &[bool] = &current;
             let notes: Vec<Option<String>> = faces.iter().map(|p| self.note(p, ctx)).collect();
@@ -891,7 +904,7 @@ impl ScreenView for ProfilesScreen {
             root = root.child(
                 El::scroll(grid, Axis::Vertical)
                     .group(Group::Column)
-                    .gap(gap as f32)
+                    .gap(row_gap as f32)
                     .style(|s| {
                         s.align_items = taffy::AlignItems::START;
                         s.padding.left = taffy::LengthPercentage::length(left as f32);
@@ -947,7 +960,7 @@ impl ScreenView for ProfilesScreen {
         match frame.scroll(grid) {
             Some((view, max)) => {
                 let scrolled = (tree.offset(grid), max);
-                crate::widgets::soft_inside(canvas, view, scrolled, k, || {
+                crate::widgets::soft_inside(canvas, view, scrolled, soft, || {
                     tree.paint_focus(canvas, ui, frame, k as f32, dt);
                 });
             }
