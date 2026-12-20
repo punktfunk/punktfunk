@@ -614,6 +614,38 @@ fn force_stream_quantum(stream: &pipewire::stream::Stream, frames: u32) {
 /// artefact and still adopts a genuine re-plan within ~15 ms.
 const QUANTUM_CONFIRM: u8 = 3;
 
+/// Holds a folded mix at full scale: a downmix adds channels up, and a loud one passes it. A mix
+/// that stays below full scale is not touched.
+struct PeakLimit {
+    gain: f32,
+}
+
+impl Default for PeakLimit {
+    fn default() -> Self {
+        PeakLimit { gain: 1.0 }
+    }
+}
+
+impl PeakLimit {
+    /// The gain falls at once on a peak and comes back by 1.0 a second, slow enough that it does
+    /// not follow a bass note's own wave.
+    fn hold(&mut self, samples: &mut [f32], channels: u32, rate_hz: u32) {
+        let step = 1.0 / rate_hz.max(1) as f32;
+        for frame in samples.chunks_mut(channels.max(1) as usize) {
+            let peak = frame.iter().fold(0f32, |p, s| p.max(s.abs()));
+            self.gain = (self.gain + step).min(1.0);
+            if peak * self.gain > 1.0 {
+                self.gain = 1.0 / peak;
+            }
+            if self.gain < 1.0 {
+                for s in frame {
+                    *s = (*s * self.gain).clamp(-1.0, 1.0);
+                }
+            }
+        }
+    }
+}
+
 /// Confirms a new capture quantum only once it holds for [`QUANTUM_CONFIRM`] callbacks, so
 /// one short buffer can't move the gap threshold. Per open, not process-wide: a host runs
 /// for days, and every capture reports its own quantum.
@@ -659,6 +691,8 @@ struct CapUd {
     stats: crate::capture_policy::CaptureStats,
     last_stats: std::time::Instant,
     quantum_frames: QuantumTracker,
+    /// Set where the capture folds a wider sink down.
+    limit: Option<PeakLimit>,
     reported_sched: bool,
     /// Last callback time, so cadence can be scored. Cleared across a state transition — a
     /// deliberate Paused span is not one hole. Not in `stats`: stats reset every window.
@@ -803,6 +837,7 @@ impl CapUd {
             stats: Default::default(),
             last_stats: std::time::Instant::now(),
             quantum_frames: QuantumTracker::default(),
+            limit: None,
             reported_sched: false,
             last_cb: None,
             quantum: Duration::from_micros(
@@ -867,6 +902,10 @@ impl CapUd {
                 .chunks_exact(4)
                 .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
         );
+        if let Some(limit) = &mut self.limit {
+            let rate_hz = self.negotiated_rate.load(Ordering::Relaxed);
+            limit.hold(&mut samples, self.channels, rate_hz);
+        }
         self.stats.observe(&samples, self.channels);
         // Lossy and non-blocking. Count only while a session is reading: a full channel
         // under a live consumer is a click plus a permanent shift; under a parked capturer
@@ -1045,15 +1084,15 @@ fn report_graph_driver(bridge: &host_bridge::HostBridge, expected: Option<&str>,
 
 /// The capture stream's properties per [`CaptureMode`]. `node_latency` is
 /// `<quantum frames>/<rate>`, one string for every arm so they can't drift.
-/// `folds`: the capture has fewer channels than its sink, so PipeWire downmixes, normalized so
-/// that a full mix stays below full scale.
+/// A capture with fewer channels than its sink is PipeWire's standard downmix. Not
+/// `channelmix.normalize`: it divides by every channel the sink has, silent ones too, and takes
+/// 11 dB off a stereo app in a 7.1 sink. [`PeakLimit`] holds a full mix below full scale.
 fn capture_props(
     mode: CaptureMode,
     sink: Option<&str>,
     capture: &str,
     target: Option<&str>,
     node_latency: &str,
-    folds: bool,
 ) -> Result<pipewire::properties::PropertiesBox> {
     use pipewire as pw;
     use pw::properties::properties;
@@ -1120,9 +1159,6 @@ fn capture_props(
     };
     // ~5 ms quantum, one protocol frame, at the session rate.
     p.insert(*pw::keys::NODE_LATENCY, node_latency);
-    if folds {
-        p.insert("channelmix.normalize", "true");
-    }
     Ok(p)
 }
 
@@ -1283,8 +1319,9 @@ fn pw_thread(
             &capture_name,
             target.as_deref(),
             &node_latency,
-            held.is_some() && channels < 8,
         )?;
+        // Both read another connection's sink, which may be wider than this capture.
+        let folds = channels < 8 && (held.is_some() || target.is_some());
         // Rc, not Box: the registry callbacks below re-plan this stream's quantum.
         let stream = pw::stream::StreamRc::new(core.clone(), "punktfunk-audio", props)
             .context("pw audio Stream")?;
@@ -1390,7 +1427,7 @@ fn pw_thread(
             })
             .register();
 
-        let ud = CapUd::new(
+        let mut ud = CapUd::new(
             ends,
             channels,
             rate_hz,
@@ -1398,6 +1435,7 @@ fn pw_thread(
             negotiated_rate.clone(),
             events.clone(),
         );
+        ud.limit = folds.then(PeakLimit::default);
         // `state_changed` and `param_changed` run on this thread while `process` may run on the
         // data thread: they share `CapEvents` with it and never touch `ud`.
         let watch = Rc::new(RefCell::new(CapWatch::new(events, negotiated_rate)));
@@ -1618,20 +1656,32 @@ mod tests {
         assert_eq!(q.observe(1024), Some(240), "re-planned");
     }
 
+    /// A mix below full scale passes untouched. A louder one is held at full scale with its
+    /// channels still in balance, and the level comes back within a second.
+    #[test]
+    fn a_loud_fold_is_held_at_full_scale() {
+        let mut limit = PeakLimit::default();
+        let quiet = [1.0, -0.5].repeat(480);
+        let mut mix = quiet.clone();
+        limit.hold(&mut mix, 2, 48_000);
+        assert_eq!(mix, quiet);
+
+        let mut loud = [3.0, -1.5].repeat(480);
+        limit.hold(&mut loud, 2, 48_000);
+        assert!(loud.iter().all(|s| s.abs() <= 1.0), "{loud:?}");
+        assert!((loud[0] / loud[1] + 2.0).abs() < 1e-5);
+
+        let mut after = quiet.repeat(100);
+        limit.hold(&mut after, 2, 48_000);
+        assert_eq!(after[after.len() - 960..], quiet);
+    }
+
     /// Each mode's stream properties, read back from the dict PipeWire gets.
     #[test]
     fn capture_props_per_mode() {
         pipewire::init();
         let get = |mode, sink, target| {
-            let p = capture_props(
-                mode,
-                sink,
-                "punktfunk-capture-1",
-                target,
-                "240/48000",
-                false,
-            )
-            .unwrap();
+            let p = capture_props(mode, sink, "punktfunk-capture-1", target, "240/48000").unwrap();
             let keys = [
                 "node.name",
                 "target.object",
@@ -1672,7 +1722,7 @@ mod tests {
                 None
             ]
         );
-        assert!(capture_props(CaptureMode::NullSink, None, "c", None, "240/48000", false).is_err());
+        assert!(capture_props(CaptureMode::NullSink, None, "c", None, "240/48000").is_err());
     }
 
     /// Created-sink invariants. None fail loudly if they silently change.

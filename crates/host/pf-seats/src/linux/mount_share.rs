@@ -18,8 +18,9 @@
 //! - A seventh word, `<upper>`, makes the folder the lower layer of an overlay at `<stage>` that
 //!   writes into `<upper>/upper`. Where the kernel refuses the overlay, the seat gets the folder
 //!   read-only. A stage that is already mounted is left as it is.
-//! - A Proton prefix has a middle layer, `<upper>/mask` ([`libraries::make_mask`]). Where the
-//!   kernel refuses that overlay, the stage stays empty: the prefix is never shown without it.
+//! - A Proton prefix has two layers in between, `<upper>/mask` above `<upper>/hide`
+//!   ([`libraries::make_mask`]). Where the kernel refuses that overlay, the stage stays empty:
+//!   the prefix is never shown without them.
 
 use super::libraries::IDMAP_FS;
 use std::path::{Component, Path};
@@ -153,15 +154,15 @@ mod linux {
         }
     }
 
-    /// An overlay at `stage`: `lower`, the mask `<upper>/mask` above it where there is one, and
-    /// `<upper>/upper` on top. Else `lower` itself, read-only, unless a mask must hide part of it.
+    /// An overlay at `stage`: `lower`, the layers of a prefix's mask above it where there is one,
+    /// and `<upper>/upper` on top. Else `lower` itself, read-only, unless a mask must hide part of it.
     /// The last run's overlay lives on in the seat user's manager until it stops, up to logind's
     /// 10 s delay later; the kernel refuses the upper folder with `EBUSY` till then.
     fn overlay(mount: &str, lower: &str, upper: &str, stage: &str) -> Result<(), String> {
         let mask = format!("{upper}/{}", libraries::MASK);
         let masked = Path::new(&mask).is_dir();
         let lowers = if masked {
-            format!("{mask}:{lower}")
+            format!("{mask}:{upper}/{}:{lower}", libraries::HIDE)
         } else {
             lower.to_owned()
         };
@@ -302,6 +303,53 @@ mod linux {
 
         fn chmod(path: &Path, mode: u32) {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+
+        /// A seat's prefix shows the game without the owner's profile or sign-ins. What the seat
+        /// writes there stays with the seat. `TMPDIR` must not lie on an overlay itself.
+        #[test]
+        #[ignore = "needs root with CAP_SYS_ADMIN: mounts an overlay"]
+        fn a_mounted_prefix_hides_the_owner_s_profile() {
+            let temp = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(temp.path()).unwrap();
+            let (prefix, stage) = (base.join("prefix"), base.join("stage"));
+            let dir = base.join("overlay");
+            let saves = prefix.join("pfx/drive_c/users/steamuser");
+            for made in [&saves, &prefix.join("pfx/drive_c/Game"), &stage] {
+                std::fs::create_dir_all(made).unwrap();
+            }
+            for own in ["pfx/user.reg", "pfx/.update-timestamp", "pfx/system.reg"] {
+                std::fs::write(prefix.join(own), "owner").unwrap();
+            }
+            std::fs::write(saves.join("save"), "owner").unwrap();
+            for made in ["upper", "work"] {
+                std::fs::create_dir_all(dir.join(made)).unwrap();
+            }
+            let seat = accounts::Passwd {
+                name: "s".into(),
+                uid: 4321,
+                gid: 4321,
+                gecos: String::new(),
+                home: base.clone(),
+            };
+            for _ in 0..2 {
+                libraries::make_mask(&dir, &seat, &prefix, 0).unwrap();
+            }
+            let at = |p: &Path| p.to_str().unwrap().to_owned();
+            overlay("mount", &at(&prefix), &at(&dir), &at(&stage)).unwrap();
+            let seen = |path: &str| stage.join("pfx").join(path).exists();
+            let shown = ["system.reg", "drive_c/Game", "creation_sync_guard"].map(seen);
+            let hidden = [".update-timestamp", "drive_c/users/steamuser"].map(seen);
+            let registry = std::fs::read_to_string(stage.join("pfx/user.reg")).unwrap();
+            std::fs::write(stage.join("pfx/user.reg"), "seat").unwrap();
+            std::fs::create_dir(stage.join("pfx/drive_c/users/steamuser")).unwrap();
+            rustix::mount::unmount(&stage, UnmountFlags::DETACH).unwrap();
+            assert_eq!((shown, hidden), ([true; 3], [false; 2]));
+            assert!(registry.starts_with("WINE REGISTRY"), "{registry}");
+            let owner = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
+            assert_eq!(owner(prefix.join("pfx/user.reg")), "owner");
+            assert_eq!(owner(saves.join("save")), "owner");
+            assert_eq!(owner(dir.join("upper/pfx/user.reg")), "seat");
         }
 
         /// A link anywhere on the path refuses it, the last part too; the folder it names opens.

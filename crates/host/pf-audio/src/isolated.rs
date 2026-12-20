@@ -476,6 +476,29 @@ mod tests {
         audio.display_ends();
     }
 
+    /// A stereo game reaches a capture of any width as loud as it plays.
+    #[test]
+    #[ignore = "needs PipeWire with WirePlumber, pipewire-pulse, pw-cli and pacat — run with --ignored"]
+    fn a_stereo_game_keeps_its_level() {
+        let _pw = crate::audio_test_lock();
+        let audio = isolated(7);
+        audio.display_starts(48_000).unwrap();
+        let file = tone_file("stereo", [16_000, 16_000, 0, 0, 0, 0, 0, 0], 30);
+        let game = App::pacat(Some(&sink(7)), &file, false);
+        wait_for("the game's stream", || game.sink().is_some());
+        for channels in [2, 6, 8] {
+            let mut lease = session(&audio, channels, 48_000, false);
+            let peak = peaks(&mut lease, channels as usize, 2);
+            for side in &peak[..2] {
+                let level = 16_000.0 / 32_768.0;
+                assert!((side - level).abs() < 0.03, "{channels}: {peak:?}");
+            }
+        }
+        drop(game);
+        audio.display_ends();
+        let _ = std::fs::remove_file(file);
+    }
+
     /// The host plays a session that asked it to at the standard downmix: a centre-only sound
     /// reaches a stereo output's two sides 3 dB down. A stereo capture of a full 7.1 mix stays
     /// below full scale.

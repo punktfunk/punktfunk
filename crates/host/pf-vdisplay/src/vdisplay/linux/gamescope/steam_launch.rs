@@ -246,6 +246,29 @@ pub(super) fn cgroup_names_unit(cgroup: &str, unit: &str) -> bool {
     cgroup.split(['/', '\n']).any(|seg| seg == name)
 }
 
+/// The box home's Steam, when it runs inside a gamescope this host spawned for a game. The box's
+/// own Steam must not start beside it: it would exit at once, and SteamOS resets a Steam that
+/// keeps doing so. Found like [`desktop_steam_pid`], by the open `steam.pipe` too.
+pub(super) fn spawned_steam_pid() -> Option<u32> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    (home_steam_pid(&home).into_iter())
+        .chain(steam_pipe_holders(&home))
+        .find(|&pid| descends_from(pid, std::process::id()))
+}
+
+/// Free [`spawned_steam_pid`] for a Game Mode start. A game kept for a device that left ends; one
+/// that still streams refuses the start.
+pub(super) fn free_spawned_steam() -> Result<()> {
+    let Some(steam) = spawned_steam_pid() else {
+        return Ok(());
+    };
+    crate::registry::retire_kept_compositor(|pid| descends_from(steam, pid));
+    if let Some(pid) = spawned_steam_pid() {
+        bail!("start Game Mode: a game this host still streams holds Steam (pid {pid})");
+    }
+    Ok(())
+}
+
 /// Desktop Steam via `~/.steam/steam.pid`, or via the open `steam.pipe` when that pid is stale.
 /// `None` when the only Steam is the host's own.
 fn desktop_steam_pid() -> Option<u32> {
@@ -607,6 +630,7 @@ kill "$(cat "$HOME/desktop-steam")"
             let mut own = Command::new("steam").stdin(reader).spawn().unwrap();
             seen(own.id());
             assert_eq!(desktop_steam_pid(), None, "the host's own Steam is exempt");
+            assert_eq!(spawned_steam_pid(), Some(own.id()));
 
             for (arg, asked) in [("-child-update-ui", false), ("-silent", true)] {
                 // The shell exits at once, so its child is nobody's descendant here.
