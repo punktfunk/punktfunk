@@ -92,9 +92,9 @@ struct Hand {
     made: u8,
 }
 
-/// A controller without a report for this long is off until its next one, as the VR driver counts
-/// it. That is 30 reports; the longest gap in a recording so far is 180 ms.
-const SILENT_NS: u64 = 500_000_000;
+/// A controller without a report for this long is off until its next one, as the core and the VR
+/// driver count it. That is 30 reports; the longest gap in a recording so far is 180 ms.
+const SILENT_NS: u64 = pf_psvr2::SILENT_NS as u64;
 
 /// Records until the plan is over or `stop` is set. The recording is whole up to an error.
 pub fn record<W: Write>(
@@ -461,6 +461,7 @@ mod tests {
     use pf_psvr2::sense::{crc32, led_phase};
     use std::collections::VecDeque;
     use std::io;
+    use std::ops::Range;
 
     /// A headset on a clock that only `next` moves, 10 ms a call. Controllers are on and off as
     /// the sitting asks.
@@ -489,6 +490,8 @@ mod tests {
         offs: [u32; 2],
         /// A controller switched off falls silent, and macOS says nothing.
         untold: bool,
+        /// Per controller: when it sends no report, in ms.
+        hushed_ms: [Option<Range<u64>>; 2],
     }
 
     impl Rig for Fake {
@@ -529,7 +532,10 @@ mod tests {
             }
             let side = [Side::Left, Side::Right][self.ticks as usize % 2];
             let stream = [Stream::LeftIn, Stream::RightIn][side as usize];
-            if self.on[side as usize] {
+            let hushed = self.hushed_ms[side as usize].as_ref();
+            if self.on[side as usize]
+                && !hushed.is_some_and(|r| r.contains(&(self.now / 1_000_000)))
+            {
                 let data = input((self.now / 1000 * 3) as u32, self.said.len());
                 return Some(Event::Packet(stream, self.now, data));
             }
@@ -701,6 +707,59 @@ mod tests {
             assert!(!lights.iter().any(|t| (off..on).contains(&t)), "{lights:?}");
             assert!(lights.iter().any(|t| t > on), "{lights:?}");
         }
+    }
+
+    /// The notes of a probe, and the arrivals of the left controller's reports.
+    fn probe_notes(rig: &mut Fake) -> (Vec<String>, Vec<u64>) {
+        let mut bytes = Vec::new();
+        let stop = rig.stop.clone();
+        let out = Writer::new(&mut bytes, 0).unwrap();
+        record(rig, out, Plan::Probe, 4, [None; 2], &stop).unwrap();
+        let records: Vec<_> = Reader::new(&bytes[..])
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let of = |s: Stream| records.iter().filter(move |r| r.stream == s);
+        let notes = of(Stream::Note).map(|r| String::from_utf8(r.data.clone()).unwrap());
+        (
+            notes.collect(),
+            of(Stream::LeftIn).map(|r| r.t_ns).collect(),
+        )
+    }
+
+    #[test]
+    fn a_gap_just_under_the_silence_keeps_a_controller_on() {
+        let mut rig = Fake {
+            on: [true; 2],
+            stop_at_ms: 9_000,
+            hushed_ms: [Some(5_000..5_400), None],
+            ..Default::default()
+        };
+        let (notes, left) = probe_notes(&mut rig);
+        let gap = left.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+        assert!((SILENT_NS - 50_000_000..SILENT_NS).contains(&gap), "{gap}");
+        assert!(
+            !notes.iter().any(|n| n.contains("controller off")),
+            "{notes:?}"
+        );
+    }
+
+    /// macOS's word that a controller went, after its silence said so, adds nothing.
+    #[test]
+    fn a_gone_after_the_silence_writes_one_note() {
+        let mut rig = Fake {
+            on: [true; 2],
+            stop_at_ms: 9_000,
+            hushed_ms: [Some(5_000..9_000), None],
+            then: Some((7_000, || Event::Gone(Side::Left))),
+            ..Default::default()
+        };
+        let (notes, _) = probe_notes(&mut rig);
+        let off: Vec<_> = notes
+            .iter()
+            .filter(|n| n.contains("controller off"))
+            .collect();
+        assert_eq!(off, ["Left controller off"]);
     }
 
     #[test]

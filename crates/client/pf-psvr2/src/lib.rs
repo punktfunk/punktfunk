@@ -34,7 +34,7 @@ pub use cameras::{
     CAMERA_CALIBRATION, LIGHT_REPORT_SIZE,
 };
 pub use controllers::{
-    Controllers, HandPose, Inputs, Output, Play, Power, Report, Side, CABLE_REPORT_LEN,
+    Controllers, HandPose, Inputs, Output, Play, Power, Report, Side, CABLE_REPORT_LEN, SILENT_NS,
 };
 pub use gaze::{parse_gaze, Eye, Gaze, GAZE_REPORT_SIZE};
 pub use headset::{Headset, PredictedPose, Refused};
