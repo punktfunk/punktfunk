@@ -666,9 +666,10 @@ fn people_on(map: &Map, cell: &Cell) -> usize {
     here + usize::from(focused || map.facts.yours == Some(side))
 }
 
-/// Every person on a side has a tag inside its cell.
+/// Every person on a side has a tag inside its cell; the tags and the words never meet and
+/// both lie inside the cell.
 #[test]
-fn every_person_on_a_side_shows() {
+fn every_person_on_a_side_shows_and_nothing_overlaps() {
     at_every_size(|at, map, _| {
         assert_eq!(map.laid.len(), map.facts.cells.len(), "{at}");
         for (cell, (r, laid)) in map.facts.cells.iter().zip(&map.laid) {
@@ -681,6 +682,17 @@ fn every_person_on_a_side_shows() {
             for (_, _, t) in &laid.tags {
                 assert!(within(*r, *t), "{at}: a tag {t:?} leaves {r:?}");
             }
+            assert!(
+                within(*r, laid.words),
+                "{at}: words {:?} leave {r:?}",
+                laid.words
+            );
+            let mut tags = Rect::new_empty();
+            for (_, _, t) in &laid.tags {
+                tags.join(t);
+            }
+            let meet = !tags.is_empty() && Rect::intersects(&tags, laid.words);
+            assert!(!meet, "{at}: tags {tags:?} meet words {:?}", laid.words);
         }
     });
 }

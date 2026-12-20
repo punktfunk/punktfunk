@@ -847,7 +847,7 @@ fn wire_tags(
 
 /// Lays out one cell `r`: tags in rows from its top, words at its foot, and, on a side that
 /// shows the console, the console drawn small between them where it fits under `wire_tags` of
-/// tags and two lines of words.
+/// tags and two lines of words. The second line gives way before the words would meet the tags.
 #[allow(clippy::too_many_arguments)]
 fn lay(
     fonts: &Fonts,
@@ -872,7 +872,14 @@ fn lay(
         .collect();
     let (air, strong, step) = (space::MARK_GAP * k, Type::STRONG.size * k, LINE_STEP * k);
     let foot = f64::from(r.bottom) - air;
-    let (first, second) = cell_text(fonts, f, cell, state, r, k);
+    let under = match tag_box.is_empty() {
+        true => f64::from(r.top) + air,
+        false => f64::from(tag_box.bottom) + CELL_AIR * k,
+    };
+    let (first, mut second) = cell_text(fonts, f, cell, state, r, k);
+    if foot - second.len() as f64 * step - strong < under {
+        second.clear();
+    }
     let first_at = foot - second.len() as f64 * step;
     let second = (second.into_iter().enumerate())
         .map(|(i, l)| (l, first_at + (i + 1) as f64 * step))
