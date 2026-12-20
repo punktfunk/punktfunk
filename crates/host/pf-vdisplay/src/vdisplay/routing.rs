@@ -631,8 +631,8 @@ pub fn gamescope_xwayland_cursor_targets(seat: Option<&str>) -> Vec<(String, Opt
     gamescope::xwayland_cursor_targets(seat)
 }
 
-/// Put the end of a silent gamescope's own log into the host log. `pid` is the
-/// [`VirtualOutput::pid`](crate::VirtualOutput::pid) of its output.
+/// Put the end of a silent gamescope's own log into the host log, then what its processes do.
+/// `pid` is the [`VirtualOutput::pid`](crate::VirtualOutput::pid) of its output.
 #[cfg(target_os = "linux")]
 pub fn log_silent_gamescope(pid: u32) {
     gamescope::log_silent_spawn(pid);

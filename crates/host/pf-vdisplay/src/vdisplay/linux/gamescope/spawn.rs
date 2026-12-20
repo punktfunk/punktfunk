@@ -568,12 +568,39 @@ const LOG_TAIL_BYTES: u64 = 1800;
 static LIVE_LOGS: std::sync::Mutex<Vec<(u32, std::path::PathBuf)>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Put the end of the log of the spawn `pid` into the host log. The file goes with the session.
+/// Put the end of the log of the spawn `pid` into the host log, then what its processes do. The
+/// file goes with the session. The processes are watched on a thread: the caller is the encode loop.
 pub(crate) fn log_silent_spawn(pid: u32) {
     let logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, log)) = logs.iter().find(|(p, _)| *p == pid) {
-        tracing::info!(pid, tail = %log_tail(log), "gamescope capture went silent");
-    }
+    let Some((_, log)) = logs.iter().find(|(p, _)| *p == pid) else {
+        return;
+    };
+    tracing::info!(pid, tail = %log_tail(log), "gamescope capture went silent");
+    let watch = std::thread::Builder::new().name("gamescope-silent".into());
+    let _ = watch.spawn(move || {
+        let processes = tree_activity(pid);
+        tracing::info!(pid, %processes, "processes under the silent gamescope");
+    });
+}
+
+/// `name(pid) state cpu` for `root` and every process under it, over one second. The most CPU
+/// time used so far comes first, so a running game is in the part the host log keeps. A hung
+/// process stays at 0%, a process that ended within the second reads `gone`.
+fn tree_activity(root: u32) -> String {
+    let mut before: Vec<(u32, u64)> = crate::proc::own_pids()
+        .filter(|(pid, _)| descends_from(*pid, root))
+        .filter_map(|(pid, _)| Some((pid, crate::proc::activity(pid)?.2)))
+        .collect();
+    before.sort_by_key(|(_, used)| std::cmp::Reverse(*used));
+    std::thread::sleep(Duration::from_secs(1));
+    let after = before.iter().map(|(pid, used)| {
+        let Some((name, state, now)) = crate::proc::activity(*pid) else {
+            return format!("({pid}) gone");
+        };
+        // Linux counts 100 ticks a second, so the ticks of one second are percent of one core.
+        format!("{name}({pid}) {state} {}%", now.saturating_sub(*used))
+    });
+    after.collect::<Vec<_>>().join(", ")
 }
 
 impl GamescopeProc {
@@ -768,6 +795,36 @@ mod tests {
         assert!(!log_tail(&path).is_empty(), "one long last line");
         std::fs::remove_file(&path).unwrap();
         assert_eq!(log_tail(&path), "");
+    }
+
+    /// A busy process shows its CPU and comes before one that only waits. A process outside the
+    /// tree is not listed.
+    #[test]
+    fn a_tree_tells_a_busy_process_from_a_waiting_one() {
+        let mut busy = std::process::Command::new("sh")
+            .args(["-c", "sleep 20 & while :; do :; done"])
+            .spawn()
+            .unwrap();
+        let root = busy.id();
+        let waits = || {
+            crate::proc::own_pids().any(|(pid, _)| {
+                crate::proc::ppid(pid) == Some(root)
+                    && crate::proc::activity(pid).is_some_and(|(name, ..)| name == "sleep")
+            })
+        };
+        while !waits() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let seen = tree_activity(root);
+        busy.kill().unwrap();
+        busy.wait().unwrap();
+        let (first, second) = seen.split_once(", ").expect("two processes");
+        assert!(first.starts_with(&format!("sh({root}) R ")), "{seen}");
+        assert!(!first.ends_with(" 0%"), "{seen}");
+        assert!(
+            second.starts_with("sleep(") && second.ends_with(" S 0%"),
+            "{seen}"
+        );
     }
 
     /// Past the cap the log is emptied under the writer's handle, and the writer's next line

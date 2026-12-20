@@ -278,6 +278,19 @@ pub(crate) fn ppid(pid: u32) -> Option<u32> {
     stat_field(pid, 4)
 }
 
+/// `pid`'s name, its main thread's state letter, and the CPU time all its threads have used, in
+/// clock ticks (`stat` fields 2, 3, 14 and 15). One read, so the three belong together.
+#[cfg(target_os = "linux")]
+pub(crate) fn activity(pid: u32) -> Option<(String, char, u64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let name = stat.split_once('(')?.1.rsplit_once(')')?.0.to_string();
+    let mut fields = stat_fields(&stat)?;
+    let state = fields.next()?.parse().ok()?;
+    let user: u64 = fields.nth(10)?.parse().ok()?;
+    let system: u64 = fields.next()?.parse().ok()?;
+    Some((name, state, user + system))
+}
+
 /// When `pid` started, in clock ticks since boot (`stat` field 22). With the pid it names one
 /// process: a recycled pid starts at another tick.
 #[cfg(target_os = "linux")]
