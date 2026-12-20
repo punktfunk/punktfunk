@@ -605,7 +605,29 @@ fn soft_scroll_by(
 pub fn soft_inside(
     canvas: &Canvas,
     rect: Rect,
+    scrolled: (f32, f32),
+    k: f64,
+    paint: impl FnOnce(),
+) {
+    soft_inside_on(canvas, rect, scrolled, false, k, paint);
+}
+
+/// [`soft_inside`] for a scroller that runs sideways: its left and right ends fade.
+pub fn soft_across(
+    canvas: &Canvas,
+    rect: Rect,
+    scrolled: (f32, f32),
+    k: f64,
+    paint: impl FnOnce(),
+) {
+    soft_inside_on(canvas, rect, scrolled, true, k, paint);
+}
+
+fn soft_inside_on(
+    canvas: &Canvas,
+    rect: Rect,
     (offset, max): (f32, f32),
+    across: bool,
     k: f64,
     paint: impl FnOnce(),
 ) {
@@ -620,27 +642,36 @@ pub fn soft_inside(
     let rec = skia_safe::canvas::SaveLayerRec::default().flags(crate::theme::layer_flags(canvas));
     canvas.save_layer(&rec);
     paint();
-    canvas.draw_rect(rect, &fade_mask(rect, soft, strength));
+    let span = match across {
+        true => (rect.left, rect.right),
+        false => (rect.top, rect.bottom),
+    };
+    canvas.draw_rect(rect, &fade_mask(span, across, soft, strength));
     canvas.restore();
 }
 
-/// A DstIn paint that keeps `rect` whole but for `depth` at each end, where it keeps `1 −
-/// strength` at the edge itself.
-fn fade_mask(rect: Rect, depth: f32, (top, bottom): (f32, f32)) -> skia_safe::Paint {
+/// A DstIn paint that keeps the span `from`..`to`, down or `across`, whole but for `depth` at
+/// each end, where it keeps `1 − strength` at the edge itself.
+fn fade_mask(
+    (from, to): (f32, f32),
+    across: bool,
+    depth: f32,
+    strength: (f32, f32),
+) -> skia_safe::Paint {
     use skia_safe::{colors::BLACK, gradient, BlendMode, Point, TileMode};
+    let (start, end) = strength;
     let alpha = |a: f32| Color4f { a, ..BLACK };
-    let edge = (depth / rect.height().max(1.0)).min(0.5);
-    let colors = [
-        alpha(1.0 - top),
-        alpha(1.0),
-        alpha(1.0),
-        alpha(1.0 - bottom),
-    ];
+    let edge = (depth / (to - from).max(1.0)).min(0.5);
+    let colors = [alpha(1.0 - start), alpha(1.0), alpha(1.0), alpha(1.0 - end)];
     let pos = [0.0, edge, 1.0 - edge, 1.0];
+    let at = |v: f32| match across {
+        true => Point::new(v, 0.0),
+        false => Point::new(0.0, v),
+    };
     let mut p = crate::theme::fill(alpha(1.0));
     p.set_blend_mode(BlendMode::DstIn);
     p.set_shader(gradient::shaders::linear_gradient(
-        (Point::new(0.0, rect.top), Point::new(0.0, rect.bottom)),
+        (at(from), at(to)),
         &gradient::Gradient::new(
             gradient::Colors::new(&colors, Some(&pos), TileMode::Clamp, None),
             gradient::Interpolation::default(),
@@ -664,7 +695,8 @@ fn soft_edges(
     k: f64,
 ) {
     let (top, bottom) = strength;
-    canvas.draw_rect(view, &fade_mask(rect, depth, strength));
+    let span = (rect.top, rect.bottom);
+    canvas.draw_rect(view, &fade_mask(span, false, depth, strength));
     canvas.restore();
     let sigma = (TRAY_SIGMA * k) as f32;
     // The blur stays over the list's own rect: past its sides lies what the list does not own.
