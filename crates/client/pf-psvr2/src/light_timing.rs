@@ -50,11 +50,12 @@ const HAND_WINDOW_NS: i64 = 30_000 * MS;
 /// A controller's first estimate is 0 to 1.8 ms late, and as a rule good after this time.
 const YOUNG_NS: i64 = 8_000 * MS;
 const YOUNG_LATE_NS: i64 = MS * 8 / 10;
-/// How many seconds a controller's best light is remembered: enough for a slow slide to show. Two
-/// devices' clocks run 0.2 ms apart meanwhile.
-const SECONDS: usize = 30;
-/// A flash that moved less than this did not cost any lights.
-const MOVED_NS: i64 = MS * 15 / 100;
+/// The clocks' own noise moves a flash by less than this. A Bluetooth link that changes can move it
+/// by more, out of the light.
+const MOVED_NS: i64 = MS / 2;
+/// How long the place of a flash that was seen counts. Two devices' clocks run 0.2 ms apart
+/// meanwhile.
+const GOOD_NS: i64 = 30_000 * MS;
 
 /// A device's clock against the Mac's: the smallest `arrival - device time` of the last
 /// `window_ns`. The first estimate is kept until the window is full, and what it was off by stays
@@ -225,9 +226,14 @@ struct Hand {
     delay: Option<i64>,
     /// Where its last flash was beside an exposure, by the two devices' own clocks.
     place: i64,
-    /// The lights since that flash, and the last such seconds with their places.
+    /// The lights since that flash.
     lights: Count,
-    seconds: VecDeque<(i64, f32)>,
+    /// The lights when nothing of the controller is seen, from its search.
+    dark: f32,
+    /// The last second that had its light: the flash's place, the lights and when that was.
+    good: Option<(i64, f32, i64)>,
+    /// The second before this one had its light.
+    seen: bool,
     /// The delay it had last, by a clock that is not late. This and all below outlive a connection.
     known: Option<i64>,
     misses: i64,
@@ -346,8 +352,7 @@ impl Timing {
     pub fn gone(&mut self, side: Side) {
         let known = self.known(side);
         let hand = &mut self.hands[side as usize];
-        hand.known = known;
-        hand.seconds.clear();
+        (hand.known, hand.good) = (known, None);
         (hand.clock, hand.ticks, hand.delay) = (Clock::default(), None, None);
         (hand.flashes, hand.aside) = (false, false);
         hand.rest_until_ns = 0;
@@ -437,7 +442,7 @@ impl Timing {
                 let aside = searched.is_some();
                 let delay = match aside {
                     true => delay + CYCLE_NS / 2,
-                    false => delay + self.step_back(side),
+                    false => delay + self.step_back(side, now_ns),
                 };
                 if let Some(blink) = self.flash(side, delay, now_ns) {
                     self.hands[side as usize].aside = aside;
@@ -528,7 +533,7 @@ impl Timing {
         let known = (delay - late).rem_euclid(CYCLE_NS);
         let (ms, first) = (known as f64 / MS as f64, after(hit_ns));
         (hand.delay, hand.known, hand.misses) = (Some(delay), Some(known), 0);
-        hand.seconds.clear();
+        (hand.dark, hand.good) = (s.least, None);
         self.news.push(format!(
             "light hand={side:?} delay_ms={ms:.2} first={first:.1}s settled={now:.1}s {story}"
         ));
@@ -551,31 +556,30 @@ impl Timing {
         now.or(hand.known)
     }
 
-    /// A controller's delay for the next second. When the lights fell by a tenth and the flash is
-    /// not where it was in the best of the last [`SECONDS`], it goes back there. A controller that
-    /// left the view loses lights too, but its flash did not move.
-    fn step_back(&mut self, side: Side) -> i64 {
+    /// What to add to a controller's delay. When the flash moved and lights were lost with it, it
+    /// goes back to where it was last seen. Lights that are lost without a move left the view, or
+    /// are too close; then, and while nothing is seen, the delay stays.
+    fn step_back(&mut self, side: Side, now_ns: i64) -> i64 {
         let hand = &mut self.hands[side as usize];
         let count = std::mem::take(&mut hand.lights);
         if hand.aside || count.exposures < ENOUGH {
             return 0;
         }
         let lights = count.mean();
-        let best = hand
-            .seconds
-            .iter()
-            .copied()
-            .reduce(|a, b| if b.1 > a.1 { b } else { a });
-        hand.seconds.push_back((hand.place, lights));
-        if hand.seconds.len() > SECONDS {
-            hand.seconds.pop_front();
+        let seen = lights >= hand.dark + CONTRAST;
+        if let Some((place, before, at_ns)) = hand.good {
+            let back = around(place - hand.place);
+            let lost = lights < before * 0.9 && (seen || hand.seen);
+            if lost && back.abs() >= MOVED_NS && now_ns - at_ns < GOOD_NS {
+                hand.delay = hand.delay.map(|d| d + back);
+                return back;
+            }
         }
-        let back = best.map_or(0, |(place, _)| around(place - hand.place));
-        if best.is_none_or(|(_, most)| lights >= most * 0.9) || back.abs() < MOVED_NS {
-            return 0;
+        hand.seen = seen;
+        if seen {
+            hand.good = Some((hand.place, lights, now_ns));
         }
-        hand.delay = hand.delay.map(|d| d + back);
-        back
+        0
     }
 
     /// The delays to try, the nearest to the known one first. All of them when none is known, and
@@ -680,6 +684,8 @@ mod tests {
         /// the light command it follows, and when the last one was due.
         on: [bool; 2],
         view: [f64; 2],
+        /// Lights of the room that the cameras count.
+        room: f64,
         follows: [Option<LedBlink>; 2],
         told: [Option<i64>; 2],
         offs: [u32; 2],
@@ -713,6 +719,7 @@ mod tests {
                 longer: [0; 2],
                 on: [false; 2],
                 view: [1.0; 2],
+                room: 3.0,
                 follows: [None; 2],
                 told: [None; 2],
                 offs: [0; 2],
@@ -772,7 +779,7 @@ mod tests {
                 if now >= exposed {
                     self.exposures = now / self.period + 1;
                     if exposed + self.period > now {
-                        let mut lights = 3.0;
+                        let mut lights = self.room;
                         for h in (0..2).filter(|&h| self.on[h]) {
                             let Some(off) = self.off_by(h, exposed) else {
                                 continue;
@@ -936,20 +943,27 @@ mod tests {
         assert!(w.worst[0] < 650_000, "{:?}", w.worst);
     }
 
+    /// The headset is carried around the controllers, comes close, where a camera sees a part of
+    /// them, and turns away until it sees none.
     #[test]
-    fn a_head_that_moves_does_not_move_the_flash() {
-        let mut w = World::new(KNOWN);
-        w.held(1_000);
-        w.worst = [0; 2];
-        for n in 0..120 {
-            w.view = [[1.0, 0.4, 0.0, 0.7][n % 4], [0.2, 1.0, 0.6][n % 3]];
-            w.run(700);
+    fn a_headset_that_moves_does_not_move_the_flash() {
+        let mut all = Vec::new();
+        for seed in 0..4 {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919);
+            w.held(30_000);
+            w.worst = [0; 2];
+            for n in 0..500 {
+                let away = n % 20 > 14;
+                let part = |w: &mut World| w.random(100) as f64 / 100.0;
+                w.view = [0, 1].map(|_| if away { 0.0 } else { 0.2 + 0.8 * part(&mut w) });
+                w.room = 12.0 * part(&mut w);
+                w.run(300);
+            }
+            all.extend(w.worst.map(|ns| ns / 1000));
         }
-        assert!(
-            w.worst.iter().all(|&ns| ns < FULL_NS + 200_000),
-            "{:?}",
-            w.worst
-        );
+        all.sort_unstable();
+        println!("moving for two and a half minutes, worst in us: {all:?}");
+        assert!(all[7] < 600, "{all:?}");
     }
 
     #[test]
