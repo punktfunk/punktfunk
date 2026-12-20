@@ -25,12 +25,20 @@ pub(crate) struct Run {
     pub layer: u32,
     /// A char drew as the missing-glyph box: no face, fallback included, has it.
     pub missing: bool,
+    /// The kit cut the text to its box and ended it in `…`.
+    pub cut: bool,
 }
 
 thread_local! {
     static RUNS: RefCell<Option<Vec<Run>>> = const { RefCell::new(None) };
     static LAYER: Cell<u32> = const { Cell::new(0) };
     static BARE: Cell<bool> = const { Cell::new(false) };
+    static CUT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The next run [`run`] records is text the kit cut to its box.
+pub(crate) fn cut_next() {
+    CUT.with(|c| c.set(true));
 }
 
 /// Skips the backdrop and the bands' blur on this thread. Their SkSL runs on the CPU here, a
@@ -70,6 +78,7 @@ pub(crate) fn run(
     box_w: Option<f32>,
     missing: bool,
 ) {
+    let cut = CUT.with(|c| c.replace(false));
     RUNS.with(|r| {
         if let Some(runs) = r.borrow_mut().as_mut() {
             let bounds = canvas.local_clip_bounds();
@@ -86,6 +95,7 @@ pub(crate) fn run(
                 clip: bounds,
                 layer: LAYER.with(Cell::get),
                 missing,
+                cut,
             });
         }
     });

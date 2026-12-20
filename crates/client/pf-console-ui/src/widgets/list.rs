@@ -1625,6 +1625,10 @@ impl MenuList {
             words.draw(canvas, &prev_text, x, centred, alpha(vcolor, gone));
         }
         let x = place(&shown) + dx;
+        #[cfg(test)]
+        if shown != value {
+            crate::textprobe::cut_next();
+        }
         words.draw(canvas, &shown, x, centred, alpha(vcolor, 1.0 - gone));
         if slipping.is_some() {
             canvas.restore(); // value-field clip
