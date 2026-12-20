@@ -128,6 +128,14 @@ pub enum Event {
     Gone {
         pad: u32,
     },
+    /// The controller on link `from` goes on under `to`, another handle of the same device: a
+    /// Steam Deck's own controls are Steam's pad on the console and the raw pad in a stream.
+    /// Its number, its place and its side stay. `steam`: `to` is Steam's virtual pad.
+    Carried {
+        from: u32,
+        to: u32,
+        steam: bool,
+    },
     /// A button, or a stick past its dead zone. `in_game`: the controller's side shows a
     /// stream, so the press reached a game and not the console.
     Pressed {
@@ -368,6 +376,7 @@ impl Players {
                 }
             }
             Event::Gone { pad } => self.gone(pad, now, &mut removed),
+            Event::Carried { from, to, steam } => self.carried(from, to, steam),
             Event::Pressed { pad, in_game } => self.pressed(pad, in_game, now),
             Event::Playing(on) => self.set_playing(on, &mut removed),
             Event::HoldEnds { number } => {
@@ -514,6 +523,18 @@ impl Players {
             removed.push(number);
         }
         self.list.remove(i);
+    }
+
+    /// The controller link `from` carries goes on under `to`. A handle the rules know already
+    /// stays as it is.
+    fn carried(&mut self, from: u32, to: u32, steam: bool) {
+        if self.at_link(to).is_some() {
+            return;
+        }
+        let Some(i) = self.at(from) else { return };
+        let c = &mut self.list[i];
+        (c.pad, c.was, c.steam) = (Some(to), Some(from), steam);
+        self.handed.push((from, to));
     }
 
     /// A press counts as playing only when it reached a game: a controller that steers the
