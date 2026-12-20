@@ -1454,11 +1454,23 @@ impl MenuList {
             Some(_) => ui.ink(Tone::THIRD),
         };
         let ink = row_tone(row, ui.ink(Tone::FULL), off);
-        label.draw(canvas, &row.label, label_x, baseline, ink);
+        // A state (a choice, a readout, a switch) stays whole: the label ends one control's gap
+        // before it. A disabled row's value is its reason, which shortens to what the label leaves.
+        let label_w = f64::from(label.measure(&row.label));
+        let room = (self.state_left(fonts, row, x0, row_w, k)).map_or(f64::INFINITY, |left| {
+            left - space::CONTROL_GAP * k - label_x
+        });
+        if label_w <= room {
+            label.draw(canvas, &row.label, label_x, baseline, ink);
+        } else {
+            label.draw_clipped(canvas, &row.label, label_x, baseline, ink, room.max(0.0));
+        }
+        let label_end = label_x + label_w.min(room.max(0.0));
         let fr = RowFrame {
             r,
             x0,
             w: row_w,
+            label_end,
             cy,
             centred,
             f,
@@ -1475,6 +1487,18 @@ impl MenuList {
             canvas.restore(); // entrance layer
         }
         canvas.restore();
+    }
+
+    /// Where a state's ink starts on a row of width `row_w` at `x0`, as [`Self::paint_value`]
+    /// and [`Self::paint_switch`] place it settled. `None` when the row has no state.
+    fn state_left(&self, fonts: &Fonts, row: &RowSpec, x0: f64, row_w: f64, k: f64) -> Option<f64> {
+        let value = row.value.as_deref().filter(|_| !is_reason(row))?;
+        if let Control::Toggle(_) = row.control {
+            return Some(x0 + row_w - 16.0 * k - super::switch::SWITCH_W * k);
+        }
+        let (val_right, cap) = value_field(row, x0, row_w, k);
+        let words = fonts.at(Type::VALUE, k);
+        Some(val_right - f64::from(words.measure(&truncate_head(&words, value, cap))))
     }
 
     /// The switch at the value field's right end, its knob where the row's glide has it.
@@ -1507,6 +1531,7 @@ impl MenuList {
             r,
             x0,
             w: row_w,
+            label_end,
             cy,
             centred,
             f,
@@ -1534,14 +1559,6 @@ impl MenuList {
                 ..full
             }
         };
-        let chevron_w = if row.adjustable { 18.0 * k } else { 0.0 };
-        let caret_w = if row.caret { 8.0 * k } else { 0.0 };
-        // A slider's track sits inside the value field, the readout to its left.
-        let track_w = if let Control::Slider(_) = row.control {
-            120.0 * k
-        } else {
-            0.0
-        };
         if let Control::Slider(frac) = row.control {
             let th = 6.0 * k;
             let track = track_rect(r, row, k, dot_gutter);
@@ -1564,13 +1581,14 @@ impl MenuList {
         // fixed right edge. Sharing the incoming string's anchor left-
         // aligns the outgoing one by the width delta and hangs it past
         // the field.
-        let vmax = row_w * 0.55 - track_w;
-        let val_right = x0 + row_w
-            - 16.0 * k
-            - chevron_w
-            - caret_w
-            - track_w
-            - if track_w > 0.0 { 12.0 * k } else { 0.0 };
+        let (val_right, cap) = value_field(row, x0, row_w, k);
+        // A reason takes what the label leaves, one control's gap after it; a state keeps its cap.
+        let vmax = if is_reason(row) {
+            cap.min(val_right - label_end - space::CONTROL_GAP * k)
+                .max(0.0)
+        } else {
+            cap
+        };
         let words = fonts.at(Type::VALUE, k);
         let place = |s: &str| val_right - f64::from(words.measure(s));
         // Gate on index AND id: an index is not identity across a rebuild.
@@ -1663,11 +1681,34 @@ struct RowFrame {
     r: Rect,
     x0: f64,
     w: f64,
+    /// Where the label's text ends: the value field starts one control's gap right of it.
+    label_end: f64,
     cy: f64,
     centred: f64,
     f: f64,
     k: f64,
     dot_gutter: f64,
+}
+
+/// The value field's right edge on a row of width `row_w` at `x0`, and the most a value may
+/// take: past the chevrons, the caret and a slider's track.
+fn value_field(row: &RowSpec, x0: f64, row_w: f64, k: f64) -> (f64, f64) {
+    let chevron_w = if row.adjustable { 18.0 * k } else { 0.0 };
+    let caret_w = if row.caret { 8.0 * k } else { 0.0 };
+    // A slider's track sits inside the value field, the readout to its left.
+    let track_w = if let Control::Slider(_) = row.control {
+        120.0 * k
+    } else {
+        0.0
+    };
+    let gap = if track_w > 0.0 { 12.0 * k } else { 0.0 };
+    let right = x0 + row_w - 16.0 * k - chevron_w - caret_w - track_w - gap;
+    (right, row_w * 0.55 - track_w)
+}
+
+/// A disabled row's value says why, not what it is set to: no slider, no switch.
+fn is_reason(row: &RowSpec) -> bool {
+    !row.enabled && matches!(row.control, Control::Value)
 }
 
 /// A row's tone: the error tone on a danger row, `on` while enabled, `off` otherwise.
@@ -2381,6 +2422,82 @@ mod tests {
             );
         }
         assert!(armed, "the step must have animated, or this proves nothing");
+    }
+
+    /// A long label beside a long value, at a stream sheet's row width. A disabled row's reason
+    /// shortens; a stepped choice stays whole and the label is cut instead. Either way the
+    /// value's ink starts at least one control's gap right of the label's.
+    #[test]
+    fn a_long_value_never_runs_over_its_label() {
+        let ui = &crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let (w, h) = (504, 200);
+        let rect = Rect::from_xywh(0.0, 0.0, w as f32, h as f32);
+        let runs = |row: RowSpec| {
+            let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+            let (rows, mut list) = (vec![row], MenuList::new());
+            for _ in 0..120 {
+                list.render(
+                    surface.canvas(),
+                    ui,
+                    rect,
+                    &rows,
+                    &fonts,
+                    1.0,
+                    1.0 / 60.0,
+                    true,
+                );
+            }
+            crate::textprobe::begin();
+            list.render(
+                surface.canvas(),
+                ui,
+                rect,
+                &rows,
+                &fonts,
+                1.0,
+                1.0 / 60.0,
+                true,
+            );
+            crate::textprobe::end()
+        };
+        let apart = |label: &crate::textprobe::Run, value: &crate::textprobe::Run| {
+            value.x0 >= label.x1 + space::CONTROL_GAP as f32 - 1.0
+        };
+
+        let (label, reason) = (
+            "Scrollrichtung umkehren",
+            "Zeigereingaben sind nicht erlaubt",
+        );
+        let mut row = RowSpec::field(label, reason.into(), "");
+        row.enabled = false;
+        let drawn = runs(row);
+        let l = drawn
+            .iter()
+            .find(|r| r.text == label)
+            .expect("the label stands whole");
+        let v = (drawn.iter())
+            .find(|r| r.text.ends_with("erlaubt"))
+            .expect("the reason is drawn");
+        assert!(apart(l, v), "the reason {v:?} runs over the label {l:?}");
+        assert!(v.text.starts_with('\u{2026}'), "the reason shortens: {v:?}");
+
+        let label = "Transmission directe du Steam Controller 2 et de la manette";
+        let choice = RowSpec {
+            label: label.into(),
+            value: Some("D\u{e9}sactiv\u{e9}".into()),
+            adjustable: true,
+            ..RowSpec::default()
+        };
+        let drawn = runs(choice);
+        let v = (drawn.iter())
+            .find(|r| r.text == "D\u{e9}sactiv\u{e9}")
+            .expect("the choice stands whole");
+        let l = (drawn.iter())
+            .find(|r| r.text.starts_with("Transmission"))
+            .expect("the label is drawn");
+        assert!(l.text.ends_with('\u{2026}'), "the label gives way: {l:?}");
+        assert!(apart(l, v), "the choice {v:?} runs over the label {l:?}");
     }
 
     /// Trailing buttons sit at the row's right end, in the order given, and the pointer
