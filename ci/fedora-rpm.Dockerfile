@@ -88,3 +88,7 @@ RUN curl -fsSL -o /tmp/sccache.tar.gz \
 # rust-ci.Dockerfile for why the `mold --version` assertion sits next to the COPY.
 COPY cargo-config-mold.toml /usr/local/cargo/config.toml
 RUN mold --version && test -r /usr/local/cargo/config.toml
+
+# actions/cache packs and unpacks with these two programs. A zstd that refuses its library only
+# warns in a job, so a broken pair fails the image build here, after every step that installs.
+RUN echo pf | zstdmt | unzstd | grep -qx pf
