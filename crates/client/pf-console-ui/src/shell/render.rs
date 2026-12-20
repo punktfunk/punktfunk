@@ -363,8 +363,17 @@ impl Shell {
         let battery = self.pads.first().and_then(|p| p.battery);
         // Where the tabs end unscrolled, with their air and the gap after them: a chip
         // reaching past it gives way, step by step ([`chip_steps`]), until it fits or is least.
+        // Only the tab row takes the chip's room: beside a title the title gives way instead.
+        let n = self.stack.len();
+        let strip = n == 1
+            || matches!(self.motion, Motion::Tab { .. }) && motion_p.is_some()
+            || matches!(&self.motion, Motion::Nav { kind: NavKind::Push, leaving: None, .. }
+                if motion_p.is_some() && n == 2);
         let (edge, gap) = (self.ui.edge(k), space::CONTROL_GAP * k);
-        let tabs_end = edge + tabs_run(fonts, TAB_PAD * k, TAB_GAP * k, k) + gap;
+        let tabs_end = match strip {
+            true => edge + tabs_run(fonts, TAB_PAD * k, TAB_GAP * k, k) + gap,
+            false => 0.0,
+        };
         let tags = player_tags(&self.pads);
         let own: Vec<u8> = (self.pads.iter())
             .filter(|p| this.is_some() && p.side == this)

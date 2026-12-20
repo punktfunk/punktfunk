@@ -138,6 +138,53 @@ fn the_chip_gives_way_and_no_tab_loses_a_letter() {
     }
 }
 
+/// A pushed screen has no tab row, so its chip stays whole beside the title: a controller's
+/// menu with six players and Change order with eight, at 640 dp and at 593 dp. The chip is as
+/// wide as in a side twice as wide, and no line of the title runs under it or ends cut.
+#[test]
+fn beside_a_title_the_chip_stays_whole() {
+    use crate::screens::change_order::ChangeOrderScreen;
+    use crate::screens::pad_menu::{PadMenuScreen, Row};
+    let k = crate::theme::SIDE_FLOOR;
+    let sizes = [
+        (Viewport::plain(640, 800), Viewport::plain(1280, 800)),
+        (side(534, 450), side(1068, 450)),
+    ];
+    for players in [6, 8] {
+        let pads: Vec<PadInfo> = (1..=players)
+            .map(|n| player(&format!("Pro Controller {n}"), n))
+            .collect();
+        let screen = || match players {
+            6 => Screen::PadMenu(PadMenuScreen::new(&pads[2], vec![Row::Player, Row::Forget])),
+            _ => Screen::ChangeOrder(ChangeOrderScreen::new()),
+        };
+        for (narrow, wide) in &sizes {
+            let home = Screen::Home(crate::screens::home::HomeScreen::new());
+            let (mut s, _console, _library) = shell(vec![home, screen()]);
+            s.fake_clock = Some((100.0, 1.0 / 60.0));
+            frames(&mut s, wide, &pads, 30);
+            let whole = s.chip_rect.expect("a chip").width();
+            let runs = frames(&mut s, narrow, &pads, 30);
+            let chip = s.chip_rect.expect("a chip");
+            let at = narrow.width;
+            assert_eq!(
+                chip.width(),
+                whole,
+                "{players} players at {at} px: the chip gave way"
+            );
+            for r in runs.iter().filter(|r| r.y1 < (TOP_BAND * k) as f32) {
+                assert!(!r.text.ends_with('\u{2026}'), "cut: {:?}", r.text);
+                let beside = r.y0 < chip.bottom && r.y1 > chip.top;
+                assert!(
+                    !beside || r.x0 >= chip.left || r.x1 <= chip.left,
+                    "{:?} runs under the chip",
+                    r.text
+                );
+            }
+        }
+    }
+}
+
 /// A title longer than its room beside the chip takes the section size, and wraps where that
 /// too is longer: no line of it ends cut.
 #[test]
