@@ -7,11 +7,12 @@
 //! [--wait-file PATH] [--wait-s N]`
 //!
 //! `--controllers` sends VR state from connect on: a head and both hands that move slowly, and
-//! both controllers. At the first frame a row of steps starts. `KIND` is `rest` (no step),
+//! both controllers. 5 s after the first frame a row of steps starts. `KIND` is `rest` (no step),
 //! `inputs` (every button, stick, trigger, grip and proximity in turn), `poses` (a hand absent,
 //! a hand rotation-only, all silent for a while) or `all`, the default. Each step prints a
 //! `STEP` line, each VR output the host sends an `OUT` line, both with Unix seconds. With
-//! `--wait-file` the row waits for that file, at most `--wait-s` seconds.
+//! `--wait-file` the row waits for that file instead, at most `--wait-s` seconds (45). A file
+//! that holds `dash=1` says SteamVR's dashboard is open, and the row closes it first.
 
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::registry::VR_MODEL_PSVR2_SENSE;
@@ -78,7 +79,14 @@ enum Phase {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() < 5 {
+    let kind = args.iter().find_map(|a| match a.as_str() {
+        "--controllers=rest" => Some(Some(Kind::Rest)),
+        "--controllers=inputs" => Some(Some(Kind::Inputs)),
+        "--controllers=poses" => Some(Some(Kind::Poses)),
+        "--controllers" | "--controllers=all" => Some(Some(Kind::All)),
+        a => a.starts_with("--controllers").then_some(None),
+    });
+    if args.len() < 5 || kind == Some(None) {
         eprintln!(
             "usage: vr-smoke <host> <port> <CERT> <KEY> [seconds] [--drop] [--controllers[=KIND]] \
              [--wait-file PATH] [--wait-s N]"
@@ -89,13 +97,7 @@ fn main() {
     let port: u16 = args[2].parse().expect("port");
     let (cert, key) = (&args[3], &args[4]);
     let drop_only = args.iter().any(|a| a == "--drop");
-    let kind = args.iter().find_map(|a| match a.as_str() {
-        "--controllers=rest" => Some(Kind::Rest),
-        "--controllers=inputs" => Some(Kind::Inputs),
-        "--controllers=poses" => Some(Kind::Poses),
-        "--controllers" | "--controllers=all" => Some(Kind::All),
-        _ => None,
-    });
+    let kind = kind.flatten();
     let after = |flag: &str| {
         let at = args.iter().position(|a| a == flag)?;
         args.get(at + 1).cloned()
@@ -154,7 +156,7 @@ fn main() {
         Err(e) => panic!("connect: {e:?}"),
     };
     println!("vr-smoke: answered {:?}", client.vr());
-    let deadline = started + Duration::from_secs(secs);
+    let deadline = Instant::now() + Duration::from_secs(secs);
     let first = OnceLock::<Duration>::new();
     let ended = AtomicBool::new(false);
     let (mut frames, mut posed) = (0u64, 0u64);
@@ -247,6 +249,7 @@ impl<'a> Scene<'a> {
         for s in &mut self.steps {
             s.at_ms += LEAD_MS;
         }
+        self.poses_from_ms = self.poses_from_ms.map(|from| from + LEAD_MS);
         self.end_ms = self.end_ms.map(|e| e + LEAD_MS);
         let ps = |at_ms, op, label: &str| Step {
             at_ms,
@@ -576,8 +579,8 @@ fn unix_s() -> f64 {
 mod tests {
     use super::*;
 
-    /// The row leaves every button up, every finger off and every axis at rest, and each button
-    /// is pressed and released as many times as it is counted.
+    /// The row leaves every button up, every finger off and every axis at rest, and no press of
+    /// any button is missing.
     #[test]
     fn the_row_ends_at_rest() {
         let mut steps = Vec::new();
