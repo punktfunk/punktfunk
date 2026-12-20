@@ -23,11 +23,13 @@ use crate::sense::{led_phase, LedBlink};
 use crate::Side;
 
 const MS: i64 = 1_000_000;
-/// The length of a flash in units of 50 µs: 1.6 ms.
+/// The length of a flash in units of 50 µs: 1.6 ms, longer than one step of a search (1.52 ms)
+/// and inside the 1 to 2.1 ms that Monado's driver uses.
 const PULSE: u8 = 32;
-/// From one flash to the next in thirds of a nanosecond, 59.94 a second: what Sony's app sends,
-/// and the time between two exposures within one part in a million.
-const CYCLE: u32 = 50_050_050;
+/// From one flash to the next in thirds of a nanosecond: 1001/60 ms, the time between two
+/// exposures of the headset's cameras (16,683,351 ns measured on the headset's clock). A controller
+/// counts it on its own clock, about 6 in a million apart, so more digits would be noise.
+const CYCLE: u32 = 50_050_000;
 const CYCLE_NS: i64 = CYCLE as i64 / 3;
 /// The least time between two commands to one controller.
 pub const COMMAND_NS: i64 = 1_000 * MS;
@@ -850,7 +852,7 @@ mod tests {
                     let h = side as usize;
                     let gap = self.told[h].replace(now).map_or(COMMAND_NS, |t| now - t);
                     assert!(gap >= COMMAND_NS, "{side:?} again after {gap} ns");
-                    assert_eq!((blink.period_id, blink.cycle_length), (32, 50_050_050));
+                    assert_eq!((blink.period_id, blink.cycle_length), (PULSE, CYCLE));
                     let off = blink.phase == led_phase::ALL_OFF;
                     assert!(self.offs[h] == 0 || off, "a flash after an off");
                     self.offs[h] += u32::from(off);

@@ -487,10 +487,11 @@ mod tests {
             if wait.is_zero() {
                 return None;
             }
-            // 59.94 exposures a second, and nine lights for each controller that flashes.
-            let exposed_ns = self.exposures * 16_683_350;
+            // The measured time between two exposures, and nine lights for each controller that
+            // flashes.
+            let exposed_ns = self.exposures * 16_683_351;
             if self.now >= exposed_ns {
-                self.exposures = self.now / 16_683_350 + 1;
+                self.exposures = self.now / 16_683_351 + 1;
                 let mut lights = vec![0; 36_944];
                 lights[..2].copy_from_slice(b"LD");
                 lights[8..12].copy_from_slice(&((exposed_ns / 1000) as u32).to_le_bytes());

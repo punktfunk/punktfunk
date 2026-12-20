@@ -76,7 +76,7 @@ fn light_command(phase: u8, made_ms: u64) -> Vec<u8> {
         sequence: 1,
         period_id: 32,
         cycle_position: 0,
-        cycle_length: 50_050_050,
+        cycle_length: 50_050_000,
     };
     led_report(1, 1, blink, made_ms as u32 * 1000).to_vec()
 }
