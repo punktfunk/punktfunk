@@ -292,6 +292,7 @@ final class SenseControllersTests: XCTestCase {
         try wait { left.log.last == "write" }
         let released = DispatchGroup()
         sense.close(in: released)
+        XCTAssertEqual(released.wait(timeout: .now()), .timedOut, "the close itself is still to run")
         bus.settle()
         XCTAssertEqual(released.wait(timeout: .now()), .timedOut)
         XCTAssertEqual(left.closes, 0)
@@ -315,23 +316,30 @@ final class SenseControllersTests: XCTestCase {
     }
 
     /// The tries end for a controller that refuses every report. The close tries once more: what
-    /// the controller refused last is all it has to be told.
+    /// the controller refused last is all it has to be told. One that left is not tried again.
     func testTheTriesOfARefusedReportEnd() throws {
-        let left = bus.connect(.left), right = bus.connect(.right)
-        try wake(left)
-        try wake(right)
-        play(.left, effect: Self.stiff)
-        try wait { left.sent.count == 2 }
-        left.refuse(.max)
-        play(.left)
+        let left = bus.connect(.left), gone = bus.connect(.right)
+        for (device, hand) in [(left, SenseHand.left), (gone, .right)] {
+            try wake(device)
+            play(hand, effect: Self.stiff)
+            try wait { device.sent.count == 2 }
+            device.refuse(.max)
+            play(hand)
+        }
         let tries = 1 + SenseControllers.resendWaitsS.count
-        try wait { left.refused.count == tries }
+        try wait { left.refused.count == tries && gone.refused.count == tries }
         Thread.sleep(forTimeInterval: 0.3)
         XCTAssertEqual(left.refused.count, tries)
-        left.refuse(0)
+        bus.disconnect(gone)
+        try wait { gone.closes == 1 }
+        XCTAssertEqual(gone.refused.count, tries)
+
+        let right = bus.connect(.right)
+        try wake(right)
         play(.right, effect: Self.stiff)
         try wait { right.sent.count == 2 }
         right.refuse(.max)
+        left.refuse(0)
         sense.close()
         try wait { left.closes == 1 && right.closes == 1 }
         XCTAssertEqual(left.effects, [Self.free, Self.stiff, Self.free])
