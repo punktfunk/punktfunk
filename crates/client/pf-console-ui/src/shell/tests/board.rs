@@ -611,3 +611,38 @@ fn the_row_of_tags_never_cuts_a_name() {
         });
     }
 }
+
+/// Change order's places, read from their tags' numbers: the lowest run of each, under the
+/// chip's. They hold still from the first wait to everyone in at the Deck and its quarter, and
+/// at 640 × 800 three share one row.
+#[test]
+fn the_places_hold_still_and_share_a_row() {
+    let tags = |size, waits: u8| {
+        let pads = trio().map(|p| PadInfo {
+            waits_on: Some(waits),
+            ..p
+        });
+        let (mut s, _c, _l) = shell(vec![
+            Screen::Home(HomeScreen::new()),
+            Screen::ChangeOrder(ChangeOrderScreen::new()),
+        ]);
+        let runs = runs_at(&mut s, size, &pads);
+        ["1", "2", "3"].map(|n| {
+            let lowest = (runs.iter().filter(|r| r.text == n))
+                .max_by(|a, b| a.y0.total_cmp(&b.y0))
+                .unwrap_or_else(|| panic!("{n} is drawn at {size:?}"));
+            (lowest.x0, lowest.y0, lowest.x1, lowest.y1)
+        })
+    };
+    for size in [(1280, 800, None), (640, 400, Some(0.9))] {
+        let first = tags(size, 1);
+        for waits in 2..=4 {
+            assert_eq!(tags(size, waits), first, "{size:?}: waits on {waits}");
+        }
+    }
+    let row = tags((640, 800, None), 2);
+    assert!(
+        row.iter().all(|t| t.1 == row[0].1),
+        "three places share a row at 640 x 800: {row:?}"
+    );
+}

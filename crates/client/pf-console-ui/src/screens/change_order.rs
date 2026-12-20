@@ -11,6 +11,7 @@
 
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, PadTestState};
+use crate::pad_art::PadArt;
 use crate::pointer::Pointer;
 use crate::screens::players::PadAction;
 use crate::screens::{Ctx, Outbox, ScreenView};
@@ -62,15 +63,26 @@ fn players(pads: &[PadInfo]) -> Vec<&PadInfo> {
     out
 }
 
-/// The side of a place and how many rows the places take: the largest side up to `most` at
-/// which `n` places fit `w` × `h`, `gap` apart. A tie keeps fewer rows.
-fn grid(n: usize, w: f64, h: f64, gap: f64, most: f64) -> (f64, usize) {
+/// The side of a place and how many rows the places take, as `n` places fit `w` × `h`, `gap`
+/// apart, at `most` a side. The fewest rows whose side `keeps` a place whole; where none does,
+/// the rows that keep the side largest, a tie keeping fewer.
+fn grid(
+    n: usize,
+    w: f64,
+    h: f64,
+    gap: f64,
+    most: f64,
+    keeps: impl Fn(f64) -> bool,
+) -> (f64, usize) {
     let fit = |rows: usize| {
         let per = n.div_ceil(rows);
         let by_w = (w - (per - 1) as f64 * gap) / per as f64;
         let by_h = (h - (rows - 1) as f64 * gap) / rows as f64;
         by_w.min(by_h).min(most)
     };
+    if let Some(rows) = (1..=n.max(1)).find(|&rows| keeps(fit(rows))) {
+        return (fit(rows), rows);
+    }
     (2..=n.max(1)).fold((fit(1), 1), |best, rows| {
         let side = fit(rows);
         if side > best.0 + 0.5 {
@@ -229,6 +241,21 @@ fn band(fonts: &Fonts, ui: &Frame, said: &[&str], side: f64, k: f64) -> Option<f
     Some(if tallest <= room { tallest } else { one })
 }
 
+/// The width the narrowest of `arts` is drawn at in a place of `side`, as [`ChangeOrderScreen::slot`]
+/// draws it under the tag and over the band; 0 where it draws none.
+fn art_width(fonts: &Fonts, ui: &Frame, said: &[&str], arts: &[&PadArt], side: f64, k: f64) -> f64 {
+    let Some(band) = band(fonts, ui, said, side, k) else {
+        return 0.0;
+    };
+    let room = side - 2.0 * inset(side, k) - TAG_ON_CARD * k - 2.0 * space::MARK_GAP * k - band;
+    if room < ART_MIN * k {
+        return 0.0;
+    }
+    (arts.iter())
+        .map(|a| (ART_SHARE * side / f64::from(a.w)).min(room / f64::from(a.h)) * f64::from(a.w))
+        .fold(f64::INFINITY, f64::min)
+}
+
 impl ScreenView for ChangeOrderScreen {
     /// OK is Done. Back leaves, and the shell keeps the old order.
     fn menu(&mut self, ev: MenuEvent, _ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
@@ -298,8 +325,14 @@ impl ScreenView for ChangeOrderScreen {
         let gap = space::CARD_GAP * k;
         let n = players.len().max(1);
         let room = f64::from(rect.height()) - title_h - line_h - air;
-        let (side, rows) = grid(n, w, room, gap, SLOT * k);
-        let per = n.div_ceil(rows);
+        let waits = waits_on(ctx.pads).unwrap_or(1);
+        let mut said: Vec<&str> = players.iter().map(|p| p.name.as_str()).collect();
+        said.push(pf_l10n::console::console_change_order_press());
+        // One row while every drawing keeps half its full width; under that the places wrap.
+        let arts: Vec<&PadArt> = players.iter().map(|p| art_for(Some(p.pref))).collect();
+        let full = art_width(fonts, ui, &said, &arts, SLOT * k, k);
+        let keeps = |side| art_width(fonts, ui, &said, &arts, side, k) >= full / 2.0;
+        let (side, rows) = grid(n, w, room, gap, SLOT * k, keeps);
         let block = title_h + line_h + air + rows as f64 * side + (rows - 1) as f64 * gap;
         let top = (f64::from(rect.center_y()) - block / 2.0).max(f64::from(rect.top));
         let cx = f64::from(rect.center_x());
@@ -307,28 +340,29 @@ impl ScreenView for ChangeOrderScreen {
         let line_top = top + title_h + space::MARK_GAP * k;
         body.centered(canvas, line, line_ink, cx, line_top, w);
 
-        let waits = waits_on(ctx.pads).unwrap_or(1);
-        let mut said: Vec<&str> = players.iter().map(|p| p.name.as_str()).collect();
-        said.push(pf_l10n::console::console_change_order_press());
         let band = band(fonts, ui, &said, side, k);
         let grid_top = top + title_h + line_h + air;
-        for (i, p) in players.iter().enumerate() {
-            let Some(number) = p.number else { continue };
-            let (row, col) = (i / per, i % per);
-            let in_row = per.min(players.len() - row * per);
+        // Rows as even as the count allows, the longer ones first.
+        let mut places = players.iter();
+        for row in 0..rows {
+            let in_row = n / rows + usize::from(row < n % rows);
             let left = cx - (in_row as f64 * side + (in_row - 1) as f64 * gap) / 2.0;
-            let r = Rect::from_xywh(
-                (left + col as f64 * (side + gap)) as f32,
-                (grid_top + row as f64 * (side + gap)) as f32,
-                side as f32,
-                side as f32,
-            );
-            let turn = match number.cmp(&waits) {
-                std::cmp::Ordering::Less => Turn::Taken,
-                std::cmp::Ordering::Equal => Turn::Waits,
-                std::cmp::Ordering::Greater => Turn::Later,
-            };
-            self.slot(canvas, ui, fonts, r, (number, p), turn, band, k);
+            for col in 0..in_row {
+                let Some(p) = places.next() else { break };
+                let Some(number) = p.number else { continue };
+                let r = Rect::from_xywh(
+                    (left + col as f64 * (side + gap)) as f32,
+                    (grid_top + row as f64 * (side + gap)) as f32,
+                    side as f32,
+                    side as f32,
+                );
+                let turn = match number.cmp(&waits) {
+                    std::cmp::Ordering::Less => Turn::Taken,
+                    std::cmp::Ordering::Equal => Turn::Waits,
+                    std::cmp::Ordering::Greater => Turn::Later,
+                };
+                self.slot(canvas, ui, fonts, r, (number, p), turn, band, k);
+            }
         }
     }
 
@@ -401,15 +435,19 @@ mod tests {
         assert!(fx.cmds.is_empty() && matches!(fx.nav, Some(Nav::Pop)));
     }
 
-    /// Three places stand in one row at their full size; eight in a narrow side take the rows
-    /// that keep them largest, never wider than the room.
+    /// Places keep one row while they stay whole, shrinking to fit it; under that they take the
+    /// fewest rows that keep them whole, and where none does, the rows that keep them largest.
     #[test]
-    fn the_places_take_the_rows_that_keep_them_largest() {
-        assert_eq!(grid(3, 1200.0, 400.0, 24.0, 170.0), (170.0, 1));
-        let (side, rows) = grid(8, 560.0, 500.0, 24.0, 170.0);
-        assert_eq!(rows, 3);
-        assert!(side * 3.0 + 48.0 <= 500.0, "three rows fit the height");
-        let (side, rows) = grid(8, 1200.0, 200.0, 24.0, 170.0);
+    fn the_places_wrap_only_when_one_row_breaks_them() {
+        let whole = |side: f64| side >= 100.0;
+        assert_eq!(grid(3, 1200.0, 400.0, 24.0, 190.0, whole), (190.0, 1));
+        let (side, rows) = grid(3, 560.0, 500.0, 24.0, 190.0, whole);
+        assert_eq!(rows, 1, "three a little smaller share a row");
+        assert!(side < 190.0 && side * 3.0 + 48.0 <= 560.0);
+        let (side, rows) = grid(8, 560.0, 500.0, 24.0, 190.0, whole);
+        assert_eq!(rows, 2);
+        assert!(side >= 100.0 && side * 2.0 + 24.0 <= 500.0);
+        let (side, rows) = grid(8, 1200.0, 200.0, 24.0, 190.0, |_| false);
         assert_eq!(rows, 1, "a short wide side keeps one row");
         assert!(side * 8.0 + 7.0 * 24.0 <= 1200.0);
     }
