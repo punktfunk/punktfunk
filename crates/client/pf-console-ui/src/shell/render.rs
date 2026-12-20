@@ -23,8 +23,8 @@ use skia_safe::{Canvas, Picture, PictureRecorder, Rect};
 use std::time::Instant;
 
 use super::{
-    Motion, NavKind, Shell, Tab, BOTTOM_BAND, NAV_ENTER_SCALE, NAV_EXIT_SCALE, NAV_REVEAL_ALPHA,
-    NAV_SLIDE_DP, TABS, TAB_SLIDE, TOP_BAND,
+    Motion, NavKind, Shell, Tab, BOTTOM_BAND, HINT_FOOT, NAV_ENTER_SCALE, NAV_EXIT_SCALE,
+    NAV_REVEAL_ALPHA, NAV_SLIDE_DP, TABS, TAB_SLIDE, TOP_BAND,
 };
 use crate::el::{Axis, El, Id, Tree};
 use crate::glyphs::{Hint, HintKey, HINT_PAD};
@@ -319,6 +319,7 @@ impl Shell {
         self.last_insets = (ins.left, ins.top);
         self.last_full = (full_w as f32, full_h as f32);
         self.last_k = k;
+        self.ui.short = h / k < crate::theme::LAYOUT_LEAST_H;
         let t = self.t();
 
         // `None` is settled (`Motion::None`). A reversed push pops its screen here;
@@ -361,28 +362,29 @@ impl Shell {
             crate::glyphs::device_icon(Some(pad_pref.unwrap_or_default()), self.device.platform);
         let battery = self.pads.first().and_then(|p| p.battery);
         // Where the tabs end unscrolled, with their air and the gap after them: a chip
-        // reaching past it gives way to its mark.
+        // reaching past it gives way, step by step ([`chip_steps`]), until it fits or is least.
         let (edge, gap) = (self.ui.edge(k), space::CONTROL_GAP * k);
-        let tabs_end = edge + tabs_run(fonts, k) + gap;
+        let tabs_end = edge + tabs_run(fonts, TAB_PAD * k, TAB_GAP * k, k) + gap;
         let tags = player_tags(&self.pads);
-        let chip = match tags.len() {
-            0 | 1 => (self.chip.as_deref()).map(|name| {
-                let whole = chip_pill(name, mark, battery);
-                let squeezed = tabs_end > w - edge - whole.measure(fonts, k);
-                if squeezed {
-                    chip_pill("", mark, battery)
-                } else {
-                    whole
-                }
-            }),
-            _ => Some(
-                Pill::new(Size::Chip, Look::Float, "")
-                    .lead(Lead::Mark(Mark::Pad(mark)))
-                    .trail(Trail::Tags(&tags)),
-            ),
+        let own: Vec<u8> = (self.pads.iter())
+            .filter(|p| this.is_some() && p.side == this)
+            .filter_map(|p| p.number)
+            .collect();
+        let fewer = fewer_tags(&tags, &own);
+        let steps = chip_steps(self.chip.as_deref(), mark, battery, &tags, &fewer);
+        let fits = |c: &Pill| tabs_end <= w - edge - c.measure(fonts, k);
+        let chip = match steps.iter().position(fits) {
+            Some(i) => steps.into_iter().nth(i),
+            None => steps.into_iter().last(),
         };
         let chip_w = chip.map(|c| c.measure(fonts, k));
         let chip_left = chip_w.map(|cw| w - edge - cw);
+        // Where even the least chip leaves the tabs short, the row's air tightens before the
+        // strip scrolls a tab out: the space between two labels never under the mark gap.
+        let air = (2 * TABS.len()) as f64 * TAB_PAD + (TABS.len() - 1) as f64 * TAB_GAP;
+        let spare = chip_left.map_or(f64::INFINITY, |x| x - edge - tabs_run(fonts, 0.0, 0.0, k));
+        let least = space::MARK_GAP / (2.0 * TAB_PAD + TAB_GAP);
+        let tab_air = (spare / ((air + space::CONTROL_GAP) * k)).clamp(least, 1.0);
         // Heading budget left of the controller chip; the 0.35 w floor stops a long chip
         // from squeezing the title to nothing.
         let title_max_w = (w - 2.0 * edge - chip_w.unwrap_or(0.0) - gap).max(w * 0.35);
@@ -391,6 +393,7 @@ impl Shell {
         // A takeover or the map owns the buttons while up: the screen's legend would name
         // buttons it ignores. The map's own hints stand in its sheet.
         let show_hints = self.takeover().is_none() && self.map.is_none();
+        let bar_shown = 1.0 - self.toast_on_bar(h / k, t);
         let mut env = LayerEnv {
             strip: &mut self.strip,
             tab,
@@ -403,6 +406,7 @@ impl Shell {
             k,
             title_max_w,
             chip_left,
+            tab_air,
             dt,
             fonts,
             hosts: &self.hosts,
@@ -418,6 +422,7 @@ impl Shell {
             ui: &self.ui,
             glyphs: self.glyphs,
             show_hints,
+            bar_shown,
             root_targets: None,
         };
         self.hint_rects.clear();
@@ -575,23 +580,116 @@ pub(super) fn player_tags(pads: &[PadInfo]) -> Vec<Tag> {
     tags
 }
 
+/// The chip's shapes from the widest to the least, in the order they give way to the tabs.
+/// One controller: its mark, name and charge, then the mark and charge. Two or more: the mark
+/// and the tags, then the tags alone, then fewer tags (`fewer`).
+fn chip_steps<'a>(
+    name: Option<&'a str>,
+    mark: Icon,
+    battery: Option<PadBattery>,
+    tags: &'a [Tag],
+    fewer: &'a [Vec<Tag>],
+) -> Vec<Pill<'a>> {
+    if tags.len() < 2 {
+        return name.map_or_else(Vec::new, |name| {
+            vec![chip_pill(name, mark, battery), chip_pill("", mark, battery)]
+        });
+    }
+    let tagged = |tags| Pill::new(Size::Chip, Look::Float, "").trail(Trail::Tags(tags));
+    let mut steps = vec![tagged(tags).lead(Lead::Mark(Mark::Pad(mark))), tagged(tags)];
+    steps.extend(fewer.iter().map(|t| tagged(t)));
+    steps
+}
+
+/// `tags` cut to one fewer at a time, down to one: this side's own players (`own`) stay
+/// longest, then the lowest numbers. Each keeps the number order.
+fn fewer_tags(tags: &[Tag], own: &[u8]) -> Vec<Vec<Tag>> {
+    let mut rank = tags.to_vec();
+    rank.sort_by_key(|t| (!own.contains(&t.number), t.number));
+    (1..tags.len())
+        .rev()
+        .map(|n| {
+            let mut kept = rank[..n].to_vec();
+            kept.sort_by_key(|t| t.number);
+            kept
+        })
+        .collect()
+}
+
+/// A screen's title in the band's top left, `max_w` wide beside the chip, after its player's
+/// `tag` where it has one. It takes the title size where it fits on one line, else the section
+/// size, wrapping over its lines where even that is too long: a title is never cut. A facts
+/// `line` stands under the title's last line.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn screen_title(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    title: &str,
+    tag_before: Option<Tag>,
+    line: Option<&str>,
+    max_w: f64,
+    k: f64,
+) {
+    let (mut x, top, mut max_w) = (ui.edge(k), 18.0 * k, max_w);
+    let ink = ui.ink(Tone::FULL);
+    let side = TAG_ON_CARD * k;
+    let room = match tag_before {
+        Some(_) => max_w - side - space::CONTROL_GAP * k,
+        None => max_w,
+    };
+    let fits = |t: Type| f64::from(fonts.at(t, k).measure(title)) <= room;
+    let style = if fits(Type::TITLE) {
+        Type::TITLE
+    } else {
+        Type::SECTION
+    };
+    let (weight, size) = (style.weight, style.size * k);
+    // The tag's middle on the title's capitals: the first baseline is its ascent down.
+    let ascent = -f64::from(fonts.font(weight, size).metrics().1.ascent);
+    if let Some(t) = tag_before {
+        let cy = top + ascent - size * HALF_CAP;
+        let at = Rect::from_xywh(x as f32, (cy - side / 2.0) as f32, side as f32, side as f32);
+        tag(canvas, ui, fonts, t, at);
+        let step = side + space::CONTROL_GAP * k;
+        (x, max_w) = (x + step, max_w - step);
+    }
+    // How far a wrapped title's last line lies under its first.
+    let below = match fits(style) {
+        true => {
+            fonts.heading(canvas, title, weight, size, ink, x, top, max_w);
+            0.0
+        }
+        false => {
+            let h = fonts.title(canvas, title, weight, size, ink, x, top, max_w);
+            h - fonts.title_height(title, weight, size, ink, f64::INFINITY)
+        }
+    };
+    if let Some(line) = line {
+        let base = top + ascent + below + TITLE_LINE_DROP * k;
+        let facts = fonts.at(Type::CAPTION, k);
+        facts.draw_clipped(canvas, line, x, base, ui.ink(Tone::SECOND), max_w);
+    }
+}
+
 /// The controller chip: the pad's mark, its name, and its charge where it reports one.
 fn chip_pill(name: &str, mark: Icon, battery: Option<PadBattery>) -> Pill<'_> {
     let pill = Pill::new(Size::Chip, Look::Float, name).lead(Lead::Mark(Mark::Pad(mark)));
     battery.map_or(pill, |b| pill.trail(Trail::Battery(b)))
 }
 
-/// A root tab's width, px: its label and the air on each side.
-fn tab_width(label: Styled, tab: Tab, k: f64) -> f64 {
-    f64::from(label.measure(tab.name())) + 2.0 * TAB_PAD * k
+/// A root tab's width, px: its label and `pad` px of air on each side.
+fn tab_width(label: Styled, tab: Tab, pad: f64) -> f64 {
+    f64::from(label.measure(tab.name())) + 2.0 * pad
 }
 
-/// The root tabs from the first one's left edge to the last one's right, px.
-fn tabs_run(fonts: &Fonts, k: f64) -> f64 {
+/// The root tabs from the first one's left edge to the last one's right, px, each with `pad`
+/// px of air round its label and `gap` px to the next.
+fn tabs_run(fonts: &Fonts, pad: f64, gap: f64, k: f64) -> f64 {
     let label = fonts.at(ROOT_TAB, k);
-    let gaps = TAB_GAP * k * (TABS.len() - 1) as f64;
+    let gaps = gap * (TABS.len() - 1) as f64;
     TABS.iter()
-        .map(|&tab| tab_width(label, tab, k))
+        .map(|&tab| tab_width(label, tab, pad))
         .sum::<f64>()
         + gaps
 }
@@ -724,6 +822,9 @@ struct LayerEnv<'a> {
     title_max_w: f64,
     /// The controller chip's left edge, px, when it shows: the tabs scroll short of it.
     chip_left: Option<f64>,
+    /// The share of its air the root tabs' row keeps, its tabs' and the gap to the chip
+    /// alike: 1, or less where the row is short of room.
+    tab_air: f64,
     dt: f64,
     fonts: &'a Fonts,
     hosts: &'a [HostRow],
@@ -739,6 +840,8 @@ struct LayerEnv<'a> {
     ui: &'a Frame,
     glyphs: GlyphStyle,
     show_hints: bool,
+    /// How much of the hint bar shows, 0–1: a toast in a short side takes its band.
+    bar_shown: f64,
     /// Focus targets the tab root placed, once its layer paints.
     root_targets: Option<usize>,
 }
@@ -915,42 +1018,25 @@ impl LayerEnv<'_> {
                 continue;
             };
             if open_at(canvas, c.alpha) {
-                let k = self.k;
-                let (mut x, top) = (self.ui.edge(k), 18.0 * k);
-                let (weight, size) = (Type::TITLE.weight, Type::TITLE.size * k);
-                let ink = self.ui.ink(Tone::FULL);
-                let mut max_w = self.title_max_w;
-                // The first baseline is the title's ascent down.
-                let ascent = -f64::from(self.fonts.font(weight, size).metrics().1.ascent);
-                // The tag's middle on the title's capitals.
-                if let Some(t) = c.tag {
-                    let side = TAG_ON_CARD * k;
-                    let cy = top + ascent - size * HALF_CAP;
-                    let at = Rect::from_xywh(
-                        x as f32,
-                        (cy - side / 2.0) as f32,
-                        side as f32,
-                        side as f32,
-                    );
-                    tag(canvas, self.ui, self.fonts, t, at);
-                    let step = side + space::CONTROL_GAP * k;
-                    (x, max_w) = (x + step, max_w - step);
-                }
-                self.fonts
-                    .heading(canvas, title, weight, size, ink, x, top, max_w);
-                if let Some(line) = c.line.as_deref() {
-                    let base = top + ascent + TITLE_LINE_DROP * k;
-                    let facts = self.fonts.at(Type::CAPTION, k);
-                    facts.draw_clipped(canvas, line, x, base, self.ui.ink(Tone::SECOND), max_w);
-                }
+                let (ui, fonts, line) = (self.ui, self.fonts, c.line.as_deref());
+                screen_title(
+                    canvas,
+                    ui,
+                    fonts,
+                    title,
+                    c.tag,
+                    line,
+                    self.title_max_w,
+                    self.k,
+                );
                 canvas.restore();
             }
         }
         let mut rects = Vec::new();
         for c in layers.iter().filter(|c| !c.hints.is_empty()) {
-            if open_at(canvas, c.alpha) {
+            if open_at(canvas, c.alpha * self.bar_shown) {
                 let (k, glyphs) = (self.k, self.glyphs);
-                let (x, bottom) = (self.ui.edge(k) - HINT_PAD * k, self.h - 18.0 * k);
+                let (x, bottom) = (self.ui.edge(k) - HINT_PAD * k, self.h - HINT_FOOT * k);
                 let bar = hint_bar(canvas, self.ui, self.fonts, &c.hints, glyphs, x, bottom, k);
                 rects = bar.rects;
                 canvas.restore();
@@ -966,11 +1052,12 @@ impl LayerEnv<'_> {
         let k = self.k;
         let label = self.fonts.at(ROOT_TAB, k);
         let (h, top) = (STRIP_H * k, STRIP_TOP * k);
-        let lead = self.ui.edge(k) - TAB_PAD * k;
+        let (pad, gap) = (TAB_PAD * k * self.tab_air, TAB_GAP * k * self.tab_air);
+        let lead = self.ui.edge(k) - pad;
         // The scroll stops short of the chip. The air after the last tab keeps the plate's
         // outset inside it, and with no chip mirrors the air before the first.
         let (right, tail) = match self.chip_left {
-            Some(x) => (x - space::CONTROL_GAP * k, TAB_PAD * k),
+            Some(x) => (x - space::CONTROL_GAP * k * self.tab_air, pad),
             None => (self.w, lead),
         };
         // The scroll reaches into a side cutout, as the field does, so the plate's shadow
@@ -982,7 +1069,7 @@ impl LayerEnv<'_> {
             (s.padding.left, s.padding.top, s.padding.right) = (left, air(top), air(tail));
         };
         let strip = El::scroll(tabs_id(), Axis::Horizontal).style(padding);
-        let strip = strip.gap((TAB_GAP * k) as f32).children(TABS.map(|tab| {
+        let strip = strip.gap(gap as f32).children(TABS.map(|tab| {
             let tone = match (tab != Tab::Games || self.games_ok, tab == self.tab) {
                 (false, _) => Tone::OFF,
                 (true, true) => Tone::FULL,
@@ -992,7 +1079,7 @@ impl LayerEnv<'_> {
             El::paint(move |canvas, r| text_tab(canvas, fonts, tab.name(), r, size, ink))
                 .id(pill_id(tab))
                 .focusable((TAB_CORNER * k) as f32)
-                .size(tab_width(label, tab, k) as f32, h as f32)
+                .size(tab_width(label, tab, pad) as f32, h as f32)
         }));
         let view = Rect::from_ltrb(-cutout as f32, 0.0, right as f32, self.h as f32);
         let frame = self.strip.layout(strip, view);
@@ -1003,8 +1090,31 @@ impl LayerEnv<'_> {
         // in from the content rather than showing on the pill at once.
         self.strip
             .set_focus(self.strip_focus.then(|| pill_id(self.tab)));
+        // A tab either end of the scroll would cut is left out whole: the kept span runs from
+        // the last letter of a tab cut at the start to the first letter of one cut at the end.
+        let offset = self.strip.offset(tabs_id());
+        let pad = pad as f32;
+        let letters: Vec<_> = TABS
+            .iter()
+            .filter_map(|&tab| frame.rect(pill_id(tab)))
+            .map(|r| (r.left - offset + pad, r.right - offset - pad))
+            .collect();
+        let start = letters.iter().rev().find(|&&(a, _)| a < view.left - 0.5);
+        let end = letters.iter().find(|&&(_, b)| f64::from(b) > right + 0.5);
+        let cut = start.is_some() || end.is_some();
+        if cut {
+            canvas.save();
+            let (l, r) = (
+                start.map_or(view.left, |s| s.1),
+                end.map_or(self.w as f32, |e| e.0),
+            );
+            canvas.clip_rect(Rect::from_ltrb(l, 0.0, r, self.h as f32), None, true);
+        }
         self.strip
             .paint_focus(canvas, self.ui, frame, k as f32, self.dt);
+        if cut {
+            canvas.restore();
+        }
     }
 }
 

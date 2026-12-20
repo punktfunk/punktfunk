@@ -1,0 +1,206 @@
+//! The console in a side shorter or narrower than its screens are laid out for: what gives way
+//! so that nothing is cut and nothing lies on anything.
+
+use super::board::player;
+use super::shell;
+use crate::console::Viewport;
+use crate::library::LibraryGame;
+use crate::screens::library::LibraryScreen;
+use crate::screens::Screen;
+use crate::shell::{BOTTOM_BAND, TABS, TOP_BAND};
+use crate::textprobe::Run;
+use pf_client_core::menu_nav::{MenuDir, MenuEvent, PadInfo};
+
+/// A side `w` × `h` px shorter than its window: it draws at the side's least scale.
+fn side(w: u32, h: u32) -> Viewport {
+    Viewport {
+        scale: Some(crate::theme::SIDE_FLOOR),
+        ..Viewport::plain(w, h)
+    }
+}
+
+fn games() -> Vec<LibraryGame> {
+    (0..12)
+        .map(|i| LibraryGame {
+            id: format!("g{i}"),
+            title: format!("Title {i}"),
+            store: "steam".into(),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// `frames` frames of `s` in `vp`, then the text runs of one more.
+fn frames(s: &mut crate::shell::Shell, vp: &Viewport, pads: &[PadInfo], n: usize) -> Vec<Run> {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let size = (vp.width as i32, vp.height as i32);
+    let mut surface = skia_safe::surfaces::raster_n32_premul(size).unwrap();
+    for _ in 0..n {
+        s.render_in(surface.canvas(), vp, &fonts, Some("Xbox"), None, pads);
+    }
+    crate::textprobe::begin();
+    s.render_in(surface.canvas(), vp, &fonts, Some("Xbox"), None, pads);
+    crate::textprobe::end()
+}
+
+/// Games in the Steam Deck's quartered side (444 dp high): the focused-title band gives way and
+/// every line focus walks onto stands whole, plate included, between the tabs and the hint bar.
+/// At the Deck's whole height the band names the focused card.
+#[test]
+fn a_short_side_shows_the_focused_item_whole_and_no_band_over_it() {
+    let host = super::hosts()[0].clone();
+    let (mut s, _console, library) = shell(vec![Screen::Library(LibraryScreen::new(&host))]);
+    library.set_games(&library.req(), games());
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
+    let vp = side(640, 400);
+    let k = crate::theme::SIDE_FLOOR;
+    let (top, foot) = ((TOP_BAND * k) as f32, (400.0 - BOTTOM_BAND * k) as f32);
+    for step in 0..6 {
+        frames(&mut s, &vp, &[], 90);
+        let Some(Screen::Library(l)) = s.stack.last() else {
+            panic!("Games is on top");
+        };
+        assert_eq!(l.pinned(k), (0.0, 0.0), "step {step}: the band gives way");
+        let (plate, _) = l.plate_vs_focus().expect("focus rests on an item");
+        assert!(
+            plate.top >= top && plate.bottom <= foot,
+            "step {step}: the plate {plate:?} runs out of {top}..{foot}"
+        );
+        s.handle_menu(MenuEvent::Move(MenuDir::Down));
+    }
+    frames(&mut s, &Viewport::plain(1280, 800), &[], 90);
+    let Some(Screen::Library(l)) = s.stack.last() else {
+        panic!("Games is on top");
+    };
+    assert_ne!(l.pinned(1.0), (0.0, 0.0), "a whole Deck keeps the band");
+}
+
+/// The four root tabs' runs on the strip's line, and the chip's left edge.
+fn strip(s: &crate::shell::Shell, runs: &[Run], k: f64) -> (Vec<Run>, f32) {
+    strip_named(s, runs, k, "en")
+}
+
+/// [`strip`], the tabs named in `lang`.
+fn strip_named(s: &crate::shell::Shell, runs: &[Run], k: f64, lang: &str) -> (Vec<Run>, f32) {
+    let names: Vec<&str> = pf_l10n::with_language(lang, || TABS.map(|t| t.name()).to_vec());
+    let line = |r: &&Run| r.y1 < (70.0 * k) as f32;
+    let tab = |r: &&Run| names.contains(&r.text.as_str());
+    let tabs = runs.iter().filter(line).filter(tab).cloned().collect();
+    (tabs, s.chip_rect.expect("a chip").left)
+}
+
+/// Four players in the least quartered side (593 dp wide): the chip gives way, first its mark,
+/// and every tab stands whole left of it. In a side 475 dp wide the tabs' air tightens, and in
+/// English all four still stand whole. Where the tabs are wider still (German), the strip
+/// scrolls, and a tab it cannot show whole it leaves out, never cut.
+#[test]
+fn the_chip_gives_way_and_no_tab_loses_a_letter() {
+    let (mut s, _console, _library) =
+        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
+    let pads: Vec<PadInfo> = (1..=4).map(|n| player(&format!("Pad {n}"), n)).collect();
+    let runs = frames(&mut s, &side(534, 450), &pads, 30);
+    let (tabs, chip) = strip(&s, &runs, crate::theme::SIDE_FLOOR);
+    assert_eq!(tabs.len(), TABS.len(), "every tab shows: {tabs:?}");
+    assert!(tabs.iter().all(|r| r.x1 <= chip), "a tab under the chip");
+
+    for lang in ["en", "de"] {
+        // Hosts first, then Settings: a scrolling strip goes one way, then the other.
+        for tab in [crate::shell::Tab::Hosts, crate::shell::Tab::Settings] {
+            let _ = s.switch_tab(tab);
+            let (runs, name) = pf_l10n::with_language(lang, || {
+                let runs = frames(&mut s, &Viewport::plain(534, 900), &pads, 60);
+                (runs, tab.name())
+            });
+            let (tabs, chip) = strip_named(&s, &runs, 1.125, lang);
+            assert!(tabs.iter().any(|r| r.text == name), "{lang}: {tab:?} shows");
+            let mut whole = 0;
+            // A clip's bounds stand a pixel out for antialiasing.
+            for r in &tabs {
+                let (left, right) = r
+                    .clip
+                    .map_or((0.0, chip), |c| (c.left + 1.0, c.right - 1.0));
+                let shown = r.x0 >= left.max(0.0) && r.x1 <= right.min(chip);
+                let hidden = r.x0 >= right - 1.0 || r.x1 <= left + 1.0;
+                assert!(
+                    shown || hidden,
+                    "{lang}: {} is cut: {}..{}",
+                    r.text,
+                    r.x0,
+                    r.x1
+                );
+                whole += usize::from(shown);
+            }
+            if lang == "en" {
+                assert_eq!(whole, TABS.len(), "every tab stands whole: {tabs:?}");
+            }
+        }
+    }
+}
+
+/// A title longer than its room beside the chip takes the section size, and wraps where that
+/// too is longer: no line of it ends cut.
+#[test]
+fn a_long_title_beside_the_chip_is_never_cut() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((640, 400)).unwrap();
+    let ui = crate::theme::Frame::default();
+    let title = "Couldn't start a second stream on this side";
+    for (tag, max_w) in [(None, 420.0), (None, 240.0), (Some(1), 240.0)] {
+        let tag = tag.map(crate::widgets::Tag::player);
+        crate::textprobe::begin();
+        let k = crate::theme::SIDE_FLOOR;
+        super::super::render::screen_title(
+            surface.canvas(),
+            &ui,
+            &fonts,
+            title,
+            tag,
+            None,
+            max_w,
+            k,
+        );
+        let runs = crate::textprobe::end();
+        let right = (ui.edge(k) + max_w) as f32;
+        assert!(!runs.is_empty());
+        for r in &runs {
+            assert!(!r.text.ends_with('\u{2026}'), "cut: {:?}", r.text);
+            assert!(r.x1 <= right + 1.0, "{:?} runs past the chip", r.text);
+        }
+    }
+}
+
+/// A toast in a short side takes the hint bar's band and the bar yields as the toast shows;
+/// at 600 dp and taller the bar stays.
+#[test]
+fn a_toast_in_a_short_side_takes_the_bar_band() {
+    let (mut s, _console, _library) =
+        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
+    s.show_toast("Xbox Wireless Controller is Player 2".into());
+    frames(&mut s, &side(640, 400), &[], 60);
+    let t = s.t();
+    assert!(s.toast_on_bar(444.0, t) > 0.99, "the bar yields");
+    assert_eq!(
+        s.toast_on_bar(600.0, t),
+        0.0,
+        "a side 600 dp high keeps its bar"
+    );
+}
+
+/// Settings in a short side: the rows fade inside their own band, so the explainer under them
+/// stands on no row. In a side 600 dp high and more the rows run on under it.
+#[test]
+fn a_short_side_keeps_the_rows_off_the_explainer() {
+    let (mut s, _console, _library) =
+        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
+    assert!(s.switch_tab(crate::shell::Tab::Settings));
+    for (vp, bleeds) in [(side(640, 400), false), (Viewport::plain(1280, 800), true)] {
+        frames(&mut s, &vp, &[], 60);
+        let Some(Screen::Settings(st)) = s.stack.last() else {
+            panic!("Settings is on top");
+        };
+        assert_eq!(st.bleeds_for_test(), bleeds, "{}x{}", vp.width, vp.height);
+    }
+}

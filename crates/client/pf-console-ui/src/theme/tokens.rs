@@ -169,11 +169,15 @@ pub fn scale_for(height: f64) -> f64 {
     (height / 800.0).clamp(0.75, 3.0)
 }
 
+/// The least height, design units, the console's screens are laid out for. A side shorter than
+/// it (a Steam Deck's stacked or quartered side) is a short side, where chrome gives way.
+pub const LAYOUT_LEAST_H: f64 = 600.0;
+
 /// `k` from a host's `base` with an interface size `ui` on top. The layout stays 600 to 844 units
 /// tall, the heights the console is judged at; a `base` already outside them stays.
 pub fn sized(base: f64, height: f64, ui: f64) -> f64 {
     let ui = if ui.is_finite() && ui > 0.0 { ui } else { 1.0 };
-    (base * ui).clamp(base.min(height / 844.0), base.max(height / 600.0))
+    (base * ui).clamp(base.min(height / 844.0), base.max(height / LAYOUT_LEAST_H))
 }
 
 /// The least `k` of a side shorter than its window. A quarter of a 1080p window, 540 px high,

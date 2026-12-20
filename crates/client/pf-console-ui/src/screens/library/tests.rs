@@ -2228,3 +2228,50 @@ fn a_landed_grid_rests() {
         );
     }
 }
+
+/// With no room for the title band the focused row has the field to itself: its cards shrink
+/// only by what the row, its heading and the plate's air still miss, and smaller cards fill the
+/// width with more columns. At the Steam Deck's whole height nothing shrinks.
+#[test]
+fn a_short_field_shrinks_cards_only_by_what_the_row_misses() {
+    let (mut s, _library) = live_shelf();
+    s.view_mode = LibraryView::Grid;
+    let ui = Frame::default();
+    let head = |s: &LibraryScreen| match s.sectioned() {
+        true => GRID_HEADING.max(games::BAND_HEAD),
+        false => GRID_HEADING,
+    };
+    // The Deck's quartered side, 444 dp high at 0.9, and the least quartered, 500 dp.
+    for (w, h, k) in [(640.0, 400.0, 0.9), (534.0, 450.0, 0.9)] {
+        let rect = Rect::from_ltrb(0.0, (88.0 * k) as f32, w, (h - 86.0 * k) as f32);
+        let g = s.field_geom(&ui, rect, rect.bottom, k);
+        assert!(g.short, "{h}: no band room");
+        let usable = f64::from(rect.height()) / k;
+        let want = usable - head(&s) - card::text_h() - 2.0 * space::ROW_GAP;
+        let cover = g.ch / k;
+        assert!(
+            (cover - want.min(GRID_H)).abs() < 0.01,
+            "{h}: {cover} dp, want {want}"
+        );
+        let cols = s.grid_cols_last.unwrap();
+        assert!(
+            g.grid_w + g.pitch_x > g.avail,
+            "{h}: {cols} columns leave a column's room"
+        );
+    }
+    let rect = Rect::from_ltrb(0.0, 88.0, 1280.0, 714.0);
+    let g = s.field_geom(&ui, rect, rect.bottom, 1.0);
+    assert!(
+        !g.short && (g.ch - GRID_H).abs() < 0.01,
+        "a whole Deck keeps its cards"
+    );
+    // The shelf's rows keep their cards whole in a short side: a caption cut there was whole.
+    s.view_mode = LibraryView::Shelf;
+    let k = 0.9;
+    let rect = Rect::from_ltrb(0.0, (88.0 * k) as f32, 640.0, (400.0 - 86.0 * k) as f32);
+    let g = s.field_geom(&ui, rect, rect.bottom, k);
+    assert!(
+        g.short && (g.ch / k - GRID_H).abs() < 0.01,
+        "the shelf keeps its cards"
+    );
+}

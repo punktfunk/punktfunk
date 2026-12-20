@@ -416,15 +416,53 @@ pub fn column(ui: &Frame, rect: Rect, k: f64) -> Rect {
 /// A form's blurb at the top of `rect`, on the column. Returns what is left below it for
 /// the rows, however many lines it took.
 pub fn blurb(canvas: &Canvas, ui: &Frame, fonts: &Fonts, text: &str, rect: Rect, k: f64) -> Rect {
+    blurb_in(Some(canvas), ui, fonts, text, rect, k)
+}
+
+/// [`blurb`] at `shown` of its strength, 0–1: a line giving way to a keyboard fades out.
+pub fn blurb_shown(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    text: &str,
+    rect: Rect,
+    k: f64,
+    shown: f64,
+) {
+    if shown >= 1.0 {
+        blurb(canvas, ui, fonts, text, rect, k);
+    } else if shown > 0.0 {
+        crate::theme::save_layer_alpha(canvas, None, shown as f32);
+        blurb(canvas, ui, fonts, text, rect, k);
+        canvas.restore();
+    }
+}
+
+/// What [`blurb`] leaves below it, without drawing it: a screen whose rows scroll under the
+/// blurb draws it after them.
+pub fn blurb_below(ui: &Frame, fonts: &Fonts, text: &str, rect: Rect, k: f64) -> Rect {
+    blurb_in(None, ui, fonts, text, rect, k)
+}
+
+fn blurb_in(
+    canvas: Option<&Canvas>,
+    ui: &Frame,
+    fonts: &Fonts,
+    text: &str,
+    rect: Rect,
+    k: f64,
+) -> Rect {
     let col = column(ui, rect, k);
     let (x, y, w) = (
         f64::from(col.left),
         f64::from(rect.top) + 2.0 * k,
         f64::from(col.width()),
     );
-    let h = fonts
-        .at(Type::CAPTION, k)
-        .leading(canvas, text, ui.ink(Tone::THIRD), x, y, w);
+    let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
+    let h = match canvas {
+        Some(canvas) => words.leading(canvas, text, ink, x, y, w),
+        None => words.leading_height(text, ink, w),
+    };
     let top = y + h + BLURB_GAP * k;
     Rect::from_ltrb(
         rect.left,
@@ -583,7 +621,8 @@ fn soft_edges(
     canvas.draw_rect(view, &p);
     canvas.restore();
     let sigma = (TRAY_SIGMA * k) as f32;
-    let (l, r) = (view.left, view.right);
+    // The blur stays over the list's own rect: past its sides lies what the list does not own.
+    let (l, r) = (view.left.max(rect.left), view.right.min(rect.right));
     if top > 0.0 {
         let band = Rect::from_ltrb(l, view.top, r, rect.top + depth);
         let clear = rect.top + depth;
@@ -1654,6 +1693,54 @@ fn chevron(canvas: &Canvas, ui: &Frame, x: f64, cy: f64, r: f64, left: bool, alp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scrolled list's soft edges blur only over the list's own rect: what lies beside it,
+    /// in the plate's air of its viewport, stays as sharp as it was.
+    #[test]
+    fn a_soft_edge_blurs_nothing_beside_the_list() {
+        let ui = &Frame::default();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((200, 200)).unwrap();
+        let canvas = surface.canvas();
+        // Stripes one pixel wide: a blur greys them.
+        for x in 0..200 {
+            let ink = if x % 2 == 0 { 1.0 } else { 0.0 };
+            let paint = crate::theme::fill(Color4f::new(ink, ink, ink, 1.0));
+            canvas.draw_rect(Rect::from_xywh(x as f32, 0.0, 1.0, 200.0), &paint);
+        }
+        let before = surface.image_snapshot();
+        let (view, rect) = (
+            Rect::from_ltrb(80.0, 0.0, 200.0, 200.0),
+            Rect::from_ltrb(100.0, 20.0, 200.0, 180.0),
+        );
+        soft_scroll(surface.canvas(), ui, view, rect, (50.0, 100.0), 1.0, || {});
+        let after = surface.image_snapshot();
+        let px = |img: &skia_safe::Image, x: i32, y: i32| {
+            let info = skia_safe::ImageInfo::new_n32_premul((1, 1), None);
+            let mut b = [0u8; 4];
+            img.read_pixels(
+                &info,
+                &mut b,
+                4,
+                (x, y),
+                skia_safe::image::CachingHint::Allow,
+            );
+            b
+        };
+        for x in 80..100 {
+            for y in [5, 195] {
+                assert_eq!(
+                    px(&before, x, y),
+                    px(&after, x, y),
+                    "beside the list at {x},{y}"
+                );
+            }
+        }
+        assert_ne!(
+            px(&before, 150, 5),
+            px(&after, 150, 5),
+            "over the list it blurs"
+        );
+    }
 
     /// The focus plate's blurred shadow falls below its row, and the reduced interface draws
     /// none, as it draws none under any other plate.

@@ -260,6 +260,12 @@ pub fn hint_bar_size(fonts: &Fonts, hints: &[Hint], style: GlyphStyle, k: f64) -
     (w + 2.0 * pad, h + 2.0 * pad)
 }
 
+/// The middle of a bar whose bottom is at `bottom`, px: what stands in the bar's band centres
+/// on it.
+pub fn hint_bar_mid(bottom: f64, k: f64) -> f64 {
+    bottom - (BADGE_D / 2.0 + HINT_PAD) * k
+}
+
 /// Draws the bar with its bottom-left at `(x, bottom)`, px, and returns its size and each
 /// hint's box. Its body is a pill on the resting wash, with [`hint_row`] in it.
 #[allow(clippy::too_many_arguments)]

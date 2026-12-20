@@ -12,7 +12,9 @@ use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
 use crate::screens::{Admits, Ctx, Outbox, ScreenView, TextEntry};
 use crate::theme::Fonts;
-use crate::widgets::{blurb, permits, Charset, Entry, ListMsg, MenuList, RowSpec};
+use crate::widgets::{
+    blurb_below, blurb_shown, permits, Charset, Entry, ListMsg, MenuList, RowSpec,
+};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::trust::{AddrRow, HostEdit};
 use skia_safe::{Canvas, Rect};
@@ -473,23 +475,16 @@ impl ScreenView for AddHostScreen {
             return;
         }
         self.picked = None;
-        let below = blurb(
-            canvas,
-            ui,
-            fonts,
-            pf_l10n::client::hosts_add_hint(),
-            rect,
-            k,
-        );
+        // The line goes on after the rows: a row that scrolls up under it never blurs it.
+        let line = pf_l10n::client::hosts_add_hint();
+        let below = blurb_below(ui, fonts, line, rect, k);
 
         self.keyboard.seat(self.editing.is_some(), ctx, dt);
+        // With the keyboard up in a short side the line gives way and the rows rise to the title.
+        let shown = self.keyboard.fit_under(below.top, rect, k);
+        let top = rect.top + (below.top - rect.top) * shown as f32;
         let tray_h = self.keyboard.reserve(k);
-        let list_rect = Rect::from_ltrb(
-            rect.left,
-            below.top,
-            rect.right,
-            rect.bottom - tray_h as f32,
-        );
+        let list_rect = Rect::from_ltrb(rect.left, top, rect.right, rect.bottom - tray_h as f32);
         let rows = self.rows(ctx.hosts);
         self.list.lift = self.keyboard.lift(rect, k);
         self.list.render(
@@ -502,6 +497,7 @@ impl ScreenView for AddHostScreen {
             dt,
             self.editing.is_none(),
         );
+        blurb_shown(canvas, ui, fonts, line, rect, k, shown);
         self.keyboard.render(canvas, ui, fonts, rect, k);
     }
 
