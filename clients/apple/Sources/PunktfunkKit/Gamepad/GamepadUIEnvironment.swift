@@ -29,12 +29,16 @@ public enum GamepadUIEnvironment {
     /// `mode` carries no default on purpose: a call site that forgot it would silently strand
     /// everyone who picked Always back on "only with a controller", which is exactly the bug
     /// this parameter exists to make impossible.
+    ///
+    /// `holdsStream`: the console's launch hold covers the stream it dialed. That stream takes a
+    /// Steam Controller 2 from the menus, so `gamepadConnected` can go false under the hold.
     public static func isActive(
         gamepadConnected: Bool,
         enabledSetting: Bool,
-        mode: String
+        mode: String,
+        holdsStream: Bool
     ) -> Bool {
         guard enabledSetting else { return false }
-        return mode == modeAlways || gamepadConnected
+        return mode == modeAlways || gamepadConnected || holdsStream
     }
 }
