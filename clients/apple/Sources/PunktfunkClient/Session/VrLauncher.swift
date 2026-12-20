@@ -10,14 +10,16 @@ enum VrLauncher {
     /// The headset's lower panel rate, which the presenter holds on a busy Mac.
     static let refreshHz = 90
 
-    /// Dials with this Mac's identity and the host's pins. The player's codec pick and
-    /// statistics tier apply; the host's own preset does not. A host a window already streams
-    /// is left alone: the host would end that stream for this one.
-    static func start(_ host: StoredHost) {
+    /// Dials with this Mac's identity and the host's pins, on the settings a normal connect with
+    /// `preset` resolves; `VrDial.offer` says which of them a VR stream takes. A host a window
+    /// already streams is left alone: the host would end that stream for this one.
+    static func start(_ host: StoredHost, preset: PresetSelection) {
         guard !SessionModel.isStreaming(host.id) else { return }
-        let settings = EffectiveSettings(defaults: .standard)
+        let settings = EffectiveSettings.resolve(
+            host: host, selection: preset, catalog: PresetStore.shared.catalog)
         let advanced = UserDefaults.standard.bool(forKey: DefaultsKey.advancedStats)
-        let codec = settings.codec
+        var facts = PunktfunkConnection.HudFacts()
+        facts.preset = settings.presetName
         let dialed = DialedConnection()
         VrStreamDriver.shared.start(
             hostID: host.id, hostName: host.displayName,
@@ -25,7 +27,7 @@ enum VrLauncher {
             coreLines: { tier in
                 guard let connection = dialed.connection else { return [] }
                 connection.hudDrain()
-                return connection.hudLines(tier: tier, advanced: advanced, facts: .init())
+                return connection.hudLines(tier: tier, advanced: advanced, facts: facts)
             },
             make: { onState in
                 VrStreamSession(
@@ -34,9 +36,9 @@ enum VrLauncher {
                         // Blocking Keychain work on the first load; the dial runs off the main thread.
                         let identity = (try? ClientIdentityStore.shared.load())?.identity
                         let connection = try VrDial.connect(
-                            host: host, headset: headset, width: width, height: height,
-                            refreshHz: rate, identity: identity,
-                            pq: ClientIdentityStore.pqTrust(for: host), codec: codec)
+                            host: host, settings: settings, headset: headset,
+                            width: width, height: height, refreshHz: rate, identity: identity,
+                            pq: ClientIdentityStore.pqTrust(for: host))
                         dialed.connection = connection
                         return connection
                     },

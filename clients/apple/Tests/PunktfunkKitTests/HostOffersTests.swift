@@ -21,20 +21,29 @@ final class HostOffersTests: XCTestCase {
             profiles: profiles, vrReady: vrReady)
     }
 
-    /// Start in VR needs a ready headset and a paired, answering host that says it offers VR.
-    /// A pinned card and the demo host never offer it.
+    /// Start in VR needs a ready headset and a paired, answering host that says it offers VR, on
+    /// the host's card and on a pinned one alike. The demo host never offers it.
     func testStartInVrNeedsAHostThatOffersItAndAReadyHeadset() {
         var vrHost = host()
         vrHost.offersVr = true
-        XCTAssertTrue(offers(vrHost, vrReady: true).contains(.vr))
-        XCTAssertFalse(offers(vrHost, vrReady: false).contains(.vr))
-        XCTAssertFalse(offers(host(), vrReady: true).contains(.vr))
-        XCTAssertFalse(offers(vrHost, online: false, vrReady: true).contains(.vr))
-        XCTAssertFalse(offers(vrHost, isDemo: true, vrReady: true).contains(.vr))
-        XCTAssertFalse(offers(vrHost, pinned: true, vrReady: true).contains(.vr))
         var unpaired = host(paired: false)
         unpaired.offersVr = true
-        XCTAssertFalse(offers(unpaired, vrReady: true).contains(.vr))
+        for pinned in [false, true] {
+            XCTAssertTrue(offers(vrHost, pinned: pinned, vrReady: true).contains(.vr))
+            XCTAssertFalse(offers(vrHost, pinned: pinned, vrReady: false).contains(.vr))
+            XCTAssertFalse(offers(host(), pinned: pinned, vrReady: true).contains(.vr))
+            XCTAssertFalse(offers(vrHost, pinned: pinned, online: false, vrReady: true).contains(.vr))
+            XCTAssertFalse(offers(vrHost, pinned: pinned, isDemo: true, vrReady: true).contains(.vr))
+            XCTAssertFalse(offers(unpaired, pinned: pinned, vrReady: true).contains(.vr))
+        }
+    }
+
+    /// VR is all a ready headset adds to a pinned card.
+    func testAPinnedCardGainsOnlyVr() {
+        var vrHost = host()
+        vrHost.offersVr = true
+        XCTAssertEqual(
+            offers(vrHost, pinned: true, vrReady: true), [.browse, .speedTest, .sendLogs, .vr])
     }
 
     /// No headset, or no VR host: the acts are the ones a card offered before VR.

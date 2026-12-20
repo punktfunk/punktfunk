@@ -20,11 +20,11 @@ public struct HostOffers: OptionSet, Sendable {
     /// Start in VR, beside the normal start.
     public static let vr = HostOffers(rawValue: 1 << 7)
 
-    /// What `host` offers. A pinned card is a shortcut, not a second host: it carries no host
-    /// acts. Library, speed test and logs dial with the pinned identity, so they wait for a
-    /// pairing; the demo host has no speed test, log inbox or profiles. `canWake` is
-    /// `WakePolicy.canWake` for the host's MACs. `profiles` is how many profiles the host
-    /// listed: as on the console, Switch profile needs a remembered pick or two profiles.
+    /// What `host` offers. A pinned card is a shortcut, not a second host: it starts the host,
+    /// in VR too, and carries no host acts. Library, speed test and logs dial with the pinned
+    /// identity, so they wait for a pairing; the demo host has no speed test, log inbox or
+    /// profiles. `canWake` is `WakePolicy.canWake` for the host's MACs. `profiles` is how many
+    /// profiles the host listed: as on the console, Switch profile needs a remembered pick or two.
     /// `vrReady`: this device can start a VR stream now (`VrStreamDriver.canStart`); VR then
     /// needs a paired host that answers and says it offers VR.
     public static func resolve(
@@ -37,12 +37,12 @@ public struct HostOffers: OptionSet, Sendable {
         if paired && !isDemo { offers.insert(.speedTest) }
         // As `logring::can_send`: the upload authenticates with the pin, to a host that answers.
         if paired && online && !isDemo { offers.insert(.sendLogs) }
+        if vrReady && paired && online && !isDemo && host.offersVr == true { offers.insert(.vr) }
         guard !pinned else { return offers }
         offers.formUnion([.details, .power])
         if !online && canWake { offers.insert(.wake) }
         let choice = host.pickedProfile?.remember == true || profiles > 1
         if paired && !isDemo && choice { offers.insert(.switchProfile) }
-        if vrReady && paired && online && !isDemo && host.offersVr == true { offers.insert(.vr) }
         return offers
     }
 

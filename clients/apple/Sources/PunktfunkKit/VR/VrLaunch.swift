@@ -60,25 +60,53 @@ final class VrHeadsetWatch {
     }
 }
 
-/// The connect a VR stream dials: the saved host's pins, HEVC, and PyroWave where this Mac
-/// decodes it. The player's codec pick decides between the two; any other pick reads as HEVC.
+/// The connect a VR stream dials: the saved host's pins and what the session's settings ask for,
+/// as far as a headset can take it.
 public enum VrDial {
+    /// HEVC, and PyroWave where this Mac decodes it. The player's codec pick decides between the
+    /// two; any other pick reads as HEVC.
     static func codecs(setting: String, pyroWave: Bool) -> (offered: UInt8, preferred: UInt8) {
         let offered = PunktfunkConnection.codecHEVC | (pyroWave ? PunktfunkConnection.codecPyroWave : 0)
         let pick = PunktfunkConnection.codecByte(setting)
         return (offered, offered & pick == pick && pick != 0 ? pick : 0)
     }
 
-    /// Blocks on the handshake: never on the main thread.
+    /// The window session's own offer for `settings`, at the headset's `mode`. A VR stream is
+    /// 8-bit SDR whatever the settings say: the host streams no other (`open_vr`), and
+    /// `VrRenderer.convert` keeps 8 bits. Of the video caps only 4:4:4 goes out.
+    static func offer(
+        _ settings: EffectiveSettings, mode: (width: UInt32, height: UInt32, hz: UInt32),
+        pyroWave: Bool, hw444: @autoclosure () -> Bool
+    ) -> ConnectOffer {
+        var sdr = settings
+        sdr.tenBitSdr = false
+        var offer = ConnectOffer.resolve(
+            sdr, mode: mode, displayHDR: false, pyroWave: pyroWave, av1: false,
+            hw444EightBit: hw444(), hw444TenBit: false, mac: false)
+        (offer.videoCodecs, offer.preferredCodec) = codecs(setting: settings.codec, pyroWave: pyroWave)
+        offer.videoCaps &= PunktfunkConnection.videoCap444
+        return offer
+    }
+
+    /// Blocks on the handshake: never on the main thread. The connection's settings name the
+    /// preset to the host and carry the PyroWave quality; no host screen is asked for.
     public static func connect(
-        host: StoredHost, headset: VrHeadset, width: UInt32, height: UInt32, refreshHz: UInt32,
-        identity: ClientIdentity?, pq: PQTrust?, codec: String
+        host: StoredHost, settings: EffectiveSettings, headset: VrHeadset,
+        width: UInt32, height: UInt32, refreshHz: UInt32, identity: ClientIdentity?, pq: PQTrust?
     ) throws -> PunktfunkConnection {
-        let (offered, preferred) = codecs(setting: codec, pyroWave: MetalWaveletDecoder.supported)
+        let ask = Self.offer(
+            settings, mode: (width, height, refreshHz), pyroWave: MetalWaveletDecoder.supported,
+            hw444: Stage444Probe.hwDecode444_8bit)
+        var settings = settings
+        settings.hostScreen = ""
         return try PunktfunkConnection(
-            host: host.address, port: host.port, width: width, height: height,
-            refreshHz: refreshHz, pinSHA256: host.pinnedSHA256, identity: identity, pq: pq,
-            videoCodecs: offered, preferredCodec: preferred, vrHeadset: headset)
+            host: host.address, port: host.port, width: ask.width, height: ask.height,
+            refreshHz: ask.hz, pinSHA256: host.pinnedSHA256, identity: identity, pq: pq,
+            bitrateKbps: ask.bitrateKbps, videoCaps: ask.videoCaps,
+            audioChannels: ask.audioChannels,
+            audioRateHz: ask.audioRateHz, audioBits: ask.audioBits,
+            videoCodecs: ask.videoCodecs, preferredCodec: ask.preferredCodec,
+            clientCaps: ask.clientCaps, settings: settings, vrHeadset: headset)
     }
 }
 
