@@ -1379,6 +1379,31 @@ mod tests {
         assert_eq!(asked.lock().unwrap().len(), 4);
     }
 
+    /// The loop steps the rate of an Automatic session alone, never PyroWave's, and only on
+    /// an encoder that takes a rate at once.
+    #[test]
+    fn only_an_automatic_rate_taken_at_once_is_stepped() {
+        use crate::encode::Codec;
+        let mut f = super::super::swap::tests::fake();
+        let slow = Retargets(Default::default());
+        for (kbps, codec, at_once, steps) in [
+            (0, Codec::H265, true, true),
+            (20_000, Codec::H265, true, false),
+            (0, Codec::PyroWave, true, false),
+            (0, Codec::H265, false, false),
+        ] {
+            let terms = std::sync::Arc::get_mut(&mut f.st.facts.terms)
+                .expect("the fake holds the only terms");
+            (terms.hello.bitrate_kbps, terms.codec) = (kbps, codec);
+            let enc: &dyn crate::encode::Encoder = if at_once { &*f.st.live.enc } else { &slow };
+            assert_eq!(
+                super::super::state::steps_rate(&f.st.facts.terms, enc),
+                steps,
+                "{kbps} kbit/s, {codec:?}, at once {at_once}"
+            );
+        }
+    }
+
     /// A step that bought nothing goes back no further than the path share or what the
     /// client asked for while the step stood, and never down.
     #[test]

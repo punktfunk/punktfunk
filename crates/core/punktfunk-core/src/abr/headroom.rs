@@ -845,8 +845,9 @@ mod tests {
         b.run(200, 90);
         // Under the knee the rate costs nothing. The GPU load arrives: +1.4 ms.
         b.load_us = 1_400;
-        // 170 ms of it is a hitch: full frames miss the interval, and no step answers.
-        b.run(30, 90);
+        // 230 ms of it is a hitch: the median full frame misses the interval, and no
+        // step answers.
+        b.run(40, 90);
         b.load_us = 0;
         b.run(200, 90);
         assert_eq!(b.steps, 0, "a hitch stepped the rate");

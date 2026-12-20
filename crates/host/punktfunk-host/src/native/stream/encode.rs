@@ -1668,6 +1668,35 @@ mod tests {
         assert_eq!(fed_ticks(st, 1, false, 0.7), (live, true), "frames shown");
     }
 
+    /// Behind cadence on full frames that miss the interval, the retrieve switch waits
+    /// where the host may step the rate down, and escalates where it may not.
+    #[test]
+    fn the_retrieve_switch_waits_for_a_rate_step() {
+        for (steps, escalates) in [(true, false), (false, true)] {
+            let mut f = super::super::swap::tests::fake();
+            f.st.live.enc = Box::new(Pipelines);
+            let st = &mut f.st;
+            let p = &mut st.pipelining;
+            (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
+            let interval = st.live.geometry.interval();
+            st.headroom = punktfunk_core::abr::headroom::EncodeHeadroom::new(
+                interval,
+                steps,
+                std::time::Instant::now() - std::time::Duration::from_secs(3),
+            );
+            // Past the loop's warmup and the escalation line, every tick late.
+            for _ in 0..60 + super::escalate_at(interval) + 20 {
+                let now = std::time::Instant::now();
+                st.next = now + interval;
+                st.encode_chain_ns = interval.mul_f32(0.9).as_nanos() as u64;
+                let us = interval.mul_f32(1.1).as_micros() as u32;
+                st.headroom.note_au(u32::MAX, us, false, now);
+                st.adapt_to_cadence(now - interval);
+            }
+            assert_eq!(st.pipelining.pipeline_asked, escalates, "steps {steps}");
+        }
+    }
+
     /// An escalated session winds back after [`super::DEESCALATE_CLEAN`] on cadence in which
     /// the slow end of the encoder's frames stayed a margin under the interval.
     #[test]
