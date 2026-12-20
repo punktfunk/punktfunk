@@ -17,7 +17,11 @@
 //!
 //! A picture after a gap of half a cycle or more gets the POC its long-term entries need:
 //! the widener knows which pictures the decoder holds.
+//!
+//! VideoToolbox names retired short-term pictures at the POC wrap.
+//! [`PocWidener::repairing_missing`] leaves those out and passes every complete set through.
 
+use std::borrow::Cow;
 use std::io::Cursor;
 use std::ops::Range;
 
@@ -38,6 +42,8 @@ pub struct PocWidener {
     parser: Parser,
     /// The stream's own count width stays.
     keep_count: bool,
+    /// Leave complete reference sets untouched.
+    only_missing: bool,
     /// `PicOrderCntVal` of the picture in progress and of the last TemporalId 0 reference.
     cur: i32,
     prev_tid0: i32,
@@ -61,6 +67,14 @@ impl PocWidener {
         }
     }
 
+    /// Keep the count. Repair an incomplete set when its one active reference is present.
+    pub fn repairing_missing() -> Self {
+        Self {
+            only_missing: true,
+            ..Self::keeping_count()
+        }
+    }
+
     /// `true` once per keyframe interval when the count nears its 16-bit wrap: ask the host
     /// for a keyframe.
     pub fn refresh_due(&mut self) -> bool {
@@ -69,30 +83,32 @@ impl PocWidener {
         due
     }
 
-    /// The access unit recoded. `None` for a stream this cannot recode (long-term candidates
-    /// in the SPS, a header that does not parse): drop the widener, feed the stream as it
-    /// came and ask for a keyframe.
+    /// Recode an access unit, owning the output even when nothing changes.
     pub fn widen(&mut self, au: &[u8]) -> Option<Vec<u8>> {
-        let mut out = Vec::with_capacity(au.len() + 16);
+        self.recode(au).map(Cow::into_owned)
+    }
+
+    /// Recode an access unit. An unchanged unit stays borrowed. `None` means the stream
+    /// cannot be recoded (for example, long-term candidates in the SPS or an invalid header).
+    /// Discard this recoder and wait for a keyframe on failure.
+    pub fn recode<'a>(&mut self, au: &'a [u8]) -> Option<Cow<'a, [u8]>> {
+        let mut out: Option<Vec<u8>> = None;
+        let mut copied = 0;
         // Every slice of a picture codes the same set and has its own reference list: only
         // a picture in one slice gets its set rewritten.
         let single = vcl_nals(au) == 1;
         let mut cursor = Cursor::new(au);
-        let mut end = 0usize;
         while let Ok(nalu) = Nalu::next(&mut cursor) {
             let at = cursor.position() as usize;
-            let (start, stop) = (at - nalu.offset, at + nalu.size);
+            let stop = at + nalu.size;
             cursor.set_position(stop as u64);
-            out.extend_from_slice(au.get(end..start)?);
-            end = stop;
-            let (sc, nal) = au[start..stop].split_at(nalu.offset);
-            out.extend_from_slice(sc);
+            let nal = au.get(at..stop)?;
             let nal_type = (nal.first()? >> 1) & 0x3f;
             let tid = (nal.get(1)? & 7).saturating_sub(1);
-            match nal_type {
+            let replacement = match nal_type {
                 32 => {
                     self.parser.parse_vps(&nalu).ok()?;
-                    out.extend_from_slice(nal);
+                    None
                 }
                 33 => {
                     let sps = self.parser.parse_sps(&nalu).ok()?;
@@ -100,14 +116,14 @@ impl PocWidener {
                         return None;
                     }
                     if self.keep_count {
-                        out.extend_from_slice(nal);
+                        None
                     } else {
-                        out.extend(widen_sps(nal)?);
+                        Some(widen_sps(nal)?)
                     }
                 }
                 34 => {
                     self.parser.parse_pps(&nalu).ok()?;
-                    out.extend_from_slice(nal);
+                    None
                 }
                 0..=9 | 16..=21 => {
                     let slice = self.parser.parse_slice_header(nalu).ok()?;
@@ -119,12 +135,13 @@ impl PocWidener {
                     if hdr.first_slice_segment_in_pic_flag {
                         self.begin_picture(hdr, nal_type, tid, bits);
                     }
-                    let untouched = match self.keep_count {
-                        true => !single,
-                        false => bits == WIDE_BITS,
+                    let untouched = if self.keep_count {
+                        !single
+                    } else {
+                        bits == WIDE_BITS
                     };
-                    if idr || hdr.dependent_slice_segment_flag || untouched {
-                        out.extend_from_slice(nal);
+                    let replacement = if idr || hdr.dependent_slice_segment_flag || untouched {
+                        None
                     } else {
                         let pic = Picture {
                             cur: self.cur,
@@ -132,18 +149,34 @@ impl PocWidener {
                             got: &self.got,
                             single,
                             to_bits: if self.keep_count { bits } else { WIDE_BITS },
+                            only_missing: self.only_missing,
                         };
-                        out.extend(widen_slice(nal, nal_type, hdr, &pps, &pic)?);
-                    }
+                        match widen_slice(nal, nal_type, hdr, &pps, &pic)? {
+                            Cow::Owned(bytes) => Some(bytes),
+                            Cow::Borrowed(_) => None,
+                        }
+                    };
                     if hdr.first_slice_segment_in_pic_flag {
                         self.end_picture(hdr, sps, bits);
                     }
+                    replacement
                 }
-                _ => out.extend_from_slice(nal),
+                _ => None,
+            };
+            if let Some(replacement) = replacement {
+                let out = out.get_or_insert_with(|| Vec::with_capacity(au.len() + 16));
+                out.extend_from_slice(&au[copied..at]);
+                out.extend_from_slice(&replacement);
+                copied = stop;
             }
         }
-        out.extend_from_slice(&au[end..]);
-        Some(out)
+        match out {
+            Some(mut out) => {
+                out.extend_from_slice(&au[copied..]);
+                Some(Cow::Owned(out))
+            }
+            None => Some(Cow::Borrowed(au)),
+        }
     }
 
     /// 8.3.1, then the gap rule: the smallest later cycle whose used long-term entries all
@@ -408,24 +441,28 @@ struct Picture<'a> {
     single: bool,
     /// Width of the count the recoded slice codes.
     to_bits: u32,
+    /// Rewrite only a set that names a picture the decoder never got.
+    only_missing: bool,
 }
 
 /// One slice segment NAL with the picture's and its long-term entries' POC in `to_bits` and,
 /// in a single-slice picture, one current reference ([`one_current`]) and no entry the
-/// decoder never got.
-fn widen_slice(
-    nal: &[u8],
+/// decoder never got. With `only_missing`, a set that names no such entry stays as it came.
+/// A NAL that needs no change comes back borrowed.
+fn widen_slice<'a>(
+    nal: &'a [u8],
     nal_type: u8,
     hdr: &SliceHeader,
     pps: &Pps,
     pic: &Picture,
-) -> Option<Vec<u8>> {
+) -> Option<Cow<'a, [u8]>> {
     let Picture {
         cur,
         ref lt,
         got,
         single,
         to_bits,
+        only_missing,
     } = *pic;
     let sps = &pps.sps;
     let old_bits = u32::from(sps.log2_max_pic_order_cnt_lsb_minus4) + 4;
@@ -533,9 +570,9 @@ fn widen_slice(
     let whole = !gone(&set.delta_poc_s0, set.num_negative_pics)
         && !gone(&set.delta_poc_s1, set.num_positive_pics)
         && lt.iter().all(|&poc| keep(poc));
-    let one = one.filter(|_| hdr.num_pic_total_curr > 1 || !whole);
+    let one = one.filter(|_| !whole || (!only_missing && hdr.num_pic_total_curr > 1));
     if one.is_none() && to_bits == old_bits {
-        return Some(nal.to_vec());
+        return Some(Cow::Borrowed(nal));
     }
 
     let wide = |poc: i32| (poc & ((1 << to_bits) - 1)) as u32;
@@ -579,7 +616,7 @@ fn widen_slice(
     }
     let mut out = escape(&w.finish());
     out.extend_from_slice(&nal[data_at..]);
-    Some(out)
+    Some(Cow::Owned(out))
 }
 
 /// The RBSP stop bit: the last set bit.
@@ -629,8 +666,8 @@ impl BitWriter {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{
-        idr_slice, param_sets, param_sets_lists, synth_slice, wpp_idr_au, wpp_offsets, SliceOpts,
-        SpsOpts,
+        idr_slice, param_sets, param_sets_lists, synth_slice, trail_p, wpp_idr_au, wpp_offsets,
+        SliceOpts, SpsOpts,
     };
     use super::*;
 
@@ -855,6 +892,35 @@ mod tests {
         }
         widener.cur = REFRESH_AT;
         assert!(!widener.refresh_due());
+    }
+
+    #[test]
+    fn repair_borrows_complete_sets_and_removes_only_missing_references() {
+        let mut opening = param_sets(&SpsOpts::default());
+        opening.extend(idr_slice());
+        let mut repair = PocWidener::repairing_missing();
+        let mut planner = super::super::H265Planner::new();
+        let aus = [
+            opening,
+            trail_p(1, &[(0, true)], 1),
+            trail_p(2, &[(0, true), (0, true)], 1),
+            trail_p(3, &[(0, true)], 1),
+        ];
+        for au in &aus {
+            assert!(matches!(repair.recode(au), Some(Cow::Borrowed(_))));
+            assert!(planner.plan_au(au).unwrap().warnings.is_empty());
+        }
+        // POC 1 was retired. POC 4 names it, but predicts only from POC 3.
+        let au = trail_p(4, &[(0, true), (0, true), (0, true)], 1);
+        let repaired = repair.recode(&au).expect("recodes");
+        assert!(matches!(repaired, Cow::Owned(_)));
+        let plan = planner.plan_au(&repaired).unwrap();
+        assert!(plan.warnings.is_empty());
+        assert_eq!(plan.slices[0].ref_list0[0].pic_order_cnt, 3);
+        assert_eq!(plan.rps.st_curr_before.len(), 1);
+        let next = trail_p(5, &[(0, true)], 1);
+        assert!(matches!(repair.recode(&next), Some(Cow::Borrowed(_))));
+        assert!(planner.plan_au(&next).unwrap().warnings.is_empty());
     }
 
     /// The header bits after the widened POC, entry points included, and the slice data

@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 /// game (codec fallback is seconds; crash-restart is tens). Once
 /// [`Liveness`] has an opinion this window is unused; confirmed-gone
 /// relaunches immediately. Too long: the player asked and did not get it.
-const IN_FLIGHT_WINDOW: Duration = Duration::from_secs(90);
+/// [`crate::gamelease`] looks for a game whose session left for as long.
+pub(crate) const IN_FLIGHT_WINDOW: Duration = Duration::from_secs(90);
 
 /// Bound so the registry cannot grow across a long host uptime. Idle
 /// this long, a still-running game is started again.
@@ -110,6 +111,8 @@ struct Record {
     /// How [`detached`] names this launch once no session holds it. Set by
     /// [`Claim::describe`]; the game id stands in until then.
     about: Option<(crate::gamelease::GameRef, crate::events::Plane)>,
+    /// A session of this launch has seen its game up ([`up`]).
+    up: bool,
     /// The emulator bindings this launch's prepare wrote ([`Claim::bind`]).
     bindings: Option<u64>,
     /// The compositor the session spawned for this launch ([`Claim::nested_in`]). The game
@@ -132,6 +135,7 @@ impl Record {
             ending: false,
             workspace: None,
             about: None,
+            up: false,
             bindings: None,
             compositor: None,
         }
@@ -165,10 +169,26 @@ fn covers(rec: &Record, live: Liveness, now: Instant, window: Duration) -> bool 
 /// whatever its processes say, because a new gamescope runs the launch command itself. Exit
 /// detection and the end paths never read the compositor.
 fn claim_liveness(rec: &Record) -> Liveness {
-    match rec.compositor {
-        Some(c) if alive_count(&[c]) == Some(0) => Liveness::Gone,
-        _ => liveness(rec),
+    if compositor_gone(rec) {
+        Liveness::Gone
+    } else {
+        liveness(rec)
     }
+}
+
+fn compositor_gone(rec: &Record) -> bool {
+    (rec.compositor).is_some_and(|c| alive_count(&[c]) == Some(0))
+}
+
+/// A game that comes up now is this launch's: nobody has ended or replaced the launch, the
+/// compositor it runs in is there, and no other device has launched the title since.
+pub fn can_start(procs: &LiveProcs) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(r) = recs.iter().find(|r| Arc::ptr_eq(&r.procs, procs)) else {
+        return false;
+    };
+    let later = |o: &Record| o.launched && o.claim > r.claim && o.key.game_id == r.key.game_id;
+    r.launched && !r.ending && !compositor_gone(r) && !recs.iter().any(later)
 }
 
 /// Re-verify the processes this launch adopted. Never a fresh scan — see the module docs.
@@ -314,6 +334,21 @@ pub fn ending(procs: &LiveProcs) {
     }
 }
 
+/// A session sees this launch's game up. It holds for the launch: a later session can end
+/// before it has looked.
+pub fn up(procs: &LiveProcs) {
+    let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = recs.iter_mut().find(|r| Arc::ptr_eq(&r.procs, procs)) {
+        r.up = true;
+    }
+}
+
+/// Whether a session of this launch has seen its game [`up`].
+pub fn was_up(procs: &LiveProcs) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    recs.iter().any(|r| r.up && Arc::ptr_eq(&r.procs, procs))
+}
+
 /// The launch died on the spot ([`crate::gamelease`]): un-launch the record so
 /// the next claim starts the title instead of adopting a corpse. Not a removal
 /// — an open [`Claim`] still has to find the record its [`Drop`] decrements.
@@ -353,6 +388,8 @@ pub struct Detached {
     pub fingerprint: String,
     pub game: crate::gamelease::GameRef,
     pub plane: crate::events::Plane,
+    /// No session saw the game up. Nothing has watched it since the last one ended.
+    pub starting: bool,
     /// The record's slot, for [`ended`] once the game is gone.
     pub procs: LiveProcs,
     /// The emulator bindings this launch's prepare wrote, the only ones its end reverts.
@@ -391,6 +428,7 @@ fn detached_view(rec: &Record) -> Detached {
         fingerprint: rec.key.fingerprint.clone(),
         game,
         plane,
+        starting: !rec.up,
         procs: rec.procs.clone(),
         bindings: rec.bindings,
     }
@@ -488,6 +526,7 @@ pub fn claim(
         rec.procs = Arc::new(Mutex::new(Vec::new()));
         rec.launched = false;
         rec.ending = false;
+        rec.up = false;
         // New launch, new placement, bindings and compositor: the old ones are the dead copy's.
         rec.workspace = None;
         rec.bindings = None;
@@ -703,6 +742,7 @@ mod tests {
             ending: false,
             workspace: None,
             about: None,
+            up: false,
             bindings: None,
             compositor: None,
         }
@@ -917,6 +957,43 @@ mod tests {
             assert_eq!(back.must_spawn(), spawns, "{app:?}");
             back.abandon();
         }
+    }
+
+    /// A process found after its session left belongs to the launch only while that launch can
+    /// still start one.
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    #[test]
+    fn a_launch_that_cannot_start_its_game_claims_none() {
+        let me = crate::procscan::resolve(std::process::id())
+            .expect("this process must be resolvable by the scanner");
+        let gone = crate::procscan::ProcRef {
+            start: me.start + 1,
+            ..me
+        };
+        let app = Some("custom:can-start");
+        let launch = |fp| {
+            let c = claim(Some(fp), app, false, Some(100.0));
+            c.launched();
+            let procs = c.procs().expect("a recordable launch");
+            (c, procs)
+        };
+        let (first, procs) = launch("fp-can-start");
+        first.nested_in(me);
+        assert!(can_start(&procs));
+        first.nested_in(gone);
+        assert!(!can_start(&procs), "its compositor exited");
+        first.nested_in(me);
+        let (other, others) = launch("fp-can-start-other");
+        assert!(
+            !can_start(&procs),
+            "another device launched the title since"
+        );
+        assert!(can_start(&others));
+        other.abandon();
+        ending(&procs);
+        assert!(!can_start(&procs), "the host is ending it");
+        first.abandon();
+        assert!(!can_start(&procs), "the record is gone");
     }
 
     #[test]

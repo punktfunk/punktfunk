@@ -12,8 +12,8 @@ final class ScreenOwnerTests: XCTestCase {
 
     private func owner(
         console: Bool = true, _ phase: SessionPhase, live: Bool? = nil, hold: Bool = false,
-        error: Bool = false, fullscreen: Bool = false, appDriven: Bool = false,
-        always: Bool = false
+        launchHold: Bool = false, error: Bool = false, fullscreen: Bool = false,
+        appDriven: Bool = false, always: Bool = false
     ) -> ScreenOwner {
         let connected: Bool
         switch phase {
@@ -22,8 +22,8 @@ final class ScreenOwnerTests: XCTestCase {
         }
         return ScreenOwner.resolve(
             console: console, phase: phase, live: live ?? connected, consoleHold: hold,
-            error: error, fullscreen: fullscreen, appDrivenFullscreen: appDriven,
-            fullscreenAlways: always)
+            launchHold: launchHold, error: error, fullscreen: fullscreen,
+            appDrivenFullscreen: appDriven, fullscreenAlways: always)
     }
 
     /// A session lost at the trust prompt never hands its redial the host's fingerprint.
@@ -73,6 +73,16 @@ final class ScreenOwnerTests: XCTestCase {
         XCTAssertTrue(o.showsConsole)
         XCTAssertFalse(o.streamTakesInput)
         XCTAssertFalse(o.showsError)
+    }
+
+    /// The app's own launch hold draws over the stream: it takes the input and moves nothing else.
+    func testTheAppsLaunchHoldTakesTheInputOnly() {
+        let held = owner(console: false, .streaming, launchHold: true)
+        XCTAssertFalse(held.streamTakesInput)
+        var lifted = owner(console: false, .streaming)
+        XCTAssertTrue(lifted.streamTakesInput)
+        lifted.streamTakesInput = false
+        XCTAssertEqual(held, lifted)
     }
 
     /// A trust card is the stream view's, so the hold gives way to it.

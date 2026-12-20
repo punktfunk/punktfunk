@@ -38,10 +38,7 @@ pub fn password_read(family: Family) -> &'static str {
 
 pub fn banner(ui: &dyn Reporter) {
     ui.blank();
-    ui.line("  punktfunk guided host installer — PREVIEW");
-    ui.line(&format!(
-        "  The per-distro pages stay the documented path; this automates them. Docs: {DOCS}/install"
-    ));
+    ui.line(&format!("  {}", t::setup_title()));
     ui.line("  Re-running is safe. Ctrl-C stops between steps.");
     ui.blank();
 }

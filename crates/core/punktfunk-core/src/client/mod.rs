@@ -274,6 +274,8 @@ pub struct NativeClient {
     touch_clock_skew: AtomicU64,
     /// Touchpad contacts of controller-mouse pads, for the input task's pointer.
     pad_touch_tx: tokio::sync::mpsc::UnboundedSender<pad_touch::Contact>,
+    /// The player's input stays off the host ([`Self::set_input_masked`]).
+    input_masked: AtomicBool,
     /// Per wire pad: what of a Steam Controller 2's raw reports reaches the host.
     sc2: Mutex<[sc2::Filter; sc2::PADS]>,
     /// Bounded ([`CTRL_QUEUE`]). Full means the control task is wedged — treat as closed.
@@ -928,6 +930,7 @@ impl NativeClient {
             touch_sources: Mutex::default(),
             touch_clock_skew: AtomicU64::new(0),
             pad_touch_tx,
+            input_masked: AtomicBool::new(false),
             sc2: Mutex::default(),
             ctrl_tx,
             clip_cmd_tx,
@@ -2103,6 +2106,23 @@ impl NativeClient {
         self.last_input_ms.store(now, Ordering::Relaxed);
     }
 
+    /// Keep the player's input off the host, for a cover that hides the stream: they would act
+    /// on what they can't see. Every sender of this client except [`Self::send_vr_pose`] obeys it,
+    /// so a press a shortcut makes is held back too. Controllers stay connected and at rest,
+    /// touchpads lifted, and releases go out. A pen stroke ends with the host's own timeout.
+    ///
+    /// Set it before the player can press: a control held as the mask goes on stays held on the
+    /// host until its next event. Nothing held back is kept: a stick still held when the mask lifts
+    /// is at rest until the client sends its next value. Latest wins; a new connection starts
+    /// unmasked.
+    pub fn set_input_masked(&self, masked: bool) {
+        self.input_masked.store(masked, Ordering::Relaxed);
+    }
+
+    fn input_masked(&self) -> bool {
+        self.input_masked.load(Ordering::Relaxed)
+    }
+
     /// Queue one event. The input task drops a class the live grants refuse; the host
     /// enforces the same mask. A pad's arrival or removal restarts its SC2 filter. Player
     /// input stamps [`Self::input_idle`]'s clock. A move of a mouse's own counts
@@ -2125,7 +2145,15 @@ impl NativeClient {
                 f.reset();
             }
         }
-        self.input_tx.send(*ev).map_err(|_| PunktfunkError::Closed)
+        let ev = if self.input_masked() {
+            match ev.masked() {
+                Some(ev) => ev,
+                None => return Ok(()),
+            }
+        } else {
+            *ev
+        };
+        self.input_tx.send(ev).map_err(|_| PunktfunkError::Closed)
     }
 
     /// Tell the host who the Steam Controller on `id.pad` is, before its arrival: the host's
@@ -2379,7 +2407,7 @@ impl NativeClient {
             let n = usize::from(*len).min(data.len());
             let mut filters = self.sc2.lock().unwrap();
             if let Some(f) = filters.get_mut(usize::from(*pad)) {
-                if !f.apply(&mut data[..n]) {
+                if !f.apply(&mut data[..n], self.input_masked()) {
                     return Ok(());
                 }
             }
@@ -2393,6 +2421,12 @@ impl NativeClient {
             _ => false,
         } {
             self.stamp_input();
+        }
+        if self.input_masked() {
+            match rich.masked() {
+                Some(at_rest) => rich = at_rest,
+                None => return Ok(()),
+            }
         }
         let bit = 1u16.checked_shl(u32::from(rich.pad())).unwrap_or(0);
         let grants = self.access_grants();
@@ -2433,6 +2467,9 @@ impl NativeClient {
             ));
         }
         self.stamp_input();
+        if self.input_masked() {
+            return Ok(());
+        }
         let seq = self.pen_seq.fetch_add(1, Ordering::Relaxed);
         self.rich_input_tx
             .send(crate::quic::PenBatch::new(seq, samples).encode())
@@ -2581,9 +2618,12 @@ impl NativeClient {
         }
     }
 
-    fn queue_touchpad(&self, frame: crate::quic::TouchpadFrame) -> Result<()> {
+    fn queue_touchpad(&self, mut frame: crate::quic::TouchpadFrame) -> Result<()> {
         if frame.is_active() {
             self.stamp_input();
+            if self.input_masked() {
+                frame = frame.lifted();
+            }
         }
         self.touchpad_tx
             .send(frame)

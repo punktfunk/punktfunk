@@ -432,7 +432,8 @@ pub(crate) struct ActiveGame {
     #[serde(skip_serializing_if = "Option::is_none")]
     outcome: Option<GameOutcome>,
     /// Present and true while `running` on a host that will report `window` next. A launch hold
-    /// waits for that instead of revealing a game that is still loading.
+    /// waits for that instead of revealing a game that is still loading. On a `grace` or
+    /// `detached` row: the game was still starting when its session ended.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[schema(required = false)]
     awaiting_window: bool,

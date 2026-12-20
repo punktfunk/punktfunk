@@ -12331,7 +12331,7 @@
           },
           "awaiting_window": {
             "type": "boolean",
-            "description": "Present and true while `running` on a host that will report `window` next. A launch hold\nwaits for that instead of revealing a game that is still loading."
+            "description": "Present and true while `running` on a host that will report `window` next. A launch hold\nwaits for that instead of revealing a game that is still loading. On a `grace` or\n`detached` row: the game was still starting when its session ended."
           },
           "client": {
             "type": "string",

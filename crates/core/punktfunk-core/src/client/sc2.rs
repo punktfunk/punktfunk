@@ -162,9 +162,10 @@ pub(crate) fn holds_button(r: &[u8]) -> bool {
 }
 
 impl Filter {
-    /// Gate one report in place. False for a report that stays off the wire: the host keeps its
-    /// own connect edges, a Puck's and a 2015 dongle's alike.
-    pub(crate) fn apply(&mut self, r: &mut [u8]) -> bool {
+    /// Gate one report in place; `input_masked` shuts the gate whatever this pad's own says. False
+    /// for a report that stays off the wire: the host keeps its own connect edges, a Puck's and a
+    /// 2015 dongle's alike.
+    pub(crate) fn apply(&mut self, r: &mut [u8], input_masked: bool) -> bool {
         if matches!(
             r,
             [] | [ID_WIRELESS | ID_WIRELESS_X, ..] | [0x01, 0x00, CLASSIC_WIRELESS, ..]
@@ -172,7 +173,10 @@ impl Filter {
             return false;
         }
         if let Some(l) = Layout::of(r) {
-            let gate = self.gate;
+            let gate = Sc2Gate {
+                masked: self.gate.masked || input_masked,
+                ..self.gate
+            };
             let held = l.read(r);
             let mut b = self.ring.apply(held & l.buttons, gate, l) | (held & !l.buttons);
             if gate.masked {
@@ -308,7 +312,7 @@ mod tests {
     fn sent(f: &mut Filter, gate: Sc2Gate, buttons: u32) -> u32 {
         f.gate = gate;
         let mut r = state(5, buttons);
-        f.apply(&mut r);
+        f.apply(&mut r, false);
         u32::from_le_bytes([r[2], r[3], r[4], r[5]])
     }
 
@@ -333,34 +337,37 @@ mod tests {
         let buttons = |r: &[u8]| u32::from_le_bytes([r[8], r[9], r[10], 0]);
         let mut f = filter(OPEN);
         let mut r = classic(SELECT | LPAD_TOUCH);
-        assert!(f.apply(&mut r));
+        assert!(f.apply(&mut r, false));
         assert_eq!(buttons(&r), SELECT | LPAD_TOUCH);
         let mut r = classic(SELECT | A | LPAD_TOUCH);
-        f.apply(&mut r);
+        f.apply(&mut r, false);
         assert_eq!(buttons(&r), LPAD_TOUCH, "the chord report");
         assert_eq!((r[11], r[16]), (0x7F, 0x40), "trigger and pad untouched");
 
         f.gate.system_local = true;
         let mut r = classic(STEAM | 0x40);
-        f.apply(&mut r);
+        f.apply(&mut r, false);
         assert_eq!(buttons(&r), 0x40);
 
         f.gate.masked = true;
         let mut r = classic(A | LPAD_TOUCH);
-        assert!(f.apply(&mut r));
+        assert!(f.apply(&mut r, false));
         assert_eq!(r[..5], [0x01, 0x00, CLASSIC_STATE, 0x3C, 9]);
         assert!(r[8..].iter().all(|&b| b == 0));
         f.gate = OPEN;
         let mut r = classic(A | LPAD_TOUCH);
-        f.apply(&mut r);
+        f.apply(&mut r, false);
         assert_eq!(buttons(&r), LPAD_TOUCH, "A was held through the mask");
 
         assert!(holds_button(&classic(A)));
         assert!(!holds_button(&classic(0)));
         let mut edge = [0x01, 0x00, CLASSIC_WIRELESS, 0x01, 0x02];
-        assert!(!f.apply(&mut edge), "a dongle's connect edge stays local");
         assert!(
-            f.apply(&mut [0x01, 0x00, 0x04, 0x0B, 0, 0]),
+            !f.apply(&mut edge, false),
+            "a dongle's connect edge stays local"
+        );
+        assert!(
+            f.apply(&mut [0x01, 0x00, 0x04, 0x0B, 0, 0], false),
             "battery status"
         );
     }
@@ -459,21 +466,21 @@ mod tests {
     fn frozen_imu_is_zeroed_and_a_moving_one_passes() {
         let mut f = filter(OPEN);
         let mut r = state(100, 0);
-        assert!(f.apply(&mut r));
+        assert!(f.apply(&mut r, false));
         assert_eq!(r[36], 0, "first sample is unproven");
         let mut r = state(100, 0);
-        f.apply(&mut r);
+        f.apply(&mut r, false);
         assert_eq!(r[36], 0, "frozen timestamp");
         let mut r = state(101, 0);
-        f.apply(&mut r);
+        f.apply(&mut r, false);
         assert_eq!(r[36], 0x11, "moving timestamp");
         for _ in 0..3 {
             let mut r = state(101, 0);
-            f.apply(&mut r);
+            f.apply(&mut r, false);
             assert_eq!(r[36], 0x11, "short repeats pass");
         }
         let mut r = state(101, 0);
-        f.apply(&mut r);
+        f.apply(&mut r, false);
         assert_eq!(r[36], 0, "fourth repeat freezes");
     }
 
@@ -481,13 +488,13 @@ mod tests {
     fn reset_forgets_the_old_pad_but_keeps_the_gate() {
         let mut f = filter(OPEN);
         let mut r = state(100, 0);
-        f.apply(&mut r);
+        f.apply(&mut r, false);
         let mut r = state(101, 0);
-        f.apply(&mut r);
+        f.apply(&mut r, false);
         assert_eq!(r[36], 0x11);
         f.reset();
         let mut r = state(102, 0);
-        f.apply(&mut r);
+        f.apply(&mut r, false);
         assert_eq!(r[36], 0, "first sample of the new pad is unproven");
         assert_eq!(f.gate, OPEN);
     }
@@ -499,9 +506,24 @@ mod tests {
             ..OPEN
         });
         let mut r = state(5, 0x1);
-        assert!(f.apply(&mut r));
+        assert!(f.apply(&mut r, false));
         assert_eq!((r[0], r[1]), (ID_STATE, 7));
         assert!(r[2..].iter().all(|&b| b == 0));
+    }
+
+    /// The session's mask holds whatever the pad's own gate says.
+    #[test]
+    fn masked_input_neutralises_a_pad_with_an_open_gate() {
+        let mut f = filter(OPEN);
+        let mut put = |buttons: u32, masked: bool| {
+            let mut r = state(5, buttons);
+            f.apply(&mut r, masked);
+            u32::from_le_bytes([r[2], r[3], r[4], r[5]])
+        };
+        assert_eq!(put(BTN_STEAM | BTN_A, true), 0);
+        assert_eq!(put(BTN_A, false), 0, "still held");
+        put(0, false);
+        assert_eq!(put(BTN_A, false), BTN_A);
     }
 
     #[test]
@@ -511,7 +533,7 @@ mod tests {
             ..OPEN
         });
         let mut r = state(5, BTN_STEAM | BTN_QAM | 0x1);
-        f.apply(&mut r);
+        f.apply(&mut r, false);
         assert_eq!(u32::from_le_bytes([r[2], r[3], r[4], r[5]]), 0x1);
         assert_eq!(r[10], 0x40);
     }
@@ -519,10 +541,10 @@ mod tests {
     #[test]
     fn wireless_status_and_empty_reports_never_reach_the_host() {
         let mut f = filter(OPEN);
-        assert!(!f.apply(&mut [ID_WIRELESS, 0x01]));
-        assert!(!f.apply(&mut [ID_WIRELESS_X, 0x02]));
-        assert!(!f.apply(&mut []));
-        assert!(f.apply(&mut [0x43, 80]));
+        assert!(!f.apply(&mut [ID_WIRELESS, 0x01], false));
+        assert!(!f.apply(&mut [ID_WIRELESS_X, 0x02], false));
+        assert!(!f.apply(&mut [], false));
+        assert!(f.apply(&mut [0x43, 80], false));
     }
 
     #[test]

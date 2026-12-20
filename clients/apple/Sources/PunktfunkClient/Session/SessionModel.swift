@@ -118,6 +118,7 @@ final class SessionModel: ObservableObject {
             #if os(macOS)
             Self.liveConnections[ObjectIdentifier(self)] = connection
             #endif
+            maskInput()
         }
     }
     #if os(macOS)
@@ -141,14 +142,25 @@ final class SessionModel: ObservableObject {
     /// tap and holds the screen — through the dial, and then over the stream — until the host's
     /// `/status` says the game left `launching` (`punktfunk-host::game::gamelease`), or the
     /// player asks to see. nil for a desktop connect, a launcher tile, and once revealed.
+    /// The host gets no input while it is set.
     ///
     /// Raised at `connect`, not at first frame: the shelf is still on screen at the tap, which is
     /// the only moment the cover has somewhere to fly FROM, and holding from there means one
     /// unbroken screen from the tap to the game rather than a stream of the launcher in between.
-    private(set) var launchHold: LaunchHoldTarget? { get { ui.launchHold } set { ui.launchHold = newValue } }
+    private(set) var launchHold: LaunchHoldTarget? {
+        get { ui.launchHold }
+        set {
+            ui.launchHold = newValue
+            maskInput()
+        }
+    }
     /// The console's own launch hold is up, as the console reports it: the console stays over
     /// the stream it dialled, and the stream takes no input, until the console lets go.
-    @Published var consoleHold = false
+    @Published var consoleHold = false { didSet { maskInput() } }
+    /// A launch hold hides the stream, so core keeps every input of this session off the host.
+    private func maskInput() {
+        connection?.setInputMasked(launchHold != nil || consoleHold)
+    }
     /// The launched game is up and the host is waiting for its window.
     private(set) var launchWindowWait: Bool { get { ui.launchWindowWait } set { ui.launchWindowWait = newValue } }
     /// The launched title's files, while the host fetches them before it opens the stream.
