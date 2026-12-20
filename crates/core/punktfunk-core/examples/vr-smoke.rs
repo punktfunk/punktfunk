@@ -18,7 +18,9 @@
 //! `--dump` writes the first `--dump-n` frames (20) of each epoch to `DIR`: HEVC as it is, any
 //! other codec with a little-endian `u32` length before each unit.
 //!
-//! Times in the output are Unix seconds; an `F` line's is the frame's arrival.
+//! Times in the output are Unix seconds; an `F` line's is the frame's arrival. The `LEAD` line at
+//! the end says how far the moment SteamVR predicted a frame for lies ahead of that arrival, and
+//! ahead of the frame's stamp, set as the host took it from the driver. A minus: already past.
 
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::registry::VR_MODEL_PSVR2_SENSE;
@@ -240,6 +242,12 @@ fn main() {
             watch.skipped,
             watch.per_format()
         );
+        println!(
+            "LEAD frames={} ahead_of_arrival_ms {} ahead_of_stamp_ms {}",
+            watch.leads.len(),
+            spread_ms(watch.leads.iter().map(|l| l[0]).collect()),
+            spread_ms(watch.leads.iter().map(|l| l[1]).collect())
+        );
     }
     if !drop_only {
         client.disconnect_quit();
@@ -264,6 +272,16 @@ fn range_name(r: Option<DynamicRange>) -> &'static str {
         Some(DynamicRange::Pq) => "pq",
         None => "none",
     }
+}
+
+/// p10, p50 and p90 of nanoseconds, as milliseconds.
+fn spread_ms(mut ns: Vec<i64>) -> String {
+    ns.sort_unstable();
+    let at = |q: usize| {
+        ns.get(ns.len() * q / 100)
+            .map_or(f64::NAN, |v| *v as f64 / 1e6)
+    };
+    format!("p10={:.2} p50={:.2} p90={:.2}", at(10), at(50), at(90))
 }
 
 /// The frame before the one being read.
@@ -298,6 +316,9 @@ struct Watch {
     skipped: u64,
     /// Frames per format, in the order the formats came.
     counts: Vec<(String, u64)>,
+    /// From each frame's arrival, and from its stamp, to the moment SteamVR predicted it for, in
+    /// ns of the host's clock.
+    leads: Vec<[i64; 2]>,
 }
 
 impl Watch {
@@ -314,6 +335,7 @@ impl Watch {
             late: 0,
             skipped: 0,
             counts: Vec::new(),
+            leads: Vec::new(),
         }
     }
 
@@ -328,7 +350,14 @@ impl Watch {
 
     fn frame(&mut self, client: &NativeClient, f: &Frame) {
         let format = client.video_format();
-        let range = client.render_pose(f.frame_index).map(|t| t.range);
+        let trailer = client.render_pose(f.frame_index);
+        let range = trailer.map(|t| t.range);
+        if let Some(t) = trailer {
+            let arrived = f.received_ns as i64 + client.clock_offset_now_ns();
+            let ahead_of = |ns: i64| t.predicted_ns as i64 - ns;
+            self.leads
+                .push([ahead_of(arrived), ahead_of(f.pts_ns as i64)]);
+        }
         let name = format!(
             "{:?}/{}bit/{}",
             format.codec,
