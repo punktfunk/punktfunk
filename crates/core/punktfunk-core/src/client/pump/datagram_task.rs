@@ -27,7 +27,6 @@ pub(super) async fn run(
     // `0xD4` and `0xD5` parts become one unit. A format mark rides the next whole unit out.
     let mut access_unit = crate::audio::bitstream::AuAssembler::new();
     let mut access_unit_mark = None;
-    let mut vr_output = vr::NewestOutput::default();
     // Under audio epochs a packet passes, opens a new format, or waits out its config.
     let admit = |seq: u32, codec: u8| {
         shared
@@ -127,13 +126,7 @@ pub(super) async fn run(
             // Only a VR session takes output; any other drops it with the unknown kinds.
             Some(&vr::OUTPUT_MAGIC) if shared.vr.get().is_some() => {
                 if let Some((seq, o)) = vr::Output::decode(&d) {
-                    let changed = vr_output.take(seq, &o);
-                    for hand in [vr::Hand::Left, vr::Hand::Right] {
-                        let now = vr_output.hand(hand).filter(|_| changed[hand as usize]);
-                        if let Some(now) = now {
-                            let _ = planes.haptic.try_send((hand, now));
-                        }
-                    }
+                    planes.vr_output.take(seq, &o);
                 }
             }
             Some(&crate::quic::HIDOUT_MAGIC) => {
@@ -356,7 +349,7 @@ mod tests {
                 let five = std::time::Duration::from_secs(5);
                 let audio = rx.audio.into_inner().unwrap();
                 audio.recv_timeout(five).expect("the audio packet arrives");
-                rx.haptic.into_inner().unwrap().try_recv().ok()
+                rx.vr_output.recv_timeout(std::time::Duration::ZERO).ok()
             })
             .await
             .unwrap();

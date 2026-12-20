@@ -14,6 +14,7 @@
 //! that is not finite refuses the datagram.
 
 use super::field::*;
+use std::time::{Duration, Instant};
 
 /// Client → host [`State`], under [`DGRAM_POSE`](super::registry::DGRAM_POSE).
 pub const STATE_MAGIC: u8 = 0xD8;
@@ -615,37 +616,67 @@ impl Output {
     }
 }
 
-/// The newest output of each hand: the client's order rule. Only a datagram newer than the last
-/// one taken for a hand counts.
+/// How long a hand keeps playing with no output for it: four of the host's repeats.
+pub const OUTPUT_SILENCE: Duration = Duration::from_secs(1);
+
+/// The newest output of each hand, and whether the player's app has seen it: the client's rules.
+/// Only a datagram newer than the last one taken for a hand counts. A hand with no output for
+/// [`OUTPUT_SILENCE`] falls silent and forgets what it played, but not which datagrams it took, so
+/// the next newer one resumes a long pulse or an effect.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct NewestOutput {
-    hands: [Option<HandOutput>; 2],
-    taken: [Option<u32>; 2],
+pub struct NewestOutput([HandSlot; 2]);
+
+#[derive(Clone, Copy, Debug, Default)]
+struct HandSlot {
+    /// The newest datagram taken.
+    taken: Option<u32>,
+    /// What plays and when its datagram arrived; `None` before the first and after silence.
+    held: Option<(HandOutput, Instant)>,
+    /// The app has not seen what is held.
+    unseen: bool,
 }
 
 impl NewestOutput {
-    /// Take datagram `seq`. For each hand, whether it now has another pulse number or trigger
-    /// effect than the one held, or the first. A copy changes nothing.
-    pub fn take(&mut self, seq: u32, o: &Output) -> [bool; 2] {
-        std::array::from_fn(|i| {
-            let Some(new) = o.hands[i].filter(|_| newer(seq, self.taken[i])) else {
-                return false;
+    /// Take datagram `seq`, which arrived at `now`. A copy of a pulse or an effect renews the hand
+    /// and is no change.
+    pub fn take(&mut self, seq: u32, o: &Output, now: Instant) {
+        self.fall_silent(now);
+        for (slot, new) in self.0.iter_mut().zip(o.hands) {
+            let Some(new) = new.filter(|_| newer(seq, slot.taken)) else {
+                continue;
             };
-            self.taken[i] = Some(seq);
-            let held = self.hands[i].replace(new);
-            held.is_none_or(|h| (h.pulse, h.trigger_effect) != (new.pulse, new.trigger_effect))
-        })
+            slot.taken = Some(seq);
+            let plays = |h: &HandOutput| (h.pulse, h.trigger_effect);
+            let held = slot.held.replace((new, now));
+            slot.unseen |= held.is_none_or(|(h, _)| plays(&h) != plays(&new));
+        }
     }
 
-    /// What `hand` plays; `None` before its first output and after [`forget`](Self::forget).
-    pub fn hand(&self, hand: Hand) -> Option<HandOutput> {
-        self.hands[hand as usize]
+    /// A hand whose pulse number or trigger effect changed since the app last saw it, with all it
+    /// plays now. Silence is an output with amplitude 0 and no effect.
+    pub fn next_change(&mut self, now: Instant) -> Option<(Hand, HandOutput)> {
+        self.fall_silent(now);
+        let hand = [Hand::Left, Hand::Right]
+            .into_iter()
+            .find(|&h| self.0[h as usize].unseen)?;
+        let slot = &mut self.0[hand as usize];
+        slot.unseen = false;
+        Some((hand, slot.held.map_or(HandOutput::default(), |(h, _)| h)))
     }
 
-    /// Forget what `hand` plays, not which datagrams were taken: the next newer one is then taken
-    /// whole, and an older one still changes nothing.
-    pub fn forget(&mut self, hand: Hand) {
-        self.hands[hand as usize] = None;
+    /// When the next hand falls silent, if no output comes.
+    pub fn silent_at(&self) -> Option<Instant> {
+        let at = self.0.iter().filter_map(|s| s.held);
+        at.map(|(_, at)| at + OUTPUT_SILENCE).min()
+    }
+
+    fn fall_silent(&mut self, now: Instant) {
+        for slot in &mut self.0 {
+            if slot.held.is_some_and(|(_, at)| now >= at + OUTPUT_SILENCE) {
+                slot.held = None;
+                slot.unseen = true;
+            }
+        }
     }
 }
 
@@ -1331,7 +1362,7 @@ mod tests {
         }
     }
 
-    /// One hand's output with pulse `n` and trigger mode `mode`; both hands alike.
+    /// Both hands with pulse `n` and trigger mode `mode`.
     fn playing(n: u8, mode: u8) -> Output {
         let mut trigger_effect = [0; 11];
         trigger_effect[0] = mode;
@@ -1347,45 +1378,116 @@ mod tests {
         }
     }
 
-    /// A copy never plays twice, an older output behind a newer one changes nothing, and another
-    /// pulse number or another effect does. Each hand has its own order.
+    /// `n`'s changes at `now`: the pulse number and trigger mode of each hand that has one.
+    fn changes(n: &mut NewestOutput, now: Instant) -> Vec<(Hand, u8, u8)> {
+        std::iter::from_fn(|| n.next_change(now))
+            .map(|(hand, o)| (hand, o.pulse, o.trigger_effect[0]))
+            .collect()
+    }
+
+    fn both(n: u8, mode: u8) -> Vec<(Hand, u8, u8)> {
+        vec![(Hand::Left, n, mode), (Hand::Right, n, mode)]
+    }
+
+    /// A copy is never a change, so it plays once; an older output behind a newer one changes
+    /// nothing; another pulse number or another effect is a change. Each hand has its own order.
     #[test]
     fn the_newest_output_wins_for_each_hand() {
-        let mut n = NewestOutput::default();
-        assert_eq!(n.hand(Hand::Left), None);
-        assert_eq!(n.take(5, &playing(1, 0)), [true; 2], "the first");
+        let (mut n, t) = (NewestOutput::default(), Instant::now());
+        assert_eq!(changes(&mut n, t), []);
+        let same = |n: &mut NewestOutput, seq, o: Output| {
+            n.take(seq, &o, t);
+            changes(n, t)
+        };
+        assert_eq!(same(&mut n, 5, playing(1, 0)), both(1, 0), "the first");
+        assert_eq!(same(&mut n, 5, playing(2, 0)), [], "the datagram again");
+        assert_eq!(same(&mut n, 6, playing(1, 0)), [], "a copy of the pulse");
+        assert_eq!(same(&mut n, 4, playing(0, 0x21)), [], "an older one");
+        assert_eq!(same(&mut n, 7, playing(2, 0)), both(2, 0), "a pulse");
         assert_eq!(
-            n.take(5, &playing(2, 0)),
-            [false; 2],
-            "a copy of the datagram"
+            same(&mut n, 8, playing(2, 0x21)),
+            both(2, 0x21),
+            "an effect"
         );
-        assert_eq!(n.take(6, &playing(1, 0)), [false; 2], "a copy of the pulse");
-        assert_eq!(n.take(4, &playing(0, 0x21)), [false; 2], "an older one");
-        assert_eq!(n.hand(Hand::Right), playing(1, 0).hands[1]);
-        assert_eq!(n.take(7, &playing(2, 0)), [true; 2], "another pulse");
-        assert_eq!(n.take(8, &playing(2, 0x21)), [true; 2], "another effect");
         let left = Output {
             hands: [playing(3, 0x21).hands[0], None],
         };
-        assert_eq!(n.take(10, &left), [true, false]);
-        assert_eq!(n.hand(Hand::Right), playing(2, 0x21).hands[1]);
-        assert_eq!(
-            n.take(9, &playing(4, 0x21)),
-            [false, true],
-            "late for the left"
-        );
+        assert_eq!(same(&mut n, 10, left), [(Hand::Left, 3, 0x21)]);
+        let late = same(&mut n, 9, playing(4, 0x21));
+        assert_eq!(late, [(Hand::Right, 4, 0x21)], "late for the left");
     }
 
-    /// A hand that forgot what it played takes the next newer datagram whole, the same pulse
-    /// included, and still refuses an older one.
+    /// A 5 ms pulse whose datagram and first copy are lost still plays off the second copy, and a
+    /// lost stop and a lost release heal with the next datagram.
     #[test]
-    fn a_forgotten_output_resumes_with_the_next_newer_one() {
-        let mut n = NewestOutput::default();
-        n.take(5, &playing(1, 0x21));
-        n.forget(Hand::Left);
-        assert_eq!(n.hand(Hand::Left), None);
-        assert_eq!(n.take(5, &playing(1, 0x21)), [false; 2]);
-        assert_eq!(n.take(6, &playing(1, 0x21)), [true, false]);
+    fn a_copy_heals_a_lost_output() {
+        let (mut n, t) = (NewestOutput::default(), Instant::now());
+        n.take(0, &playing(1, 0x21), t);
+        changes(&mut n, t);
+        // Numbers 1 and 2 are lost.
+        n.take(3, &playing(2, 0x21), t + Duration::from_millis(16));
+        let (_, played) = n.next_change(t).unwrap();
+        assert_eq!((played.pulse, played.remaining_us), (2, 5_000));
+        // Numbers 4 to 6 said stop and release, and are lost; 7 repeats it.
+        let mut stop = playing(3, 5);
+        stop.hands[0].as_mut().unwrap().amplitude = 0.0;
+        n.take(7, &stop, t + Duration::from_millis(250));
+        let (hand, stopped) = n.next_change(t).unwrap();
+        assert_eq!((hand, stopped.amplitude), (Hand::Left, 0.0));
+        assert_eq!(stopped.trigger_effect[0], 5);
+    }
+
+    /// An app that reads late misses an older pulse but never the stop, and gets one output a hand,
+    /// not a queue. A change it did not see is not lost to a copy that came behind it.
+    #[test]
+    fn an_app_that_reads_late_gets_the_stop() {
+        let (mut n, t) = (NewestOutput::default(), Instant::now());
+        for (seq, pulse) in [(0, 1), (1, 2), (2, 3), (3, 3)] {
+            let mut o = playing(pulse, 0);
+            if pulse == 3 {
+                o.hands.iter_mut().flatten().for_each(|h| h.amplitude = 0.0);
+            }
+            n.take(seq, &o, t);
+        }
+        let seen: Vec<_> = std::iter::from_fn(|| n.next_change(t)).collect();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|(_, o)| (o.pulse, o.amplitude) == (3, 0.0)));
+    }
+
+    /// One second without output ends a hand's vibration and effect, once. The next newer datagram
+    /// is then taken whole, the same pulse included; an older one still changes nothing. Before the
+    /// first output silence does nothing.
+    #[test]
+    fn a_silent_host_ends_what_plays() {
+        let (mut n, t) = (NewestOutput::default(), Instant::now());
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        assert_eq!(n.silent_at(), None);
+        assert_eq!(changes(&mut n, at(5_000)), []);
+        n.take(5, &playing(1, 0x21), at(5_000));
+        assert_eq!(changes(&mut n, at(5_000)), both(1, 0x21));
+        n.take(6, &playing(1, 0x21), at(5_900));
+        assert_eq!(n.silent_at(), Some(at(6_900)), "a copy renews");
+        assert_eq!(changes(&mut n, at(6_899)), []);
+        let silent = [
+            (Hand::Left, HandOutput::default()),
+            (Hand::Right, HandOutput::default()),
+        ];
+        let seen: Vec<_> = std::iter::from_fn(|| n.next_change(at(6_900))).collect();
+        assert_eq!(seen, silent);
+        assert_eq!((n.silent_at(), n.next_change(at(9_000))), (None, None));
+        n.take(6, &playing(1, 0x21), at(9_000));
+        assert_eq!(changes(&mut n, at(9_000)), [], "a late copy");
+        n.take(7, &playing(1, 0x21), at(9_000));
+        assert_eq!(changes(&mut n, at(9_000)), both(1, 0x21), "it resumes");
+        // Nobody asked while the host was silent: the next output is still taken whole.
+        n.take(8, &playing(1, 0x21), at(11_000));
+        assert_eq!(changes(&mut n, at(11_000)), both(1, 0x21));
+        // One hand alone falls silent.
+        let left = Output {
+            hands: [playing(1, 0x21).hands[0], None],
+        };
+        n.take(9, &left, at(11_500));
+        assert_eq!(changes(&mut n, at(12_200)), [(Hand::Right, 0, 0)]);
     }
 
     /// State rides under its own kind and reaches no client; output rides with rumble. The tags of

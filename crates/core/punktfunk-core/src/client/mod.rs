@@ -2057,13 +2057,19 @@ impl NativeClient {
         })
     }
 
-    /// The next change of what one VR controller plays. `NoFrame` on timeout, and until the end
-    /// outside VR; `Closed` once the session ended.
+    /// Wait until one VR controller's pulse number or trigger effect changes, then return all that
+    /// hand plays. Core keeps the newest of each hand and no queue, so a caller that comes late can
+    /// miss an older pulse but never a stop. A host silent for
+    /// [`OUTPUT_SILENCE`](crate::quic::v2::vr::OUTPUT_SILENCE) reads as amplitude 0 and no effect.
+    /// `NoFrame` on timeout, and until the end outside VR; `Closed` once the session ended.
     pub fn next_vr_output(
         &self,
         timeout: Duration,
     ) -> Result<(crate::quic::v2::vr::Hand, crate::quic::v2::vr::HandOutput)> {
-        pull(&self.planes.haptic, timeout)
+        self.planes
+            .vr_output
+            .recv_timeout(timeout)
+            .map_err(plane_err)
     }
 
     /// RGBA cursor bitmap + hotspot, on pointer-bitmap change. Cache by `serial`;

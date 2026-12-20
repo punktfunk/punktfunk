@@ -3,10 +3,15 @@
 //! [`FEATURE_VR`](crate::quic::v2::registry::FEATURE_VR) and answered it. Every other session
 //! stays plain: no frame loses bytes, no state leaves, no output is handed out.
 
-use crate::quic::v2::vr::{split_trailer, FrameTrailer, State, VrAnswer, TRAILER_LEN};
+use crate::quic::v2::vr::{
+    split_trailer, FrameTrailer, Hand, HandOutput, NewestOutput, Output, State, VrAnswer,
+    TRAILER_LEN,
+};
 use crate::session::Frame;
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// Render poses kept for [`VrLink::render_pose`]. A pose is kept from the frame's arrival, and
 /// before a decoder takes the frame at most the preroll, the format-epoch hold and the full
@@ -83,11 +88,72 @@ impl VrLink {
     }
 }
 
+/// What each VR controller plays, between the demux and the embedder's thread: the newest of each
+/// hand, no queue. Dropping the sender closes it, as a channel's disconnect does.
+#[derive(Default)]
+struct OutputSlot {
+    /// The outputs, and whether the sender is gone: the session ended.
+    state: Mutex<(NewestOutput, bool)>,
+    changed: Condvar,
+}
+
+pub(crate) fn output_slot() -> (OutputSender, OutputReceiver) {
+    let slot = Arc::new(OutputSlot::default());
+    (OutputSender(slot.clone()), OutputReceiver(slot))
+}
+
+pub(crate) struct OutputSender(Arc<OutputSlot>);
+
+impl OutputSender {
+    /// Take the datagram numbered `seq`, which arrived now.
+    pub(crate) fn take(&self, seq: u32, output: &Output) {
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.0.take(seq, output, Instant::now());
+        drop(state);
+        self.0.changed.notify_one();
+    }
+}
+
+impl Drop for OutputSender {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+        self.0.changed.notify_all();
+    }
+}
+
+pub(crate) struct OutputReceiver(Arc<OutputSlot>);
+
+impl OutputReceiver {
+    /// The next change of one hand, waiting up to `timeout`. The wait itself ends a hand the host
+    /// fell silent about. `Disconnected` once the sender is gone and nothing is left.
+    pub(crate) fn recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> std::result::Result<(Hand, HandOutput), RecvTimeoutError> {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let now = Instant::now();
+            if let Some(change) = state.0.next_change(now) {
+                return Ok(change);
+            }
+            if state.1 {
+                return Err(RecvTimeoutError::Disconnected);
+            }
+            if now >= deadline {
+                return Err(RecvTimeoutError::Timeout);
+            }
+            let until = state.0.silent_at().map_or(deadline, |at| at.min(deadline));
+            let waited = self.0.changed.wait_timeout(state, until - now);
+            state = waited.unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::quic::v2::vr::{append_trailer, DynamicRange};
-    use std::sync::Arc;
 
     fn frame(index: u32, data: Vec<u8>) -> Frame {
         Frame {
@@ -173,6 +239,39 @@ mod tests {
             vr.split(&mut frame(i, au));
         }
         assert_eq!(vr.render_pose(0), Some(trailer(0.0)));
+    }
+
+    /// A thread that waits wakes for a change, for a host that fell silent and for the end, and a
+    /// change that came before the end is still handed out.
+    #[test]
+    fn a_waiting_app_wakes_for_every_change() {
+        let (tx, rx) = output_slot();
+        let long = Duration::from_secs(30);
+        let pulse = HandOutput {
+            pulse: 1,
+            amplitude: 0.5,
+            ..HandOutput::default()
+        };
+        let right = Output {
+            hands: [None, Some(pulse)],
+        };
+        assert_eq!(
+            rx.recv_timeout(Duration::ZERO),
+            Err(RecvTimeoutError::Timeout)
+        );
+        let app = std::thread::spawn(move || {
+            let seen = [(); 2].map(|()| rx.recv_timeout(long));
+            (seen, rx.recv_timeout(long), rx.recv_timeout(long))
+        });
+        tx.take(1, &right);
+        std::thread::sleep(crate::quic::v2::vr::OUTPUT_SILENCE + Duration::from_millis(500));
+        tx.take(2, &right);
+        drop(tx);
+        let (seen, last, end) = app.join().unwrap();
+        let silent = HandOutput::default();
+        assert_eq!(seen, [Ok((Hand::Right, pulse)), Ok((Hand::Right, silent))]);
+        assert_eq!(last, Ok((Hand::Right, pulse)));
+        assert_eq!(end, Err(RecvTimeoutError::Disconnected));
     }
 
     /// Core numbers what leaves, a complete state and one with a controller alone in one count.
