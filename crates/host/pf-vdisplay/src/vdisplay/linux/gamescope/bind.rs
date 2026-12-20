@@ -22,10 +22,25 @@ pub(super) fn write_gamescope_bin_wrapper() -> Result<std::path::PathBuf> {
 }
 
 /// The wrapper's text for the binary at `bin`, quoted: the path may hold a space.
+///
+/// A headless gamescope writes no EDID, so the file the session script names in
+/// [`PATCHED_EDID_ENV`] still describes the box's last screen. Without the variable gamescope
+/// names no file, and Proton describes the X output to a game instead. A gamescope on a real
+/// screen keeps the variable: that EDID is its own.
 fn gamescope_bin_wrapper_script(bin: &str) -> String {
     let bin = shell_word(bin);
-    format!("#!/bin/sh\nexec {bin} --nested-refresh \"${{PF_HZ:-60}}\" ${{PF_HDR_ARGS}} \"$@\"\n")
+    format!(
+        "#!/bin/sh\n\
+         case \" $* \" in *\" --backend headless \"*|*\" --backend=headless \"*)\n  \
+         unset {PATCHED_EDID_ENV} ;;\n\
+         esac\n\
+         exec {bin} --nested-refresh \"${{PF_HZ:-60}}\" ${{PF_HDR_ARGS}} \"$@\"\n"
+    )
 }
+
+/// Where the session scripts tell gamescope to keep the connected screen's EDID. Gamescope
+/// publishes the path to games whether or not its backend wrote the file.
+pub(super) const PATCHED_EDID_ENV: &str = "GAMESCOPE_PATCHED_EDID_FILE";
 
 /// Hardcoded by some session scripts instead of `GAMESCOPE_BIN`. Env, PATH shim, and
 /// `PUNKTFUNK_GAMESCOPE_BIN` all miss at once.
@@ -761,6 +776,46 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// Only a headless gamescope loses the EDID path: the file is another screen's there.
+    #[test]
+    fn the_wrapper_hides_the_edid_file_from_a_headless_gamescope_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pf-bin-wrapper-edid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("gamescope");
+        std::fs::write(
+            &fake,
+            format!("#!/bin/sh\nprintf %s \"${{{PATCHED_EDID_ENV}-unset}}\"\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let wrapper = dir.join("wrapper");
+        std::fs::write(
+            &wrapper,
+            gamescope_bin_wrapper_script(fake.to_str().unwrap()),
+        )
+        .unwrap();
+        let seen = |backend: &[&str]| {
+            let out = Command::new("sh")
+                .arg(&wrapper)
+                .args(["-W", "1920"])
+                .args(backend)
+                .args(["-H", "1200"])
+                .env(PATCHED_EDID_ENV, "/last/screen.bin")
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let two_words = seen(&["--backend", "headless"]);
+        let one_word = seen(&["--backend=headless"]);
+        let (drm, unnamed) = (seen(&["--backend", "drm"]), seen(&[]));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((two_words.as_str(), one_word.as_str()), ("unset", "unset"));
+        assert_eq!(drm, "/last/screen.bin");
+        assert_eq!(unnamed, "/last/screen.bin");
     }
 
     /// `stat` fails on a directory that is not there, which the plan leaves unbound on purpose:
