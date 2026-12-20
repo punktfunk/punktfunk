@@ -150,7 +150,7 @@ index 5ec3c1dd..52ef316d 100644
  
  	// The PipeWire buffer, or nullptr if it's been destroyed.
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index f80ae47f..051d0baf 100644
+index 80c76ae3..97996e99 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -2609,27 +2609,29 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin

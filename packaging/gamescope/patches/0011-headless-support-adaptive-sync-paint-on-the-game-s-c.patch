@@ -93,10 +93,10 @@ index 3168c88f..1de15403 100644
              return false;
          }
 diff --git a/src/backend.h b/src/backend.h
-index d55fa8fb..c2190101 100644
+index ed1e30b3..feb3757d 100644
 --- a/src/backend.h
 +++ b/src/backend.h
-@@ -187,6 +187,12 @@ namespace gamescope
+@@ -189,6 +189,12 @@ namespace gamescope
  
          virtual bool SupportsVRR() const = 0;
  
@@ -110,10 +110,10 @@ index d55fa8fb..c2190101 100644
          virtual std::span<const uint32_t> GetValidDynamicRefreshRates() const = 0;
  
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 5538393c..cfcc834f 100644
+index e2af5224..a6bbbbfe 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -7163,6 +7163,12 @@ static bool steamcompmgr_should_vblank_window( bool bShouldLimitFPS, uint64_t vb
+@@ -7792,6 +7792,12 @@ static bool steamcompmgr_should_vblank_window( bool bShouldLimitFPS, uint64_t vb
  	{
  		bool bCloseEnough = std::abs( g_nSteamCompMgrTargetFPS - nRefreshHz ) < 2;
  

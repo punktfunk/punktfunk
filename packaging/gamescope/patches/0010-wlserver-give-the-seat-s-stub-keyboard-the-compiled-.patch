@@ -29,10 +29,10 @@ Set the keymap on the stub too.
  1 file changed, 9 insertions(+)
 
 diff --git a/src/wlserver.cpp b/src/wlserver.cpp
-index dbb2c4d5..6d9f9806 100644
+index 56733c3c..ad7f1ea0 100644
 --- a/src/wlserver.cpp
 +++ b/src/wlserver.cpp
-@@ -2297,6 +2297,15 @@ static void wlserver_update_keymap()
+@@ -2450,6 +2450,15 @@ static void wlserver_update_keymap()
  		wlserver_set_keyboard_keymap( &wlserver.keyboard_group->keyboard, keymap );
  		for ( struct wlserver_keyboard *pKeyboard : s_Keyboards )
  			wlserver_set_keyboard_keymap( pKeyboard->wlr, keymap );

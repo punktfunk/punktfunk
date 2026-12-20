@@ -166,7 +166,7 @@ index 8e454006..3168c88f 100644
  
  			return nullptr;
 diff --git a/src/main.cpp b/src/main.cpp
-index f74ad71a..c977b82d 100644
+index 2913b962..a3d0803a 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -93,6 +93,7 @@ const struct option *gamescope_options = (struct option[]){
@@ -185,7 +185,7 @@ index f74ad71a..c977b82d 100644
  	"  --immediate-flips              Enable immediate flips, may result in tearing\n"
  	"\n"
  #if HAVE_OPENVR
-@@ -301,6 +303,10 @@ int g_nNestedHeight = 0;
+@@ -303,6 +305,10 @@ int g_nNestedHeight = 0;
  int g_nNestedRefresh = 0;
  int g_nNestedUnfocusedRefresh = 0;
  int g_nNestedDisplayIndex = 0;
@@ -196,7 +196,7 @@ index f74ad71a..c977b82d 100644
  
  uint32_t g_nOutputWidth = 0;
  uint32_t g_nOutputHeight = 0;
-@@ -454,6 +460,39 @@ static enum gamescope::GamescopeBackend auto_select_backend()
+@@ -456,6 +462,39 @@ static enum gamescope::GamescopeBackend auto_select_backend()
  		return gamescope::GamescopeBackend::DRM;
  }
  
@@ -236,7 +236,7 @@ index f74ad71a..c977b82d 100644
  static int parse_integer(const char *str, const char *optionName)
  {
  	auto result = gamescope::Parse<int>(str);
-@@ -821,6 +860,8 @@ int main(int argc, char **argv)
+@@ -823,6 +862,8 @@ int main(int argc, char **argv)
  					g_eGamescopeModeGeneration = parse_gamescope_mode_generation( optarg );
  				} else if (strcmp(opt_name, "force-composition-rotation") == 0) {
  					g_bForceCompositionRotation = true;

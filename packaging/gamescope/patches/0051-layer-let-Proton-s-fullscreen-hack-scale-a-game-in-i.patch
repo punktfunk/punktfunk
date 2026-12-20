@@ -25,7 +25,7 @@ the calls it got before.
  1 file changed, 215 insertions(+), 1 deletion(-)
 
 diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope_wsi.cpp
-index f85dac02..ddde2c76 100644
+index 86e092a9..3a3523d1 100644
 --- a/layer/VkLayer_FROG_gamescope_wsi.cpp
 +++ b/layer/VkLayer_FROG_gamescope_wsi.cpp
 @@ -12,6 +12,7 @@
@@ -36,7 +36,7 @@ index f85dac02..ddde2c76 100644
  #include <cerrno>
  #include <charconv>
  #include <cstdio>
-@@ -24,7 +25,10 @@
+@@ -25,7 +26,10 @@
  #include <functional>
  #include <unordered_map>
  #include <optional>
@@ -47,7 +47,7 @@ index f85dac02..ddde2c76 100644
  #include <poll.h>
  #include <sys/stat.h>
  // For limiter file.
-@@ -279,6 +283,97 @@ namespace GamescopeWSILayer {
+@@ -280,6 +284,97 @@ namespace GamescopeWSILayer {
      caps.maxImageExtent = extent;
    }
  
@@ -145,7 +145,7 @@ index f85dac02..ddde2c76 100644
    static uint32_t getMinImageCount() {
      static uint32_t s_minImageCount = []() -> uint32_t {
        if (auto minCount = parseEnv<uint32_t>("GAMESCOPE_WSI_MIN_IMAGE_COUNT")) {
-@@ -1514,6 +1609,9 @@ namespace GamescopeWSILayer {
+@@ -1546,6 +1641,9 @@ namespace GamescopeWSILayer {
              VkDevice                   device,
              VkSwapchainKHR             swapchain,
        const VkAllocationCallbacks*     pAllocator) {
@@ -155,7 +155,7 @@ index f85dac02..ddde2c76 100644
        if (auto state = gamescopeSwapchains.find(swapchain)) {
          gamescope_swapchain_destroy(state->object);
          wl_event_queue_destroy(state->eventQueue);
-@@ -1530,6 +1628,8 @@ namespace GamescopeWSILayer {
+@@ -1562,6 +1660,8 @@ namespace GamescopeWSILayer {
        const VkSwapchainCreateInfoKHR*  pCreateInfo,
        const VkAllocationCallbacks*     pAllocator,
              VkSwapchainKHR*            pSwapchain) {
@@ -164,7 +164,7 @@ index f85dac02..ddde2c76 100644
        auto gamescopeSurface = gamescopeSurfaces.find(pCreateInfo->surface);
  
        if (!gamescopeSurface) {
-@@ -1553,6 +1653,7 @@ namespace GamescopeWSILayer {
+@@ -1585,6 +1685,7 @@ namespace GamescopeWSILayer {
        const bool hdrColorspace = pCreateInfo->imageColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT ||
                                    pCreateInfo->imageColorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
        const bool canBypass = gamescopeSurface->canBypassXWayland(hdrColorspace);
@@ -172,7 +172,7 @@ index f85dac02..ddde2c76 100644
  
        VkSwapchainCreateInfoKHR swapchainInfo = *pCreateInfo;
        swapchainInfo.flags &= ~VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT;
-@@ -1625,6 +1726,24 @@ namespace GamescopeWSILayer {
+@@ -1657,6 +1758,24 @@ namespace GamescopeWSILayer {
            pDispatch.PhysicalDevice,
            swapchainInfo.surface);
  
@@ -197,7 +197,7 @@ index f85dac02..ddde2c76 100644
          bool supportedSwapchainFormat = std::ranges::any_of(
            supportedSurfaceFormats,
            std::bind_front(std::equal_to{}, swapchainInfo.imageFormat),
-@@ -1641,6 +1760,13 @@ namespace GamescopeWSILayer {
+@@ -1673,6 +1792,13 @@ namespace GamescopeWSILayer {
          }
        }
  
@@ -211,7 +211,7 @@ index f85dac02..ddde2c76 100644
        uint32_t serverId = ~0u;
        if (!gamescopeSurface->isWayland()) {
          auto oServerId = xcb::getPropertyValue<uint32_t>(gamescopeSurface->connection, "GAMESCOPE_XWAYLAND_SERVER_ID"sv);
-@@ -1722,16 +1848,104 @@ namespace GamescopeWSILayer {
+@@ -1754,16 +1880,104 @@ namespace GamescopeWSILayer {
        gamescope_swapchain_swapchain_feedback(
          gamescopeSwapchainObject,
          imageCount,

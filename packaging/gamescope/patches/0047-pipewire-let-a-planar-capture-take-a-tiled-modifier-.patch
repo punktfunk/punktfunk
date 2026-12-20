@@ -78,7 +78,7 @@ index addf9afb..49d4f0d1 100644
  		else if (ePlanarAlloc == EPlanarCaptureAlloc::Buffer)
  			screenshotImageFlags.bPlanarBuffer = true;
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index 19c15d96..73cfc95e 100644
+index fe11e773..90c82b8c 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -2302,9 +2302,25 @@ std::vector<uint64_t> vulkan_get_capture_modifiers( uint32_t drmFormat )
@@ -186,10 +186,10 @@ index 19c15d96..73cfc95e 100644
  			res = g_device.vk.CreateImageView(g_device.device(), &createInfo, nullptr, &m_srgbView);
  			if ( res != VK_SUCCESS ) {
 diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
-index c1b81ba0..1d6150c0 100644
+index 1d829806..ab25334b 100644
 --- a/src/rendervulkan.hpp
 +++ b/src/rendervulkan.hpp
-@@ -130,8 +130,9 @@ inline GamescopeAppTextureColorspace VkColorSpaceToGamescopeAppTextureColorSpace
+@@ -131,8 +131,9 @@ inline GamescopeAppTextureColorspace VkColorSpaceToGamescopeAppTextureColorSpace
  	}
  }
  

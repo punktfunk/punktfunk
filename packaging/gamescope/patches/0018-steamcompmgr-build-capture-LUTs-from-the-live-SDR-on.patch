@@ -29,10 +29,10 @@ at the 500-nit default, which put HDR reference white at 66% grey.
  1 file changed, 26 insertions(+), 4 deletions(-)
 
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index a0802f0d..4d87ac47 100644
+index 23cdc8ac..d5151c26 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -666,11 +666,31 @@ update_color_mgmt()
+@@ -675,11 +675,31 @@ update_color_mgmt()
  	g_ColorMgmt.current = g_ColorMgmt.pending;
  }
  
@@ -66,7 +66,7 @@ index a0802f0d..4d87ac47 100644
  }
  
  bool set_color_sdr_gamut_wideness( float flVal )
-@@ -3043,8 +3063,9 @@ static void paint_pipewire()
+@@ -3127,8 +3147,9 @@ static void paint_pipewire()
  	// Deliberately NOT conditional on the focused app being HDR, unlike bHDRScreenshot: the
  	// stream's colorimetry is fixed for the lifetime of the negotiation, so it must not follow
  	// what the app happens to render. g_ScreenshotColorMgmtLutsHDR is built for EVERY input EOTF
@@ -78,7 +78,7 @@ index a0802f0d..4d87ac47 100644
  	const uint32_t uStreamDrmFormat = s_pPipewireBuffer->texture->drmFormat();
  	const bool bHDRStream = uStreamDrmFormat == DRM_FORMAT_XRGB2101010 ||
  	                        uStreamDrmFormat == DRM_FORMAT_XBGR2101010 ||
-@@ -3863,6 +3884,7 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
+@@ -4005,6 +4026,7 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
  
  		if ( pScreenshotTexture )
  		{

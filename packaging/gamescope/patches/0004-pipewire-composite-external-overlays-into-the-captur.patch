@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
+Date: Sat, 8 Aug 2026 13:17:14 +0000
+Subject: [PATCH] pipewire: composite external overlays into the capture only
+ when asked
+
+Upstream paints external overlays into the capture now: mangoapp's
+performance readout and layer-shell overlays, on every stream that
+follows no single app. On the 3.17.0 base this patch added that
+painting for mangoapp, behind --pipewire-composite-external-overlay.
+
+The flag stays and gates upstream's painting. The node has never
+carried these layers, and a consumer that shows the stream to the
+person already looking at the screen would get two of them. A host
+that passes the flag gets what it got before.
+
+With the flag, every overlay commit joins the repaint test, mangoapp's
+too. Upstream leaves X11 overlays out because mangoapp commits after
+each game frame. Its numbers also change while the picture behind them
+is still, and a stream that is the viewer's only screen would show a
+frozen readout.
+---
+ src/main.cpp         |  3 +++
+ src/steamcompmgr.cpp | 26 ++++++++++++++++++++------
+ 2 files changed, 23 insertions(+), 6 deletions(-)
+
+diff --git a/src/main.cpp b/src/main.cpp
+index a3d0803a..c60c0482 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -145,6 +145,7 @@ const struct option *gamescope_options = (struct option[]){
+ 	{ "disable-color-management", no_argument, nullptr, 0 },
+ 	{ "sdr-gamut-wideness", required_argument, nullptr, 0 },
+ 	{ "pipewire-composite-cursor", no_argument, nullptr, 0 },
++	{ "pipewire-composite-external-overlay", no_argument, nullptr, 0 },
+ 	{ "hdr-enabled", no_argument, nullptr, 0 },
+ 	{ "hdr-sdr-content-nits", required_argument, nullptr, 0 },
+ 	{ "hdr-itm-enabled", no_argument, nullptr, 0 },
+@@ -212,6 +213,8 @@ const char usage[] =
+ 	"  --cursor-scale-height          if specified, sets a base output height to linearly scale the cursor against.\n"
+ 	"  --virtual-connector-strategy   Specifies how we should make virtual connectors.\n"
+ 	"  --pipewire-composite-cursor    composite the cursor into the PipeWire capture stream (off by default: the node has never carried it, and a consumer that draws its own would get two)\n"
++	"  --pipewire-composite-external-overlay\n"
++	"                                 composite the external overlay layer (mangoapp) into the PipeWire capture stream (off by default, like the cursor)\n"
+ 	"  --hdr-enabled                  enable HDR output (needs Gamescope WSI layer enabled for support from clients)\n"
+ 	"                                 If this is not set, and there is a HDR client, it will be tonemapped SDR.\n"
+ 	"  --sdr-gamut-wideness           Set the 'wideness' of the gamut for SDR comment. 0 - 1.\n"
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index 48d72912..83bf113f 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -3088,6 +3088,12 @@ gamescope::ConVar<bool> cv_pipewire_composite_cursor{ "pipewire_composite_cursor
+ 	"default: the node has never carried the pointer, and a consumer that draws its own would get "
+ 	"two." };
+ 
++gamescope::ConVar<bool> cv_pipewire_composite_external_overlay{ "pipewire_composite_external_overlay", false,
++	"Composite the external overlay layer (mangoapp — the performance overlay) into the PipeWire "
++	"capture stream (--pipewire-composite-external-overlay). Off by default, like the cursor: the "
++	"node has never carried it, and a consumer showing the stream to the same person already "
++	"looking at the screen would get two." };
++
+ static void paint_pipewire()
+ {
+ 	static struct pipewire_buffer *s_pPipewireBuffer = nullptr;
+@@ -3184,11 +3190,14 @@ static void paint_pipewire()
+ 	if ( !bAppIdMatches )
+ 		return;
+ 
+-	steamcompmgr_win_t *pExternalOverlay = ( !ulFocusAppId && pFocus->externalOverlayWindow && pFocus->externalOverlayWindow->opacity )
++	// External overlays are the session's chrome: mangoapp's performance readout and layer-shell
++	// overlays. A consumer gets them only when it asked, like the cursor.
++	const bool bExternalOverlays = cv_pipewire_composite_external_overlay && !ulFocusAppId;
++	steamcompmgr_win_t *pExternalOverlay = ( bExternalOverlays && pFocus->externalOverlayWindow && pFocus->externalOverlayWindow->opacity )
+ 		? pFocus->externalOverlayWindow : nullptr;
+ 
+ 	uint64_t ulExternalOverlayState = 0;
+-	if ( !ulFocusAppId )
++	if ( bExternalOverlays )
+ 	{
+ 		auto addVisible = [&]( steamcompmgr_win_t *w )
+ 		{
+@@ -3197,9 +3206,8 @@ static void paint_pipewire()
+ 				return;
+ 
+ 			ulExternalOverlayState = ( ulExternalOverlayState * 31 + w->seq ) * 31 + w->opacity;
+-			// X11 overlays are left out because mangoapp commits after every game frame and would flood the stream.
+-			if ( win_is_layer_overlay( w ) )
+-				ulExternalOverlayState = ulExternalOverlayState * 31 + ulCommitId;
++			// Every commit counts, mangoapp's too: its numbers change while the picture behind is still.
++			ulExternalOverlayState = ulExternalOverlayState * 31 + ulCommitId;
+ 		};
+ 		addVisible( pFocus->externalOverlayWindow );
+ 		for ( steamcompmgr_win_t *extra : pFocus->extraExternalOverlayWindows )
+@@ -3347,7 +3355,7 @@ static void paint_pipewire()
+ 	if ( pExternalOverlay )
+ 		paintExternalOverlay( pExternalOverlay );
+ 
+-	if ( !ulFocusAppId )
++	if ( bExternalOverlays )
+ 	{
+ 		const int nStillReserved = nReservedLayers - ( pExternalOverlay ? 1 : 0 );
+ 		int nVisible = 0;
+@@ -11148,6 +11156,12 @@ steamcompmgr_main(int argc, char **argv)
+ 					cv_pipewire_composite_cursor = true;
+ #else
+ 					fprintf( stderr, "gamescope: --pipewire-composite-cursor ignored (built without PipeWire)\n" );
++#endif
++				} else if (strcmp(opt_name, "pipewire-composite-external-overlay") == 0) {
++#if HAVE_PIPEWIRE
++					cv_pipewire_composite_external_overlay = true;
++#else
++					fprintf( stderr, "gamescope: --pipewire-composite-external-overlay ignored (built without PipeWire)\n" );
+ #endif
+ 				} else if (strcmp(opt_name, "hdr-enabled") == 0 || strcmp(opt_name, "hdr-enable") == 0) {
+ 					cv_hdr_enabled = true;
+-- 
+2.54.0 (Apple Git-157)
+

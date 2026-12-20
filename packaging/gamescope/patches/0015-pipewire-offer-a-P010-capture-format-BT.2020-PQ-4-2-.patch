@@ -35,10 +35,10 @@ memory. Stamp pfhdr25.
  create mode 100644 src/shaders/cs_rgb_to_p010.comp
 
 diff --git a/src/meson.build b/src/meson.build
-index a7111c7d..23fce353 100644
+index cfbc9cb9..40471b3a 100644
 --- a/src/meson.build
 +++ b/src/meson.build
-@@ -74,6 +74,7 @@ shader_src = [
+@@ -83,6 +83,7 @@ shader_src = [
    'shaders/cs_nis_hdr_linear_fp16.comp',
    'shaders/cs_rgb_to_nv12.comp',
    'shaders/cs_sgsr.comp',
@@ -179,7 +179,7 @@ index 3c727e95..0ba573ad 100644
  		}
  		if (ftruncate(fd, size) != 0) {
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index 2e8ee547..709c31b1 100644
+index 5be5058a..7a108c6e 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -52,6 +52,7 @@
@@ -259,7 +259,7 @@ index 2e8ee547..709c31b1 100644
  			createInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
  			res = g_device.vk.CreateImageView(g_device.device(), &createInfo, nullptr, &m_chromaView);
  			if ( res != VK_SUCCESS ) {
-@@ -3854,7 +3871,7 @@ void vulkan_garbage_collect( void )
+@@ -3895,7 +3912,7 @@ void vulkan_garbage_collect( void )
  	g_device.garbageCollect();
  }
  
@@ -268,7 +268,7 @@ index 2e8ee547..709c31b1 100644
  {
  	for (auto& pTexture : pool)
  	{
-@@ -3872,7 +3889,8 @@ static gamescope::Rc<CVulkanTexture> acquire_pooled_texture( auto& pool, uint32_
+@@ -3913,7 +3930,8 @@ static gamescope::Rc<CVulkanTexture> acquire_pooled_texture( auto& pool, uint32_
  			pTexture = new CVulkanTexture();
  
  			CVulkanTexture::createFlags textureFlags;
@@ -278,7 +278,7 @@ index 2e8ee547..709c31b1 100644
  			textureFlags.bTransferDst = true;
  			textureFlags.bStorage = true;
  			textureFlags.bSampled = true; // required for RGB-to-NV12 shader to sample this texture
-@@ -3901,7 +3919,7 @@ static gamescope::Rc<CVulkanTexture> acquire_pooled_texture( auto& pool, uint32_
+@@ -3942,7 +3960,7 @@ static gamescope::Rc<CVulkanTexture> acquire_pooled_texture( auto& pool, uint32_
  
  gamescope::Rc<CVulkanTexture> vulkan_acquire_screenshot_texture(uint32_t width, uint32_t height, bool exportable, uint32_t drmFormat, EStreamColorspace colorspace)
  {
@@ -287,7 +287,7 @@ index 2e8ee547..709c31b1 100644
  	if (!texture)
  		vk_log.errorf("Unable to acquire screenshot texture. Out of textures.");
  	return texture;
-@@ -3909,7 +3927,8 @@ gamescope::Rc<CVulkanTexture> vulkan_acquire_screenshot_texture(uint32_t width,
+@@ -3950,7 +3968,8 @@ gamescope::Rc<CVulkanTexture> vulkan_acquire_screenshot_texture(uint32_t width,
  
  gamescope::Rc<CVulkanTexture> vulkan_acquire_capture_texture(uint32_t width, uint32_t height, bool exportable, uint32_t drmFormat, EStreamColorspace colorspace)
  {
@@ -297,7 +297,7 @@ index 2e8ee547..709c31b1 100644
  	if (!texture)
  		vk_log.errorf("Unable to acquire capture texture. Out of textures.");
  	return texture;
-@@ -4246,7 +4265,10 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
+@@ -4287,7 +4306,10 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
  	{
  		float scale = (float)pScreenshotTexture->width() / pYUVOutTexture->width();
  
@@ -309,7 +309,7 @@ index 2e8ee547..709c31b1 100644
  		constants.halfExtent[0] = pYUVOutTexture->width() / 2.0f;
  		constants.halfExtent[1] = pYUVOutTexture->height() / 2.0f;
  		cmdBuffer->uploadConstants<CaptureConvertBlitData_t>(constants);
-@@ -4254,9 +4276,9 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
+@@ -4295,9 +4317,9 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
  		for (uint32_t i = 0; i < EOTF_Count; i++)
  			cmdBuffer->bindColorMgmtLuts(i, nullptr, nullptr);
  
@@ -321,7 +321,7 @@ index 2e8ee547..709c31b1 100644
  		cmdBuffer->setSamplerNearest(0, false);
  		cmdBuffer->setSamplerUnnormalized(0, true);
  		for (uint32_t i = 1; i < VKR_SAMPLER_SLOTS; i++)
-@@ -4678,11 +4700,12 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+@@ -4723,11 +4745,12 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
  			cmdBuffer->copyImage(compositeImage, pPipewireTexture);
  		} else {
  			const bool ycbcr = pPipewireTexture->isYcbcr();
@@ -335,7 +335,7 @@ index 2e8ee547..709c31b1 100644
  				constants.halfExtent[0] = pPipewireTexture->width() / 2.0f;
  				constants.halfExtent[1] = pPipewireTexture->height() / 2.0f;
  				cmdBuffer->uploadConstants<CaptureConvertBlitData_t>(constants);
-@@ -4696,9 +4719,9 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+@@ -4741,9 +4764,9 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
  			for (uint32_t i = 0; i < EOTF_Count; i++)
  				cmdBuffer->bindColorMgmtLuts(i, nullptr, nullptr);
  
@@ -348,10 +348,10 @@ index 2e8ee547..709c31b1 100644
  			cmdBuffer->setSamplerUnnormalized(0, true);
  			for (uint32_t i = 1; i < VKR_SAMPLER_SLOTS; i++)
 diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
-index 4ab7dcc8..d6c93921 100644
+index 5755c6dd..b8a4feb9 100644
 --- a/src/rendervulkan.hpp
 +++ b/src/rendervulkan.hpp
-@@ -203,7 +203,13 @@ public:
+@@ -204,7 +204,13 @@ public:
  
  	inline bool isYcbcr() const
  	{
@@ -366,7 +366,7 @@ index 4ab7dcc8..d6c93921 100644
  	}
  
  	int memoryFence();
-@@ -630,6 +636,7 @@ enum ShaderType {
+@@ -640,6 +646,7 @@ enum ShaderType {
  	SHADER_TYPE_NIS_HDR_LINEAR,
  	SHADER_TYPE_RGB_TO_NV12,
  	SHADER_TYPE_SGSR,
@@ -461,10 +461,10 @@ index 00000000..3e7cacf4
 +  }
 +}
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index ccd59a85..dcfdbec0 100644
+index b1496e98..c12c43e6 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -3036,9 +3036,9 @@ static void paint_pipewire()
+@@ -3120,9 +3120,9 @@ static void paint_pipewire()
  		return;
  
  	// The negotiated stream format decides the composite's colorimetry. A 10-bit target (the
@@ -477,7 +477,7 @@ index ccd59a85..dcfdbec0 100644
  	//
  	// Deliberately NOT conditional on the focused app being HDR, unlike bHDRScreenshot: the
  	// stream's colorimetry is fixed for the lifetime of the negotiation, so it must not follow
-@@ -3047,7 +3047,8 @@ static void paint_pipewire()
+@@ -3131,7 +3131,8 @@ static void paint_pipewire()
  	// --hdr-sdr-content-nits, HDR content passes through, and mixed scenes composite correctly.
  	const uint32_t uStreamDrmFormat = s_pPipewireBuffer->texture->drmFormat();
  	const bool bHDRStream = uStreamDrmFormat == DRM_FORMAT_XRGB2101010 ||

@@ -68,10 +68,10 @@ index 1466c974..26facd1e 100644
  		{
  			return std::exchange( m_bStateDirty, false );
 diff --git a/src/backend.h b/src/backend.h
-index f9c67b45..0d450875 100644
+index 8bff45dc..b442e6d0 100644
 --- a/src/backend.h
 +++ b/src/backend.h
-@@ -337,6 +337,10 @@ namespace gamescope
+@@ -339,6 +339,10 @@ namespace gamescope
          // a caller must then restart gamescope, as it always had to.
          virtual bool SetVirtualOutputMode( uint32_t uWidth, uint32_t uHeight, uint32_t uRefresh ) { return false; }
  
@@ -83,7 +83,7 @@ index f9c67b45..0d450875 100644
          template <typename T>
          std::shared_ptr<BackendBlob> CreateBackendBlob( const T& thing )
 diff --git a/src/main.cpp b/src/main.cpp
-index 9f01430b..f04fe298 100644
+index 7af73286..bef3cdf6 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -95,6 +95,7 @@ const struct option *gamescope_options = (struct option[]){
@@ -102,7 +102,7 @@ index 9f01430b..f04fe298 100644
  	"  --immediate-flips              Enable immediate flips, may result in tearing\n"
  	"\n"
  #if HAVE_OPENVR
-@@ -311,6 +313,10 @@ int g_nNestedDisplayIndex = 0;
+@@ -313,6 +315,10 @@ int g_nNestedDisplayIndex = 0;
  // derive a mode list from and so cannot answer "what else could this display run at" on its
  // own. Empty = offer only the rate the session was started at.
  std::vector<uint32_t> g_customRefreshRates;
@@ -113,7 +113,7 @@ index 9f01430b..f04fe298 100644
  
  uint32_t g_nOutputWidth = 0;
  uint32_t g_nOutputHeight = 0;
-@@ -497,6 +503,20 @@ static std::vector<uint32_t> parse_refresh_rate_list(const char *str)
+@@ -499,6 +505,20 @@ static std::vector<uint32_t> parse_refresh_rate_list(const char *str)
  	return rates;
  }
  
@@ -134,7 +134,7 @@ index 9f01430b..f04fe298 100644
  static int parse_integer(const char *str, const char *optionName)
  {
  	auto result = gamescope::Parse<int>(str);
-@@ -867,6 +887,8 @@ int main(int argc, char **argv)
+@@ -869,6 +889,8 @@ int main(int argc, char **argv)
  					g_bForceCompositionRotation = true;
  				} else if (strcmp(opt_name, "custom-refresh-rates") == 0) {
  					g_customRefreshRates = parse_refresh_rate_list( optarg );
@@ -144,10 +144,10 @@ index 9f01430b..f04fe298 100644
  					g_DesiredInternalOrientation = force_orientation( optarg );
  				} else if (strcmp(opt_name, "sharpness") == 0 ||
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 8d068e40..622d81cf 100644
+index 3d1c4d44..a9605e9d 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -7911,6 +7911,16 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+@@ -8528,6 +8528,16 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
  			hasRepaint = true;
  		}
  	}
@@ -164,7 +164,7 @@ index 8d068e40..622d81cf 100644
  	if ( ev->atom == ctx->atoms.gamescopeNewScalingFilter )
  	{
  		uint32_t uScalingFilter = get_prop( ctx, ctx->root, ctx->atoms.gamescopeNewScalingFilter, 0 );
-@@ -9838,6 +9848,7 @@ void init_xwayland_ctx(uint32_t serverId, gamescope_xwayland_server_t *xwayland_
+@@ -10478,6 +10488,7 @@ void init_xwayland_ctx(uint32_t serverId, gamescope_xwayland_server_t *xwayland_
  
  	ctx->atoms.gamescopeSetOutputMode = XInternAtom( ctx->dpy, "GAMESCOPE_SET_OUTPUT_MODE", false );
  	ctx->atoms.gamescopeOutputModeFeedback = XInternAtom( ctx->dpy, "GAMESCOPE_OUTPUT_MODE_FEEDBACK", false );
@@ -173,10 +173,10 @@ index 8d068e40..622d81cf 100644
  	ctx->atoms.gamescopeCursorVisibleFeedback = XInternAtom( ctx->dpy, "GAMESCOPE_CURSOR_VISIBLE_FEEDBACK", false );
  
 diff --git a/src/wlserver.cpp b/src/wlserver.cpp
-index 7420d3c5..41ea4dc9 100644
+index 258f3d3d..eb86c4fe 100644
 --- a/src/wlserver.cpp
 +++ b/src/wlserver.cpp
-@@ -1891,6 +1891,16 @@ void wlserver_set_output_info( const wlserver_output_info *info )
+@@ -1979,6 +1979,16 @@ void wlserver_set_output_info( const wlserver_output_info *info )
  	server->update_output_info();
  }
  
@@ -194,10 +194,10 @@ index 7420d3c5..41ea4dc9 100644
  {
  	const struct wl_interface *iface = wl_global_get_interface(global);
 diff --git a/src/wlserver.hpp b/src/wlserver.hpp
-index d969fc3c..24a3d91c 100644
+index 92f9f0ea..0b328fd2 100644
 --- a/src/wlserver.hpp
 +++ b/src/wlserver.hpp
-@@ -317,6 +317,8 @@ struct wlserver_output_info {
+@@ -342,6 +342,8 @@ struct wlserver_output_info {
  };
  
  void wlserver_set_output_info( const wlserver_output_info *info );
@@ -205,12 +205,12 @@ index d969fc3c..24a3d91c 100644
 +void wlserver_set_output_size_mm( int nWidthMM, int nHeightMM );
  
  gamescope_xwayland_server_t *wlserver_get_xwayland_server( size_t index );
- const char *wlserver_get_wl_display_name( void );
+ 
 diff --git a/src/xwayland_ctx.hpp b/src/xwayland_ctx.hpp
-index 641dd06b..deebaebf 100644
+index 002becd2..302a02a5 100644
 --- a/src/xwayland_ctx.hpp
 +++ b/src/xwayland_ctx.hpp
-@@ -200,6 +200,7 @@ struct xwayland_ctx_t final : public gamescope::IWaitable
+@@ -207,6 +207,7 @@ struct xwayland_ctx_t final : public gamescope::IWaitable
  
  		Atom gamescopeSetOutputMode;
  		Atom gamescopeOutputModeFeedback;

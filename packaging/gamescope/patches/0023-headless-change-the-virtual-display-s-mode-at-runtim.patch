@@ -95,10 +95,10 @@ index 48af2e99..1466c974 100644
  
  	/////////////////////////
 diff --git a/src/backend.h b/src/backend.h
-index c2190101..f9c67b45 100644
+index feb3757d..8bff45dc 100644
 --- a/src/backend.h
 +++ b/src/backend.h
-@@ -331,6 +331,12 @@ namespace gamescope
+@@ -333,6 +333,12 @@ namespace gamescope
          virtual void DirtyState( bool bForce = false, bool bForceModeset = false ) = 0;
          virtual bool PollState() = 0;
  
@@ -112,10 +112,10 @@ index c2190101..f9c67b45 100644
          template <typename T>
          std::shared_ptr<BackendBlob> CreateBackendBlob( const T& thing )
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index de045f6b..151281e5 100644
+index d07ea2f5..2f704e38 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -7795,6 +7795,51 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+@@ -8413,6 +8413,51 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
  		GetBackend()->DirtyState( true );
  		XDeleteProperty( ctx->dpy, ctx->root, ctx->atoms.gamescopeDisplayModeNudge );
  	}
@@ -167,7 +167,7 @@ index de045f6b..151281e5 100644
  	if ( ev->atom == ctx->atoms.gamescopeNewScalingFilter )
  	{
  		uint32_t uScalingFilter = get_prop( ctx, ctx->root, ctx->atoms.gamescopeNewScalingFilter, 0 );
-@@ -9719,6 +9764,9 @@ void init_xwayland_ctx(uint32_t serverId, gamescope_xwayland_server_t *xwayland_
+@@ -10360,6 +10405,9 @@ void init_xwayland_ctx(uint32_t serverId, gamescope_xwayland_server_t *xwayland_
  	ctx->atoms.gamescopeDisplayIsExternal = XInternAtom( ctx->dpy, "GAMESCOPE_DISPLAY_IS_EXTERNAL", false );
  	ctx->atoms.gamescopeDisplayModeListExternal = XInternAtom( ctx->dpy, "GAMESCOPE_DISPLAY_MODE_LIST_EXTERNAL", false );
  
@@ -177,7 +177,7 @@ index de045f6b..151281e5 100644
  	ctx->atoms.gamescopeCursorVisibleFeedback = XInternAtom( ctx->dpy, "GAMESCOPE_CURSOR_VISIBLE_FEEDBACK", false );
  
  	ctx->atoms.gamescopeSteamMaxHeight = XInternAtom( ctx->dpy, "GAMESCOPE_STEAM_MAX_HEIGHT", false );
-@@ -11066,6 +11114,14 @@ steamcompmgr_main(int argc, char **argv)
+@@ -11703,6 +11751,14 @@ steamcompmgr_main(int argc, char **argv)
  					XChangeProperty(server->ctx->dpy, server->ctx->root, server->ctx->atoms.gamescopeHDROutputFeedback, XA_CARDINAL, 32, PropModeReplace,
  						(unsigned char *)&hdr_value, 1 );
  
@@ -193,10 +193,10 @@ index de045f6b..151281e5 100644
  
  					if (server->ctx.get() == root_ctx)
 diff --git a/src/xwayland_ctx.hpp b/src/xwayland_ctx.hpp
-index 69c90003..641dd06b 100644
+index d5a2d22b..002becd2 100644
 --- a/src/xwayland_ctx.hpp
 +++ b/src/xwayland_ctx.hpp
-@@ -198,6 +198,9 @@ struct xwayland_ctx_t final : public gamescope::IWaitable
+@@ -205,6 +205,9 @@ struct xwayland_ctx_t final : public gamescope::IWaitable
  		Atom gamescopeDisplayIsExternal;
  		Atom gamescopeDisplayModeListExternal;
  

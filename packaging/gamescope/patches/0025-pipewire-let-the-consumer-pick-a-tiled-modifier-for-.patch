@@ -204,7 +204,7 @@ index 378b33a7..5ec3c1dd 100644
  	uint64_t seq;
  };
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index 709c31b1..f80ae47f 100644
+index 7a108c6e..80c76ae3 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -2160,6 +2160,51 @@ static VkImageViewType VulkanImageTypeToViewType(VkImageType type)
@@ -298,10 +298,10 @@ index 709c31b1..f80ae47f 100644
  		modifierListInfo = {
  			.sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
 diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
-index d6c93921..1918426f 100644
+index b8a4feb9..fb3f9050 100644
 --- a/src/rendervulkan.hpp
 +++ b/src/rendervulkan.hpp
-@@ -130,6 +130,10 @@ inline GamescopeAppTextureColorspace VkColorSpaceToGamescopeAppTextureColorSpace
+@@ -131,6 +131,10 @@ inline GamescopeAppTextureColorspace VkColorSpaceToGamescopeAppTextureColorSpace
  	}
  }
  
@@ -312,7 +312,7 @@ index d6c93921..1918426f 100644
  class CVulkanTexture : public gamescope::RcObject
  {
  public:
-@@ -161,6 +165,9 @@ public:
+@@ -162,6 +166,9 @@ public:
  		bool bOutputImage : 1;
  		bool bColorAttachment : 1;
  		VkImageType imageType;

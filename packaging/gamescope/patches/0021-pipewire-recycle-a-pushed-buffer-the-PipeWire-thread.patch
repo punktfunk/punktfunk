@@ -63,10 +63,10 @@ index d0b510ca..378b33a7 100644
 +struct pipewire_buffer *push_pipewire_buffer(struct pipewire_buffer *buffer);
  void nudge_pipewire(void);
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 4d87ac47..de045f6b 100644
+index d5151c26..d07ea2f5 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -3352,8 +3352,8 @@ static void paint_pipewire()
+@@ -3475,8 +3475,8 @@ static void paint_pipewire()
  	{
  		vulkan_wait( *oPipewireSequence, true );
  

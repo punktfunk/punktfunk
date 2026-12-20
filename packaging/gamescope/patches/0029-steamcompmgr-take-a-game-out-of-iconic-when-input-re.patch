@@ -18,10 +18,10 @@ Stamp pfhdr24.
  1 file changed, 5 insertions(+)
 
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 151281e5..a0ee8b41 100644
+index 2f704e38..c461cc34 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -5186,6 +5186,11 @@ void xwayland_ctx_t::DetermineAndApplyFocus( const std::vector< steamcompmgr_win
+@@ -5507,6 +5507,11 @@ void xwayland_ctx_t::DetermineAndApplyFocus( std::vector< steamcompmgr_win_t* >
  			// don't care if we change kb focus window due to that happening when
  			// going from override -> focus and we don't want to hide then as it's probably a dropdown.
  			ctx->cursor->hide();
@@ -29,7 +29,7 @@ index 151281e5..a0ee8b41 100644
 +			// Input back from an overlay reactivates a game that minimized itself when it lost
 +			// focus to it. Take it out of iconic, as a focus change does; never put it back.
 +			if ( inputFocus == ctx->focus.focusWindow )
-+				set_wm_state( ctx, inputFocus->xwayland().id, ICCCM_NORMAL_STATE );
++				set_wm_state( ctx, inputFocus, ICCCM_NORMAL_STATE );
  		}
  
  		ctx->focus.inputFocusWindow = inputFocus;

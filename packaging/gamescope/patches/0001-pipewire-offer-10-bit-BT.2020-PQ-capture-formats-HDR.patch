@@ -227,10 +227,10 @@ index 76b3ea8c..c84b19c2 100644
  	std::vector<const struct spa_pod *> format_params = build_format_params(&builder);
  
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index c168398b..745fe5d9 100644
+index b863d19c..a8ffb287 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -3007,9 +3007,23 @@ static void paint_pipewire()
+@@ -3099,9 +3099,23 @@ static void paint_pipewire()
  	if ( !s_pPipewireBuffer || !s_pPipewireBuffer->texture )
  		return;
  
@@ -255,7 +255,7 @@ index c168398b..745fe5d9 100644
  	frameInfo.allowVRR             = false;
  	frameInfo.bFadingOut           = false;
  
-@@ -3025,8 +3039,9 @@ static void paint_pipewire()
+@@ -3117,8 +3131,9 @@ static void paint_pipewire()
  	// Apply screenshot-style color management.
  	for ( uint32_t nInputEOTF = 0; nInputEOTF < EOTF_Count; nInputEOTF++ )
  	{

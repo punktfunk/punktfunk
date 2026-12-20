@@ -20,10 +20,10 @@ Report the window's size as min, max and current extent, as X11 does.
  1 file changed, 11 insertions(+), 2 deletions(-)
 
 diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope_wsi.cpp
-index 5c208b7b..f85dac02 100644
+index 55bac50a..86e092a9 100644
 --- a/layer/VkLayer_FROG_gamescope_wsi.cpp
 +++ b/layer/VkLayer_FROG_gamescope_wsi.cpp
-@@ -270,6 +270,15 @@ namespace GamescopeWSILayer {
+@@ -271,6 +271,15 @@ namespace GamescopeWSILayer {
      return false;
    }
  
@@ -39,7 +39,7 @@ index 5c208b7b..f85dac02 100644
    static uint32_t getMinImageCount() {
      static uint32_t s_minImageCount = []() -> uint32_t {
        if (auto minCount = parseEnv<uint32_t>("GAMESCOPE_WSI_MIN_IMAGE_COUNT")) {
-@@ -1201,7 +1210,7 @@ namespace GamescopeWSILayer {
+@@ -1222,7 +1231,7 @@ namespace GamescopeWSILayer {
          if (!rect)
            return VK_ERROR_SURFACE_LOST_KHR;
  
@@ -48,7 +48,7 @@ index 5c208b7b..f85dac02 100644
        }
        pSurfaceCapabilities->minImageCount = getMinImageCount();
  
-@@ -1244,7 +1253,7 @@ namespace GamescopeWSILayer {
+@@ -1265,7 +1274,7 @@ namespace GamescopeWSILayer {
          if (!rect)
            return VK_ERROR_SURFACE_LOST_KHR;
  
