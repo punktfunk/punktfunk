@@ -143,6 +143,17 @@ fi
   echo " untouched."
 } > "$STAGE/DEBIAN/control"
 
+# dpkg carries no file capability, so the postinst grants it, on each upgrade too. Without it
+# gamescope runs at normal GPU priority. On AMD a game that fills the GPU then slows the capture.
+cat > "$STAGE/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    setcap 'cap_sys_nice=eip' /usr/bin/punktfunk-gamescope 2>/dev/null || true
+fi
+EOF
+chmod 0755 "$STAGE/DEBIAN/postinst"
+
 mkdir -p dist
 OUT="dist/${PKG}_${VERSION}_${DEB_ARCH}.deb"
 dpkg-deb --build --root-owner-group "$STAGE" "$OUT"

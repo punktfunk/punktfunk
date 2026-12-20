@@ -70,6 +70,9 @@
   nodejs,
   makeWrapper,
   stdenvNoCC,
+  # the SteamVR driver's link for glibc 2.31 (steamvrDriver below)
+  zig,
+  cargo-zigbuild,
   coreutils,
   # bun2nix (github:nix-community/bun2nix, pinned in flake.nix): `.fetchBunDeps` turns a generated
   # `bun.nix` into bun's global install cache, and `.hook` runs an offline `bun install` off it.
@@ -160,6 +163,40 @@ let
       };
     }
   );
+
+  # The SteamVR driver folder. vrserver loads it inside Steam's runtime container, which has glibc
+  # 2.31, so it cannot be built by this nixpkgs' compiler: that binds dlopen and pthread_create at
+  # GLIBC_2.34. zig links it against 2.31 by name, as every other channel does; installCheckPhase
+  # runs the check the CI jobs run, so a build that drifts from the contract fails here.
+  steamvrDriver = craneLib.mkCargoDerivation (
+    commonArgs
+    // {
+      pname = "punktfunk-steamvr-driver";
+      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [
+        zig
+        cargo-zigbuild
+        # buildPackage adds this hook; mkCargoDerivation does not. Without it the panic paths in
+        # the library keep the whole vendor tree in the host package's closure.
+        craneLib.removeReferencesToVendoredSourcesHook
+      ];
+      doInstallCargoArtifacts = false;
+      # zig and cargo-zigbuild keep their caches under HOME.
+      buildPhaseCargoCommand = ''
+        export HOME="$TMPDIR"
+        cargo zigbuild --locked --release -p punktfunk-vr-driver --target x86_64-unknown-linux-gnu.2.31
+      '';
+      installPhaseCommand = ''
+        install -Dm0644 drivers/steamvr/driver.vrdrivermanifest "$out/driver.vrdrivermanifest"
+        install -Dm0644 target/x86_64-unknown-linux-gnu/release/libdriver_punktfunk.so \
+          "$out/bin/linux64/driver_punktfunk.so"
+      '';
+      doInstallCheck = true;
+      installCheckPhase = "sh scripts/ci/check-steamvr-driver.sh \"$out\"";
+      meta = meta // {
+        description = "punktfunk SteamVR driver (loaded by vrserver in Steam's runtime container)";
+      };
+    }
+  );
 in
 {
   inherit punktfunk-tray;
@@ -205,6 +242,13 @@ in
         install -Dm0644 scripts/punktfunk-host.service "$out/lib/systemd/user/punktfunk-host.service"
         substituteInPlace "$out/lib/systemd/user/punktfunk-host.service" \
           --replace-fail "%h/punktfunk/target/release/punktfunk-host" "$out/bin/punktfunk-host"
+
+        # The SteamVR driver folder, as a link to its own store path.
+        mkdir -p "$out/lib/punktfunk"
+        ln -s ${steamvrDriver} "$out/lib/punktfunk/steamvr"
+        for f in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt; do
+          install -Dm0644 "$f" "$out/share/licenses/punktfunk-host/$f"
+        done
 
         # udev: /dev/uinput + /dev/uhid (virtual gamepads) + the vhci sysfs perms for the virtual Deck.
         install -Dm0644 scripts/60-punktfunk.rules "$out/lib/udev/rules.d/60-punktfunk.rules"

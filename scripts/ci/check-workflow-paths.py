@@ -34,6 +34,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 LINUX_HOST_AND_CLIENT = [
     "punktfunk-host", "punktfunk-encode-worker", "punktfunk-tray",
     "punktfunk-client-linux", "punktfunk-client-session", "punktfunk-cli", "pf-update",
+    "punktfunk-vr-driver",
 ]
 LINUX_HOST_FEATURES = "punktfunk-host/nvenc,punktfunk-host/vulkan-encode"
 

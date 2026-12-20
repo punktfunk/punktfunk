@@ -336,6 +336,14 @@ jobs:
       - name: Test (unit + loopback + proptest + C ABI harness)
         run: cargo test --workspace --locked
 
+      # The packages ship the driver linked by zig for glibc 2.31 (scripts/ci/build-steamvr-driver.sh).
+      # The workspace build above links it against this image's glibc, which says nothing about
+      # whether Steam's runtime can load it.
+      - name: SteamVR driver (glibc 2.31 link and library checks)
+        run: |
+          sh scripts/ci/check-steamvr-driver.sh --self-test
+          sh scripts/ci/build-steamvr-driver.sh /tmp/steamvr-driver
+
       # The seat lifecycle tests marked #[ignore] check which programs a seat's start, stop and
       # delete run. They need root and the supervisor binary that Build leaves in target/debug,
       # so this step runs after it. This job's container can't run four of them: `chpasswd` sets

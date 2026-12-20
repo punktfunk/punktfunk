@@ -64,6 +64,7 @@ on:
       - 'crates/install/pf-update/**'
       - 'crates/install/punktfunk-tray/**'
       - 'tools/vr-fake-driver/**'
+      - 'drivers/steamvr/**'
       - 'clients/linux/**'
       - 'clients/session/**'
       - 'clients/shared/**'
@@ -81,6 +82,7 @@ on:
       - 'packaging/kde/host.env'
       - 'LICENSE-MIT'
       - 'LICENSE-APACHE'
+      - 'THIRD-PARTY-NOTICES.txt'
       - 'README.md'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -106,11 +108,15 @@ on:
       - 'scripts/alsa-ucm2/**'
       - 'scripts/ci/assert-cap-matrix.sh'
       - 'scripts/ci/assert-payload-parity.sh'
+      - 'scripts/ci/build-steamvr-driver.sh'
+      - 'scripts/ci/check-steamvr-driver.sh'
       - 'scripts/ci/gitea-release.sh'
       - 'scripts/ci/pf-version.sh'
       - 'scripts/ci/retry.sh'
       - 'ci/bun.env'
       - 'ci/install-bun.sh'
+      - 'ci/install-zig.sh'
+      - 'ci/zig.env'
       - '.gitea/workflows/arch.yml'
     # Single project version: a `vX.Y.Z` tag is THE release. main publishes to the
     # `punktfunk-canary` pacman repo as X.Y.Z-0.<run#> (sorts below the eventual X.Y.Z-1),
@@ -279,6 +285,16 @@ jobs:
             echo "::error::web/.output is not a bun bundle (wrong nitro preset)"; exit 1; }
           echo "web console present: $(du -sh web/.output | cut -f1)"
 
+      # Built here, as root like the console, from the checkout makepkg packs, so the driver and
+      # the host are one commit. A rebuild of a tag older than the script skips it.
+      - name: Build SteamVR driver
+        run: |
+          if [ -f scripts/ci/build-steamvr-driver.sh ]; then
+            sh scripts/ci/build-steamvr-driver.sh /tmp/steamvr-driver
+            # A cache server left running here writes as root, and `builder` can't read its files.
+            sccache --stop-server || true
+          fi
+
       - name: Build packages (makepkg)
         run: |
           git config --global --add safe.directory "$PWD"
@@ -295,6 +311,7 @@ jobs:
           sudo -u builder env PF_SRCDIR="$GITHUB_WORKSPACE" PF_WITH_WEB=1 PF_WITH_SCRIPTING=1 \
             PF_PKGVER="$PF_PKGVER" PF_PKGREL="$PF_PKGREL" \
             PF_COMMIT="$(case "$PF_PKGREL" in (0.*) printf %.8s "$GITHUB_SHA" ;; esac)" \
+            PF_PREBUILT_STEAMVR_DRIVER=/tmp/steamvr-driver \
             CARGO_HOME="$CARGO_HOME" PKGDEST="$GITHUB_WORKSPACE/dist" \
             RUSTC_WRAPPER="$RUSTC_WRAPPER" CARGO_INCREMENTAL="$CARGO_INCREMENTAL" \
             SCCACHE_BUCKET="$SCCACHE_BUCKET" SCCACHE_ENDPOINT="$SCCACHE_ENDPOINT" \

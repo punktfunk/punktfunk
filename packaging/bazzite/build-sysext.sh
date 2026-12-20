@@ -152,10 +152,10 @@ SYSEXT_VERSION_ID=$PF_VR
 EXTENSION_RELOAD_MANAGER=1
 EOF
 
-# CAP_SYS_NICE on the encode worker, never the host, then both halves of the matrix
+# CAP_SYS_NICE on the encode worker and gamescope, never the host, then both halves of the matrix
 # (packaging/linux/sysext-lib.sh). The spec's %caps cannot reach the image: rpm keeps capabilities
 # in its header and `rpm2cpio | cpio` carries only the payload. mksquashfs keeps security.capability
-# (only security.selinux is excluded below). A plain-user build ships the worker uncapped.
+# (only security.selinux is excluded below). A plain-user build ships both uncapped.
 pf_seal_caps "$STAGE" "rpm keeps capabilities in its own header and 'rpm2cpio | cpio' carries only the payload."
 
 # SELinux labels as pseudo-xattrs (see header). matchpathcon resolves each target path against

@@ -46,6 +46,8 @@ host usr/share/icons/hicolor/48x48/apps/punktfunk-tray-error.png
 host usr/share/icons/hicolor/48x48/apps/punktfunk-tray-stopped.png
 host usr/share/icons/hicolor/48x48/apps/punktfunk-tray-streaming.png
 host usr/share/punktfunk/install-kind
+host usr/lib/punktfunk/steamvr/driver.vrdrivermanifest
+host usr/lib/punktfunk/steamvr/bin/linux64/driver_punktfunk.so
 client usr/bin/punktfunk-client
 client usr/bin/punktfunk-session
 client usr/bin/punktfunk

@@ -184,7 +184,7 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.3.pfhdr51-1`; its build checks the complete upstream version and capability level.
+`3.17.3.pfhdr51-2`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 The stamp is in `0005` alone: edit its `version_tag` line and add the level's comment line there.
@@ -302,8 +302,9 @@ ERROR: Compiler c++ cannot compile programs.
 The cleanup trap deletes the temp checkout on failure, taking `meson-logs/meson-log.txt` with it —
 so build with `--srcdir` when diagnosing, or the evidence is gone before you can read it.
 
-`gamescope` needs `CAP_SYS_NICE` for its realtime priority; the distro packages set it on their
-own binary. Mirror it if you install ours system-wide:
+`gamescope` needs `CAP_SYS_NICE` for a high-priority GPU queue. Without it, on AMD, a game that fills
+the GPU slows the compositor and the capture with it. Every package grants it
+(`packaging/linux/capabilities.txt`). Grant it yourself if you install a build system-wide:
 
 ```sh
 setcap 'CAP_SYS_NICE=eip' /usr/bin/punktfunk-gamescope

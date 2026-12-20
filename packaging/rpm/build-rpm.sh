@@ -32,6 +32,17 @@ if [ "${PF_WITH_WEB:-0}" = "1" ] && [ -n "${PF_PREBUILT_WEB_OUTPUT:-}" ]; then
     echo "==> PF_PREBUILT_WEB_OUTPUT=$PF_PREBUILT_WEB_OUTPUT has no server/index.mjs — building the console" >&2
   fi
 fi
+# PF_PREBUILT_STEAMVR_DRIVER: the driver folder scripts/ci/build-steamvr-driver.sh made in the same
+# job. The driver is not part of the `git archive` tarball's build, so the spec takes it by absolute
+# path (the pf_prebuilt_steamvr_driver macro). Unset or incomplete ships no folder.
+PREBUILT_STEAMVR_OPT=()
+if [ -n "${PF_PREBUILT_STEAMVR_DRIVER:-}" ]; then
+  if [ -f "${PF_PREBUILT_STEAMVR_DRIVER}/bin/linux64/driver_punktfunk.so" ]; then
+    PREBUILT_STEAMVR_OPT=(--define "pf_prebuilt_steamvr_driver $(cd "$PF_PREBUILT_STEAMVR_DRIVER" && pwd)")
+  else
+    echo "==> PF_PREBUILT_STEAMVR_DRIVER=$PF_PREBUILT_STEAMVR_DRIVER has no driver library — shipping none" >&2
+  fi
+fi
 # PF_WITH_SCRIPTING=1 builds the punktfunk-scripting subpackage (the plugin/script runner). Same bun
 # requirement as web; default off so a bare `rpmbuild`/COPR still works.
 SCRIPTING_OPT=()
@@ -67,7 +78,7 @@ git archive --format=tar.gz --prefix="punktfunk-${PF_VERSION}/" \
 # rpmbuild's RPM-level check sees — skip it; a genuinely missing dep fails the compile/link.
 # --without debuginfo: the registry ships no -debuginfo packages, so none are built.
 rpmbuild -bb --nodeps --without debuginfo "${WEB_OPT[@]}" "${SCRIPTING_OPT[@]}" "${HOST_OPT[@]}" \
-  "${PREBUILT_WEB_OPT[@]}" \
+  "${PREBUILT_WEB_OPT[@]}" "${PREBUILT_STEAMVR_OPT[@]}" \
   --define "_topdir $TOP" \
   --define "pf_version ${PF_VERSION}" \
   --define "pf_release ${PF_RELEASE}" \
