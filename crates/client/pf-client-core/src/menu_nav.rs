@@ -337,7 +337,11 @@ pub fn pad_name(pref: GamepadPref) -> &'static str {
         | GamepadPref::EightBitDoPro3
         | GamepadPref::HoripadSteam
         | GamepadPref::Switch2Pro
-        | GamepadPref::Switch2GameCube => pref.brand(),
+        | GamepadPref::Switch2GameCube
+        | GamepadPref::RazerKishiV2
+        | GamepadPref::RazerKishiV3
+        | GamepadPref::RazerKishiV3Pro
+        | GamepadPref::RazerKishiUltra => pref.brand(),
     }
 }
 
@@ -368,7 +372,11 @@ fn kind_label(pref: GamepadPref) -> &'static str {
         | GamepadPref::HoripadSteam
         | GamepadPref::JoyConPair
         | GamepadPref::Switch2Pro
-        | GamepadPref::Switch2GameCube => pad_name(pref),
+        | GamepadPref::Switch2GameCube
+        | GamepadPref::RazerKishiV2
+        | GamepadPref::RazerKishiV3
+        | GamepadPref::RazerKishiV3Pro
+        | GamepadPref::RazerKishiUltra => pad_name(pref),
     }
 }
 
@@ -404,6 +412,10 @@ mod menu_nav_tests {
             (JoyConPair,           joycons,                   joycons),
             (Switch2Pro,           "Switch 2 Pro",            "Switch 2 Pro"),
             (Switch2GameCube,      "GameCube (Switch 2)",     "GameCube (Switch 2)"),
+            (RazerKishiV2,         "Razer Kishi V2",          "Razer Kishi V2"),
+            (RazerKishiV3,         "Razer Kishi V3",          "Razer Kishi V3"),
+            (RazerKishiV3Pro,      "Razer Kishi V3 Pro",      "Razer Kishi V3 Pro"),
+            (RazerKishiUltra,      "Razer Kishi Ultra",       "Razer Kishi Ultra"),
         ];
         assert_eq!(rows.map(|r| r.0), GamepadPref::ALL, "one row per kind");
         for (kind, name, label) in rows {

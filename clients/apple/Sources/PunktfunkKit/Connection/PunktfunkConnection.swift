@@ -633,6 +633,12 @@ public final class PunktfunkConnection: @unchecked Sendable {
         case joyConPair = 16
         case switch2Pro = 17
         case switch2GameCube = 18
+        // A Razer Kishi, declared by its name (`GamepadManager.padKind(name:)`). Every host builds
+        // an Xbox Elite pad for it.
+        case razerKishiV2 = 19
+        case razerKishiV3 = 20
+        case razerKishiV3Pro = 21
+        case razerKishiUltra = 22
 
         /// Loose name parsing for env/dev hooks: the host's `GamepadPref::from_name` names,
         /// trimmed and in any case.
@@ -660,6 +666,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
             case "joyconpair", "joycon-pair", "joycons": self = .joyConPair
             case "switch2pro", "switch2-pro", "procontroller2": self = .switch2Pro
             case "switch2gamecube", "switch2-gamecube", "gamecube": self = .switch2GameCube
+            case "razerkishiv2", "kishi-v2", "kishiv2": self = .razerKishiV2
+            case "razerkishiv3", "kishi-v3", "kishiv3": self = .razerKishiV3
+            case "razerkishiv3pro", "kishi-v3-pro", "kishiv3pro": self = .razerKishiV3Pro
+            case "razerkishiultra", "kishi-ultra", "kishiultra": self = .razerKishiUltra
             default: return nil
             }
         }
@@ -686,13 +696,17 @@ public final class PunktfunkConnection: @unchecked Sendable {
             case .joyConPair: return "joyconpair"
             case .switch2Pro: return "switch2pro"
             case .switch2GameCube: return "switch2gamecube"
+            case .razerKishiV2: return "razerkishiv2"
+            case .razerKishiV3: return "razerkishiv3"
+            case .razerKishiV3Pro: return "razerkishiv3pro"
+            case .razerKishiUltra: return "razerkishiultra"
             }
         }
 
         /// Whether this backend has a motion plane at all — whether a `sendMotion` sample to a
         /// host running it can reach the game, or is decoded and dropped. Mirrors the host's
-        /// `GamepadPref::has_motion`: no X-Box pad, Elite included, and not the Switch 2 GameCube
-        /// pad has a gyro in its HID contract.
+        /// `GamepadPref::has_motion`: no X-Box pad, Elite included, no Razer Kishi and not the
+        /// Switch 2 GameCube pad has a gyro in its HID contract.
         ///
         /// This answers for ONE backend. To ask it of a particular pad, go through
         /// `PunktfunkConnection.motionReaches(declared:)` — `resolvedGamepad` is not that pad's
@@ -706,7 +720,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
         public var hasMotion: Bool {
             switch self {
             case .auto: return true // unknown; assume it can, see above
-            case .xbox360, .xboxOne, .xboxElite, .switch2GameCube: return false
+            case .xbox360, .xboxOne, .xboxElite, .switch2GameCube,
+                 .razerKishiV2, .razerKishiV3, .razerKishiV3Pro, .razerKishiUltra:
+                return false
             case .dualSense, .dualShock4, .dualSenseEdge, .switchPro,
                  .steamController, .steamDeck, .steamController2, .steamController2Puck,
                  .eightBitDoUltimate2, .eightBitDoPro2, .eightBitDoPro3, .horipadSteam,
@@ -747,7 +763,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
                 return true
             case .auto, .xbox360, .dualSense, .xboxOne, .dualShock4, .steamController,
                  .dualSenseEdge, .switchPro, .xboxElite, .eightBitDoUltimate2, .eightBitDoPro2,
-                 .eightBitDoPro3, .joyConPair, .switch2Pro, .switch2GameCube:
+                 .eightBitDoPro3, .joyConPair, .switch2Pro, .switch2GameCube, .razerKishiV2,
+                 .razerKishiV3, .razerKishiV3Pro, .razerKishiUltra:
                 return false
             }
         }

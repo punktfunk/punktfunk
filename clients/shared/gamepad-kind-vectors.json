@@ -19,7 +19,11 @@
     {"value": 15, "name": "horipadsteam", "aliases": ["horipad-steam", "hori"], "has_motion": true, "quick_access": true, "brand": "HORIPAD for Steam"},
     {"value": 16, "name": "joyconpair", "aliases": ["joycon-pair", "joycons"], "has_motion": true, "quick_access": false, "brand": "Joy-Con pair"},
     {"value": 17, "name": "switch2pro", "aliases": ["switch2-pro", "procontroller2"], "has_motion": true, "quick_access": false, "brand": "Switch 2 Pro"},
-    {"value": 18, "name": "switch2gamecube", "aliases": ["switch2-gamecube", "gamecube"], "has_motion": false, "quick_access": false, "brand": "GameCube (Switch 2)"}
+    {"value": 18, "name": "switch2gamecube", "aliases": ["switch2-gamecube", "gamecube"], "has_motion": false, "quick_access": false, "brand": "GameCube (Switch 2)"},
+    {"value": 19, "name": "razerkishiv2", "aliases": ["kishi-v2", "kishiv2"], "has_motion": false, "quick_access": false, "brand": "Razer Kishi V2"},
+    {"value": 20, "name": "razerkishiv3", "aliases": ["kishi-v3", "kishiv3"], "has_motion": false, "quick_access": false, "brand": "Razer Kishi V3"},
+    {"value": 21, "name": "razerkishiv3pro", "aliases": ["kishi-v3-pro", "kishiv3pro"], "has_motion": false, "quick_access": false, "brand": "Razer Kishi V3 Pro"},
+    {"value": 22, "name": "razerkishiultra", "aliases": ["kishi-ultra", "kishiultra"], "has_motion": false, "quick_access": false, "brand": "Razer Kishi Ultra"}
   ],
   "rejected_names": ["ds5", "", "xbox 360", "elite3"],
   "motion_reaches": [
