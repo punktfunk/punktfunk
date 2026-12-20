@@ -286,6 +286,15 @@ fn settles(client: &NativeClient, n: u32) -> bool {
     seen.last().expect("a frame").1
 }
 
+/// End `client`'s session and wait until the host let go of it, so the next client is not told
+/// the host is busy.
+fn leaves(client: NativeClient) {
+    client.disconnect_quit();
+    assert!(wait_for(
+        || started_host().is_none_or(|h| h.held().is_none())
+    ));
+}
+
 /// Send one state: `head`, and both controllers when `hands`.
 fn show(client: &NativeClient, head: BodyPose, hands: bool) {
     let now = punktfunk_core::quic::wall_clock_ns() as i64;
@@ -606,7 +615,7 @@ fn a_float_game_stays_sdr_where_hdr_can_not_go() {
     for (i, change) in without.into_iter().enumerate() {
         let client = dial_hdr(19961, change);
         assert_eq!(epochs(&client, 60), [(0, false)], "client {i}");
-        client.disconnect_quit();
+        leaves(client);
     }
     host.join().unwrap().unwrap();
     assert_eq!(HDR_OPENS.load(Ordering::Relaxed), 0);
@@ -628,10 +637,7 @@ fn a_change_to_hdr_that_fails_leaves_sdr() {
     let driver = drive(opts);
     let client = dial_hdr(19962, |_| {});
     assert_eq!(epochs(&client, 120), [(0, false)], "no encoder");
-    client.disconnect_quit();
-    assert!(wait_for(
-        || started_host().is_some_and(|h| h.held().is_none())
-    ));
+    leaves(client);
     stop.store(true, Ordering::Relaxed);
     let lent = driver.join().expect("the driver").generations.len();
     assert_eq!((HDR_OPENS.load(Ordering::Relaxed), lent), (1, 3));
@@ -676,7 +682,7 @@ fn an_hdr_encoder_that_sends_nothing_leaves_sdr() {
             i + 1,
             "{fails:?}"
         );
-        client.disconnect_quit();
+        leaves(client);
     }
     host.join().unwrap().unwrap();
     let seen = driver.join().expect("the driver");
@@ -738,7 +744,7 @@ fn a_way_back_that_fails_spends_the_resets() {
             while client.next_frame(HANG).is_ok() {}
         }
         assert_eq!(opens.load(Ordering::Relaxed), 4 - i as u32);
-        client.disconnect_quit();
+        leaves(client);
     }
     let _ = host.join().unwrap();
 }
@@ -840,10 +846,7 @@ fn a_driver_lost_while_the_hdr_encoder_fails_is_replaced() {
         let stop = opts.stop.clone();
         let second = drive(opts);
         trailed(&client, |n| n > 1_000_060);
-        client.disconnect_quit();
-        assert!(wait_for(
-            || started_host().is_none_or(|h| h.held().is_none())
-        ));
+        leaves(client);
         stop.store(true, Ordering::Relaxed);
         second.join().expect("the second driver");
         assert!(wait_for(|| !driver_connected()), "the second driver left");
