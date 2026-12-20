@@ -59,7 +59,8 @@ for row in "${MATRIX[@]}"; do
 
   # `docker run` inherits nothing from this shell — every value the container needs is passed
   # explicitly, so a typo here is a hard failure rather than a silently empty variable.
-  if docker run --rm --platform linux/amd64 \
+  # SYS_NICE: docker withholds it, and the kernel refuses to start a file that carries it.
+  if docker run --rm --platform linux/amd64 --cap-add SYS_NICE \
         -e DEBIAN_FRONTEND=noninteractive \
         -e DIST="$DIST" -e PACKAGES="$PACKAGES" -e EXPECT="$EXPECT" -e REPO_URL="$REPO_URL" \
         -e MIRROR_SH="$MIRROR_SH" \
@@ -124,6 +125,7 @@ for row in "${MATRIX[@]}"; do
           fi
           if echo "$PACKAGES" | grep -q punktfunk-gamescope; then
             punktfunk-gamescope --version
+            getcap /usr/bin/punktfunk-gamescope | grep -F cap_sys_nice=eip
           fi
           # The console and the runner both exec this one private bun.
           if echo "$PACKAGES" | grep -qE "punktfunk-(web|scripting)"; then

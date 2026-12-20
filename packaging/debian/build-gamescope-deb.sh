@@ -118,7 +118,8 @@ fi
   echo "Maintainer: unom <packages@unom.io>"
   echo "Section: utils"
   echo "Priority: optional"
-  [ -n "$DEPS" ] && echo "Depends: $DEPS"
+  # libcap2-bin: the postinst's setcap. Debian 13 does not install it by default.
+  echo "Depends: libcap2-bin${DEPS:+, $DEPS}"
   # Not a hard dependency in either direction: the host works without this binary (SDR,
   # host-composited cursor), and someone may want the binary for their own capture consumer.
   echo "Recommends: punktfunk-host"
