@@ -376,7 +376,8 @@ pub trait Encoder: Send {
     /// the depth, the colour and the rate. This encoder's session closes first, so two are never
     /// open, and this encoder is then only dropped. The new one is as freshly opened: it has no
     /// crop, no chunking and no AU wake, and its first AU is a keyframe. `None` (default): the
-    /// caller opens another encoder while this one runs on.
+    /// caller opens another encoder while this one runs on, unless its session was already given
+    /// up because it would not close.
     fn hand_over(&mut self, _params: &OpenParams) -> Option<Box<dyn Encoder>> {
         None
     }
