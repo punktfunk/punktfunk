@@ -599,6 +599,8 @@ pub fn tag(canvas: &Canvas, ui: &Frame, fonts: &Fonts, t: Tag, r: Rect) {
     let side = f64::from(r.width());
     let c = (TAG_CORNER * side) as f32;
     canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(faded(t.colour, ui)));
+    #[cfg(test)]
+    crate::theme::shapes::drawn(canvas, r, c);
     number(canvas, fonts, t.number, r, ui.on(t.colour));
     if t.low {
         let (dot, at) = ((LOW_DOT * side) as f32, (r.right, r.top));

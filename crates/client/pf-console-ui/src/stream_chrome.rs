@@ -341,7 +341,7 @@ pub(crate) fn draw_resize_scrim(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::theme::{test_fonts, TEST_FALLBACK};
     use punktfunk_core::hud::{format, Extra, Hdr, StatsSnapshot, StatsVerbosity, Summary};
@@ -809,11 +809,15 @@ mod tests {
     #[test]
     #[ignore]
     fn dump_stream() {
+        scenes(&crate::dump::Dump::from_env((1280, 800)));
+    }
+
+    /// Every frame of [`dump_stream`], drawn by `d`.
+    pub(crate) fn scenes(d: &crate::dump::Dump) {
         use crate::ring::Ring;
         use pf_client_core::menu_nav::MenuEvent;
         use pf_client_core::ring::{RingFacts, RingInput};
         use pf_l10n::client as c;
-        let d = crate::dump::Dump::from_env((1280, 800));
         let fonts = test_fonts(&[TEST_FALLBACK]);
         let size = (d.w as u32, d.h as u32);
         let (w, h) = (size.0 as f32, size.1 as f32);

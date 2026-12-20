@@ -48,7 +48,7 @@ fn hosts() -> Vec<HostRow> {
 }
 
 /// What one frame of the dump needs: the size and scale it draws at, and the fonts.
-struct Rig {
+pub(super) struct Rig {
     d: Dump,
     fonts: Fonts,
     /// Frames rendered so far, for the dump's closing line.
@@ -66,9 +66,9 @@ struct Board {
 }
 
 impl Rig {
-    fn new() -> Rig {
+    pub(super) fn new(d: Dump) -> Rig {
         Rig {
-            d: Dump::from_env((1280, 800)),
+            d,
             fonts: crate::theme::build_fonts().unwrap(),
             renders: std::cell::Cell::new(0),
         }
@@ -86,7 +86,7 @@ impl Rig {
             let said = owned.or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()));
             let (w, h) = (self.d.w, self.d.h);
             let why = said.unwrap_or_else(|| "panicked".into()).replace('\n', " ");
-            println!("dump: {name} at {w}x{h}: {why}");
+            crate::dump::say(format!("dump: {name} at {w}x{h}: {why}"));
         }
     }
 
@@ -131,13 +131,15 @@ impl Rig {
         let first = pads.first();
         let (name, pref) = first.map_or((None, None), |p| (Some(p.name.as_str()), Some(p.pref)));
         self.renders.set(self.renders.get() + n);
+        // The backdrop's CPU shader is most of a frame; only the last frames show it, and none
+        // on a thread that skips it.
+        let bare = crate::textprobe::bare();
         for i in 0..n {
-            // The backdrop's CPU shader is most of a frame; only the last frames show it.
-            crate::textprobe::set_bare(i + 2 < n);
+            crate::textprobe::set_bare(bare || i + 2 < n);
             let viewport = self.d.viewport();
             s.render_in(surface.canvas(), &viewport, &self.fonts, name, pref, pads);
         }
-        crate::textprobe::set_bare(false);
+        crate::textprobe::set_bare(bare);
     }
 
     /// Frames until no transition runs, then the springs' settling frames.
@@ -342,24 +344,31 @@ fn text_of(
     crate::textprobe::end()
 }
 
+/// The dump's scenes, a group at a time, in the order it draws them.
+pub(super) const GROUPS: [fn(&Rig); 12] = [
+    neighbours,
+    board_states,
+    board_focus,
+    board_sides,
+    menus,
+    change_order,
+    add_controller,
+    help,
+    toasts,
+    host_cards,
+    who_plays,
+    ring,
+];
+
 /// Ignored eyeball dump of every controllers screen and state.
 #[test]
 #[ignore]
 fn dump_sides_board() {
     let started = std::time::Instant::now();
-    let rig = Rig::new();
-    neighbours(&rig);
-    board_states(&rig);
-    board_focus(&rig);
-    board_sides(&rig);
-    menus(&rig);
-    change_order(&rig);
-    add_controller(&rig);
-    help(&rig);
-    toasts(&rig);
-    host_cards(&rig);
-    who_plays(&rig);
-    ring(&rig);
+    let rig = Rig::new(Dump::from_env((1280, 800)));
+    for group in GROUPS {
+        group(&rig);
+    }
     let secs = started.elapsed().as_secs();
     println!("time: {} renders in {secs} s", rig.renders.get());
 }
@@ -617,11 +626,12 @@ fn board_sides(rig: &Rig) {
     });
     // The side nobody is on: no controller and not the keyboard, so its console says so.
     rig.scene("pn-sides-nobody", || {
-        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new())]);
+        let (mut s, _c, library) = rig.shell(vec![Screen::Home(HomeScreen::new())]);
         let (mut sides, ids) = split(1, &[2]);
         sides.gone(2);
         s.set_sides(&sides, ids[1], |_| None);
         rig.shot("pn-sides-nobody", &mut s, &[], 60);
+        has_titles(&library);
     });
     rig.scene("pn-sides-three", || {
         let mut b = rig.board(&pads, |s, _| {
@@ -1175,8 +1185,9 @@ fn host_cards(rig: &Rig) {
         (s, library)
     };
     rig.scene("pn-host-joins", || {
-        let (mut s, _library) = joined();
+        let (mut s, library) = joined();
         rig.shot("pn-host-joins", &mut s, &[], 60);
+        has_titles(&library);
     });
     rig.scene("pn-host-joins-focused", || {
         let (mut s, library) = joined();
@@ -1198,7 +1209,19 @@ fn host_cards(rig: &Rig) {
         answered(&mut s, &library);
         rig.settle(&mut s, &mut surface, &[]);
         rig.d.save(&mut surface, "pn-host-joins-focused");
+        has_titles(&library);
     });
+}
+
+/// Fails the scene unless its console holds the library's titles: a Hosts tab behind a side
+/// with none shows a spinner under its cards.
+fn has_titles(library: &crate::library::LibraryShared) {
+    let (phase, games) = library.shelf_for_test();
+    let ready = matches!(phase, crate::library::LibraryPhase::Ready);
+    assert!(
+        ready && !games.is_empty(),
+        "the console has its library's titles"
+    );
 }
 
 /// "Who plays": a profile in use by another side, marked.
@@ -1299,4 +1322,276 @@ fn ring(rig: &Rig) {
         frames(&mut ring, 60, &mut surface);
         rig.d.save(&mut surface, "pn-ring-split-focused");
     });
+}
+
+/// A game's title longer than any cell of the map.
+const LONG_GAME: &str = "Aurora Drift: The Long Way Home Edition";
+
+/// A size px, and its scale where it is not the one the height picks.
+type Size = ((i32, i32), Option<f64>);
+
+/// The least sizes: least-quarter, least-half and deck-quarter.
+const LEAST: [Size; 3] = [
+    ((534, 450), Some(0.9)),
+    ((534, 450), None),
+    ((640, 400), Some(0.9)),
+];
+
+/// One scene drawn at a least size: its text, the scale it drew at, the chip's left edge, and the
+/// numbers of this side's own players.
+struct Least {
+    scene: &'static str,
+    k: f64,
+    runs: Vec<crate::textprobe::Run>,
+    chip: Option<f32>,
+    own: Vec<u8>,
+}
+
+/// `s`'s frame as `scene`, from its text `runs`.
+fn least(scene: &'static str, s: &Shell, runs: Vec<crate::textprobe::Run>) -> Least {
+    let this = s.split.as_ref().map(|split| split.this);
+    let own = (s.pads.iter())
+        .filter(|p| this.is_some() && p.side == this)
+        .filter_map(|p| p.number)
+        .collect();
+    Least {
+        scene,
+        k: s.last_k,
+        runs,
+        chip: s.chip_rect.map(|r| r.left),
+        own,
+    }
+}
+
+/// The text of the scenes whose words must stand whole at the least sizes: the tab row, the
+/// hint bar and the chip over a board of four sides, its headings, a toast, and the map as a
+/// sheet with its title, sentences and hints.
+fn least_words(rig: &Rig) -> Vec<Least> {
+    use super::dump_sides_map::{self as map, Case};
+    let mut seen = Vec::new();
+    let quad = four();
+    let four_sides = |s: &mut Shell, _: &ConsoleShared| {
+        let (sides, ids) = split(4, &[2, 3, 4]);
+        s.set_sides(&sides, ids[3], |side| {
+            (side == ids[0]).then(|| plays("Battlestation", Some("Aurora Drift"), Some("Anna")))
+        });
+    };
+    let mut b = rig.board(&quad, four_sides);
+    let runs = text_of(&mut b.s, rig, &mut b.surface, &quad);
+    seen.push(least("the board of four sides", &b.s, runs));
+    rig.press(&mut b, &quad, right(), 3);
+    let runs = text_of(&mut b.s, rig, &mut b.surface, &quad);
+    seen.push(least("its last group", &b.s, runs));
+    let pads = trio();
+    let alone = [pads[0].clone()];
+    let two = [
+        pads[0].clone(),
+        PadInfo {
+            acting: true,
+            ..pads[1].clone()
+        },
+    ];
+    let mut b = rig.board(&alone, |_, _| {});
+    rig.draw(&mut b.s, &mut b.surface, &two, 40);
+    assert!(b.s.toast.is_some(), "the second controller raised a notice");
+    let runs = text_of(&mut b.s, rig, &mut b.surface, &two);
+    seen.push(least("a toast", &b.s, runs));
+    let maps = map::Rig::new(Dump::probe((rig.d.w, rig.d.h), rig.d.scale));
+    let (mut two, mut says) = (Case::new(2, 2), Case::new(4, 4));
+    let game = map::plays("Living Room", Some(LONG_GAME));
+    two.plays = vec![(two.world.ids[1], game.clone())];
+    says.plays = vec![
+        (says.world.ids[1], game),
+        (says.world.ids[2], map::plays("Living Room", None)),
+    ];
+    for (scene, case) in [("the map of four sides", says), ("of two", two)] {
+        let mut m = case.open(&maps);
+        m.draw(map::SETTLE);
+        let runs = m.words();
+        seen.push(least(scene, &m.s, runs));
+    }
+    // The question a second stream asks, as the console's screen title.
+    use pf_client_core::connect::ConnectOutcome;
+    let w = map::world(2, 4);
+    let list = [(w.ids[0], map::plays("Battlestation", Some("Aurora Drift")))];
+    let mut s = map::console();
+    s.set_sides(&w.sides, w.ids[1], |side| map::plays_in(&list, side));
+    s.session_ended(ConnectOutcome::ConnectFailed("no decoder".into()));
+    finish_motion(&mut s);
+    let mut surface = maps.d.surface();
+    map::frames(
+        &maps,
+        &mut s,
+        &mut surface,
+        (&w.pads(2), false),
+        map::SETTLE,
+    );
+    crate::textprobe::begin();
+    map::frames(&maps, &mut s, &mut surface, (&w.pads(2), false), 1);
+    seen.push(least(
+        "a second stream's question",
+        &s,
+        crate::textprobe::end(),
+    ));
+    seen
+}
+
+/// A heading's note cut to `room` px: the rule lets it stand while half of it, its profile's
+/// dot included, fits.
+fn half_a_note(fonts: &Fonts, note: &str, room: f32, k: f64) -> bool {
+    use crate::widgets::heading::{width, Kind};
+    let (full, text) = (
+        width(fonts, Kind::Group, true, note, k),
+        width(fonts, Kind::Group, false, note, k),
+    );
+    f64::from(room) + (full - text) >= full / 2.0 - 1.0
+}
+
+/// What `check` finds wrong in each scene at each least size, in every language.
+fn at_least_sizes(sizes: &[Size], check: fn(&Rig, &str, &Least) -> String) -> String {
+    crate::textprobe::set_bare(true);
+    let mut report = String::new();
+    for lang in ["en", "de", "es", "fr", "it", "pt-BR"] {
+        pf_l10n::with_language(lang, || {
+            for &(size, scale) in sizes {
+                let rig = Rig::new(Dump::probe(size, scale));
+                for l in least_words(&rig) {
+                    let ((w, h), k) = (size, l.k);
+                    let wrong = check(&rig, lang, &l);
+                    for line in wrong.lines() {
+                        report += &format!("{lang} {w}x{h} k {k}, {}: {line}\n", l.scene);
+                    }
+                }
+            }
+        });
+    }
+    crate::textprobe::set_bare(false);
+    report
+}
+
+/// A tab's title.
+fn tab(text: &str) -> bool {
+    crate::shell::TABS.iter().any(|t| t.name() == text)
+}
+
+/// Text other than the tabs cut or overlaid. Two cuts follow a rule: a heading's note while half
+/// of it shows, and a game's title in a cell of the map, which is data of any length.
+fn words(rig: &Rig, _lang: &str, l: &Least) -> String {
+    let note = pf_l10n::console::console_board_plays_as("Anna", "Battlestation");
+    let w = rig.d.w as f32;
+    let shown = |r: &&crate::textprobe::Run| r.x1 > 0.0 && r.x0 < w && !tab(&r.text);
+    let shown: Vec<_> = l.runs.iter().filter(shown).collect();
+    let mut wrong = String::new();
+    for (i, what) in super::pseudo::problems(&shown) {
+        wrong += &format!("{:?} {what}\n", shown[i].text);
+    }
+    for r in shown.iter().filter(|r| r.cut) {
+        let head = r.text.trim_end_matches('…');
+        let room = r.box_w.unwrap_or(r.x1 - r.x0);
+        let rule = (note.starts_with(head) && half_a_note(&rig.fonts, &note, room, l.k))
+            || LONG_GAME.starts_with(head);
+        if !rule {
+            wrong += &format!("{:?}\n", r.text);
+        }
+    }
+    wrong
+}
+
+/// The tab row: each tab stands whole or is left out whole, and in English at these widths
+/// (475 dp and more) all four stand. Before a tab is left out the chip gives way to its least:
+/// no name, no mark and one tag, this side's own. A pushed screen draws no tab row.
+fn tab_row(_rig: &Rig, lang: &str, l: &Least) -> String {
+    let line = |r: &&crate::textprobe::Run| r.y1 < (70.0 * l.k) as f32;
+    let tabs: Vec<_> = l
+        .runs
+        .iter()
+        .filter(line)
+        .filter(|r| tab(&r.text))
+        .collect();
+    if tabs.is_empty() {
+        return String::new();
+    }
+    let chip = l.chip.unwrap_or(f32::INFINITY);
+    let mut wrong = String::new();
+    let mut whole = 0;
+    for r in tabs {
+        // A clip's bounds stand a pixel out for antialiasing.
+        let (left, right) = (r.clip).map_or((0.0, chip), |c| (c.left + 1.0, c.right - 1.0));
+        let shown = r.x0 >= left.max(0.0) && r.x1 <= right.min(chip);
+        let hidden = r.x0 >= right - 1.0 || r.x1 <= left + 1.0;
+        if !(shown || hidden) {
+            wrong += &format!("{:?} is cut: {:.0}..{:.0}\n", r.text, r.x0, r.x1);
+        }
+        whole += usize::from(shown);
+    }
+    if lang == "en" && whole != crate::shell::TABS.len() {
+        wrong += &format!("{whole} tabs stand whole\n");
+    }
+    let on_chip: Vec<_> = l
+        .runs
+        .iter()
+        .filter(line)
+        .filter(|r| r.x0 >= chip)
+        .collect();
+    let tags: Vec<u8> = on_chip.iter().filter_map(|r| r.text.parse().ok()).collect();
+    let named = on_chip.iter().any(|r| r.text.parse::<u8>().is_err());
+    let least =
+        !named && tags.len() <= 1 && tags.iter().all(|t| l.own.is_empty() || l.own.contains(t));
+    if whole < crate::shell::TABS.len() && !least {
+        wrong += &format!("a tab is left out while the chip shows {on_chip:?}\n");
+    }
+    wrong
+}
+
+/// At the least sizes, in every language: the hint bar, the chip, the board's headings, a
+/// toast, the map's sentences and hints and a screen's title stand whole and clear of each other.
+#[test]
+fn words_stand_whole_at_the_least_sizes() {
+    let report = at_least_sizes(&LEAST, words);
+    assert!(report.is_empty(), "\n{report}");
+}
+
+/// The tab row in the languages and scenes `short_sides` leaves open: the board of four sides,
+/// the map over the console, a toast, at every least size and in a side 475 dp wide.
+#[test]
+fn the_tab_row_stands_whole_at_the_least_sizes() {
+    let narrowest = ((534, 900), None);
+    let report = at_least_sizes(&[LEAST[0], LEAST[1], LEAST[2], narrowest], tab_row);
+    assert!(report.is_empty(), "\n{report}");
+}
+
+/// Where each controller's name stands on the board, px from the left.
+fn names_at(runs: &[crate::textprobe::Run], pads: &[PadInfo]) -> Vec<(String, i32)> {
+    let named = |r: &&crate::textprobe::Run| pads.iter().any(|p| p.name == r.text);
+    (runs.iter().filter(named))
+        .map(|r| (r.text.clone(), r.x0.round() as i32))
+        .collect()
+}
+
+/// A side's group of three cards stands whole at 1080p while the row runs past the side: the
+/// focus moves through the group and no frame moves the board sideways.
+#[test]
+fn the_board_holds_still_while_its_group_stands_whole() {
+    crate::textprobe::set_bare(true);
+    let rig = Rig::new(Dump::probe((1920, 1080), None));
+    let pads = four();
+    let two_sides = |s: &mut Shell, _: &ConsoleShared| {
+        let (sides, ids) = split(4, &[2]);
+        s.set_sides(&sides, ids[1], |_| None);
+    };
+    let mut b = rig.board(&pads, two_sides);
+    rig.press(&mut b, &pads, right(), 1);
+    let runs = text_of(&mut b.s, &rig, &mut b.surface, &pads);
+    let past = runs.iter().any(|r| r.x1 > 1920.0);
+    assert!(past, "the row runs past the side's right edge");
+    let still = names_at(&runs, &pads);
+    assert_eq!(still.len(), 4, "every card shows: {still:?}");
+    for step in 1..=2 {
+        b.s.handle_menu(right());
+        for frame in 0..30 {
+            let now = names_at(&text_of(&mut b.s, &rig, &mut b.surface, &pads), &pads);
+            assert_eq!(now, still, "step {step}, frame {frame}: the board moved");
+        }
+    }
+    crate::textprobe::set_bare(false);
 }

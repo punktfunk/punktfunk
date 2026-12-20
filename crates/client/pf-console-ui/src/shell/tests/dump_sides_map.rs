@@ -38,9 +38,9 @@ pub(super) struct Rig {
 }
 
 impl Rig {
-    pub(super) fn new(size: (i32, i32)) -> Rig {
+    pub(super) fn new(d: Dump) -> Rig {
         Rig {
-            d: Dump::from_env(size),
+            d,
             fonts: crate::theme::build_fonts().unwrap(),
         }
     }
@@ -59,7 +59,7 @@ impl Rig {
             .or_else(|| why.downcast_ref::<&str>().map(|s| (*s).to_owned()))
             .unwrap_or_default();
         let why: String = why.replace('\n', " ").chars().take(240).collect();
-        println!("dump: {name} at {}x{}: {why}", self.d.w, self.d.h);
+        crate::dump::say(format!("dump: {name} at {}x{}: {why}", self.d.w, self.d.h));
     }
 }
 
@@ -910,9 +910,134 @@ pub(super) fn ring_open(
 #[test]
 #[ignore]
 fn dump_sides_map() {
-    let rig = Rig::new((1280, 800));
-    maps(&rig);
-    motion(&rig);
-    compacts(&rig);
-    streams(&rig);
+    let rig = Rig::new(Dump::from_env((1280, 800)));
+    for group in GROUPS {
+        group(&rig);
+    }
+}
+
+/// The dump's scenes, a group at a time, in the order it draws them.
+pub(super) const GROUPS: [fn(&Rig); 4] = [maps, motion, compacts, streams];
+
+/// The surface's pixels.
+fn pixels(rig: &Rig, surface: &mut Surface) -> Vec<u8> {
+    let (w, h) = (rig.d.w, rig.d.h);
+    let info = skia_safe::ImageInfo::new_n32_premul((w, h), None);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    assert!(surface.read_pixels(&info, &mut px, (w * 4) as usize, (0, 0)));
+    px
+}
+
+/// Under Reduce Motion the map, a sheet that opens modal, draws in its first frame what it
+/// draws settled.
+#[test]
+fn under_reduce_motion_the_map_opens_settled() {
+    crate::textprobe::set_bare(true);
+    for (size, scale) in [((1280, 800), None), ((640, 400), Some(0.9))] {
+        let rig = Rig::new(Dump::probe(size, scale));
+        let mut m = Case {
+            reduce: true,
+            ..Case::new(2, 2)
+        }
+        .open(&rig);
+        // Without the backdrop nothing paints the ground: clear it, or the scrim stacks up.
+        // The sheet's card is the largest rounded shape of the frame.
+        let frame = |m: &mut Open, n: usize| {
+            m.draw(n - 1);
+            m.surface.canvas().clear(skia_safe::Color::TRANSPARENT);
+            crate::theme::shapes::begin();
+            m.draw(1);
+            let area = |s: &crate::theme::shapes::Shape| s.rect.width() * s.rect.height();
+            let card = (crate::theme::shapes::end().into_iter())
+                .max_by(|a, b| area(a).total_cmp(&area(b)))
+                .expect("the map draws its card");
+            // A px in from the edge, which blends with what lies under it.
+            let (rect, corner) = (card.rect.with_inset((1.0, 1.0)), card.corner - 1.0);
+            let card = skia_safe::RRect::new_rect_xy(rect, corner, corner);
+            (pixels(&rig, &mut m.surface), card)
+        };
+        let (first, card) = frame(&mut m, 1);
+        let (settled, _) = frame(&mut m, SETTLE);
+        let w = size.0 as usize;
+        let inside =
+            |i: &usize| card.contains(Rect::from_xywh((i % w) as f32, (i / w) as f32, 1.0, 1.0));
+        let moved = (first.chunks(4).zip(settled.chunks(4)).enumerate())
+            .filter(|(i, (a, b))| a != b && inside(i))
+            .count();
+        assert_eq!(
+            moved, 0,
+            "{size:?}: px of the card that the first frame draws otherwise"
+        );
+    }
+    crate::textprobe::set_bare(false);
+}
+
+/// The compact map's rise, each word's top per frame from the frame it is asked for.
+fn rise(rig: &Rig, reduce: bool) -> Vec<Vec<(String, i32)>> {
+    let w = world(2, 4);
+    let mut pads = w.pads(2);
+    pads.push(PadInfo {
+        id: "9".into(),
+        number: Some(3),
+        side: None,
+        ..w.pad(3)
+    });
+    let list = [(w.ids[0], plays("Battlestation", Some("Aurora Drift")))];
+    let mut s = console();
+    s.settings.reduce_motion = reduce;
+    s.set_sides(&w.sides, w.ids[0], |side| plays_in(&list, side));
+    let mut map = crate::Map::compact(&w.sides, 9, |side| plays_in(&list, side));
+    let (width, height) = (rig.d.w as u32, rig.d.h as u32);
+    let mut surface = rig.d.surface();
+    frames(rig, &mut s, &mut surface, (&pads, false), CONSOLE_SETTLE);
+    let mut tops = Vec::new();
+    for _ in 0..SETTLE {
+        frames(rig, &mut s, &mut surface, (&pads, false), 1);
+        crate::textprobe::begin();
+        s.draw_map(
+            surface.canvas(),
+            &mut map,
+            width,
+            height,
+            &rig.fonts,
+            &pads,
+            STEP,
+        );
+        let runs = crate::textprobe::end();
+        tops.push(
+            runs.into_iter()
+                .map(|r| (r.text, r.y0.round() as i32))
+                .collect(),
+        );
+    }
+    tops
+}
+
+/// The compact map rises into place without a frame that steps back, and under Reduce Motion
+/// stands in place from its first frame.
+#[test]
+fn the_compact_map_rises_one_way() {
+    crate::textprobe::set_bare(true);
+    let rig = Rig::new(Dump::probe((1280, 800), None));
+    let tops = rise(&rig, false);
+    let last = tops.last().expect("frames");
+    assert!(!last.is_empty(), "the compact map draws words");
+    assert_ne!(tops[0], *last, "the map rises");
+    for (i, pair) in tops.windows(2).enumerate() {
+        assert_eq!(pair[1].len(), last.len(), "frame {}: the same words", i + 1);
+        for (((text, a), (_, b)), (_, end)) in pair[0].iter().zip(&pair[1]).zip(last) {
+            let step = b - a;
+            let toward = step == 0 || (end - a).signum() == step.signum();
+            assert!(
+                toward,
+                "frame {i}: {text:?} from {a} to {b}, away from {end}"
+            );
+        }
+    }
+    let reduced = rise(&rig, true);
+    assert!(
+        reduced.iter().all(|f| f == &reduced[0]),
+        "under Reduce Motion it stands still"
+    );
+    crate::textprobe::set_bare(false);
 }

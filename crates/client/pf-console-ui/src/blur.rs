@@ -174,6 +174,10 @@ pub fn backdrop(canvas: &Canvas, ui: &crate::theme::Frame, rect: Rect, band: Ban
     if ui.in_layer.get() {
         return;
     }
+    #[cfg(test)]
+    if crate::textprobe::bare() {
+        return;
+    }
     match style() {
         Style::Off => {}
         Style::Blur => blur(canvas, ui.part, rect, band),

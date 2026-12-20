@@ -677,6 +677,8 @@ impl Fonts {
             }
         }
         let fitted = format!("{}{ell}", &text[..end]);
+        #[cfg(test)]
+        crate::textprobe::cut_next();
         self.put(canvas, &fitted, x, baseline, w, size, color, Some(max_w));
     }
 }

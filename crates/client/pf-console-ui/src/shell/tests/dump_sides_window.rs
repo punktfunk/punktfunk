@@ -250,12 +250,16 @@ fn chrome(
 #[test]
 #[ignore]
 fn dump_sides_window() {
-    let rig = Rig::new((1280, 800));
+    scenes(&Rig::new(crate::dump::Dump::from_env((1280, 800))));
+}
+
+/// Every scene of the window's dump.
+pub(super) fn scenes(rig: &Rig) {
     let tabs = [Tab::Hosts, Tab::Players, Tab::Settings, Tab::Hosts];
     let consoles = |n: usize| (0..n).map(|i| Show::Console(tabs[i])).collect::<Vec<_>>();
     let scene = |name: &str, n: usize, stacked: bool, show: Vec<Show>, then: &dyn Fn(&mut Win)| {
         rig.scene(name, || {
-            let mut w = Win::new(&rig, n, stacked, show);
+            let mut w = Win::new(rig, n, stacked, show);
             then(&mut w);
             w.shoot(name);
         });
@@ -340,4 +344,102 @@ fn dump_sides_window() {
     };
     let lost = vec![Show::Stream(gone), Show::tagged(&[2])];
     scene("win-lost", 2, false, lost, &none);
+}
+
+impl Win<'_> {
+    /// One window frame with side `at` alone on a ground of magenta, a colour a console never
+    /// paints: the other sides are not drawn.
+    fn alone(&mut self, at: usize) {
+        let (w, h) = (self.rig.d.w as u32, self.rig.d.h as u32);
+        let id = self.world.ids[at];
+        let part = (self.world.sides.rects(w, h)).find(|(side, _)| *side == id);
+        let canvas = self.surface.canvas();
+        canvas.clear(Color::MAGENTA);
+        self.rig.fonts.begin_frame();
+        let first = self.pads.first();
+        let (name, pref) = (first.map(|p| p.name.as_str()), first.map(|p| p.pref));
+        let part = part.expect("the side has a part").1;
+        self.shells[at].render_part(canvas, part, &self.rig.fonts, name, pref, &self.pads);
+    }
+
+    /// The pixels outside side `at`'s part that are not the ground, and the first of them.
+    fn spilled(&mut self, at: usize) -> (usize, Option<(i32, i32)>) {
+        let (w, h) = (self.rig.d.w, self.rig.d.h);
+        let id = self.world.ids[at];
+        let part = (self.world.sides.rects(w as u32, h as u32)).find(|(side, _)| *side == id);
+        let part = part.expect("the side has a part").1;
+        let info = skia_safe::ImageInfo::new_n32_premul((w, h), None);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        assert!(self
+            .surface
+            .read_pixels(&info, &mut px, (w * 4) as usize, (0, 0)));
+        let ground = Color::MAGENTA;
+        let ground = [ground.b(), ground.g(), ground.r(), ground.a()];
+        let (mut n, mut first) = (0, None);
+        for (i, p) in px.chunks_exact(4).enumerate() {
+            let (x, y) = ((i as i32) % w, (i as i32) / w);
+            let inside = x >= part.x as i32
+                && x < (part.x + part.w) as i32
+                && y >= part.y as i32
+                && y < (part.y + part.h) as i32;
+            if !inside && p != ground {
+                n += 1;
+                first.get_or_insert((x, y));
+            }
+        }
+        (n, first)
+    }
+}
+
+/// Each console side of a window of two, side by side and stacked, and of four, drawn alone
+/// with what lies over it up: its focus plate and its shadow, the board's, a toast, its map
+/// (a sheet), and the card of a side nobody is on. Not one pixel outside its part changes.
+#[test]
+fn a_side_draws_nothing_outside_its_part() {
+    let tabs = [Tab::Hosts, Tab::Players, Tab::Settings, Tab::Players];
+    let mut report = String::new();
+    for (size, n, stacked) in [
+        ((1280, 800), 2, false),
+        ((1280, 800), 2, true),
+        ((1068, 900), 4, false),
+    ] {
+        let rig = Rig::new(crate::dump::Dump::probe(size, None));
+        for at in 0..n {
+            // The keyboard stays on the first side, so somebody is always on it.
+            for state in ["map", "nobody"]
+                .into_iter()
+                .filter(|s| at > 0 || *s == "map")
+            {
+                let show = (0..n).map(|i| Show::Console(tabs[i])).collect();
+                let mut w = Win::new(&rig, n, stacked, show);
+                if state == "map" {
+                    w.open_map(at, Who::Pad(at as u32 + 1));
+                } else {
+                    w.world.sides.gone(at as u32 + 1);
+                    let sides = &w.world.sides;
+                    for (shell, id) in w.shells.iter_mut().zip(&w.world.ids) {
+                        shell.set_sides(sides, *id, |_| None);
+                    }
+                }
+                let text = pf_l10n::console::console_side_moved_here(2);
+                w.shells[at].show_pad_toast(text, Some(2));
+                // The backdrop and the blur draw in the last frames only: they cost the most.
+                crate::textprobe::set_bare(true);
+                for i in 0..SETTLE {
+                    crate::textprobe::set_bare(i + 2 < SETTLE);
+                    w.alone(at);
+                }
+                crate::textprobe::set_bare(false);
+                let (spilled, first) = w.spilled(at);
+                if spilled > 0 {
+                    let (sw, sh) = size;
+                    report += &format!(
+                        "{sw}x{sh}, {n} sides, side {at} with its {state}: {spilled} px outside \
+                         its part, the first at {first:?}\n"
+                    );
+                }
+            }
+        }
+    }
+    assert!(report.is_empty(), "\n{report}");
 }

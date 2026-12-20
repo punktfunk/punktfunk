@@ -32,6 +32,8 @@ pub fn panel(
     k: f32,
 ) {
     let rr = RRect::new_rect_xy(rect, corner * k, corner * k);
+    #[cfg(test)]
+    shapes::drawn(canvas, rect, corner * k);
     if let Some(tint) = tint {
         canvas.draw_rrect(rr, &fill(tint));
     }
@@ -400,5 +402,45 @@ mod tests {
             skia_safe::Color::BLACK,
             "the edge draws"
         );
+    }
+}
+
+/// Under test, the rounded rectangles drawn on this thread between [`shapes::begin`] and
+/// [`shapes::end`], device px with their corner: what [`panel`] and a player's tag draw.
+#[cfg(test)]
+pub(crate) mod shapes {
+    use skia_safe::{Canvas, Rect};
+    use std::cell::RefCell;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct Shape {
+        pub rect: Rect,
+        pub corner: f32,
+    }
+
+    thread_local! {
+        static DRAWN: RefCell<Option<Vec<Shape>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn begin() {
+        DRAWN.with_borrow_mut(|d| *d = Some(Vec::new()));
+    }
+
+    pub(crate) fn end() -> Vec<Shape> {
+        DRAWN.with_borrow_mut(Option::take).unwrap_or_default()
+    }
+
+    /// `rect` with `corner`, local px, as `canvas` draws it now.
+    pub(crate) fn drawn(canvas: &Canvas, rect: Rect, corner: f32) {
+        DRAWN.with_borrow_mut(|d| {
+            if let Some(d) = d.as_mut() {
+                let m = canvas.local_to_device_as_3x3();
+                let rect = m.map_rect(rect).0;
+                d.push(Shape {
+                    rect,
+                    corner: corner * m.scale_x(),
+                });
+            }
+        });
     }
 }
