@@ -16,7 +16,6 @@ BURST_PCT=${BURST_PCT:-80}      # burst-clear once the disk is this % full...
 MIN_FREE_GB=${MIN_FREE_GB:-60}  # ...or this little is left: three concurrent Rust target/
                                 # dirs can eat the rest inside one interval.
 EMERGENCY_FREE_GB=${EMERGENCY_FREE_GB:-25}  # below this, one killed pull beats every job's ENOSPC
-CK_MAX_AGE_H=${CK_MAX_AGE_H:-48}  # a superseded ck-* tag older than this is retired
 DISK=${DISK:-/}                   # the filesystem holding Docker's data
 
 # containerd (moby namespace) lists an active ingest per pull. No ctr means assume a pull.
@@ -25,22 +24,24 @@ pull_in_flight() {
   [ -n "$(ctr -n moby content active 2>/dev/null | tail -n +2)" ]
 }
 
-# Per-SHA app tags older than 2 h, and ck-* tags whose image is no longer their repo's :latest
-# and is older than CK_MAX_AGE_H. A repo without a local :latest keeps its ck-* tags.
+# Per-SHA app tags older than 2 h, and every ck-* tag whose image is not its repo's :latest. A
+# builder job tags the image it just built :latest and :ck-<key> together, so any other ck-* tag
+# is an older generation: it is already in the registry and no job reads the runner's copy.
+# A repo without a local :latest keeps its ck-* tags.
 retired_tags() {
   now=$(date +%s)
   docker images --format '{{.Repository}} {{.Tag}} {{.ID}}' 2>/dev/null | while read -r repo tag id; do
     case $tag in
-      sha-*) max=7200 ;;
+      sha-*) ;;
       ck-*)
         latest=$(docker image inspect -f '{{.Id}}' "$repo:latest" 2>/dev/null) || continue
-        case $latest in *"$id"*) continue ;; esac
-        max=$((CK_MAX_AGE_H * 3600)) ;;
+        case $latest in *"$id"*) ;; *) echo "$repo:$tag" ;; esac
+        continue ;;
       *) continue ;;
     esac
     created=$(docker image inspect -f '{{.Created}}' "$repo:$tag" 2>/dev/null) || continue
     cts=$(date -d "$created" +%s 2>/dev/null) || continue
-    [ $((now - cts)) -ge "$max" ] && echo "$repo:$tag"
+    [ $((now - cts)) -ge 7200 ] && echo "$repo:$tag"
   done
 }
 
