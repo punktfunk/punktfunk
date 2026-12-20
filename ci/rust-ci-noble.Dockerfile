@@ -28,6 +28,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential clang libclang-dev pkg-config cmake git curl ca-certificates nodejs unzip \
     # zstd: actions/cache compresses with it on all cores instead of single-threaded gzip.
     zstd \
+    # xz-utils: unpacks the pinned zig (ci/install-zig.sh); the Ubuntu base has no xz.
+    xz-utils \
     # mold: link-phase accelerator (sccache cannot cache linking). This image links the release
     # host + encode worker on every deb.yml run. Wired via cargo-config-mold.toml below.
     mold \
@@ -39,6 +41,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpipewire-0.3-dev libwayland-dev libxkbcommon-dev \
     libgl-dev libegl-dev libgbm-dev libvulkan-dev \
     && rm -rf /var/lib/apt/lists/*
+
+# zig + cargo-zigbuild link the SteamVR driver (scripts/ci/build-steamvr-driver.sh); pins: ci/zig.env.
+COPY zig.env install-zig.sh /tmp/
+RUN sh /tmp/install-zig.sh && rm /tmp/zig.env /tmp/install-zig.sh
 
 # Toolchain shared across CI users (jobs may run as different uids).
 ENV RUSTUP_HOME=/usr/local/rustup \

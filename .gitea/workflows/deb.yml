@@ -79,6 +79,7 @@ on:
       - 'crates/install/pf-update/**'
       - 'crates/install/punktfunk-tray/**'
       - 'tools/vr-fake-driver/**'
+      - 'drivers/steamvr/**'
       - 'clients/linux/**'
       - 'clients/session/**'
       - 'clients/shared/**'
@@ -138,6 +139,8 @@ on:
       - 'scripts/alsa-ucm2/**'
       - 'scripts/ci/assert-cap-matrix.sh'
       - 'scripts/ci/assert-payload-parity.sh'
+      - 'scripts/ci/build-steamvr-driver.sh'
+      - 'scripts/ci/check-steamvr-driver.sh'
       - 'scripts/ci/deb-install-smoke.sh'
       - 'scripts/ci/drop-partial-target.sh'
       - 'scripts/ci/ensure-sccache.sh'
@@ -147,6 +150,8 @@ on:
       - 'ci/skia-binaries.sh'
       - 'ci/bun.env'
       - 'ci/install-bun.sh'
+      - 'ci/install-zig.sh'
+      - 'ci/zig.env'
       - '.gitea/workflows/deb.yml'
     # Single project version: a `vX.Y.Z` tag is THE release for every platform (see
     # docs-site channels.md). main publishes to the `canary` apt distribution, tags to
@@ -496,7 +501,13 @@ jobs:
           cargo build --release --locked --features punktfunk-host/nvenc,punktfunk-host/vulkan-encode \
             -p punktfunk-host -p punktfunk-encode-worker -p punktfunk-seats
 
+      # Built here, from the checkout the .deb packs, so the driver and the host are one commit.
+      - name: Build SteamVR driver
+        run: sh scripts/ci/build-steamvr-driver.sh /tmp/steamvr-driver
+
       - name: Build host .deb
+        env:
+          PF_PREBUILT_STEAMVR_DRIVER: /tmp/steamvr-driver
         run: |
           VERSION="$VERSION" bash packaging/debian/build-deb.sh
           # The seat supervisor, a separate .deb the host depends on.
