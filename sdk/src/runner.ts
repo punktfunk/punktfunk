@@ -31,10 +31,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { PunktfunkHost } from "./client.js";
+import { CompiledPlugins, compileFirst, compiles, removeStale } from "./compile.js";
 import { discoverUnits } from "./discover.js";
 import { layer as hostLayer } from "./effect.js";
 import { type ConnectOptions, configDir } from "./config.js";
 import { connect, type PluginDef, type Punktfunk } from "./index.js";
+import { pluginsDirDefault } from "./plugins.js";
 import {
 	grantedPorts,
 	grantedRoots,
@@ -44,7 +46,13 @@ import {
 	sandboxProbe,
 } from "./sandbox.js";
 import { reapAll } from "./reaper-macos.js";
-import { type BindByFd, pluginToken, probeBindFd, runSandboxed } from "./runner-linux.js";
+import {
+	type BindByFd,
+	pluginToken,
+	probeBindFd,
+	runnerEntry,
+	runSandboxed,
+} from "./runner-linux.js";
 import { defaultLog, type LogSink, type RunnerLogLevel } from "./runner-log.js";
 import { runSeatbelt } from "./runner-macos.js";
 import { runInContainer, runInOwnProcess } from "./runner-windows.js";
@@ -93,6 +101,11 @@ export interface RunnerOptions {
 	 * test, it stays unset, and those bind by name.
 	 */
 	bindByFd?: BindByFd;
+	/**
+	 * The plugins this run starts compiled (compile.ts). Unset, the runner makes it where
+	 * {@link compiles} says so, unless `sandboxProbe` is given, as in a test.
+	 */
+	compiled?: CompiledPlugins;
 	/** Run one sandbox attempt without spawning bwrap (test seam). */
 	sandboxRun?: (
 		unit: Unit,
@@ -195,7 +208,19 @@ const leased = <A>(unit: Unit, id: string, options: RunnerOptions, run: Effect.E
 		),
 	);
 
-/** One attempt at a unit: import (cache-busted per attempt) and run whatever it exports. */
+/**
+ * `unit`'s module: the compiled program's own copy when the program was built for it
+ * (`entryText` in compile.ts), else the file on disk, cache-busted per attempt.
+ */
+const importUnit = (unit: Unit, attempt: number): Promise<unknown> => {
+	const own = (globalThis as { __punktfunkUnit?: { file: string; load: () => Promise<unknown> } })
+		.__punktfunkUnit;
+	return own?.file === unit.file
+		? own.load()
+		: import(`${pathToFileURL(unit.file).href}?attempt=${attempt}`);
+};
+
+/** One attempt at a unit: import it and run whatever it exports. */
 const attemptUnit = (
 	unit: Unit,
 	attempt: number,
@@ -220,9 +245,9 @@ const attemptUnit = (
 		if (unit.manifest && (options.ownProcess ?? process.platform === "win32")) {
 			return yield* leased(unit, id, options, runInOwnProcess(unit, options));
 		}
-		const mod = (yield* Effect.tryPromise(
-			() => import(`${pathToFileURL(unit.file).href}?attempt=${attempt}`),
-		)) as { default?: unknown };
+		const mod = (yield* Effect.tryPromise(() => importUnit(unit, attempt))) as {
+			default?: unknown;
+		};
 		if (!isPluginDef(mod.default)) {
 			return "script" as const; // the import WAS the run (top-level await)
 		}
@@ -366,7 +391,10 @@ const grantKey = (config: string, unit: Unit, grants: Record<string, unknown>): 
 	return JSON.stringify([roots, grantedPorts(config, id, grants), present]);
 };
 
-/** Poll what each unit's sandbox reaches and replace only the supervisor whose access changed. */
+/**
+ * Poll what each unit's sandbox reaches and replace only the supervisor whose access changed. A
+ * unit still waiting for its compile has none yet; it reads the new access when it starts.
+ */
 const watchGrantChanges = (
 	config: string,
 	units: Unit[],
@@ -384,10 +412,14 @@ const watchGrantChanges = (
 					for (const unit of units) {
 						const nextKey = grantKey(config, unit, grants);
 						if (grantKeys.get(unit.name) === nextKey) continue;
+						const old = fibers.get(unit.name);
+						if (!old) {
+							grantKeys.set(unit.name, nextKey);
+							continue;
+						}
 						const id = unit.manifest?.id ?? unit.name;
 						log(`[runner] ${id}: access changed — restarting`);
-						const old = fibers.get(unit.name);
-						if (old) yield* Fiber.interrupt(old);
+						yield* Fiber.interrupt(old);
 						fibers.set(
 							unit.name,
 							yield* Effect.forkScoped(superviseUnit(unit, options)),
@@ -481,7 +513,8 @@ export const runnerExitStatus = (exit: Exit.Exit<void, SandboxRefused>): number 
  * at once and runs their finalizers: one after another, each sandbox's stop grace would add up.
  * On a Mac it first ends every process an earlier runner's sandboxes left running (`reapAll`).
  * On Linux, before the first plugin starts, it asks how a folder inside a write grant or `/tmp`
- * binds ({@link probeBindFd}).
+ * binds ({@link probeBindFd}) and deletes stale compiled plugins. A plugin that compiles but has
+ * no current file starts once its compile ends ({@link compileFirst}); every other unit at once.
  *
  * Fails with `SandboxRefused` before anything starts when a plugin is installed and this box
  * builds no sandbox. With no plugin installed there is nothing to refuse, and scripts run.
@@ -530,17 +563,38 @@ export const runner = (
 				!options.sandboxProbe &&
 				units.some((unit) => unit.manifest);
 			const bindByFd = trial ? yield* Effect.promise(() => probeBindFd(log)) : options.bindByFd;
-			const supervised = { ...options, sandbox, ...(bindByFd ? { bindByFd } : {}) };
+			const plugins = found.flatMap((unit) => (unit.packageDir ? [unit.name] : []));
+			const pluginsDir = options.pluginsDir ?? pluginsDirDefault();
+			const compiled =
+				options.compiled ??
+				(!options.sandboxProbe && compiles(sandbox)
+					? new CompiledPlugins(pluginsDir, runnerEntry(), plugins)
+					: undefined);
+			if (compiled) compiled.clean(units, log);
+			// Compiling off: no compiled file is used, so every one goes.
+			else if (process.platform === "linux" && !options.sandboxProbe)
+				removeStale(path.join(pluginsDir, ".compiled"), new Set(), log);
+			const supervised = {
+				...options,
+				sandbox,
+				...(bindByFd ? { bindByFd } : {}),
+				...(compiled ? { compiled } : {}),
+			};
 			const fibers = new Map<string, Fiber.Fiber<void, never>>();
-			for (const unit of units) {
-				log(`[runner] starting ${unit.name} (${unit.file})`);
-				fibers.set(unit.name, yield* Effect.forkScoped(superviseUnit(unit, supervised)));
-			}
-
+			const start = (unit: Unit) =>
+				Effect.gen(function* () {
+					log(`[runner] starting ${unit.name} (${unit.file})`);
+					fibers.set(unit.name, yield* Effect.forkScoped(superviseUnit(unit, supervised)));
+				});
 			const sandboxed = units.filter((unit) => sandbox !== "off" && unit.manifest);
+			const waiting = compiled ? sandboxed.filter((unit) => compiled.waits(unit)) : [];
+			for (const unit of units) if (!waiting.includes(unit)) yield* start(unit);
+
 			yield* Effect.forkScoped(
 				watchGrantChanges(config, sandboxed, fibers, supervised, log),
 			);
+			if (compiled && waiting.length > 0)
+				yield* Effect.forkScoped(compileFirst(compiled, waiting, options.connect, start, log));
 			yield* Effect.never; // interruption collapses the scope → poller and every unit
 		}),
 	);

@@ -113,7 +113,7 @@ export const homeLink = (p = "/home"): HomeLink | undefined => {
  * The `/lib` + `/lib64` symlinks are not cosmetic: with only `/usr` bound, the dynamic loader is
  * absent and every exec fails as ENOENT, which reads exactly like a refused namespace.
  */
-const BASE_ARGV: readonly string[] = [
+export const BASE_ARGV: readonly string[] = [
 	"--unshare-all",
 	// `--unshare-all` only asks for a user namespace (`--unshare-user-try`), and
 	// `--disable-userns` refuses to run without a real one. Demand it explicitly.
@@ -195,23 +195,8 @@ export const bwrapArgv = (
 		argv.push("--info-fd", "4", "--block-fd", "5");
 		if (paths.resolvConf) argv.push("--ro-bind", paths.resolvConf, "/etc/resolv.conf");
 	}
-	// Before any bind: a bind under the link's spelling would make it a directory.
-	const link = paths.homeLink;
-	if (link) argv.push("--symlink", link.target, link.path);
-	const at = (p: string): string =>
-		link && (p === link.path || p.startsWith(`${link.path}/`))
-			? link.real + p.slice(link.path.length)
-			: p;
 	// Its own code, its own state, its own token, and the way to the host.
-	argv.push("--ro-bind", paths.pluginsDir, at(paths.pluginsDir));
-	argv.push("--ro-bind", paths.bun, at(paths.bun));
-	argv.push("--ro-bind", paths.runner, at(paths.runner));
-	// A Nix-built bun loads its libc from the store, and NixOS tools live under the system
-	// profile. Both are world-readable already.
-	if (paths.bun.startsWith("/nix/store/")) {
-		argv.push("--ro-bind", "/nix/store", "/nix/store");
-		argv.push("--ro-bind-try", "/run/current-system", "/run/current-system");
-	}
+	const at = bindCode(argv, paths);
 	// Where `pluginStateDir(<id>)` resolves inside: `PUNKTFUNK_CONFIG_DIR/plugin-state/<id>`.
 	argv.push(
 		"--bind",
@@ -259,6 +244,46 @@ export const bwrapArgv = (
 			placed.push(dest);
 		}
 	}
+	return argv;
+};
+
+/**
+ * Push the host's `/home` link and the code every sandbox runs: the plugins folder, Bun and the
+ * runner bundle, read-only, each where it resolves. Returns where a host path binds inside.
+ *
+ * The link comes before any bind: a bind under the link's spelling would make it a directory.
+ * A Nix-built bun loads its libc from the store, and NixOS tools live under the system profile.
+ * Both are world-readable already.
+ */
+const bindCode = (argv: string[], paths: CodePaths): ((p: string) => string) => {
+	const link = paths.homeLink;
+	if (link) argv.push("--symlink", link.target, link.path);
+	const at = (p: string): string =>
+		link && (p === link.path || p.startsWith(`${link.path}/`))
+			? link.real + p.slice(link.path.length)
+			: p;
+	argv.push("--ro-bind", paths.pluginsDir, at(paths.pluginsDir));
+	argv.push("--ro-bind", paths.bun, at(paths.bun));
+	argv.push("--ro-bind", paths.runner, at(paths.runner));
+	if (paths.bun.startsWith("/nix/store/")) {
+		argv.push("--ro-bind", "/nix/store", "/nix/store");
+		argv.push("--ro-bind-try", "/run/current-system", "/run/current-system");
+	}
+	return at;
+};
+
+type CodePaths = Pick<SandboxPaths, "pluginsDir" | "bun" | "runner" | "homeLink">;
+
+/**
+ * The `bwrap` argv a plugin's compile runs in (compile.ts): the base every sandbox gets, the
+ * code {@link bindCode} binds, and `work` as the only writable path and the working folder. No
+ * network, token, host socket or plugin state: a plugin's code may run while it compiles.
+ */
+export const compileArgv = (paths: CodePaths & { work: string }): string[] => {
+	const argv = [...BASE_ARGV, "--add-seccomp-fd", "3"];
+	argv.push("--setenv", "HOME", paths.work, "--setenv", "PATH", sandboxEnv(paths.work).PATH);
+	const at = bindCode(argv, paths);
+	argv.push("--bind", paths.work, at(paths.work), "--chdir", at(paths.work));
 	return argv;
 };
 

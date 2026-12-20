@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { fallsBack, refusedProgram } from "./compile.js";
 import { configDir, hostFetch, publishedMgmtUrl } from "./config.js";
 import { type HostProxy, serveHostProxy } from "./host-proxy.js";
 import type { RunnerOptions, Unit } from "./runner.js";
@@ -360,6 +361,11 @@ export const probeBindFd = async (
  * either it does not start. Where `options.bindByFd` says so for its route, a folder inside a
  * write grant or `/tmp` binds by handle ({@link openNestedBinds}).
  *
+ * With a current compiled file (`options.compiled`), the child runs that program instead of the
+ * runner bundle. One that exits non-zero within `FALLBACK_MS` is started as before at once, with
+ * no crash counted, and the file is not used again in this run: deleted when Bun refuses it
+ * ({@link refusedProgram}).
+ *
  * Resolves when the child exits; a non-zero exit fails the effect, which is what makes the
  * supervisor restart it with the same backoff an in-process failure gets.
  */
@@ -453,6 +459,10 @@ export const runSandboxed = (
 		const byFd = options.bindByFd?.[manifest.network ? "network" : "plain"]
 			? openNestedBinds(optionalBinds(manifest, { home, configDir: config }, grants), id, log)
 			: undefined;
+		const aot = options.compiled?.fileFor(unit);
+		const started = Date.now();
+		// Set once this runner stops the child: an exit it caused is no reason to fall back.
+		let stopping = false;
 		let child: ChildProcess;
 		try {
 			const [cmd, args] = sandboxCommand(
@@ -477,7 +487,7 @@ export const runSandboxed = (
 				),
 				tools?.unshare,
 			);
-			child = spawn(cmd, [...args, process.execPath, ...unitArgv(unit), "--stop-on-eof"], {
+			child = spawn(cmd, [...args, process.execPath, ...unitArgv(unit, aot), "--stop-on-eof"], {
 				env: sandboxEnv(os.homedir()),
 				stdio: sandboxStdio(net !== undefined, byFd?.fds),
 			});
@@ -492,6 +502,7 @@ export const runSandboxed = (
 		if (tools && net) {
 			const failed = (why: string): void => {
 				log(`[runner] ${id}: its network did not come up — ${why}`, "error");
+				stopping = true;
 				stopNet?.();
 				void stopUnitChild(child);
 			};
@@ -504,11 +515,21 @@ export const runSandboxed = (
 		});
 		child.on("exit", (code, signal) => {
 			release();
-			resume(exitOutcome("sandboxed plugin", code, signal, lastLines()));
+			const last = lastLines();
+			if (aot && !stopping && fallsBack(code, Date.now() - started)) {
+				options.compiled?.refuse(unit, refusedProgram(last) ? aot : undefined);
+				log(`[runner] ${id}: its compiled form exited at start — running it as before`, "warn");
+				resume(runSandboxed(unit, manifest, options, log, find));
+				return;
+			}
+			resume(exitOutcome("sandboxed plugin", code, signal, last));
 		});
 		// Interruption (shutdown, a grant change) waits for the plugin's finalizers, its network and
 		// host proxy still up. `--die-with-parent` is the backstop if this runner is killed outright.
-		return Effect.promise(() => stopUnitChild(child).then(release));
+		return Effect.promise(() => {
+			stopping = true;
+			return stopUnitChild(child).then(release);
+		});
 	});
 
 /**
@@ -735,9 +756,12 @@ export const stopUnitChild = (child: ChildProcess, graceMs = STOP_GRACE_MS): Pro
 export const runnerEntry = (): string =>
 	process.env.PUNKTFUNK_RUNNER_ENTRY ?? process.argv[1] ?? "";
 
-/** The argv tail every out-of-process shape runs: this runner, in `--run-unit` mode, on `unit`. */
-export const unitArgv = (unit: Unit): string[] => [
-	runnerEntry(),
+/**
+ * The argv tail every out-of-process shape runs: this runner, in `--run-unit` mode, on `unit`.
+ * With `aot`, Bun runs that compiled program (compile.ts) in place of the runner bundle.
+ */
+export const unitArgv = (unit: Unit, aot?: string): string[] => [
+	...(aot ? ["--aot-program-file", aot] : [runnerEntry()]),
 	"--run-unit",
 	unit.file,
 	"--unit-name",
