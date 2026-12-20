@@ -552,11 +552,13 @@ impl StreamState {
     }
 
     /// The encoder alone, on the live capture at the rate it runs, through `open_video`, at the
-    /// plan's rate as [`Self::pricing`] holds it. Its geometry is the live one reframed.
+    /// plan's rate as [`Self::pricing`] holds it. Its geometry is the live one reframed. Where
+    /// only the content's range moved, the running encoder hands over what it can: every device
+    /// and process opened anew is a frozen picture.
     fn build_encoder(
         &mut self,
         plan: &RebuildPlan,
-        open_video: impl FnMut(
+        mut open_video: impl FnMut(
             &crate::encode::Resolved,
             crate::encode::OpenParams,
         ) -> Result<Box<dyn crate::encode::Encoder>>,
@@ -564,6 +566,8 @@ impl StreamState {
         let ed = self.enc_now();
         let wire_seq_base = self.clock.next_au();
         let (intent, live, price) = (plan.intent, self.live.geometry, self.pricing(plan));
+        let ranged = matches!(plan.display, Some(DisplayChange::Content(_)));
+        let running = &mut self.live.enc;
         let (enc, framing) = open_session_encoder_with(
             &self.facts.terms.encoder,
             &self.plan,
@@ -575,7 +579,10 @@ impl StreamState {
             self.bit_depth,
             self.facts.terms.client_hdr(),
             wire_seq_base,
-            open_video,
+            |encoder, p| match ranged.then(|| running.hand_over(&p)).flatten() {
+                Some(enc) => Ok(enc),
+                None => open_video(encoder, p),
+            },
         )?;
         let geometry = live.reframed(intent, framing);
         let rate_kbps = price(&geometry);

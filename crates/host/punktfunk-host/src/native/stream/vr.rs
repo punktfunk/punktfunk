@@ -192,7 +192,7 @@ mod imp {
     #[cfg(test)]
     pub(in crate::native) use tests::{
         driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, Fails,
-        AU_LEN, HDR_OPENS,
+        AU_LEN, HANDED_OVER, HDR_OPENS,
     };
     #[cfg(test)]
     pub(in crate::native::stream) use tests::{open_video, session as vr_session};
@@ -1793,10 +1793,15 @@ mod imp {
         /// Encoders this test process opened in HDR, or was asked to.
         pub(in crate::native) static HDR_OPENS: AtomicU32 = AtomicU32::new(0);
 
+        /// Encoders that took over from the running one.
+        pub(in crate::native) static HANDED_OVER: AtomicU32 = AtomicU32::new(0);
+
         /// Where a test's encoder fails.
         #[derive(Clone, Copy, Debug, PartialEq)]
         pub(in crate::native) enum Fails {
             Open,
+            /// It can't take over from the running encoder, and opens anew.
+            HandOver,
             /// At every frame, as an encoder that opens its device session on the first one.
             Submit,
             /// [`Fails::Submit`], and it marks the buffer's pool refused, as a failed import does.
@@ -1810,6 +1815,17 @@ mod imp {
 
         /// Asked at each encoder's open, in HDR or not, where that encoder fails.
         static FAULTS: Mutex<Option<Faults>> = Mutex::new(None);
+
+        /// One that does not open from the running encoder does not open anew either: the fault
+        /// waits here for [`open_video`].
+        static NEITHER: AtomicBool = AtomicBool::new(false);
+
+        fn fault(hdr: bool) -> Option<Fails> {
+            if NEITHER.swap(false, Ordering::Relaxed) {
+                return Some(Fails::Open);
+            }
+            FAULTS.lock().unwrap().as_mut().and_then(|f| f(hdr))
+        }
 
         pub(in crate::native) fn encoders_fail(
             faults: impl FnMut(bool) -> Option<Fails> + Send + 'static,
@@ -1831,24 +1847,41 @@ mod imp {
             _: &Resolved,
             p: OpenParams,
         ) -> Result<Box<dyn Encoder>> {
-            let ten = p.format == pf_frame::PixelFormat::X2Bgr10;
-            let depth = if ten { 10 } else { 8 };
-            let asked = (p.hdr, p.bit_depth, p.cursor_blend);
-            assert_eq!(asked, (ten, depth, false), "a vr frame in {:?}", p.format);
-            if p.hdr {
-                HDR_OPENS.fetch_add(1, Ordering::Relaxed);
-            }
-            let fails = FAULTS.lock().unwrap().as_mut().and_then(|f| f(p.hdr));
+            let fails = fault(p.hdr);
+            let enc = FrameNumbers::new(&p, fails);
             anyhow::ensure!(fails != Some(Fails::Open), "no encoder");
-            Ok(Box::new(FrameNumbers {
-                format: p.format,
-                fails,
-                keyframe: true,
-                aus: VecDeque::new(),
-            }))
+            Ok(Box::new(enc))
+        }
+
+        impl FrameNumbers {
+            fn new(p: &OpenParams, fails: Option<Fails>) -> FrameNumbers {
+                let ten = p.format == pf_frame::PixelFormat::X2Bgr10;
+                let depth = if ten { 10 } else { 8 };
+                let asked = (p.hdr, p.bit_depth, p.cursor_blend);
+                assert_eq!(asked, (ten, depth, false), "a vr frame in {:?}", p.format);
+                if p.hdr {
+                    HDR_OPENS.fetch_add(1, Ordering::Relaxed);
+                }
+                FrameNumbers {
+                    format: p.format,
+                    fails,
+                    keyframe: true,
+                    aus: VecDeque::new(),
+                }
+            }
         }
 
         impl Encoder for FrameNumbers {
+            fn hand_over(&mut self, p: &OpenParams) -> Option<Box<dyn Encoder>> {
+                let fails = fault(p.hdr);
+                if matches!(fails, Some(Fails::Open | Fails::HandOver)) {
+                    NEITHER.store(fails == Some(Fails::Open), Ordering::Relaxed);
+                    return None;
+                }
+                HANDED_OVER.fetch_add(1, Ordering::Relaxed);
+                Some(Box::new(FrameNumbers::new(p, fails)))
+            }
+
             fn submit(&mut self, frame: &crate::capture::CapturedFrame) -> Result<()> {
                 use std::os::unix::fs::FileExt;
                 let pf_frame::FramePayload::Dmabuf(d) = &frame.payload else {

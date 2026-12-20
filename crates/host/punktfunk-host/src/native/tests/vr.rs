@@ -8,8 +8,8 @@
 use super::*;
 use crate::native::stream::vr::{
     driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, Fails,
-    SteamvrSetup, AU_LEN, END_WITHIN, HDR_OPENS, KEEP_FOR, KILL_WITHIN, LEFT_WITHIN, QUIT_WITHIN,
-    RETURN_WITHIN, START_WITHIN, TERM_WITHIN,
+    SteamvrSetup, AU_LEN, END_WITHIN, HANDED_OVER, HDR_OPENS, KEEP_FOR, KILL_WITHIN, LEFT_WITHIN,
+    QUIT_WITHIN, RETURN_WITHIN, START_WITHIN, TERM_WITHIN,
 };
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::hello::ServerHello;
@@ -532,7 +532,8 @@ fn a_vr_session_streams_the_drivers_frames_with_their_poses() {
 }
 
 /// A game that draws in float turns the stream HDR in one new epoch, and five seconds after its
-/// last float frame one more takes it back. The host logs each change once, with its gap.
+/// last float frame one more takes it back. The host logs each change once, with its gap. The
+/// running encoder hands over at both.
 #[test]
 fn a_game_that_draws_in_float_is_streamed_in_hdr() {
     if let Some(out) = child("a_game_that_draws_in_float_is_streamed_in_hdr", true) {
@@ -558,7 +559,31 @@ fn a_game_that_draws_in_float_is_streamed_in_hdr() {
     drop(client);
     host.join().unwrap().unwrap();
     assert_eq!(HDR_OPENS.load(Ordering::Relaxed), 1);
+    assert_eq!(HANDED_OVER.load(Ordering::Relaxed), 2);
     assert_eq!(driver.join().expect("the driver").generations.len(), 3);
+}
+
+/// Where the running encoder hands nothing over, the stream turns HDR on an encoder opened anew.
+#[test]
+fn a_running_encoder_that_hands_nothing_over_is_replaced() {
+    if child(
+        "a_running_encoder_that_hands_nothing_over_is_replaced",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    let host = host(19969, 1);
+    encoders_fail(|hdr| hdr.then_some(Fails::HandOver));
+    let (opts, _) = game(true);
+    let _driver = drive(opts);
+    let client = dial_hdr(19969, |_| {});
+    assert!(settles(&client, 60), "a float game");
+    drop(client);
+    host.join().unwrap().unwrap();
+    let opened = [&HDR_OPENS, &HANDED_OVER].map(|n| n.load(Ordering::Relaxed));
+    assert_eq!(opened, [1, 0]);
 }
 
 /// A client that can't show HDR or ten bits, one that follows no format epoch and a codec without
