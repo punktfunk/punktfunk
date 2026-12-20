@@ -600,16 +600,25 @@ impl ScreenView for PlayersScreen {
         // sits 10 down with a 12 blur, so the foot needs the plate's reach, not the air.
         let air = 28.0 * k;
         let reach = 64.0 * k;
-        // On the margin; past the screen's width the row glides to centre the focused card.
-        // A swipe parks it until focus moves.
+        // On the margin. The row stays put while the focused card, with its group and heading
+        // where they fit the column, stands whole; otherwise it glides to centre the focused
+        // card. A swipe parks it until focus moves.
         let x0 = air + ui.edge(k);
         let strip = strip();
-        let focus_x = cards
-            .iter()
-            .position(|t| Some(target_id(*t, pads, found)) == self.tree.focus())
-            .map(|i| x0 + xs[i] + cw / 2.0);
+        let heads = group_heads(ctx, &groups);
         let max = (x0 * 2.0 + row_w - w).max(0.0);
-        let want = focus_x.map_or(0.0, |x| (x - w / 2.0).clamp(0.0, max));
+        let rest = f64::from(self.tree.destination(strip)).clamp(0.0, max);
+        let view = w - 2.0 * ui.edge(k);
+        let focused =
+            (cards.iter()).position(|t| Some(target_id(*t, pads, found)) == self.tree.focus());
+        let want = focused.map_or(0.0, |i| {
+            let span = focus_span(&heads, i, &xs, cw, view, fonts, k);
+            if span.0 >= rest - 0.5 && span.1 <= rest + view + 0.5 {
+                rest
+            } else {
+                (x0 + xs[i] + cw / 2.0 - w / 2.0).clamp(0.0, max)
+            }
+        });
         self.tree.follow(
             strip,
             want as f32,
@@ -624,7 +633,6 @@ impl ScreenView for PlayersScreen {
             f64::from(rect.left) + edge + shift,
             f64::from(rect.right) - space::CONTROL_GAP * k + shift,
         );
-        let heads = group_heads(ctx, &groups);
         let starts: Vec<f64> = (heads.iter()).map(|h| x0 + xs[h.first]).collect();
         let heads = heads.into_iter().enumerate().filter_map(|(n, h)| {
             let group = (starts[n], x0 + xs[h.last] + cw);
@@ -782,6 +790,30 @@ fn head_width(fonts: &Fonts, h: &Head, k: f64) -> (f64, f64) {
 fn dot_width(fonts: &Fonts, k: f64) -> f64 {
     use crate::widgets::heading::{width, Kind};
     width(fonts, Kind::Group, true, "", k) - space::MARK_GAP * k
+}
+
+/// The part of the row, px from the first card, that must stand in the column for focus on card
+/// `i` to need no scroll: its group's cards and heading, else the group's cards, else the card,
+/// the first of these that fits a column `view` wide.
+fn focus_span(
+    heads: &[Head],
+    i: usize,
+    xs: &[f64],
+    cw: f64,
+    view: f64,
+    fonts: &Fonts,
+    k: f64,
+) -> (f64, f64) {
+    let card = (xs[i], xs[i] + cw);
+    let Some(h) = heads.iter().find(|h| (h.first..=h.last).contains(&i)) else {
+        return card;
+    };
+    let cards = (xs[h.first], xs[h.last] + cw);
+    let whole = (cards.0, cards.1.max(cards.0 + head_width(fonts, h, k).0));
+    [whole, cards]
+        .into_iter()
+        .find(|s| s.1 - s.0 <= view)
+        .unwrap_or(card)
 }
 
 /// Lays heading `h` out over its `group` (left, right). Its room starts at the greater of the
@@ -2190,13 +2222,28 @@ mod tests {
                     assert_eq!(heads.len(), 4, "{at}");
                     let (mut drawn, mut scrolled) = (0, false);
                     let dot = dot_width(&fonts, k) as f32;
+                    let mut rects: Vec<Rect> = Vec::new();
                     for step in 0..cards.len() * 8 {
                         if step % 8 == 7 {
+                            // Focus on a card whose group and heading stand whole moves nothing.
+                            let next = step / 8 + 1;
+                            let whole = (heads.iter())
+                                .find(|h| (h.first..=h.last).contains(&next))
+                                .is_some_and(|h| {
+                                    let (l, r) = (rects[h.first].left, rects[h.last].right);
+                                    let full = l + head_width(&fonts, h, k).0 as f32;
+                                    l >= edge as f32 && r.max(full) <= w - edge as f32
+                                });
+                            let before = s.tree.destination(strip());
                             s.menu(RIGHT, &mut ctx, &mut Outbox::default());
+                            s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
+                            if whole {
+                                assert_eq!(s.tree.destination(strip()), before, "{at}: {next}");
+                            }
                         }
                         s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
                         scrolled |= s.tree.offset(strip()) > 0.0;
-                        let rects: Vec<Rect> = (cards.iter())
+                        rects = (cards.iter())
                             .map(|t| s.tree.rect(target_id(*t, &pads, &[])).unwrap())
                             .collect();
                         let gaps: Vec<f32> = (heads.iter().skip(1))
