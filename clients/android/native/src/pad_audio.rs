@@ -26,7 +26,7 @@ pub(crate) mod bluetooth;
 use punktfunk_core::audio::pad_mix::HapticsLiveness;
 #[cfg(target_os = "android")]
 use punktfunk_core::audio::pad_mix::{
-    is_haptics_evidence, PadDecode, QuadMixer, MAX_FRAME_SAMPLES, PAD_CHANNELS,
+    is_haptics_evidence, peak, PadDecode, PadSample, QuadMixer, MAX_FRAME_SAMPLES, PAD_CHANNELS,
 };
 
 #[cfg(target_os = "android")]
@@ -416,16 +416,9 @@ impl Render {
         }
     }
 
-    /// Decode `frame` and everything queued behind it into `mixer`, whose ceiling bounds the
-    /// backlog.
-    fn absorb(
-        &self,
-        frame: PadAudioFrame,
-        stage: &mut PadDecode,
-        pcm: &mut [i16],
-        mixer: &mut QuadMixer<i16>,
-        tally: &mut Tally,
-    ) {
+    /// Pass `frame` and everything queued behind it to `decode`, which drops a kind the settings
+    /// turn off.
+    fn absorb(&self, frame: PadAudioFrame, mut decode: impl FnMut(&PadAudioFrame)) {
         let mut next = Some(frame);
         while let Some(frame) = next.take() {
             next = self.client.next_pad_audio(Duration::ZERO);
@@ -442,21 +435,13 @@ impl Render {
                 continue;
             }
 
-            // Haptics off with the speaker on is a legitimate setup, and the host may send both.
-            if !stage.wants(frame.kind) {
-                continue;
-            }
-
             // Stamped on arrival, so a decoder hiccup cannot hand the coils back mid-effect. The
             // sink is open for the whole pump.
             if is_haptics_evidence(&frame, true) {
                 HAPTICS.note(self.pad);
             }
 
-            tally.frames_in += 1;
-            if let Some(n) = stage.decode_frame(&frame, pcm, mixer) {
-                tally.decoded(&pcm[..n * 2]);
-            }
+            decode(&frame);
         }
     }
 }
@@ -521,7 +506,12 @@ fn pump(r: &Render, playback: &mut uac_host::Playback<'_>) {
             continue;
         };
         // All of the backlog before one write: one frame per USB-paced write never sheds a burst.
-        r.absorb(frame, &mut stage, &mut pcm, &mut mixer, &mut tally);
+        r.absorb(frame, |frame| {
+            tally.frames_in += 1;
+            if let Some(n) = stage.decode_frame(frame, &mut pcm, &mut mixer, Instant::now()) {
+                tally.decoded(&pcm[..n * 2]);
+            }
+        });
 
         // Hand over whole frames only. `write` stages any remainder internally, so a partial
         // chunk is never padded with silence mid-stream.
@@ -577,7 +567,8 @@ fn write_out(
 struct Tally {
     frames_in: u64,
     samples_in: u64,
-    peak: i32,
+    /// Full scale 1.0.
+    peak: f32,
     last_report: std::time::Instant,
     /// Caller-side short-write accounting (distinct from `st.short_bytes`, a URB-level
     /// statistic from inside the transport).
@@ -592,7 +583,7 @@ impl Tally {
         Tally {
             frames_in: 0,
             samples_in: 0,
-            peak: 0,
+            peak: 0.0,
             last_report: now,
             st_short: 0,
             st_short_logged: now,
@@ -605,22 +596,21 @@ impl Tally {
             return;
         }
         log::info!(
-            "pad audio: {} frames in, {} samples, peak={}, {}",
+            "pad audio: {} frames in, {} samples, peak={:.3}, {}",
             self.frames_in,
             self.samples_in,
             self.peak,
             sink(self.st_short),
         );
         self.last_report = std::time::Instant::now();
-        self.peak = 0;
+        self.peak = 0.0;
     }
 
     /// Count one decoded frame and its peak. The peak tells "frames arriving but silent" (host
     /// routing) from "signal that does not reach the actuators" (here).
-    fn decoded(&mut self, stereo: &[i16]) {
+    fn decoded<S: PadSample>(&mut self, stereo: &[S]) {
         self.samples_in += (stereo.len() / 2) as u64;
-        let peak = stereo.iter().map(|s| i32::from(s.unsigned_abs())).max();
-        self.peak = self.peak.max(peak.unwrap_or(0));
+        self.peak = self.peak.max(peak(stereo));
     }
 
     fn short_write(&mut self, wrote: usize, len: usize) {

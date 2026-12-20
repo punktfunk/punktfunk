@@ -16,6 +16,7 @@ pub mod bitstream;
 #[cfg(feature = "quic")]
 pub mod mic;
 /// cbindgen:ignore
+#[cfg(feature = "quic")]
 pub mod pad_bt;
 /// cbindgen:ignore
 pub mod pad_mix;

@@ -383,7 +383,6 @@ fn run(connector: &NativeClient, stop: &AtomicBool, haptics: bool, speaker: bool
         if is_haptics_evidence(&f, out.is_some()) {
             HAPTICS.note(f.pad);
         }
-        stage.decode_frame(&f, &mut pcm, &mut mixer);
         // Open lazily; drop + re-correlate with backoff when the sink vanishes.
         if out.as_ref().is_some_and(Sink::finished) {
             tracing::info!("pad-audio output ended (device gone?) — re-correlating");
@@ -393,7 +392,7 @@ fn run(connector: &NativeClient, stop: &AtomicBool, haptics: bool, speaker: bool
             backoff = (backoff * 2).min(RETRY_MAX);
         }
         if out.is_none() && Instant::now() >= retry_at {
-            match Sink::open(f.pad) {
+            match Sink::open(f.pad, haptics, speaker) {
                 Ok(o) => {
                     tracing::info!(
                         bluetooth = matches!(o, Sink::Bluetooth(_)),
@@ -416,14 +415,19 @@ fn run(connector: &NativeClient, stop: &AtomicBool, haptics: bool, speaker: bool
                 }
             }
         }
+        if let Some(Sink::Bluetooth(o)) = &out {
+            o.push(f);
+            continue;
+        }
+        stage.decode_frame(&f, &mut pcm, &mut mixer, Instant::now());
         match &out {
-            Some(o) => {
+            Some(Sink::Usb(o)) => {
                 let mut chunk = o.take_buffer();
                 if mixer.pop(&mut chunk, Instant::now()) > 0 {
                     o.push(chunk);
                 }
             }
-            None => mixer.discard(),
+            _ => mixer.discard(),
         }
     }
     // Drop output before restoring the profile: the card cannot leave a profile whose PCM is still open.
@@ -433,7 +437,8 @@ fn run(connector: &NativeClient, stop: &AtomicBool, haptics: bool, speaker: bool
     tracing::debug!("pad-audio pull thread exited");
 }
 
-/// Where the mixed four-channel stream plays: the pad's USB audio device or its Bluetooth link.
+/// Where the pad's audio plays: its USB audio device, which takes the mixed four-channel stream,
+/// or its Bluetooth link, which takes the packets.
 enum Sink {
     Usb(PadOut),
     Bluetooth(bluetooth::BtOut),
@@ -441,7 +446,7 @@ enum Sink {
 
 impl Sink {
     /// `pad` is the latched wire pad; its Bluetooth registration picks the HID link.
-    fn open(pad: u8) -> anyhow::Result<Sink> {
+    fn open(pad: u8, haptics: bool, speaker: bool) -> anyhow::Result<Sink> {
         let bt_path = TIER_A_PADS
             .lock()
             .unwrap()
@@ -449,22 +454,8 @@ impl Sink {
             .find(|p| p.index == pad && p.bluetooth)
             .and_then(|p| p.hid_path.clone());
         match bt_path {
-            Some(path) => bluetooth::BtOut::open(&path, pad).map(Sink::Bluetooth),
+            Some(path) => bluetooth::BtOut::open(&path, pad, haptics, speaker).map(Sink::Bluetooth),
             None => PadOut::open().map(Sink::Usb),
-        }
-    }
-
-    fn take_buffer(&self) -> Vec<f32> {
-        match self {
-            Sink::Usb(o) => o.take_buffer(),
-            Sink::Bluetooth(o) => o.take_buffer(),
-        }
-    }
-
-    fn push(&self, pcm: Vec<f32>) {
-        match self {
-            Sink::Usb(o) => o.push(pcm),
-            Sink::Bluetooth(o) => o.push(pcm),
         }
     }
 

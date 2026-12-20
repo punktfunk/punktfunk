@@ -1,11 +1,13 @@
 //! DualSense pad audio (`0xD1`) over Bluetooth, the platform-free half. A Bluetooth pad has no
 //! audio device: its speaker and voice coils play from HID output report `0x36`, one per 512
 //! source frames. Each report carries an output-state block, 32 stereo coil frames as signed
-//! 8-bit at 3 kHz, and one 10 ms Opus frame for the speaker. [`BtFramer`] turns the decoded
-//! audio into reports on their clock; each client writes them.
+//! 8-bit at 3 kHz, and one 10 ms Opus frame for the speaker. [`BtFramer`] turns the host's
+//! packets into reports on their clock; each client writes them.
 
-use super::pad_mix::PAD_CHANNELS;
+use super::jitter::{crossfade_drop, JitterPolicy, JitterTuning};
+use super::pad_mix::{PadDecode, QuadMixer, MAX_FRAME_SAMPLES, PAD_CHANNELS};
 use super::SAMPLE_RATE_HZ;
+use crate::quic::PadAudioFrame;
 use std::collections::VecDeque;
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,10 +24,12 @@ pub const BT_SPEAKER_FRAMES: usize = 480;
 pub const BT_OPUS_BITRATE: i32 = 160_000;
 pub const BT_OPUS_BYTES: usize = 200;
 pub const MEDIA_REPORT_LEN: usize = 398;
-/// Buffered frames before the first report: one block of jitter slack past the one being sent.
-const PRIME_FRAMES: usize = BT_BLOCK_FRAMES * 2;
-/// Backlog past this drops the oldest frames: a host clock running ahead of ours.
-const CAP_FRAMES: usize = PRIME_FRAMES + BT_BLOCK_FRAMES;
+/// Depth of the [`BtFramer`]'s ring. A read takes 10.7 ms and a speaker frame brings 10, so 30 ms
+/// leaves a frame's slack; the policy deepens it on a link that needs more.
+const TUNING: JitterTuning = JitterTuning {
+    base_target_ms: 30,
+    ..JitterTuning::AAUDIO
+};
 
 const MEDIA_REPORT_ID: u8 = 0x36;
 const STATE_LEN: usize = 63;
@@ -157,11 +161,21 @@ impl MediaReport {
     }
 }
 
-/// Four-channel 48 kHz float in, one report per [`BT_REPORT_PERIOD`] out. An empty ring stops
-/// the reports until [`PRIME_FRAMES`] are buffered again.
-#[cfg(feature = "quic")]
+/// The pad's packets in, one report per [`BT_REPORT_PERIOD`] out, through the same
+/// [`JitterPolicy`] and concealment the main audio plays through. The host stops sending once a
+/// sound has ended, so a ring that runs dry on silence rests; one that runs dry on sound is the
+/// link's doing, which concealment bridges and the policy answers with a deeper ring.
 pub struct BtFramer {
+    stage: PadDecode,
+    mixer: QuadMixer<f32>,
+    pcm: Vec<f32>,
+    pad: u8,
+    mixed: Vec<f32>,
     ring: VecDeque<f32>,
+    policy: JitterPolicy,
+    /// `policy` as the last packet found it. What the ring learns while it drains after that is
+    /// void once the sound turns out to be over.
+    at_packet: JitterPolicy,
     due: Option<Instant>,
     coils: HapticsDecimator,
     packer: MediaReport,
@@ -169,9 +183,9 @@ pub struct BtFramer {
     block: Vec<f32>,
 }
 
-#[cfg(feature = "quic")]
 impl BtFramer {
-    pub fn new() -> opus::Result<BtFramer> {
+    /// `haptics` and `speaker` are the player's settings, as [`PadDecode::new`] takes them.
+    pub fn new(haptics: bool, speaker: bool) -> opus::Result<BtFramer> {
         let mut enc = opus::Encoder::new(
             SAMPLE_RATE_HZ,
             opus::Channels::Stereo,
@@ -180,8 +194,17 @@ impl BtFramer {
         enc.set_bitrate(opus::Bitrate::Bits(BT_OPUS_BITRATE))?;
         enc.set_vbr(false)?;
         enc.set_complexity(0)?;
+        let policy = JitterPolicy::new_at_rate(TUNING, PAD_CHANNELS as u8, SAMPLE_RATE_HZ);
         Ok(BtFramer {
+            stage: PadDecode::new(haptics, speaker),
+            // The policy trims the ring; this cap only bounds what one stall can deliver at once.
+            mixer: QuadMixer::new((TUNING.hard_cap_ms * SAMPLE_RATE_HZ / 1000) as usize),
+            pcm: vec![0.0; MAX_FRAME_SAMPLES * 2],
+            pad: 0,
+            mixed: Vec::new(),
             ring: VecDeque::new(),
+            at_packet: policy.clone(),
+            policy,
             due: None,
             coils: HapticsDecimator::default(),
             packer: MediaReport::default(),
@@ -190,12 +213,19 @@ impl BtFramer {
         })
     }
 
-    pub fn push(&mut self, quad: impl IntoIterator<Item = f32>) {
-        self.ring.extend(quad);
-        let frames = self.ring.len() / PAD_CHANNELS;
-        if frames > CAP_FRAMES {
-            self.ring.drain(..(frames - CAP_FRAMES) * PAD_CHANNELS);
-        }
+    /// Take one packet. Returns its decoded stereo, as [`PadDecode::decode_frame`] does.
+    pub fn push(&mut self, frame: &PadAudioFrame, now: Instant) -> Option<&[f32]> {
+        self.pad = frame.pad;
+        self.at_packet = self.policy.clone();
+        let n = self
+            .stage
+            .decode_frame(frame, &mut self.pcm, &mut self.mixer, now)?;
+        Some(&self.pcm[..n * 2])
+    }
+
+    /// The depth the link has needed so far, and the audio synthesised to bridge it.
+    pub fn depth_and_concealed_ms(&self) -> (u32, u64) {
+        (self.policy.target_ms(), self.stage.concealed_ms())
     }
 
     /// When the next report is due; `None` while the ring fills.
@@ -213,15 +243,39 @@ impl BtFramer {
         let at = match self.due {
             Some(t) if now < t => return Ok(None),
             Some(t) if now <= t + BT_REPORT_PERIOD => t,
-            None if self.ring.len() < PRIME_FRAMES * PAD_CHANNELS => return Ok(None),
             _ => now,
         };
-        let n = self.ring.len().min(self.block.len());
+        let queued = self.ring.len() / PAD_CHANNELS;
+        self.stage
+            .conceal(self.pad, queued, &mut self.pcm, &mut self.mixer, now);
+        if self.stage.take_late() {
+            self.policy.note_late_packets();
+        }
+        self.mixed.clear();
+        self.mixer.pop(&mut self.mixed, now);
+        self.ring.extend(self.mixed.iter());
+        let want = self.block.len();
+        let step = self.policy.step(self.ring.len(), want);
+        if step.drop_front > 0 {
+            crossfade_drop(&mut self.ring, step.drop_front, step.crossfade);
+        }
+        if step.silence {
+            self.due = None;
+            return Ok(None);
+        }
+        let n = self.ring.len().min(want);
         for (d, s) in self.block.iter_mut().zip(self.ring.drain(..n)) {
             *d = s;
         }
         self.block[n..].fill(0.0);
-        self.due = (!self.ring.is_empty()).then(|| at + BT_REPORT_PERIOD);
+        self.due = Some(at + BT_REPORT_PERIOD);
+        if self.stage.sounding() {
+            self.policy.note_read(n < want);
+        } else if n < want {
+            self.policy = self.at_packet.clone();
+            self.policy.rest();
+            self.due = None;
+        }
 
         let mut speaker = [0f32; BT_SPEAKER_FRAMES * 2];
         speaker_block(&self.block, &mut speaker);
@@ -270,6 +324,8 @@ pub fn bt_crc(report: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::pad_mix::peak;
+    use crate::quic::{PAD_AUDIO_KIND_HAPTICS, PAD_AUDIO_KIND_SPEAKER};
 
     fn quad(f: impl Fn(usize) -> [f32; 4]) -> Vec<f32> {
         (0..BT_BLOCK_FRAMES).flat_map(f).collect()
@@ -357,37 +413,144 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "quic")]
+    /// A host stream of one kind: `level` on both channels, one packet per call.
+    struct Source {
+        enc: opus::Encoder,
+        kind: u8,
+        frames: usize,
+        seq: u32,
+        pts_ns: u64,
+        phase: f32,
+    }
+
+    impl Source {
+        fn new(kind: u8, frames: usize) -> Source {
+            let (rate, ch) = (SAMPLE_RATE_HZ, opus::Channels::Stereo);
+            Source {
+                enc: opus::Encoder::new(rate, ch, opus::Application::Audio).unwrap(),
+                kind,
+                frames,
+                seq: 0,
+                pts_ns: 0,
+                phase: 0.0,
+            }
+        }
+
+        fn packet(&mut self, level: f32) -> PadAudioFrame {
+            let mut pcm = vec![0f32; self.frames * 2];
+            for fr in pcm.chunks_mut(2) {
+                self.phase += 2.0 * PI * 440.0 / SAMPLE_RATE_HZ as f32;
+                fr.fill(self.phase.sin() * level);
+            }
+            self.seq += 1;
+            self.pts_ns += self.frames as u64 * 1_000_000_000 / u64::from(SAMPLE_RATE_HZ);
+            PadAudioFrame {
+                pad: 0,
+                kind: self.kind,
+                seq: self.seq,
+                pts_ns: self.pts_ns,
+                opus: self.enc.encode_vec_float(&pcm, 400).unwrap(),
+            }
+        }
+    }
+
     #[test]
-    fn framer_primes_keeps_its_clock_and_stops_on_an_empty_ring() {
+    fn framer_primes_keeps_its_clock_and_rests_after_a_sound() {
         let t0 = Instant::now();
-        let mut f = BtFramer::new().unwrap();
-        let block = quad(|_| [0.0, 0.0, 0.5, -0.5]);
-        f.push(block.iter().copied());
-        assert!(f.poll(t0, None).unwrap().is_none(), "one block is no slack");
-        f.push(block.iter().copied());
-        f.push(block.iter().copied());
+        let mut f = BtFramer::new(true, true).unwrap();
+        let mut src = Source::new(PAD_AUDIO_KIND_SPEAKER, 480);
+        for _ in 0..3 {
+            assert!(f.poll(t0, None).unwrap().is_none(), "still filling");
+            f.push(&src.packet(0.5), t0);
+        }
         let first = f.poll(t0, None).unwrap().expect("primed");
         assert_eq!(first[0], MEDIA_REPORT_ID);
         assert_eq!(f.due(), Some(t0 + BT_REPORT_PERIOD));
         assert!(f.poll(t0, None).unwrap().is_none(), "not due yet");
 
         // Slightly late keeps the grid; a whole period late restarts it.
+        f.push(&src.packet(0.0), t0);
         let late = t0 + BT_REPORT_PERIOD + Duration::from_millis(3);
         let second = f.poll(late, Some((1, 2))).unwrap().expect("due");
         assert_eq!((second[10], second[13]), (1, 0x02), "counter, rumble flag");
         assert_eq!(f.due(), Some(t0 + BT_REPORT_PERIOD * 2));
-        f.push(block.iter().copied());
+        for _ in 0..4 {
+            f.push(&src.packet(0.0), late);
+        }
         let stalled = t0 + BT_REPORT_PERIOD * 9;
         assert!(f.poll(stalled, None).unwrap().is_some());
         assert_eq!(f.due(), Some(stalled + BT_REPORT_PERIOD));
 
-        assert!(f.poll(f.due().unwrap(), None).unwrap().is_some());
-        assert_eq!(f.due(), None, "the ring ran dry");
-        for _ in 0..9 {
-            f.push(block.iter().copied());
+        // The silent tail, then nothing: the sound is over and the next one fills afresh.
+        while let Some(due) = f.due() {
+            f.poll(due, None).unwrap();
         }
-        assert_eq!(f.ring.len(), CAP_FRAMES * PAD_CHANNELS);
+        let next = stalled + Duration::from_secs(1);
+        f.push(&src.packet(0.5), next);
+        assert!(f.poll(next, None).unwrap().is_none());
+        let base = TUNING.base_target_ms;
+        assert_eq!(
+            f.depth_and_concealed_ms(),
+            (base, 0),
+            "an ended sound is no bad link"
+        );
+    }
+
+    /// Both kinds over a link that holds everything back for 70 ms, once a second:
+    /// no report goes missing and none carries a hole.
+    #[test]
+    fn framer_plays_through_a_link_that_stalls() {
+        let t0 = Instant::now();
+        let mut f = BtFramer::new(true, true).unwrap();
+        let mut spk = Source::new(PAD_AUDIO_KIND_SPEAKER, 480);
+        let mut hap = Source::new(PAD_AUDIO_KIND_HAPTICS, 240);
+        let (mut held, mut reports) = (Vec::new(), 0u32);
+        for ms in 0..8_000u64 {
+            let now = t0 + Duration::from_millis(ms);
+            if ms % 10 == 0 {
+                held.push(spk.packet(0.3));
+            }
+            if ms % 5 == 0 {
+                held.push(hap.packet(0.3));
+            }
+            if ms < 500 || ms % 1000 >= 70 {
+                for p in held.drain(..) {
+                    f.push(&p, now);
+                }
+            }
+            if f.poll(now, None).unwrap().is_some() {
+                reports += 1;
+                if reports == 1 {
+                    continue; // opens on the codec's own delay
+                }
+                let silent = f.block.chunks(48 * PAD_CHANNELS).filter(|c| peak(c) < 0.01);
+                assert_eq!(silent.count(), 0, "a millisecond of silence at {ms} ms");
+            }
+        }
+        assert!(reports >= 745, "{reports} of 750 reports");
+        assert!(
+            f.depth_and_concealed_ms().0 > TUNING.base_target_ms,
+            "it learns"
+        );
+    }
+
+    /// A game that closes its stream mid-sound sends no silent tail. The concealed tail is no
+    /// evidence against the link, so a minute of such sounds leaves the depth alone.
+    #[test]
+    fn a_sound_cut_off_does_not_deepen_the_ring() {
+        let t0 = Instant::now();
+        let mut f = BtFramer::new(true, true).unwrap();
+        let mut src = Source::new(PAD_AUDIO_KIND_HAPTICS, 240);
+        for ms in 0..60_000u64 {
+            let now = t0 + Duration::from_millis(ms);
+            if ms % 1000 < 300 && ms % 5 == 0 {
+                f.push(&src.packet(0.5), now);
+            } else if ms % 1000 == 999 {
+                src.pts_ns += 700_000_000;
+            }
+            f.poll(now, None).unwrap();
+        }
+        assert_eq!(f.depth_and_concealed_ms().0, TUNING.base_target_ms);
     }
 
     #[test]

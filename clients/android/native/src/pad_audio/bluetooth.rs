@@ -1,15 +1,14 @@
-//! The Bluetooth sink. A Bluetooth pad has no audio device: [`BtFramer`] shapes the audio into
+//! The Bluetooth sink. A Bluetooth pad has no audio device: [`BtFramer`] turns the packets into
 //! output reports, and Kotlin's `DsBluetooth.Link` writes them through [`send`], the one call
 //! Android's public Bluetooth API lacks.
 
-use super::{haptics_owns_coils, Render, Tally, MAX_BUFFER_FRAMES};
+use super::{haptics_owns_coils, Render, Tally};
 use jni::objects::{JByteArray, JObject, JString, JValue};
 use jni::refs::Global;
 use jni::signature::{Primitive, ReturnType};
 use jni::vm::JavaVM;
 use jni::{jni_sig, jni_str, Env};
 use punktfunk_core::audio::pad_bt::{rumble_now, BtFramer, MEDIA_REPORT_LEN};
-use punktfunk_core::audio::pad_mix::{PadDecode, QuadMixer, MAX_FRAME_SAMPLES, PAD_CHANNELS};
 use std::error::Error;
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
@@ -30,32 +29,32 @@ pub(super) fn render(r: &Render, link: &Global<JObject<'static>>) {
     }
 }
 
-/// Decode arriving frames, and write each report as it falls due.
+/// Hand arriving packets to the framer, and write each report as it falls due.
 fn pump(r: &Render, env: &mut Env, link: &JObject) -> Result<(), Box<dyn Error>> {
-    let mut framer = BtFramer::new()?;
-    let mut mixer = QuadMixer::<i16>::new(MAX_BUFFER_FRAMES);
-    let mut stage = PadDecode::new(r.haptics, r.speaker);
+    let mut framer = BtFramer::new(r.haptics, r.speaker)?;
     let mut tally = Tally::new();
-    let mut pcm = vec![0i16; MAX_FRAME_SAMPLES * 2];
-    let mut out: Vec<i16> = Vec::with_capacity(MAX_BUFFER_FRAMES * PAD_CHANNELS);
     let array = env.new_byte_array(MEDIA_REPORT_LEN)?;
     let (mut sent, mut refused) = (0u64, 0u32);
     log::info!("pad audio: pad={} over bluetooth", r.pad);
 
     while !r.stop.load(Ordering::Relaxed) {
-        tally.report(|_| format!("{sent} reports sent"));
+        tally.report(|_| {
+            let (depth, concealed) = framer.depth_and_concealed_ms();
+            format!("{sent} reports sent, target_ms={depth} plc_ms={concealed}")
+        });
 
         let wait = framer.due().map_or(IDLE_WAIT, |t| {
             t.saturating_duration_since(Instant::now()).min(IDLE_WAIT)
         });
         match r.client.next_pad_audio(wait) {
-            Some(frame) => r.absorb(frame, &mut stage, &mut pcm, &mut mixer, &mut tally),
+            Some(frame) => r.absorb(frame, |frame| {
+                tally.frames_in += 1;
+                if let Some(stereo) = framer.push(frame, Instant::now()) {
+                    tally.decoded(stereo);
+                }
+            }),
             None if r.client.is_session_ended() => break,
             None => {}
-        }
-        out.clear();
-        if mixer.pop(&mut out, Instant::now()) > 0 {
-            framer.push(out.iter().map(|&s| f32::from(s) / 32_768.0));
         }
 
         let rumble = if haptics_owns_coils(r.pad) {
