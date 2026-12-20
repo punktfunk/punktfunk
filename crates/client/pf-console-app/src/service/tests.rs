@@ -495,9 +495,15 @@ fn a_paired_card_shows_the_screens_its_host_answered() {
 #[test]
 fn the_pad_test_turns_on_and_off_from_the_shell() {
     let mut run = Run::new(Persisted::default());
-    run.send(ConsoleCmd::PadTest { on: true });
+    run.send(ConsoleCmd::PadTest {
+        on: true,
+        pad: None,
+    });
     assert!(run.service.pad_test());
-    run.send(ConsoleCmd::PadTest { on: false });
+    run.send(ConsoleCmd::PadTest {
+        on: false,
+        pad: None,
+    });
     assert!(!run.service.pad_test());
 }
 

@@ -442,7 +442,7 @@ impl Service {
                 id,
             } => self.wake_profile(addr, mgmt, fp_hex, id),
             ConsoleCmd::SetProfile { key, profile } => self.set_profile(&key, profile),
-            ConsoleCmd::PadTest { on } => self.pad_test = on,
+            ConsoleCmd::PadTest { on, .. } => self.pad_test = on,
             ConsoleCmd::SetScreen {
                 addr,
                 mgmt,

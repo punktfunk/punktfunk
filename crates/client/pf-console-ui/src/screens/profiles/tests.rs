@@ -481,7 +481,7 @@ fn dump_people_states() {
     shoot(desk(), Screen::BindPreset(bind), "15-bind-preset-empty");
     let pin = PinHostsScreen::new("p1".into(), "Work".into());
     shoot(Vec::new(), Screen::PinHosts(pin), "16-pin-hosts-empty");
-    let test = crate::screens::input_test::InputTestScreen::new();
+    let test = crate::screens::input_test::InputTestScreen::new(None);
     shoot(desk(), Screen::InputTest(test), "17-input-test");
     let licenses = crate::screens::licenses::LicensesScreen::new(&mut Outbox::default());
     shoot(desk(), Screen::Licenses(licenses), "18-licenses");

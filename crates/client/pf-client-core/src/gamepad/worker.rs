@@ -636,8 +636,8 @@ pub(super) struct Worker {
     /// a second controller is otherwise dead on the console, and one left shut keeps the dark
     /// lightbar `reset_slot_feedback` gave it.
     menu_open: Vec<(u32, sdl3::gamepad::Gamepad)>,
-    /// The input test's last reading, so it only hears changes.
-    pad_test_last: Option<PadReading>,
+    /// Each side's input test and its last reading, so a test only hears changes.
+    pad_test_last: Vec<(SideId, PadReading)>,
     /// On a Deck, the handle the player rules know its own controls by ([`deck_handles`]).
     deck: Option<u32>,
     /// On a Deck, Steam's pad for its own controls while the rules know them by the raw pad.
@@ -2358,7 +2358,8 @@ impl Worker {
     /// whichever pad pressed Select+A, which is not always the first slot; its console its menu
     /// pads. A masked side reads none, so one stick never scrolls Steam's UI and ours. A menu
     /// pad with no side steers the side picker alone. During Change order a pad steers only
-    /// once it has pressed in it.
+    /// once it has pressed in it. A console that shows an input test moves no menu: its test
+    /// reads the controller it names ([`PadTest`](super::PadTest)).
     pub(super) fn menu_poll(&mut self) {
         let mut reading = Vec::new();
         let mut pads: Vec<(u32, Option<SideId>, &sdl3::gamepad::Gamepad)> = (self.menu_open)
@@ -2367,7 +2368,7 @@ impl Worker {
             .map(|(id, p)| (*id, None, p))
             .collect();
         let mut tested = Vec::new();
-        let test = PAD_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let tests = PAD_TEST.lock().unwrap_or_else(|e| e.into_inner());
         for side in &self.sides {
             let reads = (side.gates)
                 .input_route(self.streams.iter().any(|(on, _)| *on == side.id))
@@ -2387,26 +2388,35 @@ impl Worker {
             }
             // The input test reads a console's pads instead; reset adopts what is held when it
             // ends.
-            if reads == MenuReads::MenuPads && test.is_some() {
+            if reads == MenuReads::MenuPads && tests.iter().any(|t| t.side == side.id) {
                 tested.push(side.id);
             } else {
                 reading.push(side.id);
             }
         }
-        if let Some(sink) = test.as_ref().filter(|_| !tested.is_empty()) {
-            let open: Vec<(u32, &sdl3::gamepad::Gamepad)> = (pads.iter())
-                .filter(|(_, side, _)| side.is_some_and(|side| tested.contains(&side)))
-                .map(|&(id, _, p)| (id, p))
+        // Each test reads the controller it names, wherever that is open as a menu pad.
+        let mut last = Vec::new();
+        for test in tests.iter().filter(|t| tested.contains(&t.side)) {
+            let named = test.pad.map(|pad| self.numbers.carrier(pad).unwrap_or(pad));
+            let open: Vec<(u32, &sdl3::gamepad::Gamepad)> = (self.menu_open.iter())
+                .filter(|(id, _)| match named {
+                    Some(pad) => self.known_as(*id) == pad,
+                    None => self.side_of(*id) == Some(test.side),
+                })
+                .map(|(id, p)| (*id, p))
                 .collect();
-            let reading = pad_reading(&open);
-            if self.pad_test_last != Some(reading) {
-                sink(reading);
-                self.pad_test_last = Some(reading);
+            let mut reading = pad_reading(&open);
+            // The pad in hand ends the test, whichever pad the test reads.
+            reading.leave = (self.menu_open.iter())
+                .filter(|(id, _)| self.side_of(*id) == Some(test.side))
+                .any(|(_, p)| p.button(sdl3::gamepad::Button::East));
+            if !self.pad_test_last.contains(&(test.side, reading)) {
+                (test.sink)(reading);
             }
-        } else if !reading.is_empty() {
-            self.pad_test_last = None;
+            last.push((test.side, reading));
         }
-        drop(test);
+        self.pad_test_last = last;
+        drop(tests);
         let samples: Vec<(u32, Option<SideId>, MenuSample)> = (pads.iter())
             .filter(|(_, side, _)| side.is_none_or(|side| reading.contains(&side)))
             .map(|&(id, side, p)| (self.known_as(id), side, menu_sample(p)))
@@ -2654,7 +2664,7 @@ impl Worker {
                     .map(str::to_owned),
             ),
             menu_open: Vec::new(),
-            pad_test_last: None,
+            pad_test_last: Vec::new(),
             deck: None,
             deck_stand_in: None,
             placement: Sides::new(1),

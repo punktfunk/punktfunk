@@ -46,7 +46,7 @@ fn the_input_test_names_the_button_it_ends_on() {
     ] {
         // The pad under test decides, whatever drives the legend.
         let text = drawn(GlyphStyle::Keyboard, |canvas, page, fonts, ctx| {
-            let mut test = crate::screens::input_test::InputTestScreen::new();
+            let mut test = crate::screens::input_test::InputTestScreen::new(None);
             test.pref = Some(pref);
             test.render(canvas, page, 1.0, 0.0, fonts, ctx);
         });
@@ -66,7 +66,7 @@ fn the_input_test_names_the_last_pressed_button_as_engraved() {
         (GamepadPref::DualSense, "B", "B"),
     ] {
         let text = drawn(GlyphStyle::Letters, |canvas, page, fonts, ctx| {
-            let mut test = crate::screens::input_test::InputTestScreen::new();
+            let mut test = crate::screens::input_test::InputTestScreen::new(None);
             test.pref = Some(pref);
             let state = crate::model::PadTestState {
                 held: vec![pressed.into()],
