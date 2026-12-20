@@ -163,6 +163,20 @@ fn unpairs(link: PadLink, ctx: &Ctx) -> bool {
     link == PadLink::Bluetooth && ctx.device.pairs == Pairs::Here
 }
 
+/// `text` wraps at `max_w` into no more than `most` high, with no word broken.
+fn whole(
+    font: crate::theme::Styled,
+    text: &str,
+    ink: skia_safe::Color4f,
+    max_w: f64,
+    most: f64,
+) -> bool {
+    let words = text
+        .split_whitespace()
+        .all(|w| f64::from(font.measure(w)) <= max_w);
+    words && font.leading_height(text, ink, max_w) <= most + 0.5
+}
+
 pub(crate) struct PadMenuScreen {
     name: String,
     key: String,
@@ -238,7 +252,9 @@ impl PadMenuScreen {
     }
 
     /// The controller drawn as large as `room` allows over every player's tag, the block
-    /// centred in it. A room too short for the drawing keeps the tags.
+    /// centred in it. A room too short for the drawing keeps the tags; one too short for the
+    /// tags draws nothing. "This controller" stands whole under its tag. The other players'
+    /// names wrap to two lines under theirs, and stand only when every one of them is whole.
     fn draw_players(
         &mut self,
         canvas: &Canvas,
@@ -251,15 +267,40 @@ impl PadMenuScreen {
         let mut players: Vec<&PadInfo> = (ctx.pads.iter()).filter(|p| p.number.is_some()).collect();
         players.sort_by_key(|p| p.number);
         let (strong, caption) = (fonts.at(Type::STRONG, k), fonts.at(Type::CAPTION, k));
-        let descent = f64::from(
-            fonts
-                .font(Type::STRONG.weight, strong.size())
-                .metrics()
-                .1
-                .descent,
-        );
-        let tags_h = TAG_THIS * k + space::MARK_GAP * k + strong.size() + descent;
         let (w, h) = (f64::from(room.width()), f64::from(room.height()));
+        let gap = space::MARK_GAP * k;
+        let this_name = pf_l10n::console::console_pad_this_controller();
+        let this_w = f64::from(strong.measure(this_name));
+        let other = ui.dim(CardState::Resting.share(false));
+        let other_ink = other.ink(Tone::TEXT);
+        let others: Vec<&str> = (players.iter())
+            .filter(|p| p.id != self.id)
+            .map(|p| p.name.as_str())
+            .collect();
+        // One line each where the room allows, else two.
+        let widest = (others.iter())
+            .map(|n| caption.measure(n))
+            .fold(0.0, f32::max);
+        let pitch = (TAG_PITCH * k)
+            .max(f64::from(widest).max(this_w) + gap)
+            .min(w / players.len().max(1) as f64);
+        let name_w = pitch - gap;
+        let line = caption.leading_height("0", other_ink, name_w);
+        let names = this_w <= name_w
+            && others
+                .iter()
+                .all(|n| whole(caption, n, other_ink, name_w, 2.0 * line));
+        let names_h = (others.iter())
+            .filter(|_| names)
+            .map(|n| caption.leading_height(n, other_ink, name_w))
+            .fold(
+                strong.leading_height(this_name, ui.ink(Tone::FULL), this_w + 1.0),
+                f64::max,
+            );
+        let tags_h = TAG_THIS * k + gap + names_h;
+        if h < tags_h {
+            return;
+        }
         let art = art_for(Some(self.pref));
         let fit = ((ART_W * k).min(w) / f64::from(art.w))
             .min((h - tags_h - ART_AIR * k) / f64::from(art.h));
@@ -271,36 +312,12 @@ impl PadMenuScreen {
         if drawn {
             let d = self.drawing.get_or_insert_with(|| Drawing::new(art));
             let x = cx - f64::from(art.w) * fit / 2.0;
-            draw_pad(
-                canvas,
-                ui,
-                fonts,
-                d,
-                &PadTestState::default(),
-                None,
-                x,
-                top,
-                fit,
-                k,
-            );
+            let rest = PadTestState::default();
+            draw_pad(canvas, ui, fonts, d, &rest, None, x, top, fit, k);
         }
         // Every player's tag on one line, this one large; the others keep a resting card's share.
         let cy = top + block - tags_h + TAG_THIS * k / 2.0;
-        let base = cy + TAG_THIS * k / 2.0 + space::MARK_GAP * k + strong.size();
-        // Far enough apart for the widest name, as the room allows.
-        let widest = (players.iter())
-            .map(|p| {
-                if p.id == self.id {
-                    strong.measure(pf_l10n::console::console_pad_this_controller())
-                } else {
-                    caption.measure(&p.name)
-                }
-            })
-            .fold(0.0, f32::max);
-        let pitch = (TAG_PITCH * k)
-            .max(f64::from(widest) + space::MARK_GAP * k)
-            .min(w / players.len().max(1) as f64);
-        let other = ui.dim(CardState::Resting.share(false));
+        let words_top = cy + TAG_THIS * k / 2.0 + gap;
         for (i, p) in players.iter().enumerate() {
             let Some(number) = p.number else { continue };
             let mid = cx + pitch * (i as f64 + 0.5 - players.len() as f64 / 2.0);
@@ -312,20 +329,11 @@ impl PadMenuScreen {
                 side as f32,
                 side as f32,
             );
+            let tag_ui = if this { ui } else { &other };
             let held = p.held.is_some();
-            let (frame, words, name, ink) = if this {
-                (
-                    ui,
-                    strong,
-                    pf_l10n::console::console_pad_this_controller(),
-                    ui.ink(Tone::FULL),
-                )
-            } else {
-                (&other, caption, p.name.as_str(), other.ink(Tone::TEXT))
-            };
             tag(
                 canvas,
-                frame,
+                tag_ui,
                 fonts,
                 Tag {
                     held,
@@ -333,9 +341,15 @@ impl PadMenuScreen {
                 },
                 square,
             );
-            let max_w = pitch - space::MARK_GAP * k;
-            let x = mid - f64::from(words.measure(name)).min(max_w) / 2.0;
-            words.draw_clipped(canvas, name, x, base, ink, max_w);
+            if this {
+                // Whole and inside the room, though it reaches past its pitch.
+                let half = this_w / 2.0;
+                let at = mid.clamp(f64::from(room.left) + half, f64::from(room.right) - half);
+                let ink = ui.ink(Tone::FULL);
+                strong.centered(canvas, this_name, ink, at, words_top, this_w + 1.0);
+            } else if names {
+                caption.centered(canvas, &p.name, other_ink, mid, words_top, name_w);
+            }
         }
     }
 

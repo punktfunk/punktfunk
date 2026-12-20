@@ -562,3 +562,52 @@ fn the_map_draws_alone_over_a_clear_canvas() {
     let pick = "Pick the side this controller plays on.";
     assert!(drawn && text.iter().any(|t| t == pick), "{text:?}");
 }
+
+/// A controller's menu with three and with six players, the focused one in the middle: in
+/// English, German and French, at the Deck and a TV's quarter, the row of tags draws "This
+/// controller" whole and never cuts a name.
+#[test]
+fn the_row_of_tags_never_cuts_a_name() {
+    use crate::screens::pad_menu::{PadMenuScreen, Row};
+    let more = [
+        ("Xbox Elite Controller", GamepadPref::XboxElite),
+        ("DUALSHOCK 4 Wireless Controller", GamepadPref::DualShock4),
+        ("8BitDo Ultimate 2", GamepadPref::EightBitDoUltimate2),
+    ];
+    let mut six = trio().to_vec();
+    for (i, (name, pref)) in more.into_iter().enumerate() {
+        six.push(PadInfo {
+            id: (i + 4).to_string(),
+            name: name.into(),
+            pref,
+            number: Some(i as u8 + 4),
+            ..six[0].clone()
+        });
+    }
+    let three = trio().to_vec();
+    for lang in ["en", "de", "fr"] {
+        pf_l10n::with_language(lang, || {
+            let this = pf_l10n::console::console_pad_this_controller();
+            for size in [(1280, 800, None), (960, 540, Some(0.9))] {
+                for pads in [&three, &six] {
+                    let focused = &pads[pads.len() / 2];
+                    let rows = vec![Row::Player, Row::Identify, Row::Forget];
+                    let (mut s, _c, _l) = shell(vec![
+                        Screen::Home(HomeScreen::new()),
+                        Screen::PadMenu(PadMenuScreen::new(focused, rows)),
+                    ]);
+                    let runs = runs_at(&mut s, size, pads);
+                    let at = format!("{lang} {size:?} {} players", pads.len());
+                    find(&runs, this);
+                    let cut = runs.iter().find(|r| {
+                        let head = r.text.trim_end_matches('\u{2026}');
+                        r.text.ends_with('\u{2026}')
+                            && (pads.iter().any(|p| p.name.starts_with(head))
+                                || this.starts_with(head))
+                    });
+                    assert!(cut.is_none(), "{at}: {cut:?} is cut");
+                }
+            }
+        });
+    }
+}
