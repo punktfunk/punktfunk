@@ -365,25 +365,44 @@ pub struct CompatRow {
 const STEAM_SETTINGS: [&str; 4] = ["InstallConfigStore", "Software", "Valve", "Steam"];
 const COMPAT: &str = "CompatToolMapping";
 
-/// The rows `ids` have in `config`, a Steam `config/config.vdf`.
-pub fn compat_rows(config: &str, ids: &BTreeSet<u32>) -> Vec<CompatRow> {
+/// The rows `ids` have in `config`, a Steam `config/config.vdf`. Each of `windows` with no row
+/// gets a copy of row `0`, the tool Steam runs a Windows program with when its shortcut names
+/// none. So a seat runs the program with the owner's Proton, not with the seat's own default.
+pub fn compat_rows(config: &str, ids: &BTreeSet<u32>, windows: &BTreeSet<u32>) -> Vec<CompatRow> {
     let t = super::tokens(config);
     let Some((_, open, _)) = block_at(&t, &STEAM_SETTINGS).and_then(|s| child(&t, s.1, COMPAT))
     else {
         return Vec::new();
     };
-    children(&t, open)
+    let mut default = None;
+    let mut rows: Vec<CompatRow> = children(&t, open)
         .into_iter()
         .filter_map(|(key, open, close)| {
-            let appid = text_of(&t[key])?
-                .parse()
-                .ok()
-                .filter(|id| ids.contains(id))?;
+            let appid: u32 = text_of(&t[key])?.parse().ok()?;
             let tool = value_of(&t[open + 1..close], "name")?;
             let block = config[t[open].start..t[close].end].to_owned();
-            Some(CompatRow { appid, block, tool })
+            let row = CompatRow { appid, block, tool };
+            if appid == 0 {
+                default = Some(row.clone());
+            }
+            ids.contains(&appid).then_some(row)
         })
-        .collect()
+        .collect();
+    if let Some(default) = default {
+        let own: BTreeSet<u32> = rows.iter().map(|row| row.appid).collect();
+        let copy = |&appid| CompatRow {
+            appid,
+            ..default.clone()
+        };
+        rows.extend(windows.difference(&own).map(copy));
+    }
+    rows
+}
+
+/// Whether `entry` starts a Windows program, by its name.
+pub fn runs_windows(entry: &Fields) -> bool {
+    let exe = text(entry, "Exe").unwrap_or_default();
+    exe.len() >= 4 && exe.as_bytes()[exe.len() - 4..].eq_ignore_ascii_case(b".exe")
 }
 
 /// `config`, a seat Steam's `config/config.vdf`, with each of `rows` in its `CompatToolMapping`
@@ -835,7 +854,8 @@ mod tests {
     /// the others, or in a mapping block of its own; a second merge changes nothing.
     #[test]
     fn a_shortcut_s_proton_follows_it_into_the_seat() {
-        let rows = compat_rows(CONFIG, &BTreeSet::from([7, 8]));
+        let none = BTreeSet::new();
+        let rows = compat_rows(CONFIG, &BTreeSet::from([7, 8]), &none);
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].appid, rows[0].tool.as_str()), (7, "GE-Proton9-20"));
 
@@ -846,13 +866,38 @@ mod tests {
 
         let no_row = CONFIG.replace("\"7\"", "\"9\"");
         let added = with_compat_rows(&no_row, &rows).unwrap();
-        let read = compat_rows(&added, &BTreeSet::from([0, 7, 9]));
+        let read = compat_rows(&added, &BTreeSet::from([0, 7, 9]), &none);
         assert_eq!(read.iter().map(|r| r.appid).collect::<Vec<_>>(), [0, 9, 7]);
 
         let bare = "\"InstallConfigStore\"\n{\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"Steam\"\n\t\t\t{\n\t\t\t\t\"x\" \"1\"\n\t\t\t}\n\t\t}\n\t}\n}\n";
         let made = with_compat_rows(bare, &rows).unwrap();
-        assert_eq!(compat_rows(&made, &BTreeSet::from([7])), rows);
+        assert_eq!(compat_rows(&made, &BTreeSet::from([7]), &none), rows);
         assert!(with_compat_rows("\"Other\" {}", &rows).is_none());
+    }
+
+    /// A Windows program with no row of its own runs with the owner's default Proton on a seat.
+    /// A program with a row keeps it, and no other shortcut gets a row.
+    #[test]
+    fn a_windows_program_without_a_row_takes_the_owner_s_default_proton() {
+        let ids = BTreeSet::from([7, 8, 9]);
+        let rows = compat_rows(CONFIG, &ids, &BTreeSet::from([7, 8]));
+        let tools: Vec<_> = rows.iter().map(|r| (r.appid, r.tool.as_str())).collect();
+        assert_eq!(tools, [(7, "GE-Proton9-20"), (8, "proton_9")]);
+        let seat = with_compat_rows(CONFIG, &rows).unwrap();
+        assert_eq!(compat_rows(&seat, &ids, &BTreeSet::new()), rows);
+        let no_default = CONFIG.replace("\"0\"", "\"5\"");
+        assert_eq!(compat_rows(&no_default, &ids, &ids).len(), 1);
+
+        let s = |v: &str| Value::Str(v.as_bytes().to_vec());
+        for (exe, windows) in [
+            ("\"/g/Game.EXE\"", true),
+            ("/g/game.exe", true),
+            ("\"/usr/bin/dolphin\"", false),
+            ("exe", false),
+        ] {
+            let entry: Fields = vec![(b"Exe".to_vec(), s(exe))];
+            assert_eq!(runs_windows(&entry), windows, "{exe}");
+        }
     }
 
     #[test]
