@@ -406,6 +406,7 @@
 	"close_unlock_update_app": "Este perfil necesita la contraseña de su cuenta y esta versión de Punktfunk no puede enviarla. Actualiza Punktfunk en este dispositivo.",
 	"close_vr_driver_mismatch": "Punktfunk y su controlador de SteamVR tienen versiones distintas en el host. Actualiza y reinicia Punktfunk en el host y vuelve a conectarte.",
 	"close_vr_driver_missing": "A SteamVR del host le falta el controlador de Punktfunk. Reinstala Punktfunk en el host y vuelve a conectarte.",
+	"close_vr_driver_not_added": "Punktfunk no pudo añadir su controlador a SteamVR en el host. Revisa el registro del host y vuelve a conectarte.",
 	"close_vr_driver_old": "SteamVR sigue usando una versión anterior del controlador de Punktfunk en el host. Reinicia SteamVR en el host y vuelve a conectarte.",
 	"close_vr_driver_silent": "SteamVR no inició el controlador de Punktfunk en el host. Reinicia SteamVR en el host y vuelve a conectarte.",
 	"close_vr_headset_in_use": "SteamVR está usando otro visor en el host. Cierra SteamVR en el host, desconecta ese visor y vuelve a conectarte.",

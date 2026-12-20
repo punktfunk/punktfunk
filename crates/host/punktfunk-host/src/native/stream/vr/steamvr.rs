@@ -1,8 +1,17 @@
-//! SteamVR on the host's account, as a VR session needs it: whether it is installed, whether
-//! the Punktfunk driver is registered with it, whether Steam and SteamVR run, starting SteamVR
-//! through Steam, and signalling its processes.
+//! SteamVR on the host's account, as a VR session needs it: whether it is installed, giving it
+//! the Punktfunk driver, whether Steam and SteamVR run, starting SteamVR through Steam, and
+//! signalling its processes.
+//!
+//! SteamVR runs in Steam's container, which shows it the home folder and not the host's `/usr`.
+//! So the host puts a **copy** of its package's driver folder in the home, and names that folder
+//! in the **paths file**, `openvrpaths.vrpath`, where SteamVR looks up the drivers that are not
+//! its own. The first VR ask does both; the host's start only brings the copy up to the package.
+//! SteamVR reads the paths file once, as its server starts. The host never writes SteamVR's
+//! settings, so a driver that SteamVR or the user turned off there stays off.
 
-use anyhow::Result;
+use super::VrRefusal;
+use anyhow::{ensure, Context, Result};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// SteamVR's Steam app id.
@@ -26,11 +35,19 @@ const PROGRAMS: &[&str] = &[
     "vrurlhandler",
 ];
 
-/// Where OpenVR keeps the paths file under a home: the native Steam's, then the Flatpak's.
-const VRPATHS: [&str; 2] = [
-    ".config/openvr/openvrpaths.vrpath",
-    ".var/app/com.valvesoftware.Steam/.config/openvr/openvrpaths.vrpath",
-];
+/// The paths file, under the config folder.
+const PATHS_FILE: &str = "openvr/openvrpaths.vrpath";
+
+/// The paths file's list of the folders of drivers that are not SteamVR's own.
+const DRIVERS: &str = "external_drivers";
+
+/// The copy, under the home: fixed, as the driver's socket is. Valve asks that the folder have
+/// the driver's name.
+const COPY: &str = ".local/share/punktfunk/steamvr/punktfunk";
+
+/// The files of a driver folder, as they are written: the manifest, which makes the folder a
+/// driver, after the library it needs.
+const DRIVER_FILES: [&str; 2] = ["bin/linux64/driver_punktfunk.so", "driver.vrdrivermanifest"];
 
 /// The Flatpak Steam's own home, under the account's.
 const FLATPAK_HOME: &str = ".var/app/com.valvesoftware.Steam";
@@ -38,7 +55,10 @@ const FLATPAK_HOME: &str = ".var/app/com.valvesoftware.Steam";
 /// What a VR session asks of SteamVR. A test puts a fake in its place.
 pub(crate) trait Steamvr: Send + Sync {
     fn installed(&self) -> bool;
-    fn driver_registered(&self) -> bool;
+    /// Bring the copy up to the package's driver, where SteamVR lists the copy.
+    fn renew_driver(&self);
+    /// Give SteamVR the Punktfunk driver unless it has one, and say whether this call did.
+    fn register_driver(&self) -> std::result::Result<bool, VrRefusal>;
     fn steam_running(&self) -> bool;
     /// This account's SteamVR processes, each pinned to its start time.
     fn processes(&self) -> Vec<ProcRef>;
@@ -69,42 +89,162 @@ pub(crate) trait Steamvr: Send + Sync {
 pub(crate) use crate::procscan::ProcRef;
 
 /// SteamVR as this account's home and `/proc` show it.
+#[derive(Clone, Debug)]
 pub(crate) struct Real {
     home: PathBuf,
+    /// The config folder OpenVR reads: `$XDG_CONFIG_HOME`, else `~/.config`.
+    config: PathBuf,
+    /// [`packaged`].
+    package: Option<PathBuf>,
 }
 
 impl Real {
-    #[cfg_attr(test, allow(dead_code))]
     pub(crate) fn new() -> Option<Real> {
+        let root = rustix::process::geteuid().is_root();
         Some(Real {
             home: std::env::var_os("HOME")?.into(),
+            config: pf_paths::xdg_home("XDG_CONFIG_HOME", ".config"),
+            package: std::env::current_exe()
+                .ok()
+                .and_then(|exe| packaged(&exe, root)),
         })
     }
 
-    /// Every `openvrpaths.vrpath` this home holds ([`VRPATHS`]).
-    fn vrpaths(&self) -> Vec<serde_json::Value> {
-        VRPATHS
-            .iter()
-            .filter_map(|path| std::fs::read_to_string(self.home.join(path)).ok())
-            .filter_map(|text| serde_json::from_str(&text).ok())
-            .collect()
+    /// The native Steam's paths file.
+    fn paths_file(&self) -> PathBuf {
+        self.config.join(PATHS_FILE)
     }
 
-    /// The Steam libraries this home's Steam installs list, each install's own root among them.
-    fn libraries(&self) -> Vec<PathBuf> {
+    /// Every paths file this home holds: the native Steam's, then the Flatpak's.
+    fn vrpaths(&self) -> Vec<Value> {
+        let flatpak = self
+            .home
+            .join(FLATPAK_HOME)
+            .join(".config")
+            .join(PATHS_FILE);
+        let files = [self.paths_file(), flatpak].into_iter();
+        files.filter_map(|path| read_json(&path)).collect()
+    }
+
+    /// Each SteamVR in a library of this home's Steam installs: that Steam's folder, then
+    /// SteamVR's.
+    fn steamvrs(&self) -> Vec<(PathBuf, PathBuf)> {
         let mut out = Vec::new();
         for root in pf_seats::linux::STEAM_ROOTS {
-            let root = self.home.join(root);
-            if let Ok(vdf) = std::fs::read_to_string(root.join("steamapps/libraryfolders.vdf")) {
-                out.extend(
-                    pf_seats::steam::library_paths(&vdf)
-                        .into_iter()
-                        .map(PathBuf::from),
-                );
+            let Ok(steam) = std::fs::canonicalize(self.home.join(root)) else {
+                continue;
+            };
+            let vdf = std::fs::read_to_string(steam.join("steamapps/libraryfolders.vdf"));
+            let listed = pf_seats::steam::library_paths(&vdf.unwrap_or_default()).into_iter();
+            for library in listed.map(PathBuf::from).chain([steam.clone()]) {
+                let manifest = library.join(format!("steamapps/appmanifest_{APP_ID}.acf"));
+                let dir = library.join("steamapps/common/SteamVR");
+                if manifest.is_file() && holds_steamvr(&dir) {
+                    out.push((steam.clone(), dir));
+                }
             }
-            out.push(root);
         }
         out
+    }
+
+    /// The first of [`Self::steamvrs`] whose Steam is neither the Flatpak nor the Snap.
+    fn native(&self) -> Option<(PathBuf, PathBuf)> {
+        let boxed = |steam: &Path| {
+            let steam = steam.to_string_lossy();
+            steam.contains("/com.valvesoftware.Steam/") || steam.contains("/snap/steam/")
+        };
+        self.steamvrs().into_iter().find(|(steam, _)| !boxed(steam))
+    }
+
+    fn driver_registered(&self) -> bool {
+        let holds = |v: &Value| listed(v, DRIVERS).any(|dir| holds_driver(Path::new(dir)));
+        self.vrpaths().iter().any(holds)
+    }
+
+    fn copy(&self) -> PathBuf {
+        self.home.join(COPY)
+    }
+
+    /// Whether `dir` is the copy, by either path to a linked home. `false` with the copy gone.
+    fn is_copy(&self, dir: &str) -> bool {
+        let copy = std::fs::canonicalize(self.copy());
+        copy.is_ok_and(|copy| std::fs::canonicalize(dir).is_ok_and(|dir| dir == copy))
+    }
+
+    /// The package's [`DRIVER_FILES`]; `None` unless it has both.
+    fn package_files(&self) -> Option<[Vec<u8>; 2]> {
+        let package = self.package.as_ref()?;
+        let [library, manifest] = DRIVER_FILES.map(|f| std::fs::read(package.join(f)).ok());
+        Some([library?, manifest?])
+    }
+
+    /// Bring the copy up to `package`, and say whether it differed. Each file lands whole, and a
+    /// SteamVR that runs keeps the library it has open.
+    fn copy_driver(&self, package: &[Vec<u8>; 2]) -> Result<bool> {
+        let mut differed = false;
+        for (name, bytes) in DRIVER_FILES.iter().zip(package) {
+            let path = self.copy().join(name);
+            if std::fs::read(&path).is_ok_and(|old| old == *bytes) {
+                continue;
+            }
+            pf_paths::replace_file(&path, bytes)
+                .with_context(|| format!("write {}", path.display()))?;
+            differed = true;
+        }
+        Ok(differed)
+    }
+
+    /// Append the copy to the native Steam's paths file, or write the file SteamVR has not made
+    /// yet. Every other key, and the order of the list, stay. A file the host can't read as the
+    /// paths file stays as it is, and so does one that is read-only or another account's: its
+    /// owner keeps it that way, and the rename would not ask.
+    fn list_copy(&self) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let path = self.paths_file();
+        let copy = self.copy();
+        let copy = copy.to_str().context("home folder is not utf-8")?;
+        let at = || path.display().to_string();
+        let mut paths = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).with_context(|| format!("parse {}", at()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let (steam, steamvr) = self.native().context("no steam folder with steamvr")?;
+                serde_json::json!({
+                    "config": [steam.join("config")],
+                    "external_drivers": [],
+                    "jsonid": "vrpathreg",
+                    "log": [steam.join("logs")],
+                    "runtime": [steamvr],
+                    "version": 1,
+                })
+            }
+            Err(e) => return Err(e).with_context(|| format!("read {}", at())),
+        };
+        let keys = paths.as_object_mut();
+        let keys = keys.with_context(|| format!("{} holds no object", at()))?;
+        let drivers = keys.entry(DRIVERS).or_insert(Value::Null);
+        if drivers.is_null() {
+            *drivers = Value::Array(Vec::new());
+        }
+        let drivers = drivers.as_array_mut();
+        let drivers = drivers.with_context(|| format!("{DRIVERS} of {} is no list", at()))?;
+        // Listed already when the copy alone had gone.
+        if drivers
+            .iter()
+            .any(|dir| dir.as_str().is_some_and(|dir| self.is_copy(dir)))
+        {
+            return Ok(());
+        }
+        drivers.push(copy.into());
+        if let Ok(file) = std::fs::metadata(&path) {
+            let ours = file.uid() == rustix::process::geteuid().as_raw();
+            ensure!(
+                ours && file.mode() & 0o200 != 0,
+                "{} is read-only for this account",
+                at()
+            );
+        }
+        pf_paths::replace_through_link(&path, &serde_json::to_vec_pretty(&paths)?)
+            .with_context(|| format!("write {}", at()))
     }
 
     /// This account's processes named one of `names` whose command line names SteamVR.
@@ -127,8 +267,20 @@ impl Real {
     }
 }
 
-/// The strings `key` lists in an `openvrpaths.vrpath`.
-fn listed<'a>(vrpaths: &'a serde_json::Value, key: &str) -> impl Iterator<Item = &'a str> {
+/// The driver folder of the package that the host binary `exe` is from. `None` for `root`: that
+/// host writes in no home.
+fn packaged(exe: &Path, root: bool) -> Option<PathBuf> {
+    let prefix = exe.parent()?.parent()?;
+    (!root).then(|| prefix.join("lib/punktfunk/steamvr"))
+}
+
+/// The JSON in `path`; `None` when there is none to read.
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// The strings `key` lists in a paths file.
+fn listed<'a>(vrpaths: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
     vrpaths[key]
         .as_array()
         .into_iter()
@@ -141,31 +293,61 @@ fn holds_steamvr(dir: &Path) -> bool {
     dir.join("bin/linux64/vrserver").is_file()
 }
 
+/// Whether `dir` holds a driver named as ours, with its library.
+fn holds_driver(dir: &Path) -> bool {
+    let [library, manifest] = DRIVER_FILES.map(|file| dir.join(file));
+    library.is_file() && read_json(&manifest).is_some_and(|m| m["name"] == DRIVER_NAME)
+}
+
 impl Steamvr for Real {
     fn installed(&self) -> bool {
         let runtime = self
             .vrpaths()
             .iter()
             .any(|v| listed(v, "runtime").any(|dir| holds_steamvr(Path::new(dir))));
-        runtime
-            || self.libraries().iter().any(|lib| {
-                lib.join(format!("steamapps/appmanifest_{APP_ID}.acf"))
-                    .is_file()
-                    && holds_steamvr(&lib.join("steamapps/common/SteamVR"))
-            })
+        runtime || !self.steamvrs().is_empty()
     }
 
-    fn driver_registered(&self) -> bool {
-        self.vrpaths().iter().any(|vrpaths| {
-            listed(vrpaths, "external_drivers").any(|dir| {
-                let manifest =
-                    std::fs::read_to_string(Path::new(dir).join("driver.vrdrivermanifest"));
-                manifest
-                    .ok()
-                    .and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok())
-                    .is_some_and(|m| m["name"] == DRIVER_NAME)
-            })
-        })
+    fn renew_driver(&self) {
+        let paths = read_json(&self.paths_file()).unwrap_or_default();
+        if !listed(&paths, DRIVERS).any(|dir| self.is_copy(dir)) {
+            return;
+        }
+        let Some(package) = self.package_files() else {
+            return;
+        };
+        match self.copy_driver(&package) {
+            Ok(true) => tracing::info!("steamvr driver copy renewed"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(error = %format!("{e:#}"), "steamvr driver copy not renewed"),
+        }
+    }
+
+    /// Two asks at once need no lock: each writes whole files, and the same ones. A SteamVR that
+    /// only the Flatpak's or the Snap's Steam holds gets no driver: there the driver looks for the
+    /// host's socket in a home of its own.
+    fn register_driver(&self) -> std::result::Result<bool, VrRefusal> {
+        if self.driver_registered() {
+            return Ok(false);
+        }
+        let paths = read_json(&self.paths_file()).unwrap_or_default();
+        let native = listed(&paths, "runtime").any(|dir| holds_steamvr(Path::new(dir)));
+        let package = self.package_files();
+        let Some(package) = package.filter(|_| native || self.native().is_some()) else {
+            return Err(VrRefusal::DriverNotRegistered);
+        };
+        let copy = self.copy();
+        match self.copy_driver(&package).and_then(|_| self.list_copy()) {
+            Ok(()) => {
+                tracing::info!(driver = %copy.display(), "steamvr driver registered");
+                Ok(true)
+            }
+            Err(e) => {
+                let error = format!("{e:#}");
+                tracing::warn!(driver = %copy.display(), %error, "steamvr driver not registered");
+                Err(VrRefusal::DriverNotAdded)
+            }
+        }
     }
 
     fn steam_running(&self) -> bool {
@@ -274,9 +456,315 @@ mod tests {
     }
 
     fn driver_in(dir: &Path, name: &str) {
-        std::fs::create_dir_all(dir).unwrap();
-        let manifest = serde_json::json!({ "name": name, "alwaysActivate": true });
-        std::fs::write(dir.join("driver.vrdrivermanifest"), manifest.to_string()).unwrap();
+        let [library, manifest] = DRIVER_FILES.map(|file| dir.join(file));
+        std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+        std::fs::write(library, "").unwrap();
+        let names = serde_json::json!({ "name": name, "alwaysActivate": true });
+        std::fs::write(manifest, names.to_string()).unwrap();
+    }
+
+    /// The host of `home`, from a package with no driver.
+    fn real(home: &Path) -> Real {
+        Real {
+            home: home.to_owned(),
+            config: home.join(".config"),
+            package: None,
+        }
+    }
+
+    /// [`fake::with_steamvr`] on a home of its own.
+    fn with_steamvr() -> (tempfile::TempDir, Real) {
+        let home = tempfile::tempdir().unwrap();
+        let host = fake::with_steamvr(real(home.path()));
+        (home, host)
+    }
+
+    /// The paths file of `host`, written as `text`.
+    fn paths(host: &Real, text: &[u8]) -> PathBuf {
+        let path = host.paths_file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn drivers(host: &Real) -> Vec<String> {
+        let paths = read_json(&host.paths_file()).expect("a paths file");
+        listed(&paths, DRIVERS).map(str::to_owned).collect()
+    }
+
+    fn copied(host: &Real) -> bool {
+        let in_package = host.package_files().expect("a package");
+        DRIVER_FILES.map(|file| std::fs::read(host.copy().join(file)).unwrap_or_default())
+            == in_package
+    }
+
+    /// Every entry below `dir`, with what a write changes of it.
+    fn listing(dir: &Path) -> Vec<(PathBuf, u64, i64, i64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let m = entry.metadata().unwrap();
+            out.push((entry.path(), m.ino(), m.ctime(), m.ctime_nsec(), m.len()));
+            if m.is_dir() {
+                out.extend(listing(&entry.path()));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// A paths file as SteamVR 2.19 writes it, with two drivers and a key SteamVR does not know.
+    const VALVES: &str = concat!(
+        "{\n\t\"config\" : \n\t[\n\t\t\"/home/u/.local/share/Steam/config\"\n\t],\n",
+        "\t\"external_drivers\" : \n\t[\n\t\t\"/opt/zeta\",\n\t\t\"/opt/alpha\"\n\t],\n",
+        "\t\"jsonid\" : \"vrpathreg\",\n",
+        "\t\"log\" : \n\t[\n\t\t\"/home/u/.local/share/Steam/logs\"\n\t],\n",
+        "\t\"pf_test\" : { \"b\" : 1.5, \"a\" : null },\n",
+        "\t\"runtime\" : \n\t[\n\t\t\"/home/u/SteamVR\"\n\t],\n\t\"version\" : 1\n}",
+    );
+
+    /// The first ask makes the copy and appends it to SteamVR's list, and changes nothing else
+    /// there. The second ask writes nothing.
+    #[test]
+    fn the_first_ask_adds_one_driver_and_the_second_writes_nothing() {
+        let (home, host) = with_steamvr();
+        paths(&host, VALVES.as_bytes());
+        assert_eq!(host.register_driver(), Ok(true));
+        let copy = home.path().join(".local/share/punktfunk/steamvr/punktfunk");
+        let mut want: Value = serde_json::from_str(VALVES).unwrap();
+        want[DRIVERS] = serde_json::json!(["/opt/zeta", "/opt/alpha", copy]);
+        assert_eq!(read_json(&host.paths_file()), Some(want));
+        assert!(copied(&host) && host.driver_registered());
+
+        let before = listing(home.path());
+        assert_eq!(host.register_driver(), Ok(false));
+        host.renew_driver();
+        assert_eq!(listing(home.path()), before);
+    }
+
+    #[test]
+    fn a_paths_file_without_drivers_gets_the_list() {
+        for text in [r#"{"external_drivers":null}"#, "{}"] {
+            let (_home, host) = with_steamvr();
+            paths(&host, text.as_bytes());
+            assert_eq!(host.register_driver(), Ok(true), "{text}");
+            assert_eq!(drivers(&host), [host.copy().to_str().unwrap()], "{text}");
+        }
+    }
+
+    /// A paths file that is broken, read-only or another account's stays as it is, and the ask
+    /// is refused. Only root can give a file away, so only a root run checks the last one.
+    #[test]
+    fn a_paths_file_the_host_cant_edit_stays() {
+        use std::os::unix::fs::{chown, PermissionsExt};
+        let root = rustix::process::geteuid().is_root();
+        let valves = VALVES.as_bytes();
+        let cases: [(&[u8], u32, bool); 8] = [
+            (b"", 0o644, false),
+            (&valves[..valves.len() - 1], 0o644, false),
+            (b"[]", 0o644, false),
+            (br#"{"external_drivers":"/opt/zeta"}"#, 0o644, false),
+            (br#"{"external_drivers":{"0":"/opt/zeta"}}"#, 0o644, false),
+            (b"{\"external_drivers\":[\"/opt/z\xff\"]}", 0o644, false),
+            (valves, 0o444, false),
+            (valves, 0o644, true),
+        ];
+        for (text, mode, given_away) in cases {
+            if given_away && !root {
+                continue;
+            }
+            let (home, host) = with_steamvr();
+            let path = paths(&host, text);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            if given_away {
+                chown(&path, Some(65534), None).unwrap();
+            }
+            let before = listing(&home.path().join(".config"));
+            assert_eq!(host.register_driver(), Err(VrRefusal::DriverNotAdded));
+            assert_eq!(listing(&home.path().join(".config")), before, "{mode:o}");
+            assert_eq!(std::fs::read(&path).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn a_linked_paths_file_is_edited_at_its_target() {
+        let (home, host) = with_steamvr();
+        let path = paths(&host, b"");
+        let target = home.path().join("dotfiles.vrpath");
+        std::fs::rename(&path, &target).unwrap();
+        std::fs::write(&target, VALVES).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert_eq!(host.register_driver(), Ok(true));
+        assert_eq!(std::fs::read_link(&path).unwrap(), target);
+        assert_eq!(drivers(&host).len(), 3);
+    }
+
+    /// A SteamVR that never ran has no paths file: the host writes the six keys SteamVR writes,
+    /// in the config folder OpenVR reads, for the Steam folder behind `~/.steam/steam`.
+    #[test]
+    fn a_missing_paths_file_is_written_whole() {
+        let (home, mut host) = with_steamvr();
+        host.config = home.path().join("xdg");
+        let steam = std::fs::canonicalize(home.path().join(".local/share/Steam")).unwrap();
+        std::fs::create_dir(home.path().join(".steam")).unwrap();
+        std::os::unix::fs::symlink(&steam, home.path().join(".steam/steam")).unwrap();
+        assert_eq!(host.register_driver(), Ok(true));
+        let written = home.path().join("xdg/openvr/openvrpaths.vrpath");
+        let want = serde_json::json!({
+            "config": [steam.join("config")],
+            "external_drivers": [host.copy()],
+            "jsonid": "vrpathreg",
+            "log": [steam.join("logs")],
+            "runtime": [steam.join("steamapps/common/SteamVR")],
+            "version": 1,
+        });
+        assert_eq!(read_json(&written), Some(want));
+        assert!(!home.path().join(".config").exists());
+        assert_eq!(host.register_driver(), Ok(false));
+    }
+
+    /// A home with no SteamVR, or with one that only the Flatpak's or the Snap's Steam holds,
+    /// gets no file and no folder. Nor does any home from a package with half a driver.
+    #[test]
+    fn a_home_without_a_native_steamvr_stays_as_it_is() {
+        let boxed = [
+            ".var/app/com.valvesoftware.Steam/.local/share",
+            "snap/steam/common/.local/share",
+        ];
+        for share in [None, Some(boxed[0]), Some(boxed[1])] {
+            let (home, host) = with_steamvr();
+            let steam = home.path().join(".local/share/Steam");
+            match share.map(|share| home.path().join(share)) {
+                None => std::fs::remove_dir_all(&steam).unwrap(),
+                Some(share) => {
+                    std::fs::create_dir_all(&share).unwrap();
+                    std::fs::rename(&steam, share.join("Steam")).unwrap();
+                }
+            }
+            assert_eq!(host.installed(), share.is_some(), "{share:?}");
+            let before = listing(home.path());
+            let refused = Err(VrRefusal::DriverNotRegistered);
+            assert_eq!(host.register_driver(), refused, "{share:?}");
+            host.renew_driver();
+            assert_eq!(listing(home.path()), before, "{share:?}");
+        }
+        for file in DRIVER_FILES {
+            let (home, host) = with_steamvr();
+            std::fs::remove_file(host.package.as_ref().unwrap().join(file)).unwrap();
+            let before = listing(home.path());
+            let refused = Err(VrRefusal::DriverNotRegistered);
+            assert_eq!(host.register_driver(), refused, "{file}");
+            assert_eq!(listing(home.path()), before, "{file}");
+        }
+    }
+
+    /// A copy that lost a file or all of them is made again at the next ask and listed once.
+    /// The host's start makes no copy that is gone.
+    #[test]
+    fn a_damaged_copy_is_made_again() {
+        for lost in [DRIVER_FILES[0], DRIVER_FILES[1], ""] {
+            let (_home, host) = with_steamvr();
+            assert_eq!(host.register_driver(), Ok(true));
+            let gone = host.copy().join(lost);
+            match gone.is_dir() {
+                true => std::fs::remove_dir_all(&gone).unwrap(),
+                false => std::fs::remove_file(&gone).unwrap(),
+            }
+            if lost.is_empty() {
+                host.renew_driver();
+                assert!(!host.copy().exists());
+            }
+            assert_eq!(host.register_driver(), Ok(true), "{lost}");
+            assert!(copied(&host), "{lost}");
+            assert_eq!(drivers(&host).len(), 1, "{lost}");
+        }
+    }
+
+    /// A library that can't be copied leaves no manifest beside it and no entry in SteamVR's list.
+    #[test]
+    fn a_driver_that_cant_be_copied_is_not_listed() {
+        let (_home, host) = with_steamvr();
+        let path = paths(&host, VALVES.as_bytes());
+        std::fs::create_dir_all(host.copy()).unwrap();
+        std::fs::write(host.copy().join("bin"), "a file where the folder goes").unwrap();
+        assert_eq!(host.register_driver(), Err(VrRefusal::DriverNotAdded));
+        assert!(!host.copy().join(DRIVER_FILES[1]).exists());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), VALVES);
+    }
+
+    /// An older copy is replaced at the host's start and not at an ask, and only while SteamVR
+    /// lists it. A process that has the library open keeps the old one.
+    #[test]
+    fn an_older_copy_is_renewed_at_the_hosts_start() {
+        use std::io::Read;
+        let (home, host) = with_steamvr();
+        assert_eq!(host.register_driver(), Ok(true));
+        let mut open = std::fs::File::open(host.copy().join(DRIVER_FILES[0])).unwrap();
+        let newer = host.package.as_ref().unwrap().join(DRIVER_FILES[0]);
+        std::fs::write(newer, "newer library").unwrap();
+        assert_eq!(host.register_driver(), Ok(false));
+        assert!(!copied(&host), "an ask renewed the copy");
+        host.renew_driver();
+        assert!(copied(&host));
+        let mut old = String::new();
+        open.read_to_string(&mut old).unwrap();
+        assert_eq!(old, "library");
+
+        std::fs::write(host.copy().join(DRIVER_FILES[0]), "other").unwrap();
+        paths(&host, b"{}");
+        let before = listing(home.path());
+        host.renew_driver();
+        assert_eq!(listing(home.path()), before, "a copy SteamVR does not list");
+    }
+
+    /// Another folder in SteamVR's list that holds a Punktfunk driver is enough: the host adds
+    /// none, and never writes to that one.
+    #[test]
+    fn a_driver_from_elsewhere_counts_and_is_left_alone() {
+        let (home, host) = with_steamvr();
+        let theirs = home.path().join("theirs");
+        driver_in(&theirs, DRIVER_NAME);
+        let text = serde_json::json!({ "external_drivers": [theirs] });
+        paths(&host, text.to_string().as_bytes());
+        let before = listing(home.path());
+        assert_eq!(host.register_driver(), Ok(false));
+        host.renew_driver();
+        assert_eq!(listing(home.path()), before);
+    }
+
+    #[test]
+    fn asks_at_once_leave_one_entry_and_a_whole_copy() {
+        for _ in 0..20 {
+            let (_home, host) = with_steamvr();
+            paths(&host, VALVES.as_bytes());
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|s| {
+                for _ in 0..8 {
+                    s.spawn(|| {
+                        start.wait();
+                        assert!(host.register_driver().is_ok());
+                        assert!(copied(&host));
+                    });
+                }
+            });
+            let copy = host.copy();
+            assert_eq!(
+                drivers(&host),
+                ["/opt/zeta", "/opt/alpha", copy.to_str().unwrap()]
+            );
+            let config = std::fs::read_dir(host.paths_file().parent().unwrap()).unwrap();
+            assert_eq!(config.count(), 1, "a temporary file was left");
+        }
+    }
+
+    #[test]
+    fn the_package_is_the_host_binarys_and_root_has_none() {
+        for prefix in ["/usr", "/nix/store/abc-punktfunk-host"] {
+            let exe = Path::new(prefix).join("bin/punktfunk-host");
+            let want = Path::new(prefix).join("lib/punktfunk/steamvr");
+            assert_eq!(packaged(&exe, false), Some(want));
+            assert_eq!(packaged(&exe, true), None);
+        }
     }
 
     /// SteamVR counts as installed where OpenVR's runtime path or a Steam library holds its
@@ -292,9 +780,7 @@ mod tests {
         steamvr_in(&runtime);
         driver_in(&ours, DRIVER_NAME);
         driver_in(&other, "lighthouse");
-        let real = |h: &tempfile::TempDir| Real {
-            home: h.path().to_owned(),
-        };
+        let real = |h: &tempfile::TempDir| real(h.path());
 
         let both = home(&[&runtime], &[&other, &ours]);
         assert!(real(&both).installed() && real(&both).driver_registered());
@@ -355,8 +841,7 @@ mod tests {
         let mut child = sleep.expect("a child");
         let me = crate::procscan::resolve(std::process::id()).expect("this process");
         let kid = crate::procscan::resolve(child.id()).expect("its child");
-        let home = PathBuf::new();
-        let below = Real { home }.below(&[me]);
+        let below = real(Path::new("")).below(&[me]);
         let _ = (child.kill(), child.wait());
         assert!(below.contains(&kid), "the child");
         assert!(!below.contains(&me), "the process itself");
@@ -385,11 +870,33 @@ pub(crate) mod fake {
     /// and its core dump is written. 1 to 80 s on a box.
     const DUMP: Duration = Duration::from_secs(10);
 
+    /// `real`'s home with a native Steam that holds SteamVR and no paths file, and a package with
+    /// the driver.
+    pub(crate) fn with_steamvr(mut real: Real) -> Real {
+        let steam = real.home.join(".local/share/Steam");
+        let server = steam.join("steamapps/common/SteamVR/bin/linux64/vrserver");
+        let manifest = steam.join(format!("steamapps/appmanifest_{APP_ID}.acf"));
+        let package = real.home.join("package");
+        let names = serde_json::json!({ "name": DRIVER_NAME, "alwaysActivate": true });
+        for (path, text) in [
+            (server, String::new()),
+            (manifest, String::new()),
+            (package.join(DRIVER_FILES[0]), "library".into()),
+            (package.join(DRIVER_FILES[1]), names.to_string()),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        real.package = Some(package);
+        real
+    }
+
     /// What the fake reports, and what a launch starts.
     #[derive(Clone, Debug)]
     pub(crate) struct Setup {
         pub(crate) installed: bool,
-        pub(crate) registered: bool,
+        /// The files SteamVR's driver is registered in; `None` has it registered for good.
+        pub(crate) files: Option<Real>,
         pub(crate) steam: bool,
         /// SteamVR runs before any launch: the owner's. Its driver is the test's own.
         pub(crate) owners: bool,
@@ -433,7 +940,7 @@ pub(crate) mod fake {
         fn default() -> Setup {
             Setup {
                 installed: true,
-                registered: true,
+                files: None,
                 steam: true,
                 owners: false,
                 draws: true,
@@ -916,8 +1423,15 @@ pub(crate) mod fake {
             self.setup.installed
         }
 
-        fn driver_registered(&self) -> bool {
-            self.setup.registered
+        fn renew_driver(&self) {
+            if let Some(files) = &self.setup.files {
+                files.renew_driver();
+            }
+        }
+
+        fn register_driver(&self) -> std::result::Result<bool, VrRefusal> {
+            let files = self.setup.files.as_ref();
+            files.map_or(Ok(false), |files| files.register_driver())
         }
 
         fn steam_running(&self) -> bool {
@@ -1026,7 +1540,9 @@ pub(crate) mod fake {
                 top.for_each(|p| (p.at.start, p.from) = (start, now));
             }
             st.untouchable.push(procs[0].at);
-            let driver = (server && self.setup.draws).then(|| driver(&self.setup, slow));
+            let files = self.setup.files.as_ref();
+            let loads = files.is_none_or(|f| f.driver_registered());
+            let driver = (server && loads && self.setup.draws).then(|| driver(&self.setup, slow));
             st.runs.push(Run {
                 procs,
                 owners: false,

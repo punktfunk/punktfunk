@@ -38,6 +38,8 @@ mod steamvr;
 pub(crate) enum VrRefusal {
     NotInstalled,
     DriverNotRegistered,
+    /// SteamVR's list of drivers did not take the driver.
+    DriverNotAdded,
     SteamNotRunning,
     DriverSilent,
     /// SteamVR still runs the driver of an older Punktfunk than this host's.
@@ -53,6 +55,7 @@ impl std::fmt::Display for VrRefusal {
         f.write_str(match self {
             VrRefusal::NotInstalled => "steamvr is not installed",
             VrRefusal::DriverNotRegistered => "the punktfunk driver is not registered with steamvr",
+            VrRefusal::DriverNotAdded => "the punktfunk driver was not added to steamvr",
             VrRefusal::SteamNotRunning => "steam did not start",
             VrRefusal::DriverSilent => "steamvr runs but its punktfunk driver did not connect",
             VrRefusal::DriverOld => "steamvr runs an older punktfunk driver",
@@ -77,6 +80,10 @@ impl VrRefusal {
             VrRefusal::DriverNotRegistered => Said::new(
                 "close_vr_driver_missing",
                 "SteamVR on the host doesn't have the Punktfunk driver. Reinstall Punktfunk on the host, then connect again.",
+            ),
+            VrRefusal::DriverNotAdded => Said::new(
+                "close_vr_driver_not_added",
+                "Punktfunk couldn't add its driver to SteamVR on the host. Check the host log, then connect again.",
             ),
             VrRefusal::SteamNotRunning => Said::new(
                 "close_vr_steam_not_running",
@@ -202,7 +209,11 @@ mod imp {
     #[cfg(not(test))]
     use crate::encode::open_video;
     #[cfg(test)]
-    pub(in crate::native) use steamvr::fake::{Fake as FakeSteamvr, Setup as SteamvrSetup};
+    pub(in crate::native) use steamvr::fake::{
+        with_steamvr, Fake as FakeSteamvr, Setup as SteamvrSetup,
+    };
+    #[cfg(test)]
+    pub(in crate::native) use steamvr::Real as SteamvrFiles;
     #[cfg(test)]
     pub(in crate::native) use tests::{
         driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, Fails,
@@ -271,6 +282,9 @@ mod imp {
         /// changes nothing.
         test_effects: Arc<Mutex<u32>>,
         steamvr: Arc<dyn steamvr::Steamvr>,
+        /// The SteamVR processes that ran when an ask added the driver. They read their drivers
+        /// before that, and a SteamVR started since has other processes.
+        unread: Mutex<Vec<steamvr::ProcRef>>,
         /// SteamVR as VR sessions hold it; `ran` wakes a wait for a stop to finish.
         run: Mutex<Run>,
         ran: Condvar,
@@ -403,6 +417,7 @@ mod imp {
                 effects,
                 test_effects: Arc::default(),
                 steamvr,
+                unread: Mutex::default(),
                 run: Mutex::default(),
                 ran: Condvar::new(),
                 exiting: AtomicBool::new(false),
@@ -428,6 +443,7 @@ mod imp {
             match bound {
                 Ok(server) => {
                     tracing::info!("vr driver socket listening");
+                    steamvr.renew_driver();
                     let host = Arc::new(VrHost::new(server, steamvr));
                     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
                     #[cfg(test)]
@@ -446,17 +462,27 @@ mod imp {
             self.steamvr.installed()
         }
 
-        /// Why a VR ask cannot start now, from what can be read at once: SteamVR missing, the
-        /// driver not registered, or a SteamVR that can't serve ([`Self::unfit`]). Steam itself
-        /// is started with SteamVR when it is down. It may wait for the run's lock.
+        /// Why a VR ask cannot start now, from what can be read at once: SteamVR missing, or a
+        /// SteamVR that can't serve ([`Self::unfit`]). A SteamVR without the driver gets it here,
+        /// before any start. One that runs has read its drivers already: it refuses every ask
+        /// until it is restarted, which the host never does. Steam itself is started with SteamVR
+        /// when it is down. It writes files, and may wait for the run's lock.
         pub(in crate::native) fn refusal(&self) -> Option<VrRefusal> {
             if !self.steamvr.installed() {
-                Some(VrRefusal::NotInstalled)
-            } else if !self.steamvr.driver_registered() {
-                Some(VrRefusal::DriverNotRegistered)
-            } else {
-                self.unfit()
+                return Some(VrRefusal::NotInstalled);
             }
+            let added = match self.steamvr.register_driver() {
+                Ok(added) => added,
+                Err(refusal) => return Some(refusal),
+            };
+            let unread = !self.server.driver_connected() && {
+                let mut unread = self.unread.lock().unwrap_or_else(|e| e.into_inner());
+                if added {
+                    *unread = self.steamvr.processes();
+                }
+                !self.steamvr.alive(&unread).is_empty()
+            };
+            self.unfit().or(unread.then_some(VrRefusal::DriverSilent))
         }
 
         /// Why the SteamVR that runs can serve no session. Another driver's headset is active,

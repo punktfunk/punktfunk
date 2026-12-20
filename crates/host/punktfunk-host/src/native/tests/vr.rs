@@ -7,9 +7,9 @@
 
 use super::*;
 use crate::native::stream::vr::{
-    driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, Fails,
-    SteamvrSetup, AU_LEN, END_WITHIN, HDR_OPENS, KEEP_FOR, KILL_WITHIN, LEFT_WITHIN, QUIT_WITHIN,
-    RETURN_WITHIN, START_WITHIN, TERM_WITHIN,
+    driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, with_steamvr,
+    Fails, SteamvrFiles, SteamvrSetup, AU_LEN, END_WITHIN, HDR_OPENS, KEEP_FOR, KILL_WITHIN,
+    LEFT_WITHIN, QUIT_WITHIN, RETURN_WITHIN, START_WITHIN, TERM_WITHIN,
 };
 use pf_vr::proto::VERSION;
 use punktfunk_core::client::{ConnectParams, NativeClient};
@@ -57,6 +57,7 @@ fn child(test: &str, on: bool) -> Option<String> {
         .env(CHILD, "1")
         .env("HOME", runtime.path())
         .env("XDG_RUNTIME_DIR", runtime.path())
+        .env("XDG_CONFIG_HOME", runtime.path().join("xdg"))
         .env("PUNKTFUNK_CONFIG_DIR", runtime.path().join("config"));
     if on {
         child.env("PUNKTFUNK_VR", "1");
@@ -1288,19 +1289,145 @@ fn a_host_without_steamvr_refuses_vr() {
     assert_eq!(seen(&fake).0, 0);
 }
 
-/// A SteamVR without the Punktfunk driver registered refuses a VR ask with the reason.
+/// In a child: its home with SteamVR, which has no driver yet, and a package with one.
+fn steamvr_files() -> SteamvrFiles {
+    with_steamvr(SteamvrFiles::new().expect("a home"))
+}
+
+/// The child's paths file.
+fn paths_file() -> std::path::PathBuf {
+    let config = std::env::var_os("XDG_CONFIG_HOME").expect("the child's config folder");
+    std::path::Path::new(&config).join("openvr/openvrpaths.vrpath")
+}
+
+/// The child's `name` file in its home.
+fn in_home(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(&std::env::var_os("HOME").expect("the child's home")).join(name)
+}
+
+const LIBRARY: &str = "bin/linux64/driver_punktfunk.so";
+
+/// A SteamVR that can't get the Punktfunk driver refuses a VR ask with the reason: the package
+/// has none, or SteamVR's list of drivers is broken. Nothing is started.
 #[test]
 fn a_steamvr_without_the_driver_refuses_vr() {
     if child("a_steamvr_without_the_driver_refuses_vr", true).is_some() {
         return;
     }
     let fake = fake_steamvr(SteamvrSetup {
-        registered: false,
+        files: Some(steamvr_files()),
         ..Default::default()
     });
     let _host = host(19905, 0);
+    std::fs::create_dir_all(paths_file().parent().unwrap()).unwrap();
+    std::fs::write(paths_file(), "{").unwrap();
+    assert_eq!(refused(19905).1, "close_vr_driver_not_added");
+    assert_eq!(std::fs::read(paths_file()).unwrap(), b"{");
+    std::fs::remove_file(in_home("package").join(LIBRARY)).unwrap();
     assert_eq!(refused(19905).1, "close_vr_driver_missing");
     assert_eq!(seen(&fake).0, 0);
+}
+
+/// The first VR ask gives SteamVR the driver before the host starts it, so that ask streams.
+/// The host's start before it wrote nothing.
+#[test]
+fn the_first_ask_registers_the_driver_and_streams() {
+    if child("the_first_ask_registers_the_driver_and_streams", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        files: Some(steamvr_files()),
+        ..Default::default()
+    });
+    let host = host(19974, 1);
+    assert!(wait_for(listening), "the host never listened for a driver");
+    assert!(!paths_file().exists(), "registered before any ask");
+    let client = dial(19974, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    let listed = std::fs::read_to_string(paths_file()).expect("a paths file");
+    assert!(listed.contains("/.local/share/punktfunk/steamvr/punktfunk\""));
+    assert_eq!(seen(&fake).0, 1);
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
+/// A SteamVR that runs has read its drivers already: the ask that adds the driver is refused at
+/// once and leaves that SteamVR alone. A driver that runs already serves while its files are put
+/// back, and the next host's start renews them.
+#[test]
+fn a_driver_added_beside_a_running_steamvr_refuses_at_once() {
+    if child(
+        "a_driver_added_beside_a_running_steamvr_refuses_at_once",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    let setup = SteamvrSetup {
+        owners: true,
+        files: Some(steamvr_files()),
+        ..Default::default()
+    };
+    let fake = fake_steamvr(setup.clone());
+    let first = host(19975, 2);
+    let asked = Instant::now();
+    assert_eq!(refused(19975).1, "close_vr_driver_silent");
+    assert!(asked.elapsed() < RETURN_WITHIN, "{:?}", asked.elapsed());
+    assert!(paths_file().exists());
+    assert_eq!(seen(&fake), (0, 0, vec![]));
+    let copy = in_home(".local/share/punktfunk/steamvr/punktfunk");
+    // The owner starts SteamVR again, which loads the driver now.
+    let driver = driver(0, 0);
+    std::fs::remove_dir_all(&copy).unwrap();
+    let client = dial(19975, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    let copied = copy.join(LIBRARY);
+    assert!(copied.exists());
+    std::fs::write(in_home("package").join(LIBRARY), "newer").unwrap();
+    client.disconnect_quit();
+    drop((client, driver));
+    first.join().unwrap().unwrap();
+    assert!(wait_for(|| !listening()), "the first host still listens");
+    fake_steamvr(setup);
+    let _second = host(19976, 0);
+    assert!(wait_for(listening), "the host never listened for a driver");
+    assert_eq!(std::fs::read(&copied).unwrap(), b"newer");
+}
+
+/// Every ask beside a SteamVR that has not read its new driver is refused at once, not only the
+/// one that added it. Once the owner restarts SteamVR an ask waits for the driver, and streams.
+#[test]
+fn a_steamvr_that_has_not_read_the_driver_refuses_every_ask() {
+    if child(
+        "a_steamvr_that_has_not_read_the_driver_refuses_every_ask",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        owners: true,
+        files: Some(steamvr_files()),
+        ..Default::default()
+    });
+    let host = host(19978, 4);
+    for _ in 0..3 {
+        let asked = Instant::now();
+        assert_eq!(refused(19978).1, "close_vr_driver_silent");
+        assert!(asked.elapsed() < RETURN_WITHIN, "{:?}", asked.elapsed());
+    }
+    fake.crash();
+    fake.owner_starts();
+    let client = dial(19978, Some(headset()));
+    let driver = driver(0, 0);
+    trailed(&client, |n| n >= 10);
+    client.disconnect_quit();
+    drop((client, driver));
+    host.join().unwrap().unwrap();
+    assert_eq!(seen(&fake).0, 0, "a launch beside the owner's steamvr");
 }
 
 /// The owner's headset active in SteamVR refuses a VR ask with the reason.
