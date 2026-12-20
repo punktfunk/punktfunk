@@ -303,6 +303,12 @@ impl SettingsScreen {
         self.tab
     }
 
+    /// The focused row's explainer, as the last frame drew it.
+    #[cfg(test)]
+    pub(crate) fn detail_for_test(&self) -> &str {
+        &self.detail
+    }
+
     /// Last-drawn row rect — hit tests press real coordinates.
     #[cfg(test)]
     pub(crate) fn row_rect_for_test(&self, i: usize) -> Option<Rect> {

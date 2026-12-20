@@ -404,3 +404,128 @@ fn settings_rows_meet_neither_the_strip_nor_the_explainer() {
         }
     }
 }
+
+/// The side sizes where text meets a soft edge first: deck-quarter and least-quarter.
+const SHORT: [(u32, u32); 2] = [(640, 400), (534, 450)];
+
+/// What is wrong with `lines` in a frame of `runs` `h` px high: a line cut, overlaid or out of
+/// the band between the tabs and the hint bar, where no soft edge lies.
+fn unsettled(runs: &[Run], lines: &[&Run], h: u32, k: f64) -> String {
+    let (top, foot) = (
+        (TOP_BAND * k) as f32,
+        (f64::from(h) - BOTTOM_BAND * k) as f32,
+    );
+    let all: Vec<&Run> = runs.iter().collect();
+    let mut wrong = String::new();
+    for (i, what) in super::pseudo::problems(&all) {
+        if lines.iter().any(|l| std::ptr::eq(*l, all[i])) {
+            wrong += &format!("{:?} {what}; ", all[i].text);
+        }
+    }
+    for l in lines {
+        if l.cut || l.y0 < top || l.y1 > foot {
+            wrong += &format!(
+                "{:?} at {:.0}..{:.0} of {top}..{foot}; ",
+                l.text, l.y0, l.y1
+            );
+        }
+    }
+    wrong
+}
+
+/// The runs that draw `text`, one after another in drawing order, one line each.
+fn said<'a>(runs: &'a [Run], text: &str) -> Vec<&'a Run> {
+    let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let want = words(text);
+    for i in 0..runs.len() {
+        let mut joined = String::new();
+        for (j, r) in runs.iter().enumerate().skip(i) {
+            joined = words(&format!("{joined} {}", r.text));
+            if joined == want {
+                return runs[i..=j].iter().collect();
+            }
+            if !want.starts_with(&joined) {
+                break;
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// Settings in a short side, in the five languages besides English: the focused row's explainer
+/// stands whole under the rows, on no row and clear of the hint bar, for each row focus walks.
+#[test]
+fn a_short_side_keeps_each_explainer_whole() {
+    crate::textprobe::set_bare(true);
+    let k = crate::theme::SIDE_FLOOR;
+    let mut report = String::new();
+    for lang in ["de", "es", "fr", "it", "pt-BR"] {
+        pf_l10n::with_language(lang, || {
+            for (w, h) in SHORT {
+                let (mut s, _console, _library) =
+                    shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+                s.fake_clock = Some((100.0, 1.0 / 60.0));
+                assert!(s.switch_tab(crate::shell::Tab::Settings));
+                for step in 0..8 {
+                    s.handle_menu(MenuEvent::Move(MenuDir::Down));
+                    let runs = frames(&mut s, &side(w, h), &[], 30);
+                    let Some(Screen::Settings(st)) = s.stack.last() else {
+                        panic!("Settings is on top");
+                    };
+                    let detail = st.detail_for_test().to_owned();
+                    let lines = said(&runs, &detail);
+                    let wrong = match lines.is_empty() {
+                        true if !detail.is_empty() => format!("{detail:?} is not drawn"),
+                        _ => unsettled(&runs, &lines, h, k),
+                    };
+                    if !wrong.is_empty() {
+                        report += &format!("{lang} {w}x{h} row {step}: {wrong}\n");
+                    }
+                }
+            }
+        });
+    }
+    crate::textprobe::set_bare(false);
+    assert!(report.is_empty(), "\n{report}");
+}
+
+/// Games in a short side with nothing to show and while it loads, in six languages: the state's
+/// words stand whole between the tabs and the hint bar, or a spinner stands alone.
+#[test]
+fn a_short_side_keeps_the_library_state_whole() {
+    crate::textprobe::set_bare(true);
+    let k = crate::theme::SIDE_FLOOR;
+    let host = super::hosts()[0].clone();
+    let mut report = String::new();
+    for lang in ["en", "de", "es", "fr", "it", "pt-BR"] {
+        pf_l10n::with_language(lang, || {
+            let words = [
+                pf_l10n::client::lib_empty_title(),
+                pf_l10n::client::lib_empty_body(),
+                pf_l10n::client::lib_loading(),
+            ];
+            for (w, h) in SHORT {
+                for empty in [true, false] {
+                    let screen = Screen::Library(LibraryScreen::new(&host));
+                    let (mut s, _console, library) = shell(vec![screen]);
+                    if empty {
+                        library.set_games(&library.req(), Vec::new());
+                    }
+                    s.fake_clock = Some((100.0, 1.0 / 60.0));
+                    let runs = frames(&mut s, &side(w, h), &[], 60);
+                    let lines: Vec<&Run> = words.iter().flat_map(|t| said(&runs, t)).collect();
+                    // A spinner short of room for its line stands alone.
+                    let wrong = match lines.is_empty() {
+                        true if empty => "no state is drawn".into(),
+                        _ => unsettled(&runs, &lines, h, k),
+                    };
+                    if !wrong.is_empty() {
+                        report += &format!("{lang} {w}x{h} empty {empty}: {wrong}\n");
+                    }
+                }
+            }
+        });
+    }
+    crate::textprobe::set_bare(false);
+    assert!(report.is_empty(), "\n{report}");
+}
