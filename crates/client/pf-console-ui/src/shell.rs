@@ -367,6 +367,8 @@ pub(crate) struct Shell {
     /// The `host_sort` / `host_grouping` values `hosts` was last arranged by.
     hosts_order: (Option<serde_json::Value>, Option<serde_json::Value>),
     pub(crate) in_stream: bool,
+    /// A Wi-Fi scan stalled the stream that runs or just ended; `session_over` asks on it.
+    pub(crate) scan_stalled: bool,
     /// The embedder reports each stream's first picture ([`Self::first_picture`]), so the
     /// connect card stays up until it. Otherwise the card goes when the host answers.
     pub(crate) pictures: bool,
@@ -518,6 +520,7 @@ impl Shell {
             order_own: None,
             scan_beat: None,
             in_stream: false,
+            scan_stalled: false,
             pictures: false,
             start: None,
             connect: Connect::Idle,

@@ -90,6 +90,9 @@ pub(crate) struct ClientShared {
     /// The address the host's packets arrive at, where `data_sock` is unconnected
     /// (`punktfunk/2`'s shared socket) and its own address names no interface.
     pub(crate) local_ip: Mutex<Option<std::net::IpAddr>>,
+    /// The watch on this device's Wi-Fi scans; `None` on a wired path and where the OS
+    /// doesn't announce them.
+    pub(crate) wifi_scan: Mutex<Option<crate::transport::wifi_scan::ScanWatch>>,
     /// The `punktfunk/2` session id the host issued, kept for a resume if the link is lost.
     pub(crate) v2_session: Mutex<Option<[u8; 16]>>,
     /// Moves [`Self::mode`] at the first frame of each configured epoch, and books each
@@ -194,6 +197,7 @@ impl ClientShared {
             data_sock: Mutex::default(),
             demux: Mutex::default(),
             local_ip: Mutex::default(),
+            wifi_scan: Mutex::default(),
             v2_session: Mutex::default(),
             anchor: Mutex::default(),
             video_format: Mutex::default(),

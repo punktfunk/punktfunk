@@ -222,6 +222,10 @@ pub trait Overlay {
     /// Browse-mode session lifecycle of `side`'s stream. OSD/HUD ignore this.
     fn session_phase(&mut self, _side: SideId, _phase: SessionPhase) {}
 
+    /// One of this device's Wi-Fi scans stalled `side`'s stream. Said once, ahead of the
+    /// stream's `Ended` phase; browse mode then offers to keep the Wi-Fi on one access point.
+    fn wifi_scan_stalled(&mut self, _side: SideId) {}
+
     /// What the host waits on before the stream's first picture, latest first. Browse mode
     /// shows it on the connect card.
     fn start_status(&mut self, _side: SideId, _status: punktfunk_core::quic::StartStatus) {}

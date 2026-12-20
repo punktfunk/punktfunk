@@ -921,6 +921,11 @@ impl Shell {
         if let Some(reason) = reason {
             self.show_toast(pf_l10n::client::ended_with_reason(reason));
         }
+        let stalled = std::mem::take(&mut self.scan_stalled);
+        if stalled && crate::screens::settings::rows::wifi_lock_asks(&self.device, &self.settings) {
+            let ask = crate::screens::prompt::PromptScreen::wifi_lock();
+            self.apply_nav(Nav::Push(Box::new(Screen::Prompt(ask))));
+        }
     }
 
     /// The host holds the dial with `Pending`: the card says "Waiting for approval", or, for a

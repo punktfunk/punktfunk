@@ -137,6 +137,10 @@ finish-args:
   # --- Bluetooth: the console's "Add a controller" searches, pairs, turns off and forgets
   #     controllers through BlueZ (crates/client/pf-bluetooth). ---
   - --system-talk-name=org.bluez
+  # --- Wi-Fi: a stream keeps this device on its access point through NetworkManager, which
+  #     otherwise scans every channel each five minutes (crates/client/pf-client-core
+  #     wifi_lock). NetworkManager's own polkit rules decide whether it may. ---
+  - --system-talk-name=org.freedesktop.NetworkManager
 
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm20/bin

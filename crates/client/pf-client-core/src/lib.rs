@@ -209,6 +209,8 @@ pub use pf_client_video::{video_color, video_csc_spv, video_types, video_vk};
 #[cfg(all(feature = "d3d11va", windows))]
 pub use pf_client_video::{video_d3d11, video_d3d11_native};
 
+#[cfg(all(desktop, target_os = "linux"))]
+pub mod wifi_lock;
 pub mod wol;
 
 /// The `PUNKTFUNK_*` switch grammar every process shares.

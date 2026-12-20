@@ -102,10 +102,13 @@ fn covers(face: &Typeface, text: &str) -> bool {
     }
 }
 
-/// `face` at `size`, positioned to the subpixel like every run the kit draws.
+/// `face` at `size`, positioned to the subpixel like every run the kit draws. Linear metrics
+/// keep a letter's advance unrounded, so a line is as wide on FreeType as on CoreText and a
+/// box that holds it on one platform holds it on all.
 fn sized(face: &Typeface, size: f64) -> Font {
     let mut f = Font::new(face.clone(), size as f32);
     f.set_subpixel(true);
+    f.set_linear_metrics(true);
     f
 }
 
@@ -792,6 +795,28 @@ mod tests {
             fonts.measure("Punktfunk", W::Bold, 16.0)
                 > fonts.measure("Punktfunk", W::Regular, 16.0)
         );
+    }
+
+    /// A line is as wide per design unit at every scale. Advances rounded to the pixel move it
+    /// by more than a unit, and a box that holds a name on one platform cuts it on another.
+    #[test]
+    fn a_line_is_as_wide_at_every_scale() {
+        let fonts = build_fonts().unwrap();
+        let dp = |k: f64| {
+            f64::from(
+                fonts
+                    .at(Type::TILE, k)
+                    .measure("DualSense Wireless Controller"),
+            ) / k
+        };
+        for k in [0.75, 0.9, 1.125, 1.35] {
+            assert!(
+                (dp(k) - dp(1.0)).abs() < 0.5,
+                "k {k}: {} against {}",
+                dp(k),
+                dp(1.0)
+            );
+        }
     }
 
     /// A style scales its size by `k` once and measures at its own weight.
