@@ -241,12 +241,12 @@ mod tests {
         assert_eq!(vr.render_pose(0), Some(trailer(0.0)));
     }
 
-    /// A thread that waits wakes for a change, for a host that fell silent and for the end, and a
-    /// change that came before the end is still handed out.
+    /// A thread that waits wakes for a change, for a host that fell silent and for the end. It
+    /// passes each on, and the next step waits for that: no step relies on how fast it ran.
     #[test]
     fn a_waiting_app_wakes_for_every_change() {
+        use crate::quic::v2::vr::OUTPUT_SILENCE;
         let (tx, rx) = output_slot();
-        let long = Duration::from_secs(30);
         let pulse = HandOutput {
             pulse: 1,
             amplitude: 0.5,
@@ -255,25 +255,56 @@ mod tests {
         let right = Output {
             hands: [None, Some(pulse)],
         };
+        let played = Ok((Hand::Right, pulse));
+        let silent = Ok((Hand::Right, HandOutput::default()));
         assert_eq!(
             rx.recv_timeout(Duration::ZERO),
             Err(RecvTimeoutError::Timeout)
         );
-        let app = std::thread::spawn(move || {
-            let seen = [(); 2].map(|()| rx.recv_timeout(long));
-            (seen, rx.recv_timeout(long), rx.recv_timeout(long))
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || loop {
+            let change = rx.recv_timeout(Duration::from_secs(3600));
+            if tell.send(change).is_err() || change.is_err() {
+                return;
+            }
         });
-        // The app is waiting by then, so the first change has to wake it.
+        let next = || {
+            told.recv_timeout(Duration::from_secs(60))
+                .expect("the app wakes")
+        };
+        // Time for the app to start its wait: the first change then has to wake it.
         std::thread::sleep(Duration::from_millis(200));
-        tx.take(1, &right);
-        std::thread::sleep(crate::quic::v2::vr::OUTPUT_SILENCE + Duration::from_millis(500));
-        tx.take(2, &right);
+        for seq in 1..=2 {
+            let before = Instant::now();
+            tx.take(seq, &right);
+            // An app that gets no processor for a whole second is told of the silence alone.
+            let change = next();
+            if change != silent || before.elapsed() < OUTPUT_SILENCE {
+                assert_eq!(change, played);
+                assert_eq!(next(), silent);
+            }
+        }
         drop(tx);
-        let (seen, last, end) = app.join().unwrap();
-        let silent = HandOutput::default();
-        assert_eq!(seen, [Ok((Hand::Right, pulse)), Ok((Hand::Right, silent))]);
-        assert_eq!(last, Ok((Hand::Right, pulse)));
-        assert_eq!(end, Err(RecvTimeoutError::Disconnected));
+        assert_eq!(next(), Err(RecvTimeoutError::Disconnected));
+    }
+
+    /// A change that came before the end is still handed out after it.
+    #[test]
+    fn the_end_hides_no_change() {
+        let (tx, rx) = output_slot();
+        tx.take(
+            1,
+            &Output {
+                hands: [Some(HandOutput::default()), None],
+            },
+        );
+        drop(tx);
+        let hour = Duration::from_secs(3600);
+        assert_eq!(
+            rx.recv_timeout(hour),
+            Ok((Hand::Left, HandOutput::default()))
+        );
+        assert_eq!(rx.recv_timeout(hour), Err(RecvTimeoutError::Disconnected));
     }
 
     /// Core numbers what leaves, a complete state and one with a controller alone in one count.

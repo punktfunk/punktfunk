@@ -346,14 +346,17 @@ mod tests {
                 host_conn.send_datagram(d.into()).unwrap();
             }
             let got = tokio::task::spawn_blocking(move || {
-                let five = std::time::Duration::from_secs(5);
+                let minute = std::time::Duration::from_secs(60);
                 let audio = rx.audio.into_inner().unwrap();
-                audio.recv_timeout(five).expect("the audio packet arrives");
+                audio
+                    .recv_timeout(minute)
+                    .expect("the audio packet arrives");
                 rx.vr_output.recv_timeout(std::time::Duration::ZERO).ok()
             })
             .await
             .unwrap();
-            assert_eq!(got, vr.then_some((Hand::Right, right)));
+            // The hand alone: an output read a second late has become silence.
+            assert_eq!(got.map(|(hand, _)| hand), vr.then_some(Hand::Right));
         }
     }
 

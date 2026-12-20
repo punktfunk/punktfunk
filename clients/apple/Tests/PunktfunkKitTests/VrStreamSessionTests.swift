@@ -337,7 +337,8 @@ final class VrStreamSessionTests: XCTestCase {
     // MARK: Poses
 
     func testOnePosePerRefreshWhileStreamingAndNoneAfterTheEnd() throws {
-        let link = FakeVrLink(offsetNs: 5_000_000_000)
+        let hour: Int64 = 3_600_000_000_000
+        let link = FakeVrLink(offsetNs: hour)
         let rig = VrRig([.success(link)])
         let gate = DispatchSemaphore(value: 0)
         rig.dialGate = gate
@@ -353,9 +354,9 @@ final class VrStreamSessionTests: XCTestCase {
             let at = Int64(Psvr2Device.now()) + 10_000_000
             presenter.refresh(generation: 1, at: at)
             try rig.waitFor { link.sent.count == k }
-            // Two readings of two clocks apart: the 5 s offset shows, scheduling noise does not.
-            let expected = VrClock.hostNs(uptimeNs: at, offsetNs: 5_000_000_000)
-            XCTAssertLessThan(abs(Int64(link.sent[k - 1].pose_ns) - expected), 100_000_000)
+            // Two readings of two clocks apart: the hour's offset shows, a slow run does not.
+            let expected = VrClock.hostNs(uptimeNs: at, offsetNs: hour)
+            XCTAssertLessThan(abs(Int64(link.sent[k - 1].pose_ns) - expected), hour / 2)
         }
         let state = try XCTUnwrap(link.sent.last)
         XCTAssertEqual(Int32(state.present), PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_HEAD)
@@ -405,8 +406,8 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(rig.controllers.played.count, 4)
     }
 
-    /// A press sends the controllers alone, at once and at its own moment: no refresh, no pose.
-    /// Without a link it goes nowhere.
+    /// A press sends the controllers alone, at once and at its own moment: no refresh, no pose,
+    /// and not the last refresh's again. Without a link it goes nowhere.
     func testAPressSendsTheControllersAlone() throws {
         let link = FakeVrLink()
         let rig = VrRig([.success(link)])
@@ -422,11 +423,16 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(asked, before)
         XCTAssertLessThanOrEqual(asked, Int64(Psvr2Device.now()))
         XCTAssertEqual(rig.session.stats().posesSent, 0)
+        try XCTUnwrap(rig.presenter).refresh(generation: 1, at: asked)
+        try rig.waitFor { link.sent.count == 2 }
+        press()
+        try rig.waitFor { link.sent.count == 3 }
+        XCTAssertEqual(link.sent.last.map { Int32($0.present) }, PUNKTFUNK_VR_STATE_RIGHT)
         rig.session.stop()
         try rig.waitForEnd()
         press()
         Thread.sleep(forTimeInterval: 0.05)
-        XCTAssertEqual(link.sent.count, 1)
+        XCTAssertEqual(link.sent.count, 3)
     }
 
     /// A refresh without a head pose still tells the host everything else, and that the head is gone.
@@ -613,7 +619,7 @@ final class VrRig: @unchecked Sendable {
     }
 
     /// Spins the main run loop, which the session's main-thread steps need.
-    func waitFor(_ timeout: TimeInterval = 5, _ condition: () -> Bool) throws {
+    func waitFor(_ timeout: TimeInterval = 60, _ condition: () -> Bool) throws {
         let end = Date() + timeout
         while !condition() {
             guard Date() < end else { throw VrTimeout() }

@@ -133,7 +133,6 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
             for hand in SenseHand.allCases { tell(.silence(hand), at: Self.now()) }
             for held in Array(held.values) { release(held, connected: true) }
             spare = []
-            attempt += 1
             bus?.stop()
             bus = nil
         }
