@@ -43,7 +43,7 @@ pub struct Frame {
     /// canvas. A band's copy of the surface stays inside it. `None` is the whole surface.
     pub(crate) part: Option<skia_safe::IRect>,
     /// The side is shorter than the screens are laid out for
-    /// ([`crate::theme::LAYOUT_LEAST_H`]): a list there fades inside its own rows.
+    /// ([`crate::theme::LAYOUT_LEAST_H`]): a toast there takes the hint bar's band.
     pub(crate) short: bool,
 }
 
