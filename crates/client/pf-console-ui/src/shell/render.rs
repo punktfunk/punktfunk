@@ -23,8 +23,8 @@ use skia_safe::{Canvas, Picture, PictureRecorder, Rect};
 use std::time::Instant;
 
 use super::{
-    Motion, NavKind, Shell, Tab, BOTTOM_BAND, NAV_ENTER_SCALE, NAV_EXIT_SCALE, NAV_REVEAL_ALPHA,
-    NAV_SLIDE_DP, TABS, TAB_SLIDE, TOP_BAND,
+    Motion, NavKind, Shell, Tab, BOTTOM_BAND, HINT_FOOT, NAV_ENTER_SCALE, NAV_EXIT_SCALE,
+    NAV_REVEAL_ALPHA, NAV_SLIDE_DP, TABS, TAB_SLIDE, TOP_BAND,
 };
 use crate::el::{Axis, El, Id, Tree};
 use crate::glyphs::{Hint, HintKey, HINT_PAD};
@@ -386,6 +386,7 @@ impl Shell {
         // A takeover or the map owns the buttons while up: the screen's legend would name
         // buttons it ignores. The map's own hints stand in its sheet.
         let show_hints = self.takeover().is_none() && self.map.is_none();
+        let bar_shown = 1.0 - self.toast_on_bar(h / k, t);
         let mut env = LayerEnv {
             strip: &mut self.strip,
             tab,
@@ -413,6 +414,7 @@ impl Shell {
             ui: &self.ui,
             glyphs: self.glyphs,
             show_hints,
+            bar_shown,
             root_targets: None,
         };
         self.hint_rects.clear();
@@ -826,6 +828,8 @@ struct LayerEnv<'a> {
     ui: &'a Frame,
     glyphs: GlyphStyle,
     show_hints: bool,
+    /// How much of the hint bar shows, 0–1: a toast in a short side takes its band.
+    bar_shown: f64,
     /// Focus targets the tab root placed, once its layer paints.
     root_targets: Option<usize>,
 }
@@ -1018,9 +1022,9 @@ impl LayerEnv<'_> {
         }
         let mut rects = Vec::new();
         for c in layers.iter().filter(|c| !c.hints.is_empty()) {
-            if open_at(canvas, c.alpha) {
+            if open_at(canvas, c.alpha * self.bar_shown) {
                 let (k, glyphs) = (self.k, self.glyphs);
-                let (x, bottom) = (self.ui.edge(k) - HINT_PAD * k, self.h - 18.0 * k);
+                let (x, bottom) = (self.ui.edge(k) - HINT_PAD * k, self.h - HINT_FOOT * k);
                 let bar = hint_bar(canvas, self.ui, self.fonts, &c.hints, glyphs, x, bottom, k);
                 rects = bar.rects;
                 canvas.restore();

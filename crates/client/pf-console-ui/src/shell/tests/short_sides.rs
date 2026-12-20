@@ -146,3 +146,21 @@ fn a_long_title_beside_the_chip_is_never_cut() {
         }
     }
 }
+
+/// A toast in a short side takes the hint bar's band and the bar yields as the toast shows;
+/// at 600 dp and taller the bar stays.
+#[test]
+fn a_toast_in_a_short_side_takes_the_bar_band() {
+    let (mut s, _console, _library) =
+        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
+    s.show_toast("Xbox Wireless Controller is Player 2".into());
+    frames(&mut s, &side(640, 400), &[], 60);
+    let t = s.t();
+    assert!(s.toast_on_bar(444.0, t) > 0.99, "the bar yields");
+    assert_eq!(
+        s.toast_on_bar(600.0, t),
+        0.0,
+        "a side 600 dp high keeps its bar"
+    );
+}
