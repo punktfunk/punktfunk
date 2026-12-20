@@ -10,11 +10,11 @@
 //! | Motion sensor and status | 7 alternate 1, interrupt `0x88` | 500 a second, 4 samples each | [`Headset::feed_motion`] |
 //! | Gaze | 5, bulk `0x85`, after the gaze-enable SET of report `0x0C` | 120 a second | [`parse_gaze`] |
 //!
-//! The transport sends only what Halliday sends on every start: SET `0x0C` (gaze), `0x12`
-//! (brightness), `0x0B` (camera mode) and GET `0x8F` (lens calibration). Never GET `0x80`, never a
-//! scan of report numbers. Open the motion stream first: a pose left in its endpoint by an earlier
-//! reader is then refused as stale. The gaze stream stops after a display change: send its SET
-//! again when it has been silent for 500 ms.
+//! The transport may send SET `0x0C` (gaze), `0x12` (brightness), `0x0B` (camera mode) and GET
+//! `0x8F` (lens calibration), and nothing else. Never GET `0x80`, never a scan of report numbers.
+//! Open the motion stream first: a pose left in its endpoint by an earlier reader is then refused
+//! as stale. The gaze stream stops after a display change: send its SET again when it has been
+//! silent for 500 ms.
 //!
 //! The Sense controllers are HID devices of their own: [`Controllers`] takes their input reports
 //! and gives their poses and the output reports due.

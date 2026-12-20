@@ -203,6 +203,7 @@ final class VrWrapperTests: XCTestCase {
     func testTheRequestsAreTheKnownBytes() {
         XCTAssertEqual(Psvr2Reports.brightnessRequest(1), Data([0x12, 0, 1, 0, 1, 0, 0, 0, 31]))
         XCTAssertNil(Psvr2Reports.brightnessRequest(.nan))
+        XCTAssertEqual((0...31).map { Psvr2Reports.brightnessRequest(level: $0).last }, (0...31).map { UInt8($0) })
         XCTAssertEqual(
             Psvr2Reports.cameraModeRequest(.off),
             Data([0x0B, 0, 1, 0, 8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]))

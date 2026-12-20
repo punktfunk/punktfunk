@@ -12,6 +12,9 @@ protocol VrHeadsetPort: AnyObject, Sendable {
     /// Opens the headset and returns its optics, once its lens calibration and a motion report
     /// are in. `onGone` runs at most once, when the headset stops reporting.
     func open(onGone: @escaping @Sendable () -> Void) throws -> Psvr2Optics
+    /// Sets the panel's brightness level, 0 to 31. Blocks up to a second; throws when the headset
+    /// does not take it.
+    func setBrightness(_ level: Int) throws
     /// Safe when not open.
     func close()
     /// The IPD dial's newest reading, mm; 0 before the first motion report.
@@ -20,8 +23,11 @@ protocol VrHeadsetPort: AnyObject, Sendable {
 
 /// The VR presenter, as the session drives it.
 protocol VrPresenting: AnyObject {
-    @MainActor func start(refreshHz: Int, onRefresh: ((Psvr2Pose?, Int64) -> Void)?,
+    @MainActor func start(refreshHz: Int, setLight: VrPresenter.SetLight?,
+                          onRefresh: ((Psvr2Pose?, Int64) -> Void)?,
                           onEnd: ((VrPresenterError) -> Void)?) throws
+    /// Whether its frames hold the display's own codes. Asked after the start.
+    var drawsPanelCodes: Bool { get }
     @MainActor func stop()
     func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?)
     func stats() -> VrPresentStats
@@ -65,8 +71,9 @@ extension RedialBudget: VrRedialPolicy {}
 
 private let partsLog = ClientLog(category: "vr")
 
-/// The PS VR2 on USB: `Psvr2Device` feeding a `Psvr2Tracker`. It sends one control request, the
-/// GET of the lens calibration the presenter's lens mesh needs. The head pose needs none.
+/// The PS VR2 on USB: `Psvr2Device` feeding a `Psvr2Tracker`. It sends the GET of the lens
+/// calibration the presenter's lens mesh needs, and the brightness levels it is told. The head
+/// pose needs no request.
 final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
     let tracker: Psvr2Tracker
     private let device = Psvr2Device { _ in }
@@ -119,6 +126,10 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
             device.close()
             throw error
         }
+    }
+
+    func setBrightness(_ level: Int) throws {
+        try device.send(.brightness(packet: [UInt8](Psvr2Reports.brightnessRequest(level: level))))
     }
 
     func close() { device.close() }

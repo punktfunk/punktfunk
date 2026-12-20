@@ -223,6 +223,9 @@ public enum Psvr2Reports {
         request { punktfunk_psvr2_brightness_request(brightness, $0, $1, $2) }
     }
 
+    /// The same for one of the panel's 32 levels, 0 to 31.
+    static func brightnessRequest(level: Int) -> Data { brightnessRequest(Float(level) / 31)! }
+
     /// The vendor SET of report `0x0B` that starts the tracking cameras in `mode`, for the
     /// transport's `Psvr2Request.cameraMode(packet:)`. Claim interface 6 before a mode other
     /// than `.off`.

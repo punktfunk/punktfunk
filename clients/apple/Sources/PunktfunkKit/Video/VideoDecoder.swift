@@ -26,6 +26,16 @@ public enum ReadyImage: @unchecked Sendable {
     /// planes) with its precomputed CSC rows — presented by `MetalVideoPresenter.renderPlanar`.
     case planar(WaveletPlanes)
     #endif
+
+    /// The picture's own word for it, from its transfer curve.
+    var isHDR: Bool {
+        switch self {
+        case .video(_, let isHDR): isHDR
+        #if canImport(Metal)
+        case .planar(let planes): planes.pq
+        #endif
+        }
+    }
 }
 
 /// One decoded frame waiting to be presented. Owns its image (a retained `CVPixelBuffer`, or
