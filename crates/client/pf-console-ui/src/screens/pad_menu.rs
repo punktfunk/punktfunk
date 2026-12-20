@@ -571,8 +571,8 @@ impl ScreenView for PadMenuScreen {
             card_w,
         );
 
-        // Beside the card where it has room, under the tallest note in a side taller than wide,
-        // and left out otherwise: the drawing and the tags give way, the rows never do.
+        // Beside the card where it has room, else under the tallest note; a room too short for
+        // the tags there leaves them out. The drawing and the tags give way, the rows never do.
         let right = rect.right - edge as f32;
         let beside = Rect::from_ltrb(
             card.right + (COLUMN_GAP * k) as f32,
@@ -584,7 +584,7 @@ impl ScreenView for PadMenuScreen {
         let under = Rect::from_ltrb(left as f32, under_top as f32, right, rect.bottom);
         if f64::from(beside.width()) >= COLUMN_MIN * k {
             self.draw_players(canvas, ui, fonts, ctx, beside, k);
-        } else if rect.height() > rect.width() {
+        } else {
             self.draw_players(canvas, ui, fonts, ctx, under, k);
         }
     }
