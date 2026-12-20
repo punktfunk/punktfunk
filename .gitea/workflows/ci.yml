@@ -49,6 +49,9 @@ env:
   # sccache and incremental compilation are mutually exclusive; CI wants the shared
   # cache, dev boxes keep incremental.
   CARGO_INCREMENTAL: "0"
+  # GitHub can answer a fetch with an early 103 status. Cargo's own git client takes that for a
+  # network error and gives up; the `git` command reads on to the real answer.
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
   # Which suites this diff can break (scripts/ci/changed.sh), as job outputs. Every gated job
