@@ -39,6 +39,5 @@ crates/install/punktfunk-setup/src/report.rs	Full controller (joins the punktfun
 crates/install/punktfunk-setup/src/report.rs	Re-running is safe. Ctrl-C stops between steps.
 crates/install/punktfunk-setup/src/report.rs	Shared clipboard
 crates/install/punktfunk-setup/src/report.rs	Start at boot with nobody logged in
-crates/install/punktfunk-setup/src/report.rs	The per-distro pages stay the documented path; this automates them. Docs: {DOCS}/install
 crates/install/punktfunk-setup/src/report.rs	Third-party clients (Moonlight, Artemis)
 crates/install/punktfunk-setup/src/report.rs	Web console reachable from: {}

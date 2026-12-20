@@ -14,7 +14,7 @@ macOS 15 or later.
 | `notarize.sh` | Notarizes an app or an image, staples it, asks Gatekeeper |
 | `Info.plist` | Bundle id `io.unom.punktfunk.host`, no Dock icon, Bonjour types |
 | `host.entitlements` | The host's entitlements; the team id is filled at build |
-| `bun.entitlements` | bun's: the two a JIT runtime needs |
+| `bun.entitlements` | bun's: the two a JIT runtime needs, and the one a compiled plugin needs |
 | `io.unom.punktfunk.host.plist` | The LaunchAgent: starts `punktfunk-host serve` at login, restarts it after a crash |
 | `HostUI/` | The menu bar item and permission setup: a SwiftPM library the host loads; `bundle.sh` builds it |
 
@@ -114,8 +114,10 @@ translation into `<lang>.lproj/InfoPlist.strings`.
 Every executable is signed with `--options runtime`. The host carries no
 `com.apple.security.cs.*` exception: it links only system libraries, maps no executable memory
 and loads one library of ours, the UI, signed by the same team. bun, the one bundled JIT
-runtime, carries `allow-jit` and `allow-unsigned-executable-memory` and keeps library
-validation, so a plugin's native addon that this team did not sign does not load. An ad hoc
+runtime, carries `allow-jit` and `allow-unsigned-executable-memory`. It also carries
+`disable-library-validation`: the plugin runner compiles each plugin into a program file that
+bun maps as executable code, and no team signs that file. So bun also loads a native addon that
+no team signed: in a plugin's sandbox, and in the runner itself with the sandbox off. An ad hoc
 build lifts library validation for the host, since neither side has a team id.
 
 ## Not here

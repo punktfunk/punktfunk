@@ -20,6 +20,11 @@ final class NowPlayingStore: ObservableObject {
     /// calls `refresh` (`HostStore.presencePeriod`) ticks faster than this.
     private var cache = TTLCache<[RunningGame]>(ttl: 20)
 
+    /// Until then a shelf keeps asking: a session just ended, and its game may still be closing
+    /// or starting. 30 s is the console's `AFTER_STREAM`.
+    private var settles = Date.distantPast
+    var settling: Bool { Date() < settles }
+
     /// What `host` last said it has up; nil for one nobody has asked yet.
     func games(for host: StoredHost) -> [RunningGame]? { cache[host.id.uuidString] }
 
@@ -63,5 +68,6 @@ final class NowPlayingStore: ObservableObject {
     func invalidate(_ host: StoredHost) {
         objectWillChange.send()
         cache.invalidate(host.id.uuidString)
+        settles = Date().addingTimeInterval(30)
     }
 }

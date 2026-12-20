@@ -16,7 +16,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows::Win32::Security::Isolation::{
-    CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+    CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows::Win32::Security::{
     FreeSid, GetTokenInformation, TokenAppContainerSid, PSID, SECURITY_CAPABILITIES,
@@ -27,10 +27,10 @@ use windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
 use windows::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_NO_WINDOW, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    WaitForSingleObject, CREATE_NO_WINDOW, EXTENDED_STARTUPINFO_PRESENT, IDLE_PRIORITY_CLASS,
+    INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 /// `internetClient`: the LAN and beyond. `privateNetworkClientServer` alone reaches nothing.
@@ -74,13 +74,26 @@ pub(crate) fn package_sid(id: &str) -> Result<String> {
     sid_string(sid)
 }
 
-/// The capability that carries `id`'s folder and key ACEs, as `S-1-15-3-1024-…`: what
-/// `DeriveCapabilitySidsFromName` returns for the profile name. Never the package SID: with a
+/// The compile container's profile. Compiles run one at a time, so the box has one. No plugin's
+/// profile can take the name: [`profile_name`] starts each with `punktfunk.plugin.`.
+pub(crate) const COMPILE_PROFILE: &str = "punktfunk.compile";
+
+/// The capability that carries `id`'s folder and key ACEs. Never the package SID: with a
 /// package ACE on a Steam folder outside Program Files, steamwebhelper's sandboxed GPU process
 /// fails to load its DLLs.
 pub(crate) fn files_capability_sid(id: &str) -> String {
+    capability_sid(&profile_name(id))
+}
+
+/// The capability that carries the compile container's folder ACEs.
+pub(crate) fn compile_capability_sid() -> String {
+    capability_sid(COMPILE_PROFILE)
+}
+
+/// What `DeriveCapabilitySidsFromName` returns for `name`, as `S-1-15-3-1024-…`.
+fn capability_sid(name: &str) -> String {
     use sha2::{Digest, Sha256};
-    let name: Vec<u8> = profile_name(id)
+    let name: Vec<u8> = name
         .to_ascii_uppercase()
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
@@ -92,11 +105,48 @@ pub(crate) fn files_capability_sid(id: &str) -> String {
     format!("S-1-15-3-1024-{}", parts.join("-"))
 }
 
-/// Run `program args…` inside the plugin's container and return its exit code. The profile is
-/// created for this account on first use. stdio is inherited. The token holds the manifest's
-/// network capabilities and the plugin's files capability.
+/// Run `program args…` inside the plugin's container and return its exit code. The token holds
+/// the manifest's network capabilities and the plugin's files capability.
 pub(crate) fn spawn(id: &str, network: bool, program: &Path, args: &[String]) -> Result<u32> {
-    let name = wide(&profile_name(id));
+    let files = files_capability_sid(id);
+    let mut caps = capabilities(network);
+    caps.push(&files);
+    run_in(&profile_name(id), &caps, program, args, None)
+}
+
+/// Run a plugin's compile inside the compile container, in `work` at idle priority, and return
+/// its exit code. The token holds the compile capability alone: no network, and it may write only
+/// in `work` and in the profile's own folder. The profile is deleted before and after, so no
+/// compile finds a file an earlier one left there, one killed at its time limit included.
+pub(crate) fn spawn_compile(work: &Path, program: &Path, args: &[String]) -> Result<u32> {
+    delete_compile_profile().context("delete the last compile container profile")?;
+    let cap = compile_capability_sid();
+    let code = run_in(COMPILE_PROFILE, &[&cap], program, args, Some(work));
+    if let Err(e) = delete_compile_profile() {
+        tracing::warn!(error = %e, "compile container profile not deleted");
+    }
+    code
+}
+
+/// Delete the compile container's profile and its folder. A profile that is not there is no
+/// error.
+fn delete_compile_profile() -> windows::core::Result<()> {
+    let name = wide(COMPILE_PROFILE);
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    unsafe { DeleteAppContainerProfile(PCWSTR(name.as_ptr())) }
+}
+
+/// Run `program args…` in AppContainer profile `profile`, created for this account on first
+/// use, with capabilities `caps`, and return its exit code. stdio is inherited. A compile passes
+/// `work`: the process starts there, at idle priority.
+fn run_in(
+    profile: &str,
+    caps: &[&str],
+    program: &Path,
+    args: &[String],
+    work: Option<&Path>,
+) -> Result<u32> {
+    let name = wide(profile);
     // SAFETY: `name` is NUL-terminated; a SID that comes back is `FreeSid`'d below.
     let created = unsafe {
         CreateAppContainerProfile(
@@ -111,19 +161,16 @@ pub(crate) fn spawn(id: &str, network: bool, program: &Path, args: &[String]) ->
         Err(e) if e.code() == ERROR_ALREADY_EXISTS.to_hresult() => {
             // SAFETY: as above.
             unsafe { DeriveAppContainerSidFromAppContainerName(PCWSTR(name.as_ptr())) }
-                .with_context(|| format!("derive the package SID of {id}"))?
+                .with_context(|| format!("derive the package SID of {profile}"))?
         }
         Err(e) => {
-            return Err(e).with_context(|| format!("create the AppContainer profile of {id}"))
+            return Err(e).with_context(|| format!("create the AppContainer profile {profile}"))
         }
     };
     let _package = FreeOnDrop(package);
-    let mut caps: Vec<SID_AND_ATTRIBUTES> = Vec::new();
+    let mut attrs: Vec<SID_AND_ATTRIBUTES> = Vec::new();
     let mut cap_sids: Vec<Owned<HLOCAL>> = Vec::new();
-    let files = files_capability_sid(id);
-    let mut wanted: Vec<&str> = capabilities(network);
-    wanted.push(&files);
-    for cap in wanted {
+    for &cap in caps {
         let text = wide(cap);
         let mut sid = PSID::default();
         // SAFETY: `text` is NUL-terminated; `sid` is a LocalAlloc'd SID `Owned` frees after the
@@ -133,7 +180,7 @@ pub(crate) fn spawn(id: &str, network: bool, program: &Path, args: &[String]) ->
         // SAFETY: `sid` is the LocalAlloc'd SID the call just returned; `Owned` frees it once.
         let owned = unsafe { Owned::new(HLOCAL(sid.0)) };
         cap_sids.push(owned);
-        caps.push(SID_AND_ATTRIBUTES {
+        attrs.push(SID_AND_ATTRIBUTES {
             Sid: sid,
             Attributes: CAPABILITY_ENABLED,
         });
@@ -141,12 +188,12 @@ pub(crate) fn spawn(id: &str, network: bool, program: &Path, args: &[String]) ->
     // A zero-length array must be a null pointer: a dangling one is ERROR_INVALID_PARAMETER.
     let mut sc = SECURITY_CAPABILITIES {
         AppContainerSid: package,
-        Capabilities: if caps.is_empty() {
+        Capabilities: if attrs.is_empty() {
             std::ptr::null_mut()
         } else {
-            caps.as_mut_ptr()
+            attrs.as_mut_ptr()
         },
-        CapabilityCount: caps.len() as u32,
+        CapabilityCount: attrs.len() as u32,
         Reserved: 0,
     };
 
@@ -207,8 +254,13 @@ pub(crate) fn spawn(id: &str, network: bool, program: &Path, args: &[String]) ->
     si.StartupInfo.hStdError = stdio[2];
     si.lpAttributeList = list;
     let mut cmd = wide(&command_line(program, args));
+    let dir = work.map(|w| wide(&w.to_string_lossy()));
+    let idle = match work {
+        Some(_) => IDLE_PRIORITY_CLASS,
+        None => PROCESS_CREATION_FLAGS(0),
+    };
     let mut pi = PROCESS_INFORMATION::default();
-    // SAFETY: `cmd` is a NUL-terminated local that outlives the call; `si` is a whole
+    // SAFETY: `cmd` and `dir` are NUL-terminated locals that outlive the call; `si` is a whole
     // STARTUPINFOEXW whose list is initialised above; `pi` is a live out-param.
     let created = listed.and_then(|()| unsafe {
         CreateProcessW(
@@ -217,16 +269,16 @@ pub(crate) fn spawn(id: &str, network: bool, program: &Path, args: &[String]) ->
             None,
             None,
             true,
-            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | idle,
             None,
-            PCWSTR::null(),
+            dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
             &si.StartupInfo,
             &mut pi,
         )
     });
     // SAFETY: `list` was initialised above and is not used after this.
     unsafe { DeleteProcThreadAttributeList(list) };
-    created.with_context(|| format!("start {} in the container of {id}", program.display()))?;
+    created.with_context(|| format!("start {} in container {profile}", program.display()))?;
     // SAFETY: the launch succeeded, so both handles in `pi` are this frame's alone.
     let (process, _thread) = unsafe {
         (

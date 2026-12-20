@@ -49,6 +49,10 @@ impl CpuIngest {
         let FramePayload::Cpu(bytes) = &frame.payload else {
             bail!("stage a CPU frame: the payload holds no CPU pixels");
         };
+        ensure!(
+            frame.format != PixelFormat::P410,
+            "stage a CPU frame: P410 comes only as a CoreVideo buffer"
+        );
         // A short payload would leave the last frame's tail in a backend's staging buffer.
         if !matches!(
             frame.format,

@@ -48,8 +48,7 @@
   },
 
   "installer": {
-    "$comment": "The guided Linux installer (WP4, preview). Canonical URL is the website's /install.sh, a redirect to the raw script on main so it's versioned with the code it installs; the docs hub and the download page quote these lines.",
-    "status": "preview",
+    "$comment": "The Linux installer. Canonical URL is the website's /install.sh, a redirect to the raw script on main so it's versioned with the code it installs; the docs hub and the download page quote these lines.",
     "url": "https://punktfunk.unom.io/install.sh",
     "source": "https://git.unom.io/unom/punktfunk/raw/branch/main/scripts/install.sh",
     "oneLiner": "curl -fsSL https://punktfunk.unom.io/install.sh | sh",
@@ -59,7 +58,7 @@
       "less install.sh",
       "sh install.sh"
     ],
-    "docs": "/docs/install#guided-install-preview"
+    "docs": "/docs/install#guided-install"
   },
 
   "conflicts": {

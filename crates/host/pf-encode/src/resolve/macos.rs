@@ -43,6 +43,11 @@ pub(crate) fn hevc_444(_: &Resolved) -> Option<bool> {
     ))
 }
 
+/// Whether hardware accepts the separate HDR HEVC Main 4:4:4 10 profile.
+pub(crate) fn hevc_444_10() -> bool {
+    videotoolbox::opens(Codec::H265, true, ChromaFormat::Yuv444)
+}
+
 /// Whether a hardware HEVC session opens at Main 10. H.264 is 8-bit; AV1 is not wired.
 pub(crate) fn ten_bit(_: &Resolved, codec: Codec) -> Option<bool> {
     Some(codec == Codec::H265 && videotoolbox::opens(Codec::H265, true, ChromaFormat::Yuv420))
@@ -72,7 +77,7 @@ pub(crate) fn is_gpu(_: &Resolved) -> bool {
     true
 }
 
-/// A 4:4:4 session takes BGRA and VideoToolbox converts it.
+/// An SDR 4:4:4 session takes BGRA, which VideoToolbox converts.
 pub(crate) fn ingests_rgb_444(_: &Resolved) -> bool {
     true
 }
@@ -138,6 +143,21 @@ mod tests {
         assert!(!r.can_encode_10bit(Codec::Av1));
         assert!(!r.can_encode_444(Codec::PyroWave));
         assert!(!r.can_encode_444(Codec::H264));
+        assert!(!r.can_encode_444_at_depth(Codec::H264, 10));
+    }
+
+    #[test]
+    fn the_8_bit_444_probe_cannot_answer_for_10_bit() {
+        let r = resolved();
+        r.hevc_444.set(true).unwrap();
+        r.hevc_444_10.set(false).unwrap();
+        assert!(r.can_encode_444_at_depth(Codec::H265, 8));
+        assert!(!r.can_encode_444_at_depth(Codec::H265, 10));
+        let r = resolved();
+        r.hevc_444.set(false).unwrap();
+        r.hevc_444_10.set(true).unwrap();
+        assert!(!r.can_encode_444_at_depth(Codec::H265, 8));
+        assert!(r.can_encode_444_at_depth(Codec::H265, 10));
     }
 
     /// One resolution asks VideoToolbox and opens the encoder it advertises.

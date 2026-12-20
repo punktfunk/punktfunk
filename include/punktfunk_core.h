@@ -610,7 +610,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 96
+#define PUNKTFUNK_ABI_VERSION 97
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -4292,6 +4292,19 @@ PunktfunkStatus punktfunk_connection_send_hid_report(PunktfunkConnection *c,
                                                      uint8_t pad,
                                                      const uint8_t *data,
                                                      uintptr_t len);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Keep the player's input off the host while `masked`, for a cover that hides the stream:
+// keyboard, pointer, touch, pen and controllers, whoever sends it. VR poses still go out.
+// Controllers stay connected and at rest, and releases go out. Set it before the player can
+// press: a control held as the mask goes on stays held until its next event. Nothing held back
+// is kept: a stick still held when the mask lifts is at rest until its next value is sent.
+// Latest wins; a new connection starts unmasked.
+//
+// # Safety
+// `c` is a valid connection handle. Callable from any thread.
+PunktfunkStatus punktfunk_connection_set_input_masked(PunktfunkConnection *c, bool masked);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

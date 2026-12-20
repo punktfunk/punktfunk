@@ -7,6 +7,7 @@
 //!
 //! The games stay the box's: the copy lists the box's library folders after its own.
 
+pub mod prefix;
 pub mod shortcuts;
 pub mod unshared;
 

@@ -181,13 +181,29 @@ pub(super) fn overlay_dir(state: &Path, id: &SeatId, key: &str) -> PathBuf {
 /// [`super::mount_share`] never shows the prefix without it.
 pub(super) const MASK: &str = "mask";
 
-/// The middle layer of a prefix's overlay in `dir`: overlayfs whiteouts for what the seat must not
-/// see of the owner's Proton prefix, its `users` folder and per-user registry (`user.reg`), which
-/// hold the owner's saves and sign-ins. Proton 10's `creation_sync_guard` goes too, so the seat's
-/// Proton writes the seat's own of each, as Proton 9 does for a missing `user.reg`. Only root can
-/// enter the layer. Its folders are the seat's, so Wine takes the prefix as the seat's own.
-pub(super) fn make_mask(dir: &Path, seat: &Passwd) -> std::io::Result<()> {
+/// A `user.reg` over this size isn't read: the seat then starts from Wine's defaults alone.
+const MAX_USER_REG_BYTES: u64 = 32 * 1024 * 1024;
+
+/// The middle layer of a prefix's overlay in `dir`, which hides the owner's profile in `prefix`
+/// from the seat. Only root can enter the layer. Its folders are the seat's, so Wine takes the
+/// prefix as the seat's own.
+///
+/// - `users` is empty, and `user.reg` holds Wine's own settings alone ([`seat_user_reg`]).
+/// - `user.reg` and `creation_sync_guard` exist, so no Proton fills the prefix from its default
+///   one. That copy stops at the first link into a Proton folder the seat can't reach.
+/// - `.update-timestamp` is gone, so Wine updates the prefix at the seat's first start. The
+///   update writes Wine's defaults into `user.reg` and makes the folders in `users`.
+///
+/// [`seat_user_reg`]: steam::prefix::seat_user_reg
+pub(super) fn make_mask(
+    dir: &Path,
+    seat: &Passwd,
+    prefix: &Path,
+    owner: u32,
+) -> std::io::Result<()> {
     use rustix::fs::{FileType, Mode, XattrFlags};
+    use std::os::unix::fs::FileTypeExt as _;
+    let own = |path: &Path| std::os::unix::fs::chown(path, Some(seat.uid), Some(seat.gid));
     let mask = dir.join(MASK);
     make_dir(&mask, 0o700)?;
     let pfx = mask.join("pfx");
@@ -196,17 +212,76 @@ pub(super) fn make_mask(dir: &Path, seat: &Passwd) -> std::io::Result<()> {
         if std::fs::symlink_metadata(folder).is_err() {
             std::fs::create_dir(folder)?;
         }
-        std::os::unix::fs::chown(folder, Some(seat.uid), Some(seat.gid))?;
+        own(folder)?;
     }
     rustix::fs::setxattr(&users, "trusted.overlay.opaque", b"y", XattrFlags::empty())?;
-    for name in ["user.reg", "creation_sync_guard"] {
-        let whiteout = FileType::CharacterDevice;
-        match rustix::fs::mknodat(rustix::fs::CWD, pfx.join(name), whiteout, Mode::empty(), 0) {
-            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-            Err(e) => return Err(e.into()),
-        }
+    // A whiteout at `user.reg` is an earlier version's mask, under which Proton couldn't start.
+    let earlier = std::fs::symlink_metadata(pfx.join("user.reg"))
+        .is_ok_and(|meta| meta.file_type().is_char_device());
+    if earlier {
+        forget_unfinished_start(&dir.join("upper"))?;
+    }
+    mask_files(&pfx, seat, prefix, owner)?;
+    let whiteout = FileType::CharacterDevice;
+    let stamp = pfx.join(".update-timestamp");
+    match rustix::fs::mknodat(rustix::fs::CWD, stamp, whiteout, Mode::empty(), 0) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The seat's `user.reg` and `creation_sync_guard` in `pfx`, a mask's `pfx` folder
+/// ([`make_mask`]), for the owner's `prefix`. Each takes the place of what is there: an earlier
+/// version left a whiteout at either name.
+pub(super) fn mask_files(
+    pfx: &Path,
+    seat: &Passwd,
+    prefix: &Path,
+    owner: u32,
+) -> std::io::Result<()> {
+    let registry = steam::prefix::seat_user_reg(&owner_user_reg(prefix, owner));
+    for (name, bytes) in [
+        ("user.reg", registry.as_slice()),
+        ("creation_sync_guard", &[]),
+    ] {
+        let new = pfx.join(format!("{name}.new"));
+        std::fs::write(&new, bytes)?;
+        std::os::unix::fs::chown(&new, Some(seat.uid), Some(seat.gid))?;
+        std::fs::rename(&new, pfx.join(name))?;
     }
     Ok(())
+}
+
+/// Takes from `upper`, a seat's layer over a prefix, what a start that never finished left: a
+/// `user.reg` that covers the mask's, and a list of the prefix's files cut short. Proton writes
+/// `version` at the end of each prefix setup it finishes; a layer that has one is the seat's.
+pub(super) fn forget_unfinished_start(upper: &Path) -> std::io::Result<()> {
+    use rustix::fs::{statat, unlinkat, AtFlags};
+    let upper = safe_open::dir(upper)?;
+    if statat(&upper, "version", AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+        return Ok(());
+    }
+    let gone = |result| match result {
+        Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(e) => Err(std::io::Error::from(e)),
+    };
+    gone(unlinkat(&upper, "tracked_files", AtFlags::empty()))?;
+    match safe_open::dir_at(&upper, "pfx")? {
+        Some(pfx) => gone(unlinkat(&pfx, "user.reg", AtFlags::empty())),
+        None => Ok(()),
+    }
+}
+
+/// The `user.reg` of the owner's `prefix`, read without following a link and only when it is
+/// `owner`'s. Empty when there is none to read.
+fn owner_user_reg(prefix: &Path, owner: u32) -> Vec<u8> {
+    let read = || {
+        let pfx = safe_open::walk(safe_open::dir(prefix).ok()?, &["pfx"]).ok()??;
+        let (file, meta) = safe_open::file_at(&pfx, "user.reg", MAX_USER_REG_BYTES).ok()??;
+        (meta.uid() == owner)
+            .then(|| safe_open::read_opened(file, &meta, "user.reg", MAX_USER_REG_BYTES).ok())?
+    };
+    read().unwrap_or_default()
 }
 
 /// The stage of the seat's folder on the drive of library `key`.
@@ -661,16 +736,25 @@ impl<'a> OffLimits<'a> {
             .chain(steams.map(|steam| steam.join("steamapps")))
     }
 
-    /// The Proton prefix Steam runs `shortcut` in, canonical, when `folder` lies in it. Its launch
-    /// options name one, else it is the one Steam keeps for the appid, or that one's link target.
-    fn prefix_run_in(&self, folder: &Path, shortcut: Shortcut<'_>) -> Option<PathBuf> {
-        let pinned = (shortcut.pinned)
-            .and_then(|path| std::fs::canonicalize(path).ok())
-            .filter(|path| prefix_dir(folder).as_ref() == Some(path));
+    /// The Proton prefix Steam runs `shortcut` in, canonical: the one its launch options name,
+    /// else the one Steam keeps for its appid, which may be a link to another prefix. `None`
+    /// until Steam has made it, and for a folder that holds more than one prefix.
+    fn run_prefix(&self, shortcut: Shortcut<'_>) -> Option<PathBuf> {
         let appid = shortcut.appid.to_string();
-        let mut kept = (self.steamapps())
-            .filter_map(|s| std::fs::canonicalize(s.join("compatdata").join(&appid)).ok());
-        pinned.or_else(|| kept.find(|prefix| folder.starts_with(prefix)))
+        let kept = || {
+            (self.steamapps())
+                .find_map(|s| std::fs::canonicalize(s.join("compatdata").join(&appid)).ok())
+        };
+        let prefix = match shortcut.pinned {
+            Some(path) => std::fs::canonicalize(path).ok(),
+            None => kept(),
+        };
+        // A folder with a Steam library in it holds other games' prefixes, with their saves.
+        prefix.filter(|prefix| {
+            prefix.join("pfx").is_dir()
+                && !prefix.join("steamapps").exists()
+                && !self.every_game_in(prefix)
+        })
     }
 
     /// Whether `folder` is a whole `steamapps` or `compatdata`, which holds every game's prefix.
@@ -772,10 +856,12 @@ pub(super) struct Shown {
     /// The folder, canonical.
     pub folder: PathBuf,
     /// The Proton prefix that holds `folder`, canonical, when the seat is shown that whole prefix
-    /// without the owner's profile ([`Overlay::prefix`]).
+    /// without the owner's profile ([`Overlay::prefix`]) in place of the folder.
     pub prefix: Option<PathBuf>,
-    /// Steam runs the shortcut in `prefix`, so the seat's own Steam must too.
-    pub runs_there: bool,
+    /// The Proton prefix Steam runs the shortcut in, canonical. The seat's Steam runs it in a
+    /// view of that prefix without the owner's profile, so the seat has what the owner
+    /// installed there. `None` leaves the seat's Steam to make a prefix of the seat's own.
+    pub run_in: Option<PathBuf>,
 }
 
 impl Shown {
@@ -783,7 +869,7 @@ impl Shown {
         Self {
             folder,
             prefix: None,
-            runs_there: false,
+            run_in: None,
         }
     }
 
@@ -811,7 +897,7 @@ fn rom_root(
     if !root.to_str().is_some_and(unit_safe) {
         return Err(Refused::UnitUnsafe);
     }
-    let shown = match shortcut {
+    let mut shown = match shortcut {
         Some(shortcut) => shortcut_root(root, off_limits, shortcut)?,
         None => {
             let in_library = |l: &Library| root.starts_with(&l.steamapps);
@@ -824,31 +910,39 @@ fn rom_root(
             Shown::folder(root)
         }
     };
-    let seen = shown.root();
-    if off_limits.home.starts_with(seen)
-        || off_limits.state.starts_with(seen)
-        || seen.starts_with(&off_limits.state)
-    {
-        return Err(Refused::HoldsHome);
+    let refused = |seen: &Path| {
+        if off_limits.home.starts_with(seen)
+            || off_limits.state.starts_with(seen)
+            || seen.starts_with(&off_limits.state)
+        {
+            Some(Refused::HoldsHome)
+        } else if off_limits.steam.reached_from(seen) {
+            Some(Refused::SteamSignIn)
+        } else if !reads(seen) {
+            Some(Refused::Unreadable)
+        } else {
+            None
+        }
+    };
+    if let Some(refused) = refused(shown.root()) {
+        return Err(refused);
     }
-    if off_limits.steam.reached_from(seen) {
-        return Err(Refused::SteamSignIn);
-    }
-    if !reads(seen) || !reads(&shown.folder) {
+    if !reads(&shown.folder) {
         return Err(Refused::Unreadable);
     }
+    let fits = |prefix: &PathBuf| prefix.to_str().is_some_and(unit_safe);
+    shown.run_in = (shown.run_in.take()).filter(|prefix| fits(prefix) && refused(prefix).is_none());
     Ok(shown)
 }
 
-/// What a seat is shown of `shortcut`, which starts in `folder`: the folder alone, or the whole
-/// Proton prefix that holds it without the owner's profile.
+/// What a seat is shown of `shortcut`, which starts in `folder`, and the prefix it runs in.
 ///
-/// - The whole prefix when Steam runs the shortcut in it, so the seat has what the game's
-///   installer put there.
-/// - The whole prefix too for a folder that holds more than one game ([`Place::Wide`]), since the
-///   folder alone would show the profile.
-/// - The folder alone otherwise; the seat's Steam then makes a prefix of the seat's own. A prefix
-///   with a Windows Steam sign-in is never shown whole, so its games go this way.
+/// - The seat runs the game in a view of the prefix the owner's Steam runs it in
+///   ([`Shown::run_in`]), wherever the game's folder lies. A prefix with a Windows Steam sign-in
+///   is never shown, so its games run in a prefix of the seat's own.
+/// - The seat is shown the folder. A folder in the prefix the game runs in is part of that view.
+/// - A folder that holds more than one game ([`Place::Wide`]) is shown as its whole prefix
+///   without the owner's profile, since the folder alone would show the profile.
 ///
 /// Refused is what would hand over saves or sign-ins: a folder beside the saves, one that holds
 /// every game's prefix, and one in a signed-in Windows Steam.
@@ -860,37 +954,48 @@ fn shortcut_root(
     if off_limits.every_game_in(&folder) {
         return Err(Refused::InLibrary);
     }
-    let run_in = off_limits.prefix_run_in(&folder, shortcut);
-    let Some(prefix) = run_in.clone().or_else(|| prefix_dir(&folder)) else {
-        return Ok(Shown::folder(folder));
+    let signed_in = |prefix: &Path| holds_steam_sign_in(&prefix.join("pfx/drive_c"));
+    let masked = |prefix: &PathBuf| maskable(prefix) && !signed_in(prefix);
+    let run_in = off_limits.run_prefix(shortcut);
+    let holds = |prefix: &PathBuf| folder.starts_with(prefix);
+    let Some(prefix) = (run_in.clone().filter(holds)).or_else(|| prefix_dir(&folder)) else {
+        let run_in = run_in.filter(masked);
+        return Ok(Shown {
+            run_in,
+            ..Shown::folder(folder)
+        });
     };
-    let appid = shortcut.appid.to_string();
-    let runs_there = run_in.is_some() || prefix.ends_with(appid);
-    let place = Place::of(&folder, &prefix);
-    let whole = match place {
+    // A prefix named for the appid, at a place Steam's folders don't list.
+    let run_in = run_in.or_else(|| {
+        let own = prefix.ends_with(shortcut.appid.to_string()) && shortcut.pinned.is_none();
+        own.then(|| prefix.clone())
+    });
+    let run_in = run_in.filter(masked);
+    let whole = match Place::of(&folder, &prefix) {
         Place::Profile => return Err(Refused::UserFolder),
-        Place::ProfileGame => false,
-        Place::Game => runs_there,
         Place::Wide => true,
+        Place::ProfileGame | Place::Game => false,
     };
-    let signed_in = holds_steam_sign_in(&prefix.join("pfx/drive_c"));
-    if whole && !signed_in && maskable(&prefix) {
+    if whole && masked(&prefix) {
         return Ok(Shown {
             folder,
             prefix: Some(prefix),
-            runs_there,
+            run_in,
         });
     }
-    if signed_in && place == Place::Wide
+    if whole && signed_in(&prefix)
         || in_steam_sign_in(&folder, &prefix)
         || holds_steam_sign_in(&folder)
     {
         return Err(Refused::WindowsSteam);
     }
-    if place == Place::Wide {
+    if whole {
         return Err(Refused::InLibrary);
     }
-    Ok(Shown::folder(folder))
+    Ok(Shown {
+        run_in,
+        ..Shown::folder(folder)
+    })
 }
 
 /// The folder at `path` as a seat may be shown it, or why not. The limits are those of a
@@ -2042,19 +2147,18 @@ mod tests {
 
     const PFX: &str = "drive/steamapps/compatdata/111/pfx/drive_c";
 
-    /// A game's own folder reaches a seat wherever it lies, and the whole prefix when Steam runs
-    /// the game in the one that holds it. A folder that holds more than one game brings its prefix
-    /// along, as the folder alone would show the owner's profile.
+    /// A game's own folder reaches a seat wherever it lies, with the prefix the owner's Steam runs
+    /// the game in, wherever that is. A folder that holds more than one game is shown as its whole
+    /// prefix, as the folder alone would show the owner's profile.
     #[test]
     fn a_seat_gets_a_game_wherever_its_folder_lies() {
         let temp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(temp.path()).unwrap();
         let folder = |rel: &str| Ok(Shown::folder(base.join(rel)));
-        let whole = |rel: &str, prefix: &str, runs_there| {
+        let runs_in = |rel: &str, prefix: &str| {
             Ok(Shown {
-                folder: base.join(rel),
-                prefix: Some(base.join(prefix)),
-                runs_there,
+                run_in: Some(base.join(prefix)),
+                ..Shown::folder(base.join(rel))
             })
         };
         let held = "drive/steamapps/compatdata/111";
@@ -2063,24 +2167,23 @@ mod tests {
             "Games/G",
             "ProgramData/G",
             "Program Files (x86)/Steam/steamapps/common/G",
-        ] {
-            let game = format!("{PFX}/{game}");
-            assert_eq!(shown_to_a_seat(&base, &game, runs(222)), folder(&game));
-            let own = shown_to_a_seat(&base, &game, runs(111));
-            assert_eq!(own, whole(&game, held, true), "{game}");
-        }
-        for wide in ["", "/Program Files", "/ProgramData"] {
-            let wide = format!("{PFX}{wide}");
-            let elsewhere = shown_to_a_seat(&base, &wide, runs(222));
-            assert_eq!(elsewhere, whole(&wide, held, false), "{wide}");
-        }
-        for game in [
             "users/steamuser/Downloads/G",
             "users/steamuser/AppData/Local/Programs/G/bin",
         ] {
             let game = format!("{PFX}/{game}");
-            for appid in [111, 222] {
-                assert_eq!(shown_to_a_seat(&base, &game, runs(appid)), folder(&game));
+            assert_eq!(shown_to_a_seat(&base, &game, runs(222)), folder(&game));
+            let own = shown_to_a_seat(&base, &game, runs(111));
+            assert_eq!(own, runs_in(&game, held), "{game}");
+        }
+        for wide in ["", "/Program Files", "/ProgramData"] {
+            let wide = format!("{PFX}{wide}");
+            for (appid, run_in) in [(222, None), (111, Some(base.join(held)))] {
+                let whole = Shown {
+                    folder: base.join(&wide),
+                    prefix: Some(base.join(held)),
+                    run_in,
+                };
+                assert_eq!(shown_to_a_seat(&base, &wide, runs(appid)), Ok(whole));
             }
         }
         for plain in [
@@ -2090,15 +2193,17 @@ mod tests {
             "linked/5/pfx/drive_c/Games/G",
         ] {
             assert_eq!(shown_to_a_seat(&base, plain, runs(222)), folder(plain));
+            let apart = shown_to_a_seat(&base, plain, runs(111));
+            assert_eq!(apart, runs_in(plain, held), "{plain}");
         }
         let own = "linked/222/pfx/drive_c/Games/G";
         let shown = shown_to_a_seat(&base, own, runs(222));
-        assert_eq!(shown, whole(own, "linked/222", true));
+        assert_eq!(shown, runs_in(own, "linked/222"));
         let compatdata = base.join("drive/steamapps/compatdata");
         std::os::unix::fs::symlink(compatdata.join("111"), compatdata.join("333")).unwrap();
         let game = format!("{PFX}/Games/G");
         let linked = shown_to_a_seat(&base, &game, runs(333));
-        assert_eq!(linked, whole(&game, held, true));
+        assert_eq!(linked, runs_in(&game, held));
     }
 
     /// What stays off seats would hand over saves or sign-ins: the profile outside a game's own
@@ -2161,7 +2266,7 @@ mod tests {
         std::fs::create_dir_all(base.join(&steam).join("config")).unwrap();
         std::fs::write(base.join(&steam).join("steam.exe"), "").unwrap();
         let own = shown_to_a_seat(&base, &game, runs(111)).unwrap();
-        assert!(own.prefix.is_some());
+        assert!(own.run_in.is_some());
         std::fs::write(base.join(&steam).join("config/loginusers.vdf"), "").unwrap();
         for game in [&game, &inside] {
             for appid in [111, 222] {
@@ -2184,32 +2289,42 @@ mod tests {
         }
     }
 
-    /// Steam runs a game in the prefix its launch options name. That one counts when it holds the
-    /// game and is a prefix by its place, never a wider folder; else the options change nothing.
+    /// Steam runs a game in the prefix its launch options name, so the seat does too, wherever the
+    /// game lies. A path that is no prefix leaves the seat to make its own.
     #[test]
-    fn a_prefix_launch_options_name_counts_when_it_holds_the_game() {
+    fn a_seat_runs_a_game_in_the_prefix_its_launch_options_name() {
         let temp = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(temp.path()).unwrap();
         let compatdata = base.join("drive/steamapps/compatdata");
         let game = format!("{PFX}/Games/G");
-        for dir in [compatdata.join("999"), base.join(&game)] {
-            std::fs::create_dir_all(dir).unwrap();
+        for dir in [
+            "999",
+            "555/pfx",
+            "222/pfx",
+            "pfx",
+            "666/pfx",
+            "666/steamapps",
+        ] {
+            std::fs::create_dir_all(compatdata.join(dir)).unwrap();
         }
-        for (pinned, whole) in [
+        for (pinned, counts) in [
             (compatdata.join("111"), true),
+            (compatdata.join("555"), true),
             (compatdata.join("999"), false),
+            (compatdata.join("666"), false),
             (compatdata.join("gone"), false),
-            (compatdata, false),
+            (compatdata.clone(), false),
             (base.clone(), false),
         ] {
             let shortcut = Shortcut {
                 appid: 222,
                 pinned: pinned.to_str(),
             };
-            let shown = shown_to_a_seat(&base, &game, shortcut).unwrap();
-            assert_eq!(shown.folder, base.join(&game));
-            assert_eq!(shown.prefix.is_some(), whole, "{}", pinned.display());
-            assert_eq!(shown.runs_there, whole);
+            for folder in [game.as_str(), "other/Games/G"] {
+                let shown = shown_to_a_seat(&base, folder, shortcut).unwrap();
+                assert_eq!(shown.root(), base.join(folder));
+                assert_eq!(shown.run_in, counts.then(|| pinned.clone()), "{folder}");
+            }
         }
     }
 

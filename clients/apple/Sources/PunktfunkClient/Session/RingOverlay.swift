@@ -93,7 +93,7 @@ final class RingState: ObservableObject {
 
     var visible: Bool { committed || progress > 0 || closing }
 
-    /// The stream under the ring takes input; false under a trust card or the console's hold,
+    /// The stream under the ring takes input; false under a trust card or a launch hold,
     /// where nothing mounts the overlay. The ring then stays shut, and an open one closes.
     var takesInput = true {
         didSet { if !takesInput { close() } }
