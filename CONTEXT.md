@@ -208,6 +208,10 @@ origins, so a frame drawn for one is never turned by a pose of the other. It sta
 **Panel code**: the number, 0 to 1,023, that one colour of one pixel gets on the headset's panel.
 The Mac client writes its frames in panel codes, so macOS changes nothing on their way there.
 
+**Panel light**: what the headset's panel is set to, SDR light or HDR light. SDR light is the
+headset's own brightness level, with SDR white at the top panel code. HDR light is the highest
+level, with SDR white at a lower code: white looks the same, and highlights have room above it.
+
 **Waiting room**: a dim, empty space with a floor and a horizon that the client draws in the
 headset, following the head, whenever no fresh frame is there to show. It also fills any part
 of an eye a frame does not cover.

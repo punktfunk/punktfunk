@@ -358,6 +358,7 @@ final class VrPanelTests: XCTestCase {
         func spaces() -> [CGColorSpace?] { [presenter.layer.colorspace, presenter.renderer.panel.space] }
         let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
         XCTAssertEqual(spaces(), [srgb, srgb])
+        XCTAssertFalse(presenter.drawsPanelCodes)
         XCTAssertEqual(presenter.layer.pixelFormat, .bgr10a2Unorm)
         let headset = try Self.profile(Self.headsetPrimaries, curve: Self.srgbCurve)
         let unfit = [
@@ -369,7 +370,9 @@ final class VrPanelTests: XCTestCase {
         for (name, space) in unfit {
             presenter.useColours(of: headset)
             XCTAssertEqual(spaces(), [headset, headset])
+            XCTAssertTrue(presenter.drawsPanelCodes)
             presenter.useColours(of: space)
+            XCTAssertFalse(presenter.drawsPanelCodes, name)
             XCTAssertEqual(spaces(), [srgb, srgb], name)
             XCTAssertEqual(presenter.renderer.panel.fromSrgb, matrix_identity_float3x3, name)
         }
