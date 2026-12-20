@@ -164,3 +164,20 @@ fn a_toast_in_a_short_side_takes_the_bar_band() {
         "a side 600 dp high keeps its bar"
     );
 }
+
+/// Settings in a short side: the rows fade inside their own band, so the explainer under them
+/// stands on no row. In a side 600 dp high and more the rows run on under it.
+#[test]
+fn a_short_side_keeps_the_rows_off_the_explainer() {
+    let (mut s, _console, _library) =
+        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
+    assert!(s.switch_tab(crate::shell::Tab::Settings));
+    for (vp, bleeds) in [(side(640, 400), false), (Viewport::plain(1280, 800), true)] {
+        frames(&mut s, &vp, &[], 60);
+        let Some(Screen::Settings(st)) = s.stack.last() else {
+            panic!("Settings is on top");
+        };
+        assert_eq!(st.bleeds_for_test(), bleeds, "{}x{}", vp.width, vp.height);
+    }
+}

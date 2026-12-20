@@ -319,6 +319,7 @@ impl Shell {
         self.last_insets = (ins.left, ins.top);
         self.last_full = (full_w as f32, full_h as f32);
         self.last_k = k;
+        self.ui.short = h / k < crate::theme::LAYOUT_LEAST_H;
         let t = self.t();
 
         // `None` is settled (`Motion::None`). A reversed push pops its screen here;

@@ -112,6 +112,9 @@ pub(crate) struct SettingsScreen {
     mark: Option<&'static str>,
     /// The explainer's band, design units: a line's, and a line more for each it wraps onto.
     detail_h: f64,
+    /// The side is short: the rows fade in their own band, for the explainer under them would
+    /// otherwise stand on a row.
+    short: bool,
 }
 
 impl SettingsScreen {
@@ -133,6 +136,7 @@ impl SettingsScreen {
             detail: Cow::Borrowed(""),
             mark: None,
             detail_h: FOOT_DETAIL_H,
+            short: false,
         }
     }
 
@@ -283,9 +287,10 @@ impl SettingsScreen {
     }
 
     /// The tray's run-up over the explainer while rows bleed under it: the blur is under
-    /// way where the line starts. None once the keyboard is up or nothing blurs.
+    /// way where the line starts. None once the keyboard is up, in a short side, or where
+    /// nothing blurs.
     fn lead(&self, k: f64) -> f64 {
-        if crate::blur::active() {
+        if crate::blur::active() && !self.short {
             crate::widgets::FOOT_LEAD * k * (1.0 - self.keyboard.seated().min(1.0))
         } else {
             0.0
@@ -311,6 +316,12 @@ impl SettingsScreen {
     #[cfg(test)]
     pub(crate) fn tab_for_test(&self) -> usize {
         self.tab
+    }
+
+    /// Whether the rows run on under the explainer, as the last frame drew them.
+    #[cfg(test)]
+    pub(crate) fn bleeds_for_test(&self) -> bool {
+        self.list.bleed
     }
 
     /// Last-drawn row rect — hit tests press real coordinates.
@@ -791,6 +802,7 @@ impl ScreenView for SettingsScreen {
         self.mark = focused.map(row_icon);
         let span = explainer_span(ui, rect, k);
         self.detail_h = self.foot().detail_band(ui, fonts, span, k) / k;
+        self.short = ui.short;
         let list_rect = self.list_rect(rect, k);
         let mut rows: Vec<RowSpec> = ids.iter().map(|id| self.spec(*id, &ids, ctx)).collect();
         // Field-open: the row being typed shows the digits so far and the caret.
@@ -824,7 +836,7 @@ impl ScreenView for SettingsScreen {
         }
         // Rows run on under the section strip and the explainer, on the shell's trays;
         // with the keyboard up they stay in their band, or a tray would slab the keys.
-        self.list.bleed = self.keyboard.seated() == 0.0;
+        self.list.bleed = self.keyboard.seated() == 0.0 && !self.short;
         self.list.lift = self.keyboard.lift(rect, k);
         self.list.render(
             canvas,
