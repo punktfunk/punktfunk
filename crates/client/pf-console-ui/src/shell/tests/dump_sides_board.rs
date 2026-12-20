@@ -1545,3 +1545,39 @@ fn the_tab_row_stands_whole_at_the_least_sizes() {
     let report = at_least_sizes(&[LEAST[0], LEAST[1], LEAST[2], narrowest], tab_row);
     assert!(report.is_empty(), "\n{report}");
 }
+
+/// Where each controller's name stands on the board, px from the left.
+fn names_at(runs: &[crate::textprobe::Run], pads: &[PadInfo]) -> Vec<(String, i32)> {
+    let named = |r: &&crate::textprobe::Run| pads.iter().any(|p| p.name == r.text);
+    (runs.iter().filter(named))
+        .map(|r| (r.text.clone(), r.x0.round() as i32))
+        .collect()
+}
+
+/// A side's group of three cards stands whole at 1080p while the row runs past the side: the
+/// focus moves through the group and no frame moves the board sideways.
+#[test]
+fn the_board_holds_still_while_its_group_stands_whole() {
+    crate::textprobe::set_bare(true);
+    let rig = Rig::new(Dump::probe((1920, 1080), None));
+    let pads = four();
+    let two_sides = |s: &mut Shell, _: &ConsoleShared| {
+        let (sides, ids) = split(4, &[2]);
+        s.set_sides(&sides, ids[1], |_| None);
+    };
+    let mut b = rig.board(&pads, two_sides);
+    rig.press(&mut b, &pads, right(), 1);
+    let runs = text_of(&mut b.s, &rig, &mut b.surface, &pads);
+    let past = runs.iter().any(|r| r.x1 > 1920.0);
+    assert!(past, "the row runs past the side's right edge");
+    let still = names_at(&runs, &pads);
+    assert_eq!(still.len(), 4, "every card shows: {still:?}");
+    for step in 1..=2 {
+        b.s.handle_menu(right());
+        for frame in 0..30 {
+            let now = names_at(&text_of(&mut b.s, &rig, &mut b.surface, &pads), &pads);
+            assert_eq!(now, still, "step {step}, frame {frame}: the board moved");
+        }
+    }
+    crate::textprobe::set_bare(false);
+}
