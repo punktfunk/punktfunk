@@ -197,7 +197,7 @@ final class VrPresenterHardwareTests: XCTestCase {
                 if let s = try? tracker.feedMotion(bytes, arrivalNs: t) { lock.withLock { status = s } }
             case .pose:
                 try? tracker.feedPose(bytes, arrivalNs: t)
-            case .gaze:
+            case .gaze, .pictures, .lights, .calibration:
                 break
             }
         }

@@ -203,7 +203,7 @@ final class Psvr2DeviceTests: XCTestCase {
         XCTAssertNil(firstSession, "session released after close")
 
         print(String(format: "psvr2: %.1f s, process CPU %.2f %% of one core", wall, cpuPercent))
-        for stream in Psvr2Device.Stream.allCases {
+        for stream in Psvr2Device.Stream.session {
             let i = stream.rawValue
             print(String(format: "psvr2 %@: %d reports, %.2f a second, largest gap %.2f ms, %d bytes",
                          "\(stream)", tally.count[i], Double(tally.count[i]) / wall,

@@ -105,8 +105,8 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
                     }
                 case .pose:
                     try? tracker.feedPose(bytes, arrivalNs: ns)
-                case .gaze:
-                    break // the session sends no eye poses
+                case .gaze, .pictures, .lights, .calibration:
+                    break // the session sends no eye poses, and `open` claims no camera stream
                 }
             },
             onEnd: { error in

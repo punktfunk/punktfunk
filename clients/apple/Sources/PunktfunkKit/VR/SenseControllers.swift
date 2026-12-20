@@ -1,6 +1,7 @@
 // The two PS VR2 Sense controllers of a VR stream: which HID device is which hand, its reports
 // into the core's `punktfunk_psvr2_controllers_*`, and the core's output reports back out.
-// `SenseHid.swift` is the devices themselves; `SenseControllersTests` replaces them with fakes.
+// `SenseHid.swift` is the devices themselves, behind the protocols of `SenseDevice.swift`;
+// `SenseControllersTests` replaces them with fakes.
 
 #if os(macOS)
 import Foundation
@@ -23,29 +24,6 @@ protocol VrControllersPort: AnyObject, Sendable {
     func add(to state: inout PunktfunkVrState, at ns: Int64, toHostNs: Int64)
     /// Plays what the host wants from now, also on a controller that connects later.
     func play(_ output: PunktfunkVrOutput)
-}
-
-/// One Sense controller on this Mac's HID system. `open` comes from the bus's queue, every later
-/// call from a queue this device has to itself.
-protocol SenseDevice: AnyObject {
-    var hand: SenseHand { get }
-    /// Opens it, from other apps too when macOS allows, and hands on each input report, report id
-    /// first, with its arrival on `CLOCK_UPTIME_RAW`. False when macOS refuses; ask again later.
-    /// `onReport` runs on another queue, and for one report under way even after `close`.
-    func open(onReport: @escaping (UnsafeRawBufferPointer, Int64) -> Void) -> Bool
-    /// False when macOS did not take it.
-    func send(_ report: [UInt8]) -> Bool
-    /// Reads one feature report, report id first. Blocks for the radio.
-    func feature(_ id: UInt8) -> [UInt8]?
-    func close()
-}
-
-/// Watches for Sense controllers, those already connected first.
-protocol SenseBus: AnyObject {
-    /// Both callbacks run on `queue`, which also makes every other call.
-    func start(on queue: DispatchQueue, found: @escaping (SenseDevice) -> Void,
-               left: @escaping (SenseDevice) -> Void)
-    func stop()
 }
 
 private let senseLog = ClientLog(category: "vr")

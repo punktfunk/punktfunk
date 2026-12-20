@@ -4570,6 +4570,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "psvr2-recorder"
+version = "0.49.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "pf-psvr2",
+]
+
+[[package]]
 name = "punktfunk-capture-worker"
 version = "0.49.0"
 dependencies = [
