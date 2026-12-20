@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 /// A sentence still playing after this is stopped, so that a hung player can't hold a step. The
-/// longest clip is under 8 s.
+/// longest clip is under 9 s.
 const MOST: Duration = Duration::from_secs(15);
 
 pub struct Voice {
