@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn an_emulator_entry_names_a_catalog_emulator_and_a_file_it_may_reach() {
-        let roms = tempfile::tempdir().unwrap();
+        let roms = crate::test_support::tempdir().unwrap();
         let manifest = PluginManifest {
             schema: 1,
             id: "rom-manager".into(),
@@ -179,7 +179,7 @@ mod tests {
     /// before any copy is looked for.
     #[test]
     fn a_seat_keeps_the_shapes_and_refuses_a_file_it_cannot_reach() {
-        let roms = tempfile::tempdir().unwrap();
+        let roms = crate::test_support::tempdir().unwrap();
         let gone = roms.path().join("snes/Chrono Trigger.sfc");
         let gone = gone.to_str().unwrap();
         let refused = build(None, &spec(&[("platform", "snes"), ("file", gone)])).unwrap_err();

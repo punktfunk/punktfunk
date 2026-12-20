@@ -188,13 +188,23 @@ use telemetry::{
 };
 #[cfg(test)]
 mod test_support {
+    /// A fresh directory a plugin may be granted. No plugin root lies in macOS's own temp
+    /// folder, so there the directory sits under `/tmp`, as it does on Linux.
+    pub(crate) fn tempdir() -> std::io::Result<tempfile::TempDir> {
+        if cfg!(target_os = "macos") {
+            tempfile::tempdir_in("/tmp")
+        } else {
+            tempfile::tempdir()
+        }
+    }
+
     /// A fresh directory that lives until the calling test's thread ends, for a helper that
     /// returns a path rather than a guard. The test harness runs each test on its own thread.
     pub(crate) fn scratch() -> std::path::PathBuf {
         thread_local!(static DIRS: std::cell::RefCell<Vec<tempfile::TempDir>> = const {
             std::cell::RefCell::new(Vec::new())
         });
-        let dir = tempfile::tempdir().expect("create a scratch dir");
+        let dir = tempdir().expect("create a scratch dir");
         let path = dir.path().to_path_buf();
         DIRS.with_borrow_mut(|dirs| dirs.push(dir));
         path

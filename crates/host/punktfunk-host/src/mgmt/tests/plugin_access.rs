@@ -27,8 +27,8 @@ async fn expect_plugins_changed(
 /// which carries no plugin identity — gets 403 on both.
 #[tokio::test]
 async fn plugin_access_request_and_own_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    let wanted = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::tempdir().unwrap();
+    let wanted = crate::test_support::tempdir().unwrap();
     let app = test_app_access(test_state(), dir.path());
     let path = wanted
         .path()
@@ -93,8 +93,8 @@ async fn plugin_access_request_and_own_rows() {
 /// Another plugin's token sees only its own rows and cannot reach the admin decision.
 #[tokio::test]
 async fn plugin_access_rows_stay_with_their_plugin() {
-    let dir = tempfile::tempdir().unwrap();
-    let wanted = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::tempdir().unwrap();
+    let wanted = crate::test_support::tempdir().unwrap();
     let app = test_app_access(test_state(), dir.path());
     let path = wanted
         .path()
@@ -155,9 +155,9 @@ async fn plugin_access_rows_stay_with_their_plugin() {
 /// repost answers `denied` and files nothing.
 #[tokio::test]
 async fn plugin_access_decisions_land_and_stick() {
-    let dir = tempfile::tempdir().unwrap();
-    let wanted = tempfile::tempdir().unwrap();
-    let denied_dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::tempdir().unwrap();
+    let wanted = crate::test_support::tempdir().unwrap();
+    let denied_dir = crate::test_support::tempdir().unwrap();
     let app = test_app_access(test_state(), dir.path());
     let allow_path = wanted
         .path()
@@ -251,8 +251,8 @@ async fn plugin_access_decisions_land_and_stick() {
 /// A file a form hands over grants its folder, and the grant goes when the form lets go.
 #[tokio::test]
 async fn plugin_access_form_grants_go_with_the_form() {
-    let dir = tempfile::tempdir().unwrap();
-    let saves = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::tempdir().unwrap();
+    let saves = crate::test_support::tempdir().unwrap();
     let app = test_app_access(test_state(), dir.path());
     let folder = saves.path().canonicalize().unwrap();
     let ini = folder.join("game.ini");
@@ -299,8 +299,8 @@ async fn plugin_access_form_grants_go_with_the_form() {
 /// A refused path is an answer, not a row; a plugin-authored reason loses its control bytes.
 #[tokio::test]
 async fn plugin_access_refusals_and_reason_sanitizing() {
-    let dir = tempfile::tempdir().unwrap();
-    let wanted = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::tempdir().unwrap();
+    let wanted = crate::test_support::tempdir().unwrap();
     let app = test_app_access(test_state(), dir.path());
     let path = wanted
         .path()
@@ -350,7 +350,7 @@ async fn plugin_access_refusals_and_reason_sanitizing() {
     assert_eq!(json["pending"][0]["reason"], "games library");
 
     // The cap is in Unicode chars: a longer reason is truncated, not refused.
-    let other = tempfile::tempdir().unwrap();
+    let other = crate::test_support::tempdir().unwrap();
     let (s, _) = send(
         &app,
         with_bearer(
@@ -406,7 +406,7 @@ fn net_calls() -> Vec<axum::http::Request<Body>> {
 /// carry none, and get 403.
 #[tokio::test]
 async fn net_routes_need_a_plugin_s_own_token() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::tempdir().unwrap();
     let app = test_app_access(test_state(), dir.path());
     for token in ["plugin-secret", "test-secret"] {
         for req in net_calls() {
@@ -422,7 +422,7 @@ async fn net_routes_need_a_plugin_s_own_token() {
 #[cfg(not(windows))]
 #[tokio::test]
 async fn net_routes_answer_a_bare_404_off_windows() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::tempdir().unwrap();
     let app = test_app_access(test_state(), dir.path());
     for req in net_calls() {
         let uri = req.uri().clone();
@@ -459,7 +459,7 @@ async fn net_routes_answer_a_bare_404_off_windows() {
 /// plugin's pipe serves too.
 #[tokio::test]
 async fn a_chunk_is_at_most_8_mib() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::tempdir().unwrap();
     let app = test_app_access(test_state(), dir.path());
     let put = |len: usize| {
         let uri = format!("/api/v1/plugin-access/net/file?path={NET_ROOT}%5Ca.sfc&offset=0");
@@ -480,7 +480,7 @@ async fn a_chunk_is_at_most_8_mib() {
 /// nothing from `{plugin}`.
 #[tokio::test]
 async fn a_plugin_called_net_keeps_its_decision_route() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::tempdir().unwrap();
     let app = test_app_access(test_state(), dir.path());
     let decide = json_req(
         Method::POST,

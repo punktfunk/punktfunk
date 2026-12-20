@@ -3293,7 +3293,7 @@ mod tests {
     /// what the seat's account can list.
     #[test]
     fn a_pattern_lists_its_folders_through_the_seat_s_hand() {
-        let base = tempfile::tempdir().unwrap();
+        let base = crate::test_support::tempdir().unwrap();
         for dir in ["a/covers", "b"] {
             std::fs::create_dir_all(base.path().join(dir)).unwrap();
         }
@@ -3329,7 +3329,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_pattern_folder_through_a_link_is_acted_on_by_its_real_path() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_support::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let (base, elsewhere) = (root.join("base"), root.join("elsewhere"));
         std::fs::create_dir_all(base.join("plain")).unwrap();
@@ -3375,7 +3375,7 @@ mod tests {
     #[test]
     #[ignore = "sets an owner; run elevated on a Windows box"]
     fn a_pattern_follows_only_links_it_can_vouch_for() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_support::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let plain = |p: &Path| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"));
         let (base, out) = (plain(&root.join("base")), plain(&root.join("out")));
@@ -3435,9 +3435,9 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
-        let tmp = tempfile::tempdir().unwrap();
-        // Canonicalize once: on macOS tempdir is a `/var` symlink to `/private/var`, and the
-        // policy compares canonical paths.
+        let tmp = crate::test_support::tempdir().unwrap();
+        // Canonicalize once: on macOS `/tmp` is a link to `/private/tmp`, and the policy
+        // compares canonical paths.
         let root = tmp.path().canonicalize().unwrap();
         for d in ["home", "config", "runtime", "store", "home/.config", "tmp"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
