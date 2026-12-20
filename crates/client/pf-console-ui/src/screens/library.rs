@@ -207,6 +207,8 @@ pub(crate) struct LibraryScreen {
     embedded: bool,
     /// Embedded, with the row holding focus: no focused card, no title line.
     quiet: bool,
+    /// The last frame's field holds a whole row of cards above the title band.
+    band_room: bool,
     /// [`LibraryShared`]'s in-place edits as last synced: a title hidden or shown is no new list.
     edits: u64,
     /// The host whose list the screen holds. Another host's list is a new one; the same
@@ -283,6 +285,7 @@ impl LibraryScreen {
             hits: Vec::new(),
             embedded: false,
             quiet: false,
+            band_room: true,
             edits: 0,
             list_host: None,
             hidden: None,
@@ -995,9 +998,21 @@ impl LibraryScreen {
         }
     }
 
-    /// The focused-title band shows: on the tab and on a drilled shelf, not under Hosts.
+    /// The focused-title band shows on the tab and on a drilled shelf, not under Hosts. Where
+    /// no whole row of cards stands above it, it shows only for a shelf's cover, which has no
+    /// caption of its own; every other item names itself under its picture.
     fn band_shown(&self) -> bool {
+        self.band_kept() && (self.band_room || self.on_cover())
+    }
+
+    /// The screen keeps a band at all: not under Hosts.
+    fn band_kept(&self) -> bool {
         !self.embedded && !self.quiet
+    }
+
+    /// Focus is on the shelf's covers.
+    fn on_cover(&self) -> bool {
+        self.view_mode == LibraryView::Shelf && !self.embedded && self.zone == Zone::Grid
     }
 
     /// The figure the sort gives `g` for its meta line, if it has one to give.
@@ -1288,29 +1303,46 @@ impl LibraryScreen {
         let foot = clip_foot.max(rect.bottom);
         let shelf = self.view_mode == LibraryView::Shelf && !self.embedded;
         let avail = f64::from(rect.width()) - 2.0 * ui.edge(k);
-        let tray = if self.band_shown() {
-            crate::widgets::FOOT_TITLE_H * k
-        } else {
-            0.0
-        };
-        let band_top = f64::from(rect.bottom) - tray;
-        let usable = band_top - f64::from(rect.top);
         let cols = self.grid_cols(ui, rect, k);
         if self.grid_cols_last != Some(cols) {
             self.grid_cols_last = Some(cols);
             self.seat_grid_col();
         }
         let shape = GridShape::new(self.len(), cols, self.lead_count());
-        // Two-column clamp can overflow a narrow rect; shrink cells only, never headings.
-        let fit = (avail / ((cols as f64 * (GRID_W + GRID_GAP) - GRID_GAP) * k)).clamp(0.25, 1.0);
-        let (cw, ch) = (GRID_W * k * fit, GRID_H * k * fit);
-        let pitch_x = cw + GRID_GAP * k * fit;
         // Under the Hosts row a heading (the launchers' band) takes the whole band too.
         let heading_h = if self.embedded && shape.split == 0 {
             EMBED_AIR
         } else {
             GRID_HEADING
         } * k;
+        // Two-column clamp can overflow a narrow rect; shrink cells only, never headings.
+        let fit_w = avail / ((cols as f64 * (GRID_W + GRID_GAP) - GRID_GAP) * k);
+        // A row of cards under its heading, with the reveal's air above and below it, px.
+        let (text, breath) = (card::text_h() * k, REVEAL_AIR * k);
+        let row = |head: f64, fit: f64| head + GRID_H * k * fit + text + 2.0 * breath;
+        let band = crate::widgets::FOOT_TITLE_H * k;
+        self.band_room = row(heading_h, fit_w.min(1.0)) <= f64::from(rect.height()) - band;
+        // A shelf keeps the band's room so its covers hold their size as focus moves.
+        let tray = if self.band_kept() && (self.band_room || shelf) {
+            band
+        } else {
+            0.0
+        };
+        let band_top = f64::from(rect.bottom) - tray;
+        let usable = band_top - f64::from(rect.top);
+        // Where the band gives way, the cards follow the height too: the tallest row of the
+        // field, a band's heading over it on the tab, stands whole.
+        let head = match self.sectioned() {
+            true => heading_h.max(games::BAND_HEAD * k),
+            false => heading_h,
+        };
+        let fit_h = match self.embedded || self.band_room {
+            true => 1.0,
+            false => (usable - row(head, 0.0)) / (GRID_H * k),
+        };
+        let fit = fit_w.min(fit_h).clamp(0.25, 1.0);
+        let (cw, ch) = (GRID_W * k * fit, GRID_H * k * fit);
+        let pitch_x = cw + GRID_GAP * k * fit;
         FieldGeom {
             shape,
             cw,
@@ -1333,7 +1365,7 @@ impl LibraryScreen {
             } else {
                 usable
             },
-            breath: REVEAL_AIR * k,
+            breath,
         }
     }
 

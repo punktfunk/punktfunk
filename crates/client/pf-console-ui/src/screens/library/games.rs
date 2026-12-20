@@ -35,6 +35,8 @@ use std::cell::RefCell;
 // Design units. A band is its heading, its row, then air.
 const HEADING_H: f64 = 30.0;
 const BAND_AIR: f64 = 24.0;
+/// What a band stands above its row: its heading and the air under it.
+pub(super) const BAND_HEAD: f64 = HEADING_H + BAND_AIR;
 const CHIP_H: f64 = 38.0;
 /// The host pill and Customize; the hidden titles' chip follows them where it shows.
 const CHIPS: usize = 2;
@@ -711,7 +713,7 @@ impl LibraryScreen {
     }
 
     pub(super) fn band_h(band: &Band, ch: f64, k: f64) -> f64 {
-        (HEADING_H + BAND_AIR) * k + row_h(band, ch, k)
+        BAND_HEAD * k + row_h(band, ch, k)
     }
 
     /// The chips line, as a child of the screen's scroll: the host pill, then Customize, then

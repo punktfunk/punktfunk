@@ -41,6 +41,7 @@ mod launch_hold;
 mod legend;
 mod profile_gate;
 mod pseudo;
+mod short_sides;
 mod takeover;
 mod unlock_gate;
 
