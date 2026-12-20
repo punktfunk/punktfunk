@@ -1242,6 +1242,7 @@ mod tests {
         assert_eq!(now.since(&now), [0; 8]);
         assert!(now.held(button::TRIGGER) && now.held(button::GRIP));
         assert!(seen.held(button::STICK) && !now.held(button::STICK));
+        assert!(!seen.held(button::SYSTEM), "254 is even: up");
     }
 
     #[test]
@@ -1378,9 +1379,11 @@ mod tests {
         }
     }
 
-    /// `n`'s changes at `now`: the pulse number and trigger mode of each hand that has one.
+    /// `n`'s changes at `now`: the pulse number and trigger mode of each hand that has one. Three
+    /// at most, one more than there can be, so a change told again and again ends the test.
     fn changes(n: &mut NewestOutput, now: Instant) -> Vec<(Hand, u8, u8)> {
         std::iter::from_fn(|| n.next_change(now))
+            .take(3)
             .map(|(hand, o)| (hand, o.pulse, o.trigger_effect[0]))
             .collect()
     }
@@ -1415,6 +1418,10 @@ mod tests {
         assert_eq!(same(&mut n, 10, left), [(Hand::Left, 3, 0x21)]);
         let late = same(&mut n, 9, playing(4, 0x21));
         assert_eq!(late, [(Hand::Right, 4, 0x21)], "late for the left");
+        let mut stiffer = left;
+        stiffer.hands[0].as_mut().unwrap().trigger_effect[10] = 7;
+        let told = same(&mut n, 11, stiffer);
+        assert_eq!(told, [(Hand::Left, 3, 0x21)], "the same effect, stiffer");
     }
 
     /// A 5 ms pulse whose datagram and first copy are lost still plays off the second copy, and a

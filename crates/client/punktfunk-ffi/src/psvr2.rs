@@ -1222,7 +1222,8 @@ mod tests {
             let others = PUNKTFUNK_VR_STATE_HEAD | PUNKTFUNK_VR_STATE_COMPLETE;
             let mut asked = PunktfunkVrState {
                 struct_size: VR_STATE_MIN_SIZE as u32,
-                present: others,
+                // All set, as a state that is used again has them.
+                present: others | hands | controllers,
                 pose_ns: 5,
                 ..Default::default()
             };
@@ -1347,11 +1348,17 @@ mod tests {
             (output.hand, output.struct_size) = (hand, 31);
             assert_eq!(play(&output), PunktfunkStatus::InvalidArg);
 
+            // The controllers are told while the headset has no pose, their hands are not.
+            let blind = last + 1_000_000_000;
+            for side in [left_hand, right_hand] {
+                punktfunk_psvr2_controllers_feed(c, side, p, 78, blind, skip);
+            }
+            assert_eq!(at(blind).present, others | controllers);
             assert_eq!(
                 punktfunk_psvr2_controllers_detach(c, hand),
                 PunktfunkStatus::Ok
             );
-            assert_eq!(at(last).present, others);
+            assert_eq!(at(blind).present, others | PUNKTFUNK_VR_STATE_LEFT);
             let s = punktfunk_psvr2_controllers_at(c, last, 0, ptr::null_mut());
             assert_eq!(s, PunktfunkStatus::NullPointer);
             let mut short = PunktfunkVrState {

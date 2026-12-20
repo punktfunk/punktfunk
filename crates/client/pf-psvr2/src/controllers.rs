@@ -939,6 +939,11 @@ mod tests {
         let stop = stop.bytes();
         assert_eq!((stop[1], stop[41], stop[5]), (0x30, 3, 0));
         assert_eq!(rig.out(t + 3_001 * MS), (None, None));
+        assert_eq!(
+            rig.out(t + 9_000 * MS),
+            (None, None),
+            "silence is told once"
+        );
     }
 
     #[test]
@@ -1054,7 +1059,7 @@ mod tests {
     }
 
     /// Whatever is called in whatever order, a report tells the newest effect, the LED settings
-    /// and no more strength than the running pulse has.
+    /// and the running pulse. When none is due, the last one told all of that already.
     #[test]
     fn every_report_holds_the_effect_and_the_led_settings() {
         for (side, cable) in [(Side::Left, false), (Side::Right, true)] {
@@ -1067,6 +1072,7 @@ mod tests {
                 random % below
             };
             let (mut holds, mut reports) = (NO_EFFECT, 0);
+            let mut last = None;
             for _ in 0..5_000 {
                 match next(5) {
                     0 => {
@@ -1086,6 +1092,8 @@ mod tests {
                     1 => {
                         rig.hand = rig.hand.emptied();
                         assert_eq!(rig.hand.next_output(rig.ns).report, None);
+                        last = None;
+                        continue;
                     }
                     2 => rig.ns += next(40) as i64 * MS,
                     _ => {
@@ -1093,19 +1101,27 @@ mod tests {
                     }
                 }
                 rig.hand.bluetooth &= !cable;
-                let Some(r) = rig.hand.next_output(rig.ns).report else {
+                let out = rig.hand.next_output(rig.ns);
+                let runs = rig.hand.vibration.filter(|v| rig.ns < v.end_ns);
+                let plays = (
+                    holds,
+                    runs.map(|v| (v.mode, v.strength)).unwrap_or_default(),
+                );
+                let Some(r) = out.report else {
+                    assert!(rig.hand.heard_ns.is_none() || last == Some(plays));
                     continue;
                 };
+                last = Some(plays);
                 reports += 1;
                 let settings = &r.bytes()[if cable { 1 } else { 3 }..][..SETTINGS_LEN];
-                assert_eq!(settings[0] & 0b1001_1111, TAKE_VIBRATION_AND_TRIGGER);
+                let (mode, strength) = plays.1;
+                assert_eq!(settings[0], TAKE_VIBRATION_AND_TRIGGER | mode);
+                assert_eq!(settings[2], strength);
                 assert_eq!((settings[1], settings[3]), (0, 0));
                 assert_eq!(settings[4..15], holds);
                 let mut leds = [0; 19];
                 leds[0] = led_phase::ALL_OFF;
                 assert_eq!(settings[19..], leds);
-                let runs = rig.hand.vibration.filter(|v| rig.ns < v.end_ns);
-                assert_eq!(settings[2], runs.map_or(0, |v| v.strength));
             }
             assert!(reports > 500, "{reports}");
         }
@@ -1183,5 +1199,8 @@ mod tests {
         assert_eq!(rig.inputs().edges, [2, 0, 0, 2, 0, 0, 0, 0]);
         let r = rig.hand.next_output(ns).report.unwrap();
         assert_eq!((r.bytes()[5], &r.bytes()[7..18]), (255, &STIFF[..]));
+        // A copy of that pulse neither plays it again nor moves its end.
+        rig.hand.play(&play, ns + MS);
+        assert_eq!(rig.hand.vibration.unwrap().end_ns, ns + 5_000 * MS);
     }
 }

@@ -263,6 +263,8 @@ mod tests {
             let seen = [(); 2].map(|()| rx.recv_timeout(long));
             (seen, rx.recv_timeout(long), rx.recv_timeout(long))
         });
+        // The app is waiting by then, so the first change has to wake it.
+        std::thread::sleep(Duration::from_millis(200));
         tx.take(1, &right);
         std::thread::sleep(crate::quic::v2::vr::OUTPUT_SILENCE + Duration::from_millis(500));
         tx.take(2, &right);
