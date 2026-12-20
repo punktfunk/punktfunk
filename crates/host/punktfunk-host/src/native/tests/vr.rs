@@ -13,7 +13,7 @@ use crate::native::stream::vr::{
 };
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::hello::ServerHello;
-use punktfunk_core::quic::v2::registry::{FEATURE_VR, FEATURE_VR_OFFER};
+use punktfunk_core::quic::v2::registry::{FEATURE_VR, FEATURE_VR_OFFER, FEATURE_VR_RETIRED};
 use punktfunk_core::quic::v2::vr::{
     BodyPose, Controller, DynamicRange, Hand, HandOutput, Head, Moment, State, Tracking, VrAnswer,
     VrHeadset,
@@ -649,6 +649,12 @@ fn the_vr_answer_needs_the_bit_and_a_description() {
     assert!(
         plain(&server_hello(19895, vr_hello(false, true))),
         "the headset alone"
+    );
+    let mut before = vr_hello(false, true);
+    before.features = before.features.with(FEATURE_VR_RETIRED);
+    assert!(
+        plain(&server_hello(19895, before)),
+        "the bit of the layouts before"
     );
     let probe = ClientHello {
         probe_only: true,
