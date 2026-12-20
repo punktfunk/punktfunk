@@ -216,6 +216,30 @@ fn a_toast_and_the_hint_bar_never_cross() {
     }
 }
 
+/// On a remote in a short side no hint bar shows, and its band still stays free for a toast:
+/// Settings' explainer ends above it, so a toast there covers no word of it.
+#[test]
+fn a_remote_short_side_keeps_the_explainer_off_the_toast_band() {
+    let (mut s, _console, _library) =
+        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
+    s.device.platform = crate::platform::Platform::Android;
+    s.note_input_source(crate::console::InputSource::Keys);
+    assert!(s.switch_tab(crate::shell::Tab::Settings));
+    let toast = "Couldn't connect to the host";
+    s.show_toast(toast.into());
+    let runs = frames(&mut s, &side(640, 400), &[], 60);
+    let band = (400.0 - BOTTOM_BAND * crate::theme::SIDE_FLOOR) as f32;
+    assert!(runs.iter().any(|r| r.text == toast), "the toast shows");
+    for r in runs.iter().filter(|r| r.text != toast) {
+        assert!(
+            r.y1 <= band,
+            "{:?} reaches into the bar's band at {band}",
+            r.text
+        );
+    }
+}
+
 /// A title longer than its room beside the chip takes the section size, and wraps where that
 /// too is longer: no line of it ends cut.
 #[test]

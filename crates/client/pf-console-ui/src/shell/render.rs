@@ -345,8 +345,9 @@ impl Shell {
             canvas.translate((ins.left, ins.top));
         }
 
-        // The hint bar's band only where a hint bar can show.
-        let bottom = if self.glyphs == GlyphStyle::Remote {
+        // The hint bar's band where a hint bar can show, and where a toast takes it (a short
+        // side, [`Self::toast_on_bar`]) even with no bar.
+        let bottom = if self.glyphs == GlyphStyle::Remote && !self.ui.short {
             EDGE_INSET
         } else {
             BOTTOM_BAND
