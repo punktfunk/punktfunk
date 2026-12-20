@@ -71,7 +71,7 @@ pub const LOST_NS: u64 = 90 * S;
 /// A lost controller is named only once it stayed off this long: a power-off or a sleep lasts, a
 /// radio gap ends sooner.
 const LOST_SAID_NS: u64 = 2 * S;
-/// What a press step says again.
+/// The rehearsal's press, and what a press step says again.
 const PRESS_ONE: &str = "Press PS on one controller.";
 
 /// How long a step waits after its sentence before the recording ends. A press ends work with
@@ -294,9 +294,28 @@ pub fn sitting() -> Vec<Step> {
     steps
 }
 
-/// Every sentence a sitting can say, each once: the steps', then those the recorder adds.
+/// Every device action of the sitting once, in about ninety seconds: the headset on, a cold
+/// start, the lights found, a press.
+pub fn rehearsal() -> Vec<Step> {
+    let mut steps: Vec<Step> = sitting()
+        .into_iter()
+        .filter(|s| s.part <= PICTURES_FROM_PART)
+        .collect();
+    steps.push(Step {
+        part: PICTURES_FROM_PART + 1,
+        number: 1,
+        say: PRESS_ONE,
+        up: Up::Nothing,
+        wait: Wait::Ps,
+        seconds: 2.0,
+    });
+    steps
+}
+
+/// Every sentence a sitting or a rehearsal can say, each once: the steps', then those the
+/// recorder adds.
 pub fn sentences() -> Vec<&'static str> {
-    let steps = sitting();
+    let steps: Vec<Step> = sitting().into_iter().chain(rehearsal()).collect();
     let mut all: Vec<&'static str> = steps.iter().map(|s| s.say).collect();
     for step in &steps {
         if let Some((again, end)) = waiting(step.wait) {
@@ -530,6 +549,17 @@ mod tests {
         let presses = steps.iter().filter(|s| s.wait == Wait::Ps);
         assert_eq!(presses.map(|s| s.part).collect::<Vec<_>>(), [8, 9]);
         assert_eq!((steps[0].part, steps[0].wait), (0, Wait::Worn));
+    }
+
+    #[test]
+    fn the_rehearsal_does_each_device_action_once() {
+        let waits: Vec<_> = rehearsal().iter().map(|s| s.wait).collect();
+        let (left, right) = (Wait::On(Side::Left), Wait::On(Side::Right));
+        assert_eq!(
+            waits,
+            [Wait::Worn, Wait::Off, left, right, Wait::Lit, Wait::Ps]
+        );
+        assert!(rehearsal()[..5].iter().zip(sitting()).all(|(r, s)| *r == s));
     }
 
     fn step(wait: Wait, up: Up, seconds: f32) -> Step {

@@ -80,6 +80,8 @@ impl End {
 pub enum Plan {
     /// The spoken sitting.
     Sitting(Vec<Step>),
+    /// Spoken too: every device action of the sitting once.
+    Rehearsal(Vec<Step>),
     /// Thirty seconds without a word: five as the headset is, the rest with the cameras on.
     Probe,
 }
@@ -88,6 +90,7 @@ impl Plan {
     fn mode(&self) -> &'static str {
         match self {
             Plan::Sitting(_) => "sitting",
+            Plan::Rehearsal(_) => "rehearsal",
             Plan::Probe => "probe",
         }
     }
@@ -198,7 +201,7 @@ impl<W: Write> Session<'_, W> {
     fn run(&mut self, plan: Plan, camera_mode: u32, stop: &AtomicBool) -> Result<End> {
         self.rig.keep_pictures(false);
         let mut player = match plan {
-            Plan::Sitting(steps) => Some(Player::new(steps)),
+            Plan::Sitting(steps) | Plan::Rehearsal(steps) => Some(Player::new(steps)),
             Plan::Probe => None,
         };
         let cameras_from = match player {
@@ -540,7 +543,7 @@ impl<W: Write> Drop for Session<'_, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::script::{sentences, sitting, Wait};
+    use crate::script::{rehearsal, sentences, sitting, Wait};
     use pf_psvr2::recording::Reader;
     use pf_psvr2::sense::{crc32, led_phase};
     use std::collections::VecDeque;
@@ -701,7 +704,8 @@ mod tests {
             );
             self.talks_until = self.now + text.len() as u64 * self.talk_ns;
             self.said.push((self.now, text.into(), self.released));
-            let Some(step) = sitting().into_iter().find(|s| s.say == text) else {
+            let mut steps = sitting().into_iter().chain(rehearsal());
+            let Some(step) = steps.find(|s| s.say == text) else {
                 return;
             };
             self.asked = Some(step.wait);
@@ -1017,6 +1021,47 @@ mod tests {
         assert_eq!(off.count(), 0, "{notes:?}");
     }
 
+    #[test]
+    fn a_rehearsal_runs_through_and_gives_everything_back() {
+        let mut rig = Fake {
+            on: [true; 2],
+            ..Default::default()
+        };
+        let (end, notes) = play(&mut rig, Plan::Rehearsal(rehearsal()));
+        assert_eq!(end, End::Done);
+        assert!(notes[0].1.contains(" mode=rehearsal "), "{:?}", notes[0]);
+        let steps: Vec<_> = rehearsal().iter().map(|s| s.say).collect();
+        let said_steps = rig
+            .said
+            .iter()
+            .filter(|(_, t, _)| steps.contains(&t.as_str()));
+        assert_eq!(
+            said_steps.map(|(_, t, _)| t.as_str()).collect::<Vec<_>>(),
+            steps
+        );
+        let readies = notes.iter().filter(|(_, n)| n.contains(" ready "));
+        assert_eq!(readies.count(), steps.len());
+        assert!(rig.now < 60 * S, "{}", rig.now / S);
+        all_given_back(&rig);
+        assert_eq!(
+            rig.said.last().unwrap(),
+            &(rig.said.last().unwrap().0, script::DONE.into(), true)
+        );
+    }
+
+    #[test]
+    fn a_rehearsal_ends_in_vain_when_a_wait_never_comes() {
+        let mut rig = Fake {
+            on: [true; 2],
+            never: Some(Wait::Lit),
+            ..Default::default()
+        };
+        let (end, _) = play(&mut rig, Plan::Rehearsal(rehearsal()));
+        let why = "The cameras did not see the lights, so the recording stops.";
+        assert_eq!((end.code(), end), (WAITED_IN_VAIN, End::WaitedInVain(why)));
+        all_given_back(&rig);
+    }
+
     /// `--sentences` lists exactly what sittings can say: every way through them says each
     /// sentence of the list, and the fake voice refuses one that is not in it.
     #[test]
@@ -1057,6 +1102,9 @@ mod tests {
             ..Default::default()
         };
         assert!(go(&mut rig, Plan::Sitting(sitting())).is_err());
+        all.extend(rig.said.into_iter().map(|(_, text, _)| text));
+        let mut rig = Fake::default();
+        play(&mut rig, Plan::Rehearsal(rehearsal()));
         all.extend(rig.said.into_iter().map(|(_, text, _)| text));
         let mut listed: Vec<_> = sentences().into_iter().map(String::from).collect();
         let mut all: Vec<_> = all.into_iter().collect();

@@ -4,12 +4,12 @@
 //! ```text
 //! psvr2-recorder FILE [--silent] [options]   the spoken sitting, about eight minutes
 //! psvr2-recorder --probe FILE [options]      thirty seconds: what flows?
+//! psvr2-recorder --rehearsal FILE [options]  every device action of the sitting once
 //! psvr2-recorder --replay FILE               what a recording holds, on any system
-//! psvr2-recorder --sentences                 every sentence the sitting can say
 //! ```
 //!
-//! `--voice DIR` plays the clip whose text in `DIR/index.tsv` is the sentence, else macOS `say`.
-//! A step that waits in vain ends the recording, and the process exits with 3.
+//! `--sentences` prints every sentence. `--voice DIR` plays the clip whose text in
+//! `DIR/index.tsv` is the sentence, else macOS `say`. A step that waits in vain exits with 3.
 //!
 //! `--light-delay LEFT,RIGHT` are the `delay_ms` an earlier recording ended with: the controllers
 //! are then lit within a second and a half instead of up to twelve. `--camera-mode 16` is the
@@ -43,6 +43,7 @@ use pf_psvr2::summary::Summary;
 const USAGE: &str =
     "usage: psvr2-recorder [--silent] [--voice DIR] [--light-delay MS,MS] [--camera-mode 4|16] FILE
        psvr2-recorder --probe [--light-delay MS,MS] [--camera-mode 4|16] FILE
+       psvr2-recorder --rehearsal [--silent] [--voice DIR] [--light-delay MS,MS] [--camera-mode 4|16] FILE
        psvr2-recorder --replay FILE
        psvr2-recorder --sentences [--voice DIR]
 exit code 3: a step waited in vain, and the recording ended early";
@@ -52,6 +53,8 @@ struct Asked {
     file: PathBuf,
     replay: bool,
     probe: bool,
+    /// About ninety seconds: every device action of the sitting once.
+    rehearsal: bool,
     silent: bool,
     /// Print the sentences, record nothing.
     sentences: bool,
@@ -63,12 +66,13 @@ struct Asked {
 fn asked(args: impl IntoIterator<Item = String>) -> Result<Asked> {
     let mut args = args.into_iter();
     let (mut file, mut camera_mode, mut light_delays_ms) = (None, 4, [None; 2]);
-    let [mut replay, mut probe, mut silent, mut sentences] = [false; 4];
+    let [mut replay, mut probe, mut rehearsal, mut silent, mut sentences] = [false; 5];
     let mut voice = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--replay" => replay = true,
             "--probe" => probe = true,
+            "--rehearsal" => rehearsal = true,
             "--silent" => silent = true,
             "--sentences" => sentences = true,
             "--voice" => match args.next() {
@@ -100,15 +104,17 @@ fn asked(args: impl IntoIterator<Item = String>) -> Result<Asked> {
             _ => file = Some(PathBuf::from(arg)),
         }
     }
+    let modes = [replay, probe, rehearsal].iter().filter(|m| **m).count();
     let file = match (file, sentences) {
-        (None, true) if !(replay || probe) => PathBuf::new(),
-        (Some(file), false) if !(replay && probe) => file,
+        (None, true) if modes == 0 => PathBuf::new(),
+        (Some(file), false) if modes <= 1 => file,
         _ => bail!("{USAGE}"),
     };
     Ok(Asked {
         file,
         replay,
         probe,
+        rehearsal,
         silent,
         sentences,
         voice,
@@ -203,9 +209,10 @@ fn record(asked: &Asked) -> Result<i32> {
         BufWriter::with_capacity(1 << 20, out),
         unix.as_nanos() as u64,
     )?;
-    let plan = match asked.probe {
-        true => session::Plan::Probe,
-        false => session::Plan::Sitting(script::sitting()),
+    let plan = match (asked.probe, asked.rehearsal) {
+        (true, _) => session::Plan::Probe,
+        (_, true) => session::Plan::Rehearsal(script::rehearsal()),
+        _ => session::Plan::Sitting(script::sitting()),
     };
     let voice = voice.unwrap_or_else(voice::Voice::plain);
     let mut headset = rig::Headset::open((!asked.silent).then_some(voice))?;
@@ -233,6 +240,8 @@ mod tests {
         let a = ask("a.rec --silent --camera-mode 16 --light-delay 5.23,16.5").unwrap();
         assert!(!a.probe && a.silent && a.camera_mode == 16);
         assert_eq!(a.light_delays_ms, [Some(5.23), Some(16.5)]);
+        let a = ask("--rehearsal --voice v a.rec").unwrap();
+        assert!(a.rehearsal && !a.probe && a.voice == Some("v".into()));
         let a = ask("--sentences --voice v").unwrap();
         assert!(a.sentences && a.voice == Some("v".into()));
         assert_eq!(ask("a.rec").unwrap().voice, None);
@@ -249,6 +258,8 @@ mod tests {
             "--probe --replay a",
             "--sentences a",
             "--sentences --probe",
+            "--rehearsal --probe a",
+            "--rehearsal",
             "a --voice",
         ] {
             assert!(ask(wrong).is_err(), "{wrong}");
