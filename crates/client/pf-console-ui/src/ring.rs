@@ -1475,12 +1475,14 @@ impl Ring {
         let k = f64::from(scale);
         let s = Sheet {
             title: None,
+            tag: None,
             hints: &[],
             width: SHEET_W,
             height: list_height(rows.len()),
             look: sheet::Look::Video {
                 rise: self.sheet_rise as f32,
             },
+            shape: sheet::Shape::Rows,
         };
         let area = Rect::from_wh(width as f32, height as f32);
         let list = &mut self.list;
@@ -2255,7 +2257,8 @@ mod tests {
         }
         let last = r.sheet_rows().len() - 1;
         let row = r.list.row_rect(last).expect("the sheet laid out its rows");
-        let foot = r.sheet_rect.bottom - 12.0;
+        // The sheet holds its rows 8 in on every side.
+        let foot = r.sheet_rect.bottom - 8.0;
         assert!(
             row.bottom <= foot + 0.5,
             "row {last} ends at {} past {foot}",

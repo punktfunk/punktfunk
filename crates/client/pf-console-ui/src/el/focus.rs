@@ -88,8 +88,14 @@ const TRAIL: SpringSpec = SpringSpec {
 };
 /// An axis leads and trails only when the hop's unit direction moves along it this much.
 const AXIS_MIN: f64 = 0.3;
-/// Plate growth past its target, design units.
-const OUTSET: f32 = 7.0;
+/// Plate growth past its target, design units. A surface that holds a focus target keeps at
+/// least this much room round it.
+pub(crate) const OUTSET: f32 = 7.0;
+/// The plate's rim, design units: centred on the plate's edge, or inside the edge of a flush
+/// target ([`super::El::flush`]).
+const RIM: f32 = 1.5;
+/// A flush plate's rim strength: one bright line in place of the lit glass.
+const FLUSH_RIM: f32 = 0.9;
 /// Stretch and squash saturate toward these fractions of the plate's length.
 const STRETCH_MAX: f64 = 0.5;
 const SQUASH_MAX: f64 = 0.12;
@@ -123,9 +129,6 @@ pub struct Ledger {
     handoff: Cell<Option<Handoff>>,
     /// Frames since the first; a handoff keeps for its frame and the next.
     frame: u64,
-    /// Every plate drawn this frame, device px, in draw order.
-    #[cfg(test)]
-    pub(crate) drawn: std::cell::RefCell<Vec<Rect>>,
 }
 
 impl Ledger {
@@ -235,6 +238,13 @@ pub struct Plate {
     fresh: bool,
     /// Reduce Motion as of the last frame that stepped the plate: a press reads it.
     reduced: bool,
+    /// The target takes its focus flush ([`super::El::flush`]), and how far the plate has
+    /// gone there, 0 to 1 on [`TRAVEL`]: the outset, wash and shadow give way to a rim.
+    flush: bool,
+    flat: Spring,
+    /// Its tree appears at once and takes no plate from another: the first plate lands on
+    /// its target in the frame the tree first paints, with or without Reduce Motion.
+    in_place: bool,
 }
 
 impl Plate {
@@ -293,7 +303,7 @@ impl Plate {
         // Nothing on screen and focus arriving: wait one frame, unseen, for a plate leaving
         // another tree to glide on from. The leaving tree may paint after this one.
         let empty = self.edges.is_none() || self.shown == 0.0;
-        if empty && live && !reduced && !self.waiting {
+        if empty && live && !reduced && !self.waiting && !self.in_place {
             self.waiting = true;
             self.fresh = self.edges.is_none();
             self.rest_on(self.goal);
@@ -306,7 +316,11 @@ impl Plate {
             self.shown = 1.0;
         }
         if self.edges.is_none() {
-            self.shown = if live && !reduced { 1.0 } else { 0.0 };
+            self.shown = if live && (self.in_place || !reduced) {
+                1.0
+            } else {
+                0.0
+            };
         }
         if reduced || self.edges.is_none() || self.shown == 0.0 {
             self.rest_on(self.goal);
@@ -314,10 +328,21 @@ impl Plate {
         self.travel(dt, live);
     }
 
-    /// At rest on `at` (left, top, right, bottom, corner), at its own size.
+    /// At rest on `at` (left, top, right, bottom, corner), at its own size and look.
     fn rest_on(&mut self, at: [f64; 5]) {
         self.edges = Some(at.map(Spring::rest));
         self.size = [Spring::rest(at[2] - at[0]), Spring::rest(at[3] - at[1])];
+        self.flat = Spring::rest(f64::from(u8::from(self.flush)));
+    }
+
+    /// Whether the first plate lands at once in place, taking none from another tree.
+    pub(crate) fn set_in_place(&mut self, in_place: bool) {
+        self.in_place = in_place;
+    }
+
+    /// Whether the next target takes its focus flush on its edge.
+    pub(crate) fn set_flush(&mut self, flush: bool) {
+        self.flush = flush;
     }
 
     /// No target this frame: the plate glides on to its last goal and fades out, riding
@@ -422,6 +447,9 @@ impl Plate {
             s.step_spec(g, TRAVEL, dt);
             s.settle(g, 0.25, 4.0);
         }
+        let flat = f64::from(u8::from(self.flush));
+        self.flat.step_spec(flat, TRAVEL, dt);
+        self.flat.settle(flat, 0.001, 0.01);
         self.fade_to = if live { 1.0 } else { 0.0 };
         self.shown = crate::anim::approach(self.shown, self.fade_to, dt, fade::STATE);
         if (self.shown - self.fade_to).abs() < 0.01 {
@@ -436,6 +464,7 @@ impl Plate {
             .iter()
             .zip(self.goal)
             .chain(self.size.iter().zip(size))
+            .chain([(&self.flat, flat)])
             .all(|(s, g)| s.pos == g && s.vel == 0.0);
         if landed {
             self.arriving = false;
@@ -470,6 +499,11 @@ impl Plate {
     /// travel by where its edges are, the cross axis thinning or bulging to match, dipped by
     /// a press.
     pub(crate) fn rect(&self) -> Option<(Rect, f32)> {
+        self.shaped().map(|(r, corner, _)| (r, corner))
+    }
+
+    /// [`Self::rect`], and how far a squash bulges each side of it across the travel, px.
+    fn shaped(&self) -> Option<(Rect, f32, (f32, f32))> {
         let e = self.edges.as_ref()?;
         let (w, h) = (self.size[0].pos, self.size[1].pos);
         let (l, r, rx) = shape(e[0].pos, e[2].pos, w, leader(self.axis.0));
@@ -487,44 +521,145 @@ impl Plate {
             r.with_inset((dx, dy))
                 .with_offset((-self.shift.0, -self.shift.1)),
             e[4].pos.max(0.0) as f32 * s,
+            (qx.max(0.0) as f32, qy.max(0.0) as f32),
         ))
     }
 
     /// A lifted glass plate with a brighter rim; the rim glows as the plate squashes on
-    /// arrival. `k` scales the outset; `cheap` skips the blurred shadow.
+    /// arrival, and its bulge stops at the clip. On a flush target the outset, the wash and the shadow give way to one bright
+    /// rim inside the target's edge. `k` scales the outset; `cheap` skips the blurred shadow.
+    /// Under test, each draw is recorded for [`cut_plates`].
     pub(crate) fn draw(&self, canvas: &Canvas, k: f32, cheap: bool, ui: &Frame) {
-        let Some((r, corner)) = self.rect().filter(|_| self.visible()) else {
+        let Some((r, corner, bulge)) = self.shaped().filter(|_| self.visible()) else {
+            #[cfg(test)]
+            record(self.id, None);
             return;
         };
-        #[cfg(test)]
-        {
-            let m = canvas.local_to_device_as_3x3();
-            ui.el.drawn.borrow_mut().push(m.map_rect(r).0);
-        }
         let alpha = self.shown as f32;
-        let out = OUTSET * k;
-        let rr = RRect::new_rect_xy(r.with_outset((out, out)), corner + out, corner + out);
-        if !cheap {
-            let mut shadow = fill(Color4f::new(0.0, 0.0, 0.0, alpha * ui.shadow(0.4)));
+        let flat = self.flat.pos.clamp(0.0, 1.0) as f32;
+        let glass = alpha * (1.0 - flat);
+        let out = OUTSET * k * (1.0 - flat) - RIM * k / 2.0 * flat;
+        let r = held(canvas, r, bulge, out + RIM * k / 2.0);
+        let round = (corner + out).max(0.0);
+        let rr = RRect::new_rect_xy(r.with_outset((out, out)), round, round);
+        #[cfg(test)]
+        record(
+            self.id,
+            Some(Drawn::of(
+                canvas,
+                r,
+                rr.rect().with_outset((RIM * k / 2.0, RIM * k / 2.0)),
+            )),
+        );
+        if !cheap && glass > 0.0 {
+            let mut shadow = fill(Color4f::new(0.0, 0.0, 0.0, glass * ui.shadow(0.4)));
             shadow.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 12.0 * k, None));
             canvas.draw_rrect(rr.with_offset((0.0, 10.0 * k)), &shadow);
         }
-        canvas.draw_rrect(rr, &fill(ui.fg(0.12 * alpha)));
-        canvas.draw_rrect(rr, &fill(ui.accent(0.10 * alpha)));
+        canvas.draw_rrect(rr, &fill(ui.fg(0.12 * glass)));
+        canvas.draw_rrect(rr, &fill(ui.accent(0.10 * glass)));
         let squash = self.edges.as_ref().map_or(0.0, |e| {
             let rx = shape(e[0].pos, e[2].pos, self.size[0].pos, None).2;
             let ry = shape(e[1].pos, e[3].pos, self.size[1].pos, None).2;
             (1.0 - rx.min(ry)).max(0.0)
         });
         let pulse = (squash / SQUASH_MAX * 0.35).min(0.35) as f32;
-        let rim = [
-            ui.fg((0.62 + pulse) * alpha),
-            ui.fg((0.14 + pulse / 2.0) * alpha),
-        ];
-        let mut p = stroke(ui.fg(1.0), 1.5 * k);
+        let lit = |glass: f32| (glass + (FLUSH_RIM - glass) * flat) * alpha;
+        let rim = [ui.fg(lit(0.62 + pulse)), ui.fg(lit(0.14 + pulse / 2.0))];
+        let mut p = stroke(ui.fg(1.0), RIM * k);
         p.set_shader(linear(rr.rect(), &rim, None));
         canvas.draw_rrect(rr, &p);
     }
+}
+
+/// `r` less as much of its squash's `bulge`, px a side, as would carry it past the canvas's
+/// clip by `reach`: a landing plate presses against the edge of the surface it lies on.
+fn held(canvas: &Canvas, r: Rect, (bx, by): (f32, f32), reach: f32) -> Rect {
+    let m = canvas.local_to_device_as_3x3();
+    let (Some(inv), Some(clip)) = (m.invert(), canvas.device_clip_bounds()) else {
+        return r;
+    };
+    let room = inv
+        .map_rect(Rect::from_irect(clip))
+        .0
+        .with_inset((reach, reach));
+    let give = |past: f32, bulge: f32| past.clamp(0.0, bulge);
+    Rect::from_ltrb(
+        r.left + give(room.left - r.left, bx),
+        r.top + give(room.top - r.top, by),
+        r.right - give(r.right - room.right, bx),
+        r.bottom - give(r.bottom - room.bottom, by),
+    )
+}
+
+/// One plate as drawn, device px: the focused element, the plate with its outset and rim, the
+/// clip it was drawn under and the canvas. The plate's soft shadow is not in it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Drawn {
+    pub rect: Rect,
+    pub plate: Rect,
+    pub clip: Rect,
+    pub canvas: Rect,
+}
+
+#[cfg(test)]
+impl Drawn {
+    /// `rect` and `plate`, local to `canvas`, as they draw now.
+    fn of(canvas: &Canvas, rect: Rect, plate: Rect) -> Drawn {
+        let m = canvas.local_to_device_as_3x3();
+        let size = canvas.base_layer_size();
+        Drawn {
+            rect: m.map_rect(rect).0,
+            plate: m.map_rect(plate).0,
+            clip: canvas
+                .device_clip_bounds()
+                .map_or_else(Rect::new_empty, Rect::from_irect),
+            canvas: Rect::from_iwh(size.width, size.height),
+        }
+    }
+
+    /// Some of the plate lies outside its clip or the canvas. Half a pixel is rounding.
+    pub(crate) fn cut(&self) -> bool {
+        let p = self.plate.with_inset((0.5, 0.5));
+        let inside = |o: Rect| {
+            p.left >= o.left && p.top >= o.top && p.right <= o.right && p.bottom <= o.bottom
+        };
+        !(inside(self.clip) && inside(self.canvas))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Each plate's last draw on this thread since the window frame began, by the plate's id.
+    static DRAWN: std::cell::RefCell<Vec<(u64, Drawn)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Plate `id` drew as `d` this frame; `None`, it drew nothing.
+#[cfg(test)]
+fn record(id: u64, d: Option<Drawn>) {
+    DRAWN.with_borrow_mut(|all| {
+        all.retain(|e| id == 0 || e.0 != id);
+        all.extend(d.map(|d| (id, d)));
+    });
+}
+
+/// The plates drawn on this thread since the window frame began, each as it last drew.
+#[cfg(test)]
+pub(crate) fn drawn() -> Vec<Drawn> {
+    DRAWN.with_borrow(|all| all.iter().map(|e| e.1).collect())
+}
+
+/// The plates of [`drawn`] that their clip or the canvas cuts.
+#[cfg(test)]
+pub(crate) fn cut_plates() -> Vec<Drawn> {
+    drawn().into_iter().filter(Drawn::cut).collect()
+}
+
+/// A window frame begins: the plates drawn before it are forgotten.
+#[cfg(test)]
+pub(crate) fn frame_begins() {
+    DRAWN.with_borrow_mut(Vec::clear);
 }
 
 /// The spring for one edge: `hi` is the right or bottom edge, `along` the hop's unit

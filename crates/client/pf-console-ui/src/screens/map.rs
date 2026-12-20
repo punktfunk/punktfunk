@@ -497,6 +497,7 @@ impl Map {
         let hints = self.hint_row();
         let mut s = Sheet {
             title: title.as_deref(),
+            tag: None,
             hints: &hints,
             width: if compact { COMPACT_WIDTH } else { WIDTH },
             height: 0.0,
@@ -504,6 +505,7 @@ impl Map {
                 true => sheet::Look::Video { rise: 1.0 },
                 false => sheet::Look::Modal,
             },
+            shape: sheet::Shape::Card,
         };
         let (room_w, room_h) = sheet::room(fonts, ui, area, &s, k);
         let gap = space::CONTROL_GAP * k;
@@ -521,6 +523,7 @@ impl Map {
             State::At(Spot::New) => new_id(),
             State::At(Spot::Side(side)) | State::Armed(side) => cell_id(side),
         };
+        self.tree.land_in_place();
         self.tree.set_focus(Some(focus));
         let tree = &mut self.tree;
         let (facts, state) = (&self.facts, self.state);

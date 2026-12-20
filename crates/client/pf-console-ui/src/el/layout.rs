@@ -148,6 +148,7 @@ struct Node<'a> {
     scroll: Option<usize>,
     paint: Option<Painter<'a>>,
     focus: Option<f32>,
+    flush: bool,
     group: Option<usize>,
 }
 
@@ -280,7 +281,7 @@ impl Tree {
                 .scroll
                 .map_or(((0.0, 0.0), None), |i| (shift[i], Some(clip[i])));
             let space = n.scroll.map(|i| frame.scrolls[i].id);
-            Some((at, look, n.id?, n.rect, n.focus?, space, d, c))
+            Some((at, look, n.id?, (n.rect, n.focus?, n.flush), space, d, c))
         });
         // Nothing focused to rest on: the plate fades under everything, in its scroll.
         if let (None, Some((k, dt, cheap))) = (at, plate) {
@@ -297,12 +298,13 @@ impl Tree {
             canvas.restore();
         }
         for (i, n) in frame.nodes.into_iter().enumerate() {
-            if let Some((_, (k, dt, cheap), id, target, corner, space, d, c)) =
+            if let Some((_, (k, dt, cheap), id, (target, corner, flush), space, d, c)) =
                 at.filter(|p| p.0 == i)
             {
                 canvas.save();
                 let was = self.plate.live();
                 take_over(&mut self.plate, canvas, space, d, ui);
+                self.plate.set_flush(flush);
                 self.plate.step(id, target, corner, dt, space, d, ui);
                 hand_off(&mut self.plate, canvas, was, ui);
                 // A plate still coming in from outside its viewport would be cut at its edge.
@@ -387,6 +389,12 @@ impl Tree {
     /// OK went down on the focused node: its plate dips.
     pub fn press(&mut self) {
         self.plate.press();
+    }
+
+    /// The tree appears at once, as a modal sheet does: its first plate lands on the focus in
+    /// the first frame instead of waiting a frame for a plate from another tree.
+    pub fn land_in_place(&mut self) {
+        self.plate.set_in_place(true);
     }
 
     /// The caller's focus, held through the next paint even when that paint lacks it.
@@ -805,6 +813,7 @@ impl<'a> Walk<'_, 'a> {
             kind,
             children,
             focus,
+            flush,
             group: own_group,
             ..
         } = el;
@@ -874,6 +883,7 @@ impl<'a> Walk<'_, 'a> {
                 scroll,
                 paint,
                 focus,
+                flush,
                 group,
             });
         }

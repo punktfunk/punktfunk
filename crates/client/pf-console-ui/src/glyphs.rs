@@ -233,27 +233,35 @@ pub struct HintBar {
     pub rects: Vec<(HintKey, Rect)>,
 }
 
-/// The width and height [`hint_bar`] takes for `hints` in `style`, px, without drawing it.
-/// A hint the style has no glyph for takes no room; with none left the bar is empty.
-pub fn hint_bar_size(fonts: &Fonts, hints: &[Hint], style: GlyphStyle, k: f64) -> (f64, f64) {
+/// The width and height [`hint_row`] takes for `hints` in `style`, px, without drawing it.
+/// A hint the style has no glyph for takes no room; with none left the row is empty.
+pub fn hint_row_size(fonts: &Fonts, hints: &[Hint], style: GlyphStyle, k: f64) -> (f64, f64) {
     let label = fonts.at(Type::STRONG, k);
-    let (mut shown, mut content_w) = (0, 0.0);
+    let (mut shown, mut w) = (0, 0.0);
     for h in hints {
         if let Some(gw) = glyph_width(fonts, h.key, style, k) {
-            content_w += gw + GLYPH_GAP * k + f64::from(label.measure(&h.label));
+            w += gw + GLYPH_GAP * k + f64::from(label.measure(&h.label));
             shown += 1;
         }
     }
     if shown == 0 {
         return (0.0, 0.0);
     }
-    content_w += HINT_GAP * k * (shown - 1) as f64;
+    (w + HINT_GAP * k * (shown - 1) as f64, BADGE_D * k)
+}
+
+/// The width and height [`hint_bar`] takes: [`hint_row_size`] and the pill's pad round it.
+pub fn hint_bar_size(fonts: &Fonts, hints: &[Hint], style: GlyphStyle, k: f64) -> (f64, f64) {
+    let (w, h) = hint_row_size(fonts, hints, style, k);
+    if w == 0.0 {
+        return (0.0, 0.0);
+    }
     let pad = HINT_PAD * k;
-    (content_w + 2.0 * pad, BADGE_D * k + 2.0 * pad)
+    (w + 2.0 * pad, h + 2.0 * pad)
 }
 
 /// Draws the bar with its bottom-left at `(x, bottom)`, px, and returns its size and each
-/// hint's box. Its body is a pill on the resting wash.
+/// hint's box. Its body is a pill on the resting wash, with [`hint_row`] in it.
 #[allow(clippy::too_many_arguments)]
 pub fn hint_bar(
     canvas: &Canvas,
@@ -272,16 +280,36 @@ pub fn hint_bar(
             rects: Vec::new(),
         };
     }
-    let (pad, gap_hint, gap_glyph) = (HINT_PAD * k, HINT_GAP * k, GLYPH_GAP * k);
     let rect = Rect::from_xywh((x) as f32, (bottom - h) as f32, w as f32, h as f32);
     // The wash separates the bar from the aurora under it; the outline alone does not.
     let size = Size::Own(BADGE_D + 2.0 * HINT_PAD);
     let body = Pill::new(size, Look::Fill(ui.shade(FLOAT_REST)), "");
     body.capsule(canvas, ui, rect, k);
+    let pad = HINT_PAD * k;
+    HintBar {
+        size: (w, h),
+        rects: hint_row(canvas, ui, fonts, hints, style, x + pad, bottom - pad, k),
+    }
+}
 
+/// Draws the hints bare, each a glyph and its word, with the row's bottom-left at `(x, bottom)`,
+/// px. Returns each hint's box, as tall as a hint bar's.
+#[allow(clippy::too_many_arguments)]
+pub fn hint_row(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    hints: &[Hint],
+    style: GlyphStyle,
+    x: f64,
+    bottom: f64,
+    k: f64,
+) -> Vec<(HintKey, Rect)> {
+    let (gap_hint, gap_glyph) = (HINT_GAP * k, GLYPH_GAP * k);
     let label = fonts.at(Type::STRONG, k);
-    let cy = bottom - h / 2.0;
-    let mut pen = x + pad;
+    let cy = bottom - BADGE_D * k / 2.0;
+    let reach = (BADGE_D / 2.0 + HINT_PAD) * k;
+    let mut pen = x;
     let mut rects = Vec::with_capacity(hints.len());
     for hint in hints {
         let Some(gw) = glyph_width(fonts, hint.key, style, k) else {
@@ -293,9 +321,9 @@ pub fn hint_bar(
             hint.key,
             Rect::from_xywh(
                 (pen - gap_glyph / 2.0) as f32,
-                (bottom - h) as f32,
+                (cy - reach) as f32,
                 (gw + gap_glyph + lw + gap_hint / 2.0) as f32,
-                h as f32,
+                (2.0 * reach) as f32,
             ),
         ));
         draw_glyph(canvas, ui, fonts, hint.key, style, pen, cy, k);
@@ -303,10 +331,7 @@ pub fn hint_bar(
         label.mid(canvas, &hint.label, pen, cy, ui.ink(Tone::TEXT));
         pen += lw + gap_hint;
     }
-    HintBar {
-        size: (w, h),
-        rects,
-    }
+    rects
 }
 
 /// `None` when the style has no glyph; the hint takes no space.

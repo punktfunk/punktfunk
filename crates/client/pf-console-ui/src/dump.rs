@@ -124,12 +124,23 @@ impl Dump {
         surfaces::raster_n32_premul((self.w, self.h)).expect("a raster surface")
     }
 
-    /// Writes `surface` as `<dir>/<name>.png`.
+    /// Writes `surface` as `<dir>/<name>.png`, and a `dump:` line for each focus plate of the
+    /// frame that its clip or the canvas cuts.
     pub(crate) fn save(&self, surface: &mut Surface, name: &str) {
         let png = (surface.image_snapshot())
             .encode(None, EncodedImageFormat::PNG, 100)
             .unwrap();
         std::fs::write(format!("{}/{name}.png", self.dir), png.as_bytes()).unwrap();
+        for d in crate::el::cut_plates() {
+            let (p, c) = (d.plate, d.clip);
+            println!(
+                "dump: {name} at {}x{}: focus plate cut, plate {:?} px, clip {:?} px",
+                self.w,
+                self.h,
+                (p.left, p.top, p.right, p.bottom),
+                (c.left, c.top, c.right, c.bottom),
+            );
+        }
     }
 }
 
