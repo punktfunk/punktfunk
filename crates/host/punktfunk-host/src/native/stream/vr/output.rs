@@ -122,7 +122,9 @@ impl Outgoing {
         if changed {
             self.changed = Some(now);
             for (i, hand) in [Hand::Left, Hand::Right].into_iter().enumerate() {
-                if let Some((h, _)) = self.pulses[i].1.filter(|(_, at)| *at == now) {
+                // A pulse that began with no controller shown goes out with the first one.
+                let sent = |p: &(Haptic, Instant)| p.1 == now || silent && left_us(p, now) > 0;
+                if let Some((h, _)) = self.pulses[i].1.filter(sent) {
                     let (hz, amplitude, seconds) = (h.frequency_hz, h.amplitude, h.duration_s);
                     tracing::trace!(?hand, hz, amplitude, seconds, "vr vibration sent");
                 }
@@ -171,20 +173,13 @@ impl Outgoing {
                 trigger_effect: self.effects[i],
                 ..HandOutput::default()
             };
-            let Some((h, started)) = playing else {
+            let Some(playing) = playing else {
                 return silent;
             };
-            let ran = now.saturating_duration_since(started);
-            let length = Duration::from_secs_f32(h.duration_s);
-            let left = if ran < WHOLE_FOR {
-                length
-            } else {
-                length.saturating_sub(ran)
-            };
             HandOutput {
-                frequency_hz: h.frequency_hz,
-                amplitude: h.amplitude,
-                remaining_us: left.as_micros() as u32,
+                frequency_hz: playing.0.frequency_hz,
+                amplitude: playing.0.amplitude,
+                remaining_us: left_us(&playing, now),
                 ..silent
             }
         };
@@ -195,6 +190,18 @@ impl Outgoing {
         self.seq = self.seq.wrapping_add(1);
         datagram
     }
+}
+
+/// The microseconds a pulse that began at `started` has left at `now`, as the client is told.
+fn left_us((h, started): &(Haptic, Instant), now: Instant) -> u32 {
+    let ran = now.saturating_duration_since(*started);
+    let length = Duration::from_secs_f32(h.duration_s);
+    let left = if ran < WHOLE_FOR {
+        length
+    } else {
+        length.saturating_sub(ran)
+    };
+    left.as_micros() as u32
 }
 
 /// Gives `send` the output of the session whose stop flag is `stop`, until that session is out of
@@ -374,7 +381,7 @@ mod tests {
     }
 
     /// Each vibration and each effect is one line in the log, whatever goes out again, and only
-    /// once the client shows a controller.
+    /// once the client shows a controller. A vibration over by then has none.
     #[test]
     fn what_goes_out_is_logged_once() {
         let dir = tempfile::tempdir().expect("a dir");
@@ -387,18 +394,20 @@ mod tests {
         tracing::subscriber::with_default(log.finish(), || {
             let mut c = Clocked::new([false; 2]);
             c.effects[1] = STIFF;
-            c.step(0, &[pulse(device::LEFT, 0.1, 0.005)]);
+            c.step(0, &[pulse(device::LEFT, 0.1, 0.1)]);
+            c.step(0, &[pulse(device::RIGHT, 0.2, 5.0)]);
             c.shown = RIGHT;
-            c.step(10, &[]);
-            c.step(20, &[pulse(device::RIGHT, 0.5, 5.0)]);
-            c.quiet(21..1000);
+            c.step(100, &[]);
+            c.step(120, &[pulse(device::RIGHT, 0.5, 5.0)]);
+            c.quiet(121..1000);
             c.effects[0] = [2; 11];
             c.step(1000, &[]);
         });
         let log = std::fs::read_to_string(&path).expect("the log");
         let lines = |what: &str| log.lines().filter(|l| l.contains(what)).count();
+        assert_eq!(lines("vibration sent hand=Right hz=160.0 amplitude=0.2"), 1);
         assert_eq!(lines("vibration sent hand=Right hz=160.0 amplitude=0.5"), 1);
-        assert_eq!(lines("vibration"), 1, "{log}");
+        assert_eq!(lines("vibration"), 2, "{log}");
         assert_eq!(lines("effect sent hand=Right"), 1, "{log}");
         assert_eq!(lines("effect sent hand=Left"), 1, "{log}");
     }
