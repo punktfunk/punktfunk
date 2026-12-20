@@ -240,6 +240,29 @@ fn the_retrieve_mode_sets_room_and_wait() {
     assert_eq!(retrieve_bounds(false, false, 1, 120), (1, budget));
 }
 
+/// A keyframe starts the HEVC reference repair. A unit it cannot parse goes out as it came,
+/// and only the next keyframe starts the repair again.
+#[test]
+fn a_unit_the_hevc_repair_cannot_parse_goes_out_as_it_came() {
+    // An access unit delimiter, and a P slice that names a PPS nobody sent.
+    let delimiter = [0, 0, 0, 1, 35 << 1, 1, 0x50];
+    let orphan = [0, 0, 0, 1, 1 << 1, 1, 0xd0, 0x80];
+    let mut refs = None;
+    let mut au = delimiter.to_vec();
+    repair_hevc_refs(&mut refs, &mut au, true);
+    assert!(refs.is_some());
+    assert_eq!(au, delimiter);
+    au = orphan.to_vec();
+    repair_hevc_refs(&mut refs, &mut au, false);
+    assert!(refs.is_none());
+    assert_eq!(au, orphan);
+    au = delimiter.to_vec();
+    repair_hevc_refs(&mut refs, &mut au, false);
+    assert!(refs.is_none());
+    repair_hevc_refs(&mut refs, &mut au, true);
+    assert!(refs.is_some());
+}
+
 const CODECS: [Codec; 2] = [Codec::H264, Codec::H265];
 
 #[test]
@@ -768,6 +791,62 @@ fn encode_time_per_frame() {
                 p(0.95),
                 times[times.len() - 1]
             );
+        }
+    }
+}
+
+/// A low-delay HEVC picture at the 11-bit POC wrap must keep only available references.
+#[test]
+#[ignore = "needs the media engine"]
+fn hevc_reference_sets_stay_clean_across_poc_wraps() {
+    for (width, height, count) in [(640, 360, 4100), (3840, 2160, 2054)] {
+        let fps = 120;
+        let p = OpenParams {
+            bit_depth: 10,
+            hdr: true,
+            format: PixelFormat::P010,
+            fps,
+            ..params(Codec::H265, width, height, 80_000_000)
+        };
+        let mut enc = VtEncoder::open(&p).unwrap();
+        let buffers: Vec<_> = (0..4)
+            .map(|n| {
+                let f = pixel_frame(
+                    width,
+                    height,
+                    n,
+                    kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                );
+                let FramePayload::PixelBuffer(buffer) = f.payload else {
+                    unreachable!()
+                };
+                buffer
+            })
+            .collect();
+        let frames = (0..count).map(|n| {
+            let mut f = frame(
+                width,
+                height,
+                n,
+                PixelFormat::P010,
+                FramePayload::PixelBuffer(PixelBufferFrame(buffers[n as usize % 4].0.clone())),
+            );
+            f.pts_ns = u64::from(n) * 1_000_000_000 / u64::from(fps);
+            f
+        });
+        let aus = run(&mut enc, frames, |_, _| {});
+        assert_eq!(aus.len(), count as usize);
+        let mut planner = H265Planner::new();
+        for (i, au) in aus.iter().enumerate() {
+            let plan = planner.plan_au(&au.data).unwrap();
+            assert!(
+                plan.warnings.is_empty(),
+                "{width}x{height} POC {i}: {:?}",
+                plan.warnings
+            );
+            assert!(plan.picture.references_clean);
+            assert_eq!(plan.picture.pic_order_cnt, i as i32);
+            assert_eq!(plan.picture.is_idr, i == 0);
         }
     }
 }
