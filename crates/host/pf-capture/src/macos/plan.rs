@@ -18,7 +18,7 @@ pub(crate) struct Request {
     pub format: PixelFormat,
     /// HDR: BT.2100 PQ, composed for a canonical HDR10 display. Off: sRGB.
     pub pq: bool,
-    /// HDR: the 10-bit 4:2:0 buffer the stream's packed RGB is converted into, its white
+    /// HDR: the 10-bit YCbCr buffer the stream's packed RGB is converted into, its white
     /// moved by [`lift_white`].
     pub lift: Option<u32>,
     /// Ask for the BT.709 matrix. ScreenCaptureKit takes one for 8-bit 4:2:0 only.
@@ -28,16 +28,17 @@ pub(crate) struct Request {
     pub tag_601: bool,
 }
 
-/// The buffer for `out`: 4:4:4 is `BGRA`, 10-bit and HDR the biplanar 10-bit 4:2:0, the rest
-/// 8-bit 4:2:0, each 4:2:0 at the session's range. HDR asks the stream for packed 10-bit RGB
-/// and converts it, because its white has to move first.
+/// HDR asks the stream for packed 10-bit RGB and lifts its white into a 10-bit YCbCr
+/// buffer at the session's chroma and range. SDR 4:4:4 takes BGRA, other SDR takes YCbCr.
 pub(crate) fn request(out: &OutputFormat) -> anyhow::Result<Request> {
     let ten_bit = out.hdr || out.ten_bit_sdr;
-    if out.chroma_444 && ten_bit {
-        anyhow::bail!("10-bit 4:4:4 capture is not built on macOS");
+    if out.chroma_444 && ten_bit && !out.hdr {
+        anyhow::bail!("10-bit SDR 4:4:4 capture is not built on macOS");
     }
     let (code, format) = match (out.chroma_444, ten_bit, out.full_range) {
-        (true, _, _) => (b"BGRA", PixelFormat::Bgra),
+        (true, true, false) => (b"x444", PixelFormat::P410),
+        (true, true, true) => (b"xf44", PixelFormat::P410),
+        (true, false, _) => (b"BGRA", PixelFormat::Bgra),
         (false, true, false) => (b"x420", PixelFormat::P010),
         (false, true, true) => (b"xf20", PixelFormat::P010),
         (false, false, false) => (b"420v", PixelFormat::Nv12),
@@ -93,8 +94,8 @@ pub(crate) fn lift_white() -> [u16; 1024] {
 /// `[luma scale, luma offset, chroma scale, chroma offset]`.
 pub(crate) fn quantizer(code: u32) -> Option<[f32; 4]> {
     match &code.to_be_bytes() {
-        b"x420" => Some([876.0, 64.0, 896.0, 512.0]),
-        b"xf20" => Some([1023.0, 0.0, 1023.0, 512.0]),
+        b"x420" | b"x444" => Some([876.0, 64.0, 896.0, 512.0]),
+        b"xf20" | b"xf44" => Some([1023.0, 0.0, 1023.0, 512.0]),
         _ => None,
     }
 }
@@ -104,6 +105,7 @@ pub(crate) fn delivered(code: u32) -> Option<PixelFormat> {
     match &code.to_be_bytes() {
         b"420v" | b"420f" => Some(PixelFormat::Nv12),
         b"x420" | b"xf20" => Some(PixelFormat::P010),
+        b"x444" | b"xf44" => Some(PixelFormat::P410),
         b"BGRA" => Some(PixelFormat::Bgra),
         _ => None,
     }
@@ -164,13 +166,15 @@ mod tests {
         use PixelFormat::*;
         #[rustfmt::skip]
         let rows = [
-            ("sdr studio",  out(false, false, false, false), b"420v", Nv12, false, true,  false),
-            ("sdr full",    out(false, false, false, true),  b"420f", Nv12, false, true,  false),
-            ("10-bit sdr",  out(false, true,  false, false), b"x420", P010, false, false, true),
-            ("hdr studio",  out(true,  false, false, false), b"x420", P010, true,  false, false),
-            ("hdr full",    out(true,  false, false, true),  b"xf20", P010, true,  false, false),
-            ("4:4:4",       out(false, false, true,  false), b"BGRA", Bgra, false, false, false),
-            ("4:4:4 full",  out(false, false, true,  true),  b"BGRA", Bgra, false, false, false),
+            ("sdr studio",       out(false, false, false, false), b"420v", Nv12, false, true,  false),
+            ("sdr full",         out(false, false, false, true),  b"420f", Nv12, false, true,  false),
+            ("10-bit sdr",       out(false, true,  false, false), b"x420", P010, false, false, true),
+            ("hdr studio",       out(true,  false, false, false), b"x420", P010, true,  false, false),
+            ("hdr full",         out(true,  false, false, true),  b"xf20", P010, true,  false, false),
+            ("hdr 4:4:4 studio", out(true,  false, true,  false), b"x444", P410, true,  false, false),
+            ("hdr 4:4:4 full",   out(true,  false, true,  true),  b"xf44", P410, true,  false, false),
+            ("4:4:4",            out(false, false, true,  false), b"BGRA", Bgra, false, false, false),
+            ("4:4:4 full",       out(false, false, true,  true),  b"BGRA", Bgra, false, false, false),
         ];
         for (name, o, code, format, pq, matrix_709, tag_601) in rows {
             // An HDR stream is asked for packed RGB, which becomes the row's buffer.
@@ -185,15 +189,15 @@ mod tests {
             assert_eq!(request(&o).unwrap(), want, "{name}");
             let buffer = want.lift.unwrap_or(want.fourcc);
             assert_eq!(delivered(buffer), Some(format), "{name} reads back");
-            assert_eq!(quantizer(buffer).is_some(), format == P010, "{name}");
+            assert_eq!(
+                quantizer(buffer).is_some(),
+                matches!(format, P010 | P410),
+                "{name}"
+            );
         }
         assert!(
-            request(&out(true, false, true, false)).is_err(),
-            "hdr 4:4:4"
-        );
-        assert!(
             request(&out(false, true, true, true)).is_err(),
-            "10-bit 4:4:4"
+            "10-bit sdr 4:4:4"
         );
         assert_eq!(delivered(fourcc(b"l10r")), None);
     }

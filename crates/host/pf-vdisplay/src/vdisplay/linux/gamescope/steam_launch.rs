@@ -70,17 +70,24 @@ const STEAM_SHUTDOWN_SEND_BUDGET: Duration = Duration::from_secs(STEAM_SHUTDOWN_
 /// Steam is gone in a few seconds; the shutdown restore has 20 s for this and the box's restart.
 pub(super) const STEAM_STOP_WAIT: Duration = Duration::from_secs(8);
 
-/// Ask the box's Steam at `pid` to quit over its pipe, then wait out `wait` from the call.
-/// `true` once it is gone.
+/// Ask the box's Steam at `pid` to quit over its pipe, or by signal when it is only Steam's
+/// update window, then wait out `wait` from the call. `true` once it is gone.
 pub(super) fn shut_steam_down(pid: u32, wait: Duration) -> bool {
     let deadline = Instant::now() + wait;
-    let mut cmd = Command::new("steam");
-    cmd.arg("-shutdown")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    pf_host_config::session::export_to(&mut cmd);
-    // Reaped: dropping Child does not wait, and the loop below polls the TARGET, not this helper.
-    let _ = crate::proc::status_within(&mut cmd, wait.min(STEAM_SHUTDOWN_SEND_BUDGET));
+    if is_update_window(pid) {
+        // SAFETY: `kill` takes two integers and no pointer. `/proc/{pid}/cmdline` was just read,
+        // so `pid` is one process's id: never 0 or negative, which would signal a group.
+        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    } else {
+        let mut cmd = Command::new("steam");
+        cmd.arg("-shutdown")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        pf_host_config::session::export_to(&mut cmd);
+        // Reaped: dropping Child does not wait, and the loop below polls the TARGET, not this
+        // helper.
+        let _ = crate::proc::status_within(&mut cmd, wait.min(STEAM_SHUTDOWN_SEND_BUDGET));
+    }
     loop {
         if !crate::proc::pid_alive(pid) {
             return true;
@@ -92,25 +99,35 @@ pub(super) fn shut_steam_down(pid: u32, wait: Duration) -> bool {
     }
 }
 
-/// Desktop Steam holds the single instance; autologin stop cannot see it. Ours (host tree /
-/// SESSION_UNIT) are exempt. `true` when one was asked to quit and did: whoever asked starts it
-/// again ([`restart_swallowed_desktop_steam`]). Timeout is an actionable error, not a no-frames
-/// retry loop.
+/// Is `pid` the window Steam shows while it updates? It has `steam.pipe` open too, and can outlive
+/// its Steam when the update fails. Launches and `-shutdown` then go into a pipe nobody reads.
+fn is_update_window(pid: u32) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|args| {
+        args.split(|b| *b == 0)
+            .any(|arg| arg == b"-child-update-ui")
+    })
+}
+
+/// Close the desktop's Steam, or the update window it left behind: either one holds the single
+/// instance, and stopping the autologin session does not reach it. The host's own Steam is exempt.
+/// `true` when one was closed: the caller starts the desktop's Steam again later
+/// ([`restart_swallowed_desktop_steam`]). A timeout is an error the user can act on.
 pub(super) fn free_desktop_steam() -> Result<bool> {
     let Some(pid) = desktop_steam_pid() else {
         return Ok(false);
     };
     tracing::info!(
         pid,
-        "freeing Steam: a desktop-session Steam holds the single instance — sending `steam -shutdown`"
+        update_window = is_update_window(pid),
+        "freeing Steam: a desktop-session Steam holds the single instance — asking it to quit"
     );
     if shut_steam_down(pid, STEAM_SHUTDOWN_WAIT) {
         tracing::info!(pid, "desktop Steam exited — single instance free");
         return Ok(true);
     }
     bail!(
-        "Steam is already running in the host's desktop session (pid {pid}) and did not exit \
-         within {}s of `steam -shutdown` — close Steam on the host, then launch again",
+        "stop the desktop session's Steam (pid {pid}): still running {}s after being asked to \
+         quit — close Steam on the host, then launch again",
         STEAM_SHUTDOWN_WAIT.as_secs()
     )
 }
@@ -120,10 +137,33 @@ pub(crate) fn home_steam_pid(home: &std::path::Path) -> Option<u32> {
     let pid = std::fs::read_to_string(home.join(".steam/steam.pid"))
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())?;
-    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
-    // Steam's own processes report comm `steam` (the ubuntu12_32 binary) or `steam.sh`; anything
-    // else means the pid was recycled since Steam last ran.
-    (matches!(comm.trim(), "steam" | "steam.sh") && crate::proc::pid_alive(pid)).then_some(pid)
+    is_steam(pid).then_some(pid)
+}
+
+/// Steam's own processes report comm `steam` (the client binary) or `steam.sh`. Anything else at
+/// a pid Steam once had is a process that got the number after it.
+fn is_steam(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .is_ok_and(|comm| matches!(comm.trim(), "steam" | "steam.sh"))
+        && crate::proc::pid_alive(pid)
+}
+
+/// This account's Steam processes that have `home`'s `steam.pipe` open. Any of them keeps the
+/// single instance taken, whatever `steam.pid` says. Matched by inode: `/home` may be a symlink.
+fn steam_pipe_holders(home: &std::path::Path) -> impl Iterator<Item = u32> {
+    use std::os::unix::fs::MetadataExt;
+    let inode = |path: &std::path::Path| {
+        let file = std::fs::metadata(path).ok()?;
+        Some((file.dev(), file.ino()))
+    };
+    let pipe = inode(&home.join(".steam/steam.pipe"));
+    let holds = move |dir: &std::path::Path| {
+        let fds = std::fs::read_dir(dir.join("fd")).into_iter().flatten();
+        pipe.is_some() && fds.flatten().any(|fd| inode(&fd.path()) == pipe)
+    };
+    crate::proc::own_pids()
+        .filter(move |(pid, dir)| is_steam(*pid) && holds(dir))
+        .map(|(pid, _)| pid)
 }
 
 /// The desktop's Steam autostart as systemd's XDG autostart generator names it. Bazzite's
@@ -206,18 +246,21 @@ pub(super) fn cgroup_names_unit(cgroup: &str, unit: &str) -> bool {
     cgroup.split(['/', '\n']).any(|seg| seg == name)
 }
 
-/// Desktop Steam via `~/.steam/steam.pid`. `None` if stale, our descendant, or in SESSION_UNIT.
+/// Desktop Steam via `~/.steam/steam.pid`, or via the open `steam.pipe` when that pid is stale.
+/// `None` when the only Steam is the host's own.
 fn desktop_steam_pid() -> Option<u32> {
-    let home = std::env::var_os("HOME")?;
-    let pid = home_steam_pid(std::path::Path::new(&home))?;
-    if descends_from(pid, std::process::id()) {
-        return None; // our own dedicated spawn's Steam
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    match home_steam_pid(&home) {
+        Some(pid) => (!is_our_steam(pid)).then_some(pid),
+        None => steam_pipe_holders(&home).find(|&pid| !is_our_steam(pid)),
     }
-    let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
-    if cgroup_is_punktfunk_owned(&cgroup) {
-        return None; // the host service's tree or the managed session unit
-    }
-    Some(pid)
+}
+
+/// Is `pid` a dedicated spawn's Steam, or in the host service's tree or the managed session unit?
+fn is_our_steam(pid: u32) -> bool {
+    descends_from(pid, std::process::id())
+        || std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+            .is_ok_and(|cgroup| cgroup_is_punktfunk_owned(&cgroup))
 }
 
 fn cgroup_is_punktfunk_owned(cgroup: &str) -> bool {
@@ -520,6 +563,73 @@ mod tests {
             show("inactive");
             restart_swallowed_desktop_steam();
             assert!(started(), "the swallowed autostart was not started again");
+        });
+        let _ = std::fs::remove_dir_all(&fake);
+    }
+
+    /// A dead pid in `steam.pid` hides neither a running Steam nor the update window a Steam left
+    /// behind. The window is closed by signal, the Steam by `-shutdown`, and the host's own Steam
+    /// stays. `steam` is a fake on the child's PATH.
+    #[test]
+    fn a_steam_behind_a_stale_pid_file_is_closed() {
+        let name = "a_steam_behind_a_stale_pid_file_is_closed";
+        let script = r#"
+[ "$1" = -shutdown ] || { read -r _; exit; }
+echo "$1" >>"$HOME/steam-calls"
+kill "$(cat "$HOME/desktop-steam")"
+"#;
+        let (fake, path) = crate::fake::fake_tool(name, "steam", script);
+        crate::fake::in_child(module_path!(), name, &[("PATH", &path)], || {
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+            let dir = home.join(".steam");
+            std::fs::create_dir(&dir).unwrap();
+            let mut gone = Command::new("true").spawn().unwrap();
+            gone.wait().unwrap();
+            std::fs::write(dir.join("steam.pid"), format!("{}\n", gone.id())).unwrap();
+            let pipe = dir.join("steam.pipe");
+            assert!(Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success());
+            // Every fake Steam reads until this write end closes, so none outlives a failed test.
+            let mut open = std::fs::OpenOptions::new();
+            let _writer = open.read(true).write(true).open(&pipe).unwrap();
+            let seen = |pid: u32| {
+                let until = Instant::now() + Duration::from_secs(5);
+                while !steam_pipe_holders(&home).any(|p| p == pid) {
+                    assert!(Instant::now() < until, "no Steam seen at the pipe");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+
+            let reader = std::fs::File::open(&pipe).unwrap();
+            let mut own = Command::new("steam").stdin(reader).spawn().unwrap();
+            seen(own.id());
+            assert_eq!(desktop_steam_pid(), None, "the host's own Steam is exempt");
+
+            for (arg, asked) in [("-child-update-ui", false), ("-silent", true)] {
+                // The shell exits at once, so its child is nobody's descendant here.
+                let out = Command::new("sh")
+                    .args(["-c", "steam \"$0\" <\"$1\" >/dev/null 2>&1 & echo $!", arg])
+                    .arg(&pipe)
+                    .output()
+                    .unwrap();
+                let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+                std::fs::write(home.join("desktop-steam"), pid.to_string()).unwrap();
+                seen(pid);
+                assert_eq!(desktop_steam_pid(), Some(pid), "{arg}");
+                assert!(free_desktop_steam().unwrap(), "{arg}");
+                assert!(!crate::proc::pid_alive(pid), "{arg}");
+                let calls = crate::fake::home_lines("steam-calls");
+                assert_eq!(!calls.is_empty(), asked, "{arg}");
+            }
+            assert!(
+                crate::proc::pid_alive(own.id()),
+                "the host's own Steam was closed"
+            );
+            own.kill().unwrap();
+            own.wait().unwrap();
         });
         let _ = std::fs::remove_dir_all(&fake);
     }

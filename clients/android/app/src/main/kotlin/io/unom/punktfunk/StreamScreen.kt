@@ -1023,6 +1023,9 @@ fun StreamScreen(
                     onShow = { launchHold = null },
                 )
             }
+            // The cover takes touches. Keys, the mouse and controllers go past it, so core holds
+            // them back.
+            SideEffect { NativeBridge.nativeSetInputMasked(handle, launchHold != null) }
         }
         // Over everything while the summoned keyboard is up. A TV's remote cannot reach its keys.
         if (!isTv && !overlayCfg.rowHidden && keyCapture?.imeShown == true) {

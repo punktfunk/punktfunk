@@ -199,7 +199,8 @@ pub fn capturer_supports_444(encoder_ingests_rgb_444: bool) -> bool {
     // full-chroma, so Welcome chroma is real regardless of HDR.
     encoder_ingests_rgb_444
 }
-/// macOS: ScreenCaptureKit delivers `BGRA` for 4:4:4, so the encoder converts RGB itself.
+/// macOS: SDR 4:4:4 arrives as `BGRA`, which the encoder converts itself. HDR 4:4:4 arrives as
+/// the white lift's P410.
 #[cfg(target_os = "macos")]
 pub fn capturer_supports_444(encoder_ingests_rgb_444: bool) -> bool {
     encoder_ingests_rgb_444

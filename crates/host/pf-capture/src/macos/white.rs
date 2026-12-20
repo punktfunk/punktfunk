@@ -1,8 +1,8 @@
 //! Where white sits in an HDR capture. ScreenCaptureKit's PQ puts a unit of white at 100 nits;
 //! the stream carries it at 203 (BT.2408), where every client anchors SDR. No capture setting
 //! and no display property moves it, so one Metal compute pass does: packed 10-bit RGB in, each
-//! channel through [`plan::lift_white`], BT.2020 Y'CbCr 4:2:0 out in the 10-bit biplanar buffer
-//! the encoder takes as it is.
+//! channel through [`plan::lift_white`], BT.2020 Y'CbCr out at the session's chroma in the
+//! 10-bit biplanar buffer the encoder takes as it is.
 //!
 //! The pass runs on the capture queue and waits for the GPU: the encoder reads the surface next,
 //! and nothing else orders the two.
@@ -37,8 +37,8 @@ use objc2_metal::{
 
 use super::plan;
 
-/// One thread per chroma sample: the 2x2 block of pixels it covers. Chroma is their mean, so
-/// it sits at the block's centre.
+/// One thread per chroma sample. The 4:2:0 kernel averages its 2x2 block; the 4:4:4 kernel
+/// writes each pixel's own chroma.
 const SHADER: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
@@ -50,6 +50,13 @@ static float3 lifted(texture2d<float, access::read> src,
     uint3 code = uint3(src.read(at).rgb * 1023.0 + 0.5);
     return float3(lut.read(uint2(code.r, 0)).r, lut.read(uint2(code.g, 0)).r,
                   lut.read(uint2(code.b, 0)).r);
+}
+
+static float2 chroma_codes(float3 rgb, constant Quant &q) {
+    const float3 k = float3(0.2627, 0.6780, 0.0593);
+    float y = dot(rgb, k);
+    float2 c = float2((rgb.b - y) / 1.8814, (rgb.r - y) / 1.4746);
+    return clamp(round(q.chroma_offset + q.chroma_scale * c), 0.0, 1023.0);
 }
 
 kernel void lift(texture2d<float, access::read> src [[texture(0)]],
@@ -71,10 +78,22 @@ kernel void lift(texture2d<float, access::read> src [[texture(0)]],
             luma.write(float4(code * 64.0 / 65535.0), at);
         }
     }
-    float3 mean = sum * 0.25;
-    float y = dot(mean, k);
-    float2 c = float2((mean.b - y) / 1.8814, (mean.r - y) / 1.4746);
-    float2 code = clamp(round(q.chroma_offset + q.chroma_scale * c), 0.0, 1023.0);
+    float2 code = chroma_codes(sum * 0.25, q);
+    chroma.write(float4(code * 64.0 / 65535.0, 0.0, 0.0), gid);
+}
+
+kernel void lift444(texture2d<float, access::read> src [[texture(0)]],
+                    texture2d<float, access::read> lut [[texture(1)]],
+                    texture2d<float, access::write> luma [[texture(2)]],
+                    texture2d<float, access::write> chroma [[texture(3)]],
+                    constant Quant &q [[buffer(0)]],
+                    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= chroma.get_width() || gid.y >= chroma.get_height()) { return; }
+    const float3 k = float3(0.2627, 0.6780, 0.0593);
+    float3 rgb = lifted(src, lut, gid);
+    float y = round(q.luma_offset + q.luma_scale * dot(rgb, k));
+    luma.write(float4(y * 64.0 / 65535.0), gid);
+    float2 code = chroma_codes(rgb, q);
     chroma.write(float4(code * 64.0 / 65535.0, 0.0, 0.0), gid);
 }
 "#;
@@ -88,6 +107,7 @@ struct Gpu {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     pipeline: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    pipeline_444: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     lut: Retained<ProtocolObject<dyn MTLTexture>>,
 }
 
@@ -135,6 +155,17 @@ impl Gpu {
         let pipeline = device
             .newComputePipelineStateWithFunction_error(&function)
             .map_err(|e| anyhow!("build the lift pipeline: {}", e.localizedDescription()))?;
+        let function = library
+            .newFunctionWithName(&NSString::from_str("lift444"))
+            .context("find the 4:4:4 lift kernel")?;
+        let pipeline_444 = device
+            .newComputePipelineStateWithFunction_error(&function)
+            .map_err(|e| {
+                anyhow!(
+                    "build the 4:4:4 lift pipeline: {}",
+                    e.localizedDescription()
+                )
+            })?;
         let table = plan::lift_white();
         let lut = texture(
             &device,
@@ -165,18 +196,19 @@ impl Gpu {
             device,
             queue,
             pipeline,
+            pipeline_444,
             lut,
         })
     }
 }
 
 impl Lift {
-    /// The pass that writes buffers of format `code`: `x420` or `xf20`.
+    /// The pass that writes 10-bit biplanar buffers at the chroma and range of `code`.
     pub(crate) fn new(code: u32) -> Result<Lift> {
         Ok(Lift {
             gpu: Gpu::shared()?,
             code,
-            quant: plan::quantizer(code).context("the lift writes 10-bit 4:2:0 only")?,
+            quant: plan::quantizer(code).context("the lift writes 10-bit YCbCr only")?,
             pool: Mutex::new(None),
             spent: Default::default(),
         })
@@ -188,7 +220,7 @@ impl Lift {
         us.load(Ordering::Relaxed) / frames.load(Ordering::Relaxed).max(1)
     }
 
-    /// `src` (packed 10-bit RGB, PQ) as a new 10-bit 4:2:0 buffer, white lifted, tagged
+    /// `src` (packed 10-bit RGB, PQ) as a new 10-bit YCbCr buffer, white lifted, tagged
     /// BT.2020 PQ. Returns once the GPU has written it.
     pub(crate) fn convert(&self, src: &CVPixelBuffer) -> Result<CFRetained<CVPixelBuffer>> {
         let start = Instant::now();
@@ -236,7 +268,12 @@ impl Lift {
         let pass = commands
             .computeCommandEncoder()
             .context("make a compute pass")?;
-        pass.setComputePipelineState(&self.gpu.pipeline);
+        let pipeline = if matches!(&self.code.to_be_bytes(), b"x444" | b"xf44") {
+            &self.gpu.pipeline_444
+        } else {
+            &self.gpu.pipeline
+        };
+        pass.setComputePipelineState(pipeline);
         // SAFETY: four live textures at the indices the kernel declares, each retained past
         // `waitUntilCompleted`; `quant` is the kernel's 16-byte `Quant`, copied by the call.
         unsafe {
@@ -290,12 +327,15 @@ impl Lift {
                     kCVImageBufferYCbCrMatrixKey,
                     kCVImageBufferYCbCrMatrix_ITU_R_2020,
                 ),
-                (
-                    kCVImageBufferChromaLocationTopFieldKey,
-                    kCVImageBufferChromaLocation_Center,
-                ),
             ] {
                 out.set_attachment(key, value, CVAttachmentMode::ShouldPropagate);
+            }
+            if matches!(&self.code.to_be_bytes(), b"x420" | b"xf20") {
+                out.set_attachment(
+                    kCVImageBufferChromaLocationTopFieldKey,
+                    kCVImageBufferChromaLocation_Center,
+                    CVAttachmentMode::ShouldPropagate,
+                );
             }
         }
         Ok(out)
@@ -389,6 +429,7 @@ mod tests {
     };
 
     const X420: u32 = u32::from_be_bytes(*b"x420");
+    const X444: u32 = u32::from_be_bytes(*b"x444");
     const L10R: u32 = u32::from_be_bytes(*b"l10r");
 
     /// The pass, or `None` on a machine with no GPU to run it.
@@ -437,7 +478,7 @@ mod tests {
         }
     }
 
-    /// The 10-bit `(Y', Cb, Cr)` at pixel `(x, y)` of a 10-bit 4:2:0 buffer.
+    /// The 10-bit `(Y', Cb, Cr)` at pixel `(x, y)` of a biplanar buffer.
     fn read(buffer: &CVPixelBuffer, x: usize, y: usize) -> [u16; 3] {
         // SAFETY: the buffer is locked across the reads, each inside its plane.
         unsafe {
@@ -446,12 +487,17 @@ mod tests {
             let chroma = CVPixelBufferGetBaseAddressOfPlane(buffer, 1).cast::<u8>();
             let lp = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0);
             let cp = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1);
+            let sub = if CVPixelBufferGetWidthOfPlane(buffer, 1) == CVPixelBufferGetWidth(buffer) {
+                1
+            } else {
+                2
+            };
             let at =
                 |base: *mut u8, offset: usize| base.add(offset).cast::<u16>().read_unaligned() >> 6;
             let out = [
                 at(luma, y * lp + x * 2),
-                at(chroma, (y / 2) * cp + (x / 2) * 4),
-                at(chroma, (y / 2) * cp + (x / 2) * 4 + 2),
+                at(chroma, (y / sub) * cp + (x / sub) * 4),
+                at(chroma, (y / sub) * cp + (x / sub) * 4 + 2),
             ];
             CVPixelBufferUnlockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly);
             out
@@ -492,6 +538,27 @@ mod tests {
         assert_eq!((cb, cr), (512, 512), "white has no colour");
     }
 
+    /// Adjacent pixels keep their different chroma samples instead of averaging them.
+    #[test]
+    fn the_444_pass_keeps_single_pixel_colour_edges() {
+        if MTLCreateSystemDefaultDevice().is_none() {
+            return;
+        }
+        let lift = Lift::new(X444).expect("4:4:4 lift pipeline");
+        let colours = [[640, 0, 0], [0, 0, 640], [520; 3]];
+        let out = lift.convert(&source(12, 4, |x| colours[x % 3])).unwrap();
+        assert_eq!(CVPixelBufferGetWidthOfPlane(&out, 1), 12);
+        assert_eq!(CVPixelBufferGetHeightOfPlane(&out, 1), 4);
+        for (x, rgb) in colours.into_iter().enumerate() {
+            for (got, want) in read(&out, x, 1).into_iter().zip(expected(rgb)) {
+                assert!(
+                    (f64::from(got) - want).abs() <= 1.0,
+                    "pixel {x}: {got} vs {want}"
+                );
+            }
+        }
+    }
+
     /// An odd size: the last column and row have half a chroma block, and still get written.
     #[test]
     fn an_odd_size_is_written_to_its_edge() {
@@ -508,23 +575,28 @@ mod tests {
     #[test]
     #[ignore = "a timing, not a check"]
     fn the_pass_takes() {
-        let Some(lift) = lift() else { return };
+        if MTLCreateSystemDefaultDevice().is_none() {
+            return;
+        }
         for (w, h) in [(1920, 1080), (3840, 2160), (5120, 1440)] {
             let src = source(w, h, |x| [(x % 1024) as u32; 3]);
-            for _ in 0..20 {
-                lift.convert(&src).unwrap();
-            }
-            // A stream holds a few frames at a time, so the pool hands buffers back out.
-            let mut held = std::collections::VecDeque::new();
-            let start = Instant::now();
-            for _ in 0..200 {
-                held.push_back(lift.convert(&src).unwrap());
-                if held.len() > 4 {
-                    held.pop_front();
+            for (name, code) in [("4:2:0", X420), ("4:4:4", X444)] {
+                let lift = Lift::new(code).unwrap();
+                for _ in 0..20 {
+                    lift.convert(&src).unwrap();
                 }
+                // A stream holds a few frames at a time, so the pool hands buffers back out.
+                let mut held = std::collections::VecDeque::new();
+                let start = Instant::now();
+                for _ in 0..200 {
+                    held.push_back(lift.convert(&src).unwrap());
+                    if held.len() > 4 {
+                        held.pop_front();
+                    }
+                }
+                let us = start.elapsed().as_micros() / 200;
+                eprintln!("{w}x{h} {name}: {us} us a frame");
             }
-            let us = start.elapsed().as_micros() / 200;
-            eprintln!("{w}x{h}: {us} us a frame");
         }
     }
 }

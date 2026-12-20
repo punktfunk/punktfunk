@@ -66,13 +66,26 @@ pub(crate) fn rights(name: &str, object: SE_OBJECT_TYPE, sid: &str) -> Result<u3
     rights_in(dacl, sid)
 }
 
+/// The rights `sid` holds through `name`'s inherit-only ACEs: what is made inside `name`
+/// inherits them, and `name` itself does not hold them.
+pub(crate) fn rights_inside(name: &str, object: SE_OBJECT_TYPE, sid: &str) -> Result<u32> {
+    let (dacl, _sd) = read_dacl(name, object)?;
+    mask_of(dacl, sid, true)
+}
+
 /// [`rights`] over a DACL already read, which stays allocated for the call.
 pub(super) fn rights_in(dacl: *const ACL, sid: &str) -> Result<u32> {
+    mask_of(dacl, sid, false)
+}
+
+/// The rights of `sid`'s allowed ACEs in `dacl` that are inherit-only or, with `inside` false,
+/// that are not.
+fn mask_of(dacl: *const ACL, sid: &str, inside: bool) -> Result<u32> {
     let (psid, _psid) = parse_sid(sid)?;
     let mut mask = 0u32;
     for ace in allowed_aces(dacl)? {
         // SAFETY: `_psid` keeps `psid` allocated; `ace.sid` lies in the DACL the caller keeps.
-        if !ace.inherit_only && unsafe { EqualSid(psid, ace.sid) }.is_ok() {
+        if ace.inherit_only == inside && unsafe { EqualSid(psid, ace.sid) }.is_ok() {
             mask |= ace.mask;
         }
     }

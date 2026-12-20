@@ -263,10 +263,11 @@ struct LibraryView: View {
             // Back from the hidden titles, focus returns to the button that opened them.
             .onChange(of: hiddenPushed.wrappedValue) { _, shown in if !shown { hiddenFocused = true } }
             #endif
-            // Percentages move while a download runs and the shelf is up.
+            // Percentages move while a download runs and the shelf is up, and what runs settles
+            // after a stream.
             .task(id: "\(model.key)|\(shelf.polls)") {
                 let (model, host) = (self.model, self.host)
-                while model.shelf.polls, !isSearch, !Task.isCancelled {
+                while model.shelf.polls || NowPlayingStore.shared.settling, !isSearch, !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(2))
                     await model.refreshStatus(host: host)
                 }

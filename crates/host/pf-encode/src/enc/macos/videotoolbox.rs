@@ -57,7 +57,9 @@ use objc2_video_toolbox::{
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, VTCompressionSession,
     VTCopyVideoEncoderList, VTEncodeInfoFlags, VTSessionSetProperty,
 };
+use pf_bitstream::h265::poc_widen::PocWidener;
 use pf_frame::{CapturedFrame, FramePayload, HdrMeta, PixelFormat};
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_void};
 use std::ptr::{self, NonNull};
@@ -409,6 +411,9 @@ pub(crate) struct VtEncoder {
     last_pts: Option<i64>,
     force_kf: bool,
     hdr_meta: Option<HdrMeta>,
+    /// Leaves out each HEVC reference the decoder no longer holds. A keyframe starts a new
+    /// one; `None` before the first keyframe and after a unit it could not parse.
+    hevc_refs: Option<PocWidener>,
     cpu: CpuIngest,
     staging: Option<Staging>,
     /// A fragmented sample's bytes, gathered for the AU being assembled; kept across frames.
@@ -442,8 +447,8 @@ fn retrieve_bounds(
 }
 
 // SAFETY: the encoder is driven from one thread at a time. The session's callback reaches only
-// `Shared`, which is behind its own lock; every other field is plain data or a retained CF object
-// this encoder alone uses.
+// `Shared`, which is behind its own lock. The retained CF objects and the HEVC parser belong
+// to the encoder alone; no parameter-set `Rc` clone escapes.
 unsafe impl Send for VtEncoder {}
 
 impl VtEncoder {
@@ -468,6 +473,7 @@ impl VtEncoder {
             last_pts: None,
             force_kf: true,
             hdr_meta: None,
+            hevc_refs: None,
             cpu: CpuIngest::default(),
             staging: None,
             scratch: Vec::new(),
@@ -521,8 +527,8 @@ impl VtEncoder {
         Ok(buffer)
     }
 
-    /// The oldest output turned into the AU the wire carries, its H.264 SPS stating reorder 0
-    /// while the session reorders nothing.
+    /// Assemble the wire AU. H.264 states a zero reorder bound. HEVC leaves out each
+    /// reference the decoder no longer holds ([`PocWidener::repairing_missing`]).
     fn assemble(&mut self, meta: Pending, out: Output) -> Result<EncodedFrame> {
         ensure!(
             out.seq == meta.seq,
@@ -591,8 +597,12 @@ impl VtEncoder {
             head.push(pf_frame::hdr::hevc_hdr_sei_nal(&meta)[4..].to_vec());
         }
         let head: Vec<&[u8]> = head.iter().map(Vec::as_slice).collect();
+        let mut data = annex_b(&head, sample_bytes, len_size)?;
+        if self.cfg.codec == Codec::H265 {
+            repair_hevc_refs(&mut self.hevc_refs, &mut data, keyframe);
+        }
         Ok(EncodedFrame {
-            data: annex_b(&head, sample_bytes, len_size)?,
+            data,
             pts_ns: meta.pts_ns,
             keyframe,
             recovery_anchor: false,
@@ -600,6 +610,27 @@ impl VtEncoder {
             recovery_close: false,
             chunk_aligned: false,
         })
+    }
+}
+
+/// Leave out of `au` each HEVC reference the decoder no longer holds. A keyframe starts a new
+/// repair. A unit the repair cannot parse goes out as it came, and the repair stays off until
+/// the next keyframe. Forcing one would turn a failure on every P picture into a keyframe on
+/// every other picture.
+fn repair_hevc_refs(refs: &mut Option<PocWidener>, au: &mut Vec<u8>, keyframe: bool) {
+    if keyframe {
+        *refs = Some(PocWidener::repairing_missing());
+    }
+    let Some(repair) = refs else {
+        return;
+    };
+    match repair.recode(au) {
+        Some(Cow::Owned(repaired)) => *au = repaired,
+        Some(Cow::Borrowed(_)) => {}
+        None => {
+            tracing::warn!("VideoToolbox HEVC reference repair lost sync");
+            *refs = None;
+        }
     }
 }
 
@@ -845,6 +876,7 @@ impl Encoder for VtEncoder {
             Ok(session) => {
                 self.session = session;
                 self.pending.clear();
+                self.hevc_refs = None;
                 self.force_kf = true;
                 true
             }

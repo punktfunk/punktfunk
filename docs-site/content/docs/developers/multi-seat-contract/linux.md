@@ -203,19 +203,33 @@ the seat's changes in a layer of its own.
 
 - The shortcut's program, start folder and launch options are moved to the view. The launch
   options lose `STEAM_COMPAT_DATA_PATH`, which names a prefix of the owner's.
-- A game Steam runs in another Proton prefix than the one it was installed into, one in the
-  prefix's `users` folder, and one whose prefix holds a signed-in Windows Steam: the view holds the
-  game's folder, and the seat's Steam makes a prefix of its own.
-- A game Steam runs in the Proton prefix that holds it: the view holds that prefix's whole
-  `compatdata` folder, and the seat's `steamapps/compatdata/<appid>` is a link to the view.
-  A folder the seat already had at that name is renamed `<appid>.earlier`.
+- The Proton prefix the owner's Steam runs a game in is a view of its own: that prefix's whole
+  `compatdata` folder, masked. The seat's `steamapps/compatdata/<appid>` is a link to the view.
+  A folder the seat already had at that name is renamed `<appid>.earlier`. The prefix is the one
+  the launch options name, else `compatdata/<appid>` in a Steam library, which may be a link.
+- A game's folder in the prefix it runs in is part of that view. A folder elsewhere, in another
+  prefix, or in the prefix's `users` folder has a view of its own.
+- A prefix that holds a signed-in Windows Steam, or that Steam hasn't made yet, has no view: the
+  seat's Steam makes a prefix of its own.
 - A start folder that holds more than one game, such as `drive_c` itself: the view holds the whole
   prefix, masked, since the folder alone would show the owner's profile.
-- The mask hides the prefix's `pfx/drive_c/users`, `pfx/user.reg` and
-  `pfx/creation_sync_guard`. Proton finds them missing and writes a fresh profile for the seat's
-  user into its own layer, so the seat starts with no sign-ins or saves of the owner's.
-- A shortcut's custom Proton tool arrives the same way, linked into the seat's
-  `compatibilitytools.d`.
+- The mask replaces three things in the prefix, so the seat starts with no sign-ins or saves of
+  the owner's:
+  - `pfx/drive_c/users` is empty.
+  - `pfx/user.reg` holds the owner's keys under `Software\Wine` and nothing else. Those are
+    Wine's settings, such as the DLL overrides Protontricks sets.
+  - `pfx/.update-timestamp` is hidden, so Wine updates the prefix at the seat's first start. The
+    update fills the seat's registry and its `users` folder.
+- `pfx/user.reg` and `pfx/creation_sync_guard` always exist in the view, so Proton never fills
+  the prefix from its default one. That copy stops at the first of the prefix's links into the
+  owner's Proton folder, which the seat can't reach. Proton points those links at the seat's
+  Proton instead, into the seat's layer.
+- A mask with a whiteout at `pfx/user.reg` was made by an earlier version, and no Proton could
+  start under it. It is replaced at the next start. A seat's layer without Proton's `version`
+  file then loses its `pfx/user.reg` and `tracked_files`, which a failed start left.
+- A shortcut's Proton tool is the owner's: the shortcut's own row in `CompatToolMapping`, else,
+  for a Windows program, a copy of the owner's row `0`. A custom tool arrives as a view, linked
+  into the seat's `compatibilitytools.d`.
 
 The rules for which shortcuts reach a seat are in `crates/host/pf-seats/src/linux/shortcuts.rs`.
 

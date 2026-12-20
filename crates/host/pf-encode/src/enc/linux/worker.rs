@@ -98,6 +98,7 @@ impl From<PixelFormat> for WireFormat {
             PixelFormat::Rgb10a2Sdr | PixelFormat::RgbaF16 => {
                 unreachable!("{f:?} is a Windows capture format — the Linux worker never sees it")
             }
+            PixelFormat::P410 => unreachable!("{f:?} is a macOS capture format"),
             PixelFormat::Nv12 => WireFormat::Nv12,
             PixelFormat::P010 => WireFormat::P010,
             PixelFormat::Yuv444 => WireFormat::Yuv444,

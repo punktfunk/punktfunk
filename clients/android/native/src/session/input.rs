@@ -846,6 +846,22 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSendPadHidR
     .resolve::<LogErrorAndDefault>()
 }
 
+/// `NativeBridge.nativeSetInputMasked(handle, masked)` — keep all of the player's input off the
+/// host while a cover hides the stream.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSetInputMasked(
+    _env: EnvUnowned,
+    _this: JObject,
+    handle: jlong,
+    masked: jboolean,
+) {
+    jni_guard((), || {
+        if let Some(h) = SESSIONS.get(handle) {
+            h.client.set_input_masked(masked);
+        }
+    })
+}
+
 /// `NativeBridge.nativeSetSc2Gate(handle, pad, gate)` — what core holds back of a Steam
 /// Controller 2's raw reports on wire pad `pad`: `PUNKTFUNK_SC2_GATE_*` bits, latest wins.
 #[unsafe(no_mangle)]
