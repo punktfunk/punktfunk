@@ -101,15 +101,10 @@ pub(super) fn add_card(mode: Option<Mode>, pairs: Pairs, others_play: bool) -> A
             c::console_pad_add_ended(),
             c::console_pad_add_ended_line(),
         ),
-        (None, Pairs::Here) => (
-            "plus",
-            c::console_pad_add_title(),
-            c::console_pad_add_line(),
-        ),
         (None, _) => (
             "plus",
             c::console_pad_add_title(),
-            c::console_pad_add_line_where(),
+            c::console_pad_add_line(),
         ),
     };
     let warns = mode.is_none() && pairs == Pairs::Here && others_play;
