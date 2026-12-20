@@ -101,6 +101,8 @@ pub(crate) struct Real {
     config: PathBuf,
     /// [`packaged`].
     package: Option<PathBuf>,
+    /// `/usr`, of which Steam's container has its own: no driver below it loads.
+    usr: PathBuf,
 }
 
 impl Real {
@@ -112,6 +114,7 @@ impl Real {
             package: std::env::current_exe()
                 .ok()
                 .and_then(|exe| packaged(&exe, root)),
+            usr: "/usr".into(),
         })
     }
 
@@ -153,17 +156,31 @@ impl Real {
     }
 
     /// The first of [`Self::steamvrs`] whose Steam is neither the Flatpak nor the Snap.
-    fn native(&self) -> Option<(PathBuf, PathBuf)> {
-        let boxed = |steam: &Path| {
-            let steam = steam.to_string_lossy();
-            steam.contains("/com.valvesoftware.Steam/") || steam.contains("/snap/steam/")
-        };
+    fn native_steam(&self) -> Option<(PathBuf, PathBuf)> {
         self.steamvrs().into_iter().find(|(steam, _)| !boxed(steam))
     }
 
+    /// Whether a SteamVR of the native Steam is installed: its paths file names one, or its
+    /// libraries hold one.
+    fn native(&self) -> bool {
+        let paths = read_json(&self.paths_file()).unwrap_or_default();
+        let mut runtimes = listed(&paths, "runtime").map(Path::new);
+        runtimes.any(|dir| holds_steamvr(dir) && !boxed(dir)) || self.native_steam().is_some()
+    }
+
+    /// Whether SteamVR lists a Punktfunk driver that it can load. A native SteamVR reads the
+    /// native paths file alone.
     fn driver_registered(&self) -> bool {
-        let holds = |v: &Value| listed(v, DRIVERS).any(|dir| holds_driver(Path::new(dir)));
-        self.vrpaths().iter().any(holds)
+        let files = match self.native() {
+            true => Vec::from_iter(read_json(&self.paths_file())),
+            false => self.vrpaths(),
+        };
+        let loads = |dir: &Path| {
+            let real = std::fs::canonicalize(dir).unwrap_or_default();
+            !dir.starts_with(&self.usr) && !real.starts_with(&self.usr) && holds_driver(dir)
+        };
+        let mut drivers = files.iter().flat_map(|v| listed(v, DRIVERS));
+        drivers.any(|dir| loads(Path::new(dir)))
     }
 
     fn copy(&self) -> PathBuf {
@@ -212,7 +229,8 @@ impl Real {
         let mut paths = match std::fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str(&text).with_context(|| format!("parse {}", at()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let (steam, steamvr) = self.native().context("no steam folder with steamvr")?;
+                let native = self.native_steam();
+                let (steam, steamvr) = native.context("no steam folder with steamvr")?;
                 serde_json::json!({
                     "config": [steam.join("config")],
                     "external_drivers": [],
@@ -293,6 +311,13 @@ fn listed<'a>(vrpaths: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
         .filter_map(|v| v.as_str())
 }
 
+/// Whether `dir` is in the Flatpak's or the Snap's Steam.
+fn boxed(dir: &Path) -> bool {
+    let real = std::fs::canonicalize(dir).unwrap_or_default();
+    let real = real.to_string_lossy();
+    real.contains("/com.valvesoftware.Steam/") || real.contains("/snap/steam/")
+}
+
 /// Whether `dir` holds a SteamVR install's server.
 fn holds_steamvr(dir: &Path) -> bool {
     dir.join("bin/linux64/vrserver").is_file()
@@ -335,10 +360,7 @@ impl Steamvr for Real {
         if self.driver_registered() {
             return Ok(false);
         }
-        let paths = read_json(&self.paths_file()).unwrap_or_default();
-        let native = listed(&paths, "runtime").any(|dir| holds_steamvr(Path::new(dir)));
-        let package = self.package_files();
-        let Some(package) = package.filter(|_| native || self.native().is_some()) else {
+        let Some(package) = self.package_files().filter(|_| self.native()) else {
             return Err(VrRefusal::DriverNotRegistered);
         };
         let copy = self.copy();
@@ -484,6 +506,7 @@ mod tests {
             home: home.to_owned(),
             config: home.join(".config"),
             package: None,
+            usr: home.join("usr"),
         }
     }
 
@@ -654,6 +677,10 @@ mod tests {
                 Some(share) => {
                     std::fs::create_dir_all(&share).unwrap();
                     std::fs::rename(&steam, share.join("Steam")).unwrap();
+                    // A native paths file may name that SteamVR.
+                    let runtime = share.join("Steam/steamapps/common/SteamVR");
+                    let text = serde_json::json!({ "runtime": [runtime] });
+                    paths(&host, text.to_string().as_bytes());
                 }
             }
             assert_eq!(host.installed(), share.is_some(), "{share:?}");
@@ -745,6 +772,34 @@ mod tests {
         assert_eq!(host.register_driver(), Ok(false));
         host.renew_driver();
         assert_eq!(listing(home.path()), before);
+    }
+
+    /// A driver below `/usr`, through a link to it or behind a link in it, as `/usr/local` is on
+    /// Fedora Atomic, and one that only the Flatpak's paths file lists: a native SteamVR loads
+    /// none of them, so the ask adds the copy. The entries of others stay.
+    #[test]
+    fn a_driver_steamvr_cant_load_does_not_count() {
+        let (home, host) = with_steamvr();
+        let package = host.usr.join("lib/punktfunk/steamvr");
+        driver_in(&package, DRIVER_NAME);
+        let link = home.path().join("link");
+        std::os::unix::fs::symlink(&package, &link).unwrap();
+        let theirs = home.path().join("theirs");
+        driver_in(&theirs, DRIVER_NAME);
+        let local = host.usr.join("local");
+        std::os::unix::fs::symlink(&theirs, &local).unwrap();
+        let flatpak = home.path().join(FLATPAK_HOME).join(".config/openvr");
+        std::fs::create_dir_all(&flatpak).unwrap();
+        let text = serde_json::json!({ "external_drivers": [theirs] }).to_string();
+        std::fs::write(flatpak.join("openvrpaths.vrpath"), text).unwrap();
+
+        let text = serde_json::json!({ "external_drivers": [package, link, local] });
+        paths(&host, text.to_string().as_bytes());
+        assert_eq!(host.register_driver(), Ok(true));
+        let copy = host.copy();
+        let want = [&package, &link, &local, &copy].map(|dir| dir.to_str().unwrap());
+        assert_eq!(drivers(&host), want);
+        assert_eq!(host.register_driver(), Ok(false));
     }
 
     #[test]
