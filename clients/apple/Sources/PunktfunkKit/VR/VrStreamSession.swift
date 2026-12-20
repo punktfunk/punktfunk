@@ -86,9 +86,10 @@ private let sessionLog = ClientLog(category: "vr")
 ///
 /// `onRefresh` runs on the presenter's real-time thread: it stores the pose under a lock held for
 /// a few stores and signals the pose queue, which sends it, so no send ever waits on that thread.
-/// The pose queue sends a complete state at every refresh, with a head pose or not, and the
-/// controllers alone the moment a button or a touch changes. A queue of its own waits for what
-/// the controllers shall play and passes it on.
+/// The pose queue sends a complete state at every refresh, with a head pose or not, and another
+/// one the moment a controller reports: the last refresh's head and moment, with both hands as
+/// they are now. What comes while a send is under way leaves in one send after it. A queue of its
+/// own waits for what the controllers shall play and passes it on.
 public final class VrStreamSession: @unchecked Sendable {
     /// Opens a connection at `width` × `height` and `refreshHz` that asks for `headset`. Called
     /// off the main thread for the first connect and for each redial.
@@ -136,10 +137,11 @@ public final class VrStreamSession: @unchecked Sendable {
         var stats = VrStreamStats()
         var presenter: VrPresenting?
         var link: VrStreamLink?
-        /// The newest refresh until sent: the head's pose, if it has one, and the moment it is for.
-        var refresh: (pose: Psvr2Pose?, ns: Int64)?
-        /// A button or a touch changed since the last send.
-        var pressed = false
+        /// The newest refresh: the head's pose, if it has one, and the moment it is for; on the
+        /// host's clock too, once a state on this link has carried it.
+        var refresh: (pose: Psvr2Pose?, ns: Int64, hostNs: Int64?)?
+        /// What came since the last send.
+        var refreshed = false, reported = false
         var generations = VrGenerationLog()
         /// The live link's clock offset, read when it lands and again before each send.
         var offsetNs: Int64 = 0
@@ -252,7 +254,7 @@ public final class VrStreamSession: @unchecked Sendable {
                     if let pose { lastGeneration = pose.trackingGeneration }
                     shared.withLockUnchecked { s in
                         if changed, let pose { s.generations.note(pose.trackingGeneration, at: ns) }
-                        s.refresh = (pose, ns)
+                        (s.refresh, s.refreshed) = ((pose, ns, nil), true)
                     }
                     signal.add(data: 1)
                 },
@@ -313,13 +315,14 @@ public final class VrStreamSession: @unchecked Sendable {
         shared.withLockUnchecked { s in
             s.link = link
             s.offsetNs = offset
+            s.refresh?.hostNs = nil // by the last link's clock offset
             (s.stats.eyeWidth, s.stats.eyeHeight) = eye
             s.stats.codec = codec
         }
         // Only now, so a connect the host turns away takes no controller from another app.
         let shared = shared, signal = poseSignal
-        controllers?.open(onPress: {
-            shared.withLockUnchecked { $0.pressed = true }
+        controllers?.open(onReport: {
+            shared.withLockUnchecked { $0.reported = true }
             signal.add(data: 1)
         })
         passOutputs(of: link)
@@ -378,25 +381,34 @@ public final class VrStreamSession: @unchecked Sendable {
         }
     }
 
-    /// The pose queue: sends everything once for each refresh, and the controllers alone for a
-    /// press that came since the last one. The clock offset is read here, live, and kept for the
-    /// frames: the send waits on the connection anyway.
+    /// The pose queue: sends everything once for each refresh, and once for the reports that came
+    /// since the last send. Such a state repeats the refresh's head. Once the refresh's moment has
+    /// passed it holds the controllers alone: a hand's pose can't be for a moment before its
+    /// report. The clock offset is read here, live, and kept for the frames: the send waits on the
+    /// connection anyway. The refresh's first state sets its moment on the host's clock for all of
+    /// them, because each conversion reads two clocks and comes out some microseconds apart.
     private func sendState() {
-        typealias Refresh = (pose: Psvr2Pose?, ns: Int64)
-        guard let (link, refresh) = shared.withLockUnchecked({ s -> (VrStreamLink, Refresh?)? in
-            defer { (s.refresh, s.pressed) = (nil, false) }
-            guard !s.ended, let link = s.link, s.refresh != nil || s.pressed else { return nil }
-            return (link, s.refresh)
+        typealias Refresh = (pose: Psvr2Pose?, ns: Int64, hostNs: Int64?)
+        let now = Int64(Psvr2Device.now())
+        guard let (link, refresh, fresh) = shared.withLockUnchecked({ s -> (VrStreamLink, Refresh?, Bool)? in
+            let (fresh, due) = (s.refreshed, s.refreshed || s.reported)
+            (s.refreshed, s.reported) = (false, false)
+            guard !s.ended, let link = s.link, due else { return nil }
+            return (link, s.refresh.flatMap { fresh || $0.ns > now ? $0 : nil }, fresh)
         }) else { return }
         let offset = link.clockOffsetNs
-        shared.withLockUnchecked { s in if s.link === link { s.offsetNs = offset } }
-        let ns = refresh?.ns ?? Int64(Psvr2Device.now())
-        let hostNs = VrClock.hostNs(uptimeNs: ns, offsetNs: offset)
+        let ns = refresh?.ns ?? now
+        let hostNs = refresh?.hostNs ?? VrClock.hostNs(uptimeNs: ns, offsetNs: offset)
+        shared.withLockUnchecked { s in
+            guard s.link === link else { return }
+            s.offsetNs = offset
+            if s.refresh?.ns == ns { s.refresh?.hostNs = hostNs }
+        }
         var state = refresh.map {
             Self.state($0.pose, hostNs: hostNs, photonLatencyUs: photonLatencyUs, ipdMM: headset.ipdMM).c
         } ?? .empty
         controllers?.add(to: &state, at: ns, toHostNs: hostNs &- ns)
-        if link.send(state), refresh?.pose != nil {
+        if link.send(state), fresh, refresh?.pose != nil {
             shared.withLockUnchecked { $0.stats.posesSent += 1 }
         }
     }

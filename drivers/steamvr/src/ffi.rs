@@ -380,6 +380,7 @@ mod tests {
     use crate::controller::tests::both;
     use crate::controller::{Hands, SERIALS};
     use crate::driver::prop;
+    use crate::present::Times;
     use std::collections::BTreeMap;
     use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -523,11 +524,12 @@ mod tests {
         // SAFETY: the provider's first virtual function is `Init`, which takes the context.
         assert_eq!(unsafe { (**provider)(provider.cast(), context) }, 0);
 
+        let waits = Times::default();
         let follow = |now_ns: u64| {
             let mut s = both(now_ns);
             (s.left.charge, s.right.charge) = (80, 55);
             s.right.power = pf_vr_proto::pose::power::CHARGING;
-            HANDS.follow(Some(s), Some((1, 1)), true, now_ns);
+            HANDS.follow(Some(s), Some((1, 1)), true, now_ns, &waits);
             seen().offers.len()
         };
         let second = 1_000_000_000;
@@ -536,6 +538,7 @@ mod tests {
         seen().refuses = false;
         assert_eq!(follow(60 * second), 4);
         assert_eq!(follow(120 * second), 4, "added");
+        assert_eq!(waits.take().len(), 2, "each hand's one update");
 
         let seen = seen();
         for (hand, (model, render_model, role, level, charging)) in [

@@ -13,9 +13,9 @@
 //! SteamVR wants the raw pose its render model and its tip are measured from ([`raw_of`]).
 
 use crate::ffi::PfPose;
-pub use pf_vr_proto::pose::stale;
 #[cfg(test)]
 pub use pf_vr_proto::pose::STALE_NS;
+pub use pf_vr_proto::pose::{newer, stale};
 use pf_vr_proto::pose::{present, tracking, BodyPose, PoseSample};
 
 /// The furthest ahead a pose may claim to be: the host's own bound on a client's prediction.

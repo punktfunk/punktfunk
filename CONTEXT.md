@@ -163,9 +163,10 @@ describe it to SteamVR: each eye's projection and offset, the panel's refresh ra
 over SDR white, and whether it tracks gaze.
 
 **VR state**: the datagram from client to host with the newest of everything the client tracks:
-head, hands, gaze and controllers. A **complete** one leaves every refresh, and what it lacks is
-gone. One with only the controllers leaves the moment a button or touch changes. The host keeps
-the newest of each part.
+head, hands, gaze and controllers. A **complete** one leaves at every refresh, and what it lacks
+is gone. Each controller report sends it again, until the moment of that refresh's poses. A report
+after that moment, or before the first refresh, sends the controllers alone. The host keeps the
+newest of each part.
 
 **Edge**: one press or one release of a button. VR state carries each button's count of them, so
 a tap that fell between two datagrams still shows.
