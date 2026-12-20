@@ -626,11 +626,12 @@ fn board_sides(rig: &Rig) {
     });
     // The side nobody is on: no controller and not the keyboard, so its console says so.
     rig.scene("pn-sides-nobody", || {
-        let (mut s, _c, _l) = rig.shell(vec![Screen::Home(HomeScreen::new())]);
+        let (mut s, _c, library) = rig.shell(vec![Screen::Home(HomeScreen::new())]);
         let (mut sides, ids) = split(1, &[2]);
         sides.gone(2);
         s.set_sides(&sides, ids[1], |_| None);
         rig.shot("pn-sides-nobody", &mut s, &[], 60);
+        has_titles(&library);
     });
     rig.scene("pn-sides-three", || {
         let mut b = rig.board(&pads, |s, _| {
@@ -1184,8 +1185,9 @@ fn host_cards(rig: &Rig) {
         (s, library)
     };
     rig.scene("pn-host-joins", || {
-        let (mut s, _library) = joined();
+        let (mut s, library) = joined();
         rig.shot("pn-host-joins", &mut s, &[], 60);
+        has_titles(&library);
     });
     rig.scene("pn-host-joins-focused", || {
         let (mut s, library) = joined();
@@ -1207,7 +1209,19 @@ fn host_cards(rig: &Rig) {
         answered(&mut s, &library);
         rig.settle(&mut s, &mut surface, &[]);
         rig.d.save(&mut surface, "pn-host-joins-focused");
+        has_titles(&library);
     });
+}
+
+/// Fails the scene unless its console holds the library's titles: a Hosts tab behind a side
+/// with none shows a spinner under its cards.
+fn has_titles(library: &crate::library::LibraryShared) {
+    let (phase, games) = library.shelf_for_test();
+    let ready = matches!(phase, crate::library::LibraryPhase::Ready);
+    assert!(
+        ready && !games.is_empty(),
+        "the console has its library's titles"
+    );
 }
 
 /// "Who plays": a profile in use by another side, marked.
