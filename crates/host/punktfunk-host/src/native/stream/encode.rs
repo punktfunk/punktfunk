@@ -213,11 +213,13 @@ impl super::state::Pipelining {
 ///
 /// The single point where the encoder's answer to an RFI is visible, so the per-minute link
 /// line is counted here: a clean anchor P, or the start of a wave (`recovery_point` without
-/// `recovery_close`). The host's own periodic boundary marking is not a wave start.
+/// `recovery_close`). The host's own periodic boundary marking is not a wave start. A wave's
+/// close, or a keyframe in its place, ends `wave_open`.
 #[allow(clippy::too_many_arguments)]
 fn au_flags(
     caps: &crate::encode::EncoderCaps,
     ir_wave_pos: &mut u32,
+    wave_open: &mut bool,
     keyframe: bool,
     recovery_point: bool,
     recovery_close: bool,
@@ -227,6 +229,7 @@ fn au_flags(
     link: &crate::link_health::LinkCounters,
 ) -> u32 {
     link.note_recovery_au(recovery_anchor, acked, recovery_point && !recovery_close);
+    *wave_open = !keyframe && !recovery_close && (*wave_open || recovery_point);
     let mut flags = if keyframe {
         (FLAG_PIC | FLAG_SOF) as u32
     } else {
@@ -730,6 +733,7 @@ impl StreamState {
                 flags = au_flags(
                     &caps,
                     &mut self.ir_wave_pos,
+                    &mut self.wave_open,
                     c.keyframe,
                     c.recovery_point,
                     c.recovery_close,
@@ -813,6 +817,7 @@ impl StreamState {
         let flags = au_flags(
             &caps,
             &mut self.ir_wave_pos,
+            &mut self.wave_open,
             au.keyframe,
             au.recovery_point,
             au.recovery_close,
@@ -1229,15 +1234,16 @@ impl StreamState {
     /// Wait for the next tick ([`crate::send_pacing::wait_tick_or_au`]) on this session's
     /// measured source cadence. An access unit the encoder finishes first goes to the send
     /// thread at once, under this tick's stamps and with no submit, and a pointer move goes to
-    /// the client; either way the wait goes on. While the encoder owes an AU that will ring,
-    /// the keep-alive repeat holds off. `Break` = the send thread is gone.
+    /// the client; either way the wait goes on. A VR session's new frame waits for nothing, and
+    /// its repeats are held ([`Self::holds_repeat`]). `Break` = the send thread is gone.
     pub(super) fn sleep_to_next(
         &mut self,
         t_cap: std::time::Instant,
         repeat: bool,
     ) -> Result<Flow> {
         use crate::send_pacing::Waited;
-        let owed = self.au_owed();
+        self.pace.ungated = self.vr.is_some();
+        let hold = self.holds_repeat();
         let mut waited = crate::send_pacing::wait_tick_or_au(
             &mut *self.live.capturer,
             &mut *self.live.enc,
@@ -1247,7 +1253,7 @@ impl StreamState {
             (!repeat).then_some(t_cap),
             self.live.geometry.interval(),
             self.src_period_ns,
-            owed,
+            hold,
         );
         loop {
             let gate = match waited {
@@ -1266,21 +1272,31 @@ impl StreamState {
                     gate
                 }
             };
-            let owed = self.au_owed();
+            let hold = self.holds_repeat();
             waited = gate.resume(
                 &mut *self.live.capturer,
                 &mut self.pace,
                 &mut self.next,
-                owed,
+                hold,
             );
         }
         Ok(Flow::Next)
     }
 
-    /// The encoder holds an access unit and rings the loop when it is done
-    /// ([`crate::send_pacing::wait_tick_or_au`]'s `owed`).
-    fn au_owed(&self) -> bool {
-        self.au_rings && !self.clock.inflight.is_empty()
+    /// Whether a repeat holds off ([`crate::send_pacing::wait_tick_or_au`]'s `hold`): while the
+    /// encoder holds an access unit and rings the loop when it is done, and in a VR session.
+    /// Its client turns the last picture to the newest head by itself, so a repeat of a late
+    /// frame shows nothing new, and that frame waits behind it or is replaced.
+    ///
+    /// A VR session's repeat keeps the flat stream's pace while something waits on the next
+    /// submit: a recovery wave's next stripe, a keyframe the cooldown held back, a frame a full
+    /// encoder skipped, or an access unit of an encoder that does not ring.
+    fn holds_repeat(&self) -> bool {
+        if !self.clock.inflight.is_empty() {
+            return self.au_rings;
+        }
+        self.vr.is_some()
+            && !(self.wave_open || self.owed_idr || self.kf_gate.owes() || self.frame_unsent)
     }
 
     /// After the loop: poll what the encoder still owes into the send thread.
@@ -2204,6 +2220,77 @@ mod tests {
         assert!(!mark_recovery_boundary(&mut pos, false, period));
         assert!(!mark_recovery_boundary(&mut pos, false, period));
         assert!(mark_recovery_boundary(&mut pos, false, period));
+    }
+
+    /// A recovery wave is open from its start to its close, or to a keyframe in its place. A
+    /// wave queued behind one that closes unmarked keeps it open.
+    #[test]
+    fn a_wave_is_open_from_its_start_to_its_close() {
+        let caps = crate::encode::EncoderCaps::default();
+        let (mut pos, mut open) = (0, false);
+        let mut au = |keyframe, point, close| {
+            super::au_flags(
+                &caps,
+                &mut pos,
+                &mut open,
+                keyframe,
+                point,
+                close,
+                false,
+                false,
+                false,
+                &Default::default(),
+            );
+            open
+        };
+        assert!(!au(false, false, false), "no wave");
+        assert!(au(false, true, false), "its start");
+        assert!(au(false, false, false), "inside it");
+        assert!(au(false, true, false), "the one behind it starts");
+        assert!(!au(false, true, true), "its close");
+        assert!(au(false, true, false));
+        assert!(!au(true, false, false), "a keyframe");
+        assert!(!au(false, false, false));
+    }
+
+    /// A VR session holds its repeats, and takes the flat stream's pace while something waits
+    /// on the next submit. A flat stream holds one only behind an access unit that will ring.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_vr_session_repeats_early_only_for_what_waits_on_a_submit() {
+        let dir = tempfile::tempdir().expect("a runtime dir");
+        let mut f = super::super::swap::tests::fake();
+        f.st.clock.inflight.clear();
+        assert!(!f.st.holds_repeat(), "a flat stream");
+        f.st.vr = Some(super::super::vr::vr_session(dir.path()));
+        assert!(f.st.holds_repeat(), "a late frame");
+        f.st.wave_open = true;
+        assert!(!f.st.holds_repeat(), "a recovery wave's next stripe");
+        f.st.wave_open = false;
+        f.st.owed_idr = true;
+        assert!(!f.st.holds_repeat(), "the host's own keyframe");
+        f.st.owed_idr = false;
+        f.st.frame_unsent = true;
+        assert!(!f.st.holds_repeat(), "a frame a full encoder skipped");
+        f.st.frame_unsent = false;
+        f.st.clock.inflight.push_back((1, 1));
+        assert!(
+            !f.st.holds_repeat(),
+            "an access unit of an encoder that rings nothing"
+        );
+        f.st.au_rings = true;
+        assert!(f.st.holds_repeat(), "one that rings");
+        f.st.clock.inflight.clear();
+        let (now, cooldown) = (std::time::Instant::now(), std::time::Duration::from_secs(2));
+        let ask = super::super::recovery::Ask {
+            after_idr: true,
+            ..Default::default()
+        };
+        f.st.kf_gate.decide(now, cooldown, Some(now), None, ask);
+        assert!(
+            !f.st.holds_repeat(),
+            "a client's keyframe the cooldown held back"
+        );
     }
 }
 
