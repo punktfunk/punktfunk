@@ -3565,6 +3565,32 @@ mod tests {
         println!("metrics {:?}", r.metrics);
     }
 
+    /// 30 Hz, an encoder that needs 18 ms of its 33 ms interval, and frames around three
+    /// quarters of the allowance: the client asks before sixteen full frames have judged
+    /// the last climb. Those asks are held, and the session still ends where a host that
+    /// judges nothing leaves it.
+    #[test]
+    fn an_ask_ahead_of_full_frames_costs_no_rate() {
+        let host = HostCfg {
+            fps: 30,
+            encode_us: 18_000,
+            encode_jitter_us: 200,
+            size_ns_per_mbps: 0,
+            content: vec![ContentPhase {
+                fill_pct: 74,
+                size_jitter_pct: 2,
+                ..ContentPhase::default()
+            }],
+            ..knee_175()
+        };
+        let sc = with_ramp(encode_bound("encode_30hz", 0x7A_9600, host, 0));
+        let r = run(&sc);
+        let old = run(&legacy(sc, "encode_30hz"));
+        let (end, without) = (r.encode.rate_at(119_000), old.encode.rate_at(119_000));
+        assert!(r.encode.held > 0, "no ask was held");
+        assert!(end >= without, "{end}, and {without} without");
+    }
+
     /// `cargo test … headroom_readout -- --ignored --nocapture`: every row the headroom
     /// moves against a host without it, both rows, and each encode row's tally.
     #[test]

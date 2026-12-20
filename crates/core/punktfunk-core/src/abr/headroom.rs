@@ -118,7 +118,8 @@ fn steeper(a: (u32, u32), b: Option<(u32, u32)>) -> (u32, u32) {
 /// Why a climb is held: the ack reason the host sends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
-    /// Full frames at the live rate leave no room: an encoder limit.
+    /// Full frames at the live rate leave no room, or too few of them have come since the
+    /// rate moved to say: an encoder limit.
     Tight,
     /// Nothing says a higher rate fits, and nothing says the rate is what is short: the
     /// stream has not used the rate it has, or the GPU is busy at any rate.
@@ -347,7 +348,14 @@ impl EncodeHeadroom {
         // its interval is never held.
         let warming = self.first && now.duration_since(self.opened) < WARMUP;
         let pass = live == 0 || !self.judged || warming || !self.non_key;
-        let hold = |out: &mut Outcome| (out.limit_kbps, out.zone) = (live, Zone::NoEvidence);
+        // A hold on a stream that filled a frame within `FRESH` is a limit: full frames
+        // judge the rate within a window, and a client asks again after one. A stream that
+        // filled none has not used its rate: unproven.
+        let fresh = self.full_at.is_some_and(|t| now.duration_since(t) <= FRESH);
+        let hold = |out: &mut Outcome| {
+            out.held = if fresh { Held::Tight } else { Held::Unproven };
+            (out.limit_kbps, out.zone) = (live, Zone::NoEvidence);
+        };
         let since = self.over_since.take();
         let Some((a50, a90)) = self.all.pair() else {
             if !(pass || self.roomy) {
@@ -379,7 +387,6 @@ impl EncodeHeadroom {
         let over_line = top.max(idle_line);
         let line = top.min(floor50 + self.interval_us / 2 - m).max(idle_line);
         (out.floor_us, out.idle_us, out.line_us) = (Some(floor50), self.idle, line);
-        let fresh = self.full_at.is_some_and(|t| now.duration_since(t) <= FRESH);
         let full = self
             .full
             .pair()
@@ -683,7 +690,10 @@ mod tests {
         b.rate(243_000, false);
         let out = b.run(100, 10);
         assert_eq!((out.limit_kbps, out.held), (243_000, Held::Unproven));
-        assert!(b.run(32, 90).limit_kbps > 243_000, "full frames judge it");
+        // Fifteen full frames, one short of evidence: a limit, and a client asks again.
+        let out = b.run(EVIDENCE as u32 - 1, 90);
+        assert_eq!((out.limit_kbps, out.held), (243_000, Held::Tight));
+        assert!(b.run(17, 90).limit_kbps > 243_000, "full frames judge it");
         // Another encoder in another mode: the first ask stays spent.
         b.h.reopen(Duration::from_micros(8_333), true, b.now);
         assert_eq!(b.h.tick(b.now).limit_kbps, 243_000);
