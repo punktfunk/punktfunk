@@ -53,6 +53,10 @@ RUN pacman -Syu --noconfirm --needed \
 COPY bun.env install-bun.sh /tmp/
 RUN sh /tmp/install-bun.sh && rm /tmp/bun.env /tmp/install-bun.sh
 
+# zig + cargo-zigbuild link the SteamVR driver (scripts/ci/build-steamvr-driver.sh); pins: ci/zig.env.
+COPY zig.env install-zig.sh /tmp/
+RUN sh /tmp/install-zig.sh && rm /tmp/zig.env /tmp/install-zig.sh
+
 # Shared compile cache: jobs set RUSTC_WRAPPER=sccache (backend = RustFS S3 on the LAN,
 # see .gitea/workflows — the env lives there so dev use of this image stays uncached).
 # Checked by SHA-256, like the bun pin: sccache is RUSTC_WRAPPER, so it sits in front of every
