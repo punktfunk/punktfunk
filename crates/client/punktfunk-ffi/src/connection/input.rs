@@ -167,6 +167,27 @@ pub unsafe extern "C" fn punktfunk_connection_send_hid_report(
     })
 }
 
+/// Keep the player's input off the host while `masked`, for a cover that hides the stream:
+/// keyboard, pointer, touch, pen and controllers, whoever sends it. VR poses still go out.
+/// Controllers stay connected and at rest, and releases go out. Set it before the player can
+/// press: a control held as the mask goes on stays held until its next event. Nothing held back
+/// is kept: a stick still held when the mask lifts is at rest until its next value is sent.
+/// Latest wins; a new connection starts unmasked.
+///
+/// # Safety
+/// `c` is a valid connection handle. Callable from any thread.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_set_input_masked(
+    c: *mut PunktfunkConnection,
+    masked: bool,
+) -> PunktfunkStatus {
+    with_conn!(c => {
+        c.inner.set_input_masked(masked);
+        PunktfunkStatus::Ok
+    })
+}
+
 /// Gate what of a Steam Controller 2's raw reports on `pad` reaches the host: an OR of
 /// `PUNKTFUNK_SC2_GATE_*`. Call when the client's overlay takes or returns the pad and when its
 /// system-button policy changes. Latest wins; unknown bits are ignored; `pad` masks to 16.

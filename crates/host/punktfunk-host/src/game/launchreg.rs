@@ -110,6 +110,8 @@ struct Record {
     /// How [`detached`] names this launch once no session holds it. Set by
     /// [`Claim::describe`]; the game id stands in until then.
     about: Option<(crate::gamelease::GameRef, crate::events::Plane)>,
+    /// A session of this launch has seen its game up ([`up`]).
+    up: bool,
     /// The emulator bindings this launch's prepare wrote ([`Claim::bind`]).
     bindings: Option<u64>,
     /// The compositor the session spawned for this launch ([`Claim::nested_in`]). The game
@@ -132,6 +134,7 @@ impl Record {
             ending: false,
             workspace: None,
             about: None,
+            up: false,
             bindings: None,
             compositor: None,
         }
@@ -314,6 +317,21 @@ pub fn ending(procs: &LiveProcs) {
     }
 }
 
+/// A session sees this launch's game up. It holds for the launch: a later session can end
+/// before it has looked.
+pub fn up(procs: &LiveProcs) {
+    let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = recs.iter_mut().find(|r| Arc::ptr_eq(&r.procs, procs)) {
+        r.up = true;
+    }
+}
+
+/// Whether a session of this launch has seen its game [`up`].
+pub fn was_up(procs: &LiveProcs) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    recs.iter().any(|r| r.up && Arc::ptr_eq(&r.procs, procs))
+}
+
 /// The launch died on the spot ([`crate::gamelease`]): un-launch the record so
 /// the next claim starts the title instead of adopting a corpse. Not a removal
 /// — an open [`Claim`] still has to find the record its [`Drop`] decrements.
@@ -353,6 +371,8 @@ pub struct Detached {
     pub fingerprint: String,
     pub game: crate::gamelease::GameRef,
     pub plane: crate::events::Plane,
+    /// No session saw the game up. Nothing has watched it since the last one ended.
+    pub starting: bool,
     /// The record's slot, for [`ended`] once the game is gone.
     pub procs: LiveProcs,
     /// The emulator bindings this launch's prepare wrote, the only ones its end reverts.
@@ -391,6 +411,7 @@ fn detached_view(rec: &Record) -> Detached {
         fingerprint: rec.key.fingerprint.clone(),
         game,
         plane,
+        starting: !rec.up,
         procs: rec.procs.clone(),
         bindings: rec.bindings,
     }
@@ -488,6 +509,7 @@ pub fn claim(
         rec.procs = Arc::new(Mutex::new(Vec::new()));
         rec.launched = false;
         rec.ending = false;
+        rec.up = false;
         // New launch, new placement, bindings and compositor: the old ones are the dead copy's.
         rec.workspace = None;
         rec.bindings = None;
@@ -703,6 +725,7 @@ mod tests {
             ending: false,
             workspace: None,
             about: None,
+            up: false,
             bindings: None,
             compositor: None,
         }

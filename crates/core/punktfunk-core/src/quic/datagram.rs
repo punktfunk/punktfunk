@@ -400,6 +400,24 @@ impl RichInput {
         }
     }
 
+    /// What the host gets of this while the client masks its input
+    /// (`NativeClient::set_input_masked`): the finger lifted, and a raw report as it is, because
+    /// its pad's filter has put it at rest.
+    pub fn masked(mut self) -> Option<RichInput> {
+        match &mut self {
+            RichInput::Touchpad { active, .. } => *active = false,
+            RichInput::TouchpadEx {
+                touch,
+                click,
+                pressure,
+                ..
+            } => (*touch, *click, *pressure) = (false, false, 0),
+            RichInput::Motion { .. } => return None,
+            RichInput::HidReport { .. } => {}
+        }
+        Some(self)
+    }
+
     /// Re-address to the host's OS slot — the inverse of [`HidOutput::with_pad`].
     /// A client numbers its first pad 0 and `pf_inject::pad_pool` hands out slots in
     /// claim order, so the two spaces differ whenever a session's pads arrive out of
@@ -1020,6 +1038,29 @@ pub fn decode_pad_audio_datagram(buf: &[u8]) -> Option<PadAudioFrame> {
 #[cfg(test)]
 mod tests {
     use crate::quic::*;
+
+    /// A click let go under the mask while the finger still rests has to reach the host.
+    #[test]
+    fn a_masked_touchpad_lifts_its_finger_and_its_click() {
+        let pad = |touch: bool, click: bool, pressure: u16| RichInput::TouchpadEx {
+            pad: 1,
+            surface: 2,
+            finger: 0,
+            touch,
+            click,
+            x: 5,
+            y: -5,
+            pressure,
+        };
+        assert_eq!(pad(true, false, 900).masked(), Some(pad(false, false, 0)));
+        assert_eq!(pad(true, true, 900).masked(), Some(pad(false, false, 0)));
+        let turn = RichInput::Motion {
+            pad: 1,
+            gyro: [900; 3],
+            accel: [0; 3],
+        };
+        assert_eq!(turn.masked(), None);
+    }
 
     #[test]
     fn hdr_meta_datagram_roundtrip_and_truncation() {

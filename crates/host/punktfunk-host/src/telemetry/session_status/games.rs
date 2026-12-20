@@ -20,7 +20,8 @@ pub struct GameSnapshot {
     /// `launching` / `running` / `window` / `exited` / `untracked`, `grace` on
     /// the reconnect window, or `detached`: still running, no session holds it.
     pub state: &'static str,
-    /// `running`, and `window` will follow once the game's window is up.
+    /// `running`, and `window` will follow once the game's window is up. On a `grace` or
+    /// `detached` row: the game was still starting when its session ended.
     pub awaiting_window: bool,
     /// Seconds left before the game is ended. Set only on a `grace` row.
     pub grace_remaining_s: Option<u64>,
@@ -118,7 +119,7 @@ pub fn games() -> Vec<GameSnapshot> {
                 store: g.game.store.clone(),
                 plane: g.plane,
                 state: "grace",
-                awaiting_window: false,
+                awaiting_window: g.still_starting(),
                 grace_remaining_s: Some(remaining),
                 launched_by: g.fingerprint.clone(),
                 outcome: None,
@@ -135,7 +136,7 @@ pub fn games() -> Vec<GameSnapshot> {
                 store: d.game.store.clone(),
                 plane: d.plane,
                 state: "detached",
-                awaiting_window: false,
+                awaiting_window: d.starting,
                 grace_remaining_s: None,
                 launched_by: Some(d.fingerprint),
                 outcome: None,
