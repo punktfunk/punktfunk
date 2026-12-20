@@ -198,7 +198,7 @@ def read_rpm(text, variables):
 def read_nix(text, variables):
     """[(binary, caps)] for each `security.wrappers.<name> = { capabilities = "…"; }`."""
     out = []
-    for m in re.finditer(r"security\.wrappers\.([\w-]+)\s*=\s*\{(.*?)\n\s*\};",
+    for m in re.finditer(r"security\.wrappers\.([\w-]+)\s*=\s*(?:mkIf\s+\S+\s+)?\{(.*?)\n\s*\};",
                          strip_comments(text), re.S):
         caps = re.search(r'capabilities\s*=\s*"([^"]*)"', m.group(2))
         out.append((m.group(1), caps_norm(caps.group(1) if caps else "")))
@@ -206,9 +206,9 @@ def read_nix(text, variables):
 
 
 def read_seal(text, variables):
-    """The sysext builders grant the worker through `pf_seal_caps`, which reads the gate."""
+    """The sysext builders grant both binaries through `pf_seal_caps`, which reads the gate."""
     if re.search(r"^\s*pf_seal_caps\s", strip_comments(text), re.M):
-        return [(WORKER, variables["WANT_WORKER_CAPS"])]
+        return [(WORKER, variables["WANT_WORKER_CAPS"]), (GAMESCOPE, variables["WANT_GAMESCOPE_CAPS"])]
     return []
 
 
@@ -258,18 +258,20 @@ def compare(matrix, channel, grants, covers=None):
     return errors
 
 
-# The gate's constants: the host and worker rows the matrix must hold.
-GATE_CONST = re.compile(r"^(HOST_REL|WORKER_REL|WANT_WORKER_CAPS)='([^']*)'", re.M)
+# The gate's constants: the rows the matrix must hold.
+GATE_CONST = re.compile(r"^(HOST_REL|(?:WORKER|GAMESCOPE)_REL|WANT_(?:WORKER|GAMESCOPE)_CAPS)='([^']*)'",
+                        re.M)
 
 
 def gate_errors(matrix, const):
     errors = []
-    for key, binary in (("HOST_REL", HOST), ("WORKER_REL", WORKER)):
+    for key, binary in (("HOST_REL", HOST), ("WORKER_REL", WORKER), ("GAMESCOPE_REL", GAMESCOPE)):
         if os.path.basename(const.get(key, "")) != binary:
             errors.append(f"{GATE} {key} is {const.get(key)!r}, not .../{binary}")
-    want = caps_norm(const.get("WANT_WORKER_CAPS", ""))
-    if want != matrix[WORKER][0]:
-        errors.append(f"{GATE} WANT_WORKER_CAPS is {want}; {MATRIX} says {matrix[WORKER][0]}")
+    for key, binary in (("WANT_WORKER_CAPS", WORKER), ("WANT_GAMESCOPE_CAPS", GAMESCOPE)):
+        want = caps_norm(const.get(key, ""))
+        if want != matrix[binary][0]:
+            errors.append(f"{GATE} {key} is {want}; {MATRIX} says {matrix[binary][0]}")
     if matrix[HOST][0] != "-":
         errors.append(f"{MATRIX} gives {HOST} {matrix[HOST][0]}; {GATE} fails any host capability")
     return errors
@@ -618,7 +620,7 @@ def tree_ascii_errors():
 def tree_errors():
     matrix = read_matrix(read(MATRIX))
     const = dict(GATE_CONST.findall(read(GATE)))
-    variables = {"WANT_WORKER_CAPS": caps_norm(const.get("WANT_WORKER_CAPS", ""))}
+    variables = {k: caps_norm(const.get(k, "")) for k in ("WANT_WORKER_CAPS", "WANT_GAMESCOPE_CAPS")}
     errors = [(GATE, e) for e in gate_errors(matrix, const)]
     channels = {c for _, chans in matrix.values() if chans for c in chans}
     errors += [(MATRIX, f"channel {c} is not one of {sorted(CHANNELS)}")
@@ -706,9 +708,11 @@ sudo setcap cap_sys_nice=ep ${WORKER}
       };
 """
     expect("nix", read_nix(nix, {}), [(WORKER, ep)])
-    expect("seal", read_seal("# pf_seal_caps x\npf_seal_caps \"$STAGE\" why\n", {"WANT_WORKER_CAPS": ep}),
-           [(WORKER, ep)])
-    expect("seal absent", read_seal("# pf_seal_caps x\n", {"WANT_WORKER_CAPS": ep}), [])
+    expect("nix under mkIf", read_nix(nix.replace("worker = {", "worker = mkIf cfg.x {"), {}), [(WORKER, ep)])
+    want = {"WANT_WORKER_CAPS": ep, "WANT_GAMESCOPE_CAPS": eip}
+    expect("seal", read_seal("# pf_seal_caps x\npf_seal_caps \"$STAGE\" why\n", want),
+           [(WORKER, ep), (GAMESCOPE, eip)])
+    expect("seal absent", read_seal("# pf_seal_caps x\n", want), [])
 
     matrix = read_matrix(f"{HOST} -\n{WORKER} {ep}\n{GAMESCOPE} {eip} arch\n")
     ok = [(WORKER, ep)]
@@ -724,11 +728,13 @@ sudo setcap cap_sys_nice=ep ${WORKER}
     expect("worker twice, two ways", len(compare(matrix, "deb", ok + [(WORKER, eip)])), 1)
 
     const = {"HOST_REL": "usr/bin/punktfunk-host", "WORKER_REL": "usr/bin/punktfunk-encode-worker",
-             "WANT_WORKER_CAPS": ep}
+             "WANT_WORKER_CAPS": ep, "GAMESCOPE_REL": "usr/bin/punktfunk-gamescope",
+             "WANT_GAMESCOPE_CAPS": eip}
     expect("gate agrees", gate_errors(matrix, const), [])
     expect("gate caps drift", len(gate_errors(matrix, {**const, "WANT_WORKER_CAPS": eip})), 1)
+    expect("gate gamescope drift", len(gate_errors(matrix, {**const, "WANT_GAMESCOPE_CAPS": ep})), 1)
     expect("gate path drift", len(gate_errors(matrix, {**const, "HOST_REL": "usr/bin/x"})), 1)
-    expect("matrix host capped", len(gate_errors(read_matrix(f"{HOST} {ep}\n{WORKER} {ep}\n"), const)), 1)
+    expect("matrix host capped", len(gate_errors(read_matrix(f"{HOST} {ep}\n{WORKER} {ep}\n{GAMESCOPE} {eip}\n"), const)), 1)
     expect("gate reader", GATE_CONST.findall("HOST_REL='usr/bin/punktfunk-host'\nWANT_WORKER_CAPS='x'\n"),
            [("HOST_REL", "usr/bin/punktfunk-host"), ("WANT_WORKER_CAPS", "x")])
 

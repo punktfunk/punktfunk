@@ -304,6 +304,17 @@ let
         && lib.elem "punktfunk-games" seats.users.users.alice.extraGroups;
     }
     {
+      name = "gamescope has a wrapper for the host's users, and only with gamescopeHdr";
+      ok =
+        let
+          w = pinnedSame.security.wrappers.punktfunk-gamescope;
+        in
+        w.capabilities == "cap_sys_nice=eip"
+        && w.permissions == "u+rx,g+rx"
+        && w.group == "punktfunk"
+        && !(desktop.security.wrappers ? punktfunk-gamescope);
+    }
+    {
       # A seat on a person's own account joins no group of ours; its unit carries the wrapper's.
       name = "every seat's unit carries the encode-worker wrapper's group";
       ok = hasSys seats "punktfunk-seat@.service" "SupplementaryGroups=punktfunk-games";

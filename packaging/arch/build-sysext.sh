@@ -18,7 +18,7 @@
 # the host then stays SDR on that backend, by design.
 #
 # Capabilities in the image: NEVER on usr/bin/punktfunk-host, `cap_sys_nice=ep` on
-# usr/bin/punktfunk-encode-worker (best-effort), and none on punktfunk-gamescope.
+# usr/bin/punktfunk-encode-worker and `cap_sys_nice=eip` on punktfunk-gamescope (best-effort).
 #
 # ⚠ mksquashfs records security.capability, so a capability on the staging tree reaches the
 # image. The host is left uncapped on purpose. A capability on the HOST binary makes it
@@ -26,13 +26,10 @@
 # .desktop, and cannot read it for a capability-carrying process) and kills every Desktop-mode
 # session.
 #
-# ⚠ Nothing else grants the worker its capability: pacman scriptlets never run for a sysext, so
-# the `setcap` in punktfunk-host.install cannot reach this image. The encode worker is
-# therefore capped on the staging tree below — this is the only place a sysext can acquire it — and
-# both halves of the matrix are asserted before mksquashfs by packaging/linux/sysext-lib.sh, which
-# the Bazzite image shares. `punktfunk-gamescope` is a compositor, not a KWin client,
-# so it is unaffected by the host rule and simply runs without a capability here, pacing slightly
-# worse.
+# ⚠ Nothing else grants either one: pacman scriptlets never run for a sysext, so the `setcap` in
+# the two .install files cannot reach this image. Both are capped on the staging tree below, by
+# packaging/linux/sysext-lib.sh, which the Bazzite image shares. `punktfunk-gamescope` is a
+# compositor, not a KWin client, so the host rule does not apply to it.
 set -euo pipefail
 . "$(cd "$(dirname "$0")" && pwd)/../linux/sysext-lib.sh"
 
@@ -92,9 +89,9 @@ ARCHITECTURE=x86-64
 EXTENSION_RELOAD_MANAGER=1
 EOF
 
-# CAP_SYS_NICE on the encode worker, never the host, then both halves of the matrix (see the
-# header). Needs CAP_SETFCAP, i.e. root or fakeroot; a plain-user build ships the worker uncapped,
-# which is a pacing loss and nothing more.
+# CAP_SYS_NICE on the encode worker and gamescope, never the host, then both halves of the matrix
+# (see the header). Needs CAP_SETFCAP, i.e. root or fakeroot; a plain-user build ships both
+# uncapped, which is a pacing loss and nothing more.
 pf_seal_caps "$STAGE" "A pacman payload carries no capabilities, so something else granted it."
 
 OUT="$IMAGE.raw"

@@ -3,9 +3,10 @@
 # check and the boot-time sysctl and start units, run on the staging tree before mksquashfs. The
 # matrix itself is scripts/ci/assert-cap-matrix.sh, the same code CI runs on the finished image.
 #
-# Why the worker is capped here: a sysext's /usr is a read-only squashfs, no package scriptlet
-# ever runs for it, and neither a pacman payload nor `rpm2cpio | cpio` carries a capability. So
-# a setcap on the staging tree is the only way the image gets one, and mksquashfs records it.
+# Why the worker and gamescope are capped here: a sysext's /usr is a read-only squashfs, no
+# package scriptlet ever runs for it, and neither a pacman payload nor `rpm2cpio | cpio` carries a
+# capability. So a setcap on the staging tree is the only way the image gets one, and mksquashfs
+# records it.
 # The host must never carry one: KWin cannot identify a capability-carrying client, and every
 # Desktop-mode session on the merged image dies (packaging/arch/punktfunk-host.install).
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/ci/assert-cap-matrix.sh"
@@ -16,9 +17,9 @@ pf_caps_of() {
 }
 
 # pf_seal_caps <stage> <why>: refuse a worker capability that arrived from elsewhere (<why> says
-# why nothing upstream should grant one), grant the worker cap_sys_nice=ep, then assert the
-# matrix. The grant needs CAP_SETFCAP, so an uncapped worker only warns: it still encodes, at
-# default GPU priority. An image with neither binary (a client image) passes untouched.
+# why nothing upstream should grant one), grant the worker and gamescope theirs, then assert the
+# matrix. The grant needs CAP_SETFCAP, so a missing one only warns: both still run, at default GPU
+# priority. An image with neither host nor worker (a client image) passes untouched.
 pf_seal_caps() {
   local stage="$1" why="$2" present=0 arrived
   [ -f "$stage/$WORKER_REL" ] && present=1
@@ -40,6 +41,10 @@ pf_seal_caps() {
     else
       echo "WARNING: couldn't setcap CAP_SYS_NICE on $WORKER_REL (needs root or CAP_SETFCAP)" >&2
     fi
+  fi
+  if [ -f "$stage/$GAMESCOPE_REL" ]; then
+    setcap "$WANT_GAMESCOPE_CAPS" "$stage/$GAMESCOPE_REL" 2>/dev/null ||
+      echo "WARNING: couldn't setcap CAP_SYS_NICE on $GAMESCOPE_REL (needs root or CAP_SETFCAP)" >&2
   fi
   command -v getcap >/dev/null 2>&1 || return 0
   assert_matrix "staged image" "$(pf_caps_of "$stage/$HOST_REL")" \

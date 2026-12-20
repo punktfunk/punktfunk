@@ -3,6 +3,7 @@
 #
 #   usr/bin/punktfunk-host           MUST carry no capability, ever.   -> hard fail
 #   usr/bin/punktfunk-encode-worker  MUST carry exactly cap_sys_nice=ep -> hard fail
+#   usr/bin/punktfunk-gamescope      a sysext image: exactly cap_sys_nice=eip -> hard fail
 #
 # WHY THIS EXISTS. KWin identifies a Wayland client by resolving its /proc/<pid>/exe and matching
 # it against an installed .desktop's Exec=, and the kernel refuses that readlink to any reader
@@ -35,6 +36,8 @@ set -euo pipefail
 HOST_REL='usr/bin/punktfunk-host'
 WORKER_REL='usr/bin/punktfunk-encode-worker'
 WANT_WORKER_CAPS='cap_sys_nice=ep'
+GAMESCOPE_REL='usr/bin/punktfunk-gamescope'
+WANT_GAMESCOPE_CAPS='cap_sys_nice=eip'
 
 RC=0
 err() { printf '::error::%s\n' "$*" >&2; }
@@ -245,7 +248,7 @@ squashfs_reader_is_honest() {
 
 check_sysext_raw() {
   local raw="$1" label; label="$(basename "$raw")"
-  local tmp list host_caps worker_caps worker_present=0
+  local tmp list host_caps worker_caps gamescope_caps worker_present=0 rc=0
   for t in unsquashfs mksquashfs getcap setcap; do
     command -v "$t" >/dev/null 2>&1 || { err "$label: missing $t — cannot read the image's capabilities"; return 1; }
   done
@@ -264,12 +267,21 @@ check_sysext_raw() {
     *) if [ "$worker_present" = 0 ]; then note "--  $label: no host and no worker inside, skipping"; return 0; fi ;;
   esac
   tmp="$(mktemp -d)"
-  unsquashfs -no-progress -xattrs -d "$tmp/x" "$raw" "$HOST_REL" "$WORKER_REL" >/dev/null 2>&1 || true
+  unsquashfs -no-progress -xattrs -d "$tmp/x" "$raw" "$HOST_REL" "$WORKER_REL" "$GAMESCOPE_REL" \
+    >/dev/null 2>&1 || true
   host_caps=""; worker_caps=""
   [ -f "$tmp/x/$HOST_REL" ]   && host_caps="$(getcap "$tmp/x/$HOST_REL" 2>/dev/null | sed 's/^[^ ]* //')"
   [ -f "$tmp/x/$WORKER_REL" ] && worker_caps="$(getcap "$tmp/x/$WORKER_REL" 2>/dev/null | sed 's/^[^ ]* //')"
+  if [ -f "$tmp/x/$GAMESCOPE_REL" ]; then
+    gamescope_caps="$(caps_norm "$(getcap "$tmp/x/$GAMESCOPE_REL" 2>/dev/null | sed 's/^[^ ]* //')")"
+    if [ "$gamescope_caps" != "$WANT_GAMESCOPE_CAPS" ]; then
+      err "$label: $GAMESCOPE_REL carries '${gamescope_caps:-<none>}', expected '$WANT_GAMESCOPE_CAPS'."
+      rc=1
+    fi
+  fi
   rm -rf "$tmp"
-  assert_matrix "$label" "$(caps_norm "$host_caps")" "$(caps_norm "$worker_caps")" "$worker_present"
+  assert_matrix "$label" "$(caps_norm "$host_caps")" "$(caps_norm "$worker_caps")" "$worker_present" || rc=1
+  return "$rc"
 }
 
 # --- self-test ---------------------------------------------------------------------------------
