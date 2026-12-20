@@ -590,17 +590,32 @@ fn a_pool_replaced_before_the_driver_connects_keeps_its_format() {
     assert_eq!(raw.pool_record().fourcc, XB30);
 }
 
+/// A driver that lists no XB30 keeps the XB24 pool it has, and its frames keep arriving.
 #[test]
-fn a_pool_that_cannot_be_lent_fails_its_replacement() {
+fn a_pool_that_cannot_be_lent_leaves_the_last_one() {
     let path = sock_path();
     let server = VrServer::bind(&path).unwrap();
     let mut cap = server.open(spec(2)).unwrap();
     let mut raw = Raw::welcomed_with(&path, &[FormatModifier::new(XB24, 0)]);
-    raw.session();
+    let g = raw.session();
     let err = cap.control().replace_pool(XB30).unwrap_err().to_string();
     assert!(err.contains("lend a vr pool"), "{err}");
+    assert!(cap.colour().hdr_meta.is_none(), "the pool is still 8-bit");
+    raw.ready(g, 0, 1, msg::range::SDR);
+    let frame = cap.next_frame(within(5000)).unwrap();
+    assert_eq!(frame.format, PixelFormat::Rgbx);
+    assert_eq!(cap.control().frame(frame.pts_ns).unwrap().generation, g);
+}
+
+#[test]
+fn a_first_pool_that_cannot_be_lent_ends_the_session() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut cap = server.open(spec(2)).unwrap();
+    let _raw = Raw::welcomed_with(&path, &[FormatModifier::new(XB30, 0)]);
+    let err = cap.next_frame(within(5000)).err().unwrap().to_string();
+    assert!(err.contains("lend a vr pool"), "{err}");
     assert!(!cap.is_alive());
-    assert!(cap.try_latest().is_err());
 }
 
 /// The server's drop joins the thread that runs handshakes, so a connection mid-handshake is

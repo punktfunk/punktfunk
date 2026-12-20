@@ -57,7 +57,8 @@ impl VrControl {
     }
 
     /// Lend the driver a new pool in `fourcc`, a new generation: what an 8-bit to 10-bit switch
-    /// needs. Readies for the old pool are dropped from now on.
+    /// needs. Readies for the old pool are dropped from now on. On an error the old pool stays and
+    /// keeps delivering.
     pub fn replace_pool(&self, fourcc: u32) -> Result<()> {
         if fourcc != pf_vr_proto::XB24 && fourcc != pf_vr_proto::XB30 {
             bail!("vr pool fourcc {fourcc:#010x} is neither XB24 nor XB30");

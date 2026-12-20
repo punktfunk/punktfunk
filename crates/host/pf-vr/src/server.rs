@@ -659,13 +659,13 @@ fn start(st: &mut State) {
 
 /// Lend the session's driver a new pool in `fourcc`; it replaces the last. Before the session
 /// starts on a driver this records the fourcc its first pool takes. A pool that can't be
-/// allocated ends the session. A GBM allocation runs under the session lock, which stalls
-/// `try_latest` for as long as it takes.
+/// allocated leaves the last one lent; a first pool that can't be ends the session. A GBM
+/// allocation runs under the session lock, which stalls `try_latest` for as long as it takes.
 pub(crate) fn lend(st: &mut State, fourcc: u32) -> Result<()> {
     let Some(s) = st.session.as_mut() else {
         return Ok(());
     };
-    s.fourcc = fourcc;
+    let before = std::mem::replace(&mut s.fourcc, fourcc);
     let Some(driver) = st.driver.as_ref() else {
         return Ok(());
     };
@@ -707,9 +707,12 @@ pub(crate) fn lend(st: &mut State, fourcc: u32) -> Result<()> {
         }
         Err(e) => {
             let e = e.context("lend a vr pool");
-            tracing::warn!(error = %format!("{e:#}"), "vr pool not lent");
-            s.ended = Some(format!("{e:#}"));
-            s.pool = None;
+            if s.pool.is_some() {
+                s.fourcc = before;
+            } else {
+                tracing::warn!(error = %format!("{e:#}"), "vr pool not lent");
+                s.ended = Some(format!("{e:#}"));
+            }
             Err(e)
         }
     }
