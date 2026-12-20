@@ -35,7 +35,7 @@ final class SenseHidBus: SenseBus {
     }
 
     private func add(_ matched: IOHIDDevice) {
-        guard watch != nil, let id = HidDevice.registryID(matched), devices[id] == nil,
+        guard let id = HidDevice.registryID(matched), devices[id] == nil,
               let product = IOHIDDeviceGetProperty(matched, kIOHIDProductIDKey as CFString) as? Int,
               let hand = Self.hands[product],
               // GameController publishes devices of its own that mirror a controller's.

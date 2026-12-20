@@ -7,9 +7,11 @@ import Foundation
 import IOKit
 import IOKit.hid
 
-/// Names each HID device that matches, those already connected first, and each one that leaves.
-/// It opens nothing. Both callbacks run on `queue` and get the IOKit manager's own device object,
-/// which serves to read properties and to make a `HidDevice`.
+/// Names each HID device that matches and each one that leaves. It opens nothing. The devices
+/// already connected are named before `init` returns, on the thread that calls it, and the others
+/// on `queue`: make the watch on `queue` to get every call there. Both callbacks get the IOKit
+/// manager's own device object, which serves to read properties and to make a `HidDevice`.
+/// A watch dropped without `cancel` traps in IOKit.
 final class HidWatch {
     private let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
     private let found: (IOHIDDevice) -> Void
@@ -47,6 +49,7 @@ final class HidWatch {
 }
 
 /// One HID device. A refused `open` may be followed by another, and nothing follows `close`.
+/// A started device dropped without `close` hands its next report to a freed object.
 final class HidDevice {
     /// Made from the matched device's service, so it is this object's alone. The manager activates
     /// its own one, and registering a report callback on an active device traps.
