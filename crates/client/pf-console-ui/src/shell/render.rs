@@ -368,17 +368,9 @@ impl Shell {
             .is_some_and(crate::screens::players::battery_low);
         // Where the tabs end unscrolled, with their air and the gap after them: a chip
         // reaching past it gives way, step by step ([`chip_steps`]), until it fits or is least.
-        // Only the tab row takes the chip's room: beside a title the title gives way instead.
-        let n = self.stack.len();
-        let strip = n == 1
-            || matches!(self.motion, Motion::Tab { .. }) && motion_p.is_some()
-            || matches!(&self.motion, Motion::Nav { kind: NavKind::Push, leaving: None, .. }
-                if motion_p.is_some() && n == 2);
+        // This is the tab row's chip: beside a title the title gives way instead.
         let (edge, gap) = (self.ui.edge(k), space::CONTROL_GAP * k);
-        let tabs_end = match strip {
-            true => edge + tabs_run(fonts, TAB_PAD * k, TAB_GAP * k, k) + gap,
-            false => 0.0,
-        };
+        let tabs_end = edge + tabs_run(fonts, TAB_PAD * k, TAB_GAP * k, k) + gap;
         let tags = player_tags(&self.pads);
         let own: Vec<u8> = (self.pads.iter())
             .filter(|p| this.is_some() && p.side == this)
@@ -404,13 +396,12 @@ impl Shell {
                 None => bare / ((air - 2.0 * TAB_PAD) * k),
             }
         };
-        if strip && share(widths.get(at).copied()) < least && share(None) >= least {
+        if share(widths.get(at).copied()) < least && share(None) >= least {
             at = widths.len();
         }
-        let mut chip_w = widths.get(at).copied();
+        let chip_w = widths.get(at).copied();
         let chip_left = chip_w.map(|cw| w - edge - cw);
         let tab_air = share(chip_w).clamp(least, 1.0);
-        let title_max_w = title_room(w, edge, k, chip_w);
         let games_ok = self.games_host().is_some();
         let (tab, strip_focus) = (self.tab, self.strip_focus);
         // A takeover or the map owns the buttons while up: the screen's legend would name
@@ -436,7 +427,7 @@ impl Shell {
             h,
             content,
             k,
-            title_max_w,
+            strip_chip: at,
             chip_left,
             tab_air,
             dt,
@@ -458,13 +449,6 @@ impl Shell {
             root_targets: None,
             chip_widths: widths.clone(),
         };
-        // A title takes two lines at most: before a third, the chip gives way as for the tabs.
-        if let (false, Some(top)) = (strip, self.stack.last()) {
-            (at, env.title_max_w) = env.settled_title(top);
-            chip_w = widths.get(at).copied();
-        }
-        let chip = steps.into_iter().nth(at);
-        let chip_left = chip_w.map(|cw| w - edge - cw);
         // A bar whose hints wrap rises over its band: the content ends above its top row.
         if let Some(top) = self.stack.last() {
             let band = if self.stack.len() == 1 {
@@ -567,14 +551,32 @@ impl Shell {
         }
         self.root_targets = env.root_targets;
 
+        // Each layer's chip fades with it: a push or pop crossfades two shapes and never
+        // swaps one when it ends. Layers that pick the same shape draw it once, whole.
+        let mut chips: Vec<(usize, f64)> = Vec::new();
+        for c in &chrome {
+            match chips.iter_mut().find(|(at, _)| *at == c.chip) {
+                Some((_, alpha)) => *alpha += c.alpha,
+                None => chips.push((c.chip, c.alpha)),
+            }
+        }
         self.chip_rect = None;
-        if let (Some(chip), Some(bw), Some(bx)) = (chip, chip_w, chip_left) {
+        let mut most = 0.0;
+        for (at, alpha) in chips {
+            let (Some(chip), Some(&bw)) = (steps.get(at), widths.get(at)) else {
+                continue;
+            };
             let bh = Size::Chip.h() * k;
             // Centred on the tabs' line.
             let top = (STRIP_TOP + STRIP_H / 2.0) * k - bh / 2.0;
-            let rect = Rect::from_xywh(bx as f32, top as f32, bw as f32, bh as f32);
-            chip.paint(canvas, &self.ui, fonts, rect, k);
-            self.chip_rect = Some(rect);
+            let rect = Rect::from_xywh((w - edge - bw) as f32, top as f32, bw as f32, bh as f32);
+            if open_at(canvas, alpha.min(1.0)) {
+                chip.paint(canvas, &self.ui, fonts, rect, k);
+                canvas.restore();
+            }
+            if alpha >= most {
+                (most, self.chip_rect) = (alpha, Some(rect));
+            }
         }
 
         if self.nobody_here() {
@@ -833,6 +835,9 @@ struct Chrome {
     /// screen's own chrome to draw over them, recorded while the layer painted.
     pinned: (f32, f32),
     pinned_pic: Option<Picture>,
+    /// The chip step this screen settles beside, and its title's room, px.
+    chip: usize,
+    room: f64,
 }
 
 /// The scale a console draws at in a part `h` px high of a window `window_h` px high, before
@@ -945,8 +950,9 @@ struct LayerEnv<'a> {
     h: f64,
     content: Rect,
     k: f64,
-    title_max_w: f64,
-    /// The controller chip's left edge, px, when it shows: the tabs scroll short of it.
+    /// The chip step beside the tab row; past the last step, none.
+    strip_chip: usize,
+    /// The tab row's chip's left edge, px, when it shows: the tabs scroll short of it.
     chip_left: Option<f64>,
     /// The share of its air the root tabs' row keeps, its tabs' and the gap to the chip
     /// alike: 1, or less where the row is short of room.
@@ -1078,10 +1084,10 @@ impl LayerEnv<'_> {
         let canvas = self.canvas;
         // Under a title the content starts past the title's last line and a control gap, laid
         // as the title settles: a push that shows the tabs' chip does not move it at its end.
-        let mut content = self.content;
+        let (mut content, mut chip, mut room) = (self.content, self.strip_chip, 0.0);
         if band == Band::Title {
             let (title, tagged, line) = self.title_of(screen);
-            let room = self.settled_title(screen).1;
+            (chip, room) = self.settled_title(screen);
             let (ui, k) = (self.ui, self.k);
             let shape = title_shape(ui, self.fonts, &title, tagged, line, room, k);
             let clear = shape.foot + space::CONTROL_GAP * k;
@@ -1186,6 +1192,8 @@ impl LayerEnv<'_> {
             hints,
             pinned,
             pinned_pic,
+            chip,
+            room,
         }
     }
 
@@ -1256,16 +1264,7 @@ impl LayerEnv<'_> {
             };
             if open_at(canvas, c.alpha) {
                 let (ui, fonts, line) = (self.ui, self.fonts, c.line.as_deref());
-                screen_title(
-                    canvas,
-                    ui,
-                    fonts,
-                    title,
-                    c.tag,
-                    line,
-                    self.title_max_w,
-                    self.k,
-                );
+                screen_title(canvas, ui, fonts, title, c.tag, line, c.room, self.k);
                 canvas.restore();
             }
         }
@@ -1533,6 +1532,8 @@ mod tray_tests {
             hints: Vec::new(),
             pinned: (0.0, bottom),
             pinned_pic: None,
+            chip: 0,
+            room: 0.0,
         };
         let at = |p: f64| tray_reach(&[chrome(1.0 - p, 80.0), chrome(p, 0.0)]).1;
         assert_eq!(at(0.0), 80.0);

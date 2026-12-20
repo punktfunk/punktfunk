@@ -720,3 +720,49 @@ fn the_tab_row_starts_on_the_margin_beside_any_chip() {
         }
     }
 }
+
+/// A push draws the incoming title and the chip beside it in their settled shape from its
+/// first frame: into the pairing screen at 475x800 dp, the title's words and the chip's name
+/// stand in the same place on every frame of the push and on the first settled frame.
+#[test]
+fn a_push_keeps_the_title_and_the_chip_in_shape() {
+    let vp = Viewport {
+        scale: Some(1.125),
+        ..Viewport::plain(534, 900)
+    };
+    let (mut s, _console, _library) =
+        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
+    named_frames(&mut s, &vp, &[], 30);
+    let host = super::hosts()[2].clone();
+    let offer = crate::screens::pair::Offer::Any;
+    let pair = crate::screens::pair::PairScreen::new(&host, "deck", offer);
+    s.push_screen(Screen::Pair(pair));
+    let title = s.stack.last().unwrap().view().title();
+    let x = s.ui.edge(1.125) as f32;
+    let mut shapes = Vec::new();
+    loop {
+        let moving = !matches!(s.motion, crate::shell::Motion::None);
+        let runs = named_frames(&mut s, &vp, &[], 0);
+        let at = |r: &Run| [r.x0, r.y0, r.x1, r.y1].map(|v| v.round() as i32);
+        let title_at = (runs.iter())
+            .filter(|r| title.contains(r.text.trim()) && (r.x0 - x).abs() < 2.0)
+            .map(at)
+            .collect::<Vec<_>>();
+        let chip_at = (runs.iter())
+            .filter(|r| r.text.contains("Xbox"))
+            .map(at)
+            .collect::<Vec<_>>();
+        shapes.push((title_at, chip_at));
+        if !moving {
+            break;
+        }
+    }
+    assert!(shapes.len() > 2, "the push draws: {shapes:?}");
+    assert!(
+        shapes
+            .iter()
+            .all(|s| *s == shapes[shapes.len() - 1] && s.1.len() == 1),
+        "the title's and the chip's name's boxes over the push: {shapes:?}"
+    );
+}
