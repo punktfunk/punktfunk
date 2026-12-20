@@ -11,8 +11,9 @@ pub(super) use crate::abr::budget::{
     SHARD_WIRE_OVERHEAD,
 };
 use crate::abr::governor::ShareWindow;
+use crate::abr::headroom::{EncodeHeadroom, Held};
 use crate::quic::AckReason;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// `config.rs` `MIN_RECOVERY_SHARDS`, and the `max_data_per_block` the host
 /// negotiates (`native/handshake.rs`). 4 096 means an ordinary frame is one
@@ -209,6 +210,15 @@ pub(super) struct HostCfg {
     /// The session streams under the `Smooth` delivery profile: a 16 KiB
     /// allowance, the rest spread at the pace rate.
     pub smooth_delivery: bool,
+    /// The host runs [`crate::abr::headroom`], as a host of today does: climbs go as far
+    /// as full frames leave room in the frame interval, and it steps the rate down itself.
+    /// `false` = a host that predates it.
+    pub headroom: bool,
+    /// An encoder whose time follows each frame's own size: past `size_knee_kbps`, the
+    /// frame's bytes as a rate, every further Mbit/s costs `size_ns_per_mbps`. A light
+    /// frame costs nothing extra at any rate.
+    pub size_knee_kbps: u32,
+    pub size_ns_per_mbps: u32,
 }
 
 impl Default for HostCfg {
@@ -239,6 +249,9 @@ impl Default for HostCfg {
             acks: true,
             pinned: false,
             smooth_delivery: false,
+            headroom: true,
+            size_knee_kbps: u32::MAX,
+            size_ns_per_mbps: 0,
         }
     }
 }
@@ -330,11 +343,51 @@ pub(super) struct Host {
     offered_kbps: u32,
     delivered_kbps: Option<u32>,
     streaming: bool,
+    headroom: Option<EncodeHeadroom>,
+    /// The session's start, for the headroom's clock.
+    base: Instant,
+    /// The most a climb is granted, and whether for want of full frames.
+    limit: (u32, bool),
+    /// A rate the host stepped to itself, owed to the client as an unsolicited ack.
+    stepped: Option<u32>,
+    pub(super) encode: EncodeTally,
+}
+
+/// What the encoder did over a run: frames, those that took longer than the frame
+/// interval (keyframes aside) and when the last one did, the asks the headroom answered
+/// with less, the rates the host stepped to itself, and every rate the encoder ran.
+#[derive(Clone, Debug, Default)]
+pub(super) struct EncodeTally {
+    pub frames: u32,
+    pub late: u32,
+    pub last_late_ms: u64,
+    pub held: u32,
+    pub steps: Vec<(u64, u32)>,
+    pub rates: Vec<(u64, u32)>,
+}
+
+impl EncodeTally {
+    /// The rate the encoder ran at `t_ms`.
+    pub fn rate_at(&self, t_ms: u64) -> u32 {
+        let before = self.rates.iter().take_while(|r| r.0 <= t_ms);
+        before.last().map_or(0, |r| r.1)
+    }
 }
 
 impl Host {
     pub(super) fn new(cfg: HostCfg, start_kbps: u32, seed: u64, joined: Instant) -> Self {
+        let interval = Duration::from_micros(1_000_000 / u64::from(cfg.fps.max(1)));
+        // The encoder opens when bring-up ends.
+        let opened = joined + Duration::from_millis(cfg.bringup_ms);
+        let headroom = cfg
+            .headroom
+            .then(|| EncodeHeadroom::new(interval, !cfg.pinned, opened));
         Host {
+            headroom,
+            base: joined,
+            limit: (u32::MAX, false),
+            stepped: None,
+            encode: EncodeTally::default(),
             cfg,
             rng: Rng::new(seed),
             budget_kbps: start_kbps,
@@ -395,12 +448,23 @@ impl Host {
             ));
             return;
         }
+        // The headroom answers before the share and the ceiling, as `resolve` has it.
+        let (mut kbps, mut held) = (kbps, AckReason::Granted);
+        if self.headroom.is_some() && kbps > self.budget_kbps && kbps > self.limit.0 {
+            self.encode.held += 1;
+            kbps = self.limit.0.max(self.budget_kbps);
+            held = if self.limit.1 {
+                AckReason::Cadence
+            } else {
+                AckReason::EncoderLimit
+            };
+        }
         let ceiling = self.cfg.encoder_ceiling_kbps.unwrap_or(u32::MAX);
         let mut applied = kbps.min(ceiling);
         let mut why = if applied < kbps {
             AckReason::EncoderLimit
         } else {
-            AckReason::Granted
+            held
         };
         if self.share_kbps > 0 && applied > self.share_kbps {
             applied = self.share_kbps;
@@ -576,9 +640,50 @@ impl Host {
             Some((at, kbps, why)) if now_ms >= at => {
                 self.pending = None;
                 self.budget_kbps = kbps;
+                self.encode.rates.push((now_ms, kbps));
                 Some((kbps, why))
             }
             _ => None,
+        }
+    }
+
+    /// A rate the host stepped to itself since the last call: the client is told, as a
+    /// host tells it of any rate it did not ask for.
+    pub(super) fn take_step(&mut self) -> Option<u32> {
+        self.stepped.take()
+    }
+
+    /// One frame of `bytes` took `encode_us`: the headroom reads it, and its step moves the
+    /// encoder at once. `allowance` is what one frame may spend at the live rate.
+    fn judge_headroom(&mut self, now_ms: u64, f: (u64, u32, bool, bool), allowance: u64) {
+        let (bytes, encode_us, idr, repeat) = f;
+        let interval_us = 1_000_000 / self.cfg.fps.max(1);
+        self.encode.frames += 1;
+        if !idr && encode_us > interval_us {
+            self.encode.late += 1;
+            self.encode.last_late_ms = now_ms;
+        }
+        let Some(h) = self.headroom.as_mut() else {
+            return;
+        };
+        let at = self.base + Duration::from_millis(now_ms);
+        h.note_rate(self.budget_kbps, allowance as u32, false);
+        if !repeat {
+            h.note_au(bytes as u32, encode_us, idr, at);
+        }
+        let out = h.tick(at);
+        self.limit = (out.limit_kbps, out.held == Held::Unproven);
+        if let Some(to) = out.step_kbps {
+            let scaled = allowance * u64::from(to) / u64::from(self.budget_kbps.max(1));
+            h.note_rate(to, scaled as u32, true);
+            // An ask the host answered with the live rate applies nothing: its ack, still
+            // on the way, names the rate the encoder runs.
+            if let Some(held) = self.pending.as_mut().filter(|p| p.1 == self.budget_kbps) {
+                held.1 = to;
+            }
+            (self.budget_kbps, self.stepped, self.limit.0) = (to, Some(to), to);
+            self.encode.steps.push((now_ms, to));
+            self.encode.rates.push((now_ms, to));
         }
     }
 
@@ -680,6 +785,16 @@ impl Host {
             }
             b.max(1)
         };
+        // What this frame's own size costs the encoder: it finishes that much later, and
+        // the next frame waits for it.
+        let size_kbps = bytes * 8 * u64::from(self.cfg.fps.max(1)) / 1_000;
+        let over_mbps = size_kbps.saturating_sub(u64::from(self.cfg.size_knee_kbps)) / 1_000;
+        let size_us = (over_mbps * u64::from(self.cfg.size_ns_per_mbps) / 1_000) as u32;
+        let encode_us = encode_us + size_us;
+        if size_us > 0 {
+            self.next_frame_us += u64::from(encode_us).saturating_sub(period_us);
+        }
+        self.judge_headroom(now_ms, (bytes, encode_us, idr, phase.idle), frame_bytes);
         let shape = FrameShape::of(bytes, self.cfg.shard_payload, self.fec_percent);
         let wire_bytes =
             shape.shards() as u64 * (self.cfg.shard_payload as u64 + SHARD_WIRE_OVERHEAD);

@@ -43,6 +43,9 @@ fn with_ramp(mut sc: Scenario) -> Scenario {
 /// the first millisecond.
 fn legacy(mut sc: Scenario, name: &'static str) -> Scenario {
     sc.name = name;
+    for s in &mut sc.sessions {
+        s.host.headroom = false;
+    }
     sc
 }
 
@@ -354,6 +357,9 @@ pub(super) fn gpu_saturated() -> Scenario {
 /// standing the driver down.
 pub(super) fn encoder_weak() -> Scenario {
     let mut s = tv_session(40_000, None, full());
+    // A host that leaves the rate to the client: this row is the client's encode driver
+    // alone. The `encode_` rows are the host holding the rate itself.
+    s.host.headroom = false;
     s.client.probe_target_kbps = Some(WEBOS_PROBE_KBPS);
     s.host.encode_knee_kbps = 40_000;
     s.host.encode_us_per_mbps = 200;
@@ -371,6 +377,146 @@ pub(super) fn encoder_weak() -> Scenario {
         achievable_kbps: 168_000,
         blip_at_ms: None,
     }
+}
+
+/// Frames from half to a little over their allowance, four in five of it on average: a
+/// window the client reads as used, of which about half the frames are full.
+fn mixed() -> Vec<ContentPhase> {
+    vec![ContentPhase {
+        fill_pct: 80,
+        size_jitter_pct: 40,
+        ..ContentPhase::default()
+    }]
+}
+
+/// A measured encoder with a knee: 3440×1440 at 175 Hz, HEVC 10-bit 4:4:4. A frame
+/// takes 4.25–4.5 ms of the 5.71 ms interval up to 250 Mbit/s of frame size, then 2.6 µs
+/// for every Mbit/s past it.
+fn knee_175() -> HostCfg {
+    HostCfg {
+        fps: 175,
+        audio_kbps: 512,
+        encode_us: 4_250,
+        encode_jitter_us: 250,
+        size_knee_kbps: 250_000,
+        size_ns_per_mbps: 2_600,
+        content: mixed(),
+        ..HostCfg::default()
+    }
+}
+
+/// One Automatic session over 2.5 GbE whose host encoder is the limit, never the link.
+/// `achievable_kbps` is what that encoder holds inside its interval, or `0` for all the
+/// stream takes.
+fn encode_bound(name: &'static str, seed: u64, host: HostCfg, achievable_kbps: u32) -> Scenario {
+    let hz = host.fps;
+    let cap = stream_ceiling_kbps(3440, 1440, hz, Codec::H265, 10, crate::quic::CHROMA_IDC_444);
+    Scenario {
+        name,
+        seed,
+        duration_ms: 120_000,
+        link: LinkCfg {
+            capacity: vec![(0, 2_350_000)],
+            buffer_ms: 20,
+            base_delay_ms: 1,
+            ..LinkCfg::default()
+        },
+        sessions: vec![SessionCfg {
+            join_ms: 0,
+            leave_ms: u64::MAX,
+            host,
+            client: ClientCfg {
+                start_kbps: 20_000,
+                refresh_hz: hz,
+                stream_cap_kbps: cap,
+                audio_kbps: 512,
+                ..ClientCfg::default()
+            },
+        }],
+        achievable_kbps: if achievable_kbps == 0 {
+            cap
+        } else {
+            achievable_kbps
+        },
+        blip_at_ms: None,
+    }
+}
+
+/// The field encoder on content that uses its rate: the climb has to stop where full
+/// frames still fit the interval, with no frame late.
+pub(super) fn encode_knee_175() -> Scenario {
+    encode_bound("encode_knee_175", 0x7A_9000, knee_175(), 600_000)
+}
+
+/// A knee fifteen times as steep at 120 Hz: 6 ms of the 8.33 ms interval, then 40 µs for
+/// every Mbit/s of frame size past 60 Mbit/s. One climb of half again is past the interval.
+pub(super) fn encode_steep_knee() -> Scenario {
+    let host = HostCfg {
+        fps: 120,
+        encode_us: 6_000,
+        encode_jitter_us: 200,
+        size_knee_kbps: 60_000,
+        size_ns_per_mbps: 40_000,
+        ..knee_175()
+    };
+    encode_bound("encode_steep_knee", 0x7A_9100, host, 110_000)
+}
+
+/// The GPU gets busy 40 s in and every frame takes 1.6 ms longer, past the interval at
+/// any rate. The rate is not the lever: a step down buys nothing and goes back.
+pub(super) fn encode_gpu_load_flat() -> Scenario {
+    let host = HostCfg {
+        size_ns_per_mbps: 0,
+        loaded_encode_us: 5_850,
+        loaded_from_ms: 40_000,
+        ..knee_175()
+    };
+    encode_bound("encode_gpu_load_flat", 0x7A_9200, host, 0)
+}
+
+/// The GPU gets busy 40 s in and every frame takes 0.6 ms longer: the rate the encoder
+/// held is now past its interval, and a lower one is not. The step down stays.
+pub(super) fn encode_gpu_load_rate() -> Scenario {
+    let host = HostCfg {
+        loaded_encode_us: 4_850,
+        loaded_from_ms: 40_000,
+        ..knee_175()
+    };
+    encode_bound("encode_gpu_load_rate", 0x7A_9300, host, 600_000)
+}
+
+/// The field encoder on content that fills its frames one second in three. A climb
+/// granted on the light seconds would land past the interval in the heavy one.
+pub(super) fn encode_bursty() -> Scenario {
+    let mut host = knee_175();
+    host.content = (0..40u64)
+        .flat_map(|i| {
+            [
+                ContentPhase {
+                    until_ms: i * 3_000 + 2_000,
+                    fill_pct: 30,
+                    ..ContentPhase::default()
+                },
+                ContentPhase {
+                    until_ms: (i + 1) * 3_000,
+                    ..ContentPhase::default()
+                },
+            ]
+        })
+        .collect();
+    encode_bound("encode_bursty", 0x7A_9400, host, 600_000)
+}
+
+/// An encoder that needs 5.9 ms of a 5.71 ms interval with nothing to do, at any rate.
+/// No rate helps it, so none is taken away and a climb is not refused.
+pub(super) fn encode_slow_at_idle() -> Scenario {
+    let host = HostCfg {
+        encode_us: 5_900,
+        encode_jitter_us: 100,
+        size_ns_per_mbps: 0,
+        ..knee_175()
+    };
+    encode_bound("encode_slow_at_idle", 0x7A_9500, host, 0)
 }
 
 /// One 1080p30 Automatic session over Klos54's WireGuard path.
@@ -913,6 +1059,7 @@ pub(super) fn frame_driven_35fps() -> Scenario {
 /// A host that never flags idle repeats: every window is wall-clock.
 pub(super) fn old_host() -> Scenario {
     let mut s = tv_session(20_000, None, full());
+    s.host.headroom = false;
     s.host.marks_repeats = false;
     s.client.marks_repeats = false;
     s.host.content = vec![
@@ -1722,6 +1869,20 @@ pub(super) fn pyrowave_auto_2g5_wall() -> Scenario {
     )
 }
 
+/// 2.5 GbE between two Ethernet ports: the pin fits a tenth under the ramp's wall, so the
+/// wall licenses the whole pin.
+pub(super) fn pyrowave_auto_2g5_wired() -> Scenario {
+    let mut sc = pyrowave_auto(
+        "pyrowave_auto_2g5_wired",
+        0x7A_7C01,
+        60_000,
+        vec![(0, 2_500_000)],
+        PYROWAVE_PIN_KBPS,
+    );
+    sc.sessions[0].client.ports = Some((2_500, 10_000));
+    sc
+}
+
 /// The wall moves under the pin: 10 GbE, 1.5 Gbit/s from 60 s, 10 GbE again
 /// from 120 s. 2.5 GbE would carry the 4K165 pin and move nothing.
 pub(super) fn pyrowave_auto_wall_moves() -> Scenario {
@@ -2017,6 +2178,7 @@ pub(super) fn all() -> Vec<Scenario> {
     }
     table.push(pyrowave_auto_10g());
     table.push(pyrowave_auto_2g5_wall());
+    table.push(pyrowave_auto_2g5_wired());
     table.push(pyrowave_auto_wall_moves());
     table.push(pyrowave_auto_floor());
     table.push(with_ramp(starved_decoder()));
@@ -2031,6 +2193,16 @@ pub(super) fn all() -> Vec<Scenario> {
     table.push(with_ramp(decoder_noise()));
     table.push(decoder_warmup());
     table.push(with_ramp(encoder_stall_stamp()));
+    for sc in [
+        encode_knee_175(),
+        encode_steep_knee(),
+        encode_gpu_load_flat(),
+        encode_gpu_load_rate(),
+        encode_bursty(),
+        encode_slow_at_idle(),
+    ] {
+        table.push(with_ramp(sc));
+    }
     table
 }
 
@@ -2164,9 +2336,11 @@ mod tests {
     /// beside the picture, so no later window is ever discarded.
     /// Automatic PyroWave runs between its floor and the host's pin: a fat
     /// link opens at the pin, a 2.5 GbE wall opens at the ceiling the ramp
-    /// licensed and loses no frame, a wall that moves under the pin is cut to
-    /// and climbed back from, and a link under the floor holds the floor and
-    /// tells the player on the fourth judged window.
+    /// licensed and loses no frame, the same wall between two Ethernet ports
+    /// opens at the pin unless the pin sits within a tenth of it, a wall that
+    /// moves under the pin is cut to and climbed back from, and a link under
+    /// the floor holds the floor and tells the player on the fourth judged
+    /// window.
     #[test]
     fn automatic_pyrowave_adapts_between_its_floor_and_its_pin() {
         let floor = pyrowave_floor_kbps();
@@ -2196,6 +2370,24 @@ mod tests {
         assert!(
             r.windows[0].iter().all(|w| w.dropped == 0),
             "the wall's ceiling holds without a lost frame"
+        );
+
+        let r = run(&pyrowave_auto_2g5_wired());
+        assert!(bounded(&r) && quiet(&r));
+        assert!(
+            r.windows[0]
+                .iter()
+                .all(|w| w.rate_kbps == PYROWAVE_PIN_KBPS && w.dropped == 0),
+            "between Ethernet ports a wall the pin fits a tenth under licenses the pin"
+        );
+        let mut near = pyrowave_auto_2g5_wired();
+        near.link.capacity = vec![(0, PYROWAVE_PIN_KBPS / 100 * 110)];
+        let r = run(&near);
+        let (_, s) = r.ramps[0].done.expect("the ramp measured the link");
+        assert_eq!(
+            r.windows[0].last().expect("the session ran").rate_kbps,
+            wall_ceiling_kbps(s.proven_kbps),
+            "a wall within a tenth of the pin licenses 70 %, wired or not"
         );
 
         let r = run(&pyrowave_auto_wall_moves());
@@ -2592,12 +2784,127 @@ mod tests {
         );
     }
 
+    /// The lowest and the highest rate the encoder ran from `from_ms` on.
+    fn encode_band(r: &Run, from_ms: u64) -> (u32, u32) {
+        let at = r.encode.rate_at(from_ms);
+        let later = r.encode.rates.iter().filter(|r| r.0 > from_ms);
+        later.fold((at, at), |(lo, hi), r| (lo.min(r.1), hi.max(r.1)))
+    }
+
+    /// The field encoder on content that fills its rate, steadily or one second in three:
+    /// the climb passes the knee at 250 Mbit/s and stops under the frame interval. No
+    /// frame is late for it, the host steps nothing, and the rate stands from a minute in.
+    #[test]
+    fn a_tight_encoder_is_climbed_to_its_line_with_no_frame_late() {
+        for sc in [encode_knee_175(), encode_bursty()] {
+            let name = sc.name;
+            let r = run(&with_ramp(sc));
+            let e = &r.encode;
+            assert!(
+                e.late * 200 <= e.frames,
+                "{name}: {} of {} late",
+                e.late,
+                e.frames
+            );
+            assert!(e.steps.is_empty(), "{name}: stepped {:?}", e.steps);
+            let (lo, hi) = encode_band(&r, 60_000);
+            assert!(lo >= 250_000 && hi <= lo + lo / 4, "{name}: {lo}..{hi}");
+        }
+    }
+
+    /// A session that opens past a steep knee has no frame to show what the encoder costs
+    /// with nothing to do. It is stepped down to where full frames fit, within seconds,
+    /// and stays over the knee at 60 Mbit/s.
+    #[test]
+    fn a_session_opened_past_its_knee_is_stepped_to_where_frames_fit() {
+        let r = run(&with_ramp(encode_steep_knee()));
+        let e = &r.encode;
+        assert!(!e.steps.is_empty(), "nothing stepped");
+        assert!(e.late <= 10 * 120, "{} of {} late", e.late, e.frames);
+        let (lo, hi) = encode_band(&r, 30_000);
+        assert!(lo >= 60_000 && hi <= lo + lo / 4, "{lo}..{hi}");
+    }
+
+    /// A GPU that gets busy at any rate. The host tries a step down, finds it bought
+    /// nothing and puts the rate back, 30 s apart at the least. The session keeps the rate
+    /// it held, within the notch its client tries for itself.
+    #[test]
+    fn a_busy_gpu_costs_a_trial_step_and_no_rate() {
+        let r = run(&with_ramp(encode_gpu_load_flat()));
+        let e = &r.encode;
+        let before = e.rate_at(39_000);
+        assert!(!e.steps.is_empty(), "no trial");
+        for trial in e.steps.chunks(2) {
+            let &[(down_ms, down), (back_ms, back)] = trial else {
+                panic!("a trial left open: {trial:?}");
+            };
+            assert!(down < back && back_ms - down_ms < 1_000, "{trial:?}");
+        }
+        let at: Vec<u64> = e.steps.iter().step_by(2).map(|s| s.0).collect();
+        assert!(at.windows(2).all(|t| t[1] - t[0] >= 30_000), "{at:?}");
+        let end = e.rate_at(119_000);
+        assert!(
+            u64::from(end) * 100 >= u64::from(before) * 80,
+            "{end} after {before}"
+        );
+    }
+
+    /// A GPU that gets busy enough to push the held rate past the interval, where a lower
+    /// rate fits. The step down stays, and the late frames end with it: three seconds of
+    /// them at the most, and a frame in a hundred after.
+    #[test]
+    fn a_busy_gpu_the_rate_answers_keeps_its_step() {
+        let r = run(&with_ramp(encode_gpu_load_rate()));
+        let e = &r.encode;
+        let before = e.rate_at(39_000);
+        assert!(
+            e.late <= 3 * 175 + e.frames / 100,
+            "{} of {} late",
+            e.late,
+            e.frames
+        );
+        let (lo, hi) = encode_band(&r, 45_000);
+        assert!(hi < before && lo >= 250_000, "{lo}..{hi} after {before}");
+    }
+
+    /// An encoder that misses its interval with nothing to do. No rate helps it, so the
+    /// session ends at the rate a host that judges nothing gives it.
+    #[test]
+    fn an_encoder_slow_at_idle_keeps_its_rate() {
+        let sc = with_ramp(encode_slow_at_idle());
+        let r = run(&sc);
+        let old = run(&legacy(sc, "encode_slow_at_idle"));
+        let (end, without) = (r.encode.rate_at(119_000), old.encode.rate_at(119_000));
+        assert!(
+            u64::from(end) * 10 >= u64::from(without) * 9,
+            "{end}, and {without} without"
+        );
+        assert!(r.encode.steps.len() <= 2, "{:?}", r.encode.steps);
+    }
+
+    /// C4's saturated GPU under a host that steps the rate itself: every trial goes back,
+    /// and the session ends within a notch of its peak.
+    #[test]
+    fn a_saturated_gpu_keeps_its_rate_under_a_host_that_steps() {
+        let r = run(&gpu_saturated());
+        let steps = &r.encode.steps;
+        assert!(steps.len() % 2 == 0 && steps.len() <= 6, "{steps:?}");
+        let w = &r.windows[0];
+        let peak = w.iter().map(|w| w.rate_kbps).max().unwrap_or(0);
+        let end = w.last().map_or(0, |w| w.rate_kbps);
+        assert!(
+            u64::from(end) * 100 >= u64::from(peak) * 80,
+            "{end} kbps against a peak of {peak}"
+        );
+    }
+
     /// C4: host encode over its budget costs one notch. The encoder does not
     /// answer it, so the rate comes straight back and the down-driver stands
     /// down until a clean run re-probes it 16 windows later.
     #[test]
     fn c4_a_saturated_encoder_costs_one_notch_not_three_cuts() {
-        let r = run(&gpu_saturated());
+        // The trace is of a host that left the rate to the client.
+        let r = run(&legacy(gpu_saturated(), "gpu_saturated"));
         let w = &r.windows[0];
         let disarm = w
             .iter()
@@ -3206,6 +3513,12 @@ mod tests {
             "noise" => decoder_noise(),
             "warmup" => decoder_warmup(),
             "stamp" => encoder_stall_stamp(),
+            "eknee" => encode_knee_175(),
+            "esteep" => encode_steep_knee(),
+            "eflat" => encode_gpu_load_flat(),
+            "erate" => encode_gpu_load_rate(),
+            "ebursty" => encode_bursty(),
+            "eidle" => encode_slow_at_idle(),
             _ => wifi_tv(),
         };
         // Served the ramp, as most table rows are. `SIM_LEGACY=1` reads the calibration
@@ -3242,7 +3555,69 @@ mod tests {
                 w.delay,
             );
         }
+        let e = &r.encode;
+        println!(
+            "encode frames={} late={} last_late_ms={} held={}",
+            e.frames, e.late, e.last_late_ms, e.held
+        );
+        println!("host steps {:?}", e.steps);
+        println!("encoder rates {:?}", e.rates);
         println!("metrics {:?}", r.metrics);
+    }
+
+    /// 30 Hz, an encoder that needs 18 ms of its 33 ms interval, and frames around three
+    /// quarters of the allowance: the client asks before sixteen full frames have judged
+    /// the last climb. Those asks are held, and the session still ends where a host that
+    /// judges nothing leaves it.
+    #[test]
+    fn an_ask_ahead_of_full_frames_costs_no_rate() {
+        let host = HostCfg {
+            fps: 30,
+            encode_us: 18_000,
+            encode_jitter_us: 200,
+            size_ns_per_mbps: 0,
+            content: vec![ContentPhase {
+                fill_pct: 74,
+                size_jitter_pct: 2,
+                ..ContentPhase::default()
+            }],
+            ..knee_175()
+        };
+        let sc = with_ramp(encode_bound("encode_30hz", 0x7A_9600, host, 0));
+        let r = run(&sc);
+        let old = run(&legacy(sc, "encode_30hz"));
+        let (end, without) = (r.encode.rate_at(119_000), old.encode.rate_at(119_000));
+        assert!(r.encode.held > 0, "no ask was held");
+        assert!(end >= without, "{end}, and {without} without");
+    }
+
+    /// `cargo test … headroom_readout -- --ignored --nocapture`: every row the headroom
+    /// moves against a host without it, both rows, and each encode row's tally.
+    #[test]
+    #[ignore = "a reading aid, not a check"]
+    fn headroom_readout() {
+        let mut old = all();
+        for sc in &mut old {
+            for s in &mut sc.sessions {
+                s.host.headroom = false;
+            }
+        }
+        for (new, old) in all().iter().zip(&old) {
+            let (n, o) = (run(new), run(old));
+            let e = &n.encode;
+            if n.metrics != o.metrics {
+                println!("MOVED {}", o.metrics.row(new.name));
+                println!("   TO {}", n.metrics.row(new.name));
+            }
+            if n.headroom_acted {
+                let last = e.rates.last().map_or(0, |r| r.1);
+                println!(
+                    "ACTED {} frames={} late={} (without: {}) last_late_ms={} held={} \
+                     steps={:?} last={last}",
+                    new.name, e.frames, e.late, o.encode.late, e.last_late_ms, e.held, e.steps
+                );
+            }
+        }
     }
 
     /// `cargo test … repair_readout -- --ignored --nocapture`: waves, lost frames
@@ -3297,6 +3672,14 @@ mod tests {
             assert!(
                 !a.windows[0].is_empty(),
                 "{} produced no report window",
+                sc.name
+            );
+            // The headroom holds an ask or steps a rate only where the encoder is the limit.
+            let bound = sc.name.starts_with("encode_")
+                || ["gpu_saturated", "encoder_stalled"].contains(&sc.name);
+            assert!(
+                bound || !a.headroom_acted,
+                "{}: the headroom acted on an encoder with room",
                 sc.name
             );
         }

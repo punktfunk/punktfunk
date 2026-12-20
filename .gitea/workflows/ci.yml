@@ -49,6 +49,9 @@ env:
   # sccache and incremental compilation are mutually exclusive; CI wants the shared
   # cache, dev boxes keep incremental.
   CARGO_INCREMENTAL: "0"
+  # GitHub can answer a fetch with an early 103 status. Cargo's own git client takes that for a
+  # network error and gives up; the `git` command reads on to the real answer.
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
   # Which suites this diff can break (scripts/ci/changed.sh), as job outputs. Every gated job
@@ -335,12 +338,13 @@ jobs:
 
       # The seat lifecycle tests marked #[ignore] check which programs a seat's start, stop and
       # delete run. They need root and the supervisor binary that Build leaves in target/debug,
-      # so this step runs after it. The three that log in through PAM stay out: `chpasswd`
-      # can't set a password in this job's container.
+      # so this step runs after it. This job's container can't run four of them: `chpasswd` sets
+      # no password there for the three that log in through PAM, and one mounts an overlay.
       - name: Seat lifecycle tests that need root
         run: >
           cargo test --locked -p pf-seats --lib -- --ignored
           --skip the_login_stack --skip the_helper_opens_one_session
+          --skip a_mounted_prefix_hides
 
       # Discovery without the desktop bundle. The workspace test above enables `desktop`,
       # which includes this feature, so it never compiles the feature on its own.

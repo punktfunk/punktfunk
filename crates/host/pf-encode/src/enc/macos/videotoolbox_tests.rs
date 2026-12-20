@@ -271,6 +271,7 @@ fn the_loop_can_hold_a_live_videotoolbox_queue_to_one_frame() {
     let p = uhd_hdr();
     let mut enc = VtEncoder::open(&p).unwrap();
     enc.set_au_wake(Some(Arc::new(|| {})));
+    assert!(!enc.pipelined);
     let frame = |n| {
         pixel_frame(
             p.width,
@@ -284,6 +285,11 @@ fn the_loop_can_hold_a_live_videotoolbox_queue_to_one_frame() {
     let second = frame(2);
     assert!(enc.can_submit());
     enc.submit(&first).unwrap();
+    assert!(
+        !enc.can_submit(),
+        "a wake alone must leave one frame in flight"
+    );
+    assert!(enc.set_pipelined(true));
     assert!(enc.can_submit());
     enc.submit(&second).unwrap();
     assert!(!enc.can_submit());
@@ -757,8 +763,8 @@ fn h264_at_1440p_200_fps_shows_each_picture_in_its_own_au() {
     assert_eq!(unstated, 0, "AUs whose SPS states no zero reorder bound");
 }
 
-/// With a wake, `poll` does not wait for a lone frame and its output rings the wake, through a
-/// reset too. Wound back, `poll` waits for the frame again.
+/// With pipelined retrieve, a lone frame rings the wake without waiting, through a reset too.
+/// Replacing the wake preserves the retrieve mode; clearing it returns to sync retrieve.
 #[test]
 #[ignore = "needs the media engine"]
 fn each_output_rings_the_wake_across_a_reset() {
@@ -771,6 +777,7 @@ fn each_output_rings_the_wake_across_a_reset() {
     enc.set_au_wake(Some(Arc::new(move || {
         r.fetch_add(1, Ordering::SeqCst);
     })));
+    assert!(enc.set_pipelined(true));
     for round in 1..=2 {
         let f = pixel_frame(w, h, round, format);
         enc.submit(&f).unwrap();
@@ -792,8 +799,23 @@ fn each_output_rings_the_wake_across_a_reset() {
         assert!(enc.reset());
     }
     assert!(!enc.set_pipelined(false));
+    enc.set_au_wake(Some(Arc::new(|| {})));
+    assert!(
+        !enc.pipelined,
+        "replacing the wake enabled pipelined retrieve"
+    );
     enc.submit(&pixel_frame(w, h, 3, format)).unwrap();
     assert!(enc.poll().unwrap().is_some(), "wound back, poll waits");
+    assert!(enc.set_pipelined(true));
+    enc.set_au_wake(Some(Arc::new(|| {})));
+    assert!(
+        enc.pipelined,
+        "replacing the wake disabled pipelined retrieve"
+    );
+    enc.hold_to_one(true);
+    enc.set_au_wake(None);
+    assert!(!enc.pipelined);
+    assert!(!enc.held_to_one);
 }
 
 #[test]
@@ -833,6 +855,97 @@ fn encode_time_per_frame() {
                 p(0.5),
                 p(0.95),
                 times[times.len() - 1]
+            );
+        }
+    }
+}
+
+/// What one 4K HDR frame takes in sync retrieve against its frame interval, and what the
+/// queue delivers at its own pace: HEVC Main 10 from pixel buffers, a ramp at 80 Mbit/s and
+/// noise at 40 Mbit/s. A game sits between.
+#[test]
+#[ignore = "needs the media engine; prints timings"]
+fn hdr_frames_against_the_frame_interval() {
+    let ten = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+    let (w, h) = (3840usize, 2160usize);
+    for fps in [120u32, 240] {
+        for (noise, bitrate_bps) in [(false, 80_000_000u64), (true, 40_000_000)] {
+            let buffers: Vec<CFRetained<CVPixelBuffer>> = (0..4u32)
+                .map(|n| {
+                    let FramePayload::PixelBuffer(b) = pixel_frame(3840, 2160, n, ten).payload
+                    else {
+                        unreachable!()
+                    };
+                    if noise {
+                        let mut s = 0x9E37_79B9u32 ^ n;
+                        let mut plane = |len: usize| -> Vec<u8> {
+                            (0..len)
+                                .flat_map(|_| {
+                                    s ^= s << 13;
+                                    s ^= s >> 17;
+                                    s ^= s << 5;
+                                    ((s as u16) & 0xFFC0).to_le_bytes()
+                                })
+                                .collect()
+                        };
+                        let (y, uv) = (plane(w * h), plane(w * h / 2));
+                        copy_into(&b.0, &[(&y, w * 2, h), (&uv, w * 2, h / 2)]).expect("fill");
+                    }
+                    b.0
+                })
+                .collect();
+            let mut enc = VtEncoder::open(&OpenParams {
+                fps,
+                bitrate_bps,
+                ..uhd_hdr()
+            })
+            .unwrap();
+            let interval = Duration::from_micros(1_000_000 / u64::from(fps));
+            let mut times = Vec::new();
+            for i in 0..230u32 {
+                let b = buffers[i as usize % buffers.len()].clone();
+                let payload = FramePayload::PixelBuffer(PixelBufferFrame(b));
+                let mut f = frame(3840, 2160, i, PixelFormat::P010, payload);
+                f.pts_ns = u64::from(i) * 1_000_000_000 / u64::from(fps);
+                let t = Instant::now();
+                enc.submit(&f).unwrap();
+                while enc.poll().unwrap().is_none() {}
+                times.push(t.elapsed());
+                std::thread::sleep(interval.saturating_sub(t.elapsed()));
+            }
+            times.drain(..30);
+            let late = times.iter().filter(|t| **t > interval).count();
+            times.sort_unstable();
+            let p = |q: f64| times[((times.len() - 1) as f64 * q) as usize].as_micros();
+            // The queue's own pace: a frame goes in whenever one fits.
+            enc.set_au_wake(Some(Arc::new(|| {})));
+            assert!(enc.set_pipelined(true));
+            let (mut sent, mut out, began) = (0u32, 0u32, Instant::now());
+            while out < 200 {
+                if sent < 200 && enc.can_submit() {
+                    let b = buffers[sent as usize % buffers.len()].clone();
+                    let payload = FramePayload::PixelBuffer(PixelBufferFrame(b));
+                    let mut f = frame(3840, 2160, 230 + sent, PixelFormat::P010, payload);
+                    f.pts_ns = u64::from(230 + sent) * 1_000_000_000 / u64::from(fps);
+                    enc.submit(&f).unwrap();
+                    sent += 1;
+                }
+                out += u32::from(enc.poll().unwrap().is_some());
+            }
+            let queued_fps = 200.0 / began.elapsed().as_secs_f64();
+            let content = if noise {
+                "noise 40 Mbit/s"
+            } else {
+                "ramp 80 Mbit/s"
+            };
+            println!(
+                "4K HDR @{fps} {content}: p50 {} µs, p90 {} µs of {} µs; {late} of {} past it; \
+                 one frame at a time {:.0} fps, queued {queued_fps:.0} fps",
+                p(0.5),
+                p(0.9),
+                interval.as_micros(),
+                times.len(),
+                1e6 / p(0.5) as f64,
             );
         }
     }

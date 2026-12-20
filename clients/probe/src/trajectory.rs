@@ -253,6 +253,7 @@ fn rate_pinned(requested_kbps: u32, codec: Codec) -> bool {
 /// explicit pin. Negotiated PyroWave Automatic is pinned too; neither kind arms AIMD.
 /// `preferred_codec` is `--codec`: PyroWave joins the advertised set only when asked for,
 /// as in the hand-built Hello. `tap_test` also types `--tap-test`'s shortcuts ([`send_tap`]).
+/// `launch` is `--launch`, and `video_caps` the colour formats the environment claims.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     connect: &str,
@@ -268,6 +269,8 @@ pub fn run(
     tap_test: bool,
     bitrate_kbps: u32,
     preferred_codec: CodecPreference,
+    launch: Option<String>,
+    video_caps: u8,
 ) -> Result<()> {
     let (host, port) = connect
         .rsplit_once(':')
@@ -284,6 +287,8 @@ pub fn run(
                 0
             },
         preferred_codec,
+        launch,
+        video_caps,
         name: Some(client_name.to_string()),
         pin,
         identity,

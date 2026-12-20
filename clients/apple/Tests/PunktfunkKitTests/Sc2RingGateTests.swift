@@ -62,6 +62,21 @@ final class Sc2RingGateTests: XCTestCase {
         XCTAssertEqual(step(g, exit, at: 1000).events, [.fire(.slot(.endStream), .once)])
     }
 
+    /// The press that launched a game is still down when its controller is claimed under the
+    /// console's launch hold: it confirms nothing and stays off the wire. The next one confirms.
+    func testAnAdoptedPressFiresNothing() {
+        let g = gate()
+        g.ringOpen = true
+        var held = Sc2Device.State()
+        held.buttons = Sc2Device.btnA
+        g.adopt(held)
+        let first = step(g, Sc2Device.btnA)
+        XCTAssertEqual(first.events, [])
+        XCTAssertEqual(first.forwarded.buttons, 0)
+        XCTAssertEqual(step(g, 0, at: 20).events, [])
+        XCTAssertEqual(step(g, Sc2Device.btnA, at: 40).events, [.nav(.confirm)])
+    }
+
     func testOpenRingNavigatesAndSendsNothingToTheGame() {
         let g = gate()
         g.ringOpen = true

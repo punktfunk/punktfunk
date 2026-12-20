@@ -14,7 +14,7 @@ shared_newcomer	0	1	12	0	40	0	0	879	7e7eea72
 shared_fixed_plus_auto	1	3	16	4	50	0	0	999	583cdcab
 shared_idle_lender	1	3	8	0	39	0	0	987	43786ae5
 shared_leaver	1	3	0	0	35	0	0	937	18837ca5
-gpu_saturated	0	3	16	0	5	0	0	1000	e7b8aead
+gpu_saturated	0	3	10	0	5	0	0	1000	941c1e3e
 static_then_motion	0	1	0	0	5	0	0	1000	c74cf3dd
 frame_driven_35fps	0	1	0	0	5	0	0	1000	c74cf3dd
 old_host	0	11	0	0	4	0	0	1000	dc842130
@@ -35,7 +35,7 @@ decoder_slope	0	1	45	0	1	0	0	1000	18707851
 decoder_pipeline	0	3	15	0	6	0	0	1000	d4aeecd6
 decoder_pipeline_slow_source	0	5	30	0	7	0	0	1000	97545afd
 decoder_declared_spare	0	3	17	0	7	0	0	1000	cc397f37
-encoder_stalled	0	3	0	0	5	0	0	1000	ea6b71af
+encoder_stalled	0	3	0	0	5	0	0	1000	8d66fcc7
 unknown_refresh_knee	0	99999	35	0	1	0	0	1000	2a478f15
 host_rebuild_stall	0	1	0	0	4	0	0	1000	9c97699d
 host_rebuild_wave	0	1	0	0	4	0	0	1000	b9cb66b5
@@ -71,6 +71,7 @@ wan_wg_12_nack	0	3	0	0	31	0	0	1000	6edcf0ca
 wan_wg_12_ack	0	3	0	0	31	0	0	1000	6edcf0ca
 pyrowave_auto_10g	0	2	0	0	1	0	0	1000	811c9dc5
 pyrowave_auto_2g5_wall	0	1	0	0	5	0	0	1000	811c9dc5
+pyrowave_auto_2g5_wired	0	1	0	0	6	0	0	1000	811c9dc5
 pyrowave_auto_wall_moves	0	2	10	550	6	0	0	1000	7ce8a109
 pyrowave_auto_floor	0	1	0	85580	19	20681	0	1000	811c9dc5
 starved_decoder	0	3	0	0	10	0	0	1000	ea6b71af
@@ -85,3 +86,9 @@ wifi_clock_step_forward	0	3	0	0	5	0	0	1000	ea6b71af
 decoder_noise	0	15	28	24	6	0	0	1000	6065803a
 decoder_warmup	0	11	0	0	5	0	0	1000	c5bf4453
 encoder_stall_stamp	0	3	10	0	5	0	0	1000	87dc0c5b
+encode_knee_175	0	7	0	0	1	0	0	1000	40d5719b
+encode_steep_knee	0	1	0	0	0	0	0	1000	9b3ce82c
+encode_gpu_load_flat	0	13	0	0	3	0	0	1000	68bfbf89
+encode_gpu_load_rate	0	7	0	0	1	0	0	1000	b8d88952
+encode_bursty	0	6	0	0	1	0	0	1000	ebbcfba1
+encode_slow_at_idle	0	25	0	0	3	0	0	1000	b563bbec

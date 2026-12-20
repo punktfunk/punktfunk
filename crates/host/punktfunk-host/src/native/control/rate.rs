@@ -1,10 +1,10 @@
 //! The host's answer to a `SetBitrate` ask: the rate the encoder is sent and the ack's reason.
 //!
-//! In order: the PyroWave pin answers first, and a pinned answer is final. Then a climb is
-//! held at the live rate while encode is behind cadence, frames queue in the encoder or sync
-//! encode is near the frame interval. Then the path share binds (PyroWave's floor under it),
-//! then the encoder's learned ceiling. The ceiling comes last, so it is asked about the rate
-//! the encoder will run and spends its re-test on nothing else.
+//! In order: the PyroWave pin answers first, and a pinned answer is final. Then a climb goes
+//! as far as the encoder's frame budget has room for
+//! ([`punktfunk_core::abr::headroom`]). Then the path share binds (PyroWave's floor under
+//! it), then the encoder's learned ceiling. The ceiling comes last, so it is asked about the
+//! rate the encoder will run and spends its re-test on nothing else.
 //!
 //! [`resolve`] reads [`RateFacts`], moves the pin, and asks the ceiling at most once; it logs
 //! but does no I/O. The table in `tests` pins the order, its rows named after the fixes.
@@ -20,11 +20,12 @@ pub(super) struct RateFacts {
     pub(super) ramp_open: bool,
     /// The encoder-applied rate; `0` before the first apply.
     pub(super) live_kbps: u32,
-    pub(super) cadence_degraded: bool,
-    /// The rate has brought sync encode within a tenth of the frame interval.
-    pub(super) encode_near_interval: bool,
-    /// Named on the hold's log line: without it an ABR floor and the network look alike.
-    pub(super) behind_score: u32,
+    /// The most a climb may be granted by the encoder's frame budget. `u32::MAX` is no
+    /// bound; the live rate or less refuses.
+    pub(super) encode_limit_kbps: u32,
+    /// The limit stands for want of full frames at the live rate: the ack says `Cadence`.
+    /// Otherwise it is the cost those frames showed, an `EncoderLimit`.
+    pub(super) encode_unproven: bool,
     /// This session's share of a path it is not alone on; `0` when it is.
     pub(super) share_kbps: u32,
 }
@@ -59,20 +60,24 @@ pub(super) fn resolve(
         }
         return (want, why);
     }
-    // Past the compute knee more bits deepen the miss, near it they cause it, and on a fat
-    // LAN nothing else stops the climb. Descents pass.
+    // More bits take more encode time, and on a fat LAN nothing else stops the climb.
+    // Descents pass.
     let live = facts.live_kbps;
-    let held = facts.cadence_degraded || facts.encode_near_interval;
-    if held && live != 0 && want > live {
+    if live != 0 && want > live && want > facts.encode_limit_kbps {
+        let held = facts.encode_limit_kbps.max(live);
         tracing::info!(
             requested_kbps = ask,
-            held_kbps = live,
-            behind_score = facts.behind_score,
-            near_interval = facts.encode_near_interval,
-            "bitrate climb refused — encode is behind cadence, queued or near its interval"
+            granted_kbps = held,
+            live_kbps = live,
+            unproven = facts.encode_unproven,
+            "bitrate climb held to the room in the encoder's frame interval"
         );
-        want = live;
-        why = AckReason::Cadence;
+        want = held;
+        why = if facts.encode_unproven {
+            AckReason::Cadence
+        } else {
+            AckReason::EncoderLimit
+        };
     }
     // Whatever else allows, a session may not take a sibling's half of the path.
     if facts.share_kbps > 0 && want > facts.share_kbps {
@@ -242,14 +247,13 @@ mod tests {
         ceiling_sees: Option<u32>,
     }
 
-    /// Alone on the path, encode on cadence, 20 Mbit/s live, not PyroWave.
+    /// Alone on the path, encode with room, 20 Mbit/s live, not PyroWave.
     const CALM: RateFacts = RateFacts {
         pyrowave: false,
         ramp_open: false,
         live_kbps: 20_000,
-        cadence_degraded: false,
-        encode_near_interval: false,
-        behind_score: 0,
+        encode_limit_kbps: u32::MAX,
+        encode_unproven: false,
         share_kbps: 0,
     };
     /// Off PyroWave the pin is never asked and its floor is `0`.
@@ -259,8 +263,9 @@ mod tests {
         automatic: false,
         fit_taken: false,
     };
-    const BEHIND: RateFacts = RateFacts {
-        cadence_degraded: true,
+    /// Full frames at the live rate leave the encoder no room.
+    const TIGHT: RateFacts = RateFacts {
+        encode_limit_kbps: 20_000,
         ..CALM
     };
     const PYRO: RateFacts = RateFacts {
@@ -290,15 +295,24 @@ mod tests {
                 (20_000, Granted), Some(20_000)),
             row("an ask past the host's range is clamped", 9_000_000, CALM, NO_PIN, Ceiling::None,
                 (max, Granted), Some(max)),
-            row("cadence hold: a climb waits at the live rate", 30_000, BEHIND, NO_PIN,
-                Ceiling::None, (20_000, Cadence), Some(20_000)),
-            row("cadence hold: a descent passes", 15_000, BEHIND, NO_PIN, Ceiling::None,
-                (15_000, Granted), Some(15_000)),
-            row("cadence hold: encode near its interval holds a climb", 30_000,
-                RateFacts { encode_near_interval: true, ..CALM }, NO_PIN, Ceiling::Due(25_000),
+            row("headroom: no room refuses a climb at the live rate", 30_000, TIGHT, NO_PIN,
+                Ceiling::None, (20_000, EncoderLimit), Some(20_000)),
+            row("headroom: some room grants part of a climb", 30_000,
+                RateFacts { encode_limit_kbps: 24_000, ..CALM }, NO_PIN, Ceiling::None,
+                (24_000, EncoderLimit), Some(24_000)),
+            row("headroom: a climb inside the room passes", 22_000,
+                RateFacts { encode_limit_kbps: 24_000, ..CALM }, NO_PIN, Ceiling::None,
+                (22_000, Granted), Some(22_000)),
+            row("headroom: a rate nothing has judged refuses as cadence", 30_000,
+                RateFacts { encode_unproven: true, ..TIGHT }, NO_PIN, Ceiling::None,
                 (20_000, Cadence), Some(20_000)),
-            row("cadence hold: nothing to hold before the first apply", 30_000,
-                RateFacts { live_kbps: 0, ..BEHIND }, NO_PIN, Ceiling::None,
+            row("headroom: a descent passes", 15_000, TIGHT, NO_PIN, Ceiling::None,
+                (15_000, Granted), Some(15_000)),
+            row("headroom: a limit under the live rate still keeps it", 30_000,
+                RateFacts { encode_limit_kbps: 12_000, ..CALM }, NO_PIN, Ceiling::None,
+                (20_000, EncoderLimit), Some(20_000)),
+            row("headroom: nothing to hold before the first apply", 30_000,
+                RateFacts { live_kbps: 0, ..TIGHT }, NO_PIN, Ceiling::None,
                 (30_000, Granted), Some(30_000)),
             row("share: a climb past it binds", 30_000, shared(12_000), NO_PIN, Ceiling::None,
                 (12_000, Governor), Some(12_000)),
@@ -311,19 +325,20 @@ mod tests {
                 (25_000, EncoderLimit), Some(30_000)),
             row("ceiling: under the share it names the ack", 30_000, shared(28_000), NO_PIN,
                 Ceiling::Standing(25_000), (25_000, EncoderLimit), Some(28_000)),
-            row("ceiling: under the hold it names the ack", 30_000,
-                RateFacts { live_kbps: 28_000, ..BEHIND }, NO_PIN, Ceiling::Standing(25_000),
+            row("ceiling: under the headroom it names the ack", 30_000,
+                RateFacts { live_kbps: 28_000, encode_limit_kbps: 28_000, encode_unproven: true,
+                    ..CALM }, NO_PIN, Ceiling::Standing(25_000),
                 (25_000, EncoderLimit), Some(28_000)),
             row("ceiling re-test: past its wait the ask reaches the encoder", 30_000, CALM,
                 NO_PIN, Ceiling::Due(25_000), (30_000, Granted), Some(30_000)),
             row("S3-3: a climb the share holds spends no re-test", 30_000, shared(20_000),
                 NO_PIN, Ceiling::Due(25_000), (20_000, Governor), Some(20_000)),
-            row("S3-3: a climb the cadence hold holds spends no re-test", 30_000, BEHIND, NO_PIN,
-                Ceiling::Due(25_000), (20_000, Cadence), Some(20_000)),
+            row("S3-3: a climb the headroom holds spends no re-test", 30_000, TIGHT, NO_PIN,
+                Ceiling::Due(25_000), (20_000, EncoderLimit), Some(20_000)),
             row("S2-2: a dip the encoder took whole keeps the ceiling", 30_000, CALM, NO_PIN,
                 Ceiling::Dipped(25_000), (25_000, EncoderLimit), Some(30_000)),
             row("PyroWave pin: a retarget is refused, nothing after the pin asked", 400_000,
-                RateFacts { cadence_degraded: true, share_kbps: 100_000, ..PYRO },
+                RateFacts { encode_limit_kbps: 400_000, share_kbps: 100_000, ..PYRO },
                 pyrowave_pin(false), Ceiling::Standing(200_000), (800_000, Pinned), None),
             row("PyroWave pin: the ramp's verdict lowers it", 340_000,
                 RateFacts { ramp_open: true, ..PYRO }, pyrowave_pin(false), Ceiling::None,
@@ -333,15 +348,15 @@ mod tests {
             row("PyroWave Automatic: an ask over the pin lands on it", 900_000, PYRO,
                 pyrowave_pin(true), Ceiling::None, (800_000, Granted), Some(800_000)),
             row("PyroWave Automatic: a climb is held like any other", 600_000,
-                RateFacts { cadence_degraded: true, ..PYRO }, pyrowave_pin(true), Ceiling::None,
-                (400_000, Cadence), Some(400_000)),
+                RateFacts { encode_limit_kbps: 400_000, ..PYRO }, pyrowave_pin(true),
+                Ceiling::None, (400_000, EncoderLimit), Some(400_000)),
         ]
     }
 
-    /// The pin answers first and a pinned answer is final; then the hold, the share and the
-    /// ceiling last, so the ceiling is asked about the rate the encoder runs.
+    /// The pin answers first and a pinned answer is final; then the headroom, the share and
+    /// the ceiling last, so the ceiling is asked about the rate the encoder runs.
     #[test]
-    fn a_rate_ask_meets_pin_hold_share_then_ceiling() {
+    fn a_rate_ask_meets_pin_headroom_share_then_ceiling() {
         for r in rows() {
             let mut ceiling = crate::native::bitrate::EncoderCeiling::new();
             if let Ceiling::Standing(cap) | Ceiling::Dipped(cap) = r.ceiling {

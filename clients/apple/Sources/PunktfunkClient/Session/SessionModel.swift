@@ -300,6 +300,11 @@ final class SessionModel: ObservableObject {
     /// The map of the sides over this stream: while set, the pads are its, as they are an open
     /// ring's, and their presses go to it with their wire pad.
     @Published var mapNav: ((RingNav, UInt32?) -> Void)?
+    /// Set while the console's launch hold covers this stream: a captured Steam Controller is the
+    /// console's then, as it is an open ring's.
+    var consoleNav: ((RingNav) -> Void)? {
+        didSet { sc2Capture?.ringOpen = consoleNav != nil }
+    }
     /// Opens the map of the sides from the ring, for the controller on this wire pad or (nil)
     /// the keyboard. Nil where the ring offers no map.
     var openMap: ((UInt32?) -> Void)?
@@ -323,7 +328,7 @@ final class SessionModel: ObservableObject {
         gamepadCapture?.ringOpen = open
         virtualPad?.masked = open
         // A captured SC2 never enters GamepadCapture, so it hands the ring its pad itself.
-        sc2Capture?.ringOpen = open
+        sc2Capture?.ringOpen = open || consoleNav != nil
         #if os(tvOS)
         remotePointer?.ringOpen = open
         #endif
@@ -1384,7 +1389,10 @@ final class SessionModel: ObservableObject {
             sc2.onDisconnectRequest = { [weak self] in self?.disconnect() }
             // The shortcuts and the ring's pad path, the same hooks GamepadCapture gets below.
             sc2.onShortcut = { [weak self] action, phase in self?.onShortcut?(action, phase, nil) }
-            sc2.onRingNav = { [weak self] nav, pad in self?.onRingNav?(nav, pad) }
+            sc2.onRingNav = { [weak self] nav, pad in
+                if let console = self?.consoleNav { console(nav) } else { self?.onRingNav?(nav, pad) }
+            }
+            sc2.ringOpen = consoleNav != nil
             // Claim/release → the bottom-stack badge (the capture's only UI surface).
             sc2.onPhaseChange = { [weak self] phase in self?.noteSc2Phase(phase) }
             feedback.setHidRawSink(sc2.onHidRaw)

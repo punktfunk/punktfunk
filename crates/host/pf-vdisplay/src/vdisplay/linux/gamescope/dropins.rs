@@ -255,6 +255,12 @@ pub(super) fn remove_idle_dropin() -> bool {
     removed
 }
 
+/// [`remove_idle_dropin`] for SteamOS's Steam unit alone, for a caller that holds the takeover
+/// and reloads systemd itself.
+pub(super) fn remove_steamos_idle_dropin() -> bool {
+    std::fs::remove_file(steamos_idle_dropin_path()).is_ok()
+}
+
 /// Box-session drop-in: bind + WSI opt-out. No bind to arm → remove any drop-in (`Ok(false)`);
 /// keeping a bind the host decided against is the crash-loop the backstop exists to prevent.
 pub(super) fn write_session_plus_dropin(

@@ -430,6 +430,7 @@ mod tests {
             let mode = Some((1280, 720, 60));
             let mut cap =
                 crate::open_virtual_output(None, node, mode, Box::new(()), opts, policy).unwrap();
+            cap.feed().unwrap().set_active(true);
             let frame = cap.next_frame(crate::FirstFrame::Default).unwrap();
             assert!(frame.format.is_ten_bit(), "{:?}", frame.format);
             let crate::FramePayload::Cpu(bytes) = &frame.payload else {
