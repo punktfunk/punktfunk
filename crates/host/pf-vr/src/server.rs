@@ -804,7 +804,7 @@ fn on_ready(st: &mut State, conn: &Arc<Conn>, ready: &FrameReady) -> Result<(), 
         pose: ready.pose,
         target_ns: ready.target_ns,
         range: ready.range,
-        scene_float: ready.scene_float == 1,
+        hdr_game: ready.hdr_game == 1,
         generation: ready.generation,
     });
     s.mailbox = Some(CapturedFrame {

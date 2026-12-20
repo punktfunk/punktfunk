@@ -281,14 +281,14 @@ impl Raw {
         self.ready_scene(generation, index, frame, range, 0);
     }
 
-    fn ready_scene(&self, generation: u32, index: u32, frame: u64, range: u32, scene_float: u32) {
+    fn ready_scene(&self, generation: u32, index: u32, frame: u64, range: u32, hdr_game: u32) {
         self.send(&Msg::FrameReady(FrameReady {
             frame,
             target_ns: monotonic_ns(),
             generation,
             index,
             range,
-            scene_float,
+            hdr_game,
             reserved: 0,
             pose: fake_pose(frame),
         }));
@@ -637,7 +637,7 @@ fn a_frame_says_whether_the_game_drew_in_float() {
     for (n, float) in [(1, 0), (2, 1)] {
         raw.ready_scene(g, n, n.into(), msg::range::SDR, float);
         let frame = cap.next_frame(within(5000)).unwrap();
-        assert_eq!(control.frame(frame.pts_ns).unwrap().scene_float, float == 1);
+        assert_eq!(control.frame(frame.pts_ns).unwrap().hdr_game, float == 1);
     }
     raw.ready_scene(g, 0, 3, msg::range::SDR, 2);
     while !matches!(raw.recv().unwrap().0, Msg::Refuse(r) if r.reason == refuse::PROTOCOL) {}

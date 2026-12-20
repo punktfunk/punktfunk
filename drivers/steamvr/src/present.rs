@@ -21,7 +21,7 @@ use pf_vr_proto::msg::{range, semaphore, FormatModifier, FrameReady, Pool};
 use pf_vr_proto::pose::Pose;
 use std::collections::HashMap;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -339,6 +339,10 @@ pub struct Frames {
     ahead_logged: AtomicBool,
     /// The scene layer's format in the last frame: a change is logged.
     scene_logged: AtomicI32,
+    /// The last process that drew the scene in float ([`hdr_game`]); 0 before the first.
+    float_pid: AtomicU32,
+    /// Whether an HDR game ran in the last frame: a change is logged.
+    hdr_logged: AtomicBool,
     /// Recorded copies, to the submit thread, which hands each on to the completion thread.
     jobs: Mutex<Option<SyncSender<Job>>>,
     asks: Mutex<Option<Sender<Arc<Texture>>>>,
@@ -391,6 +395,8 @@ impl Frames {
             missing_logged: AtomicBool::new(false),
             ahead_logged: AtomicBool::new(false),
             scene_logged: AtomicI32::new(0),
+            float_pid: AtomicU32::new(0),
+            hdr_logged: AtomicBool::new(false),
             jobs: Mutex::new(Some(tx)),
             asks: Mutex::new(Some(ask)),
             threads: Mutex::new(threads),
@@ -491,6 +497,10 @@ impl Frames {
             keep
         });
         drop(map);
+        ffi::log(&format!(
+            "process {pid} released its {} swap textures",
+            gone.len()
+        ));
         drop(gone);
     }
 
@@ -622,11 +632,22 @@ impl Frames {
         let Some(scene) = layers.first().map(|eyes| eyes[0].0.format) else {
             return;
         };
-        let scene_float = scene_float(&layers, |(t, _)| t.format);
         if self.scene_logged.swap(scene.as_raw(), Ordering::Relaxed) != scene.as_raw() {
-            ffi::log(&format!(
-                "scene layer format {scene:?}, float: {scene_float}"
-            ));
+            ffi::log(&format!("scene layer format {scene:?}"));
+        }
+        let drawn = float_scene(&layers, |(t, _)| (t.pid, t.format));
+        let hdr = {
+            let map = lock(&self.textures);
+            hdr_game(
+                &self.float_pid,
+                drawn,
+                map.values().map(|t| (t.pid, t.format)),
+            )
+        };
+        if self.hdr_logged.swap(hdr, Ordering::Relaxed) != hdr {
+            let pid = self.float_pid.load(Ordering::Relaxed);
+            let state = if hdr { "holds" } else { "let go of its" };
+            ffi::log(&format!("process {pid} {state} float textures"));
         }
         let textures = unique(&layers);
         // Every texture is looked at, so each one not looked up yet is asked for this frame.
@@ -691,7 +712,7 @@ impl Frames {
                 generation,
                 index,
                 range: if pq { range::PQ } else { range::SDR },
-                scene_float: scene_float.into(),
+                hdr_game: hdr.into(),
                 reserved: 0,
                 pose: frame.pose,
             },
@@ -1287,12 +1308,29 @@ fn free(gpu: &Gpu, slot: &Slot) {
     slot.busy.store(false, Ordering::Release);
 }
 
-/// Whether the game draws in float, the one format that holds light above SDR white. The scene,
-/// the game's own picture, is the first layer; the others are overlays and do not count.
-/// `A2B10G10R10` is linear but ends at 1.0.
-fn scene_float<T>(layers: &[[T; 2]], format: impl Fn(&T) -> vk::Format) -> bool {
-    let float = |t| format(t) == vk::Format::R16G16B16A16_SFLOAT;
-    layers.first().is_some_and(|eyes| eyes.iter().any(float))
+/// The one format that holds light above SDR white: `A2B10G10R10` is linear but ends at 1.0.
+const FLOAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
+
+/// The process that drew the scene in float. The scene is the first layer; the others are
+/// overlays and do not count. `of`: a texture's process and format.
+fn float_scene<T>(layers: &[[T; 2]], of: impl Fn(&T) -> (u32, vk::Format)) -> Option<u32> {
+    let (pid, _) = layers.first()?.iter().map(of).find(|(_, f)| *f == FLOAT)?;
+    Some(pid)
+}
+
+/// Whether an HDR game runs: the last process that drew the scene in float still holds a float
+/// texture. The layer drawn now can't tell: while the dashboard is open, SteamVR hands over one
+/// 8-bit layer of its own in place of the game's. `textures`: each one's process and format.
+fn hdr_game(
+    last: &AtomicU32,
+    drawn: Option<u32>,
+    mut textures: impl Iterator<Item = (u32, vk::Format)>,
+) -> bool {
+    if let Some(pid) = drawn {
+        last.store(pid, Ordering::Relaxed);
+    }
+    let game = last.load(Ordering::Relaxed);
+    textures.any(|t| t == (game, FLOAT))
 }
 
 /// Each texture once, in layer order.
@@ -1907,19 +1945,38 @@ mod tests {
     /// Only a float texture of the game itself counts: not its 10-bit one, and no overlay's.
     #[test]
     fn only_the_games_own_float_picture_counts() {
+        const GAME: u32 = 7;
         let [float, codes, ten] = [
-            vk::Format::R16G16B16A16_SFLOAT,
-            vk::Format::R8G8B8A8_SRGB,
-            vk::Format::A2B10G10R10_UNORM_PACK32,
+            (GAME, FLOAT),
+            (GAME, vk::Format::R8G8B8A8_SRGB),
+            (GAME, vk::Format::A2B10G10R10_UNORM_PACK32),
         ];
-        let fact = |layers: &[[vk::Format; 2]]| scene_float(layers, |f| *f);
-        assert!(fact(&[[float; 2]]));
-        assert!(fact(&[[float; 2], [codes; 2]]));
-        assert!(!fact(&[[codes; 2], [float; 2]]));
-        assert!(!fact(&[[ten; 2]]));
-        assert!(!fact(&[]));
-        let table = TEXTURE_FORMATS.map(|(f, _)| fact(&[[f; 2]]));
+        let drew = |layers: &[[(u32, vk::Format); 2]]| float_scene(layers, |t| *t);
+        assert_eq!(drew(&[[float; 2]]), Some(GAME));
+        assert_eq!(drew(&[[codes, float]]), Some(GAME), "one eye");
+        assert_eq!(drew(&[[float; 2], [codes; 2]]), Some(GAME));
+        assert_eq!(drew(&[[codes; 2], [float; 2]]), None);
+        assert_eq!(drew(&[[ten; 2]]), None);
+        assert_eq!(drew(&[]), None);
+        let table = TEXTURE_FORMATS.map(|(f, _)| drew(&[[(GAME, f); 2]]).is_some());
         assert_eq!(table, [false, false, false, false, true, false]);
+    }
+
+    /// HDR lasts from a game's first float picture until it holds no float texture: the
+    /// dashboard's layer, a menu in 8 bits and another process's textures change nothing.
+    #[test]
+    fn an_hdr_game_lasts_as_long_as_its_float_textures() {
+        const CODES: vk::Format = vk::Format::R8G8B8A8_SRGB;
+        let (steamvr, game, other) = ((1, CODES), (7, FLOAT), (8, FLOAT));
+        let last = AtomicU32::new(0);
+        let hdr = |drawn, held: &[_]| hdr_game(&last, drawn, held.iter().copied());
+        assert!(!hdr(None, &[steamvr, game]), "nothing drawn in float yet");
+        assert!(hdr(Some(7), &[steamvr, game]));
+        assert!(hdr(None, &[steamvr, game]), "the dashboard is open");
+        assert!(!hdr(None, &[steamvr, (7, CODES)]), "its float set is gone");
+        assert!(hdr(None, &[steamvr, (7, CODES), game]), "it made another");
+        assert!(!hdr(None, &[steamvr, other]), "it left");
+        assert!(hdr(Some(8), &[steamvr, other]), "the next game");
     }
 
     /// A copy is clean while no texture got a newer write; without a semaphore, while
@@ -2121,7 +2178,7 @@ mod tests {
             };
             let meta = cap.control().frame(frame.pts_ns).unwrap();
             let float = format == vk::Format::R16G16B16A16_SFLOAT;
-            assert_eq!(meta.scene_float, float, "case {n}");
+            assert_eq!(meta.hdr_game, float, "case {n}");
             // SAFETY: the device is live; the frame's hold keeps the buffer from the driver.
             let got = unsafe { read_back(&gpu, d, format_of(fourcc), frame.width, frame.height) };
             for (e, px) in got.into_iter().enumerate() {

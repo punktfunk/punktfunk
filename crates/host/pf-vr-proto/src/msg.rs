@@ -244,9 +244,10 @@ pub struct FrameReady {
     pub index: u32,
     /// A [`range`] code.
     pub range: u32,
-    /// 1 when the game drew its picture in float, so it may hold light above SDR white; else 0.
-    /// It describes the game's own texture, whatever `range` the driver wrote the frame in.
-    pub scene_float: u32,
+    /// 1 while an HDR game runs: one that drew its picture in float, so with light above SDR
+    /// white, and holds a float texture still. This frame may be in 8 bits, as under the
+    /// dashboard. Else 0. It says nothing of the `range` the driver wrote the frame in.
+    pub hdr_game: u32,
     /// Zero.
     pub reserved: u32,
     /// The head pose the game rendered for.
@@ -583,7 +584,7 @@ fn validate(msg: &Msg) -> Result<(), ProtoError> {
         Msg::FrameReady(m) => {
             check(m.generation != 0, "ready generation")?;
             check(m.range == range::SDR || m.range == range::PQ, "ready range")?;
-            check(m.scene_float <= 1 && m.reserved == 0, "ready scene")?;
+            check(m.hdr_game <= 1 && m.reserved == 0, "ready scene")?;
             check(m.target_ns != 0, "ready target time")?;
             check(m.pose.is_finite(), "ready pose")
         }
@@ -661,7 +662,7 @@ pub(crate) mod tests {
                 generation: 9,
                 index: 1,
                 range: range::PQ,
-                scene_float: 1,
+                hdr_game: 1,
                 reserved: 0,
                 pose: Pose::IDENTITY,
             }),
@@ -774,7 +775,7 @@ pub(crate) mod tests {
                 "other headset",
             ),
             (ready(&|r| r.range = 2), "ready range"),
-            (ready(&|r| r.scene_float = 2), "ready scene"),
+            (ready(&|r| r.hdr_game = 2), "ready scene"),
             (ready(&|r| r.reserved = 1), "ready scene"),
             (ready(&|r| r.pose.orientation[3] = f32::NAN), "ready pose"),
             (ready(&|r| r.generation = 0), "ready generation"),

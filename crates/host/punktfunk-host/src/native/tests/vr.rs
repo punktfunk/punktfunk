@@ -274,7 +274,7 @@ fn dial_hdr(port: u16, change: impl FnOnce(&mut ConnectParams)) -> NativeClient 
 fn game(float: bool) -> (vr_fake_driver::Options, Arc<AtomicBool>) {
     let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
     let opts = vr_fake_driver::Options::new(path);
-    let draws = opts.scene_float.clone();
+    let draws = opts.hdr_game.clone();
     draws.store(float, Ordering::Relaxed);
     (opts, draws)
 }

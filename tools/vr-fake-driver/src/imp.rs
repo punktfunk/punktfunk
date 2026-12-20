@@ -26,8 +26,8 @@ pub struct Options {
     pub haptic_every: u64,
     /// Frames are numbered from one past this, so the frames of two runs tell apart.
     pub frame_base: u64,
-    /// Whether the game draws in float, for a caller to change during the run.
-    pub scene_float: Arc<AtomicBool>,
+    /// Whether an HDR game runs, for a caller to change during the run.
+    pub hdr_game: Arc<AtomicBool>,
     /// Report another driver's headset active, as SteamVR with the owner's headset would.
     pub other_headset: bool,
     /// Keep running on the host's quit, as a SteamVR that does not quit would.
@@ -46,7 +46,7 @@ impl Options {
             present: Arc::default(),
             haptic_every: 0,
             frame_base: 0,
-            scene_float: Arc::default(),
+            hdr_game: Arc::default(),
             other_headset: false,
             ignore_quit: false,
         }
@@ -186,7 +186,7 @@ fn hand_over(
         generation,
         index,
         range,
-        scene_float: opts.scene_float.load(Ordering::Relaxed).into(),
+        hdr_game: opts.hdr_game.load(Ordering::Relaxed).into(),
         reserved: 0,
         pose: fake_pose(frame),
     };
