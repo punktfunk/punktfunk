@@ -693,7 +693,8 @@ const FOOTER: usize = TRAILER_LEN - 9;
 pub enum DynamicRange {
     /// BT.709 with the sRGB curve.
     Sdr = 0,
-    /// BT.2020 with the PQ curve.
+    /// BT.2020 with the PQ curve. SDR white is 80 nits, PQ code 0.486, where a flat stream's is
+    /// 203 nits: a game's value 1.0 is 80 nits to SteamVR.
     Pq = 1,
 }
 
@@ -790,8 +791,11 @@ pub const REFRESH_RATES_MAX: usize = 8;
 /// | 1 | 8 × f32: each eye's tangents as OpenVR's `GetProjectionRaw` gives them, left eye first |
 /// | 2 | 6 × f32: each eye's offset from the head, metres, left eye first |
 /// | 3 | n × u32: refresh rates the panel offers, mHz, at most [`REFRESH_RATES_MAX`] |
-/// | 4 | f32: the panel's peak over SDR white; absent reads 1 |
+/// | 4 | f32: the panel's peak over SDR white while the client shows HDR; absent reads 1 |
 /// | 5 | u8: bit 0 gaze |
+///
+/// A host sends no [`DynamicRange::Pq`] to a peak of 1 or less, whatever the capability bits say.
+/// The peak is what the panel reaches in HDR, not its state at the dial.
 ///
 /// The panel's size and current rate are `Hello::mode`, both eyes side by side. An eye's x
 /// offset is half the lens distance at start; [`Head::lens_distance_m`] moves it later.
