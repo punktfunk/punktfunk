@@ -2733,13 +2733,20 @@ mod imp {
             let host = VrHost::new(VrServer::bind(&path).expect("bind"), fake.clone());
             let host = Arc::new(host);
             held_run(&host, steamvr::Steamvr::processes(&*fake));
+            let left = Instant::now();
             host.release(false);
             assert_eq!(kept(&host), (true, false, None), "no driver has dialled");
             let mut opts = vr_fake_driver::Options::new(path);
             opts.version = pf_vr::proto::VERSION - 1;
             let stop = opts.stop.clone();
             let driver = std::thread::spawn(move || vr_fake_driver::run(&opts).is_ok());
-            while kept(&host).0 || kept(&host).1 {
+            // At the end of `KEEP_FOR` any run is stopped, refused or not.
+            loop {
+                let (owned, stopping, _) = kept(&host);
+                assert!(left.elapsed() < KEEP_FOR, "the wait ran to its end");
+                if !owned && !stopping {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert!(!fake.running(), "steamvr still runs");
