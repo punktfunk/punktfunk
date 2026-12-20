@@ -84,6 +84,15 @@ pub enum Plan {
     Probe,
 }
 
+impl Plan {
+    fn mode(&self) -> &'static str {
+        match self {
+            Plan::Sitting(_) => "sitting",
+            Plan::Probe => "probe",
+        }
+    }
+}
+
 const S: u64 = 1_000_000_000;
 const PROBE_NS: u64 = 30 * S;
 const PROBE_CAMERAS_FROM_NS: u64 = 5 * S;
@@ -142,7 +151,7 @@ pub fn record<W: Write>(
     stop: &AtomicBool,
 ) -> Result<End> {
     let timing = Timing::new(light_delays_ms).context("light delay out of range")?;
-    let spoken = matches!(plan, Plan::Sitting(_));
+    let spoken = !matches!(plan, Plan::Probe);
     let began = rig.now();
     let mut s = Session {
         rig,
@@ -162,20 +171,25 @@ pub fn record<W: Write>(
     s.note(&format!(
         "recorder version={} mode={} camera_mode={camera_mode} light_delay_ms={} clock=CLOCK_UPTIME_RAW",
         env!("CARGO_PKG_VERSION"),
-        if matches!(plan, Plan::Probe) { "probe" } else { "sitting" },
+        plan.mode(),
         light_delays_ms
             .map(|ms| ms.map_or("unknown".into(), |ms| ms.to_string()))
             .join(","),
     ))?;
-    let end = s.run(plan, camera_mode, stop)?;
+    let end = s.run(plan, camera_mode, stop);
     s.give_back();
-    if let Some(last) = end.last_words().filter(|_| spoken) {
+    let last = match &end {
+        Ok(end) => end.last_words(),
+        Err(_) => Some(script::FAILED),
+    };
+    if let Some(last) = last.filter(|_| spoken) {
         s.rig.say(last);
         let until = s.rig.now() + LAST_WORDS_NS;
         while s.rig.speaking() && s.rig.now() < until && !stop.load(Ordering::Relaxed) {
             s.rig.next(Duration::from_millis(10));
         }
     }
+    let end = end?;
     s.out.flush().context("write the recording")?;
     Ok(end)
 }
@@ -269,13 +283,16 @@ impl<W: Write> Session<'_, W> {
                 Moment::Ready => self.mark("ready", step, "")?,
                 Moment::Remind(text) => self.speech.push_back(text),
                 Moment::Turned(side, on) => self.speech.push_back(script::turned(side, on)),
-                Moment::Lost(side) => {
-                    self.mark("pauses", step, &format!(" hand={side:?}"))?;
-                    self.speech.push_back(script::lost(side).0);
-                }
-                Moment::Back(side) => {
+                Moment::Lost(side) => self.mark("pauses", step, &format!(" hand={side:?}"))?,
+                Moment::Back(side, told) => {
                     self.mark("resumes", step, &format!(" hand={side:?}"))?;
-                    self.speech.push_back(script::turned(side, true));
+                    // Unsaid, the loss is not news: the return is not either.
+                    let lost = script::lost(side).0;
+                    let unsaid = self.speech.contains(&lost);
+                    self.speech.retain(|s| *s != lost);
+                    if told && !unsaid {
+                        self.speech.push_back(script::turned(side, true));
+                    }
                 }
                 Moment::Ends(why) => {
                     self.mark("waited in vain", step, &format!(" why={why:?}"))?;
@@ -555,6 +572,8 @@ mod tests {
         never: Option<Wait>,
         /// When this sentence is said, this controller sends nothing for so many ms.
         hush: Option<(&'static str, Side, u64)>,
+        /// Packets arrive this much after their stamp, as from a backlog.
+        late_ns: u64,
         /// What happens at a moment, in ms.
         then: Option<(u64, fn() -> Event)>,
         stop_at_ms: u64,
@@ -583,7 +602,8 @@ mod tests {
             self.now += wait.as_nanos() as u64;
             self.ticks += 1;
             if !wait.is_zero() {
-                self.events.push_back(motion(self.now, self.worn));
+                let stamp = self.now - self.late_ns.min(self.now);
+                self.events.push_back(motion(stamp, self.worn));
             }
             // A sitting that never ends fails its test, and does not hang it.
             let stop_at_ms = if self.stop_at_ms > 0 {
@@ -617,7 +637,8 @@ mod tests {
                 } else {
                     lit * 9
                 };
-                return Some(Event::Packet(Stream::Lights, self.now, lights));
+                let stamp = self.now - self.late_ns.min(self.now);
+                return Some(Event::Packet(Stream::Lights, stamp, lights));
             }
             let side = [Side::Left, Side::Right][self.ticks as usize % 2];
             let stream = [Stream::LeftIn, Stream::RightIn][side as usize];
@@ -627,7 +648,8 @@ mod tests {
             {
                 let press = self.asked == Some(Wait::Ps) && self.never != Some(Wait::Ps);
                 let data = input((self.now / 1000 * 3) as u32, press);
-                return Some(Event::Packet(stream, self.now, data));
+                let stamp = self.now - self.late_ns.min(self.now);
+                return Some(Event::Packet(stream, stamp, data));
             }
             None
         }
@@ -762,10 +784,14 @@ mod tests {
 
     /// Runs a sitting. How it ended, and its notes with their times.
     fn sit(rig: &mut Fake) -> (End, Vec<(u64, String)>) {
+        play(rig, Plan::Sitting(sitting()))
+    }
+
+    fn play(rig: &mut Fake, plan: Plan) -> (End, Vec<(u64, String)>) {
         let mut bytes = Vec::new();
         let stop = rig.stop.clone();
         let out = Writer::new(&mut bytes, 0).unwrap();
-        let end = record(rig, out, Plan::Sitting(sitting()), 4, [None; 2], &stop).unwrap();
+        let end = record(rig, out, plan, 4, [None; 2], &stop).unwrap();
         let records = Reader::new(&bytes[..]).unwrap().map(Result::unwrap);
         let notes = records.filter(|r| r.stream == Stream::Note);
         let notes = notes.map(|r| (r.t_ns, String::from_utf8(r.data).unwrap()));
@@ -882,7 +908,7 @@ mod tests {
         sit(&mut rig);
         let asked = sitting().iter().find(|s| s.wait == Wait::Ps).unwrap().say;
         let from = said(&rig, asked)[0] + asked.len() as u64 * 60_000_000;
-        let again = said(&rig, "Waiting for PS on one controller.");
+        let again = said(&rig, "Press PS on one controller.");
         assert_eq!(again.len(), 14, "{again:?}");
         let mut last = from;
         for at in again {
@@ -935,6 +961,62 @@ mod tests {
         );
     }
 
+    /// An error ends the recording too: everything is given back, then the Mac says so.
+    #[test]
+    fn an_error_ends_with_a_sentence() {
+        let mut rig = Fake {
+            on: [true; 2],
+            then: Some((20_000, || Event::Ended("unplugged".into()))),
+            ..Default::default()
+        };
+        assert!(go(&mut rig, Plan::Sitting(sitting())).is_err());
+        assert_eq!(rig.did.last().unwrap(), "released");
+        let after: Vec<_> = rig
+            .said
+            .iter()
+            .filter(|s| s.2)
+            .map(|s| s.1.as_str())
+            .collect();
+        assert_eq!(after, [script::FAILED]);
+    }
+
+    /// A gap shorter than two seconds in a step that needs the controller stops the step's clock,
+    /// and the Mac says nothing about it.
+    #[test]
+    fn a_short_gap_says_nothing() {
+        let mut rig = Fake {
+            on: [true; 2],
+            hush: Some(("Down at your hips.", Side::Left, 1_500)),
+            ..Default::default()
+        };
+        let (end, notes) = sit(&mut rig);
+        assert_eq!(end, End::Done);
+        assert!(notes
+            .iter()
+            .any(|(_, n)| n.starts_with("step=4.04 resumes")));
+        assert_eq!(
+            said(&rig, "The left controller is off. Press PS on it."),
+            []
+        );
+        assert_eq!(said(&rig, "Left is on.").len(), 3, "the cold starts alone");
+    }
+
+    /// A controller is silent against the newest packet heard, not against the clock: a backlog
+    /// of older packets is no silence.
+    #[test]
+    fn the_silence_is_measured_against_the_newest_packet() {
+        let mut rig = Fake {
+            on: [true; 2],
+            stop_at_ms: 9_000,
+            late_ns: 2 * S,
+            ..Default::default()
+        };
+        let (notes, left) = probe_notes(&mut rig);
+        assert!(left.len() > 100, "{}", left.len());
+        let off = notes.iter().filter(|n| n.contains("controller off"));
+        assert_eq!(off.count(), 0, "{notes:?}");
+    }
+
     /// `--sentences` lists exactly what sittings can say: every way through them says each
     /// sentence of the list, and the fake voice refuses one that is not in it.
     #[test]
@@ -950,22 +1032,32 @@ mod tests {
         let mut rigs: Vec<Fake> = waits
             .into_iter()
             .map(|wait| Fake {
+                on: [true; 2],
                 never: Some(wait),
                 ..Default::default()
             })
             .collect();
         for side in [Side::Left, Side::Right] {
             rigs.push(Fake {
+                on: [true; 2],
                 hush: Some(("Up.", side, 200_000)),
                 ..Default::default()
             });
         }
+        // Both controllers off already as the sitting begins.
         rigs.push(Fake::default());
         let mut all = std::collections::HashSet::new();
         for mut rig in rigs {
             sit(&mut rig);
             all.extend(rig.said.into_iter().map(|(_, text, _)| text));
         }
+        let mut rig = Fake {
+            on: [true; 2],
+            then: Some((20_000, || Event::Ended("unplugged".into()))),
+            ..Default::default()
+        };
+        assert!(go(&mut rig, Plan::Sitting(sitting())).is_err());
+        all.extend(rig.said.into_iter().map(|(_, text, _)| text));
         let mut listed: Vec<_> = sentences().into_iter().map(String::from).collect();
         let mut all: Vec<_> = all.into_iter().collect();
         listed.sort();

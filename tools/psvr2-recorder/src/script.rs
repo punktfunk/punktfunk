@@ -68,6 +68,11 @@ const S: u64 = 1_000_000_000;
 pub const REMIND_NS: u64 = 20 * S;
 /// A controller that a step needs and that stays off this long ends the recording.
 pub const LOST_NS: u64 = 90 * S;
+/// A lost controller is named only once it stayed off this long: a power-off or a sleep lasts, a
+/// radio gap ends sooner.
+const LOST_SAID_NS: u64 = 2 * S;
+/// What a press step says again.
+const PRESS_ONE: &str = "Press PS on one controller.";
 
 /// How long a step waits after its sentence before the recording ends. A press ends work with
 /// both hands. The light gets one reminder.
@@ -89,21 +94,18 @@ fn waiting(wait: Wait) -> Option<(&'static str, &'static str)> {
             "The headset is not on, so the recording stops.",
         ),
         Wait::Off => (
-            "Waiting for both controllers to switch off.",
+            "Hold PS on each controller until the Mac says it is off.",
             "The controllers did not switch off, so the recording stops.",
         ),
         Wait::On(Side::Left) => (
-            "Waiting for PS on the left controller.",
+            "Press PS on the left controller.",
             "The left controller did not come on, so the recording stops.",
         ),
         Wait::On(Side::Right) => (
-            "Waiting for PS on the right controller.",
+            "Press PS on the right controller.",
             "The right controller did not come on, so the recording stops.",
         ),
-        Wait::Ps => (
-            "Waiting for PS on one controller.",
-            "No PS press came, so the recording stops.",
-        ),
+        Wait::Ps => (PRESS_ONE, "No PS press came, so the recording stops."),
         Wait::Lit => (
             "Hold both controllers up in front of you.",
             "The cameras did not see the lights, so the recording stops.",
@@ -138,6 +140,12 @@ pub fn lost(side: Side) -> (&'static str, &'static str) {
 
 /// Said once cameras and lights are off after the last step.
 pub const DONE: &str = "That was the last step. You can take the headset off.";
+/// Said once cameras and lights are off after an error ended the recording.
+pub const FAILED: &str =
+    "Something went wrong, so the recording stopped. You can take the headset off.";
+/// Said in place of a switch-off step's sentence when both controllers are off already: holding
+/// PS would switch them on.
+const ALREADY_OFF: &str = "Both controllers are off already.";
 
 /// The part of the script whose first twenty seconds keep their pictures: hands up and still,
 /// then the first raises.
@@ -163,7 +171,7 @@ pub fn sitting() -> Vec<Step> {
             Up::Nothing,
             Wait::Off,
             1.0,
-            "Switch both controllers off. Hold PS on each until you hear it is off.",
+            "Switch both controllers off. Hold PS on each until the Mac says it is off.",
         );
         add(
             part,
@@ -214,7 +222,7 @@ pub fn sitting() -> Vec<Step> {
         Up::Both,
         Wait::Spoken,
         20.0,
-        "Now one hand at a time, slowly. Out to the side, down, back over your shoulder, and to the front.",
+        "Now one hand at a time. Move it slowly out to the side, behind you, and back to the front.",
     );
     add(
         5,
@@ -253,21 +261,21 @@ pub fn sitting() -> Vec<Step> {
         Up::Both,
         Wait::Spoken,
         20.0,
-        "Hold the headset by its band. Keep the cameras free. Move it slowly around the controllers. Look at them from all sides.",
+        "Hold the headset by its band. Do not cover its front. Move it slowly around the controllers, its front always pointing at them.",
     );
     add(
         8,
         Up::Both,
         Wait::Spoken,
         20.0,
-        "Now come close, two hand widths. Turn it slowly left, right, up and down, until they leave its view.",
+        "Now come close, two hand widths. Turn it slowly left, right, up and down, far enough to point away from them.",
     );
     add(
         9,
         Up::Nothing,
         Wait::Ps,
         2.0,
-        "Put the headset on again. Press both controllers firmly together. Then press PS on one.",
+        "Pick up both controllers. Put the headset on again. Press the controllers firmly together, ring against ring. Then press PS on one.",
     );
     add(
         9,
@@ -299,7 +307,7 @@ pub fn sentences() -> Vec<&'static str> {
         let (off, end) = lost(side);
         all.extend([turned(side, false), turned(side, true), off, end]);
     }
-    all.push(DONE);
+    all.extend([ALREADY_OFF, DONE, FAILED]);
     let mut seen = std::collections::HashSet::new();
     all.retain(|s| seen.insert(*s));
     all
@@ -339,11 +347,13 @@ pub enum Moment {
     Ready,
     /// Say this: the step still waits.
     Remind(&'static str),
-    /// A controller went off or came on as the cold start asked.
+    /// A controller went off or came on during a cold start: on or off during a switch-off, the
+    /// one asked for coming on otherwise.
     Turned(Side, bool),
     /// A controller that the step needs is off. Its seconds stop until it comes back.
     Lost(Side),
-    Back(Side),
+    /// The lost controller reports again. True when the Mac had named it lost.
+    Back(Side, bool),
     /// What the step waited for never came. The recording ends with this sentence.
     Ends(&'static str),
     Over,
@@ -358,8 +368,15 @@ struct Doing {
     quiet_ns: u64,
     /// Since what it waited for came.
     counted_ns: Option<u64>,
-    /// A controller it needs that is off, and for how long.
-    lost: Option<(Side, u64)>,
+    lost: Option<Lost>,
+}
+
+/// A controller that the step under way needs, and that is off.
+struct Lost {
+    side: Side,
+    for_ns: u64,
+    /// The Mac named it.
+    told: bool,
 }
 
 /// Goes through the steps.
@@ -395,10 +412,13 @@ impl Player {
         let d = match &mut self.now {
             Some(d) if d.counted_ns.is_none_or(|c| c < seconds_ns(&d.step)) => d,
             _ => {
-                let Some(step) = self.steps.next() else {
+                let Some(mut step) = self.steps.next() else {
                     self.now = None;
                     return Some(Moment::Over);
                 };
+                if step.wait == Wait::Off && seen.on == [false; 2] {
+                    step.say = ALREADY_OFF;
+                }
                 self.now = Some(Doing {
                     step: step.clone(),
                     waited_ns: None,
@@ -417,37 +437,45 @@ impl Player {
         if let Some(side) = turned {
             was[side as usize] = seen.on[side as usize];
             let on = seen.on[side as usize];
-            if (wait == Wait::Off && !on) || (wait == Wait::On(side) && on) {
+            if wait == Wait::Off || (wait == Wait::On(side) && on) {
                 return Some(Moment::Turned(side, on));
             }
         }
         if !wait.cold_start() {
-            if let Some((side, for_ns)) = &mut d.lost {
-                let side = *side;
-                if seen.on[side as usize] {
+            if let Some(l) = &mut d.lost {
+                if seen.on[l.side as usize] {
+                    let back = Moment::Back(l.side, l.told);
                     (d.lost, d.quiet_ns) = (None, 0);
-                    return Some(Moment::Back(side));
+                    return Some(back);
                 }
-                *for_ns += dt;
+                l.for_ns += dt;
                 d.quiet_ns += dt;
-                let (again, end) = lost(side);
+                let (again, end) = lost(l.side);
                 if seen.speaking {
                     return None;
                 }
-                if *for_ns >= LOST_NS {
+                if l.for_ns >= LOST_NS {
                     return Some(Moment::Ends(end));
                 }
-                if d.quiet_ns < REMIND_NS {
+                let due = match l.told {
+                    true => d.quiet_ns >= REMIND_NS,
+                    false => l.for_ns >= LOST_SAID_NS,
+                };
+                if !due {
                     return None;
                 }
-                d.quiet_ns = 0;
+                (d.quiet_ns, l.told) = (0, true);
                 return Some(Moment::Remind(again));
             }
             let off = [Side::Left, Side::Right]
                 .into_iter()
                 .find(|&s| d.step.up.needs(s) && !seen.on[s as usize]);
             if let Some(side) = off {
-                (d.lost, d.quiet_ns) = (Some((side, 0)), 0);
+                d.lost = Some(Lost {
+                    side,
+                    for_ns: 0,
+                    told: false,
+                });
                 return Some(Moment::Lost(side));
             }
         }
@@ -565,7 +593,7 @@ mod tests {
             ..ON
         };
         let said = run(&mut p, 0.0, 100.0, off);
-        let again = "Waiting for PS on the left controller.";
+        let again = "Press PS on the left controller.";
         let end = "The left controller did not come on, so the recording stops.";
         let times: Vec<f64> = said.iter().map(|(t, _)| *t).collect();
         assert_eq!(times, [0.0, 20.01, 40.01, 60.01, 80.01, 90.01], "{said:?}");
@@ -592,47 +620,75 @@ mod tests {
         let said = run(&mut p, 23.0, 24.0, ON);
         assert_eq!(
             said,
-            [(23.0, Moment::Remind("Waiting for PS on one controller."))]
+            [(23.0, Moment::Remind("Press PS on one controller."))]
         );
     }
 
-    /// A cold start tells of each controller as it goes off, or as the one it asks for comes.
+    /// A switch-off tells of each controller that goes off or comes back on. A cold start that
+    /// asks for one controller tells of that one coming.
     #[test]
     fn a_cold_start_tells_each_controller_that_turns() {
         let mut p = Player::new(vec![
             step(Wait::Off, Up::Nothing, 1.0),
             step(Wait::On(Side::Left), Up::Left, 1.0),
         ]);
-        let mut seen = ON;
-        let mut said = run(&mut p, 0.0, 1.0, seen);
-        seen.on = [false, true];
-        said.extend(run(&mut p, 1.0, 2.0, seen));
-        seen.on = [false; 2];
-        said.extend(run(&mut p, 2.0, 4.0, seen));
+        let mut said = run(&mut p, 0.0, 1.0, ON);
+        // The left one goes, comes back after a gap, and goes again; then the right one goes.
+        for (from, on) in [(1.0, [false, true]), (1.5, [true; 2]), (2.0, [false, true])] {
+            said.extend(run(&mut p, from, from + 0.5, Seen { on, ..ON }));
+        }
+        let off = Seen {
+            on: [false; 2],
+            ..ON
+        };
+        said.extend(run(&mut p, 2.5, 4.0, off));
         // The right one comes, then the left.
-        seen.on = [false, true];
-        said.extend(run(&mut p, 4.0, 5.0, seen));
-        seen.on = [true; 2];
-        said.extend(run(&mut p, 5.0, 6.0, seen));
+        said.extend(run(
+            &mut p,
+            4.0,
+            5.0,
+            Seen {
+                on: [false, true],
+                ..ON
+            },
+        ));
+        said.extend(run(&mut p, 5.0, 6.0, ON));
         let moments: Vec<_> = said.into_iter().map(|(_, m)| m).collect();
         assert!(matches!(moments[0], Moment::Begins(_)));
+        let turned = |side, on| Moment::Turned(side, on);
         assert_eq!(
-            moments[1..4],
+            moments[1..6],
             [
-                Moment::Turned(Side::Left, false),
-                Moment::Turned(Side::Right, false),
+                turned(Side::Left, false),
+                turned(Side::Left, true),
+                turned(Side::Left, false),
+                turned(Side::Right, false),
                 Moment::Ready
             ]
         );
-        assert!(matches!(moments[4], Moment::Begins(_)));
-        assert_eq!(
-            moments[5..],
-            [Moment::Turned(Side::Left, true), Moment::Ready]
-        );
+        assert!(matches!(moments[6], Moment::Begins(_)));
+        assert_eq!(moments[7..], [turned(Side::Left, true), Moment::Ready]);
     }
 
-    /// A controller that a step needs stops the step's seconds while it is off, and ends the
-    /// recording when it stays off.
+    /// Holding PS on a controller that is off switches it on: with both off, the switch-off says
+    /// so instead.
+    #[test]
+    fn a_switch_off_with_both_off_says_so() {
+        let mut p = Player::new(vec![step(Wait::Off, Up::Nothing, 1.0)]);
+        let off = Seen {
+            on: [false; 2],
+            ..ON
+        };
+        let said = run(&mut p, 0.0, 2.0, off);
+        let Moment::Begins(begun) = &said[0].1 else {
+            panic!("{said:?}")
+        };
+        assert_eq!(begun.say, ALREADY_OFF);
+        assert_eq!(said[1..], [(0.01, Moment::Ready), (1.01, Moment::Over)]);
+    }
+
+    /// A controller that a step needs stops the step's seconds while it is off. The Mac names it
+    /// after two seconds, and ends the recording when it stays off.
     #[test]
     fn a_lost_controller_stops_the_steps_clock() {
         let mut p = Player::new(vec![step(Wait::Spoken, Up::Both, 10.0)]);
@@ -649,8 +705,9 @@ mod tests {
             [
                 (0.01, Moment::Ready),
                 (5.0, Moment::Lost(Side::Right)),
-                (25.0, again),
-                (30.0, Moment::Back(Side::Right)),
+                (7.0, again.clone()),
+                (27.0, again),
+                (30.0, Moment::Back(Side::Right, true)),
                 (35.01, Moment::Over),
             ],
         );
@@ -663,5 +720,53 @@ mod tests {
         let said = run(&mut p, 0.0, 100.0, left_off);
         let end = "The left controller did not come back, so the recording stops.";
         assert_eq!(said.last(), Some(&(90.01, Moment::Ends(end))));
+    }
+
+    /// A radio gap shorter than two seconds stops the clock and says nothing.
+    #[test]
+    fn a_short_gap_says_nothing() {
+        let mut p = Player::new(vec![step(Wait::Spoken, Up::Both, 10.0)]);
+        let mut said = run(&mut p, 0.0, 5.0, ON);
+        said.extend(run(
+            &mut p,
+            5.0,
+            6.5,
+            Seen {
+                on: [false, true],
+                ..ON
+            },
+        ));
+        said.extend(run(&mut p, 6.5, 20.0, ON));
+        let moments: Vec<_> = said[1..].iter().map(|(_, m)| m.clone()).collect();
+        let left = Side::Left;
+        assert_eq!(
+            moments,
+            [
+                Moment::Ready,
+                Moment::Lost(left),
+                Moment::Back(left, false),
+                Moment::Over
+            ]
+        );
+        assert_eq!(said.last().unwrap().0, 11.51);
+    }
+
+    /// A wait's patience stops too while a controller the step needs is off.
+    #[test]
+    fn a_waits_patience_pauses_while_a_controller_is_lost() {
+        let mut p = Player::new(vec![step(Wait::Lit, Up::Both, 1.0)]);
+        let mut said = run(&mut p, 0.0, 5.0, ON);
+        said.extend(run(
+            &mut p,
+            5.0,
+            35.0,
+            Seen {
+                on: [true, false],
+                ..ON
+            },
+        ));
+        said.extend(run(&mut p, 35.0, 100.0, ON));
+        let end = "The cameras did not see the lights, so the recording stops.";
+        assert_eq!(said.last(), Some(&(70.02, Moment::Ends(end))), "{said:?}");
     }
 }
