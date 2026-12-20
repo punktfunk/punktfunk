@@ -33,7 +33,7 @@ struct PfDisplay {
 // Rust's entry points, handed over at the factory call rather than linked by name, so the
 // library exports `HmdDriverFactory` alone. Mirrored by `Calls` in `ffi.rs`.
 struct PfCalls {
-    bool (*init)();
+    int32_t (*init)(); // an EVRInitError
     void (*cleanup)();
     void (*run_frame)();
     void (*activate)(uint32_t id, uint64_t container);
@@ -212,7 +212,7 @@ class Provider final : public IServerTrackedDeviceProvider {
 public:
     EVRInitError Init(IVRDriverContext *context) override {
         VR_INIT_SERVER_DRIVER_CONTEXT(context);
-        return pf->init() ? VRInitError_None : VRInitError_Driver_Failed;
+        return (EVRInitError)pf->init();
     }
     void Cleanup() override {
         pf->cleanup();
