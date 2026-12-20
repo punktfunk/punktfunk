@@ -2,7 +2,7 @@
 //! `PUNKTFUNK_ENCODER`. The Windows backends are `pf-encode-win`'s, re-exported here. Capture to
 //! encode is one-way: this crate never depends on capture.
 //!
-//! - `open`: `open_video`, `OpenParams`, `TrackedEncoder`.
+//! - `open`: `open_video`, `TrackedEncoder`.
 //! - `resolve` and its `resolve/{linux,windows,macos}` arms: `ResolveInputs`, `Resolved`,
 //!   `resolve()`.
 //! - `env_knobs`: `Knobs`, every environment read. `cursor_cache`: when a bitmap uploads again.

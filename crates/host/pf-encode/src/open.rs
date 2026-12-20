@@ -5,24 +5,17 @@
 use crate::env_knobs::Knobs;
 use crate::{
     validate_dimensions, Acked, AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps,
-    Resolved,
+    OpenParams, Resolved,
 };
 use anyhow::Result;
-use pf_frame::{CapturedFrame, PixelFormat};
+use pf_frame::CapturedFrame;
 
 /// Open the encoder `resolved` names, for `params`. `params.cuda` is GPU frames from the NVIDIA
 /// zero-copy path, derived by the caller from the first captured frame; otherwise dmabuf or CPU
 /// frames. The crate's env knobs are read here, once per open.
 pub fn open_video(resolved: &Resolved, params: OpenParams) -> Result<Box<dyn Encoder>> {
     let knobs = Knobs::from_env();
-    let (inner, backend) = open_video_backend(
-        resolved,
-        OpenParams {
-            bitrate_bps: params.bitrate_bps.max(MIN_BITRATE_BPS),
-            ..params
-        },
-        &knobs,
-    )?;
+    let (inner, backend) = open_video_backend(resolved, floored(params), &knobs)?;
     // Open-time fallback (Vulkan→VAAPI) and gamescope (no embedded cursor) still
     // reach here. `open_video` cannot re-plan capture, so a warning is all it does.
     if params.cursor_blend && !inner.caps().blends_cursor {
@@ -73,9 +66,14 @@ fn track_on(
             },
         }
     };
+    track(inner, gpu)
+}
+
+fn track(inner: Box<dyn Encoder>, gpu: pf_gpu::ActiveGpu) -> Box<dyn Encoder> {
     Box::new(TrackedEncoder {
         inner,
-        _session: pf_gpu::session_begin(gpu),
+        _session: pf_gpu::session_begin(gpu.clone()),
+        gpu,
     })
 }
 
@@ -84,6 +82,7 @@ fn track_on(
 struct TrackedEncoder {
     inner: Box<dyn Encoder>,
     _session: pf_gpu::ActiveSession,
+    gpu: pf_gpu::ActiveGpu,
 }
 
 impl Encoder for TrackedEncoder {
@@ -162,6 +161,10 @@ impl Encoder for TrackedEncoder {
     fn reset(&mut self) -> bool {
         self.inner.reset()
     }
+    fn hand_over(&mut self, params: &OpenParams) -> Option<Box<dyn Encoder>> {
+        let inner = self.inner.hand_over(&floored(*params))?;
+        Some(track(inner, self.gpu.clone()))
+    }
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
         self.inner.reconfigure_bitrate(bps.max(MIN_BITRATE_BPS))
     }
@@ -184,29 +187,12 @@ impl Encoder for TrackedEncoder {
 /// matching `MIN_BITRATE_KBPS` in the ABR budget.
 pub const MIN_BITRATE_BPS: u64 = 500_000;
 
-/// What a session asks [`open_video`] for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct OpenParams {
-    pub codec: Codec,
-    pub format: PixelFormat,
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-    pub bitrate_bps: u64,
-    pub cuda: bool,
-    pub bit_depth: u8,
-    /// The session's colour: BT.2020 PQ, else BT.709 at either depth. Never read off the
-    /// format — gamescope hands 10-bit SDR over as P010 or packed RGB too.
-    pub hdr: bool,
-    pub chroma: ChromaFormat,
-    /// Backends whose fast path can't blend (Vulkan EFC) key off it.
-    pub cursor_blend: bool,
-    /// H.264/HEVC slices per frame the client takes. 1 = single-slice (some TVs wedge on
-    /// multi-slice AUs). Only NVENC slices; `PUNKTFUNK_NVENC_SLICES` overrides.
-    pub slices: u32,
-    /// The range the session advertised: every conversion this encoder runs writes it and the
-    /// bitstream signals it. `false` is studio.
-    pub full_range: bool,
+/// `params` at no less than [`MIN_BITRATE_BPS`].
+fn floored(params: OpenParams) -> OpenParams {
+    OpenParams {
+        bitrate_bps: params.bitrate_bps.max(MIN_BITRATE_BPS),
+        ..params
+    }
 }
 
 /// Open the platform encoder. The display label is the branch that opened

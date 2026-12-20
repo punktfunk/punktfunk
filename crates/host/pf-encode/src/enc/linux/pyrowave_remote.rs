@@ -19,7 +19,7 @@ use super::worker::{self, FromWorker, PriorityOutcome, ToWorker, WireCursor};
 use crate::cursor_cache::{CursorCache, Key, Verdict};
 use crate::env_knobs::Knobs;
 use crate::pyrowave_wire::AuStream;
-use crate::{AuChunk, ChromaFormat, EncodedFrame, Encoder, EncoderCaps};
+use crate::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, OpenParams};
 use anyhow::{bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload};
 use pf_zerocopy::ipc::{self, resolve_worker_path, WorkerPath, ENCODE_WORKER_BIN as WORKER_BIN};
@@ -577,6 +577,57 @@ impl RemotePyroWave {
             None => Ok(None),
         }
     }
+
+    /// The worker goes to the next proxy and changes the colour of its open encoder: a new
+    /// worker opens a device and compiles the wavelet's shaders, which no depth changes. An
+    /// encode in this process has nothing to hand over.
+    fn recoloured(&mut self, p: &OpenParams) -> Option<RemotePyroWave> {
+        let open = &self.params;
+        let same = (p.codec, p.width, p.height, p.fps, p.chroma)
+            == (
+                Codec::PyroWave,
+                open.width,
+                open.height,
+                open.fps,
+                open.chroma,
+            );
+        let mut link = self.link.take_if(|_| same)?;
+        let ask = ToWorker::Recolour {
+            bit_depth: p.bit_depth,
+            hdr: p.hdr,
+            bitrate_bps: p.bitrate_bps,
+        };
+        match link.request(&ask, &[]) {
+            Ok(FromWorker::Ack { ok: true }) => {}
+            Ok(FromWorker::EncodeErr { message, .. }) => {
+                tracing::warn!(error = %message, "pyrowave: the encode worker kept its colour");
+                self.link = Some(link);
+                return None;
+            }
+            // One request, one reply: this worker is out of step, and another one opens.
+            other => {
+                tracing::warn!(?other, "pyrowave: no answer to another colour");
+                return None;
+            }
+        }
+        link.sent_keys.clear();
+        Some(RemotePyroWave {
+            link: Some(link),
+            inline: None,
+            params: Params {
+                bit_depth: p.bit_depth,
+                hdr: p.hdr,
+                crop: None,
+                ..self.params.clone()
+            },
+            bitrate_bps: p.bitrate_bps,
+            worker_path: self.worker_path.clone(),
+            caps: self.caps,
+            stream: AuStream::default(),
+            pending: VecDeque::new(),
+            respawn_used: self.respawn_used,
+        })
+    }
 }
 
 impl Encoder for RemotePyroWave {
@@ -799,6 +850,10 @@ impl Encoder for RemotePyroWave {
         }
     }
 
+    fn hand_over(&mut self, p: &OpenParams) -> Option<Box<dyn Encoder>> {
+        self.recoloured(p).map(|next| Box::new(next) as _)
+    }
+
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
         // Kept regardless of which half is live: a later fallback opens at the rate ABR settled
         // on, not the session start rate.
@@ -979,6 +1034,21 @@ mod tests {
             rbuf: Vec::new(),
             sent_keys: HashSet::new(),
             cursor: CursorCache::default(),
+        }
+    }
+
+    /// [`params`]'s session on a worker at the other end of `sock`.
+    fn proxy(sock: OwnedFd) -> RemotePyroWave {
+        RemotePyroWave {
+            link: Some(mock_link(sock, File::from(memfd()))),
+            inline: None,
+            params: params(),
+            bitrate_bps: 40_000_000,
+            worker_path: PathBuf::from("/usr/bin/punktfunk-encode-worker"),
+            caps: EncoderCaps::default(),
+            stream: AuStream::default(),
+            pending: VecDeque::new(),
+            respawn_used: false,
         }
     }
 
@@ -1425,17 +1495,7 @@ mod tests {
             }
             asked
         });
-        let mut proxy = RemotePyroWave {
-            link: Some(mock_link(host, File::from(memfd()))),
-            inline: None,
-            params: params(),
-            bitrate_bps: 40_000_000,
-            worker_path: PathBuf::from("/usr/bin/punktfunk-encode-worker"),
-            caps: EncoderCaps::default(),
-            stream: AuStream::default(),
-            pending: VecDeque::new(),
-            respawn_used: false,
-        };
+        let mut proxy = proxy(host);
         let (taken, refused) = ([0, 0, 3840, 2160], [0, 0, 64, 64]);
         proxy
             .set_input_crop(taken)
@@ -1452,6 +1512,81 @@ mod tests {
             server.join().unwrap(),
             [taken, refused].map(|rect| ToWorker::SetInputCrop { rect })
         );
+    }
+
+    /// [`params`]'s session in HDR.
+    fn hdr() -> OpenParams {
+        OpenParams {
+            codec: Codec::PyroWave,
+            format: PixelFormat::X2Bgr10,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate_bps: 50_000_000,
+            cuda: false,
+            bit_depth: 10,
+            hdr: true,
+            chroma: ChromaFormat::Yuv420,
+            cursor_blend: false,
+            slices: 1,
+            full_range: true,
+        }
+    }
+
+    /// The open worker changes its colour and goes to the next proxy, which has no crop and
+    /// sends each buffer's descriptor again: the worker let go of the last pool's.
+    #[test]
+    fn another_colour_keeps_the_worker() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let (msg, _) = worker::recv_eintr::<ToWorker>(peer.as_fd(), &mut buf, None).unwrap();
+            worker::send_eintr(peer.as_fd(), &FromWorker::Ack { ok: true }, &[]).unwrap();
+            (msg, peer)
+        });
+        let mut old = proxy(host);
+        old.params.crop = Some([0, 0, 3840, 2160]);
+        let sent = &mut old.link.as_mut().unwrap().sent_keys;
+        sent.insert(7);
+        let next = old.recoloured(&hdr()).expect("the worker took the colour");
+        let (asked, _peer) = server.join().unwrap();
+        let want = ToWorker::Recolour {
+            bit_depth: 10,
+            hdr: true,
+            bitrate_bps: 50_000_000,
+        };
+        assert_eq!(asked, want);
+        assert!(old.link.is_none(), "one proxy speaks to the worker");
+        let p = &next.params;
+        assert_eq!((p.bit_depth, p.hdr, p.crop), (10, true, None));
+        assert!(next.link.expect("the worker").sent_keys.is_empty());
+        assert_eq!(next.bitrate_bps, 50_000_000);
+    }
+
+    /// A worker that keeps its colour says so and encodes on. One that answers out of step is
+    /// dropped. Another size is not asked for.
+    #[test]
+    fn a_worker_that_takes_no_other_colour_hands_nothing_over() {
+        let refusal = FromWorker::EncodeErr {
+            message: "no memory for the planes".into(),
+            capture_rebuild: false,
+        };
+        for (reply, keeps) in [(refusal, true), (FromWorker::NeedFd, false)] {
+            let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+            worker::send_eintr(peer.as_fd(), &reply, &[]).unwrap();
+            let mut proxy = proxy(host);
+            assert!(proxy.hand_over(&hdr()).is_none(), "{reply:?}");
+            assert_eq!(proxy.link.is_some(), keeps, "{reply:?}");
+            assert_eq!(proxy.params.bit_depth, 8, "{reply:?}");
+        }
+        let (host, _peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        let wider = OpenParams {
+            width: 2560,
+            ..hdr()
+        };
+        assert!(proxy.hand_over(&wider).is_none());
+        assert!(proxy.link.is_some());
     }
 
     /// Every `Encoder` trait method must be written here. The proxy has two backends, so an

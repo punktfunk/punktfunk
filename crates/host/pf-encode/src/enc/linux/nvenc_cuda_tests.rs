@@ -3637,3 +3637,108 @@ fn nvenc_cuda_convert_lane_444_keeps_the_session_depth() {
         assert_red_blue_columns(&stream, &format!("convert-lane-444-{depth}.h265"), W, H);
     }
 }
+
+/// Ten switches between 8-bit SDR and 10-bit HDR at a headset's size, the way a VR session makes
+/// them: through [`crate::open_video`], with `punktfunk-encode-worker` beside the test binary or
+/// on `PATH`. It prints each switch's steps beside the encoder's and the worker's own log lines,
+/// then what an encoder opened anew costs. The first AU of each is there within 200 ms.
+fn range_switches(codec: Codec, bitrate_bps: u64) {
+    const W: u32 = 4000;
+    const H: u32 = 2040;
+    let _ = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_env_filter("info")
+        .try_init();
+    let _env = env_guard(&[("PUNKTFUNK_NVENC_DIRECT", "0")]);
+    let buf = LinearDmabuf::new(&vec![0x80; (W * H * 4) as usize]);
+    let resolved = crate::resolve();
+    let params = |hdr| OpenParams {
+        codec,
+        format: format_of(hdr).0,
+        width: W,
+        height: H,
+        fps: 90,
+        bitrate_bps,
+        cuda: false,
+        bit_depth: if hdr { 10 } else { 8 },
+        hdr,
+        chroma: ChromaFormat::Yuv420,
+        cursor_blend: false,
+        slices: 1,
+        full_range: true,
+    };
+    fn format_of(hdr: bool) -> (PixelFormat, &'static [u8; 4]) {
+        match hdr {
+            true => (PixelFormat::X2Bgr10, b"XB30"),
+            false => (PixelFormat::Rgbx, b"XB24"),
+        }
+    }
+    let mut n = 0;
+    // The first AU's time, then three frames more, as a stream that runs.
+    let mut stream = |enc: &mut dyn Encoder, hdr| {
+        let t0 = std::time::Instant::now();
+        let (format, fourcc) = format_of(hdr);
+        let mut steps = Vec::new();
+        for i in 0..4 {
+            let frame = buf.frame(format, fourcc, W, H, W * 4, n);
+            enc.submit_indexed(&frame, n).expect("submit");
+            n += 1;
+            steps.push(t0.elapsed().as_secs_f64() * 1e3);
+            let au = loop {
+                if let Some(au) = enc.poll().expect("poll") {
+                    break au;
+                }
+                assert!(t0.elapsed().as_secs() < 10, "no AU");
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            };
+            assert_eq!(au.keyframe, i == 0 || codec == Codec::PyroWave, "AU {i}");
+            steps.push(t0.elapsed().as_secs_f64() * 1e3);
+        }
+        (steps[0], steps[1])
+    };
+    let mut enc = crate::open_video(&resolved, params(false)).expect("open");
+    enc.set_input_ring_depth(1);
+    stream(&mut *enc, false);
+    let mut totals = Vec::new();
+    for i in 0..10 {
+        let hdr = i % 2 == 0;
+        let t0 = std::time::Instant::now();
+        let mut next = enc.hand_over(&params(hdr)).expect("hand over");
+        next.set_input_ring_depth(1);
+        enc = next;
+        let opened = t0.elapsed().as_secs_f64() * 1e3;
+        let (submitted, first) = stream(&mut *enc, hdr);
+        totals.push(opened + first);
+        println!(
+            "switch {i} hdr={hdr}: handed over {opened:.1} ms, first submit +{submitted:.1}, \
+             first AU +{:.1}, total {:.1}",
+            first - submitted,
+            opened + first,
+        );
+    }
+    for hdr in [true, false] {
+        let t0 = std::time::Instant::now();
+        enc = crate::open_video(&resolved, params(hdr)).expect("open");
+        enc.set_input_ring_depth(1);
+        let opened = t0.elapsed().as_secs_f64() * 1e3;
+        let (_, first) = stream(&mut *enc, hdr);
+        println!("opened anew, hdr={hdr}: total {:.1} ms", opened + first);
+    }
+    let worst = totals.iter().copied().fold(0.0, f64::max);
+    assert!(worst < 200.0, "a switch took {worst:.1} ms");
+}
+
+/// Hardware: [`range_switches`] in HEVC. Run alone: it sets process env.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver with 10-bit HEVC, and punktfunk-encode-worker"]
+fn nvenc_cuda_range_switches_keep_the_helpers() {
+    range_switches(Codec::H265, 200_000_000);
+}
+
+/// Hardware: [`range_switches`] in PyroWave, on the same card.
+#[cfg(feature = "pyrowave")]
+#[test]
+#[ignore = "requires an NVIDIA GPU, and punktfunk-encode-worker"]
+fn pyrowave_range_switches_keep_the_worker() {
+    range_switches(Codec::PyroWave, 1_000_000_000);
+}

@@ -138,7 +138,7 @@ impl WireBudget {
 /// encoders size their bitstream from [`Self::bytes`] and hand [`Self::rate_control`] to
 /// pyrowave's rate control.
 pub struct FrameBudget {
-    fps: u32,
+    pub fps: u32,
     /// Bytes per frame the link allows.
     pub bytes: usize,
     /// Windowing inflation → rate-budget deflation, so the pin holds on the wire.

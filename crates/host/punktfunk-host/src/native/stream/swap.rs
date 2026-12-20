@@ -277,6 +277,13 @@ pub(super) mod tests {
     pub(in crate::native::stream) struct NullEnc;
 
     impl crate::encode::Encoder for NullEnc {
+        /// Only a VR session's range moves its encoder alone.
+        fn hand_over(
+            &mut self,
+            p: &crate::encode::OpenParams,
+        ) -> Option<Box<dyn crate::encode::Encoder>> {
+            panic!("a flat stream's encoder handed over for {p:?}");
+        }
         fn submit(&mut self, _frame: &CapturedFrame) -> anyhow::Result<()> {
             Ok(())
         }

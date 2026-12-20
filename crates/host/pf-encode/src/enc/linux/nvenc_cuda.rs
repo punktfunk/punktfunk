@@ -31,7 +31,7 @@ use super::nvenc_session::{
     POOL,
 };
 use super::nvenc_status;
-use super::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps};
+use super::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, OpenParams};
 use crate::cpu_ingest::{CpuIngest, Target};
 use crate::cursor_cache::{CursorCache, Key, Verdict};
 use crate::env_knobs::Knobs;
@@ -2195,6 +2195,46 @@ impl Encoder for NvencCudaEncoder {
     fn reset(&mut self) -> bool {
         // SAFETY: encode thread, between submit/poll. `teardown` no-ops a closed session.
         unsafe { self.act(Observation::Reset) }
+    }
+
+    /// The slot device and the convert worker, with its bridge, go to the next encoder: their
+    /// bring-up is most of an open's time. Both convert at the range they were made for, so a
+    /// session at another range gets its own. A dead worker stays here: the next encoder would
+    /// count its death against the pool it was lent.
+    fn hand_over(&mut self, p: &OpenParams) -> Option<Box<dyn Encoder>> {
+        let s = &self.s;
+        let same = (p.codec, p.width, p.height, p.full_range)
+            == (s.codec, s.width, s.height, s.full_range);
+        if !same {
+            return None;
+        }
+        let mut next = Self::open(
+            p.codec,
+            p.format,
+            p.width,
+            p.height,
+            p.fps,
+            p.bitrate_bps,
+            p.cuda,
+            p.bit_depth,
+            p.hdr,
+            p.chroma,
+            p.cursor_blend,
+            p.slices,
+            p.full_range,
+            &Knobs::from_env(),
+        )
+        .ok()?;
+        // SAFETY: encode thread, between submit/poll. `teardown` no-ops a closed session.
+        if !unsafe { self.teardown() } {
+            return None;
+        }
+        if let Some(vk) = self.vk_blend.take() {
+            next.vk_blend = Some(vk);
+            next.step(Observation::SlotDevice(true));
+        }
+        next.worker = self.worker.take().filter(|w| !w.dead());
+        Some(Box::new(next))
     }
 
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {

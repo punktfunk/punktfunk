@@ -4,7 +4,7 @@
 //!
 //! A VR session's first video stream is the driver's frames ([`pf_vr::VrCapturer`]). It opens no
 //! display: the stream loop runs on [`NoDisplay`], and every rebuild but a rate change and a
-//! change of range is refused. The stream starts in SDR and is HDR while the game draws in float.
+//! change of range is refused. The stream starts in SDR and is HDR while an HDR game runs.
 //! Each AU of that stream ends in a frame trailer with the render pose of its frame, looked up by
 //! the frame's stamp before any restamp, or a trailer with no pose. The client's poses go
 //! straight into the pose plane on the thread that reads datagrams, and what the controllers play
@@ -206,7 +206,7 @@ mod imp {
     #[cfg(test)]
     pub(in crate::native) use tests::{
         driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, Fails,
-        AU_LEN, HDR_OPENS,
+        AU_LEN, HANDED_OVER, HDR_OPENS,
     };
     #[cfg(test)]
     pub(in crate::native::stream) use tests::{open_video, session as vr_session};
@@ -1212,28 +1212,29 @@ mod imp {
         PoolKind::Memfd
     }
 
-    /// How long a stream stays HDR after the game's last float frame: the frames SteamVR draws
-    /// itself while a game loads or hangs move nothing.
-    const FLOAT_KEPT: Duration = Duration::from_secs(5);
+    /// How long a stream stays HDR after the last frame of an HDR game
+    /// ([`pf_vr::proto::msg::FrameReady::hdr_game`]): a game that lets go of its textures and
+    /// makes new ones, or a crashed one that starts again, moves nothing.
+    const HDR_KEPT: Duration = Duration::from_secs(5);
 
-    /// Which range a session streams in, from what its game draws: HDR from the first float
-    /// frame, SDR again at the first frame [`FLOAT_KEPT`] after the last one.
+    /// Which range a session streams in: HDR from an HDR game's first frame, SDR again at the
+    /// first frame [`HDR_KEPT`] after its last one.
     #[derive(Default)]
     struct GameRange {
         /// The client, the codec and the encoder can do HDR. Off for the rest of the session once a
         /// switch failed.
         follows: bool,
-        float_at: Option<Instant>,
+        game_at: Option<Instant>,
     }
 
     impl GameRange {
-        /// Whether the stream is HDR once a frame came at `now`, drawn in `float` or not.
-        fn hdr(&mut self, float: bool, now: Instant) -> bool {
-            if float {
-                self.float_at = Some(now);
+        /// Whether the stream is HDR once a frame came at `now`, of an HDR game (`game`) or not.
+        fn hdr(&mut self, game: bool, now: Instant) -> bool {
+            if game {
+                self.game_at = Some(now);
             }
-            self.float_at
-                .is_some_and(|at| now.duration_since(at) < FLOAT_KEPT)
+            self.game_at
+                .is_some_and(|at| now.duration_since(at) < HDR_KEPT)
         }
     }
 
@@ -1457,7 +1458,7 @@ mod imp {
             let Some(m) = meta.filter(|_| self.range.follows) else {
                 return;
             };
-            let hdr = self.range.hdr(m.scene_float, Instant::now());
+            let hdr = self.range.hdr(m.hdr_game, Instant::now());
             if let Err(e) = self.lend(hdr)
                 && self.control.is_alive()
             {
@@ -1917,10 +1918,15 @@ mod imp {
         /// Encoders this test process opened in HDR, or was asked to.
         pub(in crate::native) static HDR_OPENS: AtomicU32 = AtomicU32::new(0);
 
+        /// Encoders that took over from the running one.
+        pub(in crate::native) static HANDED_OVER: AtomicU32 = AtomicU32::new(0);
+
         /// Where a test's encoder fails.
         #[derive(Clone, Copy, Debug, PartialEq)]
         pub(in crate::native) enum Fails {
             Open,
+            /// It can't take over from the running encoder, and opens anew.
+            HandOver,
             /// At every frame, as an encoder that opens its device session on the first one.
             Submit,
             /// [`Fails::Submit`], and it marks the buffer's pool refused, as a failed import does.
@@ -1934,6 +1940,17 @@ mod imp {
 
         /// Asked at each encoder's open, in HDR or not, where that encoder fails.
         static FAULTS: Mutex<Option<Faults>> = Mutex::new(None);
+
+        /// One that does not open from the running encoder does not open anew either: the fault
+        /// waits here for [`open_video`].
+        static NEITHER: AtomicBool = AtomicBool::new(false);
+
+        fn fault(hdr: bool) -> Option<Fails> {
+            if NEITHER.swap(false, Ordering::Relaxed) {
+                return Some(Fails::Open);
+            }
+            FAULTS.lock().unwrap().as_mut().and_then(|f| f(hdr))
+        }
 
         pub(in crate::native) fn encoders_fail(
             faults: impl FnMut(bool) -> Option<Fails> + Send + 'static,
@@ -1957,24 +1974,41 @@ mod imp {
             _: &Resolved,
             p: OpenParams,
         ) -> Result<Box<dyn Encoder>> {
-            let ten = p.format == pf_frame::PixelFormat::X2Bgr10;
-            let depth = if ten { 10 } else { 8 };
-            let asked = (p.hdr, p.bit_depth, p.cursor_blend);
-            assert_eq!(asked, (ten, depth, false), "a vr frame in {:?}", p.format);
-            if p.hdr {
-                HDR_OPENS.fetch_add(1, Ordering::Relaxed);
-            }
-            let fails = FAULTS.lock().unwrap().as_mut().and_then(|f| f(p.hdr));
+            let fails = fault(p.hdr);
+            let enc = FrameNumbers::new(&p, fails);
             anyhow::ensure!(fails != Some(Fails::Open), "no encoder");
-            Ok(Box::new(FrameNumbers {
-                format: p.format,
-                fails,
-                since_keyframe: 0,
-                aus: VecDeque::new(),
-            }))
+            Ok(Box::new(enc))
+        }
+
+        impl FrameNumbers {
+            fn new(p: &OpenParams, fails: Option<Fails>) -> FrameNumbers {
+                let ten = p.format == pf_frame::PixelFormat::X2Bgr10;
+                let depth = if ten { 10 } else { 8 };
+                let asked = (p.hdr, p.bit_depth, p.cursor_blend);
+                assert_eq!(asked, (ten, depth, false), "a vr frame in {:?}", p.format);
+                if p.hdr {
+                    HDR_OPENS.fetch_add(1, Ordering::Relaxed);
+                }
+                FrameNumbers {
+                    format: p.format,
+                    fails,
+                    since_keyframe: 0,
+                    aus: VecDeque::new(),
+                }
+            }
         }
 
         impl Encoder for FrameNumbers {
+            fn hand_over(&mut self, p: &OpenParams) -> Option<Box<dyn Encoder>> {
+                let fails = fault(p.hdr);
+                if matches!(fails, Some(Fails::Open | Fails::HandOver)) {
+                    NEITHER.store(fails == Some(Fails::Open), Ordering::Relaxed);
+                    return None;
+                }
+                HANDED_OVER.fetch_add(1, Ordering::Relaxed);
+                Some(Box::new(FrameNumbers::new(p, fails)))
+            }
+
             fn submit(&mut self, frame: &crate::capture::CapturedFrame) -> Result<()> {
                 use std::os::unix::fs::FileExt;
                 let pf_frame::FramePayload::Dmabuf(d) = &frame.payload else {
@@ -2505,21 +2539,21 @@ mod imp {
             }
         }
 
-        /// A stream turns HDR at the first float frame and SDR at the first frame five seconds
-        /// after the last one; a loading screen shorter than that moves nothing.
+        /// A stream turns HDR at an HDR game's first frame and SDR at the first frame five seconds
+        /// after its last one; textures made anew within that move nothing.
         #[test]
-        fn a_float_frame_keeps_a_stream_in_hdr_for_five_seconds() {
+        fn an_hdr_game_keeps_a_stream_in_hdr_for_five_seconds() {
             let t0 = Instant::now();
             let mut range = GameRange::default();
-            let mut at = |ms, float| range.hdr(float, t0 + Duration::from_millis(ms));
+            let mut at = |ms, game| range.hdr(game, t0 + Duration::from_millis(ms));
             assert!(!at(0, false), "a game that draws in 8 bits");
-            assert!(at(1_000, true), "its first float frame");
-            assert!(at(5_999, false), "a loading screen");
+            assert!(at(1_000, true), "an HDR game's first frame");
+            assert!(at(5_999, false), "its textures are gone");
             assert!(at(6_000, true), "the game again");
             assert!(at(10_999, false));
             assert!(!at(11_000, false), "five seconds without one");
             assert!(!at(11_001, false));
-            assert!(at(20_000, true), "another float game");
+            assert!(at(20_000, true), "another HDR game");
         }
 
         /// A new range's encoder that blocks before its first AU escalates no retrieve: the
@@ -2581,8 +2615,8 @@ mod imp {
             assert_eq!(Arc::strong_count(&hold), 1, "the old pool stays allocated");
         }
 
-        /// A driver that leaves between a float frame and the HDR buffers for it rules HDR out
-        /// for no later one.
+        /// A driver that leaves between an HDR game's frame and the HDR buffers for it rules HDR
+        /// out for no later one.
         #[test]
         fn a_driver_that_left_rules_no_range_out() {
             let dir = tempfile::tempdir().expect("a socket dir");
@@ -2590,18 +2624,18 @@ mod imp {
             vr.range.follows = true;
             let mut source = vr.source.take().expect("an open source");
             let opts = vr_fake_driver::Options::new(dir.path().join("vr.sock"));
-            opts.scene_float.store(true, Ordering::Relaxed);
+            opts.hdr_game.store(true, Ordering::Relaxed);
             let stop = opts.stop.clone();
             let driver = std::thread::spawn(move || vr_fake_driver::run(&opts).is_ok());
             let within = FirstFrame::Within(Duration::from_secs(10));
-            let frame = source.next_frame(within).expect("a float frame");
+            let frame = source.next_frame(within).expect("an HDR game's frame");
             stop.store(true, Ordering::Relaxed);
             assert!(driver.join().expect("the driver"));
             while vr.host.server.driver_connected() {
                 std::thread::sleep(Duration::from_millis(1));
             }
             vr.on_frame(&frame, None);
-            assert!(vr.range.float_at.is_some(), "the frame was a float one");
+            assert!(vr.range.game_at.is_some(), "the frame was an HDR game's");
             assert!(vr.range.follows, "the next driver is asked again");
         }
 

@@ -8,8 +8,8 @@
 use super::*;
 use crate::native::stream::vr::{
     driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, Fails,
-    SteamvrSetup, AU_LEN, END_WITHIN, HDR_OPENS, KEEP_FOR, KILL_WITHIN, LEFT_WITHIN, QUIT_WITHIN,
-    RETURN_WITHIN, START_WITHIN, TERM_WITHIN,
+    SteamvrSetup, AU_LEN, END_WITHIN, HANDED_OVER, HDR_OPENS, KEEP_FOR, KILL_WITHIN, LEFT_WITHIN,
+    QUIT_WITHIN, RETURN_WITHIN, START_WITHIN, TERM_WITHIN,
 };
 use pf_vr::proto::VERSION;
 use punktfunk_core::client::{ConnectParams, NativeClient};
@@ -217,8 +217,8 @@ fn epochs(client: &NativeClient, n: u32) -> Vec<(u8, bool)> {
     seen
 }
 
-/// The [`epochs`] of a game that turns `float` after the client's first frame. A client may skip
-/// a lone frame that a newer epoch follows at once.
+/// The [`epochs`] of a game that turns HDR, by `float`, after the client's first frame. A client
+/// may skip a lone frame that a newer epoch follows at once.
 fn turns_float(client: &NativeClient, float: &AtomicBool) -> Vec<(u8, bool)> {
     let mut seen = epochs(client, 1);
     float.store(true, Ordering::Relaxed);
@@ -296,11 +296,11 @@ fn dial_hdr(port: u16, change: impl FnOnce(&mut ConnectParams)) -> NativeClient 
     NativeClient::connect(params).expect("the client connects")
 }
 
-/// The fake driver's options with a game that draws in `float`, and the switch that changes it.
+/// The fake driver's options with an HDR game or another one, and the switch between them.
 fn game(float: bool) -> (vr_fake_driver::Options, Arc<AtomicBool>) {
     let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
     let opts = vr_fake_driver::Options::new(path);
-    let draws = opts.scene_float.clone();
+    let draws = opts.hdr_game.clone();
     draws.store(float, Ordering::Relaxed);
     (opts, draws)
 }
@@ -310,6 +310,15 @@ fn settles(client: &NativeClient, n: u32) -> bool {
     let seen = epochs(client, n);
     assert!(seen.len() <= 2, "{seen:?}");
     seen.last().expect("a frame").1
+}
+
+/// End `client`'s session and wait until the host let go of it, so the next client is not told
+/// the host is busy.
+fn leaves(client: NativeClient) {
+    client.disconnect_quit();
+    assert!(wait_for(
+        || started_host().is_none_or(|h| h.held().is_none())
+    ));
 }
 
 /// Send one state: `head`, and both controllers when `hands`.
@@ -562,8 +571,9 @@ fn a_vr_session_streams_the_drivers_frames_with_their_poses() {
     );
 }
 
-/// A game that draws in float turns the stream HDR in one new epoch, and five seconds after its
-/// last float frame one more takes it back. The host logs each change once, with its gap.
+/// An HDR game turns the stream HDR in one new epoch, and five seconds after the last frame that
+/// says one runs, one more takes it back. The host logs each change once, with its gap. The
+/// running encoder hands over at both.
 #[test]
 fn a_game_that_draws_in_float_is_streamed_in_hdr() {
     if let Some(out) = child("a_game_that_draws_in_float_is_streamed_in_hdr", true) {
@@ -589,7 +599,31 @@ fn a_game_that_draws_in_float_is_streamed_in_hdr() {
     drop(client);
     host.join().unwrap().unwrap();
     assert_eq!(HDR_OPENS.load(Ordering::Relaxed), 1);
+    assert_eq!(HANDED_OVER.load(Ordering::Relaxed), 2);
     assert_eq!(driver.join().expect("the driver").generations.len(), 3);
+}
+
+/// Where the running encoder hands nothing over, the stream turns HDR on an encoder opened anew.
+#[test]
+fn a_running_encoder_that_hands_nothing_over_is_replaced() {
+    if child(
+        "a_running_encoder_that_hands_nothing_over_is_replaced",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    let host = host(19969, 1);
+    encoders_fail(|hdr| hdr.then_some(Fails::HandOver));
+    let (opts, _) = game(true);
+    let _driver = drive(opts);
+    let client = dial_hdr(19969, |_| {});
+    assert!(settles(&client, 60), "a float game");
+    drop(client);
+    host.join().unwrap().unwrap();
+    let opened = [&HDR_OPENS, &HANDED_OVER].map(|n| n.load(Ordering::Relaxed));
+    assert_eq!(opened, [1, 0]);
 }
 
 /// A client that can't show HDR or ten bits, one that follows no format epoch and a codec without
@@ -612,7 +646,7 @@ fn a_float_game_stays_sdr_where_hdr_can_not_go() {
     for (i, change) in without.into_iter().enumerate() {
         let client = dial_hdr(19961, change);
         assert_eq!(epochs(&client, 60), [(0, false)], "client {i}");
-        client.disconnect_quit();
+        leaves(client);
     }
     host.join().unwrap().unwrap();
     assert_eq!(HDR_OPENS.load(Ordering::Relaxed), 0);
@@ -634,10 +668,7 @@ fn a_change_to_hdr_that_fails_leaves_sdr() {
     let driver = drive(opts);
     let client = dial_hdr(19962, |_| {});
     assert_eq!(epochs(&client, 120), [(0, false)], "no encoder");
-    client.disconnect_quit();
-    assert!(wait_for(
-        || started_host().is_some_and(|h| h.held().is_none())
-    ));
+    leaves(client);
     stop.store(true, Ordering::Relaxed);
     let lent = driver.join().expect("the driver").generations.len();
     assert_eq!((HDR_OPENS.load(Ordering::Relaxed), lent), (1, 3));
@@ -655,7 +686,8 @@ fn a_change_to_hdr_that_fails_leaves_sdr() {
 }
 
 /// An HDR encoder that opens and then fails before its first AU takes the stream back to SDR in an
-/// epoch of its own, where it goes on. HDR is not tried twice.
+/// epoch of its own, where it goes on. HDR is not tried twice. The encoder before hands over to
+/// the one that fails, which hands nothing on.
 #[test]
 fn an_hdr_encoder_that_sends_nothing_leaves_sdr() {
     if let Some(out) = child("an_hdr_encoder_that_sends_nothing_leaves_sdr", true) {
@@ -677,12 +709,9 @@ fn an_hdr_encoder_that_sends_nothing_leaves_sdr() {
         // Epoch 1 was the HDR encoder's, which sent nothing.
         let seen = turns_float(&client, &float);
         assert_eq!(seen, [(0, false), (2, false)], "{fails:?}");
-        assert_eq!(
-            HDR_OPENS.load(Ordering::Relaxed) as usize,
-            i + 1,
-            "{fails:?}"
-        );
-        client.disconnect_quit();
+        let opened = [&HDR_OPENS, &HANDED_OVER].map(|n| n.load(Ordering::Relaxed) as usize);
+        assert_eq!(opened, [i + 1; 2], "{fails:?}");
+        leaves(client);
     }
     host.join().unwrap().unwrap();
     let seen = driver.join().expect("the driver");
@@ -744,7 +773,7 @@ fn a_way_back_that_fails_spends_the_resets() {
             while client.next_frame(HANG).is_ok() {}
         }
         assert_eq!(opens.load(Ordering::Relaxed), 4 - i as u32);
-        client.disconnect_quit();
+        leaves(client);
     }
     let _ = host.join().unwrap();
 }
@@ -779,7 +808,7 @@ fn a_returned_driver_goes_on_in_the_streams_range() {
     assert_eq!(HDR_OPENS.load(Ordering::Relaxed), 2);
 }
 
-/// A driver that leaves between the game's first float frame and its first HDR frame: the next
+/// A driver that leaves between an HDR game's first frame and the first one in HDR: the next
 /// one starts in SDR, which the stream's plan still is, and the stream turns HDR from there.
 #[test]
 fn a_driver_lost_before_its_first_hdr_frame_is_replaced() {
@@ -849,10 +878,7 @@ fn a_driver_lost_while_the_hdr_encoder_fails_is_replaced() {
         let stop = opts.stop.clone();
         let second = drive(opts);
         trailed(&client, |n| n > 1_000_060);
-        client.disconnect_quit();
-        assert!(wait_for(
-            || started_host().is_none_or(|h| h.held().is_none())
-        ));
+        leaves(client);
         stop.store(true, Ordering::Relaxed);
         second.join().expect("the second driver");
         assert!(wait_for(|| !driver_connected()), "the second driver left");

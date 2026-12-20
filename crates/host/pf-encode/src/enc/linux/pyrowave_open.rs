@@ -223,6 +223,25 @@ fn queue_priority_candidates(raw: Option<&str>, vendor_id: u32) -> Vec<Priority>
     }
 }
 
+/// The CSC shader for a chroma, depth and colour, and the luma and chroma formats it writes. The
+/// wavelet reads UNORM samples, so depth is a plane format, not a codec flag.
+pub(crate) fn converts_to(chroma444: bool, ten_bit: bool, pq: bool) -> (Shader, [PlaneFormat; 2]) {
+    let shader = match (chroma444, ten_bit, pq) {
+        (false, false, _) => Shader::Sdr420,
+        (true, false, _) => Shader::Sdr444,
+        (false, true, false) => Shader::Sdr420x10,
+        (false, true, true) => Shader::Pq420,
+        (true, true, false) => Shader::Sdr444x10,
+        (true, true, true) => Shader::Pq444,
+    };
+    let planes = if ten_bit {
+        [PlaneFormat::R16, PlaneFormat::Rg16]
+    } else {
+        [PlaneFormat::R8, PlaneFormat::Rg8]
+    };
+    (shader, planes)
+}
+
 /// The steps an open runs, in order, or why this GPU cannot encode. The feature check follows
 /// the pick rather than steering it: a pick that skips this GPU can land on one that cannot
 /// import the capturer's buffers and trip that capture's raw-dmabuf latch. The refusal is
@@ -257,20 +276,7 @@ pub(crate) fn plan_open(f: &DeviceFacts) -> Result<Vec<OpenStep>> {
         .collect();
     let (w, h, chroma444) = (f.width, f.height, f.chroma444);
     let (cw, ch) = if chroma444 { (w, h) } else { (w / 2, h / 2) };
-    // The wavelet reads UNORM samples, so depth is a plane format, not a codec flag.
-    let (luma, chroma) = if f.ten_bit() {
-        (PlaneFormat::R16, PlaneFormat::Rg16)
-    } else {
-        (PlaneFormat::R8, PlaneFormat::Rg8)
-    };
-    let shader = match (chroma444, f.ten_bit(), f.pq()) {
-        (false, false, _) => Shader::Sdr420,
-        (true, false, _) => Shader::Sdr444,
-        (false, true, false) => Shader::Sdr420x10,
-        (false, true, true) => Shader::Pq420,
-        (true, true, false) => Shader::Sdr444x10,
-        (true, true, true) => Shader::Pq444,
-    };
+    let (shader, [luma, chroma]) = converts_to(chroma444, f.ten_bit(), f.pq());
     let mut steps = vec![
         OpenStep::Device(DeviceStep {
             extensions,
