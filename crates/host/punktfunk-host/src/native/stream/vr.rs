@@ -554,6 +554,7 @@ mod imp {
                 au_at: None,
                 reopened: None,
                 before: None,
+                reports: Arc::default(),
             };
             Ok(Some((answer, session)))
         }
@@ -1239,6 +1240,8 @@ mod imp {
         /// an encoder for the way back opens on its format and size
         /// ([`StreamState::leave_vr_range`]). Its payload is gone, which kept the pool allocated.
         before: Option<CapturedFrame>,
+        /// Shared with this session's [`VrPoses`].
+        reports: Arc<Mutex<[Reports; 2]>>,
     }
 
     impl Drop for VrSession {
@@ -1272,7 +1275,7 @@ mod imp {
                 newest: NewestState::default(),
                 shown: watch::Sender::default(),
                 faults: [false; 2],
-                reports: Default::default(),
+                reports: self.reports.clone(),
             }
         }
 
@@ -1403,6 +1406,7 @@ mod imp {
             frame: &CapturedFrame,
             last: Option<CapturedFrame>,
         ) {
+            self.log_gone();
             let meta = self.control.frame(frame.pts_ns);
             self.held = meta.and_then(|m| trailer(&m, &self.clock));
             if let Some(last) = last.filter(|last| last.format != frame.format) {
@@ -1419,6 +1423,18 @@ mod imp {
                 && self.control.is_alive()
             {
                 self.rule_out(hdr, &e);
+            }
+        }
+
+        /// Log each controller whose reports stopped. The stream's frames ask, so a client that
+        /// sends nothing more is seen too.
+        fn log_gone(&self) {
+            let now = pf_vr::proto::monotonic_ns();
+            let mut reports = self.reports.lock().unwrap_or_else(|e| e.into_inner());
+            for hand in [Hand::Left, Hand::Right] {
+                if reports[hand as usize].stopped(now) {
+                    tracing::info!(?hand, "vr controller gone");
+                }
             }
         }
 
@@ -1563,24 +1579,38 @@ mod imp {
         /// The hands whose charging fault is in the log: one line each in a session, because a
         /// client can report the fault as often as it likes.
         faults: [bool; 2],
-        reports: [Reports; 2],
+        reports: Arc<Mutex<[Reports; 2]>>,
     }
 
-    /// Whether one hand's controller reports, for the log.
+    /// Whether one hand's controller reports, for the log. The client's stamps only tell a new
+    /// report from an old one and the host's clock measures the silence, so a client gets no more
+    /// than two lines a hand in each half second.
     #[derive(Default)]
     struct Reports {
-        newest_ns: u64,
+        /// The newest report's stamp, the client's own.
+        stamp: u64,
+        /// When that report arrived, on the host's clock.
+        arrived_ns: u64,
         there: bool,
     }
 
     impl Reports {
-        /// The controller's newest report is of `at_ns`, 0 with no controller shown: whether it
-        /// came or went, if it did. It is gone by the rule that has the driver hold nothing down
-        /// ([`plane::stale`]), so a shorter silence changes nothing.
-        fn turned(&mut self, at_ns: u64, now_ns: u64) -> Option<bool> {
-            self.newest_ns = self.newest_ns.max(at_ns);
-            let there = !plane::stale(self.newest_ns, now_ns);
-            (std::mem::replace(&mut self.there, there) != there).then_some(there)
+        /// A state whose report is stamped `stamp` arrived at `now_ns`. `true` when the controller
+        /// was not there before.
+        fn arrived(&mut self, stamp: u64, now_ns: u64) -> bool {
+            if stamp <= self.stamp {
+                return false;
+            }
+            (self.stamp, self.arrived_ns) = (stamp, now_ns);
+            !std::mem::replace(&mut self.there, true)
+        }
+
+        /// `true` once the controller sent no new report for as long as has the driver hold
+        /// nothing down ([`plane::stale`]).
+        fn stopped(&mut self, now_ns: u64) -> bool {
+            let stopped = self.there && plane::stale(self.arrived_ns, now_ns);
+            self.there &= !stopped;
+            stopped
         }
     }
 
@@ -1609,19 +1639,16 @@ mod imp {
                     *logged = true;
                     tracing::warn!(?hand, "vr controller charging fault");
                 }
+                let mut reports = self.reports.lock().unwrap_or_else(|e| e.into_inner());
+                let stamp = controller.map_or(0, |c| c.reported_ns);
+                if reports[hand as usize].arrived(stamp, pf_vr::proto::monotonic_ns()) {
+                    tracing::info!(?hand, "vr controller reports");
+                }
             }
             let shown = state.controllers.map(|c| c.is_some());
             self.shown
                 .send_if_modified(|s| std::mem::replace(s, shown) != shown);
             let sample = sample(state, &self.clock);
-            let now = pf_vr::proto::monotonic_ns();
-            for (hand, c) in [(Hand::Left, &sample.left), (Hand::Right, &sample.right)] {
-                match self.reports[hand as usize].turned(c.reported_ns, now) {
-                    Some(true) => tracing::info!(?hand, "vr controller reports"),
-                    Some(false) => tracing::info!(?hand, "vr controller gone"),
-                    None => {}
-                }
-            }
             let host = &self.host;
             host.while_held(&self.stop, || host.server.write_pose(&sample));
         }
@@ -2309,19 +2336,65 @@ mod imp {
             assert_eq!(lines.count(), 2, "{log}");
         }
 
-        /// A controller is there from its first report, gone more than half a second after its last
-        /// one, shown or not, and back with the next.
+        /// A controller is there from its first report, and gone more than half a second after a
+        /// new one last arrived, whatever the client stamps them with.
         #[test]
         fn a_controller_is_gone_half_a_second_after_its_last_report() {
             const MS: u64 = 1_000_000;
             let mut hand = Reports::default();
-            assert_eq!(hand.turned(0, 1000 * MS), None, "never there");
-            assert_eq!(hand.turned(2000 * MS, 2000 * MS), Some(true));
-            assert_eq!(hand.turned(2010 * MS, 2011 * MS), None);
-            assert_eq!(hand.turned(0, 2510 * MS), None, "a short silence");
-            assert_eq!(hand.turned(2010 * MS, 2510 * MS + 1), Some(false));
-            assert_eq!(hand.turned(0, 9000 * MS), None);
-            assert_eq!(hand.turned(9001 * MS, 9001 * MS), Some(true));
+            assert!(!hand.arrived(0, 1000 * MS), "no controller shown");
+            assert!(!hand.stopped(9000 * MS), "never there");
+            assert!(hand.arrived(7, 9000 * MS));
+            assert!(!hand.arrived(8, 9400 * MS));
+            assert!(!hand.arrived(8, 9800 * MS), "the same report again");
+            assert!(!hand.stopped(9900 * MS), "a short silence");
+            assert!(hand.stopped(9900 * MS + 1));
+            assert!(!hand.stopped(9999 * MS), "once");
+            assert!(!hand.arrived(8, 9999 * MS), "an old report");
+            assert!(hand.arrived(9, 9999 * MS));
+        }
+
+        /// A client that falls silent while it shows a controller: the stream's next frame after
+        /// half a second logs the controller as gone.
+        #[test]
+        fn a_silent_clients_controller_is_logged_as_gone() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let mut session = session(dir.path());
+            let mut poses = session.poses();
+            let path = dir.path().join("log");
+            let log = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(Mutex::new(std::fs::File::create(&path).expect("a log")));
+            let frame = CapturedFrame {
+                width: 128,
+                height: 64,
+                pts_ns: 1,
+                format: pf_frame::PixelFormat::Rgbx,
+                payload: pf_frame::FramePayload::Pixelless,
+                cursor: None,
+                provenance: pf_frame::Provenance::source(1, 0),
+            };
+            tracing::subscriber::with_default(log.finish(), || {
+                let shown = Controller {
+                    reported_ns: 1,
+                    ..Default::default()
+                };
+                let state = State {
+                    controllers: [Some(shown), None],
+                    ..head_at(1.0)
+                };
+                poses.take(1, state);
+                std::thread::sleep(Duration::from_nanos(plane::STALE_NS + 1));
+                session.on_frame(&frame, None);
+            });
+            let log = std::fs::read_to_string(&path).expect("the log");
+            let lines: Vec<_> = log
+                .lines()
+                .filter(|l| l.contains("vr controller"))
+                .collect();
+            assert_eq!(lines.len(), 2, "{log}");
+            assert!(lines[0].contains("reports hand=Left"), "{log}");
+            assert!(lines[1].contains("gone hand=Left"), "{log}");
         }
 
         fn host(server: VrServer) -> Arc<VrHost> {
@@ -2344,7 +2417,7 @@ mod imp {
                 newest: NewestState::default(),
                 shown: watch::Sender::default(),
                 faults: [false; 2],
-                reports: Default::default(),
+                reports: Arc::default(),
             }
         }
 
@@ -2385,6 +2458,7 @@ mod imp {
                 au_at: None,
                 reopened: None,
                 before: None,
+                reports: Arc::default(),
             }
         }
 
