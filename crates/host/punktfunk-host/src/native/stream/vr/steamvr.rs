@@ -67,6 +67,8 @@ pub(crate) trait Steamvr: Send + Sync {
     fn steam_running(&self) -> bool;
     /// This account's SteamVR processes, each pinned to its start time.
     fn processes(&self) -> Vec<ProcRef>;
+    /// Those of [`Self::processes`] that are SteamVR's server, which reads the paths file.
+    fn servers(&self) -> Vec<ProcRef>;
     /// This account's reapers of SteamVR's app: Steam's process above the app's tree, which
     /// lives while any process of the app does.
     fn reapers(&self) -> Vec<ProcRef>;
@@ -410,6 +412,10 @@ impl Steamvr for Real {
 
     fn processes(&self) -> Vec<ProcRef> {
         self.scan(PROGRAMS)
+    }
+
+    fn servers(&self) -> Vec<ProcRef> {
+        self.scan(&["vrserver"])
     }
 
     fn reapers(&self) -> Vec<ProcRef> {
@@ -1605,6 +1611,10 @@ pub(crate) mod fake {
                 crate::native::stream::vr::stop_launching();
             }
             self.state().some(Role::steamvr)
+        }
+
+        fn servers(&self) -> Vec<ProcRef> {
+            self.state().some(|r| r == Role::Server)
         }
 
         fn reapers(&self) -> Vec<ProcRef> {

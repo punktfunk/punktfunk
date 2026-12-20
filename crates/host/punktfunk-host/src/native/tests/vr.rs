@@ -1455,7 +1455,8 @@ fn a_driver_added_beside_a_running_steamvr_refuses_at_once() {
 }
 
 /// Every ask beside a SteamVR that has not read its new driver is refused at once, not only the
-/// one that added it. Once the owner restarts SteamVR an ask waits for the driver, and streams.
+/// one that added it. Once the owner restarts SteamVR an ask waits for the driver, and streams,
+/// though processes of the old SteamVR linger.
 #[test]
 fn a_steamvr_that_has_not_read_the_driver_refuses_every_ask() {
     if child(
@@ -1477,7 +1478,7 @@ fn a_steamvr_that_has_not_read_the_driver_refuses_every_ask() {
         assert_eq!(refused(19978).1, "close_vr_driver_silent");
         assert!(asked.elapsed() < RETURN_WITHIN, "{:?}", asked.elapsed());
     }
-    fake.crash();
+    fake.end_server();
     fake.owner_starts();
     let client = dial(19978, Some(headset()));
     let driver = driver(0, 0);

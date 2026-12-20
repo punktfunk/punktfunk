@@ -289,8 +289,8 @@ mod imp {
         /// changes nothing.
         test_effects: Arc<Mutex<u32>>,
         steamvr: Arc<dyn steamvr::Steamvr>,
-        /// The SteamVR processes that ran when an ask added the driver. They read their drivers
-        /// before that, and a SteamVR started since has other processes.
+        /// SteamVR's server, if one ran when an ask added the driver: it read its drivers before
+        /// that. A SteamVR started since has another, whatever process of the old one hangs on.
         unread: Mutex<Vec<steamvr::ProcRef>>,
         /// SteamVR as VR sessions hold it; `ran` wakes a wait for a stop to finish.
         run: Mutex<Run>,
@@ -485,7 +485,7 @@ mod imp {
             let unread = !self.server.driver_connected() && {
                 let mut unread = self.unread.lock().unwrap_or_else(|e| e.into_inner());
                 if added {
-                    *unread = self.steamvr.processes();
+                    *unread = self.steamvr.servers();
                 }
                 !self.steamvr.alive(&unread).is_empty()
             };
