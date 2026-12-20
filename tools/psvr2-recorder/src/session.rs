@@ -332,18 +332,21 @@ impl<W: Write> Session<'_, W> {
         for line in self.timing.news() {
             self.keep(Event::Log(line));
         }
-        let mut end = self.timing.finished().then(|| self.rig.now());
+        let mut end = self
+            .timing
+            .finished(self.rig.now() as i64)
+            .then(|| self.rig.now());
         while end.is_none_or(|at| self.rig.now() < at) {
             for (side, blink) in self.timing.due(self.rig.now() as i64) {
                 self.light(side, blink);
             }
-            if end.is_none() && self.timing.finished() {
+            if end.is_none() && self.timing.finished(self.rig.now() as i64) {
                 end = Some(self.rig.now() + LISTEN_NS);
             }
             if let Some(event) = self.rig.next(Duration::from_millis(10)) {
                 self.keep(event);
             }
-            if self.ended && self.timing.finished() {
+            if self.ended && self.timing.finished(self.rig.now() as i64) {
                 break;
             }
         }
@@ -354,6 +357,13 @@ impl<W: Write> Session<'_, W> {
         }
         if !cameras_off {
             self.warn(CAMERAS_MAY_BE_ON);
+        }
+        for (side, hand) in [(Side::Left, "left"), (Side::Right, "right")] {
+            if self.timing.lit(side) {
+                self.warn(&format!(
+                    "The {hand} controller may still be lit. Hold its PS button until it switches off."
+                ));
+            }
         }
     }
 
@@ -383,10 +393,19 @@ impl<W: Write> Session<'_, W> {
         self.rig.warn(text);
     }
 
-    /// Writes an event at the end, when an error can change nothing any more.
+    /// Writes an event at the end, when an error can change nothing any more. The light timing
+    /// still hears the controllers: which one is connected, and which "off" was taken.
     fn keep(&mut self, event: Event) {
         let _ = match event {
-            Event::Packet(stream, at_ns, data) => self.write(stream, at_ns, &data),
+            Event::Packet(stream, at_ns, data) => {
+                if matches!(
+                    stream,
+                    Stream::LeftIn | Stream::RightIn | Stream::LeftOut | Stream::RightOut
+                ) {
+                    let _ = self.understand(stream, at_ns, &data);
+                }
+                self.write(stream, at_ns, &data)
+            }
             Event::Log(text) => self.write(Stream::Note, self.rig.now(), text.as_bytes()),
             Event::Gone(side) => {
                 self.timing.gone(side);
@@ -437,6 +456,9 @@ mod tests {
         /// After an end: whether the headset is still on USB, and whether it opens again.
         there: bool,
         reopen_fails: bool,
+        /// Per controller: from when on it takes no report, in ms, and how many "off" it was sent.
+        deaf_from_ms: [Option<u64>; 2],
+        offs: [u32; 2],
     }
 
     impl Rig for Fake {
@@ -509,6 +531,11 @@ mod tests {
             self.keeps = keep;
         }
         fn send(&mut self, side: Side, report: &[u8]) {
+            self.offs[side as usize] += u32::from(report[22] == led_phase::ALL_OFF);
+            let now = self.now;
+            if self.deaf_from_ms[side as usize].is_some_and(|ms| now >= ms * 1_000_000) {
+                return;
+            }
             self.lit[side as usize] = report[22] == led_phase::PRESCAN;
             let stream = [Stream::LeftOut, Stream::RightOut][side as usize];
             self.events
@@ -665,6 +692,23 @@ mod tests {
         assert_eq!(rig.cameras, 4);
         let warning = format!("warn {CAMERAS_MAY_BE_ON}");
         assert_eq!(rig.did[rig.did.len() - 2..], ["released".into(), warning]);
+    }
+
+    #[test]
+    fn a_controller_that_takes_no_off_is_named_at_the_end() {
+        let mut rig = Fake {
+            on: [true; 2],
+            stop_at_ms: 9_000,
+            deaf_from_ms: [Some(8_500), None],
+            ..Default::default()
+        };
+        go(&mut rig, Plan::Probe).unwrap();
+        assert_eq!(rig.offs, [3, 1]);
+        assert_eq!((rig.cameras, rig.lit), (0, [true, false]));
+        let warnings: Vec<_> = rig.did.iter().filter(|d| d.starts_with("warn")).collect();
+        let line =
+            "warn The left controller may still be lit. Hold its PS button until it switches off.";
+        assert_eq!(warnings, [line]);
     }
 
     #[test]

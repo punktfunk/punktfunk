@@ -13,7 +13,8 @@
 //! command a second, whatever asks for it.
 //!
 //! One controller is searched for at a time. The other one flashes half a cycle beside the
-//! exposures meanwhile, where no camera sees it. "Off" is sent once, at the end.
+//! exposures meanwhile, where no camera sees it. "Off" goes at the end, again each second until
+//! the controller took it, [`OFFS`] times at most.
 
 use std::collections::VecDeque;
 
@@ -29,6 +30,8 @@ const CYCLE: u32 = 50_050_050;
 const CYCLE_NS: i64 = CYCLE as i64 / 3;
 /// The least time between two commands to one controller.
 pub const COMMAND_NS: i64 = 1_000 * MS;
+/// How often "off" goes to a controller that does not take it.
+pub const OFFS: u32 = 3;
 /// Delays a full search tries. They are 1.52 ms apart, less than a flash is long.
 const TRIES: i64 = 11;
 const TRY_NS: i64 = CYCLE_NS / TRIES;
@@ -246,7 +249,11 @@ struct Hand {
     flashes: bool,
     /// The last command put the flash beside the exposures.
     aside: bool,
-    ended: bool,
+    /// The controller may be lit: a flash went out, and no "off" was taken since. This outlives a
+    /// connection, which a controller can lose while it flashes.
+    lit: bool,
+    /// "Off" went out this often. After the first one, nothing else goes.
+    offs: u32,
 }
 
 impl Hand {
@@ -361,11 +368,12 @@ impl Timing {
         }
     }
 
-    /// The controller took the command with this number.
+    /// The controller took the command with this number. A taken "off" makes it dark.
     pub fn taken(&mut self, side: Side, sequence: u8, at_ns: i64) {
         let hand = &mut self.hands[side as usize];
         if hand.sequence == sequence {
             hand.taken_ns = Some(at_ns);
+            hand.lit &= hand.offs == 0;
         }
     }
 
@@ -391,9 +399,18 @@ impl Timing {
         self.search = None;
     }
 
-    /// After [`Self::finish`]: every controller that flashed got its last command.
-    pub fn finished(&self) -> bool {
-        self.hands.iter().all(|h| !h.flashes)
+    /// After [`Self::finish`]: no "off" is still to go. Each controller is dark, is not connected,
+    /// or got its last "off" a second ago.
+    pub fn finished(&self, now_ns: i64) -> bool {
+        [Side::Left, Side::Right].into_iter().all(|side| {
+            let hand = &self.hands[side as usize];
+            !hand.lit || hand.ticks.is_none() || hand.offs >= OFFS && self.may(side, now_ns)
+        })
+    }
+
+    /// Whether the controller may still be lit: a flash went out, and it took no "off".
+    pub fn lit(&self, side: Side) -> bool {
+        self.hands[side as usize].lit
     }
 
     /// The commands to send now. Call it often: the second between two is kept here.
@@ -402,7 +419,8 @@ impl Timing {
         let mut due = Vec::new();
         if self.finishing {
             for side in BOTH {
-                if self.hands[side as usize].flashes {
+                let hand = &self.hands[side as usize];
+                if hand.lit && hand.ticks.is_some() {
                     let off = self.command(side, led_phase::ALL_OFF, 0, now_ns);
                     due.extend(off.map(|blink| (side, blink)));
                 }
@@ -615,20 +633,23 @@ impl Timing {
 
     fn may(&self, side: Side, now_ns: i64) -> bool {
         let hand = &self.hands[side as usize];
-        !hand.ended && hand.told_ns.is_none_or(|t| now_ns - t >= COMMAND_NS)
+        hand.told_ns.is_none_or(|t| now_ns - t >= COMMAND_NS)
     }
 
-    /// The one place that makes a command. `None` within a second of the controller's last one,
-    /// and for ever after its "off".
+    /// The one place that makes a command. `None` within a second of the controller's last one.
+    /// After the first "off" only "off" goes, [`OFFS`] of them.
     fn command(&mut self, side: Side, phase: u8, position: u32, now_ns: i64) -> Option<LedBlink> {
-        if !self.may(side, now_ns) {
+        let off = phase == led_phase::ALL_OFF;
+        let hand = &self.hands[side as usize];
+        if !self.may(side, now_ns) || hand.offs >= OFFS || hand.offs > 0 && !off {
             return None;
         }
         let hand = &mut self.hands[side as usize];
         (hand.told_ns, hand.taken_ns) = (Some(now_ns), None);
         hand.sequence = hand.sequence.wrapping_add(1);
-        hand.ended = phase == led_phase::ALL_OFF;
-        hand.flashes = !hand.ended;
+        hand.offs += u32::from(off);
+        hand.flashes = !off;
+        hand.lit |= !off;
         Some(LedBlink {
             phase,
             sequence: hand.sequence,
@@ -689,6 +710,8 @@ mod tests {
         follows: [Option<LedBlink>; 2],
         told: [Option<i64>; 2],
         offs: [u32; 2],
+        /// Per hand: it takes no command.
+        deaf: [bool; 2],
         arriving: Vec<(i64, Arrival)>,
         exposures: i64,
         /// How far the flash was from its best place at most.
@@ -723,6 +746,7 @@ mod tests {
                 follows: [None; 2],
                 told: [None; 2],
                 offs: [0; 2],
+                deaf: [false; 2],
                 arriving: Vec::new(),
                 exposures: 0,
                 worst: [0; 2],
@@ -814,10 +838,13 @@ mod tests {
                     let gap = self.told[h].replace(now).map_or(COMMAND_NS, |t| now - t);
                     assert!(gap >= COMMAND_NS, "{side:?} again after {gap} ns");
                     assert_eq!((blink.period_id, blink.cycle_length), (32, 50_050_050));
-                    assert_eq!(self.offs[h], 0, "a command after the last one");
-                    self.offs[h] += u32::from(blink.phase == led_phase::ALL_OFF);
+                    let off = blink.phase == led_phase::ALL_OFF;
+                    assert!(self.offs[h] == 0 || off, "a flash after an off");
+                    self.offs[h] += u32::from(off);
                     let at = now + 5 * MS + self.random(10 * MS);
-                    self.arriving.push((at, Arrival::Taken(h, blink)));
+                    if !self.deaf[h] {
+                        self.arriving.push((at, Arrival::Taken(h, blink)));
+                    }
                 }
                 self.arriving.sort_by_key(|a| a.0);
                 while self.arriving.first().is_some_and(|a| a.0 <= now) {
@@ -1056,8 +1083,9 @@ mod tests {
             w.switch_on(1);
             w.run(after);
             w.timing.finish();
-            w.run(1_000);
-            assert!(w.timing.finished(), "{after}");
+            // A second between two commands, then the controller takes the "off".
+            w.run(1_020);
+            assert!(w.timing.finished(w.now), "{after}");
             w.run(5_000);
             assert_eq!(w.offs, [1, 1]);
         }
@@ -1066,9 +1094,57 @@ mod tests {
         w.on = [true; 2];
         w.run(100);
         w.timing.finish();
-        assert!(w.timing.finished());
+        assert!(w.timing.finished(w.now));
         w.run(3_000);
         assert_eq!(w.told, [None, None]);
+    }
+
+    #[test]
+    fn an_off_that_was_not_taken_goes_again_three_times_at_most() {
+        let mut w = World::new(KNOWN);
+        w.held(2_000);
+        w.deaf = [true, false];
+        w.timing.finish();
+        while w.offs[0] < 1 {
+            w.run(10);
+        }
+        assert!(!w.timing.finished(w.now));
+        // The second one is taken.
+        w.deaf = [false; 2];
+        w.run(5_000);
+        assert_eq!(w.offs, [2, 1]);
+        assert!(w.timing.finished(w.now) && !w.timing.lit(Side::Left));
+
+        let mut w = World::new(KNOWN);
+        w.held(2_000);
+        w.deaf = [true, false];
+        w.timing.finish();
+        w.run(2_500);
+        assert!(!w.timing.finished(w.now));
+        w.run(5_000);
+        assert_eq!(w.offs, [OFFS, 1]);
+        assert!(w.timing.finished(w.now));
+        let lit = [Side::Left, Side::Right].map(|s| w.timing.lit(s));
+        assert_eq!(lit, [true, false]);
+    }
+
+    /// Losing the connection does not switch a controller's light off.
+    #[test]
+    fn a_controller_that_dropped_out_gets_its_off_if_it_is_back() {
+        for back in [true, false] {
+            let mut w = World::new(KNOWN);
+            w.held(2_000);
+            w.on[0] = false;
+            w.run(100);
+            w.timing.gone(Side::Left);
+            w.on[0] = back;
+            w.run(200);
+            w.timing.finish();
+            w.run(3_000);
+            assert!(w.timing.finished(w.now));
+            assert_eq!(w.offs, [u32::from(back), 1]);
+            assert_eq!(w.timing.lit(Side::Left), !back);
+        }
     }
 
     #[test]
