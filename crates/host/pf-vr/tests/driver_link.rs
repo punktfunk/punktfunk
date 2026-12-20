@@ -365,7 +365,7 @@ fn another_version_is_refused_with_its_reason() {
     }));
     match raw.recv().unwrap().0 {
         Msg::Refuse(r) => {
-            assert_eq!((r.reason, r.host_version), (refuse::VERSION, 1));
+            assert_eq!((r.reason, r.host_version), (refuse::VERSION, 2));
             assert!(r.to_string().contains("install matching versions"), "{r}");
         }
         other => panic!("{other:?}"),

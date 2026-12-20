@@ -373,14 +373,14 @@ uint64_t pf_shim_component(uint64_t c, const char *path, uint32_t kind) {
     return e == VRInputError_None ? handle : 0;
 }
 
-void pf_shim_button(uint64_t component, bool on) {
+void pf_shim_button(uint64_t component, bool on, double offset_s) {
     if (!live()) return;
-    if (IVRDriverInput *input = VRDriverInput()) input->UpdateBooleanComponent(component, on, 0.0);
+    if (IVRDriverInput *input = VRDriverInput()) input->UpdateBooleanComponent(component, on, offset_s);
 }
 
-void pf_shim_scalar(uint64_t component, float v) {
+void pf_shim_scalar(uint64_t component, float v, double offset_s) {
     if (!live()) return;
-    if (IVRDriverInput *input = VRDriverInput()) input->UpdateScalarComponent(component, v, 0.0);
+    if (IVRDriverInput *input = VRDriverInput()) input->UpdateScalarComponent(component, v, offset_s);
 }
 
 bool pf_shim_new_image(uint32_t format, uint32_t width, uint32_t height, uint32_t usage, SharedTextureHandle_t *out) {

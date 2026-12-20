@@ -103,8 +103,8 @@ unsafe extern "C" {
     fn pf_shim_prop_str(container: u64, prop: u32, value: *const c_char);
     pub safe fn pf_shim_worn(container: u64);
     fn pf_shim_component(container: u64, path: *const c_char, kind: u32) -> u64;
-    safe fn pf_shim_button(component: u64, on: bool);
-    safe fn pf_shim_scalar(component: u64, value: f32);
+    safe fn pf_shim_button(component: u64, on: bool, offset_s: f64);
+    safe fn pf_shim_scalar(component: u64, value: f32, offset_s: f64);
     pub safe fn pf_shim_vsync();
     pub safe fn pf_shim_quit(id: u32);
     fn pf_shim_device(id: u32, serial: *mut c_char, len: u32) -> i32;
@@ -205,11 +205,12 @@ pub fn component(container: u64, path: &str, kind: Component) -> u64 {
     unsafe { pf_shim_component(container, path.as_ptr(), kind as u32) }
 }
 
-/// The value of input `component`; a button is down at anything but 0.
-pub fn input_updated(component: u64, kind: Component, value: f32) {
+/// The value of input `component` since `offset_s` seconds from now, 0 or negative; a button is
+/// down at anything but 0.
+pub fn input_updated(component: u64, kind: Component, value: f32, offset_s: f64) {
     match kind {
-        Component::Button => pf_shim_button(component, value != 0.0),
-        Component::Scalar | Component::Stick => pf_shim_scalar(component, value),
+        Component::Button => pf_shim_button(component, value != 0.0, offset_s),
+        Component::Scalar | Component::Stick => pf_shim_scalar(component, value, offset_s),
         Component::Haptic => {}
     }
 }
@@ -375,7 +376,7 @@ extern "C" fn pf_haptic(component: u64, seconds: f32, hertz: f32, amplitude: f32
 mod tests {
     use super::*;
     use crate::controller::tests::both;
-    use crate::controller::{kind, Hands, SERIALS};
+    use crate::controller::{Hands, SERIALS};
     use crate::driver::prop;
     use std::collections::BTreeMap;
     use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -400,7 +401,7 @@ mod tests {
         SEEN.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    static HANDS: LazyLock<Hands> = LazyLock::new(|| Hands::new(kind(None)));
+    static HANDS: LazyLock<Hands> = LazyLock::new(|| Hands::new(false));
     /// The interfaces the fake has: the host, the properties, and one that does nothing.
     static FAKES: LazyLock<[usize; 3]> = LazyLock::new(|| {
         [
@@ -522,8 +523,9 @@ mod tests {
 
         let follow = |now_ns: u64| {
             let mut s = both(now_ns);
-            (s.left.battery, s.right.battery, s.right.charging) = (80, 55, 1);
-            HANDS.follow(Some(s), true, now_ns);
+            (s.left.charge, s.right.charge) = (80, 55);
+            s.right.power = pf_vr_proto::pose::power::CHARGING;
+            HANDS.follow(Some(s), Some((1, 1)), true, now_ns);
             seen().offers.len()
         };
         let second = 1_000_000_000;

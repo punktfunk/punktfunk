@@ -15,7 +15,8 @@
 use crate::ffi::PfPose;
 use pf_vr_proto::pose::{present, tracking, BodyPose, PoseSample};
 
-/// A pose older than this is tracking lost, not a head held still.
+/// A pose older than this is tracking lost, not a head held still, and a controller whose last
+/// report is older holds nothing down.
 pub const STALE_NS: u64 = 500_000_000;
 /// The furthest ahead a pose may claim to be: the host's own bound on a client's prediction.
 pub const LEAD_NS: i64 = 100_000_000;
@@ -56,28 +57,29 @@ fn lost() -> PfPose {
 pub fn head(sample: Option<&PoseSample>, now_ns: u64) -> PfPose {
     sample
         .filter(|s| s.present & present::HEAD != 0)
-        .map_or_else(lost, |s| body(&s.head, s.sample_ns, now_ns))
+        .map_or_else(lost, |s| body(&s.head, s.pose_ns, now_ns))
 }
 
-/// A connected controller of the hand `left` names, its grip pose `grip` sampled at `sample_ns`.
-pub fn controller(grip: &BodyPose, left: bool, sample_ns: u64, now_ns: u64) -> PfPose {
-    let grip = body(grip, sample_ns, now_ns);
+/// A connected controller of the hand `left` names, its grip pose `grip` from `pose_ns`. One
+/// whose hand has no pose has an empty `grip`, which reads as lost.
+pub fn controller(grip: &BodyPose, left: bool, pose_ns: u64, now_ns: u64) -> PfPose {
+    let grip = body(grip, pose_ns, now_ns);
     if grip.valid == 0 {
         return grip;
     }
     raw_of(&grip, left)
 }
 
-/// Whether a sample stamped `sample_ns` is too old to act on, or was never stamped.
-pub fn stale(sample_ns: u64, now_ns: u64) -> bool {
-    sample_ns == 0 || now_ns.saturating_sub(sample_ns) > STALE_NS
+/// Whether something stamped `at_ns` is too old to act on, or was never stamped.
+pub fn stale(at_ns: u64, now_ns: u64) -> bool {
+    at_ns == 0 || now_ns.saturating_sub(at_ns) > STALE_NS
 }
 
 /// A connected device's pose as the plane holds it: lost when it is stale, broken or untracked.
 /// With the orientation alone tracked the pose stays valid and carries its own result.
-fn body(b: &BodyPose, sample_ns: u64, now_ns: u64) -> PfPose {
-    // Signed, and wide enough for any two stamps: a client's prediction puts `sample_ns` ahead.
-    let ahead = (i128::from(sample_ns) - i128::from(now_ns)).min(i128::from(LEAD_NS));
+fn body(b: &BodyPose, pose_ns: u64, now_ns: u64) -> PfPose {
+    // Signed, and wide enough for any two stamps: a client's prediction puts `pose_ns` ahead.
+    let ahead = (i128::from(pose_ns) - i128::from(now_ns)).min(i128::from(LEAD_NS));
     let result = match b.tracking {
         tracking::TRACKED => result::RUNNING_OK,
         tracking::ROTATION_ONLY => result::FALLBACK_ROTATION_ONLY,
@@ -90,7 +92,7 @@ fn body(b: &BodyPose, sample_ns: u64, now_ns: u64) -> PfPose {
         .concat()
         .iter()
         .all(|v| v.is_finite());
-    if stale(sample_ns, now_ns) || !(0.5..2.0).contains(&norm) || !finite {
+    if stale(pose_ns, now_ns) || !(0.5..2.0).contains(&norm) || !finite {
         return lost();
     }
     let q = q.map(|v| v / norm);
@@ -169,11 +171,11 @@ mod tests {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
     }
 
-    fn sample(sample_ns: u64, tracking: u32) -> PoseSample {
+    fn sample(pose_ns: u64, tracking: u32) -> PoseSample {
         let half = std::f32::consts::FRAC_PI_4;
         PoseSample {
-            sample_ns,
-            present: present::HEAD | present::LEFT,
+            pose_ns,
+            present: present::HEAD | present::LEFT_HAND,
             head: BodyPose {
                 position: [0.1, 1.6, -0.2],
                 // 90° about +y: a head turned left.
@@ -225,7 +227,7 @@ mod tests {
     #[test]
     fn the_time_offset_runs_from_the_call_to_the_pose() {
         let now = 2_000_000_000;
-        for (sample_ns, offset) in [
+        for (pose_ns, offset) in [
             (now - 20_000_000, -0.020),
             (now, 0.0),
             (now + 20_000_000, 0.020),
@@ -233,11 +235,11 @@ mod tests {
             (1 << 63, 0.100),
             (u64::MAX, 0.100),
         ] {
-            let p = head(Some(&sample(sample_ns, tracking::TRACKED)), now);
+            let p = head(Some(&sample(pose_ns, tracking::TRACKED)), now);
             assert_eq!(p.valid, 1);
             assert!(
                 (p.time_offset - offset).abs() < 1e-9,
-                "{sample_ns}: {}",
+                "{pose_ns}: {}",
                 p.time_offset
             );
         }
@@ -262,7 +264,7 @@ mod tests {
             "never stamped"
         );
         let mut no_head = sample(now, tracking::TRACKED);
-        no_head.present = present::LEFT;
+        no_head.present = present::LEFT_HAND;
         assert!(lost(head(Some(&no_head), now)));
         let mut zero = sample(now, tracking::TRACKED);
         zero.head.orientation = [0.0; 4];

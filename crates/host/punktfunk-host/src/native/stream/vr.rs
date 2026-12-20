@@ -157,8 +157,8 @@ mod imp {
     use pf_vr::{PoolKind, SessionSpec, VrCapturer, VrControl, VrFrameMeta, VrServer};
     use punktfunk_core::quic::v2::clock::SessionClock;
     use punktfunk_core::quic::v2::vr::{
-        append_trailer, DynamicRange, FrameTrailer, Hand, HandOutput, NewestState, Output, State,
-        VrAnswer, VrHeadset, TRAILER_LEN,
+        append_trailer, DynamicRange, FrameTrailer, Hand, HandOutput, NewestState, Output, Power,
+        State, VrAnswer, VrHeadset, TRAILER_LEN,
     };
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1101,6 +1101,7 @@ mod imp {
                 stop: self.stop.clone(),
                 clock: self.clock.clone(),
                 newest: NewestState::default(),
+                faults: [false; 2],
             }
         }
 
@@ -1341,6 +1342,8 @@ mod imp {
         stop: Arc<AtomicBool>,
         clock: Arc<SessionClock>,
         newest: NewestState,
+        /// Each hand's controller reports a charging fault.
+        faults: [bool; 2],
     }
 
     impl VrPoses {
@@ -1348,42 +1351,52 @@ mod imp {
         /// the session holds the slot ([`VrHost::while_held`]). The caller took the hands out of
         /// a session without the gamepad grant.
         pub(in crate::native) fn take(&mut self, seq: u32, s: State) {
-            if self.newest.take(seq, &s) {
-                let sample = sample(self.newest.state(), &self.clock);
-                let host = &self.host;
-                host.while_held(&self.stop, || host.server.write_pose(&sample));
+            if !self.newest.take(seq, &s) {
+                return;
             }
+            let state = self.newest.state();
+            let faults = state
+                .controllers
+                .map(|c| c.is_some_and(|c| c.power == Power::Fault));
+            for hand in [Hand::Left, Hand::Right] {
+                if faults[hand as usize] && !self.faults[hand as usize] {
+                    tracing::warn!(?hand, "vr controller charging fault");
+                }
+            }
+            self.faults = faults;
+            let sample = sample(state, &self.clock);
+            let host = &self.host;
+            host.while_held(&self.stop, || host.server.write_pose(&sample));
         }
     }
 
-    /// The newest state as the plane holds it, its pose time moved from the session clock to the
-    /// host's monotonic clock. A controller with no hand pose is there with its tracking lost, and
-    /// before the first complete state the time is now.
+    /// The newest state as the plane holds it, its times moved from the session clock to the host's
+    /// monotonic clock. A hand pose and a controller come apart, so each has its own bit.
     fn sample(s: &State, clock: &SessionClock) -> plane::PoseSample {
         use punktfunk_core::quic::v2::vr as wire;
-        let body = |b: &wire::BodyPose| plane::BodyPose {
+        let body = |b: wire::BodyPose| plane::BodyPose {
             position: b.position,
             orientation: b.orientation,
             linear_velocity: b.linear_velocity,
             angular_velocity: b.angular_velocity,
             tracking: b.tracking as u32,
         };
-        let hand = |h: Hand| {
-            let (pose, c) = (s.hands[h as usize], s.controllers[h as usize]?);
-            Some(plane::Controller {
-                pose: pose.as_ref().map(body).unwrap_or_default(),
-                buttons: (0..8).fold(0, |b, n| b | u32::from(c.edges.held(n)) << n),
-                touches: u32::from(c.touched),
-                stick: c.stick,
-                trigger: c.trigger,
-                grip: c.grip,
-                trigger_proximity: c.trigger_near,
-                grip_proximity: c.grip_near,
-                battery: c.charge.map_or(plane::BATTERY_UNKNOWN, u32::from),
-                charging: u32::from(c.power == wire::Power::Charging),
-            })
+        let controller = |c: wire::Controller| plane::Controller {
+            model: c.model,
+            plays: c.plays,
+            charge: c.charge.unwrap_or(plane::CHARGE_UNKNOWN),
+            power: c.power as u8,
+            touched: c.touched,
+            edges: plane::Edges(c.edges.0),
+            reserved: [0; 2],
+            reported_ns: wire_to_mono(clock, c.reported_ns),
+            stick: c.stick,
+            trigger: c.trigger,
+            grip: c.grip,
+            trigger_near: c.trigger_near,
+            grip_near: c.grip_near,
         };
-        let eyes = |e: &wire::Eyes| {
+        let eyes = |e: wire::Eyes| {
             let mut out = plane::Eyes::default();
             for (i, eye) in e.0.iter().enumerate() {
                 out.eyes[i] = plane::Eye {
@@ -1396,22 +1409,24 @@ mod imp {
             out
         };
         let bit = |on: bool, b: u32| if on { b } else { 0 };
-        let (left, right) = (hand(Hand::Left), hand(Hand::Right));
+        let ([left_hand, right_hand], [left, right]) = (s.hands, s.controllers);
         plane::PoseSample {
-            sample_ns: s.moment.map_or_else(pf_vr::proto::monotonic_ns, |m| {
-                wire_to_mono(clock, m.pose_ns)
-            }),
+            pose_ns: s.moment.map_or(0, |m| wire_to_mono(clock, m.pose_ns)),
             photon_latency_us: s.moment.map_or(0, |m| m.photon_latency_us),
             lens_distance_m: s.head.map_or(0.0, |h| h.lens_distance_m),
             present: bit(s.head.is_some(), plane::present::HEAD)
-                | bit(left.is_some(), plane::present::LEFT)
-                | bit(right.is_some(), plane::present::RIGHT)
-                | bit(s.gaze.is_some(), plane::present::EYES),
+                | bit(left_hand.is_some(), plane::present::LEFT_HAND)
+                | bit(right_hand.is_some(), plane::present::RIGHT_HAND)
+                | bit(s.gaze.is_some(), plane::present::EYES)
+                | bit(left.is_some(), plane::present::LEFT_CONTROLLER)
+                | bit(right.is_some(), plane::present::RIGHT_CONTROLLER),
             reserved: 0,
-            head: s.head.map(|h| body(&h.pose)).unwrap_or_default(),
-            left: left.unwrap_or_default(),
-            right: right.unwrap_or_default(),
-            eyes: s.gaze.as_ref().map(eyes).unwrap_or_default(),
+            head: s.head.map(|h| body(h.pose)).unwrap_or_default(),
+            left_hand: left_hand.map(body).unwrap_or_default(),
+            right_hand: right_hand.map(body).unwrap_or_default(),
+            eyes: s.gaze.map(eyes).unwrap_or_default(),
+            left: left.map(controller).unwrap_or_default(),
+            right: right.map(controller).unwrap_or_default(),
         }
     }
 
@@ -1448,7 +1463,7 @@ mod imp {
         use super::*;
         use crate::encode::{EncodedFrame, Encoder, OpenParams, Resolved};
         use punktfunk_core::quic::v2::vr::{
-            BodyPose, Controller, Edges, Eye, Eyes, Head, Moment, Power, Tracking,
+            BodyPose, Controller, Edges, Eye, Eyes, Head, Moment, Tracking,
         };
 
         /// Bytes before the trailer in each of [`FrameNumbers`]' AUs.
@@ -1578,7 +1593,9 @@ mod imp {
                 grip_near: seed + 0.06,
                 charge,
                 power: charge.map_or(Power::Full, |_| Power::Charging),
-                ..Default::default()
+                model: 1,
+                plays: 0b101,
+                reported_ns: 0,
             }
         }
 
@@ -1594,19 +1611,27 @@ mod imp {
             }
         }
 
-        /// Every field of a complete state lands in its own place in the plane's sample, and the
-        /// pose time moves onto the host's monotonic clock.
+        /// Every field of a complete state lands in its own place in the plane's sample, and its
+        /// times move onto the host's monotonic clock: the pose's ahead of now, and each
+        /// controller's own report behind it.
         #[test]
-        fn a_pose_lands_in_the_plane_field_for_field() {
+        fn a_state_lands_in_the_plane_field_for_field() {
             let clock = SessionClock::new();
-            let at = clock.to_wire(punktfunk_core::quic::wall_clock_ns()) - 5_000_000;
+            let now = clock.to_wire(punktfunk_core::quic::wall_clock_ns());
+            let reported = |c: Controller, ago_ms: u64| Controller {
+                reported_ns: now - ago_ms * 1_000_000,
+                ..c
+            };
             let state = State {
                 moment: Some(Moment {
-                    pose_ns: at,
+                    pose_ns: now + 80_000_000,
                     photon_latency_us: 17_000,
                 }),
                 hands: [Some(body(2.0)), Some(body(3.0))],
-                controllers: [Some(hand(2.0, Some(40))), Some(hand(3.0, None))],
+                controllers: [
+                    Some(reported(hand(2.0, Some(40)), 200)),
+                    Some(reported(hand(3.0, None), 400)),
+                ],
                 gaze: Some(Eyes([
                     Eye {
                         gaze: Some([0.1, 0.2, -0.9]),
@@ -1620,39 +1645,67 @@ mod imp {
                 ..head_at(1.0)
             };
             let s = sample(&state, &clock);
-            let ago = pf_vr::proto::monotonic_ns() - s.sample_ns;
-            assert!((4_000_000..50_000_000).contains(&ago), "{ago} ns ago");
+            // How far each stamp is from now, in ms: positive leads.
+            let off = |ns: u64| (ns as i64 - pf_vr::proto::monotonic_ns() as i64) / 1_000_000;
+            let close = |ns: u64, ms: i64| (ms - 50..=ms + 1).contains(&off(ns));
+            assert!(close(s.pose_ns, 80), "{}", off(s.pose_ns));
+            assert!(close(s.left.reported_ns, -200), "the left one's report");
+            assert!(close(s.right.reported_ns, -400), "the right one's report");
             assert_eq!((s.photon_latency_us, s.lens_distance_m), (17_000, 0.063));
-            assert_eq!(s.present, 0b1111);
+            assert_eq!((s.present, s.reserved), (0b11_1111, 0));
             let head = s.head;
             assert_eq!(head.position, [1.0, 1.1, 1.2]);
             assert_eq!(head.orientation, [1.3, 1.4, 1.5, 1.6]);
             assert_eq!(head.linear_velocity, [1.7, 1.8, 1.9]);
             assert_eq!(head.angular_velocity, [2.0, 2.1, 2.2]);
             assert_eq!(head.tracking, plane::tracking::OUT_OF_RANGE);
+            assert_eq!(s.left_hand.position, [2.0, 2.1, 2.2]);
+            assert_eq!(s.right_hand.position, [3.0, 3.1, 3.2]);
+            assert_eq!(s.right_hand.tracking, plane::tracking::OUT_OF_RANGE);
             let (l, r) = (s.left, s.right);
-            assert_eq!(l.pose.position, [2.0, 2.1, 2.2]);
-            assert_eq!((l.buttons, l.touches), (0b10100, 0b1100));
+            assert_eq!((l.model, l.plays, l.touched), (1, 0b101, 0b1100));
+            assert_eq!(l.edges.0, [2, 2, 3, 2, 255, 2, 2, 2]);
             assert_eq!(l.stick, [2.01, 2.02]);
             assert_eq!(
-                [l.trigger, l.grip, l.trigger_proximity, l.grip_proximity],
+                [l.trigger, l.grip, l.trigger_near, l.grip_near],
                 [2.03, 2.04, 2.05, 2.06]
             );
-            assert_eq!((l.battery, l.charging), (40, 1));
-            assert_eq!(r.pose.tracking, plane::tracking::OUT_OF_RANGE);
-            assert_eq!(
-                (r.buttons, r.battery, r.charging),
-                (0b101000, plane::BATTERY_UNKNOWN, 0)
-            );
+            assert_eq!((l.charge, l.power), (40, plane::power::CHARGING));
+            assert_eq!(r.edges.0, [2, 2, 2, 3, 2, 255, 2, 2]);
+            assert_eq!((r.charge, r.power), (plane::CHARGE_UNKNOWN, 3));
             assert_eq!(s.eyes.eyes[0].gaze, [0.1, 0.2, -0.9]);
             assert_eq!(s.eyes.eyes[1].openness, 0.7);
             let valid = plane::eye_valid::LEFT_GAZE | plane::eye_valid::RIGHT_OPENNESS;
             assert_eq!(s.eyes.valid, valid);
             let bare = sample(&State::default(), &clock);
-            assert_eq!(
-                (bare.present, bare.head, bare.eyes.valid),
-                (0, Default::default(), 0)
-            );
+            assert_eq!(bare, plane::PoseSample::default(), "nothing heard yet");
+            // A hand without its controller, and a controller without its pose, stay apart.
+            let apart = State {
+                hands: [Some(body(2.0)), None],
+                controllers: [None, Some(hand(3.0, None))],
+                ..Default::default()
+            };
+            let bits = plane::present::LEFT_HAND | plane::present::RIGHT_CONTROLLER;
+            assert_eq!(sample(&apart, &clock).present, bits);
+        }
+
+        /// The driver reads the client's numbers unchanged, so its own names for them are the
+        /// wire's.
+        #[test]
+        fn the_driver_names_the_wires_numbers() {
+            use punktfunk_core::quic::v2::{registry, vr::button};
+            let ours = [
+                (plane::button::TRIGGER, button::TRIGGER),
+                (plane::button::GRIP, button::GRIP),
+                (plane::button::STICK, button::STICK),
+                (plane::button::SYSTEM, button::SYSTEM),
+                (plane::button::MENU, button::MENU),
+                (plane::button::LOWER, button::LOWER),
+                (plane::button::UPPER, button::UPPER),
+            ];
+            assert!(ours.iter().all(|(a, b)| a == b), "{ours:?}");
+            assert_eq!(plane::model::PSVR2_SENSE, registry::VR_MODEL_PSVR2_SENSE);
+            assert_eq!(plane::power::CHARGING, Power::Charging as u8);
         }
 
         /// A driver's target time lands on the session clock as far ahead as it was on the host's.
@@ -1815,26 +1868,25 @@ mod imp {
             };
             poses.take(1, state);
             let plane = link.pose_reader().read().expect("the plane holds a pose");
-            assert_eq!(plane.left.pose.position, [2.0, 2.1, 2.2]);
-            let both = plane::present::LEFT | plane::present::RIGHT;
-            assert_eq!(plane.present, plane::present::HEAD | both);
+            assert_eq!(plane.left_hand.position, [2.0, 2.1, 2.2]);
+            let all = !plane::present::EYES & 0b11_1111;
+            assert_eq!(plane.present, all);
             let pressed = State {
                 controllers: [Some(hand(1.0, None)), None],
                 ..Default::default()
             };
             poses.take(2, pressed);
             let plane = link.pose_reader().read().expect("the plane holds a pose");
-            assert_eq!(
-                (plane.left.buttons, plane.right.buttons),
-                (0b1010, 0b101000)
-            );
-            assert_eq!(plane.left.pose.position, [2.0, 2.1, 2.2]);
-            assert_eq!(plane.present, plane::present::HEAD | both);
+            assert_eq!(plane.left.edges.0, [2, 3, 2, 255, 2, 2, 2, 2]);
+            assert_eq!(plane.right.edges.0, [2, 2, 2, 3, 2, 255, 2, 2]);
+            assert_eq!(plane.left_hand.position, [2.0, 2.1, 2.2]);
+            assert_eq!(plane.present, all);
             poses.take(3, state.without_hands());
             let plane = link.pose_reader().read().expect("the plane holds a pose");
             assert_eq!(plane.head.position, [1.0, 1.1, 1.2]);
             assert_eq!(plane.present, plane::present::HEAD);
             assert_eq!((plane.left, plane.right), Default::default());
+            assert_eq!((plane.left_hand, plane.right_hand), Default::default());
         }
 
         fn host(server: VrServer) -> Arc<VrHost> {
@@ -1862,6 +1914,7 @@ mod imp {
                 stop,
                 clock: Arc::new(SessionClock::new()),
                 newest: NewestState::default(),
+                faults: [false; 2],
             }
         }
 
@@ -2297,15 +2350,13 @@ mod imp {
             };
             let first = open();
             first.poses().take(9, held);
-            assert!(
-                plane().left.buttons != 0,
-                "a button is held as the client leaves"
-            );
+            let left = plane().left.edges;
+            assert!(left.held(2), "a button is held as the client leaves");
             drop(first);
             let second = open();
             assert_eq!(plane(), plane::PoseSample::default());
             second.poses().take(1, held);
-            assert_eq!(plane().left.pose.position, [2.0, 2.1, 2.2]);
+            assert_eq!(plane().left_hand.position, [2.0, 2.1, 2.2]);
         }
     }
 }

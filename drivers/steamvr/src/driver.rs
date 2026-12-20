@@ -11,7 +11,7 @@
 //! host's quit is raised from `RunFrame` too: only vrserver's own calls into the driver call
 //! back into vrserver.
 
-use crate::controller::{self, Hands};
+use crate::controller::Hands;
 use crate::ffi::{self, PfDisplay, PfPose};
 use crate::gpu::Gpu;
 use crate::link::{self, Shared};
@@ -202,16 +202,16 @@ impl Driver {
 
     /// Hands SteamVR the controllers of the newest sample; outside a session there are none.
     fn follow_hands(&self) {
-        let read = {
+        let (session, read) = {
             let state = self.shared.state();
             match (&state.session, &state.poses) {
-                (Some(_), Some(poses)) => poses.read(),
-                _ => Some(PoseSample::default()),
+                (Some(s), Some(poses)) => (Some((state.link, s.session)), poses.read()),
+                _ => (None, Some(PoseSample::default())),
             }
         };
         let headset = self.id.load(Ordering::Relaxed) != NO_DEVICE;
         let now = pf_vr_proto::monotonic_ns();
-        self.hands.follow(read, headset, now);
+        self.hands.follow(read, session, headset, now);
     }
 }
 
@@ -261,9 +261,7 @@ pub fn init() -> bool {
         frames,
         device: Mutex::default(),
         id: AtomicU32::new(NO_DEVICE),
-        hands: Hands::new(controller::kind(
-            std::env::var("PUNKTFUNK_VR_CONTROLLER").ok().as_deref(),
-        )),
+        hands: Hands::new(std::env::var("PUNKTFUNK_VR_CONTROLLER").is_ok_and(|v| v == "sense")),
     });
     *DRIVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(d.clone());
     d.follow();

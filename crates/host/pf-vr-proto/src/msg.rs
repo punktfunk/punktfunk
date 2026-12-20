@@ -254,15 +254,22 @@ pub mod device {
     pub const RIGHT: u32 = 1;
 }
 
+/// What OpenVR's driver documentation clamps a vibration's frequency to, in hertz, and its longest
+/// duration in seconds.
+pub const HAPTIC_HZ: (f32, f32) = (1e6 / 65535.0, 1e6 / 300.0);
+pub const HAPTIC_MAX_S: f32 = 10.0;
+
 /// Driver to host: a vibration a game asked for.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct Haptic {
     /// A [`device`] code.
     pub device: u32,
+    /// Within [`HAPTIC_HZ`].
     pub frequency_hz: f32,
-    /// From 0 to 1.
+    /// From 0 to 1. 0 stops what plays.
     pub amplitude: f32,
+    /// At most [`HAPTIC_MAX_S`].
     pub duration_s: f32,
 }
 
@@ -584,9 +591,9 @@ fn validate(msg: &Msg) -> Result<(), ProtoError> {
                 "haptic value",
             )?;
             check(
-                (0.0..=4000.0).contains(&m.frequency_hz)
+                (HAPTIC_HZ.0..=HAPTIC_HZ.1).contains(&m.frequency_hz)
                     && (0.0..=1.0).contains(&m.amplitude)
-                    && (0.0..=10.0).contains(&m.duration_s),
+                    && (0.0..=HAPTIC_MAX_S).contains(&m.duration_s),
                 "haptic range",
             )
         }
@@ -701,7 +708,7 @@ pub(crate) mod tests {
     fn the_frozen_records_keep_their_bytes() {
         let mut out = [0u8; MAX_MSG];
         let n = Msg::Hello(Hello::ours()).encode(&mut out);
-        assert_eq!(&out[..n], b"\x01\0\0\0\0\0\0\0PFVR\x01\0\0\0");
+        assert_eq!(&out[..n], b"\x01\0\0\0\0\0\0\0PFVR\x02\0\0\0");
         let refuse = Msg::Refuse(Refuse {
             reason: refuse::BUSY,
             host_version: 7,
@@ -722,6 +729,18 @@ pub(crate) mod tests {
             f(&mut r);
             Msg::FrameReady(r)
         };
+        let haptic = |frequency_hz, duration_s| {
+            Msg::Haptic(Haptic {
+                device: device::LEFT,
+                frequency_hz,
+                amplitude: 0.0,
+                duration_s,
+            })
+        };
+        for edge in [haptic(HAPTIC_HZ.0, 0.0), haptic(HAPTIC_HZ.1, HAPTIC_MAX_S)] {
+            let n = edge.encode(&mut out);
+            assert_eq!(decode(&out[..n], 0, Sender::Driver), Ok(edge));
+        }
         let n = Msg::Hello(Hello::ours()).encode(&mut out);
         assert_eq!(
             decode(&out[..n - 1], 0, Sender::Driver),
@@ -740,7 +759,7 @@ pub(crate) mod tests {
             decode(&out[..n], 0, Sender::Driver),
             Err(ProtoError::UnknownKind(99))
         );
-        let rows: [(Msg, &str); 6] = [
+        let rows: [(Msg, &str); 9] = [
             (Msg::Quit(Quit { reserved: 1 }), "quit reserved"),
             (
                 Msg::OtherHeadset(OtherHeadset { active: 2 }),
@@ -750,6 +769,9 @@ pub(crate) mod tests {
             (ready(&|r| r.pose.orientation[3] = f32::NAN), "ready pose"),
             (ready(&|r| r.generation = 0), "ready generation"),
             (ready(&|r| r.target_ns = 0), "ready target time"),
+            (haptic(15.0, 0.1), "haptic range"),
+            (haptic(3334.0, 0.1), "haptic range"),
+            (haptic(160.0, 10.1), "haptic range"),
         ];
         for (msg, field) in rows {
             let n = msg.encode(&mut out);

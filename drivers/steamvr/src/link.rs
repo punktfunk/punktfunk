@@ -357,7 +357,7 @@ mod tests {
             ..BodyPose::default()
         };
         server.write_pose(&PoseSample {
-            sample_ns: 7,
+            pose_ns: 7,
             present: present::HEAD,
             head,
             ..PoseSample::default()
@@ -432,7 +432,7 @@ mod tests {
         until("the link", || shared.link().is_some());
 
         let (hands, [left, right]) = both_there();
-        hands.steps(Some(both(1)), true, 1);
+        hands.steps(Some(both(1)), None, true, 1);
         let buzz = |component, seconds, hertz, amplitude, now_ns| {
             let pulse = hands.pulse(component, seconds, hertz, amplitude, now_ns);
             pulse.into_iter().for_each(|p| shared.haptic(p));
@@ -471,8 +471,8 @@ mod tests {
         // The host hears only the last of these. The left controller is gone, and the right one's
         // vibration of 10 s has ended when its stop comes.
         let mut gone = both(1);
-        gone.present = present::RIGHT;
-        hands.steps(Some(gone), true, 1);
+        gone.present &= !present::LEFT_CONTROLLER;
+        hands.steps(Some(gone), None, true, 1);
         let end = 1 + 10_000_000_000;
         for (component, hertz, amplitude, now_ns) in [
             (left, 160.0, 1.0, 1),

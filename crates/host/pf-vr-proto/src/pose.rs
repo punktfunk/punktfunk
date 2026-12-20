@@ -34,8 +34,8 @@ impl Pose {
     }
 }
 
-// Every field, bit and value below equals the client's pose datagram (`punktfunk-core`
-// `quic::v2::vr`), so the host copies fields across; WP2b's test holds the two together.
+// Every field, number and bit below equals the client's VR state (`punktfunk-core`
+// `quic::v2::vr`), so the host copies values across; a test of the host holds the two together.
 
 /// [`BodyPose::tracking`].
 pub mod tracking {
@@ -64,45 +64,82 @@ pub struct BodyPose {
     pub tracking: u32,
 }
 
-/// [`Controller::buttons`] and [`Controller::touches`] bits. A touch bit is a finger resting on
-/// the control the same bit presses. `A` is the lower face button, `B` the upper one.
+/// Button numbers: the place of a button's count in [`Edges`], and its bit in
+/// [`Controller::touched`]. 7 is free.
 pub mod button {
-    pub const TRIGGER: u32 = 1 << 0;
-    pub const GRIP: u32 = 1 << 1;
-    pub const STICK: u32 = 1 << 2;
-    pub const SYSTEM: u32 = 1 << 3;
-    pub const MENU: u32 = 1 << 4;
-    pub const A: u32 = 1 << 5;
-    pub const B: u32 = 1 << 6;
+    pub const TRIGGER: usize = 0;
+    pub const GRIP: usize = 1;
+    pub const STICK: usize = 2;
+    pub const SYSTEM: usize = 3;
+    pub const MENU: usize = 4;
+    /// The lower face button.
+    pub const LOWER: usize = 5;
+    /// The upper face button.
+    pub const UPPER: usize = 6;
 }
 
-/// [`Controller::battery`] when the charge is unknown.
-pub const BATTERY_UNKNOWN: u32 = 0xFF;
+/// [`Controller::model`]. An unknown number is some controller.
+pub mod model {
+    pub const PSVR2_SENSE: u16 = 1;
+}
 
-/// One hand's controller: its pose and every input.
+/// [`Controller::power`].
+pub mod power {
+    pub const CHARGING: u8 = 2;
+}
+
+/// [`Controller::charge`] when it is unknown.
+pub const CHARGE_UNKNOWN: u8 = 0xFF;
+
+/// How often each button was pressed or released in this session, by [`button`] number, wrapping
+/// at 256. Odd is held, even is up. The driver does not link `punktfunk-core`, whose `Edges` this
+/// equals.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+pub struct Edges(pub [u8; 8]);
+
+impl Edges {
+    /// Whether `button` is down.
+    pub fn held(&self, button: usize) -> bool {
+        self.0[button] % 2 == 1
+    }
+
+    /// How many presses and releases of each button came after `seen`.
+    pub fn since(&self, seen: &Edges) -> [u8; 8] {
+        std::array::from_fn(|n| self.0[n].wrapping_sub(seen.0[n]))
+    }
+}
+
+/// One hand's controller: what it is and every input. Where the hand is stands in
+/// [`PoseSample::left_hand`] and [`PoseSample::right_hand`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct Controller {
-    /// The OpenXR grip pose. Its origin, axes and units: `punktfunk-core`'s
-    /// `quic::v2::vr::Controller`.
-    pub pose: BodyPose,
-    /// [`button`] bits held down.
-    pub buttons: u32,
-    /// [`button`] bits a finger rests on.
-    pub touches: u32,
+    /// A [`model`] number.
+    pub model: u16,
+    /// What it can play now, as bits: 0 pulses, 1 waveforms, 2 trigger effects.
+    pub plays: u8,
+    /// Percent, or [`CHARGE_UNKNOWN`].
+    pub charge: u8,
+    /// 0 unknown, 1 on battery, [`power::CHARGING`], 3 full on a charger, 4 a charging fault.
+    pub power: u8,
+    /// Bit n: a finger rests on [`button`] n.
+    pub touched: u8,
+    pub edges: Edges,
+    /// Zero.
+    pub reserved: [u8; 2],
+    /// When the client received the controller's newest report, host `CLOCK_MONOTONIC` ns.
+    pub reported_ns: u64,
     /// −1..1, x right, y away from the player.
     pub stick: [f32; 2],
-    /// 0..1.
+    /// 0 released to 1 fully pulled.
     pub trigger: f32,
-    /// 0..1; a grip that is only a button reads 0 or 1.
+    /// 0..1; a grip without travel reads 0 or 1.
     pub grip: f32,
-    /// How near the finger is to the trigger and the hand to the grip, 0..1.
-    pub trigger_proximity: f32,
-    pub grip_proximity: f32,
-    /// Charge in percent, or [`BATTERY_UNKNOWN`].
-    pub battery: u32,
-    /// 1 while charging.
-    pub charging: u32,
+    /// 0 no finger near, 1 a finger on the trigger.
+    pub trigger_near: f32,
+    /// 0 no hand near, 1 a hand on the grip.
+    pub grip_near: f32,
 }
 
 /// [`Eyes::valid`] bits: which values hold a reading.
@@ -134,22 +171,25 @@ pub struct Eyes {
     pub reserved: u32,
 }
 
-/// [`PoseSample::present`] bits: which bodies the client sent.
+/// [`PoseSample::present`] bits: what the client sent.
 pub mod present {
     pub const HEAD: u32 = 1 << 0;
-    pub const LEFT: u32 = 1 << 1;
-    pub const RIGHT: u32 = 1 << 2;
+    pub const LEFT_HAND: u32 = 1 << 1;
+    pub const RIGHT_HAND: u32 = 1 << 2;
     pub const EYES: u32 = 1 << 3;
+    pub const LEFT_CONTROLLER: u32 = 1 << 4;
+    pub const RIGHT_CONTROLLER: u32 = 1 << 5;
 }
 
-/// Everything the pose plane holds: the newest of everything the client tracks, sampled at one
-/// instant. A body without its [`present`] bit is zero.
+/// Everything the pose plane holds: the newest of each thing the client tracks. One without its
+/// [`present`] bit is zero.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct PoseSample {
-    /// The instant the pose describes, host `CLOCK_MONOTONIC` ns. It may lead now by the
-    /// client's prediction: a client that predicts sends the pose of the next refresh's photons.
-    pub sample_ns: u64,
+    /// The instant the poses and the gaze describe, host `CLOCK_MONOTONIC` ns; 0 before the
+    /// first. It may lead now by the client's prediction: a client that predicts sends the pose
+    /// of the next refresh's photons.
+    pub pose_ns: u64,
     /// From a frame shown to light leaving the panel; 0 not measured.
     pub photon_latency_us: u32,
     /// The distance between the lens centres; 0 not measured.
@@ -159,9 +199,13 @@ pub struct PoseSample {
     /// Zero.
     pub reserved: u32,
     pub head: BodyPose,
+    /// Each hand's OpenXR grip pose. Its origin, axes and units: `punktfunk-core`'s
+    /// `quic::v2::vr::State::hands`.
+    pub left_hand: BodyPose,
+    pub right_hand: BodyPose,
+    pub eyes: Eyes,
     pub left: Controller,
     pub right: Controller,
-    pub eyes: Eyes,
 }
 
 /// The sample's size in 64-bit words.
@@ -260,36 +304,41 @@ pub(crate) mod tests {
             angular_velocity: [f; 3],
             tracking: tracking::TRACKED,
         };
-        let hand = |k: f32| Controller {
-            pose: body(k),
-            buttons: n as u32,
-            touches: !(n as u32),
+        let controller = |k: f32| Controller {
+            model: n as u16,
+            plays: n as u8,
+            charge: (n % 101) as u8,
+            power: (n % 5) as u8,
+            touched: !(n as u8),
+            edges: Edges(n.to_le_bytes()),
+            reserved: [0; 2],
+            reported_ns: n,
             stick: [f, -f],
             trigger: f,
             grip: k,
-            trigger_proximity: f,
-            grip_proximity: k,
-            battery: (n % 101) as u32,
-            charging: (n & 1) as u32,
+            trigger_near: f,
+            grip_near: k,
         };
         let eye = Eye {
             gaze: [f; 3],
             openness: -f,
         };
         PoseSample {
-            sample_ns: n,
+            pose_ns: n,
             photon_latency_us: n as u32,
             lens_distance_m: f,
-            present: present::HEAD | present::LEFT | present::RIGHT | present::EYES,
+            present: (n % 64) as u32,
             reserved: 0,
             head: body(1.0),
-            left: hand(2.0),
-            right: hand(3.0),
+            left_hand: body(2.0),
+            right_hand: body(3.0),
             eyes: Eyes {
                 eyes: [eye; 2],
                 valid: eye_valid::LEFT_GAZE | eye_valid::RIGHT_OPENNESS,
                 reserved: 0,
             },
+            left: controller(2.0),
+            right: controller(3.0),
         }
     }
 
@@ -306,9 +355,24 @@ pub(crate) mod tests {
     fn the_layout_is_fixed() {
         assert_eq!(size_of::<Pose>(), 28);
         assert_eq!(size_of::<BodyPose>(), 56);
-        assert_eq!(size_of::<Controller>(), 96);
+        assert_eq!(size_of::<Controller>(), 48);
         assert_eq!(size_of::<Eyes>(), 40);
-        assert_eq!((size_of::<PoseSample>(), SAMPLE_WORDS), (312, 39));
+        assert_eq!((size_of::<PoseSample>(), SAMPLE_WORDS), (328, 41));
+        assert_eq!(std::mem::offset_of!(Controller, reported_ns), 16);
+        assert_eq!(std::mem::offset_of!(PoseSample, left_hand), 80);
+        assert_eq!(std::mem::offset_of!(PoseSample, left), 232);
+    }
+
+    /// The cases `punktfunk-core` tests its own `Edges` with.
+    #[test]
+    fn edges_count_what_changed_since() {
+        let seen = Edges([0, 7, 255, 254, 0, 0, 0, 0]);
+        let now = Edges([1, 7, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(now.since(&seen), [1, 0, 1, 2, 0, 0, 0, 0]);
+        assert_eq!(now.since(&now), [0; 8]);
+        assert!(now.held(button::TRIGGER) && now.held(button::GRIP));
+        assert!(seen.held(button::STICK) && !now.held(button::STICK));
+        assert!(!seen.held(button::SYSTEM), "254 is up");
     }
 
     #[test]
@@ -353,9 +417,9 @@ pub(crate) mod tests {
             let _stop = StopOnDrop(&done);
             for _ in 0..200_000 {
                 match plane.read() {
-                    Some(got) if got.sample_ns == 0 => {}
+                    Some(got) if got.pose_ns == 0 => {}
                     Some(got) => {
-                        assert_eq!(got, sample_for(got.sample_ns));
+                        assert_eq!(got, sample_for(got.pose_ns));
                         whole += 1;
                     }
                     None => missed += 1,
