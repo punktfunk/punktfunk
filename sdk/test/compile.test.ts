@@ -230,7 +230,8 @@ describe("cleanup at start", () => {
 		fs.symlinkSync(path.dirname(outside), path.join(work, "x", "link"));
 		fs.chmodSync(path.join(work, "x", "y"), 0o500);
 		fs.chmodSync(path.join(work, "x"), 0o500);
-		expect(() => fs.rmSync(work, { recursive: true, force: true })).toThrow();
+		// Root ignores a folder's mode, so the plain delete fails only for another user.
+		if (process.getuid?.() !== 0) expect(() => fs.rmSync(work, { recursive: true, force: true })).toThrow();
 		compiled.clean([unit], () => {});
 		expect(fs.existsSync(work)).toBe(false);
 		expect(fs.readFileSync(outside, "utf8")).toBe("keep");
