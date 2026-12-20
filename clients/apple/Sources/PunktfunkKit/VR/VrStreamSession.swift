@@ -69,6 +69,10 @@ private let sessionLog = ClientLog(category: "vr")
 
 /// A VR stream: `start` opens the headset, shows the waiting room and connects; `stop` ends it.
 ///
+/// The headset's own brightness level is sent once it is open, again whenever HDR pictures give way
+/// to SDR ones, and at the end, after the last picture. Only a headset that took it, on a display the
+/// presenter draws in its own codes, is offered as one that shows HDR.
+///
 /// Threads: `start`'s steps, each landed dial, each stream end and the teardown run on one
 /// serial queue. The headset's `onGone` arrives on the USB queue, the presenter's `onEnd` on the
 /// main thread, the link's `onEnd` on its pump thread and frames on a decoder's callback thread.
@@ -110,6 +114,7 @@ public final class VrStreamSession: @unchecked Sendable {
     private let headset: VrHeadsetPort
     private let controllers: VrControllersPort?
     private let makePresenter: (Psvr2Optics) -> VrPresenting?
+    private let levels: VrLevels
     private let dial: (VrHeadset) throws -> VrStreamLink
     private let redial: VrRedialPolicy
     private let onState: @MainActor (VrStreamState) -> Void
@@ -160,7 +165,7 @@ public final class VrStreamSession: @unchecked Sendable {
         refreshHz: Int, headset: VrHeadsetPort, controllers: VrControllersPort? = nil,
         makePresenter: @escaping (Psvr2Optics) -> VrPresenting?,
         dial: @escaping (VrHeadset) throws -> VrStreamLink, redial: VrRedialPolicy,
-        releaseWaitS: Double = VrStreamSession.releaseWaitS,
+        releaseWaitS: Double = VrStreamSession.releaseWaitS, hdr: VrHdr = .psvr2,
         onState: @escaping @MainActor (VrStreamState) -> Void
     ) {
         self.refreshHz = refreshHz
@@ -168,6 +173,7 @@ public final class VrStreamSession: @unchecked Sendable {
         self.headset = headset
         self.controllers = controllers
         self.makePresenter = makePresenter
+        levels = VrLevels(hdr, headset: headset)
         self.dial = dial
         self.redial = redial
         self.onState = onState
@@ -204,7 +210,10 @@ public final class VrStreamSession: @unchecked Sendable {
                 end(.headsetUnavailable)
                 return
             }
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.startPresenter(optics) } }
+            let takesLevels = levels.begin()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.startPresenter(optics, takesLevels: takesLevels) }
+            }
         }
     }
 
@@ -224,7 +233,7 @@ public final class VrStreamSession: @unchecked Sendable {
     }
 
     @MainActor
-    private func startPresenter(_ optics: Psvr2Optics) {
+    private func startPresenter(_ optics: Psvr2Optics, takesLevels: Bool) {
         guard !isEnded else { return }
         guard let presenter = makePresenter(optics) else {
             sessionLog.warning("start vr presenter: no Metal device")
@@ -232,11 +241,12 @@ public final class VrStreamSession: @unchecked Sendable {
             return
         }
         shared.withLockUnchecked { $0.presenter = presenter }
-        let shared = shared, signal = poseSignal
+        let shared = shared, signal = poseSignal, levels = levels
         var lastGeneration: UInt64? // the refresh thread's
         do {
             try presenter.start(
                 refreshHz: refreshHz,
+                setLight: takesLevels ? { levels.set($0, then: $1) } : nil,
                 onRefresh: { pose, ns in
                     let changed = pose != nil && pose?.trackingGeneration != lastGeneration
                     if let pose { lastGeneration = pose.trackingGeneration }
@@ -254,7 +264,9 @@ public final class VrStreamSession: @unchecked Sendable {
         }
         guard publish(.connecting) else { return }
         // Only the session's own rate: the presenter follows no change of it.
-        ask = optics.headset(refreshMilliHz: [UInt32(refreshHz) * 1000])
+        ask = optics.headset(
+            refreshMilliHz: [UInt32(refreshHz) * 1000],
+            peakOverSdrWhite: takesLevels && presenter.drawsPanelCodes ? levels.hdr.peakOverSdrWhite : 1)
         dialHost(first: true)
     }
 
@@ -458,7 +470,7 @@ public final class VrStreamSession: @unchecked Sendable {
 
     private var parts: Parts {
         Parts(shared: shared, poseSignal: poseSignal, poseQueue: poseQueue, submitLock: submitLock,
-              headset: headset, controllers: controllers, released: released,
+              headset: headset, levels: levels, controllers: controllers, released: released,
               releaseWaitS: releaseWaitS, onState: onState)
     }
 
@@ -469,6 +481,7 @@ public final class VrStreamSession: @unchecked Sendable {
         let poseQueue: DispatchQueue
         let submitLock: NSLock
         let headset: VrHeadsetPort
+        let levels: VrLevels
         let controllers: VrControllersPort?
         let released: DispatchGroup
         let releaseWaitS: Double
@@ -512,6 +525,7 @@ public final class VrStreamSession: @unchecked Sendable {
                     shared.withLockUnchecked { $0.stats.present = last }
                 }
             }
+            levels.restore()
             headset.close()
             // The app may exit once it hears of the end.
             if released.wait(timeout: releaseEnd) == .timedOut {

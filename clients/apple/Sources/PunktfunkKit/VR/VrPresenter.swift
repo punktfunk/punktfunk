@@ -6,8 +6,9 @@
 // with it, so a refresh that comes late still shows the head where it is. The newest frame is
 // turned to that pose over the waiting room, as `VrFrameRule` says. The refresh path
 // waits on nothing but the drawable: the tracker's `pose(at:)` takes no lock a USB thread holds
-// for long, and the frame's and the counters' locks are held for a few stores. Nothing logs, and
-// the only allocations per refresh are inside Metal's calls: the command buffer and its handlers.
+// for long, and the frame's, the light's and the counters' locks are held for a few stores. Nothing
+// logs, and the only allocations per refresh are inside Metal's calls: the command buffer and its
+// handlers.
 //
 // `start` and `stop` run on the main thread. `stop` restores the display's mode; the mode is set
 // for this process only, so the system restores it too if the process dies. When the headset's
@@ -49,30 +50,53 @@ public final class VrPresenter: @unchecked Sendable {
     /// measured alike for a Swift closure and a block.
     private let presented: MTLDrawablePresentedHandler
     private let completed: MTLCommandBufferHandler
+    private let blackPresented: MTLDrawablePresentedHandler
     /// The newest converted frame, swapped in by `submit`.
     private let newest = OSAllocatedUnfairLock<Frame?>(uncheckedState: nil)
+    private let hdr: VrHdr
+    private let lights: OSAllocatedUnfairLock<VrLightSwitch>
+    /// Has the headset set to a light and tells whether it took the level, without blocking.
+    public typealias SetLight = (VrLight, @escaping @Sendable (Bool) -> Void) -> Void
+    /// Set before the link thread starts.
+    private var setLight: SetLight?
+    /// The frames hold the display's own codes: its profile fits (`useColours`).
+    private(set) var drawsPanelCodes = false
 
     struct Frame {
         let texture: MTLTexture
+        /// The light its codes are made for.
+        let light: VrLight
         let renderOrientation: simd_quatf?
         let generation: UInt64?
         let arrival: CFTimeInterval
     }
 
     // The link thread's own state.
-    private var period: CFTimeInterval = 1.0 / 90
+    var period: CFTimeInterval = 1.0 / 90
     private var view = VrView.origin
     private var room: (centre: SIMD3<Float>, generation: UInt64)?
     private var onRefresh: ((Psvr2Pose?, Int64) -> Void)?
 
     /// Nil without a Metal device.
-    public init?(tracker: Psvr2Tracker, optics: Psvr2Optics) {
+    public convenience init?(tracker: Psvr2Tracker, optics: Psvr2Optics) {
         guard let renderer = VrRenderer(optics: optics) else { return nil }
+        self.init(tracker: tracker, renderer: renderer, hdr: .psvr2)
+    }
+
+    init(tracker: Psvr2Tracker, renderer: VrRenderer, hdr: VrHdr) {
         let tally = VrTally()
+        let lights = OSAllocatedUnfairLock(initialState: VrLightSwitch(settleS: hdr.settleS, taken: nil))
+        self.hdr = hdr
+        self.lights = lights
         self.tracker = tracker
         self.renderer = renderer
         self.tally = tally
         presented = { tally.presented($0.drawableID, at: $0.presentedTime) }
+        blackPresented = {
+            let time = $0.presentedTime
+            tally.presented($0.drawableID, at: time)
+            lights.withLock { $0.blackShown(at: time) }
+        }
         completed = { tally.gpu(ms: ($0.gpuEndTime - $0.gpuStartTime) * 1000) }
         layer.device = renderer.device
         layer.pixelFormat = VrRenderer.pixelFormat
@@ -91,6 +115,7 @@ public final class VrPresenter: @unchecked Sendable {
         let panel = VrPanel(display: display)
         if panel == nil { presenterLog.warning("vr display profile does not fit: macOS converts its colours") }
         renderer.panel = panel ?? .srgb
+        drawsPanelCodes = panel != nil
         layer.colorspace = renderer.panel.space
     }
 
@@ -109,9 +134,12 @@ public final class VrPresenter: @unchecked Sendable {
     /// Takes the headset's display at `refreshHz`, 90 or 120, and starts drawing. `onRefresh` is
     /// called on the link thread at every refresh with the pose it drew, nil while the headset has
     /// none, and the moment it was predicted for (ns, `CLOCK_UPTIME_RAW`); it must not block.
-    /// `onEnd` is called on the main thread if the presenter stops itself, with why.
+    /// `setLight` is called there when pictures of the other light come; without it the panel
+    /// stays as it is, and a PQ picture's highlights are cut at SDR white. `onEnd` is called on the
+    /// main thread if the presenter stops itself, with why.
     @MainActor
-    public func start(refreshHz: Int, onRefresh: ((Psvr2Pose?, Int64) -> Void)? = nil,
+    public func start(refreshHz: Int, setLight: SetLight? = nil,
+                      onRefresh: ((Psvr2Pose?, Int64) -> Void)? = nil,
                       onEnd: ((VrPresenterError) -> Void)? = nil) throws {
         guard refreshHz == 90 || refreshHz == 120 else { throw VrPresenterError.badRate(refreshHz) }
         if let thread {
@@ -123,6 +151,7 @@ public final class VrPresenter: @unchecked Sendable {
         display = taken
         self.onEnd = onEnd
         self.onRefresh = onRefresh
+        follow(setLight)
         CGDisplayRegisterReconfigurationCallback(DisplayWatch.callback, Unmanaged.passUnretained(watch).toOpaque())
         useColours(of: CGDisplayCopyColorSpace(taken.id))
         let frame = VrDisplay.frame(of: taken.id)
@@ -165,6 +194,14 @@ public final class VrPresenter: @unchecked Sendable {
         t.start()
     }
 
+    /// Starts in SDR light, whose level the headset has just taken, and changes it through
+    /// `setLight` from here on.
+    func follow(_ setLight: SetLight?) {
+        self.setLight = setLight
+        let taken = setLight == nil ? nil : CACurrentMediaTime()
+        lights.withLock { $0 = VrLightSwitch(settleS: hdr.settleS, taken: taken) }
+    }
+
     /// Stops drawing, closes the window and restores the display's mode. Safe when not started.
     @MainActor
     public func stop() {
@@ -195,10 +232,10 @@ public final class VrPresenter: @unchecked Sendable {
     /// for and that pose's tracking generation. Without both, the frame is shown fixed to the
     /// head, and only briefly. Call from one thread at a time; returns once the frame is queued on the GPU.
     public func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?) {
-        // HDR lands here: a PQ frame (`renderPose.pq`) is drawn as if it were SDR for now.
-        guard let texture = renderer.convert(image) else { return }
+        let light = lights.withLock { $0.light(pq: image.isHDR) }
+        guard let texture = renderer.convert(image, white: hdr.white(light)) else { return }
         let frame = Frame(
-            texture: texture, renderOrientation: renderPose?.orientation,
+            texture: texture, light: light, renderOrientation: renderPose?.orientation,
             generation: trackingGeneration, arrival: CACurrentMediaTime())
         newest.withLockUnchecked { $0 = frame }
         tally.submitted()
@@ -219,21 +256,45 @@ public final class VrPresenter: @unchecked Sendable {
                 room = (pose.position - SIMD3(0, VrRenderer.eyeHeightM, 0), pose.trackingGeneration)
             }
         }
-        let draw = Self.frameDraw(
-            newest.withLockUnchecked { $0 }, seenAt: target, head: view.orientation, generation: room?.generation)
         guard let cb = renderer.queue.makeCommandBuffer() else { return }
         let drawable = update.drawable
-        renderer.encode(cb, into: drawable.texture, view: view, room: room?.centre ?? .zero, frame: draw.frame)
-        drawable.addPresentedHandler(presented)
+        let drawn = draw(cb, into: drawable.texture, now: now, target: target)
+        drawable.addPresentedHandler(drawn.shown)
         cb.addCompletedHandler(completed)
         cb.present(drawable)
         cb.commit()
         let nowNs = Int64(now * 1e9)
         tally.refreshed(
-            at: now, target: target, drawable: drawable.drawableID, use: draw.use,
+            at: now, target: target, drawable: drawable.drawableID, use: drawn.use,
             poseAgeMs: pose.map { Double($0.poseAgeNs) / 1e6 },
             predictionMs: Double(poseNs - nowNs) / 1e6, cpuMs: (CACurrentMediaTime() - now) * 1000)
         onRefresh?(pose, poseNs)
+    }
+
+    /// Encodes the refresh shown at `target`: the newest frame over the room, both in the codes of
+    /// the light the panel is in, or black while the light changes. `shown` hears of its present.
+    func draw(_ cb: MTLCommandBuffer, into texture: MTLTexture, now: CFTimeInterval,
+              target: CFTimeInterval) -> (use: VrFrameRule.Use, shown: MTLDrawablePresentedHandler) {
+        let newest = newest.withLockUnchecked { $0 }
+        let draw = Self.frameDraw(newest, seenAt: target, head: view.orientation, generation: room?.generation)
+        let step = lights.withLock {
+            $0.refresh(draw.frame == nil ? nil : newest?.light, now: now, target: target, period: period)
+        }
+        switch step {
+        case .show(let light):
+            renderer.encode(cb, into: texture, view: view, room: room?.centre ?? .zero,
+                            white: hdr.white(light), frame: draw.frame)
+            return (draw.use, presented)
+        case .black(let ask):
+            renderer.encodeBlack(cb, into: texture)
+            if let ask {
+                setLight?(ask) { [lights] taken in
+                    let now = CACurrentMediaTime()
+                    lights.withLock { $0.answered(taken, at: now) }
+                }
+            }
+            return (.room, blackPresented)
+        }
     }
 
     /// Frame `f` as a refresh seen at `time` draws it, turned to `head`, the head's orientation,

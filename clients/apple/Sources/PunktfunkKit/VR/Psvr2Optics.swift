@@ -35,12 +35,13 @@ public struct Psvr2Optics: Sendable, Equatable {
         return SIMD3(eye == .left ? -half : half, 0, 0)
     }
 
-    /// The headset as a VR connect describes it, with the refresh rates the panel offers.
-    public func headset(refreshMilliHz: [UInt32]) -> VrHeadset {
+    /// The headset as a VR connect describes it, with the refresh rates the panel offers and how
+    /// far it reaches above SDR white.
+    public func headset(refreshMilliHz: [UInt32], peakOverSdrWhite: Float = 1) -> VrHeadset {
         VrHeadset(
             leftProjection: projection(.left), rightProjection: projection(.right),
             leftEyeOffset: eyeOffset(.left), rightEyeOffset: eyeOffset(.right),
-            refreshMilliHz: refreshMilliHz)
+            refreshMilliHz: refreshMilliHz, peakOverSdrWhite: peakOverSdrWhite)
     }
 
     func mesh(_ eye: Psvr2Lens.Eye) -> Psvr2Lens.Mesh {
