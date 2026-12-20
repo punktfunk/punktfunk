@@ -32,6 +32,21 @@ The package workflows build on main and tags only. A pull request that touches `
 capabilities and groups against [`linux/capabilities.txt`](linux/capabilities.txt) and
 [`linux/punktfunk.sysusers`](linux/punktfunk.sysusers). It builds nothing.
 
+## The SteamVR driver
+
+SteamVR's `vrserver` runs inside Steam's runtime container, which has glibc 2.31, and the builders
+have 2.39 and newer. Each host package job links the driver itself with zig for 2.31, from the
+checkout it packs, so the driver and the host in one package share one link version.
+
+```
+drivers/steamvr ─► build-steamvr-driver.sh (zig, glibc 2.31; pins in ci/zig.env)
+                      ├─► deb, rpm, pacman  PF_PREBUILT_STEAMVR_DRIVER ─► /usr/lib/punktfunk/steamvr/
+                      └─► nix               its own derivation          ─► $out/lib/punktfunk/steamvr
+```
+
+x86_64 only. A build without `PF_PREBUILT_STEAMVR_DRIVER` (the AUR, COPR) ships no folder. The
+package places the folder and registers nothing with SteamVR.
+
 ## Why the host is not a Flatpak
 
 The host needs the zero-copy encode path, `/dev/uinput`, the PipeWire graph and the compositor's
