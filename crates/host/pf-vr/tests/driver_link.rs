@@ -5,8 +5,8 @@
 use pf_capture::{Capturer, Feed, FirstFrame};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use pf_vr::proto::msg::{
-    self, decode, refuse, Caps, FormatModifier, FrameReady, Health, Hello, Msg, OtherHeadset,
-    Sender, SessionStart, MAX_MSG,
+    self, decode, refuse, Caps, FormatModifier, FrameReady, Haptic, Health, Hello, Msg,
+    OtherHeadset, Sender, SessionStart, MAX_MSG,
 };
 use pf_vr::proto::pose::{tracking, BodyPose, PoseSample};
 use pf_vr::proto::{monotonic_ns, seqpacket, MAX_POOL, XB24, XB30};
@@ -475,6 +475,34 @@ fn the_server_hears_another_headset_and_sends_quit() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// The host is told of each haptic once it can drain it. A driver that leaves stops both hands,
+/// after what it sent, and says it left.
+#[test]
+fn a_driver_that_leaves_stops_both_hands() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let (tell, heard) = std::sync::mpsc::channel();
+    server.on_haptic(move |driver| tell.send(driver).unwrap());
+    let raw = Raw::welcomed(&path);
+    let buzz = Haptic {
+        device: msg::device::RIGHT,
+        frequency_hz: 160.0,
+        amplitude: 0.5,
+        duration_s: 10.0,
+    };
+    raw.send(&Msg::Haptic(buzz));
+    let news = || heard.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(news(), "the driver is there");
+    assert_eq!(server.drain_haptics(), [buzz]);
+    server.vibrate(buzz);
+    assert!(news());
+    drop(raw);
+    assert!(!news(), "the driver left");
+    let played = server.drain_haptics();
+    let sent: Vec<_> = played.iter().map(|h| (h.device, h.amplitude)).collect();
+    assert_eq!(sent, [(1, 0.5), (0, 0.0), (1, 0.0)]);
 }
 
 #[test]

@@ -206,6 +206,8 @@ pf-capture = { path = "../pf-capture", features = ["test-support"] }
 zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }
 # The stand-in SteamVR driver the VR session tests run against the host (`native/tests/vr.rs`).
 vr-fake-driver = { path = "../../../tools/vr-fake-driver" }
+# `#[tokio::test(start_paused = true)]` for the tests of timed VR output (`native/stream/vr.rs`).
+tokio = { version = "1", features = ["test-util"] }
 
 # Opus for the pad-audio encoder (`native::pad_audio`) and `opus::Error` on the audio planes; the
 # desktop encoder and the mic pump live in pf-audio. The crate vendors libopus (cmake-built from
