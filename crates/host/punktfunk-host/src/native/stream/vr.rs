@@ -190,8 +190,8 @@ mod imp {
     pub(in crate::native) use steamvr::fake::{Fake as FakeSteamvr, Setup as SteamvrSetup};
     #[cfg(test)]
     pub(in crate::native) use tests::{
-        driver_connected, fake_steamvr, listening, opened, started_host, AU_LEN, HDR_OPENS,
-        HDR_REFUSED,
+        driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, Fails,
+        AU_LEN, HDR_OPENS,
     };
     #[cfg(test)]
     pub(in crate::native::stream) use tests::{open_video, session as vr_session};
@@ -1358,7 +1358,8 @@ mod imp {
         /// The loop took the frame the driver stamped `pts_ns`: hold its render pose for its AUs,
         /// and lend the driver buffers of the range the game now draws in ([`GameRange`]). Its
         /// next frames come in them ([`StreamState::follow_vr_range`]); this one is streamed as
-        /// it is. Buffers that can't be lent leave the stream in its range for good.
+        /// it is. Buffers that can't be lent leave the stream in its range for good, unless the
+        /// source died: the next one decides anew.
         pub(in crate::native::stream) fn on_frame(&mut self, pts_ns: u64) {
             let frame = self.control.frame(pts_ns);
             self.held = frame.and_then(|m| trailer(&m, &self.clock));
@@ -1366,9 +1367,30 @@ mod imp {
                 return;
             };
             let hdr = self.range.hdr(m.scene_float, Instant::now());
-            if let Err(e) = self.lend(hdr) {
-                self.range.follows = false;
-                tracing::warn!(error = %format!("{e:#}"), hdr, "vr stream keeps its range");
+            if let Err(e) = self.lend(hdr)
+                && self.control.is_alive()
+            {
+                self.rule_out(hdr, &e);
+            }
+        }
+
+        /// Buffers or an encoder for `hdr` failed with `e`: the stream keeps the other range for
+        /// the rest of the session.
+        fn rule_out(&mut self, hdr: bool, e: &anyhow::Error) {
+            self.range.follows = false;
+            tracing::warn!(error = %format!("{e:#}"), hdr, "vr stream keeps its range");
+        }
+
+        /// [`Self::rule_out`] once the driver holds buffers for `hdr`: lend it the others again.
+        /// A dead source takes none. The loop's next grab reports it, and the new source starts
+        /// in the stream's range.
+        fn go_back(&mut self, hdr: bool, e: &anyhow::Error) -> Result<()> {
+            self.rule_out(hdr, e);
+            match self.lend(!hdr) {
+                Err(e) if self.control.is_alive() => {
+                    Err(e.context("lend the vr buffers the encoder takes"))
+                }
+                _ => Ok(()),
             }
         }
 
@@ -1626,10 +1648,7 @@ mod imp {
                     vr.reopened = Some((hdr, t0.elapsed()));
                     return Ok(true);
                 };
-                tracing::warn!(error = %format!("{e:#}"), hdr, "vr stream keeps its range");
-                vr.range.follows = false;
-                vr.lend(!hdr)
-                    .context("lend the vr buffers the encoder takes")?;
+                vr.go_back(hdr, &e)?;
             }
             let deadline = Instant::now() + self.live.geometry.interval();
             if let Some(feed) = self.live.capturer.feed() {
@@ -1709,8 +1728,23 @@ mod imp {
 
         /// Encoders this test process opened in HDR, or was asked to.
         pub(in crate::native) static HDR_OPENS: AtomicU32 = AtomicU32::new(0);
-        /// Every encoder open in HDR fails.
-        pub(in crate::native) static HDR_REFUSED: AtomicBool = AtomicBool::new(false);
+
+        /// Where a test's encoder fails.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub(in crate::native) enum Fails {
+            Open,
+        }
+
+        type Faults = Box<dyn FnMut(bool) -> Option<Fails> + Send>;
+
+        /// Asked at each encoder's open, in HDR or not, where that encoder fails.
+        static FAULTS: Mutex<Option<Faults>> = Mutex::new(None);
+
+        pub(in crate::native) fn encoders_fail(
+            faults: impl FnMut(bool) -> Option<Fails> + Send + 'static,
+        ) {
+            *FAULTS.lock().unwrap() = Some(Box::new(faults));
+        }
 
         /// An encoder with no GPU: each AU is the frame number the fake driver wrote into the
         /// first eight bytes of its memfd buffer, padded to [`AU_LEN`]. It takes only frames in
@@ -1730,8 +1764,9 @@ mod imp {
             assert_eq!(asked, (ten, depth, false), "a vr frame in {:?}", p.format);
             if p.hdr {
                 HDR_OPENS.fetch_add(1, Ordering::Relaxed);
-                anyhow::ensure!(!HDR_REFUSED.load(Ordering::Relaxed), "no hdr encoder");
             }
+            let fails = FAULTS.lock().unwrap().as_mut().and_then(|f| f(p.hdr));
+            anyhow::ensure!(fails != Some(Fails::Open), "no encoder");
             Ok(Box::new(FrameNumbers {
                 format: p.format,
                 aus: VecDeque::new(),
@@ -2196,6 +2231,30 @@ mod imp {
             assert!(!at(11_000, false), "five seconds without one");
             assert!(!at(11_001, false));
             assert!(at(20_000, true), "another float game");
+        }
+
+        /// A driver that leaves between a float frame and the HDR buffers for it rules HDR out
+        /// for no later one.
+        #[test]
+        fn a_driver_that_left_rules_no_range_out() {
+            let dir = tempfile::tempdir().expect("a socket dir");
+            let mut vr = session(dir.path());
+            vr.range.follows = true;
+            let mut source = vr.source.take().expect("an open source");
+            let opts = vr_fake_driver::Options::new(dir.path().join("vr.sock"));
+            opts.scene_float.store(true, Ordering::Relaxed);
+            let stop = opts.stop.clone();
+            let driver = std::thread::spawn(move || vr_fake_driver::run(&opts).is_ok());
+            let within = FirstFrame::Within(Duration::from_secs(10));
+            let frame = source.next_frame(within).expect("a float frame");
+            stop.store(true, Ordering::Relaxed);
+            assert!(driver.join().expect("the driver"));
+            while vr.host.server.driver_connected() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            vr.on_frame(frame.pts_ns);
+            assert!(vr.range.float_at.is_some(), "the frame was a float one");
+            assert!(vr.range.follows, "the next driver is asked again");
         }
 
         /// A process that started after a launch's window is not that launch's run, however

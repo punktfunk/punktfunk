@@ -74,6 +74,24 @@ impl VrControl {
         }
         server::lend(&mut st, fourcc)
     }
+
+    /// Whether the session's source can still deliver: [`Capturer::is_alive`].
+    pub fn is_alive(&self) -> bool {
+        dead(&mut self.hub.lock(), self.id).is_none()
+    }
+}
+
+/// Why the source of session `id` can't deliver, if it can't.
+fn dead(st: &mut State, id: u32) -> Option<String> {
+    let Some(s) = st.session_mut(id) else {
+        return Some("the vr session ended".into());
+    };
+    if let Some(why) = &s.ended {
+        return Some(why.clone());
+    }
+    s.rebuild
+        .load(Ordering::Relaxed)
+        .then(|| "an encoder refused the vr frames".into())
 }
 
 impl VrCapturer {
@@ -96,19 +114,6 @@ impl VrCapturer {
     fn handed(&mut self, frame: CapturedFrame) -> CapturedFrame {
         self.pq = Some(frame.format == PixelFormat::X2Bgr10);
         frame
-    }
-
-    /// Why this source can't deliver, if it can't.
-    fn dead(&self, st: &mut State) -> Option<String> {
-        let Some(s) = st.session_mut(self.id) else {
-            return Some("the vr session ended".into());
-        };
-        if let Some(why) = &s.ended {
-            return Some(why.clone());
-        }
-        s.rebuild
-            .load(Ordering::Relaxed)
-            .then(|| "an encoder refused the vr frames".into())
     }
 
     fn nudge(&self, encoded: bool) -> Arc<dyn Fn() + Send + Sync> {
@@ -135,7 +140,7 @@ impl Capturer for VrCapturer {
         let deadline = Instant::now() + budget;
         let mut st = self.lock();
         loop {
-            if let Some(why) = self.dead(&mut st) {
+            if let Some(why) = dead(&mut st, self.id) {
                 bail!("{why}");
             }
             if let Some(f) = st.session_mut(self.id).and_then(|s| s.mailbox.take()) {
@@ -159,7 +164,7 @@ impl Capturer for VrCapturer {
 
     fn try_latest(&mut self) -> Result<Option<CapturedFrame>> {
         let mut st = self.lock();
-        if let Some(why) = self.dead(&mut st) {
+        if let Some(why) = dead(&mut st, self.id) {
             bail!("{why}");
         }
         let frame = st.session_mut(self.id).and_then(|s| s.mailbox.take());
@@ -168,7 +173,7 @@ impl Capturer for VrCapturer {
     }
 
     fn is_alive(&self) -> bool {
-        self.dead(&mut self.lock()).is_none()
+        dead(&mut self.lock(), self.id).is_none()
     }
 
     fn colour(&self) -> ColourFacts {
@@ -199,7 +204,7 @@ impl Feed for VrCapturer {
     fn wait_paced(&mut self, not_before: Instant, deadline: Instant) -> Paced {
         let mut st = self.lock();
         loop {
-            let dead = self.dead(&mut st).is_some();
+            let dead = dead(&mut st, self.id).is_some();
             let Some(s) = st.session_mut(self.id) else {
                 return Paced::Due;
             };
