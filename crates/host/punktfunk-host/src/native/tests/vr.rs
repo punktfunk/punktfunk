@@ -686,11 +686,10 @@ fn an_sdr_encoder_that_sends_nothing_leaves_hdr() {
 #[test]
 fn a_way_back_that_fails_spends_the_resets() {
     if let Some(out) = child("a_way_back_that_fails_spends_the_resets", true) {
-        assert_eq!(
-            out.matches("vr stream can't go back yet").count(),
-            1,
-            "{out}"
-        );
+        let count = |line| out.matches(line).count();
+        assert_eq!(count("vr stream can't go back yet"), 1, "{out}");
+        // One in the first session, and all five of the second.
+        assert_eq!(count("encoder rebuilt in place"), 6, "{out}");
         return;
     }
     let host = host(19968, 2);
