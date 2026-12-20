@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unom <packages@unom.io>
 Date: Wed, 23 Sep 2026 23:20:14 +0200
-Subject: [PATCH 12/38] fix(steamcompmgr): persist the CLI framerate limit
+Subject: [PATCH] fix(steamcompmgr): persist the CLI framerate limit
 
 The CLI cap must survive the refresh-policy update in every paint.
 Writing only the derived target loses it when the persistent override is
@@ -10,37 +10,95 @@ zero, leaving headless VRR clients unpaced.
 Seed both screen types through the existing override setter, without
 refresh switching. Steam remains free to replace or clear those defaults.
 Stamp pfhdr10 so callers can require paced headless VRR.
----
- src/meson.build      | 3 ++-
- src/steamcompmgr.cpp | 9 ++++++++-
- 2 files changed, 10 insertions(+), 2 deletions(-)
 
-diff --git a/src/meson.build b/src/meson.build
-index d124c1bc..56ef305d 100644
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -199,7 +199,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr7 — …and PipeWire teardown cannot SIGSEGV a lingering compositor (no new capability)
- #   +pfhdr8 — …and the seat's keyboard carries the XKB_DEFAULT_* keymap (honours the box layout)
- #   +pfhdr9 — …and the headless connector supports adaptive sync (paint on game commit)
--version_tag = vcs_tag + '+pfhdr9' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr10 — …and the CLI framerate limit persists across paints without switching refresh
-+version_tag = vcs_tag + '+pfhdr10' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
+Folded in, 0032: steamcompmgr: keep --framerate-limit as the floor under a request for 0
+
+The CLI limit seeds the refresh-cycle override, and any later request
+replaces it. Steam sends its "Framerate limit" state on every launch,
+and the default state is Off: a request for 0 that clears the override
+and the cap with it. On a headless output the limiter is the focused
+app's only pace, so the session that asked for a cap runs unpaced the
+moment Steam starts a game.
+
+Keep the CLI value aside and fall back to it, as a plain cap without
+refresh switching, whenever a request for 0 would otherwise clear the
+cap. An explicit value from Steam still replaces it, and a request that
+only changes the refresh rate (Steam's "Disable Frame Limiter") stays
+uncapped as asked. The legacy GAMESCOPE_FPS_LIMIT atom at 0 falls back
+the same way.
+
+Stamp pfhdr27.
+---
+ src/steamcompmgr.cpp | 30 +++++++++++++++++++++++++++---
+ 1 file changed, 27 insertions(+), 3 deletions(-)
+
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 3c27f2f3..3aa59e80 100644
+index cfcc834f..0d6a1af5 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -10535,7 +10535,14 @@ steamcompmgr_main(int argc, char **argv)
+@@ -1225,6 +1225,9 @@ static const uint64_t g_uDynamicRefreshDelay = 600'000'000; // 600ms
+ static int g_nCombinedAppRefreshCycleOverride[gamescope::GAMESCOPE_SCREEN_TYPE_COUNT] = { 0, 0 };
+ bool g_nCombinedAppRefreshCycleChangeRefresh[gamescope::GAMESCOPE_SCREEN_TYPE_COUNT] = { true, true };
+ bool g_nCombinedAppRefreshCycleChangeFPS[gamescope::GAMESCOPE_SCREEN_TYPE_COUNT] = { true, true };
++// `--framerate-limit`: the cap a refresh-cycle request for 0 falls back to. On a headless
++// output the limiter is the focused app's only pace, so Steam's "Off" must not leave none.
++static int g_nCLIFramerateLimit = 0;
+ 
+ static void _update_app_target_refresh_cycle()
+ {
+@@ -1234,21 +1237,31 @@ static void _update_app_target_refresh_cycle()
+ 	gamescope::GamescopeScreenType type = GetBackend()->GetCurrentConnector()->GetScreenType();
+ 
+ 	int target_fps = g_nCombinedAppRefreshCycleOverride[type];
++	bool change_fps_cap = g_nCombinedAppRefreshCycleChangeFPS[ type ];
++	bool change_refresh = g_nCombinedAppRefreshCycleChangeRefresh[ type ];
+ 
+ 	g_nDynamicRefreshRate[ type ] = 0;
+ 	g_nSteamCompMgrTargetFPS = 0;
+ 
++	// A 0 that would clear the cap takes the CLI limit instead, as a plain cap. A request
++	// that only changes refresh (Steam's "Disable Frame Limiter") stays uncapped as asked.
++	if ( !target_fps && change_fps_cap && g_nCLIFramerateLimit )
++	{
++		target_fps = g_nCLIFramerateLimit;
++		change_refresh = false;
++	}
++
+ 	if ( !target_fps )
+ 	{
+ 		return;
+ 	}
+ 
+-	if ( g_nCombinedAppRefreshCycleChangeFPS[ type ] )
++	if ( change_fps_cap )
+ 	{
+ 		g_nSteamCompMgrTargetFPS = target_fps;
+ 	}
+ 
+-	if ( g_nCombinedAppRefreshCycleChangeRefresh[ type ] )
++	if ( change_refresh )
+ 	{
+ 		auto rates = GetBackend()->GetCurrentConnector()->GetValidDynamicRefreshRates();
+ 
+@@ -7631,6 +7644,9 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+ 	if ( ev->atom == ctx->atoms.gamescopeFPSLimit )
+ 	{
+ 		g_nSteamCompMgrTargetFPS = get_prop( ctx, ctx->root, ctx->atoms.gamescopeFPSLimit, 0 );
++		// The legacy atom's 0 falls back to the CLI limit as well.
++		if ( !g_nSteamCompMgrTargetFPS )
++			g_nSteamCompMgrTargetFPS = g_nCLIFramerateLimit;
+ 		update_runtime_info();
+ 	}
+ 	for (int i = 0; i < gamescope::GAMESCOPE_SCREEN_TYPE_COUNT; i++)
+@@ -10543,7 +10559,15 @@ steamcompmgr_main(int argc, char **argv)
  				} else if (strcmp(opt_name, "hdr-itm-target-nits") == 0) {
  					g_flHDRItmTargetNits = atof(optarg);
  				} else if (strcmp(opt_name, "framerate-limit") == 0) {
 -					g_nSteamCompMgrTargetFPS = atoi(optarg);
 +					const int nTargetFPS = atoi( optarg );
-+					// Seed both screen types; Steam can replace or clear either override.
-+					// The CLI limit must not enable dynamic refresh switching.
++					// Seed both screen types; Steam can replace either override, and a request
++					// for 0 falls back to this limit. It must not enable refresh switching.
++					g_nCLIFramerateLimit = nTargetFPS;
 +					for ( int i = 0; i < gamescope::GAMESCOPE_SCREEN_TYPE_COUNT; i++ )
 +					{
 +						steamcompmgr_set_app_refresh_cycle_override(
@@ -49,3 +107,6 @@ index 3c27f2f3..3aa59e80 100644
  				} else if (strcmp(opt_name, "reshade-effect") == 0) {
  					g_reshade_effect = optarg;
  				} else if (strcmp(opt_name, "reshade-technique-idx") == 0) {
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Sat, 8 Aug 2026 13:13:09 +0000
-Subject: [PATCH 03/38] headless: advertise the virtual display's mode and
- refresh rates
+Subject: [PATCH] headless: advertise the virtual display's mode and refresh
+ rates
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -245,3 +245,6 @@ index f74ad71a..c977b82d 100644
  				} else if (strcmp(opt_name, "force-orientation") == 0) {
  					g_DesiredInternalOrientation = force_orientation( optarg );
  				} else if (strcmp(opt_name, "sharpness") == 0 ||
+-- 
+2.54.0 (Apple Git-157)
+

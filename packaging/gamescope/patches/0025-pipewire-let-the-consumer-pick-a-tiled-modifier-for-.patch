@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Fri, 18 Sep 2026 14:50:35 +0200
-Subject: [PATCH 25/38] pipewire: let the consumer pick a tiled modifier for
- packed RGB
+Subject: [PATCH] pipewire: let the consumer pick a tiled modifier for packed
+ RGB
 
 The capture node offers its dmabufs as DRM_FORMAT_MOD_LINEAR and nothing
 else, as a one-value choice. A consumer whose importer prefers the
@@ -26,27 +26,12 @@ CVulkanTexture::createFlags gains ulDrmModifier: allocate with exactly
 that modifier, in device memory, and export it. The planar formats stay
 LINEAR because the dmabuf path exports a single plane.
 ---
- src/meson.build      |  3 +-
  src/pipewire.cpp     | 97 +++++++++++++++++++++++++++++++++++++++++---
  src/pipewire.hpp     |  2 +
  src/rendervulkan.cpp | 62 ++++++++++++++++++++++++++--
  src/rendervulkan.hpp |  7 ++++
- 5 files changed, 161 insertions(+), 10 deletions(-)
+ 4 files changed, 159 insertions(+), 9 deletions(-)
 
-diff --git a/src/meson.build b/src/meson.build
-index eb6ffd53..880e8412 100644
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -211,7 +211,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr18 — …and the capture stream is reliable and cycles while it waits for its consumer
- #   +pfhdr19 — …and GAMESCOPE_SET_OUTPUT_MODE changes a headless output's mode at runtime
- #   +pfhdr20 — …and dmabuf capture buffers live in device memory, not system RAM
--version_tag = vcs_tag + '+pfhdr20' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr21 — …and a packed RGB capture dmabuf takes a tiled modifier its consumer accepts
-+version_tag = vcs_tag + '+pfhdr21' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
 diff --git a/src/pipewire.cpp b/src/pipewire.cpp
 index 674faed1..d6d2cc7f 100644
 --- a/src/pipewire.cpp
@@ -219,7 +204,7 @@ index 378b33a7..5ec3c1dd 100644
  	uint64_t seq;
  };
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index 976cbfa6..68ad45dd 100644
+index 709c31b1..f80ae47f 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -2160,6 +2160,51 @@ static VkImageViewType VulkanImageTypeToViewType(VkImageType type)
@@ -337,3 +322,6 @@ index d6c93921..1918426f 100644
  	};
  
  	bool BInit( uint32_t width, uint32_t height, uint32_t depth, uint32_t drmFormat, createFlags flags, wlr_dmabuf_attributes *pDMA = nullptr, uint32_t contentWidth = 0, uint32_t contentHeight = 0, CVulkanTexture *pExistingImageToReuseMemory = nullptr, gamescope::OwningRc<gamescope::IBackendFb> pBackendFb = nullptr );
+-- 
+2.54.0 (Apple Git-157)
+

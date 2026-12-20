@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unom <packages@unom.io>
 Date: Fri, 27 Nov 2026 19:40:21 +0100
-Subject: [PATCH 53/54] wlserver: announce the modifiers of keys injected over
- EIS
+Subject: [PATCH] wlserver: announce the modifiers of keys injected over EIS
 
 A key from the EIS server goes to the seat as a key alone. The stub
 keyboard that carries it never learns that Shift is held, so the seat
@@ -24,7 +23,7 @@ is counted once, so the key's release still clears it.
  3 files changed, 23 insertions(+), 3 deletions(-)
 
 diff --git a/src/InputEmulation.cpp b/src/InputEmulation.cpp
-index 5412b01..f976700 100644
+index 5412b01b..f9767000 100644
 --- a/src/InputEmulation.cpp
 +++ b/src/InputEmulation.cpp
 @@ -212,7 +212,7 @@ namespace gamescope
@@ -37,7 +36,7 @@ index 5412b01..f976700 100644
                  }
                  break;
 diff --git a/src/wlserver.cpp b/src/wlserver.cpp
-index c8448eb..7420d3c 100644
+index c8448eb6..7420d3c5 100644
 --- a/src/wlserver.cpp
 +++ b/src/wlserver.cpp
 @@ -79,6 +79,7 @@
@@ -84,7 +83,7 @@ index c8448eb..7420d3c 100644
  }
  
 diff --git a/src/wlserver.hpp b/src/wlserver.hpp
-index 270a772..d969fc3 100644
+index 270a772a..d969fc3c 100644
 --- a/src/wlserver.hpp
 +++ b/src/wlserver.hpp
 @@ -281,7 +281,7 @@ void wlserver_unlock(bool flush = true);
@@ -96,3 +95,6 @@ index 270a772..d969fc3 100644
  void wlserver_keyboard_modifiers( uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group );
  void wlserver_keyboard_release_modifiers();
  void wlserver_set_keyboard_layout( const char *pszLayout );
+-- 
+2.54.0 (Apple Git-157)
+

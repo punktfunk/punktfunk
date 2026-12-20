@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unom <packages@unom.io>
 Date: Thu, 12 Nov 2026 16:57:20 +0100
-Subject: [PATCH 37/38] pipewire: paint the focus window's popups and
- subsurfaces into the capture
+Subject: [PATCH] pipewire: paint the focus window's popups and subsurfaces
+ into the capture
 
 paint_window() draws a window's subsurfaces and xdg popups only for the
 base plane, which the scanout paints and the capture does not: BasePlane
@@ -20,30 +20,24 @@ A popup that closes without another commit is erased as well.
 
 vulkan_screenshot() waits on each such layer's acquire point, as
 vulkan_composite() does.
----
- src/rendervulkan.cpp |  8 +++++++
- src/steamcompmgr.cpp | 54 ++++++++++++++++++++++++++++++++++++++++++--
- 2 files changed, 60 insertions(+), 2 deletions(-)
 
-diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index 19c15d96..433cd15f 100644
---- a/src/rendervulkan.cpp
-+++ b/src/rendervulkan.cpp
-@@ -4574,6 +4574,14 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
- 
- 	auto cmdBuffer = g_device.commandBuffer();
- 
-+	// A popup or subsurface layer is fenced by its client's acquire point, as in vulkan_composite.
-+	for ( int i = 0; i < frameInfo->layers.count(); i++ )
-+	{
-+		const FrameInfo_t::Layer_t &layer = frameInfo->layers.get( i );
-+		if ( layer.acquirePoint )
-+			cmdBuffer->AddDependency( layer.acquirePoint->GetTimeline()->ToVkSemaphore(), layer.acquirePoint->GetPoint() );
-+	}
-+
- 	for (uint32_t i = 0; i < EOTF_Count; i++)
- 		cmdBuffer->bindColorMgmtLuts(i, frameInfo->shaperLut[i], frameInfo->lut3D[i]);
- 
+Folded in, 0067: pipewire: do not wait on a client's fence in the capture
+
+0037 paints a native Wayland window's popups and subsurfaces into the
+capture and made vulkan_screenshot() depend on each such layer's acquire
+point, as vulkan_composite() does. The scanout never waits for its
+composite. The capture does: paint_pipewire() blocks the compositor
+thread on that submission with no timeout. A client that never signals
+its point, because it hangs or drops the frame, stopped gamescope for
+good: no frame, no input focus change, no other stream.
+
+The capture reads these layers without the dependency. A popup can be
+read one frame before its client finished it, and the next commit
+repaints it.
+---
+ src/steamcompmgr.cpp | 54 ++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 52 insertions(+), 2 deletions(-)
+
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
 index 7acd15ba..14670157 100644
 --- a/src/steamcompmgr.cpp
@@ -164,3 +158,6 @@ index 7acd15ba..14670157 100644
  
  	// paint_surface_layer only looks textures up by buffer, so a commit whose
  	// texture has not been imported yet would not be drawn at all.
+-- 
+2.54.0 (Apple Git-157)
+

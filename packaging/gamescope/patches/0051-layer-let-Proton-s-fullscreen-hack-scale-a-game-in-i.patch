@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unom <packages@unom.io>
 Date: Tue, 24 Nov 2026 12:57:01 +0100
-Subject: [PATCH 51/52] layer: let Proton's fullscreen hack scale a game in its
- own format
+Subject: [PATCH] layer: let Proton's fullscreen hack scale a game in its own
+ format
 
 Proton's fullscreen hack scales a DPI-scaled window in the game's
 process. The game draws into images of its own format, and a compute
@@ -25,7 +25,7 @@ the calls it got before.
  1 file changed, 215 insertions(+), 1 deletion(-)
 
 diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope_wsi.cpp
-index f85dac0..ddde2c7 100644
+index f85dac02..ddde2c76 100644
 --- a/layer/VkLayer_FROG_gamescope_wsi.cpp
 +++ b/layer/VkLayer_FROG_gamescope_wsi.cpp
 @@ -12,6 +12,7 @@
@@ -317,3 +317,6 @@ index f85dac0..ddde2c7 100644
      static VkResult AcquireNextImageKHR(
        const vkroots::VkDeviceDispatch & pDispatch,
              VkDevice                   device,
+-- 
+2.54.0 (Apple Git-157)
+

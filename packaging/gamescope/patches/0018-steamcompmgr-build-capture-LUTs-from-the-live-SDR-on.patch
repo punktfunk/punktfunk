@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Thu, 17 Sep 2026 18:00:00 +0200
-Subject: [PATCH 18/38] steamcompmgr: build capture LUTs from the live
- SDR-on-HDR state
+Subject: [PATCH] steamcompmgr: build capture LUTs from the live SDR-on-HDR
+ state
 
 paint_pipewire() composites a 10-bit or P010 capture with the screenshot
 LUT sets, which are built once at startup from static descriptions. Every
@@ -25,26 +25,11 @@ takes PQ content into an 8-bit capture, anchors on the same luminance and
 rolls highlights off with BT.2390 from a 1000-nit source. It used to clip
 at the 500-nit default, which put HDR reference white at 66% grey.
 ---
- src/meson.build      |  3 ++-
  src/steamcompmgr.cpp | 30 ++++++++++++++++++++++++++----
- 2 files changed, 28 insertions(+), 5 deletions(-)
+ 1 file changed, 26 insertions(+), 4 deletions(-)
 
-diff --git a/src/meson.build b/src/meson.build
-index eb9a3106..275dc9de 100644
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -206,7 +206,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr13 — …and a P010 capture format (BT.2020 PQ, 4:2:0)
- #   +pfhdr14 — …and the headless connector reports HDR10 under --hdr-debug-force-support
- #   +pfhdr15 — …and the pointer reaches the whole window of a game whose swapchain is smaller
--version_tag = vcs_tag + '+pfhdr15' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr16 — …and capture maps SDR into BT.2020 colorimetrically at the live SDR-on-HDR nits
-+version_tag = vcs_tag + '+pfhdr16' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 00dc2928..5e1a51fe 100644
+index a0802f0d..4d87ac47 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
 @@ -666,11 +666,31 @@ update_color_mgmt()
@@ -81,7 +66,7 @@ index 00dc2928..5e1a51fe 100644
  }
  
  bool set_color_sdr_gamut_wideness( float flVal )
-@@ -3029,8 +3049,9 @@ static void paint_pipewire()
+@@ -3043,8 +3063,9 @@ static void paint_pipewire()
  	// Deliberately NOT conditional on the focused app being HDR, unlike bHDRScreenshot: the
  	// stream's colorimetry is fixed for the lifetime of the negotiation, so it must not follow
  	// what the app happens to render. g_ScreenshotColorMgmtLutsHDR is built for EVERY input EOTF
@@ -93,7 +78,7 @@ index 00dc2928..5e1a51fe 100644
  	const uint32_t uStreamDrmFormat = s_pPipewireBuffer->texture->drmFormat();
  	const bool bHDRStream = uStreamDrmFormat == DRM_FORMAT_XRGB2101010 ||
  	                        uStreamDrmFormat == DRM_FORMAT_XBGR2101010 ||
-@@ -3842,6 +3863,7 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
+@@ -3863,6 +3884,7 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
  
  		if ( pScreenshotTexture )
  		{
@@ -101,3 +86,6 @@ index 00dc2928..5e1a51fe 100644
  			bool bHDRScreenshot = path.extension() == ".avif" &&
  								  frameInfo.layers.count() > 0 &&
  								  ColorspaceIsHDR( frameInfo.layers.get( 0 ).colorspace ) &&
+-- 
+2.54.0 (Apple Git-157)
+

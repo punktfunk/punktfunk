@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Enrico=20B=C3=BChler?= <enrico.buehler@unom.io>
 Date: Fri, 2 Oct 2026 18:25:17 +0200
-Subject: [PATCH 31/38] pipewire: offer the 10-bit capture formats as SDR too
+Subject: [PATCH] pipewire: offer the 10-bit capture formats as SDR too
 
 The packed 10-bit formats and P010 have carried a MANDATORY
 BT.2020 + PQ description since they were added, so a consumer
@@ -21,27 +21,12 @@ carries the composite's own precision.
 
 Stamp pfhdr26.
 ---
- src/meson.build      |  3 +-
  src/pipewire.cpp     | 75 +++++++++++++++++++++++++++++++++++---------
  src/pipewire.hpp     |  2 ++
  src/rendervulkan.cpp | 27 +++++++++++++---
  src/steamcompmgr.cpp | 12 +++----
- 5 files changed, 91 insertions(+), 28 deletions(-)
+ 4 files changed, 89 insertions(+), 27 deletions(-)
 
-diff --git a/src/meson.build b/src/meson.build
-index b6a4d4db..c6197096 100644
---- a/src/meson.build
-+++ b/src/meson.build
-@@ -216,7 +216,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr23 — …and the composited cursor follows a shape change or a hide, and the pointer bound forgets a closed window
- #   +pfhdr24 — …and input back from an overlay takes the focused game out of iconic
- #   +pfhdr25 — …and a planar capture composites through device memory, not system RAM
--version_tag = vcs_tag + '+pfhdr25' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr26 — …and the 10-bit capture formats are offered as SDR (BT.709) too
-+version_tag = vcs_tag + '+pfhdr26' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
 diff --git a/src/pipewire.cpp b/src/pipewire.cpp
 index d16554dc..37ab0f1e 100644
 --- a/src/pipewire.cpp
@@ -274,10 +259,10 @@ index 051d0baf..d16bd13e 100644
  				constants.halfExtent[1] = pPipewireTexture->height() / 2.0f;
  				cmdBuffer->uploadConstants<CaptureConvertBlitData_t>(constants);
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index ccd4d3a0..8971e8db 100644
+index a0ee8b41..96950000 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -3042,10 +3042,9 @@ static void paint_pipewire()
+@@ -3055,10 +3055,9 @@ static void paint_pipewire()
  	if ( !s_pPipewireBuffer || !s_pPipewireBuffer->texture )
  		return;
  
@@ -291,7 +276,7 @@ index ccd4d3a0..8971e8db 100644
  	//
  	// Deliberately NOT conditional on the focused app being HDR, unlike bHDRScreenshot: the
  	// stream's colorimetry is fixed for the lifetime of the negotiation, so it must not follow
-@@ -3053,10 +3052,7 @@ static void paint_pipewire()
+@@ -3066,10 +3065,7 @@ static void paint_pipewire()
  	// (see update_screenshot_color_mgmt), so SDR content lands in the PQ container at the live
  	// SDR-on-HDR luminance, HDR content passes through, and mixed scenes composite correctly.
  	update_screenshot_color_mgmt();
@@ -303,3 +288,6 @@ index ccd4d3a0..8971e8db 100644
  
  	struct FrameInfo_t frameInfo = {};
  	frameInfo.applyOutputColorMgmt = true;
+-- 
+2.54.0 (Apple Git-157)
+

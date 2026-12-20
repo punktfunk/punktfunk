@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unom <packages@unom.io>
 Date: Wed, 16 Sep 2026 09:33:08 +0200
-Subject: [PATCH 15/38] pipewire: offer a P010 capture format (BT.2020 PQ,
- 4:2:0)
+Subject: [PATCH] pipewire: offer a P010 capture format (BT.2020 PQ, 4:2:0)
 
 An HDR consumer whose encoder takes 4:2:0 directly (VAAPI Main 10, Vulkan Video) had two 10-bit choices, both packed RGB, so it paid a colour conversion of its own on every frame after this compositor had already composited the picture once. The NV12 offer covers that for SDR; nothing covered it at ten bits.
 
@@ -11,18 +10,32 @@ P010 is NV12 with 16-bit samples, the 10-bit code in the high bits. The offer ca
 Listed last, after the packed 10-bit formats: a consumer that prefers it names it first in its own offer.
 
 Stamp pfhdr13 so a host can tell the format is there before it commits a session.
+
+Folded in, 0030: pipewire: keep the planar capture's RGB intermediate in device memory
+
+An NV12 or P010 capture composites into a pooled RGB texture and converts
+it to the YUV buffer from there. Every pooled texture was created
+mappable, which is HOST_CACHED memory: system RAM on a discrete GPU. The
+composite then wrote each frame across PCIe and the conversion read it
+back. On an RTX 5070 Ti at 2560x1440 that was 5.5 GB/s each way and 85 %
+of the GPU for a desktop, against 50 MB/s and 12 % for the same session
+captured as packed RGB.
+
+Only screenshots read the pool through a mapping. Pass the choice in:
+the screenshot pool stays mappable, the capture pool lives in device
+memory. Stamp pfhdr25.
 ---
- src/meson.build                 |  4 +-
+ src/meson.build                 |  1 +
  src/pipewire.cpp                | 38 ++++++++++++----
- src/rendervulkan.cpp            | 37 +++++++++++----
+ src/rendervulkan.cpp            | 47 ++++++++++++++-----
  src/rendervulkan.hpp            |  9 +++-
  src/shaders/cs_rgb_to_p010.comp | 80 +++++++++++++++++++++++++++++++++
  src/steamcompmgr.cpp            |  9 ++--
- 6 files changed, 155 insertions(+), 22 deletions(-)
+ 6 files changed, 159 insertions(+), 25 deletions(-)
  create mode 100644 src/shaders/cs_rgb_to_p010.comp
 
 diff --git a/src/meson.build b/src/meson.build
-index 16ef3ed8..2ea7b8b6 100644
+index a7111c7d..23fce353 100644
 --- a/src/meson.build
 +++ b/src/meson.build
 @@ -74,6 +74,7 @@ shader_src = [
@@ -33,16 +46,6 @@ index 16ef3ed8..2ea7b8b6 100644
  ]
  
  spirv_shaders = glsl_generator.process(shader_src)
-@@ -202,7 +203,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
- #   +pfhdr10 — …and the CLI framerate limit persists across paints without switching refresh
- #   +pfhdr11 — …and the Steam overlay repaints the capture on its own commits (no new capability)
- #   +pfhdr12 — …and the capture push honours the consumer's maxFramerate
--version_tag = vcs_tag + '+pfhdr12' + ' (' + compiler_name + ' ' + compiler_version + ')'
-+#   +pfhdr13 — …and a P010 capture format (BT.2020 PQ, 4:2:0)
-+version_tag = vcs_tag + '+pfhdr13' + ' (' + compiler_name + ' ' + compiler_version + ')'
- 
- gamescope_version_conf = configuration_data()
- gamescope_version_conf.set('VCS_TAG', version_tag)
 diff --git a/src/pipewire.cpp b/src/pipewire.cpp
 index 3c727e95..0ba573ad 100644
 --- a/src/pipewire.cpp
@@ -176,7 +179,7 @@ index 3c727e95..0ba573ad 100644
  		}
  		if (ftruncate(fd, size) != 0) {
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index 2e8ee547..976cbfa6 100644
+index 2e8ee547..709c31b1 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -52,6 +52,7 @@
@@ -256,7 +259,45 @@ index 2e8ee547..976cbfa6 100644
  			createInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
  			res = g_device.vk.CreateImageView(g_device.device(), &createInfo, nullptr, &m_chromaView);
  			if ( res != VK_SUCCESS ) {
-@@ -4246,7 +4263,10 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
+@@ -3854,7 +3871,7 @@ void vulkan_garbage_collect( void )
+ 	g_device.garbageCollect();
+ }
+ 
+-static gamescope::Rc<CVulkanTexture> acquire_pooled_texture( auto& pool, uint32_t width, uint32_t height, bool exportable, uint32_t drmFormat, EStreamColorspace colorspace )
++static gamescope::Rc<CVulkanTexture> acquire_pooled_texture( auto& pool, uint32_t width, uint32_t height, bool exportable, uint32_t drmFormat, EStreamColorspace colorspace, bool mappable )
+ {
+ 	for (auto& pTexture : pool)
+ 	{
+@@ -3872,7 +3889,8 @@ static gamescope::Rc<CVulkanTexture> acquire_pooled_texture( auto& pool, uint32_
+ 			pTexture = new CVulkanTexture();
+ 
+ 			CVulkanTexture::createFlags textureFlags;
+-			textureFlags.bMappable = true;
++			// A mappable image is HOST_CACHED memory: system RAM on a discrete GPU.
++			textureFlags.bMappable = mappable;
+ 			textureFlags.bTransferDst = true;
+ 			textureFlags.bStorage = true;
+ 			textureFlags.bSampled = true; // required for RGB-to-NV12 shader to sample this texture
+@@ -3901,7 +3919,7 @@ static gamescope::Rc<CVulkanTexture> acquire_pooled_texture( auto& pool, uint32_
+ 
+ gamescope::Rc<CVulkanTexture> vulkan_acquire_screenshot_texture(uint32_t width, uint32_t height, bool exportable, uint32_t drmFormat, EStreamColorspace colorspace)
+ {
+-	auto texture = acquire_pooled_texture(g_output.pScreenshotTextures, width, height, exportable, drmFormat, colorspace);
++	auto texture = acquire_pooled_texture(g_output.pScreenshotTextures, width, height, exportable, drmFormat, colorspace, true);
+ 	if (!texture)
+ 		vk_log.errorf("Unable to acquire screenshot texture. Out of textures.");
+ 	return texture;
+@@ -3909,7 +3927,8 @@ gamescope::Rc<CVulkanTexture> vulkan_acquire_screenshot_texture(uint32_t width,
+ 
+ gamescope::Rc<CVulkanTexture> vulkan_acquire_capture_texture(uint32_t width, uint32_t height, bool exportable, uint32_t drmFormat, EStreamColorspace colorspace)
+ {
+-	auto texture = acquire_pooled_texture(g_output.pCaptureTextures, width, height, exportable, drmFormat, colorspace);
++	// The planar capture's RGB intermediate: composited and sampled on the GPU, never mapped.
++	auto texture = acquire_pooled_texture(g_output.pCaptureTextures, width, height, exportable, drmFormat, colorspace, false);
+ 	if (!texture)
+ 		vk_log.errorf("Unable to acquire capture texture. Out of textures.");
+ 	return texture;
+@@ -4246,7 +4265,10 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
  	{
  		float scale = (float)pScreenshotTexture->width() / pYUVOutTexture->width();
  
@@ -268,7 +309,7 @@ index 2e8ee547..976cbfa6 100644
  		constants.halfExtent[0] = pYUVOutTexture->width() / 2.0f;
  		constants.halfExtent[1] = pYUVOutTexture->height() / 2.0f;
  		cmdBuffer->uploadConstants<CaptureConvertBlitData_t>(constants);
-@@ -4254,9 +4274,9 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
+@@ -4254,9 +4276,9 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
  		for (uint32_t i = 0; i < EOTF_Count; i++)
  			cmdBuffer->bindColorMgmtLuts(i, nullptr, nullptr);
  
@@ -280,7 +321,7 @@ index 2e8ee547..976cbfa6 100644
  		cmdBuffer->setSamplerNearest(0, false);
  		cmdBuffer->setSamplerUnnormalized(0, true);
  		for (uint32_t i = 1; i < VKR_SAMPLER_SLOTS; i++)
-@@ -4678,11 +4698,12 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+@@ -4678,11 +4700,12 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
  			cmdBuffer->copyImage(compositeImage, pPipewireTexture);
  		} else {
  			const bool ycbcr = pPipewireTexture->isYcbcr();
@@ -294,7 +335,7 @@ index 2e8ee547..976cbfa6 100644
  				constants.halfExtent[0] = pPipewireTexture->width() / 2.0f;
  				constants.halfExtent[1] = pPipewireTexture->height() / 2.0f;
  				cmdBuffer->uploadConstants<CaptureConvertBlitData_t>(constants);
-@@ -4696,9 +4717,9 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+@@ -4696,9 +4719,9 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
  			for (uint32_t i = 0; i < EOTF_Count; i++)
  				cmdBuffer->bindColorMgmtLuts(i, nullptr, nullptr);
  
@@ -420,10 +461,10 @@ index 00000000..3e7cacf4
 +  }
 +}
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 0e0d643d..2524fa04 100644
+index ccd59a85..dcfdbec0 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -3022,9 +3022,9 @@ static void paint_pipewire()
+@@ -3036,9 +3036,9 @@ static void paint_pipewire()
  		return;
  
  	// The negotiated stream format decides the composite's colorimetry. A 10-bit target (the
@@ -436,7 +477,7 @@ index 0e0d643d..2524fa04 100644
  	//
  	// Deliberately NOT conditional on the focused app being HDR, unlike bHDRScreenshot: the
  	// stream's colorimetry is fixed for the lifetime of the negotiation, so it must not follow
-@@ -3033,7 +3033,8 @@ static void paint_pipewire()
+@@ -3047,7 +3047,8 @@ static void paint_pipewire()
  	// --hdr-sdr-content-nits, HDR content passes through, and mixed scenes composite correctly.
  	const uint32_t uStreamDrmFormat = s_pPipewireBuffer->texture->drmFormat();
  	const bool bHDRStream = uStreamDrmFormat == DRM_FORMAT_XRGB2101010 ||
@@ -446,3 +487,6 @@ index 0e0d643d..2524fa04 100644
  
  	struct FrameInfo_t frameInfo = {};
  	frameInfo.applyOutputColorMgmt = true;
+-- 
+2.54.0 (Apple Git-157)
+

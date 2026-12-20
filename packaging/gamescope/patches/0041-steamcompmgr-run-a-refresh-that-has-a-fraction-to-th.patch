@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: unom <packages@unom.io>
 Date: Sun, 15 Nov 2026 21:50:38 +0000
-Subject: [PATCH 41/42] steamcompmgr: run a refresh that has a fraction to the
+Subject: [PATCH] steamcompmgr: run a refresh that has a fraction to the
  millihertz
 
 A headless gamescope serves a client whose panel runs 59.94 Hz, and a
@@ -69,3 +69,6 @@ index 14670157..8d068e40 100644
  				}
  				else
  				{
+-- 
+2.54.0 (Apple Git-157)
+
