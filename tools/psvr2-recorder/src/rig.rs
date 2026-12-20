@@ -1,6 +1,5 @@
-//! The real headset, controllers and voice: C calls into `swift/Bridge.swift`, and `say`.
+//! The real headset, controllers and voice: C calls into `swift/Bridge.swift`, and [`Voice`].
 
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::OnceLock;
@@ -11,6 +10,7 @@ use pf_psvr2::recording::Stream;
 use pf_psvr2::Side;
 
 use crate::session::{Event, Rig};
+use crate::voice::Voice;
 
 type Sink = extern "C" fn(u8, *const u8, usize, u64);
 
@@ -89,24 +89,20 @@ fn worked(refusal: Option<String>) -> Result<()> {
 
 pub struct Headset {
     events: Receiver<Event>,
-    silent: bool,
-    voice: Option<Child>,
+    /// `None`: silent.
+    voice: Option<Voice>,
 }
 
 impl Headset {
     /// Claims the headset's interfaces and takes both controllers, now or when they connect.
-    pub fn open(silent: bool) -> Result<Headset> {
+    pub fn open(voice: Option<Voice>) -> Result<Headset> {
         let (to, events) = channel();
         if EVENTS.set(to).is_err() {
             bail!("open the headset: opened before");
         }
         // SAFETY: `sink` lives as long as the process, and the buffer is as in `holder`.
         worked(text(|out, room| unsafe { psvr2_start(sink, out, room) }))?;
-        Ok(Headset {
-            events,
-            silent,
-            voice: None,
-        })
+        Ok(Headset { events, voice })
     }
 }
 
@@ -151,21 +147,14 @@ impl Rig for Headset {
     }
 
     fn say(&mut self, text: &str) {
-        if self.silent {
-            return;
+        let note = self.voice.as_mut().and_then(|v| v.say(text));
+        if let (Some(note), Some(events)) = (note, EVENTS.get()) {
+            let _ = events.send(Event::Log(note));
         }
-        // An English voice: the sentences are English, whatever the Mac speaks.
-        self.voice = Command::new("say")
-            .args(["-v", "Samantha", text])
-            .stdin(Stdio::null())
-            .spawn()
-            .ok();
     }
 
     fn speaking(&mut self) -> bool {
-        self.voice
-            .as_mut()
-            .is_some_and(|v| matches!(v.try_wait(), Ok(None)))
+        self.voice.as_mut().is_some_and(Voice::speaking)
     }
 
     fn warn(&mut self, text: &str) {
@@ -174,8 +163,7 @@ impl Rig for Headset {
 
     fn release(&mut self) {
         if let Some(voice) = &mut self.voice {
-            let _ = voice.kill();
-            let _ = voice.wait();
+            voice.stop();
         }
         // SAFETY: `psvr2_start` succeeded, and a session releases once.
         unsafe { psvr2_stop() }
