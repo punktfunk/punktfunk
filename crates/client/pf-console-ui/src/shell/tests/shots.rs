@@ -424,7 +424,7 @@ fn dump_walk(
 }
 
 /// Walks the home row to the tile `key` names, or to Add Host for `None`.
-fn focus_tile(s: &mut Shell, key: Option<&str>) {
+pub(super) fn focus_tile(s: &mut Shell, key: Option<&str>) {
     let place = |s: &Shell, k: Option<&str>| {
         (k.and_then(|k| s.hosts.iter().position(|h| h.key == k))).unwrap_or(s.hosts.len())
     };
@@ -447,7 +447,7 @@ fn focus_tile(s: &mut Shell, key: Option<&str>) {
 }
 
 /// Walks Settings to row `id` of `section`, through the section strip when another shows.
-fn focus_row(s: &mut Shell, section: Section, id: RowId) {
+pub(super) fn focus_row(s: &mut Shell, section: Section, id: RowId) {
     let showing = |s: &Shell| match s.stack.last() {
         Some(Screen::Settings(st)) => st.section_for_test() == section,
         _ => false,
@@ -1418,6 +1418,24 @@ fn store_games() -> Vec<crate::library::LibraryGame> {
             ),
     );
     games
+}
+
+/// Answers the fetch `s` sends for its focused host with the store's titles and a poster each,
+/// as a host would. A focus on another online host asks again, and needs this again. The
+/// posters are drawn once per process.
+pub(super) fn answered(s: &mut Shell, library: &LibraryShared) {
+    static ART: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
+    let art = ART.get_or_init(|| {
+        let fonts = crate::theme::build_fonts().unwrap();
+        (STORE_TITLES.iter().enumerate())
+            .map(|(i, (title, ..))| store_poster(i, title, &fonts))
+            .collect()
+    });
+    s.sync();
+    for (i, poster) in art.iter().enumerate() {
+        library.push_art(format!("steam:{i}"), poster.clone());
+    }
+    library.set_games(&library.req(), store_games());
 }
 
 /// 600×900 poster in the Apple harness's style (`ShotPosterArt.swift`): dark sky, glowing
