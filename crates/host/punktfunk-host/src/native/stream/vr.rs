@@ -438,8 +438,8 @@ mod imp {
                 return None;
             }
             #[cfg(not(test))]
-            let Some(real) = steamvr::Real::new() else {
-                tracing::warn!("no HOME: the host serves no VR");
+            let Some(real) = steamvr::Real::new(std::env::var_os("HOME")) else {
+                tracing::warn!("no absolute HOME: the host serves no VR");
                 return None;
             };
             #[cfg(not(test))]

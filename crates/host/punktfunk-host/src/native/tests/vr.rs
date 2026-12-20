@@ -1291,7 +1291,7 @@ fn a_host_without_steamvr_refuses_vr() {
 
 /// In a child: its home with SteamVR, which has no driver yet, and a package with one.
 fn steamvr_files() -> SteamvrFiles {
-    with_steamvr(SteamvrFiles::new().expect("a home"))
+    with_steamvr(SteamvrFiles::new(std::env::var_os("HOME")).expect("a home"))
 }
 
 /// The child's paths file.

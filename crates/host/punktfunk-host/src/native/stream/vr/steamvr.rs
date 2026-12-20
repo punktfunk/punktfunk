@@ -108,10 +108,12 @@ pub(crate) struct Real {
 }
 
 impl Real {
-    pub(crate) fn new() -> Option<Real> {
+    /// `None` unless `home`, the account's `$HOME`, is absolute: the host would write below the
+    /// folder it happens to run in.
+    pub(crate) fn new(home: Option<std::ffi::OsString>) -> Option<Real> {
         let root = rustix::process::geteuid().is_root();
         Some(Real {
-            home: std::env::var_os("HOME")?.into(),
+            home: home.map(PathBuf::from).filter(|home| home.is_absolute())?,
             config: pf_paths::xdg_home("XDG_CONFIG_HOME", ".config"),
             package: std::env::current_exe()
                 .ok()
@@ -917,6 +919,15 @@ mod tests {
                 assert_eq!(listing(home.path()), before);
             }
         }
+    }
+
+    #[test]
+    fn only_an_absolute_home_is_one() {
+        for home in [None, Some(""), Some("home/u")] {
+            assert!(Real::new(home.map(Into::into)).is_none(), "{home:?}");
+        }
+        let host = Real::new(Some("/home/u".into())).expect("a home");
+        assert_eq!(host.copy(), Path::new("/home/u").join(COPY));
     }
 
     #[test]
