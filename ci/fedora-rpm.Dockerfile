@@ -39,6 +39,10 @@ RUN dnf -y install \
       # (pyrowave-sys bindgens its own vendored copy; host and client both reach Vulkan through
       # ash, which dlopens the loader), and packaging/rpm/punktfunk.spec BuildRequires none.
       # rpm.yml's HDR gamescope leg needs them and pulls them with `dnf builddep gamescope`.
+  # clang-devel pulls libzstd-devel, which upgrades libzstd. The base image's zstd program
+  # refuses any other library version, and `dnf install zstd` does not upgrade it. actions/cache
+  # packs with zstd.
+  && dnf -y upgrade zstd libzstd \
   && dnf clean all
 
 # bun — both the BUILD tool and the RUNTIME for the punktfunk-web console, which the RPM vendors.
