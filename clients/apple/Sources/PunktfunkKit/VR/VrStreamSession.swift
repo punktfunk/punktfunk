@@ -8,6 +8,9 @@ import os
 
 /// Where a VR stream is.
 public enum VrStreamState: Sendable, Equatable {
+    /// `VrStreamDriver` waits for the headset before it makes a session, the host not dialed;
+    /// with what the player has to see to. A session never reports it.
+    case waiting(VrHeadsetMissing?)
     case openingHeadset
     /// The waiting room shows while the connect is under way.
     case connecting

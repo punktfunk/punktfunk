@@ -1,5 +1,6 @@
-// VrStreamDriver: when Start in VR shows, what each end says, and that every way out reaches the
-// session's stop without holding the main thread.
+// VrStreamDriver: when Start in VR shows, how a start waits for the headset, what each end says,
+// and that every way out ends the wait or reaches the session's stop without holding the main
+// thread.
 
 #if os(macOS)
 import AppKit
@@ -11,14 +12,34 @@ import XCTest
 @MainActor
 final class VrStreamDriverTests: XCTestCase {
     private let host = UUID()
+    /// The driver's clock, in seconds.
+    private var clock: TimeInterval = 100
+    private static let up = VrHeadsetFacts(usb: true, display: .desktop)
+    private static let off = VrHeadsetFacts()
 
+    /// A driver on a Mac that saw a headset before only when `seen`, whose facts have settled.
     private func driver(
-        access: Bool = true, display: Bool = true, usb: Bool = true,
+        access: Bool = true, facts: VrHeadsetFacts = VrHeadsetFacts(usb: true, display: .desktop), seen: Bool = false,
         center: NotificationCenter = NotificationCenter()
     ) -> VrStreamDriver {
-        let driver = VrStreamDriver(access: access, watches: false, windows: false, center: center)
-        driver.headsetChanged(display: display, usb: usb)
+        let suite = "vr-driver-tests"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        if seen { defaults.set(true, forKey: DefaultsKey.vrHeadsetSeen) }
+        let driver = VrStreamDriver(
+            access: access, watches: false, windows: false, defaults: defaults, center: center,
+            now: { self.clock })
+        driver.headsetChanged(facts)
+        clock += VrHeadsetWait.settleS
         return driver
+    }
+
+    /// The headset's facts change, and the driver's timer runs once they have settled.
+    private func settle(_ driver: VrStreamDriver, _ facts: VrHeadsetFacts) {
+        driver.headsetChanged(facts)
+        clock += VrHeadsetWait.settleS
+        driver.tick()
     }
 
     @discardableResult
@@ -40,20 +61,38 @@ final class VrStreamDriverTests: XCTestCase {
 
     // MARK: Start in VR
 
-    /// Only a build that may read the headset, with its display and USB both present, and no VR
-    /// stream running, can start one.
-    func testStartNeedsAccessDisplayAndUsbWithNoStreamRunning() {
+    /// Only a build that may read the headset, on a Mac that has seen one, with no VR stream
+    /// running or waiting, can start one. The headset may be off.
+    func testStartNeedsAccessAndAHeadsetSeenOnceWithNoStreamRunning() {
+        let places: [VrDisplay.Place] = [.nowhere, .offDesktop, .desktop]
         for access in [false, true] {
-            for display in [false, true] {
+            for seen in [false, true] {
                 for usb in [false, true] {
-                    let d = driver(access: access, display: display, usb: usb)
-                    XCTAssertEqual(d.canStart, access && display && usb, "\(access) \(display) \(usb)")
+                    for display in places {
+                        let facts = VrHeadsetFacts(usb: usb, display: display)
+                        XCTAssertEqual(
+                            driver(access: access, facts: facts, seen: seen).canStart,
+                            access && (seen || usb || display != .nowhere), "\(access) \(seen) \(facts)")
+                    }
                 }
             }
         }
         let d = driver()
         start(d)
         XCTAssertFalse(d.canStart)
+        let waiting = driver(facts: Self.off, seen: true)
+        start(waiting)
+        XCTAssertFalse(waiting.canStart)
+    }
+
+    /// A headset seen once is remembered: gone again, and at the next launch, VR stays offered.
+    func testASeenHeadsetIsRemembered() throws {
+        let d = driver()
+        d.headsetChanged(Self.off)
+        XCTAssertTrue(d.canStart)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "vr-driver-tests"))
+        XCTAssertTrue(
+            VrStreamDriver(access: true, watches: false, windows: false, defaults: defaults).canStart)
     }
 
     /// The App Store build has no USB exception and offers nothing; an unsandboxed run may.
@@ -66,7 +105,7 @@ final class VrStreamDriverTests: XCTestCase {
 
     func testAStartThatCannotRunMakesNoSession() {
         var made = false
-        let d = driver(usb: false)
+        let d = driver(facts: Self.off)
         XCTAssertFalse(d.start(hostID: host, hostName: "Desk", tier: .normal, coreLines: { _ in [] }) { _ in
             made = true
             return FakeVrControl()
@@ -99,11 +138,131 @@ final class VrStreamDriverTests: XCTestCase {
             fake.statsValue.present.missedRefreshes = n
             d.tick()
         }
-        d.headsetChanged(display: true, usb: false)
+        d.headsetChanged(VrHeadsetFacts(display: .desktop))
         XCTAssertEqual(redraws, 1)
         XCTAssertEqual(d.status.lines.count, 3)
         fake.onState?(.ended(.stopped))
         XCTAssertEqual(redraws, 2)
+    }
+
+    // MARK: Waiting for the headset
+
+    /// With the headset up the session starts inside the click, and nothing shows a wait.
+    func testAHeadsetThatIsUpShowsNoWait() {
+        let d = driver()
+        var waits = 0
+        let watch = d.status.$state.dropFirst().sink { if case .waiting = $0 { waits += 1 } }
+        defer { watch.cancel() }
+        XCTAssertEqual(start(d).starts, 1)
+        XCTAssertEqual(d.status.state, .openingHeadset)
+        XCTAssertEqual(waits, 0)
+    }
+
+    /// Without it the stream waits, names the missing part, opens nothing and dials no one; then
+    /// it goes on by itself.
+    func testAStartWithoutTheHeadsetWaitsThenGoesOn() {
+        let d = driver(facts: Self.off, seen: true)
+        let fake = start(d)
+        XCTAssertEqual(d.live?.hostID, host)
+        XCTAssertEqual(d.status.state, .waiting(.headset))
+        settle(d, VrHeadsetFacts(usb: true))
+        XCTAssertEqual(d.status.state, .waiting(.display))
+        clock += 3600
+        d.tick()
+        XCTAssertEqual(d.status.state, .waiting(.display), "a wait has no time limit")
+        d.headsetChanged(Self.up)
+        d.tick()
+        XCTAssertEqual(d.status.state, .waiting(nil), "up, but not settled")
+        XCTAssertNil(fake.onState, "no session yet")
+        clock += VrHeadsetWait.settleS
+        d.tick()
+        XCTAssertEqual(fake.starts, 1)
+        XCTAssertEqual(d.status.state, .openingHeadset)
+        d.tick()
+        XCTAssertEqual(fake.starts, 1)
+    }
+
+    /// Cancel, the window's close button and sleep end a wait without a word; the headset coming
+    /// up later starts nothing.
+    func testEveryWayOutEndsAWait() {
+        let center = NotificationCenter()
+        let ways: [(String, @MainActor (VrStreamDriver) -> Void)] = [
+            ("cancel", { $0.stop() }),
+            ("close", { $0.windowClosed() }),
+            ("sleep", { _ in center.post(name: NSWorkspace.willSleepNotification, object: nil) }),
+            ("connect", { $0.yieldHost(self.host) }),
+        ]
+        for (name, leave) in ways {
+            let d = driver(facts: Self.off, seen: true, center: center)
+            let fake = start(d)
+            leave(d)
+            XCTAssertNil(d.live, name)
+            XCTAssertNil(d.status.endMessage, name)
+            settle(d, Self.up)
+            XCTAssertNil(fake.onState, name)
+            XCTAssertTrue(d.canStart, name)
+        }
+    }
+
+    /// There is no session to end, so a quit need not wait for one.
+    func testAQuitDuringAWaitQuitsAtOnce() {
+        let d = driver(facts: Self.off, seen: true)
+        start(d)
+        XCTAssertFalse(d.terminate { _ in XCTFail("no reply is due") })
+    }
+
+    /// A window's connect takes over the host of a wait, never that of a stream or another host's.
+    func testOnlyAWaitYieldsItsHost() {
+        let waiting = driver(facts: Self.off, seen: true)
+        start(waiting)
+        waiting.yieldHost(UUID())
+        XCTAssertNotNil(waiting.live)
+        let streaming = driver()
+        let fake = start(streaming)
+        streaming.yieldHost(host)
+        XCTAssertEqual(fake.stops, 0)
+        XCTAssertNotNil(streaming.live)
+    }
+
+    /// A headset lost before the dial brings the wait back, and a new session once it is up again.
+    func testAHeadsetLostBeforeTheDialIsWaitedForAgain() {
+        let d = driver()
+        let fake = start(d)
+        d.headsetChanged(Self.off)
+        let first = fake.onState
+        first?(.ended(.headsetLeft))
+        XCTAssertEqual(d.status.state, .waiting(nil))
+        XCTAssertNotNil(d.live)
+        settle(d, Self.off)
+        XCTAssertEqual(d.status.state, .waiting(.headset))
+        settle(d, Self.up)
+        XCTAssertEqual(fake.starts, 2)
+        XCTAssertEqual(d.status.state, .openingHeadset)
+        first?(.ended(.headsetLeft))
+        XCTAssertEqual(d.status.state, .openingHeadset, "the first session is past")
+    }
+
+    /// From the dial on a lost headset ends the stream.
+    func testAHeadsetLostAfterTheDialEndsTheStream() {
+        for state in [VrStreamState.connecting, .streaming, .reconnecting] {
+            let d = driver()
+            let fake = start(d)
+            fake.onState?(state)
+            d.headsetChanged(Self.off)
+            fake.onState?(.ended(.headsetLeft))
+            XCTAssertNil(d.live, "\(state)")
+            XCTAssertEqual(d.status.endMessage, String(localized: L10n.appleVrHeadsetLeft), "\(state)")
+        }
+    }
+
+    /// Disconnect wins over a headset that left in the same moment.
+    func testAStopBeforeTheDialIsNotWaitedOut() {
+        let d = driver()
+        let fake = start(d)
+        d.stop()
+        d.headsetChanged(Self.off)
+        fake.onState?(.ended(.headsetLeft))
+        XCTAssertNil(d.live)
     }
 
     // MARK: Ends
@@ -130,6 +289,8 @@ final class VrStreamDriverTests: XCTestCase {
         for (end, said) in cases {
             let d = driver()
             let fake = start(d)
+            // From the dial on: before it, a lost headset is waited for again.
+            fake.onState?(.connecting)
             fake.onState?(.ended(end))
             XCTAssertEqual(d.status.endMessage, said, "\(end)")
             XCTAssertNil(d.live, "\(end)")

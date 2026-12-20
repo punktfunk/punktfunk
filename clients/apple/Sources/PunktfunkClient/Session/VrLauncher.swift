@@ -1,5 +1,5 @@
 // Start in VR: a saved host streamed to the PS VR2 on this Mac, through `VrStreamDriver.shared`,
-// which shows the stream's window and ends it on every way out.
+// which waits for the headset, shows the stream's window and ends it on every way out.
 
 #if os(macOS)
 import Foundation

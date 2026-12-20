@@ -297,6 +297,9 @@ public enum DefaultsKey {
     public static let exitHint = "punktfunk.exitHint"
     /// The player answered the macOS 26 variable-refresh stutter notice with "Don't warn again".
     public static let vrrWarningMuted = "punktfunk.vrrWarningMuted"
+    /// macOS: this Mac has seen a PS VR2, so hosts offer Start in VR with the headset off too. An
+    /// observation, not a setting: `VrStreamDriver` writes it and nothing resets it by hand.
+    public static let vrHeadsetSeen = "punktfunk.vrHeadsetSeen"
     /// Settings show their advanced rows (cross-client `show_advanced`). Default off; hiding a
     /// row keeps its value.
     public static let showAdvanced = "punktfunk.showAdvanced"
@@ -433,8 +436,8 @@ public enum SettingDefault {
 
     /// What Reset removes, so each key reads as its default again: every setting, and the
     /// legacy overlay switch the tier migrates from. Hosts, presets, the default host, the
-    /// last pad, the last mic mute, the library's place and the muted VRR notice are records and
-    /// stay.
+    /// last pad, the last mic mute, the library's place, the muted VRR notice and the seen
+    /// headset are records and stay.
     public static let resetKeys: [String] = [
         DefaultsKey.streamWidth, DefaultsKey.streamHeight, DefaultsKey.streamHz,
         DefaultsKey.matchWindow, DefaultsKey.renderScale, DefaultsKey.videoFit,

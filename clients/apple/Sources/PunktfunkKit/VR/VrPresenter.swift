@@ -15,6 +15,7 @@
 
 #if os(macOS)
 import AppKit
+import IOKit
 import Metal
 import QuartzCore
 import os
@@ -346,6 +347,27 @@ enum VrDisplay {
         return ids.prefix(Int(n)).first {
             CGDisplayVendorNumber($0) == vendor && CGDisplayModelNumber($0) == model
         }
+    }
+
+    /// Where macOS has the headset's display.
+    enum Place: Equatable {
+        case nowhere
+        /// Connected, but kept off the desktop: macOS 27.3 does this to a display set to show a
+        /// window or app, and to one it takes for a TV until the player picks what it shows.
+        case offDesktop
+        case desktop
+    }
+
+    static func place() -> Place {
+        if find() != nil { return .desktop }
+        // The IO registry lists the display on each DisplayPort link, whatever the desktop
+        // shows. `Active` goes with the link. Checked on macOS 27.3.
+        let link = IOServiceMatching("IOPortTransportStateDisplayPort") as NSMutableDictionary
+        link[kIOPropertyMatchKey] = ["ManufacturerName": "SNY", "ProductID": Int(model), "Active": true]
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, link)
+        guard service != 0 else { return .nowhere }
+        IOObjectRelease(service)
+        return .offDesktop
     }
 
     static func take(refreshHz hz: Int) throws -> Taken {
