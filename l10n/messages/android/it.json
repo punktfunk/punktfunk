@@ -118,6 +118,7 @@
 	"android_pad_group_other": "Altri dispositivi di input",
 	"android_pad_other_none": "Nessuno",
 	"android_pad_sc2_bt_paired": "Associato tramite Bluetooth. Punktfunk ha bisogno dell’accesso Bluetooth per acquisirlo. Fino ad allora funziona come tastiera e mouse e i giochi non vedono un controller.",
+	"android_pad_ds_bt_needs_access": "Serve l’accesso Bluetooth per grilletti adattivi, barra luminosa, feedback aptico e altoparlante. Fino ad allora i giochi usano solo pulsanti, levette, movimento e vibrazione.",
 	"android_pad_grant_bluetooth": "Concedi l’accesso Bluetooth",
 	"android_pad_navigating_ui": "Navigazione nei menu",
 	"android_pad_paired_bluetooth": "Associato tramite Bluetooth",

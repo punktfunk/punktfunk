@@ -1,23 +1,21 @@
 package io.unom.punktfunk.kit
 
+import java.util.zip.CRC32
 import kotlin.math.abs
 
 /**
- * Sony DualSense / DualSense Edge / DualShock 4 **USB** protocol constants: the input-report
- * parser and the output-report builders the capture link ([DsCapture]) needs. Unlike the SC2's
- * as-is passthrough, nothing rides the wire raw here — the host's DualSense/DS4 backends consume
- * only typed events (`dualsense_proto.rs` discards `RichInput::HidReport`), so the client parses
- * the pad's input reports into the ordinary button/axis wire + the rich touch/motion plane, and
- * renders the host's feedback (rumble / adaptive triggers / lightbar / player LEDs) by composing
- * USB output reports itself.
+ * Sony DualSense / DualSense Edge / DualShock 4 protocol constants: the USB input-report parser,
+ * and the output-report builders of both capture links. Nothing rides the wire raw here: the
+ * host's DualSense/DS4 backends consume only typed events (`dualsense_proto.rs` discards
+ * `RichInput::HidReport`), so the client parses the pad's reports into the button/axis wire and
+ * the rich touch/motion plane, and renders the host's feedback by composing output reports.
  *
- * Protocol ground truth: the Linux kernel's `hid-playstation` / `hid-sony` structs, SDL's
+ * Every builder makes the USB report. Over USB [DsCapture] writes it as it is; over Bluetooth
+ * [DsBluetooth] wraps a DualSense's in [ds5BluetoothReport].
+ *
+ * Protocol ground truth: the Linux kernel's `hid-playstation` / `hid-sony` structs and SDL's
  * `SDL_hidapi_ps5.c` / `SDL_hidapi_ps4.c`, mirrored host-side in `pf-inject`'s
- * `dualsense_proto.rs` / `dualshock4_proto.rs` — this file is the byte-exact inverse of those
- * serializers (offsets cross-referenced below). USB only: over Bluetooth the reports change
- * (DualSense `0x31`, DS4 `0x11`, each with a CRC32) AND Android's public SDK (API 37) exposes no
- * raw path to a Classic pad anyway, so the BT case never reaches this code — an uncaptured pad
- * stays on the ordinary InputDevice path.
+ * `dualsense_proto.rs` / `dualshock4_proto.rs`, of which this file is the byte-exact inverse.
  */
 object DsDevice {
     const val VID_SONY = 0x054C
@@ -437,17 +435,35 @@ object DsDevice {
     }
 
     /**
+     * The game's own speaker volume, output path and preamp: [raw] is bytes 5..=10 of the report it
+     * wrote, [flags] bits 1..4 their valid bits. Bit 0 is the game's haptics select, left out so
+     * the coils stay live. Mirrors `Ds5Feedback::audio_ctl_packet`.
+     */
+    fun ds5AudioCtlReport(model: Model, flags: Int, raw: ByteArray): ByteArray = newDs5(model).also {
+        it[1] = ((flags and 0x1E) shl 3).toByte()
+        raw.copyInto(it, 5, 0, raw.size.coerceAtMost(6))
+    }
+
+    /**
      * DS5/Edge rumble at the wire's u16 amplitudes ([low] = heavy/left motor, [high] =
      * light/right — the host parses `[3]` as high and `[4]` as low, mirrored here). Flags both
      * the classic compat-vibration path AND `VIBRATION2` (firmware ≥ 2.24's full-range replot;
      * older firmware ignores the unknown flag2 bit) — the host parser accepts either.
+     *
+     * `(0, 0)` is [ds5AudioHapticsReport], as SDL stops a rumble: it ends the emulation and gives
+     * the coils back in one write. A stop that set `HAPTICS_SELECT` would leave them muted.
      */
-    fun ds5RumbleReport(model: Model, low: Int, high: Int): ByteArray = newDs5(model).also {
-        it[1] = (DS5_FLAG0_COMPAT_VIBRATION or DS5_FLAG0_HAPTICS_SELECT).toByte()
-        it[39] = DS5_FLAG2_VIBRATION2.toByte()
-        it[3] = wireAmplitudeToByte(high).toByte()
-        it[4] = wireAmplitudeToByte(low).toByte()
-    }
+    fun ds5RumbleReport(model: Model, low: Int, high: Int): ByteArray =
+        if (low == 0 && high == 0) {
+            ds5AudioHapticsReport(model)
+        } else {
+            newDs5(model).also {
+                it[1] = (DS5_FLAG0_COMPAT_VIBRATION or DS5_FLAG0_HAPTICS_SELECT).toByte()
+                it[39] = DS5_FLAG2_VIBRATION2.toByte()
+                it[3] = wireAmplitudeToByte(high).toByte()
+                it[4] = wireAmplitudeToByte(low).toByte()
+            }
+        }
 
     /**
      * DS5/Edge adaptive-trigger effect: [which] 0 = L2, 1 = R2; [effect] is the raw 11-byte
@@ -479,6 +495,35 @@ object DsDevice {
     fun ds5MicLedReport(model: Model, mode: Int): ByteArray = newDs5(model).also {
         it[2] = DS5_FLAG1_MIC_LED.toByte()
         it[9] = mode.toByte()
+    }
+
+    /**
+     * What hands a DS5/Edge back neutral. Trigger effects and lights are latched in the firmware
+     * and outlive the stream, so a session that ends mid-effect must release them itself. An
+     * all-zero trigger block is mode `0x00`, no effect.
+     */
+    fun ds5ResetReports(model: Model): List<ByteArray> = listOf(
+        ds5TriggerReport(model, 0, ByteArray(TRIGGER_EFFECT_LEN)),
+        ds5TriggerReport(model, 1, ByteArray(TRIGGER_EFFECT_LEN)),
+        ds5LightbarReport(model, 0, 0, 0),
+        ds5PlayerLedsReport(model, 0),
+        ds5MicLedReport(model, 0),
+    )
+
+    /**
+     * [usb], a DS5/Edge output report, as the pad takes it over Bluetooth: report `0x31`, the same
+     * fields two bytes further in, then a little-endian CRC-32 over the HID header `0xA2` and the
+     * report. The sequence nibble in `[1]` stays 0, as SDL leaves it.
+     */
+    fun ds5BluetoothReport(usb: ByteArray): ByteArray = ByteArray(78).also {
+        it[0] = 0x31
+        it[2] = 0x10
+        usb.copyInto(it, 3, 1)
+        val crc = CRC32().apply {
+            update(0xA2)
+            update(it, 0, 74)
+        }.value
+        for (i in 0 until 4) it[74 + i] = (crc shr (8 * i)).toByte()
     }
 
     // DS4 output report 0x05 (32 B), report-relative (`dualshock4_proto::parse_ds4_output`):

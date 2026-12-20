@@ -97,6 +97,7 @@
 	"android_pad_group_other": "Controllers screen group heading: keyboards, mice and other non-pad devices.",
 	"android_pad_other_none": "Under 'Other input devices' when there are none.",
 	"android_pad_sc2_bt_paired": "Steam Controller 2 row when one is paired over Bluetooth but not granted.",
+	"android_pad_ds_bt_needs_access": "DualSense row when one is paired over Bluetooth but Bluetooth access is not granted.",
 	"android_pad_grant_bluetooth": "Button on the Steam Controller 2 Bluetooth row.",
 	"android_pad_navigating_ui": "Badge on a Steam Controller row while it drives the app's menus.",
 	"android_pad_paired_bluetooth": "How a Steam Controller is connected.",

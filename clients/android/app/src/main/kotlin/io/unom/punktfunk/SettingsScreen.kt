@@ -1537,12 +1537,12 @@ private fun ControllerSettings(s: Settings, update: (String, Settings) -> Unit, 
                 enabled = s.gamepadForwarding,
                 onCheckedChange = { on -> update("android.ds_capture", s.copy(dsCapture = on)) },
             )
-            // Both only ever apply to a captured pad, so they follow that row and gate on it.
+            // A Bluetooth DualSense plays both too, so neither waits for the USB row.
             ToggleRow(
                 title = stringResource(R.string.player_pad_haptics),
                 subtitle = stringResource(R.string.player_pad_haptics_hint),
                 checked = s.padHaptics,
-                enabled = s.gamepadForwarding && s.dsCapture,
+                enabled = s.gamepadForwarding,
                 onCheckedChange = { on -> update("pad_haptics", s.copy(padHaptics = on)) },
             )
             // Off by default (see Settings.padSpeaker), and a silent pad speaker looks exactly like
@@ -1551,7 +1551,7 @@ private fun ControllerSettings(s: Settings, update: (String, Settings) -> Unit, 
                 title = stringResource(R.string.player_pad_speaker),
                 subtitle = stringResource(R.string.player_pad_speaker_hint),
                 checked = s.padSpeaker,
-                enabled = s.gamepadForwarding && s.dsCapture,
+                enabled = s.gamepadForwarding,
                 onCheckedChange = { on -> update("pad_speaker", s.copy(padSpeaker = on)) },
             )
         }

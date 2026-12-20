@@ -617,6 +617,29 @@ class GamepadRouter(
         )
     }
 
+    /** The wire pad [deviceId] holds, or null without a slot. */
+    fun padOf(deviceId: Int): Int? = slots[deviceId]?.index
+
+    /**
+     * Whether [deviceId]'s touchpad has somewhere to go: the host built this pad as a kind that
+     * has one. A pad declared as anything else keeps its touchpad as the system's pointer.
+     */
+    fun takesTouch(deviceId: Int): Boolean =
+        slots[deviceId]?.declared in TOUCHPAD_PREFS &&
+            InputDevice.getDevice(deviceId)?.supportsSource(InputDevice.SOURCE_TOUCHPAD) == true
+
+    /**
+     * One touchpad contact from real controller [deviceId] — [ExternalPad.touch] for a pad the
+     * input stack still owns. A lift always goes out; a press waits for the ring to close, like a
+     * button.
+     */
+    fun deviceTouch(deviceId: Int, finger: Int, active: Boolean, x: Int, y: Int) {
+        val slot = slots[deviceId] ?: return
+        if (forwarding && !(active && ringOpen)) {
+            NativeBridge.nativeSendPadTouch(handle, slot.index, finger, active, x, y)
+        }
+    }
+
     /**
      * Open a slot for each numbered controller someone pressed before this stream and send it a
      * neutral frame. The host builds a pad at its first frame, so a game that reads controllers
@@ -914,6 +937,10 @@ class GamepadRouter(
     internal companion object {
         /** Mirror of `punktfunk-core::input::ARRIVAL_FLAG_PLACED`: the person placed this pad. */
         const val ARRIVAL_FLAG_PLACED = 1 shl 10
+
+        /** The kinds whose virtual pad has a touchpad that takes contacts. */
+        private val TOUCHPAD_PREFS =
+            setOf(Gamepad.PREF_DUALSENSE, Gamepad.PREF_DUALSENSEEDGE, Gamepad.PREF_DUALSHOCK4)
 
         /** The axes whose travel counts as a press. */
         private val PRESS_AXES = intArrayOf(
