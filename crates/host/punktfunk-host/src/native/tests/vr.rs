@@ -230,13 +230,15 @@ fn turns_float(client: &NativeClient, float: &AtomicBool) -> Vec<(u8, bool)> {
 /// Read frames until `done` holds for one's number, whether it is HDR and its epoch, at most 900
 /// (ten seconds). Each frame is the fake driver's, its render pose is the one the driver reported
 /// for it, its target time on the session clock, it is in the range its epoch was told for, and an
-/// epoch starts with a keyframe.
+/// epoch starts with a keyframe. A client of a PyroWave stream takes the newest frame its queue
+/// has, so that keyframe may be one the queue skipped just before the epoch's first frame here.
 fn read(client: &NativeClient, mut done: impl FnMut(u64, bool, u8) -> bool) {
-    let mut last = None;
+    let (mut last, mut behind) = (None, 0);
     for _ in 0..900 {
         let f = client.next_frame(HANG).expect("vr frames arrive");
         assert_eq!(f.data.len(), AU_LEN, "the frame's trailer was taken off");
-        let n = u64::from_le_bytes(f.data[..8].try_into().expect("8 bytes"));
+        let number = |at: usize| u64::from_le_bytes(f.data[at..at + 8].try_into().expect("8"));
+        let (n, since_keyframe) = (number(0), number(8));
         let t = client
             .render_pose(f.frame_index)
             .unwrap_or_else(|| panic!("frame {n} has no render pose"));
@@ -259,8 +261,15 @@ fn read(client: &NativeClient, mut done: impl FnMut(u64, bool, u8) -> bool) {
             t.predicted_ns
         );
         let keyframe = f.flags & u32::from(punktfunk_core::packet::FLAG_SOF) != 0;
+        assert_eq!(keyframe, since_keyframe == 0, "frame {n}");
         let new = last.replace(f.epoch).is_some_and(|last| last != f.epoch);
-        assert!(keyframe || !new, "frame {n} starts epoch {}", f.epoch);
+        let skipped = client.frames_behind() - behind;
+        behind += skipped;
+        assert!(
+            !new || since_keyframe <= skipped,
+            "frame {n} of epoch {} is {since_keyframe} after a keyframe, {skipped} skipped",
+            f.epoch
+        );
         if done(n, hdr, f.epoch) {
             return;
         }

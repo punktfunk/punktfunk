@@ -1929,12 +1929,14 @@ mod imp {
         }
 
         /// An encoder with no GPU: each AU is the frame number the fake driver wrote into the
-        /// first eight bytes of its memfd buffer, padded to [`AU_LEN`]. It takes only frames in
-        /// the format it was opened for. Its first AU is a keyframe, and the next one after an ask.
+        /// first eight bytes of its memfd buffer, then how many AUs ago its last keyframe was,
+        /// padded to [`AU_LEN`]. It takes only frames in the format it was opened for. Its first AU
+        /// is a keyframe, and the next one after an ask. A PyroWave encoder's are all keyframes:
+        /// these are not, so a test sees where an encoder's AUs start.
         struct FrameNumbers {
             format: pf_frame::PixelFormat,
             fails: Option<Fails>,
-            keyframe: bool,
+            since_keyframe: u64,
             aus: VecDeque<EncodedFrame>,
         }
 
@@ -1954,7 +1956,7 @@ mod imp {
             Ok(Box::new(FrameNumbers {
                 format: p.format,
                 fails,
-                keyframe: true,
+                since_keyframe: 0,
                 aus: VecDeque::new(),
             }))
         }
@@ -1974,15 +1976,17 @@ mod imp {
                 let mut data = vec![0u8; AU_LEN];
                 std::fs::File::from(d.fd.try_clone()?)
                     .read_exact_at(&mut data[..8], u64::from(d.offset))?;
+                data[8..16].copy_from_slice(&self.since_keyframe.to_le_bytes());
                 self.aus.push_back(EncodedFrame {
                     data,
                     pts_ns: frame.pts_ns,
-                    keyframe: std::mem::take(&mut self.keyframe),
+                    keyframe: self.since_keyframe == 0,
                     recovery_anchor: false,
                     recovery_point: false,
                     recovery_close: false,
                     chunk_aligned: false,
                 });
+                self.since_keyframe += 1;
                 Ok(())
             }
 
@@ -1999,7 +2003,7 @@ mod imp {
             }
 
             fn request_keyframe(&mut self) {
-                self.keyframe = true;
+                self.since_keyframe = 0;
             }
 
             fn reset(&mut self) -> bool {
