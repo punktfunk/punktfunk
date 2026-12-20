@@ -9,17 +9,22 @@ import simd
 struct VrPanel {
     /// The colour space the codes are in.
     let space: CGColorSpace
-    /// Linear sRGB to linear `space`.
-    let fromSrgb: simd_float3x3
-    /// The code SDR white gets, 1 being the panel's top code.
-    var white: Float = 1
+    /// Linear sRGB and linear BT.2020 to linear `space`.
+    let fromSrgb, fromBt2020: simd_float3x3
+
+    private static let linearSrgb = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
 
     /// sRGB codes, which macOS converts for whatever display shows them.
     static let srgb = VrPanel(
-        space: CGColorSpace(name: CGColorSpace.sRGB)!, fromSrgb: matrix_identity_float3x3)
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, fromSrgb: matrix_identity_double3x3, linear: linearSrgb)!
 
-    private init(space: CGColorSpace, fromSrgb: simd_float3x3) {
-        (self.space, self.fromSrgb) = (space, fromSrgb)
+    private init?(space: CGColorSpace, fromSrgb: simd_double3x3, linear: CGColorSpace) {
+        guard let fromBt2020 = Self.matrix(CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)!, to: linear)
+        else { return nil }
+        func single(_ m: simd_double3x3) -> simd_float3x3 {
+            simd_float3x3(SIMD3<Float>(m.columns.0), SIMD3<Float>(m.columns.1), SIMD3<Float>(m.columns.2))
+        }
+        (self.space, self.fromSrgb, self.fromBt2020) = (space, single(fromSrgb), single(fromBt2020))
     }
 
     /// The panel of a display with this colour space. Nil when the shader's three steps miss
@@ -27,12 +32,8 @@ struct VrPanel {
     /// matrix and sRGB's encode, and a profile may hold another curve, tables or nothing.
     init?(display: CGColorSpace) {
         guard display.model == .rgb, let linear = CGColorSpaceCreateExtendedLinearized(display),
-              let linearSrgb = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
+              let m = Self.matrix(Self.linearSrgb, to: linear)
         else { return nil }
-        let columns = [SIMD3<Double>(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1)]
-            .compactMap { Self.convert($0, from: linearSrgb, to: linear) }
-        guard columns.count == 3 else { return nil }
-        let m = simd_double3x3(columns)
         let levels = (0...8).map { Double($0) / 8 }
         for r in levels {
             for g in levels {
@@ -44,11 +45,32 @@ struct VrPanel {
                 }
             }
         }
-        self.init(space: display, fromSrgb: simd_float3x3(columns: (
-            SIMD3<Float>(m.columns.0), SIMD3<Float>(m.columns.1), SIMD3<Float>(m.columns.2))))
+        self.init(space: display, fromSrgb: m, linear: linear)
     }
 
-    /// The shader's `srgbToPanel` at `white` 1.
+    /// From one linear space to another.
+    private static func matrix(_ from: CGColorSpace, to: CGColorSpace) -> simd_double3x3? {
+        let columns = [SIMD3<Double>(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1)]
+            .compactMap { convert($0, from: from, to: to) }
+        return columns.count == 3 ? simd_double3x3(columns) : nil
+    }
+
+    /// The roll-off's ends where SDR white, 80 nits in a VR stream, gets the code `white`. The panel
+    /// then reaches `white`^-2.2 above it. The content's peak is the one whose curve starts to
+    /// bend exactly at SDR white (`eetfScale`'s `ks`), so no SDR colour moves. At `white` 1 both ends
+    /// are SDR white: highlights are cut there.
+    static func rollOff(white: Float) -> HdrTargetUniform {
+        func code(_ nits: Double) -> Double {
+            let p = pow(nits / 10000, 0.1593017578125)
+            return pow((0.8359375 + 18.8515625 * p) / (1 + 18.6875 * p), 78.84375)
+        }
+        let peak = 80 * pow(Double(white), -2.2)
+        let p = pow(3 * code(peak) - 2 * code(80), 1 / 78.84375)
+        let content = 10000 * pow((p - 0.8359375) / (18.8515625 - 18.6875 * p), 1 / 0.1593017578125)
+        return HdrTargetUniform(srcNits: Float(max(content, peak)), dstNits: Float(peak))
+    }
+
+    /// The shader's `srgbToPanel` with SDR white at the top code.
     private static func codes(_ srgb: SIMD3<Double>, _ m: simd_double3x3) -> SIMD3<Double> {
         func each(_ v: SIMD3<Double>, _ f: (Double) -> Double) -> SIMD3<Double> { SIMD3(f(v.x), f(v.y), f(v.z)) }
         return each(m * each(srgb) { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }) {

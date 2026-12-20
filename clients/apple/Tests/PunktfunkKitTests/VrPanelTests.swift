@@ -14,12 +14,14 @@ final class VrPanelTests: XCTestCase {
     /// PyroWave decoder, 10 bits in the top of 16.
     private struct Kind {
         let planes: Int, tenBit: Bool
+        var pq = false
+        static let pq = [Kind(planes: 2, tenBit: true, pq: true), Kind(planes: 3, tenBit: true, pq: true)]
         static let all = [Kind(planes: 2, tenBit: false), Kind(planes: 2, tenBit: true),
                           Kind(planes: 3, tenBit: false), Kind(planes: 3, tenBit: true)]
-        var name: String { "\(planes) planes, \(tenBit ? 10 : 8) bits" }
+        var name: String { "\(planes) planes, \(pq ? "PQ" : "\(tenBit ? 10 : 8) bits")" }
         var depth: Int { tenBit ? 10 : 8 }
         var rows: CscUniform {
-            CscRows.rows(.init(matrix: 1, fullRange: false), depth: depth, msbPacked: tenBit)
+            CscRows.rows(.init(matrix: pq ? 9 : 1, fullRange: false), depth: depth, msbPacked: tenBit)
         }
         /// A code as the shader samples it.
         func sample(_ code: Int) -> Double { tenBit ? Double(code << 6) / 65535 : Double(code) / 255 }
@@ -60,11 +62,12 @@ final class VrPanelTests: XCTestCase {
         (SIMD3<Double>(px) * 1023).rounded(.toNearestOrAwayFromZero)
     }
 
-    /// The nearest studio-range Y′CbCr code of a colour, BT.709.
+    /// The nearest studio-range Y′CbCr code of a colour, BT.709, or BT.2020 where it is PQ.
     private func codes(_ c: SIMD3<Double>, _ kind: Kind) -> SIMD3<Int> {
-        let step = Double(1 << (kind.depth - 8)), y = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
+        let (red, blue) = kind.pq ? (0.2627, 0.0593) : (0.2126, 0.0722)
+        let step = Double(1 << (kind.depth - 8)), y = red * c.x + (1 - red - blue) * c.y + blue * c.z
         func code(_ v: Double) -> Int { Int((v * step).rounded()) }
-        return SIMD3(code(16 + 219 * y), code(128 + 224 * (c.z - y) / 1.8556), code(128 + 224 * (c.x - y) / 1.5748))
+        return SIMD3(code(16 + 219 * y), code(128 + 112 * (c.z - y) / (1 - blue)), code(128 + 112 * (c.x - y) / (1 - red)))
     }
 
     /// What a Y′CbCr code decodes to, before the shader rounds anything.
@@ -75,7 +78,8 @@ final class VrPanelTests: XCTestCase {
     }
 
     /// The codes 0...1023 `convert` gives a frame of 8 × 8 patches, one for each Y′CbCr code.
-    private func converted(_ codes: [SIMD3<Int>], _ kind: Kind, by r: VrRenderer) throws -> [SIMD3<Double>] {
+    private func converted(_ codes: [SIMD3<Int>], _ kind: Kind, white: Float = 1,
+                           by r: VrRenderer) throws -> [SIMD3<Double>] {
         let across = 72, w = across * 8, h = (codes.count + across - 1) / across * 8
         // One plane's samples, at 1 or 2 bytes each, its patches `patch` pixels wide.
         func plane(_ patch: Int, _ channels: [Int]) -> [UInt8] {
@@ -110,7 +114,10 @@ final class VrPanelTests: XCTestCase {
                 }
             }
             CVPixelBufferUnlockBaseAddress(buffer, [])
-            image = .video(buffer, isHDR: false)
+            if kind.pq {
+                CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+            }
+            image = .video(buffer, isHDR: kind.pq)
         } else {
             let t = try [(8, 0), (4, 1), (4, 2)].map { patch, channel in
                 let d = MTLTextureDescriptor.texture2DDescriptor(
@@ -120,9 +127,9 @@ final class VrPanelTests: XCTestCase {
                           withBytes: plane(patch, [channel]), bytesPerRow: t.width * bytes)
                 return t
             }
-            image = .planar(WaveletPlanes(y: t[0], cb: t[1], cr: t[2], csc: kind.rows, pq: false))
+            image = .planar(WaveletPlanes(y: t[0], cb: t[1], cr: t[2], csc: kind.rows, pq: kind.pq))
         }
-        let texture = try XCTUnwrap(r.convert(image))
+        let texture = try XCTUnwrap(r.convert(image, white: white))
         XCTAssertEqual(texture.pixelFormat, .bgr10a2Unorm)
         guard texture.pixelFormat == VrRenderer.pixelFormat else { return [] }
         let px = try VrPresenterTests.draw(r, view: .origin, room: .zero, size: (w, h)) { cb, target in
@@ -188,24 +195,147 @@ final class VrPanelTests: XCTestCase {
     /// between them.
     func testWhiteIsTheSameForTheFrameAndTheRoom() throws {
         let r = try renderer()
-        r.panel.white = 0.5
         for (weight, want) in [(Float(0), SIMD3(25.6, 28.1, 35.8)), (1, SIMD3(repeating: 511.5)), (0.5, SIMD3(268.5, 269.8, 273.7))] {
-            let got = try overhead(r, weight: weight)
+            let got = try overhead(r, weight: weight, white: 0.5)
             XCTAssertLessThan(simd_reduce_max(abs(got - want)), 1.1, "weight \(weight): \(got)")
         }
     }
 
     /// The room straight above the head, under a white frame of this weight.
-    private func overhead(_ r: VrRenderer, weight: Float) throws -> SIMD3<Double> {
-        let white = try XCTUnwrap(r.convert(.planar(VrPresenterTests.frame(r.device, eye: 64) { _, _, _ in .one })))
+    private func overhead(_ r: VrRenderer, weight: Float, white: Float = 1) throws -> SIMD3<Double> {
+        let frame = try XCTUnwrap(r.convert(.planar(VrPresenterTests.frame(r.device, eye: 64) { _, _, _ in .one }), white: white))
         let view = VrView(position: .zero, orientation: simd_quatf(angle: .pi / 2, axis: SIMD3(1, 0, 0)))
         let px = try VrPresenterTests.draw(r, view: view, room: .zero, size: (512, 256)) { cb, target in
-            r.encode(cb, into: target, view: view, room: .zero,
-                     frame: VrFrameDraw(texture: white, toFrame: matrix_identity_float3x3, weight: weight))
+            r.encode(cb, into: target, view: view, room: .zero, white: white,
+                     frame: VrFrameDraw(texture: frame, toFrame: matrix_identity_float3x3, weight: weight))
         }
         let t = VrPresenterTests.optics.projection(.left)
         let (x, y) = (Int(-t.x / (t.y - t.x) * 256), Int(-t.z / (t.w - t.z) * 256))
         return Self.codes(px[y * 512 + x])
+    }
+
+    // MARK: HDR
+
+    /// SMPTE ST 2084, nits to code and back.
+    private static func pq(_ nits: Double) -> Double {
+        let p = pow(nits / 10000, 0.1593017578125)
+        return pow((0.8359375 + 18.8515625 * p) / (1 + 18.6875 * p), 78.84375)
+    }
+
+    private static func nits(_ code: Double) -> Double {
+        let p = pow(code, 1 / 78.84375)
+        return 10000 * pow(max(p - 0.8359375, 0) / (18.8515625 - 18.6875 * p), 1 / 0.1593017578125)
+    }
+
+    private static func each(_ v: SIMD3<Double>, _ f: (Double) -> Double) -> SIMD3<Double> { SIMD3(f(v.x), f(v.y), f(v.z)) }
+    private static let linear2020 = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)!
+
+    /// The PQ picture's code of an sRGB colour, `light` times as bright, where SDR white is 80 nits.
+    private func pqCode(_ srgb: SIMD3<Double>, light: Double = 1, _ kind: Kind) throws -> SIMD3<Int> {
+        let linear = try XCTUnwrap(VrPanel.convert(srgb, from: VrPanel.srgb.space, to: Self.linear2020))
+        return codes(Self.each(linear) { Self.pq(max($0, 0) * light * 80) }, kind)
+    }
+
+    private func headsetPanel() throws -> VrPanel {
+        try XCTUnwrap(VrPanel(display: Self.profile(Self.headsetPrimaries, curve: Self.srgbCurve)))
+    }
+
+    /// Where SDR white gets full code, and where the panel reaches 1.4, 2, 2.4 and 4 times above it.
+    private static let whites: [Float] = [1, 0.85, 0.73, 0.67, 0.533]
+
+    /// Up to SDR white the roll-off moves nothing: each code is CoreGraphics' own times white's code,
+    /// whatever room there is above, on each panel.
+    func testNothingUpToSdrWhiteMovesInHdr() throws {
+        let steps = (0...8).map { Double($0) / 8 }
+        let colours = steps.flatMap { r in steps.flatMap { g in steps.map { SIMD3(r, g, $0) } } }
+        let r = try renderer()
+        let panels = [try headsetPanel(), try XCTUnwrap(VrPanel(display: CGColorSpace(name: CGColorSpace.displayP3)!)), .srgb]
+        for panel in panels {
+            r.panel = panel
+            let light = try XCTUnwrap(CGColorSpaceCreateExtendedLinearized(panel.space))
+            for kind in Kind.pq {
+                let sent = try colours.map { try pqCode($0, kind) }
+                for white in Self.whites {
+                    var worst = 0.0, compared = 0
+                    for (code, got) in zip(sent, try converted(sent, kind, white: white, by: r)) {
+                        let linear = Self.each(decoded(code, kind)) { Self.nits($0) / 80 }
+                        let want = try XCTUnwrap(VrPanel.convert(linear, from: Self.linear2020, to: panel.space))
+                        // The video's rounding puts some whites a step over white, where the roll-off is.
+                        let brightest = try XCTUnwrap(VrPanel.convert(linear, from: Self.linear2020, to: light))
+                        guard simd_reduce_max(brightest) <= 1 else { continue }
+                        compared += 1
+                        worst = max(worst, simd_reduce_max(abs(got - want * Double(white) * 1023)))
+                    }
+                    XCTAssertLessThan(worst, 0.8, "\(kind.name), white \(white), a half of it rounding")
+                    XCTAssertGreaterThan(compared, 400, "of 729 colours")
+                }
+            }
+        }
+    }
+
+    /// An SDR picture that comes through the HDR stream, as SteamVR's own do beside a float game, gets
+    /// the codes it has in the SDR stream, at HDR's white.
+    func testAnSdrPictureKeepsItsCodesThroughTheHdrStream() throws {
+        let greys = (0...255).map { SIMD3(repeating: Double($0) / 255) }
+        let r = try renderer()
+        r.panel = try headsetPanel()
+        for kind in Kind.pq {
+            for white in Self.whites {
+                let got = try converted(greys.map { try pqCode($0, kind) }, kind, white: white, by: r)
+                let worst = zip(greys, got).map { abs($0.x * Double(white) * 1023 - $1.x) }.max()!
+                XCTAssertLessThan(worst, 3, "\(kind.name), white \(white)")
+            }
+        }
+    }
+
+    /// The ramp `hdr-app` draws: 16 greys from a quarter of SDR white up, each 45 % brighter than the one
+    /// before. The light from one to the next above white is the design's table.
+    func testTheStepsAboveWhiteStayApartAsFarAsThePanelReaches() throws {
+        let r = try renderer(), ramp = (0..<16).map { 0.25 * exp2(Double($0) * 8 / 15) }
+        r.panel = try headsetPanel()
+        let table: [(Double, [Double])] = [
+            (4, [38, 31, 24, 18, 13, 9, 6, 3, 2, 0, 0]),
+            (2.4, [35, 24, 15, 9, 4, 1, 0, 0, 0, 0, 0]),
+            (2, [32, 20, 10, 4, 1, 0, 0, 0, 0, 0, 0]),
+        ]
+        for (headroom, steps) in table {
+            let white = pow(headroom, -1 / 2.2)
+            for kind in Kind.pq {
+                let sent = ramp.map { codes(SIMD3(repeating: Self.pq($0 * 80)), kind) }
+                let got = try converted(sent, kind, white: Float(white), by: r).map(\.x)
+                for (i, light) in ramp.enumerated() where light <= 1 {
+                    let want = try white * XCTUnwrap(VrPanel.convert(
+                        SIMD3(repeating: light), from: Self.linear2020, to: VrPanel.srgb.space)).x
+                    XCTAssertEqual(got[i], want * 1023, accuracy: 2, "headroom \(headroom), column \(i)")
+                }
+                for (i, want) in steps.enumerated() {
+                    let step = (pow(got[i + 5] / got[i + 4], 2.2) - 1) * 100
+                    // One step of 10-bit PQ is 1 % of light here, and one panel code 0.3 %.
+                    XCTAssertEqual(step, want, accuracy: 1.5, "\(kind.name), headroom \(headroom), step \(i + 1)")
+                }
+                XCTAssertEqual(got.last, 1023, "the brightest column gets the top code")
+            }
+        }
+    }
+
+    /// A highlight keeps its hue: the roll-off scales the three colours alike, by the brightest one.
+    func testAHighlightKeepsItsHue() throws {
+        let r = try renderer(), kind = Kind.pq[0], white: Float = 0.533
+        r.panel = .srgb
+        let colour = SIMD3(1, 0.8, 0.7) // sRGB, 8 times as bright as SDR white allows
+        let light = try XCTUnwrap(converted([pqCode(colour, light: 8, kind)], kind, white: white, by: r).first) / 1023 / Double(white)
+        let linear = Self.each(light) { pow($0, 2.2) }
+        let want = Self.each(colour) { pow(($0 + 0.055) / 1.055, 2.4) }
+        XCTAssertGreaterThan(simd_reduce_min(linear), 1)
+        XCTAssertLessThan(simd_reduce_max(abs(linear / linear.x - want)), 0.02, "\(linear)")
+    }
+
+    /// Where the headset takes no level, HDR is cut at SDR white.
+    func testWithoutItsLevelHdrIsCutAtWhite() throws {
+        let r = try renderer(), kind = Kind.pq[1]
+        r.panel = try headsetPanel()
+        let got = try converted([80, 100, 1000, 10000].map { codes(SIMD3(repeating: Self.pq($0)), kind) }, kind, by: r)
+        XCTAssertEqual(got.map(\.x), [1023, 1023, 1023, 1023])
     }
 
     /// The matrix is the display's own: the headset's stored profile gives the design's numbers, and
