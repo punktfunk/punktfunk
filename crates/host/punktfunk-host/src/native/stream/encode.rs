@@ -964,13 +964,15 @@ impl StreamState {
     /// While encode is behind cadence no climb is granted, whatever the cause, and for
     /// [`VERDICT_HOLD`] after; PyroWave's climbs go on ([`Self::behind_holds_climbs`]). The
     /// flips are logged ([`Self::log_cadence_flip`]). With `PUNKTFUNK_IDD_ADAPTIVE` off only
-    /// the headroom runs.
+    /// the headroom runs. So it does while a VR range's new encoder has sent nothing: an
+    /// escalation would outlast that encoder ([`Self::leave_vr_range`]).
     pub(super) fn adapt_to_cadence(&mut self, t_cap: std::time::Instant) {
         let now = std::time::Instant::now();
         let room = self.judge_headroom(now);
+        let opening = self.vr.as_ref().is_some_and(|vr| vr.opening());
         let p = &mut self.pipelining;
         p.depth_frames += 1;
-        if !p.adaptive || p.depth_frames <= CADENCE_WARMUP_FRAMES {
+        if !p.adaptive || p.depth_frames <= CADENCE_WARMUP_FRAMES || opening {
             self.publish_encode_limit(&room, false);
             return;
         }

@@ -1416,6 +1416,11 @@ mod imp {
             Ok(())
         }
 
+        /// An encoder opened for a new range and has sent no AU yet.
+        pub(in crate::native::stream) fn opening(&self) -> bool {
+            self.reopened.is_some()
+        }
+
         /// The held frame, stamped `pts_ns`, was submitted.
         pub(in crate::native::stream) fn submitted(&mut self, pts_ns: u64) {
             if self.sent.len() == SENT_KEPT {
@@ -2315,6 +2320,27 @@ mod imp {
             assert!(at(20_000, true), "another float game");
         }
 
+        /// A new range's encoder that blocks before its first AU escalates no retrieve: the
+        /// encoder on the way back would open pipelined.
+        #[test]
+        fn an_encoder_that_sent_nothing_is_not_behind_cadence() {
+            let dir = tempfile::tempdir().expect("a socket dir");
+            let mut f = super::super::super::swap::tests::fake();
+            f.st.vr = Some(session(dir.path()));
+            let mut asked = |reopened| {
+                f.st.vr.as_mut().expect("the vr session").reopened = reopened;
+                let p = &mut f.st.pipelining;
+                (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
+                (p.depth_frames, p.submission_blocked) = (1_000, true);
+                for _ in 0..100 {
+                    f.st.adapt_to_cadence(Instant::now());
+                }
+                f.st.pipelining.pipeline_asked
+            };
+            assert!(!asked(Some((true, Duration::ZERO))), "before its first AU");
+            assert!(asked(None), "a sending encoder that blocks");
+        }
+
         /// A driver that leaves between a float frame and the HDR buffers for it rules HDR out
         /// for no later one.
         #[test]
@@ -2981,6 +3007,10 @@ mod none {
             _frame: &crate::capture::CapturedFrame,
             _last: Option<crate::capture::CapturedFrame>,
         ) {
+            match *self {}
+        }
+
+        pub(in crate::native::stream) fn opening(&self) -> bool {
             match *self {}
         }
 
