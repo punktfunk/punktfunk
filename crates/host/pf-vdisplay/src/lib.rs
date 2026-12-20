@@ -510,17 +510,27 @@ pub fn resolve_topology(t: policy::Topology) -> policy::Topology {
 /// `None` for a client is the host policy, which is also what an unidentified session
 /// (shared identity, GameStream) gets.
 pub fn effective_topology(client: Option<[u8; 32]>) -> policy::Topology {
-    match policy::prefs().configured() {
+    match topology_policy() {
         Some(p) => resolve_topology(p.effective_for(policy::fp_hex(client).as_deref()).topology),
         None => unconfigured_topology(),
     }
 }
 
+/// The stored policy a topology comes from. `None` where the seat runner started the session
+/// headless: the one screen there besides ours is the compositor's own, which nobody sees, so
+/// keeping the monitors on would put the stream beside it.
+fn topology_policy() -> Option<policy::DisplayPolicy> {
+    if pf_paths::seat::role().runs_seat_session() {
+        return None;
+    }
+    policy::prefs().configured()
+}
+
 /// The topology a session of the device `fp` (hex) wants
-/// ([`policy::DisplayPolicy::topology_for`]), `auto` resolved. `None` on an unconfigured host or a contract seat, whose backends keep
-/// [`effective_topology`].
+/// ([`policy::DisplayPolicy::topology_for`]), `auto` resolved. `None` on an unconfigured host or
+/// in a seat's own session, whose backends keep [`effective_topology`].
 pub fn wanted_topology(fp: Option<&str>, may_choose: bool) -> Option<policy::Topology> {
-    let p = policy::prefs().configured()?;
+    let p = topology_policy()?;
     Some(resolve_topology(p.topology_for(fp, may_choose)))
 }
 
@@ -1016,6 +1026,38 @@ mod tests {
             assert!(backend::exclusive_wanted("test", None, Some(fp)));
             assert!(!backend::exclusive_wanted("test", carried, Some(fp)));
         });
+    }
+
+    /// The owner's Desk PC preset keeps the monitors on at the desk. Their headless session has
+    /// none, so the stream's screen is the only one there.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn the_owners_headless_session_keeps_no_monitor_on() {
+        fn under_desk_pc(want: policy::Topology, wanted: Option<policy::Topology>) {
+            let p = policy::DisplayPolicy {
+                preset: policy::Preset::SharedDesktop,
+                ..policy::DisplayPolicy::default()
+            };
+            policy::prefs().set(p).unwrap();
+            assert_eq!(effective_topology(None), want);
+            assert_eq!(wanted_topology(None, true), wanted);
+        }
+        // The same test as two children: `in_child` runs the body of the environment it is in.
+        let name = "the_owners_headless_session_keeps_no_monitor_on";
+        let body = || match pf_paths::seat::role().runs_seat_session() {
+            true => under_desk_pc(policy::Topology::Exclusive, None),
+            false => under_desk_pc(policy::Topology::Extend, Some(policy::Topology::Extend)),
+        };
+        let at_the_desk = [
+            ("PUNKTFUNK_SEAT_SESSION", "1"),
+            ("PUNKTFUNK_SEAT_OWNER", "1"),
+            ("PUNKTFUNK_COMPOSITOR", "kwin"),
+            ("PUNKTFUNK_KWIN_VIRTUAL_PRIMARY", "1"),
+        ];
+        let headless = [&at_the_desk[..], &[("PUNKTFUNK_SEAT_HEADLESS", "1")]].concat();
+        for env in [&at_the_desk[..], &headless] {
+            crate::fake::in_child(module_path!(), name, env, body);
+        }
     }
 
     /// Each backend that builds without a running compositor names itself as its compositor's id.

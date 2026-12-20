@@ -19,7 +19,7 @@ A host decides its role once, from the environment and `--door`, in `pf_paths::s
 | Door | `serve --door`, without the seat marker | None: it never streams |
 | Contract seat | `PUNKTFUNK_SEAT_SESSION=1` | One virtual screen, under the seat contract below |
 | Owner's row, at the desk | `PUNKTFUNK_SEAT_SESSION=1` and `PUNKTFUNK_SEAT_OWNER=1` | The owner's own, under the owner's display policy |
-| Owner's row, headless | The above and `PUNKTFUNK_SEAT_HEADLESS=1` | The row's headless session, whose Game Mode the host runs |
+| Owner's row, headless | The above and `PUNKTFUNK_SEAT_HEADLESS=1` | The row's headless session, whose Game Mode the host runs. It has no monitor, so the stream's screen is the only one, whatever the owner's display policy says about monitors |
 
 "A seat" on this page means a contract seat unless it says otherwise.
 
