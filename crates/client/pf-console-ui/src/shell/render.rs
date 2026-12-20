@@ -362,6 +362,10 @@ impl Shell {
         let mark =
             crate::glyphs::device_icon(Some(pad_pref.unwrap_or_default()), self.device.platform);
         let battery = self.pads.first().and_then(|p| p.battery);
+        let low = self
+            .pads
+            .first()
+            .is_some_and(crate::screens::players::battery_low);
         // Where the tabs end unscrolled, with their air and the gap after them: a chip
         // reaching past it gives way, step by step ([`chip_steps`]), until it fits or is least.
         // Only the tab row takes the chip's room: beside a title the title gives way instead.
@@ -381,20 +385,31 @@ impl Shell {
             .filter_map(|p| p.number)
             .collect();
         let fewer = fewer_tags(&tags, &own);
-        let steps = chip_steps(self.chip.as_deref(), mark, battery, &tags, &fewer);
+        let steps = chip_steps(self.chip.as_deref(), mark, (battery, low), &tags, &fewer);
         let widths: Vec<f64> = steps.iter().map(|c| c.measure(fonts, k)).collect();
         let pick = |fits: &dyn Fn(f64) -> bool| {
             (widths.iter().position(|&cw| fits(cw))).unwrap_or(widths.len().saturating_sub(1))
         };
         let mut at = pick(&|cw| tabs_end <= w - edge - cw);
+        // Where even the least chip leaves the tabs short, the row's air tightens: the space
+        // between two labels never under the mark gap. Short even then, the chip goes where
+        // that lets the row fit.
+        let air = (2 * TABS.len()) as f64 * TAB_PAD + (TABS.len() - 1) as f64 * TAB_GAP;
+        let least = space::MARK_GAP / (2.0 * TAB_PAD + TAB_GAP);
+        // With no chip the row's last pad stands on the margin, as its first does.
+        let share = |cw: Option<f64>| {
+            let bare = w - 2.0 * edge - tabs_run(fonts, 0.0, 0.0, k);
+            match cw {
+                Some(cw) => (bare - cw) / ((air + space::CONTROL_GAP) * k),
+                None => bare / ((air - 2.0 * TAB_PAD) * k),
+            }
+        };
+        if strip && share(widths.get(at).copied()) < least && share(None) >= least {
+            at = widths.len();
+        }
         let mut chip_w = widths.get(at).copied();
         let chip_left = chip_w.map(|cw| w - edge - cw);
-        // Where even the least chip leaves the tabs short, the row's air tightens before the
-        // strip scrolls a tab out: the space between two labels never under the mark gap.
-        let air = (2 * TABS.len()) as f64 * TAB_PAD + (TABS.len() - 1) as f64 * TAB_GAP;
-        let spare = chip_left.map_or(f64::INFINITY, |x| x - edge - tabs_run(fonts, 0.0, 0.0, k));
-        let least = space::MARK_GAP / (2.0 * TAB_PAD + TAB_GAP);
-        let tab_air = (spare / ((air + space::CONTROL_GAP) * k)).clamp(least, 1.0);
+        let tab_air = share(chip_w).clamp(least, 1.0);
         // Heading budget left of the controller chip; the 0.35 w floor stops a long chip
         // from squeezing the title to nothing.
         let title_w = |cw: Option<f64>| (w - 2.0 * edge - cw.unwrap_or(0.0) - gap).max(w * 0.35);
@@ -619,21 +634,29 @@ pub(super) fn player_tags(pads: &[PadInfo]) -> Vec<Tag> {
 }
 
 /// The chip's shapes from the widest to the least, in the order they give way to the tabs.
-/// One controller: its mark, name and charge, then the mark and charge. Two or more: the mark
-/// and the tags, then the tags alone, then fewer tags (`fewer`).
+/// One controller: its mark, name and charge, then the mark and charge; then, its charge low
+/// (`battery`'s flag), the charge alone and its marked tag, else the mark alone. Two or more:
+/// the mark and the tags, then the tags alone, then fewer tags (`fewer`).
 fn chip_steps<'a>(
     name: Option<&'a str>,
     mark: Icon,
-    battery: Option<PadBattery>,
+    (battery, low): (Option<PadBattery>, bool),
     tags: &'a [Tag],
     fewer: &'a [Vec<Tag>],
 ) -> Vec<Pill<'a>> {
+    let tagged = |tags| Pill::new(Size::Chip, Look::Float, "").trail(Trail::Tags(tags));
     if tags.len() < 2 {
         return name.map_or_else(Vec::new, |name| {
-            vec![chip_pill(name, mark, battery), chip_pill("", mark, battery)]
+            let mut steps = vec![chip_pill(name, mark, battery), chip_pill("", mark, battery)];
+            let bare = Pill::new(Size::Chip, Look::Float, "");
+            steps.extend(battery.map(|b| match low {
+                true => bare.trail(Trail::Battery(b)),
+                false => bare.lead(Lead::Mark(Mark::Pad(mark))),
+            }));
+            steps.extend((battery.is_some() && low && !tags.is_empty()).then(|| tagged(tags)));
+            steps
         });
     }
-    let tagged = |tags| Pill::new(Size::Chip, Look::Float, "").trail(Trail::Tags(tags));
     let mut steps = vec![tagged(tags).lead(Lead::Mark(Mark::Pad(mark))), tagged(tags)];
     steps.extend(fewer.iter().map(|t| tagged(t)));
     steps
