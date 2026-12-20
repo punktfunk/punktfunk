@@ -127,17 +127,6 @@ impl Real {
         self.config.join(PATHS_FILE)
     }
 
-    /// Every paths file this home holds: the native Steam's, then the Flatpak's.
-    fn vrpaths(&self) -> Vec<Value> {
-        let flatpak = self
-            .home
-            .join(FLATPAK_HOME)
-            .join(".config")
-            .join(PATHS_FILE);
-        let files = [self.paths_file(), flatpak].into_iter();
-        files.filter_map(|path| read_json(&path)).collect()
-    }
-
     /// Each SteamVR in a library of this home's Steam installs: that Steam's folder, then
     /// SteamVR's.
     fn steamvrs(&self) -> Vec<(PathBuf, PathBuf)> {
@@ -172,19 +161,14 @@ impl Real {
         runtimes.any(|dir| holds_steamvr(dir) && !boxed(dir)) || self.native_steam().is_some()
     }
 
-    /// Whether SteamVR lists a Punktfunk driver that it can load. A native SteamVR reads the
-    /// native paths file alone.
+    /// Whether the native SteamVR lists a Punktfunk driver that it can load.
     fn driver_registered(&self) -> bool {
-        let files = match self.native() {
-            true => Vec::from_iter(read_json(&self.paths_file())),
-            false => self.vrpaths(),
-        };
+        let paths = read_json(&self.paths_file()).unwrap_or_default();
         let loads = |dir: &Path| {
             let real = std::fs::canonicalize(dir).unwrap_or_default();
             !dir.starts_with(&self.usr) && !real.starts_with(&self.usr) && holds_driver(dir)
         };
-        let mut drivers = files.iter().flat_map(|v| listed(v, DRIVERS));
-        drivers.any(|dir| loads(Path::new(dir)))
+        listed(&paths, DRIVERS).any(|dir| loads(Path::new(dir)))
     }
 
     fn copy(&self) -> PathBuf {
@@ -348,12 +332,10 @@ fn holds_driver(dir: &Path) -> bool {
 }
 
 impl Steamvr for Real {
+    /// A SteamVR that only the Flatpak's or the Snap's Steam holds does not count: the driver
+    /// would look there for the host's socket in a home of its own.
     fn installed(&self) -> bool {
-        let runtime = self
-            .vrpaths()
-            .iter()
-            .any(|v| listed(v, "runtime").any(|dir| holds_steamvr(Path::new(dir))));
-        runtime || !self.steamvrs().is_empty()
+        self.native()
     }
 
     fn renew_driver(&self) {
@@ -372,9 +354,8 @@ impl Steamvr for Real {
         }
     }
 
-    /// Two asks at once need no lock: each writes whole files, and the same ones. A SteamVR that
-    /// only the Flatpak's or the Snap's Steam holds gets no driver: there the driver looks for the
-    /// host's socket in a home of its own.
+    /// Two asks at once need no lock: each writes whole files, and the same ones. Nothing is
+    /// written without a native SteamVR.
     fn register_driver(&self) -> std::result::Result<bool, VrRefusal> {
         if self.driver_registered() {
             return Ok(false);
@@ -739,7 +720,7 @@ mod tests {
                     paths(&host, text.to_string().as_bytes());
                 }
             }
-            assert_eq!(host.installed(), share.is_some(), "{share:?}");
+            assert!(!host.installed(), "{share:?}");
             let before = listing(home.path());
             let refused = Err(VrRefusal::DriverNotRegistered);
             assert_eq!(host.register_driver(), refused, "{share:?}");
@@ -941,7 +922,8 @@ mod tests {
     }
 
     /// SteamVR counts as installed where OpenVR's runtime path or a Steam library holds its
-    /// server, and the driver as registered where an external driver's manifest names it.
+    /// server, and the driver as registered where an external driver's manifest names it. The
+    /// Flatpak's and the Snap's Steam do not count.
     #[test]
     fn steamvr_and_its_driver_are_read_from_the_home() {
         let dirs = tempfile::tempdir().unwrap();
@@ -974,7 +956,7 @@ mod tests {
         let vrpaths = serde_json::json!({ "runtime": [&runtime], "external_drivers": [&ours] });
         std::fs::write(config.join("openvrpaths.vrpath"), vrpaths.to_string()).unwrap();
         assert!(
-            real(&flatpak).installed() && real(&flatpak).driver_registered(),
+            !real(&flatpak).installed() && !real(&flatpak).driver_registered(),
             "the Flatpak Steam's paths file"
         );
         let snap = tempfile::tempdir().unwrap();
@@ -983,7 +965,7 @@ mod tests {
             .join("snap/steam/common/.local/share/Steam/steamapps");
         steamvr_in(&steamapps.join("common/SteamVR"));
         std::fs::write(steamapps.join(format!("appmanifest_{APP_ID}.acf")), "").unwrap();
-        assert!(real(&snap).installed(), "the Snap Steam's library");
+        assert!(!real(&snap).installed(), "the Snap Steam's library");
 
         // A process named `steam`, as the Flatpak's client is, with its pid file: a shell
         // started through a link of that name, which takes the link's name, waiting on a pipe.
