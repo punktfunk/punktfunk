@@ -27,6 +27,8 @@ pub struct Options {
     pub tick: Duration,
     /// Stop after this many frames ready or dropped; `None` runs until `stop`.
     pub frames: Option<u64>,
+    /// After [`Options::frames`] the driver keeps its link and reads nothing more, until `stop`.
+    pub lingers: bool,
     pub stop: Arc<AtomicBool>,
     /// What the newest pose sample holds, its `present` bits, for a caller to read during the run.
     pub present: Arc<AtomicU32>,
@@ -52,6 +54,7 @@ impl Options {
             caps: vec![FormatModifier::new(XB24, 0), FormatModifier::new(XB30, 0)],
             tick: Duration::from_micros(11_111),
             frames: None,
+            lingers: false,
             stop: Arc::default(),
             present: Arc::default(),
             haptic_every: 0,
@@ -184,6 +187,9 @@ fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(
                 })?;
             }
         }
+        std::thread::sleep(opts.tick);
+    }
+    while opts.lingers && !opts.stop.load(Ordering::Relaxed) {
         std::thread::sleep(opts.tick);
     }
     Ok(())

@@ -794,10 +794,13 @@ fn a_driver_lost_before_its_first_hdr_frame_is_replaced() {
         None
     });
     let (mut opts, _) = game(true);
-    // One frame, then half a second in which the host takes it and lends HDR buffers.
-    (opts.frames, opts.tick) = (Some(1), Duration::from_millis(500));
+    // One frame, then nothing until the host took it: it lends HDR buffers, then opens an encoder.
+    (opts.frames, opts.lingers) = (Some(1), true);
+    let stop = opts.stop.clone();
     let first = drive(opts);
     let client = dial_hdr(19964, |_| {});
+    assert!(wait_for(|| !opens.lock().unwrap().is_empty()), "no encoder");
+    stop.store(true, Ordering::Relaxed);
     let lent = first.join().expect("the first driver").generations.len();
     assert_eq!(lent, 1, "it left before it read of the HDR buffers");
     let (mut opts, _) = game(true);
