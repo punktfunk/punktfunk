@@ -606,6 +606,62 @@ fn fewer_tags(tags: &[Tag], own: &[u8]) -> Vec<Vec<Tag>> {
         .collect()
 }
 
+/// A screen's title in the band's top left, `max_w` wide beside the chip, after its player's
+/// `tag` where it has one. It takes the title size where it fits on one line, else the section
+/// size, wrapping over its lines where even that is too long: a title is never cut. A facts
+/// `line` stands under the title's last line.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn screen_title(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    title: &str,
+    tag_before: Option<Tag>,
+    line: Option<&str>,
+    max_w: f64,
+    k: f64,
+) {
+    let (mut x, top, mut max_w) = (ui.edge(k), 18.0 * k, max_w);
+    let ink = ui.ink(Tone::FULL);
+    let side = TAG_ON_CARD * k;
+    let room = match tag_before {
+        Some(_) => max_w - side - space::CONTROL_GAP * k,
+        None => max_w,
+    };
+    let fits = |t: Type| f64::from(fonts.at(t, k).measure(title)) <= room;
+    let style = if fits(Type::TITLE) {
+        Type::TITLE
+    } else {
+        Type::SECTION
+    };
+    let (weight, size) = (style.weight, style.size * k);
+    // The tag's middle on the title's capitals: the first baseline is its ascent down.
+    let ascent = -f64::from(fonts.font(weight, size).metrics().1.ascent);
+    if let Some(t) = tag_before {
+        let cy = top + ascent - size * HALF_CAP;
+        let at = Rect::from_xywh(x as f32, (cy - side / 2.0) as f32, side as f32, side as f32);
+        tag(canvas, ui, fonts, t, at);
+        let step = side + space::CONTROL_GAP * k;
+        (x, max_w) = (x + step, max_w - step);
+    }
+    // How far a wrapped title's last line lies under its first.
+    let below = match fits(style) {
+        true => {
+            fonts.heading(canvas, title, weight, size, ink, x, top, max_w);
+            0.0
+        }
+        false => {
+            let h = fonts.title(canvas, title, weight, size, ink, x, top, max_w);
+            h - fonts.title_height(title, weight, size, ink, f64::INFINITY)
+        }
+    };
+    if let Some(line) = line {
+        let base = top + ascent + below + TITLE_LINE_DROP * k;
+        let facts = fonts.at(Type::CAPTION, k);
+        facts.draw_clipped(canvas, line, x, base, ui.ink(Tone::SECOND), max_w);
+    }
+}
+
 /// The controller chip: the pad's mark, its name, and its charge where it reports one.
 fn chip_pill(name: &str, mark: Icon, battery: Option<PadBattery>) -> Pill<'_> {
     let pill = Pill::new(Size::Chip, Look::Float, name).lead(Lead::Mark(Mark::Pad(mark)));
@@ -946,34 +1002,17 @@ impl LayerEnv<'_> {
                 continue;
             };
             if open_at(canvas, c.alpha) {
-                let k = self.k;
-                let (mut x, top) = (self.ui.edge(k), 18.0 * k);
-                let (weight, size) = (Type::TITLE.weight, Type::TITLE.size * k);
-                let ink = self.ui.ink(Tone::FULL);
-                let mut max_w = self.title_max_w;
-                // The first baseline is the title's ascent down.
-                let ascent = -f64::from(self.fonts.font(weight, size).metrics().1.ascent);
-                // The tag's middle on the title's capitals.
-                if let Some(t) = c.tag {
-                    let side = TAG_ON_CARD * k;
-                    let cy = top + ascent - size * HALF_CAP;
-                    let at = Rect::from_xywh(
-                        x as f32,
-                        (cy - side / 2.0) as f32,
-                        side as f32,
-                        side as f32,
-                    );
-                    tag(canvas, self.ui, self.fonts, t, at);
-                    let step = side + space::CONTROL_GAP * k;
-                    (x, max_w) = (x + step, max_w - step);
-                }
-                self.fonts
-                    .heading(canvas, title, weight, size, ink, x, top, max_w);
-                if let Some(line) = c.line.as_deref() {
-                    let base = top + ascent + TITLE_LINE_DROP * k;
-                    let facts = self.fonts.at(Type::CAPTION, k);
-                    facts.draw_clipped(canvas, line, x, base, self.ui.ink(Tone::SECOND), max_w);
-                }
+                let (ui, fonts, line) = (self.ui, self.fonts, c.line.as_deref());
+                screen_title(
+                    canvas,
+                    ui,
+                    fonts,
+                    title,
+                    c.tag,
+                    line,
+                    self.title_max_w,
+                    self.k,
+                );
                 canvas.restore();
             }
         }

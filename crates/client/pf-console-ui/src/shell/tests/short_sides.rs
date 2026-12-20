@@ -114,3 +114,35 @@ fn the_chip_gives_way_and_no_tab_loses_a_letter() {
         }
     }
 }
+
+/// A title longer than its room beside the chip takes the section size, and wraps where that
+/// too is longer: no line of it ends cut.
+#[test]
+fn a_long_title_beside_the_chip_is_never_cut() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((640, 400)).unwrap();
+    let ui = crate::theme::Frame::default();
+    let title = "Couldn't start a second stream on this side";
+    for (tag, max_w) in [(None, 420.0), (None, 240.0), (Some(1), 240.0)] {
+        let tag = tag.map(crate::widgets::Tag::player);
+        crate::textprobe::begin();
+        let k = crate::theme::SIDE_FLOOR;
+        super::super::render::screen_title(
+            surface.canvas(),
+            &ui,
+            &fonts,
+            title,
+            tag,
+            None,
+            max_w,
+            k,
+        );
+        let runs = crate::textprobe::end();
+        let right = (ui.edge(k) + max_w) as f32;
+        assert!(!runs.is_empty());
+        for r in &runs {
+            assert!(!r.text.ends_with('\u{2026}'), "cut: {:?}", r.text);
+            assert!(r.x1 <= right + 1.0, "{:?} runs past the chip", r.text);
+        }
+    }
+}
