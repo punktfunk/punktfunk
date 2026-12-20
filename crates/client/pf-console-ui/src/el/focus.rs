@@ -91,6 +91,11 @@ const AXIS_MIN: f64 = 0.3;
 /// Plate growth past its target, design units. A surface that holds a focus target keeps at
 /// least this much room round it.
 pub(crate) const OUTSET: f32 = 7.0;
+/// The plate's shadow, design units: how far it falls, its blur, and how far past the plate
+/// it reaches. The blur fades out within three times itself.
+const SHADOW_DROP: f32 = 10.0;
+const SHADOW_BLUR: f32 = 12.0;
+pub(crate) const SHADOW_REACH: f32 = SHADOW_DROP + 3.0 * SHADOW_BLUR;
 /// The plate's rim, design units: centred on the plate's edge, or inside the edge of a flush
 /// target ([`super::El::flush`]).
 const RIM: f32 = 1.5;
@@ -525,16 +530,32 @@ impl Plate {
         ))
     }
 
-    /// A lifted glass plate with a brighter rim; the rim glows as the plate squashes on
-    /// arrival, and its bulge stops at the clip. On a flush target the outset, the wash and the shadow give way to one bright
-    /// rim inside the target's edge. `k` scales the outset; `cheap` skips the blurred shadow.
-    /// Under test, each draw is recorded for [`cut_plates`].
-    pub(crate) fn draw(&self, canvas: &Canvas, k: f32, cheap: bool, ui: &Frame) {
+    /// A lifted glass plate with a brighter rim, drawn inside `clip`, its scroll's viewport.
+    /// The rim glows as the plate squashes on arrival, and its bulge stops at the clip. The
+    /// shadow falls past the clip on each side the plate stands whole ([`shadow_clip`]). On a
+    /// flush target the outset, the wash and the shadow give way to one bright rim inside
+    /// the target's edge. `k` scales the outset; `cheap` skips the blurred shadow. Under
+    /// test, each draw is recorded for [`cut_plates`].
+    pub(crate) fn draw(
+        &self,
+        canvas: &Canvas,
+        clip: Option<Rect>,
+        k: f32,
+        cheap: bool,
+        ui: &Frame,
+    ) {
         let Some((r, corner, bulge)) = self.shaped().filter(|_| self.visible()) else {
             #[cfg(test)]
             record(self.id, None);
             return;
         };
+        let under = |clip: Option<Rect>| {
+            canvas.save();
+            if let Some(c) = clip {
+                canvas.clip_rect(c, None, true);
+            }
+        };
+        under(clip);
         let alpha = self.shown as f32;
         let flat = self.flat.pos.clamp(0.0, 1.0) as f32;
         let glass = alpha * (1.0 - flat);
@@ -553,8 +574,12 @@ impl Plate {
         );
         if !cheap && glass > 0.0 {
             let mut shadow = fill(Color4f::new(0.0, 0.0, 0.0, glass * ui.shadow(0.4)));
-            shadow.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 12.0 * k, None));
-            canvas.draw_rrect(rr.with_offset((0.0, 10.0 * k)), &shadow);
+            shadow.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, SHADOW_BLUR * k, None));
+            canvas.restore();
+            under(clip.map(|c| shadow_clip(c, *rr.rect(), k)));
+            canvas.draw_rrect(rr.with_offset((0.0, SHADOW_DROP * k)), &shadow);
+            canvas.restore();
+            under(clip);
         }
         canvas.draw_rrect(rr, &fill(ui.fg(0.12 * glass)));
         canvas.draw_rrect(rr, &fill(ui.accent(0.10 * glass)));
@@ -569,7 +594,21 @@ impl Plate {
         let mut p = stroke(ui.fg(1.0), RIM * k);
         p.set_shader(linear(rr.rect(), &rim, None));
         canvas.draw_rrect(rr, &p);
+        canvas.restore();
     }
+}
+
+/// `clip` for the shadow of `plate`: grown by the shadow's reach on each side where the
+/// clip does not cut the plate. A plate scrolled part out of view keeps its shadow in too.
+fn shadow_clip(clip: Rect, plate: Rect, k: f32) -> Rect {
+    let reach = SHADOW_REACH * k;
+    let past = |whole: bool| if whole { reach } else { 0.0 };
+    Rect::from_ltrb(
+        clip.left - past(plate.left >= clip.left),
+        clip.top - past(plate.top >= clip.top),
+        clip.right + past(plate.right <= clip.right),
+        clip.bottom + past(plate.bottom <= clip.bottom),
+    )
 }
 
 /// `r` less as much of its squash's `bulge`, px a side, as would carry it past the canvas's

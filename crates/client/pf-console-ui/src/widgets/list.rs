@@ -587,16 +587,19 @@ fn soft_scroll_by(
     let above = (offset / soft).clamp(0.0, 1.0);
     let below = ((max - offset) / soft).clamp(0.0, 1.0);
     let edged = above > 0.0 || below > 0.0;
+    // The layer holds a focus plate's shadow past the viewport, as an unscrolled list shows it.
+    let reach = crate::el::PLATE_SHADOW_REACH * k as f32;
+    let layer = view.with_outset((reach, reach));
     if edged {
         canvas.save_layer(
             &skia_safe::canvas::SaveLayerRec::default()
-                .bounds(&view)
+                .bounds(&layer)
                 .flags(crate::theme::layer_flags(canvas)),
         );
     }
     paint();
     if edged {
-        soft_edges(canvas, ui, view, rect, soft, (above, below), k);
+        soft_edges(canvas, ui, (layer, view), rect, soft, (above, below), k);
     }
 }
 
@@ -680,15 +683,16 @@ fn fade_mask(
     p
 }
 
-/// Closes the layer a list painted into with its soft edges. `strength` is how much hides
+/// Closes the `layer` a list painted into with its soft edges. `strength` is how much hides
 /// past the top and the bottom, 0–1, so a list resting on its first row keeps a crisp top.
 /// Rows fade toward an edge and what is left blurs on a tray's ramp, as a scroll view's edge
 /// does on Apple's systems. A steeper ramp draws a row's words out toward the edge. Pinned
-/// text past the list sits on the field, never on a row.
+/// text past the list sits on the field, never on a row. What the layer holds past an end, a
+/// plate's shadow, fades as that end does.
 fn soft_edges(
     canvas: &Canvas,
     ui: &Frame,
-    view: Rect,
+    (layer, view): (Rect, Rect),
     rect: Rect,
     depth: f32,
     strength: (f32, f32),
@@ -696,7 +700,7 @@ fn soft_edges(
 ) {
     let (top, bottom) = strength;
     let span = (rect.top, rect.bottom);
-    canvas.draw_rect(view, &fade_mask(span, false, depth, strength));
+    canvas.draw_rect(layer, &fade_mask(span, false, depth, strength));
     canvas.restore();
     // The blur stays over the list's own rect: past its sides lies what the list does not own.
     let (l, r) = (view.left.max(rect.left), view.right.min(rect.right));
@@ -2001,6 +2005,47 @@ mod tests {
         };
         assert!(lit_under_row(false) > 0, "the probe sees the shadow");
         assert_eq!(lit_under_row(true), 0);
+    }
+
+    /// A list's viewport ends [`PLATE_AIR`] past its last row. The focused last row's shadow
+    /// falls on past that, in a list that fits its rect and in one scrolled to its end.
+    #[test]
+    fn the_last_rows_shadow_falls_past_the_viewport() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let ui = &Frame::default();
+        let (w, h) = (900, 400);
+        let rows: Vec<RowSpec> = (0..3)
+            .map(|i| RowSpec::action(format!("Row {i}"), true))
+            .collect();
+        for shown in [3.0, 2.0] {
+            let tall = shown * (ROW_H + space::ROW_GAP) - space::ROW_GAP;
+            let rect = Rect::from_xywh(0.0, 20.0, w as f32, tall as f32);
+            let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+            let mut list = MenuList::new();
+            list.in_card = true;
+            list.jump_to(2);
+            for _ in 0..60 {
+                let clear = skia_safe::Color4f::new(0.0, 0.0, 0.0, 0.0);
+                surface.canvas().clear(clear);
+                list.render(
+                    surface.canvas(),
+                    ui,
+                    rect,
+                    &rows,
+                    &fonts,
+                    1.0,
+                    1.0 / 60.0,
+                    true,
+                );
+            }
+            let px = read_back(&mut surface, w, h);
+            let past = rect.bottom as i32 + PLATE_AIR as i32 + 2;
+            let lit = (past..past + 12)
+                .flat_map(|y| (100..800).map(move |x| (y * w + x) * 4 + 3))
+                .filter(|&i| px[i as usize] > 0)
+                .count();
+            assert!(lit > 0, "{shown} rows shown: the shadow is cut");
+        }
     }
 
     /// A detail line over bleeding rows starts well into its tray's blur, on a screen

@@ -22,7 +22,7 @@ mod layout;
 
 #[cfg(test)]
 pub(crate) use focus::{cut_plates, drawn, frame_begins};
-pub(crate) use focus::{score, OUTSET as PLATE_OUTSET};
+pub(crate) use focus::{score, OUTSET as PLATE_OUTSET, SHADOW_REACH as PLATE_SHADOW_REACH};
 pub use focus::{Group, Ledger, Plate};
 pub use layout::{Frame, Tree};
 

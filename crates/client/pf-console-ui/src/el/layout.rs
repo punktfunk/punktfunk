@@ -287,32 +287,23 @@ impl Tree {
         if let (None, Some((k, dt, cheap))) = (at, plate) {
             let space = self.plate.space();
             let i = frame.scrolls.iter().position(|s| Some(s.id) == space);
-            canvas.save();
-            if let Some(i) = i {
-                canvas.clip_rect(clip[i], None, true);
-            }
             let was = self.plate.live();
             self.plate.lose(dt, i.map(|i| shift[i]), ui);
             hand_off(&mut self.plate, canvas, was, ui);
-            self.plate.draw(canvas, k, cheap, ui);
-            canvas.restore();
+            self.plate.draw(canvas, i.map(|i| clip[i]), k, cheap, ui);
         }
         for (i, n) in frame.nodes.into_iter().enumerate() {
             if let Some((_, (k, dt, cheap), id, (target, corner, flush), space, d, c)) =
                 at.filter(|p| p.0 == i)
             {
-                canvas.save();
                 let was = self.plate.live();
                 take_over(&mut self.plate, canvas, space, d, ui);
                 self.plate.set_flush(flush);
                 self.plate.step(id, target, corner, dt, space, d, ui);
                 hand_off(&mut self.plate, canvas, was, ui);
                 // A plate still coming in from outside its viewport would be cut at its edge.
-                if let Some(c) = c.filter(|_| !self.plate.arriving()) {
-                    canvas.clip_rect(c, None, true);
-                }
-                self.plate.draw(canvas, k, cheap, ui);
-                canvas.restore();
+                let c = c.filter(|_| !self.plate.arriving());
+                self.plate.draw(canvas, c, k, cheap, ui);
             }
             let (d, c) = n
                 .scroll
