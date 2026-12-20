@@ -12,7 +12,7 @@ command -v xz >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-
 
 if [ "$(zig version 2>/dev/null || true)" != "$ZIG_VERSION" ]; then
   dir=$(mktemp -d)
-  curl -fsSL -o "$dir/zig.tar.xz" \
+  curl -fsSL --retry 5 --retry-all-errors -o "$dir/zig.tar.xz" \
     "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz"
   echo "$ZIG_SHA  $dir/zig.tar.xz" | sha256sum -c -
   rm -rf "/usr/local/lib/zig-$ZIG_VERSION"
@@ -24,7 +24,7 @@ fi
 
 if [ "$(cargo-zigbuild --version 2>/dev/null | awk '{print $2}')" != "$CARGO_ZIGBUILD_VERSION" ]; then
   dir=$(mktemp -d)
-  curl -fsSL -o "$dir/czb.tar.xz" \
+  curl -fsSL --retry 5 --retry-all-errors -o "$dir/czb.tar.xz" \
     "https://github.com/rust-cross/cargo-zigbuild/releases/download/v$CARGO_ZIGBUILD_VERSION/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz"
   echo "$CARGO_ZIGBUILD_SHA  $dir/czb.tar.xz" | sha256sum -c -
   tar -xJf "$dir/czb.tar.xz" -C "$dir" --strip-components=1 --wildcards '*/cargo-zigbuild'
