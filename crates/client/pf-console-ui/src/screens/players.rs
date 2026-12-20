@@ -742,20 +742,53 @@ fn plays_line(p: &Plays) -> (bool, String) {
     }
 }
 
-/// Where a heading stands, px in the row: the name from `x` to `name_end`, then the note, if it
-/// shows (`Some(whole)`), to `end`.
+/// Where a heading stands, px in the row: the name from `x` to `name_end`, then the note as
+/// `note` shows it, to `end`.
 struct HeadAt {
     x: f64,
     name_end: f64,
-    note: Option<bool>,
+    note: Note,
     end: f64,
+}
+
+/// How much of a heading's note shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Note {
+    Off,
+    /// The profile's dot alone.
+    Dot,
+    /// Cut with an ellipsis: at least half of it fits.
+    Cut,
+    Whole,
+}
+
+/// How wide a heading is with its note whole, and the note alone, px.
+fn head_width(fonts: &Fonts, h: &Head, k: f64) -> (f64, f64) {
+    use crate::widgets::heading::{width, Kind};
+    let name = width(fonts, Kind::Band, false, h.title, k);
+    let note = h.plays.as_ref().map_or(0.0, |p| {
+        let (lead, line) = plays_line(p);
+        width(fonts, Kind::Group, lead, &line, k)
+    });
+    let gap = if note > 0.0 {
+        space::CONTROL_GAP * k
+    } else {
+        0.0
+    };
+    (name + gap + note, note)
+}
+
+/// The width of the profile's dot alone, px.
+fn dot_width(fonts: &Fonts, k: f64) -> f64 {
+    use crate::widgets::heading::{width, Kind};
+    width(fonts, Kind::Group, true, "", k) - space::MARK_GAP * k
 }
 
 /// Lays heading `h` out over its `group` (left, right). Its room starts at the greater of the
 /// group's left and `bounds`' left, and ends `CONTROL_GAP` before the `next` heading, or with
 /// none at `bounds`' right, never past it. The side's name stands whole or the heading is not
-/// drawn; the note keeps at least its first word, then an ellipsis, or is left out. A group
-/// out of view has none.
+/// drawn. The note shows with an ellipsis while at least half of it fits; under that the
+/// profile's dot stands alone where it fits, else the name alone. A group out of view has none.
 fn place_head(
     fonts: &Fonts,
     h: &Head,
@@ -772,19 +805,26 @@ fn place_head(
     if right <= bounds.0 || name_end > room {
         return None;
     }
-    let note = h.plays.as_ref().and_then(|p| {
-        let (lead, line) = plays_line(p);
-        let from = name_end + gap;
-        let first = line.split_whitespace().next().unwrap_or_default();
-        let least = from + width(fonts, Kind::Group, lead, &format!("{first}…"), k);
-        let whole = from + width(fonts, Kind::Group, lead, &line, k);
-        (least <= room).then_some((whole <= room, whole.min(room)))
-    });
+    let from = name_end + gap;
+    let (_, full) = head_width(fonts, h, k);
+    let profile = h.plays.as_ref().is_some_and(|p| p.profile.is_some());
+    let dot = dot_width(fonts, k);
+    let (note, end) = if full == 0.0 {
+        (Note::Off, name_end)
+    } else if from + full <= room {
+        (Note::Whole, from + full)
+    } else if from + full / 2.0 <= room {
+        (Note::Cut, room)
+    } else if profile && from + dot <= room {
+        (Note::Dot, from + dot)
+    } else {
+        (Note::Off, name_end)
+    };
     Some(HeadAt {
         x,
         name_end,
-        note: note.map(|n| n.0),
-        end: note.map_or(name_end, |n| n.1),
+        note,
+        end,
     })
 }
 
@@ -804,10 +844,15 @@ fn group_head(canvas: &Canvas, ui: &Frame, fonts: &Fonts, h: &Head, at: &HeadAt,
         base,
         k,
     );
-    let (Some(p), Some(whole)) = (&h.plays, at.note) else {
+    let Some(p) = h.plays.as_ref().filter(|_| at.note != Note::Off) else {
         return;
     };
     let (lead, line) = plays_line(p);
+    let line = if at.note == Note::Dot {
+        String::new()
+    } else {
+        line
+    };
     let face = |canvas: &Canvas, f: Rect| {
         let (cx, cy, r) = (f.center_x(), f.center_y(), f64::from(f.width()) / 2.0);
         let name = p.profile.as_deref().unwrap_or_default();
@@ -815,8 +860,12 @@ fn group_head(canvas: &Canvas, ui: &Frame, fonts: &Fonts, h: &Head, at: &HeadAt,
     };
     let lead = lead.then_some(&face as crate::widgets::heading::Lead);
     let from = x + at.name_end - at.x + space::CONTROL_GAP * k;
-    // A whole note is not cut by the rect's rounding to f32.
-    let right = if whole { f64::INFINITY } else { right };
+    // Only a cut note ends at the rect: a whole one is not cut by the rect's rounding to f32.
+    let right = if at.note == Note::Cut {
+        right
+    } else {
+        f64::INFINITY
+    };
     draw_to(
         canvas,
         ui,
@@ -2140,6 +2189,7 @@ mod tests {
                     let heads = group_heads(&ctx, &groups_of(&ctx, &cards));
                     assert_eq!(heads.len(), 4, "{at}");
                     let (mut drawn, mut scrolled) = (0, false);
+                    let dot = dot_width(&fonts, k) as f32;
                     for step in 0..cards.len() * 8 {
                         if step % 8 == 7 {
                             s.menu(RIGHT, &mut ctx, &mut Outbox::default());
@@ -2167,6 +2217,14 @@ mod tests {
                             );
                             let name = width(&fonts, Kind::Band, false, h.title, k) as f32;
                             assert!(r.width() >= name - 0.01, "{at}: {} in {r:?}", h.title);
+                            // A note shows at least half of itself, or the dot alone, or nothing.
+                            let note = r.width() - name - gap;
+                            let full = head_width(&fonts, h, k).1 as f32;
+                            assert!(
+                                note <= dot + 0.01 || note >= full / 2.0 - 0.01,
+                                "{at}: {} note {note} of {full}",
+                                h.title
+                            );
                         }
                     }
                     assert!(drawn >= cards.len() * 8, "{at}: {drawn} headings");
