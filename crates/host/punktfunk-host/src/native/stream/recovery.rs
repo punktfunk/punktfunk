@@ -142,22 +142,29 @@ impl StreamState {
         let Some(new_kbps) = want_kbps.filter(|&k| k != self.live.bitrate_kbps) else {
             return;
         };
-        if self.retarget_in_place(new_kbps) {
-            return;
-        }
-        let from_kbps = self.live.bitrate_kbps;
-        match self.rebuild(RebuildAsk::Bitrate(new_kbps)) {
-            Ok(Rebuilt::Built) => tracing::info!(
-                from_kbps,
-                to_kbps = self.live.bitrate_kbps,
-                requested_kbps = new_kbps,
-                "encoder rebuilt at new bitrate (adaptive bitrate)"
-            ),
-            Ok(Rebuilt::Kept(e)) | Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"), to_kbps = new_kbps,
-                    "bitrate-change encoder rebuild failed — keeping the current rate")
+        if !self.retarget_in_place(new_kbps) {
+            let from_kbps = self.live.bitrate_kbps;
+            match self.rebuild(RebuildAsk::Bitrate(new_kbps)) {
+                Ok(Rebuilt::Built) => tracing::info!(
+                    from_kbps,
+                    to_kbps = self.live.bitrate_kbps,
+                    requested_kbps = new_kbps,
+                    "encoder rebuilt at new bitrate (adaptive bitrate)"
+                ),
+                Ok(Rebuilt::Kept(e)) | Err(e) => {
+                    tracing::warn!(error = %format!("{e:#}"), to_kbps = new_kbps,
+                        "bitrate-change encoder rebuild failed — keeping the current rate")
+                }
+                Ok(Rebuilt::Unchanged) => {}
             }
-            Ok(Rebuilt::Unchanged) => {}
+        }
+        // The ask was acked before it got here, and this loop's own step since may have been
+        // acked after it: the client is told the rate again, now that the encoder runs it.
+        if std::mem::take(&mut self.stepped) {
+            let _ = self
+                .ends
+                .retarget_tx
+                .send((self.live.bitrate_kbps, AckReason::EncoderLimit));
         }
     }
 
@@ -184,8 +191,6 @@ impl StreamState {
         if applied_kbps < self.live.bitrate_kbps {
             self.pipelining.behind_score = 0;
         }
-        self.pipelining
-            .note_retarget(self.live.bitrate_kbps, applied_kbps);
         self.facts.counters.note_bitrate(applied_kbps);
         self.live.bitrate_kbps = applied_kbps;
         self.shared
@@ -194,21 +199,46 @@ impl StreamState {
         true
     }
 
-    /// The encoder answered a climb by falling behind cadence or queueing: the session goes
-    /// back to `from_kbps`, the rate before the climb, in place. The ceiling learns that rate
-    /// as one the encoder refused above, so the client is corrected and the ceiling's clock
-    /// tests the climb again. An encoder that takes no rate in place keeps the climb.
-    pub(super) fn take_back_climb(&mut self, from_kbps: u32) {
-        let climbed_kbps = self.live.bitrate_kbps;
-        if from_kbps >= climbed_kbps || !self.retarget_in_place(from_kbps) {
+    /// The headroom's own step ([`punktfunk_core::abr::headroom`]): `to_kbps` on the live
+    /// encoder in place, down where full frames miss the frame interval and back where that
+    /// bought no encode time. The way back stops at the path share and at what the client
+    /// asked for since the step down ([`restore_bound`]). The client is told, as it is of any
+    /// rate it did not ask for. An encoder that takes no rate in place is stepped no more.
+    pub(super) fn step_rate(&mut self, to_kbps: u32, why: &punktfunk_core::abr::headroom::Outcome) {
+        let from_kbps = self.live.bitrate_kbps;
+        let ask = &self.shared.client_ask_kbps;
+        let to_kbps = if to_kbps > from_kbps {
+            let share_kbps = self.facts.counters.share.share_kbps();
+            restore_bound(to_kbps, from_kbps, share_kbps, ask.load(Ordering::Relaxed))
+        } else {
+            ask.store(0, Ordering::Relaxed);
+            to_kbps
+        };
+        if to_kbps == from_kbps {
             return;
         }
+        if !self.retarget_in_place(to_kbps) {
+            self.headroom.no_cuts();
+            return;
+        }
+        self.note_headroom_rate(true);
+        self.stepped = true;
+        let _ = self
+            .ends
+            .retarget_tx
+            .send((self.live.bitrate_kbps, AckReason::EncoderLimit));
         tracing::info!(
-            climbed_kbps,
-            back_to_kbps = self.live.bitrate_kbps,
-            "bitrate climb taken back — encode fell behind cadence or queued at it"
+            from_kbps,
+            to_kbps = self.live.bitrate_kbps,
+            full_us_p50 = why.full_us.map(|f| f.0),
+            full_us_p90 = why.full_us.map(|f| f.1),
+            floor_us = why.floor_us,
+            idle_us = why.idle_us,
+            interval_us = self.live.geometry.interval().as_micros() as u64,
+            restored = why.zone == punktfunk_core::abr::headroom::Zone::Restored,
+            "the host stepped the rate itself — full frames missed the frame interval, or a \
+             step down bought no encode time and went back"
         );
-        self.note_applied_rate(climbed_kbps, self.live.bitrate_kbps);
     }
 
     /// What the live encoder applied of `asked`, as a wire budget; `asked` when it does not say.
@@ -233,8 +263,7 @@ impl StreamState {
         self.shared.live_bitrate.store(applied, Ordering::Relaxed);
         self.pipelining.behind_score = 0;
         self.pipelining.depth_frames = 0;
-        self.pipelining.ahead_run = 0;
-        self.pipelining.climb = None;
+        self.pipelining.clean_since = None;
     }
 
     /// A rate rebuild failed: a refused climb still teaches the ceiling, though it cost no
@@ -648,6 +677,17 @@ impl StreamState {
             );
         }
     }
+}
+
+/// Where a step back up to `to_kbps` stops: at the path share and at the client's ask since
+/// the step down, `0` being none of either. Both may have come while the step answered them,
+/// and then they reached no encoder. Never under the live rate: a step back does not cut.
+fn restore_bound(to_kbps: u32, live_kbps: u32, share_kbps: u32, ask_kbps: u32) -> u32 {
+    let most = |kbps: u32| if kbps == 0 { u32::MAX } else { kbps };
+    to_kbps
+        .min(most(share_kbps))
+        .min(most(ask_kbps))
+        .max(live_kbps)
 }
 
 /// Publish one FEC target to the packetizer and the stream's applied record.
@@ -1273,56 +1313,144 @@ mod tests {
         assert_eq!(asked.lock().unwrap().len(), 1, "retargeted twice");
     }
 
-    /// A climb the encoder answers by falling behind cadence is taken back: the session runs
-    /// the rate before it, the client is told that rate as the encoder's limit, and the
-    /// ceiling holds the next ask there. A climb taken inside the cadence warmup is not on
-    /// trial, and stays.
+    /// A climb whose full frames miss the frame interval is stepped back in place, and the
+    /// client is told. A step that buys no encode time goes back, and the client is told
+    /// again. A client's ask applied after a step is acked once more: the two may have crossed.
     #[test]
-    fn a_climb_that_breaks_cadence_is_taken_back() {
-        for (warm_ticks, taken_back) in [(100, true), (0, false)] {
-            let mut f = super::super::swap::tests::fake();
-            f.st.live.enc = Box::new(Retargets(Default::default()));
-            let (tx, rx) = std::sync::mpsc::channel();
-            f.st.ends.bitrate_rx = rx;
-            let (retarget_tx, mut retarget_rx) = tokio::sync::mpsc::unbounded_channel();
-            f.st.ends.retarget_tx = retarget_tx;
-            let p = &mut f.st.pipelining;
-            (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
-            let interval = f.st.live.geometry.interval();
-            // A chain at 90% of the budget is behind only in a tick that overran the interval.
-            let ticks = |st: &mut super::StreamState, n: u32, late: bool| {
-                for _ in 0..n {
-                    let now = std::time::Instant::now();
-                    st.next = now + interval;
-                    st.encode_chain_ns = interval.mul_f32(0.9).as_nanos() as u64;
-                    st.adapt_to_cadence(if late { now - interval } else { now });
-                }
-            };
-            ticks(&mut f.st, warm_ticks, false);
-            let held = f.st.live.bitrate_kbps;
-            let climbed = held + held / 16;
-            tx.send(climbed).expect("the loop's end is open");
-            f.st.on_bitrate_request();
-            assert_eq!(f.st.live.bitrate_kbps, climbed);
-            ticks(&mut f.st, 75, true);
-            let why = format!("after {warm_ticks} clean ticks");
-            if !taken_back {
-                assert_eq!(f.st.live.bitrate_kbps, climbed, "{why}");
-                continue;
+    fn a_climb_past_the_interval_is_stepped_back_and_the_client_told() {
+        use punktfunk_core::abr::headroom::EncodeHeadroom;
+        let mut f = super::super::swap::tests::fake();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        f.st.live.enc = Box::new(Retargets(asked.clone()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        f.st.ends.bitrate_rx = rx;
+        let (retarget_tx, mut retarget_rx) = tokio::sync::mpsc::unbounded_channel();
+        f.st.ends.retarget_tx = retarget_tx;
+        let p = &mut f.st.pipelining;
+        (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
+        let interval = f.st.live.geometry.interval();
+        let opened = std::time::Instant::now() - std::time::Duration::from_secs(3);
+        f.st.headroom = EncodeHeadroom::new(interval, true, opened);
+        let opening = f.st.live.bitrate_kbps;
+        // `n` ticks, each after one frame the encoder took `share` of the interval over.
+        let ticks = |st: &mut super::StreamState, n: u32, full: bool, share: f32| {
+            for _ in 0..n {
+                let now = std::time::Instant::now();
+                st.next = now + interval;
+                let us = interval.mul_f32(share).as_micros() as u32;
+                let bytes = if full { u32::MAX } else { 0 };
+                st.headroom.note_au(bytes, us, false, now);
+                st.adapt_to_cadence(now);
             }
-            assert_eq!(f.st.live.bitrate_kbps, held, "{why}");
+        };
+        // Light frames at 60 % of the interval give the floor. Then the client climbs, and
+        // full frames at the new rate miss the interval.
+        ticks(&mut f.st, 130, false, 0.6);
+        assert_eq!(f.st.live.bitrate_kbps, opening, "light frames stepped it");
+        tx.send(opening + opening / 2)
+            .expect("the loop's end is open");
+        f.st.on_bitrate_request();
+        let held = f.st.live.bitrate_kbps;
+        assert!(held > opening && retarget_rx.try_recv().is_err());
+        // The climb reaches the headroom a tick after the encoder took it: 16 frames and one.
+        ticks(&mut f.st, 17, true, 1.1);
+        let stepped = f.st.live.bitrate_kbps;
+        assert!(stepped < held, "full frames past the interval kept {held}");
+        let told = retarget_rx.try_recv().ok();
+        assert_eq!(told, Some((stepped, AckReason::EncoderLimit)));
+        let limit = |st: &super::StreamState| st.shared.encode_limit_kbps.load(Ordering::Relaxed);
+        assert_eq!(limit(&f.st), stepped);
+        // The step bought nothing: a quarter second later the rate goes back, and no climb
+        // is granted there. The reason is the busy GPU, not an encoder limit.
+        std::thread::sleep(std::time::Duration::from_millis(260));
+        ticks(&mut f.st, 16, true, 1.1);
+        assert_eq!(f.st.live.bitrate_kbps, held, "a step that bought nothing");
+        let told = retarget_rx.try_recv().ok();
+        assert_eq!(told, Some((held, AckReason::EncoderLimit)));
+        ticks(&mut f.st, 64, true, 1.1);
+        assert_eq!(f.st.live.bitrate_kbps, held, "stepped again inside the bar");
+        let unproven = f.st.shared.encode_unproven.load(Ordering::Relaxed);
+        assert_eq!((limit(&f.st), unproven), (held, true));
+        // A client ask after the host's own step is acked again once the encoder runs it.
+        tx.send(held / 2).expect("the loop's end is open");
+        f.st.on_bitrate_request();
+        let told = retarget_rx.try_recv().ok();
+        assert_eq!(told, Some((held / 2, AckReason::EncoderLimit)));
+        assert_eq!(asked.lock().unwrap().len(), 4);
+    }
+
+    /// The loop steps the rate of an Automatic session alone, never PyroWave's, and only on
+    /// an encoder that takes a rate at once.
+    #[test]
+    fn only_an_automatic_rate_taken_at_once_is_stepped() {
+        use crate::encode::Codec;
+        let mut f = super::super::swap::tests::fake();
+        let slow = Retargets(Default::default());
+        for (kbps, codec, at_once, steps) in [
+            (0, Codec::H265, true, true),
+            (20_000, Codec::H265, true, false),
+            (0, Codec::PyroWave, true, false),
+            (0, Codec::H265, false, false),
+        ] {
+            let terms = std::sync::Arc::get_mut(&mut f.st.facts.terms)
+                .expect("the fake holds the only terms");
+            (terms.hello.bitrate_kbps, terms.codec) = (kbps, codec);
+            let enc: &dyn crate::encode::Encoder = if at_once { &*f.st.live.enc } else { &slow };
             assert_eq!(
-                retarget_rx.try_recv().ok(),
-                Some((held, AckReason::EncoderLimit)),
-                "the client still believes the climb"
+                super::super::state::steps_rate(&f.st.facts.terms, enc),
+                steps,
+                "{kbps} kbit/s, {codec:?}, at once {at_once}"
             );
-            assert_eq!(
-                f.st.shared.encoder_ceiling.lock().unwrap().resolve(climbed),
-                (held, AckReason::EncoderLimit),
-                "the next ask climbed again"
-            );
-            assert!(f.st.shared.cadence_degraded.load(Ordering::Relaxed));
         }
+    }
+
+    /// A step that bought nothing goes back no further than the path share or what the
+    /// client asked for while the step stood, and never down.
+    #[test]
+    fn a_step_goes_back_no_further_than_the_share_or_the_ask() {
+        for (share, ask, to) in [
+            (0, 0, 900),
+            (0, 700, 700),
+            (600, 700, 600),
+            (600, 0, 600),
+            (0, 950, 900),
+            (400, 0, 500),
+            (0, 300, 500),
+        ] {
+            assert_eq!(restore_bound(900, 500, share, ask), to, "{share} {ask}");
+        }
+        use punktfunk_core::abr::headroom::{EncodeHeadroom, Outcome, Zone};
+        let mut f = super::super::swap::tests::fake();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        f.st.live.enc = Box::new(Retargets(asked.clone()));
+        let interval = f.st.live.geometry.interval();
+        let now = std::time::Instant::now();
+        f.st.headroom = EncodeHeadroom::new(interval, true, now);
+        let from = f.st.live.bitrate_kbps;
+        let ask = f.st.shared.client_ask_kbps.clone();
+        ask.store(from, Ordering::Relaxed);
+        let out: Outcome = f.st.headroom.tick(now);
+        // A step down forgets the ask before it: the client made it at the old rate.
+        f.st.step_rate(from / 2, &out);
+        assert_eq!(
+            (f.st.live.bitrate_kbps, ask.load(Ordering::Relaxed)),
+            (from / 2, 0)
+        );
+        // The client cuts to three quarters while the step stands: the way back ends there.
+        ask.store(from / 4 * 3, Ordering::Relaxed);
+        let back = Outcome {
+            zone: Zone::Restored,
+            ..out
+        };
+        f.st.step_rate(from, &back);
+        assert_eq!(f.st.live.bitrate_kbps, from / 4 * 3);
+        // An ask at the stepped rate leaves nothing to go back to, and nothing is retargeted.
+        let before = asked.lock().unwrap().len();
+        f.st.step_rate(from / 2, &out);
+        ask.store(from / 2, Ordering::Relaxed);
+        f.st.step_rate(from, &back);
+        assert_eq!(f.st.live.bitrate_kbps, from / 2);
+        assert_eq!(asked.lock().unwrap().len(), before + 1);
     }
 
     /// A FEC proposal that comes back to the applied one before the encoder settled the ask

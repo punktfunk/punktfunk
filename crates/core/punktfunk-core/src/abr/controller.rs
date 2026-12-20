@@ -99,7 +99,7 @@ pub(super) const DRAIN_FALL_US: i64 = 5_000;
 /// tenth is the room a link that moves by a few percent needs to move in
 /// without the queue answering; climbs stop at the cap, so this is also where
 /// the session rides.
-const LINK_HOLD_DIV: u32 = 10;
+pub(super) const LINK_HOLD_DIV: u32 = 10;
 /// How far over its frozen reference the delay may go at a lifted rate
 /// before the lift is refused, as an absolute floor and as a share of the
 /// reference. 15 ms is past any pacing jitter at any refresh; a quarter of the
@@ -562,10 +562,11 @@ impl BitrateController {
     /// host cap (`host_cap`); one can be a failed rebuild.
     ///
     /// [`AckReason`] says which limit answered. A pinned session has no rate to
-    /// control; a cadence refusal is a busy GPU, held on a clock and never
-    /// latched; a governor share is a ceiling, not an answer to anything this
-    /// session asked. An ack with no reason (an older host, or a code this
-    /// build does not know) reads as an encoder limit.
+    /// control; a cadence refusal is a busy GPU or a stream that does not
+    /// fill its rate, held on a clock and never latched; a governor share is a
+    /// ceiling, not an answer to anything this session asked. An ack with no
+    /// reason (an older host, or a code this build does not know) reads as an
+    /// encoder limit.
     pub(crate) fn on_ack(&mut self, kbps: u32, why: Option<AckReason>) {
         if why == Some(AckReason::Pinned) {
             self.on_pinned(kbps);
