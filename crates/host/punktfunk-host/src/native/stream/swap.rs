@@ -679,6 +679,7 @@ pub(super) mod tests {
                 encoder_ceiling: Arc::new(Mutex::new(ceiling)),
                 encode_limit_kbps: Arc::new(AtomicU32::new(u32::MAX)),
                 encode_unproven: Default::default(),
+                client_ask_kbps: Default::default(),
                 client_packets_received: Default::default(),
                 cursor_client_draws: Default::default(),
                 tenure: Arc::new(crate::native::geometry::TenureCell::new(&own)),

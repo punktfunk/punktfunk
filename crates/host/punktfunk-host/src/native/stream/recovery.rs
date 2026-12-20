@@ -201,10 +201,22 @@ impl StreamState {
 
     /// The headroom's own step ([`punktfunk_core::abr::headroom`]): `to_kbps` on the live
     /// encoder in place, down where full frames miss the frame interval and back where that
-    /// bought no encode time. The client is told, as it is of any rate it did not ask for.
-    /// An encoder that takes no rate in place is stepped no more.
+    /// bought no encode time. The way back stops at the path share and at what the client
+    /// asked for since the step down ([`restore_bound`]). The client is told, as it is of any
+    /// rate it did not ask for. An encoder that takes no rate in place is stepped no more.
     pub(super) fn step_rate(&mut self, to_kbps: u32, why: &punktfunk_core::abr::headroom::Outcome) {
         let from_kbps = self.live.bitrate_kbps;
+        let ask = &self.shared.client_ask_kbps;
+        let to_kbps = if to_kbps > from_kbps {
+            let share_kbps = self.facts.counters.share.share_kbps();
+            restore_bound(to_kbps, from_kbps, share_kbps, ask.load(Ordering::Relaxed))
+        } else {
+            ask.store(0, Ordering::Relaxed);
+            to_kbps
+        };
+        if to_kbps == from_kbps {
+            return;
+        }
         if !self.retarget_in_place(to_kbps) {
             self.headroom.no_cuts();
             return;
@@ -665,6 +677,17 @@ impl StreamState {
             );
         }
     }
+}
+
+/// Where a step back up to `to_kbps` stops: at the path share and at the client's ask since
+/// the step down, `0` being none of either. Both may have come while the step answered them,
+/// and then they reached no encoder. Never under the live rate: a step back does not cut.
+fn restore_bound(to_kbps: u32, live_kbps: u32, share_kbps: u32, ask_kbps: u32) -> u32 {
+    let most = |kbps: u32| if kbps == 0 { u32::MAX } else { kbps };
+    to_kbps
+        .min(most(share_kbps))
+        .min(most(ask_kbps))
+        .max(live_kbps)
 }
 
 /// Publish one FEC target to the packetizer and the stream's applied record.
@@ -1354,6 +1377,55 @@ mod tests {
         let told = retarget_rx.try_recv().ok();
         assert_eq!(told, Some((held / 2, AckReason::EncoderLimit)));
         assert_eq!(asked.lock().unwrap().len(), 4);
+    }
+
+    /// A step that bought nothing goes back no further than the path share or what the
+    /// client asked for while the step stood, and never down.
+    #[test]
+    fn a_step_goes_back_no_further_than_the_share_or_the_ask() {
+        for (share, ask, to) in [
+            (0, 0, 900),
+            (0, 700, 700),
+            (600, 700, 600),
+            (600, 0, 600),
+            (0, 950, 900),
+            (400, 0, 500),
+            (0, 300, 500),
+        ] {
+            assert_eq!(restore_bound(900, 500, share, ask), to, "{share} {ask}");
+        }
+        use punktfunk_core::abr::headroom::{EncodeHeadroom, Outcome, Zone};
+        let mut f = super::super::swap::tests::fake();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        f.st.live.enc = Box::new(Retargets(asked.clone()));
+        let interval = f.st.live.geometry.interval();
+        let now = std::time::Instant::now();
+        f.st.headroom = EncodeHeadroom::new(interval, true, now);
+        let from = f.st.live.bitrate_kbps;
+        let ask = f.st.shared.client_ask_kbps.clone();
+        ask.store(from, Ordering::Relaxed);
+        let out: Outcome = f.st.headroom.tick(now);
+        // A step down forgets the ask before it: the client made it at the old rate.
+        f.st.step_rate(from / 2, &out);
+        assert_eq!(
+            (f.st.live.bitrate_kbps, ask.load(Ordering::Relaxed)),
+            (from / 2, 0)
+        );
+        // The client cuts to three quarters while the step stands: the way back ends there.
+        ask.store(from / 4 * 3, Ordering::Relaxed);
+        let back = Outcome {
+            zone: Zone::Restored,
+            ..out
+        };
+        f.st.step_rate(from, &back);
+        assert_eq!(f.st.live.bitrate_kbps, from / 4 * 3);
+        // An ask at the stepped rate leaves nothing to go back to, and nothing is retargeted.
+        let before = asked.lock().unwrap().len();
+        f.st.step_rate(from / 2, &out);
+        ask.store(from / 2, Ordering::Relaxed);
+        f.st.step_rate(from, &back);
+        assert_eq!(f.st.live.bitrate_kbps, from / 2);
+        assert_eq!(asked.lock().unwrap().len(), before + 1);
     }
 
     /// A FEC proposal that comes back to the applied one before the encoder settled the ask

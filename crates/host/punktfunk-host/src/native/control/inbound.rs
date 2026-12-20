@@ -223,6 +223,9 @@ impl ControlTask {
     async fn on_set_bitrate(&mut self, req: SetBitrate) -> Step {
         let shared = &self.task.shared;
         let live = shared.live_bitrate.load(Ordering::Relaxed);
+        shared
+            .client_ask_kbps
+            .store(req.bitrate_kbps, Ordering::Relaxed);
         self.link.note_bitrate_ask(req.bitrate_kbps, live);
         let facts = rate::RateFacts {
             pyrowave: self.task.codec == crate::encode::Codec::PyroWave,
