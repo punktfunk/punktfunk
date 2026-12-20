@@ -1,7 +1,7 @@
 //! The pill: one capsule with a lead, a label and a trail. Every capsule the console draws is
 //! one: a button, a filter, the controller chip, a badge on a cover, the toast, the hint bar's
-//! body, a pill over the stream. And the tag: a player's number on a square, the dashed place
-//! for one, or the keyboard's.
+//! body, a pill over the stream. And the tag: a player's number on a square, dashed while its
+//! player looks elsewhere, ringed where it lands; the dashed place for one; the keyboard's.
 //!
 //! A [`Pill`] is a value: a [`Size`], a [`Look`], a [`Lead`], a label and a [`Trail`]. It
 //! measures its width ([`Pill::measure`]), paints into a rectangle ([`Pill::paint`]) and makes a
@@ -18,11 +18,11 @@ use crate::el::El;
 use crate::glyphs;
 use crate::icons::{self, Icon};
 use crate::theme::{
-    corner, fill, panel, space, CardState, Fonts, Frame, PanelStroke, Tone, Type, ERROR,
-    FLOAT_RAISED, HALF_CAP, W,
+    corner, fill, panel, space, stroke, CardState, Fonts, Frame, PanelStroke, Tone, Type, EDGE,
+    ERROR, FLOAT_RAISED, HAIRLINE, HALF_CAP, W,
 };
 use pf_client_core::menu_nav::PadBattery;
-use skia_safe::{Canvas, Color4f, RRect, Rect};
+use skia_safe::{Canvas, Color4f, PathEffect, RRect, Rect};
 
 use super::{switch, SWITCH_W};
 
@@ -88,7 +88,8 @@ const RAISED: Metrics = Metrics {
     gap: 9.0,
     ..CONTROL
 };
-/// Over the stream: one line of Geist, 1.3 em high, in 14 by 8 of air. A dot leads it.
+/// Over the stream: one line of Geist, 1.3 em high, in 14 by 8 of air. A pad's mark takes the
+/// chip's box and air, so the stream's chip is the console's.
 const VIDEO: Metrics = Metrics {
     h: 14.0 * 1.3 + 2.0 * 8.0,
     text: Type {
@@ -96,13 +97,15 @@ const VIDEO: Metrics = Metrics {
         weight: W::Medium,
     },
     air: 14.0,
-    mark: 8.0,
-    mark_air: 14.0,
+    mark: CHIP.mark,
+    mark_air: CHIP.mark_air,
     gap: space::MARK_GAP,
 };
-/// Over the stream the picture is the ground: a dark plate and white text on any palette.
+/// Over the stream the picture is the ground: a dark plate and white text on any palette. A
+/// white edge keeps the plate whole over a black letterbox bar.
 const VIDEO_FILL: Color4f = Color4f::new(0.0, 0.0, 0.0, 0.62);
 const VIDEO_INK: Color4f = Color4f::new(1.0, 1.0, 1.0, 0.92);
+const VIDEO_EDGE: Color4f = Color4f::new(1.0, 1.0, 1.0, EDGE);
 /// A dot's side, a share of its label's size.
 const DOT: f64 = 0.55;
 /// The chevron's box, design units.
@@ -131,6 +134,11 @@ const TAG_TYPE: Type = Type {
 const KEYBOARD_MARK: f64 = 0.68;
 /// Between two tags, design units.
 const TAG_GAP: f64 = 4.0;
+/// A dashed tag's dash and gap, design units: three dashes to a side.
+const TAG_DASH: [f64; 2] = [3.0, 2.0];
+/// A landing tag's ring: its air round the tag and its line, design units.
+const TAG_RING_GAP: f64 = 2.0;
+const TAG_RING: f64 = 1.5;
 /// A low battery's dot and the ring of ground round it, shares of the tag's side.
 const LOW_DOT: f64 = 0.4;
 const LOW_RING: f64 = 0.075;
@@ -176,8 +184,8 @@ pub enum Look {
     Raised,
     /// A colour of the caller's under the float outline, with black or white on it.
     Fill(Color4f),
-    /// Over the stream's picture: a dark plate under white text, no outline. One set of text,
-    /// air and height over video, whatever the size.
+    /// Over the stream's picture: a dark plate with a white edge under white text. One set of
+    /// text, air and height over video, whatever the size.
     Video,
 }
 
@@ -337,7 +345,8 @@ impl<'a> Pill<'a> {
         self.content(canvas, ui, fonts, r, k);
     }
 
-    /// The capsule alone: what lies under it and its outline.
+    /// The capsule alone: what lies under it and its outline. A video plate's edge lies inside
+    /// `r`.
     pub fn capsule(&self, canvas: &Canvas, ui: &Frame, r: Rect, k: f64) {
         let under = match self.look {
             Look::Quiet | Look::Float => None,
@@ -358,6 +367,13 @@ impl<'a> Pill<'a> {
                     false => r.height() / 2.0,
                 };
                 canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(under));
+                if self.look == Look::Video {
+                    // Inside the plate, so the pill touches no pixel past its rectangle.
+                    let w = (k as f32).max(1.0);
+                    let (edge, c) = (r.with_inset((w / 2.0, w / 2.0)), c - w / 2.0);
+                    let ink = faded(VIDEO_EDGE, ui);
+                    canvas.draw_rrect(RRect::new_rect_xy(edge, c, c), &stroke(ink, w));
+                }
             }
             (None, None) => {}
         }
@@ -583,16 +599,9 @@ pub fn tag(canvas: &Canvas, ui: &Frame, fonts: &Fonts, t: Tag, r: Rect) {
     let side = f64::from(r.width());
     let c = (TAG_CORNER * side) as f32;
     canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(faded(t.colour, ui)));
-    let number = Type {
-        size: TAG_TYPE.size * side,
-        ..TAG_TYPE
-    };
-    let mut buf = [0u8; 3];
-    let (cx, cy) = (f64::from(r.center_x()), f64::from(r.center_y()));
-    let ink = ui.on(t.colour);
-    fonts
-        .at(number, 1.0)
-        .mid_centered(canvas, digits(t.number, &mut buf), cx, cy, ink);
+    #[cfg(test)]
+    crate::theme::shapes::drawn(canvas, r, c);
+    number(canvas, fonts, t.number, r, ui.on(t.colour));
     if t.low {
         let (dot, at) = ((LOW_DOT * side) as f32, (r.right, r.top));
         canvas.draw_circle(
@@ -602,6 +611,33 @@ pub fn tag(canvas: &Canvas, ui: &Frame, fonts: &Fonts, t: Tag, r: Rect) {
         );
         canvas.draw_circle(at, dot / 2.0, &fill(faded(ERROR, ui)));
     }
+}
+
+/// Where a player stands while looking elsewhere: the tag's square dashed in the player's
+/// colour, the number in it in that colour, nothing filled.
+pub fn dashed_tag(canvas: &Canvas, ui: &Frame, fonts: &Fonts, t: Tag, r: Rect, k: f64) {
+    let side = f64::from(r.width());
+    let c = (TAG_CORNER * side) as f32;
+    let colour = faded(t.colour, ui);
+    let mut edge = stroke(colour, (HAIRLINE * k) as f32);
+    let dash = TAG_DASH.map(|d| (d * k) as f32);
+    edge.set_path_effect(PathEffect::dash(&dash, 0.0));
+    let inner = (HAIRLINE * k / 2.0) as f32;
+    canvas.draw_rrect(
+        RRect::new_rect_xy(r.with_inset((inner, inner)), c, c),
+        &edge,
+    );
+    number(canvas, fonts, t.number, r, colour);
+}
+
+/// The ring round the tag in `r` of a player landing where the focus stands, in the focus's
+/// ink.
+pub fn tag_ring(canvas: &Canvas, ui: &Frame, r: Rect, k: f64) {
+    let gap = (TAG_RING_GAP * k) as f32;
+    let ring = r.with_outset((gap, gap));
+    let c = (TAG_CORNER * f64::from(r.width())) as f32 + gap;
+    let line = stroke(ui.ink(Tone::FULL), (TAG_RING * k) as f32);
+    canvas.draw_rrect(RRect::new_rect_xy(ring, c, c), &line);
 }
 
 /// The place a number takes once its controller is in use: the tag's square, dashed and empty.
@@ -637,6 +673,20 @@ pub fn keyboard_tag(canvas: &Canvas, ui: &Frame, r: Rect, k: f64) {
     let mark = (side * KEYBOARD_MARK) as f32;
     let ink = ui.ink(Tone::TEXT);
     icons::draw_icon(canvas, icons::KEYBOARD, cx, cy, mark, k as f32, ink);
+}
+
+/// A tag's number `n`, centred in its square `r`, px, Bold at 0.6 of its side.
+fn number(canvas: &Canvas, fonts: &Fonts, n: u8, r: Rect, ink: Color4f) {
+    let size = TAG_TYPE.size * f64::from(r.width());
+    let mut buf = [0u8; 3];
+    let (cx, cy) = (f64::from(r.center_x()), f64::from(r.center_y()));
+    (fonts.at(Type { size, ..TAG_TYPE }, 1.0)).mid_centered(
+        canvas,
+        digits(n, &mut buf),
+        cx,
+        cy,
+        ink,
+    );
 }
 
 /// `n` in decimal, written into `buf`: a tag's number with no allocation.

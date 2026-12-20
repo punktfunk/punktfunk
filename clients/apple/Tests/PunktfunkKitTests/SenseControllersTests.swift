@@ -1,6 +1,6 @@
 // The Sense controllers of a VR stream, with fakes for the HID devices over the real core: which
 // device is which hand, devices that come, go, stall and refuse, the calibration's retries, the
-// presses told at once and the output reports at their times. No controller and no headset.
+// reports told at once and the output reports at their times. No controller and no headset.
 
 #if os(macOS)
 import os
@@ -14,7 +14,7 @@ final class SenseControllersTests: XCTestCase {
     private static let free: [UInt8] = [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     /// Resistance from the middle of the trigger's way.
     private static let stiff: [UInt8] = [0x21, 0xE0, 3, 0, 0, 0, 0, 0, 0, 0, 0]
-    private let presses = OSAllocatedUnfairLock(initialState: 0)
+    private let told = OSAllocatedUnfairLock(initialState: 0)
     private var pulse: UInt8 = 0
     /// When every report of a test arrives and every state is asked for, also the head's last
     /// report: a slow test is no silence.
@@ -55,8 +55,8 @@ final class SenseControllersTests: XCTestCase {
     }
 
     private func open() {
-        let presses = presses
-        sense.open(onPress: { presses.withLock { $0 += 1 } })
+        let told = told
+        sense.open(onReport: { told.withLock { $0 += 1 } })
     }
 
     /// The controllers the stream sends at `ns`, of `controllers` or else of the test's own.
@@ -114,21 +114,22 @@ final class SenseControllersTests: XCTestCase {
         XCTAssertEqual(state.right.reported_ns, r.reported_ns + 7)
     }
 
-    /// Each press, release and touch is told as its report comes; a report without one is not.
-    func testAPressIsToldAtOnce() throws {
-        let right = bus.connect(.right)
-        let told = { self.presses.withLock { $0 } }
+    /// Each report is told as it comes, with a press or without one. One that is broken, or of a
+    /// controller that left, is not.
+    func testEachReportIsToldAtOnce() throws {
+        let left = bus.connect(.left), right = bus.connect(.right)
+        let count = { self.told.withLock { $0 } }
         right.report(at: t)
-        right.report(trigger: 90, at: t)
-        XCTAssertEqual(told(), 0)
-        right.report(buttons: [0x20, 0, 0], at: t)
-        XCTAssertEqual(told(), 1, "grip pressed")
-        right.report(buttons: [0x20, 0, 0], at: t)
-        XCTAssertEqual(told(), 1)
+        XCTAssertEqual(count(), 1)
         right.report(at: t)
-        XCTAssertEqual(told(), 2, "grip released")
-        right.report(buttons: [0, 0, 0x01], at: t)
-        XCTAssertEqual(told(), 3, "a finger on the upper button")
+        XCTAssertEqual(count(), 2, "nothing changed")
+        left.report(trigger: 90, at: t)
+        XCTAssertEqual(count(), 3)
+        left.brokenReport(at: t)
+        XCTAssertEqual(count(), 3)
+        bus.disconnect(left)
+        left.report(at: t)
+        XCTAssertEqual(count(), 3)
     }
 
     func testACabledControllerGetsTheCablesReport() throws {
@@ -174,11 +175,11 @@ final class SenseControllersTests: XCTestCase {
     func testAControllerThatIsConnectedBeforeTheStreamJoins() throws {
         let left = FakeSenseDevice(.left), right = FakeSenseDevice(.right)
         let early = FakeSenseBus(present: [left, right])
-        let told = presses
+        let told = told
         let controllers = try XCTUnwrap(
             SenseControllers(tracker: try stillTracker(), openWaitsS: openWaitsS, makeBus: { early }))
         defer { controllers.close() }
-        controllers.open(onPress: { told.withLock { $0 += 1 } })
+        controllers.open(onReport: { told.withLock { $0 += 1 } })
         XCTAssertEqual(early.started.wait(timeout: .now() + 60), .success)
         early.settle()
         XCTAssertEqual([left.opens, right.opens], [1, 1], "both opened, with no callback after the start")
@@ -188,7 +189,7 @@ final class SenseControllersTests: XCTestCase {
         let hands = at(t, of: controllers)
         XCTAssertEqual(try XCTUnwrap(hands.left).trigger, 0.2, accuracy: 1e-6)
         XCTAssertEqual(try XCTUnwrap(hands.right).grip, 1)
-        XCTAssertEqual(told.withLock { $0 }, 1, "the grip's press is told")
+        XCTAssertEqual(told.withLock { $0 }, 3)
         try wait { left.sent.count == 1 && right.sent.count == 1 }
     }
 
@@ -500,7 +501,7 @@ final class SenseControllersTests: XCTestCase {
         let bus = FakeSenseBus()
         let controllers = try XCTUnwrap(SenseControllers(
             tracker: try stillTracker(), openWaitsS: openWaitsS, silentS: silentS, makeBus: { bus }))
-        controllers.open(onPress: {})
+        controllers.open(onReport: {})
         XCTAssertEqual(bus.started.wait(timeout: .now() + 60), .success)
         return (controllers, bus)
     }
@@ -801,6 +802,13 @@ private final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
         withUnsafeBytes(of: DualSenseHID.crc32(seed: 0xA1, b[..<74]).littleEndian) {
             b.replaceSubrange(74..<78, with: $0)
         }
+        b.withUnsafeBytes { onReport?($0, ns) }
+    }
+
+    /// A Bluetooth report whose checksum does not fit.
+    func brokenReport(at ns: Int64) {
+        var b = [UInt8](repeating: 0, count: 78)
+        b[0] = 0x31
         b.withUnsafeBytes { onReport?($0, ns) }
     }
 

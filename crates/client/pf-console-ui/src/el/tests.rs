@@ -376,6 +376,42 @@ fn the_plate_travels_lands_and_settles() {
     assert!(tree.plate_busy(), "and fades in");
 }
 
+/// Two tiles 5 px apart take their focus flush: the plate lies on the focused tile's edge and
+/// never over its neighbour. A plain target after them takes the outset plate again.
+#[test]
+fn a_flush_target_keeps_its_focus_on_its_edge() {
+    use pf_client_core::menu_nav::MenuDir::*;
+    let mut surface = canvas();
+    let mut tree = Tree::new();
+    let tile = |i: usize| Rect::from_xywh(20.0 + i as f32 * 105.0, 20.0, 100.0, 60.0);
+    let button = Rect::from_xywh(20.0, 120.0, 205.0, 40.0);
+    let mut draw = |tree: &mut Tree| {
+        for _ in 0..60 {
+            let tiles = (0..2).map(|i| target("tile", i, tile(i)).flush());
+            let root = El::column()
+                .children(tiles)
+                .child(target("button", 0, button));
+            let frame = tree.layout(root, Rect::from_xywh(0.0, 0.0, 400.0, 300.0));
+            crate::el::frame_begins();
+            tree.paint_focus(surface.canvas(), &Ui::default(), frame, 1.0, 1.0 / 60.0);
+        }
+        crate::el::drawn()[0].plate
+    };
+    tree.set_focus(Some(Id::new("tile", 0)));
+    assert_eq!(draw(&mut tree), tile(0), "on the first tile's edge");
+    tree.move_focus(Right);
+    let plate = draw(&mut tree);
+    assert_eq!(plate, tile(1), "on the second tile's edge");
+    assert!(plate.left > tile(0).right, "clear of the first tile");
+    tree.move_focus(Down);
+    let out = 7.0 + 1.5 / 2.0;
+    assert_eq!(
+        draw(&mut tree),
+        button.with_outset((out, out)),
+        "outset again"
+    );
+}
+
 /// Paint the cards in `shown` of a row of three, the plate stepping a 60 Hz frame.
 fn cards(tree: &mut Tree, shown: &[usize]) {
     cards_in(tree, shown, &Ui::default());

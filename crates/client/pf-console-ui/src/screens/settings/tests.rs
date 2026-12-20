@@ -2038,7 +2038,7 @@ fn every_row_has_exactly_one_tab() {
             seen.push(*id);
         }
     }
-    assert_eq!(seen.len(), 77, "{seen:?}");
+    assert_eq!(seen.len(), 78, "{seen:?}");
     assert!(
         !seen.contains(&RowId::AdvancedChanged),
         "built per tab, never listed"
@@ -2724,7 +2724,7 @@ fn a_wrapped_hint_grows_its_band() {
         w,
     );
     assert!(h > 40.0, "the hint wraps onto three lines or more: {h}");
-    let band_top = f64::from(s.list_rect(rect, k).bottom) + s.lead(k);
+    let band_top = f64::from(s.list_rect(rect, k).bottom);
     let last_line = band_top + 6.0 * k + h; // the detail stands 6 dp into its band
     assert!(
         last_line <= f64::from(rect.bottom),

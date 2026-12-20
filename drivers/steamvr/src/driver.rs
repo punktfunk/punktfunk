@@ -116,6 +116,8 @@ struct Device {
     shown: Option<(u64, u32)>,
     /// When `RunFrame` last looked for another driver's headset.
     looked: Option<Instant>,
+    /// When `RunFrame` last came.
+    ran: Option<Instant>,
 }
 
 /// What [`Driver::follow`] tells vrserver.
@@ -222,7 +224,8 @@ impl Driver {
         };
         let headset = self.id.load(Ordering::Relaxed) != NO_DEVICE;
         let now = pf_vr_proto::monotonic_ns();
-        self.hands.follow(read, session, headset, now);
+        let waits = &self.frames.runs().hands;
+        self.hands.follow(read, session, headset, now, waits);
     }
 }
 
@@ -317,6 +320,11 @@ pub fn run_frame() {
     let now = Instant::now();
     let due = {
         let mut dev = d.device();
+        let runs = d.frames.runs();
+        runs.calls.fetch_add(1, Ordering::Relaxed);
+        if let Some(last) = dev.ran.replace(now) {
+            runs.gaps.add(now - last);
+        }
         let due = dev.looked.is_none_or(|t| now - t >= LOOK_EVERY);
         if due {
             dev.looked = Some(now);

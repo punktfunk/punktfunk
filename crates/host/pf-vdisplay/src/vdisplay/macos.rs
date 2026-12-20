@@ -33,13 +33,15 @@ use objc2_core_graphics::{
     CGCancelDisplayConfiguration, CGCompleteDisplayConfiguration,
     CGConfigureDisplayMirrorOfDisplay, CGConfigureDisplayOrigin, CGConfigureDisplayWithDisplayMode,
     CGConfigureOption, CGDisplayBounds, CGDisplayConfigRef, CGDisplayCopyAllDisplayModes,
-    CGDisplayCopyDisplayMode, CGDisplayIsActive, CGDisplayIsAsleep, CGDisplayMirrorsDisplay,
-    CGDisplayMode, CGDisplayModelNumber, CGDisplayPixelsHigh, CGDisplayPixelsWide,
-    CGDisplayVendorNumber, CGError, CGGetActiveDisplayList, CGGetOnlineDisplayList,
-    CGMainDisplayID,
+    CGDisplayCopyDisplayMode, CGDisplayIsActive, CGDisplayIsAsleep, CGDisplayIsBuiltin,
+    CGDisplayMirrorsDisplay, CGDisplayMode, CGDisplayModelNumber, CGDisplayPixelsHigh,
+    CGDisplayPixelsWide, CGDisplayVendorNumber, CGError, CGGetActiveDisplayList,
+    CGGetOnlineDisplayList, CGMainDisplayID,
 };
 use objc2_io_kit::{
-    kIOReturnSuccess, IOPMAssertionDeclareUserActivity, IOPMAssertionID, IOPMUserActiveType,
+    kIOMainPortDefault, kIOReturnSuccess, IOObjectRelease, IOPMAssertionDeclareUserActivity,
+    IOPMAssertionID, IOPMUserActiveType, IORegistryEntryCreateCFProperty,
+    IOServiceGetMatchingService, IOServiceMatching,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -53,6 +55,9 @@ const VENDOR: u32 = 0x7fff;
 const PRODUCT: u32 = 0x5046;
 /// How long macOS gets to bring a display online or take it away.
 const SETTLE: Duration = Duration::from_secs(3);
+/// How long a closed panel gets to leave. macOS 27.2 took one away 720 ms after a virtual
+/// display came up.
+const CLAMSHELL_SETTLE: Duration = Duration::from_secs(1);
 /// How long a released display may stay listed before [`Screen::retire`] unpins it. An
 /// unconfigured one goes in about 100 ms.
 const UNPINNED: Duration = Duration::from_millis(500);
@@ -123,6 +128,27 @@ fn active() -> Result<Vec<u32>> {
         // SAFETY: as in `online`.
         unsafe { CGGetActiveDisplayList(max, ids, count) }
     })
+}
+
+/// Whether the laptop lid is closed. Desktops have no clamshell property.
+fn clamshell_closed() -> bool {
+    // SAFETY: the name is a static C string.
+    let Some(matching) = (unsafe { IOServiceMatching(c"IOPMrootDomain".as_ptr()) }) else {
+        return false;
+    };
+    let matching = CFRetained::from(&*matching);
+    // SAFETY: the matching dictionary is retained for the call, which consumes that reference.
+    let service = unsafe { IOServiceGetMatchingService(kIOMainPortDefault, Some(matching)) };
+    if service == 0 {
+        return false;
+    }
+    let key = CFString::from_static_str("AppleClamshellState");
+    // SAFETY: service is retained until the property is copied with the default allocator.
+    let property = unsafe { IORegistryEntryCreateCFProperty(service, Some(&key), None, 0) };
+    IOObjectRelease(service);
+    property
+        .and_then(|value| value.downcast::<CFBoolean>().ok())
+        .is_some_and(|value| value.value())
 }
 
 fn list(call: impl FnOnce(u32, *mut u32, &mut u32) -> CGError) -> Result<Vec<u32>> {
@@ -659,6 +685,31 @@ fn listed(id: u32) -> bool {
     online().is_ok_and(|ids| ids.contains(&id))
 }
 
+/// Give a closed built-in panel time to leave before reading the arrangement. A panel that
+/// stays online, for example with a keep-awake utility, still belongs to the desktop.
+fn settle_clamshell(
+    limit: Duration,
+    closed: bool,
+    builtins: impl FnOnce() -> Vec<u32>,
+    listed: impl Fn(u32) -> bool,
+) {
+    if !closed {
+        return;
+    }
+    let panels = builtins();
+    if panels.is_empty() {
+        return;
+    }
+    let start = Instant::now();
+    let left = settle(limit, "leave", || !panels.iter().copied().any(&listed)).is_ok();
+    tracing::info!(
+        ?panels,
+        left,
+        ms = start.elapsed().as_millis() as u64,
+        "closed-lid panel settled"
+    );
+}
+
 /// One live virtual display, held by every output that streams it.
 struct Screen {
     display: Mutex<Option<Display>>,
@@ -868,10 +919,12 @@ struct Restore {
 }
 
 impl Restore {
-    /// Mirror `ours` again on each head that no longer does. macOS ends the mirror when ours
-    /// takes the mode a head runs (macOS 27.2).
+    /// Mirror `ours` again on each listed head that no longer does. macOS ends the mirror when
+    /// ours takes the mode a head runs (macOS 27.2).
     fn hold(&self, ours: u32) {
+        let listed = online().unwrap_or_default();
         let lapsed: Vec<u32> = (self.mirrors.iter().copied())
+            .filter(|head| listed.contains(head))
             .filter(|&head| CGDisplayMirrorsDisplay(head) != ours)
             .collect();
         if lapsed.is_empty() {
@@ -990,9 +1043,22 @@ impl crate::registry::pass::Desk for MacDesk {
     }
 }
 
-/// Apply `topology` around the virtual display `ours`. A failure logs and leaves it extended.
+/// Apply `topology` around the virtual display `ours`, once a closed panel had its time to
+/// leave. A failure logs and leaves it extended.
 fn arrange(topology: Topology, ours: u32) -> Option<Restore> {
     let origins = || -> Result<Vec<(u32, i32, i32)>> {
+        settle_clamshell(
+            CLAMSHELL_SETTLE,
+            clamshell_closed(),
+            || {
+                online()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|&id| CGDisplayIsBuiltin(id))
+                    .collect()
+            },
+            listed,
+        );
         Ok(active()?
             .into_iter()
             .map(|id| {
@@ -1111,6 +1177,47 @@ fn check(err: CGError) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_lid_or_absent_panel_needs_no_wait() {
+        settle_clamshell(
+            CLAMSHELL_SETTLE,
+            false,
+            || panic!("a closed lid is required"),
+            |_| panic!("no panel to poll"),
+        );
+        settle_clamshell(CLAMSHELL_SETTLE, true, Vec::new, |_| {
+            panic!("no panel to poll")
+        });
+    }
+
+    #[test]
+    fn a_closing_panel_is_polled_until_it_leaves() {
+        use std::cell::Cell;
+        let polls = Cell::new(0);
+        settle_clamshell(
+            CLAMSHELL_SETTLE,
+            true,
+            || vec![1],
+            |id| {
+                assert_eq!(id, 1);
+                polls.set(polls.get() + 1);
+                polls.get() < 3
+            },
+        );
+        assert_eq!(polls.get(), 3);
+    }
+
+    #[test]
+    fn a_panel_that_stays_online_keeps_its_place_after_the_wait() {
+        let limit = Duration::from_millis(40);
+        let start = Instant::now();
+        settle_clamshell(limit, true, || vec![1], |id| id == 1);
+        assert!(start.elapsed() >= limit);
+        let panel = head(1, (0.0, 0.0), (3024, 1964), 1512, 120.0, true, true);
+        assert_eq!(exclusive_mirrors(std::slice::from_ref(&panel), 3, &[]), [1]);
+        assert_eq!(mirror_instead(&[panel]).as_deref(), Some("1"));
+    }
 
     #[test]
     fn a_head_keeps_points_for_its_origin_and_pixels_for_its_size() {

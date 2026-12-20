@@ -15,9 +15,11 @@
 use crate::driver::prop;
 use crate::ffi::{self, Component, PfPose};
 use crate::pose;
+use crate::present::Times;
 use pf_vr_proto::msg::{Haptic, HAPTIC_HZ, HAPTIC_MAX_S};
 use pf_vr_proto::pose::{button, model, power, present, Controller, PoseSample};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 // By hand, as the shim and [`pf_vr_proto::msg::device`] number them: 0 left, 1 right.
 const NAMES: [&str; 2] = ["left", "right"];
@@ -333,6 +335,8 @@ pub struct Update {
     pub inputs: Vec<(u64, Component, f32, f64)>,
     /// The charge, when it changed: percent, and whether it charges.
     pub charge: Option<(u32, bool)>,
+    /// For a new report of the controller: when the read before was, which did not find it.
+    pub missed_ns: Option<u64>,
 }
 
 impl Hand {
@@ -402,6 +406,7 @@ impl Hand {
                 })
                 .collect(),
             charge: news,
+            missed_ns: None,
         })
     }
 }
@@ -422,6 +427,8 @@ struct State {
     /// The last whole sample read, and its session.
     last: PoseSample,
     session: Session,
+    /// When that read was; `None` before the session's first.
+    read_ns: Option<u64>,
 }
 
 impl Hands {
@@ -438,7 +445,9 @@ impl Hands {
 
     /// Each hand's step for sample `read` of `session`. `None` is a pose plane that no read
     /// settles on: the last sample of that session then stands until it is too old, so no input
-    /// is held for longer. A new session counts its edges anew.
+    /// is held for longer. A new session counts its edges anew. A report is new by its stamp
+    /// ([`pose::newer`]). The pose's stamp does not tell: it names a moment, which states repeat. A
+    /// stale stamp does not either: the host moves one older than a second along with the time.
     pub fn steps(
         &self,
         read: Option<PoseSample>,
@@ -449,16 +458,37 @@ impl Hands {
         let state = &mut *self.state();
         if state.session != session {
             (state.session, state.last) = (session, PoseSample::default());
+            state.read_ns = None;
             state.hands.iter_mut().for_each(|h| h.buttons = None);
         }
-        state.last = read.unwrap_or(state.last);
+        let reported = |s: &PoseSample| [s.left.reported_ns, s.right.reported_ns];
+        let old = reported(&state.last);
+        let missed_ns = read.and_then(|read| {
+            state.last = read;
+            state.read_ns.replace(now_ns)
+        });
         let State { hands, last, .. } = state;
-        [0, 1].map(|hand| hands[hand].step(hand, last, headset, self.sense, now_ns))
+        let new = reported(last);
+        [0, 1].map(|hand| {
+            let mut step = hands[hand].step(hand, last, headset, self.sense, now_ns);
+            if let Step::Update(u) = &mut step {
+                let news = pose::newer(new[hand], old[hand]) && !pose::stale(new[hand], now_ns);
+                u.missed_ns = missed_ns.filter(|_| news);
+            }
+            step
+        })
     }
 
-    /// Tells vrserver [`Self::steps`]. No lock is held while vrserver is called: it may call
-    /// [`Self::activate`] from inside an add.
-    pub fn follow(&self, read: Option<PoseSample>, session: Session, headset: bool, now_ns: u64) {
+    /// Tells vrserver [`Self::steps`], and `waits` how long each new report can have waited for it.
+    /// No lock is held while vrserver is called: it may call [`Self::activate`] from inside an add.
+    pub fn follow(
+        &self,
+        read: Option<PoseSample>,
+        session: Session,
+        headset: bool,
+        now_ns: u64,
+        waits: &Times,
+    ) {
         let steps = self.steps(read, session, headset, now_ns);
         for (hand, step) in steps.into_iter().enumerate() {
             match step {
@@ -478,6 +508,10 @@ impl Hands {
                 }
                 Step::Update(u) => {
                     ffi::pose_updated(u.id, &u.pose);
+                    if let Some(ns) = u.missed_ns {
+                        let wait_ns = pf_vr_proto::monotonic_ns().saturating_sub(ns);
+                        waits.add(Duration::from_nanos(wait_ns));
+                    }
                     for (component, kind, value, offset_s) in u.inputs {
                         ffi::input_updated(component, kind, value, offset_s);
                     }
@@ -871,6 +905,43 @@ pub(crate) mod tests {
         assert_eq!(held(None, NOW + pose::STALE_NS), [1, 1]);
         assert_eq!(held(None, NOW + pose::STALE_NS + 1), [0, 0]);
         assert_eq!(held(Some(both(NOW)), NOW), [0, 0]);
+    }
+
+    /// A hand's new report counts once, from the last read that settled before it. Nothing else
+    /// counts: a new moment of the poses, the same report with its stamp moved by the clocks, a
+    /// controller that is gone or silent, a session's first read.
+    #[test]
+    fn a_new_report_counts_from_the_read_that_missed_it() {
+        let (hands, _) = both_there();
+        let read = |read, session, ms| {
+            hands
+                .steps(read, session, true, NOW + ms * MS)
+                .map(|step| match step {
+                    Step::Update(u) => u.missed_ns.map(|ns| (ns - NOW) / MS),
+                    other => panic!("no update: {other:?}"),
+                })
+        };
+        let mut s = both(NOW);
+        assert_eq!(read(Some(s), SESSION, 0), [None; 2], "the first read");
+        for (n, noise_ns) in [60_000, 0, 90_000, 30_000].into_iter().enumerate() {
+            s.pose_ns = NOW + 8 * n as u64 * MS + noise_ns;
+            (s.left.reported_ns, s.right.reported_ns) = (NOW + noise_ns, NOW + 90_000 - noise_ns);
+            assert_eq!(read(Some(s), SESSION, 1), [None; 2], "the same reports");
+        }
+        s.right.reported_ns = NOW + 5 * MS / 2;
+        assert_eq!(read(None, SESSION, 5), [None; 2], "no whole read");
+        assert_eq!(read(Some(s), SESSION, 10), [None, Some(1)], "a report");
+        assert_eq!(read(Some(s), SESSION, 20), [None; 2], "once");
+        s.left = Controller::default();
+        s.right.reported_ns += 20 * MS;
+        assert_eq!(read(Some(s), SESSION, 30), [None, Some(20)], "one gone");
+        for ms in [1500, 1510] {
+            s.right.reported_ns = NOW + (ms - 1000) * MS;
+            assert_eq!(read(Some(s), SESSION, ms), [None; 2], "silent");
+        }
+        let next = SESSION.map(|(link, session)| (link, session + 1));
+        s.right.reported_ns = NOW + 1520 * MS;
+        assert_eq!(read(Some(s), next, 1520), [None; 2], "a new session");
     }
 
     /// Nothing stays held when a controller goes, when the session ends, or when the controller

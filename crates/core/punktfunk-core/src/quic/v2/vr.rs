@@ -427,8 +427,9 @@ pub enum Hand {
 /// field 6, 7  46 bytes  left controller, right controller
 /// ```
 ///
-/// A complete one leaves every refresh; one with only the controllers leaves the moment a
-/// controller's report changes its [`Edges`] or touches.
+/// A complete one leaves at every refresh, and again the moment a controller reports, with the
+/// refresh's own moment and head. One with only the controllers leaves at a report that comes
+/// before the first refresh, or after that moment has passed.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct State {
     pub moment: Option<Moment>,

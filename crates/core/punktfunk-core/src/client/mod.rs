@@ -1747,6 +1747,14 @@ impl NativeClient {
             .or(*self.shared.local_ip.lock().unwrap())
     }
 
+    /// Which of this device's Wi-Fi scans last stalled the stream, counted from 1. A scan
+    /// takes the radio off its access point, so nothing arrives. A change means another scan
+    /// did: say so. `0` on a wired path and where the OS doesn't announce scans.
+    pub fn wifi_scan_stalled(&self) -> u32 {
+        let watch = self.shared.wifi_scan.lock().unwrap();
+        watch.as_ref().map_or(0, |w| w.stalled())
+    }
+
     /// Whether a burst is in flight — an embedder speed test or the startup capacity probe. Loss
     /// inside it is the burst's own doing on a link it exceeds, so a "connection issues" notice
     /// gated on this stays quiet for it.
@@ -2043,10 +2051,10 @@ impl NativeClient {
         self.shared.vr.get()?.render_pose(frame_index)
     }
 
-    /// Send the newest of everything the client tracks, or the controllers alone the moment a
-    /// button or touch changes. Core numbers it. It leaves at once unless the congestion window
-    /// holds sends back; then it waits in order in the datagram send buffer, which drops its
-    /// oldest datagram when full. Its times are host time, this client's clock plus
+    /// Send the newest of everything the client tracks, at each refresh and each controller
+    /// report, or the controllers alone. Core numbers it. It leaves at once unless the congestion
+    /// window holds sends back; then it waits in order in the datagram send buffer, which drops
+    /// its oldest datagram when full. Its times are host time, this client's clock plus
     /// [`clock_offset_now_ns`](Self::clock_offset_now_ns). `Unsupported` outside VR.
     pub fn send_vr_state(&self, state: &crate::quic::v2::vr::State) -> Result<()> {
         let vr = self

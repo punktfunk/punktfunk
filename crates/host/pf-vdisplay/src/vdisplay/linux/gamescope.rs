@@ -56,6 +56,7 @@ pub(crate) use discovery::{
 };
 pub(crate) use heads::list_monitors;
 pub(crate) use spawn::log_silent_spawn;
+pub use spawn::NoVulkanDriver;
 pub(crate) use splash::run as splash_run;
 pub(crate) use steam_launch::{
     flatpak_with_args, home_steam_pid, is_steam_launch, launch_into_session,
@@ -442,17 +443,19 @@ impl GamescopeDisplay {
             steam_dir: steam.then(|| steam_runtime_dir(inst)),
             started: Instant::now(),
         };
-        // Give up early if the process is already gone: a `vkCreateDevice` failure exits in under
-        // a second, and waiting 15 s on its corpse would blame the GPU. Dropping `proc` logs the
-        // tail of gamescope's own log, which says which.
-        let node_id =
-            wait_for_node(Duration::from_secs(15), &log, &mut proc.child).ok_or_else(|| {
-                anyhow!(
-                    "gamescope published no PipeWire node within 15s (or exited first) — it may \
-                     have failed to start, or headless capture may be unsupported on this \
-                     GPU/driver; the tail of its log just above says which"
-                )
-            })?;
+        // A gamescope that exits ends the wait at once. Dropping `proc` logs the tail of
+        // gamescope's own log; a box with no Vulkan driver gets its own error, which no retry
+        // follows.
+        let Some(node_id) = wait_for_node(Duration::from_secs(15), &log, &mut proc.child) else {
+            if NoVulkanDriver::ended(&log) {
+                return Err(NoVulkanDriver.into());
+            }
+            bail!(
+                "gamescope published no PipeWire node within 15s (or exited first) — it may \
+                 have failed to start, or headless capture may be unsupported on this \
+                 GPU/driver; the tail of its log just above says which"
+            );
+        };
         tracing::info!(
             node_id,
             w = mode.width,

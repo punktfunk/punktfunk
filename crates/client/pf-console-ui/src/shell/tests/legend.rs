@@ -92,9 +92,9 @@ fn a_pads_menu_names_its_own_back_button() {
     };
     let rows = vec![crate::screens::pad_menu::Row::Test];
     let menu = crate::screens::pad_menu::PadMenuScreen::new(&pad, rows);
-    let foot = with_legend(GlyphStyle::Letters, |ctx| menu.foot(ctx)).unwrap_or_default();
+    let note = with_legend(GlyphStyle::Letters, |ctx| menu.note(ctx));
     let line = c::console_pad_test_finish_hold("A");
-    assert!(foot.contains(&line), "{foot}");
+    assert!(note.contains(&line), "{note}");
 }
 
 /// A settings hint names the confirm button as the hint bar draws it.

@@ -22,16 +22,17 @@ mod mac {
     };
     use objc2_core_graphics::{
         kCGDisplayShowDuplicateLowResolutionModes, CGDisplayBounds, CGDisplayCopyAllDisplayModes,
-        CGDisplayCopyDisplayMode, CGDisplayMirrorsDisplay, CGDisplayMode, CGDisplayModelNumber,
-        CGDisplaySetDisplayMode, CGDisplayVendorNumber, CGGetOnlineDisplayList,
+        CGDisplayCopyDisplayMode, CGDisplayIsActive, CGDisplayIsBuiltin, CGDisplayMirrorsDisplay,
+        CGDisplayMode, CGDisplayModelNumber, CGDisplaySetDisplayMode, CGDisplayVendorNumber,
+        CGGetOnlineDisplayList,
     };
     use pf_vdisplay::policy::Topology;
     use pf_vdisplay::{Compositor, DisplayKind, Glass, Mode, Screen, VirtualDisplay};
 
     type Check = (&'static str, fn());
 
-    /// In run order. The UHD display comes last: after a dense panel it once read its points.
-    const CHECKS: [Check; 5] = [
+    /// In run order. UHD displays come last: after a dense panel one once read its points.
+    const CHECKS: [Check; 6] = [
         (
             "a_virtual_display_lives_exactly_as_long_as_its_output",
             a_virtual_display_lives_exactly_as_long_as_its_output,
@@ -45,6 +46,10 @@ mod mac {
             a_size_picked_in_system_settings_comes_back,
         ),
         ("a_handheld_panel_comes_up", a_handheld_panel_comes_up),
+        (
+            "exclusive_mirrors_a_lit_builtin_panel",
+            exclusive_mirrors_a_lit_builtin_panel,
+        ),
         (
             "a_uhd_display_starts_extended_on_its_own",
             a_uhd_display_starts_extended_on_its_own,
@@ -113,6 +118,45 @@ mod mac {
     /// Whether display `id` is a virtual display of the host's, by its vendor and product.
     fn ours(id: u32) -> bool {
         CGDisplayVendorNumber(id) == 0x7fff && CGDisplayModelNumber(id) == 0x5046
+    }
+
+    /// A built-in display kept online with its lid closed remains an exclusive mirror target.
+    fn exclusive_mirrors_a_lit_builtin_panel() {
+        let panel = pf_vdisplay::monitors::list(Compositor::MacOs)
+            .expect("list displays")
+            .into_iter()
+            .find_map(|head| {
+                let id = head.connector.parse::<u32>().ok()?;
+                if !CGDisplayIsBuiltin(id) {
+                    return None;
+                }
+                if CGDisplayIsActive(id) {
+                    assert!(
+                        head.enabled,
+                        "the active built-in panel is available to capture"
+                    );
+                }
+                Some(id)
+            });
+        let mut screen = pf_vdisplay::open(Compositor::MacOs).expect("open");
+        screen.set_topology(Some(Topology::Exclusive));
+        let start = std::time::Instant::now();
+        let out = screen
+            .create(&Screen::without_client(KIND, mode(3840, 2160, 120)))
+            .expect("create");
+        let id = out.cg_display.expect("display id");
+        assert!(ours(id));
+        if let Some(panel) = panel.filter(|&id| listed(id)) {
+            assert_eq!(CGDisplayMirrorsDisplay(panel), id);
+            println!("built-in panel mirrored after {:?}", start.elapsed());
+        } else {
+            println!("no built-in panel to mirror after {:?}", start.elapsed());
+        }
+        drop(out);
+        assert!(!listed(id));
+        if let Some(panel) = panel.filter(|&id| listed(id)) {
+            assert_eq!(CGDisplayMirrorsDisplay(panel), 0);
+        }
     }
 
     /// Makes a 1280x720 display, keeps it for the same mode, makes it again for the larger

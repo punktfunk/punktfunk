@@ -114,13 +114,15 @@ struct PumpLoop {
 
 impl PumpLoop {
     /// Warn on a receive gap, and log the wire ingress every
-    /// [`IngressWindow::PERIOD`](super::rx_gap::IngressWindow::PERIOD).
-    fn watch_ingress(&mut self, st: &crate::stats::Stats) {
+    /// [`IngressWindow::PERIOD`](super::rx_gap::IngressWindow::PERIOD). `wifi_scan` is asked
+    /// on a gap: `true` means this device's Wi-Fi scans, so the radio is off its access point.
+    fn watch_ingress(&mut self, st: &crate::stats::Stats, wifi_scan: impl FnOnce() -> bool) {
         if let Some(g) = self.rx_gap.observe(Instant::now(), st.packets_received) {
             tracing::warn!(
                 silence_ms = g.silence_ms,
                 unpolled_ms = g.unpolled_ms,
                 burst = g.burst,
+                wifi_scan = wifi_scan(),
                 "receive gap — silence_ms: no datagram reached this socket; unpolled_ms: \
                  this thread's longest absence from the socket meanwhile. Near-equal = \
                  this client stalled; unpolled small = nothing arrived, the path or the host"

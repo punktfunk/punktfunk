@@ -3,14 +3,15 @@
 //!
 //! `Present` has 5 ms before the compositor gives up on it, so it only records the copy. A
 //! submit thread waits, bounded, for SteamVR's per-texture semaphores, then submits the copy with
-//! no GPU wait: nothing unbounded is ever queued. A completion thread waits for the copy's fence,
-//! then tells the host the buffer is ready, unless a texture got a new write submitted meanwhile.
-//! `PostPresent` holds until that fence too, bounded, because SteamVR may write the next frame
-//! once it returns; then it sleeps to the next vsync of the driver's own timer and reports it.
-//! When the compositor's `Present` was already waiting three times in a row, it skips that sleep
-//! once, so the compositor falls back into step. Every Vulkan object a submitted copy reads is held by its job until the fence signals, so
-//! a destroyed texture set or a replaced pool goes away only after the GPU is done with it. A copy
-//! whose fence never signals keeps them, and its slot, for good.
+//! no GPU wait: nothing unbounded is ever queued. `PostPresent` holds until the copy's fence,
+//! bounded, because SteamVR may write the next frame once it returns; then it sleeps to the next
+//! vsync of the driver's own timer and reports it. The end of that hold wakes the completion
+//! thread, which tells the host the buffer is ready, unless a texture got a new write submitted
+//! meanwhile. When the compositor's `Present` was already waiting three times in a row, it skips
+//! that sleep once, so the compositor falls back into step. Every Vulkan object a submitted copy
+//! reads is held by its job until the fence signals, so a destroyed texture set or a replaced pool
+//! goes away only after the GPU is done with it. A copy whose fence never signals keeps them, and
+//! its slot, for good.
 
 use crate::ffi::{self, LayerEye, SwapDesc, SwapSet};
 use crate::gpu::{Gpu, FORMATS};
@@ -213,6 +214,24 @@ fn hold(slot: &Slot, wait: impl FnOnce(Duration) -> bool) -> bool {
     !done
 }
 
+/// The copy `PostPresent` holds for.
+struct Held {
+    slot: Arc<Slot>,
+    /// When `Present` had recorded it.
+    recorded: Instant,
+    /// Dropping it lets the completion thread go on ([`follow`]).
+    holds: Sender<()>,
+}
+
+/// The completion thread's `wait` for a copy's fence, once `PostPresent`'s hold on the copy is over
+/// (the sender of `hold_over` is gone) or `limit` has passed. A hold that ends late loses a refresh,
+/// which the count of presents shows. On the RTX box no hold is late, while a completion thread
+/// beside it sees the same copy end up to 10 ms later.
+fn follow<T>(hold_over: &Receiver<()>, limit: Duration, wait: impl FnOnce() -> T) -> T {
+    let _ = hold_over.recv_timeout(limit);
+    wait()
+}
+
 /// One recorded copy, through the submit and completion threads.
 struct Job {
     slot: Arc<Slot>,
@@ -226,8 +245,11 @@ struct Job {
     missing: bool,
     /// When the frame's `Present` began.
     began: Instant,
-    /// When the submit thread submitted the copy: its fence will signal.
-    submitted: Option<Instant>,
+    /// When the submit thread called the copy's submit and when that call returned: the fence will
+    /// signal.
+    submitted: Option<[Instant; 2]>,
+    /// Its sender goes when `PostPresent`'s hold on the copy ends.
+    hold_over: Receiver<()>,
     _held: (Arc<Targets>, Vec<Arc<Texture>>),
 }
 
@@ -282,7 +304,7 @@ struct Ring {
 
 /// The last [`TIMES`] times one thread measured, in microseconds. That thread writes with no lock;
 /// the completion thread reads what is new at each log line.
-struct Times {
+pub struct Times {
     us: [AtomicU32; TIMES],
     written: AtomicUsize,
     /// How many of `written` a log line has shown.
@@ -300,31 +322,76 @@ impl Default for Times {
 }
 
 impl Times {
-    fn add(&self, took: Duration) {
+    pub fn add(&self, took: Duration) {
         let us = took.as_micros().min(u32::MAX.into()) as u32;
         let at = self.written.load(Ordering::Relaxed);
         self.us[at % TIMES].store(us, Ordering::Relaxed);
         self.written.store(at + 1, Ordering::Release);
     }
 
-    /// p50, p99 and the largest since the last call, of the newest [`TIMES`]; zeros for none.
-    fn take(&self) -> [u32; 3] {
+    /// The times since the last call, the newest [`TIMES`] of them, smallest first.
+    pub fn take(&self) -> Vec<u32> {
         let end = self.written.load(Ordering::Acquire);
         let from = self.read.swap(end, Ordering::Relaxed);
         let mut us: Vec<u32> = (from.max(end.saturating_sub(TIMES))..end)
             .map(|i| self.us[i % TIMES].load(Ordering::Relaxed))
             .collect();
         us.sort_unstable();
-        [50, 99, 100].map(|p| match (us.len() * p).div_ceil(100) {
-            0 => 0,
-            rank => us[rank - 1],
-        })
+        us
+    }
+}
+
+/// p50, p99 and the largest of sorted times; zeros for none.
+fn marks(us: &[u32]) -> [u32; 3] {
+    [50, 99, 100].map(|p| match (us.len() * p).div_ceil(100) {
+        0 => 0,
+        rank => us[rank - 1],
+    })
+}
+
+/// [`marks`] as the log has them.
+fn spread(us: &[u32]) -> String {
+    let [p50, p99, max] = marks(us);
+    format!("p50 {p50} p99 {p99} max {max} us")
+}
+
+/// How many of the times are over half a refresh.
+fn long(us: &[u32], refresh: Duration) -> usize {
+    let half = refresh / 2;
+    us.iter()
+        .filter(|&&t| Duration::from_micros(t.into()) > half)
+        .count()
+}
+
+/// What `RunFrame` measures for the log. vrserver calls it from one thread, the only writer.
+#[derive(Default)]
+pub struct Runs {
+    pub calls: AtomicU64,
+    /// From one call to the next.
+    pub gaps: Times,
+    /// The longest a controller's new report can have waited in the pose plane, which does not say
+    /// when it was written: from the read before, which did not find it, to the
+    /// `TrackedDevicePoseUpdated` that follows it.
+    pub hands: Times,
+}
+
+impl Runs {
+    /// The log's line of the calls since the last one. Past [`TIMES`] calls, the gaps are those of
+    /// the newest.
+    fn line(&self) -> String {
+        format!(
+            "run frame: {} calls, gaps {}, new hand reports told within {}",
+            self.calls.swap(0, Ordering::Relaxed),
+            spread(&self.gaps.take()),
+            spread(&self.hands.take()),
+        )
     }
 }
 
 /// Counts for the log, beside the health the host gets.
 #[derive(Default)]
 struct Counts {
+    runs: Runs,
     presents: AtomicU64,
     worst_ns: AtomicU64,
     /// From `PostPresent`'s return to the next `Present`: SteamVR's part of a frame.
@@ -332,9 +399,17 @@ struct Counts {
     /// From `Present` to its copy's submit: the wait for SteamVR's writes, with the hand-over to
     /// the submit thread in it.
     writes: Times,
-    /// From that submit to the copy's fence: the driver's part. `writes` and `copy` count the same
-    /// frames, whole copies only: one that is given back does not count.
+    /// From that submit until the completion thread saw the copy's fence: the driver's part.
+    /// `writes` and `copy` count the same frames, whole copies only: one that is given back does
+    /// not count.
     copy: Times,
+    /// The submit call itself: `copy` starts with it, for the same frames.
+    submit: Times,
+    /// From that call's return until the completion thread began to wait for the copy. The rest of
+    /// `copy` is that wait.
+    handover: Times,
+    /// From a recorded copy in `Present` to the call of `PostPresent`, which holds for it.
+    post: Times,
     waited: AtomicU64,
     unwaited: AtomicU64,
     held_out: AtomicU64,
@@ -362,6 +437,15 @@ struct Pace {
     threads_logged: bool,
 }
 
+/// The session's refresh interval.
+fn refresh(shared: &Shared) -> Duration {
+    let hz = shared
+        .state()
+        .session
+        .map_or(FALLBACK_HZ, |s| f64::from(s.refresh_mhz) / 1000.0);
+    Duration::from_secs_f64(1.0 / hz)
+}
+
 /// Whether a `Present` arriving at `now` was queued behind the `PostPresent` that returned at
 /// `posted`.
 fn queued(posted: Option<Instant>, now: Instant) -> bool {
@@ -385,7 +469,7 @@ pub struct Frames {
     targets: Mutex<Option<Arc<Targets>>>,
     submitted: Mutex<Submitted>,
     ring: Mutex<Ring>,
-    held: Mutex<Option<Arc<Slot>>>,
+    held: Mutex<Option<Held>>,
     pace: Mutex<Pace>,
     frame: AtomicU64,
     counts: Arc<Counts>,
@@ -455,6 +539,11 @@ impl Frames {
             asks: Mutex::new(Some(ask)),
             threads: Mutex::new(threads),
         }))
+    }
+
+    /// Where `RunFrame` puts its times.
+    pub fn runs(&self) -> &Runs {
+        &self.counts.runs
     }
 
     pub fn create_set(&self, pid: u32, desc: &SwapDesc) -> SwapSet {
@@ -622,26 +711,25 @@ impl Frames {
     }
 
     pub fn post_present(&self) {
-        if let Some(slot) = lock(&self.held).take() {
+        let held = lock(&self.held).take();
+        if let Some(held) = held {
+            self.counts.post.add(held.recorded.elapsed());
             let wait = |limit: Duration| {
                 // SAFETY: a fence of the live device; waiting needs no exclusion.
                 let done = unsafe {
                     self.gpu
                         .dev
-                        .wait_for_fences(&[slot.fence], true, limit.as_nanos() as u64)
+                        .wait_for_fences(&[held.slot.fence], true, limit.as_nanos() as u64)
                 };
                 done.is_ok()
             };
-            if hold(&slot, wait) {
+            if hold(&held.slot, wait) {
                 self.counts.held_out.fetch_add(1, Ordering::Relaxed);
             }
+            // Before the sleep below: the completion thread hands the frame on from here.
+            drop(held.holds);
         }
-        let hz = self
-            .shared
-            .state()
-            .session
-            .map_or(FALLBACK_HZ, |s| f64::from(s.refresh_mhz) / 1000.0);
-        let interval = Duration::from_secs_f64(1.0 / hz);
+        let interval = refresh(&self.shared);
         let now = Instant::now();
         let mut pace = lock(&self.pace);
         if let Some(present) = pace.present_thread.filter(|_| !pace.threads_logged) {
@@ -764,7 +852,12 @@ impl Frames {
         marks[2] = Instant::now();
         slot.suspect.store(false, Ordering::Relaxed);
         slot.busy.store(true, Ordering::Release);
-        *lock(&self.held) = Some(slot.clone());
+        let (holds, hold_over) = channel();
+        *lock(&self.held) = Some(Held {
+            slot: slot.clone(),
+            recorded: marks[2],
+            holds,
+        });
         let job = Job {
             slot,
             ready: FrameReady {
@@ -779,6 +872,7 @@ impl Frames {
             },
             waits: waits.iter().map(|w| (w.0, w.1)).collect(),
             submitted: None,
+            hold_over,
             waited: waits.into_iter().map(|w| (w.2, w.1)).collect(),
             missing: !found,
             began,
@@ -1098,6 +1192,8 @@ impl Events for FrameEvents {
 
 impl Drop for Frames {
     fn drop(&mut self) {
+        // The completion thread does not wait for a `PostPresent` that will not come.
+        lock(&self.held).take();
         lock(&self.jobs).take();
         lock(&self.asks).take();
         for t in lock(&self.threads).drain(..) {
@@ -1212,17 +1308,18 @@ fn submit(gpu: &Gpu, counts: &Counts, jobs: Receiver<Job>, completion: SyncSende
         if reached {
             let cmds = [job.slot.cmd];
             let info = vk::SubmitInfo::default().command_buffers(&cmds);
-            let now = Instant::now();
+            let called = Instant::now();
             // SAFETY: the job holds the recorded buffer, its slot and everything the copy reads;
             // the queue lock serialises the submit.
             let sent = unsafe {
                 gpu.dev
                     .queue_submit(*lock(&gpu.queue), &[info], job.slot.fence)
             };
+            let returned = Instant::now();
             if let Err(e) = sent {
                 ffi::log(&format!("frame copy submit: {e}"));
             }
-            job.submitted = sent.is_ok().then_some(now);
+            job.submitted = sent.is_ok().then_some([called, returned]);
         } else {
             counts.unreached.fetch_add(1, Ordering::Relaxed);
         }
@@ -1235,10 +1332,11 @@ fn submit(gpu: &Gpu, counts: &Counts, jobs: Receiver<Job>, completion: SyncSende
     }
 }
 
-/// Each copy's end: the fence, then the host told. A copy that never reached the GPU, that
-/// `PostPresent` gave up on or that carries a broken pose hands its buffer back unwritten. A copy
-/// whose fence does not signal within [`COPY_WAIT`] is stuck: it keeps its buffer and slot until
-/// the fence signals, and at unload whatever it holds is left undestroyed.
+/// Each copy's end: `PostPresent`'s hold over ([`follow`]), the fence, then the host told. A copy
+/// that never reached the GPU, that `PostPresent` gave up on or that carries a broken pose hands
+/// its buffer back unwritten. A copy whose fence does not signal within [`COPY_WAIT`] is stuck: it
+/// keeps its buffer and slot until the fence signals, and at unload whatever it holds is left
+/// undestroyed.
 fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
     use std::sync::mpsc::RecvTimeoutError;
     let mut report_at = Instant::now() + REPORT_EVERY;
@@ -1277,12 +1375,15 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
             Err(RecvTimeoutError::Disconnected) => break,
         };
         let submitted = job.submitted.is_some();
+        let begun = Instant::now();
         let done = submitted && {
-            // SAFETY: a fence of the live device; the job holds its slot.
-            let waited = unsafe {
-                gpu.dev
-                    .wait_for_fences(&[job.slot.fence], true, COPY_WAIT.as_nanos() as u64)
-            };
+            let waited = follow(&job.hold_over, HOLD, || {
+                // SAFETY: a fence of the live device; the job holds its slot.
+                unsafe {
+                    gpu.dev
+                        .wait_for_fences(&[job.slot.fence], true, COPY_WAIT.as_nanos() as u64)
+                }
+            });
             match waited {
                 Err(vk::Result::TIMEOUT) | Ok(()) => {}
                 Err(e) => fence_error(e),
@@ -1296,9 +1397,14 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
         }
         match end(submitted, done, clean, job.ready.pose.is_finite()) {
             End::Ready => {
-                if let Some(at) = job.submitted {
-                    counts.writes.add(at.saturating_duration_since(job.began));
-                    counts.copy.add(ended.saturating_duration_since(at));
+                if let Some([called, returned]) = job.submitted {
+                    let add = |t: &Times, from, to: Instant| {
+                        t.add(to.saturating_duration_since(from));
+                    };
+                    add(&counts.writes, job.began, called);
+                    add(&counts.copy, called, ended);
+                    add(&counts.submit, called, returned);
+                    add(&counts.handover, returned, begun);
                 }
                 ready(gpu, shared, job);
             }
@@ -1330,17 +1436,18 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
     }
 }
 
-/// The frame counts, every [`REPORT_EVERY`]. The presents, the worst and the three times at the end
-/// are since the last line; the other counts are since the driver started.
+/// The frame counts and [`Runs::line`], every [`REPORT_EVERY`]. The presents, the worst and
+/// everything from `steamvr` on are since the last line; the other counts are since the driver
+/// started. Each line stays under 500 characters, the longest that is known to reach SteamVR's log
+/// whole.
 fn report(shared: &Shared, counts: &Counts) {
-    let times = |t: &Times| {
-        let [p50, p99, max] = t.take();
-        format!("p50 {p50} p99 {p99} max {max} us")
-    };
+    let times = |t: &Times| spread(&t.take());
+    let copy = counts.copy.take();
     ffi::log(&format!(
         "frames: {} presents, worst {} us, {} over 5 ms, {} dropped, {} held out, \
          {} overwritten, {} unreached, {} stuck, {} resynced, semaphore waits {} of {}, \
-         steamvr {}, writes {}, copy {}",
+         steamvr {}, writes {}, copy {}, {} of {} copies over half a refresh, \
+         submit {}, handover {}, postpresent {}",
         counts.presents.swap(0, Ordering::Relaxed),
         counts.worst_ns.swap(0, Ordering::Relaxed) / 1000,
         shared.stats.presents_late.load(Ordering::Relaxed),
@@ -1354,8 +1461,14 @@ fn report(shared: &Shared, counts: &Counts) {
         counts.waited.load(Ordering::Relaxed) + counts.unwaited.load(Ordering::Relaxed),
         times(&counts.steamvr),
         times(&counts.writes),
-        times(&counts.copy),
+        spread(&copy),
+        long(&copy, refresh(shared)),
+        copy.len(),
+        times(&counts.submit),
+        times(&counts.handover),
+        times(&counts.post),
     ));
+    ffi::log(&counts.runs.line());
 }
 
 /// Hands a finished copy's buffer to the host and frees its slot.
@@ -1999,6 +2112,27 @@ mod tests {
         assert_eq!(gather::<u8>([]), Some(vec![]));
     }
 
+    /// A line has the calls, their gaps and the hands' waits since the last one.
+    #[test]
+    fn the_run_frame_line_starts_anew_each_time() {
+        let runs = Runs::default();
+        runs.calls.store(901, Ordering::Relaxed);
+        for us in 1..=100 {
+            runs.gaps.add(Duration::from_micros(11_000 + us));
+            runs.hands.add(Duration::from_micros(11_100 + us));
+        }
+        assert_eq!(
+            runs.line(),
+            "run frame: 901 calls, gaps p50 11050 p99 11099 max 11100 us, \
+             new hand reports told within p50 11150 p99 11199 max 11200 us"
+        );
+        assert_eq!(
+            runs.line(),
+            "run frame: 0 calls, gaps p50 0 p99 0 max 0 us, \
+             new hand reports told within p50 0 p99 0 max 0 us"
+        );
+    }
+
     /// Each line's times are its own: an interval with no frame, with one, with a hundred, one
     /// that passes the end of the ring and one longer than it.
     #[test]
@@ -2007,35 +2141,39 @@ mod tests {
         let add = |us: std::ops::RangeInclusive<usize>| {
             us.for_each(|us| t.add(Duration::from_micros(us as u64)));
         };
-        assert_eq!(t.take(), [0; 3], "no frame");
+        let take = || marks(&t.take());
+        assert_eq!(take(), [0; 3], "no frame");
         add(1500..=1500);
-        assert_eq!(t.take(), [1500; 3], "one frame");
-        assert_eq!(t.take(), [0; 3], "none since");
+        assert_eq!(take(), [1500; 3], "one frame");
+        assert_eq!(take(), [0; 3], "none since");
         for us in (1..=100).rev() {
             add(us..=us);
         }
-        assert_eq!(t.take(), [50, 99, 100]);
+        assert_eq!(take(), [50, 99, 100]);
         add(1..=TIMES - 102);
-        t.take();
+        take();
         add(7..=9);
-        assert_eq!(t.take(), [8, 9, 9], "past the ring's end");
+        assert_eq!(take(), [8, 9, 9], "past the ring's end");
         add(1..=TIMES + 100);
         let newest = [
             100 + TIMES / 2,
             100 + (TIMES * 99).div_ceil(100),
             TIMES + 100,
         ];
-        assert_eq!(
-            t.take().map(|us| us as usize),
-            newest,
-            "longer than the ring"
-        );
+        assert_eq!(take().map(|us| us as usize), newest, "longer than the ring");
         t.add(Duration::from_secs(5_000));
         assert_eq!(
-            t.take(),
+            take(),
             [u32::MAX; 3],
             "a pause longer than the number holds"
         );
+    }
+
+    #[test]
+    fn a_copy_over_half_a_refresh_counts_as_long() {
+        let refresh = Duration::from_millis(10);
+        assert_eq!(long(&[200, 5_000, 5_001, 10_900], refresh), 2);
+        assert_eq!(long(&[], refresh), 0);
     }
 
     #[test]
@@ -2122,6 +2260,32 @@ mod tests {
         assert!(!s.suspect.load(Ordering::Relaxed));
         assert!(hold(&s, |_| false));
         assert!(s.suspect.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn the_completion_thread_leaves_the_fence_to_a_running_hold() {
+        let over = Arc::new(AtomicBool::new(false));
+        // The wait's answer is whether the hold was over when it ran.
+        let start = |limit| {
+            let (holds, hold_over) = channel();
+            let (tx, rx) = channel();
+            let over = over.clone();
+            std::thread::spawn(move || {
+                tx.send(follow(&hold_over, limit, || over.load(Ordering::Relaxed)))
+            });
+            (holds, rx)
+        };
+        let soon = Duration::from_secs(10);
+
+        let (_holds, rx) = start(Duration::ZERO);
+        let waited = rx.recv_timeout(soon);
+        assert_eq!(waited, Ok(false), "a hold that never ends keeps the frame");
+
+        let (holds, rx) = start(Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(20));
+        over.store(true, Ordering::Relaxed);
+        drop(holds);
+        assert_eq!(rx.recv_timeout(soon), Ok(true), "waited beside the hold");
     }
 
     #[test]

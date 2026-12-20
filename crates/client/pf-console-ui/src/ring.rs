@@ -1308,6 +1308,8 @@ impl Ring {
             .and_then(|e| e.drag.as_ref().map(|d| (d.slot, d.dx, d.dy)));
 
         let armed = self.armed.clone();
+        // The slots, the centre and the label fade as the sheet rises over them.
+        let behind = 1.0 - self.sheet_rise as f32;
         for k in 0..6 {
             let q_raw = (shown - k as f32 * SLOT_LAG) / (1.0 - 5.0 * SLOT_LAG);
             let q = q_raw.clamp(0.0, 1.0);
@@ -1320,6 +1322,7 @@ impl Ring {
             // their seats. Reduce motion: sit in place, `q` drives alpha only.
             let over = (shown - 1.0).max(0.0);
             let travel = if reduce { 1.0 } else { (q + over).min(1.15) };
+            let q = q * behind;
             let turn = if self.clockwise { -40.0 } else { 40.0 };
             let deg = pf_client_core::ring::slot_angle_deg(k) + (1.0 - travel.min(1.0)) * turn;
             let (s, c) = deg.to_radians().sin_cos();
@@ -1380,6 +1383,7 @@ impl Ring {
             // Overshoot is only `shown - 1`, same as the slots.
             let over = (shown - 1.0).max(0.0);
             let pop = if reduce { 1.0 } else { (cq + over).min(1.15) };
+            let cq = cq * behind;
             let hot = self.hot[6];
             let r = CENTRE_D * scale / 2.0 * (0.6 + 0.4 * pop) * (1.0 + 0.06 * hot);
             // Editor: centre is not a slot, so dimmed and inert.
@@ -1448,7 +1452,7 @@ impl Ring {
             // Fade with the ring; 8 px rise as `vis` goes to 1.
             let y = cy + radius + slot_d + (1.0 - vis) * 8.0 * scale;
             let r = Rect::from_xywh(cx - w / 2.0, y, w, LABEL_H * scale);
-            pill.paint(canvas, &ui.dim(vis), fonts, r, k);
+            pill.paint(canvas, &ui.dim(vis * behind), fonts, r, k);
         }
         if self.sheet {
             self.render_sheet(canvas, ui, width, height, scale, fonts, dt);
@@ -1475,12 +1479,14 @@ impl Ring {
         let k = f64::from(scale);
         let s = Sheet {
             title: None,
+            tag: None,
             hints: &[],
             width: SHEET_W,
             height: list_height(rows.len()),
             look: sheet::Look::Video {
                 rise: self.sheet_rise as f32,
             },
+            shape: sheet::Shape::Rows,
         };
         let area = Rect::from_wh(width as f32, height as f32);
         let list = &mut self.list;
@@ -2255,7 +2261,8 @@ mod tests {
         }
         let last = r.sheet_rows().len() - 1;
         let row = r.list.row_rect(last).expect("the sheet laid out its rows");
-        let foot = r.sheet_rect.bottom - 12.0;
+        // The sheet holds its rows 8 in on every side.
+        let foot = r.sheet_rect.bottom - 8.0;
         assert!(
             row.bottom <= foot + 0.5,
             "row {last} ends at {} past {foot}",

@@ -33,11 +33,17 @@ mod shots;
 
 mod board;
 mod consoles;
+mod corners;
 mod dial_end;
+mod dump_sides_board;
+mod dump_sides_map;
+mod dump_sides_window;
 mod launch_hold;
 mod legend;
+mod plates;
 mod profile_gate;
 mod pseudo;
+mod short_sides;
 mod takeover;
 mod unlock_gate;
 
@@ -3128,7 +3134,7 @@ fn a_pinned_plate_lands_in_device_space_under_an_inset() {
         for _ in 0..frames {
             s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
         }
-        let drawn = s.ui.el.drawn.borrow().clone();
+        let drawn: Vec<skia_safe::Rect> = crate::el::drawn().iter().map(|d| d.rect).collect();
         assert_eq!(drawn.len(), 1, "one plate at rest: {drawn:?}");
         drawn[0]
     };
@@ -3251,7 +3257,8 @@ fn a_long_toast_wraps_inside_the_margin() {
     );
 }
 
-/// A toast over the Games tab sits above the focused title's band, never on its lines.
+/// A toast over the Games tab takes the foot band under the focused title's band, never its
+/// lines.
 #[test]
 fn a_toast_clears_the_focused_titles_band() {
     let (mut s, _console, library) = shell(vec![
@@ -3292,10 +3299,17 @@ fn a_toast_clears_the_focused_titles_band() {
             .any(|r| r.text != toast.text && r.y0 >= band_top),
         "the focused title's band shows: {runs:?}"
     );
+    let foot = (800.0 - BOTTOM_BAND) as f32;
     assert!(
-        toast.y1 <= band_top,
-        "{toast:?} reaches into the band at {band_top}"
+        toast.y0 >= foot,
+        "{toast:?} stands above the foot band at {foot}"
     );
+    for r in runs
+        .iter()
+        .filter(|r| r.text != toast.text && r.y0 >= band_top)
+    {
+        assert!(r.y1 <= toast.y0, "{toast:?} lies on {:?}", r.text);
+    }
 }
 
 /// ☰ on a device that plays one stream opens the map with no sides from its host: the one side,
@@ -3361,4 +3375,24 @@ fn menu_on_a_one_stream_device_opens_the_map_that_says_so() {
         None,
         "the desktop opens its map from its run loop"
     );
+}
+
+/// A stream that a Wi-Fi scan stalled ends on the question, once: the answer is kept, so the
+/// next stalled stream ends quietly. A device that can't lock is never asked.
+#[test]
+fn a_stalled_stream_asks_about_the_wifi_lock_once() {
+    let (mut shell, _shared, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let over = |shell: &mut Shell| {
+        shell.scan_stalled = true;
+        shell.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
+        matches!(shell.stack.last(), Some(Screen::Prompt(_)))
+    };
+    assert!(!over(&mut shell), "this device can't lock its Wi-Fi");
+    shell.device.wifi_lock = true;
+    assert!(over(&mut shell));
+    finish_motion(&mut shell);
+    shell.handle_menu(MenuEvent::Confirm);
+    assert!(shell.settings.wifi_lock, "the first row turns the lock on");
+    shell.settings.wifi_lock = false;
+    assert!(!over(&mut shell), "asked before");
 }

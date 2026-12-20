@@ -20,13 +20,16 @@ fn headless_shim_dir() -> std::path::PathBuf {
 ///
 /// The shim outlives the ready line as gamescope's parent. It renames its process, because
 /// [`crate::detect_active_session`] takes the lowest pid named `gamescope` for the compositor.
+///
+/// Gamescope starts without [`PATCHED_EDID_ENV`], as in [`gamescope_bin_wrapper_script`]. The
+/// environment the shim writes for the session keeps the variable.
 fn headless_shim_body(bin: &str) -> String {
     // `$PF_HDR_ARGS` is unquoted for the same reason as in the GAMESCOPE_BIN wrapper: it is our
     // own flag list ([`hdr_args`]) and must word-split into separate argv entries. `bin` is
     // quoted: the path may hold a space. The ready line is read in one-second slices with the
     // liveness check between them; a slice that ends mid-line keeps its part (`read -t` saves
     // partial input), so the pieces are joined before they are split into display and seat.
-    let bin = shell_word(bin);
+    let bin = format!("env -u {PATCHED_EDID_ENV} {}", shell_word(bin));
     format!(
         r#"#!/bin/bash
 W="${{PF_W:-1920}}"; H="${{PF_H:-1080}}"; HZ="${{PF_HZ:-60}}"
@@ -399,9 +402,22 @@ mod tests {
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .env("XDG_RUNTIME_DIR", &dir)
             .env("PF_T", &dir)
+            .env(PATCHED_EDID_ENV, "/last/screen.bin")
             .status()
             .unwrap();
         (status, started.elapsed(), dir)
+    }
+
+    /// The shim's gamescope is headless, so it never sees the last screen's EDID file.
+    #[test]
+    fn headless_shim_hides_the_edid_file_from_gamescope() {
+        let fake =
+            format!("#!/bin/sh\nprintf %s \"${{{PATCHED_EDID_ENV}-unset}}\" > \"$PF_T/edid\"\n");
+        let (status, _, dir) = run_shim("edid", "gs", &fake, false);
+        let seen = std::fs::read_to_string(dir.join("edid")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(status.success());
+        assert_eq!(seen, "unset");
     }
 
     /// A gamescope that dies before its ready line ends the wait with its exit status, not 40 s

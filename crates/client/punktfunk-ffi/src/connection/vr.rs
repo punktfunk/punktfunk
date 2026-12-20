@@ -432,8 +432,8 @@ fn c_output((hand, o): (vr::Hand, vr::HandOutput)) -> PunktfunkVrOutput {
     }
 }
 
-/// Send what this client knows. Once each refresh with [`PUNKTFUNK_VR_STATE_COMPLETE`], and
-/// without it at once when a report changes a controller's `edges` or `touched`. `InvalidArg` for
+/// Send what this client knows. With [`PUNKTFUNK_VR_STATE_COMPLETE`] at each refresh, and at once
+/// when a controller reports before that refresh's `pose_ns`; without it after. `InvalidArg` for
 /// a `struct_size` under the first one, for a state that says nothing, and for a value that is not
 /// finite in a present body. `Unsupported` outside VR, `Closed` after the end. Callable from any
 /// thread.

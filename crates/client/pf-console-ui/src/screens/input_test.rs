@@ -146,7 +146,20 @@ impl ScreenView for InputTestScreen {
         let (w, h) = (f64::from(art.w) * scale, f64::from(art.h) * scale);
         let x = f64::from(rect.center_x()) - w / 2.0;
         let top = f64::from(below.top) + gap;
-        draw_pad(canvas, ui, fonts, drawing, &self.state, x, top, scale, k);
+        // The test's pad lies on the screen, not on a card: the face it flattens onto is its own.
+        let face = Some(ui.card_face(0.12));
+        draw_pad(
+            canvas,
+            ui,
+            fonts,
+            drawing,
+            &self.state,
+            face,
+            x,
+            top,
+            scale,
+            k,
+        );
         let last = match &self.last {
             Some(LastInput::Pressed(b)) => c::console_pad_test_last_pressed(engraved(art, b)),
             Some(LastInput::Axis(name, v)) => {

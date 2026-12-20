@@ -450,7 +450,7 @@ impl Controllers {
     }
 
     /// Takes one input report, report id first, that arrived at `arrival_ns`. Whether it changed
-    /// a button or a touch, which the host should hear of at once.
+    /// a button or a touch.
     pub fn feed(&self, side: Side, report: &[u8], arrival_ns: i64) -> Result<bool, ReportError> {
         self.hands()[side as usize].feed(report, arrival_ns)
     }

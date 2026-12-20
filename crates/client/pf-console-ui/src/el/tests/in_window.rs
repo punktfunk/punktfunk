@@ -239,7 +239,7 @@ impl<'a> Walk<'a> {
         };
         let canvas = self.surface.canvas();
         (self.s).render_in(canvas, &viewport, self.fonts, None, None, &self.pads);
-        self.s.ui.el.drawn.borrow().clone()
+        crate::el::drawn().iter().map(|d| d.rect).collect()
     }
 
     /// Frames until the plates hold still, then each must lie in the window.

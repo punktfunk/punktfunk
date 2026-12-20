@@ -8,8 +8,8 @@ use crate::theme::{fill, over, shaded, stroke, Fonts, Frame, W};
 use punktfunk_core::config::GamepadPref;
 use skia_safe::utils::parse_path;
 use skia_safe::{
-    gradient, BlurStyle, Canvas, Color4f, MaskFilter, PaintCap, PaintJoin, Path, Point, Rect,
-    TileMode,
+    canvas::SaveLayerRec, gradient, BlendMode, BlurStyle, Canvas, Color4f, MaskFilter, PaintCap,
+    PaintJoin, Path, Point, Rect, TileMode,
 };
 
 impl PadTestState {
@@ -98,9 +98,10 @@ const CAP: f32 = 0.72;
 const TRAVEL: f32 = 0.42;
 
 /// `drawing` at `scale` px per millimetre, top-left at `(x, y)`, lit from `state` (a default
-/// state is a pad at rest). Every fill is the foreground over an opaque card face, so a bumper
-/// hides the trigger behind it. The web console's `PadDiagram.tsx` draws the same parts with
-/// the same tones.
+/// state is a pad at rest), on `face`: the opaque colour under it, or `None` on a glass card,
+/// where the tones keep their alpha and let the field through. A part's fill replaces the
+/// parts under it, so a bumper hides the trigger behind it on either face. The web console's
+/// `PadDiagram.tsx` draws the same parts with the same tones.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_pad(
     canvas: &Canvas,
@@ -108,6 +109,7 @@ pub(crate) fn draw_pad(
     fonts: &Fonts,
     drawing: &Drawing,
     state: &PadTestState,
+    face: Option<Color4f>,
     x: f64,
     y: f64,
     scale: f64,
@@ -116,9 +118,18 @@ pub(crate) fn draw_pad(
     let s = scale as f32;
     // One screen pixel, in millimetres.
     let px = k as f32 / s;
-    let base = ui.card_face(0.12);
-    let tone = |share: f32| over(ui.fg(share), base);
-    let black = |share: f32| over(Color4f::new(0.0, 0.0, 0.0, share), base);
+    let on_face = |c: Color4f| face.map_or(c, |f| over(c, f));
+    let tone = |share: f32| on_face(ui.fg(share));
+    let black = |share: f32| {
+        let a = share * face.map_or(ui.opacity, |_| 1.0);
+        on_face(Color4f::new(0.0, 0.0, 0.0, a))
+    };
+    // A part's fill: inside the drawing's own layer, so it replaces only the parts under it.
+    let cover = |c: Color4f| {
+        let mut p = fill(c);
+        p.set_blend_mode(BlendMode::Src);
+        p
+    };
     let rim = |color: Color4f, width: f32| {
         let mut p = stroke(color, width * px);
         p.set_stroke_join(PaintJoin::Round);
@@ -131,7 +142,11 @@ pub(crate) fn draw_pad(
         p
     };
 
-    canvas.save();
+    let (w, h) = (drawing.art.w * s, drawing.art.h * s);
+    let bounds =
+        Rect::from_xywh(x as f32, y as f32, w, h).with_outset((4.0 * k as f32, 4.0 * k as f32));
+    let rec = SaveLayerRec::default().bounds(&bounds);
+    canvas.save_layer(&rec.flags(crate::theme::layer_flags(canvas)));
     canvas.translate((x as f32, y as f32));
     canvas.scale((s, s));
     for (part, path) in drawing.art.parts.iter().zip(&drawing.paths) {
@@ -156,7 +171,7 @@ pub(crate) fn draw_pad(
                 canvas.draw_path(path, &rim(tone(0.32), 1.5));
             }
             (Part::Panel(_), Some(path)) => {
-                canvas.draw_path(path, &fill(black(0.25)));
+                canvas.draw_path(path, &cover(black(0.25)));
             }
             (Part::Line(_), Some(path)) => {
                 canvas.draw_path(path, &rim(tone(0.22), 1.0));
@@ -166,7 +181,7 @@ pub(crate) fn draw_pad(
                 if on {
                     canvas.draw_path(path, &glow());
                 }
-                canvas.draw_path(path, &fill(if on { ui.accent(1.0) } else { tone(0.14) }));
+                canvas.draw_path(path, &cover(if on { ui.accent(1.0) } else { tone(0.14) }));
                 canvas.draw_path(path, &rim(if on { ui.accent(1.0) } else { tone(0.3) }, 1.0));
                 // The box ignores a pad's tilt (the SC2's ~10°); the clip keeps the dot inside.
                 if let Some((fx, fy)) = state.finger(id) {
@@ -192,7 +207,7 @@ pub(crate) fn draw_pad(
                 } else {
                     state.axis(id).clamp(0.0, 1.0)
                 };
-                canvas.draw_path(path, &fill(tone(0.14)));
+                canvas.draw_path(path, &cover(tone(0.14)));
                 if pull > 0.0 {
                     // Fills from the tip as it is pulled.
                     let b = path.bounds();
@@ -214,11 +229,11 @@ pub(crate) fn draw_pad(
                 let (dx, dy) = state.tilt(id);
                 let travel = r * if pad { 0.8 } else { TRAVEL };
                 let well = if on && pad {
-                    over(ui.accent(0.4), base)
+                    on_face(ui.accent(0.4))
                 } else {
                     black(0.32)
                 };
-                canvas.draw_circle((cx, cy), r, &fill(well));
+                canvas.draw_circle((cx, cy), r, &cover(well));
                 canvas.draw_circle((cx, cy), r, &rim(tone(0.18), 1.0));
                 let cap = Point::new(cx + dx * travel, cy + dy * travel);
                 if pad {
@@ -230,8 +245,8 @@ pub(crate) fn draw_pad(
                 if on {
                     canvas.draw_circle(cap, r * CAP, &glow());
                 }
-                let face = if on { ui.accent(1.0) } else { tone(0.24) };
-                canvas.draw_circle(cap, r * CAP, &fill(face));
+                let top = if on { ui.accent(1.0) } else { tone(0.24) };
+                canvas.draw_circle(cap, r * CAP, &cover(top));
                 let edge = if on { ui.accent(1.0) } else { tone(0.45) };
                 canvas.draw_circle(cap, r * CAP, &rim(edge, 1.0));
                 // The cap's dish.
@@ -391,7 +406,19 @@ mod tests {
                 .canvas()
                 .clear(skia_safe::Color::from_rgb(18, 20, 28));
             let k = dump.scale.unwrap_or(1.0);
-            draw_pad(surface.canvas(), ui, &fonts, &d, &s, 20.0, 20.0, scale, k);
+            let face = Some(ui.card_face(0.12));
+            draw_pad(
+                surface.canvas(),
+                ui,
+                &fonts,
+                &d,
+                &s,
+                face,
+                20.0,
+                20.0,
+                scale,
+                k,
+            );
             dump.save(&mut surface, &format!("pad-{}", pref.as_str()));
         }
     }

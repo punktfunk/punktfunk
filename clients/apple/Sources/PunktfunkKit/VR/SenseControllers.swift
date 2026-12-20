@@ -12,9 +12,9 @@ import PunktfunkCore
 /// write under way on one that just died has no time limit.
 protocol VrControllersPort: AnyObject, Sendable {
     /// Takes the controllers: those connected now, and each one that connects until `close`. A
-    /// second open changes nothing. `onPress` runs at each report that changes a button or a
-    /// touch, on the thread that read it: it must not wait.
-    func open(onPress: @escaping @Sendable () -> Void)
+    /// second open changes nothing. `onReport` runs at each report the core took, on the thread
+    /// that read it: it must not wait.
+    func open(onReport: @escaping @Sendable () -> Void)
     /// Stops their motors, frees their triggers and gives them back to macOS and to other apps,
     /// after any read or write under way. `released` ends when that is done. Safe when not open.
     func close(in released: DispatchGroup)
@@ -78,7 +78,7 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     private let queue = DispatchQueue(label: "io.unom.punktfunk.vr-sense", qos: .userInteractive)
     private var bus: SenseBus?
     private var hands: SenseHands?
-    private var onPress: @Sendable () -> Void = {}
+    private var onReport: @Sendable () -> Void = {}
     private var held: [SenseHand: Held] = [:]
 
     /// Nil when the core cannot make its side.
@@ -95,10 +95,10 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         punktfunk_psvr2_controllers_free(core)
     }
 
-    func open(onPress: @escaping @Sendable () -> Void) {
+    func open(onReport: @escaping @Sendable () -> Void) {
         queue.async { [self] in
             guard self.bus == nil else { return }
-            self.onPress = onPress
+            self.onReport = onReport
             // The log names each controller found after this line.
             senseLog.info("sense controllers wanted")
             let bus = makeBus()
@@ -153,7 +153,7 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
 
     /// False when macOS refuses it.
     private func take(_ device: SenseDevice) -> Bool {
-        let core = core, hand = device.hand.rawValue, onPress = onPress
+        let core = core, hand = device.hand.rawValue, onReport = onReport
         let held = Held(device)
         held.timer.setEventHandler { [weak self, weak held] in
             if let held { self?.sendDue(held) }
@@ -161,18 +161,16 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         held.timer.activate()
         let opened = device.open { [weak self, weak held] bytes, ns in
             guard let held else { return }
-            var changed: UInt8 = 0
-            let first = held.reports.withLockUnchecked { r -> Bool in
-                guard r.live else { return false }
+            let (took, first) = held.reports.withLockUnchecked { r -> (Bool, Bool) in
+                guard r.live else { return (false, false) }
                 r.heardNs = Self.now()
                 let rc = punktfunk_psvr2_controllers_feed(
-                    core, hand, bytes.bindMemory(to: UInt8.self).baseAddress, UInt(bytes.count), ns,
-                    &changed)
+                    core, hand, bytes.bindMemory(to: UInt8.self).baseAddress, UInt(bytes.count), ns, nil)
                 let took = rc == PUNKTFUNK_STATUS_OK.rawValue
                 if took { r.taken += 1 } else { r.refused += 1 }
-                return took && r.taken == 1
+                return (took, took && r.taken == 1)
             }
-            if changed != 0 { onPress() }
+            if took { onReport() }
             // It says which form of report the controller takes, so what its hand plays goes out.
             if first { held.queue.async { self?.sendDue(held) } }
         }

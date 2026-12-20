@@ -55,6 +55,12 @@ pub(crate) struct Hud<'a> {
 /// Draw `hud` on a `width`×`height` canvas at display `scale`, its pills at `ui`'s opacity, over
 /// the loss card when there is one. Returns one rect per element drawn, each holding every
 /// pixel that element touched; the rest of the canvas is untouched.
+///
+/// The pills stand in the two top corners, never under the stats panel. The players' chip and
+/// their held places take the top left, the top right while the panel holds the top left. The
+/// mute and access pills take the top right, the top left while the panel holds the top right;
+/// in the chip's corner they stack under the held places. A corner whose column doesn't fit
+/// beside a top panel, a gap clear of it, starts its column below the panel's foot.
 pub(crate) fn draw_hud(
     canvas: &Canvas,
     ui: &Frame,
@@ -68,69 +74,81 @@ pub(crate) fn draw_hud(
         draw_lost(canvas, ui, fonts, (width, height), scale);
         drawn.push(IRect::from_wh(width as i32, height as i32));
     }
+    let mut panel = None;
     if let Some(stats) = hud.stats {
         let osd_scale = scale * hud.stats_scale.clamp(0.5, 4.0);
         let size = (width, height);
         let corner = hud.stats_corner;
-        drawn.push(draw_osd_panel(
-            canvas, fonts, stats, size, osd_scale, corner,
-        ));
+        let at = draw_osd_panel(canvas, fonts, stats, size, osd_scale, corner);
+        drawn.push(reach(at));
+        panel = (!corner.bottom()).then_some(at);
     }
-    // Top-right, stacked in a fixed order, and top-left while the stats panel holds the
-    // top right: never under the panel or the bottom pill, even at stats Off. A host
-    // mute stands; the player's own switches say so for a moment and go.
+    let chip_left = hud
+        .stats
+        .is_none_or(|_| hud.stats_corner != HudCorner::TopLeft);
     let left = hud.stats.is_some() && hud.stats_corner == HudCorner::TopRight;
-    let mut row = 0;
-    // The players' chip stands top-left, else heads the stack where the panel holds that corner.
-    if !hud.tags.is_empty() {
-        let tags: Vec<Tag> = hud.tags.iter().map(|&n| Tag::player(n)).collect();
+    // Each pill with its opacity and whether it sits top-left, in drawing order.
+    let mut column: Vec<(Pill<'_>, f32, bool)> = Vec::new();
+    let tags: Vec<Tag> = hud.tags.iter().map(|&n| Tag::player(n)).collect();
+    if !tags.is_empty() {
         let chip = Pill::new(Size::Chip, Look::Video, "")
             .lead(Lead::Mark(Mark::Pad(pad_icon(hud.pad))))
             .trail(Trail::Tags(&tags));
-        let corner_free = hud.stats.is_none_or(|_| hud.stats_corner.bottom());
-        let faded = ui.dim(hud.tags_alpha);
-        let at = (width, 0, corner_free || left);
-        drawn.push(corner_pill(canvas, &faded, fonts, chip, at, scale));
-        row = usize::from(!corner_free);
-    }
-    let mut pill = |text: &str, lead: Lead, row: usize| {
-        let p = Pill::new(Size::Chip, Look::Video, text).lead(lead);
-        drawn.push(corner_pill(canvas, ui, fonts, p, (width, row, left), scale));
-    };
-    let dot = |on: bool| match on {
-        true => Lead::Mark(Mark::Dot(ERROR)),
-        false => Lead::None,
-    };
-    if let Some(muted) = hud.mic_notice {
-        pill(
-            punktfunk_core::audio::mic_mute_label(muted),
-            dot(muted),
-            row,
-        );
-        row += 1;
-    }
-    if !hud.audio_mute.is_empty() {
-        pill(hud.audio_mute, dot(true), row);
-        row += 1;
-    }
-    // The access chip (preset label + countdown) stacks under them. A full-control
-    // permanent session has none.
-    if let Some(access) = hud.access {
-        pill(access, Lead::None, row);
-        row += 1;
+        column.push((chip, hud.tags_alpha, chip_left));
     }
     // Each held place: the player's tag, dimmed, and the time it still waits.
-    for &(number, left) in hud.held {
+    let waits: Vec<String> = (hud.held.iter())
+        .map(|&(_, waits)| pf_client_core::players::held_line(waits))
+        .collect();
+    for (&(number, _), line) in hud.held.iter().zip(&waits) {
         let tag = Tag {
             held: true,
             ..Tag::player(number)
         };
-        pill(
-            &pf_client_core::players::held_line(left),
-            Lead::Tag(tag),
-            row,
-        );
-        row += 1;
+        let held = Pill::new(Size::Chip, Look::Video, line).lead(Lead::Tag(tag));
+        column.push((held, 1.0, chip_left));
+    }
+    // A host mute stands; the player's own switches say so for a moment and go.
+    fn said(text: &str, dot: bool) -> Pill<'_> {
+        let p = Pill::new(Size::Chip, Look::Video, text);
+        match dot {
+            true => p.lead(Lead::Mark(Mark::Dot(ERROR))),
+            false => p,
+        }
+    }
+    if let Some(muted) = hud.mic_notice {
+        let text = punktfunk_core::audio::mic_mute_label(muted);
+        column.push((said(text, muted), 1.0, left));
+    }
+    if !hud.audio_mute.is_empty() {
+        column.push((said(hud.audio_mute, true), 1.0, left));
+    }
+    // The access chip (preset label + countdown) stacks under them. A full-control
+    // permanent session has none.
+    if let Some(access) = hud.access {
+        column.push((said(access, false), 1.0, left));
+    }
+    let (margin, gap) = (base::OSD_MARGIN * scale, base::PILL_GAP * scale);
+    // Each corner's column, top right and top left, starts under a top panel once any of its
+    // pills would come within a gap of it, so one gap runs through the column.
+    let mut tops = [margin; 2];
+    for (corner, top) in tops.iter_mut().enumerate() {
+        let mut y = margin;
+        let meets = (column.iter().filter(|c| usize::from(c.2) == corner)).any(|(p, _, left)| {
+            let r = pill_rect(fonts, p, (width, y, *left), scale);
+            y = r.bottom + gap;
+            panel.is_some_and(|at| at.intersects(r.with_outset((gap, gap))))
+        });
+        if let Some(at) = panel.filter(|_| meets) {
+            *top = at.bottom + gap;
+        }
+    }
+    for (p, alpha, left) in &column {
+        let top = &mut tops[usize::from(*left)];
+        let r = pill_rect(fonts, p, (width, *top, *left), scale);
+        p.paint(canvas, &ui.dim(*alpha), fonts, r, f64::from(scale));
+        drawn.push(reach(r));
+        *top = r.bottom + gap;
     }
     if let Some(text) = hud.pill {
         let at = draw_hint_pill(canvas, ui, fonts, text, (width, height), scale);
@@ -168,7 +186,7 @@ fn fit_scale(scale: f32, width_at_scale: f32, budget: f32) -> f32 {
 }
 
 /// Stats OSD: translucent rounded panel in `corner`, one line each, painted by role. Returns
-/// the panel's [`reach`]; the lines sit inside its padding.
+/// the panel's rectangle; the lines sit inside its padding.
 fn draw_osd_panel(
     canvas: &Canvas,
     fonts: &Fonts,
@@ -176,7 +194,7 @@ fn draw_osd_panel(
     (width, height): (u32, u32),
     scale: f32,
     corner: HudCorner,
-) -> IRect {
+) -> Rect {
     // Width is linear in scale; measure once, then fit so Detailed-tier lines stay in-window.
     let widest_at = |s: f32| {
         (lines.iter())
@@ -222,7 +240,7 @@ fn draw_osd_panel(
             role_color(line.role),
         );
     }
-    reach(panel)
+    panel
 }
 
 /// Headline bright, breakdowns softer, asides dimmer, warnings in status red.
@@ -235,18 +253,10 @@ fn role_color(role: Role) -> Color4f {
     }
 }
 
-/// A standing chip-sized `pill` in a top corner, `row` pills down. `at` is the window width,
-/// the row and whether it sits top-left. Drawn from state, not from the stats text, so it
-/// survives stats Off. Words, not a mute glyph Geist lacks. Every pill is one line tall, so rows
-/// stack on one pitch. Returns the pill's [`reach`].
-fn corner_pill(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    pill: Pill,
-    (width, row, left): (u32, usize, bool),
-    scale: f32,
-) -> IRect {
+/// Where a standing chip-sized `pill` stands in a top corner: `at` is the window width, the
+/// pill's top and whether it sits top-left. Drawn from state, not from the stats text, so it
+/// survives stats Off. Words, not a mute glyph Geist lacks.
+fn pill_rect(fonts: &Fonts, pill: &Pill, (width, top, left): (u32, f32, bool), scale: f32) -> Rect {
     // Short; it fits any stream window, so take the display scale as-is.
     let k = f64::from(scale);
     let (w, h) = (pill.measure(fonts, k) as f32, pill.height(k) as f32);
@@ -256,10 +266,7 @@ fn corner_pill(
     } else {
         width as f32 - w - margin
     };
-    let y = margin + row as f32 * (h + base::PILL_GAP * scale);
-    let r = Rect::from_xywh(x, y, w, h);
-    pill.paint(canvas, ui, fonts, r, k);
-    reach(r)
+    Rect::from_xywh(x, top, w, h)
 }
 
 /// Capture hint, access toast or exit hint: a pill centred near the bottom, at `ui`'s
@@ -334,7 +341,7 @@ pub(crate) fn draw_resize_scrim(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::theme::{test_fonts, TEST_FALLBACK};
     use punktfunk_core::hud::{format, Extra, Hdr, StatsSnapshot, StatsVerbosity, Summary};
@@ -440,14 +447,15 @@ mod tests {
             assert!(hit, "{what}: ink at ({x}, {y}) outside {rects:?}");
         }
         for (r, ink) in rects.iter().zip(ink) {
-            // A pill wider than a narrow window runs off it; the presenter clamps the same.
+            // A pill wider than a narrow window runs off it; the presenter clamps the same. A
+            // pill cut by the window's foot shows only its rounded top, so only the top counts.
+            let cut = r.bottom > hi;
             let r = IRect::intersect(r, &IRect::from_wh(wi, hi)).expect("on the canvas");
             let ink = ink.unwrap_or_else(|| panic!("{what}: {r:?} holds no ink"));
             let slack = ink.with_outset((3, 3));
             assert!(
-                r.left >= slack.left
+                (cut || r.left >= slack.left && r.right <= slack.right)
                     && r.top >= slack.top
-                    && r.right <= slack.right
                     && r.bottom <= slack.bottom,
                 "{what}: {r:?} is wider than its ink {ink:?}"
             );
@@ -538,22 +546,101 @@ mod tests {
         });
     }
 
-    /// A held place stacks under the other corner pills, one row each, with the place's tag
-    /// and its time left; nothing held draws nothing.
+    /// No pill lies over the stats panel: in every top corner, at every stats tier, size and
+    /// scale, a corner whose column doesn't fit beside the panel starts it under the panel's
+    /// foot, with one gap through the column.
     #[test]
-    fn a_held_place_stacks_under_the_corner_pills() {
+    fn no_pill_lies_over_the_stats_panel() {
         let fonts = test_fonts(&[TEST_FALLBACK]);
-        let draw = |held: &[(u8, u32)]| {
+        pf_l10n::with_language("en-XA", || {
+            use pf_l10n::client as c;
+            let tiers = [
+                (StatsVerbosity::Compact, false),
+                (StatsVerbosity::Normal, false),
+                (StatsVerbosity::Detailed, true),
+            ];
+            let sizes = [SIZES[0], SIZES[1], (534, 450), (640, 400)];
+            for (tier, advanced) in tiers {
+                let lines = format(&snapshot(), tier, advanced);
+                for corner in [HudCorner::TopLeft, HudCorner::TopRight] {
+                    for size in sizes {
+                        for (scale, stats_scale) in SCALES {
+                            let hud = Hud {
+                                stats: Some(&lines),
+                                stats_corner: corner,
+                                stats_scale,
+                                mic_notice: Some(true),
+                                audio_mute: c::notice_audio_muted_host_and_device(),
+                                access: Some(c::grant_ends_soon()),
+                                pill: None,
+                                held: &[(2, 272)],
+                                tags: &[1, 3],
+                                tags_alpha: 1.0,
+                                pad: GamepadPref::Auto,
+                                lost: false,
+                            };
+                            let mut surface = skia_safe::surfaces::raster_n32_premul((
+                                size.0 as i32,
+                                size.1 as i32,
+                            ))
+                            .unwrap();
+                            let rects = draw_hud(
+                                surface.canvas(),
+                                &Frame::default(),
+                                &fonts,
+                                &hud,
+                                size,
+                                scale,
+                            );
+                            // A reach is its shape plus up to 3 px.
+                            let panel = rects[0].with_inset((3, 3));
+                            let what = format!("{tier:?} {corner:?} {size:?} ×{scale}");
+                            for pill in &rects[1..] {
+                                assert!(
+                                    !IRect::intersects(&panel, pill),
+                                    "{what}: {pill:?} over {panel:?}"
+                                );
+                            }
+                            // One gap through each corner's column, give or take a pixel. A
+                            // top-left pill starts at the margin; a top-right one may overrun.
+                            let at_margin = (base::OSD_MARGIN * scale).floor() as i32 - 2;
+                            for left in [true, false] {
+                                let col: Vec<&IRect> = (rects[1..].iter())
+                                    .filter(|r| (r.left == at_margin) == left)
+                                    .collect();
+                                let gaps: Vec<i32> =
+                                    col.windows(2).map(|w| w[1].top - w[0].bottom).collect();
+                                let (lo, hi) = (gaps.iter().min(), gaps.iter().max());
+                                assert!(
+                                    lo.zip(hi).is_none_or(|(lo, hi)| hi - lo <= 1),
+                                    "{what}: gaps {gaps:?} in {col:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// A held place stacks under the players' chip in the chip's corner, one row each, with the
+    /// place's tag and its time left; the mute stays in its own corner. With the stats panel
+    /// top right, the mute stacks under the held places. Nothing held draws nothing.
+    #[test]
+    fn a_held_place_stacks_under_the_chip() {
+        let fonts = test_fonts(&[TEST_FALLBACK]);
+        let lines = format(&snapshot(), StatsVerbosity::Compact, false);
+        let draw = |held: &[(u8, u32)], stats: Option<&[HudLine]>| {
             let hud = Hud {
-                stats: None,
-                stats_corner: HudCorner::TopLeft,
+                stats,
+                stats_corner: HudCorner::TopRight,
                 stats_scale: 1.0,
                 mic_notice: Some(true),
                 audio_mute: "",
                 access: None,
                 pill: None,
                 held,
-                tags: &[],
+                tags: &[1],
                 tags_alpha: 1.0,
                 pad: GamepadPref::Auto,
                 lost: false,
@@ -568,23 +655,29 @@ mod tests {
                 1.0,
             )
         };
-        assert_eq!(draw(&[]).len(), 1);
-        let rects = draw(&[(2, 272), (3, 9)]);
-        assert_eq!(rects.len(), 3);
-        let pitch = rects[1].top - rects[0].top;
+        assert_eq!(draw(&[], None).len(), 2);
+        // The chip, two held places, the mute.
+        let rects = draw(&[(2, 272), (3, 9)], None);
+        assert_eq!(rects.len(), 4);
+        let (chip, held, mute) = (rects[0], &rects[1..3], rects[3]);
+        let pitch = held[0].top - chip.top;
+        assert!(pitch > 0 && held[1].top - held[0].top == pitch, "{rects:?}");
         assert!(
-            pitch > 0 && rects[2].top - rects[1].top == pitch,
+            held.iter().all(|r| r.left == chip.left),
+            "in the chip's corner"
+        );
+        assert!(
+            mute.top == chip.top && mute.left > held[0].right,
+            "the mute keeps its corner: {rects:?}"
+        );
+        // The panel holds the top right: the mute comes after the held places, top left.
+        let rects = draw(&[(2, 272)], Some(&lines));
+        let (chip, held, mute) = (rects[1], rects[2], rects[3]);
+        assert!(
+            chip.left == held.left && held.left == mute.left,
             "{rects:?}"
         );
-        assert!(
-            rects[1..].iter().all(|r| r.right == rects[0].right),
-            "right-aligned"
-        );
-        let wider = |r: &IRect| r.width() > rects[0].width();
-        assert!(
-            rects[1..].iter().all(wider),
-            "a tag and a sentence: {rects:?}"
-        );
+        assert!(chip.top < held.top && held.top < mute.top, "{rects:?}");
     }
 
     /// A side's sizes, px, and the chrome's scale there: a half, a stacked half, and a quarter of
@@ -716,11 +809,15 @@ mod tests {
     #[test]
     #[ignore]
     fn dump_stream() {
+        scenes(&crate::dump::Dump::from_env((1280, 800)));
+    }
+
+    /// Every frame of [`dump_stream`], drawn by `d`.
+    pub(crate) fn scenes(d: &crate::dump::Dump) {
         use crate::ring::Ring;
         use pf_client_core::menu_nav::MenuEvent;
         use pf_client_core::ring::{RingFacts, RingInput};
         use pf_l10n::client as c;
-        let d = crate::dump::Dump::from_env((1280, 800));
         let fonts = test_fonts(&[TEST_FALLBACK]);
         let size = (d.w as u32, d.h as u32);
         let (w, h) = (size.0 as f32, size.1 as f32);
