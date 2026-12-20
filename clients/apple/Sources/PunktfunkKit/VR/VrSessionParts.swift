@@ -24,7 +24,7 @@ protocol VrHeadsetPort: AnyObject, Sendable {
 /// The VR presenter, as the session drives it.
 protocol VrPresenting: AnyObject {
     @MainActor func start(refreshHz: Int, setLight: VrPresenter.SetLight?,
-                          onRefresh: ((Psvr2Pose?, Int64) -> Void)?,
+                          onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)?,
                           onEnd: ((VrPresenterError) -> Void)?) throws
     /// Whether its frames hold the display's own codes. Asked after the start.
     var drawsPanelCodes: Bool { get }

@@ -69,7 +69,7 @@ final class VrPresenterHardwareTests: XCTestCase {
         let ended = OSAllocatedUnfairLock<VrPresenterError?>(initialState: nil)
         try MainActor.assumeIsolated {
             try presenter.start(
-                refreshHz: hz, onRefresh: source.map { s in { pose, ns in if let pose { s.remember(pose, at: ns) } } },
+                refreshHz: hz, onRefresh: source.map { s in { pose, ns, _ in if let pose { s.remember(pose, at: ns) } } },
                 onEnd: { why in ended.withLock { $0 = why } })
         }
         defer { MainActor.assumeIsolated { presenter.stop() } }
