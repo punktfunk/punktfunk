@@ -1384,6 +1384,43 @@ fn a_start_with_an_older_driver_on_disk_says_so_at_once() {
     assert!(launched < START_WITHIN - MARGIN, "{launched:?}");
 }
 
+/// SteamVR that the host started with another version's driver is stopped once its session has
+/// ended. An ask during that stop is answered, waits, and streams from the SteamVR the host
+/// starts next, whose driver on disk is the host's again.
+#[test]
+fn an_ask_while_a_refused_steamvr_stops_gets_the_next_one() {
+    if child(
+        "an_ask_while_a_refused_steamvr_stops_gets_the_next_one",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    // Only `SIGKILL` ends it, which waits for the test.
+    let fake = fake_steamvr(SteamvrSetup {
+        stubborn: true,
+        ..Default::default()
+    });
+    fake.kill_held.store(true, Ordering::SeqCst);
+    let on_disk = &fake.setup.driver_version;
+    on_disk.store(VERSION + 1, Ordering::Relaxed);
+    let host = host(19973, 2);
+    let first = dial(19973, Some(headset()));
+    assert_eq!(ended_with(&first), "close_vr_driver_mismatch");
+    drop(first);
+    assert!(wait_for(|| signalled(&fake) > 0), "steamvr is kept");
+    let again = dial(19973, Some(headset()));
+    on_disk.store(VERSION, Ordering::Relaxed);
+    assert_eq!(seen(&fake).0, 1, "a launch beside the old steamvr");
+    fake.kill_held.store(false, Ordering::SeqCst);
+    trailed(&again, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 2);
+    again.disconnect_quit();
+    drop(again);
+    host.join().unwrap().unwrap();
+}
+
 /// Punktfunk was updated under a session: SteamVR ends, and the one the host starts again loads
 /// the newer driver. The session ends with the reason.
 #[test]
