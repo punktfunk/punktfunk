@@ -332,6 +332,27 @@ fn a_circle_scrolled_out_of_view_takes_no_pointer() {
     assert_eq!(s.focus, last);
 }
 
+/// In a 444 dp side (270 dp between the bands) a circle's name and note end above
+/// Remember's switch: the faces shrink instead.
+#[test]
+fn a_short_side_keeps_the_captions_above_remember() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((711, 400)).unwrap();
+    let rect = Rect::from_xywh(0.0, 88.0, 711.0, 270.0);
+    let h = host(None);
+    let intent = ConnectIntent::to_host(&h, None);
+    let ask = intent.ask.clone().unwrap();
+    let mut s = ProfilesScreen::before(intent, ask, listed(), None, None);
+    with_ctx(&[], &NO_PROFILES, |ctx| {
+        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx)
+    });
+    let face = s.tree.rect(card_id(0)).expect("a circle");
+    let switch = s.tree.rect(remember_id()).expect("the switch");
+    let caption = face.bottom + 14.0 + 52.0;
+    assert!(caption <= switch.top, "{caption} over {}", switch.top);
+    assert!(face.width() < 132.0, "the face gave way: {}", face.width());
+}
+
 /// Remember's switch glides as a row's does: part way after a frame, on once it lands, and
 /// on at once under Reduce Motion.
 #[test]
