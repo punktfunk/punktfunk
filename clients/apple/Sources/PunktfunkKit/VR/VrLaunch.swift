@@ -177,8 +177,8 @@ public enum VrDial {
     }
 
     /// The window session's own offer for `settings`, at the headset's `mode`. A VR stream is
-    /// 8-bit SDR whatever the settings say: the host streams no other (`open_vr`), and
-    /// `VrRenderer.convert` keeps 8 bits. Of the video caps only 4:4:4 goes out.
+    /// 8-bit SDR whatever the settings say: the host streams no other (`open_vr`). Of the video
+    /// caps only 4:4:4 goes out.
     static func offer(
         _ settings: EffectiveSettings, mode: (width: UInt32, height: UInt32, hz: UInt32),
         pyroWave: Bool, hw444: @autoclosure () -> Bool

@@ -38,19 +38,22 @@ struct VrEyeUniform {
 }
 
 final class VrRenderer {
-    /// 10 bits: the lens pass resamples every pixel, and the waiting room's dark gradients band
-    /// in 8. The first presenter prototype showed this format on the headset at 120 Hz.
+    /// Panel codes in 10 bits, for the converted frames and the target alike: the lens pass
+    /// resamples every pixel, and the waiting room's dark gradients band in 8. The first presenter
+    /// prototype showed this format on the headset at 120 Hz.
     static let pixelFormat: MTLPixelFormat = .bgr10a2Unorm
-    /// The code value an SDR frame's white lands at, at the headset's own brightness.
-    static let sdrWhite: Float = 1
     /// The waiting room's floor lies this far under the head where the room was placed: between
     /// a seated eye height (about 1.2 m) and a standing one (about 1.6 m).
     static let eyeHeightM: Float = 1.4
 
     let device: MTLDevice
     let queue: MTLCommandQueue
+    /// The panel the codes are for. Set it before the first frame and the first refresh: the
+    /// thread that converts and the thread that draws both read it.
+    var panel = VrPanel.srgb
     private let pipeline: MTLRenderPipelineState
-    private let video: MetalVideoPresenter.Pipelines
+    /// `convert`'s passes: a frame in two planes, and one in three.
+    private let biplanar, planar: MTLRenderPipelineState
     private let cache: CVMetalTextureCache
     private let eyes: [Eye]
     /// Bound in place of a frame, so the shader always has a texture.
@@ -81,11 +84,17 @@ final class VrRenderer {
         let one = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
         guard let cache, let noFrame = device.makeTexture(descriptor: one) else { return nil }
-        let d = MTLRenderPipelineDescriptor()
-        d.vertexFunction = library.makeFunction(name: "vr_lens_vs")
-        d.fragmentFunction = library.makeFunction(name: "vr_lens_fs")
-        d.colorAttachments[0].pixelFormat = Self.pixelFormat
-        guard let pipeline = try? device.makeRenderPipelineState(descriptor: d) else { return nil }
+        func state(_ library: MTLLibrary, _ vertex: String, _ fragment: String) -> MTLRenderPipelineState? {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = library.makeFunction(name: vertex)
+            d.fragmentFunction = library.makeFunction(name: fragment)
+            d.colorAttachments[0].pixelFormat = Self.pixelFormat
+            return try? device.makeRenderPipelineState(descriptor: d)
+        }
+        guard let pipeline = state(library, "vr_lens_vs", "vr_lens_fs"),
+              let biplanar = state(video.library, "pf_vtx", "pf_frag_panel"),
+              let planar = state(video.library, "pf_vtx", "pf_frag_planar_panel")
+        else { return nil }
         var eyes: [Eye] = []
         for eye in Psvr2Lens.Eye.allCases {
             let mesh = meshes?[eye.rawValue] ?? optics.mesh(eye)
@@ -99,7 +108,8 @@ final class VrRenderer {
         self.device = device
         self.queue = queue
         self.pipeline = pipeline
-        self.video = video
+        self.biplanar = biplanar
+        self.planar = planar
         self.cache = cache
         self.noFrame = noFrame
         self.eyes = eyes
@@ -124,7 +134,7 @@ final class VrRenderer {
             var u = VrEyeUniform(
                 head: head, toFrame: frame?.toFrame ?? matrix_identity_float3x3, tangents: eye.tangents,
                 origin: SIMD4(view.position + view.orientation.act(eye.offset), frame?.weight ?? 0),
-                frame: SIMD4(side / 2, 0.5, 0.5 / Float(texture.width), 0), room: SIMD4(room, 0))
+                frame: SIMD4(side / 2, 0.5, 0.5 / Float(texture.width), 0), room: SIMD4(room, panel.white))
             encoder.setVertexBuffer(eye.vertices, offset: 0, index: 0)
             encoder.setVertexBytes(&side, length: MemoryLayout<Float>.size, index: 1)
             encoder.setFragmentBytes(&u, length: MemoryLayout<VrEyeUniform>.stride, index: 0)
@@ -135,9 +145,9 @@ final class VrRenderer {
         encoder.endEncoding()
     }
 
-    /// Turns a decoded frame into RGB once, with the video presenter's own shaders, so each
-    /// refresh samples one texture. Call from one thread at a time. The conversion runs on the
-    /// GPU before any refresh encoded after this returns.
+    /// Turns a decoded frame into panel codes once, with the video presenter's own sampling, so
+    /// each refresh samples one texture. Call from one thread at a time. The conversion runs on
+    /// the GPU before any refresh encoded after this returns.
     func convert(_ image: ReadyImage) -> MTLTexture? {
         var csc: CscUniform
         var planes: [MTLTexture]
@@ -155,19 +165,18 @@ final class VrRenderer {
             csc = CscRows.rows(CscRows.signal(of: buffer), depth: tenBit ? 10 : 8, msbPacked: tenBit)
             planes = [yt, ct]
             keep = [y, c, buffer]
-            pipeline = video.sdr
+            pipeline = biplanar
             CVMetalTextureCacheFlush(cache, 0)
         case .planar(let p):
             csc = p.csc
             planes = [p.y, p.cb, p.cr]
             keep = p
-            pipeline = video.planar
+            pipeline = planar
         }
         let w = planes[0].width, h = planes[0].height
         if frames.first?.width != w || frames.first?.height != h {
-            // A 10-bit stream is cut to 8 bits here; the HDR route needs a wider texture.
             let d = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+                pixelFormat: Self.pixelFormat, width: w, height: h, mipmapped: false)
             d.usage = [.renderTarget, .shaderRead]
             d.storageMode = .private
             frames = (0..<3).compactMap { _ in device.makeTexture(descriptor: d) }
@@ -181,10 +190,12 @@ final class VrRenderer {
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = cb.makeRenderCommandEncoder(descriptor: pass) else { return nil }
         var rects = UvRects(frame: SIMD4(0, 0, 1, 1), luma: SIMD4(0, 0, 1, 1), mode: .zero)
+        var codes = PanelUniform(fromSrgb: panel.fromSrgb, white: panel.white)
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&rects, length: MemoryLayout<UvRects>.stride, index: 0)
         for (i, t) in planes.enumerated() { encoder.setFragmentTexture(t, index: i) }
         encoder.setFragmentBytes(&csc, length: MemoryLayout<CscUniform>.stride, index: 0)
+        encoder.setFragmentBytes(&codes, length: MemoryLayout<PanelUniform>.stride, index: 1)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         cb.addCompletedHandler { _ in withExtendedLifetime(keep) {} }
@@ -194,7 +205,8 @@ final class VrRenderer {
 
     /// The waiting room: a dim floor with a 1 m grid under a darker sky, a faint band of light at
     /// the horizon and a pool of light round the room's centre. Every colour stays under a fifth
-    /// of SDR white: a bright full field glares in a headset.
+    /// of SDR white: a bright full field glares in a headset. The colours are panel codes as they
+    /// stand, on any panel.
     private static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
@@ -212,7 +224,7 @@ final class VrRenderer {
     // into the axes the frame was drawn in. Tangents are left, right, top, bottom with y down.
     // `origin.xyz` is the eye in tracking space, `origin.w` the frame's weight; `frame.xy` is
     // the eye's left edge and width in the frame texture, `frame.z` half a texel; `room.xyz`
-    // is the floor point the room is centred on.
+    // is the floor point the room is centred on, `room.w` the code of SDR white.
     struct Eye {
         float3x3 head;
         float3x3 toFrame;
@@ -277,20 +289,19 @@ final class VrRenderer {
     }
 
     // One colour channel at a point of the lens's picture; outside the picture the panel is
-    // dark.
+    // dark. `convert` has scaled the frame to SDR white's code; the room is scaled to it here.
     static float channel(float2 uv, int c, texture2d<float> tex, constant Eye &e) {
         if (any(uv < 0.0) || any(uv > 1.0)) return 0.0;
         float3 d = ray(uv, e.tangents);
         float4 f = framed(d, tex, e);
-        return mix(room(e.origin.xyz, e.head * d, e.room.xyz), f.rgb, f.a)[c];
+        return mix(room(e.origin.xyz, e.head * d, e.room.xyz) * e.room.w, f.rgb, f.a)[c];
     }
 
     fragment float4 vr_lens_fs(LensOut in [[stage_in]], constant Eye &e [[buffer(0)]],
                                texture2d<float> tex [[texture(0)]]) {
         float3 c = float3(channel(in.uvR, 0, tex, e), channel(in.uvG, 1, tex, e),
                           channel(in.uvB, 2, tex, e));
-        // HDR lands here: SDR white under the panel's peak, and PQ frames tone-mapped.
-        return float4(c * \(sdrWhite), 1.0);
+        return float4(c, 1.0);
     }
     """
 }

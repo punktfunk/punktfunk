@@ -17,6 +17,7 @@ import Metal
 import MetalPerformanceShaders
 import QuartzCore
 import os
+import simd
 
 private let presenterLog = ClientLog(category: "presenter")
 
@@ -88,6 +89,12 @@ enum HdrMode {
 struct HdrTargetUniform {
     var srcNits: Float
     var dstNits: Float
+}
+
+/// The shaders' `Panel`, as `VrPanel` fills it.
+struct PanelUniform {
+    var fromSrgb: simd_float3x3
+    var white: Float
 }
 
 /// The HDR drawable (see `hdrDrawableFormat`).
@@ -233,6 +240,18 @@ fragment float4 pf_frag(VOut in [[stage_in]],
     return float4(sampleRgb(lumaTex, chromaTex, in.luv, in.uv, in.upscale, csc), 1.0);
 }
 
+// `sampleRgb` for three separate planes, the Metal wavelet decoder's.
+float3 samplePlanarRgb(texture2d<float> lumaTex, texture2d<float> cbTex, texture2d<float> crTex,
+                       float2 luv, float2 uv, float upscale, constant CscUniform& csc) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float lumaY = sampleLuma(lumaTex, s, luv, upscale);
+    float2 cuv = chromaUV(lumaTex, cbTex, uv);
+    float3 yuv = float3(lumaY, cbTex.sample(s, cuv).r, crTex.sample(s, cuv).r);
+    return saturate(float3(dot(csc.r0.xyz, yuv) + csc.r0.w,
+                           dot(csc.r1.xyz, yuv) + csc.r1.w,
+                           dot(csc.r2.xyz, yuv) + csc.r2.w));
+}
+
 // PyroWave planar SDR: three separate R8 planes (Y full-res, Cb/Cr half-res 4:2:0) from the
 // Metal wavelet decoder — the Metal twin of pf-client-video's planar_csc.frag. Same bicubic luma
 // and left-cosited chroma correction as the biplanar path (chromaUV self-disables at 4:4:4).
@@ -241,14 +260,7 @@ fragment float4 pf_frag_planar(VOut in [[stage_in]],
                                texture2d<float> cbTex [[texture(1)]],
                                texture2d<float> crTex [[texture(2)]],
                                constant CscUniform& csc [[buffer(0)]]) {
-    constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float lumaY = sampleLuma(lumaTex, s, in.luv, in.upscale);
-    float2 cuv = chromaUV(lumaTex, cbTex, in.uv);
-    float3 yuv = float3(lumaY, cbTex.sample(s, cuv).r, crTex.sample(s, cuv).r);
-    float3 rgb = saturate(float3(dot(csc.r0.xyz, yuv) + csc.r0.w,
-                                 dot(csc.r1.xyz, yuv) + csc.r1.w,
-                                 dot(csc.r2.xyz, yuv) + csc.r2.w));
-    return float4(rgb, 1.0);
+    return float4(samplePlanarRgb(lumaTex, cbTex, crTex, in.luv, in.uv, in.upscale, csc), 1.0);
 }
 
 // HdrMode.pq: 10-bit P010 / 4:4:4 (BT.2020, PQ-encoded Y′CbCr) → full-range PQ R′G′B′, output as-is —
@@ -293,6 +305,14 @@ static inline float eetfScale(float l, float srcNits, float dstNits) {
     return pqEotf(e * src) / l;
 }
 
+static inline float3 srgbEotf(float3 e) {
+    return select(pow((e + 0.055) / 1.055, 2.4), e / 12.92, e <= 0.04045);
+}
+
+static inline float3 srgbOetf(float3 l) {
+    return select(1.055 * pow(l, 1.0 / 2.4) - 0.055, 12.92 * l, l <= 0.0031308);
+}
+
 static inline float3 pqToSdr(float3 pq) {
     float3 lin = float3(pqEotf(pq.r), pqEotf(pq.g), pqEotf(pq.b));
     lin = max(float3(
@@ -301,8 +321,7 @@ static inline float3 pqToSdr(float3 pq) {
         dot(lin, float3(-0.0182, -0.1006,  1.1187))), 0.0);
     const float white = 203.0 / 10000.0;
     lin *= eetfScale(max(lin.r, max(lin.g, lin.b)), 1000.0, 203.0);
-    float3 c = saturate(lin / white);
-    return select(1.055 * pow(c, 1.0 / 2.4) - 0.055, 12.92 * c, c <= 0.0031308);
+    return srgbOetf(saturate(lin / white));
 }
 
 // HdrMode.linear: the content's peak and the display's (EDR headroom × 203 nits).
@@ -345,13 +364,7 @@ fragment float4 pf_frag_planar_tm(VOut in [[stage_in]],
                                   texture2d<float> cbTex [[texture(1)]],
                                   texture2d<float> crTex [[texture(2)]],
                                   constant CscUniform& csc [[buffer(0)]]) {
-    constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float lumaY = sampleLuma(lumaTex, s, in.luv, in.upscale);
-    float2 cuv = chromaUV(lumaTex, cbTex, in.uv);
-    float3 yuv = float3(lumaY, cbTex.sample(s, cuv).r, crTex.sample(s, cuv).r);
-    float3 pq = saturate(float3(dot(csc.r0.xyz, yuv) + csc.r0.w,
-                                dot(csc.r1.xyz, yuv) + csc.r1.w,
-                                dot(csc.r2.xyz, yuv) + csc.r2.w));
+    float3 pq = samplePlanarRgb(lumaTex, cbTex, crTex, in.luv, in.uv, in.upscale, csc);
     return float4(pqToSdr(pq), 1.0);
 }
 
@@ -362,14 +375,36 @@ fragment float4 pf_frag_planar_hdr_linear(VOut in [[stage_in]],
                                           texture2d<float> crTex [[texture(2)]],
                                           constant CscUniform& csc [[buffer(0)]],
                                           constant HdrTarget& target [[buffer(1)]]) {
-    constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float lumaY = sampleLuma(lumaTex, s, in.luv, in.upscale);
-    float2 cuv = chromaUV(lumaTex, cbTex, in.uv);
-    float3 yuv = float3(lumaY, cbTex.sample(s, cuv).r, crTex.sample(s, cuv).r);
-    float3 pq = saturate(float3(dot(csc.r0.xyz, yuv) + csc.r0.w,
-                                dot(csc.r1.xyz, yuv) + csc.r1.w,
-                                dot(csc.r2.xyz, yuv) + csc.r2.w));
+    float3 pq = samplePlanarRgb(lumaTex, cbTex, crTex, in.luv, in.uv, in.upscale, csc);
     return float4(pqToLinearP3(pq, target), 1.0);
+}
+
+// A VR headset's frame (`VrRenderer.convert`): an SDR picture in the codes of the headset's panel.
+// `fromSrgb` takes linear sRGB to the panel's linear colours. `white` is the code SDR white gets,
+// 1 being the panel's top code.
+struct Panel { float3x3 fromSrgb; float white; };
+
+static inline float3 srgbToPanel(float3 srgb, constant Panel& p) {
+    return p.white * srgbOetf(saturate(p.fromSrgb * srgbEotf(srgb)));
+}
+
+fragment float4 pf_frag_panel(VOut in [[stage_in]],
+                              texture2d<float> lumaTex [[texture(0)]],
+                              texture2d<float> chromaTex [[texture(1)]],
+                              constant CscUniform& csc [[buffer(0)]],
+                              constant Panel& panel [[buffer(1)]]) {
+    float3 srgb = sampleRgb(lumaTex, chromaTex, in.luv, in.uv, in.upscale, csc);
+    return float4(srgbToPanel(srgb, panel), 1.0);
+}
+
+fragment float4 pf_frag_planar_panel(VOut in [[stage_in]],
+                                     texture2d<float> lumaTex [[texture(0)]],
+                                     texture2d<float> cbTex [[texture(1)]],
+                                     texture2d<float> crTex [[texture(2)]],
+                                     constant CscUniform& csc [[buffer(0)]],
+                                     constant Panel& panel [[buffer(1)]]) {
+    float3 srgb = samplePlanarRgb(lumaTex, cbTex, crTex, in.luv, in.uv, in.upscale, csc);
+    return float4(srgbToPanel(srgb, panel), 1.0);
 }
 
 // Late latch: the pass is encoded at the vend and the pick names the frame through `Latch`,
@@ -523,6 +558,8 @@ public final class MetalVideoPresenter {
 
     struct Pipelines {
         let device: MTLDevice
+        /// The compiled `shaderSource`: `VrRenderer` builds its own pipelines from it.
+        let library: MTLLibrary
         let sdr, sdr10, hdr: MTLRenderPipelineState
         let hdrToneMap: MTLRenderPipelineState?
         let planar, planarSDR10, planarHDR: MTLRenderPipelineState
@@ -535,6 +572,7 @@ public final class MetalVideoPresenter {
     /// start, wedge rebuild and monitor move would otherwise recompile on the main thread.
     static let pipelines: Pipelines? = {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
+        let library: MTLLibrary
         let pipelineSDR: MTLRenderPipelineState
         let pipelineSDR10: MTLRenderPipelineState
         let pipelineHDR: MTLRenderPipelineState
@@ -556,7 +594,7 @@ public final class MetalVideoPresenter {
             if bilinearLuma {
                 presenterLog.info("stage2: PUNKTFUNK_BILINEAR_LUMA=1 — Catmull-Rom luma DISABLED (bilinear)")
             }
-            let library = try device.makeLibrary(source: source, options: nil)
+            library = try device.makeLibrary(source: source, options: nil)
             let vtx = library.makeFunction(name: "pf_vtx")
             let sdr = MTLRenderPipelineDescriptor()
             sdr.vertexFunction = vtx
@@ -625,7 +663,8 @@ public final class MetalVideoPresenter {
             return nil
         }
         return Pipelines(
-            device: device, sdr: pipelineSDR, sdr10: pipelineSDR10, hdr: pipelineHDR,
+            device: device, library: library,
+            sdr: pipelineSDR, sdr10: pipelineSDR10, hdr: pipelineHDR,
             hdrToneMap: pipelineHDRToneMap, planar: pipelinePlanar,
             planarSDR10: pipelinePlanarSDR10,
             planarHDR: pipelinePlanarHDR, planarToneMap: pipelinePlanarToneMap,
