@@ -443,7 +443,11 @@ fn resolve_offer(cfg: &StreamConfig, ladder: &Ladder, lists: &DeviceModifiers) -
     // Per-fourcc offers: importer lists plus the encoder-proved gamescope seed
     // and the PyroWave Vulkan list, finalized by `dmabuf_modifiers_for_producer`.
     let (modifiers, modifiers_bgra, extend_pyrowave) = packed_modifier_offers(cfg, ladder, lists);
-    let hdr_modifiers = hdr_modifier_offers(cfg, ladder, lists);
+    let want_dmabuf = cfg.plan.want_dmabuf(lists.importer, &modifiers);
+    let hdr_modifiers = match cfg.ten_bit_shm(want_dmabuf) {
+        true => HDR_FORMAT_ORDER.map(|fmt| (fmt, Vec::new())).to_vec(),
+        false => hdr_modifier_offers(cfg, ladder, lists),
+    };
     let planar = planar_modifier_offer(cfg, ladder);
     if extend_pyrowave {
         tracing::info!(
@@ -451,7 +455,6 @@ fn resolve_offer(cfg: &StreamConfig, ladder: &Ladder, lists: &DeviceModifiers) -
             "zero-copy: advertising the PyroWave device's Vulkan-importable dmabuf modifiers"
         );
     }
-    let want_dmabuf = cfg.plan.want_dmabuf(lists.importer, &modifiers);
     Offer {
         importer: lists.importer,
         modifiers,
@@ -587,8 +590,8 @@ fn log_format_offer(opts: &CaptureOpts) {
     }
     if opts.want_hdr {
         tracing::info!(
-            "HDR capture: offering xBGR_210LE/xRGB_210LE DMA-BUF modifiers (LINEAR always) \
-             with mandatory BT.2020 + SMPTE-2084 (PQ) colorimetry"
+            "HDR capture: offering xBGR_210LE/xRGB_210LE with mandatory BT.2020 + SMPTE-2084 \
+             (PQ) colorimetry"
         );
     }
 }
@@ -637,9 +640,8 @@ fn build_params(
         let mut pods = Vec::with_capacity(if plan.prefer_native_nv12 { 3 } else { 2 });
         if opts.sdr10_native {
             // gamescope's own 10-bit SDR, in the HDR set's order: P010 leads when the encoder
-            // takes it, then packed 10-bit. The CPU arm takes it too, LINEAR and mapped, as HDR.
-            // The 8-bit pods stay behind as the fallback, so a gamescope whose 10-bit pods are
-            // PQ-only still links.
+            // takes it, then packed 10-bit. The 8-bit pods stay behind as the fallback, so a
+            // gamescope whose 10-bit pods are PQ-only still links.
             if plan.prefer_native_p010 && !offer.planar.is_empty() {
                 pods.push(build_sdr10_dmabuf_format(
                     VideoFormat::P010_10LE,
@@ -724,7 +726,8 @@ fn build_params(
     if sync {
         params.push(build_dmabuf_buffers(pool_min, true)?);
     }
-    params.push(if opts.want_hdr || offer.want_dmabuf {
+    let mapped_hdr = opts.want_hdr && !cfg.ten_bit_shm(offer.want_dmabuf);
+    params.push(if mapped_hdr || offer.want_dmabuf {
         // Dmabuf-only. HDR: Mutter's SHM path paints 8-bit ARGB32 regardless of format, so a
         // MemFd buffer under a 10-bit format would carry mislabeled bytes.
         build_dmabuf_buffers(pool_min, false)?
@@ -1712,8 +1715,8 @@ mod tests {
 
     /// Every producer × lane × depth: the arm the plan resolves, then the pods in connect
     /// order. KWin offers its unpaced set ahead of the plain one; gamescope takes no cursor
-    /// meta. On the CPU lane the plan gives HDR no GPU arm (`cpu`), and its offer stays LINEAR
-    /// 10-bit dmabufs: SHM carries 8 bits. gamescope's 10-bit SDR leads the same way there.
+    /// meta. On the CPU lane the plan gives HDR no GPU arm (`cpu`). KWin and Mutter get LINEAR
+    /// 10-bit dmabufs there, because their SHM carries 8 bits; gamescope gets 10-bit SHM.
     #[rustfmt::skip]
     const MATRIX: &[(Producer, Lane, Depth, &str, &str)] = &[
         (Kwin, Vaapi, Sdr, "dmabuf-passthrough", "NV12(L)@60 BGRx(T,L)@60 BGRA(T,L)@60 NV12(L) BGRx(T,L) BGRA(T,L) | dmabuf+sync dmabuf | cursor sync header damage"),
@@ -1738,8 +1741,8 @@ mod tests {
         (Gamescope, Cuda, Hdr, "cuda-import", "xBGR10/pq(L)@60 xRGB10/pq(L)@60 | dmabuf+sync dmabuf | sync header damage"),
         (Gamescope, Cuda, Sdr10, "cuda-import", "xBGR10/srgb(L)@60 xRGB10/srgb(L)@60 BGRx(A,B,L)@60 BGRA(A,B,L)@60 | dmabuf+sync dmabuf | sync header damage"),
         (Gamescope, Cpu, Sdr, "cpu", "RGB* | mappable | -"),
-        (Gamescope, Cpu, Hdr, "cpu", "xBGR10/pq(L)@60 xRGB10/pq(L)@60 | dmabuf+sync dmabuf | sync header damage"),
-        (Gamescope, Cpu, Sdr10, "cpu", "xBGR10/srgb(L)@60 xRGB10/srgb(L)@60 RGB* | dmabuf+sync mappable | sync header damage"),
+        (Gamescope, Cpu, Hdr, "cpu", "xBGR10/pq@60 xRGB10/pq@60 | mappable | -"),
+        (Gamescope, Cpu, Sdr10, "cpu", "xBGR10/srgb@60 xRGB10/srgb@60 RGB* | mappable | -"),
         (Mutter, Vaapi, Sdr, "dmabuf-passthrough", "NV12(L) BGRx(T,L) BGRA(T,L) | dmabuf+sync dmabuf | cursor sync header damage"),
         (Mutter, Vaapi, Hdr, "dmabuf-passthrough", "P010/pq(L) xBGR10/pq(T,L) xRGB10/pq(T,L) | dmabuf+sync dmabuf | cursor sync header damage"),
         (Mutter, Vaapi, Sdr10, "dmabuf-passthrough", "NV12(L) BGRx(T,L) BGRA(T,L) | dmabuf+sync dmabuf | cursor sync header damage"),
