@@ -621,7 +621,8 @@ fn soft_edges(
     canvas.draw_rect(view, &p);
     canvas.restore();
     let sigma = (TRAY_SIGMA * k) as f32;
-    let (l, r) = (view.left, view.right);
+    // The blur stays over the list's own rect: past its sides lies what the list does not own.
+    let (l, r) = (view.left.max(rect.left), view.right.min(rect.right));
     if top > 0.0 {
         let band = Rect::from_ltrb(l, view.top, r, rect.top + depth);
         let clear = rect.top + depth;
@@ -1692,6 +1693,54 @@ fn chevron(canvas: &Canvas, ui: &Frame, x: f64, cy: f64, r: f64, left: bool, alp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scrolled list's soft edges blur only over the list's own rect: what lies beside it,
+    /// in the plate's air of its viewport, stays as sharp as it was.
+    #[test]
+    fn a_soft_edge_blurs_nothing_beside_the_list() {
+        let ui = &Frame::default();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((200, 200)).unwrap();
+        let canvas = surface.canvas();
+        // Stripes one pixel wide: a blur greys them.
+        for x in 0..200 {
+            let ink = if x % 2 == 0 { 1.0 } else { 0.0 };
+            let paint = crate::theme::fill(Color4f::new(ink, ink, ink, 1.0));
+            canvas.draw_rect(Rect::from_xywh(x as f32, 0.0, 1.0, 200.0), &paint);
+        }
+        let before = surface.image_snapshot();
+        let (view, rect) = (
+            Rect::from_ltrb(80.0, 0.0, 200.0, 200.0),
+            Rect::from_ltrb(100.0, 20.0, 200.0, 180.0),
+        );
+        soft_scroll(surface.canvas(), ui, view, rect, (50.0, 100.0), 1.0, || {});
+        let after = surface.image_snapshot();
+        let px = |img: &skia_safe::Image, x: i32, y: i32| {
+            let info = skia_safe::ImageInfo::new_n32_premul((1, 1), None);
+            let mut b = [0u8; 4];
+            img.read_pixels(
+                &info,
+                &mut b,
+                4,
+                (x, y),
+                skia_safe::image::CachingHint::Allow,
+            );
+            b
+        };
+        for x in 80..100 {
+            for y in [5, 195] {
+                assert_eq!(
+                    px(&before, x, y),
+                    px(&after, x, y),
+                    "beside the list at {x},{y}"
+                );
+            }
+        }
+        assert_ne!(
+            px(&before, 150, 5),
+            px(&after, 150, 5),
+            "over the list it blurs"
+        );
+    }
 
     /// The focus plate's blurred shadow falls below its row, and the reduced interface draws
     /// none, as it draws none under any other plate.
