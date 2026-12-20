@@ -43,19 +43,15 @@ final class Sc2UsbLink {
     private let onRefused: () -> Void
 
     // All state below is touched ONLY on `queue`.
-    private var manager: IOHIDManager?
+    private var watch: HidWatch?
     /// Every opened controller collection, by IOKit registry entry id. The Puck contributes up
     /// to four; a wired pad exactly one.
-    private var open: [UInt64: IOHIDDevice] = [:]
+    private var open: [UInt64: HidDevice] = [:]
     /// Matched devices whose open failed with not-permitted — the Input Monitoring grant was
     /// missing. Held (as the MANAGER's objects, never opened) so a later `start()` can retry
     /// them once the user flips the grant in System Settings: the manager fires its matching
     /// callback once per device, so without this the pads stay dead until an app relaunch.
     private var denied: [UInt64: IOHIDDevice] = [:]
-    /// Per-device input buffer, kept alive for as long as the device is open:
-    /// `IOHIDDeviceRegisterInputReportCallback` writes into this memory for the device's whole
-    /// lifetime, so a Swift array's storage would be a dangling pointer the moment it moved.
-    private var buffers: [UInt64: UnsafeMutablePointer<UInt8>] = [:]
     private var keepAlive: DispatchSourceTimer?
     private var started = false
     /// Report ids seen so far — one line each, for remote diagnosis of what the pad emits.
@@ -103,9 +99,8 @@ final class Sc2UsbLink {
         return classicSources.contains(source)
     }
 
-    /// `IOHIDDeviceRegisterInputReportCallback`'s report buffer size. The Triton's longest input
-    /// report is the 54-byte 0x42 state; 64 is the HID report bound the ABI already clamps to
-    /// (`PUNKTFUNK_HID_REPORT_MAX`).
+    /// The Triton's longest input report is the 54-byte 0x42 state; 64 is the HID report bound the
+    /// ABI already clamps to (`PUNKTFUNK_HID_REPORT_MAX`).
     private static let reportBufSize = 64
 
     init(
@@ -140,25 +135,24 @@ final class Sc2UsbLink {
     /// interface is ONE `IOHIDDevice` carrying ALL its collections (`01:02 01:01 01:06 ff00:01`)
     /// with PRIMARY usage `0001:0002`, so a primary-usage match finds nothing. `ff00:01` selects
     /// the four controller slots and excludes the Puck's management interface (`ff00:02`).
-    private static func matchingCriteria() -> [CFDictionary] {
+    private static func matchingCriteria() -> [[String: Int]] {
         (Sc2Device.usbPIDs + Sc1Device.usbPIDs).map { pid in
             [
                 kIOHIDVendorIDKey: Sc2Device.vidValve,
                 kIOHIDProductIDKey: pid,
                 kIOHIDDeviceUsagePageKey: Sc2Device.usagePageVendor,
                 kIOHIDDeviceUsageKey: Sc2Device.usageController,
-            ] as CFDictionary
+            ]
         }
     }
 
-    /// Begin acquisition. Idempotent; safe from any thread. Devices attached later are picked up
-    /// by the manager's matching callback, so a pad plugged in mid-session simply joins — and a
-    /// re-`start()` on a running link retries any opens the Input Monitoring gate refused, which
-    /// is how returning from System Settings recovers the pads without a relaunch (`Sc2Capture`
-    /// calls it each time the app becomes active).
+    /// Begin acquisition. Idempotent; safe from any thread. A pad plugged in later simply joins.
+    /// On a running link it retries the opens that Input Monitoring refused, which is how returning
+    /// from System Settings recovers the pads without a relaunch (`Sc2Capture` calls it each time
+    /// the app becomes active).
     func start() {
         queue.async { [self] in
-            guard manager == nil else {
+            guard watch == nil else {
                 retryDenied()
                 return
             }
@@ -171,29 +165,14 @@ final class Sc2UsbLink {
                 log.info(
                     "SC2 USB: Input Monitoring requested (granted=\(granted, privacy: .public))")
             }
-            let mgr = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-            IOHIDManagerSetDeviceMatchingMultiple(mgr, Self.matchingCriteria() as CFArray)
-            let ctx = Unmanaged.passUnretained(self).toOpaque()
-            IOHIDManagerRegisterDeviceMatchingCallback(
-                mgr,
-                { ctx, _, _, device in
-                    guard let ctx else { return }
-                    Unmanaged<Sc2UsbLink>.fromOpaque(ctx).takeUnretainedValue().adopt(device)
-                }, ctx)
-            IOHIDManagerRegisterDeviceRemovalCallback(
-                mgr,
-                { ctx, _, _, device in
-                    guard let ctx else { return }
-                    Unmanaged<Sc2UsbLink>.fromOpaque(ctx).takeUnretainedValue().drop(device)
-                }, ctx)
-            IOHIDManagerSetDispatchQueue(mgr, queue)
-            IOHIDManagerActivate(mgr)
-            manager = mgr
+            watch = HidWatch(
+                for: Self.matchingCriteria(), on: queue,
+                found: { [weak self] in self?.adopt($0) }, left: { [weak self] in self?.drop($0) })
         }
     }
 
-    /// Close every collection and tear the manager down. Idempotent; safe from any thread. Does
-    /// not fire `onSourceClosed` — the caller is the one tearing down.
+    /// Close every collection and end the watch. Idempotent; safe from any thread. Does not fire
+    /// `onSourceClosed` — the caller is the one tearing down.
     ///
     /// Lizard mode goes back on first: without it the pad stays in Steam-Input HID until the
     /// firmware watchdog fires, driving neither keyboard nor mouse for those seconds.
@@ -201,13 +180,13 @@ final class Sc2UsbLink {
         queue.async { [self] in
             started = false
             // Keep-alive first, so no disable can land after the restore; the restore before the
-            // cancels, so it reaches a collection that is still open.
+            // closes, so it reaches a collection that is still open.
             stopKeepAlive()
             sendFeature([Sc2Device.enableLizard])
             for (id, dev) in open where isClassic(source: id) {
                 for frame in Sc1Device.lizardOn { _ = setClassic(dev, kIOHIDReportTypeFeature, frame) }
             }
-            for (id, dev) in open { cancel(id: id, device: dev) }
+            for dev in open.values { dev.close() }
             open.removeAll()
             denied.removeAll()
             dongleLock.lock()
@@ -217,39 +196,9 @@ final class Sc2UsbLink {
             seenIds.removeAll()
             loggedNoTarget = false
             lizardOffSent.removeAll()
-            if let mgr = manager {
-                // Dispatch-queue mode: Cancel, never Close/UnscheduleFromRunLoop — mixing the
-                // run-loop teardown API with a queue-scheduled manager is undefined and crashes.
-                // The matching/removal callbacks carry an UNRETAINED self, and the cancel is
-                // asynchronous, so both are held until IOKit says it is done with them: a device
-                // arriving inside that window would otherwise reach a freed link.
-                let held = Unmanaged.passRetained(self)
-                IOHIDManagerSetCancelHandler(mgr) { held.release() }
-                IOHIDManagerCancel(mgr)
-            }
-            manager = nil
+            watch?.cancel()
+            watch = nil
         }
-    }
-
-    /// Retire one opened collection: stop delivery, then free its report buffer — in that order,
-    /// and only once IOKit says delivery has actually stopped.
-    ///
-    /// The ordering is the whole point. `IOHIDDeviceRegisterInputReportCallback` keeps writing
-    /// into `buffers[id]` until the device is cancelled, and `IOHIDDeviceCancel` is ASYNCHRONOUS.
-    /// Deallocating on the calling side would therefore race a callback already in flight and
-    /// scribble on freed memory. The cancel handler is the one place IOKit guarantees no further
-    /// callback can arrive, so the close and the free both live there.
-    ///
-    /// The report callback carries an UNRETAINED self, so the handler holds the link too: the
-    /// manager's cancel handler may run first and drop the last other reference.
-    private func cancel(id: UInt64, device: IOHIDDevice) {
-        let buf = buffers.removeValue(forKey: id)
-        IOHIDDeviceSetCancelHandler(device) {
-            IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
-            buf?.deallocate()
-            withExtendedLifetime(self) {}
-        }
-        IOHIDDeviceCancel(device)
     }
 
     /// Replay one raw host report on the physical pad behind `source`. `kind` is the C ABI's
@@ -276,15 +225,13 @@ final class Sc2UsbLink {
             let type: IOHIDReportType = kind == 1 ? kIOHIDReportTypeFeature : kIOHIDReportTypeOutput
             let rc = isClassic(source: source)
                 ? setClassic(dev, type, frame)
-                : frame.withUnsafeBufferPointer { buf in
-                    IOHIDDeviceSetReport(dev, type, CFIndex(id), buf.baseAddress!, buf.count)
-                }
+                : dev.send(type, id: id, frame)
             if rc != kIOReturnSuccess {
                 // Not fatal and deliberately not retried: rumble is re-sent by Steam every
                 // 25–40 ms and settings every ~3 s, so the next frame self-heals. Worth a line —
                 // a persistently failing write is invisible otherwise.
                 log.error(
-                    "SC2 USB: SetReport id 0x\(String(id, radix: 16), privacy: .public) failed (0x\(String(format: "%08x", rc), privacy: .public))"
+                    "SC2 USB: SetReport id 0x\(String(id, radix: 16), privacy: .public) failed (\(HidDevice.hex(rc), privacy: .public))"
                 )
             }
         }
@@ -292,61 +239,42 @@ final class Sc2UsbLink {
 
     // MARK: - Device lifecycle (queue)
 
-    /// Open one newly matched controller collection and start its report callback.
-    ///
-    /// ⚠ Never opens or registers on the MANAGER's device object: `IOHIDManagerActivate`
-    /// activates every device the manager owns, this callback runs during that activation, and
-    /// per-device callback registration on an activated device traps (EXC_BREAKPOINT in
-    /// `IOHIDDeviceRegisterInputReportCallback`). A fresh `IOHIDDevice` minted from the same IOKit service is
-    /// ours alone, so the register → set-queue → activate order the API requires holds.
+    /// Open one newly matched controller collection and start its reports.
     private func adopt(_ matched: IOHIDDevice) {
         guard started else { return }
-        guard let id = Self.registryID(matched) else {
+        guard let id = HidDevice.registryID(matched) else {
             log.error("SC2 USB: matched collection has no registry id — dropping it")
             return
         }
         guard open[id] == nil else { return }
-        let service = IOHIDDeviceGetService(matched)
-        guard service != MACH_PORT_NULL,
-              let device = IOHIDDeviceCreate(kCFAllocatorDefault, service)
-        else {
+        guard let dev = HidDevice(matched) else {
             log.error("SC2 USB: no device from the matched service")
             return
         }
-        let rc = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
+        let rc = dev.open()
         guard rc == kIOReturnSuccess else {
             // Not-permitted = no Input Monitoring grant this binary matches. Park the device for
-            // `retryDenied` (the manager never re-fires matching) and tell the player once.
+            // `retryDenied` (the watch names it only once) and tell the player once.
             let hint = rc == kIOReturnNotPermitted ? " — not permitted (Input Monitoring)" : ""
             if rc == kIOReturnNotPermitted {
                 if denied.isEmpty { onRefused() }
                 denied[id] = matched
             }
             log.error(
-                "SC2 USB: open failed (0x\(String(format: "%08x", rc), privacy: .public))\(hint, privacy: .public)"
+                "SC2 USB: open failed (\(HidDevice.hex(rc), privacy: .public))\(hint, privacy: .public)"
             )
             return
         }
-        let pid = (IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int) ?? 0
-        let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: Self.reportBufSize)
-        buf.initialize(repeating: 0, count: Self.reportBufSize)
-        buffers[id] = buf
-        open[id] = device
+        let pid = (IOHIDDeviceGetProperty(dev.device, kIOHIDProductIDKey as CFString) as? Int) ?? 0
+        open[id] = dev
         let classic = Sc1Device.usbPIDs.contains(pid)
         dongleLock.lock()
         if Sc2Device.isDongle(pid: pid) || pid == Sc1Device.pidDongle { dongleSources.insert(id) }
         if classic { classicSources.insert(id) }
         dongleLock.unlock()
-        IOHIDDeviceRegisterInputReportCallback(
-            device, buf, Self.reportBufSize,
-            { ctx, _, sender, _, reportID, report, len in
-                guard let ctx, let sender else { return }
-                let link = Unmanaged<Sc2UsbLink>.fromOpaque(ctx).takeUnretainedValue()
-                let dev = Unmanaged<IOHIDDevice>.fromOpaque(sender).takeUnretainedValue()
-                link.handle(device: dev, reportID: reportID, report: report, len: len)
-            }, Unmanaged.passUnretained(self).toOpaque())
-        IOHIDDeviceSetDispatchQueue(device, queue)
-        IOHIDDeviceActivate(device)
+        dev.start(on: queue, longest: Self.reportBufSize) { [weak self] _, reportID, report, len in
+            self?.handle(source: id, reportID: reportID, report: report, len: len)
+        }
         log.info(
             "SC2 USB: opened \(isDongle(source: id) ? "dongle" : "wired", privacy: .public) collection 0x\(String(format: "%04x", pid), privacy: .public) (\(self.open.count, privacy: .public) open)"
         )
@@ -356,13 +284,11 @@ final class Sc2UsbLink {
     /// A collection went away: retire it and tell the capture, so ONE pad of several unplugging
     /// releases exactly its own wire slot — a Puck losing one slot is not a dongle unplug.
     private func drop(_ matched: IOHIDDevice) {
-        guard let id = Self.registryID(matched) else { return }
+        guard let id = HidDevice.registryID(matched) else { return }
         denied.removeValue(forKey: id)
         lizardOffSent.remove(id)
-        // Cancel OUR minted device (see `adopt`) — the manager's object was never activated,
-        // and cancelling a non-activated device is its own trap.
-        guard let mine = open.removeValue(forKey: id) else { return }
-        cancel(id: id, device: mine)
+        guard let dev = open.removeValue(forKey: id) else { return }
+        dev.close()
         dongleLock.lock()
         dongleSources.remove(id)
         classicSources.remove(id)
@@ -379,12 +305,11 @@ final class Sc2UsbLink {
     /// not already start with it gets it prepended, because the punktfunk wire — and
     /// `Sc2Device.parseState`, and core's gate — are id-first on every transport.
     private func handle(
-        device: IOHIDDevice, reportID: UInt32, report: UnsafeMutablePointer<UInt8>, len: CFIndex
+        source: UInt64, reportID: UInt32, report: UnsafeMutablePointer<UInt8>, len: CFIndex
     ) {
-        // `drop` removes the entry before IOKit stops delivering (the device cancel is
-        // asynchronous), so a report can still arrive for a collection we have retired. Acting on
-        // it resurrects the source downstream and claims a wire slot nothing will ever release.
-        guard len > 0, let source = Self.registryID(device), open[source] != nil else { return }
+        // A report under way can still arrive for a closed collection. Acting on it resurrects the
+        // source downstream and claims a wire slot nothing will ever release.
+        guard len > 0, open[source] != nil else { return }
         if isClassic(source: source) {
             handleClassic(source: source, Array(UnsafeBufferPointer(start: report, count: min(Int(len), Self.reportBufSize))))
             return
@@ -426,14 +351,12 @@ final class Sc2UsbLink {
 
     /// One id-0 frame to a 2015 pad: IOKit takes it without the id, as 64 bytes. Its dongle
     /// refuses a write while the radio is busy, so retry for 25 ms, as SDL does.
-    private func setClassic(_ dev: IOHIDDevice, _ type: IOHIDReportType, _ frame: [UInt8]) -> IOReturn {
+    private func setClassic(_ dev: HidDevice, _ type: IOHIDReportType, _ frame: [UInt8]) -> IOReturn {
         var payload = Array(frame.dropFirst().prefix(64))
         payload += [UInt8](repeating: 0, count: 64 - payload.count)
         var rc = kIOReturnError
         for _ in 0..<50 {
-            rc = payload.withUnsafeBufferPointer { buf in
-                IOHIDDeviceSetReport(dev, type, 0, buf.baseAddress!, buf.count)
-            }
+            rc = dev.send(type, id: 0, payload)
             if rc == kIOReturnSuccess { break }
             usleep(500)
         }
@@ -441,20 +364,13 @@ final class Sc2UsbLink {
     }
 
     /// `exchange` for a 2015 pad: it answers unnumbered, so the id 0 the host expects goes in front.
-    private func classicExchange(_ dev: IOHIDDevice, _ request: [UInt8]) -> [UInt8]? {
+    private func classicExchange(_ dev: HidDevice, _ request: [UInt8]) -> [UInt8]? {
         guard request.count >= 2,
               setClassic(dev, kIOHIDReportTypeFeature, request) == kIOReturnSuccess
         else { return nil }
         for _ in 0..<10 {
             usleep(20_000)
-            var buf = [UInt8](repeating: 0, count: 64)
-            var len: CFIndex = buf.count
-            let rc = buf.withUnsafeMutableBufferPointer { p in
-                IOHIDDeviceGetReport(dev, kIOHIDReportTypeFeature, 0, p.baseAddress!, &len)
-            }
-            if rc == kIOReturnSuccess, len > 1, buf[0] == request[1] {
-                return [0] + buf[..<min(Int(len), buf.count)]
-            }
+            if let reply = dev.feature(0), reply.count > 1, reply[0] == request[1] { return [0] + reply }
         }
         return nil
     }
@@ -465,7 +381,7 @@ final class Sc2UsbLink {
     /// to a second. On `queue`, which it blocks for the reads.
     func identity(source: UInt64) -> PunktfunkConnection.PadIdentity? {
         guard let dev = open[source] else { return nil }
-        let serial = (IOHIDDeviceGetProperty(dev, kIOHIDSerialNumberKey as CFString) as? String) ?? ""
+        let serial = (IOHIDDeviceGetProperty(dev.device, kIOHIDSerialNumberKey as CFString) as? String) ?? ""
         // The host mirrors every 2015 pad as wired, so it has no slot.
         let classic = isClassic(source: source)
         let puck = !classic && isDongle(source: source)
@@ -476,7 +392,7 @@ final class Sc2UsbLink {
             (classic ? classicExchange(dev, request) : exchange(dev, request))
                 .map { PunktfunkConnection.PadIdentity.Reply(request: request, reply: $0) }
         }
-        let slot = puck ? UInt8(clamping: min(max((Self.interfaceNumber(dev) ?? 2) - 2, 0), 3)) : 0
+        let slot = puck ? UInt8(clamping: min(max((Self.interfaceNumber(dev.device) ?? 2) - 2, 0), 3)) : 0
         log.info("SC2 USB: identity \(serial, privacy: .public) slot \(slot), \(replies.count, privacy: .public)/\(requests.count, privacy: .public) replies")
         return .init(serial: serial, replies: replies, slot: slot)
     }
@@ -492,25 +408,14 @@ final class Sc2UsbLink {
     }
 
     /// SET one feature query, then GET until the reply echoes its command. Id-first both ways.
-    private func exchange(_ dev: IOHIDDevice, _ request: [UInt8]) -> [UInt8]? {
+    private func exchange(_ dev: HidDevice, _ request: [UInt8]) -> [UInt8]? {
         guard request.count >= 2 else { return nil }
         let id = request[0]
         let frame = request + [UInt8](repeating: 0, count: max(0, 64 - request.count))
-        let set = frame.withUnsafeBufferPointer { buf in
-            IOHIDDeviceSetReport(dev, kIOHIDReportTypeFeature, CFIndex(id), buf.baseAddress!, buf.count)
-        }
-        guard set == kIOReturnSuccess else { return nil }
+        guard dev.send(kIOHIDReportTypeFeature, id: id, frame) == kIOReturnSuccess else { return nil }
         for _ in 0..<50 {
             usleep(20_000)
-            var buf = [UInt8](repeating: 0, count: 64)
-            buf[0] = id
-            var len: CFIndex = buf.count
-            let rc = buf.withUnsafeMutableBufferPointer { p in
-                IOHIDDeviceGetReport(dev, kIOHIDReportTypeFeature, CFIndex(id), p.baseAddress!, &len)
-            }
-            if rc == kIOReturnSuccess, len > 1, buf[1] == request[1] {
-                return Array(buf[..<min(Int(len), buf.count)])
-            }
+            if let reply = dev.feature(id), reply.count > 1, reply[1] == request[1] { return reply }
         }
         return nil
     }
@@ -540,36 +445,12 @@ final class Sc2UsbLink {
         sendFeature([Sc2Device.disableLizard, Sc2Device.normalizeJoysticks])
     }
 
-    /// Write id-first feature frames to every open collection, in order. `IOHIDDeviceSetReport`
-    /// is synchronous, so a frame sent here has landed before the next line runs.
+    /// Write id-first feature frames to every open collection, in order. The write is synchronous,
+    /// so a frame sent here has landed before the next line runs.
     private func sendFeature(_ frames: [[UInt8]]) {
         for (id, dev) in open where !isClassic(source: id) {
-            for frame in frames {
-                _ = frame.withUnsafeBufferPointer { buf in
-                    IOHIDDeviceSetReport(
-                        dev, kIOHIDReportTypeFeature, CFIndex(frame[0]), buf.baseAddress!,
-                        buf.count)
-                }
-            }
+            for frame in frames { _ = dev.send(kIOHIDReportTypeFeature, id: frame[0], frame) }
         }
-    }
-
-    // MARK: - Helpers
-
-    /// A stable per-collection key. `IOHIDDevice` is a CF type with no usable identity in a
-    /// Swift dictionary, and the Puck's four collections share VID/PID, so the IOKit registry
-    /// entry id is what tells them apart.
-    ///
-    /// It must come from the SERVICE, and nil when there is none. `adopt`/`drop` key off the
-    /// MANAGER's matched object while `handle` sees the one we minted from the same service
-    /// — only the service's id is equal across the two, so any object-derived fallback would
-    /// silently split one collection into two keys, dropping its reports and host writes.
-    static func registryID(_ device: IOHIDDevice) -> UInt64? {
-        let service = IOHIDDeviceGetService(device)
-        guard service != MACH_PORT_NULL else { return nil }
-        var id: UInt64 = 0
-        guard IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS else { return nil }
-        return id
     }
 }
 
