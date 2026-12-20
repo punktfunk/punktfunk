@@ -410,10 +410,7 @@ impl Shell {
         let mut chip_w = widths.get(at).copied();
         let chip_left = chip_w.map(|cw| w - edge - cw);
         let tab_air = share(chip_w).clamp(least, 1.0);
-        // Heading budget left of the controller chip; the 0.35 w floor stops a long chip
-        // from squeezing the title to nothing.
-        let title_w = |cw: Option<f64>| (w - 2.0 * edge - cw.unwrap_or(0.0) - gap).max(w * 0.35);
-        let title_max_w = title_w(chip_w);
+        let title_max_w = title_room(w, edge, k, chip_w);
         let games_ok = self.games_host().is_some();
         let (tab, strip_focus) = (self.tab, self.strip_focus);
         // A takeover or the map owns the buttons while up: the screen's legend would name
@@ -459,14 +456,12 @@ impl Shell {
             show_hints,
             bar_shown,
             root_targets: None,
+            chip_widths: widths.clone(),
         };
         // A title takes two lines at most: before a third, the chip gives way as for the tabs.
         if let (false, Some(top)) = (strip, self.stack.last()) {
-            let (title, tagged, line) = env.title_of(top);
-            let shape = |cw| title_shape(&self.ui, fonts, &title, tagged, line, title_w(cw), k);
-            at = pick(&|cw| shape(Some(cw)).lines <= 2);
+            (at, env.title_max_w) = env.settled_title(top);
             chip_w = widths.get(at).copied();
-            env.title_max_w = title_w(chip_w);
         }
         let chip = steps.into_iter().nth(at);
         let chip_left = chip_w.map(|cw| w - edge - cw);
@@ -975,6 +970,14 @@ struct LayerEnv<'a> {
     bar_shown: f64,
     /// Focus targets the tab root placed, once its layer paints.
     root_targets: Option<usize>,
+    /// The chip's steps' widths, px, from the widest.
+    chip_widths: Vec<f64>,
+}
+
+/// A title's room, px, in a band `w` px wide beside a chip `chip` px wide. The 0.35 w floor
+/// stops a long chip from squeezing the title to nothing.
+fn title_room(w: f64, edge: f64, k: f64, chip: Option<f64>) -> f64 {
+    (w - 2.0 * edge - chip.unwrap_or(0.0) - space::CONTROL_GAP * k).max(w * 0.35)
 }
 
 /// Opens a draw at `alpha`: a layer when faded, a plain save when whole. False, and
@@ -1045,6 +1048,19 @@ impl LayerEnv<'_> {
         (view.title(), tagged, view.title_line(&ctx).is_some())
     }
 
+    /// The chip step `screen`'s title settles beside, and the title's room there: the widest
+    /// step that leaves the title two lines at most, else the least.
+    fn settled_title(&mut self, screen: &Screen) -> (usize, f64) {
+        let (title, tagged, line) = self.title_of(screen);
+        let (edge, k) = (self.ui.edge(self.k), self.k);
+        let room = |cw: Option<f64>| title_room(self.w, edge, k, cw);
+        let lines = |cw| title_shape(self.ui, self.fonts, &title, tagged, line, room(cw), k).lines;
+        let widths = &self.chip_widths;
+        let at = (widths.iter().position(|&cw| lines(Some(cw)) <= 2))
+            .unwrap_or(widths.len().saturating_sub(1));
+        (at, room(widths.get(at).copied()))
+    }
+
     /// One screen's content as a unit: fade, slide, scale about centre. The band and
     /// legend stay out of the layer; the returned [`Chrome`] draws them in place, so a
     /// tab switch or a push never moves the strip. A tab root records the focus targets
@@ -1060,12 +1076,14 @@ impl LayerEnv<'_> {
         band: Band,
     ) -> Chrome {
         let canvas = self.canvas;
-        // Under a title the content starts past the title's last line and a control gap.
+        // Under a title the content starts past the title's last line and a control gap, laid
+        // as the title settles: a push that shows the tabs' chip does not move it at its end.
         let mut content = self.content;
         if band == Band::Title {
             let (title, tagged, line) = self.title_of(screen);
+            let room = self.settled_title(screen).1;
             let (ui, k) = (self.ui, self.k);
-            let shape = title_shape(ui, self.fonts, &title, tagged, line, self.title_max_w, k);
+            let shape = title_shape(ui, self.fonts, &title, tagged, line, room, k);
             let clear = shape.foot + space::CONTROL_GAP * k;
             content.top = content.top.max(clear as f32);
         }

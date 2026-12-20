@@ -6,12 +6,13 @@
 use super::{dump_sides_board as board, dump_sides_map as map, dump_sides_window as window};
 use crate::dump::Dump;
 
-/// The console's own dump walk at `size`, at a side's least scale. A frame named `_…` stands
-/// between two screens to let one settle, and `02-transition` catches a push half done: both
-/// carry a plate off the screen on purpose, so neither is read.
-fn console_walk(size: (i32, i32)) {
+/// The console's own dump walk at `size` px, at `scale`. A frame named `_…` stands between two
+/// screens to let one settle, `02-transition` catches a push half done, and
+/// `01c-home-plate-travel` a plate mid-hop: each carries a plate off the screen on purpose, so
+/// none is read.
+fn console_walk(size: (i32, i32), scale: f64) {
     use crate::shell::Shell;
-    let d = Dump::blind(size, Some(crate::theme::SIDE_FLOOR));
+    let d = Dump::blind(size, Some(scale));
     let fonts = crate::theme::build_fonts().unwrap();
     let mut dump = |s: &mut Shell, frames: usize, sleep_ms: u64, name: &str, pad: bool| {
         let step = sleep_ms as f64 / 1000.0 + 0.004;
@@ -24,7 +25,8 @@ fn console_walk(size: (i32, i32)) {
         for _ in 0..frames {
             s.render_in(surface.canvas(), &d.viewport(), &fonts, name_pad, pref, &[]);
         }
-        if !name.starts_with('_') && name != "02-transition" {
+        let travel = ["02-transition", "01c-home-plate-travel"];
+        if !name.starts_with('_') && !travel.contains(&name) {
             d.save(&mut surface, &format!("console {name}"));
         }
     };
@@ -37,6 +39,9 @@ fn console_walk(size: (i32, i32)) {
     };
     super::shots::dump_walk(&mut dump, &mut short);
 }
+
+/// A short side's least scale.
+const FLOOR: f64 = crate::theme::SIDE_FLOOR;
 
 /// One group of scenes at one size.
 type Job = Box<dyn FnOnce() + Send>;
@@ -107,6 +112,7 @@ walks! {
     plates_hold_in_the_deck_window: window((1280, 800));
     plates_hold_in_the_tv_window: window((1920, 1080));
     plates_hold_in_the_least_four_window: window((1068, 900));
-    console_plates_hold_in_deck_quarter: vec![Box::new(|| console_walk((640, 400)))];
-    console_plates_hold_in_least_quarter: vec![Box::new(|| console_walk((534, 450)))];
+    console_plates_hold_in_deck_quarter: vec![Box::new(|| console_walk((640, 400), FLOOR))];
+    console_plates_hold_in_least_quarter: vec![Box::new(|| console_walk((534, 450), FLOOR))];
+    console_plates_hold_in_the_tall_narrow_side: vec![Box::new(|| console_walk((534, 900), 1.125))];
 }
