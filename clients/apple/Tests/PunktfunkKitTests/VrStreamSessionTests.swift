@@ -406,33 +406,82 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(rig.controllers.played.count, 4)
     }
 
-    /// A press sends the controllers alone, at once and at its own moment: no refresh, no pose,
-    /// and not the last refresh's again. Without a link it goes nowhere.
-    func testAPressSendsTheControllersAlone() throws {
+    /// Between two refreshes a report sends the state at once: the last refresh's head and moment,
+    /// with the controllers as they are now. Before any refresh, and once that moment has passed,
+    /// it sends the controllers alone, at its own moment. Without a link it goes nowhere.
+    func testAReportSendsTheStateAtOnce() throws {
         let link = FakeVrLink()
+        let rig = VrRig([.success(link)])
+        rig.controllers.trigger = (nil, 0.25)
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let report = try XCTUnwrap(rig.controllers.onReport), presenter = try XCTUnwrap(rig.presenter)
+        func alone(_ n: Int) throws {
+            let before = Int64(Psvr2Device.now())
+            report()
+            try rig.waitFor { link.sent.count == n }
+            XCTAssertEqual(link.sent.last.map { Int32($0.present) }, PUNKTFUNK_VR_STATE_RIGHT)
+            let asked = try XCTUnwrap(rig.controllers.asked.last).ns
+            XCTAssertGreaterThanOrEqual(asked, before)
+            XCTAssertLessThanOrEqual(asked, Int64(Psvr2Device.now()))
+        }
+        try alone(1)
+
+        // Far enough ahead that a slow test does not pass it.
+        let ahead = Int64(Psvr2Device.now()) + 600_000_000_000
+        presenter.refresh(generation: 1, at: ahead, x: 0.5)
+        try rig.waitFor { link.sent.count == 2 }
+        rig.controllers.trigger = (nil, 0.75)
+        report()
+        try rig.waitFor { link.sent.count == 3 }
+        XCTAssertEqual(
+            link.sent.suffix(2).map { Int32($0.present) }, Array(
+                repeating: PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_HEAD | PUNKTFUNK_VR_STATE_RIGHT,
+                count: 2))
+        XCTAssertEqual(link.sent.suffix(2).map(\.head.position.0), [0.5, 0.5])
+        XCTAssertEqual(link.sent.suffix(2).map(\.right.trigger), [0.25, 0.75])
+        XCTAssertEqual(rig.controllers.asked.suffix(2).map(\.ns), [ahead, ahead])
+
+        presenter.refresh(generation: 1, at: Int64(Psvr2Device.now()))
+        try rig.waitFor { link.sent.count == 4 }
+        try alone(5)
+        XCTAssertEqual(rig.session.stats().posesSent, 2, "one a refresh")
+        rig.session.stop()
+        try rig.waitForEnd()
+        report()
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertEqual(link.sent.count, 5)
+    }
+
+    /// However many reports come while a send is under way, with a refresh or without one, the
+    /// next send has them all.
+    func testABurstOfReportsIsOneSend() throws {
+        let gate = DispatchSemaphore(value: 0)
+        let link = FakeVrLink(sendGate: gate)
         let rig = VrRig([.success(link)])
         rig.controllers.trigger = (nil, 1)
         rig.session.start()
         try rig.waitFor { rig.states.last == .streaming }
-        let press = try XCTUnwrap(rig.controllers.onPress)
-        let before = Int64(Psvr2Device.now())
-        press()
-        try rig.waitFor { !link.sent.isEmpty }
-        XCTAssertEqual(link.sent.map { Int32($0.present) }, [PUNKTFUNK_VR_STATE_RIGHT])
-        let asked = try XCTUnwrap(rig.controllers.asked.last).ns
-        XCTAssertGreaterThanOrEqual(asked, before)
-        XCTAssertLessThanOrEqual(asked, Int64(Psvr2Device.now()))
-        XCTAssertEqual(rig.session.stats().posesSent, 0)
-        try XCTUnwrap(rig.presenter).refresh(generation: 1, at: asked)
-        try rig.waitFor { link.sent.count == 2 }
-        press()
+        let report = try XCTUnwrap(rig.controllers.onReport), presenter = try XCTUnwrap(rig.presenter)
+        let begun = { rig.events.all.filter { $0 == "link.send.begin" }.count }
+        let ahead = Int64(Psvr2Device.now()) + 600_000_000_000
+        presenter.refresh(generation: 1, at: ahead, x: 1)
+        try rig.waitFor { begun() == 1 }
+        for _ in 0..<8 { report() }
+        gate.signal()
+        try rig.waitFor { begun() == 2 }
+        for _ in 0..<4 { report() }
+        presenter.refresh(generation: 1, at: ahead + 1, x: 2)
+        for _ in 0..<4 { report() }
+        gate.signal()
+        try rig.waitFor { begun() == 3 }
+        gate.signal()
         try rig.waitFor { link.sent.count == 3 }
-        XCTAssertEqual(link.sent.last.map { Int32($0.present) }, PUNKTFUNK_VR_STATE_RIGHT)
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertEqual(begun(), 3)
+        XCTAssertEqual(link.sent.map(\.head.position.0), [1, 1, 2])
         rig.session.stop()
         try rig.waitForEnd()
-        press()
-        Thread.sleep(forTimeInterval: 0.05)
-        XCTAssertEqual(link.sent.count, 3)
     }
 
     /// A refresh without a head pose still tells the host everything else, and that the head is gone.
@@ -847,7 +896,7 @@ final class FakeVrControllers: VrControllersPort, @unchecked Sendable {
     let events: VrEvents
     /// How far the trigger of each is pulled; nil for one that is off.
     var trigger: (left: Float?, right: Float?) = (nil, nil)
-    private(set) var onPress: (@Sendable () -> Void)?
+    private(set) var onReport: (@Sendable () -> Void)?
     /// Holds the last report of a close until signalled, or for a minute.
     var lastWrite: DispatchSemaphore?
     private let lock = NSLock()
@@ -857,8 +906,8 @@ final class FakeVrControllers: VrControllersPort, @unchecked Sendable {
 
     init(events: VrEvents) { self.events = events }
 
-    func open(onPress: @escaping @Sendable () -> Void) {
-        self.onPress = onPress
+    func open(onReport: @escaping @Sendable () -> Void) {
+        self.onReport = onReport
         guard lock.withLock({ () -> Bool in defer { isOpen = true }; return !isOpen }) else { return }
         events.add("controllers.open")
     }
