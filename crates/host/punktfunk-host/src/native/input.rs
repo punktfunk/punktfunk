@@ -1337,7 +1337,7 @@ pub(super) fn spawn_datagram_reader(
                         let hands = state.has_hands()
                             && denied
                                 .permitted(grants.load(Ordering::Relaxed), GrantClass::Gamepad);
-                        poses.take(seq, if hands { state } else { state.without_hands() });
+                        poses.take(seq, if hands { *state } else { state.without_hands() });
                     }
                     continue;
                 }
