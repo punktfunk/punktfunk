@@ -291,6 +291,8 @@ jobs:
         run: |
           if [ -f scripts/ci/build-steamvr-driver.sh ]; then
             sh scripts/ci/build-steamvr-driver.sh /tmp/steamvr-driver
+            # A cache server left running here writes as root, and `builder` can't read its files.
+            sccache --stop-server || true
           fi
 
       - name: Build packages (makepkg)
