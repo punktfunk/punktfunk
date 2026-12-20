@@ -11,17 +11,18 @@
 //! Back changes nothing. The focus plate is the shell's.
 
 use crate::anim::approach;
-use crate::el::{Axis, El, Id, Tree};
+use crate::el::{Axis, El, Group, Id, Tree};
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{ConnectIntent, Ctx, Outbox, ProfileAsk, Screen, ScreenView, Seated};
-use crate::theme::{fade, fill, Fonts, Frame, Tone, Type, ACCENT, W};
+use crate::theme::{fade, fill, CardState, Fonts, Frame, Tone, Type, ACCENT, W};
 use crate::widgets::avatar::{draw_ask, draw_face, picture_known};
 use crate::widgets::notice::{self, Lead, Notice};
 use crate::widgets::{Look, Pill, Size, Trail};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::profiles::{ListedProfile, ProfilePick, UnlockNeed};
+use pf_client_core::sides::SideId;
 use skia_safe::{Canvas, RRect, Rect};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -232,6 +233,8 @@ pub(crate) struct ProfilesScreen {
     tree: Box<Tree>,
     /// What could take focus last frame: [`Self::id_of`] names each one in `tree`.
     targets: Vec<Focus>,
+    /// How deep the grid's top and foot fade last frame, px; 0 where nothing lies past an end.
+    fades: (f32, f32),
 }
 
 impl ProfilesScreen {
@@ -295,6 +298,7 @@ impl ProfilesScreen {
             focus: Focus::Face(0),
             tree: Box::default(),
             targets: Vec::new(),
+            fades: (0.0, 0.0),
         }
     }
 
@@ -406,26 +410,27 @@ impl ProfilesScreen {
         }
     }
 
-    /// Another side of the split screen plays as `p` on this host.
-    fn elsewhere(&self, p: &ListedProfile, ctx: &Ctx) -> bool {
+    /// The side of the split screen that plays as `p` on this host, if another one does.
+    fn elsewhere(&self, p: &ListedProfile, ctx: &Ctx) -> Option<SideId> {
         let mut on = ctx
             .split
             .into_iter()
             .flat_map(|s| s.others_on(&self.fp_hex));
-        on.any(|(_, id)| id == Some(p.id.as_str()))
+        on.find_map(|(side, id)| (id == Some(p.id.as_str())).then_some(side))
     }
 
-    /// The one line under `p`'s circle: another side plays as it, else its seat's own.
+    /// The one line under `p`'s circle: the side that plays as it, else its seat's own.
     fn note(&self, p: &ListedProfile, ctx: &Ctx) -> Option<String> {
-        match self.elsewhere(p, ctx) {
-            true => Some(pf_l10n::console::console_profile_other_side().into()),
-            false => p.note(),
-        }
+        let Some(side) = self.elsewhere(p, ctx) else {
+            return p.note();
+        };
+        let part = ctx.split?.sides.iter().find(|f| f.side == side)?.part;
+        Some(super::map::side_name(part).unwrap_or_default().into())
     }
 
     /// OK before a connect plays as circle `i`: not a profile another side plays as here.
     fn playable(&self, i: usize, ctx: &Ctx) -> bool {
-        self.faces().get(i).is_some_and(|p| !self.elsewhere(p, ctx))
+        (self.faces().get(i)).is_some_and(|p| self.elsewhere(p, ctx).is_none())
     }
 
     /// Show `h`'s profiles under the hosts line.
@@ -792,22 +797,50 @@ impl ScreenView for ProfilesScreen {
         let grid = Id::new(GRID, 0);
         // How much of the circles' room they fill: the switch sits right under them.
         let mut used = 0.0;
+        let mut soft = (crate::widgets::SOFT_EDGE * k) as f32;
+        let mut row_gap = CELL_GAP * k;
         if cells > 0 {
             let avail = width - 2.0 * ui.edge(k);
             let gap = CELL_GAP * k;
             let cols = (((avail + gap) / (CELL_W * k + gap)).floor() as usize).clamp(1, cells);
             let cw = ((avail - gap * (cols - 1) as f64) / cols as f64).min(CELL_W * k);
-            let face = (FACE * k).min(cw * 0.8);
+            let air = (24.0 * k) as f32;
+            // Every row's name and note stand whole above the switch: the faces shrink, down to
+            // half size, before the grid scrolls. Past that floor the grid ends in soft edges.
+            let lines = cells.div_ceil(cols) as f64;
+            let room = (grid_h - 2.0 * f64::from(air) - (lines - 1.0) * gap) / lines;
+            let face = (FACE * k)
+                .min(cw * 0.8)
+                .min((room - (14.0 + 52.0) * k).max(FACE * k / 2.0));
             let grid_w = cw * cols as f64 + gap * (cols - 1) as f64;
             let left = (width - grid_w) / 2.0;
-            let air = (24.0 * k) as f32;
-            let lines = cells.div_ceil(cols) as f64;
             let cell_h = face + (14.0 + 52.0) * k;
-            used = (lines * cell_h + (lines - 1.0) * gap + 2.0 * f64::from(air)).min(grid_h);
+            // While rows lie hidden, the next row peeks half a soft edge past the whole ones,
+            // at either end: the gap between rows takes up the rest. The edge is no deeper
+            // than the room beside a centred cell, so a focused cell stands clear of it.
+            let air_f = f64::from(air);
+            if lines * cell_h + (lines - 1.0) * gap + 2.0 * air_f > grid_h {
+                let whole = ((grid_h - air_f + gap) / (cell_h + gap)).floor().max(1.0);
+                let peek = crate::widgets::SOFT_EDGE * k / 2.0;
+                let rest = grid_h - air_f - whole * cell_h;
+                row_gap = ((rest - peek) / whole).max(0.0);
+                let below = rest - (whole - 1.0) * row_gap;
+                let beside = (grid_h - cell_h) / 2.0;
+                soft = (f64::from(soft)).min(below).min(beside).max(1.0) as f32;
+            }
+            used = (lines * cell_h + (lines - 1.0) * row_gap + 2.0 * air_f).min(grid_h);
             let current: Vec<bool> = (0..cells).map(|i| self.current(i)).collect();
             let current: &[bool] = &current;
             let notes: Vec<Option<String>> = faces.iter().map(|p| self.note(p, ctx)).collect();
             let notes: &[Option<String>] = &notes;
+            // A face another side plays as is there and not to be had: it rests.
+            let shares: Vec<f32> = (0..cells)
+                .map(|i| match faces.get(i).is_some() && !self.playable(i, ctx) {
+                    true => CardState::Resting.share(self.focus == Focus::Face(i)),
+                    false => 1.0,
+                })
+                .collect();
+            let shares: &[f32] = &shares;
             let cells_at: Vec<usize> = (0..cells).collect();
             let rows = cells_at.chunks(cols).map(move |chunk| {
                 El::row()
@@ -816,6 +849,7 @@ impl ScreenView for ProfilesScreen {
                         let chosen = current[i];
                         let p = faces.get(i);
                         let note = notes.get(i).cloned().flatten();
+                        let share = shares[i];
                         El::column()
                             .gap((14.0 * k) as f32)
                             .style(|s| s.align_items = taffy::AlignItems::CENTER)
@@ -823,6 +857,7 @@ impl ScreenView for ProfilesScreen {
                                 El::paint(move |canvas, cell| {
                                     let (cx, cy) = (cell.center_x(), cell.center_y());
                                     let r = f64::from(cell.width()) / 2.0;
+                                    let ui = &ui.dim(share);
                                     match p {
                                         Some(p) => draw_face(
                                             canvas,
@@ -856,7 +891,8 @@ impl ScreenView for ProfilesScreen {
                                 El::paint(move |canvas, cell| match p {
                                     Some(p) => {
                                         let (name, note) = (&p.display_name, note.as_deref());
-                                        draw_caption(canvas, ui, fonts, name, note, cell, k)
+                                        let named = (name.as_str(), &ui.dim(share));
+                                        draw_caption(canvas, ui, fonts, named, note, cell, k)
                                     }
                                     None => draw_label(
                                         canvas,
@@ -871,9 +907,11 @@ impl ScreenView for ProfilesScreen {
                             )
                     }))
             });
+            // Up and Down stay among the faces while a row lies ahead, hidden or not.
             root = root.child(
                 El::scroll(grid, Axis::Vertical)
-                    .gap(gap as f32)
+                    .group(Group::Column)
+                    .gap(row_gap as f32)
                     .style(|s| {
                         s.align_items = taffy::AlignItems::START;
                         s.padding.left = taffy::LengthPercentage::length(left as f32);
@@ -906,15 +944,18 @@ impl ScreenView for ProfilesScreen {
             );
         }
         let frame = tree.layout(root, rect);
-        // The tree glides the circles to centre the focused row; a finger parks them.
-        if let (Focus::Face(i), Some((view, max))) = (self.focus, frame.scroll(grid)) {
-            if let Some(r) = frame.rect(card_id(i)) {
-                tree.follow(
-                    grid,
-                    (r.center_y() - view.center_y()).clamp(0.0, max),
-                    ui.reduce_motion,
-                );
+        // The tree glides the grid to centre the focused cell, face and caption, and to its
+        // end under Remember; a finger parks it.
+        let caption = ((14.0 + 52.0) * k / 2.0) as f32;
+        match (self.focus, frame.scroll(grid)) {
+            (Focus::Face(i), Some((view, max))) => {
+                if let Some(r) = frame.rect(card_id(i)) {
+                    let to = r.center_y() + caption - view.center_y();
+                    tree.follow(grid, to.clamp(0.0, max), ui.reduce_motion);
+                }
             }
+            (Focus::Remember, Some((_, max))) => tree.follow(grid, max, ui.reduce_motion),
+            _ => {}
         }
         if let (Focus::Host(i), Some((view, max))) = (self.focus, frame.scroll(hosts_id())) {
             if let Some(r) = frame.rect(host_id(i)) {
@@ -926,7 +967,18 @@ impl ScreenView for ProfilesScreen {
             }
         }
         tree.set_focus(Some(self.id_of(self.focus)));
-        tree.paint_focus(canvas, ui, frame, k as f32, dt);
+        let mut ends = (0.0, 0.0);
+        match frame.scroll(grid) {
+            Some((view, max)) => {
+                let scrolled = (tree.offset(grid), max);
+                let fades = |gone: f32| if gone > 0.5 { soft } else { 0.0 };
+                ends = (fades(scrolled.0), fades(max - scrolled.0));
+                crate::widgets::soft_inside(canvas, view, scrolled, soft, || {
+                    tree.paint_focus(canvas, ui, frame, k as f32, dt);
+                });
+            }
+            None => tree.paint_focus(canvas, ui, frame, k as f32, dt),
+        }
         self.targets = (0..hosts.len())
             .map(Focus::Host)
             .chain((0..cells).map(Focus::Face))
@@ -934,20 +986,22 @@ impl ScreenView for ProfilesScreen {
             .chain(failed.then_some(Focus::Retry))
             .collect();
         self.tree = tree;
+        self.fades = ends;
     }
 }
 
-/// A circle's `name`, and its one line where it has one ([`ProfilesScreen::note`]).
+/// A circle's `name` in the circle's own frame, which rests where the profile is not to be had,
+/// and its one line where it has one ([`ProfilesScreen::note`]), readable in `ui`.
 fn draw_caption(
     canvas: &Canvas,
     ui: &Frame,
     fonts: &Fonts,
-    name: &str,
+    (name, named): (&str, &Frame),
     note: Option<&str>,
     cell: Rect,
     k: f64,
 ) {
-    draw_label(canvas, ui, fonts, name, cell, k);
+    draw_label(canvas, named, fonts, name, cell, k);
     if let Some(note) = note {
         let (w, body) = (f64::from(cell.width()), fonts.at(Type::BODY, k));
         let tw = f64::from(body.measure(note)).min(w);

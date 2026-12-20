@@ -27,14 +27,17 @@ pub use paint::{
     art_sampling, fill, glow_ring, layer, layer_flags, rim_light, ring_scrim, save_layer_alpha,
     shaded, shaded_stroke, soft_shadow, stroke,
 };
+#[cfg(test)]
+pub(crate) use surface::shapes;
 pub use surface::{
     card, drop_shadow, focus_halo, focus_ring, panel, recede_matrix, spinner, CardState,
     PanelStroke,
 };
 pub use text::{build_fonts, build_fonts_with, Fonts, Styled, W};
 pub use tokens::{
-    corner, fade, scale_for, sized, space, Tone, Type, ACCENT, ACCENT_FILL, ACCENT_WASH,
-    EDGE_INSET, FLOAT_RAISED, FLOAT_REST, GLYPH_STROKE, HAIRLINE, HALF_CAP, SIDE_FLOOR,
+    corner, fade, scale_for, sized, space, Tone, Type, ACCENT, ACCENT_FILL, ACCENT_WASH, EDGE,
+    EDGE_INSET, FLOAT_RAISED, FLOAT_REST, GLYPH_STROKE, HAIRLINE, HALF_CAP, LAYOUT_LEAST_H,
+    SIDE_FLOOR,
 };
 
 pub(crate) use ink::{hex_rgb, luma, over, FAILURE_RED};

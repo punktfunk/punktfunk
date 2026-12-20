@@ -275,31 +275,21 @@ impl SettingsScreen {
     }
 
     /// The section strip above the rows and the explainer band under them: the shell's
-    /// trays run in this far so the rows bleed under both on one ramp. The keyboard
-    /// lifts the bottom reach away, or the tray would slab the keys.
+    /// trays run in this far. The keyboard lifts the bottom reach away, or the tray would
+    /// slab the keys.
     pub(crate) fn pinned(&self, k: f64) -> (f32, f32) {
-        let bottom = self.detail_h * k * (1.0 - self.keyboard.seated().min(1.0)) + self.lead(k);
+        let bottom = self.detail_h * k * (1.0 - self.keyboard.seated().min(1.0));
         ((TAB_STRIP_H * k) as f32, bottom as f32)
     }
 
-    /// The tray's run-up over the explainer while rows bleed under it: the blur is under
-    /// way where the line starts. None once the keyboard is up or nothing blurs.
-    fn lead(&self, k: f64) -> f64 {
-        if crate::blur::active() {
-            crate::widgets::FOOT_LEAD * k * (1.0 - self.keyboard.seated().min(1.0))
-        } else {
-            0.0
-        }
-    }
-
-    /// The rows' band: under the section strip, above the explainer's run-up and the
-    /// keyboard. The focused row rests in it, clear of the blur.
+    /// The rows' band, at every height: from the section strip's foot to the explainer's top,
+    /// above the keyboard. The rows and their soft edges stay inside it.
     fn list_rect(&self, rect: Rect, k: f64) -> Rect {
         Rect::from_ltrb(
             rect.left,
             rect.top + (TAB_STRIP_H * k) as f32,
             rect.right,
-            rect.bottom - (self.detail_h * k + self.keyboard.reserve(k) + self.lead(k)) as f32,
+            rect.bottom - (self.detail_h * k + self.keyboard.reserve(k)) as f32,
         )
     }
 
@@ -311,6 +301,12 @@ impl SettingsScreen {
     #[cfg(test)]
     pub(crate) fn tab_for_test(&self) -> usize {
         self.tab
+    }
+
+    /// The focused row's explainer, as the last frame drew it.
+    #[cfg(test)]
+    pub(crate) fn detail_for_test(&self) -> &str {
+        &self.detail
     }
 
     /// Last-drawn row rect — hit tests press real coordinates.
@@ -488,12 +484,7 @@ impl SettingsScreen {
             dt,
         );
         // The explainer under the list, led by the row's mark; above the keyboard when up.
-        let band = Rect::from_ltrb(
-            rect.left,
-            list_rect.bottom + self.lead(k) as f32,
-            rect.right,
-            rect.bottom,
-        );
+        let band = Rect::from_ltrb(rect.left, list_rect.bottom, rect.right, rect.bottom);
         let span = explainer_span(ui, rect, k);
         self.foot().paint(canvas, ui, fonts, band, span, k);
     }
@@ -822,9 +813,6 @@ impl ScreenView for SettingsScreen {
                 rows[i].caret = true;
             }
         }
-        // Rows run on under the section strip and the explainer, on the shell's trays;
-        // with the keyboard up they stay in their band, or a tray would slab the keys.
-        self.list.bleed = self.keyboard.seated() == 0.0;
         self.list.lift = self.keyboard.lift(rect, k);
         self.list.render(
             canvas,

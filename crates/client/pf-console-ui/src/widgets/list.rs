@@ -416,15 +416,53 @@ pub fn column(ui: &Frame, rect: Rect, k: f64) -> Rect {
 /// A form's blurb at the top of `rect`, on the column. Returns what is left below it for
 /// the rows, however many lines it took.
 pub fn blurb(canvas: &Canvas, ui: &Frame, fonts: &Fonts, text: &str, rect: Rect, k: f64) -> Rect {
+    blurb_in(Some(canvas), ui, fonts, text, rect, k)
+}
+
+/// [`blurb`] at `shown` of its strength, 0–1: a line giving way to a keyboard fades out.
+pub fn blurb_shown(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    text: &str,
+    rect: Rect,
+    k: f64,
+    shown: f64,
+) {
+    if shown >= 1.0 {
+        blurb(canvas, ui, fonts, text, rect, k);
+    } else if shown > 0.0 {
+        crate::theme::save_layer_alpha(canvas, None, shown as f32);
+        blurb(canvas, ui, fonts, text, rect, k);
+        canvas.restore();
+    }
+}
+
+/// What [`blurb`] leaves below it, without drawing it: a screen whose rows scroll under the
+/// blurb draws it after them.
+pub fn blurb_below(ui: &Frame, fonts: &Fonts, text: &str, rect: Rect, k: f64) -> Rect {
+    blurb_in(None, ui, fonts, text, rect, k)
+}
+
+fn blurb_in(
+    canvas: Option<&Canvas>,
+    ui: &Frame,
+    fonts: &Fonts,
+    text: &str,
+    rect: Rect,
+    k: f64,
+) -> Rect {
     let col = column(ui, rect, k);
     let (x, y, w) = (
         f64::from(col.left),
         f64::from(rect.top) + 2.0 * k,
         f64::from(col.width()),
     );
-    let h = fonts
-        .at(Type::CAPTION, k)
-        .leading(canvas, text, ui.ink(Tone::THIRD), x, y, w);
+    let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
+    let h = match canvas {
+        Some(canvas) => words.leading(canvas, text, ink, x, y, w),
+        None => words.leading_height(text, ink, w),
+    };
     let top = y + h + BLURB_GAP * k;
     Rect::from_ltrb(
         rect.left,
@@ -499,7 +537,7 @@ const ROW_RISE: f64 = 12.0;
 const PLATE_AIR: f64 = 12.0;
 /// A scroller's soft edge, design units: where content hides past an edge, this much of
 /// the scroller fades and blurs toward it.
-const SOFT_EDGE: f64 = 40.0;
+pub(crate) const SOFT_EDGE: f64 = 40.0;
 
 /// The viewport a page scrolls in: out to the layer's top and bottom while the trays can
 /// blur what runs past `rect`, so the page fades under the chrome as a list does, else
@@ -525,11 +563,27 @@ pub fn soft_scroll(
     ui: &Frame,
     view: Rect,
     rect: Rect,
-    (offset, max): (f32, f32),
+    scrolled: (f32, f32),
     k: f64,
     paint: impl FnOnce(),
 ) {
     let soft = (SOFT_EDGE * k) as f32;
+    soft_scroll_by(canvas, ui, view, rect, scrolled, soft, k, paint);
+}
+
+/// [`soft_scroll`] with edges `soft` px deep.
+#[allow(clippy::too_many_arguments)]
+fn soft_scroll_by(
+    canvas: &Canvas,
+    ui: &Frame,
+    view: Rect,
+    rect: Rect,
+    (offset, max): (f32, f32),
+    soft: f32,
+    k: f64,
+    paint: impl FnOnce(),
+) {
+    let soft = soft.max(1.0);
     let above = (offset / soft).clamp(0.0, 1.0);
     let below = ((max - offset) / soft).clamp(0.0, 1.0);
     let edged = above > 0.0 || below > 0.0;
@@ -546,6 +600,86 @@ pub fn soft_scroll(
     }
 }
 
+/// [`soft_scroll`]'s fade for a scroller that shares its drawing with chrome beside it: only
+/// what `paint` draws inside `rect` fades, over `depth` px at each end, and nothing blurs.
+pub fn soft_inside(
+    canvas: &Canvas,
+    rect: Rect,
+    scrolled: (f32, f32),
+    depth: f32,
+    paint: impl FnOnce(),
+) {
+    soft_inside_on(canvas, rect, scrolled, false, depth, paint);
+}
+
+/// [`soft_inside`] for a scroller that runs sideways: its left and right ends fade.
+pub fn soft_across(
+    canvas: &Canvas,
+    rect: Rect,
+    scrolled: (f32, f32),
+    k: f64,
+    paint: impl FnOnce(),
+) {
+    soft_inside_on(canvas, rect, scrolled, true, (SOFT_EDGE * k) as f32, paint);
+}
+
+fn soft_inside_on(
+    canvas: &Canvas,
+    rect: Rect,
+    (offset, max): (f32, f32),
+    across: bool,
+    soft: f32,
+    paint: impl FnOnce(),
+) {
+    let strength = (
+        (offset / soft).clamp(0.0, 1.0),
+        ((max - offset) / soft).clamp(0.0, 1.0),
+    );
+    if strength == (0.0, 0.0) {
+        return paint();
+    }
+    let rec = skia_safe::canvas::SaveLayerRec::default().flags(crate::theme::layer_flags(canvas));
+    canvas.save_layer(&rec);
+    paint();
+    let span = match across {
+        true => (rect.left, rect.right),
+        false => (rect.top, rect.bottom),
+    };
+    canvas.draw_rect(rect, &fade_mask(span, across, soft, strength));
+    canvas.restore();
+}
+
+/// A DstIn paint that keeps the span `from`..`to`, down or `across`, whole but for `depth` at
+/// each end, where it keeps `1 − strength` at the edge itself.
+fn fade_mask(
+    (from, to): (f32, f32),
+    across: bool,
+    depth: f32,
+    strength: (f32, f32),
+) -> skia_safe::Paint {
+    use skia_safe::{colors::BLACK, gradient, BlendMode, Point, TileMode};
+    let (start, end) = strength;
+    let alpha = |a: f32| Color4f { a, ..BLACK };
+    let edge = (depth / (to - from).max(1.0)).min(0.5);
+    let colors = [alpha(1.0 - start), alpha(1.0), alpha(1.0), alpha(1.0 - end)];
+    let pos = [0.0, edge, 1.0 - edge, 1.0];
+    let at = |v: f32| match across {
+        true => Point::new(v, 0.0),
+        false => Point::new(0.0, v),
+    };
+    let mut p = crate::theme::fill(alpha(1.0));
+    p.set_blend_mode(BlendMode::DstIn);
+    p.set_shader(gradient::shaders::linear_gradient(
+        (at(from), at(to)),
+        &gradient::Gradient::new(
+            gradient::Colors::new(&colors, Some(&pos), TileMode::Clamp, None),
+            gradient::Interpolation::default(),
+        ),
+        None,
+    ));
+    p
+}
+
 /// Closes the layer a list painted into with its soft edges. `strength` is how much hides
 /// past the top and the bottom, 0–1, so a list resting on its first row keeps a crisp top.
 /// Rows fade toward an edge and what is left blurs, as a scroll view's edge does on Apple's
@@ -559,31 +693,13 @@ fn soft_edges(
     strength: (f32, f32),
     k: f64,
 ) {
-    use skia_safe::{colors::BLACK, gradient, BlendMode, Point, TileMode};
     let (top, bottom) = strength;
-    let alpha = |a: f32| Color4f { a, ..BLACK };
-    let edge = (depth / rect.height().max(1.0)).min(0.5);
-    let colors = [
-        alpha(1.0 - top),
-        alpha(1.0),
-        alpha(1.0),
-        alpha(1.0 - bottom),
-    ];
-    let pos = [0.0, edge, 1.0 - edge, 1.0];
-    let mut p = crate::theme::fill(alpha(1.0));
-    p.set_blend_mode(BlendMode::DstIn);
-    p.set_shader(gradient::shaders::linear_gradient(
-        (Point::new(0.0, rect.top), Point::new(0.0, rect.bottom)),
-        &gradient::Gradient::new(
-            gradient::Colors::new(&colors, Some(&pos), TileMode::Clamp, None),
-            gradient::Interpolation::default(),
-        ),
-        None,
-    ));
-    canvas.draw_rect(view, &p);
+    let span = (rect.top, rect.bottom);
+    canvas.draw_rect(view, &fade_mask(span, false, depth, strength));
     canvas.restore();
     let sigma = (TRAY_SIGMA * k) as f32;
-    let (l, r) = (view.left, view.right);
+    // The blur stays over the list's own rect: past its sides lies what the list does not own.
+    let (l, r) = (view.left.max(rect.left), view.right.min(rect.right));
     if top > 0.0 {
         let band = Rect::from_ltrb(l, view.top, r, rect.top + depth);
         let clear = rect.top + depth;
@@ -606,6 +722,41 @@ fn soft_edges(
         };
         crate::blur::backdrop(canvas, ui, band, b);
     }
+}
+
+/// Where a list rests around row `cursor` of `len`, and how deep its soft edges are, px. The
+/// focused row is centred with a whole row on each side where those three stand clear of the
+/// edges. Where they cannot, the focused row and the next one are centred, and the edges
+/// shrink to what is left: each takes at most the row past the pair, never a neighbour. A
+/// pair taller than `rect` rests with the focused row whole.
+fn rest(
+    frame: &crate::el::Frame,
+    cursor: usize,
+    len: usize,
+    rect: Rect,
+    k: f64,
+) -> (Option<f32>, f32) {
+    let soft = (SOFT_EDGE * k) as f32;
+    let at = |i: usize| frame.rect(row_id(i));
+    let Some(c) = at(cursor) else {
+        return (None, soft);
+    };
+    let above = cursor.checked_sub(1).and_then(at).unwrap_or(c);
+    let below = at(cursor + 1).unwrap_or(c);
+    let left = |a: Rect, b: Rect| (rect.height() - (b.bottom - a.top)) / 2.0;
+    if left(above, below) >= (space::ROW_GAP * k) as f32 {
+        return (Some(c.center_y()), soft.min(left(above, below)));
+    }
+    let (a, b) = if cursor + 1 < len {
+        (c, below)
+    } else {
+        (above, c)
+    };
+    let half = rect.height() / 2.0;
+    let centre = ((a.top + b.bottom) / 2.0)
+        .min(c.top + half)
+        .max(c.bottom - half);
+    (Some(centre), soft.min(left(a, b)).max(0.0))
 }
 
 struct SlipPrev {
@@ -670,6 +821,8 @@ pub struct MenuList {
     tree: RefCell<Tree>,
     /// The scroll centres the focused row. A finger pan lets go until focus moves.
     follow: Cell<bool>,
+    /// The scroll's furthest offset, as the last frame laid it out.
+    reach: Cell<f32>,
     /// Each row's state as of the last frame, in that frame's row order.
     state: Vec<(RowKey, RowState)>,
     /// Stepped-value displacement, chasing 0 from ±[`SLIP_DP`]. Not reset on a
@@ -699,9 +852,9 @@ pub struct MenuList {
     /// True once nothing is still moving. `false` until the first render so a
     /// fresh list always asks for a frame.
     settled: bool,
-    /// Rows run on past the list's rect to the layer's edges, under whatever the screen
-    /// draws after the list; a [`tray`] there treats them. The resting layout does not move.
-    pub bleed: bool,
+    /// Rows stand in a card the screen draws: they take the whole rect handed to
+    /// [`Self::render`] and draw no outline of their own.
+    pub in_card: bool,
     /// The caret row's slot over a keyboard tray, set each frame: its top, device px, and
     /// how far the row has come, 0–1. The row leaves its cell for it and paints past the
     /// soft edges, so no fade ever covers the field being typed.
@@ -726,6 +879,7 @@ impl MenuList {
             bump: Spring::rest(0.0),
             tree: RefCell::new(Tree::new()),
             follow: Cell::new(true),
+            reach: Cell::new(0.0),
             state: Vec::new(),
             slip: Spring::rest(0.0),
             slip_prev: None,
@@ -739,7 +893,7 @@ impl MenuList {
             tracks_geom: Vec::new(),
             geom_k: 1.0,
             settled: false,
-            bleed: false,
+            in_card: false,
             lift: None,
             lifted: None,
             spoken: None,
@@ -1086,7 +1240,11 @@ impl MenuList {
         // Rows are cells in a scroll column, `space::ROW_GAP` apart, a header band above a
         // sectioned row. Each cell's painter draws one row.
         let list = Id::new(LIST, 0);
-        let col = column(ui, rect, k);
+        let col = if self.in_card {
+            rect
+        } else {
+            column(ui, rect, k)
+        };
         let row_w = f64::from(col.width());
         let dot_gutter = dot_gutter(rows, k);
         let snap = std::mem::take(&mut self.snap);
@@ -1094,25 +1252,22 @@ impl MenuList {
         // The viewport holds the plate's outset around the column; rows never reach the
         // chrome past it.
         let air = (PLATE_AIR * k) as f32;
-        // Bleeding, the viewport reaches the layer's edges and pads back to `rect`; else it
-        // holds the plate's outset. Without a band to treat them, rows stay in their rect.
-        let bleed = self.bleed && crate::blur::active();
-        let view = if bleed {
-            let clip = canvas.local_clip_bounds().unwrap_or(rect);
-            Rect::from_ltrb(
-                rect.left - air,
-                clip.top.min(rect.top - air),
-                rect.right,
-                clip.bottom.max(rect.bottom + air),
-            )
+        // Rows stay in their rect: what lies past it (a strip, an explainer) is never a row's.
+        // The plate's outset reaches past an end only while the list rests on that end.
+        let right = rect.right.max(col.right + air);
+        let offset = self.tree.get_mut().offset(list);
+        let top_air = if offset > 0.5 { 0.0 } else { air };
+        let bottom_air = if self.reach.get() - offset > 0.5 {
+            0.0
         } else {
-            Rect::from_ltrb(
-                rect.left - air,
-                rect.top - air,
-                rect.right,
-                rect.bottom + air,
-            )
+            air
         };
+        let view = Rect::from_ltrb(
+            rect.left - air,
+            rect.top - top_air,
+            right,
+            rect.bottom + bottom_air,
+        );
         let (pad_top, pad_bottom) = (rect.top - view.top, view.bottom - rect.bottom);
         let this = &*self;
         let root = El::scroll(list, Axis::Vertical)
@@ -1144,22 +1299,18 @@ impl MenuList {
         // The tree glides to centre the focused row in `rect` while the list follows focus;
         // a finger parks it until a move asks again.
         let (_, max) = frame.scroll(list).expect("the list is a scroll");
-        let target = frame
-            .rect(row_id(this.cursor))
-            .map_or(0.0, |r| (r.center_y() - rect.center_y()).clamp(0.0, max));
+        this.reach.set(max);
+        let (centre, depth) = rest(&frame, this.cursor, rows.len(), rect, k);
+        let target = centre.map_or(0.0, |y| (y - rect.center_y()).clamp(0.0, max));
         if this.follow.get() {
             tree.follow(list, target, snap || ui.reduce_motion);
         }
         let scroll_settled = !tree.moving(list) && !tree.following(list);
         tree.set_focus(active.then(|| row_id(this.cursor)));
-        if bleed {
+        let scrolled = (tree.offset(list), max);
+        soft_scroll_by(canvas, ui, view, rect, scrolled, depth, k, || {
             tree.paint_focus(canvas, ui, frame, k as f32, dt);
-        } else {
-            let scrolled = (tree.offset(list), max);
-            soft_scroll(canvas, ui, view, rect, scrolled, k, || {
-                tree.paint_focus(canvas, ui, frame, k as f32, dt);
-            });
-        }
+        });
         // The lifted row travels from its cell, or from the slot if scrolled out of view.
         if let (Some(i), Some((slot, t))) = (this.lifted, this.lift) {
             let from = tree.rect(row_id(i)).map_or(slot, |r| r.top);
@@ -1264,8 +1415,10 @@ impl MenuList {
         } else {
             (PanelStroke::QUIET, None)
         };
-        let plate = corner::BLOCK as f32;
-        crate::theme::panel(canvas, ui, r, plate, tint, stroke, k as f32);
+        if !self.in_card || row.caret {
+            let plate = corner::BLOCK as f32;
+            crate::theme::panel(canvas, ui, r, plate, tint, stroke, k as f32);
+        }
 
         // A note under the label lifts the label; the two share the row's height. The value
         // stays on the row's centre line with the switch and the chevrons: lifted with the
@@ -1301,11 +1454,23 @@ impl MenuList {
             Some(_) => ui.ink(Tone::THIRD),
         };
         let ink = row_tone(row, ui.ink(Tone::FULL), off);
-        label.draw(canvas, &row.label, label_x, baseline, ink);
+        // A state (a choice, a readout, a switch) stays whole: the label ends one control's gap
+        // before it. A disabled row's value is its reason, which shortens to what the label leaves.
+        let label_w = f64::from(label.measure(&row.label));
+        let room = (self.state_left(fonts, row, x0, row_w, k)).map_or(f64::INFINITY, |left| {
+            left - space::CONTROL_GAP * k - label_x
+        });
+        if label_w <= room {
+            label.draw(canvas, &row.label, label_x, baseline, ink);
+        } else {
+            label.draw_clipped(canvas, &row.label, label_x, baseline, ink, room.max(0.0));
+        }
+        let label_end = label_x + label_w.min(room.max(0.0));
         let fr = RowFrame {
             r,
             x0,
             w: row_w,
+            label_end,
             cy,
             centred,
             f,
@@ -1322,6 +1487,18 @@ impl MenuList {
             canvas.restore(); // entrance layer
         }
         canvas.restore();
+    }
+
+    /// Where a state's ink starts on a row of width `row_w` at `x0`, as [`Self::paint_value`]
+    /// and [`Self::paint_switch`] place it settled. `None` when the row has no state.
+    fn state_left(&self, fonts: &Fonts, row: &RowSpec, x0: f64, row_w: f64, k: f64) -> Option<f64> {
+        let value = row.value.as_deref().filter(|_| !is_reason(row))?;
+        if let Control::Toggle(_) = row.control {
+            return Some(x0 + row_w - 16.0 * k - super::switch::SWITCH_W * k);
+        }
+        let (val_right, cap) = value_field(row, x0, row_w, k);
+        let words = fonts.at(Type::VALUE, k);
+        Some(val_right - f64::from(words.measure(&truncate_head(&words, value, cap))))
     }
 
     /// The switch at the value field's right end, its knob where the row's glide has it.
@@ -1354,6 +1531,7 @@ impl MenuList {
             r,
             x0,
             w: row_w,
+            label_end,
             cy,
             centred,
             f,
@@ -1381,14 +1559,6 @@ impl MenuList {
                 ..full
             }
         };
-        let chevron_w = if row.adjustable { 18.0 * k } else { 0.0 };
-        let caret_w = if row.caret { 8.0 * k } else { 0.0 };
-        // A slider's track sits inside the value field, the readout to its left.
-        let track_w = if let Control::Slider(_) = row.control {
-            120.0 * k
-        } else {
-            0.0
-        };
         if let Control::Slider(frac) = row.control {
             let th = 6.0 * k;
             let track = track_rect(r, row, k, dot_gutter);
@@ -1411,13 +1581,14 @@ impl MenuList {
         // fixed right edge. Sharing the incoming string's anchor left-
         // aligns the outgoing one by the width delta and hangs it past
         // the field.
-        let vmax = row_w * 0.55 - track_w;
-        let val_right = x0 + row_w
-            - 16.0 * k
-            - chevron_w
-            - caret_w
-            - track_w
-            - if track_w > 0.0 { 12.0 * k } else { 0.0 };
+        let (val_right, cap) = value_field(row, x0, row_w, k);
+        // A reason takes what the label leaves, one control's gap after it; a state keeps its cap.
+        let vmax = if is_reason(row) {
+            cap.min(val_right - label_end - space::CONTROL_GAP * k)
+                .max(0.0)
+        } else {
+            cap
+        };
         let words = fonts.at(Type::VALUE, k);
         let place = |s: &str| val_right - f64::from(words.measure(s));
         // Gate on index AND id: an index is not identity across a rebuild.
@@ -1454,6 +1625,10 @@ impl MenuList {
             words.draw(canvas, &prev_text, x, centred, alpha(vcolor, gone));
         }
         let x = place(&shown) + dx;
+        #[cfg(test)]
+        if shown != value {
+            crate::textprobe::cut_next();
+        }
         words.draw(canvas, &shown, x, centred, alpha(vcolor, 1.0 - gone));
         if slipping.is_some() {
             canvas.restore(); // value-field clip
@@ -1510,11 +1685,34 @@ struct RowFrame {
     r: Rect,
     x0: f64,
     w: f64,
+    /// Where the label's text ends: the value field starts one control's gap right of it.
+    label_end: f64,
     cy: f64,
     centred: f64,
     f: f64,
     k: f64,
     dot_gutter: f64,
+}
+
+/// The value field's right edge on a row of width `row_w` at `x0`, and the most a value may
+/// take: past the chevrons, the caret and a slider's track.
+fn value_field(row: &RowSpec, x0: f64, row_w: f64, k: f64) -> (f64, f64) {
+    let chevron_w = if row.adjustable { 18.0 * k } else { 0.0 };
+    let caret_w = if row.caret { 8.0 * k } else { 0.0 };
+    // A slider's track sits inside the value field, the readout to its left.
+    let track_w = if let Control::Slider(_) = row.control {
+        120.0 * k
+    } else {
+        0.0
+    };
+    let gap = if track_w > 0.0 { 12.0 * k } else { 0.0 };
+    let right = x0 + row_w - 16.0 * k - chevron_w - caret_w - track_w - gap;
+    (right, row_w * 0.55 - track_w)
+}
+
+/// A disabled row's value says why, not what it is set to: no slider, no switch.
+fn is_reason(row: &RowSpec) -> bool {
+    !row.enabled && matches!(row.control, Control::Value)
 }
 
 /// A row's tone: the error tone on a danger row, `on` while enabled, `off` otherwise.
@@ -1648,6 +1846,107 @@ fn chevron(canvas: &Canvas, ui: &Frame, x: f64, cy: f64, r: f64, left: bool, alp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scrolled list's soft edges blur only over the list's own rect: what lies beside it,
+    /// in the plate's air of its viewport, stays as sharp as it was.
+    #[test]
+    fn a_soft_edge_blurs_nothing_beside_the_list() {
+        let ui = &Frame::default();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((200, 200)).unwrap();
+        let canvas = surface.canvas();
+        // Stripes one pixel wide: a blur greys them.
+        for x in 0..200 {
+            let ink = if x % 2 == 0 { 1.0 } else { 0.0 };
+            let paint = crate::theme::fill(Color4f::new(ink, ink, ink, 1.0));
+            canvas.draw_rect(Rect::from_xywh(x as f32, 0.0, 1.0, 200.0), &paint);
+        }
+        let before = surface.image_snapshot();
+        let (view, rect) = (
+            Rect::from_ltrb(80.0, 0.0, 200.0, 200.0),
+            Rect::from_ltrb(100.0, 20.0, 200.0, 180.0),
+        );
+        soft_scroll(surface.canvas(), ui, view, rect, (50.0, 100.0), 1.0, || {});
+        let after = surface.image_snapshot();
+        let px = |img: &skia_safe::Image, x: i32, y: i32| {
+            let info = skia_safe::ImageInfo::new_n32_premul((1, 1), None);
+            let mut b = [0u8; 4];
+            img.read_pixels(
+                &info,
+                &mut b,
+                4,
+                (x, y),
+                skia_safe::image::CachingHint::Allow,
+            );
+            b
+        };
+        for x in 80..100 {
+            for y in [5, 195] {
+                assert_eq!(
+                    px(&before, x, y),
+                    px(&after, x, y),
+                    "beside the list at {x},{y}"
+                );
+            }
+        }
+        assert_ne!(
+            px(&before, 150, 5),
+            px(&after, 150, 5),
+            "over the list it blurs"
+        );
+    }
+
+    /// A text row resting across a soft edge's start, at the full depth and in a sliver: the
+    /// first rows past the start match the edge without blur, the blur then grows over the
+    /// glyphs, and below them the blur adds no more than a glow, never the row drawn down.
+    #[test]
+    fn a_row_across_a_soft_edge_ramps_without_a_line_or_streaks() {
+        use crate::blur::{set_style_override, Style};
+        let fonts = crate::theme::build_fonts().unwrap();
+        let (ui, w, h) = (&Frame::default(), 260, 140);
+        let rect = Rect::from_ltrb(10.0, 10.0, 250.0, 120.0);
+        let (words, text) = (fonts.at(Type::ROW, 1.0), "Test controller");
+        let span = 20..20 + words.measure(text) as usize;
+        for depth in [SOFT_EDGE as f32, 6.0] {
+            let clear = rect.bottom - depth;
+            let base = clear + 4.0;
+            let shot = |style: Option<Style>| {
+                set_style_override(style);
+                let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+                let canvas = surface.canvas();
+                canvas.clear(Color4f::new(0.13, 0.11, 0.42, 1.0));
+                soft_scroll_by(canvas, ui, rect, rect, (0.0, 100.0), depth, 1.0, || {
+                    let ink = Color4f::new(1.0, 1.0, 1.0, 1.0);
+                    words.draw(canvas, text, 20.0, f64::from(base), ink);
+                });
+                set_style_override(None);
+                read_back(&mut surface, w, h)
+            };
+            let (sharp, soft) = (shot(Some(Style::Off)), shot(None));
+            let lum = |px: &[u8], x: usize, y: usize| f32::from(px[(y * w as usize + x) * 4 + 1]);
+            let per_x =
+                |f: &dyn Fn(usize) -> f32| span.clone().map(f).sum::<f32>() / span.len() as f32;
+            // The glyphs' own contrast just above the start: what each row is measured against.
+            let c = clear as usize;
+            let detail = per_x(&|x| (lum(&sharp, x + 1, c - 3) - lum(&sharp, x, c - 3)).abs());
+            let change =
+                |y: usize| per_x(&|x| (lum(&soft, x, y) - lum(&sharp, x, y)).abs()) / detail;
+            assert!(
+                change(c + 1) < 0.1,
+                "a line at the start ({depth} px): {}",
+                change(c + 1)
+            );
+            assert!(
+                change(c + 3) > change(c),
+                "no ramp over the glyphs ({depth} px)"
+            );
+            let below = (base as usize + 1..rect.bottom as usize).map(change);
+            let most = below.fold(0.0, f32::max);
+            assert!(
+                most < 0.15,
+                "the row is drawn down the band ({depth} px): {most}"
+            );
+        }
+    }
 
     /// The focus plate's blurred shadow falls below its row, and the reduced interface draws
     /// none, as it draws none under any other plate.
@@ -1870,6 +2169,56 @@ mod tests {
     /// A pointer reaches a row only where the row is drawn. Scrolled down, the list keeps its
     /// first rows laid out above its viewport: a hover or a press there moves nothing, and a
     /// row cut by the viewport's edge takes the pointer on its drawn part alone.
+    /// A list 178 dp high (Settings in a 444 dp side) holds the focused row and the next one
+    /// whole, centred, and each soft edge takes only the row past them. At 300 dp the focused
+    /// row rests centred between two whole rows.
+    #[test]
+    fn a_short_list_keeps_a_neighbour_whole() {
+        let ui = &crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((900, 900)).unwrap();
+        let rows = value_rows(&["x"; 20]);
+        for h in [178.0, 300.0] {
+            let rect = Rect::from_xywh(0.0, 200.0, 900.0, h);
+            let mut list = MenuList::new();
+            list.jump_to(10);
+            for _ in 0..120 {
+                list.render(
+                    surface.canvas(),
+                    ui,
+                    rect,
+                    &rows,
+                    &fonts,
+                    1.0,
+                    1.0 / 60.0,
+                    true,
+                );
+            }
+            let at = |i| list.tree.borrow().rect(row_id(i)).expect("placed");
+            let inside = |r: Rect| r.top >= rect.top && r.bottom <= rect.bottom;
+            let (up, focus, down) = (at(9), at(10), at(11));
+            assert!(
+                inside(focus) && inside(down),
+                "{h}: {focus:?} and {down:?} whole"
+            );
+            match h < 200.0 {
+                true => {
+                    let (above, below) = (focus.top - rect.top, rect.bottom - down.bottom);
+                    assert!(
+                        (above - below).abs() < 1.0,
+                        "{h}: centred, {above} and {below}"
+                    );
+                    assert!(
+                        above <= SOFT_EDGE as f32,
+                        "{h}: an edge takes only the next row"
+                    );
+                    assert!(!inside(up) && !inside(at(12)), "{h}: one row in each edge");
+                }
+                false => assert!(inside(up), "{h}: {up:?} whole too"),
+            }
+        }
+    }
+
     #[test]
     fn a_row_scrolled_out_of_view_takes_no_pointer() {
         let ui = &crate::theme::Frame::default();
@@ -1889,7 +2238,8 @@ mod tests {
                 .set_offset(Id::new(LIST, 0), offset as f32);
             list.render(surface.canvas(), ui, rect, &rows, &fonts, 1.0, 0.0, true);
         }
-        let view_top = rect.top - PLATE_AIR as f32;
+        // Scrolled off its top, the viewport ends at the list's own edge.
+        let view_top = rect.top;
         let laid = |i| {
             list.tree
                 .borrow()
@@ -2129,6 +2479,82 @@ mod tests {
             );
         }
         assert!(armed, "the step must have animated, or this proves nothing");
+    }
+
+    /// A long label beside a long value, at a stream sheet's row width. A disabled row's reason
+    /// shortens; a stepped choice stays whole and the label is cut instead. Either way the
+    /// value's ink starts at least one control's gap right of the label's.
+    #[test]
+    fn a_long_value_never_runs_over_its_label() {
+        let ui = &crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let (w, h) = (504, 200);
+        let rect = Rect::from_xywh(0.0, 0.0, w as f32, h as f32);
+        let runs = |row: RowSpec| {
+            let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+            let (rows, mut list) = (vec![row], MenuList::new());
+            for _ in 0..120 {
+                list.render(
+                    surface.canvas(),
+                    ui,
+                    rect,
+                    &rows,
+                    &fonts,
+                    1.0,
+                    1.0 / 60.0,
+                    true,
+                );
+            }
+            crate::textprobe::begin();
+            list.render(
+                surface.canvas(),
+                ui,
+                rect,
+                &rows,
+                &fonts,
+                1.0,
+                1.0 / 60.0,
+                true,
+            );
+            crate::textprobe::end()
+        };
+        let apart = |label: &crate::textprobe::Run, value: &crate::textprobe::Run| {
+            value.x0 >= label.x1 + space::CONTROL_GAP as f32 - 1.0
+        };
+
+        let (label, reason) = (
+            "Scrollrichtung umkehren",
+            "Zeigereingaben sind nicht erlaubt",
+        );
+        let mut row = RowSpec::field(label, reason.into(), "");
+        row.enabled = false;
+        let drawn = runs(row);
+        let l = drawn
+            .iter()
+            .find(|r| r.text == label)
+            .expect("the label stands whole");
+        let v = (drawn.iter())
+            .find(|r| r.text.ends_with("erlaubt"))
+            .expect("the reason is drawn");
+        assert!(apart(l, v), "the reason {v:?} runs over the label {l:?}");
+        assert!(v.text.starts_with('\u{2026}'), "the reason shortens: {v:?}");
+
+        let label = "Transmission directe du Steam Controller 2 et de la manette";
+        let choice = RowSpec {
+            label: label.into(),
+            value: Some("D\u{e9}sactiv\u{e9}".into()),
+            adjustable: true,
+            ..RowSpec::default()
+        };
+        let drawn = runs(choice);
+        let v = (drawn.iter())
+            .find(|r| r.text == "D\u{e9}sactiv\u{e9}")
+            .expect("the choice stands whole");
+        let l = (drawn.iter())
+            .find(|r| r.text.starts_with("Transmission"))
+            .expect("the label is drawn");
+        assert!(l.text.ends_with('\u{2026}'), "the label gives way: {l:?}");
+        assert!(apart(l, v), "the choice {v:?} runs over the label {l:?}");
     }
 
     /// Trailing buttons sit at the row's right end, in the order given, and the pointer

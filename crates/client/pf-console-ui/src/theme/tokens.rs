@@ -103,6 +103,10 @@ impl PanelStroke {
     pub const FLOAT: PanelStroke = PanelStroke::Plain(0.12);
 }
 
+/// The strength of the edge every card shares ([`PanelStroke::Edge`]). Over the stream's
+/// picture a plate's edge is white at this strength, so the plate reads whole on black.
+pub const EDGE: f32 = 0.22;
+
 /// The wash under a float that stays put, the hint bar: `ui.shade(FLOAT_REST)`.
 pub const FLOAT_REST: f32 = 0.30;
 /// The wash under a float that arrives and leaves, a toast: `ui.shade(FLOAT_RAISED)`.
@@ -165,19 +169,23 @@ pub fn scale_for(height: f64) -> f64 {
     (height / 800.0).clamp(0.75, 3.0)
 }
 
+/// The least height, design units, the console's screens are laid out for. A side shorter than
+/// it (a Steam Deck's stacked or quartered side) is a short side, where chrome gives way.
+pub const LAYOUT_LEAST_H: f64 = 600.0;
+
 /// `k` from a host's `base` with an interface size `ui` on top. The layout stays 600 to 844 units
 /// tall, the heights the console is judged at; a `base` already outside them stays.
 pub fn sized(base: f64, height: f64, ui: f64) -> f64 {
     let ui = if ui.is_finite() && ui > 0.0 { ui } else { 1.0 };
-    (base * ui).clamp(base.min(height / 844.0), base.max(height / 600.0))
+    (base * ui).clamp(base.min(height / 844.0), base.max(height / LAYOUT_LEAST_H))
 }
 
 /// The least `k` of a side shorter than its window. A quarter of a 1080p window, 540 px high,
 /// draws at 0.9 and so lays out at 1066 × 600 dp, where the console's screens still fit.
 pub const SIDE_FLOOR: f64 = 0.9;
 
-/// A modal card's plate over its scrim: the ring editor's picker, the shortcut recorder.
-pub(crate) const SHEET_FILL: Color4f = Color4f::new(0.06, 0.055, 0.1, 0.96);
+/// A sheet's plate, over a screen and over video. Opaque: a sheet hides what it covers.
+pub(crate) const SHEET_FILL: Color4f = Color4f::new(0.06, 0.055, 0.1, 1.0);
 /// A key tray's plate: the on-screen keyboard's and the key combination editor's.
 pub(crate) const TRAY_FILL: Color4f = Color4f::new(0.05, 0.045, 0.09, 0.55);
 

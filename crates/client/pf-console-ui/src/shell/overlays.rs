@@ -8,12 +8,23 @@ use crate::widgets::notice::{self, Notice, Stand};
 use crate::widgets::{Lead, Look, Mark, Pill, Size, Tag};
 use skia_safe::{gradient, Canvas, Color4f, Image, PathBuilder, Point, RRect, Rect, TileMode, M44};
 
-use super::{Connect, Launching, Shell, Takeover, ToastMark, BOTTOM_BAND};
+use super::{Connect, Launching, Shell, Takeover, Toast, ToastMark, BOTTOM_BAND, HINT_FOOT};
 use crate::model::{SpeedPhase, SpeedStatus};
 use pf_client_core::menu_nav::MenuEvent;
 
 /// A toast's height, dp.
 const TOAST_H: f64 = 34.0;
+
+/// How much of `toast` shows at `t`: its slide in, then its fade at the end of its life. The
+/// seat springs the slide; the fade stays linear, as dismissal is a deadline, not a gesture.
+fn toast_alpha(toast: &Toast, t: f64) -> f64 {
+    let (age, tail) = (t - toast.at, fade::NOTICE_LIFE - fade::NOTICE_TAIL);
+    let fading = match age > tail {
+        true => (1.0 - (age - tail) / fade::NOTICE_TAIL).max(0.0),
+        false => 1.0,
+    };
+    toast.seat.pos.clamp(0.0, 1.0) * fading
+}
 
 /// Where a toast's first line ends, a byte index into `text`: after the last word that fits in
 /// `room`, px, or inside a first word too wide to fit alone. `measure` is the text's width, px.
@@ -246,9 +257,47 @@ impl Shell {
         Some(c)
     }
 
-    /// `foot`: how far the bottom tray reaches into the content (a screen's pinned band), px.
-    /// A toast sits above it, inside the window's margins, on two lines at most. A toast that
-    /// ends hands the toast to the next waiting notice about a controller.
+    /// How far what stands in the foot band has left it for a toast, 0–1: the hint bar, or on
+    /// a remote the screen's pinned foot. It leaves before the toast lands and comes back once
+    /// the toast has gone ([`Self::toast_landed`]).
+    pub(in crate::shell) fn toast_on_bar(&self, t: f64) -> f64 {
+        match &self.toast {
+            Some(toast) => {
+                let (age, fade) = (t - toast.at, self.bar_fade());
+                match fade > 0.0 {
+                    true => (age.min(fade::NOTICE_LIFE - age) / fade).clamp(0.0, 1.0),
+                    false => 1.0,
+                }
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// How much of a toast in the bar's band may show, 0–1: none until the bar has left, and
+    /// none again before it comes back, so the two never cross. One frame swaps them under
+    /// Reduce Motion.
+    pub(in crate::shell) fn toast_landed(&self, t: f64) -> f64 {
+        let (Some(toast), fade) = (&self.toast, self.bar_fade()) else {
+            return 0.0;
+        };
+        let age = t - toast.at;
+        match fade > 0.0 {
+            true => ((age - fade).min(fade::NOTICE_LIFE - fade - age) / fade).clamp(0.0, 1.0),
+            false => 1.0,
+        }
+    }
+
+    /// How long the hint bar takes to leave or come back for a toast, seconds.
+    fn bar_fade(&self) -> f64 {
+        match self.ui.reduce_motion {
+            true => 0.0,
+            false => fade::APPEAR,
+        }
+    }
+
+    /// A toast sits in the foot band, inside the window's margins, on two lines at most, once
+    /// what stands there has left ([`Self::toast_on_bar`]). A toast that ends hands the toast
+    /// to the next waiting notice about a controller.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::shell) fn draw_overlays(
         &mut self,
@@ -259,7 +308,6 @@ impl Shell {
         dt: f64,
         t: f64,
         fonts: &Fonts,
-        foot: f64,
     ) {
         // The fades and the hold's flight advance first: the card reads them.
         match &mut self.connect {
@@ -336,24 +384,17 @@ impl Shell {
             self.toast = None;
             self.next_pad_toast();
         }
+        let landed = self.toast_landed(t);
         let ui = &self.ui;
         if let Some(toast) = &mut self.toast {
-            let age = t - toast.at;
             if ui.reduce_motion {
                 toast.seat = crate::anim::Spring::rest(1.0);
             } else {
                 toast.seat.step_spec(1.0, springs::MODAL, dt);
                 toast.seat.settle(1.0, 0.001, 0.01);
             }
-            // Seat springs the slide. Fade stays linear: dismissal is a deadline, not a gesture.
             let slide = toast.seat.pos.clamp(0.0, 1.0);
-            let tail = fade::NOTICE_LIFE - fade::NOTICE_TAIL;
-            let fading = if age > tail {
-                (1.0 - (age - tail) / fade::NOTICE_TAIL).max(0.0)
-            } else {
-                1.0
-            };
-            let alpha = (slide * fading) as f32;
+            let alpha = (toast_alpha(toast, t) * landed) as f32;
             let (tint, mark) = toast.kind.look(ui);
             let paint = |c: &Canvas, cx: f64, cy: f64| draw_toast_mark(c, mark, cx, cy, k, tint);
             let lead = match toast.tag {
@@ -379,7 +420,8 @@ impl Shell {
                 }
             };
             let bx = (w - bw) / 2.0;
-            let by = h - BOTTOM_BAND * k - foot - bh - 8.0 * k + (1.0 - slide) * 12.0 * k;
+            let rise = (1.0 - slide) * 12.0 * k;
+            let by = crate::glyphs::hint_bar_mid(h - HINT_FOOT * k, k) - bh / 2.0 + rise;
             let rect = Rect::from_xywh(bx as f32, by as f32, bw as f32, bh as f32);
             // Bound the fade layer to the pill. Unbounded `save_layer` is a full-surface
             // offscreen every frame. 12 k outset is stroke slack (no blur to reach further).
@@ -569,7 +611,8 @@ impl Shell {
         if hints.is_empty() {
             return Vec::new();
         }
-        let (bar_w, _) = hint_bar_size(fonts, hints, self.glyphs, k);
+        let room = w - 2.0 * self.ui.edge(k);
+        let (bar_w, _) = hint_bar_size(fonts, hints, self.glyphs, room, k);
         let x = w / 2.0 - bar_w / 2.0;
         let rects = hint_bar(
             canvas,
@@ -579,6 +622,7 @@ impl Shell {
             self.glyphs,
             x,
             h - 34.0 * k,
+            room,
             k,
         )
         .rects;

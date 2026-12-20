@@ -405,6 +405,21 @@ impl TextEntry {
         (self.keyboard.tray_height() + 12.0 + ROW_H + 12.0) * k * self.seat
     }
 
+    /// Seats the tray and the open field's slot over it in `rect`, with the screen's line
+    /// over them ending at `line`, px. Where the whole tray misses the room under the line,
+    /// the line gives way first and the keys shrink only by what is still missing. Returns how
+    /// much of the line shows, 0–1: it fades as the tray rises.
+    pub(crate) fn fit_under(&mut self, line: f32, rect: Rect, k: f64) -> f64 {
+        let slot = 12.0 + ROW_H + 12.0;
+        let room = |top: f32| f64::from(rect.bottom - top) / k - slot;
+        self.keyboard.fit(room(line));
+        if self.keyboard.is_full() {
+            return 1.0;
+        }
+        self.keyboard.fit(room(rect.top));
+        1.0 - self.seat.min(1.0)
+    }
+
     /// The open field's slot for [`crate::widgets::MenuList::lift`]: its top, riding the
     /// tray just over the keys, and how far the tray is up. `None` while it is down.
     pub(crate) fn lift(&self, rect: Rect, k: f64) -> Option<(f32, f64)> {
@@ -706,6 +721,17 @@ pub(crate) trait ScreenView {
         None
     }
 
+    /// One line of facts under the title, where the screen has them.
+    fn title_line(&self, _ctx: &Ctx) -> Option<String> {
+        None
+    }
+
+    /// The legend keeps OK, the directions and Back, which elsewhere the focus plate and the
+    /// pad say alone: on a screen with no plate to say them, or whose rows step sideways.
+    fn names_every_key(&self) -> bool {
+        false
+    }
+
     /// The menu list this screen steps through now, when it has one.
     fn list(&self) -> Option<&MenuList> {
         None
@@ -932,6 +958,39 @@ mod tests {
     use super::*;
     use crate::glyphs::HintKey;
     use crate::platform::Platform;
+
+    /// In a side too short for the whole tray under the screen's line, the line gives way first
+    /// and the keys shrink only by what is still missing: the open field stands under the
+    /// title. Where the tray fits under the line, the line stays and the keys keep their height.
+    #[test]
+    fn the_line_gives_way_before_the_keys_shrink() {
+        let k = 0.9;
+        for mut entry in [TextEntry::default(), TextEntry::secret_digits()] {
+            entry.seat = 1.0;
+            let full = entry.keyboard.tray_height();
+            // The Deck's quartered side: content 270 dp under the bands, a line on top.
+            let rect = Rect::from_ltrb(0.0, (88.0 * k) as f32, 711.0, (358.0 * k) as f32);
+            let line = rect.top + (38.0 * k) as f32;
+            assert_eq!(entry.fit_under(line, rect, k), 0.0, "the line gives way");
+            let (top, _) = entry.lift(rect, k).expect("the tray is up");
+            assert!(top >= rect.top, "the field rises over the title: {top}");
+            // The field's slot keeps its 12 dp of air under the title.
+            let air = f64::from(top - rect.top) / k;
+            assert!((air - 12.0).abs() < 0.01, "and takes all the room: {air}");
+            assert!(entry.keyboard.tray_height() < full);
+            let tall = Rect::from_ltrb(0.0, 88.0, 1280.0, 714.0);
+            assert_eq!(
+                entry.fit_under(tall.top + 38.0, tall, 1.0),
+                1.0,
+                "the line stays"
+            );
+            assert_eq!(
+                entry.keyboard.tray_height(),
+                full,
+                "room for the whole tray"
+            );
+        }
+    }
 
     /// A field's legend names Steam's chord on a Steam Deck only: an Apple TV's own
     /// keyboard is not Steam's, and the tray's legend types and deletes.

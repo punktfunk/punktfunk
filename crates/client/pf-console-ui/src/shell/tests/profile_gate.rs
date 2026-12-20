@@ -660,7 +660,7 @@ fn split_beside_kid(s: &mut Shell) -> pf_client_core::sides::SideId {
 }
 
 /// `ids` listed, each profile on a seat of its own: a box's door.
-fn on_seats(ids: &[(&str, &str)]) -> ProfilesAnswer {
+pub(super) fn on_seats(ids: &[(&str, &str)]) -> ProfilesAnswer {
     let ProfilesAnswer::Listed(rows) = listed(ids) else {
         unreachable!()
     };
@@ -716,8 +716,8 @@ fn a_host_card_names_the_side_that_plays_on_it() {
 }
 
 /// A stream that fails before its first picture while another side plays offers that side: its
-/// row moves everyone here there and closes this side. An end, a stream that played, or a
-/// screen of one side keeps the toast alone.
+/// row moves everyone here there and closes this side, and no toast says the failure twice. An
+/// end, a stream that played, or a screen of one side keeps the toast alone.
 #[test]
 fn a_failed_second_stream_offers_to_join_the_side_that_plays() {
     use pf_client_core::connect::ConnectOutcome;
@@ -734,8 +734,10 @@ fn a_failed_second_stream_offers_to_join_the_side_that_plays() {
     s.in_stream = true;
     s.session_ended(failed());
     assert_eq!(s.stack.len(), depth, "a stream that played dropped");
+    s.toast = None;
     s.session_ended(failed());
     assert!(matches!(s.stack.last(), Some(Screen::Prompt(_))));
+    assert!(s.toast.is_none(), "the question says the failure, no toast");
     finish_motion(&mut s);
     draw(&mut s);
     let say = s.focus_announcement().unwrap_or_default();
@@ -770,10 +772,7 @@ fn a_door_asks_who_plays_with_the_profile_in_use_marked() {
     // Ben leads; Kid beside him plays on the left.
     s.handle_menu(MenuEvent::Move(MenuDir::Right));
     let say = s.focus_announcement().unwrap_or_default();
-    assert!(
-        say.contains(pf_l10n::console::console_profile_other_side()),
-        "{say}"
-    );
+    assert!(say.contains(pf_l10n::console::console_side_left()), "{say}");
     s.handle_menu(MenuEvent::Confirm);
     assert_eq!(launched_as(&mut s), None, "Kid can't be picked here");
     s.handle_menu(MenuEvent::Move(MenuDir::Left));

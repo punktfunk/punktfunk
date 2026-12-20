@@ -268,7 +268,7 @@ fn collides(a: &Run, b: &Run) -> bool {
 }
 
 /// One scene's problems: each problem run and what is wrong with it.
-fn problems(runs: &[&Run]) -> Vec<(usize, String)> {
+pub(super) fn problems(runs: &[&Run]) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for (i, r) in runs.iter().enumerate() {
         if let Some((allotted, measured)) = overflow(r) {

@@ -1,7 +1,7 @@
 //! Per-frame screen compose and transition.
 
 use crate::anim::approach;
-use crate::glyphs::{hint_bar, GlyphStyle};
+use crate::glyphs::{hint_bar, hint_bar_size, GlyphStyle};
 use crate::icons::Icon;
 use crate::library::LibraryShared;
 use crate::model::HostRow;
@@ -23,8 +23,8 @@ use skia_safe::{Canvas, Picture, PictureRecorder, Rect};
 use std::time::Instant;
 
 use super::{
-    Motion, NavKind, Shell, Tab, BOTTOM_BAND, NAV_ENTER_SCALE, NAV_EXIT_SCALE, NAV_REVEAL_ALPHA,
-    NAV_SLIDE_DP, TABS, TAB_SLIDE, TOP_BAND,
+    Motion, NavKind, Shell, Tab, BOTTOM_BAND, HINT_FOOT, NAV_ENTER_SCALE, NAV_EXIT_SCALE,
+    NAV_REVEAL_ALPHA, NAV_SLIDE_DP, TABS, TAB_SLIDE, TOP_BAND,
 };
 use crate::el::{Axis, El, Id, Tree};
 use crate::glyphs::{Hint, HintKey, HINT_PAD};
@@ -42,6 +42,10 @@ const ROOT_TAB: Type = Type {
 const TAB_PAD: f64 = 10.0;
 const TAB_GAP: f64 = 4.0;
 const TAB_CORNER: f64 = 10.0;
+/// From the title's baseline to the baseline of the facts line under it, design units.
+const TITLE_LINE_DROP: f64 = 22.0;
+/// A title's top under the band's top, design units.
+const TITLE_TOP: f64 = 18.0;
 
 impl Shell {
     #[allow(clippy::too_many_arguments)]
@@ -83,11 +87,11 @@ impl Shell {
     }
 
     /// One frame of this console into `part` of the window's one picture, moved and clipped
-    /// to it, at the `k` of its height: at least [`crate::theme::SIDE_FLOOR`] where the part is
-    /// shorter than the window. Hit boxes and pointers are in the part's own pixels. The caller
-    /// ticks `fonts.begin_frame` once per window frame, before the first console: consoles that
-    /// share the fonts then keep each other's paragraphs. A part that is the whole canvas draws
-    /// exactly as [`Self::render_in`] does.
+    /// to it, at the part's scale ([`part_scale`]). Hit boxes and pointers are in the part's own
+    /// pixels. The caller ticks `fonts.begin_frame` once per window frame, before the first
+    /// console: consoles that share the fonts then keep each other's paragraphs. A part that is
+    /// the whole canvas draws exactly as [`Self::render_in`] does; any other part ends with its
+    /// seam ([`Self::draw_seam`]).
     #[allow(clippy::too_many_arguments)]
     #[cfg(any(
         test,
@@ -120,16 +124,49 @@ impl Shell {
             canvas.translate((part.x as f32, part.y as f32));
         }
         let mut viewport = crate::console::Viewport::plain(part.w, part.h);
-        if (part.h as i32) < size.height {
-            viewport.scale = Some(scale_for(f64::from(part.h)).max(crate::theme::SIDE_FLOOR));
-        }
+        viewport.scale = Some(part_scale(part.h, size.height as u32));
         self.draw_in(canvas, &viewport, fonts, pad, pad_pref, pads);
         if !whole {
+            self.draw_seam(canvas, part, (size.width, size.height));
             canvas.restore();
         }
     }
 
-    /// The compact map over the whole `w` × `h` window, at the console's scale for its height.
+    /// A hairline at the edge strength inside `part`, moved to its origin, along each of its
+    /// edges that is not the `window`'s edge: the seam that tells this side from its
+    /// neighbour. A stream side draws none, so a split of two streams keeps a still overlay.
+    #[cfg(any(
+        test,
+        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+    ))]
+    fn draw_seam(&self, canvas: &Canvas, part: Part, (ww, wh): (i32, i32)) {
+        let line = (crate::theme::HAIRLINE * self.last_k).round().max(1.0) as f32;
+        let (w, h) = (part.w as f32, part.h as f32);
+        let mut seam = skia_safe::PathBuilder::new();
+        let edges = [
+            (part.x > 0, Rect::from_xywh(0.0, 0.0, line, h)),
+            (part.y > 0, Rect::from_xywh(0.0, 0.0, w, line)),
+            (
+                part.x + part.w < ww as u32,
+                Rect::from_xywh(w - line, 0.0, line, h),
+            ),
+            (
+                part.y + part.h < wh as u32,
+                Rect::from_xywh(0.0, h - line, w, line),
+            ),
+        ];
+        for (_, r) in edges.iter().filter(|(inner, _)| *inner) {
+            seam.add_rect(r, None, None);
+        }
+        // One path: where two lines cross, the corner fills once.
+        let ink = crate::theme::fill(self.ui.fg(crate::theme::EDGE));
+        canvas.draw_path(&seam.detach(), &ink);
+    }
+
+    /// The compact map over the whole `w` × `h` window, at the console's scale for its height,
+    /// `dt` seconds after it last drew. It stands over the band each console keeps for its hint
+    /// bar, so no bar shows cut beside it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_map(
         &mut self,
         canvas: &Canvas,
@@ -138,13 +175,11 @@ impl Shell {
         h: u32,
         fonts: &Fonts,
         pads: &[PadInfo],
+        dt: f64,
     ) {
         let k = sized(scale_for(f64::from(h)), f64::from(h), self.ui_size());
-        let area = Rect::from_wh(w as f32, h as f32);
-        let dt = self
-            .last_frame
-            .map_or(0.0, |t| t.elapsed().as_secs_f64().min(0.1));
-        map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
+        let area = Rect::from_wh(w as f32, (f64::from(h) - BOTTOM_BAND * k) as f32);
+        map.draw(canvas, &self.ui, fonts, area, 0.0, pads, k, dt);
     }
 
     /// `compact`, else this console's open map, alone in a `w` × `h` canvas at the scale of its
@@ -157,40 +192,58 @@ impl Shell {
         fonts: &Fonts,
         pads: &[PadInfo],
     ) -> bool {
-        let now = Instant::now();
-        let dt = (self.last_frame.replace(now))
-            .map_or(0.0, |t| (now - t).as_secs_f64().clamp(0.0, 0.05));
+        let dt = self.tick();
         let Some(map) = compact.or(self.map.as_mut()) else {
             return false;
         };
         let k = scale_for(f64::from(h));
         let area = Rect::from_wh(w as f32, h as f32);
-        map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
+        map.draw(canvas, &self.ui, fonts, area, 0.0, pads, k, dt);
         true
     }
 
-    /// This console's open map over its stream, in a `w` × `h` part at the console's scale for
-    /// its height.
-    /// `false` while no map is open.
-    #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
+    /// This console's open map over its stream, in a `w` × `h` part of a window `window_h` px
+    /// high, at the scale this console draws at in that part ([`part_scale`]). While its side
+    /// plays the console draws no frame, so the map keeps the console's clock. `false` while no
+    /// map is open.
+    #[cfg(any(
+        test,
+        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+    ))]
     pub(crate) fn draw_own_map(
         &mut self,
         canvas: &Canvas,
-        w: u32,
-        h: u32,
+        (w, h): (u32, u32),
+        window_h: u32,
         fonts: &Fonts,
         pads: &[PadInfo],
     ) -> bool {
-        let k = sized(scale_for(f64::from(h)), f64::from(h), self.ui_size());
+        let base = part_scale(h, window_h);
+        let k = sized(base, f64::from(h), self.ui_size());
+        let dt = self.tick();
         let Some(map) = &mut self.map else {
             return false;
         };
         let area = Rect::from_wh(w as f32, h as f32);
-        let dt = self
-            .last_frame
-            .map_or(0.0, |t| t.elapsed().as_secs_f64().min(0.1));
-        map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
+        map.draw(canvas, &self.ui, fonts, area, 0.0, pads, k, dt);
         true
+    }
+
+    /// Seconds since this console's last frame, at most 0.05, and the clock set to now; under
+    /// test the fake clock's step.
+    fn tick(&mut self) -> f64 {
+        let now = Instant::now();
+        let dt = (self.last_frame.replace(now))
+            .map_or(1.0 / 60.0, |t| (now - t).as_secs_f64().clamp(0.0, 0.05));
+        #[cfg(test)]
+        let dt = match self.fake_clock.as_mut() {
+            Some((t, step)) => {
+                *t += *step;
+                *step
+            }
+            None => dt,
+        };
+        dt
     }
 
     /// One frame on the canvas as the caller placed and clipped it. The backdrop paints the
@@ -207,19 +260,7 @@ impl Shell {
         pad_pref: Option<punktfunk_core::config::GamepadPref>,
         pads: &[PadInfo],
     ) {
-        let now = Instant::now();
-        let dt = self
-            .last_frame
-            .replace(now)
-            .map_or(1.0 / 60.0, |t| (now - t).as_secs_f64().clamp(0.0, 0.05));
-        #[cfg(test)]
-        let dt = match self.fake_clock.as_mut() {
-            Some((t, step)) => {
-                *t += *step;
-                *step
-            }
-            None => dt,
-        };
+        let dt = self.tick();
         self.sync();
         self.tick_touch();
         self.tick_ok();
@@ -305,7 +346,7 @@ impl Shell {
             canvas.translate((ins.left, ins.top));
         }
 
-        // The hint bar's band only where a hint bar can show.
+        // The hint bar's band where a hint bar can show.
         let bottom = if self.glyphs == GlyphStyle::Remote {
             EDGE_INSET
         } else {
@@ -321,38 +362,63 @@ impl Shell {
         let mark =
             crate::glyphs::device_icon(Some(pad_pref.unwrap_or_default()), self.device.platform);
         let battery = self.pads.first().and_then(|p| p.battery);
+        let low = self
+            .pads
+            .first()
+            .is_some_and(crate::screens::players::battery_low);
         // Where the tabs end unscrolled, with their air and the gap after them: a chip
-        // reaching past it gives way to its mark.
+        // reaching past it gives way, step by step ([`chip_steps`]), until it fits or is least.
+        // This is the tab row's chip: beside a title the title gives way instead.
         let (edge, gap) = (self.ui.edge(k), space::CONTROL_GAP * k);
-        let tabs_end = edge + tabs_run(fonts, k) + gap;
+        let tabs_end = edge + tabs_run(fonts, TAB_PAD * k, TAB_GAP * k, k) + gap;
         let tags = player_tags(&self.pads);
-        let chip = match tags.len() {
-            0 | 1 => (self.chip.as_deref()).map(|name| {
-                let whole = chip_pill(name, mark, battery);
-                let squeezed = tabs_end > w - edge - whole.measure(fonts, k);
-                if squeezed {
-                    chip_pill("", mark, battery)
-                } else {
-                    whole
-                }
-            }),
-            _ => Some(
-                Pill::new(Size::Chip, Look::Float, "")
-                    .lead(Lead::Mark(Mark::Pad(mark)))
-                    .trail(Trail::Tags(&tags)),
-            ),
+        let own: Vec<u8> = (self.pads.iter())
+            .filter(|p| this.is_some() && p.side == this)
+            .filter_map(|p| p.number)
+            .collect();
+        let fewer = fewer_tags(&tags, &own);
+        let steps = chip_steps(self.chip.as_deref(), mark, (battery, low), &tags, &fewer);
+        let widths: Vec<f64> = steps.iter().map(|c| c.measure(fonts, k)).collect();
+        let pick = |fits: &dyn Fn(f64) -> bool| {
+            (widths.iter().position(|&cw| fits(cw))).unwrap_or(widths.len().saturating_sub(1))
         };
-        let chip_w = chip.map(|c| c.measure(fonts, k));
+        let mut at = pick(&|cw| tabs_end <= w - edge - cw);
+        // Where even the least chip leaves the tabs short, the row's air tightens: the space
+        // between two labels never under the mark gap. Short even then, the chip goes where
+        // that lets the row fit.
+        let air = (2 * TABS.len()) as f64 * TAB_PAD + (TABS.len() - 1) as f64 * TAB_GAP;
+        let least = space::MARK_GAP / (2.0 * TAB_PAD + TAB_GAP);
+        // With no chip the row's last pad stands on the margin, as its first does.
+        let share = |cw: Option<f64>| {
+            let bare = w - 2.0 * edge - tabs_run(fonts, 0.0, 0.0, k);
+            match cw {
+                Some(cw) => (bare - cw) / ((air + space::CONTROL_GAP) * k),
+                None => bare / ((air - 2.0 * TAB_PAD) * k),
+            }
+        };
+        if share(widths.get(at).copied()) < least && share(None) >= least {
+            at = widths.len();
+        }
+        let chip_w = widths.get(at).copied();
         let chip_left = chip_w.map(|cw| w - edge - cw);
-        // Heading budget left of the controller chip; the 0.35 w floor stops a long chip
-        // from squeezing the title to nothing.
-        let title_max_w = (w - 2.0 * edge - chip_w.unwrap_or(0.0) - gap).max(w * 0.35);
+        let tab_air = share(chip_w).clamp(least, 1.0);
         let games_ok = self.games_host().is_some();
         let (tab, strip_focus) = (self.tab, self.strip_focus);
-        // A takeover owns B/A while up: the screen's legend would name buttons it ignores.
-        let show_hints = self.takeover().is_none();
+        // A takeover or the map owns the buttons while up: the screen's legend would name
+        // buttons it ignores. The map's own hints stand in its sheet.
+        let show_hints = self.takeover().is_none() && self.map.is_none();
+        let bar_shown = 1.0 - self.toast_on_bar(t);
+        let field_t = self.field_clock(t);
         let mut env = LayerEnv {
             strip: &mut self.strip,
+            field: Field {
+                backdrop: &self.backdrop,
+                size: (full_w, full_h),
+                t: field_t,
+                calm: self.backdrop.bg_mix,
+                reduced: self.ui.reduced_ui,
+                from: (ins.left, ins.top),
+            },
             tab,
             strip_focus,
             games_ok,
@@ -361,8 +427,9 @@ impl Shell {
             h,
             content,
             k,
-            title_max_w,
+            strip_chip: at,
             chip_left,
+            tab_air,
             dt,
             fonts,
             hosts: &self.hosts,
@@ -378,8 +445,19 @@ impl Shell {
             ui: &self.ui,
             glyphs: self.glyphs,
             show_hints,
+            bar_shown,
             root_targets: None,
+            chip_widths: widths.clone(),
         };
+        // A bar whose hints wrap rises over its band: the content ends above its top row.
+        if let Some(top) = self.stack.last() {
+            let band = if self.stack.len() == 1 {
+                Band::Strip
+            } else {
+                Band::Title
+            };
+            env.content.bottom -= env.bar_rise(top, band) as f32;
+        }
         self.hint_rects.clear();
         // Reduced motion keeps the crossfade (an instant swap loses the only spatial
         // cue) and drops slide/scale.
@@ -473,14 +551,32 @@ impl Shell {
         }
         self.root_targets = env.root_targets;
 
+        // Each layer's chip fades with it: a push or pop crossfades two shapes and never
+        // swaps one when it ends. Layers that pick the same shape draw it once, whole.
+        let mut chips: Vec<(usize, f64)> = Vec::new();
+        for c in &chrome {
+            match chips.iter_mut().find(|(at, _)| *at == c.chip) {
+                Some((_, alpha)) => *alpha += c.alpha,
+                None => chips.push((c.chip, c.alpha)),
+            }
+        }
         self.chip_rect = None;
-        if let (Some(chip), Some(bw), Some(bx)) = (chip, chip_w, chip_left) {
+        let mut most = 0.0;
+        for (at, alpha) in chips {
+            let (Some(chip), Some(&bw)) = (steps.get(at), widths.get(at)) else {
+                continue;
+            };
             let bh = Size::Chip.h() * k;
             // Centred on the tabs' line.
             let top = (STRIP_TOP + STRIP_H / 2.0) * k - bh / 2.0;
-            let rect = Rect::from_xywh(bx as f32, top as f32, bw as f32, bh as f32);
-            chip.paint(canvas, &self.ui, fonts, rect, k);
-            self.chip_rect = Some(rect);
+            let rect = Rect::from_xywh((w - edge - bw) as f32, top as f32, bw as f32, bh as f32);
+            if open_at(canvas, alpha.min(1.0)) {
+                chip.paint(canvas, &self.ui, fonts, rect, k);
+                canvas.restore();
+            }
+            if alpha >= most {
+                (most, self.chip_rect) = (alpha, Some(rect));
+            }
         }
 
         if self.nobody_here() {
@@ -496,11 +592,12 @@ impl Shell {
 
         #[cfg(test)]
         crate::textprobe::layer();
-        let foot = f64::from(tray_reach(&chrome).1);
-        self.draw_overlays(canvas, w, h, k, dt, t, fonts, foot);
+        self.draw_overlays(canvas, w, h, k, dt, t, fonts);
+        // The map's card stays clear of the tabs and the chip.
         if let Some(map) = &mut self.map {
             let area = Rect::from_wh(w as f32, h as f32);
-            map.draw(canvas, &self.ui, fonts, area, &self.pads, k, dt);
+            let top = (TOP_BAND * k) as f32;
+            map.draw(canvas, &self.ui, fonts, area, top, &self.pads, k, dt);
         }
         if inset {
             canvas.restore();
@@ -533,23 +630,181 @@ pub(super) fn player_tags(pads: &[PadInfo]) -> Vec<Tag> {
     tags
 }
 
+/// The chip's shapes from the widest to the least, in the order they give way to the tabs.
+/// One controller: its mark, name and charge, then the mark and charge; then, its charge low
+/// (`battery`'s flag), the charge alone and its marked tag, else the mark alone. Two or more:
+/// the mark and the tags, then the tags alone, then fewer tags (`fewer`).
+fn chip_steps<'a>(
+    name: Option<&'a str>,
+    mark: Icon,
+    (battery, low): (Option<PadBattery>, bool),
+    tags: &'a [Tag],
+    fewer: &'a [Vec<Tag>],
+) -> Vec<Pill<'a>> {
+    let tagged = |tags| Pill::new(Size::Chip, Look::Float, "").trail(Trail::Tags(tags));
+    if tags.len() < 2 {
+        return name.map_or_else(Vec::new, |name| {
+            let mut steps = vec![chip_pill(name, mark, battery), chip_pill("", mark, battery)];
+            let bare = Pill::new(Size::Chip, Look::Float, "");
+            steps.extend(battery.map(|b| match low {
+                true => bare.trail(Trail::Battery(b)),
+                false => bare.lead(Lead::Mark(Mark::Pad(mark))),
+            }));
+            steps.extend((battery.is_some() && low && !tags.is_empty()).then(|| tagged(tags)));
+            steps
+        });
+    }
+    let mut steps = vec![tagged(tags).lead(Lead::Mark(Mark::Pad(mark))), tagged(tags)];
+    steps.extend(fewer.iter().map(|t| tagged(t)));
+    steps
+}
+
+/// `tags` cut to one fewer at a time, down to one: this side's own players (`own`) stay
+/// longest, then the lowest numbers. Each keeps the number order.
+fn fewer_tags(tags: &[Tag], own: &[u8]) -> Vec<Vec<Tag>> {
+    let mut rank = tags.to_vec();
+    rank.sort_by_key(|t| (!own.contains(&t.number), t.number));
+    (1..tags.len())
+        .rev()
+        .map(|n| {
+            let mut kept = rank[..n].to_vec();
+            kept.sort_by_key(|t| t.number);
+            kept
+        })
+        .collect()
+}
+
+/// How a title lies in the band, px: where its words start and how wide they may run, its
+/// type, its lines, and how far its last line lies under its first.
+pub(crate) struct TitleShape {
+    x: f64,
+    max_w: f64,
+    style: Type,
+    pub(crate) lines: usize,
+    below: f64,
+    /// The first baseline, under the band's top.
+    baseline: f64,
+    /// Where its last ink ends, the facts line's included, under the band's top.
+    pub(crate) foot: f64,
+}
+
+/// `title`'s shape `max_w` wide beside the chip, after a player's tag where it has one
+/// (`tagged`), with a facts line under it where it has one (`line`). It takes the title size
+/// where it fits on one line, else the section size, wrapping where even that is too long.
+pub(crate) fn title_shape(
+    ui: &Frame,
+    fonts: &Fonts,
+    title: &str,
+    tagged: bool,
+    line: bool,
+    max_w: f64,
+    k: f64,
+) -> TitleShape {
+    let (mut x, mut max_w) = (ui.edge(k), max_w);
+    if tagged {
+        let step = (TAG_ON_CARD + space::CONTROL_GAP) * k;
+        (x, max_w) = (x + step, max_w - step);
+    }
+    let fits = |t: Type| f64::from(fonts.at(t, k).measure(title)) <= max_w;
+    let style = if fits(Type::TITLE) {
+        Type::TITLE
+    } else {
+        Type::SECTION
+    };
+    let (weight, size, ink) = (style.weight, style.size * k, ui.ink(Tone::FULL));
+    let one = fonts.title_height(title, weight, size, ink, f64::INFINITY);
+    let h = match fits(style) {
+        true => one,
+        false => fonts.title_height(title, weight, size, ink, max_w),
+    };
+    let top = TITLE_TOP * k;
+    let baseline = top - f64::from(fonts.font(weight, size).metrics().1.ascent);
+    let below = h - one;
+    let facts = || {
+        let (w, size) = (Type::CAPTION.weight, Type::CAPTION.size * k);
+        let descent = f64::from(fonts.font(w, size).metrics().1.descent);
+        baseline + below + TITLE_LINE_DROP * k + descent
+    };
+    TitleShape {
+        x,
+        max_w,
+        style,
+        lines: (h / one).round() as usize,
+        below,
+        baseline,
+        foot: if line { facts().max(top + h) } else { top + h },
+    }
+}
+
+/// A screen's title in the band's top left, laid as [`title_shape`] lays it, after its player's
+/// `tag` where it has one: a title is never cut. A facts `line` stands under its last line.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn screen_title(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    title: &str,
+    tag_before: Option<Tag>,
+    line: Option<&str>,
+    max_w: f64,
+    k: f64,
+) {
+    let shape = title_shape(
+        ui,
+        fonts,
+        title,
+        tag_before.is_some(),
+        line.is_some(),
+        max_w,
+        k,
+    );
+    let TitleShape {
+        x, max_w, style, ..
+    } = shape;
+    let (top, ink) = (TITLE_TOP * k, ui.ink(Tone::FULL));
+    let (weight, size) = (style.weight, style.size * k);
+    // The tag's middle on the title's capitals.
+    if let Some(t) = tag_before {
+        let side = TAG_ON_CARD * k;
+        let cy = shape.baseline - size * HALF_CAP;
+        let left = ui.edge(k);
+        let at = Rect::from_xywh(
+            left as f32,
+            (cy - side / 2.0) as f32,
+            side as f32,
+            side as f32,
+        );
+        tag(canvas, ui, fonts, t, at);
+    }
+    match shape.lines {
+        1 => fonts.heading(canvas, title, weight, size, ink, x, top, max_w),
+        _ => _ = fonts.title(canvas, title, weight, size, ink, x, top, max_w),
+    }
+    if let Some(line) = line {
+        let base = shape.baseline + shape.below + TITLE_LINE_DROP * k;
+        let facts = fonts.at(Type::CAPTION, k);
+        facts.draw_clipped(canvas, line, x, base, ui.ink(Tone::SECOND), max_w);
+    }
+}
+
 /// The controller chip: the pad's mark, its name, and its charge where it reports one.
 fn chip_pill(name: &str, mark: Icon, battery: Option<PadBattery>) -> Pill<'_> {
     let pill = Pill::new(Size::Chip, Look::Float, name).lead(Lead::Mark(Mark::Pad(mark)));
     battery.map_or(pill, |b| pill.trail(Trail::Battery(b)))
 }
 
-/// A root tab's width, px: its label and the air on each side.
-fn tab_width(label: Styled, tab: Tab, k: f64) -> f64 {
-    f64::from(label.measure(tab.name())) + 2.0 * TAB_PAD * k
+/// A root tab's width, px: its label and `pad` px of air on each side.
+fn tab_width(label: Styled, tab: Tab, pad: f64) -> f64 {
+    f64::from(label.measure(tab.name())) + 2.0 * pad
 }
 
-/// The root tabs from the first one's left edge to the last one's right, px.
-fn tabs_run(fonts: &Fonts, k: f64) -> f64 {
+/// The root tabs from the first one's left edge to the last one's right, px, each with `pad`
+/// px of air round its label and `gap` px to the next.
+fn tabs_run(fonts: &Fonts, pad: f64, gap: f64, k: f64) -> f64 {
     let label = fonts.at(ROOT_TAB, k);
-    let gaps = TAB_GAP * k * (TABS.len() - 1) as f64;
+    let gaps = gap * (TABS.len() - 1) as f64;
     TABS.iter()
-        .map(|&tab| tab_width(label, tab, k))
+        .map(|&tab| tab_width(label, tab, pad))
         .sum::<f64>()
         + gaps
 }
@@ -573,11 +828,31 @@ struct Chrome {
     title: Option<String>,
     /// A player's tag before the title.
     tag: Option<Tag>,
+    /// The facts line under the title.
+    line: Option<String>,
     hints: Vec<Hint>,
     /// How far into the content the top and bottom trays reach for this screen, and the
     /// screen's own chrome to draw over them, recorded while the layer painted.
     pinned: (f32, f32),
     pinned_pic: Option<Picture>,
+    /// The chip step this screen settles beside, and its title's room, px.
+    chip: usize,
+    room: f64,
+}
+
+/// The scale a console draws at in a part `h` px high of a window `window_h` px high, before
+/// the interface size: [`scale_for`] its height, at least [`crate::theme::SIDE_FLOOR`] in a part
+/// shorter than the window.
+#[cfg(any(
+    test,
+    all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+))]
+pub(crate) fn part_scale(h: u32, window_h: u32) -> f64 {
+    let k = scale_for(f64::from(h));
+    match h < window_h {
+        true => k.max(crate::theme::SIDE_FLOOR),
+        false => k,
+    }
 }
 
 /// How far the top and bottom trays reach into the content: the furthest any screen asks,
@@ -598,17 +873,18 @@ pub(super) fn pill_id(tab: Tab) -> Id {
 
 /// The legend keeps the shortcuts the device in hand has: Y, X, the shoulders (tabs, on a
 /// root) and named keys. OK and the directions are what the focus plate already says; a
-/// pad's Back is on the pad. A remote has none of these, so it shows no bar. A keyboard
-/// keeps Back: for a mouse the legend is the only exit. So does a device keyed as a remote
-/// with no Back button to press (`no_back_button`): a tap on the legend is its way back. Where
-/// the host splits the screen (`map`), the legend ends on ☰, the map: a pad's button, or a
-/// keyboard's click.
+/// pad's Back is on the pad. A screen that `names_every_key` keeps those too. A remote has
+/// none of these, so it shows no bar. A keyboard keeps Back: for a mouse the legend is the
+/// only exit. So does a device keyed as a remote with no Back button to press
+/// (`no_back_button`): a tap on the legend is its way back. Where the host splits the screen
+/// (`map`), the legend ends on ☰, the map: a pad's button, or a keyboard's click.
 fn shortcuts(
     hints: Vec<Hint>,
     glyphs: GlyphStyle,
     root: bool,
     no_back_button: bool,
     map: bool,
+    names_every_key: bool,
 ) -> Vec<Hint> {
     if glyphs == GlyphStyle::Remote {
         return if no_back_button {
@@ -623,6 +899,7 @@ fn shortcuts(
     let mut kept: Vec<Hint> = hints
         .into_iter()
         .filter(|h| match h.key {
+            _ if names_every_key => true,
             HintKey::Secondary | HintKey::Tertiary | HintKey::Key(_) => true,
             HintKey::Back => glyphs == GlyphStyle::Keyboard,
             _ => false,
@@ -649,8 +926,21 @@ fn no_back_button(device: &crate::screens::Device) -> bool {
 }
 
 /// One screen layer's paint args, so each `paint` borrows `Shell` fields disjointly.
+/// The field as the frame drew it: its size, clock, calm and reduced form, and where it stands
+/// from the layers' origin.
+struct Field<'a> {
+    backdrop: &'a super::backdrop::Backdrop,
+    size: (f64, f64),
+    t: f64,
+    calm: f64,
+    reduced: bool,
+    from: (f32, f32),
+}
+
 struct LayerEnv<'a> {
     strip: &'a mut Tree,
+    /// The field, to draw again over a title band.
+    field: Field<'a>,
     tab: Tab,
     strip_focus: bool,
     /// Games has a paired host to show.
@@ -660,9 +950,13 @@ struct LayerEnv<'a> {
     h: f64,
     content: Rect,
     k: f64,
-    title_max_w: f64,
-    /// The controller chip's left edge, px, when it shows: the tabs scroll short of it.
+    /// The chip step beside the tab row; past the last step, none.
+    strip_chip: usize,
+    /// The tab row's chip's left edge, px, when it shows: the tabs scroll short of it.
     chip_left: Option<f64>,
+    /// The share of its air the root tabs' row keeps, its tabs' and the gap to the chip
+    /// alike: 1, or less where the row is short of room.
+    tab_air: f64,
     dt: f64,
     fonts: &'a Fonts,
     hosts: &'a [HostRow],
@@ -678,8 +972,18 @@ struct LayerEnv<'a> {
     ui: &'a Frame,
     glyphs: GlyphStyle,
     show_hints: bool,
+    /// How much of the hint bar shows, 0–1: a toast in a short side takes its band.
+    bar_shown: f64,
     /// Focus targets the tab root placed, once its layer paints.
     root_targets: Option<usize>,
+    /// The chip's steps' widths, px, from the widest.
+    chip_widths: Vec<f64>,
+}
+
+/// A title's room, px, in a band `w` px wide beside a chip `chip` px wide. The 0.35 w floor
+/// stops a long chip from squeezing the title to nothing.
+fn title_room(w: f64, edge: f64, k: f64, chip: Option<f64>) -> f64 {
+    (w - 2.0 * edge - chip.unwrap_or(0.0) - space::CONTROL_GAP * k).max(w * 0.35)
 }
 
 /// Opens a draw at `alpha`: a layer when faded, a plain save when whole. False, and
@@ -697,6 +1001,72 @@ fn open_at(canvas: &Canvas, alpha: f64) -> bool {
 }
 
 impl LayerEnv<'_> {
+    /// How far `screen`'s hint bar in `band` rises over the bar's band, px: the height its
+    /// hints take past one row where they wrap.
+    fn bar_rise(&mut self, screen: &Screen, band: Band) -> f64 {
+        if !self.show_hints {
+            return 0.0;
+        }
+        let ctx = Ctx {
+            hosts: self.hosts,
+            library: self.library,
+            settings: self.settings,
+            store: self.store,
+            pads: self.pads,
+            streaming: self.streaming,
+            device: self.device,
+            t: self.t,
+            profiles: self.profiles,
+            split: self.split,
+            ui: self.ui,
+        };
+        let hints = shortcuts(
+            screen.view().hints(&ctx),
+            self.glyphs,
+            band == Band::Strip,
+            no_back_button(ctx.device),
+            self.split.is_some(),
+            screen.view().names_every_key(),
+        );
+        let (k, room) = (self.k, self.w - 2.0 * self.ui.edge(self.k));
+        let tall = hint_bar_size(self.fonts, &hints, self.glyphs, room, k).1;
+        tall - hint_bar_size(self.fonts, &hints, self.glyphs, f64::INFINITY, k).1
+    }
+
+    /// `screen`'s title, whether a player's tag stands before it, and whether a facts line
+    /// stands under it.
+    fn title_of(&mut self, screen: &Screen) -> (String, bool, bool) {
+        let ctx = Ctx {
+            hosts: self.hosts,
+            library: self.library,
+            settings: self.settings,
+            store: self.store,
+            pads: self.pads,
+            streaming: self.streaming,
+            device: self.device,
+            t: self.t,
+            profiles: self.profiles,
+            split: self.split,
+            ui: self.ui,
+        };
+        let view = screen.view();
+        let tagged = view.title_tag(&ctx).is_some();
+        (view.title(), tagged, view.title_line(&ctx).is_some())
+    }
+
+    /// The chip step `screen`'s title settles beside, and the title's room there: the widest
+    /// step that leaves the title two lines at most, else the least.
+    fn settled_title(&mut self, screen: &Screen) -> (usize, f64) {
+        let (title, tagged, line) = self.title_of(screen);
+        let (edge, k) = (self.ui.edge(self.k), self.k);
+        let room = |cw: Option<f64>| title_room(self.w, edge, k, cw);
+        let lines = |cw| title_shape(self.ui, self.fonts, &title, tagged, line, room(cw), k).lines;
+        let widths = &self.chip_widths;
+        let at = (widths.iter().position(|&cw| lines(Some(cw)) <= 2))
+            .unwrap_or(widths.len().saturating_sub(1));
+        (at, room(widths.get(at).copied()))
+    }
+
     /// One screen's content as a unit: fade, slide, scale about centre. The band and
     /// legend stay out of the layer; the returned [`Chrome`] draws them in place, so a
     /// tab switch or a push never moves the strip. A tab root records the focus targets
@@ -712,6 +1082,17 @@ impl LayerEnv<'_> {
         band: Band,
     ) -> Chrome {
         let canvas = self.canvas;
+        // Under a title the content starts past the title's last line and a control gap, laid
+        // as the title settles: a push that shows the tabs' chip does not move it at its end.
+        let (mut content, mut chip, mut room) = (self.content, self.strip_chip, 0.0);
+        if band == Band::Title {
+            let (title, tagged, line) = self.title_of(screen);
+            (chip, room) = self.settled_title(screen);
+            let (ui, k) = (self.ui, self.k);
+            let shape = title_shape(ui, self.fonts, &title, tagged, line, room, k);
+            let clear = shape.foot + space::CONTROL_GAP * k;
+            content.top = content.top.max(clear as f32);
+        }
         // Raise a layer only when alpha/scale/slide actually change. Unbounded
         // `save_layer` is a full-surface offscreen; Skia does not elide alpha ≥ 1.
         // Settled SrcOver draws are pixel-identical without the isolation.
@@ -762,7 +1143,7 @@ impl LayerEnv<'_> {
         let targets = self.ui.el.census(|| {
             screen
                 .view_mut()
-                .render(canvas, self.content, self.k, self.dt, self.fonts, &mut ctx);
+                .render(canvas, content, self.k, self.dt, self.fonts, &mut ctx);
             // Pinned chrome is recorded, not drawn: it goes over the trays, in place, so
             // a slide or a zoom never carries it. Its targets still count here.
             pinned = screen.pinned(self.k, &ctx);
@@ -773,7 +1154,7 @@ impl LayerEnv<'_> {
                 let mut rec = PictureRecorder::new();
                 let rc = rec.begin_recording(device_edges, false);
                 rc.set_matrix(&base);
-                screen.render_pinned(rc, self.content, self.k, self.dt, self.fonts, &ctx);
+                screen.render_pinned(rc, content, self.k, self.dt, self.fonts, &ctx);
                 pinned_pic = rec.finish_recording_as_picture(None);
             }
         });
@@ -785,6 +1166,9 @@ impl LayerEnv<'_> {
         let tag = (band == Band::Title)
             .then(|| screen.view().title_tag(&ctx))
             .flatten();
+        let line = (band == Band::Title)
+            .then(|| screen.view().title_line(&ctx))
+            .flatten();
         let hints = if self.show_hints {
             shortcuts(
                 screen.view().hints(&ctx),
@@ -792,6 +1176,7 @@ impl LayerEnv<'_> {
                 band == Band::Strip,
                 no_back_button(ctx.device),
                 self.split.is_some(),
+                screen.view().names_every_key(),
             )
         } else {
             Vec::new()
@@ -803,9 +1188,12 @@ impl LayerEnv<'_> {
             band,
             title,
             tag,
+            line,
             hints,
             pinned,
             pinned_pic,
+            chip,
+            room,
         }
     }
 
@@ -824,17 +1212,43 @@ impl LayerEnv<'_> {
         let foot = content.bottom - into_bottom;
         let bottom = Rect::from_ltrb(edges.left, foot, edges.right, edges.bottom);
         tray(canvas, self.ui, bottom, Toward::Bottom, k);
+        // On a remote the screen's pinned foot stands in the foot band, and leaves for a toast.
+        let leaves = self.glyphs == GlyphStyle::Remote && self.bar_shown < 1.0;
+        let parts = match leaves {
+            true => vec![
+                (
+                    Rect::from_ltrb(edges.left, edges.top, edges.right, foot),
+                    1.0,
+                ),
+                (
+                    Rect::from_ltrb(edges.left, foot, edges.right, edges.bottom),
+                    self.bar_shown,
+                ),
+            ],
+            false => vec![(edges, 1.0)],
+        };
         for c in layers {
             let Some(pic) = &c.pinned_pic else {
                 continue;
             };
-            if open_at(canvas, c.alpha) {
-                // Recorded in device space (`paint`).
-                canvas.reset_matrix();
-                canvas.draw_picture(pic, None, None);
+            for (part, shown) in &parts {
+                canvas.save();
+                if leaves {
+                    canvas.clip_rect(*part, None, false);
+                }
+                if open_at(canvas, c.alpha * shown) {
+                    // Recorded in device space (`paint`).
+                    canvas.reset_matrix();
+                    canvas.draw_picture(pic, None, None);
+                    canvas.restore();
+                }
                 canvas.restore();
             }
         }
+        let titled: f64 = (layers.iter().filter(|c| c.band == Band::Title))
+            .map(|c| c.alpha)
+            .sum();
+        self.cover_title_band(canvas, titled.min(1.0), edges);
         let strip: f64 = layers
             .iter()
             .filter(|c| c.band == Band::Strip)
@@ -849,42 +1263,59 @@ impl LayerEnv<'_> {
                 continue;
             };
             if open_at(canvas, c.alpha) {
-                let k = self.k;
-                let (mut x, top) = (self.ui.edge(k), 18.0 * k);
-                let (weight, size) = (Type::TITLE.weight, Type::TITLE.size * k);
-                let ink = self.ui.ink(Tone::FULL);
-                let mut max_w = self.title_max_w;
-                // The tag's middle on the title's capitals: the first baseline is its ascent down.
-                if let Some(t) = c.tag {
-                    let side = TAG_ON_CARD * k;
-                    let ascent = -f64::from(self.fonts.font(weight, size).metrics().1.ascent);
-                    let cy = top + ascent - size * HALF_CAP;
-                    let at = Rect::from_xywh(
-                        x as f32,
-                        (cy - side / 2.0) as f32,
-                        side as f32,
-                        side as f32,
-                    );
-                    tag(canvas, self.ui, self.fonts, t, at);
-                    let step = side + space::CONTROL_GAP * k;
-                    (x, max_w) = (x + step, max_w - step);
-                }
-                self.fonts
-                    .heading(canvas, title, weight, size, ink, x, top, max_w);
+                let (ui, fonts, line) = (self.ui, self.fonts, c.line.as_deref());
+                screen_title(canvas, ui, fonts, title, c.tag, line, c.room, self.k);
                 canvas.restore();
             }
         }
         let mut rects = Vec::new();
         for c in layers.iter().filter(|c| !c.hints.is_empty()) {
-            if open_at(canvas, c.alpha) {
+            if open_at(canvas, c.alpha * self.bar_shown) {
                 let (k, glyphs) = (self.k, self.glyphs);
-                let (x, bottom) = (self.ui.edge(k) - HINT_PAD * k, self.h - 18.0 * k);
-                let bar = hint_bar(canvas, self.ui, self.fonts, &c.hints, glyphs, x, bottom, k);
+                let (x, bottom) = (self.ui.edge(k) - HINT_PAD * k, self.h - HINT_FOOT * k);
+                let room = self.w - 2.0 * self.ui.edge(k);
+                let (ui, fonts, hints) = (self.ui, self.fonts, &c.hints);
+                let bar = hint_bar(canvas, ui, fonts, hints, glyphs, x, bottom, room, k);
                 rects = bar.rects;
                 canvas.restore();
             }
         }
         rects
+    }
+
+    /// The field again over a title band, at `strength`: whole behind the title's words and
+    /// fading out above the content's top, so what scrolls up under the band fades before it
+    /// reaches them. A title on two lines or with a facts line reaches past the whole part.
+    fn cover_title_band(&self, canvas: &Canvas, strength: f64, edges: Rect) {
+        use skia_safe::{colors::BLACK, gradient, BlendMode, Color4f, Point, TileMode};
+        if strength < 0.001 {
+            return;
+        }
+        let k = self.k;
+        let clear = self.content.top - (space::CARD_GAP * k / 2.0) as f32;
+        let whole = clear - (space::CARD_GAP * k) as f32;
+        let band = Rect::from_ltrb(edges.left, edges.top, edges.right, clear);
+        let (f, (dx, dy)) = (&self.field, self.field.from);
+        canvas.save();
+        canvas.clip_rect(band, None, false);
+        crate::theme::save_layer_alpha(canvas, band, strength as f32);
+        canvas.translate((-dx, -dy));
+        (f.backdrop).draw(canvas, f.size.0, f.size.1, f.t, f.calm, f.reduced);
+        canvas.translate((dx, dy));
+        let alpha = |a: f32| Color4f { a, ..BLACK };
+        let mut p = crate::theme::fill(alpha(1.0));
+        p.set_blend_mode(BlendMode::DstIn);
+        p.set_shader(gradient::shaders::linear_gradient(
+            (Point::new(0.0, whole), Point::new(0.0, clear)),
+            &gradient::Gradient::new(
+                gradient::Colors::new(&[alpha(1.0), alpha(0.0)], None, TileMode::Clamp, None),
+                gradient::Interpolation::default(),
+            ),
+            None,
+        ));
+        canvas.draw_rect(band, &p);
+        canvas.restore();
+        canvas.restore();
     }
 
     /// The text tabs where a root's title would be, text on the title's margin. The plate
@@ -894,11 +1325,12 @@ impl LayerEnv<'_> {
         let k = self.k;
         let label = self.fonts.at(ROOT_TAB, k);
         let (h, top) = (STRIP_H * k, STRIP_TOP * k);
-        let lead = self.ui.edge(k) - TAB_PAD * k;
+        let (pad, gap) = (TAB_PAD * k * self.tab_air, TAB_GAP * k * self.tab_air);
+        let lead = self.ui.edge(k) - pad;
         // The scroll stops short of the chip. The air after the last tab keeps the plate's
         // outset inside it, and with no chip mirrors the air before the first.
         let (right, tail) = match self.chip_left {
-            Some(x) => (x - space::CONTROL_GAP * k, TAB_PAD * k),
+            Some(x) => (x - space::CONTROL_GAP * k * self.tab_air, pad),
             None => (self.w, lead),
         };
         // The scroll reaches into a side cutout, as the field does, so the plate's shadow
@@ -910,7 +1342,7 @@ impl LayerEnv<'_> {
             (s.padding.left, s.padding.top, s.padding.right) = (left, air(top), air(tail));
         };
         let strip = El::scroll(tabs_id(), Axis::Horizontal).style(padding);
-        let strip = strip.gap((TAB_GAP * k) as f32).children(TABS.map(|tab| {
+        let strip = strip.gap(gap as f32).children(TABS.map(|tab| {
             let tone = match (tab != Tab::Games || self.games_ok, tab == self.tab) {
                 (false, _) => Tone::OFF,
                 (true, true) => Tone::FULL,
@@ -920,7 +1352,7 @@ impl LayerEnv<'_> {
             El::paint(move |canvas, r| text_tab(canvas, fonts, tab.name(), r, size, ink))
                 .id(pill_id(tab))
                 .focusable((TAB_CORNER * k) as f32)
-                .size(tab_width(label, tab, k) as f32, h as f32)
+                .size(tab_width(label, tab, pad) as f32, h as f32)
         }));
         let view = Rect::from_ltrb(-cutout as f32, 0.0, right as f32, self.h as f32);
         let frame = self.strip.layout(strip, view);
@@ -931,8 +1363,31 @@ impl LayerEnv<'_> {
         // in from the content rather than showing on the pill at once.
         self.strip
             .set_focus(self.strip_focus.then(|| pill_id(self.tab)));
+        // A tab either end of the scroll would cut is left out whole: the kept span runs from
+        // the last letter of a tab cut at the start to the first letter of one cut at the end.
+        let offset = self.strip.offset(tabs_id());
+        let pad = pad as f32;
+        let letters: Vec<_> = TABS
+            .iter()
+            .filter_map(|&tab| frame.rect(pill_id(tab)))
+            .map(|r| (r.left - offset + pad, r.right - offset - pad))
+            .collect();
+        let start = letters.iter().rev().find(|&&(a, _)| a < view.left - 0.5);
+        let end = letters.iter().find(|&&(_, b)| f64::from(b) > right + 0.5);
+        let cut = start.is_some() || end.is_some();
+        if cut {
+            canvas.save();
+            let (l, r) = (
+                start.map_or(view.left, |s| s.1),
+                end.map_or(self.w as f32, |e| e.0),
+            );
+            canvas.clip_rect(Rect::from_ltrb(l, 0.0, r, self.h as f32), None, true);
+        }
         self.strip
             .paint_focus(canvas, self.ui, frame, k as f32, self.dt);
+        if cut {
+            canvas.restore();
+        }
     }
 }
 
@@ -967,8 +1422,8 @@ mod glyph_style_tests {
                 Hint::new(HintKey::Secondary, "Edit"),
             ]
         };
-        assert!(shortcuts(hints(), GlyphStyle::Remote, false, false, true).is_empty());
-        let kept = shortcuts(hints(), GlyphStyle::Remote, false, true, true);
+        assert!(shortcuts(hints(), GlyphStyle::Remote, false, false, true, false).is_empty());
+        let kept = shortcuts(hints(), GlyphStyle::Remote, false, true, true, false);
         assert_eq!(
             kept.iter().map(|h| h.key).collect::<Vec<_>>(),
             [HintKey::Back]
@@ -980,7 +1435,7 @@ mod glyph_style_tests {
     #[test]
     fn the_legend_offers_the_map_where_the_screen_splits() {
         let last = |glyphs, map| {
-            shortcuts(Vec::new(), glyphs, false, false, map)
+            shortcuts(Vec::new(), glyphs, false, false, map, false)
                 .last()
                 .map(|h| h.key)
         };
@@ -1073,9 +1528,12 @@ mod tray_tests {
             band: Band::Strip,
             title: None,
             tag: None,
+            line: None,
             hints: Vec::new(),
             pinned: (0.0, bottom),
             pinned_pic: None,
+            chip: 0,
+            room: 0.0,
         };
         let at = |p: f64| tray_reach(&[chrome(1.0 - p, 80.0), chrome(p, 0.0)]).1;
         assert_eq!(at(0.0), 80.0);

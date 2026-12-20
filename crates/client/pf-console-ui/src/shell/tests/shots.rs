@@ -72,7 +72,7 @@ fn the_dump_walk_reaches_every_screen() {
 /// Every console screen in turn. `dump` takes a shell, a frame count, a sleep per frame, a
 /// name and whether a pad is in hand; `short` draws Settings on a short window. Each step
 /// reaches its screen, row or card by what it is, never by a count of presses.
-fn dump_walk(
+pub(super) fn dump_walk(
     dump: &mut dyn FnMut(&mut Shell, usize, u64, &str, bool),
     short: &mut dyn FnMut(&mut Shell, &str),
 ) {
@@ -424,7 +424,7 @@ fn dump_walk(
 }
 
 /// Walks the home row to the tile `key` names, or to Add Host for `None`.
-fn focus_tile(s: &mut Shell, key: Option<&str>) {
+pub(super) fn focus_tile(s: &mut Shell, key: Option<&str>) {
     let place = |s: &Shell, k: Option<&str>| {
         (k.and_then(|k| s.hosts.iter().position(|h| h.key == k))).unwrap_or(s.hosts.len())
     };
@@ -447,7 +447,7 @@ fn focus_tile(s: &mut Shell, key: Option<&str>) {
 }
 
 /// Walks Settings to row `id` of `section`, through the section strip when another shows.
-fn focus_row(s: &mut Shell, section: Section, id: RowId) {
+pub(super) fn focus_row(s: &mut Shell, section: Section, id: RowId) {
     let showing = |s: &Shell| match s.stack.last() {
         Some(Screen::Settings(st)) => st.section_for_test() == section,
         _ => false,
@@ -552,6 +552,25 @@ fn dump_profiles() {
     };
     let dump =
         |shell: &mut Shell, frames: usize, name: &str| dump_at(shell, frames, name, &d.viewport());
+    // Down until the focus names Remember, the motion drawn between presses on a stopped clock.
+    let to_remember = |shell: &mut Shell| {
+        let clock = shell.fake_clock;
+        let remember = pf_l10n::console::console_profile_remember_off_a11y().to_string();
+        let viewport = d.viewport();
+        let size = (viewport.width as i32, viewport.height as i32);
+        let mut surface = skia_safe::surfaces::raster_n32_premul(size).unwrap();
+        for _ in 0..8 {
+            if shell.focus_announcement().as_deref() == Some(remember.as_str()) {
+                shell.fake_clock = clock;
+                return;
+            }
+            shell.handle_menu(MenuEvent::Move(MenuDir::Down));
+            for _ in 0..20 {
+                shell.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
+            }
+        }
+        panic!("Down never reached Remember");
+    };
     // Who plays: the saved pick's face on the card, then the picker its connect raises
     // because the box no longer lists it.
     {
@@ -633,8 +652,7 @@ fn dump_profiles() {
         s8.handle_menu(MenuEvent::Move(MenuDir::Right));
         s8.handle_menu(MenuEvent::Move(MenuDir::Right));
         dump(&mut s8, 40, "12b-profiles-focus");
-        s8.handle_menu(MenuEvent::Move(MenuDir::Down));
-        s8.handle_menu(MenuEvent::Move(MenuDir::Down));
+        to_remember(&mut s8);
         s8.handle_menu(MenuEvent::Confirm);
         dump(&mut s8, 40, "12c-profiles-remember");
 
@@ -1418,6 +1436,24 @@ fn store_games() -> Vec<crate::library::LibraryGame> {
             ),
     );
     games
+}
+
+/// Answers the fetch `s` sends for its focused host with the store's titles and a poster each,
+/// as a host would. A focus on another online host asks again, and needs this again. The
+/// posters are drawn once per process.
+pub(super) fn answered(s: &mut Shell, library: &LibraryShared) {
+    static ART: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
+    let art = ART.get_or_init(|| {
+        let fonts = crate::theme::build_fonts().unwrap();
+        (STORE_TITLES.iter().enumerate())
+            .map(|(i, (title, ..))| store_poster(i, title, &fonts))
+            .collect()
+    });
+    s.sync();
+    for (i, poster) in art.iter().enumerate() {
+        library.push_art(format!("steam:{i}"), poster.clone());
+    }
+    library.set_games(&library.req(), store_games());
 }
 
 /// 600×900 poster in the Apple harness's style (`ShotPosterArt.swift`): dark sky, glowing

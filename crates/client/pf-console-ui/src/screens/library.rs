@@ -28,7 +28,7 @@ use crate::library::{store_label, LibraryGame, LibraryPhase, LibraryShared, Libr
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{ConnectIntent, Ctx, Outbox, ScreenView};
-use crate::theme::{art_sampling, stroke, CardState, Fonts, Frame, Tone, Type};
+use crate::theme::{art_sampling, space, stroke, CardState, Fonts, Frame, Tone, Type};
 use crate::widgets::cover::{crop, draw_poster_placeholder};
 use crate::widgets::{heading, notice};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
@@ -83,6 +83,8 @@ const SHELF_AIR: f64 = 44.0;
 const STATE_H: f64 = 190.0;
 /// Air a scroll keeps round the focused item, design units.
 const REVEAL_AIR: f64 = 20.0;
+/// The least share of their size the covers under the Hosts row shrink to.
+const EMBED_LEAST: f64 = 0.75;
 /// Spinner for list-in-flight and the 400 ms art wait; nothing draws until entrance frame 1.
 fn draw_loading(canvas: &Canvas, ui: &Frame, rect: Rect, k: f64, fonts: &Fonts, t: f64) {
     let w = f64::from(rect.width());
@@ -207,6 +209,8 @@ pub(crate) struct LibraryScreen {
     embedded: bool,
     /// Embedded, with the row holding focus: no focused card, no title line.
     quiet: bool,
+    /// The last frame's field holds a whole row of cards above the title band.
+    band_room: bool,
     /// [`LibraryShared`]'s in-place edits as last synced: a title hidden or shown is no new list.
     edits: u64,
     /// The host whose list the screen holds. Another host's list is a new one; the same
@@ -283,6 +287,7 @@ impl LibraryScreen {
             hits: Vec::new(),
             embedded: false,
             quiet: false,
+            band_room: true,
             edits: 0,
             list_host: None,
             hidden: None,
@@ -474,11 +479,11 @@ impl LibraryScreen {
     }
 
     /// Columns that fit `rect` at `k`. Per-frame: a stale count puts cursor and layout on different grids.
-    fn grid_cols(&self, ui: &Frame, rect: Rect, k: f64) -> usize {
+    fn grid_cols(&self, ui: &Frame, rect: Rect, fit: f64, k: f64) -> usize {
         let avail = f64::from(rect.width()) - 2.0 * ui.edge(k);
-        let pitch = (GRID_W + GRID_GAP) * k;
+        let pitch = (GRID_W + GRID_GAP) * k * fit;
         // Last column has no trailing gap. As many as fit: the grid spans any width.
-        (((avail + GRID_GAP * k) / pitch).floor() as i64).max(2) as usize
+        (((avail + GRID_GAP * k * fit) / pitch).floor() as i64).max(2) as usize
     }
 
     /// Last drawn grid. `None` until a frame: do not invent a column count.
@@ -995,9 +1000,21 @@ impl LibraryScreen {
         }
     }
 
-    /// The focused-title band shows: on the tab and on a drilled shelf, not under Hosts.
+    /// The focused-title band shows on the tab and on a drilled shelf, not under Hosts. Where
+    /// no whole row of cards stands above it, it shows only for a shelf's cover, which has no
+    /// caption of its own; every other item names itself under its picture.
     fn band_shown(&self) -> bool {
+        self.band_kept() && (self.band_room || self.on_cover())
+    }
+
+    /// The screen keeps a band at all: not under Hosts.
+    fn band_kept(&self) -> bool {
         !self.embedded && !self.quiet
+    }
+
+    /// Focus is on the shelf's covers.
+    fn on_cover(&self) -> bool {
+        self.view_mode == LibraryView::Shelf && !self.embedded && self.zone == Zone::Grid
     }
 
     /// The figure the sort gives `g` for its meta line, if it has one to give.
@@ -1053,6 +1070,7 @@ impl LibraryScreen {
             pitch_x,
             gap_y,
             grid_w,
+            caption_w,
             heading_h,
             split_row,
             shelf: geo,
@@ -1141,6 +1159,7 @@ impl LibraryScreen {
                     title: &game.title,
                     meta: &meta,
                     focused: focused && !this.quiet,
+                    caption_w,
                 };
                 let dim = this.dim(focused);
                 card.paint(canvas, ui, fonts, slot, ch, k, ent.fade as f32 * dim);
@@ -1268,7 +1287,19 @@ impl LibraryScreen {
             None => grid_cell(this.cursor.max(0) as usize),
         };
         tree.set_focus((!this.quiet).then(|| games::zone_id(this.zone, field)));
-        if bleed {
+        if bleed && g.short {
+            // The row above lies under the tabs and fades out there: no word of it stands
+            // sharp under them.
+            fade_above(
+                canvas,
+                viewport,
+                rect.top,
+                (space::CARD_GAP * k) as f32,
+                || {
+                    tree.paint_focus(canvas, ui, frame, k as f32, dt);
+                },
+            );
+        } else if bleed {
             tree.paint_focus(canvas, ui, frame, k as f32, dt);
         } else {
             let scrolled = (tree.offset(grid), frame.scroll(grid).map_or(0.0, |s| s.1));
@@ -1281,6 +1312,18 @@ impl LibraryScreen {
         self.record_frame(painted.take(), shelf_cards.as_deref(), hits.take(), &bands);
     }
 
+    /// How far the covers under the Hosts row shrink, 0–1, where `room` px is left for a cover
+    /// above the hint bar's band. A cover that fits keeps its size. One a little short shrinks
+    /// by what it misses, to [`EMBED_LEAST`] at most; short by more, it keeps its size and the
+    /// row runs on under the band, its captions past the screen's foot.
+    fn embed_fit(room: f64, k: f64) -> f64 {
+        let fit = room / (GRID_H * k);
+        match fit >= EMBED_LEAST {
+            true => fit.min(1.0),
+            false => 1.0,
+        }
+    }
+
     /// This frame's field metrics in `rect`, the lines running on to the canvas clip's foot
     /// `clip_foot`, or to the rect's if that is lower: the sizes the tree is built from.
     /// Navigation reads last-drawn columns, so a resize re-seats the cursor's column.
@@ -1288,29 +1331,68 @@ impl LibraryScreen {
         let foot = clip_foot.max(rect.bottom);
         let shelf = self.view_mode == LibraryView::Shelf && !self.embedded;
         let avail = f64::from(rect.width()) - 2.0 * ui.edge(k);
-        let tray = if self.band_shown() {
-            crate::widgets::FOOT_TITLE_H * k
+        let full_cols = self.grid_cols(ui, rect, 1.0, k);
+        // Under the Hosts row a heading (the launchers' band) takes the whole band too.
+        let heading_h = if self.embedded
+            && GridShape::new(self.len(), full_cols, self.lead_count()).split == 0
+        {
+            EMBED_AIR
+        } else {
+            GRID_HEADING
+        } * k;
+        // Two-column clamp can overflow a narrow rect; shrink cells only, never headings.
+        let fit_w = |cols: usize| avail / ((cols as f64 * (GRID_W + GRID_GAP) - GRID_GAP) * k);
+        // A row of cards under its heading, with the reveal's air above and below it, px.
+        let text = card::text_h() * k;
+        let row = |head: f64, fit: f64, air: f64| head + GRID_H * k * fit + text + 2.0 * air;
+        let band = crate::widgets::FOOT_TITLE_H * k;
+        let room = f64::from(rect.height()) - band;
+        self.band_room = row(heading_h, fit_w(full_cols).min(1.0), REVEAL_AIR * k) <= room;
+        // A shelf keeps the band's room so its covers hold their size as focus moves.
+        let tray = if self.band_kept() && (self.band_room || shelf) {
+            band
         } else {
             0.0
         };
         let band_top = f64::from(rect.bottom) - tray;
         let usable = band_top - f64::from(rect.top);
-        let cols = self.grid_cols(ui, rect, k);
+        // With no room for the band the focused row takes the whole field, with only the
+        // plate's air round it: the rows beside it lie under the tabs and the hint bar. A
+        // shelf's rows keep their cards whole.
+        let short = !(self.embedded || self.band_room);
+        let breath = match short {
+            true => space::ROW_GAP,
+            false => REVEAL_AIR,
+        } * k;
+        // The tallest row of the field, a band's heading over it on the tab, stands whole;
+        // its cards shrink only by what that still misses.
+        let head = match self.sectioned() {
+            true => heading_h.max(games::BAND_HEAD * k),
+            false => heading_h,
+        };
+        // Under the Hosts row the covers clear the hint bar's band; a remote shows no bar.
+        let barred = ui.glyphs != crate::glyphs::GlyphStyle::Remote;
+        let fit_h = match (short && !shelf, self.embedded && barred) {
+            (true, _) => ((usable - row(head, 0.0, breath)) / (GRID_H * k)).min(1.0),
+            (false, true) => Self::embed_fit(usable - head - text, k),
+            (false, false) => 1.0,
+        };
+        // Smaller cards fill the width with more columns. Under the Hosts row they keep the
+        // whole cards' columns and captions, so the shrink cuts no caption.
+        let kept = self.embedded && fit_h < 1.0;
+        let cols = self.grid_cols(ui, rect, if kept { 1.0 } else { fit_h }, k);
         if self.grid_cols_last != Some(cols) {
             self.grid_cols_last = Some(cols);
             self.seat_grid_col();
         }
         let shape = GridShape::new(self.len(), cols, self.lead_count());
-        // Two-column clamp can overflow a narrow rect; shrink cells only, never headings.
-        let fit = (avail / ((cols as f64 * (GRID_W + GRID_GAP) - GRID_GAP) * k)).clamp(0.25, 1.0);
+        let fit = fit_w(cols).min(fit_h).clamp(0.25, 1.0);
         let (cw, ch) = (GRID_W * k * fit, GRID_H * k * fit);
-        let pitch_x = cw + GRID_GAP * k * fit;
-        // Under the Hosts row a heading (the launchers' band) takes the whole band too.
-        let heading_h = if self.embedded && shape.split == 0 {
-            EMBED_AIR
-        } else {
-            GRID_HEADING
-        } * k;
+        let whole = fit_w(cols).min(1.0);
+        let pitch_x = match kept {
+            true => (GRID_W + GRID_GAP) * k * whole,
+            false => cw + GRID_GAP * k * fit,
+        };
         FieldGeom {
             shape,
             cw,
@@ -1318,7 +1400,11 @@ impl LibraryScreen {
             card_h: ch + card::text_h() * k,
             pitch_x,
             gap_y: ROW_GAP * k,
-            grid_w: cols as f64 * pitch_x - GRID_GAP * k * fit,
+            grid_w: match kept {
+                true => (cols - 1) as f64 * pitch_x + cw,
+                false => cols as f64 * pitch_x - GRID_GAP * k * fit,
+            },
+            caption_w: if kept { GRID_W * k * whole } else { 0.0 },
             heading_h,
             split_row: (shape.split > 0).then(|| shape.split_row()),
             shelf: shelf.then(|| self.shelf_geo(usable, avail, k)),
@@ -1333,7 +1419,8 @@ impl LibraryScreen {
             } else {
                 usable
             },
-            breath: REVEAL_AIR * k,
+            breath,
+            short,
         }
     }
 
@@ -1997,6 +2084,8 @@ struct FieldGeom {
     pitch_x: f64,
     gap_y: f64,
     grid_w: f64,
+    /// The width a card's caption takes where it is wider than the card, px; else 0.
+    caption_w: f64,
     heading_h: f64,
     /// The games section's first row when the launchers hold rows of their own.
     split_row: Option<usize>,
@@ -2013,6 +2102,32 @@ struct FieldGeom {
     state_h: f64,
     /// The air a reveal keeps round the focused item.
     breath: f64,
+    /// No room for the band: the focused row has the field to itself.
+    short: bool,
+}
+
+/// Paints through `paint` in `view`, fading what lies above `top` to nothing over `depth` px.
+fn fade_above(canvas: &Canvas, view: Rect, top: f32, depth: f32, paint: impl FnOnce()) {
+    use skia_safe::{colors::BLACK, gradient, BlendMode, Color4f, Point, TileMode};
+    canvas.save_layer(
+        &skia_safe::canvas::SaveLayerRec::default()
+            .bounds(&view)
+            .flags(crate::theme::layer_flags(canvas)),
+    );
+    paint();
+    let colors = [Color4f { a: 0.0, ..BLACK }, BLACK];
+    let mut p = crate::theme::fill(BLACK);
+    p.set_blend_mode(BlendMode::DstIn);
+    p.set_shader(gradient::shaders::linear_gradient(
+        (Point::new(0.0, top - depth), Point::new(0.0, top)),
+        &gradient::Gradient::new(
+            gradient::Colors::new(&colors, None, TileMode::Clamp, None),
+            gradient::Interpolation::default(),
+        ),
+        None,
+    ));
+    canvas.draw_rect(view, &p);
+    canvas.restore();
 }
 
 /// What shows of the state's block above the title band and the clip's foot, px, when that is
