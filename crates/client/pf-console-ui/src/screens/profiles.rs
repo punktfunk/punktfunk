@@ -11,7 +11,7 @@
 //! Back changes nothing. The focus plate is the shell's.
 
 use crate::anim::approach;
-use crate::el::{Axis, El, Id, Tree};
+use crate::el::{Axis, El, Group, Id, Tree};
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
 use crate::pointer::{Pointer, PointerKind};
@@ -887,8 +887,10 @@ impl ScreenView for ProfilesScreen {
                             )
                     }))
             });
+            // Up and Down stay among the faces while a row lies ahead, hidden or not.
             root = root.child(
                 El::scroll(grid, Axis::Vertical)
+                    .group(Group::Column)
                     .gap(gap as f32)
                     .style(|s| {
                         s.align_items = taffy::AlignItems::START;

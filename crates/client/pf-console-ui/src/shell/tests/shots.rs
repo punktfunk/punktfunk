@@ -552,6 +552,25 @@ fn dump_profiles() {
     };
     let dump =
         |shell: &mut Shell, frames: usize, name: &str| dump_at(shell, frames, name, &d.viewport());
+    // Down until the focus names Remember, the motion drawn between presses on a stopped clock.
+    let to_remember = |shell: &mut Shell| {
+        let clock = shell.fake_clock;
+        let remember = pf_l10n::console::console_profile_remember_off_a11y().to_string();
+        let viewport = d.viewport();
+        let size = (viewport.width as i32, viewport.height as i32);
+        let mut surface = skia_safe::surfaces::raster_n32_premul(size).unwrap();
+        for _ in 0..8 {
+            if shell.focus_announcement().as_deref() == Some(remember.as_str()) {
+                shell.fake_clock = clock;
+                return;
+            }
+            shell.handle_menu(MenuEvent::Move(MenuDir::Down));
+            for _ in 0..20 {
+                shell.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
+            }
+        }
+        panic!("Down never reached Remember");
+    };
     // Who plays: the saved pick's face on the card, then the picker its connect raises
     // because the box no longer lists it.
     {
@@ -633,8 +652,7 @@ fn dump_profiles() {
         s8.handle_menu(MenuEvent::Move(MenuDir::Right));
         s8.handle_menu(MenuEvent::Move(MenuDir::Right));
         dump(&mut s8, 40, "12b-profiles-focus");
-        s8.handle_menu(MenuEvent::Move(MenuDir::Down));
-        s8.handle_menu(MenuEvent::Move(MenuDir::Down));
+        to_remember(&mut s8);
         s8.handle_menu(MenuEvent::Confirm);
         dump(&mut s8, 40, "12c-profiles-remember");
 

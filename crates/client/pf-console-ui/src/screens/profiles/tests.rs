@@ -486,3 +486,51 @@ fn dump_people_states() {
     let licenses = crate::screens::licenses::LicensesScreen::new(&mut Outbox::default());
     shoot(desk(), Screen::Licenses(licenses), "18-licenses");
 }
+
+/// Down from the first row of faces walks every row of faces before it reaches Remember, also
+/// where the grid shows one row and the rest lie hidden past its foot: 3 to 8 profiles at
+/// 444, 500 and 600 dp, a line over the circles taking its room.
+#[test]
+fn down_walks_every_row_of_faces_before_remember() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((960, 540)).unwrap();
+    for (w, h) in [(640.0f32, 400.0f32), (534.0, 450.0), (960.0, 540.0)] {
+        for n in 3..=8 {
+            let k = crate::theme::SIDE_FLOOR;
+            let kf = k as f32;
+            let rect = Rect::from_ltrb(0.0, 88.0 * kf, w, h - 86.0 * kf);
+            let names = ["Ben", "Mia", "Kid", "Guest", "Ana", "Leo", "Ida", "Max"];
+            let some = names[..n].iter().map(|m| profile(m, m)).collect();
+            let hh = host(None);
+            let intent = ConnectIntent::to_host(&hh, None);
+            let ask = intent.ask.clone().unwrap();
+            let mut s = ProfilesScreen::before(intent, ask, some, Some("Theo".into()), None);
+            let mut draw = |s: &mut ProfilesScreen| {
+                for _ in 0..30 {
+                    with_ctx(&[], &NO_PROFILES, |ctx| {
+                        s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, ctx)
+                    });
+                }
+            };
+            draw(&mut s);
+            let row_of =
+                |s: &ProfilesScreen, i: usize| s.tree.rect(card_id(i)).map(|r| r.top as i32);
+            let mut tops: Vec<i32> = (0..n).filter_map(|i| row_of(&s, i)).collect();
+            tops.dedup();
+            let mut seen = Vec::new();
+            for _ in 0..tops.len() + 1 {
+                if let Focus::Face(i) = s.focus {
+                    seen.push(row_of(&s, i));
+                }
+                press(&mut s, MenuEvent::Move(MenuDir::Down), &[]);
+                draw(&mut s);
+            }
+            assert_eq!(s.focus, Focus::Remember, "{h} with {n}: {seen:?}");
+            assert_eq!(
+                seen.len(),
+                tops.len(),
+                "{h} with {n}: rows {tops:?}, walked {seen:?}"
+            );
+        }
+    }
+}
