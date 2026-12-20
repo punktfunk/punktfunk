@@ -4,22 +4,22 @@
 //! copy, then the encoder's time on that frame alone. A full frame, one at least three
 //! quarters of its byte allowance, shows what the live rate costs. The floor is the best
 //! any window of frames has shown, and the idle cost the best of light frames, those under
-//! half their allowance. From those
-//! [`EncodeHeadroom::tick`] answers how far a climb may go and whether the host steps the
-//! rate down itself, [`EncodeHeadroom::switch_waits`] whether the retrieve switch waits
-//! for the rate, and [`EncodeHeadroom::sync_fits`] whether it may go back to sync.
+//! half their allowance. From those [`EncodeHeadroom::tick`] answers how far a climb may
+//! go and whether the host steps the rate down itself, [`EncodeHeadroom::switch_waits`]
+//! whether the retrieve switch waits for the rate, and [`EncodeHeadroom::sync_fits`]
+//! whether it may go back to sync.
 //!
 //! Climbs stop where the slow end of full frames reaches the line: the frame interval
 //! less a margin of a tenth, and at most half an interval over the floor, where the
 //! client's own encode driver would take the rate back. The host steps down when the
-//! median full frame is half a margin past the line, and only once that has lasted: a GPU
-//! hitch is over before a step could answer it, and the slow end of a busy GPU is not the
-//! rate's. Between the two nothing moves, so a climb that ends on the line is not undone
-//! by the next busy second. An
-//! encoder that misses the line with nothing to do gets its idle cost plus half the
-//! margin, or it would be held where it started. Only light frames show that cost: the
-//! floor of a session that opened past its encoder's knee is not it. No clock of its own
-//! and no I/O: the host and the simulator run the same code.
+//! median full frame is half a margin past the interval less that margin, and only once
+//! that has lasted: a GPU hitch is over before a step could answer it, and the slow end
+//! of a busy GPU is not the rate's. Between the two nothing moves, so a climb that ends
+//! on the line is not undone by the next busy second. An encoder that misses either with
+//! nothing to do gets its idle cost plus half the margin, or it would be held where it
+//! started. Only light frames show that cost: the floor of a session that opened past
+//! its encoder's knee is not it. No clock of its own and no I/O: the host and the
+//! simulator run the same code.
 
 use super::budget::MIN_BITRATE_KBPS;
 use std::time::{Duration, Instant};
@@ -37,7 +37,7 @@ const MARGIN_DIV: u32 = 10;
 /// An encoder's first frames after it opens are bring-up, not its cost.
 const WARMUP: Duration = Duration::from_secs(2);
 /// Full frames older than this say nothing of the GPU now. A client asks on a window the
-/// stream filled, 750 ms long.
+/// stream filled, [`super::sample::WINDOW`] long.
 const FRESH: Duration = Duration::from_secs(2);
 /// A step down with no full frame after it for this long is left as it is.
 const TRIAL: Duration = Duration::from_secs(2);
@@ -55,9 +55,9 @@ const MIN_STEP_DIV: u32 = 32;
 /// GPU that is busy every few seconds does not cost a step each time.
 const BAR_MIN: Duration = Duration::from_secs(30);
 const BAR_MAX: Duration = Duration::from_secs(8 * 60);
-/// A step down that stayed holds the rate this long: no climb is granted. A client asks
-/// for its old rate again every second and a half, takes two equal answers as a cap, and
-/// tries that cap twelve seconds on.
+/// A step down that stayed holds the rate this long: no climb is granted. A client that
+/// asks for its old rate again takes two equal answers as a cap, and tries that cap after
+/// [`super::cap::CAP_REPROBE_WINDOWS_MIN`] windows, 12 s: the hold is over by then.
 const HOLD: Duration = Duration::from_secs(10);
 
 /// The newest `N` service times, µs.
@@ -500,12 +500,15 @@ impl EncodeHeadroom {
         out
     }
 
-    /// Whether lost frames wait before the retrieve switch. They do while the encoder
-    /// warms up, and while the rate may answer them: full frames keep coming, and a step
-    /// down is being judged, or is due, or the frames are still adding up to evidence at a
-    /// rate the host may step down from. Lost frames that are not full ones are not the
-    /// rate's.
+    /// Whether lost frames wait before the retrieve switch. Only where the host may step
+    /// the rate down, and not at the lowest rate. There they wait while the encoder warms
+    /// up, and while the rate may answer them: full frames keep coming, and a step down is
+    /// being judged, or is due, or the frames are still adding up to evidence. Lost frames
+    /// that are not full ones are not the rate's.
     pub fn switch_waits(&self, now: Instant) -> bool {
+        if !self.cuts || self.live_kbps <= MIN_BITRATE_KBPS {
+            return false;
+        }
         if now.duration_since(self.opened) < WARMUP {
             return true;
         }
@@ -514,7 +517,7 @@ impl EncodeHeadroom {
             .is_some_and(|t| now.duration_since(t) <= RECENT);
         let barred = self.barred.is_some_and(|t| now < t) && !self.in_flight;
         let due = self.over_since.is_some() || self.full.len < EVIDENCE;
-        self.cuts && coming && (self.trial.is_some() || (due && !barred))
+        coming && (self.trial.is_some() || (due && !barred))
     }
 
     /// Whether sync retrieve fits: the slow end of all frames is a margin under the
@@ -813,6 +816,25 @@ mod tests {
         b.rate(900_000, false);
         let out = b.run(400, 90);
         assert_eq!((b.kbps, out.zone), (900_000, Zone::Over));
+        assert!(!b.h.switch_waits(b.now));
+    }
+
+    /// The retrieve switch waits for the rate only where a step down can answer.
+    #[test]
+    fn the_switch_waits_only_where_the_rate_can_answer() {
+        // While the encoder warms up, an Automatic rate waits and a fixed one does not.
+        let (interval, now) = (Duration::from_micros(5_714), Instant::now());
+        for cuts in [true, false] {
+            let mut h = EncodeHeadroom::new(interval, cuts, now);
+            h.note_rate(20_000, 14_285, false);
+            assert_eq!(h.switch_waits(now), cuts);
+        }
+        // At the lowest rate no step is left: full frames past the line wait for none.
+        let mut b = tight(true);
+        b.rate(MIN_BITRATE_KBPS, false);
+        b.load_us = 1_400;
+        let out = b.run(200, 90);
+        assert_eq!((b.steps, out.zone), (0, Zone::Over));
         assert!(!b.h.switch_waits(b.now));
     }
 
