@@ -852,6 +852,12 @@ impl Overlay for SkiaOverlay {
         }
     }
 
+    fn wifi_scan_stalled(&mut self, side: SideId) {
+        if let Some(shell) = self.side_mut(side).and_then(|s| s.shell.as_mut()) {
+            shell.scan_stalled = true;
+        }
+    }
+
     fn start_status(&mut self, side: SideId, status: punktfunk_core::quic::StartStatus) {
         if let Some(shell) = self.side_mut(side).and_then(|s| s.shell.as_mut()) {
             shell.start_status(status);

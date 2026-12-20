@@ -83,7 +83,10 @@ impl DataPump {
         // One delay sample per frame that opened since the last iteration,
         // whether or not it ever completed.
         let shard_delays = self.session.take_shard_delays().collect();
-        lp.watch_ingress(&st);
+        lp.watch_ingress(&st, || {
+            let watch = self.shared.wifi_scan.lock().unwrap();
+            watch.as_ref().is_some_and(|w| w.note_gap())
+        });
         self.shared
             .frames_dropped
             .store(st.frames_dropped, Ordering::Relaxed);

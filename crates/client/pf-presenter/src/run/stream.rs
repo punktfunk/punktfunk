@@ -659,6 +659,10 @@ impl Shell {
                     refused,
                 } => return self.on_failed(side, others, msg, trust_rejected, refused),
                 SessionEvent::Ended(reason) | SessionEvent::Lost(reason) => {
+                    let scans = (st.connector.as_ref()).map_or(0, |c| c.wifi_scan_stalled());
+                    if let (true, Some(o)) = (scans > 0, self.overlay.as_mut()) {
+                        o.wifi_scan_stalled(id);
+                    }
                     self.release_stream(id, st);
                     if aim::on_end(self.browse, others) == aim::End::Exit {
                         return ControlFlow::Break(Outcome::Ended(reason));

@@ -54,6 +54,7 @@ The patches here add the missing half, and nothing else. See
 | `0059-layer-pace-a-frame-limited-game-before-it-starts-a-f.patch` | With the frame limiter on, the WSI layer gave a game FIFO and the compositor held each finished commit until the limiter's next tick. The game had sampled its input before that wait and queued more frames behind it: at a 60 fps limit the capture showed input 70 ms late, 20 or 37 ms for a game that waits for presentation. The layer keeps the limiter's clock per swapchain and holds the game before its next frame, in `vkWaitForPresentKHR` when the game waits there and in `vkQueuePresentKHR` otherwise. The commit goes to the compositor as MAILBOX and is latched on arrival. Folded in, `0065`: `0059` adds a refresh cycle to a swapchain's release per present and relies on the game's wait for presentation to hold it there. A poll with a zero timeout holds nothing, nor does a wait for a present older than the eight the layer remembers: such a game ran past the limit while its release moved ahead, 40 s after a minute at 200 fps, and its next blocking wait or its first present without a wait slept all of it. The present call sleeps while the release is more than three cycles ahead | **Yes** — upstream's limiter adds the same wait on a real VRR panel |
 | `0061-steamcompmgr-let-the-capture-push-schedule-fall-back.patch` | The push schedule of `0014` only moved later. After a compositor stall a game at exactly the consumer's rate sat ahead of it, and every frame from then on waited for the next vblank. Once a second an early frame is pushed and the schedule restarts from it | **No** — fixes `0014` |
 | `0063-steamcompmgr-move-the-framerate-limit-fallback-with-.patch` | `--framerate-limit` is the cap Steam's "Off" falls back to, and `0023` moved only the overrides when the mode changed. A kept display started at 120 Hz and moved to 175 Hz fell back to 120 fps. The fallback now follows the mode when it equals the refresh left behind; any other limit stays | **No** — fixes `0023` |
+| `0064-steamcompmgr-answer-a-no-op-ConfigureRequest-with-th.patch` | A ConfigureRequest that changes nothing is answered with a synthetic ConfigureNotify, and upstream 3.17.3 fills it from the window's cached geometry. The cache trails a resize of gamescope's own until that resize's ConfigureNotify is read, so a request already queued is answered with the size before the resize, after the real event. Steam's Big Picture window, created at 1280x800 and resized to the output, then lays its interface out at 1280x800. The no-op test and the reply read the geometry from the server | **Yes** — the reply states a size the window no longer has |
 
 ### Why the headless patch matters
 
@@ -181,10 +182,11 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 | `+pfhdr49` | …and the capture no longer waits on the fence of a client's popup or subsurface; from `+pfhdr35` to `+pfhdr48` a native Wayland app that never signals it stops the compositor (no new capability) |
 | `+pfhdr50` | …the same source in 44 patches: each stamp and nine corrections are folded into the patches they belong to (no new capability) |
 | `+pfhdr51` | …on upstream 3.17.3 in 43 patches. Upstream carries the `--framerate-limit` cap, the Steam overlay repaint, the popup capture and the commit import order of `0060` itself; with `--pipewire-composite-external-overlay` the capture shows layer-shell overlays too (no new capability) |
+| `+pfhdr52` | …and a no-op ConfigureRequest is answered with the window's size on the server; on `+pfhdr51` Steam's interface can stay at 1280x800 in the top left corner of a larger display, seen with Steam's system composer on NVIDIA (no new capability) |
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.3.pfhdr51-2`; its build checks the complete upstream version and capability level.
+`3.17.3.pfhdr52-1`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 The stamp is in `0005` alone: edit its `version_tag` line and add the level's comment line there.
@@ -403,6 +405,20 @@ python3 "$PF/packaging/gamescope/check-injected-modifiers.py" \
 ```
 
 Under Xwayland 26 a build below `+pfhdr43`, and upstream's, fails every "sets" line.
+
+### Configure reply regression
+
+`check-configure-reply.py` maps a 1280x800 window with a game id, asks for fullscreen and sends a
+position-only ConfigureWindow in the same flush. Its last line is `FAIL` when the last
+ConfigureNotify names another size than the window has on the server, `ok` otherwise. It needs
+python-xlib and runs as the child of a headless gamescope:
+
+```sh
+"$STAGE/usr/bin/punktfunk-gamescope" --backend headless -W 1920 -H 1200 -- \
+    python3 "$PF/packaging/gamescope/check-configure-reply.py"
+```
+
+`+pfhdr51`, and upstream 3.17.3, tell the window 1280x800 after resizing it to 1920x1200.
 
 ## Rebase policy
 
