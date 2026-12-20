@@ -163,6 +163,8 @@ env:
   CC_x86_64_unknown_linux_gnu: sccache cc
   CXX_x86_64_unknown_linux_gnu: sccache c++
   CARGO_INCREMENTAL: "0"
+  # Cargo's own git client fails on GitHub's early 103 status; the git program does not. See ci.yml.
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
   build-publish:
@@ -314,6 +316,7 @@ jobs:
             PF_PREBUILT_STEAMVR_DRIVER=/tmp/steamvr-driver \
             CARGO_HOME="$CARGO_HOME" PKGDEST="$GITHUB_WORKSPACE/dist" \
             RUSTC_WRAPPER="$RUSTC_WRAPPER" CARGO_INCREMENTAL="$CARGO_INCREMENTAL" \
+            CARGO_NET_GIT_FETCH_WITH_CLI="$CARGO_NET_GIT_FETCH_WITH_CLI" \
             SCCACHE_BUCKET="$SCCACHE_BUCKET" SCCACHE_ENDPOINT="$SCCACHE_ENDPOINT" \
             SCCACHE_REGION="$SCCACHE_REGION" \
             AWS_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY" \

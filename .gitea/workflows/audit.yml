@@ -83,6 +83,10 @@ on:
 # to run one short job. Miri runs on the weekly cron and workflow_dispatch; if it needs a push
 # trigger, prefer moving miri to its own workflow file over widening this filter.
 
+env:
+  # Cargo's own git client fails on GitHub's early 103 status; the git program does not. See ci.yml.
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
 jobs:
   cargo-audit:
     runs-on: ubuntu-24.04
