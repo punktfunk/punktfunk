@@ -935,7 +935,9 @@ impl StreamState {
     /// The headroom ([`punktfunk_core::abr::headroom`]) says how far a climb may go, and its
     /// own step down reaches the encoder here ([`Self::judge_headroom`]). Pipelined retrieve
     /// answers an encoder that loses frames at any rate: a behind score at the escalation
-    /// line escalates, unless the rate is about to answer first. It is wound back after
+    /// line escalates, unless the rate is about to answer first. So do frames that outlast
+    /// the loop's period on an encoder that rings: its poll gives up before such a frame is
+    /// done, the loop stays on cadence, and the score never rises. It is wound back after
     /// [`DEESCALATE_CLEAN`] on cadence that sync retrieve would have fitted, with a growing
     /// backoff. `t_cap` is this tick's grab: a tick that leaves room in the loop's period
     /// ([`tick_fills`]) is not behind, and one a full encoder skipped is.
@@ -1026,7 +1028,8 @@ impl StreamState {
                 p.depth_frames = 0;
                 p.clean_since = None;
             }
-        } else if p.behind_score >= escalate_at
+        } else if (p.behind_score >= escalate_at
+            || (self.au_rings && self.headroom.sync_misses(now, budget)))
             && !p.pipeline_asked
             && !self.headroom.switch_waits(now)
             && p.may_escalate(now)
@@ -1694,6 +1697,34 @@ mod tests {
                 st.adapt_to_cadence(now - interval);
             }
             assert_eq!(st.pipelining.pipeline_asked, escalates, "steps {steps}");
+        }
+    }
+
+    /// An encoder whose poll gives up before a slow frame is done leaves the loop on cadence.
+    /// Frames that outlast the loop's period escalate there by the time they took, once the
+    /// encoder has rung for one. A source slow enough for them to end escalates nothing.
+    #[test]
+    fn frames_that_outlast_the_period_escalate_on_cadence() {
+        for (rings, share, source, escalates) in [
+            (true, 1.3, 1, true),
+            (false, 1.3, 1, false),
+            (true, 0.95, 1, false),
+            (true, 1.3, 2, false),
+        ] {
+            let mut f = super::super::swap::tests::fake();
+            f.st.live.enc = Box::new(Pipelines);
+            let st = &mut f.st;
+            let p = &mut st.pipelining;
+            (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
+            st.au_rings = rings;
+            st.src_period_ns = Some(st.live.geometry.interval().as_nanos() as u64 * source);
+            warm_headroom(st);
+            // Past the warmup, and a whole window of frames.
+            fed_ticks(st, 60 + 130, false, share);
+            assert_eq!(
+                st.pipelining.pipeline_asked, escalates,
+                "rings {rings}, frames at {share} of the interval, source period x{source}"
+            );
         }
     }
 
