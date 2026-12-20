@@ -563,11 +563,27 @@ pub fn soft_scroll(
     ui: &Frame,
     view: Rect,
     rect: Rect,
-    (offset, max): (f32, f32),
+    scrolled: (f32, f32),
     k: f64,
     paint: impl FnOnce(),
 ) {
     let soft = (SOFT_EDGE * k) as f32;
+    soft_scroll_by(canvas, ui, view, rect, scrolled, soft, k, paint);
+}
+
+/// [`soft_scroll`] with edges `soft` px deep.
+#[allow(clippy::too_many_arguments)]
+fn soft_scroll_by(
+    canvas: &Canvas,
+    ui: &Frame,
+    view: Rect,
+    rect: Rect,
+    (offset, max): (f32, f32),
+    soft: f32,
+    k: f64,
+    paint: impl FnOnce(),
+) {
+    let soft = soft.max(1.0);
     let above = (offset / soft).clamp(0.0, 1.0);
     let below = ((max - offset) / soft).clamp(0.0, 1.0);
     let edged = above > 0.0 || below > 0.0;
@@ -675,6 +691,41 @@ fn soft_edges(
         };
         crate::blur::backdrop(canvas, ui, band, b);
     }
+}
+
+/// Where a list rests around row `cursor` of `len`, and how deep its soft edges are, px. The
+/// focused row is centred with a whole row on each side where those three stand clear of the
+/// edges. Where they cannot, the focused row and the next one are centred, and the edges
+/// shrink to what is left: each takes at most the row past the pair, never a neighbour. A
+/// pair taller than `rect` rests with the focused row whole.
+fn rest(
+    frame: &crate::el::Frame,
+    cursor: usize,
+    len: usize,
+    rect: Rect,
+    k: f64,
+) -> (Option<f32>, f32) {
+    let soft = (SOFT_EDGE * k) as f32;
+    let at = |i: usize| frame.rect(row_id(i));
+    let Some(c) = at(cursor) else {
+        return (None, soft);
+    };
+    let above = cursor.checked_sub(1).and_then(at).unwrap_or(c);
+    let below = at(cursor + 1).unwrap_or(c);
+    let left = |a: Rect, b: Rect| (rect.height() - (b.bottom - a.top)) / 2.0;
+    if left(above, below) >= (space::ROW_GAP * k) as f32 {
+        return (Some(c.center_y()), soft.min(left(above, below)));
+    }
+    let (a, b) = if cursor + 1 < len {
+        (c, below)
+    } else {
+        (above, c)
+    };
+    let half = rect.height() / 2.0;
+    let centre = ((a.top + b.bottom) / 2.0)
+        .min(c.top + half)
+        .max(c.bottom - half);
+    (Some(centre), soft.min(left(a, b)).max(0.0))
 }
 
 struct SlipPrev {
@@ -1218,16 +1269,15 @@ impl MenuList {
         // a finger parks it until a move asks again.
         let (_, max) = frame.scroll(list).expect("the list is a scroll");
         this.reach.set(max);
-        let target = frame
-            .rect(row_id(this.cursor))
-            .map_or(0.0, |r| (r.center_y() - rect.center_y()).clamp(0.0, max));
+        let (centre, depth) = rest(&frame, this.cursor, rows.len(), rect, k);
+        let target = centre.map_or(0.0, |y| (y - rect.center_y()).clamp(0.0, max));
         if this.follow.get() {
             tree.follow(list, target, snap || ui.reduce_motion);
         }
         let scroll_settled = !tree.moving(list) && !tree.following(list);
         tree.set_focus(active.then(|| row_id(this.cursor)));
         let scrolled = (tree.offset(list), max);
-        soft_scroll(canvas, ui, view, rect, scrolled, k, || {
+        soft_scroll_by(canvas, ui, view, rect, scrolled, depth, k, || {
             tree.paint_focus(canvas, ui, frame, k as f32, dt);
         });
         // The lifted row travels from its cell, or from the slot if scrolled out of view.
@@ -1990,6 +2040,56 @@ mod tests {
     /// A pointer reaches a row only where the row is drawn. Scrolled down, the list keeps its
     /// first rows laid out above its viewport: a hover or a press there moves nothing, and a
     /// row cut by the viewport's edge takes the pointer on its drawn part alone.
+    /// A list 178 dp high (Settings in a 444 dp side) holds the focused row and the next one
+    /// whole, centred, and each soft edge takes only the row past them. At 300 dp the focused
+    /// row rests centred between two whole rows.
+    #[test]
+    fn a_short_list_keeps_a_neighbour_whole() {
+        let ui = &crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((900, 900)).unwrap();
+        let rows = value_rows(&["x"; 20]);
+        for h in [178.0, 300.0] {
+            let rect = Rect::from_xywh(0.0, 200.0, 900.0, h);
+            let mut list = MenuList::new();
+            list.jump_to(10);
+            for _ in 0..120 {
+                list.render(
+                    surface.canvas(),
+                    ui,
+                    rect,
+                    &rows,
+                    &fonts,
+                    1.0,
+                    1.0 / 60.0,
+                    true,
+                );
+            }
+            let at = |i| list.tree.borrow().rect(row_id(i)).expect("placed");
+            let inside = |r: Rect| r.top >= rect.top && r.bottom <= rect.bottom;
+            let (up, focus, down) = (at(9), at(10), at(11));
+            assert!(
+                inside(focus) && inside(down),
+                "{h}: {focus:?} and {down:?} whole"
+            );
+            match h < 200.0 {
+                true => {
+                    let (above, below) = (focus.top - rect.top, rect.bottom - down.bottom);
+                    assert!(
+                        (above - below).abs() < 1.0,
+                        "{h}: centred, {above} and {below}"
+                    );
+                    assert!(
+                        above <= SOFT_EDGE as f32,
+                        "{h}: an edge takes only the next row"
+                    );
+                    assert!(!inside(up) && !inside(at(12)), "{h}: one row in each edge");
+                }
+                false => assert!(inside(up), "{h}: {up:?} whole too"),
+            }
+        }
+    }
+
     #[test]
     fn a_row_scrolled_out_of_view_takes_no_pointer() {
         let ui = &crate::theme::Frame::default();
