@@ -70,7 +70,8 @@ private let sessionLog = ClientLog(category: "vr")
 /// A VR stream: `start` opens the headset, shows the waiting room and connects; `stop` ends it.
 ///
 /// The headset's own brightness level is sent once it is open, again whenever HDR pictures give way
-/// to SDR ones, and at the end, after the last picture.
+/// to SDR ones, and at the end, after the last picture. Only a headset that took it, on a display the
+/// presenter draws in its own codes, is offered as one that shows HDR.
 ///
 /// Threads: `start`'s steps, each landed dial, each stream end and the teardown run on one
 /// serial queue. The headset's `onGone` arrives on the USB queue, the presenter's `onEnd` on the
@@ -263,7 +264,9 @@ public final class VrStreamSession: @unchecked Sendable {
         }
         guard publish(.connecting) else { return }
         // Only the session's own rate: the presenter follows no change of it.
-        ask = optics.headset(refreshMilliHz: [UInt32(refreshHz) * 1000])
+        ask = optics.headset(
+            refreshMilliHz: [UInt32(refreshHz) * 1000],
+            peakOverSdrWhite: takesLevels && presenter.drawsPanelCodes ? levels.hdr.peakOverSdrWhite : 1)
         dialHost(first: true)
     }
 

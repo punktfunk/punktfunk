@@ -176,20 +176,22 @@ public enum VrDial {
         return (offered, offered & pick == pick && pick != 0 ? pick : 0)
     }
 
-    /// The window session's own offer for `settings`, at the headset's `mode`. A VR stream is
-    /// 8-bit SDR whatever the settings say: the host streams no other (`open_vr`). Of the video
-    /// caps only 4:4:4 goes out.
+    /// The window session's own offer for `settings`, at the headset's `mode`. Of the video caps
+    /// only 4:4:4 goes out, and HDR with its 10 bits where the headset shows it. The 10-bit SDR
+    /// setting asks for nothing here. A host can still answer 10 bits with 10-bit SDR: each picture's
+    /// transfer curve, not its depth, decides how it is drawn.
     static func offer(
-        _ settings: EffectiveSettings, mode: (width: UInt32, height: UInt32, hz: UInt32),
-        pyroWave: Bool, hw444: @autoclosure () -> Bool
+        _ settings: EffectiveSettings, headset: VrHeadset, mode: (width: UInt32, height: UInt32, hz: UInt32),
+        pyroWave: Bool, hw444: @autoclosure () -> Bool, hw444TenBit: @autoclosure () -> Bool
     ) -> ConnectOffer {
-        var sdr = settings
-        sdr.tenBitSdr = false
+        var settings = settings
+        settings.tenBitSdr = false
         var offer = ConnectOffer.resolve(
-            sdr, mode: mode, displayHDR: false, pyroWave: pyroWave, av1: false,
-            hw444EightBit: hw444(), hw444TenBit: false, mac: false)
+            settings, mode: mode, displayHDR: headset.peakOverSdrWhite > 1, pyroWave: pyroWave, av1: false,
+            hw444EightBit: hw444(), hw444TenBit: hw444TenBit(), mac: false)
         (offer.videoCodecs, offer.preferredCodec) = codecs(setting: settings.codec, pyroWave: pyroWave)
-        offer.videoCaps &= PunktfunkConnection.videoCap444
+        offer.videoCaps &= PunktfunkConnection.videoCap10Bit | PunktfunkConnection.videoCapHDR
+            | PunktfunkConnection.videoCap444
         return offer
     }
 
@@ -200,8 +202,9 @@ public enum VrDial {
         width: UInt32, height: UInt32, refreshHz: UInt32, identity: ClientIdentity?, pq: PQTrust?
     ) throws -> PunktfunkConnection {
         let ask = Self.offer(
-            settings, mode: (width, height, refreshHz), pyroWave: MetalWaveletDecoder.supported,
-            hw444: Stage444Probe.hwDecode444_8bit)
+            settings, headset: headset, mode: (width, height, refreshHz),
+            pyroWave: MetalWaveletDecoder.supported, hw444: Stage444Probe.hwDecode444_8bit,
+            hw444TenBit: Stage444Probe.hwDecode444_10bit)
         var settings = settings
         settings.hostScreen = ""
         return try PunktfunkConnection(

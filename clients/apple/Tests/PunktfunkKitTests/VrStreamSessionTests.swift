@@ -591,13 +591,14 @@ final class VrStreamSessionTests: XCTestCase {
 
     // MARK: The panel's level
 
-    /// While nobody has measured the headset's own level, none is sent.
-    func testWithoutAMeasuredLevelNothingIsSent() throws {
+    /// While nobody has measured the headset's own level, none is sent and HDR is not asked for.
+    func testWithoutAMeasuredLevelNothingIsSentAndNoHdrAskedFor() throws {
         var hdr = VrLightTests.measured
         hdr.sdrLevel = nil
         let rig = VrRig([.success(FakeVrLink())], hdr: hdr)
         rig.session.start()
         try rig.waitFor { rig.states.last == .streaming }
+        XCTAssertEqual(rig.asked.last?.peakOverSdrWhite, 1)
         XCTAssertNil(try XCTUnwrap(rig.presenter).setLight)
         rig.session.stop()
         try rig.waitForEnd()
@@ -611,6 +612,7 @@ final class VrStreamSessionTests: XCTestCase {
         rig.session.start()
         try rig.waitFor { rig.states.last == .streaming }
         XCTAssertEqual(Array(rig.events.all.prefix(4)), ["headset.open", "level 12", "presenter.start", "dial"])
+        XCTAssertEqual(rig.asked.last?.peakOverSdrWhite, 2.4)
         let setLight = try XCTUnwrap(XCTUnwrap(rig.presenter).setLight)
         let taken = OSAllocatedUnfairLock(initialState: [Bool]())
         setLight(.hdr) { ok in taken.withLock { $0.append(ok) } }
@@ -662,6 +664,24 @@ final class VrStreamSessionTests: XCTestCase {
         levels.restore()
         Thread.sleep(forTimeInterval: 0.4) // past the first repeat, 0.25 s
         XCTAssertEqual(events.all.suffix(3), ["level 12", "level 31", "level 12"], "the headset's own level is the last")
+    }
+
+    /// No HDR is asked for where the headset takes no level or its display's profile does not fit. The
+    /// stream runs as without HDR.
+    func testAHeadsetThatCannotShowHdrIsNotOfferedAsOne() throws {
+        for (refuses, unfit) in [(true, false), (false, true)] {
+            let rig = VrRig([.success(FakeVrLink())], hdr: VrLightTests.measured)
+            rig.headset.refusals = refuses ? 1 : 0
+            rig.presenterDrawsPanelCodes = !unfit
+            rig.session.start()
+            try rig.waitFor { rig.states.last == .streaming }
+            XCTAssertEqual(rig.asked.last?.peakOverSdrWhite, 1)
+            XCTAssertEqual(try XCTUnwrap(rig.presenter).setLight == nil, refuses)
+            rig.session.stop()
+            try rig.waitForEnd()
+            XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("level") }.count, refuses ? 3 : 2)
+            rig.assertTeardown(quits: [true])
+        }
     }
 
     // MARK: Release
