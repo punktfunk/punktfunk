@@ -116,6 +116,11 @@ on:
       - "rust-toolchain.toml"
       - ".gitea/workflows/nix.yml"
       - "scripts/ci/check-bun-nix.sh"
+      - "scripts/ci/check-steamvr-driver.sh"
+      - "drivers/steamvr/**"
+      - "LICENSE-MIT"
+      - "LICENSE-APACHE"
+      - "THIRD-PARTY-NOTICES.txt"
   pull_request:
     paths:
       - "flake.nix"
@@ -154,6 +159,11 @@ on:
       - "rust-toolchain.toml"
       - ".gitea/workflows/nix.yml"
       - "scripts/ci/check-bun-nix.sh"
+      - "scripts/ci/check-steamvr-driver.sh"
+      - "drivers/steamvr/**"
+      - "LICENSE-MIT"
+      - "LICENSE-APACHE"
+      - "THIRD-PARTY-NOTICES.txt"
   workflow_dispatch:
     inputs:
       build-rust:
