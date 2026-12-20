@@ -5,7 +5,7 @@
 //! send cap, so a lost edge would leave a held trigger stuck until the next change. Snapshots
 //! heal on the next send; seq drops stale reorders; a 100 ms refresh of every touched pad bounds
 //! loss to one interval (the host's rumble lease renewal is the same idea), and one that changes
-//! buttons goes out again within milliseconds ([`EDGE_REPEATS`]). Keyboard/mouse/touch pass
+//! buttons goes out again within milliseconds ([`CHANGE_REPEATS`]). Keyboard/mouse/touch pass
 //! through. An older host keeps the legacy per-transition gamepad events. `HOST_CAP_PAD_AUDIO`
 //! gates flags bits 8/9; without it the whole flags word is the pad index. Events already queued
 //! behind the one just received fold into the same snapshot, so a pad report an embedder pushes
@@ -26,6 +26,7 @@ use super::*;
 use crate::input::gamepad::BTN_TOUCHPAD;
 use crate::input::scroll::ScrollOutput;
 use crate::input::{GamepadSnapshot, InputKind, PadMouseMode, MAX_PADS, TAP_HOLD, TAP_RELEASE};
+use crate::quic::CHANGE_REPEATS;
 
 /// What the input task reads beside its queue.
 pub(super) struct MouseArgs {
@@ -163,16 +164,14 @@ fn sync_mouse(
     }
 }
 
-/// When copies of a snapshot that changed buttons follow it. Same datagram, same seq: the host
-/// applies the first copy that lands and drops the rest as stale, so a tap whose press is lost
-/// still reaches the game, in order, ahead of its release.
-const EDGE_REPEATS: [Duration; 2] = [Duration::from_millis(4), Duration::from_millis(16)];
-
-/// Per pad: the buttons last stamped, and the copies still owed of a snapshot that changed them.
+/// Per pad: the buttons last stamped, and the copies still owed of a snapshot that changed them,
+/// at [`CHANGE_REPEATS`]. A copy is the same datagram with the same seq: the host applies the
+/// first that lands and drops the rest as stale, so a tap whose press is lost still reaches the
+/// game, in order, ahead of its release.
 #[derive(Default)]
 struct EdgeRepeats {
     buttons: [u32; MAX_PADS],
-    /// The datagram, when it went out, and how many [`EDGE_REPEATS`] have followed it.
+    /// The datagram, when it went out, and how many [`CHANGE_REPEATS`] have followed it.
     owed: [Option<(InputEvent, tokio::time::Instant, usize)>; MAX_PADS],
 }
 
@@ -191,7 +190,7 @@ impl EdgeRepeats {
     }
 
     fn next_due(&self) -> Option<tokio::time::Instant> {
-        let due = |&(_, at, n): &(InputEvent, tokio::time::Instant, usize)| at + EDGE_REPEATS[n];
+        let due = |&(_, at, n): &(InputEvent, tokio::time::Instant, usize)| at + CHANGE_REPEATS[n];
         self.owed.iter().flatten().map(due).min()
     }
 
@@ -199,12 +198,12 @@ impl EdgeRepeats {
     fn send_due(&mut self, now: tokio::time::Instant, mut send: impl FnMut(InputEvent)) {
         for slot in &mut self.owed {
             let Some((ev, at, n)) = slot else { continue };
-            let reached = EDGE_REPEATS.iter().filter(|&&d| *at + d <= now).count();
+            let reached = CHANGE_REPEATS.iter().filter(|&&d| *at + d <= now).count();
             if reached > *n {
                 send(*ev);
                 *n = reached;
             }
-            if *n == EDGE_REPEATS.len() {
+            if *n == CHANGE_REPEATS.len() {
                 *slot = None;
             }
         }

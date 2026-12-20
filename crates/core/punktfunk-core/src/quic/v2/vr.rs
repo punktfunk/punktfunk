@@ -14,6 +14,7 @@
 //! that is not finite refuses the datagram.
 
 use super::field::*;
+use crate::quic::TRIGGER_EFFECT_MAX;
 use std::time::{Duration, Instant};
 
 /// Client → host [`State`], under [`DGRAM_POSE`](super::registry::DGRAM_POSE).
@@ -557,10 +558,10 @@ pub struct HandOutput {
     /// For the first 40 ms of a pulse its full length, later what is left of it; at most 10 s.
     pub remaining_us: u32,
     /// The controller's own mode byte and its ten parameters. Mode 0 or 5 is no effect.
-    pub trigger_effect: [u8; 11],
+    pub trigger_effect: [u8; TRIGGER_EFFECT_MAX],
 }
 
-const HAND_OUTPUT_LEN: usize = 1 + 4 + 4 + 4 + 11;
+const HAND_OUTPUT_LEN: usize = 1 + 4 + 4 + 4 + TRIGGER_EFFECT_MAX;
 
 impl HandOutput {
     fn value(&self) -> Vec<u8> {
