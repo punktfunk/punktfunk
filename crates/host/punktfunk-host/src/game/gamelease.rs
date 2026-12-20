@@ -2280,7 +2280,24 @@ mod tests {
     #[test]
     fn a_game_that_starts_after_its_session_left_is_listed() {
         let (fp, id) = ("fp-late-start", "steam:148");
+        // Read at every poll: the bus is every test's, and a receiver left unread lags
+        // and loses events.
         let mut events = crate::events::bus().subscribe_live();
+        let mut running = 0;
+        let mut hear = || {
+            use tokio::sync::broadcast::error::TryRecvError;
+            loop {
+                match events.try_recv() {
+                    Ok(ev) => {
+                        if let crate::events::EventKind::GameRunning { game } = ev.kind {
+                            running += usize::from(game.app.as_deref() == Some(id));
+                        }
+                    }
+                    Err(TryRecvError::Lagged(_)) => {}
+                    Err(_) => break,
+                }
+            }
+        };
         let listed = || {
             let mut all = crate::launchreg::detached().into_iter();
             all.any(|d| d.game.id.as_deref() == Some(id))
@@ -2300,6 +2317,7 @@ mod tests {
         drop(claim);
         assert!(!listed(), "nobody has seen it run yet");
         while !listed() && opened.elapsed() < SHIM_WINDOW * 4 {
+            hear();
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(listed());
@@ -2307,15 +2325,11 @@ mod tests {
         procs.lock().unwrap().clear();
         let cleared = Instant::now();
         while !listed() && cleared.elapsed() < SHIM_WINDOW {
+            hear();
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(listed(), "the search goes on after its first find");
-        let mut running = 0;
-        while let Ok(ev) = events.try_recv() {
-            if let crate::events::EventKind::GameRunning { game } = ev.kind {
-                running += usize::from(game.app.as_deref() == Some(id));
-            }
-        }
+        hear();
         assert_eq!(running, 1, "hooks hear it once, not at each find");
         // The host ends the launch: two polls later nothing has been recorded again.
         crate::launchreg::ending(&procs);
