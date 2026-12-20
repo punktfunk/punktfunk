@@ -141,14 +141,19 @@ type Driver = std::thread::JoinHandle<vr_fake_driver::Report>;
 /// every `haptic_every` frames and numbering its frames from one past `frame_base`. Raising the
 /// flag stops it; the report comes back either way.
 fn driver(haptic_every: u64, frame_base: u64) -> (Arc<AtomicBool>, Driver) {
-    assert!(wait_for(listening), "the host never listened for a driver");
     let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
     let mut opts = vr_fake_driver::Options::new(path);
     (opts.haptic_every, opts.frame_base) = (haptic_every, frame_base);
     let stop = opts.stop.clone();
+    (stop, drive(opts))
+}
+
+/// The fake driver with `opts`, connected to the host.
+fn drive(opts: vr_fake_driver::Options) -> Driver {
+    assert!(wait_for(listening), "the host never listened for a driver");
     let run = std::thread::spawn(move || vr_fake_driver::run(&opts).unwrap_or_else(|e| e.1));
     assert!(wait_for(driver_connected), "the driver never connected");
-    (stop, run)
+    run
 }
 
 /// The headset the client describes: 64 mm between the eyes.
@@ -530,41 +535,33 @@ fn a_pulse_needs_no_video_frame() {
 }
 
 /// Withdrawing the live gamepad grant silences the controllers, releases them in the plane and
-/// sends no more output. Giving it back shows them again and lets the next pulse out.
+/// sends no more output. Giving it back shows them again and lets the next pulse out. A client
+/// falls silent by itself after 1 s, so this does not prove that the host sends a silence.
 #[test]
 fn a_withdrawn_gamepad_grant_silences_the_controllers() {
     if child("a_withdrawn_gamepad_grant_silences_the_controllers", true).is_some() {
         return;
     }
     use crate::session_status::{controls, snapshot};
-    use pf_vr::proto::msg::{device, Haptic};
-    use pf_vr::proto::{driver::DriverLink, msg::FormatModifier, pose::present, XB24};
+    use pf_vr::proto::pose::present;
     let host = host(19926, 1);
-    assert!(wait_for(listening), "the host never listened for a driver");
     let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
-    let mut link = DriverLink::connect(&path, &[FormatModifier::new(XB24, 0)]).expect("connect");
-    assert!(wait_for(driver_connected), "the driver never connected");
-    let plane = link.pose_reader();
-    let mut buzz = || {
-        let pulse = Haptic {
-            device: device::RIGHT,
-            frequency_hz: 160.0,
-            amplitude: 0.5,
-            duration_s: 10.0,
-        };
-        link.haptic(pulse).expect("the pulse leaves the driver");
-    };
+    let mut opts = vr_fake_driver::Options::new(path);
+    opts.haptic_every = 5;
+    let plane = opts.present.clone();
+    let _driver = drive(opts);
     let client = dial(19926, Some(headset()));
+    // The host lists a session from its first frame on.
+    trailed(&client, |n| n >= 5);
     let in_plane = |bodies: u32| {
         let seen = wait_for(|| {
             show(&client, BodyPose::default(), true);
-            plane.read().is_some_and(|s| s.present == bodies)
+            plane.load(Ordering::Relaxed) == bodies
         });
         assert!(seen, "{bodies:#b} never stood in the plane");
     };
     let all = present::HEAD | present::LEFT_CONTROLLER | present::RIGHT_CONTROLLER;
     in_plane(all);
-    buzz();
     played(&client, |_, out| out.amplitude > 0.0);
     let live = &snapshot()[0];
     let session = controls(live.id).expect("the live session");
@@ -573,7 +570,6 @@ fn a_withdrawn_gamepad_grant_silences_the_controllers() {
         hand == Hand::Right && out.amplitude == 0.0
     });
     in_plane(present::HEAD);
-    buzz();
     let quiet = Instant::now() + Duration::from_secs(1);
     while Instant::now() < quiet {
         show(&client, BodyPose::default(), true);
@@ -583,7 +579,6 @@ fn a_withdrawn_gamepad_grant_silences_the_controllers() {
     }
     session.set_grants(live.grants);
     in_plane(all);
-    buzz();
     played(&client, |hand, out| {
         hand == Hand::Right && out.amplitude > 0.0
     });

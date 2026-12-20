@@ -3,7 +3,7 @@ use pf_vr_proto::msg::{device, range, refuse, semaphore, FormatModifier, Haptic,
 use pf_vr_proto::pose::{BodyPose, Pose};
 use pf_vr_proto::{monotonic_ns, XB24, XB30};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +18,8 @@ pub struct Options {
     /// Stop after this many frames ready or dropped; `None` runs until `stop`.
     pub frames: Option<u64>,
     pub stop: Arc<AtomicBool>,
+    /// What the newest pose sample holds, its `present` bits, for a caller to read during the run.
+    pub present: Arc<AtomicU32>,
     /// A haptic pulse every this many frames; 0 sends none.
     pub haptic_every: u64,
     /// Frames are numbered from one past this, so the frames of two runs tell apart.
@@ -37,6 +39,7 @@ impl Options {
             tick: Duration::from_micros(11_111),
             frames: None,
             stop: Arc::default(),
+            present: Arc::default(),
             haptic_every: 0,
             frame_base: 0,
             other_headset: false,
@@ -122,7 +125,10 @@ fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(
                 }
             }
         }
-        report.head = poses.read().map(|s| s.head).or(report.head);
+        if let Some(s) = poses.read() {
+            report.head = Some(s.head);
+            opts.present.store(s.present, Ordering::Relaxed);
+        }
         if link.lent().is_some() {
             frame += 1;
             hand_over(link, report, frame)?;
