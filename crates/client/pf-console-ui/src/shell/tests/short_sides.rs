@@ -75,7 +75,8 @@ fn a_short_side_shows_the_focused_item_whole_and_no_band_over_it() {
     assert_ne!(l.pinned(1.0), (0.0, 0.0), "a whole Deck keeps the band");
 }
 
-/// The four root tabs' runs on the strip's line, and the chip's left edge.
+/// The four root tabs' runs on the strip's line, and the chip's left edge: the side's right edge
+/// where no chip shows.
 fn strip(s: &crate::shell::Shell, runs: &[Run], k: f64) -> (Vec<Run>, f32) {
     strip_named(s, runs, k, "en")
 }
@@ -86,13 +87,14 @@ fn strip_named(s: &crate::shell::Shell, runs: &[Run], k: f64, lang: &str) -> (Ve
     let line = |r: &&Run| r.y1 < (70.0 * k) as f32;
     let tab = |r: &&Run| names.contains(&r.text.as_str());
     let tabs = runs.iter().filter(line).filter(tab).cloned().collect();
-    (tabs, s.chip_rect.expect("a chip").left)
+    (tabs, s.chip_rect.map_or(f32::MAX, |c| c.left))
 }
 
 /// Four players in the least quartered side (593 dp wide): the chip gives way, first its mark,
 /// and every tab stands whole left of it. In a side 475 dp wide the tabs' air tightens, and in
-/// English all four still stand whole. Where the tabs are wider still (German), the strip
-/// scrolls, and a tab it cannot show whole it leaves out, never cut.
+/// English all four still stand whole. Where the tabs are wider still (German), the chip goes
+/// where that lets them fit, else the strip scrolls, and a tab it cannot show whole it leaves
+/// out, never cut.
 #[test]
 fn the_chip_gives_way_and_no_tab_loses_a_letter() {
     let (mut s, _console, _library) =
@@ -528,4 +530,239 @@ fn a_short_side_keeps_the_library_state_whole() {
     }
     crate::textprobe::set_bare(false);
     assert!(report.is_empty(), "\n{report}");
+}
+
+/// `n` frames of `s` in `vp` with the pad named in full on the chip, then the text runs of one
+/// more, on a surface that keeps no pixels.
+fn named_frames(
+    s: &mut crate::shell::Shell,
+    vp: &Viewport,
+    pads: &[PadInfo],
+    n: usize,
+) -> Vec<Run> {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::null((vp.width as i32, vp.height as i32)).unwrap();
+    let (name, pref) = (
+        Some("Xbox Wireless Controller"),
+        Some(punktfunk_core::config::GamepadPref::Xbox360),
+    );
+    for _ in 0..n {
+        s.render_in(surface.canvas(), vp, &fonts, name, pref, pads);
+    }
+    crate::textprobe::begin();
+    s.render_in(surface.canvas(), vp, &fonts, name, pref, pads);
+    crate::textprobe::end()
+}
+
+/// Where a run of the top screen's title ends and how many lines it takes, and every run
+/// drawn under the band that is no part of the title, the chip or the hint bar: a frame of
+/// `s` in `vp` with the pad named in full on the chip.
+fn title_and_the_rest(s: &mut crate::shell::Shell, vp: &Viewport) -> (f32, usize, Vec<Run>) {
+    let runs = named_frames(s, vp, &[], 40);
+    let title = s.stack.last().unwrap().view().title();
+    let k = (f64::from(vp.height) / 800.0).max(vp.scale.unwrap_or(0.0));
+    let x = s.ui.edge(k) as f32;
+    let words = |r: &Run| title.contains(r.text.trim()) && (r.x0 - x).abs() < 2.0;
+    let lines: Vec<&Run> = runs.iter().filter(|r| words(r)).collect();
+    let foot = lines.iter().map(|r| r.y1).fold(0.0, f32::max);
+    let mut tops: Vec<i32> = lines.iter().map(|r| (r.y0 / 4.0) as i32).collect();
+    tops.dedup();
+    let rest = runs
+        .iter()
+        .filter(|r| !words(r) && !r.text.contains("Xbox"))
+        .filter(|r| r.y0 < vp.height as f32 - (BOTTOM_BAND * k) as f32)
+        .cloned()
+        .collect();
+    (foot, tops.len(), rest)
+}
+
+/// A title takes two lines at most, and nothing of its screen stands beside or on a line of it:
+/// the content's words and its focus plates start under the title's last line. The profile
+/// pickers and Host and profile, whose titles wrap where a side is narrow, at 475x800 dp and
+/// in the short sides.
+#[test]
+fn nothing_stands_beside_a_title() {
+    use crate::model::ProfilesAnswer;
+    use crate::screens::profiles::ProfilesScreen;
+    use pf_client_core::profiles::{ListedProfile, ProfilePick};
+    let tall_narrow = Viewport {
+        scale: Some(1.125),
+        ..Viewport::plain(534, 900)
+    };
+    let sizes = [
+        tall_narrow,
+        side(640, 400),
+        side(534, 450),
+        side(960, 540),
+        Viewport::plain(1280, 800),
+    ];
+    let listed: Vec<ListedProfile> = ["Ben", "Mia Rossi", "Kid"]
+        .iter()
+        .map(|n| ListedProfile {
+            id: n.to_lowercase(),
+            display_name: (*n).into(),
+            ..Default::default()
+        })
+        .collect();
+    let answer = ProfilesAnswer::Listed(listed.clone());
+    for vp in sizes {
+        let at = |name: &str| format!("{}x{} at {:?}, {name}", vp.width, vp.height, vp.scale);
+        let check = |s: &mut crate::shell::Shell, name: &str| {
+            let (foot, lines, rest) = title_and_the_rest(s, &vp);
+            assert!(lines <= 2, "{}: the title takes {lines} lines", at(name));
+            for r in &rest {
+                assert!(
+                    r.y0 >= foot,
+                    "{}: {:?} stands at {}..{} beside the title, which ends at {foot}",
+                    at(name),
+                    r.text,
+                    r.y0,
+                    r.y1
+                );
+            }
+            for d in crate::el::drawn() {
+                assert!(
+                    d.plate.top >= foot,
+                    "{}: a plate starts at {} against the title, which ends at {foot}",
+                    at(name),
+                    d.plate.top
+                );
+            }
+        };
+        let mut rows = super::hosts();
+        rows[0].profile = Some(ProfilePick {
+            id: "theo".into(),
+            display_name: "Theo".into(),
+            remember: true,
+            ..Default::default()
+        });
+        let (mut s, _console, _library) =
+            shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+        s.fake_clock = Some((100.0, 1.0 / 60.0));
+        let intent = crate::screens::ConnectIntent::to_host(&rows[0], None);
+        let ask = intent.ask.clone().unwrap();
+        let gone = Some("Theo".to_string());
+        let pick = ProfilesScreen::before(intent, ask, listed.clone(), gone, None);
+        s.stack.push(Screen::Profiles(pick));
+        check(&mut s, "the connect picker");
+        s.profiles.learn("aa11", &answer);
+        let switch = ProfilesScreen::switch(&rows[0], &s.profiles).unwrap();
+        s.stack.push(Screen::Profiles(switch));
+        check(&mut s, "the switch");
+        let games = ProfilesScreen::games(&rows[0], &rows, &s.profiles);
+        s.stack.push(Screen::Profiles(games));
+        check(&mut s, "Host and profile");
+    }
+}
+
+/// One controller, its charge full and then low, two players and none, in a side 475 dp wide and
+/// in the short sides: the tab row starts on the page margin and every tab stands whole left
+/// of the chip. The chip gives way first.
+#[test]
+fn the_tab_row_starts_on_the_margin_beside_any_chip() {
+    use pf_client_core::menu_nav::PadBattery;
+    let tall_narrow = Viewport {
+        scale: Some(1.125),
+        ..Viewport::plain(534, 900)
+    };
+    let sizes = [
+        tall_narrow,
+        side(640, 400),
+        side(534, 450),
+        side(960, 540),
+        Viewport::plain(1280, 800),
+    ];
+    let charged = |percent| {
+        let mut pad = player("Xbox Wireless Controller", 1);
+        pad.battery = Some(PadBattery {
+            percent,
+            charging: false,
+        });
+        vec![pad]
+    };
+    let two = vec![player("Pad 1", 1), player("Pad 2", 2)];
+    for vp in sizes {
+        let k = (f64::from(vp.height) / 800.0).max(vp.scale.unwrap_or(0.0));
+        for (what, pads) in [
+            ("full", charged(80)),
+            ("low", charged(12)),
+            ("two", two.clone()),
+        ] {
+            let (mut s, _console, _library) =
+                shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+            s.fake_clock = Some((100.0, 1.0 / 60.0));
+            assert!(s.switch_tab(crate::shell::Tab::Players));
+            let runs = named_frames(&mut s, &vp, &pads, 60);
+            let at = format!("{}x{} at {:?}, {what}", vp.width, vp.height, vp.scale);
+            let names = TABS.map(|t| t.name());
+            let line = |r: &&Run| r.y1 < (70.0 * k) as f32;
+            let tabs: Vec<&Run> = runs
+                .iter()
+                .filter(line)
+                .filter(|r| names.contains(&r.text.as_str()))
+                .collect();
+            let chip = s.chip_rect.map_or(vp.width as f32, |c| c.left);
+            assert_eq!(tabs.len(), TABS.len(), "{at}: every tab shows: {tabs:?}");
+            let first = tabs.iter().map(|r| r.x0).fold(f32::MAX, f32::min);
+            let margin = s.ui.edge(k) as f32;
+            assert!(
+                (first - margin).abs() < 1.5,
+                "{at}: the tabs start at {first}, the margin is {margin}"
+            );
+            for r in &tabs {
+                assert!(
+                    !r.cut && r.x1 <= chip,
+                    "{at}: {:?} ends at {} by the chip at {chip}",
+                    r.text,
+                    r.x1
+                );
+            }
+        }
+    }
+}
+
+/// A push draws the incoming title and the chip beside it in their settled shape from its
+/// first frame: into the pairing screen at 475x800 dp, the title's words and the chip's name
+/// stand in the same place on every frame of the push and on the first settled frame.
+#[test]
+fn a_push_keeps_the_title_and_the_chip_in_shape() {
+    let vp = Viewport {
+        scale: Some(1.125),
+        ..Viewport::plain(534, 900)
+    };
+    let (mut s, _console, _library) =
+        shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
+    named_frames(&mut s, &vp, &[], 30);
+    let host = super::hosts()[2].clone();
+    let offer = crate::screens::pair::Offer::Any;
+    let pair = crate::screens::pair::PairScreen::new(&host, "deck", offer);
+    s.push_screen(Screen::Pair(pair));
+    let title = s.stack.last().unwrap().view().title();
+    let x = s.ui.edge(1.125) as f32;
+    let mut shapes = Vec::new();
+    loop {
+        let moving = !matches!(s.motion, crate::shell::Motion::None);
+        let runs = named_frames(&mut s, &vp, &[], 0);
+        let at = |r: &Run| [r.x0, r.y0, r.x1, r.y1].map(|v| v.round() as i32);
+        let title_at = (runs.iter())
+            .filter(|r| title.contains(r.text.trim()) && (r.x0 - x).abs() < 2.0)
+            .map(at)
+            .collect::<Vec<_>>();
+        let chip_at = (runs.iter())
+            .filter(|r| r.text.contains("Xbox"))
+            .map(at)
+            .collect::<Vec<_>>();
+        shapes.push((title_at, chip_at));
+        if !moving {
+            break;
+        }
+    }
+    assert!(shapes.len() > 2, "the push draws: {shapes:?}");
+    assert!(
+        shapes
+            .iter()
+            .all(|s| *s == shapes[shapes.len() - 1] && s.1.len() == 1),
+        "the title's and the chip's name's boxes over the push: {shapes:?}"
+    );
 }
