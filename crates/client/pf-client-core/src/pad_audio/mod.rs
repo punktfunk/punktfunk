@@ -20,9 +20,8 @@ use punktfunk_core::audio::pad_mix::{
     is_haptics_evidence, HapticsLiveness, PadDecode, QuadMixer, MAX_FRAME_SAMPLES,
 };
 use punktfunk_core::client::NativeClient;
-use punktfunk_core::input::MAX_PADS;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 pub(crate) use usb::wired_audio_sibling;
 use usb::PadOut;
@@ -94,31 +93,6 @@ pub(crate) fn clear_haptics_liveness(pad: u8) {
 /// on arrival: a title that renders no haptics audio keeps its rumble.
 pub(crate) fn haptics_live(pad: u8) -> bool {
     HAPTICS.live(pad)
-}
-
-/// The rumble SDL plays per wire pad: `deadline_ms << 16 | left << 8 | right`. A Bluetooth
-/// media report re-selects the coil source, so it carries these levels rather than stop them.
-static RUMBLE: [AtomicU64; MAX_PADS] = [const { AtomicU64::new(0) }; MAX_PADS];
-
-/// Mirror an SDL rumble on `pad`: the levels SDL sends (`>> 8`) until its duration runs out.
-pub(crate) fn note_rumble(pad: u8, low: u16, high: u16, ms: u32) {
-    if let Some(slot) = RUMBLE.get(pad as usize) {
-        let until = rumble_clock() + u64::from(ms);
-        let levels = u64::from(low >> 8) << 8 | u64::from(high >> 8);
-        slot.store(until << 16 | levels, Ordering::Relaxed);
-    }
-}
-
-/// `(left, right)` while a mirrored rumble still runs.
-fn rumble_now(pad: u8) -> Option<(u8, u8)> {
-    let v = RUMBLE.get(pad as usize)?.load(Ordering::Relaxed);
-    let (left, right) = ((v >> 8) as u8, v as u8);
-    (rumble_clock() < v >> 16 && (left, right) != (0, 0)).then_some((left, right))
-}
-
-fn rumble_clock() -> u64 {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
 /// Weaker DualSense identity: name/description when the proplist has no USB ids.
@@ -522,17 +496,6 @@ mod tests {
         assert!(!is_tier_a_ds5(0x054C, 0x05C4));
         assert!(!is_tier_a_ds5(0x045E, 0x0CE6));
         assert!(!is_tier_a_ds5(0x28DE, 0x1205));
-    }
-
-    #[test]
-    fn rumble_mirror_runs_until_its_duration() {
-        note_rumble(3, 0x4000, 0x8000, 60_000);
-        assert_eq!(rumble_now(3), Some((0x40, 0x80)));
-        note_rumble(3, 0x4000, 0x8000, 0);
-        assert_eq!(rumble_now(3), None, "expired");
-        note_rumble(3, 0, 0, 60_000);
-        assert_eq!(rumble_now(3), None, "zero levels are no rumble");
-        assert_eq!(rumble_now(200), None, "out of range");
     }
 
     #[test]

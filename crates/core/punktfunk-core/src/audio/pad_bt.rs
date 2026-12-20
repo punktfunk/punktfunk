@@ -1,13 +1,16 @@
 //! DualSense pad audio (`0xD1`) over Bluetooth, the platform-free half. A Bluetooth pad has no
 //! audio device: its speaker and voice coils play from HID output report `0x36`, one per 512
 //! source frames. Each report carries an output-state block, 32 stereo coil frames as signed
-//! 8-bit at 3 kHz, and one 10 ms Opus frame for the speaker. The client encodes the Opus and
-//! writes the report; this module shapes the rest.
+//! 8-bit at 3 kHz, and one 10 ms Opus frame for the speaker. [`BtFramer`] turns the decoded
+//! audio into reports on their clock; each client writes them.
 
 use super::pad_mix::PAD_CHANNELS;
 use super::SAMPLE_RATE_HZ;
+use std::collections::VecDeque;
 use std::f32::consts::PI;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// 48 kHz source frames per report: the pad's media clock.
 pub const BT_BLOCK_FRAMES: usize = 512;
@@ -19,6 +22,10 @@ pub const BT_SPEAKER_FRAMES: usize = 480;
 pub const BT_OPUS_BITRATE: i32 = 160_000;
 pub const BT_OPUS_BYTES: usize = 200;
 pub const MEDIA_REPORT_LEN: usize = 398;
+/// Buffered frames before the first report: one block of jitter slack past the one being sent.
+const PRIME_FRAMES: usize = BT_BLOCK_FRAMES * 2;
+/// Backlog past this drops the oldest frames: a host clock running ahead of ours.
+const CAP_FRAMES: usize = PRIME_FRAMES + BT_BLOCK_FRAMES;
 
 const MEDIA_REPORT_ID: u8 = 0x36;
 const STATE_LEN: usize = 63;
@@ -30,8 +37,8 @@ const TAPS: usize = 96;
 const CUTOFF_HZ: f32 = 1_200.0;
 
 /// The report's output-state block. Every report selects the coil source: audio haptics, or
-/// the motor levels in `rumble` (`left`, `right`), so a report without the levels SDL is playing
-/// would stop that rumble. No other field is marked valid; lights, triggers and volumes keep
+/// the motor levels in `rumble` (`left`, `right`), so a report without the levels the pad is
+/// playing would stop that rumble. No other field is marked valid; lights, triggers and volumes keep
 /// what the pad was last told.
 pub fn media_state(rumble: Option<(u8, u8)>) -> [u8; STATE_LEN] {
     let mut s = [0u8; STATE_LEN];
@@ -150,6 +157,107 @@ impl MediaReport {
     }
 }
 
+/// Four-channel 48 kHz float in, one report per [`BT_REPORT_PERIOD`] out. An empty ring stops
+/// the reports until [`PRIME_FRAMES`] are buffered again.
+#[cfg(feature = "quic")]
+pub struct BtFramer {
+    ring: VecDeque<f32>,
+    due: Option<Instant>,
+    coils: HapticsDecimator,
+    packer: MediaReport,
+    enc: opus::Encoder,
+    block: Vec<f32>,
+}
+
+#[cfg(feature = "quic")]
+impl BtFramer {
+    pub fn new() -> opus::Result<BtFramer> {
+        let mut enc = opus::Encoder::new(
+            SAMPLE_RATE_HZ,
+            opus::Channels::Stereo,
+            opus::Application::Audio,
+        )?;
+        enc.set_bitrate(opus::Bitrate::Bits(BT_OPUS_BITRATE))?;
+        enc.set_vbr(false)?;
+        enc.set_complexity(0)?;
+        Ok(BtFramer {
+            ring: VecDeque::new(),
+            due: None,
+            coils: HapticsDecimator::default(),
+            packer: MediaReport::default(),
+            enc,
+            block: vec![0.0; BT_BLOCK_FRAMES * PAD_CHANNELS],
+        })
+    }
+
+    pub fn push(&mut self, quad: impl IntoIterator<Item = f32>) {
+        self.ring.extend(quad);
+        let frames = self.ring.len() / PAD_CHANNELS;
+        if frames > CAP_FRAMES {
+            self.ring.drain(..(frames - CAP_FRAMES) * PAD_CHANNELS);
+        }
+    }
+
+    /// When the next report is due; `None` while the ring fills.
+    pub fn due(&self) -> Option<Instant> {
+        self.due
+    }
+
+    /// The report due by `now`, carrying `rumble` as [`media_state`] does. A caller a whole
+    /// period late restarts the clock at `now` instead of bursting.
+    pub fn poll(
+        &mut self,
+        now: Instant,
+        rumble: Option<(u8, u8)>,
+    ) -> opus::Result<Option<[u8; MEDIA_REPORT_LEN]>> {
+        let at = match self.due {
+            Some(t) if now < t => return Ok(None),
+            Some(t) if now <= t + BT_REPORT_PERIOD => t,
+            None if self.ring.len() < PRIME_FRAMES * PAD_CHANNELS => return Ok(None),
+            _ => now,
+        };
+        let n = self.ring.len().min(self.block.len());
+        for (d, s) in self.block.iter_mut().zip(self.ring.drain(..n)) {
+            *d = s;
+        }
+        self.block[n..].fill(0.0);
+        self.due = (!self.ring.is_empty()).then(|| at + BT_REPORT_PERIOD);
+
+        let mut speaker = [0f32; BT_SPEAKER_FRAMES * 2];
+        speaker_block(&self.block, &mut speaker);
+        let mut opus = [0u8; BT_OPUS_BYTES];
+        self.enc.encode_float(&speaker, &mut opus)?;
+        let coils = self.coils.block(&self.block);
+        Ok(Some(self.packer.pack(&media_state(rumble), &coils, &opus)))
+    }
+}
+
+/// The rumble each wire pad plays: `deadline_ms << 16 | left << 8 | right`. A media report
+/// re-selects the coil source, so it carries these levels rather than stop them.
+static RUMBLE: [AtomicU64; crate::input::MAX_PADS] =
+    [const { AtomicU64::new(0) }; crate::input::MAX_PADS];
+
+/// Mirror a rumble on `pad`: the levels its report carries (`>> 8`) until `ms` runs out.
+pub fn note_rumble(pad: u8, low: u16, high: u16, ms: u32) {
+    if let Some(slot) = RUMBLE.get(usize::from(pad)) {
+        let until = rumble_clock() + u64::from(ms);
+        let levels = u64::from(low >> 8) << 8 | u64::from(high >> 8);
+        slot.store(until << 16 | levels, Ordering::Relaxed);
+    }
+}
+
+/// `(left, right)` while a mirrored rumble still runs.
+pub fn rumble_now(pad: u8) -> Option<(u8, u8)> {
+    let v = RUMBLE.get(usize::from(pad))?.load(Ordering::Relaxed);
+    let (left, right) = ((v >> 8) as u8, v as u8);
+    (rumble_clock() < v >> 16 && (left, right) != (0, 0)).then_some((left, right))
+}
+
+fn rumble_clock() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
 /// A Bluetooth output report ends in a little-endian CRC-32 over the HID transaction header
 /// `0xA2` and the report.
 pub fn bt_crc(report: &[u8]) -> u32 {
@@ -247,5 +355,49 @@ mod tests {
             assert!((f[0] - j as f32 * 16.0 / 15.0).abs() < 1e-3);
             assert_eq!(f[1], 0.25);
         }
+    }
+
+    #[cfg(feature = "quic")]
+    #[test]
+    fn framer_primes_keeps_its_clock_and_stops_on_an_empty_ring() {
+        let t0 = Instant::now();
+        let mut f = BtFramer::new().unwrap();
+        let block = quad(|_| [0.0, 0.0, 0.5, -0.5]);
+        f.push(block.iter().copied());
+        assert!(f.poll(t0, None).unwrap().is_none(), "one block is no slack");
+        f.push(block.iter().copied());
+        f.push(block.iter().copied());
+        let first = f.poll(t0, None).unwrap().expect("primed");
+        assert_eq!(first[0], MEDIA_REPORT_ID);
+        assert_eq!(f.due(), Some(t0 + BT_REPORT_PERIOD));
+        assert!(f.poll(t0, None).unwrap().is_none(), "not due yet");
+
+        // Slightly late keeps the grid; a whole period late restarts it.
+        let late = t0 + BT_REPORT_PERIOD + Duration::from_millis(3);
+        let second = f.poll(late, Some((1, 2))).unwrap().expect("due");
+        assert_eq!((second[10], second[13]), (1, 0x02), "counter, rumble flag");
+        assert_eq!(f.due(), Some(t0 + BT_REPORT_PERIOD * 2));
+        f.push(block.iter().copied());
+        let stalled = t0 + BT_REPORT_PERIOD * 9;
+        assert!(f.poll(stalled, None).unwrap().is_some());
+        assert_eq!(f.due(), Some(stalled + BT_REPORT_PERIOD));
+
+        assert!(f.poll(f.due().unwrap(), None).unwrap().is_some());
+        assert_eq!(f.due(), None, "the ring ran dry");
+        for _ in 0..9 {
+            f.push(block.iter().copied());
+        }
+        assert_eq!(f.ring.len(), CAP_FRAMES * PAD_CHANNELS);
+    }
+
+    #[test]
+    fn rumble_mirror_runs_until_its_duration() {
+        note_rumble(3, 0x4000, 0x8000, 60_000);
+        assert_eq!(rumble_now(3), Some((0x40, 0x80)));
+        note_rumble(3, 0x4000, 0x8000, 0);
+        assert_eq!(rumble_now(3), None, "expired");
+        note_rumble(3, 0, 0, 60_000);
+        assert_eq!(rumble_now(3), None, "zero levels are no rumble");
+        assert_eq!(rumble_now(200), None, "out of range");
     }
 }
