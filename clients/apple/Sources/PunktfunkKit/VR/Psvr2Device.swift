@@ -87,6 +87,12 @@ final class Psvr2Device {
         }
     }
 
+    /// A stream's reads: makes one's buffer, and queues it. The tests give a session their own.
+    struct Reads {
+        let buffer: (Int) throws -> NSMutableData
+        let queue: (NSMutableData, @escaping (IOReturn, Int) -> Void) throws -> Void
+    }
+
     typealias ReportHandler = (Stream, UnsafeRawBufferPointer, UInt64) -> Void
 
     static let vendorID = 0x054C
@@ -132,7 +138,10 @@ final class Psvr2Device {
                     if stream.alternateSetting != 0 {
                         try interface.selectAlternateSetting(stream.alternateSetting)
                     }
-                    s.pipes.append(try interface.copyPipe(withAddress: stream.endpoint))
+                    let pipe = try interface.copyPipe(withAddress: stream.endpoint)
+                    s.reads.append(Reads(
+                        buffer: { try interface.ioData(withCapacity: $0) },
+                        queue: { try pipe.enqueueIORequest(with: $0, completionTimeout: 0, completionHandler: $1) }))
                 }
                 try s.start(.motion)
             } catch {
@@ -298,9 +307,9 @@ final class Psvr2Device {
     }
 
     /// One open of the headset. Everything here runs on the device's queue.
-    private final class Session {
+    final class Session {
         let queue: DispatchQueue
-        /// `interfaces`, `pipes` and `buffers` are in this order.
+        /// `interfaces`, `reads` and `buffers` are in this order.
         let streams: [Stream]
         let onReport: ReportHandler
         let onLost: ((Stream, Psvr2Error) -> Void)?
@@ -308,7 +317,7 @@ final class Psvr2Device {
         var gate = Psvr2ReadGate()
         var rearm = Psvr2GazeRearm()
         var interfaces: [IOUSBHostInterface] = []
-        var pipes: [IOUSBHostPipe] = []
+        var reads: [Reads] = []
         /// Per stream, one buffer per queued read, reused.
         var buffers: [[NSMutableData]]
         var lost: Set<Stream> = []
@@ -329,14 +338,14 @@ final class Psvr2Device {
         func start(_ stream: Stream) throws {
             let i = index(stream)
             for slot in 0..<Psvr2Device.queuedReads {
-                buffers[i].append(try interfaces[i].ioData(withCapacity: stream.bufferSize))
+                buffers[i].append(try reads[i].buffer(stream.bufferSize))
                 try enqueue(stream, slot)
             }
         }
 
         func enqueue(_ stream: Stream, _ slot: Int) throws {
             let i = index(stream)
-            try pipes[i].enqueueIORequest(with: buffers[i][slot], completionTimeout: 0) { [self] status, count in
+            try reads[i].queue(buffers[i][slot]) { [self] status, count in
                 completed(stream, slot, status, count)
             }
         }
@@ -415,7 +424,7 @@ final class Psvr2Device {
             stopGazeRearm()
             interfaces.reversed().forEach { $0.destroy() }
             interfaces = []
-            pipes = []
+            reads = []
             if let error { onEnd(error) }
         }
     }
