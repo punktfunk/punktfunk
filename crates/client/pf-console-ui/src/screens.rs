@@ -109,6 +109,10 @@ pub struct Device {
     /// comes out darker than SDR. The HDR row then asks once before it turns on.
     #[serde(default)]
     pub hdr_no_headroom: bool,
+    /// This device can keep its Wi-Fi on one access point for a stream
+    /// (`pf_client_core::wifi_lock::offered`). The session says it; the JSON never does.
+    #[serde(skip)]
+    pub wifi_lock: bool,
     /// Where a controller is paired. The session says it; the JSON never does.
     #[serde(skip)]
     pub pairs: Pairs,
@@ -157,6 +161,7 @@ impl Default for Device {
             pyrowave_ok: false,
             av1_ok: yes(),
             hdr_no_headroom: false,
+            wifi_lock: false,
             pairs: Pairs::default(),
             name: String::new(),
             code: None,

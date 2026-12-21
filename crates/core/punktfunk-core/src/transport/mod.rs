@@ -31,6 +31,8 @@ pub mod shared;
 pub mod sockstat;
 #[cfg(feature = "quic")]
 mod udp;
+#[cfg(not(target_family = "wasm"))]
+pub mod wifi_scan;
 
 pub use loopback::{loopback_drop_head, loopback_drop_tail, loopback_pair, LoopbackTransport};
 pub use qos::{

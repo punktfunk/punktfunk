@@ -227,6 +227,18 @@ impl Launcher {
     }
 }
 
+/// Whether this device can keep its Wi-Fi on one access point for a stream, asked of
+/// NetworkManager after taking out a lock a client that died left in a profile.
+fn wifi_lock_offered() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        pf_client_core::wifi_lock::clear_stale();
+        pf_client_core::wifi_lock::offered()
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 pub fn run(target: Option<&str>) -> u8 {
     // Publish the desktop's theme to the shell ("Follow system theme"), and keep it
     // current: a 2 s poll, the same interval and reason as the GTK shell and the web
@@ -284,6 +296,8 @@ pub fn run(target: Option<&str>) -> u8 {
         entry => entry,
     };
     let mut opts = ConsoleOptions::desktop(trust::device_name(), is_steam_deck());
+    let wifi_lock = wifi_lock_offered();
+    opts.device.wifi_lock = wifi_lock;
     opts.device.code = trust::device_code(&identity);
     opts.device.version = crate::version::get().into();
     let pairs = crate::pairing::pairs();
@@ -324,6 +338,7 @@ pub fn run(target: Option<&str>) -> u8 {
         let mut opts = ConsoleOptions::desktop(trust::device_name(), is_steam_deck());
         opts.device.code = code.clone();
         opts.device.pairs = pairs;
+        opts.device.wifi_lock = wifi_lock;
         opts
     };
     let (joins, bus, side_consoles) =

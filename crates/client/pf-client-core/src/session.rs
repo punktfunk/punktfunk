@@ -1328,6 +1328,8 @@ fn pump(
     lean: Arc<AtomicU32>,
 ) {
     crate::audio_rt::boost_and_log("decode");
+    #[cfg(target_os = "linux")]
+    crate::wifi_lock::for_stream(&params.host, params.port);
     let plan = connect_plan(&params);
     let ConnectPlan {
         pad_speaker_on,
@@ -2037,6 +2039,7 @@ impl Pump {
             c.unsustainable_pin_kbps(),
             decoded,
             c.launch_outcome(),
+            c.wifi_scan_stalled(),
         ) {
             let _ = self.ev_tx.try_send(SessionEvent::Notice(notice));
         }
@@ -2144,12 +2147,16 @@ struct WindowNotices {
     launch_told: Option<punktfunk_core::quic::LaunchOutcome>,
     /// What the first window owes about the screen ([`start_line`]), until it says it.
     start_unsaid: Option<String>,
+    /// The Wi-Fi scan the last scan notice named ([`NativeClient::wifi_scan_stalled`]).
+    scan_told: u32,
 }
 
 impl WindowNotices {
     /// Close one window and return the toast lines it owes, in order. `behind` and
     /// `decoded` are the session's running totals of skipped and decoded frames;
     /// `pin_kbps` is the pinned bitrate this device could not keep up with, 0 for none.
+    /// `scan_stalled` is [`NativeClient::wifi_scan_stalled`]: each scan that stalled the
+    /// stream is named once.
     fn tick(
         &mut self,
         behind: u64,
@@ -2157,6 +2164,7 @@ impl WindowNotices {
         pin_kbps: u32,
         mode: Mode,
         launch: Option<punktfunk_core::quic::LaunchOutcome>,
+        scan_stalled: u32,
     ) -> Vec<String> {
         let mut notices = Vec::new();
         notices.extend(self.start_unsaid.take());
@@ -2167,6 +2175,10 @@ impl WindowNotices {
         let (behind, decoded) = (behind - self.behind_seen, decoded - self.decoded_seen);
         self.behind_seen += behind;
         self.decoded_seen += decoded;
+        if scan_stalled != self.scan_told {
+            self.scan_told = scan_stalled;
+            notices.push(pf_l10n::client::notice_wifi_scan().to_string());
+        }
         self.overrun_secs = if behind * 10 >= behind + decoded && behind > 0 {
             self.overrun_secs + 1
         } else {
@@ -2839,11 +2851,11 @@ mod tests {
     #[test]
     fn the_pin_notice_is_said_once() {
         let mut w = WindowNotices::default();
-        assert!(w.tick(0, 60, 0, mode_1080p(), None).is_empty());
-        let said = w.tick(0, 120, 50_000, mode_1080p(), None);
+        assert!(w.tick(0, 60, 0, mode_1080p(), None, 0).is_empty());
+        let said = w.tick(0, 120, 50_000, mode_1080p(), None, 0);
         assert_eq!(said.len(), 1);
         assert!(said[0].contains("50 Mbit/s"), "{}", said[0]);
-        assert!(w.tick(0, 180, 50_000, mode_1080p(), None).is_empty());
+        assert!(w.tick(0, 180, 50_000, mode_1080p(), None, 0).is_empty());
     }
 
     /// Five windows in a row with a tenth of the stream skipped is the device, not a
@@ -2855,7 +2867,7 @@ mod tests {
         let mut close = |w: &mut WindowNotices, skipped: u64| {
             behind += skipped;
             decoded += 10 - skipped;
-            w.tick(behind, decoded, 0, mode_1080p(), None)
+            w.tick(behind, decoded, 0, mode_1080p(), None, 0)
         };
         for skipped in [1, 1, 1, 1, 0, 1, 1, 1, 1] {
             assert!(close(&mut w, skipped).is_empty());
@@ -2868,6 +2880,19 @@ mod tests {
         }
     }
 
+    /// Each Wi-Fi scan that stalled the stream is named once, however long it runs.
+    #[test]
+    fn a_wifi_scan_that_stalled_the_stream_is_named_once() {
+        let mut w = WindowNotices::default();
+        let close = |w: &mut WindowNotices, scan: u32| w.tick(0, 90, 0, mode_1080p(), None, scan);
+        assert!(close(&mut w, 0).is_empty());
+        let said = close(&mut w, 1);
+        assert_eq!(said, [pf_l10n::client::notice_wifi_scan().to_string()]);
+        assert!(said[0].contains("Wi-Fi is scanning"), "{}", said[0]);
+        assert!(close(&mut w, 1).is_empty());
+        assert_eq!(close(&mut w, 2).len(), 1, "the next scan is its own notice");
+    }
+
     /// A session on another device's screen says so in its first window, once.
     #[test]
     fn a_shared_screen_is_said_once_at_start() {
@@ -2876,10 +2901,10 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            w.tick(0, 60, 0, mode_1080p(), None),
+            w.tick(0, 60, 0, mode_1080p(), None, 0),
             ["You're sharing this screen. Its size was set by the first device to connect."]
         );
-        assert!(w.tick(0, 120, 0, mode_1080p(), None).is_empty());
+        assert!(w.tick(0, 120, 0, mode_1080p(), None, 0).is_empty());
     }
 
     /// The preset's `host_screen` is the dial's wish; a spelling the wire can't carry is none.
@@ -2981,16 +3006,16 @@ mod tests {
         use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind};
         let mut w = WindowNotices::default();
         let spawned = LaunchOutcome::new(LaunchOutcomeKind::Spawned, "Started.");
-        assert!(w.tick(0, 0, 0, mode_1080p(), Some(spawned)).is_empty());
+        assert!(w.tick(0, 0, 0, mode_1080p(), Some(spawned), 0).is_empty());
         let failed = LaunchOutcome::new(LaunchOutcomeKind::Failed, "The game closed at once.");
         assert_eq!(
-            w.tick(0, 0, 0, mode_1080p(), Some(failed.clone())),
+            w.tick(0, 0, 0, mode_1080p(), Some(failed.clone()), 0),
             ["The game closed at once."]
         );
-        assert!(w.tick(0, 0, 0, mode_1080p(), Some(failed)).is_empty());
+        assert!(w.tick(0, 0, 0, mode_1080p(), Some(failed), 0).is_empty());
         let refused = LaunchOutcome::new(LaunchOutcomeKind::Refused, "Nothing to run.");
         assert_eq!(
-            w.tick(0, 0, 0, mode_1080p(), Some(refused)),
+            w.tick(0, 0, 0, mode_1080p(), Some(refused), 0),
             ["Nothing to run."]
         );
     }

@@ -658,6 +658,13 @@ async fn dial(
         *args.shared.demux.lock().unwrap() = Some(media.stats().clone());
         *args.shared.local_ip.lock().unwrap() = conn.local_ip();
         *args.shared.client_link.lock().unwrap() = link;
+        *args.shared.wifi_scan.lock().unwrap() = (link.kind == crate::transport::IFACE_KIND_WIFI)
+            .then(|| {
+                conn.local_ip()
+                    .and_then(crate::transport::ifinfo::iface_for)
+            })
+            .flatten()
+            .and_then(|iface| crate::transport::wifi_scan::ScanWatch::start(&iface));
         tracing::info!(kind = link.kind, mbps = link.mbps, "this end's link facts");
         *args.shared.v2_session.lock().unwrap() = Some(server.session_id);
         {

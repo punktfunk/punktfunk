@@ -225,6 +225,11 @@ fn session(b: &mut Build, p: &mut PageB) {
     );
     let (field, _) = Field::switch(&spec::AUTO_WAKE, |s| s.auto_wake, |s, v| s.auto_wake = v);
     b.put(p, Some(&g), field);
+    // Only where NetworkManager runs this device's Wi-Fi, rather than sitting disabled.
+    if pf_client_core::wifi_lock::offered() {
+        let (field, _) = Field::switch(&spec::WIFI_LOCK, |s| s.wifi_lock, |s, v| s.wifi_lock = v);
+        b.put(p, Some(&g), field);
+    }
     let row = b.choice(&spec::START_IN, &StartIn::ALL.map(StartIn::label));
     set_row_subtitle(row.widget(), &start_in_subtitle(b.store));
     b.put(

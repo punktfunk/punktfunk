@@ -133,6 +133,8 @@ specs! {
         General, false, PresetOnly;
     AUTO_WAKE: "auto_wake", client::player_auto_wake(), client::player_auto_wake_hint(),
         General, false, Device;
+    WIFI_LOCK: "wifi_lock", client::player_wifi_lock(), client::player_wifi_lock_hint(),
+        General, false, Device;
     START_IN: "start_in", client::player_start_in(), "", General, false, Device;
     GAMEPAD_UI: "gamepad_ui_enabled", client::player_gamepad_ui_enabled(),
         client::player_gamepad_ui_enabled_hint(), General, false, Device;
