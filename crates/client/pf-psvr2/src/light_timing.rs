@@ -71,7 +71,7 @@ pub const DELAYS_MS: Range<f64> = 0.0..17.0;
 /// A device's clock against the Mac's: the smallest `arrival - device time` of the last
 /// `window_ns`. The first estimate is kept until the window is full, and what it was off by stays
 /// in every later one, so that a delay found early does not move.
-struct Clock {
+pub(crate) struct Clock {
     window_ns: i64,
     /// Reports to wait for before the first estimate, and how many came.
     need: u32,
@@ -92,7 +92,7 @@ impl Default for Clock {
 }
 
 impl Clock {
-    fn new(window_ns: i64, need: u32) -> Clock {
+    pub(crate) fn new(window_ns: i64, need: u32) -> Clock {
         Clock {
             window_ns,
             need,
@@ -104,7 +104,7 @@ impl Clock {
         }
     }
 
-    fn take(&mut self, device_ns: i64, arrival_ns: i64) {
+    pub(crate) fn take(&mut self, device_ns: i64, arrival_ns: i64) {
         let way = arrival_ns - device_ns;
         let slot = arrival_ns / SLOT_NS;
         match self.slots.back_mut() {
@@ -131,6 +131,12 @@ impl Clock {
 
     fn least(&self) -> i64 {
         self.slots.iter().map(|s| s.1).min().unwrap_or(0)
+    }
+
+    /// The smallest `arrival - device time` of the window; `None` before the first report.
+    #[cfg(feature = "hands")]
+    pub(crate) fn fastest(&self) -> Option<i64> {
+        self.slots.iter().map(|s| s.1).min()
     }
 
     /// How much later than the fastest report in the window this estimate puts the device's clock.
@@ -400,6 +406,11 @@ impl Timing {
     /// Whether `side` flashes at a delay that was found.
     pub fn found(&self, side: Side) -> bool {
         self.hands[side as usize].delay.is_some()
+    }
+
+    /// The delay `side` flashes at, or had last, in ms after an exposure.
+    pub fn delay_ms(&self, side: Side) -> Option<f64> {
+        self.known(side).map(|ns| ns as f64 / MS as f64)
     }
 
     /// From now on [`Self::due`] gives only each controller's last command, "off".

@@ -154,6 +154,24 @@ struct State {
     tracker: HeadTracker,
     pose: Stream,
     motion: Stream,
+    /// The newest pose reports taken, as sent, for the hand tracker: headset time, head pose.
+    #[cfg(feature = "hands")]
+    poses: std::collections::VecDeque<(u32, crate::math::Pose)>,
+    /// The newest motion sample's label, as sent, and its arrival.
+    #[cfg(feature = "hands")]
+    newest_sample: Option<(u32, i64)>,
+}
+
+/// Pose reports kept for the hand tracker: a quarter of a second.
+#[cfg(feature = "hands")]
+const KEPT_POSES: usize = 16;
+
+/// What the hand tracker reads of the headset: the newest pose reports, oldest first, and the
+/// newest motion sample's headset time with its arrival.
+#[cfg(feature = "hands")]
+pub(crate) struct HeadView {
+    pub poses: Vec<(u32, crate::math::Pose)>,
+    pub motion: Option<(u32, i64)>,
 }
 
 impl State {
@@ -162,6 +180,10 @@ impl State {
             tracker: HeadTracker::new(TrackerConfig::default()),
             pose: Stream::default(),
             motion: Stream::default(),
+            #[cfg(feature = "hands")]
+            poses: std::collections::VecDeque::with_capacity(KEPT_POSES),
+            #[cfg(feature = "hands")]
+            newest_sample: None,
         }
     }
 }
@@ -228,6 +250,14 @@ impl Headset {
         }
         s.pose.last = Some(stamp);
         s.tracker.ingest_slam(&record, arrival_ns);
+        #[cfg(feature = "hands")]
+        {
+            if s.poses.len() == KEPT_POSES {
+                s.poses.pop_front();
+            }
+            let pose = HeadTracker::slam_head_pose(&record);
+            s.poses.push_back((record.vts_us, pose));
+        }
         Ok(())
     }
 
@@ -259,6 +289,10 @@ impl Headset {
                 Step::Next => {}
             }
             s.motion.last = status.imu.last().map(stamp);
+            #[cfg(feature = "hands")]
+            {
+                s.newest_sample = status.imu.last().map(|r| (r.vts_us, arrival_ns));
+            }
         }
         s.tracker.ingest_status(&status, arrival_ns);
         Ok(status)
@@ -298,6 +332,15 @@ impl Headset {
             .tracker
             .predict_tracked(at_ns)
             .map(PredictedPose::from)
+    }
+
+    #[cfg(feature = "hands")]
+    pub(crate) fn hand_view(&self) -> HeadView {
+        let state = lock(&self.state);
+        HeadView {
+            poses: state.poses.iter().copied().collect(),
+            motion: state.newest_sample,
+        }
     }
 }
 
