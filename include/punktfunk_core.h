@@ -2786,8 +2786,10 @@ typedef struct {
     uint8_t present;
     // Zero.
     uint8_t reserved[3];
-    // The instant every pose here is for: host time, this client's clock plus
-    // `punktfunk_connection_clock_offset_now_ns`.
+    // The stamp of every pose here, host time: this client's clock plus
+    // `punktfunk_connection_clock_offset_now_ns`. SteamVR carries the poses from it to the
+    // moment it predicts for, so a stamp earlier than the poses' own instant makes SteamVR
+    // carry them further.
     uint64_t pose_ns;
     // Frame shown to light leaving the panel; 0 not measured.
     uint32_t photon_latency_us;
@@ -5376,7 +5378,7 @@ PunktfunkStatus punktfunk_connection_vr_render_pose(const PunktfunkConnection *c
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
 // Send what this client knows. With [`PUNKTFUNK_VR_STATE_COMPLETE`] at each refresh, and at once
-// when a controller reports before that refresh's `pose_ns`; without it after. `InvalidArg` for
+// when a controller reports before the moment that refresh's poses are for; without it after. `InvalidArg` for
 // a `struct_size` under the first one, for a state that says nothing, and for a value that is not
 // finite in a present body. `Unsupported` outside VR, `Closed` after the end. Callable from any
 // thread.

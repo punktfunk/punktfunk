@@ -425,7 +425,8 @@ impl PadMenuScreen {
             ListMsg::Activate => match self.row() {
                 // In place of this menu, so Back from the test returns to the cards.
                 Row::Test => {
-                    fx.replace(Screen::InputTest(super::input_test::InputTestScreen::new()));
+                    let test = super::input_test::InputTestScreen::new(Some((&self.id, self.pref)));
+                    fx.replace(Screen::InputTest(test));
                     Some(MenuPulse::Confirm)
                 }
                 // In place of this menu too: the numbers it showed move.
@@ -683,6 +684,21 @@ mod tests {
             fx.nav,
             Some(crate::screens::Nav::Replace(ref b)) if matches!(**b, Screen::InputTest(_))
         ));
+        // The test is of this menu's controller, whichever controller pressed.
+        let this = PadInfo {
+            id: "7".into(),
+            ..pad()
+        };
+        let mut named = Outbox::default();
+        PadMenuScreen::new(&this, vec![Row::Test]).menu(MenuEvent::Confirm, &mut ctx, &mut named);
+        let of = match named.nav {
+            Some(crate::screens::Nav::Replace(b)) => match *b {
+                Screen::InputTest(test) => Some((test.pad, test.kind)),
+                _ => None,
+            },
+            _ => None,
+        };
+        assert_eq!(of, Some((Some("7".into()), Some(this.pref))));
         let mut fx = Outbox::default();
         s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
         s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);

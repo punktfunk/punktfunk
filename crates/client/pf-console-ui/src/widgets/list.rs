@@ -280,9 +280,9 @@ pub struct Foot<'a> {
 /// Band heights, design units: a title with its line, or one detail line.
 pub const FOOT_TITLE_H: f64 = 66.0;
 pub const FOOT_DETAIL_H: f64 = 34.0;
-/// The tray's run-up above a detail band that rows bleed under, design units: the ramp
-/// starts this far over the line, which then sits at 40 % of full blur or more.
-pub const FOOT_LEAD: f64 = 30.0;
+/// A tray's run-up into rows that bleed under pinned text, design units: the ramp starts
+/// this far before the text, which then sits at 40 % of full blur or more.
+pub const TRAY_LEAD: f64 = 30.0;
 /// The detail line's top, in from its band's.
 const FOOT_DETAIL_TOP: f64 = 6.0;
 /// The detail's words start this far in when a mark leads them.
@@ -587,16 +587,19 @@ fn soft_scroll_by(
     let above = (offset / soft).clamp(0.0, 1.0);
     let below = ((max - offset) / soft).clamp(0.0, 1.0);
     let edged = above > 0.0 || below > 0.0;
+    // The layer holds a focus plate's shadow past the viewport, as an unscrolled list shows it.
+    let reach = crate::el::PLATE_SHADOW_REACH * k as f32;
+    let layer = view.with_outset((reach, reach));
     if edged {
         canvas.save_layer(
             &skia_safe::canvas::SaveLayerRec::default()
-                .bounds(&view)
+                .bounds(&layer)
                 .flags(crate::theme::layer_flags(canvas)),
         );
     }
     paint();
     if edged {
-        soft_edges(canvas, ui, view, rect, soft, (above, below), k);
+        soft_edges(canvas, ui, (layer, view), rect, soft, (above, below), k);
     }
 }
 
@@ -680,14 +683,16 @@ fn fade_mask(
     p
 }
 
-/// Closes the layer a list painted into with its soft edges. `strength` is how much hides
+/// Closes the `layer` a list painted into with its soft edges. `strength` is how much hides
 /// past the top and the bottom, 0–1, so a list resting on its first row keeps a crisp top.
-/// Rows fade toward an edge and what is left blurs, as a scroll view's edge does on Apple's
-/// systems; pinned text past the list sits on the field, never on a row.
+/// Rows fade toward an edge and what is left blurs on a tray's ramp, as a scroll view's edge
+/// does on Apple's systems. A steeper ramp draws a row's words out toward the edge. Pinned
+/// text past the list sits on the field, never on a row. What the layer holds past an end, a
+/// plate's shadow, fades as that end does.
 fn soft_edges(
     canvas: &Canvas,
     ui: &Frame,
-    view: Rect,
+    (layer, view): (Rect, Rect),
     rect: Rect,
     depth: f32,
     strength: (f32, f32),
@@ -695,32 +700,23 @@ fn soft_edges(
 ) {
     let (top, bottom) = strength;
     let span = (rect.top, rect.bottom);
-    canvas.draw_rect(view, &fade_mask(span, false, depth, strength));
+    canvas.draw_rect(layer, &fade_mask(span, false, depth, strength));
     canvas.restore();
-    let sigma = (TRAY_SIGMA * k) as f32;
     // The blur stays over the list's own rect: past its sides lies what the list does not own.
     let (l, r) = (view.left.max(rect.left), view.right.min(rect.right));
+    let blur = |band: Rect, toward: Toward, strength: f32| {
+        let edge = Rect::from_ltrb(l, band.top.max(rect.top), r, band.bottom.min(rect.bottom));
+        let mut b = tray_band(edge, toward, k);
+        b.sigma *= strength;
+        crate::blur::backdrop(canvas, ui, band, b);
+    };
     if top > 0.0 {
         let band = Rect::from_ltrb(l, view.top, r, rect.top + depth);
-        let clear = rect.top + depth;
-        let b = crate::blur::Band {
-            edge: rect.top,
-            clear,
-            sigma: sigma * top,
-            over: 0.0,
-        };
-        crate::blur::backdrop(canvas, ui, band, b);
+        blur(band, Toward::Top, top);
     }
     if bottom > 0.0 {
         let band = Rect::from_ltrb(l, rect.bottom - depth, r, view.bottom);
-        let clear = rect.bottom - depth;
-        let b = crate::blur::Band {
-            edge: rect.bottom,
-            clear,
-            sigma: sigma * bottom,
-            over: 0.0,
-        };
-        crate::blur::backdrop(canvas, ui, band, b);
+        blur(band, Toward::Bottom, bottom);
     }
 }
 
@@ -852,6 +848,9 @@ pub struct MenuList {
     /// True once nothing is still moving. `false` until the first render so a
     /// fresh list always asks for a frame.
     settled: bool,
+    /// Rows run on past the list's rect to the layer's edges, under what the screen pins
+    /// there; a [`tray`] treats them. The resting layout does not move.
+    pub bleed: bool,
     /// Rows stand in a card the screen draws: they take the whole rect handed to
     /// [`Self::render`] and draw no outline of their own.
     pub in_card: bool,
@@ -893,6 +892,7 @@ impl MenuList {
             tracks_geom: Vec::new(),
             geom_k: 1.0,
             settled: false,
+            bleed: false,
             in_card: false,
             lift: None,
             lifted: None,
@@ -989,6 +989,11 @@ impl MenuList {
             track.right + reach,
             row.bottom,
         ))
+    }
+
+    /// How far the rows are scrolled off the list's top, px, as the last frame drew them.
+    pub(crate) fn scrolled(&self) -> f32 {
+        self.tree.borrow().offset(Id::new(LIST, 0))
     }
 
     /// Row `i`'s cell as laid out last frame, shown or scrolled out of view.
@@ -1252,8 +1257,10 @@ impl MenuList {
         // The viewport holds the plate's outset around the column; rows never reach the
         // chrome past it.
         let air = (PLATE_AIR * k) as f32;
-        // Rows stay in their rect: what lies past it (a strip, an explainer) is never a row's.
-        // The plate's outset reaches past an end only while the list rests on that end.
+        // Bleeding, the viewport reaches the layer's edges and pads back to `rect`: a tray
+        // blurs what runs past. Else rows stay in `rect`, and the plate's outset reaches
+        // past an end only while the list rests on that end.
+        let bleed = self.bleed && crate::blur::active();
         let right = rect.right.max(col.right + air);
         let offset = self.tree.get_mut().offset(list);
         let top_air = if offset > 0.5 { 0.0 } else { air };
@@ -1262,12 +1269,17 @@ impl MenuList {
         } else {
             air
         };
-        let view = Rect::from_ltrb(
-            rect.left - air,
-            rect.top - top_air,
-            right,
-            rect.bottom + bottom_air,
-        );
+        let (top, bottom) = match bleed {
+            true => {
+                let clip = canvas.local_clip_bounds().unwrap_or(rect);
+                (
+                    clip.top.min(rect.top - air),
+                    clip.bottom.max(rect.bottom + air),
+                )
+            }
+            false => (rect.top - top_air, rect.bottom + bottom_air),
+        };
+        let view = Rect::from_ltrb(rect.left - air, top, right, bottom);
         let (pad_top, pad_bottom) = (rect.top - view.top, view.bottom - rect.bottom);
         let this = &*self;
         let root = El::scroll(list, Axis::Vertical)
@@ -1307,10 +1319,14 @@ impl MenuList {
         }
         let scroll_settled = !tree.moving(list) && !tree.following(list);
         tree.set_focus(active.then(|| row_id(this.cursor)));
-        let scrolled = (tree.offset(list), max);
-        soft_scroll_by(canvas, ui, view, rect, scrolled, depth, k, || {
+        if bleed {
             tree.paint_focus(canvas, ui, frame, k as f32, dt);
-        });
+        } else {
+            let scrolled = (tree.offset(list), max);
+            soft_scroll_by(canvas, ui, view, rect, scrolled, depth, k, || {
+                tree.paint_focus(canvas, ui, frame, k as f32, dt);
+            });
+        }
         // The lifted row travels from its cell, or from the slot if scrolled out of view.
         if let (Some(i), Some((slot, t))) = (this.lifted, this.lift) {
             let from = tree.rect(row_id(i)).map_or(slot, |r| r.top);
@@ -1991,14 +2007,67 @@ mod tests {
         assert_eq!(lit_under_row(true), 0);
     }
 
+    /// A list's viewport ends [`PLATE_AIR`] past its last row. The focused last row's shadow
+    /// falls on past that, in a list that fits its rect and in one scrolled to its end.
+    #[test]
+    fn the_last_rows_shadow_falls_past_the_viewport() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let ui = &Frame::default();
+        let (w, h) = (900, 400);
+        let rows: Vec<RowSpec> = (0..3)
+            .map(|i| RowSpec::action(format!("Row {i}"), true))
+            .collect();
+        for shown in [3.0, 2.0] {
+            let tall = shown * (ROW_H + space::ROW_GAP) - space::ROW_GAP;
+            let rect = Rect::from_xywh(0.0, 20.0, w as f32, tall as f32);
+            let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+            let mut list = MenuList::new();
+            list.in_card = true;
+            list.jump_to(2);
+            for _ in 0..60 {
+                let clear = skia_safe::Color4f::new(0.0, 0.0, 0.0, 0.0);
+                surface.canvas().clear(clear);
+                list.render(
+                    surface.canvas(),
+                    ui,
+                    rect,
+                    &rows,
+                    &fonts,
+                    1.0,
+                    1.0 / 60.0,
+                    true,
+                );
+            }
+            let px = read_back(&mut surface, w, h);
+            let past = rect.bottom as i32 + PLATE_AIR as i32 + 2;
+            let lit = (past..past + 12)
+                .flat_map(|y| (100..800).map(move |x| (y * w + x) * 4 + 3))
+                .filter(|&i| px[i as usize] > 0)
+                .count();
+            assert!(lit > 0, "{shown} rows shown: the shadow is cut");
+        }
+    }
+
     /// A detail line over bleeding rows starts well into its tray's blur, on a screen
     /// with no inset under it: the shallowest tray there is.
     #[test]
     fn a_detail_line_over_rows_sits_in_the_blur() {
-        let depth = (FOOT_LEAD + FOOT_DETAIL_H) as f32;
+        let depth = (TRAY_LEAD + FOOT_DETAIL_H) as f32;
         let tray = Rect::from_ltrb(0.0, 100.0, 400.0, 100.0 + depth);
-        let line = tray.top + (FOOT_LEAD + FOOT_DETAIL_TOP) as f32;
+        let line = tray.top + (TRAY_LEAD + FOOT_DETAIL_TOP) as f32;
         let strength = tray_band(tray, Toward::Bottom, 1.0).strength(line);
+        assert!(strength >= 0.4, "{strength}");
+    }
+
+    /// A section tab over bleeding rows sits as deep in its tray's blur, under the shell's
+    /// top band on a screen with no inset above it.
+    #[test]
+    fn a_section_tab_over_rows_sits_in_the_blur() {
+        use super::super::tabs::{TAB_PILL_H, TAB_PILL_TOP, TAB_STRIP_H};
+        let strip = (crate::shell::TOP_BAND + TAB_STRIP_H) as f32;
+        let tray = Rect::from_ltrb(0.0, 0.0, 400.0, strip + TRAY_LEAD as f32);
+        let label = (crate::shell::TOP_BAND + TAB_PILL_TOP + TAB_PILL_H / 2.0) as f32;
+        let strength = tray_band(tray, Toward::Top, 1.0).strength(label);
         assert!(strength >= 0.4, "{strength}");
     }
 

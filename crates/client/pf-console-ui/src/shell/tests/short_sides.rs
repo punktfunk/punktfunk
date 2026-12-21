@@ -224,9 +224,9 @@ fn a_toast_and_the_hint_bar_never_cross() {
 /// On a remote the explainer stands in the foot band and a toast takes the band from it: in
 /// Settings at 444, 500, 600 and 800 dp, while the toast shows the explainer has left, and the
 /// toast's pill meets no other word nor the row a word stands on (a 50 dp band across, inside
-/// the word's clip). The
-/// explainer is a recorded picture: its words are known by their message, its share by the
-/// shell's.
+/// the word's clip). A row that runs on into the foot band counts for nothing: the tray blurs
+/// it there. The explainer is a recorded picture: its words are known by their message, its
+/// share by the shell's.
 #[test]
 fn a_remote_toast_lands_on_no_word() {
     let k = crate::theme::SIDE_FLOOR;
@@ -269,8 +269,10 @@ fn a_remote_toast_lands_on_no_word() {
                 mid + half,
             );
             let explainer = pf_l10n::client::player_start_in_hint();
+            let foot = vp.height as f32 - (BOTTOM_BAND * k) as f32;
+            let sharp = |r: &&Run| r.layer == t.layer || (r.y0 + r.y1) / 2.0 < foot;
             let words = |r: &&Run| r.text != toast && !explainer.contains(r.text.trim());
-            for r in runs.iter().filter(words) {
+            for r in runs.iter().filter(words).filter(sharp) {
                 let (cy, row) = ((r.y0 + r.y1) / 2.0, (25.0 * k) as f32);
                 let clip = r.clip.map_or((f32::MIN, f32::MAX), |c| (c.top, c.bottom));
                 let band = ((cy - row).max(clip.0), (cy + row).min(clip.1));
@@ -358,51 +360,6 @@ fn a_long_title_beside_the_chip_is_never_cut() {
         for r in &runs {
             assert!(!r.text.ends_with('\u{2026}'), "cut: {:?}", r.text);
             assert!(r.x1 <= right + 1.0, "{:?} runs past the chip", r.text);
-        }
-    }
-}
-
-/// Settings at 600 dp (a quarter of a 1080p TV) and at 800 dp, the focus deep in a section: the
-/// rows stay between the section strip and the explainer, so no row's words meet the strip's
-/// or the explainer's.
-#[test]
-fn settings_rows_meet_neither_the_strip_nor_the_explainer() {
-    for vp in [side(960, 540), Viewport::plain(1280, 800)] {
-        let (mut s, _console, _library) =
-            shell(vec![Screen::Home(crate::screens::home::HomeScreen::new())]);
-        s.fake_clock = Some((100.0, 1.0 / 60.0));
-        assert!(s.switch_tab(crate::shell::Tab::Settings));
-        frames(&mut s, &vp, &[], 30);
-        for _ in 0..5 {
-            s.handle_menu(MenuEvent::Move(MenuDir::Down));
-            frames(&mut s, &vp, &[], 10);
-        }
-        let runs = frames(&mut s, &vp, &[], 60);
-        // Every line between the shell's tabs and the hint bar, as much as its clip shows.
-        let k = crate::theme::scale_for(f64::from(vp.height)).max(0.9);
-        let (top, bottom) = (
-            (TOP_BAND * k) as f32,
-            (f64::from(vp.height) - BOTTOM_BAND * k) as f32,
-        );
-        let shown: Vec<(&str, f32, f32, f32, f32)> = (runs.iter())
-            .map(|r| {
-                let c = r.clip.unwrap_or(skia_safe::Rect::new(0.0, 0.0, 1e6, 1e6));
-                (
-                    r.text.as_str(),
-                    r.x0,
-                    r.x1,
-                    r.y0.max(c.top),
-                    r.y1.min(c.bottom),
-                )
-            })
-            .filter(|&(_, _, _, y0, y1)| y1 > y0 && y0 > top && y1 < bottom)
-            .collect();
-        assert!(shown.len() > 8, "{}: rows show", vp.height);
-        for (i, a) in shown.iter().enumerate() {
-            for b in &shown[i + 1..] {
-                let meets = a.1 < b.2 && a.2 > b.1 && a.3 < b.4 && a.4 > b.3;
-                assert!(!meets, "{}: {:?} meets {:?}", vp.height, a.0, b.0);
-            }
         }
     }
 }

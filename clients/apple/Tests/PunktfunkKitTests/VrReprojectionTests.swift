@@ -186,7 +186,10 @@ final class VrReprojectionTests: XCTestCase {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice(), "no Metal device")
         let one = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
         let texture = try XCTUnwrap(device.makeTexture(descriptor: one))
-        let frame = VrPresenter.Frame(texture: texture, light: .sdr, renderOrientation: yaw(10), generation: 4, arrival: 100)
+        var render = VrRenderPose.predicted(forUptimeNs: 0)
+        render.orientation = yaw(10)
+        let frame = VrPresenter.Frame(
+            texture: texture, light: .sdr, renderPose: render, generation: 4, arrival: 100, number: 1)
         let head = pitch(5)
         let turned = VrPresenter.frameDraw(frame, seenAt: 100.01, head: head, generation: 4)
         XCTAssertEqual(turned.use, .turned(1))
@@ -201,6 +204,27 @@ final class VrReprojectionTests: XCTestCase {
         XCTAssertEqual(old.use, .room)
         XCTAssertNil(old.frame)
         XCTAssertEqual(VrPresenter.frameDraw(nil, seenAt: 100, head: head, generation: 4).use, .room)
+    }
+
+    /// Only a frame's first drawing, turned, reports its render pose: not a repeat, not a held
+    /// frame, not a refresh that shows only the room, not a frame without a render pose.
+    func testOnlyAFramesFirstDrawingReportsItsRenderPose() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice(), "no Metal device")
+        let one = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: one))
+        let render = VrRenderPose.predicted(forUptimeNs: 0)
+        let frame = { (n: UInt64, pose: VrRenderPose?) in
+            VrPresenter.Frame(texture: texture, light: .sdr, renderPose: pose, generation: 4, arrival: 100, number: n)
+        }
+        var last: UInt64 = 0
+        XCTAssertNil(VrPresenter.firstDrawing(frame(1, render), use: .room, last: &last))
+        XCTAssertEqual(VrPresenter.firstDrawing(frame(1, render), use: .turned(1), last: &last), render)
+        XCTAssertNil(VrPresenter.firstDrawing(frame(1, render), use: .turned(1), last: &last))
+        XCTAssertNil(VrPresenter.firstDrawing(frame(2, render), use: .held(1), last: &last))
+        XCTAssertNil(VrPresenter.firstDrawing(frame(2, render), use: .turned(1), last: &last), "not its first drawing")
+        XCTAssertEqual(VrPresenter.firstDrawing(frame(3, render), use: .turned(0.5), last: &last), render)
+        XCTAssertNil(VrPresenter.firstDrawing(frame(4, nil), use: .turned(1), last: &last))
+        XCTAssertNil(VrPresenter.firstDrawing(nil, use: .room, last: &last))
     }
 }
 #endif

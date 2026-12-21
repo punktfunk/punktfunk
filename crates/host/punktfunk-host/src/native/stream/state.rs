@@ -402,6 +402,9 @@ pub(super) struct StreamState {
     /// The watch on what the session's gamescope shows, for a session that follows its source.
     #[cfg(target_os = "linux")]
     pub(super) content: Option<super::session_watch::ContentFollow>,
+    /// The client asked for SDR: HDR content on its gamescope is captured in SDR.
+    #[cfg(target_os = "linux")]
+    pub(super) sdr_asked: bool,
     /// Screens past the first, when the session negotiated them. Before `send`: their loops
     /// hold senders the send thread waits out.
     pub(super) screens: Option<super::screens::ScreenSet>,
@@ -858,6 +861,8 @@ impl StreamState {
             following: None,
             #[cfg(target_os = "linux")]
             content: None,
+            #[cfg(target_os = "linux")]
+            sdr_asked: false,
             game_life,
             vr,
         };
@@ -944,7 +949,7 @@ impl StreamState {
             self.on_session_switch();
             self.on_mode_switch();
             self.on_screens();
-            self.on_format_change();
+            self.on_format_change()?;
             self.on_content()?;
             self.on_topology_reassert()?;
             self.on_fec_moved();
