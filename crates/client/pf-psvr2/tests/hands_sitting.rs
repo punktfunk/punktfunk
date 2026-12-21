@@ -21,6 +21,8 @@ use std::time::Instant;
 use pf_psvr2::hands::{Calibration, Hands, Place};
 use pf_psvr2::math::Quat;
 use pf_psvr2::recording::{Reader, Stream};
+use pf_psvr2::tracking::clock::VtsUnwrapper;
+use pf_psvr2::LightReport;
 use pf_psvr2::{Headset, Side, SILENT_NS};
 
 const ORIGIN_NS: i64 = 1_000_000_000;
@@ -44,6 +46,9 @@ pub struct Run {
     pub asked: Vec<(i64, [[Option<Place>; 5]; 2])>,
     pub restarts: Vec<(i64, usize)>,
     pub lights_ms: Vec<f64>,
+    /// At each light report after the first 10 s: the asked moment on the exposures' clock by
+    /// the headset's own clock, less the same by the light reports' fastest way, ns.
+    pub clocks_apart: Vec<f64>,
 }
 
 /// Feeds the recording at `path` through `hands` and `headset`.
@@ -54,6 +59,7 @@ pub fn run(path: &str, headset: &Headset, hands: &Hands, first_tick: i64) -> Run
     let mut parts: [[Option<Vec<u8>>; 2]; 2] = Default::default();
     let mut heard = [None::<i64>; 2];
     let mut next_tick = first_tick;
+    let (mut vts, mut fastest, mut first) = (VtsUnwrapper::default(), i64::MAX, None);
     while let Some(r) = reader.next_record().expect("a whole record") {
         let t = r.t_ns as i64;
         let data = &r.data[..];
@@ -87,6 +93,18 @@ pub fn run(path: &str, headset: &Headset, hands: &Hands, first_tick: i64) -> Run
                 let start = Instant::now();
                 let _ = hands.lights(data, t);
                 out.lights_ms.push(start.elapsed().as_secs_f64() * 1e3);
+                if let Ok(report) = LightReport::parse(data) {
+                    let vts_ns = vts.unwrap_ns(report.time_us());
+                    fastest = fastest.min(t - vts_ns);
+                    let since = *first.get_or_insert(t);
+                    if let Some(now) = hands
+                        .exposure_clock(t)
+                        .filter(|_| t - since > 10_000_000_000)
+                    {
+                        let by_lights = t - fastest + ORIGIN_NS;
+                        out.clocks_apart.push((now - by_lights) as f64);
+                    }
+                }
                 None
             }
             Stream::LeftIn => Some(0),
@@ -283,6 +301,14 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
             percentile(&mut turns, 1.0)
         );
     }
+
+    let mut apart: Vec<f64> = run.clocks_apart.iter().map(|ns| ns / 1e6).collect();
+    println!(
+        "the asked moment by the headset's clock against by the light reports' fastest way, ms: median {:.2}, 10th {:.2}, 90th {:.2}",
+        percentile(&mut apart, 0.5),
+        percentile(&mut apart, 0.1),
+        percentile(&mut apart, 0.9)
+    );
 
     let mut ms = run.lights_ms.clone();
     let mean = ms.iter().sum::<f64>() / ms.len() as f64;
