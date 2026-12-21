@@ -199,6 +199,7 @@ the seat's changes in a layer of its own.
   seats/<id>/overlays/<key>/upper        the seat's changes
   seats/<id>/overlays/<key>/mask         a prefix only: what stands in for the owner's profile
   seats/<id>/overlays/<key>/hide         a prefix only: ends the owner's `users`
+  seats/<id>/overlays/<key>/unfolded     a case-folded folder only: its copy, while the seat runs
   the owner's folder, idmapped           read-only
 ```
 
@@ -226,6 +227,11 @@ the seat's changes in a layer of its own.
   the prefix from its default one. That copy stops at the first of the prefix's links into the
   owner's Proton folder, which the seat can't reach. Proton points those links at the seat's
   Proton instead, into the seat's layer.
+- SteamOS keeps `/home` on an ext4 that can fold the case of names, and Proton turns that on for
+  the `drive_c` it makes there. An overlay over such a folder mounts, then fails every file in it.
+  So the overlay goes over a copy with plain folders and a hard link to each file, which takes no
+  space. It needs the owner's folder and the seats' state on one drive. Otherwise a game's folder
+  is read-only on the seat, and a prefix isn't mounted.
 - A mask with a whiteout at `pfx/user.reg` was made by an earlier version, and no Proton could
   start under it. It is replaced at the next start. A seat's layer without Proton's `version`
   file then loses its `pfx/user.reg` and `tracked_files`, which a failed start left.
