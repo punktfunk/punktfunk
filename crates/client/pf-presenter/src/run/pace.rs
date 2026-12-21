@@ -51,8 +51,8 @@ impl Shell {
             }
             st.win.ticks += 1;
         }
-        // A side's first SDR picture waits while another side still shows HDR: the screen
-        // turns once, and no picture is tone-mapped for a split.
+        // A side's first SDR picture waits while another side still shows HDR, so the screen
+        // turns once.
         let hdr_shown = (streams.iter()).any(|(_, st)| st.ready_announced && st.hdr);
         for (_, st) in streams.iter_mut() {
             st.waits_sdr = !st.ready_announced
