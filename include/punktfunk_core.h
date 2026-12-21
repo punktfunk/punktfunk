@@ -1938,8 +1938,8 @@ typedef struct PunktfunkLibraryWatch PunktfunkLibraryWatch;
 
 // Both Sense controllers of one headset, from [`punktfunk_psvr2_controllers_new`]. Any thread but
 // a real-time one may call. While [`punktfunk_psvr2_controllers_hands`] places the hands, a light
-// report solves, and a controller's report now and then does too: at worst 12 to 15 ms as a rule,
-// 47 ms measured once. The states, the output reports and the controllers' reports never wait for
+// report solves, and a controller's report now and then does too: at most 15 ms of work, longer
+// when the thread waits for a core (134 ms measured on a loaded Mac). The states, the output reports and the controllers' reports never wait for
 // another call's solve; the calibrations and the hands status do. Everything else takes
 // microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one monotonic clock, the one
 // the headset's reports are fed with: `CLOCK_UPTIME_RAW` on a Mac.

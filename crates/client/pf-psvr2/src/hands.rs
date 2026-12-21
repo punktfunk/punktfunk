@@ -13,10 +13,11 @@
 //! cameras lost is carried on its motion for 250 ms by the library; then its place stays where
 //! the library last had it, and its turn follows the motion sensor, until the cameras see it again.
 //!
-//! Locks: the solver's state is held through a solve (at worst 12 to 15 ms as a rule, 47 ms
-//! measured once). A controller report never waits for it: it is queued and given to the library,
-//! in order, by whoever holds the solver next. Asking for a place never waits either: while the
-//! solver is busy the answer is its newest one, carried by its speeds for at most [`CARRY_NS`].
+//! Locks: the solver's state is held through a solve: at most 15 ms of work, and up to
+//! 134 ms measured at low priority on a loaded Mac, where the thread waits for a core. A
+//! controller report never waits for it: it is queued and given to the library, in order, by
+//! whoever holds the solver next. Asking for a place never waits either: while the solver is busy
+//! the answer is its newest one, carried by its speeds for at most [`CARRY_NS`].
 //!
 //! [`Calibration`] reads one headset's file. The file's `about` field names every unit and axis.
 
