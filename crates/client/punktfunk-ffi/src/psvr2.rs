@@ -648,8 +648,10 @@ unsafe fn one_controller<'a>(
 /// Light reports and camera calibration transfers go in as their endpoints give them, while
 /// [`punktfunk_psvr2_controllers_hands`] runs; without it they change nothing and answer `Ok`. A
 /// light report that is cut short, older than the one before or out of step with its arrival is
-/// `BadPacket`. A calibration of another headset ends the placing: the status says `foreign`.
-/// `Unsupported` for both in a library built without the hands.
+/// `BadPacket`. A hand is placed only once the headset's camera calibration is the file's; one of
+/// another headset stops the placing and turns the lights off, and
+/// [`punktfunk_psvr2_controllers_hands_status`] says so until the app ends it. `Unsupported` for
+/// both in a library built without the hands.
 ///
 /// `changed` (null skips it) gets 1 when a button or a touch changed, and 0 otherwise. A state
 /// leaves after each report that is taken, with [`punktfunk_connection_send_vr_state`].
@@ -737,9 +739,10 @@ unsafe fn feed_cameras(
 ///
 /// After `Ok`: send [`punktfunk_psvr2_camera_mode_request`] with
 /// `PUNKTFUNK_PSVR2_CAMERAS_CONTROLLERS`, that one SET and no GET; feed every light report and
-/// the camera calibration transfer with `PUNKTFUNK_PSVR2_SOURCE_LIGHTS` and
-/// `_CAMERA_CALIBRATION`; send each report [`punktfunk_psvr2_controllers_next_output`] gives,
-/// which now carries the controllers' light timing, and ask it again at its `due_ns`.
+/// the camera calibration transfer, without which no hand is placed, with
+/// `PUNKTFUNK_PSVR2_SOURCE_LIGHTS` and `_CAMERA_CALIBRATION`; send each report
+/// [`punktfunk_psvr2_controllers_next_output`] gives, with the light timing in it, and ask it
+/// again at its `due_ns`.
 ///
 /// A null `path` ends the placing, at the end of a stream and on every other way out: each lit
 /// controller gets its "off" in the next reports. Keep asking `next_output` until
@@ -761,13 +764,12 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_hands(
         let c = &unsafe { live(c) }?.inner;
         #[cfg(feature = "hands")]
         {
-            if path.is_null() {
+            // SAFETY: null or NUL-terminated, and read during this call only (contract).
+            let path = unsafe { opt_cstr(path) }.map_err(|_| PunktfunkStatus::InvalidArg)?;
+            let Some(path) = path else {
                 c.end_hands();
                 return Ok(());
-            }
-            // SAFETY: non-null and NUL-terminated (contract).
-            let path = unsafe { std::ffi::CStr::from_ptr(path) };
-            let path = path.to_str().map_err(|_| PunktfunkStatus::InvalidArg)?;
+            };
             let calibration = pf_psvr2::hands::Calibration::read(path.as_ref()).map_err(|e| {
                 tracing::warn!(error = %e, "hand calibration refused");
                 match e {
@@ -787,6 +789,13 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_hands(
         }
     })
 }
+
+/// [`PunktfunkPsvr2Hands::headset`]: no camera calibration came yet; nothing is placed.
+pub const PUNKTFUNK_PSVR2_HEADSET_UNKNOWN: u8 = 0;
+/// [`PunktfunkPsvr2Hands::headset`]: the headset is the calibration file's.
+pub const PUNKTFUNK_PSVR2_HEADSET_SAME: u8 = 1;
+/// [`PunktfunkPsvr2Hands::headset`]: another headset; nothing is placed and the lights are off.
+pub const PUNKTFUNK_PSVR2_HEADSET_FOREIGN: u8 = 2;
 
 /// One hand in [`PunktfunkPsvr2Hands`].
 #[repr(C)]
@@ -813,8 +822,8 @@ pub struct PunktfunkPsvr2Hands {
     pub exposures: u64,
     pub left: PunktfunkPsvr2HandStatus,
     pub right: PunktfunkPsvr2HandStatus,
-    /// Non-zero when the headset's camera calibration is not the file's: nothing is placed.
-    pub foreign: u8,
+    /// `PUNKTFUNK_PSVR2_HEADSET_*`: whether the headset is the calibration file's.
+    pub headset: u8,
     /// Zero.
     pub reserved: [u8; 7],
 }
@@ -826,7 +835,8 @@ const _: () = assert!(
 
 /// How the placing goes at `now_ns`, into `out`. `NoFrame`, with `out` untouched, while no
 /// placing runs: before [`punktfunk_psvr2_controllers_hands`] and once the last "off" after its
-/// end went. `Unsupported` in a library built without the hands.
+/// end went. A placing for another headset runs, placing nothing, until the app ends it.
+/// `Unsupported` in a library built without the hands.
 ///
 /// # Safety
 /// `c` is a live handle; `out` is writable for one [`PunktfunkPsvr2Hands`].
@@ -845,19 +855,23 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_hands_status(
         #[cfg(feature = "hands")]
         {
             let s = c.hands_status().ok_or(PunktfunkStatus::NoFrame)?;
-            let poses = c.poses_at(now_ns);
+            let placed = c.hands_placed(now_ns);
             let hand = |i: usize| PunktfunkPsvr2HandStatus {
                 seen: s.hands[i].seen,
                 light_delay_us: s.hands[i].light_delay_ms.map_or(-1, |ms| (ms * 1e3) as i32),
                 restarts: s.hands[i].restarts,
-                placed: u8::from(poses[i].is_some_and(|p| p.placed)),
+                placed: u8::from(placed[i]),
                 reserved: [0; 7],
             };
             let status = PunktfunkPsvr2Hands {
                 exposures: s.exposures,
                 left: hand(0),
                 right: hand(1),
-                foreign: u8::from(s.foreign),
+                headset: match s.headset {
+                    pf_psvr2::hands::Match::Unknown => PUNKTFUNK_PSVR2_HEADSET_UNKNOWN,
+                    pf_psvr2::hands::Match::Same => PUNKTFUNK_PSVR2_HEADSET_SAME,
+                    pf_psvr2::hands::Match::Foreign => PUNKTFUNK_PSVR2_HEADSET_FOREIGN,
+                },
                 reserved: [0; 7],
             };
             // SAFETY: `out` is non-null and writable for one struct (contract).
@@ -955,7 +969,8 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_output(
 /// feed. Send the reports in the order they come, one sender per controller: each carries a
 /// running number. While [`punktfunk_psvr2_controllers_hands`] places the hands, every report
 /// carries the controller's light command, a new one at most once a second, and `due_ns` is at
-/// most 100 ms away.
+/// most 100 ms away. A command counts as taken once its report is handed out here: send a
+/// refused report again until the system takes it.
 ///
 /// # Safety
 /// `c` is a live handle; `out` is writable for one [`PunktfunkPsvr2Report`].

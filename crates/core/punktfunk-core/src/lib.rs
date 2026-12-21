@@ -124,7 +124,7 @@ pub const ABI_VERSION: u32 = 98;
 /// FNV-1a of the generated `include/punktfunk_core.h` without comments or the version define.
 /// `gen-headers`'s `abi_header_hash` test fails on a change; update this beside `ABI_VERSION`.
 /// cbindgen:ignore
-pub const ABI_HEADER_HASH: u64 = 0xd892_4a90_7a8b_99bf;
+pub const ABI_HEADER_HASH: u64 = 0x208c_f79e_b919_d294;
 
 #[cfg(test)]
 mod env_tests {
