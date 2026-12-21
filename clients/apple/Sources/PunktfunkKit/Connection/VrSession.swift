@@ -187,11 +187,6 @@ public struct VrRenderPose: Sendable, Equatable {
     }
 }
 
-/// Which controller, as the C structs number them.
-enum SenseHand: UInt8, Sendable, CaseIterable {
-    case left = 0, right
-}
-
 extension PunktfunkVrOutput {
     /// Stops the motor and frees the trigger.
     static func silence(_ hand: SenseHand) -> PunktfunkVrOutput {

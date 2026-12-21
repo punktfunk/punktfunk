@@ -22,7 +22,7 @@ pub use crate::sense::Hand as Side;
 
 /// A controller silent for this long is gone until its next report. The VR driver calls a pose
 /// this old lost too.
-const SILENT_NS: i64 = 500_000_000;
+pub const SILENT_NS: i64 = 500_000_000;
 
 /// The gyro turns the newest orientation at most this far ahead: a report comes every 15 ms over
 /// Bluetooth, and the asked moment leads by the display's latency.

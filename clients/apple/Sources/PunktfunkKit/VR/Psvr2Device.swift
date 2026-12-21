@@ -1,7 +1,7 @@
-// The PS VR2 headset over USB, read with IOUSBHost. Interface, endpoint and control-request
-// numbers are Halliday's (MIT, github.com/ThiagoTelho/halliday at 328ce69):
-// `core/halliday-core/src/psvr2/protocol.rs` and `usb.rs`. The gaze SET is GAV PSVR2 Player's
-// (MIT, github.com/GAVProject/gav-psvr2-player-mac at 2dea230): `tools/psvr2_gaze.c`. No code is copied.
+// The PS VR2 headset over USB, read with IOUSBHost. Interfaces 3, 5, 6, 7, their endpoints and the control requests
+// are Halliday's (MIT, github.com/ThiagoTelho/halliday at 328ce69: `core/halliday-core/src/psvr2/`); interfaces 8, 10
+// and endpoints 0x89, 0x8B PSVR2-DriverKit's (BSL-1.0, github.com/mkooner/PSVR2-DriverKit at b7edcf3: `psvr2_protocol.h`).
+// The gaze SET is GAV PSVR2 Player's (MIT, github.com/GAVProject/gav-psvr2-player-mac at 2dea230). No code is copied.
 
 #if os(macOS)
 
@@ -9,14 +9,14 @@ import Foundation
 import IOKit
 import IOUSBHost
 
-/// The PS VR2 headset on USB: notices it come and go, opens its three report streams with
+/// The PS VR2 headset on USB: notices it come and go, opens the report streams it is asked for with
 /// IOUSBHost and hands each report to one callback, unparsed. `pf-psvr2` parses the reports.
 ///
 /// Watching costs IOKit match notifications; nothing is open until `open`. `onPresence(true)`
-/// means interfaces 3, 5 and 7 are registered, so `open` can find them. A session claims those
+/// means interfaces 3, 5 and 7 are registered, so `open` can find them. A VR session claims those
 /// three; the headset's HID, audio and display interfaces stay with macOS. The motion stream is
-/// read first, and the pose and gaze streams start at its first report: a pose that an earlier
-/// reader left in the endpoint then arrives after a motion sample, and the tracker refuses it.
+/// read first, and the other streams start at its first report: a pose that an earlier reader
+/// left in the endpoint then arrives after a motion sample, and the tracker refuses it.
 ///
 /// `onPresence`, `onReport` and `onEnd` run on one private serial queue, one call at a time.
 /// `onReport` must not block: each stream has four reads queued, 8 ms of motion reports. Its
@@ -24,26 +24,70 @@ import IOUSBHost
 /// first thing in the read's completion. A callback may call `open`, `close`, `stopGazeRearm`
 /// and release the device; `send` blocks and is refused there.
 ///
-/// A read error or an unplug ends the session: every stream stops, `onEnd` fires once, and
-/// `open` works again. `close` ends the session without `onEnd`; once it returns, no `onReport`
+/// An unplug, a read that finds the device gone, a failed requeue or a read error on the motion
+/// stream ends the session: every stream stops, `onEnd` fires once, and `open` works again. A read
+/// error on another stream ends it too, or with `onLost` that stream alone. `close` ends the session without `onEnd`; once it returns, no `onReport`
 /// or `onEnd` of that session runs. `onPresence` stops when the device is released.
 final class Psvr2Device {
     enum Stream: Int, CaseIterable, Sendable {
         case motion, pose, gaze
+        /// `tools/psvr2-recorder` alone reads these: the cameras' pictures, the lights the
+        /// headset finds in them, and the cameras' factory calibration.
+        case pictures, lights, calibration
 
-        var interface: Int { [7, 3, 5][rawValue] }
+        /// What a VR session reads.
+        static let session: [Stream] = [.motion, .pose, .gaze]
+
+        var interface: Int {
+            switch self {
+            case .motion: 7
+            case .pose: 3
+            case .gaze: 5
+            case .pictures: 6
+            case .lights: 8
+            case .calibration: 10
+            }
+        }
+
         /// The motion stream exists only in interface 7's alternate setting 1.
         var alternateSetting: Int { self == .motion ? 1 : 0 }
-        var endpoint: Int { [0x88, 0x83, 0x85][rawValue] }
+
+        var endpoint: Int {
+            switch self {
+            case .motion: 0x88
+            case .pose: 0x83
+            case .gaze: 0x85
+            case .pictures: 0x87
+            case .lights: 0x89
+            case .calibration: 0x8B
+            }
+        }
+
+        /// The motion endpoint sends at most 1024 bytes an interval. Pose and gaze reports (512
+        /// and 328 bytes) end in a short packet only on SuperSpeed, so `open` refuses a slower
+        /// link. A picture has up to 1,040,640 bytes and a light report 36,944.
+        var bufferSize: Int {
+            switch self {
+            case .motion, .pose, .gaze: 1024
+            case .pictures: 1 << 20
+            case .lights: 1 << 16
+            case .calibration: 1 << 15
+            }
+        }
+
+        /// Throws unless `streams` starts with `.motion` and names each stream once: a session
+        /// keeps one buffer set per stream and starts the others at the first motion report.
+        static func check(_ streams: [Stream]) throws {
+            guard streams.first == .motion, Set(streams).count == streams.count else {
+                throw Psvr2Error.io("open psvr2 streams: \(streams) is not motion first, each once")
+            }
+        }
     }
 
     typealias ReportHandler = (Stream, UnsafeRawBufferPointer, UInt64) -> Void
 
     static let vendorID = 0x054C
     static let productID = 0x0CDE
-    /// The motion endpoint sends at most 1024 bytes an interval. Pose and gaze reports (512 and
-    /// 328 bytes) end in a short packet only on SuperSpeed, so `open` refuses a slower link.
-    static let bufferSize = 1024
     static let queuedReads = 4
 
     private let queue = DispatchQueue(label: "io.unom.punktfunk.psvr2", qos: .userInteractive)
@@ -66,14 +110,18 @@ final class Psvr2Device {
         presence.stop()
     }
 
-    /// Claims the headset's interfaces and starts the motion stream. Throws `busy` while another
-    /// process holds an interface: try again later.
-    func open(onReport: @escaping ReportHandler, onEnd: @escaping (Psvr2Error) -> Void) throws {
+    /// Claims the interfaces of `streams` and starts the motion stream. `streams` starts with
+    /// `.motion` and names each stream once, else `open` throws before it claims anything. Throws
+    /// `busy` while another process holds an interface: try again later. With `onLost`, a read
+    /// error on another stream than motion ends that stream alone, and `onLost` hears of it.
+    func open(_ streams: [Stream] = Stream.session, onReport: @escaping ReportHandler,
+              onLost: ((Psvr2Error) -> Void)? = nil, onEnd: @escaping (Psvr2Error) -> Void) throws {
+        try Stream.check(streams)
         try onQueue {
             if let session, !session.gate.ended { throw Psvr2Error.alreadyOpen }
-            let s = Session(queue: queue, onReport: onReport, onEnd: onEnd)
+            let s = Session(queue: queue, streams: streams, onReport: onReport, onLost: onLost, onEnd: onEnd)
             do {
-                for stream in Stream.allCases {
+                for stream in streams {
                     let interface = try openInterface(stream, for: s)
                     s.interfaces.append(interface)
                     if stream.alternateSetting != 0 {
@@ -152,7 +200,7 @@ final class Psvr2Device {
 
     /// Plain property matching: the USB family's own rules want `bConfigurationValue` beside
     /// `bInterfaceNumber`.
-    fileprivate static func matching(interface: Int) -> NSMutableDictionary {
+    static func matching(interface: Int) -> NSMutableDictionary {
         let d = IOServiceMatching("IOUSBHostInterface") as NSMutableDictionary
         d[kIOPropertyMatchKey] = ["idVendor": vendorID, "idProduct": productID, "bInterfaceNumber": interface]
         return d
@@ -199,7 +247,7 @@ final class Psvr2Device {
             self.onChange = onChange
         }
 
-        var present: Bool { Stream.allCases.allSatisfy { matched[$0.interface, default: 0] > 0 } }
+        var present: Bool { Stream.session.allSatisfy { matched[$0.interface, default: 0] > 0 } }
 
         func watch() {
             guard !stopped, let port = IONotificationPortCreate(kIOMainPortDefault) else { return }
@@ -209,7 +257,7 @@ final class Psvr2Device {
             let callback: IOServiceMatchingCallback = { me, iterator in
                 Unmanaged<Presence>.fromOpaque(me!).takeUnretainedValue().drain(iterator)
             }
-            for stream in Stream.allCases {
+            for stream in Stream.session {
                 for (type, delta) in [(kIOFirstMatchNotification, 1), (kIOTerminatedNotification, -1)] {
                     var iterator: io_iterator_t = 0
                     IOServiceAddMatchingNotification(
@@ -247,32 +295,42 @@ final class Psvr2Device {
     /// One open of the headset. Everything here runs on the device's queue.
     private final class Session {
         let queue: DispatchQueue
+        /// `interfaces`, `pipes` and `buffers` are in this order.
+        let streams: [Stream]
         let onReport: ReportHandler
+        let onLost: ((Psvr2Error) -> Void)?
         let onEnd: (Psvr2Error) -> Void
         var gate = Psvr2ReadGate()
         var rearm = Psvr2GazeRearm()
         var interfaces: [IOUSBHostInterface] = []
         var pipes: [IOUSBHostPipe] = []
         /// Per stream, one buffer per queued read, reused.
-        var buffers: [[NSMutableData]] = Array(repeating: [], count: Stream.allCases.count)
+        var buffers: [[NSMutableData]]
+        var lost: Set<Stream> = []
         var timer: DispatchSourceTimer?
 
-        init(queue: DispatchQueue, onReport: @escaping ReportHandler, onEnd: @escaping (Psvr2Error) -> Void) {
+        init(queue: DispatchQueue, streams: [Stream], onReport: @escaping ReportHandler,
+             onLost: ((Psvr2Error) -> Void)?, onEnd: @escaping (Psvr2Error) -> Void) {
             self.queue = queue
+            self.streams = streams
             self.onReport = onReport
+            self.onLost = onLost
             self.onEnd = onEnd
+            buffers = Array(repeating: [], count: streams.count)
         }
 
+        private func index(_ stream: Stream) -> Int { streams.firstIndex(of: stream)! }
+
         func start(_ stream: Stream) throws {
-            let i = stream.rawValue
+            let i = index(stream)
             for slot in 0..<Psvr2Device.queuedReads {
-                buffers[i].append(try interfaces[i].ioData(withCapacity: Psvr2Device.bufferSize))
+                buffers[i].append(try interfaces[i].ioData(withCapacity: stream.bufferSize))
                 try enqueue(stream, slot)
             }
         }
 
         func enqueue(_ stream: Stream, _ slot: Int) throws {
-            let i = stream.rawValue
+            let i = index(stream)
             try pipes[i].enqueueIORequest(with: buffers[i][slot], completionTimeout: 0) { [self] status, count in
                 completed(stream, slot, status, count)
             }
@@ -280,12 +338,20 @@ final class Psvr2Device {
 
         func completed(_ stream: Stream, _ slot: Int, _ status: IOReturn, _ count: Int) {
             let now = Psvr2Device.now()
-            let buffer = buffers[stream.rawValue][slot]
+            // A lost stream's other reads still complete, and are dropped. Its interface stays
+            // claimed until the session ends.
+            guard !lost.contains(stream) else { return }
+            let buffer = buffers[index(stream)][slot]
             switch gate.completed(stream, status: status, count: count, capacity: buffer.length) {
             case .drop:
                 return
             case .fail(let error):
-                end(error)
+                if let onLost, stream != .motion, error != .unplugged, !gate.ended {
+                    lost.insert(stream)
+                    onLost(error)
+                } else {
+                    end(error)
+                }
                 return
             case .deliver(let n, let startOthers):
                 if n > 0 {
@@ -293,11 +359,8 @@ final class Psvr2Device {
                     if stream == .gaze { rearm.heard(at: now) }
                 }
                 if startOthers {
-                    do {
-                        try start(.pose)
-                        try start(.gaze)
-                    } catch {
-                        end(.io("start psvr2 pose and gaze reads: \(Psvr2Error.cause(error))"))
+                    do { try streams.dropFirst().forEach(start) } catch {
+                        end(.io("start psvr2 reads after motion: \(Psvr2Error.cause(error))"))
                     }
                 }
             }

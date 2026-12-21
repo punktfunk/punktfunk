@@ -1,7 +1,8 @@
 // Copied from Halliday (https://github.com/ThiagoTelho/halliday) at commit 328ce69,
 // core/halliday-core/src/recording.rs. MIT licence, Copyright (c) 2026 Thiago Telho: LICENSE beside
 // this file.
-// Changed here: `Stream::Gaze` (5) added for the gaze stream.
+// Changed here: `Stream::Gaze` (5) added for the gaze stream, and 6 to 13 for
+// `tools/psvr2-recorder`. `Stream::from_u8` is public.
 
 //! Recordings of raw headset streams, so tracking code can be developed and tested without a
 //! headset: record once with `halliday-probe --record`, replay in tests and tools.
@@ -40,10 +41,26 @@ pub enum Stream {
     DistortionCalibration = 4,
     /// Gaze bulk packet.
     Gaze = 5,
+    /// Light report: what the cameras saw, as the headset found it.
+    Lights = 6,
+    /// Transfer from the camera calibration endpoint.
+    CameraCalibration = 7,
+    /// Camera picture: whole, or its 256-byte header alone while no pictures are kept.
+    Picture = 8,
+    /// What the left controller sent, report id first: input reports, and the two halves of
+    /// feature report `0x05`.
+    LeftIn = 9,
+    RightIn = 10,
+    /// Output report the left controller took, at the moment macOS said so. Its own time field
+    /// (bytes 18 to 21) is when it was made, in microseconds since the recording started.
+    LeftOut = 11,
+    RightOut = 12,
+    /// Control packet the headset took, as `encode_control` made it: the camera mode.
+    HeadsetOut = 13,
 }
 
 impl Stream {
-    fn from_u8(v: u8) -> Option<Stream> {
+    pub fn from_u8(v: u8) -> Option<Stream> {
         Some(match v {
             0 => Stream::Note,
             1 => Stream::Status,
@@ -51,6 +68,14 @@ impl Stream {
             3 => Stream::FirmwareInfo,
             4 => Stream::DistortionCalibration,
             5 => Stream::Gaze,
+            6 => Stream::Lights,
+            7 => Stream::CameraCalibration,
+            8 => Stream::Picture,
+            9 => Stream::LeftIn,
+            10 => Stream::RightIn,
+            11 => Stream::LeftOut,
+            12 => Stream::RightOut,
+            13 => Stream::HeadsetOut,
             _ => return None,
         })
     }
