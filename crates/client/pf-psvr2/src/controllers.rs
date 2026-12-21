@@ -207,6 +207,9 @@ struct Hand {
     led_taken: Option<u8>,
     #[cfg(feature = "hands")]
     led_sent_ns: Option<i64>,
+    /// The motion sensor's calibration, for a placing that starts after it was read.
+    #[cfg(feature = "hands")]
+    calibration: Option<Calibration>,
 }
 
 impl Hand {
@@ -234,6 +237,8 @@ impl Hand {
             led_taken: None,
             #[cfg(feature = "hands")]
             led_sent_ns: None,
+            #[cfg(feature = "hands")]
+            calibration: None,
         }
     }
 
@@ -476,10 +481,12 @@ fn vibration_mode(frequency_hz: f32) -> u8 {
     }
 }
 
-/// Both controllers of one headset. Every call holds its locks for a few microseconds, so any
-/// thread may call but a real-time one. With the `hands` feature a light report holds the
-/// cameras' solver for as long as it solves; no other call waits for that. Times are on the clock
-/// the headset's arrival times use.
+/// Both controllers of one headset. Any thread may call but a real-time one, and each call takes
+/// microseconds, but while the cameras place the hands (`hands` feature): a light report solves,
+/// and so does a controller's report now and then when the solver is free, up to about 14 ms.
+/// Poses, output reports and controller reports never wait for another call's solve; the
+/// calibrations and [`Controllers::hands_status`] do. Times are on the clock of the headset's
+/// arrival times.
 pub struct Controllers {
     headset: Arc<Headset>,
     hands: Mutex<[Hand; 2]>,
@@ -526,8 +533,11 @@ impl Controllers {
         };
         self.hands()[side as usize].sense.set_calibration(c);
         #[cfg(feature = "hands")]
-        if let Some(t) = self.tracking() {
-            t.calibrate(side, first, second);
+        {
+            self.hands()[side as usize].calibration = Some(c);
+            if let Some(t) = self.tracking() {
+                t.set_calibration(side, c);
+            }
         }
         true
     }
@@ -595,21 +605,31 @@ impl Controllers {
         lock(&self.tracking).clone()
     }
 
-    /// Places the hands by the cameras with this headset's calibration. A headset camera
-    /// calibration that came before is checked at once. False while a tracker runs, until its
-    /// last "off" went, or when the library refuses the calibration.
+    /// Places the hands by the cameras with this headset's calibration. The headset's camera
+    /// calibration and the controllers' own, when they came before, are taken at once. False
+    /// while a tracker runs, until its last "off" went, or when the library refuses the file.
     pub fn start_hands(&self, calibration: crate::hands::Calibration) -> bool {
+        let Some(t) = crate::hands::Hands::new(self.headset.clone(), calibration) else {
+            return false;
+        };
+        // Made before the slot is locked, which every other call reads.
+        let t = Arc::new(t);
         let mut tracking = lock(&self.tracking);
         if tracking.is_some() {
             return false;
         }
-        let Some(t) = crate::hands::Hands::new(self.headset.clone(), calibration) else {
-            return false;
-        };
+        *tracking = Some(t.clone());
+        drop(tracking);
+        // Read after the tracker can be found, so one that comes meanwhile is not missed.
         if let Some(cameras) = &*lock(&self.cameras) {
             t.check(cameras);
         }
-        *tracking = Some(Arc::new(t));
+        for side in [Side::Left, Side::Right] {
+            let calibration = self.hands()[side as usize].calibration;
+            if let Some(c) = calibration {
+                t.set_calibration(side, c);
+            }
+        }
         true
     }
 
@@ -1377,6 +1397,15 @@ mod tests {
         let controllers = Controllers::new(Arc::new(Headset::new()));
         assert!(!controllers.calibrate(Side::Left, &a, &a));
         assert!(!controllers.calibrate(Side::Left, &a, &b[..63]));
+        #[cfg(feature = "hands")]
+        {
+            use crate::hands::tests::{calibration, sensor_calibration};
+            assert!(controllers.calibrate(Side::Left, &a, &b));
+            // A placing that starts later has it too.
+            assert!(controllers.start_hands(calibration()));
+            let taken = sensor_calibration(&controllers.tracking().unwrap(), Side::Left);
+            assert_eq!(Some(taken), Calibration::parse(&a, &b));
+        }
         let rate_after = |calibrate: bool| {
             controllers.detach(Side::Left);
             assert!(!calibrate || controllers.calibrate(Side::Left, &b, &a));

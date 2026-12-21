@@ -44,6 +44,9 @@ const ORIGIN_NS: i64 = 1_000 * MS;
 /// A device time this far out of step with its arrival is odd; three in a row are a new clock.
 const JUMP_NS: i64 = 300 * MS;
 const RESYNC_AFTER: u32 = 3;
+/// They tell of a new clock only when they are out of step by the same: reports held up together
+/// arrive at once, each less late than the one before by the time between two.
+const SAME_WAY_NS: i64 = 8 * MS;
 /// A light report that arrives this much sooner than the fastest one is odd too: its exposure
 /// would be taken as the newest and refuse the real ones after it.
 const EARLY_NS: i64 = 50 * MS;
@@ -228,6 +231,25 @@ struct Held {
     align: Quat,
 }
 
+/// Reports in a row whose arrival is out of step with their clock.
+#[derive(Default)]
+struct Odd {
+    count: u32,
+    way_ns: i64,
+}
+
+impl Odd {
+    /// One more, that took `way_ns`. True when it makes a new clock.
+    fn again(&mut self, way_ns: i64) -> bool {
+        let same = self.count > 0 && (way_ns - self.way_ns).abs() <= SAME_WAY_NS;
+        if !same {
+            *self = Odd { count: 0, way_ns };
+        }
+        self.count += 1;
+        self.count >= RESYNC_AFTER
+    }
+}
+
 struct HandState {
     sense: Controller,
     calibration: sense::Calibration,
@@ -235,8 +257,7 @@ struct HandState {
     /// The motion sensor's clock, without its wraps.
     ticks: Option<i64>,
     heard_ns: Option<i64>,
-    /// Reports in a row out of step with the clock.
-    out_of_step: u32,
+    odd: Odd,
     /// The newest report given to the library, on the exposures' clock.
     given_ns: Option<i64>,
     held: Option<Held>,
@@ -253,7 +274,7 @@ impl HandState {
             clock: Clock::new(CLOCK_WINDOW_NS, 1),
             ticks: None,
             heard_ns: None,
-            out_of_step: 0,
+            odd: Odd::default(),
             given_ns: None,
             held: None,
             status,
@@ -267,7 +288,7 @@ struct State {
     vts: VtsUnwrapper,
     /// The headset's clock against the arrivals of its light reports.
     exposures: Clock,
-    out_of_step: u32,
+    odd: Odd,
     /// The newest exposure taken: its stamp as sent, and on the exposures' clock.
     newest: Option<(u32, i64)>,
     /// Where the head was at the newest exposure solved.
@@ -341,7 +362,7 @@ impl State {
     /// The headset's clock jumped: everything starts over but the controllers' clocks.
     fn restart(&mut self, rig: &Rig) {
         (self.vts, self.exposures) = (VtsUnwrapper::default(), Clock::new(CLOCK_WINDOW_NS, 1));
-        (self.out_of_step, self.newest, self.head) = (0, None, None);
+        (self.odd, self.newest, self.head) = (Odd::default(), None, None);
         self.new_tracker(rig);
     }
 
@@ -365,7 +386,7 @@ impl State {
         };
         for (side, hand) in self.hands.iter_mut().enumerate() {
             let seen = t.pose(side, at).map(|h| h.seen_ns);
-            let seen = seen.filter(|ns| (ORIGIN_NS..=at).contains(ns));
+            let seen = seen.filter(|&ns| is_exposure(ns, at));
             if seen.is_some() && seen != hand.status.seen_ns {
                 hand.status.seen += 1;
                 hand.status.seen_ns = seen;
@@ -373,7 +394,7 @@ impl State {
         }
     }
 
-    /// Takes one controller report the queue held. `input` is the report parsed.
+    /// Takes one controller report the queue held.
     fn motion(&mut self, rig: &Rig, q: &Queued) {
         let (side, report, arrival_ns) = (q.side, &q.report[..], q.arrival_ns);
         let Ok(input) = InputReport::parse(side, report) else {
@@ -392,13 +413,12 @@ impl State {
         };
         let mut ticks = unwrap(self.hands[i].ticks);
         let hand = &mut self.hands[i];
-        let odd = hand.clock.fastest().is_some_and(|least| {
-            let way = arrival_ns - ticks * 1000 / 3;
-            (way - least).abs() > JUMP_NS
-        });
-        hand.out_of_step = if odd { hand.out_of_step + 1 } else { 0 };
-        if odd {
-            if hand.out_of_step < RESYNC_AFTER {
+        let way = arrival_ns - ticks * 1000 / 3;
+        let least = hand.clock.fastest().unwrap_or(way);
+        if (way - least).abs() > JUMP_NS {
+            // Odd or not, the controller is there.
+            hand.heard_ns = Some(arrival_ns);
+            if !hand.odd.again(way) {
                 return;
             }
             self.restart_hand(side);
@@ -406,7 +426,7 @@ impl State {
         }
         let hand = &mut self.hands[i];
         let device_ns = ticks * 1000 / 3;
-        hand.ticks = Some(ticks);
+        (hand.ticks, hand.odd) = (Some(ticks), Odd::default());
         hand.clock.take(device_ns, arrival_ns);
         hand.heard_ns = Some(arrival_ns);
         if hand.sense.ingest_at(report, arrival_ns).is_err() || !hand.sense.is_settled() {
@@ -460,10 +480,7 @@ impl State {
     fn solved(&self, i: usize, at_ns: i64) -> Option<sys::Hand> {
         let hand = &self.hands[i];
         let h = self.tracker.as_ref()?.pose(i, at_ns)?;
-        let near = self.head.is_some_and(|head| {
-            let d = (0..3).map(|k| (f64::from(h.position[k]) - head[k]).powi(2));
-            d.sum::<f64>().sqrt() <= REACH_M
-        });
+        let near = in_reach(h.position, self.head?);
         (near && recent(at_ns, hand.status.seen_ns, hand.given_ns) && placed(&h)).then_some(h)
     }
 
@@ -476,8 +493,25 @@ impl State {
         }
         let own = carried_turn(&hand.sense, arrival_ns);
         let parts = (rig.sensor_turn[i], rig.grip[i]);
-        choose(self.solved(i, at_ns), hand.held, own, parts)
+        // The library has no place for a moment before its newest light: that one, carried back.
+        let from_ns = hand.status.seen_ns.map_or(at_ns, |seen| seen.max(at_ns));
+        let place = choose(self.solved(i, from_ns), hand.held, own, parts)?;
+        Some(match place.tracked {
+            true => carried(place, at_ns - from_ns),
+            false => place,
+        })
     }
+}
+
+/// Whether `ns` can be the moment of an exposure given to the library, the newest at `newest_ns`.
+fn is_exposure(ns: i64, newest_ns: i64) -> bool {
+    (ORIGIN_NS..=newest_ns).contains(&ns)
+}
+
+/// Whether a hand at `position` is within [`REACH_M`] of the head.
+fn in_reach(position: Vec3, head: [f64; 3]) -> bool {
+    let d = (0..3).map(|k| (f64::from(position[k]) - head[k]).powi(2));
+    d.sum::<f64>().sqrt() <= REACH_M
 }
 
 /// A report's moment on the exposures' clock: its device time, moved by the fastest way from the
@@ -529,7 +563,7 @@ impl Hands {
                 tracker,
                 vts: VtsUnwrapper::default(),
                 exposures: Clock::new(CLOCK_WINDOW_NS, 1),
-                out_of_step: 0,
+                odd: Odd::default(),
                 newest: None,
                 head: None,
                 hands: [hand(Side::Left), hand(Side::Right)],
@@ -578,18 +612,16 @@ impl Hands {
             return Ok(());
         }
         let mut vts_ns = st.vts.unwrap_ns(time_us);
-        let odd = st.exposures.fastest().is_some_and(|least| {
-            let way = arrival_ns - vts_ns;
-            way - least > JUMP_NS || least - way > EARLY_NS
-        });
-        st.out_of_step = if odd { st.out_of_step + 1 } else { 0 };
-        if odd {
-            if st.out_of_step < RESYNC_AFTER {
+        let way = arrival_ns - vts_ns;
+        let least = st.exposures.fastest().unwrap_or(way);
+        if way - least > JUMP_NS || least - way > EARLY_NS {
+            if !st.odd.again(way) {
                 return Err(Refused::OutOfStep);
             }
             st.restart(&self.rig);
             vts_ns = st.vts.unwrap_ns(time_us);
         }
+        st.odd = Odd::default();
         let t = vts_ns + ORIGIN_NS;
         if st.newest.is_some_and(|(_, newest)| t <= newest) {
             return Err(Refused::OutOfOrder);
@@ -670,14 +702,21 @@ impl Hands {
         let Some(c) = sense::Calibration::parse(first, second) else {
             return false;
         };
+        self.set_calibration(side, c);
+        true
+    }
+
+    /// The same, parsed.
+    pub(crate) fn set_calibration(&self, side: Side, c: sense::Calibration) {
         let hand = &mut lock(&self.state).hands[side as usize];
         hand.calibration = c;
         hand.sense.set_calibration(c);
-        true
     }
 
     /// Takes one input report of a controller, report id first, that arrived at `arrival_ns`. It
     /// never waits for a solve: it is queued and given to the library by whoever holds it next.
+    /// With the solver free that is this call, and the library may then solve the newest exposure
+    /// once more, up to about 12 ms.
     /// A controller on a cable is not placed: its lights stay off.
     pub fn motion(&self, side: Side, report: &[u8], arrival_ns: i64) {
         let Ok(bytes) = <[u8; sense::REPORT_LEN_BLUETOOTH]>::try_from(report) else {
@@ -740,8 +779,15 @@ impl Hands {
             });
             return place;
         }
-        let answer = lock(&self.asked).answers[i]?;
-        Some(carried(answer.place?, at - answer.at_ns))
+        self.place_while_solving(side, at)
+    }
+
+    /// What [`Hands::place_at`] answers while the solver is busy, for `at_ns` on the exposures'
+    /// clock: the newest answer, carried.
+    #[doc(hidden)]
+    pub fn place_while_solving(&self, side: Side, at_ns: i64) -> Option<Place> {
+        let answer = lock(&self.asked).answers[side as usize]?;
+        Some(carried(answer.place?, at_ns - answer.at_ns))
     }
 
     /// The light commands to put into the controllers' output reports now. Call it often: the
@@ -1006,6 +1052,10 @@ pub(crate) mod tests {
 
     pub(crate) const T0: i64 = 1_000_000_000_000;
 
+    pub(crate) fn sensor_calibration(h: &Hands, side: Side) -> sense::Calibration {
+        lock(&h.state).hands[side as usize].calibration
+    }
+
     pub(crate) fn calibration() -> Calibration {
         Calibration::parse(&calibration::tests::file(|_| {})).unwrap()
     }
@@ -1094,8 +1144,11 @@ pub(crate) mod tests {
         // 400 ms of silence is a gap, 500 ms a new start.
         let t = reports(&h, Side::Left, t + 400 * MS, 10);
         assert_eq!(h.status().hands[0].restarts, 0);
+        // The other hand goes on in the same library.
+        lock(&h.state).hands[1].given_ns = Some(7);
         reports(&h, Side::Left, t + SILENT_NS, 10);
         assert_eq!(h.status().hands.map(|s| s.restarts), [1, 0]);
+        assert_eq!(lock(&h.state).hands[1].given_ns, Some(7));
     }
 
     /// A clock that jumps is a new one after three reports in a row, not after one.
@@ -1288,6 +1341,44 @@ pub(crate) mod tests {
                 (norm - if ahead_ms > 80 { 0.0 } else { 2.0 }).abs() < 0.02,
                 "{norm}"
             );
+        }
+    }
+
+    /// Reports held up 450 ms and let through together are late by less and less: no new clock.
+    #[test]
+    fn a_burst_of_late_reports_restarts_nothing() {
+        let h = hands();
+        let t = reports(&h, Side::Left, T0, 60);
+        let arrival = t + 450 * MS;
+        for k in 0..30 {
+            let ticks = ((t + k * 15 * MS) / 1000 * 3) as u32;
+            h.motion(Side::Left, &sense_report(k as u32, ticks, ticks), arrival);
+        }
+        reports(&h, Side::Left, arrival + 15 * MS, 40);
+        assert_eq!(h.status().hands[0].restarts, 0);
+    }
+
+    /// A moving hand's answer carried 20 ms: 1 m/s is 2 cm, 2 rad/s about y are 0.04 rad.
+    #[test]
+    fn an_answer_is_carried_by_its_speeds() {
+        let mut h = hand(0.2);
+        h.angular_velocity = [0.0, 2.0, 0.0];
+        let parts = (Quat::IDENTITY, [0.0; 3]);
+        let p = choose(Some(h), None, (Quat::IDENTITY, [0.0; 3]), parts).unwrap();
+        let q = carried(p, 20 * MS);
+        assert!((q.position[0] - 0.22).abs() < 1e-6 && q.tracked, "{q:?}");
+        assert!((q.orientation.yaw() - 0.04).abs() < 1e-4, "{q:?}");
+    }
+
+    #[test]
+    fn a_place_out_of_reach_or_a_strange_time_is_not_taken() {
+        let head = [0.0, 1.6, 0.0];
+        assert!(in_reach([0.0, 0.2, 0.0], head) && !in_reach([0.0, 0.05, 0.0], head));
+        assert!(!in_reach([1e30, 0.0, 0.0], head));
+        let newest = ORIGIN_NS + 5;
+        assert!(is_exposure(ORIGIN_NS, newest) && is_exposure(newest, newest));
+        for ns in [i64::MIN, 0, ORIGIN_NS - 1, newest + 1, i64::MAX] {
+            assert!(!is_exposure(ns, newest), "{ns}");
         }
     }
 
