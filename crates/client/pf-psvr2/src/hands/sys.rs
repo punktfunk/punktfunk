@@ -39,6 +39,8 @@ pub struct Controller {
     pub imu_turn: [f32; 4],
     pub imu_place: [f32; 3],
     pub accel_end: [f32; 3],
+    pub led_visibility: f32,
+    pub gyro_end: f32,
 }
 
 #[repr(C)]
@@ -186,6 +188,8 @@ const _: () = {
     assert!(offset_of!(Controller, imu_turn) == header::CONTROLLER_IMU_TURN);
     assert!(offset_of!(Controller, imu_place) == header::CONTROLLER_IMU_PLACE);
     assert!(offset_of!(Controller, accel_end) == header::CONTROLLER_ACCEL_END);
+    assert!(offset_of!(Controller, led_visibility) == header::CONTROLLER_LED_VISIBILITY);
+    assert!(offset_of!(Controller, gyro_end) == header::CONTROLLER_GYRO_END);
     assert!(offset_of!(Light, x) == header::LIGHT_X && offset_of!(Light, y) == header::LIGHT_Y);
     assert!(offset_of!(Hand, position) == header::HAND_POSITION);
     assert!(offset_of!(Hand, orientation) == header::HAND_ORIENTATION);

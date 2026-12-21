@@ -22,6 +22,8 @@ const FIELDS: &[(&str, &str)] = &[
     ("pf_controller", "imu_turn"),
     ("pf_controller", "imu_place"),
     ("pf_controller", "accel_end"),
+    ("pf_controller", "led_visibility"),
+    ("pf_controller", "gyro_end"),
     ("pf_light", "x"),
     ("pf_light", "y"),
     ("pf_hand", "position"),

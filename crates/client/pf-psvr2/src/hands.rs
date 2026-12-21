@@ -158,6 +158,8 @@ impl Rig {
                 imu_turn: c.sensor_turn.map(|v| v as f32),
                 imu_place: c.sensor_place.map(|v| v as f32),
                 accel_end: c.accel_end.map(|v| v as f32),
+                led_visibility: c.light_half_angle as f32,
+                gyro_end: c.gyro_end as f32,
             }
         });
         let sensor_turn = calibration.controllers.each_ref().map(|c| {
@@ -343,15 +345,16 @@ impl State {
         self.new_tracker(rig);
     }
 
-    /// One controller starts over, with the calibration it had.
-    fn restart_hand(&mut self, rig: &Rig, side: Side) {
+    /// One controller starts over, with the calibration it had. The library starts its hand over
+    /// by itself: its next report lies over 500 ms from the one before.
+    fn restart_hand(&mut self, side: Side) {
         let hand = &mut self.hands[side as usize];
         let status = HandStatus {
             restarts: hand.status.restarts + 1,
+            seen_ns: None,
             ..hand.status
         };
         *hand = HandState::new(side, hand.calibration, status);
-        self.new_tracker(rig);
     }
 
     /// Counts the exposures a hand was placed by. A time the library gives that is not one of
@@ -381,7 +384,7 @@ impl State {
             .heard_ns
             .is_some_and(|h| arrival_ns - h >= SILENT_NS)
         {
-            self.restart_hand(rig, side);
+            self.restart_hand(side);
         }
         let unwrap = |before: Option<i64>| match before {
             Some(t) => t + i64::from(input.imu_ticks.wrapping_sub(t as u32) as i32),
@@ -398,7 +401,7 @@ impl State {
             if hand.out_of_step < RESYNC_AFTER {
                 return;
             }
-            self.restart_hand(rig, side);
+            self.restart_hand(side);
             ticks = unwrap(None);
         }
         let hand = &mut self.hands[i];
