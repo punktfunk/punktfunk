@@ -2,7 +2,8 @@
 //! input, and the output reports to send come out. The tracker under it is Halliday's (`sense`).
 //!
 //! A controller has a gyro and an accelerometer and no compass. Its orientation is measured, its
-//! heading is set by [`Hand::face_head`], and its position is assumed beside the head.
+//! heading is set by [`Hand::face_head`], and its position is assumed beside the head. With the
+//! `hands` feature and a calibration, the headset's cameras place it instead, once they saw it.
 //!
 //! An output report always tells a controller everything: vibration, trigger effect and tracking
 //! LEDs. [`Hand::report`] makes every one, so none can undo a part that another one set. The
@@ -14,8 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::headset::{lock, Headset, PredictedPose};
 use crate::math::{add, scale, Quat, Vec3};
 use crate::sense::{
-    self, buttons, led_phase, Calibration, Controller, InputReport, ReportError, OUTPUT_REPORT_LEN,
-    REPORT_ID_BLUETOOTH,
+    self, buttons, led_phase, Calibration, Controller, InputReport, LedBlink, ReportError,
+    OUTPUT_REPORT_LEN, REPORT_ID_BLUETOOTH,
 };
 
 pub use crate::sense::Hand as Side;
@@ -85,7 +86,8 @@ pub enum Power {
 /// Where a hand is at one moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HandPose {
-    /// Metres, tracking axes: an assumed place beside the head.
+    /// Metres, tracking axes: where the cameras placed the controller's ring of lights, else an
+    /// assumed place beside the head.
     pub position: Vec3,
     /// Turns the grip pose's axes into tracking axes.
     pub orientation: Quat,
@@ -94,6 +96,10 @@ pub struct HandPose {
     pub angular_velocity: Vec3,
     /// False until a report at rest has shown which way is up: `orientation` then says nothing.
     pub oriented: bool,
+    /// m/s, tracking axes; zero unless `placed`.
+    pub linear_velocity: Vec3,
+    /// The cameras placed it within the last 250 ms.
+    pub placed: bool,
 }
 
 /// The newest of what a hand's controller reported.
@@ -188,6 +194,10 @@ struct Hand {
     told: Option<(Told, i64)>,
     /// Output reports made, wrapping. The controller counts them.
     sent: u8,
+    /// The newest light command, which every output report carries, and whether a report with
+    /// it is still to go.
+    led: Option<LedBlink>,
+    led_due: bool,
 }
 
 impl Hand {
@@ -207,6 +217,8 @@ impl Hand {
             heading_due: true,
             told: None,
             sent: 0,
+            led: None,
+            led_due: false,
         }
     }
 
@@ -313,6 +325,8 @@ impl Hand {
                 own.rotate(rate)
             },
             oriented: self.sense.is_settled(),
+            linear_velocity: [0.0; 3],
+            placed: false,
         })
     }
 
@@ -358,7 +372,8 @@ impl Hand {
         let due = match self.told {
             Some((told, at)) if told == now => vibration.is_some() && now_ns >= at + RESEND_NS,
             _ => true,
-        };
+        } || self.led_due;
+        self.led_due = false;
         let told_ns = match self.told {
             Some((_, at)) if !due => at,
             _ => now_ns,
@@ -380,8 +395,9 @@ impl Hand {
         settings[2] = told.strength;
         settings[4..15].copy_from_slice(&told.effect);
         settings[15..19].copy_from_slice(&((now_ns / 1000) as u32).to_le_bytes());
-        // Zeros would be a command to the LEDs too: their start-up phase.
-        settings[19] = led_phase::ALL_OFF;
+        // Zeros would be a command to the LEDs too: their start-up phase. The newest command again
+        // is none: its number is the same.
+        settings[19..34].copy_from_slice(&led_settings(self.led));
         let mut bytes = [0; OUTPUT_REPORT_LEN];
         if !self.bluetooth {
             // The cable's form has no report id: HID sends the first byte as one.
@@ -402,6 +418,21 @@ impl Hand {
             len: OUTPUT_REPORT_LEN,
         }
     }
+}
+
+/// The LED part of an output report's settings: phase, number, pulse, place in the cycle, cycle,
+/// and every LED. "Off" numbered 0 without a command.
+fn led_settings(led: Option<LedBlink>) -> [u8; 15] {
+    let mut b = [0; 15];
+    let Some(l) = led else {
+        b[0] = led_phase::ALL_OFF;
+        return b;
+    };
+    b[..3].copy_from_slice(&[l.phase, l.sequence, l.period_id]);
+    b[3..7].copy_from_slice(&l.cycle_position.to_le_bytes());
+    b[7..11].copy_from_slice(&l.cycle_length.to_le_bytes());
+    b[11..].copy_from_slice(&[0xFF; 4]);
+    b
 }
 
 /// The place of PS in [`Hand::edges`].
@@ -435,6 +466,9 @@ fn vibration_mode(frequency_hz: f32) -> u8 {
 pub struct Controllers {
     headset: Arc<Headset>,
     hands: Mutex<[Hand; 2]>,
+    /// The cameras' tracker, while a calibration is given and until its last "off" went.
+    #[cfg(feature = "hands")]
+    tracking: Mutex<Option<Arc<crate::hands::Hands>>>,
 }
 
 impl Controllers {
@@ -442,6 +476,8 @@ impl Controllers {
         Controllers {
             headset,
             hands: Mutex::new([Hand::new(Side::Left), Hand::new(Side::Right)]),
+            #[cfg(feature = "hands")]
+            tracking: Mutex::new(None),
         }
     }
 
@@ -452,7 +488,12 @@ impl Controllers {
     /// Takes one input report, report id first, that arrived at `arrival_ns`. Whether it changed
     /// a button or a touch.
     pub fn feed(&self, side: Side, report: &[u8], arrival_ns: i64) -> Result<bool, ReportError> {
-        self.hands()[side as usize].feed(report, arrival_ns)
+        let changed = self.hands()[side as usize].feed(report, arrival_ns)?;
+        #[cfg(feature = "hands")]
+        if let Some(t) = self.tracking() {
+            t.motion(side, report, arrival_ns);
+        }
+        Ok(changed)
     }
 
     /// Takes the two halves of the motion sensor's calibration, feature report `0x05` read
@@ -462,6 +503,10 @@ impl Controllers {
             return false;
         };
         self.hands()[side as usize].sense.set_calibration(c);
+        #[cfg(feature = "hands")]
+        if let Some(t) = self.tracking() {
+            t.calibrate(side, first, second);
+        }
         true
     }
 
@@ -470,6 +515,10 @@ impl Controllers {
     pub fn detach(&self, side: Side) {
         let hand = &mut self.hands()[side as usize];
         *hand = hand.emptied();
+        #[cfg(feature = "hands")]
+        if let Some(t) = self.tracking() {
+            t.gone(side);
+        }
     }
 
     /// What both controllers last reported, left first. `None` for one that has not reported in
@@ -484,7 +533,16 @@ impl Controllers {
         let Some(head) = self.headset.pose_beside(at_ns) else {
             return [None, None];
         };
-        self.hands().each_mut().map(|h| h.pose_at(at_ns, &head))
+        let poses = self.hands().each_mut().map(|h| h.pose_at(at_ns, &head));
+        #[cfg(feature = "hands")]
+        if let Some(t) = self.tracking() {
+            let sides = [Side::Left, Side::Right];
+            return std::array::from_fn(|i| {
+                let place = poses[i].and_then(|_| t.place_at(sides[i], at_ns));
+                place.map_or(poses[i], |p| Some(placed_pose(&p)))
+            });
+        }
+        poses
     }
 
     /// Takes what the host wants this hand's controller to play, from `now_ns` on. It holds while
@@ -496,7 +554,100 @@ impl Controllers {
     /// The report to send to this controller now, and when to ask again. Ask after each
     /// [`Controllers::play`] too, and after the controller's first input report.
     pub fn next_output(&self, side: Side, now_ns: i64) -> Output {
+        #[cfg(feature = "hands")]
+        if let Some(t) = self.tracking() {
+            return self.next_output_lit(&t, side, now_ns);
+        }
         self.hands()[side as usize].next_output(now_ns)
+    }
+}
+
+/// The light timing in the output reports, while the cameras place the hands.
+#[cfg(feature = "hands")]
+impl Controllers {
+    /// Asked again this soon at most while the light timing runs: it changes a command at most
+    /// once a second, and a search tries a new one each second.
+    const LIGHT_ASK_NS: i64 = 100_000_000;
+
+    fn tracking(&self) -> Option<Arc<crate::hands::Hands>> {
+        lock(&self.tracking).clone()
+    }
+
+    /// Places the hands by the cameras with this headset's calibration. False while a tracker
+    /// runs, or until its last "off" went, or when the library refuses the calibration.
+    pub fn start_hands(&self, calibration: crate::hands::Calibration) -> bool {
+        let mut tracking = lock(&self.tracking);
+        if tracking.is_some() {
+            return false;
+        }
+        *tracking = crate::hands::Hands::new(self.headset.clone(), calibration).map(Arc::new);
+        tracking.is_some()
+    }
+
+    /// Ends the cameras' placing: each lit controller gets its "off" in the next reports, and
+    /// the hands go back to their assumed place once the last one went.
+    pub fn end_hands(&self) {
+        if let Some(t) = self.tracking() {
+            t.finish();
+        }
+    }
+
+    /// Takes one light report (interface 8, bulk `0x89`). `None` while no tracker runs.
+    pub fn feed_lights(
+        &self,
+        packet: &[u8],
+        arrival_ns: i64,
+    ) -> Option<Result<(), crate::Refused>> {
+        Some(self.tracking()?.lights(packet, arrival_ns))
+    }
+
+    /// Takes one transfer from the camera calibration endpoint (interface 10, bulk `0x8B`):
+    /// `Some(false)` when the headset is not the calibration's, which stops the placing.
+    pub fn feed_camera_calibration(&self, transfer: &[u8]) -> Option<bool> {
+        self.tracking()?.camera_calibration(transfer)
+    }
+
+    /// What the cameras' tracker says, while one runs.
+    pub fn hands_status(&self) -> Option<crate::hands::Status> {
+        Some(self.tracking()?.status())
+    }
+
+    fn next_output_lit(&self, t: &crate::hands::Hands, side: Side, now_ns: i64) -> Output {
+        let due = t.due(now_ns);
+        let mut hands = self.hands();
+        for (s, blink) in due {
+            let hand = &mut hands[s as usize];
+            (hand.led, hand.led_due) = (Some(blink), true);
+        }
+        let hand = &mut hands[side as usize];
+        let led = hand.led.filter(|_| hand.led_due);
+        let mut out = hand.next_output(now_ns);
+        if let (Some(blink), Some(_)) = (led, out.report) {
+            t.taken(side, blink.sequence, now_ns);
+        }
+        drop(hands);
+        if t.finished(now_ns) {
+            *lock(&self.tracking) = None;
+        } else {
+            let ask = now_ns.saturating_add(Self::LIGHT_ASK_NS);
+            out.due_ns = Some(out.due_ns.map_or(ask, |d| d.min(ask)));
+        }
+        out
+    }
+}
+
+/// A hand as the cameras place it: the grip pose turned from the motion sensor's axes as the
+/// assumed one is.
+#[cfg(feature = "hands")]
+fn placed_pose(p: &crate::hands::Place) -> HandPose {
+    HandPose {
+        position: p.position,
+        orientation: (p.sensor_orientation * about_x(SENSOR_TO_AIM_DEG + AIM_TO_GRIP_DEG))
+            .normalized(),
+        angular_velocity: p.angular_velocity,
+        oriented: true,
+        linear_velocity: p.linear_velocity,
+        placed: p.tracked,
     }
 }
 
@@ -1202,5 +1353,130 @@ mod tests {
         // A copy of that pulse neither plays it again nor moves its end.
         rig.hand.play(&play, ns + MS);
         assert_eq!(rig.hand.vibration.unwrap().end_ns, ns + 5_000 * MS);
+    }
+
+    /// The cameras' placing: a headset, both controllers and its light reports on one clock.
+    #[cfg(feature = "hands")]
+    mod hands {
+        use super::*;
+        use crate::hands::tests::{calibration, light_report, sense_report};
+
+        const EXPOSURE_NS: i64 = 16_683_351;
+
+        /// A headset's motion packet with one sample at `us`.
+        fn status(us: u32) -> Vec<u8> {
+            let mut b = vec![0; 32 + 24];
+            b[32..36].copy_from_slice(&us.to_le_bytes());
+            b
+        }
+
+        /// Runs `ms` from `*t`, asks for both reports every 5 ms, and gives every report sent
+        /// with its time and side.
+        fn run(
+            c: &Controllers,
+            headset: &Headset,
+            t: &mut i64,
+            ms: i64,
+        ) -> Vec<(i64, usize, Vec<u8>)> {
+            let mut sent = Vec::new();
+            for _ in 0..ms {
+                *t += MS;
+                let us = (*t / 1000) as u32;
+                headset.feed_motion(&status(us), *t).unwrap();
+                if *t % EXPOSURE_NS < MS {
+                    let _ = c.feed_lights(&light_report(us, None), *t + 9 * MS);
+                }
+                if *t % (15 * MS) < MS {
+                    for side in [Side::Left, Side::Right] {
+                        let ticks = (*t / 1000 * 3) as u32;
+                        c.feed(side, &sense_report((*t / MS) as u32, ticks, ticks), *t)
+                            .unwrap();
+                    }
+                }
+                if *t % (5 * MS) < MS {
+                    for (h, side) in [Side::Left, Side::Right].into_iter().enumerate() {
+                        if let Some(r) = c.next_output(side, *t).report {
+                            sent.push((*t, h, r.bytes().to_vec()));
+                        }
+                    }
+                }
+            }
+            sent
+        }
+
+        fn rig() -> (Arc<Headset>, Controllers) {
+            let headset = Arc::new(Headset::new());
+            let c = Controllers::new(headset.clone());
+            (headset, c)
+        }
+
+        #[test]
+        fn without_a_calibration_the_hands_stay_as_they_were() {
+            let (headset, c) = rig();
+            let mut t = T0;
+            let sent = run(&c, &headset, &mut t, 500);
+            assert!(c.feed_lights(&light_report(1, None), t).is_none());
+            assert_eq!(c.hands_status(), None);
+            // The first report frees the trigger; no light command and no asking again.
+            assert_eq!(sent.len(), 2);
+            assert!(sent.iter().all(|(_, _, r)| r[22..37] == led_settings(None)));
+            assert_eq!(c.next_output(Side::Left, t).due_ns, None);
+            assert!(c.poses_at(t).iter().all(|p| p.is_none_or(|p| !p.placed)));
+        }
+
+        /// The light timing flashes each controller through its reports, a new command at most
+        /// once a second; every report carries the newest one; the end turns each lit one off.
+        #[test]
+        fn the_lights_ride_in_the_reports_and_go_off_at_the_end() {
+            let (headset, c) = rig();
+            assert!(c.start_hands(calibration()));
+            assert!(!c.start_hands(calibration()), "one at a time");
+            let mut t = T0;
+            let sent = run(&c, &headset, &mut t, 8_000);
+            let mut newest: [Option<(i64, [u8; 15])>; 2] = [None; 2];
+            let mut flashes = 0;
+            for (at, h, r) in &sent {
+                let led: [u8; 15] = r[22..37].try_into().unwrap();
+                if led[0] == 0 || led == led_settings(None) {
+                    continue;
+                }
+                match newest[*h] {
+                    Some((_, before)) if before == led => {}
+                    Some((when, _)) => {
+                        assert!(
+                            at - when >= 1_000 * MS,
+                            "a command {} ms after the one before",
+                            (at - when) / MS
+                        );
+                        newest[*h] = Some((*at, led));
+                    }
+                    None => newest[*h] = Some((*at, led)),
+                }
+                flashes += usize::from(led[0] == led_phase::PRESCAN);
+            }
+            // Nothing is ever seen here: the left is searched for, the right waits its turn.
+            assert!(flashes > 0 && newest[0].is_some(), "{newest:?}");
+            assert!(c
+                .next_output(Side::Left, t)
+                .due_ns
+                .is_some_and(|d| d <= t + 100 * MS));
+
+            c.end_hands();
+            let sent = run(&c, &headset, &mut t, 2_500);
+            assert_eq!(
+                c.hands_status(),
+                None,
+                "the tracker goes once the offs went"
+            );
+            for h in (0..2).filter(|&h| newest[h].is_some()) {
+                let last = sent.iter().rfind(|s| s.1 == h).unwrap();
+                assert_eq!(last.2[22], led_phase::ALL_OFF);
+                assert_ne!(last.2[23], newest[h].unwrap().1[1], "a command of its own");
+            }
+            // From then on, every report still carries the off.
+            c.play(Side::Left, &pulse(1, 1.0, 100), t);
+            let r = c.next_output(Side::Left, t).report.unwrap();
+            assert_eq!(r.bytes()[22], led_phase::ALL_OFF);
+        }
     }
 }
