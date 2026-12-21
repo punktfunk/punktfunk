@@ -1938,10 +1938,11 @@ typedef struct PunktfunkLibraryWatch PunktfunkLibraryWatch;
 
 // Both Sense controllers of one headset, from [`punktfunk_psvr2_controllers_new`]. Any thread but
 // a real-time one may call. While [`punktfunk_psvr2_controllers_hands`] places the hands, a light
-// report solves, and a controller's report now and then does too, up to about 14 ms. The states,
-// the output reports and the controllers' reports never wait for another call's solve; the
-// calibrations and the hands status do. Everything else takes microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one
-// monotonic clock, the one the headset's reports are fed with: `CLOCK_UPTIME_RAW` on a Mac.
+// report solves, and a controller's report now and then does too: at worst 12 to 15 ms as a rule,
+// 47 ms measured once. The states, the output reports and the controllers' reports never wait for
+// another call's solve; the calibrations and the hands status do. Everything else takes
+// microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one monotonic clock, the one
+// the headset's reports are fed with: `CLOCK_UPTIME_RAW` on a Mac.
 typedef struct PunktfunkPsvr2Controllers PunktfunkPsvr2Controllers;
 
 // A PS VR2 head tracker from [`punktfunk_psvr2_headset_new`]. Feed it from the USB threads, ask
@@ -5725,10 +5726,11 @@ PunktfunkStatus punktfunk_psvr2_controllers_feed(const PunktfunkPsvr2Controllers
 // [`punktfunk_psvr2_controllers_next_output`] gives, with the light timing in it, and ask it
 // again at its `due_ns`.
 //
-// A null `path` ends the placing, at the end of a stream and on every other way out: each lit
-// controller gets its "off" in the next reports. Keep asking `next_output` until
-// [`punktfunk_psvr2_controllers_hands_status`] answers `NoFrame` (about a second), then send
-// the camera mode request with `PUNKTFUNK_PSVR2_CAMERAS_OFF`.
+// A null `path` ends the placing, at the end of a stream and on every other way out: no flash
+// is handed out after it, and each lit controller's "off" is, by that hand's first `next_output`
+// 1 s after this call at the latest. A silent controller gets it too, a detached one does not.
+// Keep asking `next_output` for both hands until [`punktfunk_psvr2_controllers_hands_status`]
+// answers `NoFrame`, then send the camera mode request with `PUNKTFUNK_PSVR2_CAMERAS_OFF`.
 //
 // `Io` when the file cannot be read, `InvalidArg` when it is not a hand calibration or while a
 // placing has not ended, `Unsupported` in a library built without the hands.

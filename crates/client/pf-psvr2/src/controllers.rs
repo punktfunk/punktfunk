@@ -483,7 +483,8 @@ fn vibration_mode(frequency_hz: f32) -> u8 {
 
 /// Both controllers of one headset. Any thread may call but a real-time one, and each call takes
 /// microseconds, but while the cameras place the hands (`hands` feature): a light report solves,
-/// and so does a controller's report now and then when the solver is free, up to about 14 ms.
+/// and so does a controller's report now and then when the solver is free, at worst
+/// 12 to 15 ms as a rule and 47 ms measured once.
 /// Poses, output reports and controller reports never wait for another call's solve; the
 /// calibrations and [`Controllers::hands_status`] do. Times are on the clock of the headset's
 /// arrival times.
