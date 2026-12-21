@@ -11,12 +11,18 @@ import PunktfunkCore
 /// The controllers, as `VrStreamSession` uses them. No call waits for a controller: a read or a
 /// write under way on one that just died has no time limit.
 protocol VrControllersPort: AnyObject, Sendable {
+    /// Has the headset's cameras place the hands from here to `close`, when this Mac has a hand
+    /// calibration and the core the hand library. The headset then gives its light reports and camera
+    /// calibration to the answer. Nil: the hands stay at their assumed place beside the head.
+    /// `setCameras` sends the headset one camera mode request and may block. Call it before `open`.
+    func startHands(setCameras: @escaping @Sendable (Psvr2CameraMode) throws -> Void) -> SenseCameras?
     /// Takes the controllers: those connected now, and each one that connects until `close`. A
     /// second open changes nothing. `onReport` runs at each report the core took, on the thread
     /// that read it: it must not wait.
     func open(onReport: @escaping @Sendable () -> Void)
     /// Stops their motors, frees their triggers and gives them back to macOS and to other apps,
-    /// after any read or write under way. `released` ends when that is done. Safe when not open.
+    /// after any read or write under way. With `startHands` their lights go off before that, which
+    /// takes about a second, and then the cameras. `released` ends when all is done. Safe when not open.
     func close(in released: DispatchGroup)
     /// Adds both to `state` as they are at `ns` on `CLOCK_UPTIME_RAW`, with the poses of their
     /// hands. One that is off or silent is left out. `toHostNs` turns a time on that clock into
@@ -34,7 +40,8 @@ private let senseLog = ClientLog(category: "vr")
 /// The state below belongs to `queue`, which never waits for a controller: each one in use has a
 /// queue of its own for its reads, its writes and its close, since it takes one writer and each of
 /// those waits for the radio. Input reports go straight into the core from yet another queue, so
-/// no write makes one late. The owner calls `close` before it lets go.
+/// no write makes one late. The cameras' reports have their own queue, in `SenseCameras`. The owner
+/// calls `close` before it lets go.
 final class SenseControllers: VrControllersPort, @unchecked Sendable {
     /// Calibration is read again after each of these waits: a controller that is waking refuses
     /// it, and another reader can take one of its two halves.
@@ -43,6 +50,14 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     /// has only the first three: the stream's end waits for it.
     static let resendWaitsS = [0.02, 0.05, 0.1, 0.5, 2]
     private static let calibrationReport: UInt8 = 0x05
+    /// How long the lights' "off" may take: a controller takes one light command a second, and the
+    /// rest is for the report on its way. After this the controllers go back all the same.
+    static let handsEndS = 1.5
+    /// How often the end asks whether every "off" went.
+    private static let handsPollS = 0.02
+    /// One headset's hand calibration. The app's sandbox puts Application Support in its container.
+    static let handsFile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+        .first?.appendingPathComponent("vr/hands-calibration.json")
 
     private final class Held {
         let device: SenseDevice
@@ -51,6 +66,9 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         let timer: DispatchSourceTimer
         /// Holding this lock keeps a report under way out of the next device's state.
         let reports = OSAllocatedUnfairLock(initialState: Reports(heardNs: SenseControllers.now()))
+        /// The same for the core calls of `queue`. A lock of its own: a calibration can wait for the
+        /// core's solve of a light report, and no input report waits for that.
+        let calls = OSAllocatedUnfairLock(initialState: Calls())
         /// The newest output report while macOS refuses it, the waits it has left and when it goes
         /// again. Touched on `queue` alone.
         var refused: (report: [UInt8], waits: ArraySlice<Double>, due: Int64)?
@@ -71,7 +89,25 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         var refused = 0
     }
 
-    private let core: OpaquePointer
+    private struct Calls {
+        /// False once the device is released.
+        var live = true
+        /// `ask` queued a look at what is due, which has not run yet.
+        var asked = false
+    }
+
+    /// The hands' placing by the cameras, from `startHands` until the close is done.
+    private struct Placing {
+        let cameras: SenseCameras
+        /// The core's numbers at the end of the placing.
+        var status = PunktfunkPsvr2Hands()
+        var ending = false, ended = false
+        /// What waits for the end.
+        var then: [() -> Void] = []
+    }
+
+    private let core: SenseCore
+    private let handsFile: URL?
     private let makeBus: () -> SenseBus
     private let openWaitsS: [Double]
     private let silentS: Double
@@ -80,19 +116,47 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     private var hands: SenseHands?
     private var onReport: @Sendable () -> Void = {}
     private var held: [SenseHand: Held] = [:]
+    private var placing: Placing?
 
     /// Nil when the core cannot make its side.
-    init?(tracker: Psvr2Tracker, openWaitsS: [Double] = SenseHands.openWaitsS,
-          silentS: Double = SenseHands.silentS, makeBus: @escaping () -> SenseBus = { SenseHidBus() }) {
-        guard let core = punktfunk_psvr2_controllers_new(tracker.handle) else { return nil }
-        self.core = core
+    convenience init?(tracker: Psvr2Tracker, openWaitsS: [Double] = SenseHands.openWaitsS,
+                      silentS: Double = SenseHands.silentS, makeBus: @escaping () -> SenseBus = { SenseHidBus() }) {
+        guard let core = SenseCore(tracker: tracker) else { return nil }
+        self.init(core: core, openWaitsS: openWaitsS, silentS: silentS, makeBus: makeBus)
+    }
+
+    init(core: SenseCore, handsFile: URL? = SenseControllers.handsFile,
+         openWaitsS: [Double] = SenseHands.openWaitsS, silentS: Double = SenseHands.silentS,
+         makeBus: @escaping () -> SenseBus) {
+        (self.core, self.handsFile) = (core, handsFile)
         (self.openWaitsS, self.silentS) = (openWaitsS, silentS)
         self.makeBus = makeBus
     }
 
-    deinit {
-        assert(bus == nil, "released while open")
-        punktfunk_psvr2_controllers_free(core)
+    deinit { assert(bus == nil && placing == nil, "released while open") }
+
+    func startHands(setCameras: @escaping @Sendable (Psvr2CameraMode) throws -> Void) -> SenseCameras? {
+        guard core.hasHands else {
+            senseLog.debug("vr hands stay beside the head: built without the hand library")
+            return nil
+        }
+        guard let handsFile, FileManager.default.fileExists(atPath: handsFile.path) else {
+            senseLog.info("vr hands stay beside the head: no calibration at \(handsFile?.path ?? "-")")
+            return nil
+        }
+        return queue.sync {
+            let status = core.startHands(handsFile.path)
+            guard status == PUNKTFUNK_STATUS_OK.rawValue else {
+                senseLog.warning("vr hands stay beside the head: \(handsFile.path) refused, status \(status)")
+                return nil
+            }
+            let cameras = SenseCameras(
+                core: core, setMode: setCameras,
+                onFed: { [weak self] in self?.queue.async { [weak self] in self?.askAll() } },
+                onLost: { [weak self] why in self?.queue.async { [weak self] in self?.loseHands(why) } })
+            placing = Placing(cameras: cameras)
+            return cameras
+        }
     }
 
     func open(onReport: @escaping @Sendable () -> Void) {
@@ -117,62 +181,117 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     }
 
     func close(in released: DispatchGroup = DispatchGroup()) {
-        queue.async(group: released) { [self] in
+        released.enter()
+        queue.async { [self] in
             // Also for a hand without a controller: an effect waits there for the next one.
-            for hand in SenseHand.allCases { tell(.silence(hand), at: Self.now()) }
-            hands?.clear()
-            for held in Array(held.values) { release(held, connected: true, in: released) }
-            bus?.stop()
-            (bus, hands) = (nil, nil)
+            for hand in SenseHand.allCases { core.play(.silence(hand), at: Self.now()) }
+            endHands { [self] in
+                if let placing {
+                    senseLog.info("\(SenseCameras.line(placing.status, dropped: placing.cameras.dropped))")
+                }
+                placing = nil
+                hands?.clear()
+                for held in Array(held.values) { release(held, connected: true, in: released) }
+                bus?.stop()
+                (bus, hands) = (nil, nil)
+                released.leave()
+            }
         }
     }
 
     func add(to state: inout PunktfunkVrState, at ns: Int64, toHostNs: Int64) {
-        _ = punktfunk_psvr2_controllers_at(core, ns, toHostNs, &state)
+        core.add(to: &state, at: ns, toHostNs: toHostNs)
     }
 
     func play(_ output: PunktfunkVrOutput) {
         let now = Self.now()
         queue.async { [weak self] in
             guard let self, bus != nil else { return }
-            tell(output, at: now)
+            core.play(output, at: now)
             guard let hand = SenseHand(rawValue: output.hand), let held = held[hand] else { return }
             held.queue.async { [weak self] in self?.sendDue(held) }
         }
     }
 
-    /// Tells the core what a hand plays from `ns` on. The next report to its controller says so.
-    private func tell(_ output: PunktfunkVrOutput, at ns: Int64) {
-        var output = output
-        _ = punktfunk_psvr2_controllers_output(core, &output, ns)
+    private static func now() -> Int64 { Int64(Psvr2Device.now()) }
+
+    // MARK: The end of the cameras' placing, on `queue`
+
+    /// The cameras place no hand any more. The stream goes on, and so do the controllers.
+    private func loseHands(_ why: String) {
+        guard let placing, !placing.ending else { return }
+        senseLog.warning("vr hands go back beside the head: \(why)")
+        endHands {}
     }
 
-    private static func now() -> Int64 { Int64(Psvr2Device.now()) }
+    /// Ends the placing if it runs, then calls `then`: once every controller had its lights' "off",
+    /// or after `handsEndS`, and the cameras are off. At once when no placing runs.
+    private func endHands(then: @escaping () -> Void) {
+        guard let placing, !placing.ended else { return then() }
+        self.placing?.then.append(then)
+        guard !placing.ending else { return }
+        self.placing?.ending = true
+        placing.cameras.stop()
+        if let status = core.handsStatus(at: Self.now()) { self.placing?.status = status }
+        core.endHands()
+        waitForDark(until: Self.now() + Int64(Self.handsEndS * 1e9))
+    }
+
+    /// Has each controller sent what is due, the motors' stop at once, until the core says that
+    /// every "off" went.
+    private func waitForDark(until end: Int64) {
+        // The core looks at the end only when asked for a report.
+        if held.isEmpty { _ = core.nextOutput(.left, at: Self.now()) } else { askAll() }
+        let dark = core.handsStatus(at: Self.now()) == nil
+        guard dark || Self.now() >= end else {
+            queue.asyncAfter(deadline: .now() + Self.handsPollS) { [self] in waitForDark(until: end) }
+            return
+        }
+        if !dark { senseLog.warning("a sense controller may still be lit: no lights-off in \(Self.handsEndS) s") }
+        placing?.cameras.off { [self] in
+            queue.async { [self] in
+                let then = placing?.then ?? []
+                placing?.then = []
+                placing?.ended = true
+                then.forEach { $0() }
+            }
+        }
+    }
+
+    /// Has each controller sent what is due, as after a light report.
+    private func askAll() { held.values.forEach(ask) }
+
+    /// At most one look waits behind a write that stalls.
+    private func ask(_ held: Held) {
+        guard held.calls.withLock({ c in defer { c.asked = true }; return !c.asked }) else { return }
+        held.queue.async { [weak self] in
+            held.calls.withLock { $0.asked = false }
+            self?.sendDue(held)
+        }
+    }
 
     // MARK: The controller of each hand, on `queue`; `SenseHands` says which
 
     /// False when macOS refuses it.
     private func take(_ device: SenseDevice) -> Bool {
-        let core = core, hand = device.hand.rawValue, onReport = onReport
+        let source = Int32(device.hand.rawValue), onReport = onReport
         let held = Held(device)
         held.timer.setEventHandler { [weak self, weak held] in
             if let held { self?.sendDue(held) }
         }
         held.timer.activate()
         let opened = device.open { [weak self, weak held] bytes, ns in
-            guard let held else { return }
+            guard let self, let held else { return }
             let (took, first) = held.reports.withLockUnchecked { r -> (Bool, Bool) in
                 guard r.live else { return (false, false) }
                 r.heardNs = Self.now()
-                let rc = punktfunk_psvr2_controllers_feed(
-                    core, hand, bytes.bindMemory(to: UInt8.self).baseAddress, UInt(bytes.count), ns, nil)
-                let took = rc == PUNKTFUNK_STATUS_OK.rawValue
+                let took = self.core.feed(source, bytes, at: ns)
                 if took { r.taken += 1 } else { r.refused += 1 }
                 return (took, took && r.taken == 1)
             }
             if took { onReport() }
             // It says which form of report the controller takes, so what its hand plays goes out.
-            if first { held.queue.async { self?.sendDue(held) } }
+            if first { held.queue.async { [weak self] in self?.sendDue(held) } }
         }
         guard opened else { return false }
         self.held[device.hand] = held
@@ -189,11 +308,12 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
             r.live = false
             return r
         }
+        old.calls.withLock { $0.live = false }
         old.timer.cancel()
         held[hand] = nil
         // From here only this queue makes reports for the hand.
-        let last = connected ? nextOutput(hand).report : nil
-        _ = punktfunk_psvr2_controllers_detach(core, hand.rawValue)
+        let last = connected ? core.nextOutput(hand, at: Self.now()).report : nil
+        core.detach(hand)
         old.queue.async(group: released) {
             if connected, let last = last ?? old.refused?.report {
                 var waits = Self.resendWaitsS.prefix(3)
@@ -211,13 +331,10 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     /// `waits`. Until it is read the core uses an average one.
     private func calibrate(_ held: Held, waits: ArraySlice<Double>) {
         let hand = held.device.hand
-        guard held.reports.withLock({ $0.live }) else { return }
+        guard held.calls.withLock({ $0.live }) else { return }
         if let a = held.device.feature(Self.calibrationReport),
            let b = held.device.feature(Self.calibrationReport), a.count == b.count,
-           held.reports.withLockUnchecked({
-               $0.live && punktfunk_psvr2_controllers_calibrate(core, hand.rawValue, a, b, UInt(a.count))
-                   == PUNKTFUNK_STATUS_OK.rawValue
-           }) {
+           held.calls.withLock({ $0.live && core.calibrate(hand, a, b) }) {
             senseLog.info("sense controller calibration read hand=\(hand)")
             return
         }
@@ -234,7 +351,9 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     /// made right before it is sent, so none waits behind a stalled write and plays late. Each
     /// says everything its hand plays, so a refused one goes again unless a newer one is due.
     private func sendDue(_ held: Held) {
-        while let next = held.reports.withLockUnchecked({ $0.live ? nextOutput(held.device.hand) : nil }) {
+        while let next = held.calls.withLock({
+            $0.live ? core.nextOutput(held.device.hand, at: Self.now()) : nil
+        }) {
             if let report = next.report {
                 send(report, to: held, waits: Self.resendWaitsS[...])
                 continue
@@ -257,15 +376,6 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         } else {
             held.refused = (report, waits.dropFirst(), waits.first.map { Self.now() + Int64($0 * 1e9) } ?? .max)
         }
-    }
-
-    private func nextOutput(_ hand: SenseHand) -> (report: [UInt8]?, due: Int64) {
-        var out = PunktfunkPsvr2Report()
-        out.due_ns = .max
-        guard punktfunk_psvr2_controllers_next_output(core, hand.rawValue, Self.now(), &out)
-            == PUNKTFUNK_STATUS_OK.rawValue
-        else { return (nil, out.due_ns) }
-        return (withUnsafeBytes(of: out.bytes) { [UInt8]($0.prefix(Int(out.length))) }, out.due_ns)
     }
 }
 #endif

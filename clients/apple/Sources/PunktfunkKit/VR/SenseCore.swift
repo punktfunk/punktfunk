@@ -1,0 +1,77 @@
+// The core's calls for the two Sense controllers of a headset, `punktfunk_psvr2_controllers_*`, over
+// one handle. The order of the calls and what they mean are in `include/punktfunk_core.h`.
+
+#if os(macOS)
+import Foundation
+import PunktfunkCore
+
+/// Freed with its last reference, so a call under way on any queue keeps the handle. Any thread but
+/// a real-time one may call. `calibrate` and `handsStatus` wait for a solve under way, up to 14 ms.
+/// Not final: a test answers for the hand library, which the usual framework is built without.
+class SenseCore: @unchecked Sendable {
+    private let handle: OpaquePointer
+
+    /// Nil when the core cannot make its side.
+    init?(tracker: Psvr2Tracker) {
+        guard let handle = punktfunk_psvr2_controllers_new(tracker.handle) else { return nil }
+        self.handle = handle
+    }
+
+    deinit { punktfunk_psvr2_controllers_free(handle) }
+
+    /// One report of `source`, a `PUNKTFUNK_PSVR2_SOURCE_*`. False when the core refuses it.
+    func feed(_ source: Int32, _ bytes: UnsafeRawBufferPointer, at ns: Int64) -> Bool {
+        punktfunk_psvr2_controllers_feed(
+            handle, UInt8(source), bytes.bindMemory(to: UInt8.self).baseAddress, UInt(bytes.count), ns, nil)
+            == PUNKTFUNK_STATUS_OK.rawValue
+    }
+
+    /// The motion sensor's calibration in two halves of one length. False when they are not that.
+    func calibrate(_ hand: SenseHand, _ a: [UInt8], _ b: [UInt8]) -> Bool {
+        punktfunk_psvr2_controllers_calibrate(handle, hand.rawValue, a, b, UInt(a.count))
+            == PUNKTFUNK_STATUS_OK.rawValue
+    }
+
+    func detach(_ hand: SenseHand) { _ = punktfunk_psvr2_controllers_detach(handle, hand.rawValue) }
+
+    /// What a hand plays from `ns` on. The next report to its controller says so.
+    func play(_ output: PunktfunkVrOutput, at ns: Int64) {
+        var output = output
+        _ = punktfunk_psvr2_controllers_output(handle, &output, ns)
+    }
+
+    /// The output report to send now, if one is due, and when to ask again.
+    func nextOutput(_ hand: SenseHand, at ns: Int64) -> (report: [UInt8]?, due: Int64) {
+        var out = PunktfunkPsvr2Report()
+        out.due_ns = .max
+        guard punktfunk_psvr2_controllers_next_output(handle, hand.rawValue, ns, &out)
+            == PUNKTFUNK_STATUS_OK.rawValue
+        else { return (nil, out.due_ns) }
+        return (withUnsafeBytes(of: out.bytes) { [UInt8]($0.prefix(Int(out.length))) }, out.due_ns)
+    }
+
+    func add(to state: inout PunktfunkVrState, at ns: Int64, toHostNs: Int64) {
+        _ = punktfunk_psvr2_controllers_at(handle, ns, toHostNs, &state)
+    }
+
+    // MARK: The hands, placed by the headset's cameras
+
+    /// Whether the framework was built with the hand library (`MAC_FEATURES=hands`).
+    var hasHands: Bool {
+        var out = PunktfunkPsvr2Hands()
+        return punktfunk_psvr2_controllers_hands_status(handle, 0, &out) != PUNKTFUNK_STATUS_UNSUPPORTED.rawValue
+    }
+
+    /// Places the hands with the calibration file at `path`. The `PunktfunkStatus`.
+    func startHands(_ path: String) -> Int32 { punktfunk_psvr2_controllers_hands(handle, path) }
+
+    /// From here the output reports turn the controllers' lights off. `handsStatus` is nil once they did.
+    func endHands() { _ = punktfunk_psvr2_controllers_hands(handle, nil) }
+
+    /// Nil while the cameras place no hand.
+    func handsStatus(at ns: Int64) -> PunktfunkPsvr2Hands? {
+        var out = PunktfunkPsvr2Hands()
+        return punktfunk_psvr2_controllers_hands_status(handle, ns, &out) == PUNKTFUNK_STATUS_OK.rawValue ? out : nil
+    }
+}
+#endif
