@@ -524,6 +524,9 @@ public struct VrSpread: Sendable, Equatable {
     public var min = 0.0
     public var median = 0.0
     public var max = 0.0
+
+    /// "count least/median/most", for a log line.
+    var logged: String { "\(count) " + [min, median, max].map { String(format: "%.2f", $0) }.joined(separator: "/") }
 }
 
 /// The presenter's counters, written from the link thread and Metal's callback threads. Its

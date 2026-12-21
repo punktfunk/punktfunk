@@ -363,7 +363,8 @@ fn long(us: &[u32], refresh: Duration) -> usize {
         .count()
 }
 
-/// What `RunFrame` measures for the log. vrserver calls it from one thread, the only writer.
+/// What the log's `run frame:` line shows. vrserver calls `RunFrame` from one thread, the only
+/// writer of all but `ahead`.
 #[derive(Default)]
 pub struct Runs {
     pub calls: AtomicU64,
@@ -373,6 +374,9 @@ pub struct Runs {
     /// when it was written: from the read before, which did not find it, to the
     /// `TrackedDevicePoseUpdated` that follows it.
     pub hands: Times,
+    /// How far ahead of `SubmitLayer` SteamVR predicted the head pose its scene was drawn from.
+    /// Only the compositor's thread writes it.
+    ahead: Times,
 }
 
 impl Runs {
@@ -380,10 +384,12 @@ impl Runs {
     /// the newest.
     fn line(&self) -> String {
         format!(
-            "run frame: {} calls, gaps {}, new hand reports told within {}",
+            "run frame: {} calls, gaps {}, new hand reports told within {}, \
+             scene pose predicted ahead {}",
             self.calls.swap(0, Ordering::Relaxed),
             spread(&self.gaps.take()),
             spread(&self.hands.take()),
+            spread(&self.ahead.take()),
         )
     }
 }
@@ -662,6 +668,7 @@ impl Frames {
         if s.layers.is_empty() {
             let ahead = (f64::from(eyes[0].prediction_s) * 1e9).clamp(0.0, 1e9) as u64;
             s.target_ns = pf_vr_proto::monotonic_ns() + ahead;
+            self.counts.runs.ahead.add(Duration::from_nanos(ahead));
             s.pose = pose_of(&eyes[0].pose);
         }
         if s.layers.len() < MAX_LAYERS {
@@ -2112,7 +2119,8 @@ mod tests {
         assert_eq!(gather::<u8>([]), Some(vec![]));
     }
 
-    /// A line has the calls, their gaps and the hands' waits since the last one.
+    /// A line has the calls, their gaps, the hands' waits and the scene's prediction since the
+    /// last one.
     #[test]
     fn the_run_frame_line_starts_anew_each_time() {
         let runs = Runs::default();
@@ -2120,16 +2128,19 @@ mod tests {
         for us in 1..=100 {
             runs.gaps.add(Duration::from_micros(11_000 + us));
             runs.hands.add(Duration::from_micros(11_100 + us));
+            runs.ahead.add(Duration::from_micros(25_000 + us));
         }
         assert_eq!(
             runs.line(),
             "run frame: 901 calls, gaps p50 11050 p99 11099 max 11100 us, \
-             new hand reports told within p50 11150 p99 11199 max 11200 us"
+             new hand reports told within p50 11150 p99 11199 max 11200 us, \
+             scene pose predicted ahead p50 25050 p99 25099 max 25100 us"
         );
         assert_eq!(
             runs.line(),
             "run frame: 0 calls, gaps p50 0 p99 0 max 0 us, \
-             new hand reports told within p50 0 p99 0 max 0 us"
+             new hand reports told within p50 0 p99 0 max 0 us, \
+             scene pose predicted ahead p50 0 p99 0 max 0 us"
         );
     }
 
