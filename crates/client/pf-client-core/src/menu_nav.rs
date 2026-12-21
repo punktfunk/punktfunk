@@ -289,6 +289,9 @@ pub struct PadInfo {
     /// In use in a running game with no number: every wire pad is taken, so the host has no
     /// pad for it.
     pub left_out: bool,
+    /// A Deck's own controls that a stream plays through Steam's pad, because the raw controller
+    /// did not come up: their grips, trackpads and gyro do not reach the host.
+    pub limited: bool,
     /// The handle this controller had while another of its links carried it. A window that
     /// placed that handle on a side moves the side to this one.
     pub was: Option<u32>,
