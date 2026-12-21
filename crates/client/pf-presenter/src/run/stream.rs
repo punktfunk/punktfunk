@@ -82,7 +82,6 @@ impl StreamState {
             resize_pending: None,
             resize_sent_at: None,
             resize_requested: None,
-            own_sdr: false,
             waits_sdr: false,
             mic_open: false,
             lone_size: (0, 0),
@@ -496,14 +495,15 @@ impl ResizeIndicator {
     }
 }
 
-/// What the window's screen shows while streams play side by side. The client never
-/// tone-maps for a split: one side without HDR means SDR for all, sent by the hosts.
+/// What the window's screen shows while streams play side by side. One side without HDR means
+/// SDR for all, sent by the hosts. A picture still in HDR on an SDR screen is tone-mapped until
+/// its host has turned it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ScreenMode {
     /// Every stream in the HDR its connect asked for.
     #[default]
     Hdr,
-    /// Every stream asked for SDR, and a stream that starts connects without HDR.
+    /// Every stream that shows HDR is asked for SDR.
     Sdr,
 }
 
@@ -512,7 +512,7 @@ pub(super) enum ScreenMode {
 pub(super) struct Playing {
     /// Its picture is SDR, or its first picture waits as SDR.
     pub sdr: bool,
-    /// It was SDR while the screen was HDR: SDR of its own, not because it was asked.
+    /// It is SDR without having been asked for it.
     pub own_sdr: bool,
 }
 
@@ -526,6 +526,16 @@ pub(super) fn screen_step(mode: ScreenMode, playing: &[Playing], closed: bool) -
         ScreenMode::Hdr if playing.len() > 1 && any(|p| p.sdr) => ScreenMode::Sdr,
         ScreenMode::Sdr if closed && (playing.len() < 2 || !any(|p| p.own_sdr)) => ScreenMode::Hdr,
         mode => mode,
+    }
+}
+
+/// What a stream is asked for on a `screen` in this mode: whether to show HDR, `None` to leave
+/// it alone. `wants` is the HDR asked last or the connect's, `shows` whether its picture is
+/// HDR. An ask costs the host a rebuild, so a stream already in SDR gets none.
+fn hdr_ask(screen: ScreenMode, wants: bool, shows: bool) -> Option<bool> {
+    match screen {
+        ScreenMode::Sdr => (wants && shows).then_some(false),
+        ScreenMode::Hdr => (!wants).then_some(true),
     }
 }
 
@@ -924,7 +934,6 @@ impl Shell {
         alone: bool,
     ) -> StreamState {
         let split = self.layout.count() > 1;
-        params.sdr |= self.screen == ScreenMode::Sdr;
         if split {
             params.audio_name = self.overlay.as_ref().and_then(|o| o.plays_name(side));
         }
@@ -1188,8 +1197,8 @@ impl Shell {
     }
 
     /// Once a pass: the screen's mode over the playing sides ([`screen_step`]), then each
-    /// stream that can show HDR is asked for the mode. A way back to HDR waits for the stream's
-    /// size ask to go out first, so the host turns both at once.
+    /// stream that can show HDR is asked for what [`hdr_ask`] says. A way back to HDR waits for
+    /// the stream's size ask to go out first, so the host turns both at once.
     pub(super) fn screen_tick(&mut self, sides: &mut [Side]) {
         let was = self.screen;
         let mut playing = Vec::new();
@@ -1198,10 +1207,9 @@ impl Shell {
                 continue;
             }
             let sdr = (st.ready_announced && !st.hdr) || st.waits_sdr;
-            st.own_sdr |= sdr && was == ScreenMode::Hdr;
             playing.push(Playing {
                 sdr,
-                own_sdr: st.own_sdr,
+                own_sdr: sdr && st.handle.wants_hdr(),
             });
         }
         let closed = std::mem::take(&mut self.side_closed);
@@ -1209,12 +1217,13 @@ impl Shell {
         if self.screen != was {
             tracing::info!(mode = ?self.screen, sides = playing.len(), "screen mode");
         }
-        let hdr = self.screen == ScreenMode::Hdr;
         for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
             let can = st.params.video_caps & punktfunk_core::quic::VIDEO_CAP_HDR != 0;
-            let now = !hdr || st.resize_pending.is_none();
-            if can && now && st.handle.wants_hdr() != hdr {
-                st.handle.ask_hdr(hdr);
+            let shows = st.ready_announced && st.hdr;
+            match hdr_ask(self.screen, st.handle.wants_hdr(), shows).filter(|_| can) {
+                Some(true) if st.resize_pending.is_some() => {}
+                Some(hdr) => st.handle.ask_hdr(hdr),
+                None => {}
             }
         }
     }
@@ -1750,6 +1759,23 @@ mod tests {
         ];
         for (name, was, playing, closed, want) in rows {
             assert_eq!(screen_step(was, playing, closed), want, "{name}");
+        }
+    }
+
+    /// Only a stream that shows HDR is asked down, and only one asked down is asked back.
+    #[test]
+    fn a_stream_already_in_sdr_is_left_alone() {
+        use ScreenMode::{Hdr, Sdr};
+        for (screen, wants, shows, ask) in [
+            (Sdr, true, true, Some(false)),
+            (Sdr, true, false, None),
+            (Sdr, false, true, None),
+            (Hdr, false, false, Some(true)),
+            (Hdr, true, false, None),
+            (Hdr, true, true, None),
+        ] {
+            let name = format!("{screen:?}, wants {wants}, shows {shows}");
+            assert_eq!(hdr_ask(screen, wants, shows), ask, "{name}");
         }
     }
 

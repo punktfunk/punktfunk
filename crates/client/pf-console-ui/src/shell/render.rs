@@ -298,7 +298,7 @@ impl Shell {
         self.glyphs = glyph_style(self.input_source, pad_pref, self.device.platform);
         self.ui.glyphs = self.glyphs;
         if let Some(Screen::InputTest(test)) = self.stack.last_mut() {
-            test.pref = test.own_pref().or(pad_pref);
+            test.pref = test.own_pref().or(test.kind).or(pad_pref);
         }
         // The chip names the connected pad, rebuilt only when it changes; with none there
         // is nothing to say. `PadInfo` has no `PartialEq` in its crate.

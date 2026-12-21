@@ -803,9 +803,11 @@ fn a_pad_reading_names_what_the_input_test_draws() {
     let r = PadReading {
         buttons: wire::BTN_B | wire::BTN_BACK | wire::BTN_PADDLE2,
         axes: [0.0, -1.0, 0.0, 0.0, 0.8, 0.3],
+        leave: true,
         ..PadReading::default()
     };
     let s = pad_test_state(r);
+    assert!(s.leave, "the hold that ends the test");
     assert_eq!(s.held, ["B", "Back", "L4", "LT"]);
     assert_eq!(s.axes[1], ("LY".to_string(), -1.0));
     assert_eq!(s.axes[5], ("RT".to_string(), 0.3));
@@ -924,16 +926,24 @@ fn a_side_console_joins_and_leaves() {
     assert_eq!(svc.consoles.len(), 1, "the last console stays");
 }
 
-/// The input test's readings go to each console that runs it, and to no other.
+/// Each console that runs the input test has a test of its own: its side, the controller it
+/// names, and its readings, which reach no other console.
 #[test]
-fn the_input_test_reads_to_the_consoles_that_run_it() {
-    let a = ConsoleHandles::new();
-    let b = a.another();
-    assert!(pad_test_sink(Vec::new()).is_none(), "no console tests: off");
-    let sink = pad_test_sink(vec![a.console.clone()]).expect("A tests");
-    sink(PadReading::default());
-    assert!(a.console.take_pad_test().is_some());
-    assert_eq!(b.console.take_pad_test(), None);
+fn the_input_test_reads_to_the_console_that_runs_it() {
+    use pf_client_core::sides::{Sides, Who};
+    let (a, b) = (SideId::FIRST, Sides::new(2).open(Who::Keyboard).unwrap());
+    let mut consoles = vec![
+        Console::new(a, ConsoleHandles::new()),
+        Console::new(b, ConsoleHandles::new()),
+    ];
+    assert!(pad_tests(&consoles).is_empty(), "no console tests: off");
+    consoles[1].pad_test = Some(Some(7));
+    let tests = pad_tests(&consoles);
+    assert_eq!(tests.len(), 1);
+    assert_eq!((tests[0].side, tests[0].pad), (b, Some(7)));
+    (tests[0].sink)(PadReading::default());
+    assert!(consoles[1].handles.console.take_pad_test().is_some());
+    assert_eq!(consoles[0].handles.console.take_pad_test(), None);
 }
 
 /// The host list sleeps only while every console streams: a console still on its list keeps

@@ -787,7 +787,7 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "input test",
-            Screen::InputTest(crate::screens::input_test::InputTestScreen::new()),
+            Screen::InputTest(crate::screens::input_test::InputTestScreen::new(None)),
         ),
         (
             "change order",

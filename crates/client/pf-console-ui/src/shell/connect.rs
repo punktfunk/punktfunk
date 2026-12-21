@@ -501,10 +501,13 @@ impl Shell {
         self.connect.card().is_some() && self.dialed.as_ref().is_some_and(|d| d.streamed)
     }
 
-    /// What this console's stream plays, for the map: [`Self::dialed_plays`] while it streams.
+    /// What this console's stream plays, for the other sides: [`Self::dialed_plays`] from the
+    /// host's answer to the stream's end. The run loop tells the sides at the answer, while the
+    /// connect card is still up, and not again at the first picture.
     #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
     pub(crate) fn plays(&self) -> Option<crate::Plays> {
-        self.dialed_plays().filter(|_| self.in_stream)
+        self.dialed_plays()
+            .filter(|_| self.dialed.as_ref().is_some_and(|d| d.streamed))
     }
 
     /// What this console dialed, for the map and the mixer: the host's name as listed, the

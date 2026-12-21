@@ -900,14 +900,16 @@ impl Shell {
     /// it off the top. Change order runs while its screen is on top: a screen that leaves
     /// without OK keeps the old order, and the worker's end closes the screen.
     fn feed_top(&mut self) {
-        let testing = match self.stack.last() {
-            Some(Screen::InputTest(_)) => true,
-            Some(Screen::ShortcutRow(r)) => r.recording(),
-            _ => false,
-        } && !self.in_stream;
+        let (testing, pad) = match self.stack.last() {
+            Some(Screen::InputTest(test)) => (true, test.pad.clone()),
+            Some(Screen::ShortcutRow(r)) => (r.recording(), None),
+            _ => (false, None),
+        };
+        let testing = testing && !self.in_stream;
         if testing != self.pad_testing {
             self.pad_testing = testing;
-            self.bus.send(ConsoleCmd::PadTest { on: testing });
+            let pad = pad.filter(|_| testing);
+            self.bus.send(ConsoleCmd::PadTest { on: testing, pad });
         }
         let ordering = matches!(self.stack.last(), Some(Screen::ChangeOrder(_))) && !self.in_stream;
         if ordering != self.ordering {

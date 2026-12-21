@@ -542,8 +542,6 @@ struct StreamState {
     /// Last size and view actually requested. Each distinct ask at most once: a rejected
     /// one is not re-asked until it changes, and a host-side rollback cannot loop forever.
     resize_requested: Option<stream::SizeAsk>,
-    /// It showed SDR while the screen was HDR, so the screen is SDR for it.
-    own_sdr: bool,
     /// Its first picture is SDR and waits while another side still shows HDR.
     waits_sdr: bool,
     /// Its microphone was live and unmuted last pass ([`Shell::mic_tick`]).
