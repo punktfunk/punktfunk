@@ -75,7 +75,7 @@ private final class Recorder {
         try headset.open(
             [.motion, .pose, .lights, .calibration, .pictures],
             onReport: { [unowned self] stream, bytes, ns in pass(stream.number, bytes, ns) },
-            onLost: { [unowned self] in tell(.log, "\($0)") },
+            onLost: { [unowned self] in tell(.log, "\($1)") },
             onEnd: { [unowned self] in tell(.ended, "\($0)") })
     }
 
