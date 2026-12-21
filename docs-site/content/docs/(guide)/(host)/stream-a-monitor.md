@@ -28,8 +28,9 @@ a monitor that another device is already streaming gets its own screen for that 
   no monitor to list.
 - On Windows the pointer is part of the picture, but Windows permission prompts and the lock
   screen are not: the stream keeps showing the desktop behind a prompt, while your input goes to
-  the prompt. A device that connects while the PC is locked or signed out gets a virtual screen
-  instead, so you can sign in; the monitor is streamed again from the next connection.
+  the prompt. A device that connects while the PC is locked, signed out or showing a prompt gets a
+  virtual screen instead, so you can sign in or answer it; the monitor is streamed again from the
+  next connection.
 
 On Linux, monitors are named by their connector (`HDMI-A-1`, `DP-2`). On Windows a monitor
 carries its Windows display name (`\\.\DISPLAY1`), and on a Mac a display number; the console
