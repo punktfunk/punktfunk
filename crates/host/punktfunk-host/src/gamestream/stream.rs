@@ -42,6 +42,9 @@ pub struct StreamConfig {
     /// Client asked for HDR (`dynamicRangeMode != 0`) and the host can deliver it.
     /// Encoder picks Main10 from the captured (P010) format. Always `false` on SDR hosts.
     pub hdr: bool,
+    /// Whether the kept display this stream goes back to is lit in HDR, while a game runs on it
+    /// ([`crate::session_launch::kept_range`]).
+    pub kept_hdr: Option<bool>,
     /// Client's `x-nv-video[0].videoEncoderSlicesPerFrame`, the session's slice count. Hardware
     /// TV decoders wedge on multi-slice AUs they did not request. Absent ⇒ 1.
     pub slices: u32,
@@ -61,6 +64,14 @@ pub struct StreamConfig {
     pub joined: Option<super::GsJoin>,
 }
 
+impl StreamConfig {
+    /// Whether the stream's own display is lit in HDR: as a kept one is, else in the stream's
+    /// range. An SDR stream can come off a display lit in HDR.
+    pub(super) fn display_hdr(&self) -> bool {
+        self.kept_hdr.unwrap_or(self.hdr)
+    }
+}
+
 /// The negotiated values without the resolution's probe cells, for the log lines.
 impl std::fmt::Debug for StreamConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -74,6 +85,7 @@ impl std::fmt::Debug for StreamConfig {
             .field("chroma", &self.chroma)
             .field("min_fec", &self.min_fec)
             .field("hdr", &self.hdr)
+            .field("kept_hdr", &self.kept_hdr)
             .field("slices", &self.slices)
             .field("encrypt_video", &self.encrypt_video)
             .field("studio_asked", &self.studio_asked)
@@ -380,7 +392,7 @@ fn run(
                     route: gamescope_route.clone(),
                     isolation: None,
                     audio_sink: Default::default(),
-                    hdr: cfg.hdr,
+                    hdr: cfg.display_hdr(),
                     format: crate::vdisplay::admission::shares_capture(Some(compositor))
                         .then(|| sample_format(&cfg)),
                 },
@@ -462,7 +474,7 @@ fn run(
                 &life.preempted,
                 s.compositor,
                 s.route.clone(),
-                cfg.hdr,
+                cfg.display_hdr(),
                 sample_format(&cfg),
             );
             let blend = gs_cursor_blend(s.compositor, s.route.as_ref(), &cfg);
@@ -747,7 +759,9 @@ fn open_gs_mirror_source(
 
 /// Resolve a `/launch` catalog entry against the host's own library. The client sends only
 /// an appid. `None` = nothing to launch (Desktop, or an unresolvable entry).
-fn resolve_gs_app(app: Option<&super::apps::AppEntry>) -> Option<crate::library::LaunchTarget> {
+pub(super) fn resolve_gs_app(
+    app: Option<&super::apps::AppEntry>,
+) -> Option<crate::library::LaunchTarget> {
     let app = app?;
     if let Some(id) = app.library_id.as_deref() {
         match crate::library::resolve_launch(&crate::library::View::here(), id) {
@@ -946,7 +960,7 @@ fn open_gs_source_on(
         // gamescope takes its HDR flags and display-reuse key from this. An HDR plan captures
         // PQ only, so without it an SDR gamescope streams SDR inside a PQ container. A joiner
         // asks for the display as its owner lit it, which may stream SDR.
-        hdr: joined.as_ref().map_or(cfg.hdr, |(_, d)| d.hdr),
+        hdr: (joined.as_ref()).map_or_else(|| cfg.display_hdr(), |(_, d)| d.hdr),
         hw_cursor: host_composites_metadata_cursor(compositor, cfg),
         join_live: cfg.joined.is_some(),
         // Quit App / management stop / game exit skip linger; only a real drop lingers.
@@ -2602,6 +2616,7 @@ mod tests {
             chroma: encode::ChromaFormat::Yuv420,
             min_fec: 0,
             hdr,
+            kept_hdr: None,
             slices,
             encrypt_video: false,
             studio_asked: crate::session_plan::StudioAsk::default(),

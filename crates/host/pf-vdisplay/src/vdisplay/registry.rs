@@ -170,6 +170,34 @@ pub fn parked_isolations() -> Vec<String> {
     linux::parked_isolations()
 }
 
+/// A compositor the host started itself that a disconnect left running, as an acquire finds it.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptCompositor {
+    /// It is lit in HDR. A running gamescope can't change that.
+    pub hdr: bool,
+    /// Its process. `None` for the box's managed session, which systemd runs.
+    pub pid: Option<u32>,
+    /// It was started around an app other than Steam, and lives as long as that app.
+    pub ends_with_app: bool,
+}
+
+/// The kept compositor an acquire at `mode` on `route` for `isolation` takes over once it asks
+/// for the range that compositor is lit in. An acquire that asks for the other range ends it,
+/// with every app inside. `None` where none is kept, another reuse key ends it anyway, or its
+/// apps outlive the display (a desktop's).
+#[cfg(target_os = "linux")]
+pub fn kept_compositor(
+    compositor: super::Compositor,
+    route: Option<super::GamescopeRoute>,
+    isolation: Option<String>,
+    mode: super::Mode,
+) -> Option<KeptCompositor> {
+    let mut vd = super::backend(compositor).ok()?;
+    vd.set_gamescope_route(route);
+    linux::kept_compositor(&*vd, &isolation, mode)
+}
+
 /// Whether a display made for `isolation` still runs, so its apps may have streams open on that
 /// identity's audio nodes. A kept gamescope whose game quit stays in the pool, dead.
 #[cfg(target_os = "linux")]
@@ -481,6 +509,8 @@ mod pool {
         /// a kept SDR gamescope has no `--hdr-enabled`, and the reverse would
         /// negotiate 8-bit off a PQ composite.
         pub(super) hdr: bool,
+        /// [`crate::VirtualDisplay::ends_with_app`] at create.
+        pub(super) ends_with_app: bool,
         /// Pre-warmed for a seat, with no session yet ([`super::park`]). It outlives the
         /// operator's keep-alive policy, counts as spare capacity rather than a held display,
         /// and is evicted first. Cleared the moment a session claims it.
@@ -1021,6 +1051,7 @@ mod pool {
                 place: None,
                 hw_cursor: false,
                 hdr: false,
+                ends_with_app: false,
                 parked: false,
             }
         }
@@ -2218,35 +2249,12 @@ mod linux {
         let mode = screen.mode();
         let backend = vd.name();
         let r = reg();
-        // A backend that can move a kept display to another mode is offered one whose only
-        // mismatch is the mode; every other key still has to match exactly.
-        let resizable = vd.can_resize_kept();
         let claimant_slot = vd.last_identity_slot();
-        let kept = |e: &Entry| {
-            matches!(
-                e.life,
-                lifecycle::State::Lingering { .. } | lifecycle::State::Pinned
-            )
-        };
         let topology = vd.topology();
         let (cand_gen, node_id, pid, cand_mode, cand_seat, cand_topology, name) = {
             let es = r.entries.lock().unwrap();
             es.iter()
-                .filter(|e| {
-                    kept(e)
-                        && reuse_keys_match(
-                            e,
-                            backend,
-                            mode,
-                            isolation,
-                            vd.hw_cursor(),
-                            vd.hdr(),
-                            cur_epoch,
-                            resizable,
-                        )
-                        && pin_current(e)
-                        && vd.accepts_kept(e.identity_slot, e.output_name.as_deref())
-                })
+                .filter(|e| takes(&**vd, e, isolation, mode, vd.hdr(), cur_epoch))
                 // One made under this acquire's topology first.
                 .min_by_key(|e| e.topology != topology)
                 .map(|e| {
@@ -2340,6 +2348,67 @@ mod linux {
             ReuseOutcome::Miss => {}
         }
         None
+    }
+
+    fn kept(e: &Entry) -> bool {
+        matches!(
+            e.life,
+            lifecycle::State::Lingering { .. } | lifecycle::State::Pinned
+        )
+    }
+
+    /// Whether an acquire of `vd` in the range `hdr` may take the kept entry `e`. A backend that
+    /// can move a kept display to another mode is offered one whose only mismatch is the mode;
+    /// every other key has to match exactly.
+    fn takes(
+        vd: &dyn VirtualDisplay,
+        e: &Entry,
+        isolation: &Option<String>,
+        mode: Mode,
+        hdr: bool,
+        cur_epoch: u64,
+    ) -> bool {
+        kept(e)
+            && reuse_keys_match(
+                e,
+                vd.name(),
+                mode,
+                isolation,
+                vd.hw_cursor(),
+                hdr,
+                cur_epoch,
+                vd.can_resize_kept(),
+            )
+            && pin_current(e)
+            && vd.accepts_kept(e.identity_slot, e.output_name.as_deref())
+    }
+
+    /// [`super::kept_compositor`] for a backend opened on the route.
+    pub(super) fn kept_compositor(
+        vd: &dyn VirtualDisplay,
+        isolation: &Option<String>,
+        mode: Mode,
+    ) -> Option<super::KeptCompositor> {
+        if !vd.ownership().pooled() {
+            return vd.managed_range(mode).map(|hdr| super::KeptCompositor {
+                hdr,
+                pid: None,
+                ends_with_app: false,
+            });
+        }
+        if !vd.sole_instance() {
+            return None;
+        }
+        let epoch = crate::session_epoch();
+        let es = REG.get()?.entries.lock().unwrap();
+        es.iter()
+            .filter(|e| takes(vd, e, isolation, mode, e.hdr, epoch))
+            .find(|e| e.topology == vd.topology() && e.pid.is_none_or(crate::proc::pid_alive))
+            .map(|e| super::KeptCompositor {
+                hdr: e.hdr,
+                pid: e.pid,
+                ends_with_app: e.ends_with_app,
+            })
     }
 
     /// Hand kept entry `e` to this acquire under the pool lock: re-stamp it with `generation`,
@@ -2501,6 +2570,7 @@ mod linux {
             place: None,
             hw_cursor: vd.hw_cursor(),
             hdr: vd.hdr(),
+            ends_with_app: vd.ends_with_app(),
             parked: park,
         };
 

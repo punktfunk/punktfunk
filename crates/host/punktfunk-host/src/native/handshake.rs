@@ -619,6 +619,8 @@ pub(in crate::native) struct SessionTerms {
     /// lit in HDR; the Welcome's colour is the stream's, which is SDR while the content on that
     /// display is.
     pub(in crate::native) verdict: Verdict,
+    /// [`FormatFacts::kept_hdr`], for the facts the stream keeps.
+    pub(in crate::native) kept_hdr: Option<bool>,
     /// The colours the client asked to get at studio range.
     pub(in crate::native) studio_asked: crate::session_plan::StudioAsk,
     /// PyroWave's bits per pixel for this session: the client's quality, else the host's.
@@ -803,6 +805,30 @@ pub(super) async fn negotiate(
     if vr.is_some() {
         facts = facts.of_vr();
     }
+    #[cfg(target_os = "linux")]
+    if joined.is_none() && !tenure.mirrors() {
+        if let Some(c) = compositor {
+            let route = gamescope_route.clone();
+            let isolation = isolation.as_ref().map(|claim| claim.0.clone());
+            let mode = intent.mode();
+            let fingerprint = n.conn.peer_fingerprint().map(hex::encode);
+            let (launch, profile) = (hello.launch.clone(), n.resolved.clone());
+            facts.kept_hdr = tokio::task::spawn_blocking(move || {
+                let starts = || super::launch::title_to_start(launch.as_deref(), &profile);
+                crate::session_launch::kept_range(
+                    c,
+                    route.as_ref(),
+                    isolation,
+                    mode,
+                    fingerprint.as_deref(),
+                    starts,
+                )
+            })
+            .await
+            .context("kept display task")?;
+        }
+    }
+    let kept_hdr = facts.kept_hdr;
     let studio_asked = facts.studio_asked;
     // The range a joiner must stream: a shared capture's own, on a display lit either way.
     let owner_stream = joined.as_ref().map(|d| d.stream_hdr());
@@ -874,6 +900,7 @@ pub(super) async fn negotiate(
         gamepad,
         audio_channels,
         verdict,
+        kept_hdr,
         studio_asked,
         pyrowave_bpp,
         pyrowave_max_kbps: n.knobs.pyrowave_max_kbps,
@@ -1907,6 +1934,9 @@ pub(super) struct FormatFacts {
     pub(super) studio_asked: crate::session_plan::StudioAsk,
     /// A joiner's: whether the owner's display shows HDR.
     pub(super) owner_hdr: Option<bool>,
+    /// Whether the kept display this session goes back to is lit in HDR, while a game runs on it
+    /// ([`crate::session_launch::kept_range`]). The session lights nothing then, as a joiner.
+    pub(super) kept_hdr: Option<bool>,
     /// A joiner's: the format of the capture it shares, the ceiling of its own.
     pub(super) owner_format: Option<crate::vdisplay::admission::SampleFormat>,
     /// The monitor the session mirrors, by connector. Its own HDR state bounds the stream's
@@ -1955,6 +1985,7 @@ impl FormatFacts {
             sdr10_widen: knobs.sdr10_widen,
             studio_asked: asked_under(owner_format, studio_asked),
             owner_hdr: owner.map(|d| d.hdr),
+            kept_hdr: None,
             owner_format,
             mirrored: mirrored.map(str::to_owned),
             follows,
@@ -1996,8 +2027,9 @@ impl FormatFacts {
         self.follows && self.compositor.is_some_and(|c| c.hdr().follows_content())
     }
 
-    /// The facts of a session that moved to `compositor` on `route`. `content_hdr` is what the
-    /// new source shows; a gamescope that just started shows SDR.
+    /// The facts of a session that moved to `compositor` on `route`, off any display it went
+    /// back to. `content_hdr` is what the new source shows; a gamescope that just started shows
+    /// SDR.
     pub(super) fn moved_to(
         &self,
         compositor: crate::vdisplay::Compositor,
@@ -2006,6 +2038,7 @@ impl FormatFacts {
         let mut moved = FormatFacts {
             compositor: Some(compositor),
             gamescope_route: route.cloned(),
+            kept_hdr: None,
             ..self.clone()
         };
         moved.content_hdr = moved.follows_content().then_some(false);
@@ -2028,9 +2061,10 @@ impl FormatFacts {
     /// Bit depth, HDR verdict, and chroma for `codec` at `mode`, each gated by host, client,
     /// codec, source, and `encoder`, the session's resolution. A joiner asks HDR only of an HDR
     /// display, streams the range of a capture it shares, and lights nothing: its display is
-    /// lit as its owner lit it. A source showing SDR content streams SDR and keeps its display
-    /// lit in HDR. `mode` is the one the pipeline opens at: the Hello's at the handshake, the
-    /// live one later. Blocks on its probes.
+    /// lit as its owner lit it. So does a session back on a kept display a game runs on, whose
+    /// capture takes either range off a display lit in HDR. A source showing SDR content
+    /// streams SDR and keeps its display lit in HDR. `mode` is the one the pipeline opens at:
+    /// the Hello's at the handshake, the live one later. Blocks on its probes.
     pub(super) fn resolve(
         &self,
         codec: crate::encode::Codec,
@@ -2049,7 +2083,8 @@ impl FormatFacts {
         let client_supports_10bit = self.video_caps & punktfunk_core::quic::VIDEO_CAP_10BIT != 0;
         // `VIDEO_CAP_HDR` is BT.2020 PQ. `VIDEO_CAP_10BIT` alone is 10-bit SDR (Main10, display
         // untouched).
-        let client_wants_hdr = hdr_asked(self.video_caps, self.owner_hdr);
+        let lit = self.owner_hdr.or(self.kept_hdr);
+        let client_wants_hdr = hdr_asked(self.video_caps, lit);
         // Source-aware: Linux HDR depends on the compositor just resolved. Gamescope and direct
         // capture fold in `hdr_capture_failed(VirtualOutput)`; GameStream's rtsp.rs check has no
         // twin here: that latch is per-source and this gate already used this session's source.
@@ -2078,8 +2113,8 @@ impl FormatFacts {
             ten_bit_gates(ten_bit_asked, depth_reachable, lit_hdr, || {
                 encoder.can_encode_10bit(codec)
             });
-        // A request lit otherwise finds no display to join.
-        let display_hdr = self.owner_hdr.unwrap_or(display_hdr);
+        // A request lit otherwise finds no display to join, and ends the kept one.
+        let display_hdr = lit.unwrap_or(display_hdr);
         let bit_depth: u8 = if gpu_can_10bit { 10 } else { 8 };
         // The colour label and the capturer mandate read this, never `bit_depth >= 10` (10-bit
         // without it is SDR: BT.709 VUI).
@@ -2218,9 +2253,10 @@ pub(super) fn follows_source(
         && !tenure.shares_capture()
 }
 
-/// HDR the client asks for: `VIDEO_CAP_HDR`, except a joiner of an SDR display (`owner_hdr`).
-fn hdr_asked(video_caps: u8, owner_hdr: Option<bool>) -> bool {
-    video_caps & punktfunk_core::quic::VIDEO_CAP_HDR != 0 && owner_hdr != Some(false)
+/// HDR the client asks for: `VIDEO_CAP_HDR`, except on a display already `lit` in SDR that this
+/// session does not light.
+fn hdr_asked(video_caps: u8, lit: Option<bool>) -> bool {
+    video_caps & punktfunk_core::quic::VIDEO_CAP_HDR != 0 && lit != Some(false)
 }
 
 /// Whether the stream off a display that can be lit in HDR (`lit_hdr`) is HDR: not while its
@@ -2673,6 +2709,7 @@ pub(crate) mod tests {
                 chroma: crate::encode::ChromaFormat::Yuv420,
                 display_hdr: false,
             },
+            kept_hdr: None,
             studio_asked: Default::default(),
             pyrowave_bpp: 1.6,
             pyrowave_max_kbps: None,
@@ -2913,6 +2950,39 @@ pub(crate) mod tests {
         );
         assert_eq!(join(VIDEO_CAP_10BIT, true), None, "HDR display, SDR client");
         assert!(hdr_asked(hdr_client, None), "not a joiner: its own ask");
+    }
+
+    /// A session back on a kept display a game runs on asks for that display as it is lit, so the
+    /// acquire takes it: an HDR client is told SDR off one lit in SDR, and an SDR client gets SDR
+    /// off one lit in HDR. Moved to another compositor, or with no such display, it asks its own.
+    #[test]
+    fn a_kept_display_with_a_game_stays_as_it_is_lit() {
+        use punktfunk_core::quic::{VIDEO_CAP_10BIT, VIDEO_CAP_HDR};
+        let encoder = crate::encode::resolve();
+        let (sdr, hdr) = (0, VIDEO_CAP_10BIT | VIDEO_CAP_HDR);
+        for (caps, kept) in [(hdr, false), (sdr, true), (sdr, false)] {
+            let mut hello = hello_at(mode(1920, 1080, 60));
+            hello.video_caps = caps;
+            let mut facts = FormatFacts::of(
+                &hello,
+                Default::default(),
+                Some(crate::vdisplay::Compositor::Gamescope),
+                None,
+                &SessionKnobs::read(),
+                None,
+                true,
+                None,
+            );
+            let own = facts.resolve(crate::encode::Codec::H265, &encoder, hello.mode);
+            facts.kept_hdr = Some(kept);
+            let v = facts.resolve(crate::encode::Codec::H265, &encoder, hello.mode);
+            assert_eq!((v.hdr, v.display_hdr), (false, kept), "caps {caps}");
+            let moved = facts.moved_to(crate::vdisplay::Compositor::Gamescope, None);
+            let v = moved.resolve(crate::encode::Codec::H265, &encoder, hello.mode);
+            assert_eq!(v.display_hdr, own.display_hdr, "caps {caps}: its own ask");
+        }
+        assert!(!hdr_asked(hdr, Some(false)), "SDR, whatever the GPU can");
+        assert!(hdr_asked(hdr, Some(true)));
     }
 
     /// A display lit in HDR streams SDR while its content is SDR, to its owner and to a joiner
