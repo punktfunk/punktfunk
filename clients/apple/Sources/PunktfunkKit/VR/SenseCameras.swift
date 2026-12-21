@@ -1,5 +1,5 @@
 // The headset's cameras while they place the hands. The headset finds the controllers' lights in
-// its cameras' pictures and sends them 60 times a second, with its camera calibration once at the
+// its cameras' pictures and sends them 60 times a second, with its camera calibration as they
 // start. `SenseCameras` takes both from the USB queue to the core on a queue of its own, and
 // switches the cameras on and off. `SenseControllers` makes it when a hand calibration file is
 // there, and ends it. `VrHandsTests` drives it with fakes.
@@ -16,6 +16,12 @@ final class SenseCameras: @unchecked Sendable {
     /// Light reports that may wait while the core solves one; past it the oldest goes. Three are
     /// 50 ms at 60 a second, as far as the core carries a hand's place meanwhile.
     static let mostLights = 3
+    /// Calibration transfers that may wait; past it the newest goes. The first two hold what the
+    /// core reads. The headset sends other maps after them, about 1.5 times a second.
+    static let mostCalibrations = 4
+    /// How long switching the cameras off may take in all: an end waits for it.
+    static let offS = Psvr2Device.sendS
+    private static let offTries = 3
 
     private struct Report {
         let source: Int32
@@ -39,7 +45,8 @@ final class SenseCameras: @unchecked Sendable {
     private let waiting = OSAllocatedUnfairLock(initialState: Waiting())
     /// The cameras' mode requests, one at a time: each blocks for the headset.
     private let modes = DispatchQueue(label: "io.unom.punktfunk.vr-cameras", qos: .userInitiated)
-    /// A request to switch them on went out, also one that failed. Touched on `modes`.
+    /// A request to switch them on went out, also one that failed, and none to switch them off was
+    /// taken since. Touched on `modes`.
     private var asked = false
 
     /// `setMode` sends the headset one request and may block. `onFed` runs after each light report
@@ -71,7 +78,7 @@ final class SenseCameras: @unchecked Sendable {
         take(Report(source: PUNKTFUNK_PSVR2_SOURCE_LIGHTS, bytes: [UInt8](bytes), ns: ns))
     }
 
-    /// One transfer of the camera calibration, without which no hand is placed: never dropped.
+    /// One transfer of the camera calibration, without which no hand is placed.
     func calibration(_ bytes: UnsafeRawBufferPointer, at ns: Int64) {
         take(Report(source: PUNKTFUNK_PSVR2_SOURCE_CAMERA_CALIBRATION, bytes: [UInt8](bytes), ns: ns))
     }
@@ -87,13 +94,15 @@ final class SenseCameras: @unchecked Sendable {
     private func take(_ report: Report) {
         let taken = waiting.withLock { w -> Bool in
             guard w.live else { return false }
-            w.reports.append(report)
-            let lights = w.reports.filter { $0.source == PUNKTFUNK_PSVR2_SOURCE_LIGHTS }.count
-            if lights > Self.mostLights,
-               let oldest = w.reports.firstIndex(where: { $0.source == PUNKTFUNK_PSVR2_SOURCE_LIGHTS }) {
+            let alike = w.reports.filter { $0.source == report.source }.count
+            if report.source != PUNKTFUNK_PSVR2_SOURCE_LIGHTS {
+                guard alike < Self.mostCalibrations else { return false }
+            } else if alike >= Self.mostLights,
+                      let oldest = w.reports.firstIndex(where: { $0.source == report.source }) {
                 w.reports.remove(at: oldest)
                 w.dropped += 1
             }
+            w.reports.append(report)
             return true
         }
         if taken { queue.async { [self] in feedNext() } }
@@ -117,15 +126,40 @@ final class SenseCameras: @unchecked Sendable {
         waiting.withLock { ($0.live, $0.reports) = (false, []) }
     }
 
-    /// Switches the cameras off if they may be on, then calls `then`. After `stop`.
+    /// Switches the cameras off if they may be on, then calls `then`, after `offS` at the latest.
+    /// After `stop`. When the headset did not take it, the next call asks again.
     func off(then: @escaping @Sendable () -> Void) {
         modes.async { [self] in
             if asked {
-                asked = false
-                do { try setMode(.off) } catch { camerasLog.warning("vr cameras may still be on: \(error)") }
+                let refusal = tryOff()
+                asked = refusal != nil
+                if let refusal { camerasLog.warning("vr cameras may still be on: \(refusal)") }
             }
             then()
         }
+    }
+
+    /// Nil once the headset took it, else why not. A try that fails at once goes again: the end of
+    /// the USB session cuts a request off, and the next one finds another way. The tries run beside
+    /// `modes`, because opening a headset that does not answer has no time limit.
+    private func tryOff() -> String? {
+        let end = DispatchTime.now() + Self.offS, done = DispatchSemaphore(value: 0)
+        let refusal = OSAllocatedUnfairLock<String?>(initialState: "no answer in \(Self.offS) s")
+        DispatchQueue.global(qos: .userInitiated).async { [setMode] in
+            for _ in 0..<Self.offTries where DispatchTime.now() < end {
+                do {
+                    try setMode(.off)
+                    refusal.withLock { $0 = nil }
+                    break
+                } catch {
+                    refusal.withLock { $0 = "\(error)" }
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+            }
+            done.signal()
+        }
+        _ = done.wait(timeout: end)
+        return refusal.withLock { $0 }
     }
 
     /// The numbers of one placing for the log. A light delay of -1 is not known.

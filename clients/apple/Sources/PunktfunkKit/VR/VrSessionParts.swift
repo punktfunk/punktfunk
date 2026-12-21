@@ -149,8 +149,10 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
     }
 
     /// The USB session can end on a read error with the headset still there and its cameras on.
-    /// Their "off" then goes through a session of its own, on another `Psvr2Device`: an open that
-    /// the headset holds up holds up that one's queue alone.
+    /// Their "off" then goes through another `Psvr2Device`, whose open blocks while the headset does
+    /// not answer: `SenseCameras` stops waiting for it. Such an "off" can't reach the cameras of a
+    /// later session. It goes only while it holds the motion interface, which every session claims
+    /// first.
     func setCameras(_ mode: Psvr2CameraMode) throws {
         let request = Psvr2Request.cameraMode(packet: [UInt8](Psvr2Reports.cameraModeRequest(mode)))
         do { try device.send(request) } catch Psvr2Error.notOpen where mode == .off {

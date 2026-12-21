@@ -110,7 +110,7 @@ public final class VrStreamSession: @unchecked Sendable {
     static let releaseWaitS = 0.3
     /// How much longer when the cameras place the hands: the controllers' lights go off, then the
     /// cameras. With it an end stays inside `VrStreamDriver.quitWaitS`.
-    static let handsWaitS = SenseControllers.handsEndS + Psvr2Device.sendS
+    static let handsWaitS = SenseControllers.handsEndS + SenseCameras.offS
 
     private let refreshHz: Int
     private let releaseWaitS: Double
@@ -229,7 +229,7 @@ public final class VrStreamSession: @unchecked Sendable {
                 end(.headsetUnavailable)
                 return
             }
-            cameras?.begin()
+            if !isEnded { cameras?.begin() }
             let takesLevels = levels.begin()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self.startPresenter(optics, takesLevels: takesLevels) }
@@ -238,12 +238,13 @@ public final class VrStreamSession: @unchecked Sendable {
     }
 
     /// The control queue. A headset that does not open with the streams for the hands is opened
-    /// without them.
+    /// without them, unless it is not there.
     private func openHeadset(_ cameras: SenseCameras?) throws -> Psvr2Optics {
         let gone = { @Sendable [weak self] in self?.end(.headsetLeft) ?? () }
         guard let cameras else { return try headset.open(cameras: nil, onGone: gone) }
         shared.withLockUnchecked { $0.hands = true }
         do { return try headset.open(cameras: cameras, onGone: gone) } catch {
+            guard !isEnded, ![.notFound, .unplugged].contains(error as? Psvr2Error) else { throw error }
             cameras.lost(error)
             return try headset.open(cameras: nil, onGone: gone)
         }
@@ -590,7 +591,7 @@ public final class VrStreamSession: @unchecked Sendable {
             headset.close()
             // The app may exit once it hears of the end.
             if released.wait(timeout: releaseEnd) == .timedOut {
-                sessionLog.warning("vr controllers not released in time")
+                sessionLog.warning("vr controllers or cameras not given back in time")
             }
             shared.withLockUnchecked { $0.stats.state = .ended(reason) }
             let onState = onState

@@ -22,7 +22,8 @@ protocol VrControllersPort: AnyObject, Sendable {
     func open(onReport: @escaping @Sendable () -> Void)
     /// Stops their motors, frees their triggers and gives them back to macOS and to other apps,
     /// after any read or write under way. With `startHands` their lights go off before that, which
-    /// takes about a second, and then the cameras. `released` ends when all is done. Safe when not open.
+    /// takes about a second. `released` ends once they are back and the cameras are off too. Safe
+    /// when not open.
     func close(in released: DispatchGroup)
     /// Adds both to `state` as they are at `ns` on `CLOCK_UPTIME_RAW`, with the poses of their
     /// hands. One that is off or silent is left out. `toHostNs` turns a time on that clock into
@@ -96,13 +97,14 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         var asked = false
     }
 
-    /// The hands' placing by the cameras, from `startHands` until the close is done.
+    /// The hands' placing by the cameras, from `startHands` until a close gives the controllers back.
     private struct Placing {
         let cameras: SenseCameras
         /// The core's numbers at the end of the placing.
         var status = PunktfunkPsvr2Hands()
-        var ending = false, ended = false
-        /// What waits for the end.
+        /// `dark` once every "off" went, or had its time.
+        var ending = false, dark = false
+        /// What waits for the dark.
         var then: [() -> Void] = []
     }
 
@@ -189,12 +191,14 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
                 if let placing {
                     senseLog.info("\(SenseCameras.line(placing.status, dropped: placing.cameras.dropped))")
                 }
+                let cameras = placing?.cameras
                 placing = nil
                 hands?.clear()
                 for held in Array(held.values) { release(held, connected: true, in: released) }
                 bus?.stop()
                 (bus, hands) = (nil, nil)
-                released.leave()
+                // The controllers do not wait for the cameras, which a headset can hold up.
+                if let cameras { cameras.off { released.leave() } } else { released.leave() }
             }
         }
     }
@@ -225,9 +229,9 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     }
 
     /// Ends the placing if it runs, then calls `then`: once every controller had its lights' "off",
-    /// or after `handsEndS`, and the cameras are off. At once when no placing runs.
+    /// or after `handsEndS`. At once when no placing runs, or its lights are off already.
     private func endHands(then: @escaping () -> Void) {
-        guard let placing, !placing.ended else { return then() }
+        guard let placing, !placing.dark else { return then() }
         self.placing?.then.append(then)
         guard !placing.ending else { return }
         self.placing?.ending = true
@@ -248,14 +252,12 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
             return
         }
         if !dark { senseLog.warning("a sense controller may still be lit: no lights-off in \(Self.handsEndS) s") }
-        placing?.cameras.off { [self] in
-            queue.async { [self] in
-                let then = placing?.then ?? []
-                placing?.then = []
-                placing?.ended = true
-                then.forEach { $0() }
-            }
-        }
+        let then = placing?.then ?? []
+        placing?.then = []
+        placing?.dark = true
+        then.forEach { $0() }
+        // A close among them took the placing, and switches the cameras off itself.
+        placing?.cameras.off {}
     }
 
     /// Has each controller sent what is due, as after a light report.

@@ -1087,10 +1087,15 @@ final class FakeVrHeadset: VrHeadsetPort, @unchecked Sendable {
     var refusals = 0
     /// How long the headset takes for a level, seconds.
     var levelTakes = 0.0
-    /// Its light and calibration streams do not open.
-    var refusesHands = false
-    /// The camera modes it does not take.
+    /// Why its light and calibration streams do not open.
+    var refusesHands: Psvr2Error?
+    /// Holds each open until signalled, or for a minute.
+    var openGate: DispatchSemaphore?
+    /// The camera modes it does not take, and how many of the next requests it refuses.
     var refusedCameras: Set<Psvr2CameraMode> = []
+    var cameraRefusals = 0
+    /// Holds a request of the mode until signalled, or for a minute.
+    var cameraGates: [Psvr2CameraMode: DispatchSemaphore] = [:]
     private(set) var onGone: (@Sendable () -> Void)?
     /// What gets the light reports, as `Psvr2Headset`'s USB session holds it.
     private(set) var cameras: SenseCameras?
@@ -1099,14 +1104,21 @@ final class FakeVrHeadset: VrHeadsetPort, @unchecked Sendable {
 
     func open(cameras: SenseCameras?, onGone: @escaping @Sendable () -> Void) throws -> Psvr2Optics {
         events.add(cameras == nil ? "headset.open" : "headset.open hands")
-        if fails || cameras != nil && refusesHands { throw Psvr2Error.notFound }
+        _ = openGate?.wait(timeout: .now() + 60)
+        if fails { throw Psvr2Error.notFound }
+        if cameras != nil, let refusesHands { throw refusesHands }
         (self.cameras, self.onGone) = (cameras, onGone)
         return optics
     }
 
     func setCameras(_ mode: Psvr2CameraMode) throws {
         events.add("cameras \(mode.rawValue)")
+        _ = cameraGates[mode]?.wait(timeout: .now() + 60)
         if refusedCameras.contains(mode) { throw Psvr2Error.notOpen }
+        guard cameraRefusals == 0 else {
+            cameraRefusals -= 1
+            throw Psvr2Error.io("aborted")
+        }
     }
 
     func setBrightness(_ level: Int) throws {
@@ -1139,7 +1151,12 @@ final class FakeVrControllers: VrControllersPort, @unchecked Sendable {
 
     init(events: VrEvents) { self.events = events }
 
-    func startHands(setCameras: @escaping @Sendable (Psvr2CameraMode) throws -> Void) -> SenseCameras? { nil }
+    /// Makes the cameras' side, which this fake's close leaves alone.
+    var hands: ((@escaping @Sendable (Psvr2CameraMode) throws -> Void) -> SenseCameras)?
+
+    func startHands(setCameras: @escaping @Sendable (Psvr2CameraMode) throws -> Void) -> SenseCameras? {
+        hands?(setCameras)
+    }
 
     func open(onReport: @escaping @Sendable () -> Void) {
         self.onReport = onReport
