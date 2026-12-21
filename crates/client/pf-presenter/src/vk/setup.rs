@@ -776,6 +776,8 @@ impl Presenter {
         b.instance = Some(instance.clone());
         b.surface_i = Some(surface_i.clone());
 
+        #[cfg(target_os = "linux")]
+        super::drm_display::lend(&entry, &instance, &instance_extensions, window);
         // SAFETY: CREATE — `instance` is live; SDL returns a surface we own and later destroy.
         let surface = unsafe { window.vulkan_create_surface(instance.handle()) }
             .map_err(|e| anyhow!("SDL_Vulkan_CreateSurface: {e}"))?;
@@ -1078,6 +1080,21 @@ fn create_instance(
         .any(|e| e.extension_name_as_c_str() == Ok(ash::khr::get_surface_capabilities2::NAME));
     if has_caps2_ext {
         instance_extensions.push("VK_KHR_get_surface_capabilities2".into());
+    }
+    // Under SDL's KMSDRM driver, a GPU with no display of its own is lent one.
+    #[cfg(target_os = "linux")]
+    if instance_extensions.iter().any(|e| e == "VK_KHR_display")
+        && super::drm_display::INSTANCE_EXTS.iter().all(|name| {
+            inst_available
+                .iter()
+                .any(|e| e.extension_name_as_c_str() == Ok(*name))
+        })
+    {
+        instance_extensions.extend(
+            super::drm_display::INSTANCE_EXTS
+                .iter()
+                .map(|name| name.to_string_lossy().into_owned()),
+        );
     }
     let ext_cstrings: Vec<CString> = instance_extensions
         .iter()

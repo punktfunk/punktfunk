@@ -28,6 +28,8 @@ use pf_client_core::video::{CpuPlanarFrame, DecodedImage, NativeVkFrame};
 use reconfig::Input;
 
 #[cfg(target_os = "linux")]
+mod drm_display;
+#[cfg(target_os = "linux")]
 mod export_ring;
 pub(crate) mod gpu;
 mod overlay_pipe;
