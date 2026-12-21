@@ -301,6 +301,17 @@ fn is_other_running(rec: &Record, fp: &str, keep_game_id: Option<&str>, live: Li
         && live == Liveness::Running
 }
 
+/// A launch of any client that a claim would adopt ([`covers`]) runs in the compositor process
+/// `pid`. `None` asks about launches into a session the host did not spawn a compositor for.
+#[cfg(target_os = "linux")]
+pub fn runs_in(pid: Option<u32>) -> bool {
+    let now = Instant::now();
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    recs.iter()
+        .filter(|r| r.compositor.map(|c| c.pid) == pid)
+        .any(|r| covers(r, claim_liveness(r), now, IN_FLIGHT_WINDOW))
+}
+
 /// Workspace of this client's newest launch that a claim would adopt ([`covers`]), for a connect
 /// that names no title. `None` for an anonymous client, or with nothing of its up and placed.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux places it"))]
@@ -994,6 +1005,41 @@ mod tests {
         assert!(!can_start(&procs), "the host is ending it");
         first.abandon();
         assert!(!can_start(&procs), "the record is gone");
+    }
+
+    /// A launch keeps the compositor it runs in, once its session left too, until the host ends
+    /// it. A process that took the compositor's pid holds none.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_runs_in_its_compositor() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("a process of its own");
+        let host = crate::procscan::resolve(child.id()).expect("the child is resolvable");
+        let pid = Some(host.pid);
+        assert!(!runs_in(pid), "nothing launched there");
+        let c = claim(Some("fp-runs-in"), Some("custom:runs-in"), false, None);
+        c.nested_in(host);
+        assert!(!runs_in(pid), "not launched yet");
+        c.launched();
+        assert!(runs_in(pid));
+        let procs = c.procs().expect("a recordable launch");
+        drop(c);
+        assert!(runs_in(pid), "its session left");
+        assert!(!runs_in(Some(std::process::id())), "another compositor");
+        ending(&procs);
+        assert!(!runs_in(pid), "the host is ending it");
+        let c = claim(Some("fp-runs-in"), Some("custom:runs-in"), false, None);
+        c.launched();
+        c.nested_in(crate::procscan::ProcRef {
+            start: host.start + 1,
+            ..host
+        });
+        assert!(!runs_in(pid), "the pid is another process's now");
+        c.abandon();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[test]

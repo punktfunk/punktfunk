@@ -164,6 +164,20 @@ pub fn under(procs: &[ProcRef], root: u32) -> Vec<ProcRef> {
     under_tree(procs, &with_descendants(&[root]))
 }
 
+/// Whether a game Steam started runs below `root`, whoever launched it. With no `root`, one that
+/// runs outside this host's own process tree: in the box's session.
+#[cfg(target_os = "linux")]
+pub fn steam_game_runs(root: Option<u32>) -> bool {
+    let games = Scanner::system().steam_games();
+    if games.is_empty() {
+        return false;
+    }
+    match root {
+        Some(root) => !under(&games, root).is_empty(),
+        None => under(&games, std::process::id()).len() < games.len(),
+    }
+}
+
 fn under_tree(procs: &[ProcRef], tree: &[u32]) -> Vec<ProcRef> {
     procs
         .iter()

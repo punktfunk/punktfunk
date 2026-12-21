@@ -483,6 +483,30 @@ impl SpawnAt<'static> {
     }
 }
 
+/// What the gamescope a disconnect left running for this session is lit in, `true` for HDR,
+/// while a game runs in it. The session then streams what that display gives: a gamescope lit
+/// otherwise is a new one, which ends every game in the old. `None` where none is kept for it, or
+/// no game runs there. Blocking: reads `/proc`.
+#[cfg(target_os = "linux")]
+pub(crate) fn kept_range(
+    compositor: crate::vdisplay::Compositor,
+    route: Option<&crate::vdisplay::GamescopeRoute>,
+    isolation: Option<String>,
+    mode: punktfunk_core::Mode,
+) -> Option<bool> {
+    let route = route.cloned();
+    let kept = crate::vdisplay::registry::kept_compositor(compositor, route, isolation, mode)?;
+    let plays = kept.ends_with_app
+        || crate::launchreg::runs_in(kept.pid)
+        || crate::procscan::steam_game_runs(kept.pid);
+    tracing::info!(
+        hdr = kept.hdr,
+        plays,
+        "a gamescope is kept for this session"
+    );
+    plays.then_some(kept.hdr)
+}
+
 /// Where a session's display came up, read off that display once it is open.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux nests"))]
 pub(crate) struct Landed {
