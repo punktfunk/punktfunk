@@ -538,7 +538,7 @@ internal object ConsoleJson {
      * console's Connected-controllers screen. [extras] are appended, and the first one names the
      * chip when no `InputDevice` drives it. [body] is this device's own vibrator.
      *
-     * [padAudio] says this client plays pad audio on a USB DualSense; those pads' rows carry
+     * [padAudio] says this client plays pad audio on a DualSense; those pads' rows carry
      * `audio`, which shows the per-controller audio rows.
      *
      * `detail`/`forwarded`/`rumble` come straight from [padInfoOf], the same reader the touch

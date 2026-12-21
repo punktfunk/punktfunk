@@ -159,7 +159,7 @@ fn inode(fd: RawFd) -> Option<libc::ino_t> {
 }
 
 /// The DRM driver name behind `fd` (`i915`, `xe`, `amdgpu`, …).
-fn driver_name(fd: RawFd) -> Option<String> {
+pub fn driver_name(fd: RawFd) -> Option<String> {
     let mut name = [0u8; 32];
     let mut v = DrmVersion {
         major: 0,

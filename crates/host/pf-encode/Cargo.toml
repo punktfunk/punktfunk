@@ -41,6 +41,8 @@ serde_json = "1"
 # The native VAAPI encoder (enc/linux/vaapi_native.rs): the libva session and its pure half.
 pf-libva = { path = "../../codec/pf-libva" }
 pf-vaapi = { path = "../../codec/pf-vaapi" }
+# The driver name behind a render node: only amdgpu is asked for its firmware.
+pf-dmabuf = { path = "../../core/pf-dmabuf" }
 # The `punktfunk-encode-worker` protocol (enc/linux/worker.rs). The framing is pf-zerocopy's
 # `ipc`, which is generic over the serde body; the message enums live here and version separately.
 serde = { version = "1", features = ["derive"] }

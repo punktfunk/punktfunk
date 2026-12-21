@@ -82,6 +82,9 @@ struct DrawnKey {
     players: u32,
     /// The tags' alpha, quantized as the banner's.
     tags_step: u8,
+    /// The side's map is over the chrome. An open map redraws every frame, and the frame after
+    /// it closes has to redraw too.
+    map: bool,
 }
 
 impl DrawnKey {
@@ -108,6 +111,7 @@ impl DrawnKey {
                 .iter()
                 .fold(u32::from(c.lost), |m, &n| m | 1 << n.min(31)),
             tags_step: (c.tags_alpha * 32.0).round() as u8,
+            map: c.map,
         }
     }
 }
@@ -1126,7 +1130,9 @@ impl SkiaOverlay {
         let on_glass = self.slots[self.current]
             .as_ref()
             .filter(|s| (s.width, s.height, s.ten_bit) == (width, height, ten_bit));
-        let maps = self.compact.is_some() || chromes.iter().flatten().any(|c| c.map);
+        // The slot that last drew the compact map is not handed back once the map is closed.
+        let compact = self.compact.is_some() || self.compact_drawn_at.is_some();
+        let maps = compact || chromes.iter().flatten().any(|c| c.map);
         let unchanged = on_glass.is_some()
             && !maps
             && ctxs.iter().zip(&chromes).all(|(ctx, chrome)| {
@@ -1197,6 +1203,8 @@ impl SkiaOverlay {
             let dt = ring_dt(compact_drawn_at);
             let pads = pads.unwrap_or_default();
             shell.draw_map(canvas, map, width, height, fonts, pads, dt);
+        } else {
+            *compact_drawn_at = None;
         }
         let budget = match ks.is_empty() {
             true => base,
@@ -1499,6 +1507,18 @@ mod tests {
             assert!(c.tags.is_empty() && !c.lost);
             assert!(DrawnKey::of(&ctx, c, 1280, 800) == DrawnKey::of(&ctx, &before, 1280, 800));
         }
+    }
+
+    /// A map that closes leaves nothing else changed, and its last frame is not handed back.
+    #[test]
+    fn a_closed_map_redraws_the_slot() {
+        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
+        let ctx = hint_only(&shortcuts, WHOLE);
+        let mut c = Side::new(SideId::FIRST, None).chrome(&ctx);
+        let closed = DrawnKey::of(&ctx, &c, 1280, 800);
+        c.map = true;
+        let open = DrawnKey::of(&ctx, &c, 1280, 800);
+        assert!(!Drawn::of(open, &ctx, None).shows(closed, &ctx, None));
     }
 
     /// The exit hint's words are part of what the slot shows: a pad plugged in while the hint

@@ -345,9 +345,9 @@ Apple is one app across macOS, iOS, iPadOS, tvOS and visionOS. Android TV is the
 8. The Siri Remote is a relative trackpad.
 9. Uses the controller's motor where the phone exposes it. A setting also plays player 1's rumble
    on the phone's own motor (the iPhone has the same with the Taptic Engine).
-10. Full motion, the touchpad and adaptive triggers need a DualSense or DualShock 4 on USB, which
-    **DualSense over USB** claims by default. Over Bluetooth, Android 12 and newer forwards only the
-    gyro.
+10. Motion and the touchpad work over USB and Bluetooth; over Bluetooth, motion needs Android 12.
+    Adaptive triggers need a DualSense on USB, which **DualSense over USB** claims by default, or
+    over Bluetooth on Android 12 to 14, Android 16 QPR2, or Android 17 and newer.
 11. Stylus with eraser, both barrel buttons and hover.
 12. Not on Android TV.
 13. The host's GameStream plane takes controller events, not the motion, touchpad or trigger

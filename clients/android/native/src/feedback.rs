@@ -12,6 +12,7 @@ use jni::errors::LogErrorAndDefault;
 use jni::objects::{JByteBuffer, JObject};
 use jni::sys::{jint, jlong};
 use jni::EnvUnowned;
+use punktfunk_core::audio::pad_bt::{note_rumble, rumble_now};
 use punktfunk_core::error::PunktfunkError;
 use punktfunk_core::quic::HidOutput;
 use std::time::Duration;
@@ -54,6 +55,7 @@ const TAG_LED: u8 = 0x01;
 const TAG_PLAYER_LEDS: u8 = 0x02;
 const TAG_TRIGGER: u8 = 0x03;
 const TAG_HID_RAW: u8 = 0x05;
+const TAG_AUDIO_CTL: u8 = 0x06;
 const TAG_MIC_LED: u8 = 0x07;
 
 /// `NativeBridge.nativeNextRumble(handle): Long` — block up to ~100 ms for the next EFFECTIVE
@@ -81,15 +83,23 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeNextRumble(
             return idle_pull(-1);
         };
         match h.client.next_rumble_command(PULL_TIMEOUT) {
-            // A pad whose coils are ACTIVELY being driven by the 0xD1 haptics stream must not see
-            // wire rumble: `DsDevice` sets `valid_flag0` bit 1 (`HAPTICS_SELECT`) on every rumble
-            // write, and that bit disables the audio-haptics path — so one replayed command would
-            // mute the coils the stream is driving. Gating on *arrival of haptics frames* rather
-            // than on "a stream is open" is what keeps a rumble-only title working: it renders no
-            // haptics audio, so the host emits nothing on 0xD1 and the pad keeps its rumble.
-            // Dropping it here rather than in Kotlin keeps the rule next to the reason.
-            Ok(cmd) if crate::pad_audio::haptics_owns_coils((cmd.pad & 0xF) as u8) => -1,
-            Ok(cmd) => pack_rumble(cmd.pad, cmd.low, cmd.high, cmd.backstop_ms),
+            Ok(cmd) => {
+                let pad = (cmd.pad & 0xF) as u8;
+                // Haptics frames are driving this pad's coils, and a rumble write would mute
+                // them. A level still playing gets its stop, later commands nothing. Judged on
+                // arriving frames: a title that only rumbles sends none and keeps its rumble.
+                if crate::pad_audio::haptics_owns_coils(pad) {
+                    let playing = rumble_now(pad).is_some();
+                    note_rumble(pad, 0, 0, 0);
+                    return if playing {
+                        pack_rumble(cmd.pad, 0, 0, 0)
+                    } else {
+                        -1
+                    };
+                }
+                note_rumble(pad, cmd.low, cmd.high, cmd.backstop_ms);
+                pack_rumble(cmd.pad, cmd.low, cmd.high, cmd.backstop_ms)
+            }
             Err(PunktfunkError::Closed) => idle_pull(-1),
             Err(_) => -1, // timeout — Kotlin loops on its running flag
         }
@@ -104,6 +114,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeNextRumble(
 ///   PlayerLeds → `[pad][0x02][bits]`            (len 3)
 ///   Trigger    → `[pad][0x03][which][effect…]`  (len 3 + effect.len())
 ///   HidRaw     → `[pad][0x05][kind][data…]`     (len 3 + data.len())
+///   AudioCtl   → `[pad][0x06][flags][raw × 6]`  (len 9)
 ///   MicLed     → `[pad][0x07][mode]`            (len 3)
 /// Returns the byte count written, or `-1` on timeout / session closed / an event with no
 /// Android replay (dropped). A buffer too small for the event is logged.
@@ -146,9 +157,12 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeNextHidout(
                 HidOutput::HidRaw { pad, kind, data } => {
                     (*pad, TAG_HID_RAW, &[*kind], data.as_slice())
                 }
-                // Steam Controller trackpad-coil haptics and DS5 pad-audio routing have no
-                // Android replay path (motor rumble already rides the universal 0xCA plane).
-                HidOutput::TrackpadHaptic { .. } | HidOutput::AudioCtl { .. } => return Ok(-1),
+                HidOutput::AudioCtl { pad, flags, raw } => {
+                    (*pad as u8, TAG_AUDIO_CTL, &[*flags], raw.as_slice())
+                }
+                // Steam Controller trackpad-coil haptics have no Android replay path (motor
+                // rumble already rides the universal 0xCA plane).
+                HidOutput::TrackpadHaptic { .. } => return Ok(-1),
             };
             let n = 2 + head.len() + tail.len();
             // The caller passes a direct ByteBuffer (allocateDirect) so we write its backing

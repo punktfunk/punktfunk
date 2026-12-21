@@ -115,6 +115,16 @@ final class Psvr2DeviceTests: XCTestCase {
         XCTAssertFalse(rearm.due(at: 10_000 * ms), "stopped")
     }
 
+    /// `open` runs this before it claims an interface; only the list's shape is tested, so no
+    /// headset on this Mac is touched.
+    func testAStreamListMustStartWithMotionAndNameEachOnce() throws {
+        try Psvr2Device.Stream.check(Psvr2Device.Stream.session)
+        try Psvr2Device.Stream.check([.motion, .pose, .lights, .calibration, .pictures])
+        for wrong: [Psvr2Device.Stream] in [[], [.pose], [.pose, .motion], [.motion, .lights, .lights], [.motion, .motion]] {
+            XCTAssertThrowsError(try Psvr2Device.Stream.check(wrong), "\(wrong)")
+        }
+    }
+
     func testClosedDeviceRefusesRequests() {
         let device = Psvr2Device { _ in }
         device.close()
@@ -203,7 +213,7 @@ final class Psvr2DeviceTests: XCTestCase {
         XCTAssertNil(firstSession, "session released after close")
 
         print(String(format: "psvr2: %.1f s, process CPU %.2f %% of one core", wall, cpuPercent))
-        for stream in Psvr2Device.Stream.allCases {
+        for stream in Psvr2Device.Stream.session {
             let i = stream.rawValue
             print(String(format: "psvr2 %@: %d reports, %.2f a second, largest gap %.2f ms, %d bytes",
                          "\(stream)", tally.count[i], Double(tally.count[i]) / wall,

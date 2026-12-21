@@ -162,11 +162,23 @@ fn each_console_takes_only_its_own_answers() {
 #[test]
 fn each_console_drains_only_its_own_commands() {
     let (ha, hb) = two();
-    ha.bus.send(ConsoleCmd::PadTest { on: true });
+    ha.bus.send(ConsoleCmd::PadTest {
+        on: true,
+        pad: None,
+    });
     hb.bus.send(ConsoleCmd::CancelWake);
     ha.bus.send(ConsoleCmd::Probe);
     let a = ha.bus.wait(std::time::Duration::from_secs(30));
-    assert_eq!(a, [ConsoleCmd::PadTest { on: true }, ConsoleCmd::Probe]);
+    assert_eq!(
+        a,
+        [
+            ConsoleCmd::PadTest {
+                on: true,
+                pad: None,
+            },
+            ConsoleCmd::Probe
+        ]
+    );
     assert_eq!(hb.bus.drain(), [ConsoleCmd::CancelWake]);
     hb.bus.send(ConsoleCmd::Probe);
     assert!(ha.bus.wait(std::time::Duration::from_secs(30)).is_empty());

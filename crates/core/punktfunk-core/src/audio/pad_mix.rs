@@ -1,9 +1,11 @@
-//! DualSense pad audio (`0xD1`), the platform-free half: the per-kind Opus decode stage with
-//! seq-gap PLC, the mixer that interleaves the haptics and speaker lanes into the pad's
-//! four-channel frame, and the liveness clock that hands the coils between haptics and wire
-//! rumble. The sink, pad latching and tallies stay in each client.
+//! DualSense pad audio (`0xD1`), the platform-free half: the per-kind Opus decode stage, which
+//! conceals lost and late packets, the mixer that interleaves the haptics and speaker lanes into
+//! the pad's four-channel frame, and the liveness clock that hands the coils between haptics and
+//! wire rumble. The sink, pad latching and tallies stay in each client.
 
 use crate::audio::{AudioGapTracker, SAMPLE_RATE_HZ};
+#[cfg(feature = "quic")]
+use crate::audio::{DroughtConceal, JitterTuning, FRAME_MS};
 use crate::quic::{PadAudioFrame, PAD_AUDIO_KIND_HAPTICS, PAD_AUDIO_KIND_SPEAKER};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -97,6 +99,12 @@ impl<S: Copy + Default> QuadMixer<S> {
         self.written[0].max(self.written[1])
     }
 
+    /// Frames `kind` has written and [`pop`](Self::pop) has yet to take.
+    #[cfg(feature = "quic")]
+    fn written_frames(&self, kind: usize) -> usize {
+        self.written[kind]
+    }
+
     /// Frames dropped to the ceiling since construction.
     pub fn dropped_frames(&self) -> u64 {
         self.dropped
@@ -157,7 +165,19 @@ pub trait PadSample: Copy + Default {
     fn decode(dec: &mut opus::Decoder, opus: &[u8], pcm: &mut [Self]) -> opus::Result<usize>;
     /// Scale in place by `gain` in 0..=1: the player's volume, so it never clips.
     fn scale(pcm: &mut [Self], gain: f32);
+    /// Magnitude, full scale 1.0.
+    fn level(self) -> f32;
 }
+
+/// The loudest sample, full scale 1.0.
+#[cfg(feature = "quic")]
+pub fn peak<S: PadSample>(pcm: &[S]) -> f32 {
+    pcm.iter().fold(0.0, |m, s| m.max(s.level()))
+}
+
+/// A peak under this is silence: the host stops sending under 1e-3, and Opus adds a little.
+#[cfg(feature = "quic")]
+const QUIET_PEAK: f32 = 4e-3;
 
 #[cfg(feature = "quic")]
 impl PadSample for i16 {
@@ -169,6 +189,10 @@ impl PadSample for i16 {
         for s in pcm {
             *s = (f32::from(*s) * gain).round() as i16;
         }
+    }
+
+    fn level(self) -> f32 {
+        f32::from(self).abs() / 32_768.0
     }
 }
 
@@ -183,15 +207,63 @@ impl PadSample for f32 {
             *s *= gain;
         }
     }
+
+    fn level(self) -> f32 {
+        self.abs()
+    }
 }
 
-/// One kind's stereo 48 kHz decoder, its seq-gap tracker, and the last decoded frame size, the
-/// unit PLC synthesises in.
+/// One kind's stereo 48 kHz decoder and what concealment needs to know of its last frame.
 #[cfg(feature = "quic")]
 struct KindStream {
     dec: opus::Decoder,
     gaps: AudioGapTracker,
+    drought: DroughtConceal,
+    /// Samples per channel of the last decoded frame, the unit PLC synthesises in.
     frame_samples: usize,
+    last: Instant,
+    /// The host's clock at that frame.
+    last_pts_ns: u64,
+    /// Mid-sound: the last frame was audible. A game that goes quiet sends silent frames before
+    /// the host stops, so a wire that goes quiet after a loud frame is late. A stream the game
+    /// closes mid-sound looks the same; [`SAME_SOUND_NS`] tells the two apart afterwards.
+    loud: bool,
+}
+
+/// Two frames of one sound leave the host closer together than this: a PipeWire host captures in
+/// blocks of 21 ms. A longer step is a new sound, so nothing before it was late.
+#[cfg(feature = "quic")]
+const SAME_SOUND_NS: u64 = 60_000_000;
+
+#[cfg(feature = "quic")]
+impl KindStream {
+    /// One frame synthesised from the decoder's state. `false` when there is none to build on.
+    fn conceal_one<S: PadSample>(
+        &mut self,
+        kind: u8,
+        gain: f32,
+        pcm: &mut [S],
+        mixer: &mut QuadMixer<S>,
+        now: Instant,
+    ) -> bool {
+        let Ok(n @ 1..) = S::decode(&mut self.dec, &[], &mut pcm[..self.frame_samples * 2]) else {
+            return false;
+        };
+        if gain != 1.0 {
+            S::scale(&mut pcm[..n * 2], gain);
+        }
+        mixer.push(kind, &pcm[..n * 2], now);
+        true
+    }
+}
+
+/// The player's volume applies to the speaker pair only; the coils play as sent.
+#[cfg(feature = "quic")]
+fn gain(kind: u8, pad: u8) -> f32 {
+    match kind {
+        PAD_AUDIO_KIND_SPEAKER => speaker_gain(pad),
+        _ => 1.0,
+    }
 }
 
 /// The decode stage of one rendered pad: both kinds' Opus streams into a [`QuadMixer`]. The
@@ -201,6 +273,8 @@ pub struct PadDecode {
     haptics: bool,
     speaker: bool,
     kinds: [Option<KindStream>; 2],
+    /// A packet arrived for audio a drought had already concealed.
+    late: bool,
 }
 
 #[cfg(feature = "quic")]
@@ -210,6 +284,7 @@ impl PadDecode {
             haptics,
             speaker,
             kinds: [None, None],
+            late: false,
         }
     }
 
@@ -226,12 +301,13 @@ impl PadDecode {
     /// Conceal the seq gap before `frame`, then decode it, all into `mixer`. A frozen seq (host
     /// gate closed) sends nothing and conceals nothing. Returns the samples per channel `frame`
     /// decoded to, at the front of `pcm`; `None` for an unwanted kind, an empty (DTX) payload or
-    /// a decode error. `pcm` holds [`MAX_FRAME_SAMPLES`] stereo frames.
+    /// a decode error. `pcm` holds [`MAX_FRAME_SAMPLES`] stereo frames; `now` is the arrival.
     pub fn decode_frame<S: PadSample>(
         &mut self,
         frame: &PadAudioFrame,
         pcm: &mut [S],
         mixer: &mut QuadMixer<S>,
+        now: Instant,
     ) -> Option<usize> {
         if !self.wants(frame.kind) {
             return None;
@@ -242,7 +318,14 @@ impl PadDecode {
                 Ok(dec) => slot.insert(KindStream {
                     dec,
                     gaps: AudioGapTracker::new(),
+                    drought: DroughtConceal::new_at_frame_us(
+                        JitterTuning::AAUDIO.plc_max_ms(),
+                        FRAME_MS * 1000,
+                    ),
                     frame_samples: 0,
+                    last: now,
+                    last_pts_ns: frame.pts_ns,
+                    loud: false,
                 }),
                 Err(e) => {
                     tracing::warn!(error = %e, kind = frame.kind, "pad-audio opus decoder");
@@ -250,21 +333,16 @@ impl PadDecode {
                 }
             },
         };
-        // The player's volume applies to the speaker pair only; the coils play as sent.
-        let gain = match frame.kind {
-            PAD_AUDIO_KIND_SPEAKER => speaker_gain(frame.pad),
-            _ => 1.0,
-        };
-        let plc = st.frame_samples * 2;
-        for _ in 0..plc_frames(&mut st.gaps, frame.seq, st.frame_samples) {
-            match S::decode(&mut st.dec, &[], &mut pcm[..plc]) {
-                Ok(n) => {
-                    if gain != 1.0 {
-                        S::scale(&mut pcm[..n * 2], gain);
-                    }
-                    mixer.push(frame.kind, &pcm[..n * 2], Instant::now());
-                }
-                Err(_) => break,
+        let gain = gain(frame.kind, frame.pad);
+        st.last = now;
+        let same_sound = frame.pts_ns.saturating_sub(st.last_pts_ns) < SAME_SOUND_NS;
+        st.last_pts_ns = frame.pts_ns;
+        let already = st.drought.packet();
+        let missing = plc_frames(&mut st.gaps, frame.seq, st.frame_samples);
+        self.late |= same_sound && st.drought.arrived_late(already, missing);
+        for _ in already..missing {
+            if !st.conceal_one(frame.kind, gain, pcm, mixer, now) {
+                break;
             }
         }
         if frame.opus.is_empty() {
@@ -273,10 +351,13 @@ impl PadDecode {
         match S::decode(&mut st.dec, &frame.opus, pcm) {
             Ok(n) => {
                 st.frame_samples = n;
+                st.drought
+                    .set_frame_us((n as u64 * 1_000_000 / u64::from(SAMPLE_RATE_HZ)) as u32);
+                st.loud = peak(&pcm[..n * 2]) >= QUIET_PEAK;
                 if gain != 1.0 {
                     S::scale(&mut pcm[..n * 2], gain);
                 }
-                mixer.push(frame.kind, &pcm[..n * 2], Instant::now());
+                mixer.push(frame.kind, &pcm[..n * 2], now);
                 Some(n)
             }
             Err(e) => {
@@ -284,6 +365,52 @@ impl PadDecode {
                 None
             }
         }
+    }
+
+    /// Play on through a late wire: synthesise each kind that stopped mid-sound while the sink is
+    /// about to run dry, as [`DroughtConceal`] bounds it. A kind that uses the bound up counts as
+    /// finished. `queued` is the frames the sink still holds past `mixer`.
+    pub fn conceal<S: PadSample>(
+        &mut self,
+        pad: u8,
+        queued: usize,
+        pcm: &mut [S],
+        mixer: &mut QuadMixer<S>,
+        now: Instant,
+    ) {
+        for (kind, st) in self.kinds.iter_mut().enumerate() {
+            let Some(st) = st.as_mut().filter(|st| st.loud) else {
+                continue;
+            };
+            let quiet = now.saturating_duration_since(st.last);
+            let depth_ms = |mixer: &QuadMixer<S>| {
+                ((queued + mixer.written_frames(kind)) as u32 * 1000) / SAMPLE_RATE_HZ
+            };
+            while st.drought.conceal(quiet, depth_ms(mixer))
+                && st.conceal_one(kind as u8, gain(kind as u8, pad), pcm, mixer, now)
+            {}
+            st.loud = !st.drought.spent();
+        }
+    }
+
+    /// Whether a kind is mid-sound: its last packet was audible and the wire is not yet given up.
+    pub fn sounding(&self) -> bool {
+        self.kinds.iter().flatten().any(|st| st.loud)
+    }
+
+    /// Whether packets came for audio already concealed since the last call: the link was late,
+    /// not lossy, which [`JitterPolicy::note_late_packets`] answers with a deeper ring.
+    pub fn take_late(&mut self) -> bool {
+        std::mem::take(&mut self.late)
+    }
+
+    /// Audio synthesised for a late wire, both kinds together.
+    pub fn concealed_ms(&self) -> u64 {
+        self.kinds
+            .iter()
+            .flatten()
+            .map(|st| st.drought.total_ms())
+            .sum()
     }
 }
 
@@ -504,18 +631,33 @@ mod tests {
         let mut pcm = vec![0f32; MAX_FRAME_SAMPLES * 2];
         let mut m = QuadMixer::<f32>::new(4_800);
         let hap = frame(PAD_AUDIO_KIND_HAPTICS, 0, &packet);
-        assert_eq!(stage.decode_frame(&hap, &mut pcm, &mut m), None);
+        assert_eq!(
+            stage.decode_frame(&hap, &mut pcm, &mut m, Instant::now()),
+            None
+        );
         assert_eq!(m.ready_frames(), 0, "haptics are off");
         let spk = |seq| frame(PAD_AUDIO_KIND_SPEAKER, seq, &packet);
-        assert_eq!(stage.decode_frame(&spk(0), &mut pcm, &mut m), Some(480));
-        assert_eq!(stage.decode_frame(&spk(3), &mut pcm, &mut m), Some(480));
+        assert_eq!(
+            stage.decode_frame(&spk(0), &mut pcm, &mut m, Instant::now()),
+            Some(480)
+        );
+        assert_eq!(
+            stage.decode_frame(&spk(3), &mut pcm, &mut m, Instant::now()),
+            Some(480)
+        );
         assert_eq!(m.ready_frames(), 480 * 4, "seq 1 and 2 concealed");
         let dtx = frame(PAD_AUDIO_KIND_SPEAKER, 4, &[]);
-        assert_eq!(stage.decode_frame(&dtx, &mut pcm, &mut m), None);
+        assert_eq!(
+            stage.decode_frame(&dtx, &mut pcm, &mut m, Instant::now()),
+            None
+        );
         assert_eq!(m.ready_frames(), 480 * 4);
         let mut pcm16 = vec![0i16; MAX_FRAME_SAMPLES * 2];
         let mut m16 = QuadMixer::<i16>::new(4_800);
-        assert_eq!(stage.decode_frame(&spk(5), &mut pcm16, &mut m16), Some(480));
+        assert_eq!(
+            stage.decode_frame(&spk(5), &mut pcm16, &mut m16, Instant::now()),
+            Some(480)
+        );
     }
 
     #[test]

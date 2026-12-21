@@ -6,6 +6,7 @@
 import Foundation
 import os
 import PunktfunkCore
+import simd
 
 /// Where a VR stream is.
 public enum VrStreamState: Sendable, Equatable {
@@ -145,6 +146,16 @@ public final class VrStreamSession: @unchecked Sendable {
         var generations = VrGenerationLog()
         /// The live link's clock offset, read when it lands and again before each send.
         var offsetNs: Int64 = 0
+        var lead = VrLead()
+        let leadLog = VrLeadLog()
+
+        /// A picture drawn for the first time by the refresh that lights at `ns`. Its light delay
+        /// goes by the offset the stamps go by, so an error in the offset counts as delay.
+        mutating func firstDrawn(_ render: VrRenderPose, at ns: Int64, head: Psvr2Pose?) {
+            let delayNs = ns &- VrClock.uptimeNs(hostNs: render.predictedNs, offsetNs: offsetNs)
+            guard lead.shown(delayNs: delayNs) else { return }
+            leadLog.add(delayNs: delayNs, leadNs: lead.ns, render: render, head: head)
+        }
     }
 
     /// Nil when the core cannot make a head tracker.
@@ -249,12 +260,13 @@ public final class VrStreamSession: @unchecked Sendable {
             try presenter.start(
                 refreshHz: refreshHz,
                 setLight: takesLevels ? { levels.set($0, then: $1) } : nil,
-                onRefresh: { pose, ns in
+                onRefresh: { pose, ns, drawn in
                     let changed = pose != nil && pose?.trackingGeneration != lastGeneration
                     if let pose { lastGeneration = pose.trackingGeneration }
                     shared.withLockUnchecked { s in
                         if changed, let pose { s.generations.note(pose.trackingGeneration, at: ns) }
                         (s.refresh, s.refreshed) = ((pose, ns, nil), true)
+                        if let drawn { s.firstDrawn(drawn, at: ns, head: pose) }
                     }
                     signal.add(data: 1)
                 },
@@ -315,6 +327,7 @@ public final class VrStreamSession: @unchecked Sendable {
         shared.withLockUnchecked { s in
             s.link = link
             s.offsetNs = offset
+            s.lead = VrLead()
             s.refresh?.hostNs = nil // by the last link's clock offset
             (s.stats.eyeWidth, s.stats.eyeHeight) = eye
             s.stats.codec = codec
@@ -386,15 +399,17 @@ public final class VrStreamSession: @unchecked Sendable {
     /// passed it holds the controllers alone: a hand's pose can't be for a moment before its
     /// report. The clock offset is read here, live, and kept for the frames: the send waits on the
     /// connection anyway. The refresh's first state sets its moment on the host's clock for all of
-    /// them, because each conversion reads two clocks and comes out some microseconds apart.
+    /// them, because each conversion reads two clocks and comes out some microseconds apart. The
+    /// state is stamped the lead before that moment; the button edges keep their own stamps.
     private func sendState() {
         typealias Refresh = (pose: Psvr2Pose?, ns: Int64, hostNs: Int64?)
         let now = Int64(Psvr2Device.now())
-        guard let (link, refresh, fresh) = shared.withLockUnchecked({ s -> (VrStreamLink, Refresh?, Bool)? in
+        guard let (link, refresh, fresh, lead) = shared.withLockUnchecked({
+            s -> (VrStreamLink, Refresh?, Bool, Int64)? in
             let (fresh, due) = (s.refreshed, s.refreshed || s.reported)
             (s.refreshed, s.reported) = (false, false)
             guard !s.ended, let link = s.link, due else { return nil }
-            return (link, s.refresh.flatMap { fresh || $0.ns > now ? $0 : nil }, fresh)
+            return (link, s.refresh.flatMap { fresh || $0.ns > now ? $0 : nil }, fresh, s.lead.ns)
         }) else { return }
         let offset = link.clockOffsetNs
         let ns = refresh?.ns ?? now
@@ -405,7 +420,7 @@ public final class VrStreamSession: @unchecked Sendable {
             if s.refresh?.ns == ns { s.refresh?.hostNs = hostNs }
         }
         var state = refresh.map {
-            Self.state($0.pose, hostNs: hostNs, photonLatencyUs: photonLatencyUs, ipdMM: headset.ipdMM).c
+            Self.state($0.pose, hostNs: hostNs &- lead, photonLatencyUs: photonLatencyUs, ipdMM: headset.ipdMM).c
         } ?? .empty
         controllers?.add(to: &state, at: ns, toHostNs: hostNs &- ns)
         if link.send(state), fresh, refresh?.pose != nil {
@@ -413,7 +428,7 @@ public final class VrStreamSession: @unchecked Sendable {
         }
     }
 
-    /// The head as the wire carries it, with no controllers and no eyes.
+    /// The head as the wire carries it, stamped `hostNs`, with no controllers and no eyes.
     static func state(_ p: Psvr2Pose?, hostNs: Int64, photonLatencyUs: UInt32, ipdMM: UInt8) -> VrState {
         VrState(
             poseNs: UInt64(clamping: hostNs), photonLatencyUs: photonLatencyUs,
@@ -535,6 +550,13 @@ public final class VrStreamSession: @unchecked Sendable {
                     presenter.stop()
                     let last = presenter.stats()
                     shared.withLockUnchecked { $0.stats.present = last }
+                    // Each as count, least/median/most.
+                    sessionLog.info("""
+                        vr present refreshes=\(last.refreshes) missed=\(last.missedRefreshes) \
+                        prediction_ms=\(last.predictionMs.logged) present_lag_ms=\(last.presentLagMs.logged) \
+                        pose_age_ms=\(last.poseAgeMs.logged) cpu_ms=\(last.cpuMs.logged) gpu_ms=\(last.gpuMs.logged)
+                        """)
+                    sessionLog.info("vr lead \(shared.withLockUnchecked { $0.leadLog.line })")
                 }
             }
             levels.restore()
@@ -586,6 +608,85 @@ struct VrGenerationLog {
             if c.ns <= ns { found = c.generation }
         }
         return found
+    }
+}
+
+/// The pose lead of one link (`CONTEXT.md`), following the light delay of each picture's first
+/// drawing. It stays 0 for the first `warmup` pictures, then moves one step toward `share` of each
+/// delay, so it settles on the median and one odd picture moves it one step. The delay drifts
+/// through a whole refresh as the host's and the headset's refreshes beat, then jumps back; the
+/// step keeps the player from seeing either.
+struct VrLead {
+    /// A fast hand that SteamVR carries over the whole delay overshoots, so the lead covers only
+    /// part of the delay.
+    static let share = 0.7
+    static let warmup = 30
+    /// At most once a refresh: 0.2 mm for a hand at 2 m/s.
+    static let stepNs: Int64 = 100_000
+    static let maxNs: Int64 = 60_000_000
+    /// A delay outside this is a wrong number.
+    static let trueNs: ClosedRange<Int64> = 0...250_000_000
+
+    private(set) var ns: Int64 = 0
+    private var pictures = 0
+
+    /// One picture's light delay; false when it can't be true and was left out.
+    @discardableResult
+    mutating func shown(delayNs: Int64) -> Bool {
+        guard Self.trueNs.contains(delayNs) else { return false }
+        pictures += 1
+        guard pictures > Self.warmup else { return true }
+        let aim = min(Int64(Double(delayNs) * Self.share), Self.maxNs)
+        ns += min(max(aim - ns, -Self.stepNs), Self.stepNs)
+        return true
+    }
+}
+
+/// The light delay, the lead and the head's error at each picture's first drawing, for one line at
+/// the stream's end. The error is the render pose against the head at the light, as drawn and as
+/// it would be with no lead: the render pose carried back by the lead along the head's velocities.
+/// A median over 100 reads as 100; least and most are exact. Written on the presenter's thread
+/// under the session's lock; it never allocates.
+final class VrLeadLog: @unchecked Sendable {
+    private let delayMs = VrTally.Histogram(), leadMs = VrTally.Histogram()
+    private let deg = VrTally.Histogram(), degNoLead = VrTally.Histogram()
+    private let cm = VrTally.Histogram(), cmNoLead = VrTally.Histogram()
+
+    func add(delayNs: Int64, leadNs: Int64, render: VrRenderPose, head: Psvr2Pose?) {
+        delayMs.add(Double(delayNs) / 1e6)
+        leadMs.add(Double(leadNs) / 1e6)
+        guard let head else { return }
+        let now = Self.error(render.orientation, render.position, head)
+        let unled = Self.unled(render, by: leadNs, head)
+        let noLead = Self.error(unled.orientation, unled.position, head)
+        deg.add(now.deg)
+        cm.add(now.cm)
+        degNoLead.add(noLead.deg)
+        cmNoLead.add(noLead.cm)
+    }
+
+    /// Each as count, least/median/most.
+    var line: String {
+        """
+        delay_ms=\(delayMs.spread.logged) lead_ms=\(leadMs.spread.logged) \
+        head_deg=\(deg.spread.logged) head_deg_no_lead=\(degNoLead.spread.logged) \
+        head_cm=\(cm.spread.logged) head_cm_no_lead=\(cmNoLead.spread.logged)
+        """
+    }
+
+    static func error(_ q: simd_quatf, _ p: SIMD3<Float>, _ head: Psvr2Pose) -> (deg: Double, cm: Double) {
+        let dot = min(abs(simd_dot(q.vector, head.orientation.vector)), 1)
+        return (Double(2 * acos(dot)) * 180 / .pi, Double(simd_distance(p, head.position)) * 100)
+    }
+
+    /// `render` carried back by `leadNs` along the head's velocities, about the tracking axes.
+    static func unled(_ render: VrRenderPose, by leadNs: Int64, _ head: Psvr2Pose)
+        -> (orientation: simd_quatf, position: SIMD3<Float>) {
+        let t = Float(leadNs) / 1e9
+        let w = head.angularVelocity ?? .zero, v = head.linearVelocity ?? .zero
+        let back = simd_length(w) > 0 ? simd_quatf(angle: -simd_length(w) * t, axis: simd_normalize(w))
+            : simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+        return (back * render.orientation, render.position - v * t)
     }
 }
 

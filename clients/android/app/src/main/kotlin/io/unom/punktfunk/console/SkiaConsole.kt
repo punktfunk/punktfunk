@@ -43,6 +43,7 @@ import io.unom.punktfunk.matches
 import io.unom.punktfunk.pinTitleShortcut
 import io.unom.punktfunk.runSpeedTest
 import io.unom.punktfunk.shortcutId
+import io.unom.punktfunk.kit.DsBluetooth
 import io.unom.punktfunk.kit.DsDevice
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.HostText
@@ -603,15 +604,17 @@ object SkiaConsole {
         }
     }
 
-    /** A stream would play pad audio: capture and a lane are on, and a USB DualSense is attached. */
+    /** A stream would play pad audio: a lane is on, and a DualSense is reachable — a wired one by
+     *  its capture, else a Bluetooth one by its link. */
     private fun padAudioOn(app: Context): Boolean {
         val s = SettingsStore(app).load()
-        if (!s.dsCapture || !(s.padHaptics || s.padSpeaker)) return false
+        if (!(s.padHaptics || s.padSpeaker)) return false
         val usb = app.getSystemService(Context.USB_SERVICE) as UsbManager
-        return usb.deviceList.values.any {
+        val wired = usb.deviceList.values.any {
             it.vendorId == DsDevice.VID_SONY &&
                 DsDevice.modelFor(it.productId).let { m -> m != null && m != DsDevice.Model.DUALSHOCK4 }
         }
+        return if (wired) s.dsCapture else s.gamepadForwarding && DsBluetooth.usable(app)
     }
 
     /** The speaker volume saved for the pad the console keys [key], 0..100 (100 = unscaled). */

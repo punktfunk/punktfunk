@@ -1086,7 +1086,10 @@ fn a_recording_shortcut_takes_the_pad_and_saves_its_chord() {
     ]);
     let mut frame = |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
     frame(&mut s);
-    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest { on: true }));
+    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest {
+        on: true,
+        pad: None,
+    }));
     for held in [&[][..], &["Y"], &["Y", "B"], &["B"]] {
         console.set_pad_test(PadTestState {
             held: held.iter().map(|h| h.to_string()).collect(),
@@ -1105,25 +1108,42 @@ fn a_recording_shortcut_takes_the_pad_and_saves_its_chord() {
         }
     );
     frame(&mut s);
-    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest { on: false }));
+    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest {
+        on: false,
+        pad: None,
+    }));
 }
 
-/// The host's test mode follows the test screen: on while it is on top, drawn from the
-/// host's readings, and off again once a held B takes it away.
+/// The host's test mode follows the test screen: on while it is on top with the controller the
+/// test names, drawn as that controller from the host's readings, and off again once a held B
+/// takes it away.
 #[test]
 fn the_input_test_turns_the_hosts_test_mode_on_and_off() {
     use crate::model::{ConsoleCmd, PadTestState};
+    use punktfunk_core::config::GamepadPref;
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let test = crate::screens::input_test::InputTestScreen::new();
+    let deck = Some(("7", GamepadPref::SteamDeck));
+    let test = crate::screens::input_test::InputTestScreen::new(deck);
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
         Screen::InputTest(test),
     ]);
     s.fake_clock = Some((100.0, 1.0 / 60.0));
-    let mut frame = |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
+    // Another controller drives the console: the test still draws the one it names.
+    let driving = Some(GamepadPref::DualSense);
+    let mut frame =
+        |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, driving, &[]);
     frame(&mut s);
-    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest { on: true }));
+    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest {
+        on: true,
+        pad: Some("7".into()),
+    }));
+    let drawn = match s.stack.last() {
+        Some(Screen::InputTest(test)) => test.pref,
+        _ => None,
+    };
+    assert_eq!(drawn, Some(GamepadPref::SteamDeck));
     for _ in 0..80 {
         console.set_pad_test(PadTestState {
             held: vec!["B".into()],
@@ -1138,7 +1158,10 @@ fn the_input_test_turns_the_hosts_test_mode_on_and_off() {
         matches!(s.stack.last(), Some(Screen::Home(_))),
         "a held B finished"
     );
-    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest { on: false }));
+    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest {
+        on: false,
+        pad: None,
+    }));
 }
 
 /// The Add card's search is renewed every 2 s while the card is open and the tab is on top, and
@@ -2728,7 +2751,7 @@ fn every_screen_speaks_its_focus() {
             "Couch".into(),
             Default::default(),
         )),
-        Screen::InputTest(sc::input_test::InputTestScreen::new()),
+        Screen::InputTest(sc::input_test::InputTestScreen::new(None)),
         Screen::ChangeOrder(sc::change_order::ChangeOrderScreen::new()),
         Screen::Profiles(sc::profiles::ProfilesScreen::games(
             &host,

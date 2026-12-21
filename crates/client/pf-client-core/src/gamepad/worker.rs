@@ -180,13 +180,17 @@ fn declared_kind(setting: GamepadPref, physical: GamepadPref) -> GamepadPref {
 /// What SDL's HIDAPI driver calls the Deck's built-in controller.
 const DECK_NAME: &str = "Steam Deck";
 
-/// A Deck's pad list: Steam Input's pads are shadows of the built-in controls and of each
-/// external pad SDL already lists (the session clears Steam's device filter). The built-in
-/// controller is listed once: the raw 28DE:1205 when a session has it, else one Steam pad.
-/// A Steam Controller is listed raw too: its SDL drivers stay on while the Deck's is off.
+/// A Deck's pad list: its own controls once, and no shadow. Steam Input lists a pad for the
+/// Deck's own controls and one for each external pad SDL already lists (the session clears
+/// Steam's device filter). The Deck's controls are the raw 28DE:1205 when a session has it,
+/// else Steam's pad for them ([`deck_stand_in`]). A Steam Controller is listed raw too: its SDL
+/// drivers stay on while the Deck's is off.
 fn fold_deck_shadows(list: &mut Vec<PadInfo>) {
-    let mut stand_in = !list.iter().any(raw_deck);
-    list.retain(|p| !p.steam_virtual || std::mem::take(&mut stand_in));
+    let keep = match list.iter().any(raw_deck) {
+        true => None,
+        false => deck_stand_in(list.iter().filter_map(|p| Some((p.id.parse().ok()?, p)))),
+    };
+    list.retain(|p| !p.steam_virtual || p.id.parse().ok() == keep);
 }
 
 /// The Deck's built-in controller listed raw (`28DE:1205`: SDL's in-session driver, or the
@@ -195,25 +199,44 @@ fn raw_deck(p: &PadInfo) -> bool {
     !p.steam_virtual && p.pref == GamepadPref::SteamDeck
 }
 
-/// What menu mode opens of `ids`. While a Steam Input pad is listed in `order`, the first one
-/// stands in for the raw Deck controller: after a session the raw pad stays listed until its
-/// removal arrives, and opening it clears lizard mode. With Steam not running, it opens.
+/// Where [`PadInfo::key`] starts for a pad Steam reports with the Deck's own USB ids.
+const DECK_KEY: &str = "28de:1205:";
+
+/// Of a Deck's `pads` in plug order, Steam's pad for the Deck's own controls: the one Steam
+/// reports with the Deck's ids, else Steam's first. Every other Steam pad shadows an external
+/// controller.
+fn deck_stand_in<'a>(pads: impl Iterator<Item = (u32, &'a PadInfo)>) -> Option<u32> {
+    let steam: Vec<(u32, &PadInfo)> = pads.filter(|(_, p)| p.steam_virtual).collect();
+    let named = steam.iter().find(|(_, p)| p.key.starts_with(DECK_KEY));
+    named.or(steam.first()).map(|(id, _)| *id)
+}
+
+/// The two handles of a Deck's own controls among its `pads`: the one the player rules know
+/// them by, and Steam's pad for them while that is another. The rules know the raw pad while
+/// SDL lists it, else Steam's pad.
+fn deck_handles(pads: &[(u32, PadInfo)]) -> (Option<u32>, Option<u32>) {
+    let stand_in = deck_stand_in(pads.iter().map(|(id, p)| (*id, p)));
+    match pads.iter().find(|(_, p)| raw_deck(p)) {
+        Some((raw, _)) => (Some(*raw), stand_in),
+        None => (stand_in, None),
+    }
+}
+
+/// What menu mode opens of `ids`. While Steam lists a pad for the Deck's own controls
+/// ([`deck_stand_in`] of `order`), it stands in for the raw Deck controller: the raw pad stays
+/// listed after a session until its removal arrives, and opening it clears lizard mode. With
+/// Steam not running, the raw pad opens.
 fn menu_pads(ids: Vec<u32>, order: &[u32], info: impl Fn(u32) -> Option<PadInfo>) -> Vec<u32> {
-    let steam = |p: &PadInfo| p.steam_virtual && p.pref == GamepadPref::SteamDeck;
-    let Some(stand_in) = order
-        .iter()
-        .copied()
-        .find(|&id| info(id).is_some_and(|p| steam(&p)))
-    else {
+    let listed: Vec<(u32, PadInfo)> = (order.iter())
+        .filter_map(|&id| Some((id, info(id)?)))
+        .collect();
+    let Some(stand_in) = deck_stand_in(listed.iter().map(|(id, p)| (*id, p))) else {
         return ids;
     };
+    let raw = |id: u32| listed.iter().any(|(l, p)| *l == id && raw_deck(p));
     let mut out = Vec::new();
     for id in ids {
-        let id = if info(id).is_some_and(|p| raw_deck(&p)) {
-            stand_in
-        } else {
-            id
-        };
+        let id = if raw(id) { stand_in } else { id };
         if !out.contains(&id) {
             out.push(id);
         }
@@ -609,12 +632,17 @@ pub(super) struct Worker {
     /// The player numbers, one table for every side.
     numbers: Numbers,
     /// Menu pads: each pad whose side shows its console, or a ring before its stream attaches.
-    /// Mutually exclusive with `slots`. EVERY connected pad, not the newest one: a second
-    /// controller is otherwise dead on the console, and one left shut keeps the dark lightbar
-    /// `reset_slot_feedback` gave it.
+    /// Mutually exclusive with `slots`. EVERY controller the rules count, not the newest one:
+    /// a second controller is otherwise dead on the console, and one left shut keeps the dark
+    /// lightbar `reset_slot_feedback` gave it.
     menu_open: Vec<(u32, sdl3::gamepad::Gamepad)>,
-    /// The input test's last reading, so it only hears changes.
-    pad_test_last: Option<PadReading>,
+    /// Each side's input test and its last reading, so a test only hears changes.
+    pad_test_last: Vec<(SideId, PadReading)>,
+    /// On a Deck, the handle the player rules know its own controls by ([`deck_handles`]).
+    deck: Option<u32>,
+    /// On a Deck, Steam's pad for its own controls while the rules know them by the raw pad.
+    /// Menu mode opens it, and it answers as the raw pad ([`Self::known_as`]).
+    deck_stand_in: Option<u32>,
     /// Each open controller's power. Cached: [`publish`](Self::publish) runs on every hotplug.
     batteries: Batteries,
     /// What the menu pads' lights show, the ones no stream holds.
@@ -707,9 +735,43 @@ impl Worker {
     /// slot, else the side whose host holds the number it takes. `None` during a split until
     /// it picks a side.
     fn side_of(&self, id: u32) -> Option<SideId> {
+        let id = self.known_as(id);
         (self.placement.side_of(id))
             .or_else(|| self.slots.iter().find(|s| s.id == id).map(|s| s.side))
             .or_else(|| self.numbers.held_side(id))
+    }
+
+    /// The handle the player rules know pad `id` by: a Deck's own controls go by one handle,
+    /// whichever of Steam's pad and the raw pad is open.
+    fn known_as(&self, id: u32) -> u32 {
+        match self.deck {
+            Some(deck) if self.deck_stand_in == Some(id) => deck,
+            _ => id,
+        }
+    }
+
+    /// Every connected pad with its metadata, in plug order.
+    fn listed(&self) -> Vec<(u32, PadInfo)> {
+        (self.order.iter())
+            .filter_map(|&id| Some((id, self.pad_info(id)?)))
+            .collect()
+    }
+
+    /// A Deck's own controls go on under the handle SDL lists them by now: Steam's pad on the
+    /// console, the raw pad once a stream turns the Deck driver on. The rules keep them one
+    /// controller, so its number, its place and its side stay.
+    fn carry_deck(&mut self) {
+        if !is_steam_deck() {
+            return;
+        }
+        let (now, stand_in) = deck_handles(&self.listed());
+        if let (Some(was), Some(to)) = (self.deck, now) {
+            if was != to && self.numbers.knows(was) {
+                let steam = self.pad_info(to).is_some_and(|p| p.steam_virtual);
+                self.numbers.carried(was, to, steam, Instant::now());
+            }
+        }
+        (self.deck, self.deck_stand_in) = (now, stand_in);
     }
 
     /// The window's sides changed. A controller that changes sides lets go on the old one
@@ -784,14 +846,19 @@ impl Worker {
         })
     }
 
-    /// Every real pad, or every virtual one when that is all Steam Input exposes (Deck
-    /// game-mode — else gyro/paddles have nowhere to land), in plug order ([`counted`]). These
-    /// are the links the player numbers hear of.
+    /// Every real pad and a Deck's own controls, or every virtual pad when that is all Steam
+    /// Input exposes, in plug order ([`counted`]). These are the links the player numbers hear
+    /// of.
     fn counted_links(&self) -> Vec<u32> {
-        let pads: Vec<(u32, bool)> = (self.order.iter())
-            .filter_map(|&id| Some((id, self.pad_info(id)?.steam_virtual)))
+        let listed = self.listed();
+        let deck = match is_steam_deck() {
+            true => deck_handles(&listed).0,
+            false => None,
+        };
+        let pads: Vec<(u32, bool)> = (listed.iter())
+            .map(|(id, p)| (*id, p.steam_virtual))
             .collect();
-        counted(&pads)
+        counted(&pads, deck)
     }
 
     /// [`Self::counted_links`] but each controller's other link: the pads the player numbers
@@ -808,14 +875,14 @@ impl Worker {
         forwarded(self.automatic_ids(), |id| self.side_of(id), forwards)
     }
 
-    /// What menu mode holds open: every pad, Steam Input's virtual ones too. Navigation folds
-    /// them into one sample, so a shadow beside its real pad costs nothing, and idle a Deck's
-    /// built-in controls exist only as a virtual pad. Console navigation is local, so a user
-    /// who turned wire forwarding off still drives the launcher. Steam's pad stands in for the
-    /// raw Deck controller while both are listed ([`menu_pads`]). A controller's other link
-    /// stays shut.
+    /// What menu mode holds open: every controller the player numbers count
+    /// ([`Self::counted_links`]). A Steam pad that shadows a real controller stays shut: it
+    /// has no side of its own, so in a split it would steer beside its controller. Console
+    /// navigation is local, so a user who turned wire forwarding off still drives the
+    /// launcher. Steam's pad stands in for the raw Deck controller while both are listed
+    /// ([`menu_pads`]). A controller's other link stays shut.
     fn menu_ids(&self) -> Vec<u32> {
-        let mut ids = menu_pads(self.order.clone(), &self.order, |id| self.pad_info(id));
+        let mut ids = menu_pads(self.counted_links(), &self.order, |id| self.pad_info(id));
         ids.retain(|&id| !self.numbers.spare(id));
         ids
     }
@@ -831,6 +898,7 @@ impl Worker {
     /// may have a side only then, the held place it takes back, or be another link of a known
     /// controller, so the controllers open again.
     fn sync_open(&mut self) {
+        self.carry_deck();
         self.numbers.keep(&self.counted_links(), Instant::now());
         self.hand_over();
         let (forwarded, menu) = (self.forwarded_ids(), self.menu_ids());
@@ -952,7 +1020,7 @@ impl Worker {
     fn count_open_pads(&mut self) -> bool {
         let new: Vec<(u32, Option<String>)> = (self.automatic_ids().into_iter())
             .filter(|&id| !self.numbers.knows(id))
-            .filter_map(|id| Some((id, self.open_pad(id)?.serial_number())))
+            .filter_map(|id| Some((id, self.open_known(id)?.serial_number())))
             .collect();
         let now = Instant::now();
         for (id, serial) in &new {
@@ -1305,7 +1373,7 @@ impl Worker {
         if slot.audio_caps != 0 {
             crate::pad_audio::unregister_tier_a(slot.index);
             crate::pad_audio::clear_haptics_liveness(slot.index);
-            crate::pad_audio::note_rumble(slot.index, 0, 0, 0);
+            punktfunk_core::audio::pad_bt::note_rumble(slot.index, 0, 0, 0);
         }
         tracing::info!(
             id = slot.id,
@@ -1673,6 +1741,15 @@ impl Worker {
         self.open_pads()
             .find(|(open, _)| *open == id)
             .map(|(_, pad)| pad)
+    }
+
+    /// The open handle of the controller the rules know as `id`: its own, else Steam's pad
+    /// for a Deck's own controls.
+    fn open_known(&self, id: u32) -> Option<&sdl3::gamepad::Gamepad> {
+        self.open_pad(id).or_else(|| {
+            let stand_in = self.deck_stand_in.filter(|_| self.deck == Some(id))?;
+            self.open_pad(stand_in)
+        })
     }
 
     /// Pad `id`'s open handle, to write to.
@@ -2059,7 +2136,7 @@ impl Worker {
             .filter(|&i| self.side_of(self.menu_open[i].0) == Some(side))
             .collect();
         let i = (on_side.iter())
-            .find(|&&i| Some(self.menu_open[i].0) == last)
+            .find(|&&i| Some(self.known_as(self.menu_open[i].0)) == last)
             .or(on_side.first())
             .copied();
         let Some((_, pad)) = i.and_then(|i| self.menu_open.get_mut(i)) else {
@@ -2117,7 +2194,7 @@ impl Worker {
             let in_game = self
                 .side_of(which)
                 .is_some_and(|side| self.streams_on(side));
-            self.numbers.press(which, Instant::now(), in_game);
+            (self.numbers).press(self.known_as(which), Instant::now(), in_game);
             self.apply_numbers();
         }
         let Some((c, slot)) = stream_slot(&self.streams, &mut self.slots, which) else {
@@ -2281,7 +2358,8 @@ impl Worker {
     /// whichever pad pressed Select+A, which is not always the first slot; its console its menu
     /// pads. A masked side reads none, so one stick never scrolls Steam's UI and ours. A menu
     /// pad with no side steers the side picker alone. During Change order a pad steers only
-    /// once it has pressed in it.
+    /// once it has pressed in it. A console that shows an input test moves no menu: its test
+    /// reads the controller it names ([`PadTest`](super::PadTest)).
     pub(super) fn menu_poll(&mut self) {
         let mut reading = Vec::new();
         let mut pads: Vec<(u32, Option<SideId>, &sdl3::gamepad::Gamepad)> = (self.menu_open)
@@ -2290,7 +2368,7 @@ impl Worker {
             .map(|(id, p)| (*id, None, p))
             .collect();
         let mut tested = Vec::new();
-        let test = PAD_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let tests = PAD_TEST.lock().unwrap_or_else(|e| e.into_inner());
         for side in &self.sides {
             let reads = (side.gates)
                 .input_route(self.streams.iter().any(|(on, _)| *on == side.id))
@@ -2310,30 +2388,39 @@ impl Worker {
             }
             // The input test reads a console's pads instead; reset adopts what is held when it
             // ends.
-            if reads == MenuReads::MenuPads && test.is_some() {
+            if reads == MenuReads::MenuPads && tests.iter().any(|t| t.side == side.id) {
                 tested.push(side.id);
             } else {
                 reading.push(side.id);
             }
         }
-        if let Some(sink) = test.as_ref().filter(|_| !tested.is_empty()) {
-            let open: Vec<(u32, &sdl3::gamepad::Gamepad)> = (pads.iter())
-                .filter(|(_, side, _)| side.is_some_and(|side| tested.contains(&side)))
-                .map(|&(id, _, p)| (id, p))
+        // Each test reads the controller it names, wherever that is open as a menu pad.
+        let mut last = Vec::new();
+        for test in tests.iter().filter(|t| tested.contains(&t.side)) {
+            let named = test.pad.map(|pad| self.numbers.carrier(pad).unwrap_or(pad));
+            let open: Vec<(u32, &sdl3::gamepad::Gamepad)> = (self.menu_open.iter())
+                .filter(|(id, _)| match named {
+                    Some(pad) => self.known_as(*id) == pad,
+                    None => self.side_of(*id) == Some(test.side),
+                })
+                .map(|(id, p)| (*id, p))
                 .collect();
-            let reading = pad_reading(&open);
-            if self.pad_test_last != Some(reading) {
-                sink(reading);
-                self.pad_test_last = Some(reading);
+            let mut reading = pad_reading(&open);
+            // The pad in hand ends the test, whichever pad the test reads.
+            reading.leave = (self.menu_open.iter())
+                .filter(|(id, _)| self.side_of(*id) == Some(test.side))
+                .any(|(_, p)| p.button(sdl3::gamepad::Button::East));
+            if !self.pad_test_last.contains(&(test.side, reading)) {
+                (test.sink)(reading);
             }
-        } else if !reading.is_empty() {
-            self.pad_test_last = None;
+            last.push((test.side, reading));
         }
-        drop(test);
+        self.pad_test_last = last;
+        drop(tests);
         let samples: Vec<(u32, Option<SideId>, MenuSample)> = (pads.iter())
             .filter(|(_, side, _)| side.is_none_or(|side| reading.contains(&side)))
+            .map(|&(id, side, p)| (self.known_as(id), side, menu_sample(p)))
             .filter(|(id, _, _)| !self.numbers.awaits(*id))
-            .map(|&(id, side, p)| (id, side, menu_sample(p)))
             .collect();
         for side in self.sides.iter_mut().filter(|s| tested.contains(&s.id)) {
             side.menu.reset();
@@ -2358,7 +2445,7 @@ impl Worker {
             cmd.backstop_ms
         };
         if slot.audio_caps != 0 {
-            crate::pad_audio::note_rumble(slot.index, low, high, dur_ms);
+            punktfunk_core::audio::pad_bt::note_rumble(slot.index, low, high, dur_ms);
         }
         slot.sdl_level = Some(((low, high) != (0, 0), Instant::now()));
         match slot.pad.set_rumble(low, high, dur_ms) {
@@ -2577,7 +2664,9 @@ impl Worker {
                     .map(str::to_owned),
             ),
             menu_open: Vec::new(),
-            pad_test_last: None,
+            pad_test_last: Vec::new(),
+            deck: None,
+            deck_stand_in: None,
             placement: Sides::new(1),
             alone: Vec::new(),
             batteries: Batteries::default(),
@@ -2835,31 +2924,45 @@ mod slot_tests {
         assert!(!deck_imu_off(GamepadPref::DualSense, [0; 3], [0; 3]));
     }
 
+    /// A Deck's board shows its own controls once and no shadow of an external pad. Steam's
+    /// pad for the Deck is the one it reports with the Deck's ids, else its first.
     #[test]
     fn a_deck_lists_its_built_in_controller_once() {
-        let pad = |name: &str, pref, steam_virtual| PadInfo {
-            name: name.into(),
-            key: name.into(),
+        let pad = |id: u32, key: &str, pref, steam_virtual| PadInfo {
+            id: id.to_string(),
+            name: key.into(),
+            key: key.into(),
             pref,
             steam_virtual,
             forwarded: true,
             ..Default::default()
         };
-        let names = |mut list: Vec<PadInfo>| {
+        let ids = |mut list: Vec<PadInfo>| {
             fold_deck_shadows(&mut list);
-            list.into_iter().map(|p| p.name).collect::<Vec<_>>()
+            list.into_iter().map(|p| p.id).collect::<Vec<_>>()
         };
-        let shadow = || pad(DECK_NAME, GamepadPref::SteamDeck, true);
-        let ds = || pad("DualSense", GamepadPref::DualSense, false);
+        let steam = |id| pad(id, "28de:11ff:Steam", GamepadPref::SteamDeck, true);
+        let named = |id| pad(id, "28de:1205:Steam", GamepadPref::SteamDeck, true);
+        let ds = |id| pad(id, "DualSense", GamepadPref::DualSense, false);
         // Idle: Steam's pads only; one stands in for the built-in controls.
-        assert_eq!(names(vec![shadow()]), [DECK_NAME]);
-        assert_eq!(
-            names(vec![shadow(), ds(), shadow()]),
-            [DECK_NAME, "DualSense"]
-        );
+        assert_eq!(ids(vec![steam(1)]), ["1"]);
+        assert_eq!(ids(vec![steam(1), ds(2), steam(3)]), ["1", "2"]);
+        assert_eq!(ids(vec![steam(1), ds(2), named(3)]), ["2", "3"]);
         // In session the raw 28DE:1205 is there, so every Steam pad is a shadow.
-        let raw = pad(DECK_NAME, GamepadPref::SteamDeck, false);
-        assert_eq!(names(vec![shadow(), raw, ds()]), [DECK_NAME, "DualSense"]);
+        let raw = pad(4, "Steam Deck", GamepadPref::SteamDeck, false);
+        assert_eq!(ids(vec![steam(1), raw.clone(), ds(2)]), ["4", "2"]);
+
+        // The rules know the Deck by its raw pad while SDL lists it, else by Steam's pad.
+        let listed = |list: Vec<PadInfo>| -> Vec<(u32, PadInfo)> {
+            (list.into_iter())
+                .map(|p| (p.id.parse().unwrap(), p))
+                .collect()
+        };
+        let console = listed(vec![steam(1), ds(2), steam(3)]);
+        assert_eq!(deck_handles(&console), (Some(1), None));
+        let stream = listed(vec![steam(1), ds(2), steam(3), raw]);
+        assert_eq!(deck_handles(&stream), (Some(4), Some(1)));
+        assert_eq!(deck_handles(&listed(vec![ds(2)])), (None, None));
     }
 
     /// Steam reads Quick Access on a pad without the button as Guide held, then A. The tap

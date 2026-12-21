@@ -1592,8 +1592,8 @@ mod imp {
     }
 
     /// A client's session-clock stamp in host `CLOCK_MONOTONIC` ns, held to [now − 1 s, now +
-    /// 100 ms]. The stamp is the instant the pose describes, which a client's prediction puts up
-    /// to about 25 ms ahead; one older than a second tells the driver nothing.
+    /// 100 ms]. A client's prediction puts the stamp up to about 25 ms ahead; one older than a
+    /// second tells the driver nothing.
     fn wire_to_mono(clock: &SessionClock, wire_ns: u64) -> u64 {
         let mono_now = pf_vr::proto::monotonic_ns();
         let wire_now = clock.to_wire(punktfunk_core::quic::wall_clock_ns());

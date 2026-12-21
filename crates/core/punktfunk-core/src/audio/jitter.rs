@@ -457,6 +457,15 @@ impl JitterPolicy {
         self.late = true;
     }
 
+    /// The source stopped on purpose: the next sound fills the ring afresh, and the empty ring
+    /// says nothing about the link.
+    #[cfg(feature = "quic")]
+    pub(crate) fn rest(&mut self) {
+        self.primed = false;
+        self.empties = 0;
+        self.empties_run = 0;
+    }
+
     /// Outcome of the read `step` authorised. `ran_short` is a genuine underrun and drives
     /// de-prime hysteresis and the adaptive floor. Silence from `step` is not an underrun —
     /// the ring is re-priming — so un-primed calls are ignored.

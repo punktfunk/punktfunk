@@ -157,10 +157,13 @@ impl BodyPose {
     }
 }
 
-/// The instant the poses and the gaze of one datagram describe. 12 bytes on the wire.
+/// The stamp of one datagram's poses and gaze. 12 bytes on the wire.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Moment {
-    /// The session clock, in a video pts's form. It may lead now by the client's prediction.
+    /// The session clock, in a video pts's form. SteamVR carries the poses from this instant to
+    /// the moment it predicts for. A client may stamp them earlier than the instant they
+    /// describe, so that SteamVR carries them on to the moment the picture lights. It may lead
+    /// now by the client's prediction.
     pub pose_ns: u64,
     /// From a frame shown to light leaving the panel; 0 not measured.
     pub photon_latency_us: u32,

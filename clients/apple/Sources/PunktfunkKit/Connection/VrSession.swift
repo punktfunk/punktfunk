@@ -124,8 +124,8 @@ public struct VrEyes: Sendable, Equatable {
 /// Everything this client knows at one instant but the controllers, which `SenseControllers` adds
 /// to the C struct: for `PunktfunkConnection.sendVrState`. The core numbers the states.
 public struct VrState: Sendable, Equatable {
-    /// The instant the poses are for, in host time: this client's clock plus the connection's
-    /// clock offset.
+    /// The poses' stamp, in host time: this client's clock plus the connection's clock offset.
+    /// SteamVR carries the poses from it, so a stamp before their own instant carries them further.
     public var poseNs: UInt64
     /// Frame shown to light leaving the panel; 0 not measured.
     public var photonLatencyUs: UInt32
@@ -185,11 +185,6 @@ public struct VrRenderPose: Sendable, Equatable {
         orientation = quat(c.orientation)
         pq = c.range == UInt8(PUNKTFUNK_VR_RANGE_PQ)
     }
-}
-
-/// Which controller, as the C structs number them.
-enum SenseHand: UInt8, Sendable, CaseIterable {
-    case left = 0, right
 }
 
 extension PunktfunkVrOutput {

@@ -1,0 +1,23 @@
+# Records what a PS VR2 and its two controllers send, so that controller trackers can be compared
+# without a headset. The macOS build compiles Punktfunk's own USB and HID code from
+# clients/apple/Sources into this tool; elsewhere it only replays.
+[package]
+name = "psvr2-recorder"
+description = "Records the raw USB and HID reports of a PS VR2 and its Sense controllers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+pf-psvr2 = { path = "../../crates/client/pf-psvr2" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

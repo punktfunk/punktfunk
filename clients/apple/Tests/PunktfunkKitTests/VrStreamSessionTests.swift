@@ -327,6 +327,166 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(log.generation(at: 3500, guardNs: g), 3)
     }
 
+    // MARK: The pose lead
+
+    private static let ms: Int64 = 1_000_000
+
+    func testTheLeadStaysZeroForThirtyPicturesThenSteps() {
+        var lead = VrLead()
+        for _ in 0..<30 {
+            lead.shown(delayNs: 40 * Self.ms)
+            XCTAssertEqual(lead.ns, 0)
+        }
+        lead.shown(delayNs: 40 * Self.ms)
+        XCTAssertEqual(lead.ns, VrLead.stepNs)
+    }
+
+    func testTheLeadMovesOneStepAtMostAndStaysInItsBounds() {
+        var lead = VrLead(), random = SystemRandomNumberGenerator()
+        for i in 0..<20_000 {
+            let before = lead.ns
+            // Long runs at either end, so both bounds are reached.
+            let delay = i % 4000 < 1500 ? 0 : i % 4000 < 3000 ? 250 * Self.ms
+                : Int64.random(in: VrLead.trueNs, using: &random)
+            lead.shown(delayNs: delay)
+            XCTAssertLessThanOrEqual(abs(lead.ns - before), VrLead.stepNs)
+            XCTAssertTrue((0...VrLead.maxNs).contains(lead.ns), "\(lead.ns)")
+        }
+        for _ in 0..<1000 { lead.shown(delayNs: 250 * Self.ms) }
+        XCTAssertEqual(lead.ns, VrLead.maxNs)
+    }
+
+    /// One picture in five far off moves it a step each: it settles on 0.7 of the usual delay.
+    func testTheLeadSettlesOnPartOfTheMiddleDelay() {
+        var lead = VrLead()
+        for i in 0..<2000 { lead.shown(delayNs: i % 5 == 0 ? 200 * Self.ms : 30 * Self.ms) }
+        XCTAssertEqual(Double(lead.ns), 0.7 * 30e6, accuracy: Double(VrLead.stepNs))
+    }
+
+    func testAnImpossibleDelayDoesNotCount() {
+        var lead = VrLead()
+        for _ in 0..<40 {
+            XCTAssertFalse(lead.shown(delayNs: -1))
+            XCTAssertFalse(lead.shown(delayNs: 250 * Self.ms + 1))
+        }
+        for _ in 0..<30 { XCTAssertTrue(lead.shown(delayNs: 40 * Self.ms)) }
+        XCTAssertEqual(lead.ns, 0, "the impossible ones counted as pictures")
+        lead.shown(delayNs: 40 * Self.ms)
+        lead.shown(delayNs: -5 * Self.ms)
+        XCTAssertEqual(lead.ns, VrLead.stepNs)
+    }
+
+    /// The state goes out stamped the lead earlier than the moment its poses are for. The head,
+    /// and the moment the hands are asked for, are as without a lead; the button edges' own
+    /// stamps go by the moment's host time unshifted.
+    func testTheStampIsTheLeadEarlierThanThePoses() throws {
+        let link = FakeVrLink(offsetNs: 5_000_000_000)
+        let rig = VrRig([.success(link)])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let presenter = try XCTUnwrap(rig.presenter)
+        let t0 = Int64(Psvr2Device.now()) + 600_000_000_000
+        presenter.show(35, delayNs: 40 * Self.ms, from: t0, offsetNs: link.offsetNs)
+        let at = t0 + 1_000_000_000
+        presenter.refresh(generation: 1, at: at, x: 7)
+        try rig.waitFor { link.sent.last?.head.position.0 == 7 }
+        let state = try XCTUnwrap(link.sent.last), asked = try XCTUnwrap(rig.controllers.asked.last)
+        XCTAssertEqual(asked.ns, at)
+        XCTAssertEqual(asked.ns + asked.toHostNs - Int64(state.pose_ns), 5 * VrLead.stepNs)
+        XCTAssertEqual(state.head.position.1, 1.6)
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    func testARedialStartsTheLeadAtZero() throws {
+        let links = [FakeVrLink(), FakeVrLink()]
+        let rig = VrRig(links.map { .success($0) }, waits: [.zero])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let presenter = try XCTUnwrap(rig.presenter)
+        let t0 = Int64(Psvr2Device.now()) + 600_000_000_000
+        presenter.show(40, delayNs: 40 * Self.ms, from: t0)
+        links[0].onEnd?(.connectionLost)
+        try rig.waitFor { rig.events.all.filter { $0 == "link.start" }.count == 2 }
+        presenter.refresh(generation: 1, at: t0 + 1_000_000_000, x: 7)
+        try rig.waitFor { links[1].sent.last?.head.position.0 == 7 }
+        let state = try XCTUnwrap(links[1].sent.last), asked = try XCTUnwrap(rig.controllers.asked.last)
+        XCTAssertEqual(asked.ns + asked.toHostNs, Int64(state.pose_ns))
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    /// The controllers go alone once the moment the refresh's poses are for has passed, not
+    /// its stamp: a report between the stamp and that moment still sends the whole state.
+    func testAReportBeforeThePosesMomentSendsTheWholeState() throws {
+        let link = FakeVrLink()
+        let rig = VrRig([.success(link)])
+        rig.controllers.trigger = (nil, 1)
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let presenter = try XCTUnwrap(rig.presenter), report = try XCTUnwrap(rig.controllers.onReport)
+        presenter.show(VrLead.warmup + 700, delayNs: 100 * Self.ms, from: Int64(Psvr2Device.now()) + 600_000_000_000)
+        let complete = PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_HEAD | PUNKTFUNK_VR_STATE_RIGHT
+        var judged = false
+        // A run slower than 50 ms passes the moment itself and proves nothing: it goes again.
+        for _ in 0..<5 where !judged {
+            let at = Int64(Psvr2Device.now()) + 50 * Self.ms // the stamp is 10 ms in the past
+            presenter.refresh(generation: 1, at: at, x: 3)
+            try rig.waitFor { link.sent.last?.head.position.0 == 3 }
+            let n = link.sent.count
+            report()
+            try rig.waitFor { link.sent.count == n + 1 }
+            guard Int64(Psvr2Device.now()) < at else { continue }
+            judged = true
+            XCTAssertEqual(link.sent.last.map { Int32($0.present) }, complete)
+            XCTAssertEqual(rig.controllers.asked.last?.ns, at)
+        }
+        XCTAssertTrue(judged, "every run passed the moment")
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    /// The light delay and the stamp go by the same clock offset. One that is `e` wrong reads as
+    /// `e` more delay, and the lead covers it as it covers the delay: SteamVR lands 0.3 × (g + e)
+    /// short of the light where it lands g + e short with no lead.
+    func testAnOffsetErrorCountsAsDelay() throws {
+        let g = 30 * Self.ms, e = 20 * Self.ms
+        let link = FakeVrLink(offsetNs: e) // the true offset is 0
+        let rig = VrRig([.success(link)])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let presenter = try XCTUnwrap(rig.presenter)
+        let t0 = Int64(Psvr2Device.now()) + 600_000_000_000
+        presenter.show(400, delayNs: g, from: t0)
+        presenter.refresh(generation: 1, at: t0 + 10_000_000_000, x: 7)
+        try rig.waitFor { link.sent.last?.head.position.0 == 7 }
+        let state = try XCTUnwrap(link.sent.last), asked = try XCTUnwrap(rig.controllers.asked.last)
+        let lead = asked.ns + asked.toHostNs - Int64(state.pose_ns)
+        XCTAssertEqual(Double(lead), VrLead.share * Double(g + e), accuracy: 0.25e6)
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    /// Turned 10° and moved 1 cm along the head's velocities, about the tracking axes, over a
+    /// lead of 10 ms: without the lead the render pose meets the head.
+    func testTheHeadsErrorWithoutTheLeadCarriesTheRenderPoseBack() {
+        // The head is pitched, so turning the render pose about the head's own axes would miss it.
+        let pitched = simd_quatf(angle: 20 * .pi / 180, axis: SIMD3(1, 0, 0))
+        var render = VrRenderPose.predicted(forUptimeNs: 0)
+        render.orientation = simd_quatf(angle: 10 * .pi / 180, axis: SIMD3(0, 1, 0)) * pitched
+        render.position = SIMD3(0.01, 0, 0)
+        let head = Psvr2Pose(
+            trackingGeneration: 1, poseAgeNs: 0, position: .zero, orientation: pitched,
+            linearVelocity: SIMD3(1, 0, 0), angularVelocity: SIMD3(0, 1000 * .pi / 180, 0), predicted: true)
+        let now = VrLeadLog.error(render.orientation, render.position, head)
+        XCTAssertEqual(now.deg, 10, accuracy: 1e-3)
+        XCTAssertEqual(now.cm, 1, accuracy: 1e-4)
+        let unled = VrLeadLog.unled(render, by: 10 * Self.ms, head)
+        let before = VrLeadLog.error(unled.orientation, unled.position, head)
+        XCTAssertEqual(before.deg, 0, accuracy: 0.05)
+        XCTAssertEqual(before.cm, 0, accuracy: 1e-4)
+    }
+
     func testTheClocksConvertBothWays() {
         let host = VrClock.hostNs(uptimeNs: 5_000, offsetNs: 7, realNow: 1_000_000, upNow: 4_000)
         XCTAssertEqual(host, 1_001_007)
@@ -544,7 +704,7 @@ final class VrStreamSessionTests: XCTestCase {
         rig.controllers.trigger = (1, nil)
         rig.session.start()
         try rig.waitFor { rig.states.last == .streaming }
-        try XCTUnwrap(rig.presenter).onRefresh?(nil, Int64(Psvr2Device.now()) + 600_000_000_000)
+        try XCTUnwrap(rig.presenter).onRefresh?(nil, Int64(Psvr2Device.now()) + 600_000_000_000, nil)
         try rig.waitFor { link.sent.count == 1 }
         try XCTUnwrap(rig.controllers.onReport)()
         try rig.waitFor { link.sent.count == 2 }
@@ -1009,7 +1169,7 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     var submitDelay: TimeInterval = 0
     var drawsPanelCodes = true
     private(set) var setLight: VrPresenter.SetLight?
-    private(set) var onRefresh: ((Psvr2Pose?, Int64) -> Void)?
+    private(set) var onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)?
     private(set) var onEnd: ((VrPresenterError) -> Void)?
     private let lock = NSLock()
     private var submits: [Submit] = []
@@ -1020,7 +1180,7 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     }
 
     @MainActor
-    func start(refreshHz: Int, setLight: VrPresenter.SetLight?, onRefresh: ((Psvr2Pose?, Int64) -> Void)?,
+    func start(refreshHz: Int, setLight: VrPresenter.SetLight?, onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)?,
                onEnd: ((VrPresenterError) -> Void)?) throws {
         events.add("presenter.start")
         if fails || refreshHz <= 0 { throw VrPresenterError.noDisplay }
@@ -1041,13 +1201,23 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
 
     var submitted: [Submit] { lock.withLock { submits } }
 
-    /// One refresh, as the presenter's link thread makes it.
-    func refresh(generation: UInt64, at ns: Int64, x: Float = 0) {
+    /// One refresh, as the presenter's link thread makes it, drawing the picture of `drawn` for
+    /// the first time.
+    func refresh(generation: UInt64, at ns: Int64, x: Float = 0, drawn: VrRenderPose? = nil) {
         let pose = Psvr2Pose(
             trackingGeneration: generation, poseAgeNs: 0, position: SIMD3(x, 1.6, 0),
             orientation: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), linearVelocity: nil,
             angularVelocity: nil, predicted: true)
-        onRefresh?(pose, ns)
+        onRefresh?(pose, ns, drawn)
+    }
+
+    /// `count` refreshes from `t0`, each the first drawing of a picture that lights `delayNs`
+    /// after the time it was predicted for, on a host clock `offsetNs` ahead of this Mac's.
+    func show(_ count: Int, delayNs: Int64, from t0: Int64, offsetNs: Int64 = 0) {
+        for i in 0..<count {
+            let at = t0 + Int64(i) * 11_000_000
+            refresh(generation: 1, at: at, drawn: .predicted(forUptimeNs: at - delayNs, offsetNs: offsetNs))
+        }
     }
 }
 
@@ -1139,10 +1309,17 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
 
     /// A frame whose trailer predicted it for `ns` on this Mac's uptime clock.
     func frame(predictedUptimeNs ns: Int64) {
+        frame(renderPose: .predicted(forUptimeNs: ns, offsetNs: clockOffsetNs))
+    }
+}
+
+extension VrRenderPose {
+    /// A render pose predicted for `ns` on this Mac's clock, by a host clock `offsetNs` ahead.
+    static func predicted(forUptimeNs ns: Int64, offsetNs: Int64 = 0) -> VrRenderPose {
         var c = PunktfunkVrRenderPose()
-        c.predicted_ns = UInt64(VrClock.hostNs(uptimeNs: ns, offsetNs: clockOffsetNs))
+        c.predicted_ns = UInt64(bitPattern: VrClock.hostNs(uptimeNs: ns, offsetNs: offsetNs))
         c.orientation = (1, 0, 0, 0)
-        frame(renderPose: VrRenderPose(c))
+        return VrRenderPose(c)
     }
 }
 

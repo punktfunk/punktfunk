@@ -66,16 +66,22 @@ public final class VrPresenter: @unchecked Sendable {
         let texture: MTLTexture
         /// The light its codes are made for.
         let light: VrLight
-        let renderOrientation: simd_quatf?
+        let renderPose: VrRenderPose?
         let generation: UInt64?
         let arrival: CFTimeInterval
+        /// Counts the submits, from 1: a refresh tells a frame's first drawing by it.
+        let number: UInt64
     }
 
     // The link thread's own state.
     var period: CFTimeInterval = 1.0 / 90
     private var view = VrView.origin
     private var room: (centre: SIMD3<Float>, generation: UInt64)?
-    private var onRefresh: ((Psvr2Pose?, Int64) -> Void)?
+    private var onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)?
+    /// The number of the frame drawn last.
+    private var lastDrawn: UInt64 = 0
+    /// `submit`'s own.
+    private var submits: UInt64 = 0
 
     /// Nil without a Metal device.
     public convenience init?(tracker: Psvr2Tracker, optics: Psvr2Optics) {
@@ -133,13 +139,14 @@ public final class VrPresenter: @unchecked Sendable {
 
     /// Takes the headset's display at `refreshHz`, 90 or 120, and starts drawing. `onRefresh` is
     /// called on the link thread at every refresh with the pose it drew, nil while the headset has
-    /// none, and the moment it was predicted for (ns, `CLOCK_UPTIME_RAW`); it must not block.
+    /// none, the moment it was predicted for (ns, `CLOCK_UPTIME_RAW`), and the render pose of a
+    /// frame this refresh draws for the first time; it must not block.
     /// `setLight` is called there when pictures of the other light come; without it the panel
     /// stays as it is, and a PQ picture's highlights are cut at SDR white. `onEnd` is called on the
     /// main thread if the presenter stops itself, with why.
     @MainActor
     public func start(refreshHz: Int, setLight: SetLight? = nil,
-                      onRefresh: ((Psvr2Pose?, Int64) -> Void)? = nil,
+                      onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)? = nil,
                       onEnd: ((VrPresenterError) -> Void)? = nil) throws {
         guard refreshHz == 90 || refreshHz == 120 else { throw VrPresenterError.badRate(refreshHz) }
         if let thread {
@@ -234,9 +241,10 @@ public final class VrPresenter: @unchecked Sendable {
     public func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?) {
         let light = lights.withLock { $0.light(pq: image.isHDR) }
         guard let texture = renderer.convert(image, white: hdr.white(light)) else { return }
+        submits += 1
         let frame = Frame(
-            texture: texture, light: light, renderOrientation: renderPose?.orientation,
-            generation: trackingGeneration, arrival: CACurrentMediaTime())
+            texture: texture, light: light, renderPose: renderPose,
+            generation: trackingGeneration, arrival: CACurrentMediaTime(), number: submits)
         newest.withLockUnchecked { $0 = frame }
         tally.submitted()
     }
@@ -268,13 +276,25 @@ public final class VrPresenter: @unchecked Sendable {
             at: now, target: target, drawable: drawable.drawableID, use: drawn.use,
             poseAgeMs: pose.map { Double($0.poseAgeNs) / 1e6 },
             predictionMs: Double(poseNs - nowNs) / 1e6, cpuMs: (CACurrentMediaTime() - now) * 1000)
-        onRefresh?(pose, poseNs)
+        onRefresh?(pose, poseNs, Self.firstDrawing(drawn.frame, use: drawn.use, last: &lastDrawn))
+    }
+
+    /// The render pose of frame `f` if this refresh, drawing as `use` says, shows it turned for
+    /// the first time. Nil for a repeated drawing, and for a frame held or not shown: a held
+    /// frame's render pose may be of another tracking generation than the head's. `last` is the
+    /// number of the frame drawn last.
+    static func firstDrawing(_ f: Frame?, use: VrFrameRule.Use, last: inout UInt64) -> VrRenderPose? {
+        guard let f, use != .room, f.number != last else { return nil }
+        last = f.number
+        guard case .turned = use else { return nil }
+        return f.renderPose
     }
 
     /// Encodes the refresh shown at `target`: the newest frame over the room, both in the codes of
-    /// the light the panel is in, or black while the light changes. `shown` hears of its present.
-    func draw(_ cb: MTLCommandBuffer, into texture: MTLTexture, now: CFTimeInterval,
-              target: CFTimeInterval) -> (use: VrFrameRule.Use, shown: MTLDrawablePresentedHandler) {
+    /// the light the panel is in, or black while the light changes. `shown` hears of its present;
+    /// `frame` is the newest frame, drawn unless `use` is the room alone.
+    func draw(_ cb: MTLCommandBuffer, into texture: MTLTexture, now: CFTimeInterval, target: CFTimeInterval)
+        -> (use: VrFrameRule.Use, shown: MTLDrawablePresentedHandler, frame: Frame?) {
         let newest = newest.withLockUnchecked { $0 }
         let draw = Self.frameDraw(newest, seenAt: target, head: view.orientation, generation: room?.generation)
         let step = lights.withLock {
@@ -284,7 +304,7 @@ public final class VrPresenter: @unchecked Sendable {
         case .show(let light):
             renderer.encode(cb, into: texture, view: view, room: room?.centre ?? .zero,
                             white: hdr.white(light), frame: draw.frame)
-            return (draw.use, presented)
+            return (draw.use, presented, newest)
         case .black(let ask):
             renderer.encodeBlack(cb, into: texture)
             if let ask {
@@ -293,7 +313,7 @@ public final class VrPresenter: @unchecked Sendable {
                     lights.withLock { $0.answered(taken, at: now) }
                 }
             }
-            return (.room, blackPresented)
+            return (.room, blackPresented, newest)
         }
     }
 
@@ -303,11 +323,11 @@ public final class VrPresenter: @unchecked Sendable {
                           generation: UInt64?) -> (frame: VrFrameDraw?, use: VrFrameRule.Use) {
         guard let f else { return (nil, .room) }
         let use = VrFrameRule.use(
-            ageS: time - f.arrival, hasRenderPose: f.renderOrientation != nil,
+            ageS: time - f.arrival, hasRenderPose: f.renderPose != nil,
             frameGeneration: f.generation, poseGeneration: generation)
         switch use {
         case .turned(let w):
-            let m = VrReprojection.toFrame(render: f.renderOrientation!, now: head)
+            let m = VrReprojection.toFrame(render: f.renderPose!.orientation, now: head)
             return (VrFrameDraw(texture: f.texture, toFrame: m, weight: w), use)
         case .held(let w):
             return (VrFrameDraw(texture: f.texture, toFrame: matrix_identity_float3x3, weight: w), use)
@@ -524,6 +544,9 @@ public struct VrSpread: Sendable, Equatable {
     public var min = 0.0
     public var median = 0.0
     public var max = 0.0
+
+    /// "count least/median/most", for a log line.
+    var logged: String { "\(count) " + [min, median, max].map { String(format: "%.2f", $0) }.joined(separator: "/") }
 }
 
 /// The presenter's counters, written from the link thread and Metal's callback threads. Its

@@ -8,12 +8,13 @@ haptics and its built-in speaker. Nothing is sent while the pad is quiet.
 
 ## What you need
 
-- **A DualSense or DualSense Edge** on the client, plugged in over USB or, on Linux and Windows,
-  paired over [Bluetooth](#over-bluetooth). On Android it needs USB.
+- **A DualSense or DualSense Edge** on the client, plugged in over USB or paired over
+  [Bluetooth](#over-bluetooth). On Android, Bluetooth needs Android 12 to 14, Android 16 QPR2, or
+  Android 17 or newer.
 - **A Linux, Windows or Android client.** **Controller haptics** is on by default; **Controller
   speaker** is on by default on Linux and Windows, off on Android
-  ([client settings](/docs/client-settings#input)). On Android both also need **DualSense over
-  USB** on. The Apple clients play neither.
+  ([client settings](/docs/client-settings#input)). On Android a wired pad also needs **DualSense
+  over USB** on. The Apple clients play neither.
 - **A Linux or Windows host** with **Controller speaker** on, in the web console under
   **Host → Audio**. It is on by default and covers the haptics too. A Mac host sends neither.
 - **On a Linux host**, a game running under **GE-Proton 11-5 or newer**. Stock Proton doesn't
@@ -28,13 +29,14 @@ select that DualSense's card, and set **Speaker volume**. 100 % is what the game
 
 A paired DualSense has no sound card on the client, so the client carries the speaker and the
 haptics inside the controller's own Bluetooth reports, about every 11 ms. There is no profile to
-switch and nothing to install. The client log shows
+switch and nothing to install. On Linux and Windows the client log shows
 `pad-audio output opened on the DualSense bluetooth=true`.
 
 - The haptics play at 3 kHz instead of 48 kHz, so the finest textures are softer than over USB.
 - The pad's headphone jack and microphone stay off.
 - On Linux the client needs access to the pad's `hidraw` node, the same access the controller's
   gyro and lightbar already need.
+- On Android, allow the Bluetooth prompt. One controller at a time plays haptics and sound.
 - `--pad-audio-test` below checks a USB pad only.
 
 ## No Pro Audio switch on the host

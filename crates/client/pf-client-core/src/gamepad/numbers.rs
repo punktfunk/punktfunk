@@ -32,15 +32,15 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_secs(1);
 
 /// The controllers the rules count, of the connected `(pad, steam_virtual)` in plug order:
-/// every real one, else every one of Steam's virtual pads. A Steam Input shadow beside its real
-/// controller would count the controller twice.
-pub(super) fn counted(pads: &[(u32, bool)]) -> Vec<u32> {
-    let real: Vec<u32> = pads.iter().filter(|p| !p.1).map(|p| p.0).collect();
-    if real.is_empty() {
-        pads.iter().map(|p| p.0).collect()
-    } else {
-        real
-    }
+/// every real one and `deck`, Steam's pad for a Steam Deck's own controls, which have no real
+/// pad on the console. With no real one, every one of Steam's pads. Any other Steam pad shadows
+/// a real controller and would count it twice.
+pub(super) fn counted(pads: &[(u32, bool)], deck: Option<u32>) -> Vec<u32> {
+    let none_real = pads.iter().all(|p| p.1);
+    (pads.iter())
+        .filter(|p| none_real || !p.1 || Some(p.0) == deck)
+        .map(|p| p.0)
+        .collect()
 }
 
 /// Identify's light changes this often: on, off, on…
@@ -184,6 +184,12 @@ impl Numbers {
             self.pin_placed = true;
             self.step(Event::Place { pad }, now);
         }
+    }
+
+    /// The controller on link `from` goes on under the handle `to`
+    /// ([`Event::Carried`]).
+    pub(super) fn carried(&mut self, from: u32, to: u32, steam: bool, now: Instant) {
+        self.step(Event::Carried { from, to, steam }, now);
     }
 
     /// Every link the rules know that is not in `counted` is gone: unplugged, or a virtual pad
@@ -649,12 +655,17 @@ mod tests {
     }
 
     /// A shadow is never counted, so it has no number and never acts. With only Steam's
-    /// virtual pads connected, they are counted, in plug order.
+    /// virtual pads connected, they are counted, in plug order. Steam's pad for a Deck's own
+    /// controls is counted beside a real pad.
     #[test]
     fn a_shadow_pad_has_no_number() {
         let t = Instant::now();
-        assert_eq!(counted(&[(1, false), (2, true), (3, false)]), [1, 3]);
-        assert_eq!(counted(&[(4, true), (2, true)]), [4, 2]);
+        assert_eq!(counted(&[(1, false), (2, true), (3, false)], None), [1, 3]);
+        assert_eq!(counted(&[(4, true), (2, true)], None), [4, 2]);
+        // A Deck's own controls are Steam's pad 2; pad 4 shadows the real pad 3.
+        let deck = [(2, true), (3, false), (4, true)];
+        assert_eq!(counted(&deck, Some(2)), [2, 3]);
+        assert_eq!(counted(&[(2, true), (4, true)], Some(2)), [2, 4]);
 
         let mut n = Numbers::new(Vec::new(), Vec::new());
         n.opened(1, None, &info("DualSense", false), PadLink::Unknown, t);

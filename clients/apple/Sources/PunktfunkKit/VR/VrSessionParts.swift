@@ -24,7 +24,7 @@ protocol VrHeadsetPort: AnyObject, Sendable {
 /// The VR presenter, as the session drives it.
 protocol VrPresenting: AnyObject {
     @MainActor func start(refreshHz: Int, setLight: VrPresenter.SetLight?,
-                          onRefresh: ((Psvr2Pose?, Int64) -> Void)?,
+                          onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)?,
                           onEnd: ((VrPresenterError) -> Void)?) throws
     /// Whether its frames hold the display's own codes. Asked after the start.
     var drawsPanelCodes: Bool { get }
@@ -105,8 +105,8 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
                     }
                 case .pose:
                     try? tracker.feedPose(bytes, arrivalNs: ns)
-                case .gaze:
-                    break // the session sends no eye poses
+                case .gaze, .pictures, .lights, .calibration:
+                    break // the session sends no eye poses, and `open` claims no camera stream
                 }
             },
             onEnd: { error in
@@ -144,6 +144,8 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
     private var closed = false
     private var pipeline: Stage2Pipeline?
     private var audio: SessionAudio?
+    /// From a frame's hand-over to the decoder until its image was there. Logged at the close.
+    private let decodeMs = OSAllocatedUnfairLock(uncheckedState: VrTally.Histogram())
 
     init(_ connection: PunktfunkConnection) { self.connection = connection }
 
@@ -160,9 +162,12 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard !closed else { return true }
-        let connection = connection
+        let connection = connection, decodeMs = decodeMs
         // The render pose waits in the core until long after its frame decodes.
         guard let pipeline = Stage2Pipeline(endToEndMeter: nil, onReady: { frame in
+            if frame.receivedNs > 0 {
+                decodeMs.withLockUnchecked { $0.add(Double(frame.decodedNs - frame.receivedNs) / 1e6) }
+            }
             onFrame(frame.image, connection.renderPose(frameIndex: frame.frameIndex))
         }) else {
             partsLog.error("start vr decode: no Metal device")
@@ -210,6 +215,7 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
         lock.unlock()
         if let pipeline { DispatchQueue.main.sync { MainActor.assumeIsolated { pipeline.stop() } } }
         audio?.stop()
+        partsLog.info("vr decode ms=\(decodeMs.withLockUnchecked { $0.spread }.logged)")
         if quit { connection.disconnectQuit() }
         connection.close()
     }

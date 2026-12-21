@@ -187,6 +187,14 @@ other stream carries one. It carries the
 frame's render pose and the time it was predicted for, and a check that tells it from other
 bytes. The client takes it off before decoding.
 
+**Light delay**: how long after the time a frame was predicted for its picture first lights on
+the headset's panel. Encoding, the network, decoding and the client's own refresh all fall in it,
+and SteamVR knows of none of them.
+
+**Pose lead**: how much earlier than the moment its poses are for the client stamps a VR state.
+SteamVR carries the poses from the stamp to the time it predicts for, so it carries them that
+much further, toward the light. The client sets it to part of the light delay.
+
 **Lens distance**: the distance between the headset's lens centres, which the player can change
 during a session. SteamVR calls it the IPD.
 

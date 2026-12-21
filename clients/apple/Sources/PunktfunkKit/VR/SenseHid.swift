@@ -14,8 +14,8 @@ final class SenseHidBus: SenseBus {
     static let hands: [Int: SenseHand] = [0x0E45: .left, 0x0E46: .right]
 
     private var manager: IOHIDManager?
-    /// By IOKit registry entry id.
-    private var devices: [UInt64: SenseHidDevice] = [:]
+    /// Each controller with the manager's object for it, which the removal passes again.
+    private var devices: [(matched: IOHIDDevice, device: SenseHidDevice)] = []
     private var found: (SenseDevice) -> Void = { _ in }
     private var left: (SenseDevice) -> Void = { _ in }
 
@@ -47,7 +47,7 @@ final class SenseHidBus: SenseBus {
 
     func stop() {
         (found, left) = ({ _ in }, { _ in })
-        devices = [:]
+        devices = []
         guard let mgr = manager else { return }
         manager = nil
         // The callbacks carry an unretained self and the cancel is asynchronous: both live until
@@ -58,7 +58,7 @@ final class SenseHidBus: SenseBus {
     }
 
     private func add(_ matched: IOHIDDevice) {
-        guard manager != nil, let id = Sc2UsbLink.registryID(matched), devices[id] == nil,
+        guard manager != nil, !devices.contains(where: { $0.matched === matched }),
               let product = IOHIDDeviceGetProperty(matched, kIOHIDProductIDKey as CFString) as? Int,
               let hand = Self.hands[product],
               // GameController publishes devices of its own that mirror a controller's.
@@ -71,14 +71,25 @@ final class SenseHidBus: SenseBus {
             return
         }
         let device = SenseHidDevice(own, hand: hand)
-        devices[id] = device
+        devices.append((matched, device))
         found(device)
     }
 
+    func forget(_ device: SenseDevice) {
+        devices.removeAll { $0.device === device }
+    }
+
+    /// The removal passes the object the match passed, so the device is found by that alone. The
+    /// log says whether its registry id can still be read through the device's own handle.
     private func remove(_ matched: IOHIDDevice) {
-        guard let id = Sc2UsbLink.registryID(matched), let device = devices.removeValue(forKey: id)
-        else { return }
-        left(device)
+        let index = devices.firstIndex { $0.matched === matched }
+        var id: UInt64 = 0
+        let read = IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(matched), &id)
+        let hand = index.map { "\(devices[$0].device.hand)" } ?? "none"
+        let idRead = read == KERN_SUCCESS ? "ok" : "failed result=\(SenseHidDevice.hex(read))"
+        hidLog.info("sense controller removed hand=\(hand) id_read=\(idRead)")
+        guard let index else { return }
+        left(devices.remove(at: index).device)
     }
 }
 
@@ -147,8 +158,8 @@ final class SenseHidDevice: SenseDevice {
     }
 
     func send(_ report: [UInt8]) -> Bool {
-        let rc = IOHIDDeviceSetReport(
-            device, kIOHIDReportTypeOutput, CFIndex(report[0]), report, report.count)
+        guard let id = report.first else { return false }
+        let rc = IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, CFIndex(id), report, report.count)
         if rc != kIOReturnSuccess, !sendFailed {
             hidLog.warning("sense controller did not take a report hand=\(hand) result=\(Self.hex(rc))")
         }
@@ -178,6 +189,6 @@ final class SenseHidDevice: SenseDevice {
         IOHIDDeviceCancel(device)
     }
 
-    private static func hex(_ rc: IOReturn) -> String { String(format: "0x%08x", UInt32(bitPattern: rc)) }
+    fileprivate static func hex(_ rc: IOReturn) -> String { String(format: "0x%08x", UInt32(bitPattern: rc)) }
 }
 #endif

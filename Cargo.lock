@@ -3908,6 +3908,7 @@ dependencies = [
  "openh264",
  "pf-bitstream",
  "pf-capture",
+ "pf-dmabuf",
  "pf-encode-core",
  "pf-encode-win",
  "pf-frame",
@@ -4567,6 +4568,15 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
+]
+
+[[package]]
+name = "psvr2-recorder"
+version = "0.49.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "pf-psvr2",
 ]
 
 [[package]]

@@ -618,6 +618,8 @@ pub(super) mod tests {
             following: None,
             #[cfg(target_os = "linux")]
             content: None,
+            #[cfg(target_os = "linux")]
+            sdr_asked: false,
             live_session: crate::session_status::register(
                 crate::session_status::Registration::fake("swap-test"),
             ),
