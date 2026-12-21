@@ -101,8 +101,8 @@ pub fn set_pad_tests(tests: Vec<PadTest>) {
 
 /// The Deck's HIDAPI driver on/off. It sends `ID_CLEAR_DIGITAL_MAPPINGS` +
 /// `TRACKPAD_NONE` at *enumeration* and feeds the lizard-mode watchdog, so the
-/// trackpad-mouse dies while the driver merely runs. Enable only in-session (paddles,
-/// trackpads, gyro). SDL3 applies live; disable restores lizard mode in seconds.
+/// trackpad-mouse dies while the driver merely runs. Enable only in-session and in an input
+/// test of the Deck (paddles, trackpads, gyro). SDL3 applies live; disable restores lizard mode in seconds.
 ///
 /// The Steam Controller drivers (SC1, SC2) stay on: they touch lizard mode only on open,
 /// and without them an idle Steam Controller exists only as Steam Input's virtual pad.

@@ -244,6 +244,14 @@ fn menu_pads(ids: Vec<u32>, order: &[u32], info: impl Fn(u32) -> Option<PadInfo>
     out
 }
 
+/// The controller an input test names, while that is a Deck's own controls. `named`: what the
+/// running tests name, `deck`: whether a handle is those controls. The controls change handle
+/// once the test turns the Deck driver on, so the test that began (`was`) keeps them to its end.
+fn deck_test(was: Option<u32>, named: &[u32], deck: impl Fn(u32) -> bool) -> Option<u32> {
+    was.filter(|id| named.contains(id))
+        .or_else(|| named.iter().copied().find(|&id| deck(id)))
+}
+
 /// What the streams forward of `ids`: each controller on a side that `forwards`. A controller
 /// with no side forwards nothing.
 fn forwarded(
@@ -643,6 +651,9 @@ pub(super) struct Worker {
     /// On a Deck, Steam's pad for its own controls while the rules know them by the raw pad.
     /// Menu mode opens it, and it answers as the raw pad ([`Self::known_as`]).
     deck_stand_in: Option<u32>,
+    /// The handle an input test names while it tests a Deck's own controls ([`deck_test`]).
+    /// The Deck driver is on for it, so the test reads the raw pad.
+    deck_test: Option<u32>,
     /// Each open controller's power. Cached: [`publish`](Self::publish) runs on every hotplug.
     batteries: Batteries,
     /// What the menu pads' lights show, the ones no stream holds.
@@ -708,9 +719,11 @@ impl Worker {
         route::side(&self.sides, side).map_or(&UNLAUNCHED, |s| &s.prefs)
     }
 
-    /// The Deck driver is wanted while a side streams and forwards its controllers.
+    /// The Deck driver is wanted while a side streams and forwards its controllers, or while an
+    /// input test reads the Deck's own controls.
     fn deck_driver_wanted(&self) -> bool {
-        (self.streams.iter()).any(|(side, _)| self.prefs(*side).forwarding)
+        self.deck_test.is_some()
+            || (self.streams.iter()).any(|(side, _)| self.prefs(*side).forwarding)
     }
 
     /// Side `id`, with no asks and no launch's settings when the client names it for the first
@@ -880,9 +893,13 @@ impl Worker {
     /// has no side of its own, so in a split it would steer beside its controller. Console
     /// navigation is local, so a user who turned wire forwarding off still drives the
     /// launcher. Steam's pad stands in for the raw Deck controller while both are listed
-    /// ([`menu_pads`]). A controller's other link stays shut.
+    /// ([`menu_pads`]), except in an input test of the Deck. A controller's other link stays
+    /// shut.
     fn menu_ids(&self) -> Vec<u32> {
-        let mut ids = menu_pads(self.counted_links(), &self.order, |id| self.pad_info(id));
+        let mut ids = self.counted_links();
+        if self.deck_test.is_none() {
+            ids = menu_pads(ids, &self.order, |id| self.pad_info(id));
+        }
         ids.retain(|&id| !self.numbers.spare(id));
         ids
     }
@@ -2354,6 +2371,26 @@ impl Worker {
         }
     }
 
+    /// Turns the Deck driver on while an input test names the Deck's own controls, and off
+    /// after it: Steam's pad carries only what the Deck's layout binds.
+    fn deck_test_poll(&mut self) {
+        if !is_steam_deck() {
+            return;
+        }
+        let named: Vec<u32> = (PAD_TEST.lock().unwrap_or_else(|e| e.into_inner()).iter())
+            .filter_map(|t| t.pad)
+            .collect();
+        let test = deck_test(self.deck_test, &named, |id| {
+            self.deck == Some(self.known_as(id))
+        });
+        if test == self.deck_test {
+            return;
+        }
+        self.deck_test = test;
+        set_valve_hidapi(self.deck_driver_wanted());
+        self.sync_open();
+    }
+
     /// Each side reads its own pads: its ring every forwarded pad of the side, as it opens from
     /// whichever pad pressed Select+A, which is not always the first slot; its console its menu
     /// pads. A masked side reads none, so one stick never scrolls Steam's UI and ours. A menu
@@ -2361,6 +2398,7 @@ impl Worker {
     /// once it has pressed in it. A console that shows an input test moves no menu: its test
     /// reads the controller it names ([`PadTest`](super::PadTest)).
     pub(super) fn menu_poll(&mut self) {
+        self.deck_test_poll();
         let mut reading = Vec::new();
         let mut pads: Vec<(u32, Option<SideId>, &sdl3::gamepad::Gamepad)> = (self.menu_open)
             .iter()
@@ -2397,7 +2435,10 @@ impl Worker {
         // Each test reads the controller it names, wherever that is open as a menu pad.
         let mut last = Vec::new();
         for test in tests.iter().filter(|t| tested.contains(&t.side)) {
-            let named = test.pad.map(|pad| self.numbers.carrier(pad).unwrap_or(pad));
+            let named = match test.pad {
+                Some(pad) if self.deck_test == Some(pad) => self.deck,
+                pad => pad.map(|pad| self.numbers.carrier(pad).unwrap_or(pad)),
+            };
             let open: Vec<(u32, &sdl3::gamepad::Gamepad)> = (self.menu_open.iter())
                 .filter(|(id, _)| match named {
                     Some(pad) => self.known_as(*id) == pad,
@@ -2667,6 +2708,7 @@ impl Worker {
             pad_test_last: Vec::new(),
             deck: None,
             deck_stand_in: None,
+            deck_test: None,
             placement: Sides::new(1),
             alone: Vec::new(),
             batteries: Batteries::default(),
@@ -3125,6 +3167,19 @@ mod menu_pad_tests {
                 "{ids:?} of {order:?}"
             );
         }
+    }
+
+    /// A test of the Deck's own controls goes on under the handle it named after they change
+    /// to another, and ends with the test. A test of another controller is none.
+    #[test]
+    fn a_test_keeps_the_decks_controls_when_their_handle_changes() {
+        let steams = |id| id == 2;
+        assert_eq!(deck_test(None, &[2], steams), Some(2), "the test begins");
+        let raw = |id| id == 1;
+        assert_eq!(deck_test(Some(2), &[2], raw), Some(2), "the raw pad came");
+        assert_eq!(deck_test(Some(2), &[], raw), None, "the test ended");
+        assert_eq!(deck_test(None, &[3], steams), None, "a DualSense");
+        assert_eq!(deck_test(Some(2), &[3], raw), None, "another test");
     }
 
     /// A pin on the raw pad opens Steam's pad while it is listed, so the launcher keeps a pad.
