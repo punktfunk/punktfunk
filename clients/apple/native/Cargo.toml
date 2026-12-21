@@ -14,6 +14,10 @@ repository.workspace = true
 name = "punktfunk_apple"
 crate-type = ["staticlib"]
 
+[features]
+# punktfunk-ffi's `hands`: links the PS VR2 hand library from `PF_HANDS_LIB_DIR`.
+hands = ["punktfunk-ffi/hands"]
+
 [dependencies]
 punktfunk-ffi = { path = "../../../crates/client/punktfunk-ffi", features = ["quic"] }
 
