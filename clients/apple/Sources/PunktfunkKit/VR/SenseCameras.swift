@@ -1,8 +1,9 @@
 // The headset's cameras while they place the hands. The headset finds the controllers' lights in
 // its cameras' pictures and sends them 60 times a second, with its camera calibration as they
 // start. `SenseCameras` takes both from the USB queue to the core on a queue of its own, and
-// switches the cameras on and off. `SenseControllers` makes it when a hand calibration file is
-// there, and ends it. `VrHandsTests` drives it with fakes.
+// switches the cameras on and off. The pictures themselves are read from USB and dropped there.
+// `SenseControllers` makes it when a hand calibration file is there, and ends it. `VrHandsTests`
+// drives it with fakes.
 
 #if os(macOS)
 import Foundation

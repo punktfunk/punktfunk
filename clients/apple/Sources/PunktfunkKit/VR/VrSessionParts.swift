@@ -113,17 +113,15 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
                     }
                 case .pose:
                     try? tracker.feedPose(bytes, arrivalNs: ns)
-                case .lights:
-                    cameras?.lights(bytes, at: ns)
-                case .calibration:
-                    cameras?.calibration(bytes, at: ns)
-                case .gaze, .pictures:
-                    break // the session sends no eye poses, and `open` claims no picture stream
+                case .lights, .calibration, .pictures:
+                    if let cameras { Self.pass(stream, bytes, at: ns, to: cameras) }
+                case .gaze:
+                    break // the session sends no eye poses
                 }
             },
             onLost: cameras.map { cameras in
                 { [weak device] stream, error in
-                    if Psvr2Device.Stream.hands.contains(stream) { return cameras.lost(error) }
+                    if Self.goesOn(without: stream, error, cameras) { return }
                     device?.close()
                     gone(error)
                 }
@@ -142,6 +140,27 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
             device.close()
             throw error
         }
+    }
+
+    /// One report of a stream for the hands. A picture goes no further than the USB queue.
+    static func pass(_ stream: Psvr2Device.Stream, _ bytes: UnsafeRawBufferPointer, at ns: Int64,
+                     to cameras: SenseCameras) {
+        switch stream {
+        case .lights: cameras.lights(bytes, at: ns)
+        case .calibration: cameras.calibration(bytes, at: ns)
+        case .pictures, .motion, .pose, .gaze: break
+        }
+    }
+
+    /// False when the session needs the stream that failed. Without the light reports or the
+    /// calibration the placing ends; the pictures are missed by nobody.
+    static func goesOn(without stream: Psvr2Device.Stream, _ error: Psvr2Error, _ cameras: SenseCameras) -> Bool {
+        switch stream {
+        case .lights, .calibration: cameras.lost(error)
+        case .pictures: partsLog.warning("vr camera pictures ended, the hands go on: \(error)")
+        case .motion, .pose, .gaze: return false
+        }
+        return true
     }
 
     func setBrightness(_ level: Int) throws {

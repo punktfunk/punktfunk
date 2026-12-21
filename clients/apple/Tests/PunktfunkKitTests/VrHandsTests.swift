@@ -245,6 +245,34 @@ final class VrHandsTests: XCTestCase {
         XCTAssertEqual([left.closes, right.closes], [1, 1])
     }
 
+    /// The pictures are read and dropped: none reaches the light reports' queue or the core, and the
+    /// placing goes on when their stream ends. The other two streams for the hands end it.
+    func testThePicturesReachNothingAndAreNotMissed() throws {
+        let rig = try rig()
+        _ = try streaming(rig)
+        let cameras = try XCTUnwrap(rig.headset.cameras)
+        func give(_ stream: Psvr2Device.Stream, at ns: Int64) {
+            [0].withUnsafeBytes { Psvr2Headset.pass(stream, $0, at: ns, to: cameras) }
+        }
+        let error = Psvr2Error.io("read psvr2 pictures stream: overrun")
+        give(.pictures, at: 1)
+        XCTAssertTrue(Psvr2Headset.goesOn(without: .pictures, error, cameras))
+        give(.calibration, at: 2)
+        give(.lights, at: 3)
+        try rig.waitFor { self.library.now.fed.count == 2 }
+        XCTAssertEqual(library.now.fed.map(\.ns), [2, 3])
+        XCTAssertFalse(steps.contains("hands end"))
+        XCTAssertEqual(logged("read psvr2 pictures stream: overrun"), 1)
+        for needed in Psvr2Device.Stream.session {
+            XCTAssertFalse(Psvr2Headset.goesOn(without: needed, error, cameras))
+        }
+        XCTAssertTrue(Psvr2Headset.goesOn(without: .lights, .io("read psvr2 lights stream: overrun"), cameras))
+        try rig.waitFor { self.events.all.contains("cameras 0") }
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(logged("vr hands go back beside the head: read psvr2 lights stream: overrun"), 1)
+    }
+
     func testAnotherHeadsetThanTheFilesEndsThePlacing() throws {
         let rig = try rig()
         _ = try streaming(rig)

@@ -125,10 +125,12 @@ final class Psvr2DeviceTests: XCTestCase {
         }
     }
 
-    /// With `onLost` the light and calibration streams fail alone. The motion stream and an unplug
+    /// With `onLost` each stream for the hands fails alone. The motion stream and an unplug
     /// end the session whichever stream says so.
     func testAStreamForTheHandsFailsAlone() throws {
-        try Psvr2Device.Stream.check(Psvr2Device.Stream.session + Psvr2Device.Stream.hands)
+        let all = Psvr2Device.Stream.session + Psvr2Device.Stream.hands
+        try Psvr2Device.Stream.check(all)
+        XCTAssertEqual(all, [.motion, .pose, .gaze, .lights, .calibration, .pictures])
         for stream in Psvr2Device.Stream.hands {
             XCTAssertTrue(Psvr2ReadGate.failsAlone(stream, .io("read")))
             XCTAssertFalse(Psvr2ReadGate.failsAlone(stream, .unplugged))

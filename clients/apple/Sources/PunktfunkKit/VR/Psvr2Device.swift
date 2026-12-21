@@ -32,14 +32,16 @@ import IOUSBHost
 final class Psvr2Device {
     enum Stream: Int, CaseIterable, Sendable {
         case motion, pose, gaze
-        /// The cameras' pictures, which `tools/psvr2-recorder` alone reads, the lights the headset
-        /// finds in them, and the cameras' factory calibration.
+        /// The cameras' pictures, the lights the headset finds in them, and the cameras' factory
+        /// calibration.
         case pictures, lights, calibration
 
         /// What every VR session reads.
         static let session: [Stream] = [.motion, .pose, .gaze]
-        /// What one reads besides while the cameras place the hands (`SenseCameras`).
-        static let hands: [Stream] = [.lights, .calibration]
+        /// What one reads besides while the cameras place the hands (`SenseCameras`), in the order
+        /// `tools/psvr2-recorder` claims them. The app drops the pictures: they are read because the
+        /// cameras are only known to run with their interface claimed.
+        static let hands: [Stream] = [.lights, .calibration, .pictures]
 
         var interface: Int {
             switch self {
