@@ -32,7 +32,7 @@ const SIDES: [Side; 2] = [Side::Left, Side::Right];
 /// The proof's library on sitting-hands-3, its replay harness on this Mac counting an exposure as
 /// a caller of the six calls sees it: a new `seen_ns`, a pose the filter took. Counted by the
 /// confirmed poses, which only the harness's own call shows, it is 92.6 %.
-const SEEN_SHOWN: f64 = 88.7;
+const SEEN_SHOWN: f64 = 88.9;
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set: see this file's head"))
@@ -46,6 +46,12 @@ pub struct Run {
     pub asked: Vec<(i64, [[Option<Place>; 5]; 2])>,
     pub restarts: Vec<(i64, usize)>,
     pub lights_ms: Vec<f64>,
+    pub motion_ms: Vec<f64>,
+    /// Per ask of a placed hand: how far the answer given while a solve runs lies from the
+    /// solver's own, in cm, and how far the hand went since that answer, in cm.
+    pub carried_cm: Vec<(f64, f64)>,
+    /// Asks 5 ms before the newest exposure that placed a hand, and those answered as placed.
+    pub past: (u32, u32),
     /// At each light report after the first 10 s: the asked moment on the exposures' clock by
     /// the headset's own clock, less the same by the light reports' fastest way, ns.
     pub clocks_apart: Vec<f64>,
@@ -69,6 +75,17 @@ pub fn run(path: &str, headset: &Headset, hands: &Hands, first_tick: i64) -> Run
                 let ask =
                     |h: usize| AHEAD_MS.map(|ms| hands.place(SIDES[h], next_tick + ms * 1_000_000));
                 out.asked.push((next_tick, [ask(0), ask(1)]));
+                for side in SIDES {
+                    let busy = hands.place_while_solving(side, next_tick);
+                    let free = hands.place_at(side, t - (now - next_tick));
+                    if let (Some(b), Some(f)) = (busy, free) {
+                        if b.tracked && f.tracked {
+                            let speed = f.linear_velocity.map(|v| v * TICK_NS as f32 * 1e-9);
+                            let off = apart_cm(b.position, f.position);
+                            out.carried_cm.push((off, apart_cm(speed, [0.0; 3])));
+                        }
+                    }
+                }
                 next_tick += TICK_NS;
             }
         }
@@ -125,7 +142,9 @@ pub fn run(path: &str, headset: &Headset, hands: &Hands, first_tick: i64) -> Run
                         out.restarts.push((t, h));
                     }
                     heard[h] = Some(t);
+                    let start = Instant::now();
                     hands.motion(SIDES[h], data, t);
+                    out.motion_ms.push(start.elapsed().as_secs_f64() * 1e3);
                 }
                 _ => continue,
             }
@@ -138,11 +157,19 @@ pub fn run(path: &str, headset: &Headset, hands: &Hands, first_tick: i64) -> Run
             if list.last().is_none_or(|(ns, _)| *ns != seen) {
                 if let Some(place) = hands.place(SIDES[h], seen) {
                     list.push((seen, place));
+                    let before = hands.place(SIDES[h], seen - 5_000_000);
+                    out.past.0 += 1;
+                    out.past.1 += u32::from(before.is_some_and(|p| p.tracked));
                 }
             }
         }
     }
     out
+}
+
+fn apart_cm(a: [f32; 3], b: [f32; 3]) -> f64 {
+    let d = (0..3).map(|k| f64::from(a[k] - b[k]).powi(2));
+    d.sum::<f64>().sqrt() * 100.0
 }
 
 fn percentile(v: &mut [f64], p: f64) -> f64 {
@@ -240,7 +267,7 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
     let of_all = 100.0 * all as f64 / (2 * fast.len()) as f64;
     let tool = &reference["tool"];
     println!(
-        "fast part: placed in {share:.1} % of the exposures where five lights show, {of_all:.1} % of all (proof's tool, confirmed poses: {:.1} % and {:.1} %; proof's library through the six calls: {SEEN_SHOWN} % and 78.7 %)",
+        "fast part: placed in {share:.1} % of the exposures where five lights show, {of_all:.1} % of all (proof's tool, confirmed poses: {:.1} % and {:.1} %; proof's library through the six calls: {SEEN_SHOWN} % and 78.9 %)",
         tool["fast_found_where_shown"].as_f64().unwrap(),
         tool["fast_found_of_all"].as_f64().unwrap()
     );
@@ -318,6 +345,29 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
         percentile(&mut ms, 0.99),
         percentile(&mut ms, 1.0)
     );
+
+    let mut ms = run.motion_ms.clone();
+    println!(
+        "time per controller report, ms: median {:.3}, p99 {:.3}, largest {:.3}",
+        percentile(&mut ms, 0.5),
+        percentile(&mut ms, 0.99),
+        percentile(&mut ms, 1.0)
+    );
+    let (mut off, mut went): (Vec<f64>, Vec<f64>) = run.carried_cm.iter().copied().unzip();
+    println!(
+        "carried answer against the solver's, cm: median {:.2}, p99 {:.2}, largest {:.2}; the hand's own way in a tick: median {:.2}, p99 {:.2}",
+        percentile(&mut off, 0.5),
+        percentile(&mut off, 0.99),
+        percentile(&mut off, 1.0),
+        percentile(&mut went, 0.5),
+        percentile(&mut went, 0.99)
+    );
+    println!(
+        "asked 5 ms before the newest light: {} of {} placed",
+        run.past.1, run.past.0
+    );
+    assert!(run.past.1 * 100 >= run.past.0 * 99);
+    assert!(percentile(&mut off, 0.5) < 0.1);
 
     if let Ok(dir) = std::env::var("PF_HANDS_OUT") {
         write_run(&dir, &run, zero);
