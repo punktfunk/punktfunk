@@ -48,7 +48,7 @@ fn a_zero_stride_nv12_buffer_is_not_read_in_place() {
             fd: std::fs::File::open("/dev/null").unwrap().into(),
             fourcc: u32::from_le_bytes(*b"NV12"),
             modifier: 0,
-            plane1: None,
+            plane1: Some((stride * 64, stride)),
             offset: 0,
             stride,
             hold: None,
@@ -64,6 +64,38 @@ fn a_zero_stride_nv12_buffer_is_not_read_in_place() {
         };
         assert_eq!(direct_span(&f, d).is_some(), in_place, "stride {stride}");
     }
+}
+
+/// A one-block planar frame takes the driver's chroma offset only in a buffer that has the
+/// driver's pitch and holds the layout. 1920×1080 on NVIDIA: chroma at 2 MiB, not row 1080.
+#[test]
+fn a_one_block_frame_reads_chroma_where_the_driver_put_it() {
+    let driver = Some([(0, 1920), (2_097_152, 1920)]);
+    let below_luma = (1920 * 1080, 1920);
+    let image_len = 2_097_152 + 1920 * 540;
+    for (planes, stride, len, want, why) in [
+        (
+            driver,
+            1920,
+            image_len,
+            (2_097_152, 1920),
+            "the driver's image",
+        ),
+        (driver, 1920, image_len - 1, below_luma, "too short for it"),
+        (driver, 2048, 1 << 23, (2048 * 1080, 2048), "another pitch"),
+        (None, 1920, image_len, below_luma, "no layout"),
+    ] {
+        assert_eq!(
+            unreported_chroma(planes, 0, stride, 1080, len),
+            want,
+            "{why}"
+        );
+    }
+    // The luma starts 4096 bytes in: the chroma keeps its distance from it.
+    assert_eq!(
+        unreported_chroma(driver, 4096, 1920, 1080, image_len + 4096),
+        (2_097_152 + 4096, 1920)
+    );
 }
 
 /// Env helper for ignored hardware tests. Run `--test-threads=1` — they mutate process env.
@@ -3175,8 +3207,8 @@ fn nvenc_cuda_chunked_poll_fallback_whole_au() {
 
 /// Encode `frames` of one LINEAR buffer through the in-place lane and return the stream.
 /// Asserts the lane took them: a mapped buffer, never the worker.
-fn encode_in_place(
-    dmabuf: &LinearDmabuf,
+fn encode_in_place<B>(
+    dmabuf: &B,
     frame: impl Fn(u32) -> CapturedFrame,
     depth: u8,
     hdr: bool,
@@ -3229,6 +3261,59 @@ fn close(got: u32, want: u32, tol: u32, what: &str) {
     );
 }
 
+/// The split NV12 picture in tight rows: luma 40 left and 200 right, then `pad` rows of 255,
+/// then chroma U 100, V 160 left and the reverse right.
+fn split_nv12((w, h): (u32, u32), pad: u32) -> Vec<u8> {
+    let left = |x: u32| x < w / 2;
+    let mut bytes = Vec::new();
+    for _ in 0..h {
+        bytes.extend((0..w).map(|x| if left(x) { 40u8 } else { 200 }));
+    }
+    bytes.extend(std::iter::repeat_n(255u8, (w * pad) as usize));
+    for _ in 0..h / 2 {
+        bytes.extend((0..w).map(|x| match (left(x), x % 2) {
+            (true, 0) => 100u8,
+            (true, _) => 160,
+            (false, 0) => 160,
+            (false, _) => 100,
+        }));
+    }
+    bytes
+}
+
+/// `stream` decodes to [`split_nv12`]: both lumas, and chroma in the first and the last row.
+fn assert_split_nv12(stream: &[u8], (w, h): (u32, u32), case: &str) {
+    let out = decode_first(stream, "in-place-nv12.h265", "nv12");
+    let (y, uv) = out.split_at((w * h) as usize);
+    let at = |x: u32, row: u32| (row * w + x) as usize;
+    let what = |s: &str| format!("{case}: {s}");
+    close(u32::from(y[at(w / 4, h / 2)]), 40, 3, &what("left luma"));
+    close(
+        u32::from(y[at(3 * w / 4, h - 1)]),
+        200,
+        3,
+        &what("right luma, last row"),
+    );
+    close(
+        u32::from(uv[at((w / 4) & !1, 0)]),
+        100,
+        3,
+        &what("left U, first row"),
+    );
+    close(
+        u32::from(uv[at(((w / 4) & !1) + 1, h / 4)]),
+        160,
+        3,
+        &what("left V"),
+    );
+    close(
+        u32::from(uv[at((3 * w / 4) & !1, h / 2 - 1)]),
+        160,
+        3,
+        &what("right U, last row"),
+    );
+}
+
 /// Hardware: a producer NV12 encodes in place, chroma read from right below the luma or below
 /// padding rows (the producer's `plane1`). Padding holds 255, so a misread chroma shows.
 #[test]
@@ -3236,22 +3321,8 @@ fn close(got: u32, want: u32, tol: u32, what: &str) {
 fn nvenc_cuda_in_place_nv12() {
     const W: u32 = 1280;
     const H: u32 = 720;
-    let left = |x: u32| x < W / 2;
     for pad in [0u32, 16] {
-        let mut bytes = Vec::new();
-        for _ in 0..H {
-            bytes.extend((0..W).map(|x| if left(x) { 40u8 } else { 200 }));
-        }
-        bytes.extend(std::iter::repeat_n(255u8, (W * pad) as usize));
-        for _ in 0..H / 2 {
-            bytes.extend((0..W).map(|x| match (left(x), x % 2) {
-                (true, 0) => 100u8,
-                (true, _) => 160,
-                (false, 0) => 160,
-                (false, _) => 100,
-            }));
-        }
-        let buf = LinearDmabuf::new(&bytes);
+        let buf = LinearDmabuf::new(&split_nv12((W, H), pad));
         let frame = |i| {
             let mut f = buf.frame(PixelFormat::Nv12, b"NV12", W, H, W, i);
             if let FramePayload::Dmabuf(d) = &mut f.payload {
@@ -3264,36 +3335,49 @@ fn nvenc_cuda_in_place_nv12() {
             enc.s.buffer_fmt,
             nv::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12
         );
-        let out = decode_first(&stream, "in-place-nv12.h265", "nv12");
-        let (y, uv) = out.split_at((W * H) as usize);
-        let at = |x: u32, row: u32| (row * W + x) as usize;
-        let what = |s: &str| format!("pad {pad}: {s}");
-        close(u32::from(y[at(W / 4, H / 2)]), 40, 3, &what("left luma"));
-        close(
-            u32::from(y[at(3 * W / 4, H - 1)]),
-            200,
-            3,
-            &what("right luma, last row"),
-        );
-        close(
-            u32::from(uv[at((W / 4) & !1, 0)]),
-            100,
-            3,
-            &what("left U, first row"),
-        );
-        close(
-            u32::from(uv[at(((W / 4) & !1) + 1, H / 4)]),
-            160,
-            3,
-            &what("left V"),
-        );
-        close(
-            u32::from(uv[at((3 * W / 4) & !1, H / 2 - 1)]),
-            160,
-            3,
-            &what("right U, last row"),
-        );
+        assert_split_nv12(&stream, (W, H), &format!("pad {pad}"));
     }
+}
+
+/// Hardware: the driver's own LINEAR two-plane image, sent as one block with no chroma plane
+/// named, encodes in place with its chroma read from where the driver put that plane. At
+/// 1920×1080 the driver pads the luma plane by a part of a row, so chroma read from right
+/// below the luma is wrong.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver and ffmpeg"]
+fn nvenc_cuda_in_place_one_block_image() {
+    const W: u32 = 1920;
+    const H: u32 = 1080;
+    let node = pf_zerocopy::egl::nvidia_render_node();
+    let image = crate::planar_probe::paint(&node, 0, false, (W, H), &split_nv12((W, H), 0))
+        .expect("a LINEAR NV12 image on the NVIDIA device");
+    let [luma, chroma] = image.planes;
+    assert_ne!(
+        chroma.0,
+        luma.0 + luma.1 * H,
+        "the driver put the chroma right below the luma: this size proves nothing"
+    );
+    let frame = |i: u32| CapturedFrame {
+        provenance: Default::default(),
+        width: W,
+        height: H,
+        pts_ns: u64::from(i) * 16_666_667,
+        format: PixelFormat::Nv12,
+        payload: FramePayload::Dmabuf(pf_frame::DmabufFrame {
+            fd: image.fd.try_clone().expect("dup"),
+            fourcc: u32::from_le_bytes(*b"NV12"),
+            modifier: 0,
+            plane1: None,
+            offset: luma.0,
+            stride: luma.1,
+            hold: Some(std::sync::Arc::new(())),
+            health: pf_zerocopy::zero_copy_health(0x5003),
+            rebuild: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }),
+        cursor: None,
+    };
+    let (_enc, stream) = encode_in_place(&image, frame, 8, false, ChromaFormat::Yuv420, 3);
+    assert_split_nv12(&stream, (W, H), "one block");
 }
 
 /// Hardware: a producer P010 (HDR, or gamescope's 10-bit SDR) encodes in place as Main10.
@@ -3314,7 +3398,13 @@ fn nvenc_cuda_in_place_p010() {
     for hdr in [true, false] {
         let (enc, stream) = encode_in_place(
             &buf,
-            |i| buf.frame(PixelFormat::P010, b"P010", W, H, W * 2, i),
+            |i| {
+                let mut f = buf.frame(PixelFormat::P010, b"P010", W, H, W * 2, i);
+                if let FramePayload::Dmabuf(d) = &mut f.payload {
+                    d.plane1 = Some((W * 2 * H, W * 2));
+                }
+                f
+            },
             10,
             hdr,
             ChromaFormat::Yuv420,

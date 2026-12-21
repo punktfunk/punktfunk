@@ -438,7 +438,8 @@ pub type FrameHold = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 
 /// A captured frame still in a DMA-BUF. Packed RGB is one plane. Native Linux NV12
 /// travels in one fd: Y at `offset`, interleaved UV at `plane1` when the producer
-/// reported it, else at `offset + stride * frame_height` with the shared `stride`.
+/// reported it. A producer that did not sent one block: the encoder places the UV, at
+/// `offset + stride * frame_height` with the shared `stride` unless it knows the driver's layout.
 ///
 /// Owns a *dup* of the buffer's fd so encode can import after capture returns. Content
 /// stability across the read window is [`hold`](Self::hold).
@@ -449,8 +450,8 @@ pub struct DmabufFrame {
     pub fourcc: u32,
     /// DRM format modifier (0 = LINEAR).
     pub modifier: u64,
-    /// Second-plane `(offset, stride)` in the same fd (NV12 UV). `None` = contiguous
-    /// fallback above. Always `None` for packed RGB.
+    /// Second-plane `(offset, stride)` in the same fd (NV12 UV). `None` = not reported,
+    /// placed as above. Always `None` for packed RGB.
     pub plane1: Option<(u32, u32)>,
     pub offset: u32,
     pub stride: u32,
