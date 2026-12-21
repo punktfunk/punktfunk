@@ -824,6 +824,12 @@ impl Hands {
         lights.ended = true;
     }
 
+    /// Only "off" may go to a controller from now on: the app ended the placing, or the headset is
+    /// another one.
+    pub(crate) fn finishing(&self) -> bool {
+        lock(&self.timing).timing.finishing()
+    }
+
     /// [`Hands::finish`] was called, and every "off" went that may go.
     pub fn finished(&self, now_ns: i64) -> bool {
         let lights = lock(&self.timing);

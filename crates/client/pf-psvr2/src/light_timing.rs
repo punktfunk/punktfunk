@@ -462,6 +462,11 @@ impl Timing {
         self.hands[side as usize].lit
     }
 
+    /// [`Self::finish`] was called: no flash may go out any more.
+    pub fn finishing(&self) -> bool {
+        self.finishing
+    }
+
     /// The commands to send now. Call it often: the second between two is kept here.
     pub fn due(&mut self, now_ns: i64) -> Vec<(Side, LedBlink)> {
         const BOTH: [Side; 2] = [Side::Left, Side::Right];

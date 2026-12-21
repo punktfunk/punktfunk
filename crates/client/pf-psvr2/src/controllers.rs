@@ -639,9 +639,13 @@ impl Controllers {
         true
     }
 
-    /// Ends the cameras' placing: each lit controller gets its "off" in the next reports, and
-    /// the hands go back to their assumed place once the last one went. A silent controller gets
-    /// it too, a detached one does not.
+    /// Ends the cameras' placing: no flash is handed out any more, and the hands go back to
+    /// their assumed place once each lit controller's "off" was handed out.
+    ///
+    /// That is at most 1 s after this call plus the time until the hand's next
+    /// [`Controllers::next_output`]: "off" waits a second after the last command made and the last
+    /// one handed out, and both came before the end. A silent controller gets it too, a detached
+    /// one does not.
     pub fn end_hands(&self) {
         if let Some(t) = self.tracking() {
             t.finish();
@@ -684,13 +688,22 @@ impl Controllers {
     }
 
     fn next_output_lit(&self, t: Arc<crate::hands::Hands>, side: Side, now_ns: i64) -> Output {
-        let due = t.due(now_ns);
+        // Held while the commands are made, so none is put back after a later call dropped it.
         let mut hands = self.hands();
-        for (s, blink) in due {
+        for (s, blink) in t.due(now_ns) {
             hands[s as usize].led_waiting = Some(blink);
         }
+        // Asked after `due`: an end between the two drops the flash that `due` made.
+        if t.finishing() {
+            for hand in hands.iter_mut() {
+                hand.led_waiting = hand.led_waiting.filter(|b| b.phase == led_phase::ALL_OFF);
+            }
+        }
         let hand = &mut hands[side as usize];
-        hand.take_waiting_led(now_ns);
+        // Without a report from the controller none goes to it, and the command goes on waiting.
+        if hand.heard_ns.is_some() {
+            hand.take_waiting_led(now_ns);
+        }
         let mut out = hand.next_output(now_ns);
         // Handed to the app, which sends a report again until the system takes it: taken.
         if let Some(sequence) = hand.led_taken.filter(|_| out.report.is_some()) {
@@ -1619,6 +1632,60 @@ mod tests {
                 let _ = side;
             }
             out
+        }
+
+        /// Runs until a flash for the left hand is made and waits for its report.
+        fn until_a_flash_waits(
+            c: &Controllers,
+            headset: &Headset,
+            t: &mut i64,
+            asked: [bool; 2],
+        ) -> Sent {
+            let mut sent = Vec::new();
+            for _ in 0..3_000 {
+                sent.extend(run_as(c, headset, t, 1, 20, asked, [true; 2]));
+                if c.hands()[0].led_waiting.is_some() {
+                    return sent;
+                }
+            }
+            panic!("no flash was made");
+        }
+
+        /// The app asks every 20 ms and waits 1.5 s for the end. However long after its making the
+        /// left hand's last flash was handed out, "off" is within a second and one ask of the end,
+        /// also when the end comes right after the next flash was made. That one never goes.
+        #[test]
+        fn off_goes_within_a_second_of_the_end() {
+            for lag in [10, 390, 590, 790, 970] {
+                let (headset, c) = rig();
+                assert!(c.start_hands(calibration()));
+                let mut t = T0;
+                // The right hand's asks make the left one's flash, which waits `lag` and up to one
+                // ask more for the left hand's own.
+                until_a_flash_waits(&c, &headset, &mut t, [false, true]);
+                run_as(&c, &headset, &mut t, lag, 20, [false, true], [true; 2]);
+                let mut sent = run_as(&c, &headset, &mut t, 21, 20, [true; 2], [true; 2]);
+                assert_eq!(commands(&sent, 0).len(), 1, "{lag}");
+                sent.extend(until_a_flash_waits(&c, &headset, &mut t, [true; 2]));
+
+                let end = t;
+                c.end_hands();
+                sent.extend(run_as(
+                    &c, &headset, &mut t, 1_500, 20, [true; 2], [true; 2],
+                ));
+                assert_eq!(c.hands_status(), None, "{lag}");
+                let after: Vec<_> = (commands(&sent, 0).into_iter())
+                    .filter(|(at, _)| *at > end)
+                    .map(|(at, led)| ((at - end) / MS, led[0]))
+                    .collect();
+                assert_eq!(after.len(), 1, "one off and no flash, lag {lag}: {after:?}");
+                assert_eq!(after[0].1, led_phase::ALL_OFF, "{lag}");
+                assert!(
+                    after[0].0 <= 1_020,
+                    "lag {lag}: off after {} ms",
+                    after[0].0
+                );
+            }
         }
 
         /// A controller whose input pauses can still take reports: a lit one gets its "off", and
