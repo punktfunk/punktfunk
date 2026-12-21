@@ -881,6 +881,11 @@ fn sdc_access_denied_hint(rc: i32) -> &'static str {
 /// Saved active topology, restored on teardown.
 pub type SavedConfig = (Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>);
 
+/// Whether the display `key` was lit when `saved` was taken.
+pub fn config_lights(saved: &SavedConfig, key: CcdTargetKey) -> bool {
+    saved.0.iter().any(|p| path_target_key(p) == key)
+}
+
 /// `DISPLAYCONFIG_PATH_ACTIVE` (wingdi.h). Not exported by the `windows` crate.
 const DISPLAYCONFIG_PATH_ACTIVE: u32 = 0x0000_0001;
 

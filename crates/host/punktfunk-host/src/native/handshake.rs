@@ -1004,7 +1004,7 @@ fn settle_screen(
             ..SessionScreen::default()
         };
     }
-    let pick = crate::vdisplay::resolve_screen(client, Some(wanted.clone()));
+    let pick = crate::vdisplay::resolve_screen(client, Some(wanted.clone()), client);
     let mirrored = crate::vdisplay::mirrors(&pick.target);
     let echo = match pick.target.into_monitor() {
         Some(c) if mirrored => ScreenEcho::Monitor(c),
