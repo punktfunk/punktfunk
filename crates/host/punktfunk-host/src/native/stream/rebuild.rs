@@ -860,12 +860,19 @@ impl StreamState {
     /// The client's codec or HDR ask, vetted by the control task: rebuild at the current mode
     /// with the depth, HDR and chroma the handshake's rule gives the codec and the client's HDR
     /// wish. The control task acks from the outcome; a failed or refused rebuild keeps the old
-    /// plan and pipeline.
-    pub(super) fn on_format_change(&mut self) {
+    /// plan and pipeline. A gamescope session answers an HDR ask with its capture alone
+    /// ([`Self::turn_capture`]), and `Err` is that capture not coming back up.
+    pub(super) fn on_format_change(&mut self) -> Result<()> {
         use crate::native::wiring::FormatAsk;
         let Some(asked) = self.ends.format_rx.try_iter().last() else {
-            return;
+            return Ok(());
         };
+        #[cfg(target_os = "linux")]
+        if let FormatAsk::Hdr(hdr) = asked {
+            if self.turn_capture(hdr)? {
+                return Ok(());
+            }
+        }
         let ask = match asked {
             FormatAsk::Codec(codec) => RebuildAsk::Format(codec),
             FormatAsk::Hdr(hdr) => RebuildAsk::Hdr(hdr),
@@ -874,13 +881,46 @@ impl StreamState {
             tracing::warn!(error = %format!("{e:#}"), ?asked,
                 "format-change rebuild failed — staying on the current format");
         }
+        Ok(())
+    }
+
+    /// The client's HDR ask on a session that follows its gamescope's content. A display lit
+    /// otherwise is a new gamescope, which ends the game in the running one, so only the capture
+    /// turns. SDR attaches it again in SDR and holds it there; HDR gives the range back to
+    /// [`Self::on_content`]. A capture that shows SDR already is left alone. `false` where the
+    /// format rule answers the ask instead: any other source, a shared display, or a display the
+    /// rule turned SDR.
+    #[cfg(target_os = "linux")]
+    fn turn_capture(&mut self, hdr: bool) -> Result<bool> {
+        let facts = self.rebuild_facts();
+        let lit_as_asked = facts.video_caps == facts.connect_caps;
+        let own = !facts.vr && facts.tenure.follows_content(facts.hold);
+        let content = self.facts.format_facts.content_hdr;
+        let Some(shows) = content.filter(|_| own && lit_as_asked) else {
+            return Ok(false);
+        };
+        let mut answer = Some(self.plan.codec);
+        if !hdr && shows && self.display.vd_params.hdr {
+            let stop = self.facts.life.stop_flag();
+            match crate::vdisplay::admission::move_format(stop) {
+                Some(_claim) => self
+                    .rebuild(RebuildAsk::Content(false))
+                    .context("re-attach capture in SDR for the client")
+                    .map(drop)?,
+                None => answer = None,
+            }
+        }
+        self.sdr_asked = !hdr && answer.is_some();
+        let _ = self.ends.format_result_tx.send(answer);
+        Ok(true)
     }
 
     /// The content on the session's gamescope turned HDR or SDR: stop the capture and attach
     /// it again in that range, the display lit as it is. `Err` when no capture comes back up.
     /// A display that is not lit in HDR streams SDR whatever it shows, and is left alone. A
-    /// screen with company streams as it is lit, and a capture a joiner is on stays as it is:
-    /// the watcher's next look asks again.
+    /// client that asked for SDR gets HDR content in SDR too. A screen with company streams as
+    /// it is lit, and a capture a joiner is on stays as it is: the watcher's next look asks
+    /// again.
     #[cfg(target_os = "linux")]
     pub(super) fn on_content(&mut self) -> Result<()> {
         let streamed = (self.facts.format_facts.content_hdr).filter(|_| self.display.vd_params.hdr);
@@ -893,7 +933,7 @@ impl StreamState {
             return Ok(());
         };
         let stop = self.facts.life.stop_flag();
-        let hdr = look || crate::vdisplay::admission::company(stop);
+        let hdr = (look && !self.sdr_asked) || crate::vdisplay::admission::company(stop);
         if hdr == streamed {
             return Ok(());
         }
@@ -1197,7 +1237,7 @@ pub(crate) mod tests {
                     crate::encode::Codec::H264,
                 ))
                 .expect("the loop's end is open");
-                f.st.on_format_change();
+                f.st.on_format_change().expect("the session goes on");
             },
             gap: Some(true),
             corrects: false,
@@ -2370,6 +2410,37 @@ pub(crate) mod tests {
             });
             assert!(matches!(out, Ok(Rebuilt::Built)), "hdr {hdr}");
             assert_eq!(f.st.facts.format_facts.video_caps, read, "hdr {hdr}");
+        }
+    }
+
+    /// A client's HDR ask on a gamescope whose capture is SDR already, or is let back to HDR,
+    /// builds nothing: the display stays lit, the client's abilities stay, and the control task
+    /// hears the codec that runs. A source that does not name its content is left to the rule.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_hdr_ask_on_gamescope_leaves_the_display_alone() {
+        for (content, hdr, taken) in [
+            (Some(false), false, true),
+            (Some(false), true, true),
+            (Some(true), true, true),
+            (None, false, false),
+        ] {
+            let name = format!("content {content:?}, asked {hdr}");
+            let mut f = super::super::swap::tests::fake();
+            let connect = hdr_client(&mut f);
+            f.st.facts.format_facts.content_hdr = content;
+            f.st.display.vd_params.hdr = true;
+            let codec = f.st.plan.codec;
+            assert_eq!(f.st.turn_capture(hdr).expect("no build"), taken, "{name}");
+            assert_eq!(f.st.sdr_asked, taken && !hdr, "{name}");
+            assert_eq!(f.st.facts.format_facts.video_caps, connect, "{name}");
+            assert_eq!(f.st.facts.format_facts.content_hdr, content, "{name}");
+            assert!(f.st.display.vd_params.hdr, "{name}: the display stays lit");
+            assert_eq!(
+                f.codecs.try_recv().ok(),
+                taken.then_some(Some(codec)),
+                "{name}"
+            );
         }
     }
 
