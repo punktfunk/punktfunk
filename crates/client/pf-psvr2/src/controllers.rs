@@ -198,6 +198,15 @@ struct Hand {
     /// it is still to go.
     led: Option<LedBlink>,
     led_due: bool,
+    /// The light timing's newest command, held while the one before is under a second old, and
+    /// its own number, to tell it when the report that carries it went. A placing that ends and
+    /// starts again keeps them, so the second between two commands holds across it.
+    #[cfg(feature = "hands")]
+    led_waiting: Option<LedBlink>,
+    #[cfg(feature = "hands")]
+    led_taken: Option<u8>,
+    #[cfg(feature = "hands")]
+    led_sent_ns: Option<i64>,
 }
 
 impl Hand {
@@ -219,6 +228,12 @@ impl Hand {
             sent: 0,
             led: None,
             led_due: false,
+            #[cfg(feature = "hands")]
+            led_waiting: None,
+            #[cfg(feature = "hands")]
+            led_taken: None,
+            #[cfg(feature = "hands")]
+            led_sent_ns: None,
         }
     }
 
@@ -461,14 +476,19 @@ fn vibration_mode(frequency_hz: f32) -> u8 {
     }
 }
 
-/// Both controllers of one headset. Every call takes one lock for a few microseconds, so any
-/// thread may call but a real-time one. Times are on the clock the headset's arrival times use.
+/// Both controllers of one headset. Every call holds its locks for a few microseconds, so any
+/// thread may call but a real-time one. With the `hands` feature a light report holds the
+/// cameras' solver for as long as it solves; no other call waits for that. Times are on the clock
+/// the headset's arrival times use.
 pub struct Controllers {
     headset: Arc<Headset>,
     hands: Mutex<[Hand; 2]>,
-    /// The cameras' tracker, while a calibration is given and until its last "off" went.
+    /// The cameras' tracker, from the app's calibration until its last "off" after the app ended
+    /// it, and the headset's own camera calibration once it came.
     #[cfg(feature = "hands")]
     tracking: Mutex<Option<Arc<crate::hands::Hands>>>,
+    #[cfg(feature = "hands")]
+    cameras: Mutex<Option<crate::CameraCalibration>>,
 }
 
 impl Controllers {
@@ -478,6 +498,8 @@ impl Controllers {
             hands: Mutex::new([Hand::new(Side::Left), Hand::new(Side::Right)]),
             #[cfg(feature = "hands")]
             tracking: Mutex::new(None),
+            #[cfg(feature = "hands")]
+            cameras: Mutex::new(None),
         }
     }
 
@@ -556,7 +578,7 @@ impl Controllers {
     pub fn next_output(&self, side: Side, now_ns: i64) -> Output {
         #[cfg(feature = "hands")]
         if let Some(t) = self.tracking() {
-            return self.next_output_lit(&t, side, now_ns);
+            return self.next_output_lit(t, side, now_ns);
         }
         self.hands()[side as usize].next_output(now_ns)
     }
@@ -573,15 +595,22 @@ impl Controllers {
         lock(&self.tracking).clone()
     }
 
-    /// Places the hands by the cameras with this headset's calibration. False while a tracker
-    /// runs, or until its last "off" went, or when the library refuses the calibration.
+    /// Places the hands by the cameras with this headset's calibration. A headset camera
+    /// calibration that came before is checked at once. False while a tracker runs, until its
+    /// last "off" went, or when the library refuses the calibration.
     pub fn start_hands(&self, calibration: crate::hands::Calibration) -> bool {
         let mut tracking = lock(&self.tracking);
         if tracking.is_some() {
             return false;
         }
-        *tracking = crate::hands::Hands::new(self.headset.clone(), calibration).map(Arc::new);
-        tracking.is_some()
+        let Some(t) = crate::hands::Hands::new(self.headset.clone(), calibration) else {
+            return false;
+        };
+        if let Some(cameras) = &*lock(&self.cameras) {
+            t.check(cameras);
+        }
+        *tracking = Some(Arc::new(t));
+        true
     }
 
     /// Ends the cameras' placing: each lit controller gets its "off" in the next reports, and
@@ -601,38 +630,83 @@ impl Controllers {
         Some(self.tracking()?.lights(packet, arrival_ns))
     }
 
-    /// Takes one transfer from the camera calibration endpoint (interface 10, bulk `0x8B`):
-    /// `Some(false)` when the headset is not the calibration's, which stops the placing.
+    /// Takes one transfer from the camera calibration endpoint (interface 10, bulk `0x8B`), and
+    /// keeps it for a tracker started later. Whether the headset is the running tracker's.
     pub fn feed_camera_calibration(&self, transfer: &[u8]) -> Option<bool> {
-        self.tracking()?.camera_calibration(transfer)
+        let found = crate::calibration_entries(transfer)
+            .filter(|(kind, _)| *kind == crate::CAMERA_CALIBRATION)
+            .find_map(|(_, bytes)| crate::CameraCalibration::parse(bytes).ok())?;
+        let same = self.tracking().map(|t| t.check(&found));
+        *lock(&self.cameras) = Some(found);
+        same
     }
 
-    /// What the cameras' tracker says, while one runs.
+    /// What the cameras' tracker says, while one runs. A tracker of another headset runs, placing
+    /// nothing, until the app ends it.
     pub fn hands_status(&self) -> Option<crate::hands::Status> {
         Some(self.tracking()?.status())
     }
 
-    fn next_output_lit(&self, t: &crate::hands::Hands, side: Side, now_ns: i64) -> Output {
+    /// Whether the cameras place each hand at `at_ns`, without touching what is asked of them.
+    pub fn hands_placed(&self, at_ns: i64) -> [bool; 2] {
+        let t = self.tracking();
+        [Side::Left, Side::Right].map(|side| {
+            let place = t.as_ref().and_then(|t| t.place_at(side, at_ns));
+            place.is_some_and(|p| p.tracked)
+        })
+    }
+
+    fn next_output_lit(&self, t: Arc<crate::hands::Hands>, side: Side, now_ns: i64) -> Output {
         let due = t.due(now_ns);
         let mut hands = self.hands();
         for (s, blink) in due {
-            let hand = &mut hands[s as usize];
-            (hand.led, hand.led_due) = (Some(blink), true);
+            hands[s as usize].led_waiting = Some(blink);
         }
         let hand = &mut hands[side as usize];
-        let led = hand.led.filter(|_| hand.led_due);
+        hand.take_waiting_led(now_ns);
         let mut out = hand.next_output(now_ns);
-        if let (Some(blink), Some(_)) = (led, out.report) {
-            t.taken(side, blink.sequence, now_ns);
+        // Handed to the app, which sends a report again until the system takes it: taken.
+        if let Some(sequence) = hand.led_taken.filter(|_| out.report.is_some()) {
+            t.taken(side, sequence, now_ns);
+            (hand.led_taken, hand.led_sent_ns) = (None, Some(now_ns));
         }
         drop(hands);
         if t.finished(now_ns) {
-            *lock(&self.tracking) = None;
+            drop_if_same(&mut lock(&self.tracking), &t);
         } else {
             let ask = now_ns.saturating_add(Self::LIGHT_ASK_NS);
             out.due_ns = Some(out.due_ns.map_or(ask, |d| d.min(ask)));
         }
         out
+    }
+}
+
+#[cfg(feature = "hands")]
+impl Hand {
+    /// Makes the light timing's waiting command the one every report carries, once a second
+    /// passed since the last one went, under a number the controller did not see last.
+    fn take_waiting_led(&mut self, now_ns: i64) {
+        let free = self
+            .led_sent_ns
+            .is_none_or(|sent| now_ns - sent >= crate::light_timing::COMMAND_NS);
+        let Some(blink) = self.led_waiting.filter(|_| free) else {
+            return;
+        };
+        // Never 0, which the reports carry before any command.
+        let number = self.led.map_or(0, |l| l.sequence).wrapping_add(1).max(1);
+        self.led = Some(LedBlink {
+            sequence: number,
+            ..blink
+        });
+        (self.led_due, self.led_waiting, self.led_taken) = (true, None, Some(blink.sequence));
+    }
+}
+
+/// Empties `slot` if it still holds `t`: a tracker started meanwhile stays.
+#[cfg(feature = "hands")]
+fn drop_if_same(slot: &mut Option<Arc<crate::hands::Hands>>, t: &Arc<crate::hands::Hands>) {
+    if slot.as_ref().is_some_and(|held| Arc::ptr_eq(held, t)) {
+        *slot = None;
     }
 }
 
@@ -1359,7 +1433,8 @@ mod tests {
     #[cfg(feature = "hands")]
     mod hands {
         use super::*;
-        use crate::hands::tests::{calibration, light_report, sense_report};
+        use crate::hands::tests::{calibration, light_report, sense_report, transfer};
+        use crate::hands::Match;
 
         const EXPOSURE_NS: i64 = 16_683_351;
 
@@ -1477,6 +1552,122 @@ mod tests {
             c.play(Side::Left, &pulse(1, 1.0, 100), t);
             let r = c.next_output(Side::Left, t).report.unwrap();
             assert_eq!(r.bytes()[22], led_phase::ALL_OFF);
+        }
+
+        /// The light commands a run sent each hand: when, and the LED part of the report.
+        fn commands(sent: &[(i64, usize, Vec<u8>)], h: usize) -> Vec<(i64, [u8; 15])> {
+            let mut out: Vec<(i64, [u8; 15])> = Vec::new();
+            for (at, side, r) in sent.iter().filter(|s| s.1 == h) {
+                let led: [u8; 15] = r[22..37].try_into().unwrap();
+                if led != led_settings(None) && out.last().is_none_or(|l| l.1 != led) {
+                    out.push((*at, led));
+                }
+                let _ = side;
+            }
+            out
+        }
+
+        /// An end and a new start keep the second between two commands to a controller, and
+        /// the new start's first command has a number the controller did not see last.
+        #[test]
+        fn a_new_start_keeps_the_light_commands_apart() {
+            let (headset, c) = rig();
+            assert!(c.start_hands(calibration()));
+            let mut t = T0;
+            let mut sent = run(&c, &headset, &mut t, 6_000);
+            c.end_hands();
+            // Ends, then starts again the moment the tracker is gone.
+            while c.hands_status().is_some() {
+                sent.extend(run(&c, &headset, &mut t, 1));
+            }
+            assert!(c.start_hands(calibration()));
+            sent.extend(run(&c, &headset, &mut t, 6_000));
+            let left = commands(&sent, 0);
+            assert!(left.len() >= 3, "{left:?}");
+            for w in left.windows(2) {
+                assert!(
+                    w[1].0 - w[0].0 >= 1_000 * MS,
+                    "{} ms apart",
+                    (w[1].0 - w[0].0) / MS
+                );
+                assert_ne!(w[1].1[1], w[0].1[1], "the same number twice");
+            }
+        }
+
+        /// Another headset's calibration places nothing, puts the lights out, and stays in the
+        /// status until the app ends the placing.
+        #[test]
+        fn another_headset_stays_visible_until_the_end() {
+            let (headset, c) = rig();
+            assert!(c.start_hands(calibration()));
+            let focal = calibration().cameras[0].factory[0] as f32;
+            assert_eq!(
+                c.feed_camera_calibration(&transfer(focal + 1.0)),
+                Some(false)
+            );
+            let mut t = T0;
+            let sent = run(&c, &headset, &mut t, 4_000);
+            let flash = |r: &Vec<u8>| r[22] == led_phase::PRESCAN;
+            assert!(
+                !sent.iter().any(|s| flash(&s.2)),
+                "no light for another headset"
+            );
+            let status = c.hands_status().expect("still there");
+            assert_eq!(status.headset, Match::Foreign);
+            assert_eq!(c.hands_placed(t), [false; 2]);
+            c.end_hands();
+            run(&c, &headset, &mut t, 1_500);
+            assert_eq!(c.hands_status(), None);
+        }
+
+        /// A headset calibration that came before the placing started is known to it.
+        #[test]
+        fn a_calibration_that_came_first_is_kept() {
+            let (_, c) = rig();
+            let focal = calibration().cameras[0].factory[0] as f32;
+            assert_eq!(c.feed_camera_calibration(&transfer(focal)), None);
+            assert!(c.start_hands(calibration()));
+            assert_eq!(c.hands_status().unwrap().headset, Match::Same);
+        }
+
+        /// The tracker is let go only when the slot still holds it.
+        #[test]
+        fn only_the_tracker_that_ended_is_let_go() {
+            let headset = Arc::new(Headset::new());
+            let tracker =
+                || Arc::new(crate::hands::Hands::new(headset.clone(), calibration()).unwrap());
+            let (old, new) = (tracker(), tracker());
+            let mut slot = Some(new.clone());
+            drop_if_same(&mut slot, &old);
+            assert!(slot.as_ref().is_some_and(|s| Arc::ptr_eq(s, &new)));
+            drop_if_same(&mut slot, &new);
+            assert!(slot.is_none());
+        }
+
+        /// A command waits a second after the one before, also one of a new placing, and goes
+        /// under the next number: here 7 after 6, then 1 after 255.
+        #[test]
+        fn a_waiting_command_keeps_the_second_and_the_next_number() {
+            let mut hand = Hand::new(Side::Left);
+            let blink = |sequence| LedBlink {
+                phase: led_phase::PRESCAN,
+                sequence,
+                period_id: 32,
+                cycle_position: 0,
+                cycle_length: 50_050_000,
+            };
+            hand.led = Some(blink(6));
+            hand.led_sent_ns = Some(T0);
+            hand.led_waiting = Some(blink(1));
+            hand.take_waiting_led(T0 + 999 * MS);
+            assert_eq!((hand.led.unwrap().sequence, hand.led_due), (6, false));
+            hand.take_waiting_led(T0 + 1_000 * MS);
+            assert_eq!(hand.led.unwrap().sequence, 7);
+            assert_eq!((hand.led_due, hand.led_taken), (true, Some(1)));
+            hand.led = Some(blink(255));
+            (hand.led_waiting, hand.led_sent_ns) = (Some(blink(2)), None);
+            hand.take_waiting_led(T0);
+            assert_eq!(hand.led.unwrap().sequence, 1);
         }
     }
 }
