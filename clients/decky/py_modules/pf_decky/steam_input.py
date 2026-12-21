@@ -23,6 +23,9 @@ import decky
 CONTROLLER_TEMPLATE = "punktfunk.vdf"
 TRITON_TEMPLATE = "punktfunk_triton.vdf"
 
+# What Steam shows under the layout's name for a controller that is not a Deck.
+OTHER_DESCRIPTION = "Native touchscreen and gamepad for Punktfunk streaming."
+
 # Steam's handheld types besides the Deck, from its own controller type table.
 HANDHELDS = (
     "controller_steamos_handheld",
@@ -62,6 +65,13 @@ def _chown_like_parent(path: Path) -> None:
         pass
 
 
+def _typed(text: str, ctype: str) -> str:
+    """Our layout for another controller type. Its description names no Deck, and does not send
+    the reader to the host's Steam: a handheld's own layout decides what its touchpad does."""
+    text = re.sub(r'("description"\t\t)"[^"]+"', rf'\1"{OTHER_DESCRIPTION}"', text)
+    return text.replace('"controller_neptune"', f'"{ctype}"')
+
+
 def handheld_layout(text: str, ctype: str) -> str:
     """Our layout typed ``ctype``, its active right-trackpad group turned into Steam's
     trackpad mouse: motion moves the pointer, a click is a left click."""
@@ -70,8 +80,7 @@ def handheld_layout(text: str, ctype: str) -> str:
     end = text.index("\n\t}\n", start)
     group = re.sub(r'"mode"\t\t"\w+"', '"mode"\t\t"absolute_mouse"', text[start:end], count=1)
     group = re.sub(r'"binding"\t\t"[^"]*"', '"binding"\t\t"mouse_button LEFT"', group)
-    body = text[:start] + group + text[end:]
-    return body.replace('"controller_neptune"', f'"{ctype}"')
+    return _typed(text[:start] + group + text[end:], ctype)
 
 
 def _configset_dirs() -> list[Path]:
@@ -152,6 +161,37 @@ def _point_configset(f: Path, key: str, template: str) -> None:
         _chown_like_parent(f)
 
 
+def _template_dir() -> Path:
+    return _steam_root() / "controller_base" / "templates"
+
+
+def _write_templates(tdir: Path) -> None:
+    """Write the Deck's layout and each typed copy of it as selectable Steam templates."""
+    text = _controller_template_src().read_text(encoding="utf-8")
+    bodies = {
+        CONTROLLER_TEMPLATE: text,
+        TRITON_TEMPLATE: _typed(text, "controller_triton"),
+    }
+    bodies.update({LAYOUTS[t]: handheld_layout(text, t) for t in HANDHELDS})
+    for file, body in bodies.items():
+        dst = tdir / file
+        dst.write_text(body, encoding="utf-8")
+        _chown_like_parent(dst)
+
+
+def refresh_templates() -> None:
+    """Bring templates an older plugin installed up to this one's. The configset entries stay as
+    they are, so a layout the user picked for a shortcut is kept. Before the first launch there
+    is no template, and nothing is written."""
+    tdir = _template_dir()
+    if not (tdir / CONTROLLER_TEMPLATE).exists():
+        return
+    try:
+        _write_templates(tdir)
+    except OSError as e:
+        decky.logger.warning("controller templates not refreshed: %s", e)
+
+
 async def apply_controller_config(name: str) -> dict:
     """Install the layouts and point every account's configset entry for ``name`` at them, one
     per type in ``LAYOUTS``: ``{ok, applied, errors, accounts}``, or ``template-missing``.
@@ -164,21 +204,11 @@ async def apply_controller_config(name: str) -> dict:
     applied: list[str] = []
     errors: list[str] = []
     # 1) Ship ours as selectable templates (also the fallback if Steam clobbers the configset
-    #    write on exit). The triton copy differs only in its controller_type line, a
-    #    handheld's in its right trackpad too.
+    #    write on exit).
     try:
-        tdir = _steam_root() / "controller_base" / "templates"
+        tdir = _template_dir()
         tdir.mkdir(parents=True, exist_ok=True)
-        text = src.read_text(encoding="utf-8")
-        bodies = {
-            CONTROLLER_TEMPLATE: text,
-            TRITON_TEMPLATE: text.replace('"controller_neptune"', '"controller_triton"'),
-        }
-        bodies.update({LAYOUTS[t]: handheld_layout(text, t) for t in HANDHELDS})
-        for file, body in bodies.items():
-            dst = tdir / file
-            dst.write_text(body, encoding="utf-8")
-            _chown_like_parent(dst)
+        _write_templates(tdir)
         applied.append("template")
     except OSError as e:
         errors.append(f"template: {e}")
