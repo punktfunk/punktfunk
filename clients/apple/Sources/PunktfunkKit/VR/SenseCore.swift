@@ -7,8 +7,8 @@ import PunktfunkCore
 
 /// Freed with its last reference, so a call under way on any queue keeps the handle. Any thread but
 /// a real-time one may call. `calibrate`, `handsStatus` and a transfer of the camera calibration
-/// wait while the solver works: it takes the waiting reports, solves and takes those that came
-/// meanwhile, usually in under 14 ms, 47 ms at the most measured.
+/// wait for another call's solve: at most 15 ms of work, longer when the thread waits for a core
+/// (134 ms measured on a loaded Mac).
 /// Not final: a test answers for the hand library, which the usual framework is built without.
 class SenseCore: @unchecked Sendable {
     private let handle: OpaquePointer
