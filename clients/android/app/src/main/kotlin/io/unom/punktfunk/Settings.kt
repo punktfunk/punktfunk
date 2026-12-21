@@ -296,26 +296,27 @@ data class Settings(
      * driver needed), adaptive triggers work at all (Android has no platform API for them), and
      * lightbar + player LEDs work below API 33 too, where `GamepadFeedback`'s `LightsManager` path
      * stops. ON by default — it engages only when such a pad is attached
-     * over USB at stream start; uncaptured (toggle off / no permission / Bluetooth) the pad stays
-     * on the ordinary InputDevice path. USB only: Android exposes no raw path to a Bluetooth
-     * Classic pad, which is also why Sony's own Remote Play has no Android trigger support.
+     * over USB at stream start; uncaptured (toggle off / no permission) the pad stays on the
+     * ordinary InputDevice path. USB only: a Bluetooth DualSense is driven without a claim, so it
+     * needs no switch ([io.unom.punktfunk.kit.DsBluetooth]).
      */
     val dsCapture: Boolean = true,
 
     /**
-     * Render the host's DualSense **voice-coil haptics** on a captured USB pad (tier A).
+     * Render the host's DualSense **voice-coil haptics** on the pad (tier A), captured over USB or
+     * linked over Bluetooth.
      *
-     * The pad's own 4-channel audio device carries them, driven directly over usbfs: Android 14+
-     * refuses the DualSense (054C:0CE6, not the Edge) as an audio output by VID/PID. The two
-     * kinds are arbitrated rather than mixed, and on evidence: wire rumble is suppressed only
-     * while haptics frames are actually arriving, so a title that drives classic rumble and sends
-     * no haptics audio keeps rumbling. Off, or on an uncaptured/Bluetooth pad, the pad stays on
-     * ordinary rumble (tier C), which on this client already drives the same actuators.
+     * A wired pad's own 4-channel audio device carries them, driven directly over usbfs: Android
+     * 14+ refuses the DualSense (054C:0CE6, not the Edge) as an audio output by VID/PID. Over
+     * Bluetooth they ride output reports. The two kinds are arbitrated rather than mixed, and on
+     * evidence: wire rumble is suppressed only while haptics frames are actually arriving, so a
+     * title that drives classic rumble and sends no haptics audio keeps rumbling. Off, or on a pad
+     * neither link reaches, the pad stays on ordinary rumble (tier C).
      */
     val padHaptics: Boolean = true,
 
     /**
-     * Render the pad's **built-in speaker** on a captured USB pad. Independent of [padHaptics] —
+     * Render the pad's **built-in speaker**, over either link. Independent of [padHaptics] —
      * the host sends the two as separate streams and either can play alone. Off by default: the
      * speaker is a small, easily-startling loudspeaker in the user's hands, and unlike haptics it
      * duplicates audio they are already hearing.

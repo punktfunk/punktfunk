@@ -84,8 +84,12 @@ One app for phones, tablets and Android TV, with hardware decode, [HDR10](/docs/
 microphone uplink and D-pad navigation.
 
 Plug a DualSense, DualSense Edge or DualShock 4 in by USB and allow the USB prompt, and the game's
-rumble, adaptive triggers, lightbar and gyro work on it. Over Bluetooth the pad works as an
-ordinary gamepad. **Settings → Controllers → DualSense over USB** turns this off.
+rumble, adaptive triggers, lightbar and gyro work on it. **Settings → Controllers → DualSense over
+USB** turns this off.
+
+A DualSense or DualSense Edge paired over Bluetooth does the same on Android 12 to 14, Android 16
+QPR2 and Android 17 or newer, once you allow the Bluetooth prompt. On other Android versions, and
+for a DualShock 4, Bluetooth carries buttons, sticks, touchpad, gyro and rumble.
 
 On a handheld with a second, smaller screen below the first (an Ayn Thor, a Retroid Pocket with the
 Dual Screen add-on) or a foldable half-opened like a laptop, the stream takes the top screen and

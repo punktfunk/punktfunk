@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.unom.punktfunk.console.ConsoleJson
+import io.unom.punktfunk.kit.DsBluetooth
 import io.unom.punktfunk.kit.DsDevice
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.R
@@ -179,7 +180,21 @@ internal fun ControllersScreen(
                     anyPadDetected = pads.isNotEmpty(),
                 )
             ) {
-                Sc2BluetoothRow(attached = sc2OnBluetooth, activity = activity) { usbGeneration++ }
+                BluetoothGrantRow(
+                    title = if (sc2OnBluetooth) "Steam Controller 2" else stringResource(R.string.pad_sc2_bluetooth),
+                    detail = stringResource(
+                        if (sc2OnBluetooth) R.string.android_pad_sc2_bt_paired else R.string.pad_sc2_bluetooth_detail,
+                    ),
+                    activity = activity,
+                ) { usbGeneration++ }
+            }
+            // A wired pad reads the same to Android and needs the USB card instead.
+            if (!btPermitted && dsUsb == null && remember(pads) { DsBluetooth.wantsPermission(context) }) {
+                BluetoothGrantRow(
+                    title = "DualSense",
+                    detail = stringResource(R.string.android_pad_ds_bt_needs_access),
+                    activity = activity,
+                ) { usbGeneration++ }
             }
             // Every controller Android classifies as a gamepad is forwarded, each on its own wire
             // pad index. A joystick-only device can't be (the host wants a gamepad), so the badge
@@ -444,8 +459,8 @@ fun sc2BluetoothGrantOffered(
 ): Boolean = !permissionGranted && !usbSc2 && (sc2Attached || !anyPadDetected)
 
 /**
- * The Bluetooth grant for a directly-paired Steam Controller 2 — the card that exists because a
- * BLE SC2 is invisible without it.
+ * The Bluetooth grant for a controller that needs it. A BLE Steam Controller 2 is invisible
+ * without it:
  *
  * A wired or Puck SC2 is enumerated over USB with no permission at all, so it shows up in this
  * screen either way; the bonded list a BLE one lives in is behind `BLUETOOTH_CONNECT` from API 31
@@ -453,14 +468,15 @@ fun sc2BluetoothGrantOffered(
  * Bluetooth SC2 without the grant is absent everywhere — no capture, no controller layout, no
  * forwarding — while the same pad over USB works.
  *
- * [attached] distinguishes "we can see one sitting in lizard mode" from "you may have one paired",
- * which is the difference between a statement and a guess. [onGranted] re-probes the caller's
- * device state; the menu capture is engaged from here too, so the pad starts driving the UI on the
+ * A Bluetooth DualSense without it works as a plain gamepad ([DsBluetooth]).
+ *
+ * [title] and [detail] name the controller. [onGranted] re-probes the caller's device state; the menu capture is engaged from here too, so the pad starts driving the UI on the
  * grant rather than at the next resume.
  */
 @Composable
-private fun Sc2BluetoothRow(
-    attached: Boolean,
+private fun BluetoothGrantRow(
+    title: String,
+    detail: String,
     activity: MainActivity?,
     onGranted: () -> Unit,
 ) {
@@ -478,15 +494,9 @@ private fun Sc2BluetoothRow(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(
-                if (attached) "Steam Controller 2" else stringResource(R.string.pad_sc2_bluetooth),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                when {
-                    attached -> stringResource(R.string.android_pad_sc2_bt_paired)
-                    else -> stringResource(R.string.pad_sc2_bluetooth_detail)
-                },
+                detail,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

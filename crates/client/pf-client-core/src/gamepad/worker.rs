@@ -1305,7 +1305,7 @@ impl Worker {
         if slot.audio_caps != 0 {
             crate::pad_audio::unregister_tier_a(slot.index);
             crate::pad_audio::clear_haptics_liveness(slot.index);
-            crate::pad_audio::note_rumble(slot.index, 0, 0, 0);
+            punktfunk_core::audio::pad_bt::note_rumble(slot.index, 0, 0, 0);
         }
         tracing::info!(
             id = slot.id,
@@ -2358,7 +2358,7 @@ impl Worker {
             cmd.backstop_ms
         };
         if slot.audio_caps != 0 {
-            crate::pad_audio::note_rumble(slot.index, low, high, dur_ms);
+            punktfunk_core::audio::pad_bt::note_rumble(slot.index, low, high, dur_ms);
         }
         slot.sdl_level = Some(((low, high) != (0, 0), Instant::now()));
         match slot.pad.set_rumble(low, high, dur_ms) {

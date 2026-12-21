@@ -7,6 +7,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import androidx.annotation.RequiresApi
+import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.isExternalDevice
 import kotlin.math.roundToInt
@@ -17,9 +18,14 @@ private const val BACK_ECHO_MS = 300L
 /** How long after the capture-engaging DOWN its own BUTTON_PRESS may still arrive. */
 private const val ENGAGE_PRESS_MS = 100L
 
-/** True when any connected input device is a pointer (USB/BT mouse, or a touchpad driving one). */
+/**
+ * True when any connected input device is a pointer (USB/BT mouse, or a touchpad driving one). A
+ * controller's touchpad is not: it belongs to the pad ([PadTouchpad]).
+ */
 fun hasPhysicalMouse(): Boolean = InputDevice.getDeviceIds().any { id ->
-    InputDevice.getDevice(id)?.supportsSource(InputDevice.SOURCE_MOUSE) == true
+    InputDevice.getDevice(id)?.let {
+        it.supportsSource(InputDevice.SOURCE_MOUSE) && !Gamepad.isPad(it)
+    } == true
 }
 
 /** True when a full keyboard is attached — not the box's own buttons. */
@@ -203,6 +209,8 @@ class MouseForwarder internal constructor(
     /** Where a Back edge sent as X1 is recorded, so the ring's BackHandler skips the system Back
      *  it raises. */
     private val takenBack: TakenBack,
+    /** Takes the captured events that are a forwarded controller's touchpad. */
+    private val padTouchpad: PadTouchpad? = null,
 ) {
     /** Capture plumbing, owned by StreamScreen (the focusable capture view). */
     var onRequestCapture: (() -> Unit)? = null
@@ -318,9 +326,16 @@ class MouseForwarder internal constructor(
      * report's motion too. A touchpad reports [InputDevice.SOURCE_TOUCHPAD] with absolute finger
      * positions: toward a host with a touchpad of its own every contact goes there ([padFrame]),
      * else one finger moves by its [MotionEvent.AXIS_RELATIVE_X]/Y and its clicks are buttons.
-     * Batched samples are included either way.
+     * Batched samples are included either way. A forwarded controller's touchpad goes to its pad,
+     * whatever the pointer grant says: the gamepad grant rules it.
      */
     fun onCapturedPointer(ev: MotionEvent): Boolean {
+        if (padTouchpad?.onCaptured(ev) == true) return true
+        // A mouse that arrives while only a controller holds the grab points as the mode says.
+        if (padGrab && !captureWanted && ev.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
+            onReleaseCapture?.invoke()
+            return true
+        }
         // A revocation or the ring is racing the release of the grab.
         if (!pointerGranted || suspended) return true
         if (ev.isFromSource(InputDevice.SOURCE_TOUCHPAD)) {
@@ -473,25 +488,61 @@ class MouseForwarder internal constructor(
         }
     }
 
-    /** Auto-engage at stream start (mouse mode Capture + a mouse actually present). */
+    /** Auto-engage at stream start (mouse mode Capture + a mouse actually present), and for a
+     *  controller's touchpad. */
     fun engageFromStart() {
         if (pointerGranted && captureWanted && !captured && !userReleased && hasPhysicalMouse()) {
             onRequestCapture?.invoke()
+        } else {
+            regrabForPad()
         }
+    }
+
+    /** A forwarded controller with a touchpad is here. */
+    private var padWants = false
+
+    /** The grab was taken for that controller alone. */
+    private var padGrab = false
+
+    /**
+     * A forwarded controller with a touchpad came ([on]) or the last one left. Android reports a
+     * touchpad's contacts only to a window that has grabbed the pointer, so this grabs it, unless
+     * a mouse is attached: the grab would take the mouse out of desktop mode.
+     */
+    fun grabForPad(on: Boolean) {
+        if (on == padWants) return
+        padWants = on
+        when {
+            !captured -> regrabForPad()
+            padGrab && !on -> onReleaseCapture?.invoke()
+            else -> regrab() // what the grab reports follows the controller
+        }
+    }
+
+    /** Takes the controller's grab, at first and again after the window lost focus. */
+    fun regrabForPad() {
+        if (!padWants || captured || suspended || userReleased || hasPhysicalMouse()) return
+        padGrab = true
+        onRequestCapture?.invoke()
     }
 
     /** From [android.app.Activity.onPointerCaptureChanged] — the OS is the source of truth. */
     fun onCaptureChanged(has: Boolean) {
         captured = has
-        // Losing the grab (focus loss, chord) must not leave buttons held on the host.
-        if (!has) flushButtons()
+        // Losing the grab (focus loss, chord) must not leave buttons or contacts held on the host.
+        if (!has) {
+            padGrab = false
+            padTouchpad?.release()
+            flushButtons()
+        }
         if (has) announcePad()
     }
 
     /** Grabs the pointer on [v]. From API 37 a plain grab reports a touchpad as a relative mouse,
-     *  so while its contacts go to the host's touchpad the grab asks for them absolute. */
+     *  so while its contacts go to the host's touchpad, or a controller's to its pad, the grab asks
+     *  for them absolute. */
     fun grab(v: View) {
-        if (padOn() && Build.VERSION.SDK_INT >= 37) {
+        if ((padOn() || padWants) && Build.VERSION.SDK_INT >= 37) {
             v.requestPointerCapture(View.POINTER_CAPTURE_MODE_ABSOLUTE)
         } else {
             v.requestPointerCapture()
@@ -508,7 +559,9 @@ class MouseForwarder internal constructor(
             if (captured) onReleaseCapture?.invoke()
         } else if (regrabAfterSuspend) {
             regrabAfterSuspend = false
-            if (pointerGranted) onRequestCapture?.invoke()
+            if (pointerGranted) onRequestCapture?.invoke() else regrabForPad()
+        } else {
+            regrabForPad()
         }
     }
 
@@ -625,9 +678,11 @@ private const val PAD_MAX_CONTACTS = 5
 /** Pointers read per update; the JNI side reads as many. */
 private const val PAD_MAX_TOUCHES = 16
 
-/** True when a touchpad is attached. */
+/** True when a touchpad other than a controller's is attached. */
 private fun hasTouchpad(): Boolean = InputDevice.getDeviceIds().any { id ->
-    InputDevice.getDevice(id)?.supportsSource(InputDevice.SOURCE_TOUCHPAD) == true
+    InputDevice.getDevice(id)?.let {
+        it.supportsSource(InputDevice.SOURCE_TOUCHPAD) && !Gamepad.isPad(it)
+    } == true
 }
 
 /** A captured touchpad's axes in device units: where x and y start and how far they run, and its

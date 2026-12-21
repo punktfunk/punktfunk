@@ -120,6 +120,15 @@ impl<T> PlaneSlot<T> {
         drop(s.stop());
     }
 
+    /// [`PlaneSlot::stop`] for a plane `mine` claims; any other plane stays.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn stop_if(&self, mine: impl FnOnce(&T) -> bool) {
+        let mut s = lock_recover(&self.0);
+        if s.plane.as_ref().is_some_and(mine) {
+            drop(s.stop());
+        }
+    }
+
     pub(crate) fn running(&self) -> bool {
         lock_recover(&self.0).plane.is_some()
     }
@@ -154,6 +163,8 @@ mod tests {
         Start(u8, bool),
         Replace(u8, bool),
         Stop,
+        /// A stop only for plane `.0`.
+        StopIf(u8),
     }
 
     /// Runs `ops` on one slot: each open, each stop, and what each call returned.
@@ -178,6 +189,7 @@ mod tests {
                     note(&log, format!("replace {opened}"));
                 }
                 Op::Stop => slot.stop(),
+                Op::StopIf(id) => slot.stop_if(|p: &Fake| p.0 == id),
             }
         }
         note(&log, format!("running {}", slot.running()));
@@ -186,8 +198,8 @@ mod tests {
 
     #[test]
     fn a_slot_runs_one_plane_and_a_stop_drops_it_once() {
-        use Op::{Replace, Start, Stop};
-        let rows: [(&str, &[Op], &[&str]); 5] = [
+        use Op::{Replace, Start, Stop, StopIf};
+        let rows: [(&str, &[Op], &[&str]); 6] = [
             (
                 "a start into a running slot opens nothing",
                 &[Start(1, true), Start(2, true)],
@@ -207,6 +219,11 @@ mod tests {
             (
                 "a second stop finds nothing",
                 &[Start(1, true), Stop, Stop],
+                &["open 1", "start Some(1)", "stop 1", "running false"],
+            ),
+            (
+                "a stop for another plane leaves the one that runs",
+                &[Start(1, true), StopIf(2), StopIf(1)],
                 &["open 1", "start Some(1)", "stop 1", "running false"],
             ),
             (

@@ -20,9 +20,8 @@ use punktfunk_core::audio::pad_mix::{
     is_haptics_evidence, HapticsLiveness, PadDecode, QuadMixer, MAX_FRAME_SAMPLES,
 };
 use punktfunk_core::client::NativeClient;
-use punktfunk_core::input::MAX_PADS;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 pub(crate) use usb::wired_audio_sibling;
 use usb::PadOut;
@@ -94,31 +93,6 @@ pub(crate) fn clear_haptics_liveness(pad: u8) {
 /// on arrival: a title that renders no haptics audio keeps its rumble.
 pub(crate) fn haptics_live(pad: u8) -> bool {
     HAPTICS.live(pad)
-}
-
-/// The rumble SDL plays per wire pad: `deadline_ms << 16 | left << 8 | right`. A Bluetooth
-/// media report re-selects the coil source, so it carries these levels rather than stop them.
-static RUMBLE: [AtomicU64; MAX_PADS] = [const { AtomicU64::new(0) }; MAX_PADS];
-
-/// Mirror an SDL rumble on `pad`: the levels SDL sends (`>> 8`) until its duration runs out.
-pub(crate) fn note_rumble(pad: u8, low: u16, high: u16, ms: u32) {
-    if let Some(slot) = RUMBLE.get(pad as usize) {
-        let until = rumble_clock() + u64::from(ms);
-        let levels = u64::from(low >> 8) << 8 | u64::from(high >> 8);
-        slot.store(until << 16 | levels, Ordering::Relaxed);
-    }
-}
-
-/// `(left, right)` while a mirrored rumble still runs.
-fn rumble_now(pad: u8) -> Option<(u8, u8)> {
-    let v = RUMBLE.get(pad as usize)?.load(Ordering::Relaxed);
-    let (left, right) = ((v >> 8) as u8, v as u8);
-    (rumble_clock() < v >> 16 && (left, right) != (0, 0)).then_some((left, right))
-}
-
-fn rumble_clock() -> u64 {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
 /// Weaker DualSense identity: name/description when the proplist has no USB ids.
@@ -409,7 +383,6 @@ fn run(connector: &NativeClient, stop: &AtomicBool, haptics: bool, speaker: bool
         if is_haptics_evidence(&f, out.is_some()) {
             HAPTICS.note(f.pad);
         }
-        stage.decode_frame(&f, &mut pcm, &mut mixer);
         // Open lazily; drop + re-correlate with backoff when the sink vanishes.
         if out.as_ref().is_some_and(Sink::finished) {
             tracing::info!("pad-audio output ended (device gone?) — re-correlating");
@@ -419,7 +392,7 @@ fn run(connector: &NativeClient, stop: &AtomicBool, haptics: bool, speaker: bool
             backoff = (backoff * 2).min(RETRY_MAX);
         }
         if out.is_none() && Instant::now() >= retry_at {
-            match Sink::open(f.pad) {
+            match Sink::open(f.pad, haptics, speaker) {
                 Ok(o) => {
                     tracing::info!(
                         bluetooth = matches!(o, Sink::Bluetooth(_)),
@@ -442,14 +415,19 @@ fn run(connector: &NativeClient, stop: &AtomicBool, haptics: bool, speaker: bool
                 }
             }
         }
+        if let Some(Sink::Bluetooth(o)) = &out {
+            o.push(f);
+            continue;
+        }
+        stage.decode_frame(&f, &mut pcm, &mut mixer, Instant::now());
         match &out {
-            Some(o) => {
+            Some(Sink::Usb(o)) => {
                 let mut chunk = o.take_buffer();
                 if mixer.pop(&mut chunk, Instant::now()) > 0 {
                     o.push(chunk);
                 }
             }
-            None => mixer.discard(),
+            _ => mixer.discard(),
         }
     }
     // Drop output before restoring the profile: the card cannot leave a profile whose PCM is still open.
@@ -459,7 +437,8 @@ fn run(connector: &NativeClient, stop: &AtomicBool, haptics: bool, speaker: bool
     tracing::debug!("pad-audio pull thread exited");
 }
 
-/// Where the mixed four-channel stream plays: the pad's USB audio device or its Bluetooth link.
+/// Where the pad's audio plays: its USB audio device, which takes the mixed four-channel stream,
+/// or its Bluetooth link, which takes the packets.
 enum Sink {
     Usb(PadOut),
     Bluetooth(bluetooth::BtOut),
@@ -467,7 +446,7 @@ enum Sink {
 
 impl Sink {
     /// `pad` is the latched wire pad; its Bluetooth registration picks the HID link.
-    fn open(pad: u8) -> anyhow::Result<Sink> {
+    fn open(pad: u8, haptics: bool, speaker: bool) -> anyhow::Result<Sink> {
         let bt_path = TIER_A_PADS
             .lock()
             .unwrap()
@@ -475,22 +454,8 @@ impl Sink {
             .find(|p| p.index == pad && p.bluetooth)
             .and_then(|p| p.hid_path.clone());
         match bt_path {
-            Some(path) => bluetooth::BtOut::open(&path, pad).map(Sink::Bluetooth),
+            Some(path) => bluetooth::BtOut::open(&path, pad, haptics, speaker).map(Sink::Bluetooth),
             None => PadOut::open().map(Sink::Usb),
-        }
-    }
-
-    fn take_buffer(&self) -> Vec<f32> {
-        match self {
-            Sink::Usb(o) => o.take_buffer(),
-            Sink::Bluetooth(o) => o.take_buffer(),
-        }
-    }
-
-    fn push(&self, pcm: Vec<f32>) {
-        match self {
-            Sink::Usb(o) => o.push(pcm),
-            Sink::Bluetooth(o) => o.push(pcm),
         }
     }
 
@@ -522,17 +487,6 @@ mod tests {
         assert!(!is_tier_a_ds5(0x054C, 0x05C4));
         assert!(!is_tier_a_ds5(0x045E, 0x0CE6));
         assert!(!is_tier_a_ds5(0x28DE, 0x1205));
-    }
-
-    #[test]
-    fn rumble_mirror_runs_until_its_duration() {
-        note_rumble(3, 0x4000, 0x8000, 60_000);
-        assert_eq!(rumble_now(3), Some((0x40, 0x80)));
-        note_rumble(3, 0x4000, 0x8000, 0);
-        assert_eq!(rumble_now(3), None, "expired");
-        note_rumble(3, 0, 0, 60_000);
-        assert_eq!(rumble_now(3), None, "zero levels are no rumble");
-        assert_eq!(rumble_now(200), None, "out of range");
     }
 
     #[test]

@@ -118,6 +118,7 @@
 	"android_pad_group_other": "Andere Eingabegeräte",
 	"android_pad_other_none": "Keine",
 	"android_pad_sc2_bt_paired": "Über Bluetooth gekoppelt. Punktfunk braucht Bluetooth-Zugriff, um ihn zu erfassen. Bis dahin funktioniert er als Tastatur und Maus, und Spiele sehen keinen Controller.",
+	"android_pad_ds_bt_needs_access": "Braucht Bluetooth-Zugriff für adaptive Trigger, Lichtleiste, Haptik und Lautsprecher. Bis dahin nutzen Spiele nur Tasten, Sticks, Bewegung und Vibration.",
 	"android_pad_grant_bluetooth": "Bluetooth-Zugriff erlauben",
 	"android_pad_navigating_ui": "Steuert die Menüs",
 	"android_pad_paired_bluetooth": "Über Bluetooth gekoppelt",
