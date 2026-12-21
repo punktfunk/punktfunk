@@ -550,6 +550,11 @@ struct Slot {
     /// The host sent raw writes or Switch rumble reports, so those own the motors and wire
     /// rumble is skipped.
     raw_rumble: bool,
+    /// When a Deck's own controls began to play through Steam's pad, until [`RAW_DECK_WAIT`]
+    /// has passed. `None` on any other pad.
+    stand_in_since: Option<Instant>,
+    /// [`PadInfo::limited`].
+    limited: bool,
     /// The host's Switch rumble reports, once one arrives for this Switch Pro.
     hd: Option<switch_rumble::Pacer>,
     /// SDL refused a Switch rumble report; wire rumble plays for the rest of the slot's life.
@@ -594,6 +599,8 @@ impl Slot {
             sc2: None,
             deck_hid: None,
             raw_rumble: false,
+            stand_in_since: None,
+            limited: false,
             hd: None,
             hd_refused: false,
             sdl_level: None,
@@ -612,6 +619,10 @@ struct RumbleWake;
 /// After its rumble is stopped, SDL can still write two rumble reports it queued, 30 ms apart.
 /// The first Switch rumble report waits until both are out and a gap has passed.
 const SDL_SETTLE: Duration = Duration::from_millis(90);
+
+/// SDL lists the raw Deck controller well within this once its driver is on. A stream that
+/// still plays through Steam's pad then has no grips, trackpads or gyro.
+const RAW_DECK_WAIT: Duration = Duration::from_secs(2);
 
 /// When the first Switch rumble report may be written. Only a level SDL may still hold or have
 /// queued makes it wait; a pad SDL never rumbled takes it at once.
@@ -1154,6 +1165,7 @@ impl Worker {
     fn declare(&mut self, id: u32, side: SideId, pad: sdl3::gamepad::Gamepad, index: u8) {
         let info = self.pad_info(id);
         let pref = info.as_ref().map_or(GamepadPref::Xbox360, |p| p.pref);
+        let stand_in = is_steam_deck() && info.as_ref().is_some_and(|p| p.steam_virtual);
         let key = info.map(|p| p.key).unwrap_or_default();
         let kind = self.prefs(side).kind;
         let declared = match self.numbers.resume(index, side) {
@@ -1174,6 +1186,8 @@ impl Worker {
         }));
         let route = PadRoute::new(&self.prefs(side).bindings, quick_access);
         let mut slot = Slot::new(id, side, key, index, pref, declared, pad, route);
+        // Only a pad declared as a Deck promises the host grips, trackpads and gyro.
+        slot.stand_in_since = (stand_in && declared == GamepadPref::SteamDeck).then(Instant::now);
         let raw = crate::sc2_capture::raw_model(pref, declared, slot.pad.product_id().unwrap_or(0));
         // A raw Steam Controller's IMU mode is Steam's to set, through the raw plane.
         if raw.is_none() {
@@ -1711,6 +1725,7 @@ impl Worker {
             info.waits_on = self.numbers.waits_on();
             info.link = self.link_of(id);
             info.side = self.side_of(id);
+            info.limited = self.slots.iter().any(|s| s.id == id && s.limited);
             Some(info)
         };
         let mut list: Vec<PadInfo> = self
@@ -1794,11 +1809,32 @@ impl Worker {
     pub(super) fn players_poll(&mut self) {
         let now = Instant::now();
         self.identify_poll(now);
+        self.limited_poll(now);
         if self.numbers.tick(now) {
             self.apply_numbers();
             if self.numbers.any_held() {
                 self.publish();
             }
+        }
+    }
+
+    /// Marks each slot that has played a Deck's own controls through Steam's pad for
+    /// [`RAW_DECK_WAIT`]. The raw pad takes the slot over if SDL lists it later.
+    fn limited_poll(&mut self, now: Instant) {
+        let mut marked = false;
+        for slot in &mut self.slots {
+            if (slot.stand_in_since)
+                .is_some_and(|since| now.saturating_duration_since(since) >= RAW_DECK_WAIT)
+            {
+                (slot.stand_in_since, slot.limited, marked) = (None, true, true);
+                tracing::warn!(
+                    pad = slot.index,
+                    "raw Deck controller not listed — grips, trackpads and gyro stay off the wire"
+                );
+            }
+        }
+        if marked {
+            self.publish();
         }
     }
 

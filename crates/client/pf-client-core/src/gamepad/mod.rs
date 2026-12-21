@@ -312,6 +312,13 @@ impl GamepadService {
             .collect()
     }
 
+    /// A Deck's own controls play on `side` without grips, trackpads or gyro
+    /// ([`PadInfo::limited`]).
+    pub fn limited(&self, side: SideId) -> bool {
+        let pads = self.pads.lock().unwrap();
+        pads.iter().any(|p| p.limited && p.side == Some(side))
+    }
+
     pub fn active(&self) -> Option<PadInfo> {
         self.active.lock().unwrap().clone()
     }

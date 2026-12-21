@@ -215,6 +215,8 @@ impl PadsJson {
                 waits_on: j.waits_on,
                 side: None,
                 left_out: j.left_out,
+                // No client that sends its pads as JSON runs on a Deck.
+                limited: false,
                 was: None,
             })
             .collect();
