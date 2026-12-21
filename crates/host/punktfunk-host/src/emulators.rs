@@ -1163,7 +1163,11 @@ fn pad_ref(kind: GamepadPref, _slot: u8) -> hermir::PadRef {
         | K::EightBitDoUltimate2
         | K::EightBitDoPro2
         | K::EightBitDoPro3
-        | K::HoripadSteam => g::DEVTYPE_XBOX,
+        | K::HoripadSteam
+        | K::RazerKishiV2
+        | K::RazerKishiV3
+        | K::RazerKishiV3Pro
+        | K::RazerKishiUltra => g::DEVTYPE_XBOX,
     };
     let row = pf_driver_proto::pad_kind::served_kind(devtype);
     let bus = USB;
@@ -1276,9 +1280,15 @@ fn pad_ref(kind: GamepadPref, slot: u8) -> hermir::PadRef {
             let name = "Wireless HORIPAD For Steam".into();
             (name, USB, 0x0f0d, 0x01ab, 0x0100, None)
         }
-        K::Auto | K::Xbox360 | K::JoyConPair | K::Switch2Pro | K::Switch2GameCube => {
-            return hermir::PadRef::xbox360(u32::from(slot))
-        }
+        K::Auto
+        | K::Xbox360
+        | K::JoyConPair
+        | K::Switch2Pro
+        | K::Switch2GameCube
+        | K::RazerKishiV2
+        | K::RazerKishiV3
+        | K::RazerKishiV3Pro
+        | K::RazerKishiUltra => return hermir::PadRef::xbox360(u32::from(slot)),
     };
     let evdev = matches!(kind, K::XboxOne | K::XboxElite);
     let hid = hid.or_else(|| (!evdev).then(|| uhid(&name)).flatten());
@@ -1308,6 +1318,10 @@ fn sdl_pad_name(kind: GamepadPref, hid_name: &str) -> String {
         | GamepadPref::SteamController2Puck => "Steam Controller".into(),
         GamepadPref::Auto
         | GamepadPref::Xbox360
+        | GamepadPref::RazerKishiV2
+        | GamepadPref::RazerKishiV3
+        | GamepadPref::RazerKishiV3Pro
+        | GamepadPref::RazerKishiUltra
         | GamepadPref::DualSense
         | GamepadPref::XboxOne
         | GamepadPref::DualShock4

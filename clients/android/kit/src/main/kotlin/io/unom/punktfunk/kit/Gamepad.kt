@@ -112,6 +112,10 @@ object Gamepad {
     const val PREF_JOYCONPAIR = 16
     const val PREF_SWITCH2PRO = 17
     const val PREF_SWITCH2GAMECUBE = 18
+    const val PREF_RAZERKISHIV2 = 19
+    const val PREF_RAZERKISHIV3 = 20
+    const val PREF_RAZERKISHIV3PRO = 21
+    const val PREF_RAZERKISHIULTRA = 22
 
     /** One pad type: its wire byte, the console's stored spelling, and its brand name. Automatic
      *  has an empty one: the app words it from a message. */
@@ -138,6 +142,10 @@ object Gamepad {
         Pref(PREF_JOYCONPAIR, "joyconpair", "Joy-Con pair"),
         Pref(PREF_SWITCH2PRO, "switch2pro", "Switch 2 Pro"),
         Pref(PREF_SWITCH2GAMECUBE, "switch2gamecube", "GameCube (Switch 2)"),
+        Pref(PREF_RAZERKISHIV2, "razerkishiv2", "Razer Kishi V2"),
+        Pref(PREF_RAZERKISHIV3, "razerkishiv3", "Razer Kishi V3"),
+        Pref(PREF_RAZERKISHIV3PRO, "razerkishiv3pro", "Razer Kishi V3 Pro"),
+        Pref(PREF_RAZERKISHIULTRA, "razerkishiultra", "Razer Kishi Ultra"),
     )
 
     /** The brand name for a wire byte; empty for Automatic and for a byte this build does not know. */
@@ -150,6 +158,7 @@ object Gamepad {
     private const val VID_NINTENDO = 0x057E
     private const val VID_8BITDO = 0x2DC8
     private const val VID_HORI = 0x0F0D
+    private const val VID_RAZER = 0x1532
 
     // Sony product ids. DualSense (PS5), DualSense Edge, and DualShock 4 (PS4) map to distinct
     // host pad types — the Edge's back paddles get native slots on the virtual Edge (the USB
@@ -209,15 +218,41 @@ object Gamepad {
     // (0x0B22), the Series 2 Core included. The host builds a pad with four paddles.
     private val PID_XBOXELITE = setOf(0x02E3, 0x0B00, 0x0B05, 0x0B22)
 
+    // A Razer Kishi in its HID mode. Its X-input mode shares one id across models, so the
+    // name decides there ([prefForName]).
+    private const val PID_RAZERKISHIULTRA = 0x071A
+    private const val PID_RAZERKISHIV3 = 0x0721
+    private const val PID_RAZERKISHIV3PRO = 0x0724
+
     /**
      * A connected controller's [GamepadPref] wire byte from its USB VID/PID — the answer the SDL
      * clients' `pref_for_type` and `pref_for_ids` give. Android exposes no controller-type enum.
      * Used only under "Automatic"; an explicit choice is honored as is. An unrecognized pad (or none)
      * falls back to [PREF_XBOX360], which every host builds. Never [PREF_AUTO]: a physical pad
-     * always resolves concretely.
+     * always resolves concretely. A Razer pad the ids leave on Xbox 360 is named by [prefForName].
      */
-    fun prefFor(dev: InputDevice?): Int =
-        if (dev == null) PREF_XBOX360 else prefFor(dev.vendorId, dev.productId)
+    fun prefFor(dev: InputDevice?): Int {
+        if (dev == null) return PREF_XBOX360
+        val byId = prefFor(dev.vendorId, dev.productId)
+        if (byId != PREF_XBOX360 || dev.vendorId != VID_RAZER) return byId
+        return prefForName(dev.name.orEmpty()) ?: PREF_XBOX360
+    }
+
+    /**
+     * A Razer Kishi's wire byte by the name it gives itself; null when the name is no Kishi this
+     * table knows. punktfunk-core's `config::pad_kind_for_name`, letter for letter: ASCII case is
+     * ignored, and the longer model name is tried first, so "V3 Pro XL" is a V3 Pro.
+     */
+    fun prefForName(name: String): Int? {
+        val lower = buildString { name.forEach { append(if (it in 'A'..'Z') it + 32 else it) } }
+        if ("kishi" !in lower) return null
+        return listOf(
+            "v3 pro" to PREF_RAZERKISHIV3PRO,
+            "v3" to PREF_RAZERKISHIV3,
+            "ultra" to PREF_RAZERKISHIULTRA,
+            "v2" to PREF_RAZERKISHIV2,
+        ).firstOrNull { it.first in lower }?.second
+    }
 
     /** [prefFor]'s table over plain ids — the seam it is tested at. */
     fun prefFor(vid: Int, pid: Int): Int = when {
@@ -238,6 +273,9 @@ object Gamepad {
         vid == VID_NINTENDO && pid in PID_SWITCH2PRO -> PREF_SWITCH2PRO
         vid == VID_NINTENDO && pid in PID_SWITCH2GAMECUBE -> PREF_SWITCH2GAMECUBE
         vid == VID_NINTENDO && pid in PID_JOYCONPAIR -> PREF_JOYCONPAIR
+        vid == VID_RAZER && pid == PID_RAZERKISHIULTRA -> PREF_RAZERKISHIULTRA
+        vid == VID_RAZER && pid == PID_RAZERKISHIV3 -> PREF_RAZERKISHIV3
+        vid == VID_RAZER && pid == PID_RAZERKISHIV3PRO -> PREF_RAZERKISHIV3PRO
         else -> PREF_XBOX360
     }
 

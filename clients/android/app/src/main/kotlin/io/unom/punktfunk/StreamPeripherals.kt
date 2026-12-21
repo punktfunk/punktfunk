@@ -14,6 +14,7 @@ import io.unom.punktfunk.kit.DsCapture
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.GamepadFeedback
 import io.unom.punktfunk.kit.GamepadRouter
+import io.unom.punktfunk.kit.KishiCoils
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.PadSensors
 import io.unom.punktfunk.kit.Sc2Capture
@@ -61,6 +62,8 @@ internal class StreamPeripherals(
     private var ds: DsCapture? = null
     private var dsBluetooth: DsBluetooth? = null
     private var dsUsbReceiver: BroadcastReceiver? = null
+    private var kishi: KishiCoils? = null
+    private var kishiUsbReceiver: BroadcastReceiver? = null
     private var decor: android.view.View? = null
 
     /** A pad or the keyboard fired a shortcut the router does not act on itself ([fireShortcut]). */
@@ -393,6 +396,16 @@ internal class StreamPeripherals(
                 )
             }
         }
+        // A Razer Kishi's coils: Android reports no vibrator for them, so its rumble goes over
+        // USB. The gamepad itself stays on the InputDevice path.
+        val kishi = if (settings.padRumble && settings.gamepadForwarding) KishiCoils(context) else null
+        this.kishi = kishi
+        feedback.coils = kishi
+        kishi?.findDevice()?.let { usbDev ->
+            kishiUsbReceiver = requestUsbCapture(
+                context, usbDev, "io.unom.punktfunk.KISHI_USB_PERMISSION", 3, "Kishi",
+            ) { kishi.start(it) }
+        }
         activity?.recaptureUsbPads = ::recaptureUsbPads
     }
 
@@ -410,6 +423,7 @@ internal class StreamPeripherals(
         val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
         ds?.takeIf { !it.isActive }?.findUsbDevice()?.takeIf(usb::hasPermission)?.let { ds?.startUsb(it) }
         sc2?.takeIf { !it.isActive }?.findUsbDevice()?.takeIf(usb::hasPermission)?.let { sc2?.startUsb(it) }
+        kishi?.takeIf { !it.isActive }?.findDevice()?.takeIf(usb::hasPermission)?.let { kishi?.start(it) }
     }
 
     /**
@@ -445,7 +459,10 @@ internal class StreamPeripherals(
         hostCursor?.stop() // same: its poll thread pulls through the handle
         feedback.onHidRaw = null
         feedback.sinks = emptyList()
+        feedback.coils = null
         feedback.stop() // stop + join the poll threads BEFORE the router is released / handle freed
+        kishiUsbReceiver?.let { runCatching { context.unregisterReceiver(it) } }
+        kishi?.stop() // after the join: no rumble command is still on its way to the coils
         phoneGyro?.stop() // join the sensor thread + park pad 0's rotation at zero, same ordering rule
         // After the mirror, so it cannot resume writing pad 0 in the gap when a pad's own
         // sensors let go of it; before the router is released, so the parks still find slots.

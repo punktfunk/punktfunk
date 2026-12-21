@@ -69,7 +69,7 @@ enum RumbleTuning {
 }
 
 /// A pad whose motors take this app's own reports instead of CoreHaptics: a DualSense on macOS
-/// (`DualSenseHID`), a GameSir G8+ MFi on iOS (`GameSirRumble`).
+/// (`DualSenseHID`), a GameSir G8+ MFi or a Razer Kishi on iOS (`AccessoryRumble`).
 protocol ReportRumblePad: AnyObject {
     /// How often an unchanged nonzero level is written again.
     var keepaliveSeconds: TimeInterval { get }
@@ -636,7 +636,7 @@ final class RumbleRenderer: @unchecked Sendable {
 
     // MARK: - Pads that take their own reports
     //
-    // CHHapticEngine does not reach a DualSense's motors on macOS or a GameSir G8+ MFi's on iOS,
+    // CHHapticEngine does not reach a DualSense's motors on macOS or an accessory pad's on iOS,
     // so those take reports from a `ReportRumblePad`; every other pad keeps the CoreHaptics path.
     // Runs on the serial `queue`, like the rest of the renderer state.
 
@@ -660,7 +660,7 @@ final class RumbleRenderer: @unchecked Sendable {
         guard hid.open(preferringLocationID: id) else { return }
         reportPad = hid
         #elseif os(iOS)
-        reportPad = GameSirRumble.open(for: c)
+        reportPad = AccessoryRumble.open(for: c)
         #endif
     }
 

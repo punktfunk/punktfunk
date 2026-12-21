@@ -22,7 +22,24 @@ final class RumbleTuningTests: XCTestCase {
         XCTAssertFalse(GameSirG8.matches(vendorName: "GameSir X2s", declared: declared))
         XCTAssertFalse(GameSirG8.matches(vendorName: nil, declared: declared))
         XCTAssertEqual(
-            GameSirG8.report(low: 0x80, high: 0xFF), [0x04, 0x80, 0x01, 0xFF, 0x01, 0, 0, 0, 0])
+            GameSirG8.report(low: 0x80, high: 0xFF, count: 7),
+            [0x04, 0x80, 0x01, 0xFF, 0x01, 0, 0, 0, 0])
+    }
+
+    func testRazerKishiReportCarriesBothLevelsAndItsChecksum() {
+        let declared = [RazerKishi.accessoryProtocol]
+        XCTAssertTrue(RazerKishi.matches(vendorName: "Razer Kishi V3 Pro XL", declared: declared))
+        XCTAssertFalse(RazerKishi.matches(vendorName: "Razer Kishi V3 Pro XL", declared: []))
+        XCTAssertFalse(RazerKishi.matches(vendorName: "Razer Wolverine", declared: declared))
+        let report = RazerKishi.report(low: 0x80, high: 0xFF, count: 1)
+        XCTAssertEqual(report.count, 75)
+        XCTAssertEqual(
+            Array(report.prefix(13)),
+            [0, 0x19, 0, 75, 0, 65, 0x16, 0x0E, 1, 0, 0x01, 0x01, 0xFE])
+        XCTAssertEqual(Array(report.suffix(2)), [0xED, 0])
+        // A stop is both levels zero; only the header is left in the checksum.
+        XCTAssertEqual(
+            RazerKishi.report(low: 0, high: 0, count: 0).suffix(2), [0x4B ^ 0x41 ^ 0x16 ^ 0x0E ^ 1, 0])
     }
 
     func testHidByteMapsWireRangeToPadRange() {

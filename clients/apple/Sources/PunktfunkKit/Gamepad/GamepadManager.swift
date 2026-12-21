@@ -437,7 +437,11 @@ public final class GamepadManager: ObservableObject {
 
     private static func describe(_ c: GCController, id: String) -> DiscoveredController {
         let extended = c.extendedGamepad
-        let kind = padKind(extended, productCategory: c.productCategory)
+        var kind = padKind(extended, productCategory: c.productCategory)
+        // GameController gives a Razer Kishi no class of its own; its name says which one it is.
+        if kind == .xbox360, extended != nil, let named = padKind(name: c.vendorName ?? "") {
+            kind = named
+        }
         return DiscoveredController(
             id: id,
             name: c.vendorName ?? c.productCategory,
@@ -484,5 +488,21 @@ public final class GamepadManager: ObservableObject {
         if category.contains("switch pro") { return .switchPro }
         if category.contains("joy-con (l/r)") { return .joyConPair }
         return .xbox360
+    }
+
+    /// A Razer Kishi's kind by the name it gives itself; nil when the name is no Kishi this table
+    /// knows. punktfunk-core's `config::pad_kind_for_name`, letter for letter: ASCII case is
+    /// ignored, and the longer model name is tried first, so "V3 Pro XL" is a V3 Pro.
+    nonisolated static func padKind(name: String) -> PunktfunkConnection.GamepadType? {
+        let scalars = name.unicodeScalars.map { scalar -> Unicode.Scalar in
+            ("A"..."Z").contains(scalar) ? Unicode.Scalar(scalar.value + 32)! : scalar
+        }
+        let lower = String(String.UnicodeScalarView(scalars))
+        guard lower.contains("kishi") else { return nil }
+        let models: [(String, PunktfunkConnection.GamepadType)] = [
+            ("v3 pro", .razerKishiV3Pro), ("v3", .razerKishiV3),
+            ("ultra", .razerKishiUltra), ("v2", .razerKishiV2),
+        ]
+        return models.first { lower.contains($0.0) }?.1
     }
 }
