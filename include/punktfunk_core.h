@@ -586,6 +586,14 @@
 // bulk endpoint gave it. `Unsupported`: this library has no camera tracker.
 #define PUNKTFUNK_PSVR2_SOURCE_CAMERA 2
 
+// [`punktfunk_psvr2_controllers_feed`]: a light report of the tracking cameras (interface 8,
+// bulk `0x89`, 36,944 bytes), for [`punktfunk_psvr2_controllers_hands`].
+#define PUNKTFUNK_PSVR2_SOURCE_LIGHTS 3
+
+// [`punktfunk_psvr2_controllers_feed`]: one transfer from the camera calibration endpoint
+// (interface 10, bulk `0x8B`), for [`punktfunk_psvr2_controllers_hands`].
+#define PUNKTFUNK_PSVR2_SOURCE_CAMERA_CALIBRATION 4
+
 // Bytes of the longest report for a controller.
 #define PUNKTFUNK_PSVR2_REPORT_MAX 78
 
@@ -610,7 +618,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 97
+#define PUNKTFUNK_ABI_VERSION 98
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -2927,6 +2935,33 @@ typedef struct {
     // Zero.
     uint8_t reserved[3];
 } PunktfunkPsvr2Distortion;
+
+// One hand in [`PunktfunkPsvr2Hands`].
+typedef struct {
+    // Light reports in which the cameras placed this hand.
+    uint64_t seen;
+    // When the controller's lights flash after an exposure, µs; −1 while not known.
+    int32_t light_delay_us;
+    // Times the controller started over after a silence or a clock that jumped.
+    uint32_t restarts;
+    // Non-zero while the cameras place the hand at the asked moment.
+    uint8_t placed;
+    // Zero.
+    uint8_t reserved[7];
+} PunktfunkPsvr2HandStatus;
+
+// How the placing by the cameras goes, for a log line. The library writes it whole; growing it
+// is an ABI bump.
+typedef struct {
+    // Light reports solved.
+    uint64_t exposures;
+    PunktfunkPsvr2HandStatus left;
+    PunktfunkPsvr2HandStatus right;
+    // Non-zero when the headset's camera calibration is not the file's: nothing is placed.
+    uint8_t foreign;
+    // Zero.
+    uint8_t reserved[7];
+} PunktfunkPsvr2Hands;
 
 // A report for a controller. The library writes it whole; growing it is an ABI bump.
 typedef struct {
@@ -5646,6 +5681,12 @@ void punktfunk_psvr2_controllers_free(PunktfunkPsvr2Controllers *c);
 // 64 on a cable. `BadPacket` for anything else or a wrong checksum, which changes nothing.
 // `Unsupported` for the camera, `InvalidArg` for an unknown source.
 //
+// Light reports and camera calibration transfers go in as their endpoints give them, while
+// [`punktfunk_psvr2_controllers_hands`] runs; without it they change nothing and answer `Ok`. A
+// light report that is cut short, older than the one before or out of step with its arrival is
+// `BadPacket`. A calibration of another headset ends the placing: the status says `foreign`.
+// `Unsupported` for both in a library built without the hands.
+//
 // `changed` (null skips it) gets 1 when a button or a touch changed, and 0 otherwise. A state
 // leaves after each report that is taken, with [`punktfunk_connection_send_vr_state`].
 //
@@ -5657,6 +5698,39 @@ PunktfunkStatus punktfunk_psvr2_controllers_feed(const PunktfunkPsvr2Controllers
                                                  uintptr_t len,
                                                  int64_t arrival_ns,
                                                  uint8_t *changed);
+
+// Place both controllers by the headset's cameras, with the hand calibration file at `path`
+// (UTF-8, NUL-terminated): one headset's cameras, lenses and controllers. Until the cameras saw
+// a hand, and without a file, a hand stays at its assumed place beside the head.
+//
+// After `Ok`: send [`punktfunk_psvr2_camera_mode_request`] with
+// `PUNKTFUNK_PSVR2_CAMERAS_CONTROLLERS`, that one SET and no GET; feed every light report and
+// the camera calibration transfer with `PUNKTFUNK_PSVR2_SOURCE_LIGHTS` and
+// `_CAMERA_CALIBRATION`; send each report [`punktfunk_psvr2_controllers_next_output`] gives,
+// which now carries the controllers' light timing, and ask it again at its `due_ns`.
+//
+// A null `path` ends the placing, at the end of a stream and on every other way out: each lit
+// controller gets its "off" in the next reports. Keep asking `next_output` until
+// [`punktfunk_psvr2_controllers_hands_status`] answers `NoFrame` (about a second), then send
+// the camera mode request with `PUNKTFUNK_PSVR2_CAMERAS_OFF`.
+//
+// `Io` when the file cannot be read, `InvalidArg` when it is not a hand calibration or while a
+// placing has not ended, `Unsupported` in a library built without the hands.
+//
+// # Safety
+// `c` is a live handle; `path` is null or a NUL-terminated string.
+PunktfunkStatus punktfunk_psvr2_controllers_hands(const PunktfunkPsvr2Controllers *c,
+                                                  const char *path);
+
+// How the placing goes at `now_ns`, into `out`. `NoFrame`, with `out` untouched, while no
+// placing runs: before [`punktfunk_psvr2_controllers_hands`] and once the last "off" after its
+// end went. `Unsupported` in a library built without the hands.
+//
+// # Safety
+// `c` is a live handle; `out` is writable for one [`PunktfunkPsvr2Hands`].
+PunktfunkStatus punktfunk_psvr2_controllers_hands_status(const PunktfunkPsvr2Controllers *c,
+                                                         int64_t now_ns,
+                                                         PunktfunkPsvr2Hands *out);
 
 // Take the motion sensor's calibration of the controller in `hand` (`PUNKTFUNK_VR_HAND_*`): its
 // feature report `0x05`, 64 bytes, read twice in a row, since each read gives one half. Until
@@ -5698,7 +5772,9 @@ PunktfunkStatus punktfunk_psvr2_controllers_output(const PunktfunkPsvr2Controlle
 // `NoFrame` when none is due: `out` then holds only `due_ns`. Ask again at `due_ns`, after each
 // [`punktfunk_psvr2_controllers_output`], after a controller's first report and after each camera
 // feed. Send the reports in the order they come, one sender per controller: each carries a
-// running number.
+// running number. While [`punktfunk_psvr2_controllers_hands`] places the hands, every report
+// carries the controller's light command, a new one at most once a second, and `due_ns` is at
+// most 100 ms away.
 //
 // # Safety
 // `c` is a live handle; `out` is writable for one [`PunktfunkPsvr2Report`].
