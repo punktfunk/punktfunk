@@ -865,8 +865,8 @@ fn follow_joined_hdr(
     }
 }
 
-/// [`crate::session_launch::kept_range`] for the display PLAY opens for `app`. `None` where the
-/// stream shows a monitor of `device`'s choice.
+/// [`crate::session_launch::kept_range`] for the display PLAY opens for `app`, which `device`
+/// starts on it. `None` where the stream shows a monitor of `device`'s choice.
 #[cfg(target_os = "linux")]
 fn kept_range(
     cfg: &StreamConfig,
@@ -889,7 +889,14 @@ fn kept_range(
         refresh_hz: cfg.fps,
         refresh_mhz: 0,
     };
-    crate::session_launch::kept_range(compositor, route.as_ref(), None, mode)
+    crate::session_launch::kept_range(
+        compositor,
+        route.as_ref(),
+        None,
+        mode,
+        device.map(hex::encode).as_deref(),
+        || stream::resolve_gs_app(app),
+    )
 }
 
 /// A stream back on a kept display a game runs on takes the display as it is lit: SDR off one

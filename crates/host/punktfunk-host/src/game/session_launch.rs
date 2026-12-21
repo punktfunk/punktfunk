@@ -484,27 +484,51 @@ impl SpawnAt<'static> {
 }
 
 /// What the gamescope a disconnect left running for this session is lit in, `true` for HDR,
-/// while a game runs in it. The session then streams what that display gives: a gamescope lit
-/// otherwise is a new one, which ends every game in the old. `None` where none is kept for it, or
-/// no game runs there. Blocking: reads `/proc`.
+/// while a game that outlives this session's launch runs in it. The session then streams what
+/// that display gives: a gamescope lit otherwise is a new one, which ends every game in the old.
+/// `None` where none is kept for it, or no such game runs there. `starts` is the title the
+/// client `fingerprint` launches now. Blocking: reads `/proc` and the library.
 #[cfg(target_os = "linux")]
 pub(crate) fn kept_range(
     compositor: crate::vdisplay::Compositor,
     route: Option<&crate::vdisplay::GamescopeRoute>,
     isolation: Option<String>,
     mode: punktfunk_core::Mode,
+    fingerprint: Option<&str>,
+    starts: impl FnOnce() -> Option<LaunchTarget>,
 ) -> Option<bool> {
     let route = route.cloned();
     let kept = crate::vdisplay::registry::kept_compositor(compositor, route, isolation, mode)?;
-    let plays = kept.ends_with_app
-        || crate::launchreg::runs_in(kept.pid)
-        || crate::procscan::steam_game_runs(kept.pid);
+    let plays = keeps_a_game(kept, fingerprint, starts().as_ref());
     tracing::info!(
         hdr = kept.hdr,
         plays,
         "a gamescope is kept for this session"
     );
     plays.then_some(kept.hdr)
+}
+
+/// Whether a game runs in `kept` that starting `starts` leaves alone. A game [`spawn`] ends for
+/// the title does not count, nor does a Steam reaper around it, nor the app `kept` was started
+/// around when it is that game.
+#[cfg(target_os = "linux")]
+fn keeps_a_game(
+    kept: crate::vdisplay::registry::KeptCompositor,
+    fingerprint: Option<&str>,
+    starts: Option<&LaunchTarget>,
+) -> bool {
+    let ends = starts
+        .map(|t| (t.game.id.as_deref(), t.launcher))
+        .filter(|&(id, launcher)| !crate::launchreg::adopts(fingerprint, id, launcher))
+        .map(|(id, _)| crate::gamelease::others_a_launch_ends(fingerprint, id))
+        .unwrap_or_default();
+    let ended: Vec<_> = (ends.iter())
+        .flat_map(|e| crate::procscan::tree(&e.procs))
+        .collect();
+    let app_ends = |pid| !crate::procscan::under(&ended, pid).is_empty();
+    kept.ends_with_app && !kept.pid.is_some_and(app_ends)
+        || crate::launchreg::runs_in(kept.pid, &ends)
+        || crate::procscan::steam_game_runs(kept.pid, &ended)
 }
 
 /// Where a session's display came up, read off that display once it is open.
@@ -948,6 +972,89 @@ mod tests {
             },
             screen: None,
         }
+    }
+
+    /// A client starts another title while its game A runs in the kept gamescope. Set to end A,
+    /// the launch leaves the display free to be lit anew, Steam's reaper around A and A as the
+    /// gamescope's own app included. Any game the launch leaves alone still holds the display.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_game_the_launch_ends_does_not_hold_the_kept_display() {
+        use crate::session_settings::{GameOnNewLaunch, SessionSettings};
+        let name = "a_game_the_launch_ends_does_not_hold_the_kept_display";
+        if !launch_rows::in_scratch_child(module_path!(), name) {
+            return;
+        }
+        let end_others = |on| {
+            crate::session_settings::store()
+                .set(SessionSettings {
+                    game_on_new_launch: on,
+                    ..SessionSettings::default()
+                })
+                .expect("the settings are stored");
+        };
+        // A fake gamescope, and a Steam reaper with its game for each `appid` in it.
+        let gamescope = |appids: &[u32]| {
+            let games: String = (appids.iter())
+                .map(|id| format!("sh -c 'sleep 60; :' reaper SteamLaunch AppId={id} & echo $!; "))
+                .collect();
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", &format!("{games} echo up; wait")])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("the fake gamescope");
+            let out = std::io::BufReader::new(child.stdout.take().expect("its stdout"));
+            let reapers: Vec<_> = std::io::BufRead::lines(out)
+                .map_while(Result::ok)
+                .take_while(|l| l != "up")
+                .map(|pid| crate::procscan::resolve(pid.parse().unwrap()).expect("a reaper"))
+                .collect();
+            (child, reapers)
+        };
+        let kept = |pid, ends_with_app| crate::vdisplay::registry::KeptCompositor {
+            hdr: false,
+            pid: Some(pid),
+            ends_with_app,
+        };
+        let launched = |fp, id, host: u32, procs: &[crate::procscan::ProcRef]| {
+            let c = crate::launchreg::claim(Some(fp), Some(id), false, None);
+            c.nested_in(crate::procscan::resolve(host).expect("the gamescope"));
+            c.launched();
+            *c.procs().expect("a record").lock().unwrap() = procs.to_vec();
+        };
+        let (a, b) = (target("steam:570"), target("steam:730"));
+
+        let (mut one, reapers) = gamescope(&[570]);
+        launched("fp-a", "steam:570", one.id(), &reapers);
+        let holds = |starts| keeps_a_game(kept(one.id(), false), Some("fp-a"), starts);
+        assert!(holds(Some(&b)), "the default keeps A");
+        end_others(GameOnNewLaunch::End);
+        assert!(!holds(Some(&b)), "A ends for B");
+        assert!(holds(Some(&a)), "A is resumed");
+        assert!(holds(None), "nothing starts");
+        let other = keeps_a_game(kept(one.id(), false), Some("fp-b"), Some(&b));
+        assert!(other, "A is another client's");
+        let app = keeps_a_game(kept(one.id(), true), Some("fp-a"), Some(&b));
+        assert!(!app, "A is the gamescope's own app");
+        launched("fp-a", "steam:730", one.id(), &[]);
+        assert!(
+            holds(Some(&b)),
+            "B runs already: it is adopted, and A stays"
+        );
+
+        let (mut two, reapers) = gamescope(&[571, 731]);
+        launched("fp-c", "steam:571", two.id(), &reapers[..1]);
+        let holds = |starts| keeps_a_game(kept(two.id(), false), Some("fp-c"), starts);
+        assert!(
+            holds(Some(&b)),
+            "the host has no record of the other Steam game"
+        );
+        for pid in reapers.iter().map(|r| r.pid.to_string()) {
+            let _ = std::process::Command::new("pkill")
+                .args(["-P", &pid])
+                .status();
+        }
+        let _ = (one.kill(), two.kill(), one.wait(), two.wait());
     }
 
     /// A reconnect adopts the running launch and spawns nothing, so its lease gets no pid

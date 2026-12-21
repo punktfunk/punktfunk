@@ -759,7 +759,9 @@ fn open_gs_mirror_source(
 
 /// Resolve a `/launch` catalog entry against the host's own library. The client sends only
 /// an appid. `None` = nothing to launch (Desktop, or an unresolvable entry).
-fn resolve_gs_app(app: Option<&super::apps::AppEntry>) -> Option<crate::library::LaunchTarget> {
+pub(super) fn resolve_gs_app(
+    app: Option<&super::apps::AppEntry>,
+) -> Option<crate::library::LaunchTarget> {
     let app = app?;
     if let Some(id) = app.library_id.as_deref() {
         match crate::library::resolve_launch(&crate::library::View::here(), id) {

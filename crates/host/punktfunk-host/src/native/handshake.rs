@@ -811,8 +811,18 @@ pub(super) async fn negotiate(
             let route = gamescope_route.clone();
             let isolation = isolation.as_ref().map(|claim| claim.0.clone());
             let mode = intent.mode();
+            let fingerprint = n.conn.peer_fingerprint().map(hex::encode);
+            let (launch, profile) = (hello.launch.clone(), n.resolved.clone());
             facts.kept_hdr = tokio::task::spawn_blocking(move || {
-                crate::session_launch::kept_range(c, route.as_ref(), isolation, mode)
+                let starts = || super::launch::title_to_start(launch.as_deref(), &profile);
+                crate::session_launch::kept_range(
+                    c,
+                    route.as_ref(),
+                    isolation,
+                    mode,
+                    fingerprint.as_deref(),
+                    starts,
+                )
             })
             .await
             .context("kept display task")?;
@@ -2052,9 +2062,9 @@ impl FormatFacts {
     /// codec, source, and `encoder`, the session's resolution. A joiner asks HDR only of an HDR
     /// display, streams the range of a capture it shares, and lights nothing: its display is
     /// lit as its owner lit it. So does a session back on a kept display a game runs on, whose
-    /// capture takes either range off a display lit in HDR. A source showing SDR content streams SDR and keeps its display
-    /// lit in HDR. `mode` is the one the pipeline opens at: the Hello's at the handshake, the
-    /// live one later. Blocks on its probes.
+    /// capture takes either range off a display lit in HDR. A source showing SDR content
+    /// streams SDR and keeps its display lit in HDR. `mode` is the one the pipeline opens at:
+    /// the Hello's at the handshake, the live one later. Blocks on its probes.
     pub(super) fn resolve(
         &self,
         codec: crate::encode::Codec,
