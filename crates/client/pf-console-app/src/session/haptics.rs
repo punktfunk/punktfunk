@@ -63,7 +63,7 @@ fn run(client: &NativeClient, audio: &dyn AudioOut, stop: &AtomicBool) {
         if is_haptics_evidence(&frame, port.is_some()) {
             COILS.note(frame.pad);
         }
-        stage.decode_frame(&frame, &mut pcm, &mut mixer);
+        stage.decode_frame(&frame, &mut pcm, &mut mixer, Instant::now());
         if port.is_none() && Instant::now() >= retry_at {
             match audio.open_haptics(frame.pad) {
                 Ok(opened) => port = Some(opened),

@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import io.unom.punktfunk.console.watchWhile
+import io.unom.punktfunk.kit.DsBluetooth
 import io.unom.punktfunk.kit.DsDevice
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.GamepadRouter
@@ -62,8 +63,8 @@ import kotlin.concurrent.thread
 /** Broadcast action for the menu-time SC2 USB-permission grant (see [MainActivity.startSc2MenuNav]). */
 private const val SC2_MENU_PERMISSION = "io.unom.punktfunk.SC2_MENU_USB_PERMISSION"
 
-/** Request code for the SC2's Bluetooth grant (see [MainActivity.maybeAskSc2BtPermission]). */
-private const val REQ_SC2_BLUETOOTH = 0x5C2B
+/** Request code for the Bluetooth grant (see [MainActivity.maybeAskBtPermission]). */
+private const val REQ_BLUETOOTH = 0x5C2B
 
 /** Never ours, however modal the thing on screen is: the box's own volume and power. */
 private val SYSTEM_KEYS = intArrayOf(
@@ -117,6 +118,7 @@ class MainActivity : FragmentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         syncKeyCapture()
+        if (hasFocus) mouseForwarder?.regrabForPad()
     }
 
     /** The key-filtering service forwards to this window only while a stream has focus. Losing the
@@ -325,7 +327,7 @@ class MainActivity : FragmentActivity() {
     private var sc2PermissionAsked = false
 
     /** Bluetooth asked once this process — a denial must not re-prompt on every resume. */
-    private var sc2BtPermissionAsked = false
+    private var btPermissionAsked = false
 
     /** Sony-pad USB grant asked this attach — a deny doesn't re-nag until a fresh attach (or the
      *  Controllers screen's explicit button). */
@@ -562,7 +564,7 @@ class MainActivity : FragmentActivity() {
      * pad attached (asking for USB permission at most once per attach — [forceAsk] re-arms the
      * dialog, for the Controllers screen's explicit grant button) — else an already-paired BLE
      * controller, asking for Bluetooth access once if one appears to be attached
-     * ([maybeAskSc2BtPermission]). Safe to call repeatedly.
+     * ([maybeAskBtPermission]). Safe to call repeatedly.
      *
      * [sc2UsbAttached] is refreshed first, before any of the gates below: the console lists the
      * pad whether or not this client may capture it.
@@ -600,27 +602,25 @@ class MainActivity : FragmentActivity() {
             dev == null && Sc2BleLink.permissionGranted(this) -> {
                 cap.pairedBleAddress()?.let { cap.startBle(it) }
             }
-            dev == null -> maybeAskSc2BtPermission()
+            dev == null -> maybeAskBtPermission(Gamepad.sc2InputDevicePresent())
         }
     }
 
     /**
-     * Ask for Bluetooth access when a BLE-paired SC2 looks like it is attached and we cannot see
-     * it — once per process, and never on a device that shows no sign of owning one.
+     * Ask for Bluetooth access when a controller that needs it looks attached — once per process,
+     * and never on a device that shows no sign of owning one.
      *
-     * The bonded-device list and `connectGatt` both need the permission from API 31
-     * ([Sc2BleLink.CONNECT_PERMISSION]). Without it the bonded list comes back empty, not as an
-     * error, so the capture stands down silently. Asking is gated on
-     * [Gamepad.sc2InputDevicePresent] because an uncaptured SC2 sits in lizard mode as a
-     * keyboard/mouse [android.view.InputDevice] — visible without any permission at all — so the
-     * prompt reaches the people who have the hardware and nobody else.
+     * A BLE-paired SC2: the bonded-device list and `connectGatt` both need the permission from API
+     * 31 ([Sc2BleLink.CONNECT_PERMISSION]), and without it the list comes back empty, not as an
+     * error. An uncaptured SC2 sits in lizard mode as a keyboard/mouse
+     * [android.view.InputDevice], visible without any permission ([Gamepad.sc2InputDevicePresent]).
+     * A DualSense: its output reports need it ([DsBluetooth.wantsPermission]).
      */
-    private fun maybeAskSc2BtPermission() {
+    private fun maybeAskBtPermission(present: Boolean) {
         val permission = Sc2BleLink.CONNECT_PERMISSION ?: return // granted at install time here
-        if (sc2BtPermissionAsked) return
-        if (!Gamepad.sc2InputDevicePresent()) return
-        sc2BtPermissionAsked = true
-        requestPermissions(arrayOf(permission), REQ_SC2_BLUETOOTH)
+        if (!present || btPermissionAsked) return
+        btPermissionAsked = true
+        requestPermissions(arrayOf(permission), REQ_BLUETOOTH)
     }
 
     override fun onRequestPermissionsResult(
@@ -631,7 +631,7 @@ class MainActivity : FragmentActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         // Engage immediately on the grant — the pad is already paired, so there is nothing else to
         // wait for and the user just told us what they want it for.
-        if (requestCode == REQ_SC2_BLUETOOTH &&
+        if (requestCode == REQ_BLUETOOTH &&
             grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
         ) {
             startSc2MenuNav()
@@ -658,16 +658,21 @@ class MainActivity : FragmentActivity() {
      * there is nothing to START on the grant: an uncaptured Sony pad is an ordinary InputDevice
      * at menu time, so the grant is simply recorded (Android keeps it while the pad stays
      * attached). The broadcast only refreshes the Controllers screen's card if it happens to be
-     * open; a deny leaves that card's explicit button as the re-ask.
+     * open; a deny leaves that card's explicit button as the re-ask. With no wired pad, a
+     * Bluetooth DualSense asks for its own grant ([maybeAskBtPermission]).
      */
     private fun maybeAskDsPermission() {
         if (streamHandle != 0L) return // StreamScreen owns its own permission flow while streaming
-        if (dsPermissionAsked) return
-        if (!SettingsStore(this).load().dsCapture) return
+        val settings = SettingsStore(this).load()
         val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val dev = usbManager.deviceList.values.firstOrNull {
             it.vendorId == DsDevice.VID_SONY && it.productId in DsDevice.USB_PIDS
-        } ?: return
+        }
+        if (dev == null) {
+            maybeAskBtPermission(settings.gamepadForwarding && DsBluetooth.wantsPermission(this))
+            return
+        }
+        if (dsPermissionAsked || !settings.dsCapture) return
         if (usbManager.hasPermission(dev)) return
         dsPermissionAsked = true
         usbManager.requestPermission(

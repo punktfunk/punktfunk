@@ -43,7 +43,7 @@ const PCI_VENDOR_NVIDIA: u32 = 0x10de;
 /// of a dual-NVIDIA box. Scan by vendor, not first node: on a hybrid host `renderD128` is the
 /// iGPU. Do not ask `pf_gpu` for the session GPU — this crate is a leaf worker, and that GPU
 /// follows the operator's GPU preference and `PUNKTFUNK_RENDER_NODE`, which may name the iGPU.
-fn nvidia_render_node() -> std::path::PathBuf {
+pub fn nvidia_render_node() -> std::path::PathBuf {
     use std::path::{Path, PathBuf};
     if let Some(p) = std::env::var_os("PUNKTFUNK_ZEROCOPY_RENDER_NODE").filter(|s| !s.is_empty()) {
         return PathBuf::from(p);

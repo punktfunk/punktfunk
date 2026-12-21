@@ -6,6 +6,11 @@
     native <methods>;
 }
 
+# The native pad-audio renderer calls this by name
+-keepclassmembers class io.unom.punktfunk.kit.DsBluetooth$Link {
+    public boolean write(byte[]);
+}
+
 # Keep the models that might be serialized or accessed via JNI
 -keep class io.unom.punktfunk.models.** { *; }
 -keep class io.unom.punktfunk.kit.discovery.** { *; }

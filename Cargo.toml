@@ -76,6 +76,7 @@ members = [
     "tools/display-disturb",
     "tools/gen-headers",
     "tools/loss-harness",
+    "tools/psvr2-recorder",
     "tools/scroll-probe",
     "tools/vr-fake-driver",
     "drivers/steamvr",

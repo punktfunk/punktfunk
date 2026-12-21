@@ -484,10 +484,6 @@ class DsCapture(
             // write would let a discarded stop leave the motors running with nothing scheduled
             // to try again; a USB pad holds its last level until told zero.
             if (sent) disarmBackstop() else armBackstop(STOP_RETRY_MS)
-            // The stop report just re-asserted HAPTICS_SELECT on its way past, so if a
-            // haptics stream is live the coils it drives were muted by the very write that
-            // silenced the motors. Give them back.
-            if (sent && padAudioStarted) restoreAudioHaptics()
         }
     }
 
@@ -517,6 +513,12 @@ class DsCapture(
         val m = model ?: return
         if (m == DsDevice.Model.DUALSHOCK4) return // no adaptive triggers on a DS4
         usb.writeRaw(0, DsDevice.ds5TriggerReport(m, which, effect))
+    }
+
+    override fun audioCtl(pad: Int, flags: Int, raw: ByteArray) {
+        val m = model ?: return
+        if (m == DsDevice.Model.DUALSHOCK4) return // no speaker
+        if (padAudioStarted) usb.writeRaw(0, DsDevice.ds5AudioCtlReport(m, flags, raw))
     }
 
     // Coalescable: the DS4's write is full-state (motors AND lightbar, rebuilt from the current
@@ -554,15 +556,7 @@ class DsCapture(
             usb.writeControl(DsDevice.ds4Report(0, 0, 0, 0, 0))
             return
         }
-        // An all-zero effect block is mode 0x00 — no effect — which is what releases the trigger.
-        for (which in 0..1) {
-            usb.writeControl(
-                DsDevice.ds5TriggerReport(m, which, ByteArray(DsDevice.TRIGGER_EFFECT_LEN)),
-            )
-        }
-        usb.writeControl(DsDevice.ds5LightbarReport(m, 0, 0, 0))
-        usb.writeControl(DsDevice.ds5PlayerLedsReport(m, 0))
-        usb.writeControl(DsDevice.ds5MicLedReport(m, 0))
+        for (report in DsDevice.ds5ResetReports(m)) usb.writeControl(report)
     }
 
     /** The report that stops the motors. The DS4's is a full-state write, so it zeroes the
