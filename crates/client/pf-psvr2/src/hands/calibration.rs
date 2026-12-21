@@ -63,6 +63,7 @@ struct ControllerFile {
     accel_end: [f64; 3],
     gyro_end: f64,
     light_half_angle: f64,
+    grip_place: [f64; 3],
     lever: [f64; 3],
     motion_late_ns: f64,
 }
@@ -98,6 +99,8 @@ pub struct Controller {
     pub gyro_end: f64,
     /// Radians: the half angle of the cone a light is seen in.
     pub light_half_angle: f64,
+    /// Metres: the grip pose's origin in the light frame, where a hand's place is given.
+    pub grip_place: [f64; 3],
     pub lever: [f64; 3],
     pub motion_late_ns: f64,
 }
@@ -207,6 +210,7 @@ impl Calibration {
             if !(half.is_finite() && half > 0.1 && half <= std::f64::consts::PI) {
                 return Err(range("light_half_angle"));
             }
+            within(&c.grip_place, 0.2, "grip_place")?;
             within(&c.lever, 1.0, "lever")?;
             within(&[c.motion_late_ns], 1e9, "motion_late_ns")?;
             Ok(Controller {
@@ -216,6 +220,7 @@ impl Calibration {
                 accel_end: c.accel_end,
                 gyro_end: c.gyro_end,
                 light_half_angle: c.light_half_angle,
+                grip_place: c.grip_place,
                 lever: c.lever,
                 motion_late_ns: c.motion_late_ns,
             })
@@ -291,8 +296,8 @@ pub fn kb4(k: &[f64; 8], p: [f64; 3]) -> [f64; 2] {
 }
 
 /// A light's centre moved to where the four-term lens `k` has the ray that the factory's formula
-/// gives it. A centre the factory's formula cannot be inverted at stays where it is.
-pub fn move_light(lens: &[f64; 29], k: &[f64; 8], px: [f64; 2]) -> [f64; 2] {
+/// gives it. `None` where the factory's formula cannot be inverted.
+pub fn move_light(lens: &[f64; 29], k: &[f64; 8], px: [f64; 2]) -> Option<[f64; 2]> {
     let d = [(px[0] - k[2]) / k[0], (px[1] - k[3]) / k[1]];
     let r = d[0].hypot(d[1]).max(1e-12);
     // The fisheye's angle for that distance from the centre, as the start.
@@ -327,10 +332,7 @@ pub fn move_light(lens: &[f64; 29], k: &[f64; 8], px: [f64; 2]) -> [f64; 2] {
     let back = factory(lens, xy[0], xy[1]);
     let moved = kb4(k, [xy[0], xy[1], 1.0]);
     let close = |a: [f64; 2], limit: f64| (a[0] - px[0]).hypot(a[1] - px[1]) < limit;
-    match close(back, 0.01) && close(moved, 10.0) {
-        true => moved,
-        false => px,
-    }
+    (close(back, 0.01) && close(moved, 10.0)).then_some(moved)
 }
 
 #[cfg(test)]
@@ -363,6 +365,7 @@ pub(crate) mod tests {
             "accel_end": [78.5, 78.5, 78.5],
             "gyro_end": 69.81317,
             "light_half_angle": std::f64::consts::FRAC_PI_2,
+            "grip_place": [0.021, -0.006, -0.008],
             "lever": [-0.01, 0.08, -0.07],
             "motion_late_ns": 7.5e6,
         });
@@ -448,6 +451,10 @@ pub(crate) mod tests {
                 Box::new(|v| v["controllers"][1]["light_half_angle"] = 0.0.into()),
             ),
             (
+                "grip 1 m",
+                Box::new(|v| v["controllers"][0]["grip_place"][1] = 1.0.into()),
+            ),
+            (
                 "lever 3 m",
                 Box::new(|v| v["controllers"][1]["lever"][0] = 3.0.into()),
             ),
@@ -491,19 +498,19 @@ pub(crate) mod tests {
     }
 
     /// A light moved onto the fit lies where the fit has the factory's ray, and a point the
-    /// factory's formula never reaches stays where it was.
+    /// factory's formula never reaches is no light.
     #[test]
     fn a_light_moves_onto_the_four_term_lens() {
         let k = [190.0, 190.0, 254.0, 253.0, 0.026, -0.011, 0.004, -0.001];
         for (x, y) in [(0.1, -0.2), (0.6, 0.4), (-1.1, 0.3)] {
             let px = factory(&FACTORY, x, y);
-            let moved = move_light(&FACTORY, &k, px);
+            let moved = move_light(&FACTORY, &k, px).unwrap();
             let want = kb4(&k, [x, y, 1.0]);
             assert!(
                 (moved[0] - want[0]).abs() < 1e-3 && (moved[1] - want[1]).abs() < 1e-3,
                 "{moved:?} {want:?}"
             );
         }
-        assert_eq!(move_light(&FACTORY, &k, [1e7, 1e7]), [1e7, 1e7]);
+        assert_eq!(move_light(&FACTORY, &k, [1e7, 1e7]), None);
     }
 }

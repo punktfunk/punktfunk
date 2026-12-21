@@ -55,9 +55,10 @@ pub struct Hand {
     pub orientation: [f32; 4],
     pub velocity: [f32; 3],
     pub angular_velocity: [f32; 3],
-    pub place_valid: bool,
-    pub place_tracked: bool,
-    pub turn_tracked: bool,
+    /// C `bool`s, read as bytes: anything but 0 is true, and no value is undefined behaviour.
+    pub place_valid: u8,
+    pub place_tracked: u8,
+    pub turn_tracked: u8,
     pub seen_ns: i64,
 }
 
@@ -92,11 +93,11 @@ unsafe extern "C" {
     fn pf_hands_pose(hands: *const Opaque, side: c_int, at_ns: i64, out: *mut Hand) -> bool;
 }
 
-/// One `pf_hands` object. Its calls take `&mut self`, so they never overlap.
+/// One `pf_hands` object. It is not `Sync`, so no two of its calls run at once.
 pub struct Tracker(NonNull<Opaque>);
 
-// SAFETY: the library keeps no thread-local or global state; one object may move between
-// threads as long as its calls do not overlap, which `&mut self` ensures.
+// SAFETY: the library keeps no thread-local or global state, so one object may move between
+// threads. Calls never overlap: `Tracker` is not `Sync`, and the mutating ones take `&mut self`.
 unsafe impl Send for Tracker {}
 
 impl Tracker {
@@ -167,8 +168,31 @@ const _: () = {
     assert!(size_of::<Pose>() == header::POSE && size_of::<Camera>() == header::CAMERA);
     assert!(size_of::<Led>() == header::LED && size_of::<Controller>() == header::CONTROLLER);
     assert!(size_of::<Light>() == header::LIGHT && size_of::<Hand>() == header::HAND);
+    assert!(offset_of!(Pose, position) == header::POSE_POSITION);
+    assert!(offset_of!(Pose, orientation) == header::POSE_ORIENTATION);
+    assert!(
+        offset_of!(Camera, fx) == header::CAMERA_FX && offset_of!(Camera, fy) == header::CAMERA_FY
+    );
+    assert!(
+        offset_of!(Camera, cx) == header::CAMERA_CX && offset_of!(Camera, cy) == header::CAMERA_CY
+    );
+    assert!(offset_of!(Camera, kb4) == header::CAMERA_KB4);
+    assert!(offset_of!(Camera, width) == header::CAMERA_WIDTH);
+    assert!(offset_of!(Camera, height) == header::CAMERA_HEIGHT);
     assert!(offset_of!(Camera, in_head) == header::CAMERA_IN_HEAD);
+    assert!(offset_of!(Led, position) == header::LED_POSITION);
+    assert!(offset_of!(Led, normal) == header::LED_NORMAL);
+    assert!(offset_of!(Controller, leds) == header::CONTROLLER_LEDS);
     assert!(offset_of!(Controller, imu_turn) == header::CONTROLLER_IMU_TURN);
+    assert!(offset_of!(Controller, imu_place) == header::CONTROLLER_IMU_PLACE);
+    assert!(offset_of!(Controller, accel_end) == header::CONTROLLER_ACCEL_END);
+    assert!(offset_of!(Light, x) == header::LIGHT_X && offset_of!(Light, y) == header::LIGHT_Y);
+    assert!(offset_of!(Hand, position) == header::HAND_POSITION);
+    assert!(offset_of!(Hand, orientation) == header::HAND_ORIENTATION);
+    assert!(offset_of!(Hand, velocity) == header::HAND_VELOCITY);
+    assert!(offset_of!(Hand, angular_velocity) == header::HAND_ANGULAR_VELOCITY);
     assert!(offset_of!(Hand, place_valid) == header::HAND_PLACE_VALID);
+    assert!(offset_of!(Hand, place_tracked) == header::HAND_PLACE_TRACKED);
+    assert!(offset_of!(Hand, turn_tracked) == header::HAND_TURN_TRACKED);
     assert!(offset_of!(Hand, seen_ns) == header::HAND_SEEN_NS);
 };

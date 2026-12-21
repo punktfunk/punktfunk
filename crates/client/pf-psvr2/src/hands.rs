@@ -1,33 +1,36 @@
 //! [`Hands`]: the two Sense controllers placed by the headset's cameras, with the `pf_hands`
 //! library (the `hands` feature) doing the solving.
 //!
-//! The headset finds the controllers' lights in each exposure of its four cameras and sends their
-//! centres. [`Hands`] does what the library leaves to its caller: it puts every time on the
-//! exposures' clock (a controller's report through the fastest arrivals of both devices and the
-//! calibration's `motion_late_ns`), carries the headset's own pose to each exposure, moves each
-//! light from the factory's lens formula onto the library's four-term lens, and feeds the library
-//! in the order things arrive, under one lock. Everything from a device is checked first: a count
-//! is bounded, a value finite, and a time that jumps 300 ms against its arrival starts over.
+//! The headset finds the controllers' lights in each exposure of its four cameras. [`Hands`]
+//! does what the library leaves to its caller: it puts every time on the exposures' clock (a
+//! controller's report through the fastest arrivals of both devices and `motion_late_ns`),
+//! carries the head's pose to each exposure, moves each light from the factory's lens formula
+//! onto the library's four-term lens, and feeds the library in arrival order. Every value from a
+//! device is checked first; a time out of step with its arrival three times in a row is a new
+//! clock, and a controller silent for [`SILENT_NS`] starts over.
 //!
-//! A controller silent for [`SILENT_NS`] starts over, and so does the library with both hands:
-//! it has no call for one hand, and straight lines over the gap would be wrong.
+//! No hand is placed until the headset's own camera calibration matches the file's. A hand the
+//! cameras lost is carried on its motion for 250 ms by the library; then its place stays where
+//! the library last had it, and its turn follows the motion sensor, until the cameras see it again.
 //!
-//! A hand the cameras lost is carried on its motion for 250 ms by the library. After that its
-//! place stays where the library last placed it, and its turn follows the motion sensor from the
-//! turn it had there, until the cameras see it again.
+//! Locks: the solver's state is held through a solve (up to about 13 ms). A controller report
+//! never waits for it: it is queued and given to the library, in order, by whoever holds the
+//! solver next. Asking for a place never waits either: while the solver is busy the answer is its
+//! newest one, carried by its speeds for at most [`CARRY_NS`].
 //!
 //! [`Calibration`] reads one headset's file. The file's `about` field names every unit and axis.
 
 mod calibration;
 mod sys;
 
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 pub use calibration::{Calibration, CalibrationError};
 
 use crate::headset::{lock, Headset};
 use crate::light_timing::{Clock, Timing};
-use crate::math::{Quat, Vec3};
+use crate::math::{scale, Quat, Vec3};
 use crate::sense::{self, Controller, InputReport, LedBlink, REPORT_ID_BLUETOOTH};
 use crate::tracking::clock::VtsUnwrapper;
 use crate::{
@@ -38,36 +41,58 @@ use crate::{
 const MS: i64 = 1_000_000;
 /// The exposures' clock starts 1 s in: the library takes a moment of 0 as never.
 const ORIGIN_NS: i64 = 1_000 * MS;
-/// A device time this far out of step with its arrival is a new clock.
+/// A device time this far out of step with its arrival is odd; three in a row are a new clock.
 const JUMP_NS: i64 = 300 * MS;
-/// Light reports in a row out of step with the clock that start everything over.
 const RESYNC_AFTER: u32 = 3;
+/// A light report that arrives this much sooner than the fastest one is odd too: its exposure
+/// would be taken as the newest and refuse the real ones after it.
+const EARLY_NS: i64 = 50 * MS;
 /// The library takes at most this many lights a camera.
 const MAX_LIGHTS: usize = 250;
-/// A head pose is carried at most this far past the newest pose report.
+/// A head pose is carried at most this far past the newest pose report, and never before the
+/// oldest: an exposure outside that is not solved.
 const HEAD_CARRY_NS: f64 = 100e6;
-/// No pose report within this of an exposure: the exposure is not solved.
-const HEAD_STALE_NS: f64 = 500e6;
 /// The library's place counts as the cameras' this long after its newest light and report.
 const TRACKED_NS: i64 = 250 * MS;
+/// A place further than this from the head is no hand: an arm and a controller reach about 1 m.
+const REACH_M: f64 = 1.5;
 /// The fastest arrivals are kept this long.
 const CLOCK_WINDOW_NS: i64 = 30_000 * MS;
+/// While the solver is busy its newest answer is carried by its speeds this far at most: about
+/// four of the longest solves on a real sitting (13 ms). Past it the answer stands as it was.
+const CARRY_NS: i64 = 50 * MS;
+/// A held hand's turn is carried by its rate this far past its newest report, as the assumed
+/// pose in `controllers.rs` is.
+const TURN_CARRY_NS: i64 = 80 * MS;
+/// Controller reports waiting for the solver; more are dropped, oldest first.
+const QUEUED: usize = 64;
 
 /// Where a hand is at one moment, in the head pose's tracking axes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
-    /// Metres: the middle of the controller's ring of lights.
+    /// Metres: the grip pose's origin.
     pub position: Vec3,
     /// Turns the controller's light frame into tracking axes.
     pub orientation: Quat,
     /// Turns the controller's motion sensor axes into tracking axes.
     pub sensor_orientation: Quat,
-    /// m/s; zero while `tracked` is false.
+    /// m/s, of the grip's origin; while `tracked` is false, only what the turn swings it by.
     pub linear_velocity: Vec3,
     /// rad/s as an axis times its rate.
     pub angular_velocity: Vec3,
     /// The cameras placed it within the last 250 ms. False: the place is where they last did.
     pub tracked: bool,
+}
+
+/// Whether the headset is the one the calibration file was made for, by its camera calibration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Match {
+    /// No camera calibration came yet: nothing is placed.
+    #[default]
+    Unknown,
+    Same,
+    /// Another headset: nothing is placed, and the lights go off.
+    Foreign,
 }
 
 /// What [`Hands::status`] says of one hand.
@@ -87,18 +112,18 @@ pub struct HandStatus {
 pub struct Status {
     /// Light reports solved.
     pub exposures: u64,
-    /// The headset's own calibration is not the file's: nothing is placed.
-    pub foreign: bool,
+    pub headset: Match,
     pub hands: [HandStatus; 2],
 }
 
-/// The library's rig, from a calibration.
+/// The library's rig, from a calibration. It does not change.
 struct Rig {
     calibration: Calibration,
     cameras: [sys::Camera; 4],
     controllers: [sys::Controller; 2],
     camera0: Rigid,
     sensor_turn: [Quat; 2],
+    grip: [Vec3; 2],
 }
 
 impl Rig {
@@ -139,12 +164,17 @@ impl Rig {
             let [x, y, z, w] = c.sensor_turn.map(|v| v as f32);
             Quat { w, x, y, z }.normalized()
         });
+        let grip = calibration
+            .controllers
+            .each_ref()
+            .map(|c| c.grip_place.map(|v| v as f32));
         Rig {
             calibration,
             cameras,
             controllers,
             camera0,
             sensor_turn,
+            grip,
         }
     }
 
@@ -158,11 +188,10 @@ impl Rig {
     }
 
     /// Each camera's lights: centres moved onto the four-term lens, at most [`MAX_LIGHTS`]. A
-    /// centre half a picture or more outside it is no light.
+    /// centre the factory's formula does not reach is no light.
     fn lights(&self, report: &LightReport) -> [Vec<sys::Light>; 4] {
         std::array::from_fn(|c| {
             let cam = &self.calibration.cameras[c];
-            let size = cam.size.map(f64::from);
             report
                 .lights(c)
                 .filter_map(|l| {
@@ -176,10 +205,9 @@ impl Rig {
                         f64::from(l.left) + word(17) / sum,
                         f64::from(l.top) + word(21) / sum,
                     ];
-                    let inside = (0..2).all(|i| (-size[i] / 2.0..=size[i] * 1.5).contains(&px[i]));
-                    let moved = calibration::move_light(&cam.factory, &cam.moved_onto, px);
+                    let moved = calibration::move_light(&cam.factory, &cam.moved_onto, px)?;
                     let sane = moved.iter().all(|v| v.is_finite() && v.abs() < 1e4);
-                    (inside && sane).then(|| sys::Light {
+                    sane.then(|| sys::Light {
                         x: moved[0] as f32,
                         y: moved[1] as f32,
                     })
@@ -205,6 +233,8 @@ struct HandState {
     /// The motion sensor's clock, without its wraps.
     ticks: Option<i64>,
     heard_ns: Option<i64>,
+    /// Reports in a row out of step with the clock.
+    out_of_step: u32,
     /// The newest report given to the library, on the exposures' clock.
     given_ns: Option<i64>,
     held: Option<Held>,
@@ -221,6 +251,7 @@ impl HandState {
             clock: Clock::new(CLOCK_WINDOW_NS, 1),
             ticks: None,
             heard_ns: None,
+            out_of_step: 0,
             given_ns: None,
             held: None,
             status,
@@ -228,232 +259,149 @@ impl HandState {
     }
 }
 
+/// The solver and everything it needs, under one lock.
 struct State {
-    rig: Rig,
     tracker: Option<sys::Tracker>,
     vts: VtsUnwrapper,
     /// The headset's clock against the arrivals of its light reports.
     exposures: Clock,
     out_of_step: u32,
-    newest_ns: Option<i64>,
+    /// The newest exposure taken: its stamp as sent, and on the exposures' clock.
+    newest: Option<(u32, i64)>,
+    /// Where the head was at the newest exposure solved.
+    head: Option<[f64; 3]>,
     hands: [HandState; 2],
     status: Status,
 }
 
+/// A controller report waiting for the solver.
+struct Queued {
+    side: Side,
+    report: [u8; sense::REPORT_LEN_BLUETOOTH],
+    arrival_ns: i64,
+}
+
+/// What asking for a place reads without the solver: the newest exposure, and per hand the
+/// newest answer.
+#[derive(Default)]
+struct Asked {
+    newest: Option<(u32, i64)>,
+    answers: [Option<Answer>; 2],
+}
+
+/// An answer, and the moment it was for on the exposures' clock and on the arrivals'.
+#[derive(Clone, Copy)]
+struct Answer {
+    at_ns: i64,
+    arrival_ns: Option<i64>,
+    place: Option<Place>,
+}
+
+/// Both controllers placed by the cameras of one headset. Feed it from any thread but a real-time
+/// one: a light report takes as long as the library solves it.
+pub struct Hands {
+    headset: Arc<Headset>,
+    rig: Rig,
+    timing: Mutex<Lights>,
+    queue: Mutex<VecDeque<Queued>>,
+    asked: Mutex<Asked>,
+    state: Mutex<State>,
+}
+
+/// The controllers' light timing, when each controller was heard, which one it was told is
+/// gone, and whether the app ended the placing.
+struct Lights {
+    timing: Timing,
+    heard_ns: [Option<i64>; 2],
+    gone: [bool; 2],
+    ended: bool,
+}
+
+/// The lock, also when it is poisoned; `None` while another call holds it.
+fn try_lock<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 impl State {
     /// A new library: both hands start over in it.
-    fn new_tracker(&mut self) {
+    fn new_tracker(&mut self, rig: &Rig) {
         self.tracker = None;
-        self.tracker = self.rig.tracker();
+        self.tracker = rig.tracker();
         for hand in &mut self.hands {
             (hand.given_ns, hand.status.seen_ns) = (None, None);
         }
     }
 
     /// The headset's clock jumped: everything starts over but the controllers' clocks.
-    fn restart(&mut self) {
+    fn restart(&mut self, rig: &Rig) {
         (self.vts, self.exposures) = (VtsUnwrapper::default(), Clock::new(CLOCK_WINDOW_NS, 1));
-        (self.out_of_step, self.newest_ns) = (0, None);
-        self.new_tracker();
+        (self.out_of_step, self.newest, self.head) = (0, None, None);
+        self.new_tracker(rig);
     }
 
     /// One controller starts over, with the calibration it had.
-    fn restart_hand(&mut self, side: Side) {
+    fn restart_hand(&mut self, rig: &Rig, side: Side) {
         let hand = &mut self.hands[side as usize];
         let status = HandStatus {
             restarts: hand.status.restarts + 1,
             ..hand.status
         };
         *hand = HandState::new(side, hand.calibration, status);
-        self.new_tracker();
+        self.new_tracker(rig);
     }
 
-    /// Counts the exposures a hand was placed by.
+    /// Counts the exposures a hand was placed by. A time the library gives that is not one of
+    /// the exposures given to it is not taken.
     fn count_seen(&mut self) {
-        let (Some(t), Some(at)) = (&self.tracker, self.newest_ns) else {
+        let (Some(t), Some((_, at))) = (&self.tracker, self.newest) else {
             return;
         };
         for (side, hand) in self.hands.iter_mut().enumerate() {
-            let seen = t.pose(side, at).map(|h| h.seen_ns).filter(|&ns| ns > 0);
+            let seen = t.pose(side, at).map(|h| h.seen_ns);
+            let seen = seen.filter(|ns| (ORIGIN_NS..=at).contains(ns));
             if seen.is_some() && seen != hand.status.seen_ns {
                 hand.status.seen += 1;
                 hand.status.seen_ns = seen;
             }
         }
     }
-}
 
-/// Both controllers placed by the cameras of one headset. Feed it from any thread but a real-time
-/// one: a light report takes as long as the library solves it, up to about 12 ms.
-pub struct Hands {
-    headset: Arc<Headset>,
-    timing: Mutex<Lights>,
-    state: Mutex<State>,
-}
-
-/// The controllers' light timing, which controller it was told is gone, and whether it ends.
-struct Lights {
-    timing: Timing,
-    gone: [bool; 2],
-    ending: bool,
-}
-
-impl Lights {
-    fn finish(&mut self) {
-        self.timing.finish();
-        self.ending = true;
-    }
-}
-
-impl Hands {
-    /// `None` when the library refuses the calibration's rig.
-    pub fn new(headset: Arc<Headset>, calibration: Calibration) -> Option<Hands> {
-        let rig = Rig::new(calibration);
-        let tracker = Some(rig.tracker()?);
-        let hand =
-            |side| HandState::new(side, sense::Calibration::default(), HandStatus::default());
-        Some(Hands {
-            headset,
-            timing: Mutex::new(Lights {
-                timing: Timing::default(),
-                gone: [false; 2],
-                ending: false,
-            }),
-            state: Mutex::new(State {
-                rig,
-                tracker,
-                vts: VtsUnwrapper::default(),
-                exposures: Clock::new(CLOCK_WINDOW_NS, 1),
-                out_of_step: 0,
-                newest_ns: None,
-                hands: [hand(Side::Left), hand(Side::Right)],
-                status: Status::default(),
-            }),
-        })
-    }
-
-    /// Takes one light report (interface 8, bulk `0x89`) that arrived at `arrival_ns`.
-    pub fn lights(&self, packet: &[u8], arrival_ns: i64) -> Result<(), Refused> {
-        let report = LightReport::parse(packet)?;
-        let view = self.headset.hand_view();
-        {
-            let timing = &mut lock(&self.timing).timing;
-            if let Some((us, at)) = view.motion {
-                timing.motion(us, at);
-            }
-            let lights = (0..CAMERAS).map(|c| report.count(c)).sum();
-            timing.exposure(lights, report.time_us(), arrival_ns);
-        }
-        let mut guard = lock(&self.state);
-        let st = &mut *guard;
-        if st.status.foreign {
-            return Ok(());
-        }
-        let time_us = report.time_us();
-        let mut vts_ns = st.vts.unwrap_ns(time_us);
-        let out_of_step = |least: i64, vts_ns: i64| (arrival_ns - vts_ns - least).abs() > JUMP_NS;
-        if st
-            .exposures
-            .fastest()
-            .is_some_and(|least| out_of_step(least, vts_ns))
-        {
-            st.out_of_step += 1;
-            if st.out_of_step < RESYNC_AFTER {
-                return Err(Refused::OutOfStep);
-            }
-            st.restart();
-            vts_ns = st.vts.unwrap_ns(time_us);
-        }
-        st.out_of_step = 0;
-        let t = vts_ns + ORIGIN_NS;
-        if st.newest_ns.is_some_and(|newest| t <= newest) {
-            return Err(Refused::OutOfOrder);
-        }
-        st.exposures.take(vts_ns, arrival_ns);
-        st.newest_ns = Some(t);
-        let late = st.rig.calibration.head_late_ns;
-        let Some(head) = head_at(&view.poses, time_us, late) else {
-            return Ok(());
-        };
-        let lights = st.rig.lights(&report);
-        let head = head.compose(st.rig.camera0).into_sys();
-        let Some(tracker) = &mut st.tracker else {
-            return Ok(());
-        };
-        tracker.lights(t, head, &lights);
-        st.status.exposures += 1;
-        st.count_seen();
-        Ok(())
-    }
-
-    /// Takes one transfer from the camera calibration endpoint (interface 10, bulk `0x8B`).
-    /// `Some(false)` when its camera calibration is not the one the file was made for: from then
-    /// on nothing is placed. `None` when it holds no camera calibration.
-    pub fn camera_calibration(&self, transfer: &[u8]) -> Option<bool> {
-        let found = calibration_entries(transfer)
-            .filter(|(kind, _)| *kind == CAMERA_CALIBRATION)
-            .find_map(|(_, bytes)| CameraCalibration::parse(bytes).ok())?;
-        let mut st = lock(&self.state);
-        let same = st.rig.calibration.is_of(&found);
-        if !same {
-            st.status.foreign = true;
-            st.tracker = None;
-            lock(&self.timing).finish();
-        }
-        Some(same)
-    }
-
-    /// Takes the two halves of a controller's motion calibration, as
-    /// [`Controllers::calibrate`](crate::Controllers::calibrate) does.
-    pub fn calibrate(&self, side: Side, first: &[u8], second: &[u8]) -> bool {
-        let Some(c) = sense::Calibration::parse(first, second) else {
-            return false;
-        };
-        let hand = &mut lock(&self.state).hands[side as usize];
-        hand.calibration = c;
-        hand.sense.set_calibration(c);
-        true
-    }
-
-    /// Takes one input report of a controller, report id first, that arrived at `arrival_ns`. A
-    /// controller on a cable is not placed: its lights stay off.
-    pub fn motion(&self, side: Side, report: &[u8], arrival_ns: i64) {
-        if report.first() != Some(&REPORT_ID_BLUETOOTH) {
-            return;
-        }
+    /// Takes one controller report the queue held. `input` is the report parsed.
+    fn motion(&mut self, rig: &Rig, q: &Queued) {
+        let (side, report, arrival_ns) = (q.side, &q.report[..], q.arrival_ns);
         let Ok(input) = InputReport::parse(side, report) else {
             return;
         };
-        {
-            let mut lights = lock(&self.timing);
-            lights.timing.heard(side, input.device_ticks, arrival_ns);
-            lights.gone[side as usize] = false;
-        }
-        let mut guard = lock(&self.state);
-        let st = &mut *guard;
         let i = side as usize;
-        if st.hands[i]
+        if self.hands[i]
             .heard_ns
             .is_some_and(|h| arrival_ns - h >= SILENT_NS)
         {
-            st.restart_hand(side);
+            self.restart_hand(rig, side);
         }
         let unwrap = |before: Option<i64>| match before {
             Some(t) => t + i64::from(input.imu_ticks.wrapping_sub(t as u32) as i32),
             None => i64::from(input.imu_ticks),
         };
-        let mut ticks = unwrap(st.hands[i].ticks);
-        let jumped = |hand: &HandState, ticks: i64| {
+        let mut ticks = unwrap(self.hands[i].ticks);
+        let hand = &mut self.hands[i];
+        let odd = hand.clock.fastest().is_some_and(|least| {
             let way = arrival_ns - ticks * 1000 / 3;
-            hand.clock
-                .fastest()
-                .is_some_and(|least| (way - least).abs() > JUMP_NS)
-        };
-        if jumped(&st.hands[i], ticks) {
-            st.restart_hand(side);
+            (way - least).abs() > JUMP_NS
+        });
+        hand.out_of_step = if odd { hand.out_of_step + 1 } else { 0 };
+        if odd {
+            if hand.out_of_step < RESYNC_AFTER {
+                return;
+            }
+            self.restart_hand(rig, side);
             ticks = unwrap(None);
         }
-        let hand = &mut st.hands[i];
+        let hand = &mut self.hands[i];
         let device_ns = ticks * 1000 / 3;
         hand.ticks = Some(ticks);
         hand.clock.take(device_ns, arrival_ns);
@@ -470,7 +418,7 @@ impl Hands {
         });
         let own = hand.sense.orientation();
         let turn = [own.x, own.y, own.z, own.w];
-        let (Some(cameras), Some(controller)) = (st.exposures.fastest(), hand.clock.fastest())
+        let (Some(cameras), Some(controller)) = (self.exposures.fastest(), hand.clock.fastest())
         else {
             return;
         };
@@ -482,77 +430,333 @@ impl Hands {
         {
             return;
         }
-        let late = st.rig.calibration.controllers[i].motion_late_ns.round() as i64;
-        let t = device_ns + controller - cameras + ORIGIN_NS - late;
+        let late = rig.calibration.controllers[i].motion_late_ns;
+        let t = report_time(device_ns, controller, cameras, late);
         if hand.given_ns.is_some_and(|given| t <= given) {
             return;
         }
         hand.given_ns = Some(t);
-        let Some(tracker) = &mut st.tracker else {
+        let Some(tracker) = &mut self.tracker else {
             return;
         };
         tracker.motion(i, t, &gyro, &accel, &turn);
-        st.count_seen();
+        self.count_seen();
         // Where the library has the hand now, and how the controller's own turn maps onto it.
-        let hand = &st.hands[i];
-        let fresh = recent(t, hand.status.seen_ns, Some(t));
-        let solved = st.tracker.as_ref().and_then(|tracker| tracker.pose(i, t));
-        if let Some(h) = solved.filter(|h| fresh && placed(h)) {
+        if let Some(h) = self.solved(i, t) {
             let light = from_xyzw(h.orientation);
-            let align = (light * st.rig.sensor_turn[i] * own.conjugate()).normalized();
-            st.hands[i].held = Some(Held {
+            let align = (light * rig.sensor_turn[i] * own.conjugate()).normalized();
+            self.hands[i].held = Some(Held {
                 position: h.position,
                 align,
             });
         }
     }
 
-    /// `arrival_ns` on the exposures' clock; `None` before the first light report.
-    pub fn exposure_clock(&self, arrival_ns: i64) -> Option<i64> {
-        let least = lock(&self.state).exposures.fastest()?;
-        Some(arrival_ns - least + ORIGIN_NS)
+    /// The library's place for hand `i` at `at_ns`, if it has one from recent lights, finite,
+    /// and within reach of the head.
+    fn solved(&self, i: usize, at_ns: i64) -> Option<sys::Hand> {
+        let hand = &self.hands[i];
+        let h = self.tracker.as_ref()?.pose(i, at_ns)?;
+        let near = self.head.is_some_and(|head| {
+            let d = (0..3).map(|k| (f64::from(h.position[k]) - head[k]).powi(2));
+            d.sum::<f64>().sqrt() <= REACH_M
+        });
+        (near && recent(at_ns, hand.status.seen_ns, hand.given_ns) && placed(&h)).then_some(h)
     }
 
-    /// Where `side` is at `at_ns` on the exposures' clock. `None` while the cameras never placed
-    /// it, after its controller fell silent, and for a foreign headset.
-    pub fn place(&self, side: Side, at_ns: i64) -> Option<Place> {
-        let st = lock(&self.state);
-        let i = side as usize;
-        let hand = &st.hands[i];
-        if st.status.foreign || hand.heard_ns.is_none() {
+    /// Where hand `i` is at `at_ns` on the exposures' clock; `arrival_ns`, the same moment on the
+    /// clock of the arrivals, carries a held turn.
+    fn place(&self, rig: &Rig, i: usize, at_ns: i64, arrival_ns: Option<i64>) -> Option<Place> {
+        let hand = &self.hands[i];
+        if self.status.headset != Match::Same || hand.heard_ns.is_none() {
             return None;
         }
-        let solved = st.tracker.as_ref().and_then(|t| t.pose(i, at_ns));
-        let recent = recent(at_ns, hand.status.seen_ns, hand.given_ns);
-        let own = (hand.sense.orientation(), hand.sense.angular_velocity());
-        choose(
-            solved.filter(|_| recent),
-            hand.held,
-            own,
-            st.rig.sensor_turn[i],
-        )
+        let own = carried_turn(&hand.sense, arrival_ns);
+        let parts = (rig.sensor_turn[i], rig.grip[i]);
+        choose(self.solved(i, at_ns), hand.held, own, parts)
+    }
+}
+
+/// A report's moment on the exposures' clock: its device time, moved by the fastest way from the
+/// controller to the host (`controller`, arrival minus device time) and back from the host to the
+/// headset (`cameras`, the same for the light reports), less how late the motion clock runs.
+fn report_time(device_ns: i64, controller: i64, cameras: i64, late_ns: f64) -> i64 {
+    device_ns + controller - cameras + ORIGIN_NS - late_ns.round() as i64
+}
+
+/// The controller's own turn carried by its rate to `arrival_ns`, at most [`TURN_CARRY_NS`] past
+/// its newest report, and the rate in its own axes: zero once it carries no further.
+fn carried_turn(sense: &Controller, arrival_ns: Option<i64>) -> (Quat, Vec3) {
+    let (own, rate) = (sense.orientation(), sense.angular_velocity());
+    let Some(at) = arrival_ns else {
+        return (own, rate);
+    };
+    let ahead = (at - sense.sample_host_ns().unwrap_or(at)).max(0);
+    let turned =
+        own * Quat::from_rotation_vector(scale(rate, ahead.min(TURN_CARRY_NS) as f32 * 1e-9));
+    (
+        turned.normalized(),
+        if ahead > TURN_CARRY_NS {
+            [0.0; 3]
+        } else {
+            rate
+        },
+    )
+}
+
+impl Hands {
+    /// `None` when the library refuses the calibration's rig.
+    pub fn new(headset: Arc<Headset>, calibration: Calibration) -> Option<Hands> {
+        let rig = Rig::new(calibration);
+        let tracker = Some(rig.tracker()?);
+        let hand =
+            |side| HandState::new(side, sense::Calibration::default(), HandStatus::default());
+        Some(Hands {
+            headset,
+            rig,
+            timing: Mutex::new(Lights {
+                timing: Timing::default(),
+                heard_ns: [None; 2],
+                gone: [false; 2],
+                ended: false,
+            }),
+            queue: Mutex::new(VecDeque::with_capacity(QUEUED)),
+            asked: Mutex::new(Asked::default()),
+            state: Mutex::new(State {
+                tracker,
+                vts: VtsUnwrapper::default(),
+                exposures: Clock::new(CLOCK_WINDOW_NS, 1),
+                out_of_step: 0,
+                newest: None,
+                head: None,
+                hands: [hand(Side::Left), hand(Side::Right)],
+                status: Status::default(),
+            }),
+        })
     }
 
-    /// Where `side` is at `arrival_ns`, on the clock of the arrivals.
+    /// Takes one light report (interface 8, bulk `0x89`) that arrived at `arrival_ns`. The lens
+    /// correction and the head's pose are worked out before the solver's lock is taken.
+    pub fn lights(&self, packet: &[u8], arrival_ns: i64) -> Result<(), Refused> {
+        let report = LightReport::parse(packet)?;
+        let view = self.headset.hand_view();
+        {
+            let timing = &mut lock(&self.timing).timing;
+            if let Some((us, at)) = view.motion {
+                timing.motion(us, at);
+            }
+            let lights = (0..CAMERAS).map(|c| report.count(c)).sum();
+            timing.exposure(lights, report.time_us(), arrival_ns);
+        }
+        let time_us = report.time_us();
+        let head = head_at(&view.poses, time_us, self.rig.calibration.head_late_ns);
+        let lights = head.map(|_| self.rig.lights(&report));
+        let solved = {
+            let mut guard = lock(&self.state);
+            self.drain(&mut guard);
+            let solved = self.solve(&mut guard, time_us, arrival_ns, head, lights);
+            self.drain(&mut guard);
+            self.refresh(&guard);
+            solved
+        };
+        self.give_queued();
+        solved
+    }
+
+    fn solve(
+        &self,
+        st: &mut State,
+        time_us: u32,
+        arrival_ns: i64,
+        head: Option<Rigid>,
+        lights: Option<[Vec<sys::Light>; 4]>,
+    ) -> Result<(), Refused> {
+        if st.status.headset == Match::Foreign {
+            return Ok(());
+        }
+        let mut vts_ns = st.vts.unwrap_ns(time_us);
+        let odd = st.exposures.fastest().is_some_and(|least| {
+            let way = arrival_ns - vts_ns;
+            way - least > JUMP_NS || least - way > EARLY_NS
+        });
+        st.out_of_step = if odd { st.out_of_step + 1 } else { 0 };
+        if odd {
+            if st.out_of_step < RESYNC_AFTER {
+                return Err(Refused::OutOfStep);
+            }
+            st.restart(&self.rig);
+            vts_ns = st.vts.unwrap_ns(time_us);
+        }
+        let t = vts_ns + ORIGIN_NS;
+        if st.newest.is_some_and(|(_, newest)| t <= newest) {
+            return Err(Refused::OutOfOrder);
+        }
+        st.exposures.take(vts_ns, arrival_ns);
+        st.newest = Some((time_us, t));
+        lock(&self.asked).newest = st.newest;
+        let (Some(head), Some(lights), Some(tracker)) = (head, lights, &mut st.tracker) else {
+            return Ok(());
+        };
+        let head = head.compose(self.rig.camera0);
+        tracker.lights(t, head.into_sys(), &lights);
+        st.head = Some(head.p);
+        st.status.exposures += 1;
+        st.count_seen();
+        Ok(())
+    }
+
+    /// Gives the library the controller reports that waited, in the order they arrived.
+    fn drain(&self, st: &mut State) {
+        loop {
+            let Some(q) = lock(&self.queue).pop_front() else {
+                return;
+            };
+            st.motion(&self.rig, &q);
+        }
+    }
+
+    /// Takes the solver if it is free and gives it what waits; again if more came meanwhile.
+    fn give_queued(&self) {
+        while !lock(&self.queue).is_empty() {
+            let Some(mut st) = try_lock(&self.state) else {
+                return;
+            };
+            self.drain(&mut st);
+            self.refresh(&st);
+        }
+    }
+
+    /// The newest answers again, from the solver as it is now, for the moments asked last.
+    fn refresh(&self, st: &State) {
+        let mut asked = lock(&self.asked);
+        for (i, answer) in asked.answers.iter_mut().enumerate() {
+            if let Some(a) = answer {
+                a.place = st.place(&self.rig, i, a.at_ns, a.arrival_ns);
+            }
+        }
+    }
+
+    /// Takes one transfer from the camera calibration endpoint (interface 10, bulk `0x8B`).
+    /// Whether the headset is the calibration's; `None` when it holds no camera calibration.
+    pub fn camera_calibration(&self, transfer: &[u8]) -> Option<bool> {
+        let found = calibration_entries(transfer)
+            .filter(|(kind, _)| *kind == CAMERA_CALIBRATION)
+            .find_map(|(_, bytes)| CameraCalibration::parse(bytes).ok())?;
+        Some(self.check(&found))
+    }
+
+    /// Whether `headset` is the calibration's. Hands are placed from the first "same" on; after
+    /// a "foreign" never again, and the lights go off.
+    pub fn check(&self, headset: &CameraCalibration) -> bool {
+        let same = self.rig.calibration.is_of(headset);
+        let mut st = lock(&self.state);
+        if st.status.headset == Match::Foreign {
+            return false;
+        }
+        st.status.headset = if same { Match::Same } else { Match::Foreign };
+        if !same {
+            st.tracker = None;
+            lock(&self.timing).timing.finish();
+        }
+        same
+    }
+
+    /// Takes the two halves of a controller's motion calibration, as
+    /// [`Controllers::calibrate`](crate::Controllers::calibrate) does.
+    pub fn calibrate(&self, side: Side, first: &[u8], second: &[u8]) -> bool {
+        let Some(c) = sense::Calibration::parse(first, second) else {
+            return false;
+        };
+        let hand = &mut lock(&self.state).hands[side as usize];
+        hand.calibration = c;
+        hand.sense.set_calibration(c);
+        true
+    }
+
+    /// Takes one input report of a controller, report id first, that arrived at `arrival_ns`. It
+    /// never waits for a solve: it is queued and given to the library by whoever holds it next.
+    /// A controller on a cable is not placed: its lights stay off.
+    pub fn motion(&self, side: Side, report: &[u8], arrival_ns: i64) {
+        let Ok(bytes) = <[u8; sense::REPORT_LEN_BLUETOOTH]>::try_from(report) else {
+            return;
+        };
+        let Ok(input) = InputReport::parse(side, &bytes) else {
+            return;
+        };
+        if bytes[0] != REPORT_ID_BLUETOOTH {
+            return;
+        }
+        {
+            let mut lights = lock(&self.timing);
+            lights.timing.heard(side, input.device_ticks, arrival_ns);
+            lights.heard_ns[side as usize] = Some(arrival_ns);
+            lights.gone[side as usize] = false;
+        }
+        {
+            let mut queue = lock(&self.queue);
+            if queue.len() == QUEUED {
+                queue.pop_front();
+            }
+            queue.push_back(Queued {
+                side,
+                report: bytes,
+                arrival_ns,
+            });
+        }
+        self.give_queued();
+    }
+
+    /// `arrival_ns` on the exposures' clock, through the headset's own clock as the head's pose
+    /// takes it. `None` before the first light report and the first motion report.
+    pub fn exposure_clock(&self, arrival_ns: i64) -> Option<i64> {
+        let offset = self.headset.clock_offset_ns()?;
+        let (newest_us, newest_ns) = lock(&self.asked).newest?;
+        let vts_ns = arrival_ns - offset;
+        let us = (vts_ns.div_euclid(1000) as u32).wrapping_sub(newest_us) as i32;
+        Some(newest_ns + i64::from(us) * 1000 + vts_ns.rem_euclid(1000))
+    }
+
+    /// Where `side` is at `at_ns` on the exposures' clock, waiting for the solver. `None` while
+    /// the cameras never placed it, and while the headset is not known to be the file's.
+    pub fn place(&self, side: Side, at_ns: i64) -> Option<Place> {
+        lock(&self.state).place(&self.rig, side as usize, at_ns, None)
+    }
+
+    /// Where `side` is at `arrival_ns`, on the clock of the arrivals. Never waits for a solve:
+    /// while one runs, the newest answer, carried by its speeds.
     pub fn place_at(&self, side: Side, arrival_ns: i64) -> Option<Place> {
-        self.place(side, self.exposure_clock(arrival_ns)?)
+        let at = self.exposure_clock(arrival_ns)?;
+        let i = side as usize;
+        if let Some(st) = try_lock(&self.state) {
+            let place = st.place(&self.rig, i, at, Some(arrival_ns));
+            let arrival_ns = Some(arrival_ns);
+            lock(&self.asked).answers[i] = Some(Answer {
+                at_ns: at,
+                arrival_ns,
+                place,
+            });
+            return place;
+        }
+        let answer = lock(&self.asked).answers[i]?;
+        Some(carried(answer.place?, at - answer.at_ns))
     }
 
     /// The light commands to put into the controllers' output reports now. Call it often: the
     /// second between two commands to one controller is kept here.
     pub fn due(&self, now_ns: i64) -> Vec<(Side, LedBlink)> {
-        let heard = lock(&self.state).hands.each_ref().map(|h| h.heard_ns);
         let mut lights = lock(&self.timing);
-        for (side, heard) in [Side::Left, Side::Right].into_iter().zip(heard) {
-            let silent = heard.is_some_and(|h| now_ns - h >= SILENT_NS);
-            if silent && !std::mem::replace(&mut lights.gone[side as usize], true) {
+        for side in [Side::Left, Side::Right] {
+            let i = side as usize;
+            let silent = lights.heard_ns[i].is_some_and(|h| now_ns - h >= SILENT_NS);
+            if silent && !std::mem::replace(&mut lights.gone[i], true) {
                 lights.timing.gone(side);
             }
         }
         lights.timing.due(now_ns)
     }
 
-    /// The controller took the light command numbered `sequence`.
+    /// The command numbered `sequence` was handed to the app to send. The app sends it again
+    /// until the system takes it, so this counts as the controller taking it.
     pub fn taken(&self, side: Side, sequence: u8, at_ns: i64) {
         lock(&self.timing).timing.taken(side, sequence, at_ns);
     }
@@ -564,15 +768,17 @@ impl Hands {
         lights.gone[side as usize] = true;
     }
 
-    /// From now on only "off" goes to each controller that may be lit.
+    /// The app ends the placing: from now on only "off" goes to each controller that may be lit.
     pub fn finish(&self) {
-        lock(&self.timing).finish();
+        let mut lights = lock(&self.timing);
+        lights.timing.finish();
+        lights.ended = true;
     }
 
     /// [`Hands::finish`] was called, and every "off" went that may go.
     pub fn finished(&self, now_ns: i64) -> bool {
         let lights = lock(&self.timing);
-        lights.ending && lights.timing.finished(now_ns)
+        lights.ended && lights.timing.finished(now_ns)
     }
 
     pub fn status(&self) -> Status {
@@ -591,34 +797,59 @@ impl Hands {
     }
 }
 
+/// `p` carried `dt_ns` along its speeds, at most [`CARRY_NS`] either way.
+fn carried(p: Place, dt_ns: i64) -> Place {
+    let dt = dt_ns.clamp(-CARRY_NS, CARRY_NS) as f32 * 1e-9;
+    let turn = Quat::from_rotation_vector(scale(p.angular_velocity, dt));
+    Place {
+        position: std::array::from_fn(|k| p.position[k] + p.linear_velocity[k] * dt),
+        orientation: (turn * p.orientation).normalized(),
+        sensor_orientation: (turn * p.sensor_orientation).normalized(),
+        ..p
+    }
+}
+
 /// The library's place while it has one from recent lights, else the place where it last had
-/// one, turned since by the controller's own orientation and rate (`own`). `turn` takes the
-/// motion sensor's axes into the light frame.
+/// one, turned since by the controller's own turn and rate (`own`, in its own axes). `parts`:
+/// what turns the motion sensor's axes into the light frame, and the grip's origin in that frame.
 fn choose(
     solved: Option<sys::Hand>,
     held: Option<Held>,
     own: (Quat, Vec3),
-    turn: Quat,
+    parts: (Quat, Vec3),
 ) -> Option<Place> {
-    if let Some(h) = solved.filter(placed) {
+    let (turn, grip) = parts;
+    // The grip's origin, and its speed: the ring's, and the turn's about the ring.
+    let at_grip = |origin: Vec3, speed: Vec3, light: Quat, rate: Vec3| {
+        let g = light.rotate(grip);
+        let swing = crate::math::cross(rate, g);
+        let place = std::array::from_fn(|k| origin[k] + g[k]);
+        (place, std::array::from_fn(|k| speed[k] + swing[k]))
+    };
+    if let Some(h) = solved {
         let orientation = from_xyzw(h.orientation);
+        let (position, linear_velocity) =
+            at_grip(h.position, h.velocity, orientation, h.angular_velocity);
         return Some(Place {
-            position: h.position,
+            position,
             orientation,
             sensor_orientation: (orientation * turn).normalized(),
-            linear_velocity: h.velocity,
+            linear_velocity,
             angular_velocity: h.angular_velocity,
             tracked: true,
         });
     }
     let held = held?;
     let sensor = (held.align * own.0).normalized();
+    let orientation = (sensor * turn.conjugate()).normalized();
+    let rate = sensor.rotate(own.1);
+    let (position, linear_velocity) = at_grip(held.position, [0.0; 3], orientation, rate);
     Some(Place {
-        position: held.position,
-        orientation: (sensor * turn.conjugate()).normalized(),
+        position,
+        orientation,
         sensor_orientation: sensor,
-        linear_velocity: [0.0; 3],
-        angular_velocity: sensor.rotate(own.1),
+        linear_velocity,
+        angular_velocity: rate,
         tracked: false,
     })
 }
@@ -630,7 +861,7 @@ fn recent(at_ns: i64, seen_ns: Option<i64>, given_ns: Option<i64>) -> bool {
     fresh(seen_ns) && fresh(given_ns)
 }
 
-/// The library has a place for the hand, from lights within the last 250 ms.
+/// The library has a place for the hand, from lights within the last 250 ms, all of it finite.
 fn placed(h: &sys::Hand) -> bool {
     let finite = h
         .position
@@ -638,7 +869,7 @@ fn placed(h: &sys::Hand) -> bool {
         .chain(&h.orientation)
         .chain(&h.velocity)
         .chain(&h.angular_velocity);
-    h.place_valid && h.place_tracked && finite.into_iter().all(|v| v.is_finite())
+    h.place_valid != 0 && h.place_tracked != 0 && finite.into_iter().all(|v| v.is_finite())
 }
 
 fn from_xyzw(q: [f32; 4]) -> Quat {
@@ -652,15 +883,16 @@ fn from_xyzw(q: [f32; 4]) -> Quat {
 }
 
 /// The head's pose at an exposure, from the pose reports that arrived before its lights: between
-/// the two around it, or carried on from the newest two, at most [`HEAD_CARRY_NS`] past the newest.
-/// A pose report stamped `late_ns` after an exposure belongs to it.
+/// the two around it, or carried on from the newest two, at most [`HEAD_CARRY_NS`] past the
+/// newest. An exposure before the oldest kept pose, or further past the newest, has none. A pose
+/// report stamped `late_ns` after an exposure belongs to it.
 fn head_at(poses: &[(u32, crate::math::Pose)], exposure_us: u32, late_ns: f64) -> Option<Rigid> {
     let own: Vec<f64> = poses
         .iter()
         .map(|(us, _)| f64::from(us.wrapping_sub(exposure_us) as i32) * 1e3 - late_ns)
         .collect();
     let n = own.len();
-    if n < 2 || own[n - 1] < -HEAD_STALE_NS || own[0] > HEAD_STALE_NS {
+    if n < 2 || own[0] > 0.0 || own[n - 1] < -HEAD_CARRY_NS {
         return None;
     }
     let b = own
@@ -670,7 +902,7 @@ fn head_at(poses: &[(u32, crate::math::Pose)], exposure_us: u32, late_ns: f64) -
         .clamp(1, n - 1);
     let a = b - 1;
     let step = (own[b] - own[a]).max(1e6);
-    let part = (-own[a]).min(step + HEAD_CARRY_NS) / step;
+    let part = -own[a] / step;
     let (pa, pb) = (Rigid::from(poses[a].1), Rigid::from(poses[b].1));
     let turn = qmul(
         from_rotvec(rotvec(qmul(pb.q, conj(pa.q))).map(|v| v * part)),
@@ -775,21 +1007,28 @@ pub(crate) mod tests {
         Calibration::parse(&calibration::tests::file(|_| {})).unwrap()
     }
 
-    /// A Bluetooth report of a controller at rest, its motion sensor at `ticks` and its clock at
-    /// `device`, thirds of a microsecond.
-    pub(crate) fn sense_report(n: u32, ticks: u32, device: u32) -> [u8; 78] {
+    /// A Bluetooth report of a controller lying level, turning at `gyro` counts, its motion
+    /// sensor at `ticks` and its clock at `device`, thirds of a microsecond.
+    pub(crate) fn turning_report(n: u32, ticks: u32, device: u32, gyro: [i16; 3]) -> [u8; 78] {
         let mut b = [0u8; 78];
         b[0] = REPORT_ID_BLUETOOTH;
         b[2..4].copy_from_slice(&[128, 128]);
         b[13..17].copy_from_slice(&n.to_le_bytes());
-        for (k, g) in [0i16, 2630, 3120].into_iter().enumerate() {
-            b[23 + k * 2..25 + k * 2].copy_from_slice(&g.to_le_bytes());
+        for k in 0..3 {
+            b[17 + k * 2..19 + k * 2].copy_from_slice(&gyro[k].to_le_bytes());
+            let accel = [0i16, 2630, 3120][k];
+            b[23 + k * 2..25 + k * 2].copy_from_slice(&accel.to_le_bytes());
         }
         b[29..33].copy_from_slice(&ticks.to_le_bytes());
         b[49..53].copy_from_slice(&device.to_le_bytes());
         let crc = crc32(&[0xA1], &b[..74]);
         b[74..].copy_from_slice(&crc.to_le_bytes());
         b
+    }
+
+    /// The same, at rest.
+    pub(crate) fn sense_report(n: u32, ticks: u32, device: u32) -> [u8; 78] {
+        turning_report(n, ticks, device, [0; 3])
     }
 
     /// A light report of an exposure at `time_us`, with one light in camera 0 whose box starts
@@ -808,19 +1047,41 @@ pub(crate) mod tests {
         b
     }
 
+    /// A headset's motion packet with one sample taken at `us`: bit 0 of its status says the
+    /// label is the moment.
+    pub(crate) fn status_report(us: u32) -> Vec<u8> {
+        let mut b = vec![0; 32 + 24];
+        b[32..36].copy_from_slice(&us.to_le_bytes());
+        b[32 + 22] = 1;
+        b
+    }
+
     fn hands() -> Hands {
         Hands::new(Arc::new(Headset::new()), calibration()).unwrap()
     }
 
-    /// Feeds `n` reports of `side` 15 ms apart from `at`; the time after the last.
-    fn reports(h: &Hands, side: Side, at: i64, n: u32) -> i64 {
+    /// Feeds `n` reports of `side` 15 ms apart from `at`, turning at `gyro`; the time after the
+    /// last.
+    fn turning(h: &Hands, side: Side, at: i64, n: u32, gyro: [i16; 3]) -> i64 {
         let mut t = at;
         for k in 0..n {
             let ticks = (t / 1000 * 3) as u32;
-            h.motion(side, &sense_report(k, ticks, ticks), t);
+            h.motion(side, &turning_report(k, ticks, ticks, gyro), t);
             t += 15 * MS;
         }
         t
+    }
+
+    fn reports(h: &Hands, side: Side, at: i64, n: u32) -> i64 {
+        turning(h, side, at, n, [0; 3])
+    }
+
+    /// A hand held where the library last placed it, as after a loss.
+    fn held(h: &Hands, side: Side) {
+        lock(&h.state).hands[side as usize].held = Some(Held {
+            position: [0.2, 1.1, -0.4],
+            align: Quat::IDENTITY,
+        });
     }
 
     #[test]
@@ -834,44 +1095,79 @@ pub(crate) mod tests {
         assert_eq!(h.status().hands.map(|s| s.restarts), [1, 0]);
     }
 
+    /// A clock that jumps is a new one after three reports in a row, not after one.
     #[test]
     fn a_controller_clock_that_jumps_starts_over() {
         let h = hands();
         let t = reports(&h, Side::Right, T0, 30);
-        let ticks = ((t / 1000 * 3) as u32).wrapping_add(30_000_000);
-        h.motion(Side::Right, &sense_report(31, ticks, ticks), t);
+        let jumped = |k: i64| ((t / 1000 * 3 + k * 45_000) as u32).wrapping_add(30_000_000);
+        for k in 0..2 {
+            h.motion(
+                Side::Right,
+                &sense_report(31, jumped(k), 1),
+                t + k * 15 * MS,
+            );
+        }
+        assert_eq!(h.status().hands[1].restarts, 0);
+        h.motion(Side::Right, &sense_report(33, jumped(2), 1), t + 30 * MS);
         assert_eq!(h.status().hands.map(|s| s.restarts), [0, 1]);
     }
 
+    /// One report held up 400 ms on its way neither restarts the hand nor the next one.
+    #[test]
+    fn a_single_late_report_restarts_nothing() {
+        let h = hands();
+        let t = reports(&h, Side::Left, T0, 30);
+        let ticks = (t / 1000 * 3) as u32;
+        h.motion(Side::Left, &sense_report(30, ticks, ticks), t + 400 * MS);
+        reports(&h, Side::Left, t + 15 * MS, 1);
+        // The ones after it come on time again.
+        let t = reports(&h, Side::Left, t + 420 * MS, 20);
+        assert_eq!(h.status().hands[0].restarts, 0, "{t}");
+    }
+
+    /// One report that came 40 ms sooner than any other does not set the controller's clock.
+    #[test]
+    fn a_single_early_report_does_not_move_a_clock() {
+        let h = hands();
+        let t = reports(&h, Side::Left, T0, 30);
+        let fastest = || lock(&h.state).hands[0].clock.fastest().unwrap();
+        let before = fastest();
+        let ticks = ((t + 40 * MS) / 1000 * 3) as u32;
+        h.motion(Side::Left, &sense_report(30, ticks, ticks), t);
+        reports(&h, Side::Left, t + 15 * MS, 2);
+        assert_eq!(fastest(), before);
+    }
+
     /// One light report out of step is refused, three in a row are a new clock; one older than
-    /// the newest is refused.
+    /// the newest is refused, and one much sooner than the others leaves the newest alone.
     #[test]
     fn a_headset_clock_that_jumps_starts_over() {
         let h = hands();
         let (us, t) = (5_000_000u32, T0);
         assert!(h.lights(&light_report(us, None), t).is_ok());
-        assert_eq!(
-            h.lights(&light_report(us - 16_683, None), t + 17 * MS),
-            Err(Refused::OutOfOrder)
-        );
+        let old = light_report(us - 16_683, None);
+        assert_eq!(h.lights(&old, t + 17 * MS), Err(Refused::OutOfOrder));
+        // 200 ms ahead of its arrival: refused, and the next real one is taken.
+        let early = light_report(us + 216_683, None);
+        assert_eq!(h.lights(&early, t + 17 * MS), Err(Refused::OutOfStep));
+        assert!(h
+            .lights(&light_report(us + 33_366, None), t + 34 * MS)
+            .is_ok());
         let later = us + 2_000_000;
         for k in 0..2 {
-            let out = h.lights(
-                &light_report(later + k * 16_683, None),
-                t + 17 * MS * (i64::from(k) + 1),
-            );
+            let arrival = t + 51 * MS + 17 * MS * i64::from(k);
+            let out = h.lights(&light_report(later + k * 16_683, None), arrival);
             assert_eq!(out, Err(Refused::OutOfStep));
         }
-        assert!(h
-            .lights(&light_report(later + 2 * 16_683, None), t + 51 * MS)
-            .is_ok());
-        assert_eq!(
-            h.exposure_clock(t + 51 * MS),
-            Some(i64::from(later + 2 * 16_683) * 1000 + ORIGIN_NS)
-        );
+        let taken = h.lights(&light_report(later + 2 * 16_683, None), t + 85 * MS);
+        assert!(taken.is_ok());
+        let newest = lock(&h.state).newest;
+        let us = later + 2 * 16_683;
+        assert_eq!(newest, Some((us, i64::from(us) * 1000 + ORIGIN_NS)));
     }
 
-    /// A centre far outside the picture is no light; one inside is moved and given.
+    /// A centre the factory's formula does not reach is no light; one inside is moved and given.
     #[test]
     fn a_light_far_outside_the_picture_is_left_out() {
         let rig = Rig::new(calibration());
@@ -889,46 +1185,109 @@ pub(crate) mod tests {
             orientation: [0.0, 0.0, 0.0, 1.0],
             velocity: [1.0, 0.0, 0.0],
             angular_velocity: [0.0; 3],
-            place_valid: true,
-            place_tracked: true,
-            turn_tracked: true,
-            seen_ns: 1,
+            place_valid: 1,
+            place_tracked: 1,
+            turn_tracked: 1,
+            seen_ns: ORIGIN_NS,
         }
     }
 
     /// While the library has a recent place it is given; without one, the place it last had,
-    /// still, turned by the controller's own orientation since.
+    /// still, turned by the controller's own turn since.
     #[test]
     fn a_lost_hand_stays_where_it_was_last_placed() {
         let turn = Quat::from_axis_angle([1.0, 0.0, 0.0], -0.877);
-        let own = Quat::IDENTITY;
         let held = Held {
             position: [0.3, 1.1, -0.5],
-            align: (Quat::IDENTITY * turn * own.conjugate()).normalized(),
+            align: turn,
         };
-        let p = choose(Some(hand(0.2)), Some(held), (own, [0.0; 3]), turn).unwrap();
+        let still = (Quat::IDENTITY, [0.0; 3]);
+        let p = choose(Some(hand(0.2)), Some(held), still, (turn, [0.0; 3])).unwrap();
         assert!(p.tracked && p.position == [0.2, 1.0, -0.4] && p.linear_velocity[0] == 1.0);
-        // Lost: the place stays, the turn follows the controller's own one.
-        let turned = Quat::from_axis_angle([0.0, 1.0, 0.0], 0.5);
-        let p = choose(None, Some(held), (turned, [0.0, 2.0, 0.0]), turn).unwrap();
+        // Lost: the place stays; the turn is the controller's own, a quarter turn about y,
+        // turned by `align` (written out: x = sin(-0.4385), w = cos(-0.4385) times it).
+        let quarter = Quat::from_axis_angle([0.0, 1.0, 0.0], std::f32::consts::FRAC_PI_2);
+        let p = choose(
+            None,
+            Some(held),
+            (quarter, [0.0, 2.0, 0.0]),
+            (turn, [0.0; 3]),
+        )
+        .unwrap();
         assert!(!p.tracked && p.position == held.position && p.linear_velocity == [0.0; 3]);
-        assert!(p.sensor_orientation.angle_to(held.align * turned) < 1e-5);
-        let rate = (held.align * turned).rotate([0.0, 2.0, 0.0]);
-        assert!((0..3).all(|k| (p.angular_velocity[k] - rate[k]).abs() < 1e-5));
-        // The library's place that is not recent, or not a place, is not taken either.
-        let stale = sys::Hand {
-            place_tracked: false,
-            ..hand(0.2)
+        let near = |a: Quat, b: Quat| {
+            (a.w - b.w).abs() + (a.x - b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs() < 1e-4
+        };
+        let (c, s) = {
+            let half = std::f32::consts::FRAC_1_SQRT_2;
+            (0.4385f32.cos() * half, 0.4385f32.sin() * half)
+        };
+        let want = Quat {
+            w: c,
+            x: -s,
+            y: c,
+            z: -s,
         };
         assert!(
-            !choose(Some(stale), Some(held), (own, [0.0; 3]), turn)
-                .unwrap()
-                .tracked
+            near(p.sensor_orientation, want),
+            "{:?}",
+            p.sensor_orientation
         );
-        assert_eq!(choose(None, None, (own, [0.0; 3]), turn), None);
+        // The rate about the sensor's y, turned by `align`: (0, 2 cos 0.877, -2 sin 0.877).
+        let rate = [0.0, 2.0 * 0.877f32.cos(), -2.0 * 0.877f32.sin()];
+        assert!(
+            (0..3).all(|k| (p.angular_velocity[k] - rate[k]).abs() < 1e-4),
+            "{:?}",
+            p.angular_velocity
+        );
+        assert_eq!(choose(None, None, still, (turn, [0.0; 3])), None);
     }
 
-    /// A hand whose newest light or report is over 250 ms old is not placed by the library.
+    /// The place given is the grip's origin, `grip` metres from the ring's in the light frame.
+    #[test]
+    fn the_grip_offset_is_applied() {
+        let quarter = Quat::from_axis_angle([0.0, 1.0, 0.0], std::f32::consts::FRAC_PI_2);
+        let mut h = hand(0.2);
+        h.orientation = [quarter.x, quarter.y, quarter.z, quarter.w];
+        let parts = (Quat::IDENTITY, [0.0, 0.0, 0.1]);
+        let p = choose(Some(h), None, (Quat::IDENTITY, [0.0; 3]), parts).unwrap();
+        // A quarter turn about y takes the light frame's +z to the world's +x.
+        let want = [0.3, 1.0, -0.4];
+        assert!(
+            (0..3).all(|k| (p.position[k] - want[k]).abs() < 1e-6),
+            "{:?}",
+            p.position
+        );
+    }
+
+    /// A held hand's turn is carried by its rate past its newest report, 80 ms at most, and its
+    /// rate is zero beyond.
+    #[test]
+    fn a_held_turn_is_carried_like_the_assumed_one() {
+        let h = hands();
+        // 938 counts are 2 rad/s about an axis in the sensor's y-z plane.
+        let t = turning(&h, Side::Left, T0, 30, [0, 605, 717]);
+        let last = t - 15 * MS;
+        let st = lock(&h.state);
+        let sense = &st.hands[0].sense;
+        let at = sense.sample_host_ns().unwrap();
+        assert!((at - last).abs() < 2 * MS, "{}", (at - last) / MS);
+        let (now, _) = carried_turn(sense, Some(at));
+        for (ahead_ms, turned) in [(40, 0.08), (100, 0.16)] {
+            let (q, rate) = carried_turn(sense, Some(at + ahead_ms * MS));
+            assert!(
+                (q.angle_to(now) - turned).abs() < 2e-3,
+                "{ahead_ms}: {}",
+                q.angle_to(now)
+            );
+            let norm = rate.iter().map(|r| r * r).sum::<f32>().sqrt();
+            assert!(
+                (norm - if ahead_ms > 80 { 0.0 } else { 2.0 }).abs() < 0.02,
+                "{norm}"
+            );
+        }
+    }
+
     #[test]
     fn a_place_needs_a_recent_light_and_report() {
         let at = T0;
@@ -947,18 +1306,31 @@ pub(crate) mod tests {
             h = hand(bad);
             assert!(!placed(&h));
         }
-        assert!(placed(&hand(0.2)));
+        let mut h = hand(0.2);
+        h.place_tracked = 0;
+        assert!(!placed(&h));
+        h.place_tracked = 7;
+        assert!(placed(&h));
     }
 
-    #[test]
-    fn a_calibration_of_another_headset_stops_the_placing() {
-        let h = hands();
-        assert_eq!(h.camera_calibration(b"not a transfer"), None);
+    /// A transfer holding the camera calibration whose lenses carry `focal`.
+    pub(crate) fn transfer(focal: f32) -> Vec<u8> {
         let mut block = vec![0u8; 24 + 4 * 228];
         block[..4].copy_from_slice(b"SIE\x01");
         let size = block.len() as u16;
         block[4..6].copy_from_slice(&size.to_le_bytes());
         block[15] = 4;
+        let file = calibration();
+        for (c, cam) in file.cameras.iter().enumerate() {
+            let at = 24 + c * 228;
+            for (k, m) in cam.factory[..9].iter().enumerate() {
+                let m = if k == 0 { focal } else { *m as f32 };
+                block[at + 8 + k * 4..at + 12 + k * 4].copy_from_slice(&m.to_le_bytes());
+            }
+            for (k, d) in cam.factory[9..].iter().enumerate() {
+                block[at + 44 + k * 8..at + 52 + k * 8].copy_from_slice(&d.to_le_bytes());
+            }
+        }
         let mut transfer = vec![0u8; 32 + 12];
         transfer[..4].copy_from_slice(b"VD\x00\x02");
         transfer[8] = 1;
@@ -968,10 +1340,141 @@ pub(crate) mod tests {
         transfer.extend(&block);
         let len = transfer.len() as u32;
         transfer[4..8].copy_from_slice(&len.to_le_bytes());
-        assert_eq!(h.camera_calibration(&transfer), Some(false));
-        assert!(h.status().foreign);
+        transfer
+    }
+
+    /// Nothing is placed until the headset is known to be the file's; another headset's
+    /// calibration stops the placing for good and stays in the status.
+    #[test]
+    fn a_hand_is_placed_only_on_the_calibrations_headset() {
+        let h = hands();
         reports(&h, Side::Left, T0, 3);
+        held(&h, Side::Left);
+        assert_eq!(h.status().headset, Match::Unknown);
+        assert_eq!(h.place(Side::Left, T0), None, "unknown");
+        assert_eq!(h.camera_calibration(b"not a transfer"), None);
+        let focal = calibration().cameras[0].factory[0] as f32;
+        assert_eq!(h.camera_calibration(&transfer(focal)), Some(true));
+        assert!(h.place(Side::Left, T0).is_some(), "same");
+        assert_eq!(h.camera_calibration(&transfer(focal + 1.0)), Some(false));
+        assert_eq!(h.status().headset, Match::Foreign);
         assert_eq!(h.place(Side::Left, T0), None);
+        assert_eq!(
+            h.camera_calibration(&transfer(focal)),
+            Some(false),
+            "foreign for good"
+        );
+    }
+
+    /// The asked moment reaches the exposures' clock through the headset's own clock, as the
+    /// head's pose does, not through the light reports' slower way.
+    #[test]
+    fn hands_and_head_are_placed_for_the_same_moment() {
+        let headset = Arc::new(Headset::new());
+        let h = Hands::new(headset.clone(), calibration()).unwrap();
+        // Motion samples arrive 1 ms after they are taken: host = headset + 1 ms.
+        for k in 0..50u32 {
+            let us = 5_000_000 + k * 1_000;
+            headset
+                .feed_motion(&status_report(us), T0 + i64::from(k) * MS + MS)
+                .unwrap();
+        }
+        // An exposure at 5,033,000 µs whose lights arrive 9 ms later.
+        h.lights(&light_report(5_033_000, None), T0 + 42 * MS)
+            .unwrap();
+        // T0 + 34 ms is the headset's 5,033,000 µs: the exposure's own moment.
+        assert_eq!(
+            h.exposure_clock(T0 + 34 * MS),
+            Some(5_033_000_000 + ORIGIN_NS)
+        );
+        assert_eq!(
+            h.exposure_clock(T0 + 45 * MS),
+            Some(5_044_000_000 + ORIGIN_NS)
+        );
+    }
+
+    /// A report's moment, the numbers by hand: measured at the controller's 1,000 ms, which
+    /// reaches the host 5 ms later at its fastest; an exposure at the headset's 2,000 ms reaches
+    /// the host at 1,009 ms at its fastest, so the host's 1,005 ms is the headset's 1,996 ms;
+    /// 7.75 ms of the motion clock's lateness off, 1 s of origin on.
+    #[test]
+    fn a_reports_moment_is_on_the_exposures_clock() {
+        let controller = 1_005_000_000 - 1_000_000_000;
+        let cameras = 1_009_000_000 - 2_000_000_000;
+        let t = report_time(1_000_000_000, controller, cameras, 7.75e6);
+        assert_eq!(t, 2_988_250_000);
+    }
+
+    /// A report that arrives while a light report is being solved waits in the queue and is
+    /// given to the library, in order, by whoever takes the solver next.
+    #[test]
+    fn a_report_waits_for_the_solver_and_keeps_its_order() {
+        let h = hands();
+        reports(&h, Side::Right, T0, 3);
+        let guard = lock(&h.state);
+        let ticks = |t: i64| (t / 1000 * 3) as u32;
+        let t = T0 + 45 * MS;
+        // From another thread, which must come back while the solver is held.
+        let (done, returned) = std::sync::mpsc::channel();
+        let (back, queued, heard) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                h.motion(Side::Right, &sense_report(3, ticks(t), ticks(t)), t);
+                let second = sense_report(4, ticks(t + 15 * MS), 0);
+                h.motion(Side::Right, &second, t + 15 * MS);
+                done.send(()).unwrap();
+            });
+            let back = returned.recv_timeout(std::time::Duration::from_secs(2));
+            let queued = lock(&h.queue).len();
+            let heard = guard.hands[1].heard_ns;
+            // Let go before the thread is joined, so a call that waits fails here, not hangs.
+            drop(guard);
+            (back, queued, heard)
+        });
+        assert!(back.is_ok(), "the call waited for the solver");
+        assert_eq!((queued, heard), (2, Some(T0 + 30 * MS)));
+        h.give_queued();
+        assert!(lock(&h.queue).is_empty());
+        let st = lock(&h.state);
+        assert_eq!(st.hands[1].heard_ns, Some(t + 15 * MS));
+        assert_eq!(st.hands[1].ticks, Some(i64::from(ticks(t + 15 * MS))));
+    }
+
+    /// While the solver is busy a place is its newest answer carried by the answer's speeds; it
+    /// agrees with the answer taken under the lock.
+    #[test]
+    fn a_place_asked_while_the_solver_is_busy_is_carried() {
+        let headset = Arc::new(Headset::new());
+        let h = Hands::new(headset.clone(), calibration()).unwrap();
+        let focal = calibration().cameras[0].factory[0] as f32;
+        h.camera_calibration(&transfer(focal));
+        for k in 0..200u32 {
+            let us = 5_000_000 + k * 1_000;
+            headset
+                .feed_motion(&status_report(us), T0 + i64::from(k) * MS)
+                .unwrap();
+        }
+        h.lights(&light_report(5_100_000, None), T0 + 109 * MS)
+            .unwrap();
+        let t = turning(&h, Side::Left, T0 + 110 * MS, 6, [0, 605, 717]);
+        held(&h, Side::Left);
+        let first = h.place_at(Side::Left, t).unwrap();
+        let asked = t + 20 * MS;
+        let busy = {
+            let _solving = lock(&h.state);
+            h.place_at(Side::Left, asked).unwrap()
+        };
+        let free = h.place_at(Side::Left, asked).unwrap();
+        let apart = (0..3).map(|k| (busy.position[k] - free.position[k]).abs());
+        assert!(apart.fold(0.0, f32::max) < 1e-4, "{busy:?} {free:?}");
+        assert!(busy.sensor_orientation.angle_to(free.sensor_orientation) < 2e-3);
+        // 20 ms at 2 rad/s.
+        assert!((busy.sensor_orientation.angle_to(first.sensor_orientation) - 0.04).abs() < 2e-3);
+        // Carried 50 ms at most from the newest answer, the one asked last.
+        let far = {
+            let _solving = lock(&h.state);
+            h.place_at(Side::Left, t + 500 * MS).unwrap()
+        };
+        assert!((far.sensor_orientation.angle_to(free.sensor_orientation) - 0.1).abs() < 2e-3);
     }
 
     #[test]
@@ -984,14 +1487,16 @@ pub(crate) mod tests {
             (us, p)
         };
         let poses = [at(0.0, 1_000), at(0.1, 17_000)];
-        // Between the two, past the newest, and no further than 100 ms past it.
-        let x = |us: u32| head_at(&poses, us, 0.0).unwrap().p[0];
-        assert!((x(9_000) - 0.05).abs() < 1e-6);
-        assert!((x(25_000) - 0.15).abs() < 1e-6);
-        assert!((x(500_000) - x(117_000)).abs() < 1e-9);
-        assert!(head_at(&poses, 800_000, 0.0).is_none());
+        // Between the two, and past the newest, no further than 100 ms past it.
+        let x = |us: u32| head_at(&poses, us, 0.0).map(|r| r.p[0]);
+        assert!((x(9_000).unwrap() - 0.05).abs() < 1e-6);
+        assert!((x(25_000).unwrap() - 0.15).abs() < 1e-6);
+        assert!(x(117_000).is_some() && x(117_001).is_none());
+        // Before the oldest kept pose there is none, nor with one pose alone.
+        assert!(x(999).is_none());
         assert!(head_at(&poses[..1], 9_000, 0.0).is_none());
         // A pose stamped 8 ms after the exposure belongs to it.
-        assert!((head_at(&poses, 9_000, 8e6).unwrap().p[0] - 0.1).abs() < 1e-6);
+        let late = head_at(&poses, 9_000, 8e6).unwrap().p[0];
+        assert!((late - 0.1).abs() < 1e-6);
     }
 }

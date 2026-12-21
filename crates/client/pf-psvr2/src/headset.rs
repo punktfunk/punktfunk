@@ -334,6 +334,13 @@ impl Headset {
             .map(PredictedPose::from)
     }
 
+    /// The headset's clock against the host's, `host - headset` in ns, as the head's pose takes
+    /// it; `None` before the first motion sample.
+    #[cfg(feature = "hands")]
+    pub(crate) fn clock_offset_ns(&self) -> Option<i64> {
+        lock(&self.state).tracker.clock_offset_ns()
+    }
+
     #[cfg(feature = "hands")]
     pub(crate) fn hand_view(&self) -> HeadView {
         let state = lock(&self.state);

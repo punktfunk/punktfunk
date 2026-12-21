@@ -133,10 +133,23 @@ impl Clock {
         self.slots.iter().map(|s| s.1).min().unwrap_or(0)
     }
 
-    /// The smallest `arrival - device time` of the window; `None` before the first report.
+    /// The fastest `arrival - device time` of the window, robust against one odd report: the
+    /// second smallest of the quarter seconds' smallest, or the only one. `None` before any.
     #[cfg(feature = "hands")]
     pub(crate) fn fastest(&self) -> Option<i64> {
-        self.slots.iter().map(|s| s.1).min()
+        let mut least = [i64::MAX; 2];
+        for &(_, way) in &self.slots {
+            if way < least[0] {
+                least = [way, least[0]];
+            } else if way < least[1] {
+                least[1] = way;
+            }
+        }
+        match least {
+            [i64::MAX, _] => None,
+            [only, i64::MAX] => Some(only),
+            [_, second] => Some(second),
+        }
     }
 
     /// How much later than the fastest report in the window this estimate puts the device's clock.
