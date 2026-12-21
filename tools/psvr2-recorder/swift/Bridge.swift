@@ -75,7 +75,12 @@ private final class Recorder {
         try headset.open(
             [.motion, .pose, .lights, .calibration, .pictures],
             onReport: { [unowned self] stream, bytes, ns in pass(stream.number, bytes, ns) },
-            onLost: { [unowned self] in tell(.log, "\($1)") },
+            onLost: { [unowned self] stream, error in
+                // Only the pictures can miss from a recording. The close lets `reopen` open again.
+                guard stream != .pictures else { return tell(.log, "\(error)") }
+                headset.close()
+                tell(.ended, "\(error)")
+            },
             onEnd: { [unowned self] in tell(.ended, "\($0)") })
     }
 
