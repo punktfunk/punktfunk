@@ -533,8 +533,10 @@ pub unsafe extern "C" fn punktfunk_psvr2_camera_mode_request(
 }
 
 /// Both Sense controllers of one headset, from [`punktfunk_psvr2_controllers_new`]. Any thread but
-/// a real-time one may call: a camera feed takes as long as its tracker needs, every other call
-/// holds a lock for a few microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one
+/// a real-time one may call. While [`punktfunk_psvr2_controllers_hands`] places the hands, a light
+/// report solves, and a controller's report now and then does too, up to about 14 ms. The states,
+/// the output reports and the controllers' reports never wait for another call's solve; the
+/// calibrations and the hands status do. Everything else takes microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one
 /// monotonic clock, the one the headset's reports are fed with: `CLOCK_UPTIME_RAW` on a Mac.
 pub struct PunktfunkPsvr2Controllers {
     inner: pf_psvr2::Controllers,
