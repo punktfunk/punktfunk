@@ -13,10 +13,10 @@
 //! cameras lost is carried on its motion for 250 ms by the library; then its place stays where
 //! the library last had it, and its turn follows the motion sensor, until the cameras see it again.
 //!
-//! Locks: the solver's state is held through a solve (up to about 13 ms). A controller report
-//! never waits for it: it is queued and given to the library, in order, by whoever holds the
-//! solver next. Asking for a place never waits either: while the solver is busy the answer is its
-//! newest one, carried by its speeds for at most [`CARRY_NS`].
+//! Locks: the solver's state is held through a solve (at worst 12 to 15 ms as a rule, 47 ms
+//! measured once). A controller report never waits for it: it is queued and given to the library,
+//! in order, by whoever holds the solver next. Asking for a place never waits either: while the
+//! solver is busy the answer is its newest one, carried by its speeds for at most [`CARRY_NS`].
 //!
 //! [`Calibration`] reads one headset's file. The file's `about` field names every unit and axis.
 
@@ -62,7 +62,7 @@ const REACH_M: f64 = 1.5;
 /// The fastest arrivals are kept this long.
 const CLOCK_WINDOW_NS: i64 = 30_000 * MS;
 /// While the solver is busy its newest answer is carried by its speeds this far at most: about
-/// four of the longest solves on a real sitting (13 ms). Past it the answer stands as it was.
+/// four of the longest solves of a usual sitting (13 ms). Past it the answer stands as it was.
 const CARRY_NS: i64 = 50 * MS;
 /// A held hand's turn is carried by its rate this far past its newest report, as the assumed
 /// pose in `controllers.rs` is.
@@ -716,7 +716,7 @@ impl Hands {
     /// Takes one input report of a controller, report id first, that arrived at `arrival_ns`. It
     /// never waits for a solve: it is queued and given to the library by whoever holds it next.
     /// With the solver free that is this call, and the library may then solve the newest exposure
-    /// once more, up to about 12 ms.
+    /// once more.
     /// A controller on a cable is not placed: its lights stay off.
     pub fn motion(&self, side: Side, report: &[u8], arrival_ns: i64) {
         let Ok(bytes) = <[u8; sense::REPORT_LEN_BLUETOOTH]>::try_from(report) else {
@@ -798,7 +798,7 @@ impl Hands {
             let i = side as usize;
             let silent = lights.heard_ns[i].is_some_and(|h| now_ns - h >= SILENT_NS);
             if silent && !std::mem::replace(&mut lights.gone[i], true) {
-                lights.timing.gone(side);
+                lights.timing.silent(side);
             }
         }
         lights.timing.due(now_ns)
@@ -810,7 +810,7 @@ impl Hands {
         lock(&self.timing).timing.taken(side, sequence, at_ns);
     }
 
-    /// The controller in `side` is gone.
+    /// The controller in `side` is not connected any more: a lit one gets no "off" either.
     pub fn gone(&self, side: Side) {
         let mut lights = lock(&self.timing);
         lights.timing.gone(side);

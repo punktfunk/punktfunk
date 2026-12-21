@@ -249,7 +249,10 @@ impl Count {
 #[derive(Default)]
 struct Hand {
     clock: Clock,
-    /// The controller's clock in thirds of a microsecond, without its wraps.
+    /// The controller is connected: it was heard, and not said to be gone since. Only one that is
+    /// can take an "off".
+    here: bool,
+    /// The controller's clock in thirds of a microsecond, without its wraps. `None` while silent.
     ticks: Option<i64>,
     since_ns: i64,
     /// The delay it flashes at, by its own [`Clock`]. `None` until a search found it.
@@ -385,12 +388,19 @@ impl Timing {
                 i64::from(device_ticks)
             }
         };
-        hand.ticks = Some(ticks);
+        (hand.here, hand.ticks) = (true, Some(ticks));
         hand.clock.take(ticks * 1000 / 3, arrival_ns);
     }
 
-    /// The controller is off.
+    /// The controller is not connected any more. It gets no "off" until it is heard again.
     pub fn gone(&mut self, side: Side) {
+        self.silent(side);
+        self.hands[side as usize].here = false;
+    }
+
+    /// Nothing comes from the controller. Its clock, its delay and its search are dropped. It may
+    /// still take reports, so a lit one still gets its "off" at the end, which needs no clock.
+    pub fn silent(&mut self, side: Side) {
         let known = self.known(side);
         let hand = &mut self.hands[side as usize];
         (hand.known, hand.good) = (known, None);
@@ -443,7 +453,7 @@ impl Timing {
     pub fn finished(&self, now_ns: i64) -> bool {
         [Side::Left, Side::Right].into_iter().all(|side| {
             let hand = &self.hands[side as usize];
-            !hand.lit || hand.ticks.is_none() || hand.offs >= OFFS && self.may(side, now_ns)
+            !hand.lit || !hand.here || hand.offs >= OFFS && self.may(side, now_ns)
         })
     }
 
@@ -459,7 +469,7 @@ impl Timing {
         if self.finishing {
             for side in BOTH {
                 let hand = &self.hands[side as usize];
-                if hand.lit && hand.ticks.is_some() {
+                if hand.lit && hand.here {
                     let off = self.command(side, led_phase::ALL_OFF, 0, now_ns);
                     due.extend(off.map(|blink| (side, blink)));
                 }

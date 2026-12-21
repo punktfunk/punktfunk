@@ -521,6 +521,11 @@ impl Controllers {
         #[cfg(feature = "hands")]
         if let Some(t) = self.tracking() {
             t.motion(side, report, arrival_ns);
+            // Detached meanwhile: the tracker must not wait for that controller at the end.
+            let hands = self.hands();
+            if hands[side as usize].heard_ns.is_none() {
+                t.gone(side);
+            }
         }
         Ok(changed)
     }
@@ -545,8 +550,9 @@ impl Controllers {
     /// Forgets the controller in this hand. Another one, or the same one back, starts afresh; the
     /// hand's edge counts and what it plays go on.
     pub fn detach(&self, side: Side) {
-        let hand = &mut self.hands()[side as usize];
-        *hand = hand.emptied();
+        // Held until the tracker knows too, so no light command is made for the hand between.
+        let mut hands = self.hands();
+        hands[side as usize] = hands[side as usize].emptied();
         #[cfg(feature = "hands")]
         if let Some(t) = self.tracking() {
             t.gone(side);
@@ -634,7 +640,8 @@ impl Controllers {
     }
 
     /// Ends the cameras' placing: each lit controller gets its "off" in the next reports, and
-    /// the hands go back to their assumed place once the last one went.
+    /// the hands go back to their assumed place once the last one went. A silent controller gets
+    /// it too, a detached one does not.
     pub fn end_hands(&self) {
         if let Some(t) = self.tracking() {
             t.finish();
@@ -1474,14 +1481,25 @@ mod tests {
             b
         }
 
+        type Sent = Vec<(i64, usize, Vec<u8>)>;
+
         /// Runs `ms` from `*t`, asks for both reports every 5 ms, and gives every report sent
         /// with its time and side.
-        fn run(
+        fn run(c: &Controllers, headset: &Headset, t: &mut i64, ms: i64) -> Sent {
+            run_as(c, headset, t, ms, 5, [true; 2], [true; 2])
+        }
+
+        /// The same with a report asked for every `every` ms, only of the hands that are `asked`,
+        /// and input only from those that `report`.
+        fn run_as(
             c: &Controllers,
             headset: &Headset,
             t: &mut i64,
             ms: i64,
-        ) -> Vec<(i64, usize, Vec<u8>)> {
+            every: i64,
+            asked: [bool; 2],
+            report: [bool; 2],
+        ) -> Sent {
             let mut sent = Vec::new();
             for _ in 0..ms {
                 *t += MS;
@@ -1492,13 +1510,20 @@ mod tests {
                 }
                 if *t % (15 * MS) < MS {
                     for side in [Side::Left, Side::Right] {
+                        if !report[side as usize] {
+                            continue;
+                        }
                         let ticks = (*t / 1000 * 3) as u32;
                         c.feed(side, &sense_report((*t / MS) as u32, ticks, ticks), *t)
                             .unwrap();
                     }
                 }
-                if *t % (5 * MS) < MS {
-                    for (h, side) in [Side::Left, Side::Right].into_iter().enumerate() {
+                if *t % (every * MS) < MS {
+                    for side in [Side::Left, Side::Right] {
+                        let h = side as usize;
+                        if !asked[h] {
+                            continue;
+                        }
                         if let Some(r) = c.next_output(side, *t).report {
                             sent.push((*t, h, r.bytes().to_vec()));
                         }
@@ -1594,6 +1619,43 @@ mod tests {
                 let _ = side;
             }
             out
+        }
+
+        /// A controller whose input pauses can still take reports: a lit one gets its "off", and
+        /// the placing runs until it did.
+        #[test]
+        fn a_silent_lit_controller_gets_its_off() {
+            let (headset, c) = rig();
+            assert!(c.start_hands(calibration()));
+            let mut t = T0;
+            let mut sent = run(&c, &headset, &mut t, 3_000);
+            assert_eq!(commands(&sent, 0).last().unwrap().1[0], led_phase::PRESCAN);
+            let quiet = [false, true];
+            sent.extend(run_as(&c, &headset, &mut t, 600, 20, [true; 2], quiet));
+            let end = t;
+            c.end_hands();
+            while c.hands_status().is_some() {
+                assert!(t - end <= 1_020 * MS, "still runs");
+                sent.extend(run_as(&c, &headset, &mut t, 1, 20, [true; 2], quiet));
+            }
+            let (at, led) = *commands(&sent, 0).last().unwrap();
+            assert_eq!(led[0], led_phase::ALL_OFF, "ended without an off");
+            assert!(at > end);
+        }
+
+        /// A controller that is detached while it is lit takes nothing: the end does not wait.
+        #[test]
+        fn a_detached_lit_controller_does_not_hold_the_end() {
+            let (headset, c) = rig();
+            assert!(c.start_hands(calibration()));
+            let mut t = T0;
+            let sent = run(&c, &headset, &mut t, 3_000);
+            assert_eq!(commands(&sent, 0).last().unwrap().1[0], led_phase::PRESCAN);
+            c.detach(Side::Left);
+            c.end_hands();
+            assert!(c.hands_status().is_some());
+            run_as(&c, &headset, &mut t, 20, 20, [true; 2], [false, true]);
+            assert_eq!(c.hands_status(), None);
         }
 
         /// An end and a new start keep the second between two commands to a controller, and
