@@ -100,11 +100,41 @@ final class VrPresenterTests: XCTestCase {
     /// The presenter renews the display's mode then, once a start.
     func testOnlyTheFirstDrawableShownIsTheFirst() {
         let tally = VrTally()
-        for _ in 0..<2 {
+        for start in 1...2 {
             tally.reset(period: 0.01)
-            XCTAssertFalse(tally.presented(1, at: 0), "never shown")
-            XCTAssertTrue(tally.presented(2, at: 1))
-            XCTAssertFalse(tally.presented(3, at: 1.01))
+            XCTAssertFalse(tally.presented(10 * start - 1, at: 0.9), "a drawable of the start before")
+            for i in 1...9 {
+                tally.refreshed(at: 0.98, target: 1, drawable: 10 * start + i, poseAgeMs: nil, predictionMs: 20, cpuMs: 0)
+                XCTAssertEqual(tally.presented(10 * start + i, at: i == 1 ? 0 : 1), i == 2, "\(i): 1 is never shown")
+            }
+            XCTAssertEqual(tally.snapshot().presented, 8)
+            XCTAssertEqual(tally.snapshot().dropped, 1)
+        }
+    }
+
+    /// A start that kept the display's mode renews it at the first picture, once; one that changed
+    /// the mode does not.
+    func testAKeptModeIsRenewedAtTheFirstPicture() throws {
+        let r = try XCTUnwrap(VrRenderer(optics: Self.optics, meshes: Self.plainMeshes), "no Metal device")
+        // Any display's mode will do, and no display has the number: nothing here is set.
+        let modes = [nil, CGDisplayCopyDisplayMode(CGMainDisplayID())]
+        let none: CGDirectDisplayID = 0xFFFF_FFF1
+        for (i, restore) in modes.enumerated() where i == 0 || restore != nil {
+            let presenter = VrPresenter(tracker: try XCTUnwrap(Psvr2Tracker()), renderer: r, hdr: .psvr2)
+            presenter.display = VrDisplay.Taken(id: none, restore: restore)
+            defer { presenter.display = nil }
+            var renewed: [CGDirectDisplayID] = []
+            presenter.renew = { renewed.append($0) }
+            var shown: MTLDrawablePresentedHandler = { _ in }
+            _ = try Self.draw(r, view: .origin, room: .zero, size: (64, 32)) { cb, target in
+                shown = presenter.draw(cb, into: target, now: 1, target: 1.01).shown
+            }
+            presenter.tally.refreshed(at: 1, target: 1.01, drawable: 0, poseAgeMs: nil, predictionMs: 10, cpuMs: 0)
+            for time in [0, 1.01, 1.02] { shown(VrLightTests.FakeDrawable(shown: time)) }
+            let queued = expectation(description: "the main queue ran")
+            DispatchQueue.main.async { queued.fulfill() }
+            wait(for: [queued], timeout: 10)
+            XCTAssertEqual(renewed, restore == nil ? [none] : [])
         }
     }
 
@@ -113,20 +143,35 @@ final class VrPresenterTests: XCTestCase {
         tally.trace = trace
         tally.refreshed(at: 1, target: 1.02, drawable: 0, poseAgeMs: nil, predictionMs: 20, cpuMs: 0) // an earlier start's
         tally.reset(period: 0.01)
-        // 70 s at 100 Hz: refresh 100 is left out, 6500 to 6502 are too, and 6600 is never shown.
-        for i in 0..<7000 where i != 100 && !(6500...6502).contains(i) {
+        // 70 s at 100 Hz: 50 and 150 are left out, 6500 to 6502 are too, and 6600 is never shown.
+        for i in 0..<7000 where i != 50 && i != 150 && !(6500...6502).contains(i) {
             let t = 5 + Double(i) * 0.01, early = i % 10 == 0 ? 0.003 : 0
             tally.refreshed(at: t - 0.02 - early, deadline: t - 0.01, target: t, drawable: i, poseAgeMs: nil, predictionMs: 20, cpuMs: 0)
             tally.presented(i, at: i == 6600 ? 0 : t)
         }
-        let run = VrTraceSummary(trace.all, period: 0.01)
+        let run = VrTraceSummary(tally.traced(), period: 0.01)
         XCTAssertEqual(run.hz, 100, accuracy: 1e-6)
+        XCTAssertEqual(run.refreshes, 7000)
+        XCTAssertEqual(run.missedAtStart, 1, "the first second stands by itself")
         XCTAssertEqual(run.perMinute, [1, 4])
         XCTAssertEqual(run.longest, 3)
-        XCTAssertEqual(run.missedShare, 5.0 / 7000, accuracy: 1e-12)
+        XCTAssertEqual(run.missedShare, 5.0 / 6899, accuracy: 1e-12)
         XCTAssertEqual(run.offClock, 0.1, accuracy: 0.001)
         XCTAssertEqual(trace.all[0].deadline, 4.99, accuracy: 1e-9)
-        XCTAssertTrue(VrTraceSummary([], period: 0.01).perMinute.isEmpty)
+    }
+
+    /// The runs a gate on missed refreshes alone lets pass.
+    func testARunThatStoppedDrawingIsNotAGoodOne() {
+        let good = (0..<1000).map { i in VrTrace.Row(at: Double(i) * 0.01, deadline: 0, target: Double(i) * 0.01 + 0.02, shown: Double(i) * 0.01 + 0.02) }
+        XCTAssertNil(VrTraceSummary(good, period: 0.01).fault(seconds: 10, allowed: 0.002))
+        XCTAssertNotNil(VrTraceSummary(good, period: 0.01).fault(seconds: 60, allowed: 0.002), "cut short")
+        let dark = good.prefix(25).map { VrTrace.Row(at: $0.at, deadline: 0, target: $0.target) }
+        for rows in [[], dark, dark + good.prefix(1)] {
+            XCTAssertNotNil(VrTraceSummary(rows, period: 0.01).fault(seconds: 0.5, allowed: 0.002), "\(rows.count) rows")
+        }
+        var holed = good
+        holed.removeSubrange(500..<503)
+        XCTAssertNotNil(VrTraceSummary(holed, period: 0.01).fault(seconds: 10, allowed: 0.002))
     }
 
     func testAFullTraceDropsTheRest() {
@@ -142,6 +187,7 @@ final class VrPresenterTests: XCTestCase {
             tally.refreshed(at: t - 0.009, target: t, drawable: i, poseAgeMs: 30, predictionMs: 12, cpuMs: 0.2)
             tally.presented(i, at: t)
         }
+        tally.refreshed(at: 1.09, target: 1.1, drawable: 99, poseAgeMs: nil, predictionMs: 12, cpuMs: 0.2)
         tally.presented(99, at: 0)
         let s = tally.snapshot()
         XCTAssertEqual(s.presented, 7)

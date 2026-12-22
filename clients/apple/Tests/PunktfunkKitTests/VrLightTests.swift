@@ -240,7 +240,7 @@ final class VrLightTests: XCTestCase {
     }
 
     /// A drawable that only says when it was shown.
-    private final class FakeDrawable: NSObject, MTLDrawable {
+    final class FakeDrawable: NSObject, MTLDrawable {
         let presentedTime: CFTimeInterval
         let drawableID = 0
         init(shown time: CFTimeInterval) { presentedTime = time }

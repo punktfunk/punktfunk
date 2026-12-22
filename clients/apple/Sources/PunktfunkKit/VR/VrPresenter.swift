@@ -38,7 +38,9 @@ public final class VrPresenter: @unchecked Sendable {
     let renderer: VrRenderer
     let layer = CAMetalLayer()
     let tally: VrTally
-    private var display: VrDisplay.Taken?
+    var display: VrDisplay.Taken?
+    /// A test hears of the call here.
+    var renew: (CGDirectDisplayID) throws -> Void = VrDisplay.renew
     private var window: NSWindow?
     /// The link thread's stop flag, and its signal once it has let go of the link. Kept until the
     /// thread signals, so a slow stop never lets a second thread start.
@@ -246,12 +248,16 @@ public final class VrPresenter: @unchecked Sendable {
         onEnd?(.displayGone)
     }
 
-    /// The first drawable of this start is on the panel, so the window server knows the window.
+    /// The first drawable of this start is on the panel. A start that changed the mode needs no
+    /// renewal: the change itself has the link timed by the headset.
     @MainActor
     fileprivate func firstShown() {
-        guard let display else { return }
-        do { try VrDisplay.renew(display.id) } catch {
-            presenterLog.warning("vr display link not moved to the headset's clock: \(error)")
+        guard let display, display.restore == nil else { return }
+        do {
+            try renew(display.id)
+            presenterLog.info("vr display mode renewed at the first picture")
+        } catch {
+            presenterLog.warning("vr display mode not renewed, refreshes may be left out: \(error)")
         }
     }
 
@@ -401,7 +407,8 @@ public final class VrPresenter: @unchecked Sendable {
     }
 
     /// Reaches the presenter from the display reconfiguration callback and from Metal's threads.
-    /// It lives as long as the presenter, whose `deinit` and `stop` unregister the callback.
+    /// The presenter's `deinit` and `stop` unregister the callback. Metal's handlers and a block on
+    /// the main queue hold this object too, so it can outlive the presenter, which is then nil.
     private final class DisplayWatch: @unchecked Sendable {
         weak var presenter: VrPresenter?
 
@@ -616,11 +623,11 @@ enum VrDisplay {
         if let mode = taken.restore { try? configure(taken.id, mode) }
     }
 
-    /// Sets the mode the display already runs in. The panel does not notice, but macOS then times
-    /// this process's display link by this display. Without it, whenever `take` found the right
-    /// mode, the link wakes up to 4 ms late, beside a busy 240 Hz main display on that one's clock,
-    /// and leaves refreshes out. It works only once a window of ours is on screen. Measured on
-    /// macOS 27.3.
+    /// Sets the mode the display already runs in. After a start that changed no mode, the display
+    /// link is not timed by the headset: it wakes up to 4 ms late and leaves refreshes out. While
+    /// the window server is busy, the link follows the clock of a 240 Hz main display. This call
+    /// cured the link once a picture of ours had been shown, and did nothing before our first
+    /// window. What it needs exactly is not known. All of this is measured, on macOS 27.3.
     static func renew(_ id: CGDirectDisplayID) throws {
         guard let mode = CGDisplayCopyDisplayMode(id) else { throw VrPresenterError.noDisplay }
         try configure(id, mode)
@@ -725,7 +732,7 @@ final class VrTrace {
         if row < rows.count { rows[row].shown = time }
     }
 
-    /// Read it once the link thread has ended.
+    /// `VrTally.traced` reads it under the lock its writers hold.
     var all: [Row] { Array(rows.prefix(count)) }
 }
 
@@ -758,6 +765,7 @@ final class VrTally: @unchecked Sendable {
             firstPresent = 0
             lastPresent = 0
             missCount = 0
+            targets = targets.map { _ in (-1, 0, 0) }
             trace?.count = 0
             [poseAge, prediction, presentLag, cpu, gpuTime].forEach { $0.reset() }
         }
@@ -783,19 +791,19 @@ final class VrTally: @unchecked Sendable {
         }
     }
 
-    /// True for the first drawable shown since `reset`.
+    /// True for the first drawable shown since `reset`. A drawable that was refreshed before the
+    /// `reset` is ignored: its handler can come after the next start.
     @discardableResult
     func presented(_ drawable: Int, at time: CFTimeInterval) -> Bool {
         lock.withLockUnchecked {
+            guard let t = targets.first(where: { $0.id == drawable }) else { return false }
             guard time > 0 else {
                 s.dropped += 1
                 return false
             }
             s.presented += 1
-            if let t = targets.first(where: { $0.id == drawable }) {
-                presentLag.add((time - t.target) * 1000)
-                trace?.shown(t.row, at: time)
-            }
+            presentLag.add((time - t.target) * 1000)
+            trace?.shown(t.row, at: time)
             if lastPresent > 0 {
                 let missed = Int(((time - lastPresent) / period).rounded()) - 1
                 if missed > 0 {
@@ -812,6 +820,9 @@ final class VrTally: @unchecked Sendable {
             return s.presented == 1
         }
     }
+
+    /// The refreshes traced so far. Metal's handlers may still write after `stop`.
+    func traced() -> [VrTrace.Row] { lock.withLockUnchecked { trace?.all ?? [] } }
 
     func submitted() { lock.withLockUnchecked { s.frames += 1 } }
 

@@ -4,6 +4,8 @@
 // (default) or 120. `PUNKTFUNK_VR_FRAME_LAG_MS=40` also feeds a test pattern drawn for the head
 // pose that many milliseconds old, turned to the newest pose like a game's frame.
 // `PUNKTFUNK_VR_TRACE=<file>` writes one CSV line a refresh there once the run is over.
+// `PUNKTFUNK_VR_RENEW=0` leaves the renewal of a kept mode out, to compare with.
+// `PUNKTFUNK_VR_RESTART=1` starts, draws for 3 s and stops before the run that is measured.
 //
 // It draws only while the Punktfunk app is closed or idle, and stops at once if the app turns busy:
 // a busy app may be showing a stream. It never signals the app.
@@ -24,7 +26,7 @@ final class VrPresenterHardwareTests: XCTestCase {
     static let sampleS = 2.0
     /// How often the app is checked again during a run.
     static let recheckS = 10.0
-    /// The most refreshes a run may miss, of all it had.
+    /// The most refreshes a run may miss, of all it had after its first second.
     static let missedShare = 0.002
 
     func testHardwareDrawsOnTheHeadset() throws {
@@ -62,22 +64,39 @@ final class VrPresenterHardwareTests: XCTestCase {
         let before = try XCTUnwrap(feed.lock.withLock { feed.status }, "no motion status")
         let optics = Psvr2Optics(distortion: distortion, ipdMM: before.ipdMM)
         let presenter = try XCTUnwrap(VrPresenter(tracker: tracker, optics: optics))
-        let trace = VrTrace(capacity: Int((seconds + 5) * Double(hz)))
-        presenter.tally.trace = trace
+        presenter.tally.trace = VrTrace(capacity: Int((seconds + 5) * Double(hz)))
+        let renews = env["PUNKTFUNK_VR_RENEW"] != "0"
+        var renewed = 0
+        presenter.renew = { id in
+            guard renews else { return }
+            try VrDisplay.renew(id)
+            renewed += 1
+        }
 
         // The pattern source: the head pose from `lagMs` ago, as a game's frame would carry it.
         let source = lagMs.map { PatternSource(lagNs: Int64($0 * 1e6)) }
-        let display = try XCTUnwrap(Self.headsetDisplay(), "no PS VR2 display")
-        let modeBefore = CGDisplayCopyDisplayMode(display)?.ioDisplayModeID
+        let displaysBefore = Self.displays()
         let load0 = Self.loadAverage()
-        let cpu0 = Self.cpu(), wall0 = Date()
         let ended = OSAllocatedUnfairLock<VrPresenterError?>(initialState: nil)
-        try MainActor.assumeIsolated {
-            try presenter.start(
-                refreshHz: hz, onRefresh: source.map { s in { pose, ns, _ in if let pose { s.remember(pose, at: ns) } } },
-                onEnd: { why in ended.withLock { $0 = why } })
+        func start() throws {
+            try MainActor.assumeIsolated {
+                try presenter.start(
+                    refreshHz: hz, onRefresh: source.map { s in { pose, ns, _ in if let pose { s.remember(pose, at: ns) } } },
+                    onEnd: { why in ended.withLock { $0 = why } })
+            }
         }
         defer { MainActor.assumeIsolated { presenter.stop() } }
+        if env["PUNKTFUNK_VR_RESTART"] == "1" {
+            try start()
+            RunLoop.main.run(until: Date() + 3)
+            MainActor.assumeIsolated { presenter.stop() }
+            print("vr: started and stopped once, mode renewed \(renewed) times")
+            renewed = 0
+        }
+        let cpu0 = Self.cpu(), wall0 = Date()
+        try start()
+        let kept = presenter.display?.restore == nil
+        print("vr: the headset's mode was " + (kept ? "right and is kept" : "changed for the run"))
         let stopSource = OSAllocatedUnfairLock(initialState: false)
         if let source {
             let planes = try VrPresenterTests.frame(try XCTUnwrap(MetalVideoPresenter.pipelines?.device), eye: 1024, VrPresenterTests.pattern)
@@ -111,16 +130,17 @@ final class VrPresenterHardwareTests: XCTestCase {
         let load1 = Self.loadAverage()
         device.close()
         if let share = busy.withLock({ $0 }) {
-            print(String(format: "vr: CUT SHORT after %.1f s: the Punktfunk app turned busy, %.1f %% of one core", wall, share * 100))
+            XCTFail(String(format: "cut short after %.1f s: the Punktfunk app turned busy, %.1f %% of one core", wall, share * 100))
         }
-        if let why = ended.withLock({ $0 }) { print("vr: CUT SHORT after \(Int(wall)) s: \(why)") }
-        XCTAssertEqual(CGDisplayCopyDisplayMode(display)?.ioDisplayModeID, modeBefore, "mode restored")
+        if let why = ended.withLock({ $0 }) { XCTFail("cut short after \(Int(wall)) s: \(why)") }
+        XCTAssertEqual(Self.displays(), displaysBefore, "every display's mode and place restored")
+        XCTAssertEqual(renewed, kept && renews ? 1 : 0, "a kept mode is renewed once, a changed one is not")
         // The window server takes a closed window off the screen a moment after `stop`.
         let closing = Date() + 2
         while Self.ourWindows() > 0, Date() < closing { RunLoop.main.run(until: Date() + 0.05) }
         XCTAssertEqual(Self.ourWindows(), 0, "no window of ours left on screen")
         XCTAssertNil(session, "USB session closed")
-        print("vr: after: mode \(CGDisplayCopyDisplayMode(display)?.ioDisplayModeID ?? 0) (was \(modeBefore ?? 0)), our windows on screen \(Self.ourWindows()), USB session \(session == nil ? "closed" : "open")")
+        print("vr: after: \(Self.displays().joined(separator: "; ")); mode renewed \(renewed) times, our windows on screen \(Self.ourWindows()), USB session \(session == nil ? "closed" : "open")")
 
         func ms(_ v: VrSpread) -> String {
             String(format: "min %.2f, median %.2f, max %.2f ms (%d)", v.min, v.median, v.max, v.count)
@@ -136,12 +156,13 @@ final class VrPresenterHardwareTests: XCTestCase {
             print(String(format: "vr: seconds between misses: min %.2f, median %.2f, max %.2f",
                          gaps.first!, gaps[gaps.count / 2], gaps.last!))
         }
-        let run = VrTraceSummary(trace.all, period: try VrPresenter.period(refreshHz: hz))
-        print(String(format: "vr: panel at %.3f Hz; missed %.3f %%, at most %d in a row; callbacks off the panel's clock %.1f %%",
-                     run.hz, run.missedShare * 100, run.longest, run.offClock * 100))
+        let rows = presenter.tally.traced()
+        let run = VrTraceSummary(rows, period: try VrPresenter.period(refreshHz: hz))
+        print(String(format: "vr: panel at %.3f Hz; %d refreshes; missed %d in the first second, then %.3f %%, at most %d in a row; callbacks off the panel's clock %.1f %%",
+                     run.hz, run.refreshes, run.missedAtStart, run.missedShare * 100, run.longest, run.offClock * 100))
         print("vr: missed per minute: " + run.perMinute.map(String.init).joined(separator: " "))
         if let path = env["PUNKTFUNK_VR_TRACE"] {
-            let lines = trace.all.map { String(format: "%.7f,%.7f,%.7f,%.7f", $0.at, $0.deadline, $0.target, $0.shown) }
+            let lines = rows.map { String(format: "%.7f,%.7f,%.7f,%.7f", $0.at, $0.deadline, $0.target, $0.shown) }
             try (["callback,deadline,target,shown"] + lines).joined(separator: "\n")
                 .write(toFile: path, atomically: true, encoding: .utf8)
         }
@@ -151,16 +172,15 @@ final class VrPresenterHardwareTests: XCTestCase {
         print("vr: refresh CPU " + ms(s.cpuMs) + "; GPU " + ms(s.gpuMs))
         XCTAssertNil(feed.lock.withLock { feed.ended })
         XCTAssertGreaterThan(s.presented, 0)
-        XCTAssertLessThanOrEqual(run.missedShare, Self.missedShare, "refreshes missed")
+        XCTAssertNil(run.fault(seconds: seconds, allowed: Self.missedShare))
     }
 
-    static func headsetDisplay() -> CGDirectDisplayID? {
+    /// Every online display's number, mode and place.
+    static func displays() -> [String] {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var n: UInt32 = 0
         CGGetOnlineDisplayList(16, &ids, &n)
-        return ids.prefix(Int(n)).first {
-            CGDisplayVendorNumber($0) == VrDisplay.vendor && CGDisplayModelNumber($0) == VrDisplay.model
-        }
+        return ids.prefix(Int(n)).map { "display \($0) mode \(CGDisplayCopyDisplayMode($0)?.ioDisplayModeID ?? 0) at \(CGDisplayBounds($0))" }
     }
 
     /// The Punktfunk app's CPU share of one core over `sampleS`, user and system; nil when it is
@@ -252,12 +272,17 @@ final class VrPresenterHardwareTests: XCTestCase {
     }
 }
 
-/// How a traced run went, from the times its pictures were on the panel.
+/// How a traced run went, from the times its pictures were on the panel. A start leaves some
+/// refreshes out, so its first second is counted by itself.
 struct VrTraceSummary {
     /// The panel's measured rate.
     var hz = 0.0
-    /// Refreshes with no new picture, of all; the most in a row; and by minute of the run.
-    var missedShare = 0.0
+    /// Refreshes from the first picture to the last, those with no new picture included.
+    var refreshes = 0
+    var missedAtStart = 0
+    /// After the first second: refreshes with no new picture, of all; the most in a row; and by
+    /// minute. A run that showed nothing then missed them all.
+    var missedShare = 1.0
     var longest = 0
     var perMinute: [Int] = []
     /// Callbacks more than 1 ms from the usual lead on their target. A link on the panel's own
@@ -266,18 +291,36 @@ struct VrTraceSummary {
 
     init(_ rows: [VrTrace.Row], period: Double) {
         let shown = rows.map(\.shown).filter { $0 > 0 }.sorted()
-        guard let first = shown.first, let last = shown.last, last > first else { return }
-        perMinute = [Int](repeating: 0, count: Int((last - first) / 60) + 1)
+        guard let first = shown.first, let last = shown.last, let steady = rows.first.map({ $0.target + 1 }) else { return }
+        refreshes = 1
+        var after = 0
+        if last > steady { perMinute = [Int](repeating: 0, count: Int((last - steady) / 60) + 1) }
         for (a, b) in zip(shown, shown.dropFirst()) {
             let missed = max(0, Int(((b - a) / period).rounded()) - 1)
-            perMinute[Int((b - first) / 60)] += missed
+            refreshes += missed + 1
+            guard b > steady else {
+                missedAtStart += missed
+                continue
+            }
+            after += missed + 1
+            perMinute[Int((b - steady) / 60)] += missed
             longest = max(longest, missed)
         }
-        let missed = perMinute.reduce(0, +)
-        hz = Double(shown.count - 1 + missed) / (last - first)
-        missedShare = Double(missed) / Double(shown.count + missed)
-        let leads = rows.map { $0.target - $0.at }, usual = leads.sorted()[leads.count / 2]
+        let leads = rows.filter { $0.target > steady }.map { $0.target - $0.at }
+        guard after > 0, !leads.isEmpty else { return }
+        hz = Double(refreshes - 1) / (last - first)
+        missedShare = Double(perMinute.reduce(0, +)) / Double(after)
+        let usual = leads.sorted()[leads.count / 2]
         offClock = Double(leads.filter { abs($0 - usual) > 0.001 }.count) / Double(leads.count)
+    }
+
+    /// Why a run of `seconds` is not a good one: the panel went without pictures for more than a
+    /// second at its ends, or more than the `allowed` share was missed.
+    func fault(seconds: Double, allowed: Double) -> String? {
+        let asked = Int(seconds * hz)
+        if Double(refreshes) < (seconds - 1) * hz { return "pictures for \(refreshes) refreshes of \(asked)" }
+        if missedShare > allowed { return String(format: "missed %.3f %% of the refreshes", missedShare * 100) }
+        return nil
     }
 }
 #endif
