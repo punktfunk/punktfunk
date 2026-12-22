@@ -18,7 +18,9 @@ use crate::encode_recovery::{
     rebuild_after_capture_loss, reset_stalled_encoder, run_parked_stage, CaptureLossRebuild,
     EncoderWatchdog, RebuildBudget, SourceAsks, SourceFollow,
 };
-use crate::session_plan::{encoder_bps_for_budget, open_session_encoder, WireFraming};
+use crate::session_plan::{
+    encoder_bps_for_budget, open_session_encoder, settled_within, WireFraming,
+};
 use crate::session_status::session_client_label;
 use anyhow::{Context, Result};
 use std::net::UdpSocket;
@@ -1729,6 +1731,7 @@ fn stream_body(
         losses: LossWindows::new(loss),
         adapt_supported: true,
         fec_pct_live,
+        parity_waits: None,
         stream_bps,
         goodput,
         spread_us,
@@ -1810,6 +1813,8 @@ struct GsLoop<'a> {
     /// Software paths refuse in-place retarget; raising FEC then overshoots the budget.
     adapt_supported: bool,
     fec_pct_live: Arc<std::sync::atomic::AtomicU8>,
+    /// The rate asked of an encoder that takes it late; `adapt`'s parity waits for it.
+    parity_waits: Option<u64>,
     stream_bps: Arc<std::sync::atomic::AtomicU64>,
 
     goodput: Arc<std::sync::atomic::AtomicU64>,
@@ -1910,6 +1915,7 @@ impl GsLoop<'_> {
                 GsFlow::Retry => continue,
                 GsFlow::End => break,
             }
+            self.settle_parity();
             self.win.fps_count += 1;
             if self.fps_t.elapsed() >= Duration::from_secs(1) {
                 self.stats_window();
@@ -2366,7 +2372,8 @@ impl GsLoop<'_> {
 
     /// Step [`GsAdapt`] on the window's client-reported loss. The wire never exceeds the live
     /// budget, so a refused in-place retarget turns adaptation off for the session: raising
-    /// FEC with a frozen encoder rate would overshoot.
+    /// FEC with a frozen encoder rate would overshoot. An encoder that takes the rate late makes
+    /// parity wait for it ([`Self::settle_parity`]).
     fn adapt_to_loss(&mut self) {
         if !(self.adapt_supported && gs_adapt_enabled()) {
             return;
@@ -2376,26 +2383,60 @@ impl GsLoop<'_> {
             return;
         }
         let new_enc = gs_encoder_bps(&self.cfg, self.adapt.budget_kbps, self.adapt.fec_pct);
-        if self.video.enc.reconfigure_bitrate(new_enc) {
-            self.enc_bps = new_enc;
-            self.fec_pct_live
-                .store(self.adapt.fec_pct, Ordering::Relaxed);
-            self.stream_bps.store(new_enc, Ordering::Relaxed);
-            tracing::info!(
-                lost = lost_delta,
-                fec_pct = self.adapt.fec_pct,
-                budget_kbps = self.adapt.budget_kbps,
-                enc_bps = new_enc,
-                "gamestream: adapted FEC/bitrate to client-reported loss"
-            );
-        } else {
+        if !self.video.enc.reconfigure_bitrate(new_enc) {
             self.adapt = GsAdapt::new(self.fec_pct, self.cfg.bitrate_kbps);
             self.adapt_supported = false;
+            self.parity_waits = None;
             tracing::info!(
                 "gamestream: encoder can't retarget in place — loss adaptation off \
                  for this session (FEC/bitrate stay at the configured values)"
             );
+            return;
         }
+        self.enc_bps = new_enc;
+        if self.video.enc.bitrate_retarget_is_synchronous() {
+            self.publish_adapted();
+        } else {
+            self.parity_waits = Some(new_enc);
+        }
+    }
+
+    /// The step an encoder took late, once it runs the new rate ([`settled_within`]). One that
+    /// stayed above it leaves parity as it is, and the next lossy window asks again from there.
+    fn settle_parity(&mut self) {
+        let Some(want_bps) = self.parity_waits else {
+            return;
+        };
+        let Some(fits) = settled_within(&*self.video.enc, want_bps) else {
+            return;
+        };
+        if fits {
+            self.publish_adapted();
+        } else {
+            self.parity_waits = None;
+            let applied = self.fec_pct_live.load(Ordering::Relaxed);
+            tracing::debug!(
+                requested_fec_pct = self.adapt.fec_pct,
+                applied_fec_pct = applied,
+                "gamestream: FEC held — encoder did not take the matching bitrate"
+            );
+            self.adapt.fec_pct = applied;
+        }
+    }
+
+    /// The encoder runs at the adapted rate: parity and the pacer follow it.
+    fn publish_adapted(&mut self) {
+        self.parity_waits = None;
+        self.fec_pct_live
+            .store(self.adapt.fec_pct, Ordering::Relaxed);
+        self.stream_bps.store(self.enc_bps, Ordering::Relaxed);
+        tracing::info!(
+            lost = self.losses.lost,
+            fec_pct = self.adapt.fec_pct,
+            budget_kbps = self.adapt.budget_kbps,
+            enc_bps = self.enc_bps,
+            "gamestream: adapted FEC/bitrate to client-reported loss"
+        );
     }
 }
 
@@ -2429,19 +2470,23 @@ fn gs_adapt_enabled() -> bool {
 /// reads run on for the host's lifetime, so a window counts from the total the last one left.
 struct LossWindows {
     seen: u64,
+    /// The latest window's loss, in data packets.
+    lost: u64,
 }
 
 impl LossWindows {
     fn new(loss: &super::GsLossStats) -> LossWindows {
         LossWindows {
             seen: loss.lost.load(Ordering::Relaxed),
+            lost: 0,
         }
     }
 
     /// Close the window: the data packets lost past FEC in it.
     fn close(&mut self, loss: &super::GsLossStats) -> u64 {
         let total = loss.lost.load(Ordering::Relaxed);
-        total.saturating_sub(std::mem::replace(&mut self.seen, total))
+        self.lost = total.saturating_sub(std::mem::replace(&mut self.seen, total));
+        self.lost
     }
 }
 
@@ -2956,6 +3001,7 @@ mod tests {
                     losses: LossWindows::new(&self.loss),
                     adapt_supported: true,
                     fec_pct_live: Arc::new(std::sync::atomic::AtomicU8::new(20)),
+                    parity_waits: None,
                     stream_bps: Arc::new(std::sync::atomic::AtomicU64::new(20_000_000)),
                     goodput: Arc::default(),
                     spread_us: Arc::default(),
@@ -2967,6 +3013,60 @@ mod tests {
                     last_driver_dropped: 0,
                     last_dropped_batches: 0,
                 }
+            }
+        }
+
+        /// An encoder that takes a rate after it was asked: the rate it runs at once settled.
+        struct Late {
+            settled: Arc<AtomicBool>,
+            applied_bps: Option<u64>,
+        }
+
+        impl encode::Encoder for Late {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn reconfigure_bitrate(&mut self, _bps: u64) -> bool {
+                true
+            }
+            fn bitrate_retarget_is_synchronous(&self) -> bool {
+                false
+            }
+            fn retarget_settled(&self) -> bool {
+                self.settled.load(Ordering::SeqCst)
+            }
+            fn applied_bitrate_bps(&self) -> Option<u64> {
+                self.applied_bps
+            }
+        }
+
+        /// Parity a lossy window raised goes out once the encoder runs the lower rate that makes
+        /// room for it. An encoder that stayed above that rate leaves parity where it was.
+        #[test]
+        fn parity_waits_for_an_encoder_that_lowers_its_rate_late() {
+            for (applied_bps, parity) in [(None, 30), (Some(20_000_000), 20)] {
+                let mut rig = Rig::new();
+                let mut lp = rig.gs_loop(true, 0);
+                let settled = Arc::new(AtomicBool::new(false));
+                lp.video.enc = Box::new(Late {
+                    settled: settled.clone(),
+                    applied_bps,
+                });
+                let wire = lp.fec_pct_live.clone();
+                lp.loss.lost.fetch_add(3, Ordering::Relaxed);
+                lp.adapt_to_loss();
+                lp.settle_parity();
+                assert_eq!(wire.load(Ordering::Relaxed), 20, "before it settled");
+                settled.store(true, Ordering::SeqCst);
+                lp.settle_parity();
+                assert_eq!(wire.load(Ordering::Relaxed), parity, "{applied_bps:?}");
+                assert_eq!(lp.adapt.fec_pct, parity, "the next step starts there");
             }
         }
 
