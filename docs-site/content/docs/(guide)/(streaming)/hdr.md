@@ -4,7 +4,7 @@ description: What an HDR10 stream needs from the host, the codec and your client
 ---
 
 You get a 10-bit HDR10 (BT.2020 PQ) stream when every link below holds; otherwise the session
-streams 8-bit SDR. The host reads the settings on this page when you connect, so reconnect after
+streams SDR. The host reads the settings on this page when you connect, so reconnect after
 changing one. During a session the stream follows the host's picture between HDR and SDR — see
 [Per host](#per-host).
 
@@ -130,7 +130,8 @@ The setting is **10-bit HDR**, **on by default** in every client, and can differ
 
 ## 10-bit SDR
 
-The client's **10-bit SDR** setting asks for a 10-bit stream without HDR.
+The client's **10-bit SDR** setting asks for a 10-bit stream without HDR. Moonlight has no such
+setting: with its HDR toggle on, a stream that can't be HDR asks for it.
 
 A Windows 11 24H2 (or later) host composes the virtual display in wide colour for that session,
 at some GPU cost, and Windows shows it as a 10-bit display. A gamescope session on

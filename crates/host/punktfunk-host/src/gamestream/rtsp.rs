@@ -270,8 +270,8 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                     }
                     let owner = (state.joined.lock().unwrap_or_else(|e| e.into_inner()))
                         .as_ref()
-                        .map(|(_, d)| (d.stream_hdr(), d.format));
-                    if !follow_joined_hdr(&mut cfg, &map, owner.map(|o| o.0)) {
+                        .map(|(_, d)| d.clone());
+                    if !follow_joined_colour(&mut cfg, &map, owner.as_ref()) {
                         tracing::warn!(
                             "RTSP ANNOUNCE — refused: the shared display is HDR and this stream \
                              can't be"
@@ -285,7 +285,7 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                     }
                     // A Moonlight client decodes what it asked for, so it matches a shared
                     // capture's format or is refused.
-                    let shared = owner.and_then(|o| o.1);
+                    let shared = owner.and_then(|o| o.format);
                     let can = super::stream::sample_format(&cfg);
                     let joined =
                         shared.map(|shared| crate::vdisplay::admission::joined_format(shared, can));
@@ -749,8 +749,9 @@ fn stream_config(
         None => {}
         Some(NoHdr::Launch) => tracing::warn!(
             game_hdr_off,
+            sdr_bit_depth = colour.sdr_bit_depth,
             "client requested HDR (dynamicRangeMode != 0) but this launch can't be HDR — \
-             streaming 8-bit SDR"
+             streaming SDR"
         ),
         Some(NoHdr::Codec) => tracing::warn!(
             ?codec,
@@ -838,17 +839,18 @@ fn stream_config(
     })
 }
 
-/// A launch that joined a native session streams at the owner stream's colour (`owner_hdr`),
-/// not its app's. `false` = that stream is HDR and this client asked for no HDR or negotiated
-/// a codec without 10 bits.
-fn follow_joined_hdr(
+/// A launch that joined a native session streams at the range and depth of the `owner`'s
+/// display, not its app's. `false` = the owner's stream is HDR and this client asked for no HDR
+/// or negotiated a codec without 10 bits.
+fn follow_joined_colour(
     cfg: &mut StreamConfig,
     map: &HashMap<String, String>,
-    owner_hdr: Option<bool>,
+    owner: Option<&crate::vdisplay::admission::LiveDisplay>,
 ) -> bool {
-    let Some(owner) = owner_hdr else {
+    let Some(display) = owner else {
         return true;
     };
+    let owner = display.stream_hdr();
     let asked = map
         .get("x-nv-video[0].dynamicRangeMode")
         .and_then(|s| s.trim().parse::<u32>().ok())
@@ -857,6 +859,7 @@ fn follow_joined_hdr(
     match crate::vdisplay::admission::joined_hdr(owner, can) {
         Some(hdr) => {
             cfg.hdr = hdr;
+            cfg.sdr_bit_depth = super::joined_sdr_depth(asked, display, cfg.codec, &cfg.encoder);
             true
         }
         None => false,
@@ -1253,26 +1256,31 @@ mod tests {
     }
 
     /// A joined launch takes the owner display's colour: SDR under an SDR display whatever it
-    /// asked, refused under an HDR one it asked no HDR of, and never SDR under an HDR one.
+    /// asked, at the depth that display gives, refused under an HDR one it asked no HDR of, and
+    /// never SDR under an HDR one.
     #[test]
     fn a_joined_announce_follows_the_owners_colour() {
         let asked = announce(&[
             ("x-nv-video[0].dynamicRangeMode", "1"),
             ("x-nv-vqos[0].bitStreamFormat", "1"),
         ]);
+        let lit = |hdr| crate::vdisplay::admission::LiveDisplay {
+            hdr,
+            ..Default::default()
+        };
         let mut cfg = stream_config(&asked, None).unwrap();
-        cfg.hdr = true;
-        assert!(follow_joined_hdr(&mut cfg, &asked, Some(false)));
-        assert!(!cfg.hdr, "SDR display");
+        (cfg.hdr, cfg.sdr_bit_depth) = (true, 10);
+        assert!(follow_joined_colour(&mut cfg, &asked, Some(&lit(false))));
+        assert_eq!((cfg.hdr, cfg.bit_depth()), (false, 8), "8-bit SDR display");
         let unasked = announce(&[]);
         let mut cfg = stream_config(&unasked, None).unwrap();
-        assert!(!follow_joined_hdr(&mut cfg, &unasked, Some(true)));
+        assert!(!follow_joined_colour(&mut cfg, &unasked, Some(&lit(true))));
         let mut cfg = stream_config(&asked, None).unwrap();
-        let served = follow_joined_hdr(&mut cfg, &asked, Some(true));
+        let served = follow_joined_colour(&mut cfg, &asked, Some(&lit(true)));
         assert_eq!(served, cfg.hdr, "an HDR display streams HDR or not at all");
         let mut own = stream_config(&asked, None).unwrap();
         let before = own.hdr;
-        assert!(follow_joined_hdr(&mut own, &asked, None));
+        assert!(follow_joined_colour(&mut own, &asked, None));
         assert_eq!(own.hdr, before, "not a join: its own verdict");
     }
 
@@ -1311,16 +1319,17 @@ mod tests {
         ]);
         let mut cfg = stream_config(&asked, None).expect("the ANNOUNCE stands");
         assert!(!cfg.hdr);
-        assert!(follow_joined_hdr(&mut cfg, &asked, None), "not refused");
+        assert!(follow_joined_colour(&mut cfg, &asked, None), "not refused");
         let format = super::super::stream::sample_format(&cfg);
         assert_eq!((format.bit_depth, format.hdr), (8, false));
     }
 
     /// Each ANNOUNCE streams what its launch was advertised: HDR exactly when asked, where the
-    /// entry's `IsHdrSupported` and the codec's 10-bit bit both say yes; 10 bits only with HDR;
-    /// 4:4:4 only for a PyroWave ask. A game this host switches HDR off for is advertised none,
-    /// nor is any launch of a device that mirrors a Mac's SDR monitor. The portal source has more
-    /// gates and is not run here.
+    /// entry's `IsHdrSupported` and the codec's 10-bit bit both say yes; 10 bits with HDR, and
+    /// for an HDR ask that streams SDR where the host carries 10-bit SDR; 4:4:4 only for a
+    /// PyroWave ask. A game this host switches HDR off for is advertised none, nor is any launch
+    /// of a device that mirrors a Mac's SDR monitor. The portal source has more gates and is not
+    /// run here.
     #[test]
     fn each_announce_streams_the_format_its_launch_was_advertised() {
         use crate::encode::ChromaFormat::{Yuv420, Yuv444};
@@ -1372,17 +1381,25 @@ mod tests {
             policy::prefs().set(displays).unwrap();
             launches.push((Some(app(None, None)), Some(device)));
         }
-        let codecs = [
+        let codecs = &[
             ("0", Codec::H264),
             ("1", Codec::H265),
             ("2", Codec::Av1),
             ("3", Codec::PyroWave),
         ];
         let encoder = crate::encode::resolve();
-        for ((launch, device), (format, codec)) in launches
-            .iter()
-            .flat_map(|l| codecs.iter().map(move |c| (l, *c)))
-        {
+        // Windows runs no child, so the widening row is not the test's to set there.
+        let widens: &[bool] = match cfg!(windows) {
+            true => &[false],
+            false => &[false, true],
+        };
+        for (widen, (launch, device), (format, codec)) in widens.iter().flat_map(|w| {
+            (launches.iter()).flat_map(move |l| codecs.iter().map(move |c| (*w, l, *c)))
+        }) {
+            if widen && !pf_host_config::row_bool("PUNKTFUNK_10BIT_SDR_WIDEN") {
+                let row = serde_json::json!({"sdr10_widen": true});
+                pf_host_config::save(row.as_object().unwrap()).unwrap();
+            }
             let entry = launch.clone().unwrap_or_else(|| app(None, None));
             let mirrored = crate::gamestream::mirrored_by(*device);
             let listed = super::super::apps::hdr_by_entry(
@@ -1410,7 +1427,32 @@ mod tests {
                     format!("{codec:?} hdr {hdr_asked} 444 {chroma_asked} {entry:?} {mirrored:?}");
                 let hdr = hdr_asked == "1" && advertised;
                 assert_eq!((cfg.hdr, samples.hdr), (hdr, hdr), "{row}");
-                assert_eq!(samples.bit_depth, if hdr { 10 } else { 8 }, "{row}");
+                let (on, route) =
+                    super::super::launch_source(entry.compositor, entry.launches()).unzip();
+                let route = route.flatten();
+                let sdr10 = hdr_asked == "1"
+                    && crate::encode::offer_10bit(codec)
+                    && crate::session_plan::sdr10_for(
+                        on,
+                        route.as_ref(),
+                        false,
+                        widen,
+                        codec,
+                        &encoder,
+                    )
+                    .chain_ok;
+                // A Mac's capture only ever widens, and its encoder writes 10 bits as HEVC alone.
+                #[cfg(target_os = "macos")]
+                assert_eq!(
+                    sdr10,
+                    hdr_asked == "1"
+                        && widen
+                        && codec == Codec::H265
+                        && encoder.can_encode_10bit(codec),
+                    "{row} widen {widen}"
+                );
+                let depth = if hdr || sdr10 { 10 } else { 8 };
+                assert_eq!(samples.bit_depth, depth, "{row} widen {widen}");
                 let full_chroma = codec == Codec::PyroWave && chroma_asked == "1";
                 let chroma = if full_chroma { Yuv444 } else { Yuv420 };
                 assert_eq!(cfg.chroma, chroma, "{row}");
@@ -1419,7 +1461,8 @@ mod tests {
     }
 
     /// An HDR ask that streams SDR logs one advice, the one for its gate: the launch's before the
-    /// codec's. That SDR is 8-bit, also where the host opts in to widening a desktop to 10 bits.
+    /// codec's. That SDR has 10 bits where the host opts in to widening a desktop, and the codec
+    /// and the GPU carry them.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn an_hdr_ask_that_streams_sdr_names_the_gate() {
@@ -1428,7 +1471,7 @@ mod tests {
             return;
         }
         const LAUNCH: &str = "client requested HDR (dynamicRangeMode != 0) but this launch can't \
-             be HDR — streaming 8-bit SDR";
+             be HDR — streaming SDR";
         const CODEC: &str = "client requested HDR but this host cannot encode 10-bit with the \
              codec it negotiated — streaming 8-bit SDR (pick the other codec client-side for HDR)";
         let widen = serde_json::json!({"sdr10_widen": true});
@@ -1473,10 +1516,12 @@ mod tests {
                     "{row}: {said:?}"
                 );
                 let samples = super::super::stream::sample_format(&cfg.unwrap());
-                let want = if advice.is_some() {
-                    (false, 8)
-                } else {
-                    (true, 10)
+                let widened = codec != Codec::H264
+                    && encoder.carries_sdr10(codec)
+                    && crate::encode::offer_10bit(codec);
+                let want = match advice {
+                    Some(_) => (false, if widened { 10 } else { 8 }),
+                    None => (true, 10),
                 };
                 assert_eq!((samples.hdr, samples.bit_depth), want, "{row}");
             }

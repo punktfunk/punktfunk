@@ -44,7 +44,8 @@ pub struct StreamConfig {
     /// Client asked for HDR (`dynamicRangeMode != 0`) and the host can deliver it.
     /// Encoder picks Main10 from the captured (P010) format. Always `false` on SDR hosts.
     pub hdr: bool,
-    /// The depth of the stream while it is SDR. [`Self::bit_depth`] is the stream's.
+    /// The depth of the stream while it is SDR: 10 only for a client that asked for HDR, off a
+    /// source that has the bits or is widened to them. [`Self::bit_depth`] is the stream's.
     pub sdr_bit_depth: u8,
     /// Whether the kept display this stream goes back to is lit in HDR, while a game runs on it
     /// ([`crate::session_launch::kept_range`]).
@@ -98,6 +99,7 @@ impl std::fmt::Debug for StreamConfig {
             .field("chroma", &self.chroma)
             .field("min_fec", &self.min_fec)
             .field("hdr", &self.hdr)
+            .field("bit_depth", &self.bit_depth())
             .field("kept_hdr", &self.kept_hdr)
             .field("slices", &self.slices)
             .field("encrypt_video", &self.encrypt_video)
@@ -1013,7 +1015,9 @@ fn open_gs_virtual_source(
     let cfg = match revive
         .then(|| crate::session_gpu::encoder_for(Some(compositor), gamescope_route.as_ref()))
         .filter(|e| {
-            e.wire_caps() & cfg.codec.bit() != 0 && (!cfg.hdr || e.can_encode_10bit(cfg.codec))
+            e.wire_caps() & cfg.codec.bit() != 0
+                && (cfg.bit_depth() == 8 || e.can_encode_10bit(cfg.codec))
+                && (cfg.hdr || cfg.sdr_bit_depth == 8 || e.carries_sdr10(cfg.codec))
         }) {
         Some(encoder) => {
             on_route = StreamConfig {
@@ -1161,6 +1165,7 @@ fn gs_capture_output(
     let mut plan = gs_session_plan(cfg, gs_cursor_blend(compositor, route, cfg));
     plan.gamescope_cursor =
         crate::session_plan::gamescope_cursor_for(compositor.pointer().has_own_seat(), route);
+    plan.sdr10_native = crate::session_plan::sdr10_native_for(&plan, compositor, route);
     let shown = compositor.into();
     let request =
         capture::VirtualCaptureRequest::for_session(&plan, &cfg.encoder, shown, cfg.fps, 0, None);
@@ -1230,11 +1235,23 @@ fn gs_open_encoder(
         gs_framing(cfg),
         cfg.fps,
         |_| enc_bps,
-        gs_bit_depth(frame.format),
+        gs_open_depth(plan, frame.format),
         None,
         wire_seq_base,
     )?;
     Ok(enc)
+}
+
+/// The depth an encoder opens at for frames of `format`: the frame's own ([`gs_bit_depth`]), save
+/// in a 10-bit SDR stream, whose encoder widens an 8-bit frame.
+fn gs_open_depth(
+    plan: &crate::session_plan::SessionPlan,
+    format: crate::capture::PixelFormat,
+) -> u8 {
+    if plan.bit_depth == 10 && !plan.hdr {
+        return 10;
+    }
+    gs_bit_depth(format)
 }
 
 /// Encoder `bit_depth` from the captured format. Backends key the real profile off `format`;
@@ -2214,13 +2231,14 @@ impl GsLoop<'_> {
     }
 
     /// Stock Moonlight tone-maps from in-band mastering/CLL SEI on keyframes. `None` is a
-    /// no-op. A change goes to the control thread's HDR-mode cue.
+    /// no-op. A change goes to the control thread's HDR-mode cue, which an SDR stream leaves off
+    /// at 10 bits too.
     fn apply_hdr_meta(&mut self) {
         let hdr_meta = self
             .capturer
             .colour()
             .hdr_meta
-            .filter(|_| gs_bit_depth(self.frame.format) == 10);
+            .filter(|_| self.cfg.hdr && gs_bit_depth(self.frame.format) == 10);
         self.video.enc.set_hdr_meta(hdr_meta);
         if hdr_meta != self.published_hdr {
             self.published_hdr = hdr_meta;
@@ -2804,6 +2822,29 @@ mod tests {
         );
     }
 
+    /// A 10-bit SDR stream plans 10 bits without HDR, and its encoder opens at 10 whatever the
+    /// frame carries. The encoder of an HDR stream follows the frame.
+    #[test]
+    fn a_ten_bit_sdr_stream_encodes_ten_bits() {
+        use crate::capture::PixelFormat::Bgrx;
+        let sdr10 = StreamConfig {
+            sdr_bit_depth: 10,
+            ..cfg(1, false)
+        };
+        let plan = gs_session_plan(&sdr10, false);
+        assert_eq!((plan.bit_depth, plan.hdr), (10, false));
+        assert!(plan.output_format(&sdr10.encoder).ten_bit_sdr);
+        assert_eq!(gs_open_depth(&plan, Bgrx), 10);
+        assert_eq!(
+            gs_open_depth(&gs_session_plan(&cfg(1, true), false), Bgrx),
+            8
+        );
+        assert_eq!(
+            gs_open_depth(&gs_session_plan(&cfg(1, false), false), Bgrx),
+            8
+        );
+    }
+
     /// The plan the shared encoder open reads: 4:2:0 at the client's own slice count.
     #[test]
     fn the_plan_keeps_the_clients_slice_count() {
@@ -3120,6 +3161,24 @@ mod tests {
                 lp.settle_parity();
                 assert_eq!(wire.load(Ordering::Relaxed), parity, "{applied_bps:?}");
                 assert_eq!(lp.adapt.fec_pct, parity, "the next step starts there");
+            }
+        }
+
+        /// Moonlight switches its screen to HDR on the cue alone, so a 10-bit SDR stream never
+        /// raises it, whatever its source says.
+        #[test]
+        fn a_ten_bit_sdr_stream_leaves_the_hdr_cue_off() {
+            for (hdr, cue) in [(false, None), (true, Some(Default::default()))] {
+                let mut rig = Rig::new();
+                let mut capturer = pf_capture::FakeCapturer::default();
+                capturer.colour.hdr_meta = Some(Default::default());
+                rig.capturer = Box::new(capturer);
+                let mut lp = rig.gs_loop(true, 0);
+                (lp.cfg.hdr, lp.cfg.sdr_bit_depth) = (hdr, 10);
+                lp.frame.format = capture::PixelFormat::P010;
+                lp.apply_hdr_meta();
+                drop(lp);
+                assert_eq!(*rig.video_hdr.lock().unwrap(), cue, "hdr {hdr}");
             }
         }
 
