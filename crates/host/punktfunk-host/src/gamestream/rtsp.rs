@@ -22,6 +22,7 @@ use super::stream::{self, StreamConfig};
 use super::GsState;
 use super::{LaunchSession, AUDIO_PORT, CONTROL_PORT, RTSP_PORT, VIDEO_PORT};
 use crate::encode::Codec;
+use crate::session_plan::NoHdr;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -716,70 +717,47 @@ fn stream_config(
         } else {
             crate::encode::ChromaFormat::Yuv420
         };
-    // Moonlight sets `dynamicRangeMode != 0` when it saw Main10 and the user
-    // enabled HDR. Honor only if this launch's route can carry it; otherwise 8-bit SDR.
+    // Moonlight sets `dynamicRangeMode != 0` when it saw Main10 and the user enabled HDR.
     let hdr_requested = parse_u("x-nv-video[0].dynamicRangeMode").unwrap_or(0) != 0;
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let encoder = crate::encode::resolve();
     let overrides = crate::library::Overrides::load(&crate::library::View::here());
     let game_hdr_off = app.is_some_and(|a| a.hdr_off(&overrides));
-    let mut hdr = hdr_requested
-        && crate::gamestream::launch_hdr_capable(
-            app.and_then(|a| a.compositor),
-            app.is_some_and(super::apps::AppEntry::launches),
-            game_hdr_off,
-            crate::gamestream::mirrored_by(device).as_deref(),
-            &encoder,
-        );
-    if hdr_requested && !hdr {
-        tracing::warn!(
+    let colour = crate::session_plan::colour(
+        &super::colour_facts(hdr_requested, game_hdr_off),
+        || {
+            super::colour_source(
+                app.and_then(|a| a.compositor),
+                app.is_some_and(super::apps::AppEntry::launches),
+                super::mirrored_by(device),
+            )
+        },
+        Some(codec),
+        &encoder,
+    );
+    match colour.no_hdr {
+        None => {}
+        Some(NoHdr::Launch) => tracing::warn!(
             game_hdr_off,
             "client requested HDR (dynamicRangeMode != 0) but this launch can't be HDR — \
              streaming 8-bit SDR"
-        );
-    }
-    // `launch_hdr_capable` asks for any 10-bit codec; this session's must be 10-bit too, on
-    // every GPU it may land on. Else a PQ label over an 8-bit stream. H.264 always degrades.
-    if hdr && !crate::encode::offer_10bit(codec) {
-        tracing::warn!(
+        ),
+        Some(NoHdr::Codec) => tracing::warn!(
             ?codec,
             "client requested HDR but this host cannot encode 10-bit with the codec it \
              negotiated — streaming 8-bit SDR (pick the other codec client-side for HDR)"
-        );
-        hdr = false;
-    }
-    // Colour-mode probe is portal-monitor only: HDR needs a monitor in
-    // BT.2100 now. Gamescope has no monitor; `launch_hdr_capable` already
-    // settled it. Probing would refuse every headless gamescope HDR session.
-    #[cfg(target_os = "linux")]
-    let portal_source = pf_host_config::config().video_source.as_deref() == Some("portal");
-    #[cfg(target_os = "linux")]
-    if hdr && portal_source && !pf_capture::gnome_hdr_monitor_active() {
-        tracing::warn!(
+        ),
+        Some(NoHdr::Monitor) => tracing::warn!(
             "client requested HDR but no monitor is in BT.2100 (HDR) colour mode — enable HDR in \
              GNOME Settings → Displays (GNOME 50+) to stream it; streaming 8-bit SDR"
-        );
-        hdr = false;
-    }
-    // HDR-capture latch, per source: after a failed `want_hdr` negotiation the
-    // capturer offers SDR (portal: until restart, gamescope: until its display
-    // is torn down). Without this we'd label PQ while encoding SDR.
-    #[cfg(target_os = "linux")]
-    let hdr_source = if portal_source {
-        pf_capture::HdrSource::PortalMonitor
-    } else {
-        pf_capture::HdrSource::VirtualOutput
-    };
-    #[cfg(target_os = "linux")]
-    if hdr && pf_capture::hdr_capture_failed(hdr_source) {
-        tracing::warn!(
-            ?hdr_source,
+        ),
+        Some(NoHdr::MonitorLatched) => tracing::warn!(
+            hdr_source = %"PortalMonitor",
             "client requested HDR and the host is HDR-capable, but an earlier HDR capture \
              negotiation on this source failed — streaming 8-bit SDR (the portal retries after a \
              host restart, gamescope once its failed display is torn down)"
-        );
-        hdr = false;
+        ),
     }
+    let hdr = colour.hdr;
     // `encoderCscMode = (colorspace << 1) | fullRange` (0=Rec601, 1=Rec709, 2=Rec2020). The
     // range is the client's, SDR and HDR alike; an absent mode asks full. The colour space is
     // HDR's: SDR is Rec709 and HDR10 BT.2020 PQ, and the VUI says which.

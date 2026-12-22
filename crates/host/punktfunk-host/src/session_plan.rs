@@ -564,8 +564,11 @@ pub(crate) struct ColourFacts {
     pub hdr_asked: bool,
     /// The client decodes 10 bits.
     pub ten_bit_client: bool,
-    /// The operator opts in to widening an 8-bit desktop to 10-bit SDR.
-    pub sdr10_widen: bool,
+    /// This host switches HDR off for the launched game ([`crate::library::hdr_off`]).
+    pub game_hdr_off: bool,
+    /// Whether the operator opts in to widening an 8-bit desktop to 10-bit SDR. `None` for a
+    /// plane that streams SDR in 8 bits only.
+    pub sdr10_widen: Option<bool>,
     /// How a display this session streams but does not light is lit: `Some(true)` in HDR. `None`
     /// for a display the session lights itself.
     pub lit: Option<bool>,
@@ -576,13 +579,17 @@ pub(crate) struct ColourFacts {
     /// Whether the source shows HDR content now, where it says. `Some(false)` streams SDR off a
     /// display lit in HDR.
     pub content_hdr: Option<bool>,
+    /// The client chose its codec from an HDR advert, so HDR also needs a host that can back one.
+    pub advertised: bool,
+    /// The GPU that encodes the session is picked. Until then every GPU it may land on must
+    /// encode 10 bits.
+    pub gpu_picked: bool,
 }
 
 /// What a session captures, as far as its colour depends on it.
 #[derive(Clone, Debug)]
 pub(crate) struct ColourSource {
-    /// The VR driver, which draws SDR or PQ as the buffers it is lent say.
-    pub vr: bool,
+    pub kind: SourceKind,
     pub compositor: Option<crate::vdisplay::Compositor>,
     /// The route of the gamescope the capture reads ([`pf_vdisplay::GamescopeRoute::captured`]).
     pub gamescope_route: Option<pf_vdisplay::GamescopeRoute>,
@@ -590,66 +597,213 @@ pub(crate) struct ColourSource {
     pub mirrored: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SourceKind {
+    /// A compositor's display, whose capture says whether it can deliver HDR.
+    Display,
+    /// The VR driver, which draws SDR or PQ as the buffers it is lent say.
+    Vr,
+    /// The desktop portal's monitor. It counts as HDR until a client names its codec: only then is
+    /// the live monitor asked, which can take 2 s.
+    Portal,
+}
+
+/// The gate that turns an HDR ask into SDR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoHdr {
+    /// The host, the game or the source.
+    Launch,
+    /// The codec, or a GPU that must encode it in 10 bits.
+    Codec,
+    /// The portal's monitor is in SDR.
+    Monitor,
+    /// An earlier HDR capture of the portal's monitor failed.
+    MonitorLatched,
+}
+
 /// The colour a session streams, and the gates that decided it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Colour {
-    /// 8 or 10. 10 without `hdr` is 10-bit SDR.
-    pub bit_depth: u8,
-    /// The stream is BT.2020 PQ.
+    /// The stream is BT.2020 PQ, in 10 bits.
     pub hdr: bool,
+    /// The depth of the stream while it is SDR.
+    pub sdr_bit_depth: u8,
     /// The display is lit in HDR, which holds while its content is SDR.
     pub display_hdr: bool,
+    /// Why an HDR ask lights no display in HDR.
+    #[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
+    pub no_hdr: Option<NoHdr>,
     pub sdr10: Sdr10,
     /// The host's switch and a shared capture leave room for 10 bits.
     pub host_ten_bit: bool,
-    /// HDR is asked, and no display lit in SDR refuses it.
+    /// HDR is asked, and neither the game's switch nor a display lit in SDR refuses it.
     pub hdr_wanted: bool,
     /// The source delivers HDR.
     pub source_hdr: bool,
 }
 
-/// The colour of a `codec` session of `encoder` off `source`: HDR or SDR, in 8 or 10 bits, each
-/// gated by host, client, codec, source and GPU. The colour label and the capturer read `hdr`,
-/// never the depth: 10 bits without HDR are SDR in BT.709. Blocks on its probes; the GPU's may
-/// open a tiny encoder, so it runs last.
+impl Colour {
+    /// 8 or 10. 10 without `hdr` is 10-bit SDR.
+    pub(crate) fn bit_depth(&self) -> u8 {
+        if self.hdr {
+            10
+        } else {
+            self.sdr_bit_depth
+        }
+    }
+}
+
+/// The live answers [`colour`] asks for, each only when a cheaper gate leaves it open.
+pub(crate) trait ColourProbes {
+    /// The host's 10-bit switch.
+    fn ten_bit(&self) -> bool;
+    /// `source`, a [`SourceKind::Display`], can deliver HDR.
+    fn display_hdr(&self, source: &ColourSource) -> bool;
+    fn sdr10(
+        &self,
+        source: &ColourSource,
+        joins: bool,
+        widen: bool,
+        codec: crate::encode::Codec,
+    ) -> Sdr10;
+    /// The host can back an HDR advert.
+    fn backs_advert(&self) -> bool;
+    /// The picked GPU, or every GPU the session may land on, encodes `codec` in 10 bits.
+    fn encodes_10bit(&self, codec: crate::encode::Codec, gpu_picked: bool) -> bool;
+    /// The portal's monitor is in HDR now.
+    fn monitor_hdr(&self) -> bool;
+    /// An HDR capture of the portal's monitor failed since the host started.
+    fn monitor_latched(&self) -> bool;
+}
+
+/// This host with the session's encode resolution.
+struct Live<'a>(&'a crate::encode::Resolved);
+
+impl ColourProbes for Live<'_> {
+    fn ten_bit(&self) -> bool {
+        pf_host_config::config().ten_bit
+    }
+
+    /// Gamescope and direct capture count an earlier failed HDR capture in their answer.
+    fn display_hdr(&self, source: &ColourSource) -> bool {
+        let route = source.gamescope_route.as_ref();
+        crate::capture::capturer_supports_hdr_for(source.compositor, route, self.0)
+            && crate::vdisplay::mirror_has_hdr(source.mirrored.as_deref())
+    }
+
+    fn sdr10(
+        &self,
+        source: &ColourSource,
+        joins: bool,
+        widen: bool,
+        codec: crate::encode::Codec,
+    ) -> Sdr10 {
+        let route = source.gamescope_route.as_ref();
+        sdr10_for(source.compositor, route, joins, widen, codec, self.0)
+    }
+
+    /// Windows adverts HDR for its display alone; the GPU then answers for the client's codec.
+    fn backs_advert(&self) -> bool {
+        cfg!(windows)
+            || self.0.can_encode_10bit(crate::encode::Codec::H265)
+            || self.0.can_encode_10bit(crate::encode::Codec::Av1)
+    }
+
+    fn encodes_10bit(&self, codec: crate::encode::Codec, gpu_picked: bool) -> bool {
+        if gpu_picked {
+            self.0.can_encode_10bit(codec)
+        } else {
+            crate::encode::offer_10bit(codec)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn monitor_hdr(&self) -> bool {
+        pf_capture::gnome_hdr_monitor_active()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn monitor_hdr(&self) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    fn monitor_latched(&self) -> bool {
+        pf_capture::hdr_capture_failed(pf_capture::HdrSource::PortalMonitor)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn monitor_latched(&self) -> bool {
+        false
+    }
+}
+
+/// The colour of a session: HDR or SDR, in 8 or 10 bits, each gated by host, client, codec,
+/// source and GPU. `codec` is `None` for an advert, which comes before the client names one and
+/// asks no live monitor. `source` is read only where the answer can depend on it. The colour
+/// label and the capturer read `hdr`, never the depth: 10 bits without HDR are SDR in BT.709.
+/// Blocks on its probes; the GPU's may open a tiny encoder.
 pub(crate) fn colour(
     facts: &ColourFacts,
-    source: &ColourSource,
-    codec: crate::encode::Codec,
+    source: impl FnOnce() -> ColourSource,
+    codec: Option<crate::encode::Codec>,
     encoder: &crate::encode::Resolved,
 ) -> Colour {
-    let route = source.gamescope_route.as_ref();
-    let host_ten_bit =
-        pf_host_config::config().ten_bit && facts.shared.is_none_or(|f| f.bit_depth == 10);
-    let hdr_wanted = hdr_asked(facts.hdr_asked, facts.lit);
-    // Gamescope and direct capture count an earlier failed HDR capture in their answer.
-    let source_hdr = source.vr
-        || crate::capture::capturer_supports_hdr_for(source.compositor, route, encoder)
-            && crate::vdisplay::mirror_has_hdr(source.mirrored.as_deref());
-    let sdr10 = sdr10_for(
-        source.compositor,
-        route,
-        facts.joins,
-        facts.sdr10_widen,
-        codec,
-        encoder,
-    );
+    colour_with(facts, source, codec, &Live(encoder))
+}
+
+/// [`colour`] on the host `probes` answers for.
+pub(crate) fn colour_with(
+    facts: &ColourFacts,
+    source: impl FnOnce() -> ColourSource,
+    codec: Option<crate::encode::Codec>,
+    probes: &impl ColourProbes,
+) -> Colour {
+    let host_ten_bit = probes.ten_bit() && facts.shared.is_none_or(|f| f.bit_depth == 10);
+    let hdr_wanted = hdr_asked(facts.hdr_asked && !facts.game_hdr_off, facts.lit);
+    let ten_bit_open = host_ten_bit && facts.ten_bit_client;
+    let hdr_open = hdr_wanted && ten_bit_open;
+    let source = (facts.sdr10_widen.is_some() || hdr_open).then(source);
+    let source_hdr = source
+        .as_ref()
+        .is_some_and(|s| s.kind != SourceKind::Display || probes.display_hdr(s));
+    let sdr10 = match (&source, facts.sdr10_widen, codec) {
+        (Some(s), Some(widen), Some(codec)) => probes.sdr10(s, facts.joins, widen, codec),
+        _ => Sdr10 {
+            source: false,
+            chain_ok: false,
+        },
+    };
     // The display can be lit in HDR; the stream is HDR while its content is.
-    let lit_hdr = hdr_wanted && source_hdr;
+    let lit_hdr = hdr_wanted && source_hdr && (!facts.advertised || probes.backs_advert());
     let streams_hdr = stream_hdr(lit_hdr, facts.content_hdr, facts.shared);
-    let ten_bit_asked =
-        host_ten_bit && facts.ten_bit_client && crate::encode::supports_10bit(codec);
+    let ten_bit_asked = ten_bit_open && codec.is_none_or(crate::encode::supports_10bit);
     let (ten_bit, display_hdr) = ten_bit_gates(
         ten_bit_asked,
         streams_hdr || sdr10.chain_ok,
         lit_hdr,
-        || encoder.can_encode_10bit(codec),
+        || codec.is_none_or(|c| probes.encodes_10bit(c, facts.gpu_picked)),
     );
+    let live_portal = codec.is_some() && source.is_some_and(|s| s.kind == SourceKind::Portal);
+    let no_hdr = if !facts.hdr_asked {
+        None
+    } else if !(hdr_open && lit_hdr) {
+        Some(NoHdr::Launch)
+    } else if !display_hdr {
+        Some(NoHdr::Codec)
+    } else if live_portal && !probes.monitor_hdr() {
+        Some(NoHdr::Monitor)
+    } else if live_portal && probes.monitor_latched() {
+        Some(NoHdr::MonitorLatched)
+    } else {
+        None
+    };
     Colour {
-        bit_depth: if ten_bit { 10 } else { 8 },
-        hdr: ten_bit && streams_hdr,
+        hdr: ten_bit && streams_hdr && no_hdr.is_none(),
+        sdr_bit_depth: if ten_bit && sdr10.chain_ok { 10 } else { 8 },
         // A request lit otherwise finds no display to join, and ends the kept one.
-        display_hdr: facts.lit.unwrap_or(display_hdr),
+        display_hdr: facts.lit.unwrap_or(display_hdr && no_hdr.is_none()),
+        no_hdr,
         sdr10,
         host_ten_bit,
         hdr_wanted,
@@ -997,6 +1151,48 @@ pub(crate) mod tests {
             cfg!(target_os = "linux")
         );
         assert!(codec_carries_sdr10(Codec::PyroWave, true));
+    }
+
+    /// A host that answers as given. The portal's monitor may be asked only where `monitor` says
+    /// whether it is in HDR, and whether an earlier capture of it failed.
+    #[derive(Clone, Copy)]
+    pub(crate) struct FakeHost {
+        pub ten_bit: bool,
+        pub display_hdr: bool,
+        pub sdr10: Sdr10,
+        pub backs_advert: bool,
+        /// The picked GPU encodes 10 bits, and every GPU does.
+        pub encodes_10bit: (bool, bool),
+        pub monitor: Option<(bool, bool)>,
+    }
+
+    impl ColourProbes for FakeHost {
+        fn ten_bit(&self) -> bool {
+            self.ten_bit
+        }
+        fn display_hdr(&self, _: &ColourSource) -> bool {
+            self.display_hdr
+        }
+        fn sdr10(&self, _: &ColourSource, _: bool, _: bool, _: Codec) -> Sdr10 {
+            self.sdr10
+        }
+        fn backs_advert(&self) -> bool {
+            self.backs_advert
+        }
+        fn encodes_10bit(&self, _: Codec, gpu_picked: bool) -> bool {
+            let (picked, every) = self.encodes_10bit;
+            if gpu_picked {
+                picked
+            } else {
+                every
+            }
+        }
+        fn monitor_hdr(&self) -> bool {
+            self.monitor.expect("the live monitor is not asked").0
+        }
+        fn monitor_latched(&self) -> bool {
+            self.monitor.expect("the live monitor is not asked").1
+        }
     }
 
     /// A display lit in HDR streams SDR while its content is SDR, to its owner and to a joiner

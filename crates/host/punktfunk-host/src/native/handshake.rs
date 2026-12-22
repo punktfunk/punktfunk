@@ -2063,14 +2063,23 @@ impl FormatFacts {
         let facts = crate::session_plan::ColourFacts {
             hdr_asked: self.video_caps & VIDEO_CAP_HDR != 0,
             ten_bit_client: self.video_caps & VIDEO_CAP_10BIT != 0,
-            sdr10_widen: self.sdr10_widen,
+            // The handshake takes HDR off the caps of a game with HDR off.
+            game_hdr_off: false,
+            sdr10_widen: Some(self.sdr10_widen),
             lit: self.owner_hdr.or(self.kept_hdr),
             joins: self.owner_hdr.is_some(),
             shared,
             content_hdr: self.content_hdr,
+            // The Welcome names HDR and the codec together, on the session's own GPU.
+            advertised: false,
+            gpu_picked: true,
         };
-        let source = crate::session_plan::ColourSource {
-            vr: self.vr,
+        let source = || crate::session_plan::ColourSource {
+            kind: if self.vr {
+                crate::session_plan::SourceKind::Vr
+            } else {
+                crate::session_plan::SourceKind::Display
+            },
             compositor: self.compositor,
             gamescope_route: crate::vdisplay::GamescopeRoute::captured(
                 route,
@@ -2078,8 +2087,8 @@ impl FormatFacts {
             ),
             mirrored: self.mirrored.clone(),
         };
-        let colour = crate::session_plan::colour(&facts, &source, codec, encoder);
-        let (bit_depth, session_hdr) = (colour.bit_depth, colour.hdr);
+        let colour = crate::session_plan::colour(&facts, source, Some(codec), encoder);
+        let (bit_depth, session_hdr) = (colour.bit_depth(), colour.hdr);
         tracing::info!(
             bit_depth,
             session_hdr,
