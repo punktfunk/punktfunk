@@ -21,7 +21,7 @@ final class KeyRowTests: XCTestCase {
 
     private func word(_ out: KeyRowOut) -> String {
         switch out {
-        case .key(let vk, let down, _): return (down ? "+" : "-") + hex(vk)
+        case .key(let vk, let down, _, let typed): return (down ? "+" : "-") + hex(vk) + (typed ? "c" : "")
         case .text(let text): return "text:\(text)"
         case .fire(let action, let phase): return "fire:\(phase):\(action.id)"
         }
@@ -72,6 +72,8 @@ final class KeyRowTests: XCTestCase {
         XCTAssertEqual(PunktfunkInputEvent.mouseButton(1, down: false, tapRelease: true).flags, bit)
         XCTAssertEqual(PunktfunkInputEvent.key(0x41, down: true, tapRelease: true).flags, 0)
         XCTAssertEqual(PunktfunkInputEvent.mouseButton(1, down: false).flags, 0)
+        let typed = PunktfunkInputEvent.key(0x5A, down: true, byCharacter: true)
+        XCTAssertEqual(typed.flags, UInt32(PUNKTFUNK_KEY_BY_CHARACTER))
     }
 
     func testATypedCharacterFindsItsKeyInTheUsOrder() throws {

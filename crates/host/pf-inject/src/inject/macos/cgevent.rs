@@ -121,6 +121,10 @@ impl CgEventInjector {
 }
 
 impl InputInjector for CgEventInjector {
+    fn typed_keys(&mut self) -> Vec<(u8, char)> {
+        crate::mac_layout::typed_keys()
+    }
+
     fn inject(&mut self, event: &InputEvent) -> Result<()> {
         if let Some(hid) = self.hid.as_mut() {
             if hid.take(event) {

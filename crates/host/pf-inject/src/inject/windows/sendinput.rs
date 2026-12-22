@@ -28,11 +28,11 @@ use windows::Win32::System::StationsAndDesktops::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, MapVirtualKeyExW, SendInput, HKL, INPUT, INPUT_0, INPUT_KEYBOARD,
     INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-    KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC_EX, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
-    MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
+    KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC_EX, MAPVK_VSC_TO_VK,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -230,6 +230,10 @@ impl Drop for SendInputInjector {
 }
 
 impl InputInjector for SendInputInjector {
+    fn typed_keys(&mut self) -> Vec<(u8, char)> {
+        typed_keys()
+    }
+
     /// Half of what the ring has free, so the batch's keys and buttons fit too and a ring the
     /// driver is slow to drain gets fewer, larger moves instead of dropped ones.
     fn motion_reports(&self) -> usize {
@@ -481,6 +485,23 @@ fn scan_ex(vk: u16, semantic: bool) -> u32 {
     // are by-value (`u32`, the `MAPVK_VK_TO_VSC_EX` map-type constant, an optional `HKL`
     // handle used only as a lookup key). It dereferences no pointer and returns a `u32`.
     unsafe { MapVirtualKeyExW(vk as u32, MAPVK_VK_TO_VSC_EX, hkl) }
+}
+
+/// What each typing key types unshifted under the foreground app's layout. A dead key types
+/// nothing by itself.
+fn typed_keys() -> Vec<(u8, char)> {
+    let hkl = foreground_hkl();
+    // SAFETY: `MapVirtualKeyExW` is a pure value translation; every argument is by value and
+    // the `HKL` only a lookup key.
+    let map = |code, how| unsafe { MapVirtualKeyExW(code, how, hkl) };
+    let types = |vk: u8| {
+        let scan = positional_vk_to_scan(vk.into())?;
+        let c = map(map(scan.into(), MAPVK_VSC_TO_VK), MAPVK_VK_TO_CHAR);
+        const DEAD: u32 = 0x8000_0000;
+        let c = char::from_u32(c).filter(|_| c != 0 && c & DEAD == 0)?;
+        Some((vk, c.to_lowercase().next()?))
+    };
+    crate::keymap::typing_vks().filter_map(types).collect()
 }
 
 /// Committed IME text: one Unicode scalar as `KEYEVENTF_UNICODE` (wScan = UTF-16 unit, no

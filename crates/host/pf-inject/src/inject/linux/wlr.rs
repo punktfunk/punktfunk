@@ -760,6 +760,12 @@ impl Drop for WlrootsInjector {
 }
 
 impl InputInjector for WlrootsInjector {
+    /// Read with the keymap this keyboard uploads, not the session's.
+    fn typed_keys(&mut self) -> Vec<(u8, char)> {
+        let layout = self.xkb_state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
+        crate::typed_keys::typed_keys(&self.xkb_state.get_keymap(), layout)
+    }
+
     fn inject(&mut self, event: &InputEvent) -> Result<()> {
         let t = self.now_ms();
         if matches!(event.kind, InputKind::MouseScroll | InputKind::Scroll) {
