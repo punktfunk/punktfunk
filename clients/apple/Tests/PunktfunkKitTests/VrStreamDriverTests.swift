@@ -16,11 +16,13 @@ final class VrStreamDriverTests: XCTestCase {
     private var clock: TimeInterval = 100
     private static let up = VrHeadsetFacts(usb: true, display: .desktop)
     private static let off = VrHeadsetFacts()
+    private static let kept = VrHeadsetFacts(usb: true, display: .offDesktop)
 
     /// A driver on a Mac that saw a headset before only when `seen`, whose facts have settled.
     private func driver(
         access: Bool = true, facts: VrHeadsetFacts = VrHeadsetFacts(usb: true, display: .desktop), seen: Bool = false,
-        center: NotificationCenter = NotificationCenter()
+        center: NotificationCenter = NotificationCenter(),
+        askForDesktop: @escaping @MainActor () -> VrDisplay.Asked = { .unavailable }
     ) -> VrStreamDriver {
         let suite = "vr-driver-tests"
         let defaults = UserDefaults(suiteName: suite)!
@@ -29,7 +31,7 @@ final class VrStreamDriverTests: XCTestCase {
         if seen { defaults.set(true, forKey: DefaultsKey.vrHeadsetSeen) }
         let driver = VrStreamDriver(
             access: access, watches: false, windows: false, defaults: defaults, center: center,
-            now: { self.clock })
+            askForDesktop: askForDesktop, now: { self.clock })
         driver.headsetChanged(facts)
         clock += VrHeadsetWait.settleS
         return driver
@@ -209,6 +211,118 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(d.status.state, .openingHeadset)
         d.tick()
         XCTAssertEqual(fake.starts, 1)
+    }
+
+    /// The driver's timer, once a second for `seconds`.
+    private func run(_ driver: VrStreamDriver, seconds: Int = 20) {
+        for _ in 0..<seconds {
+            clock += 1
+            driver.tick()
+        }
+    }
+
+    /// macOS takes the display back after the first ask and leaves it after the second; then the
+    /// stream opens by itself.
+    func testADisplayOffTheDesktopIsAskedOntoIt() {
+        var asks = 0
+        let d = driver(facts: Self.kept) {
+            asks += 1
+            return .taken
+        }
+        var texts: [VrStreamState] = []
+        let watch = d.status.$state.sink { texts.append($0) }
+        defer { watch.cancel() }
+        run(d)
+        XCTAssertEqual(asks, 0, "no stream was started")
+        let fake = start(d)
+        run(d, seconds: 1)
+        XCTAssertEqual(asks, 1)
+        d.headsetChanged(Self.up)
+        clock += 0.5
+        settle(d, Self.kept)
+        XCTAssertEqual(asks, 2)
+        XCTAssertEqual(fake.starts, 0)
+        settle(d, Self.up)
+        XCTAssertEqual(fake.starts, 1)
+        XCTAssertFalse(texts.contains(.waiting(.desktop)))
+        d.headsetChanged(Self.kept)
+        run(d)
+        XCTAssertEqual(asks, 2, "a session runs")
+    }
+
+    /// An ask holds the main thread and moves windows: the click only shows the wait, and a
+    /// Cancel before the timer runs leaves the displays alone.
+    func testTheClickItselfAsksNothing() {
+        var asks = 0
+        let count: @MainActor () -> VrDisplay.Asked = {
+            asks += 1
+            return .taken
+        }
+        let d = driver(facts: Self.kept, askForDesktop: count)
+        start(d)
+        XCTAssertEqual(d.status.state, .waiting(nil))
+        XCTAssertNotNil(d.live)
+        XCTAssertEqual(asks, 0)
+        d.tick()
+        XCTAssertEqual(asks, 1)
+        let cancelled = driver(facts: Self.kept, askForDesktop: count)
+        start(cancelled)
+        cancelled.stop()
+        run(cancelled)
+        XCTAssertEqual(asks, 1)
+    }
+
+    /// The 2 s between two asks run from the first one's return.
+    func testASlowAskIsNotFollowedByAnotherAtOnce() {
+        var returns: [TimeInterval] = []
+        var gaps: [TimeInterval] = []
+        let d = driver(facts: Self.kept) {
+            if let last = returns.last { gaps.append(self.clock - last) }
+            self.clock += VrHeadsetWait.settleS
+            returns.append(self.clock)
+            return .taken
+        }
+        start(d)
+        run(d)
+        XCTAssertEqual(gaps, Array(repeating: VrHeadsetWait.settleS, count: VrHeadsetWait.asks - 1))
+    }
+
+    /// Refused or without effect, every ask is made; without the call one is enough. Each ends in
+    /// the text about the desktop, and the wait goes on.
+    func testAskingInVainEndsInTheText() {
+        for (answer, count) in [(VrDisplay.Asked.taken, VrHeadsetWait.asks), (.refused, VrHeadsetWait.asks), (.unavailable, 1)] {
+            var asks = 0
+            let d = driver(facts: Self.kept) {
+                asks += 1
+                return answer
+            }
+            let fake = start(d)
+            XCTAssertEqual(d.status.state, .waiting(nil), "\(answer)")
+            run(d)
+            XCTAssertEqual(asks, count, "\(answer)")
+            XCTAssertEqual(d.status.state, .waiting(.desktop), "\(answer)")
+            XCTAssertNotNil(d.live, "\(answer)")
+            settle(d, Self.up)
+            XCTAssertEqual(fake.starts, 1, "\(answer)")
+        }
+    }
+
+    /// Nothing is asked after a stop, nor for a display that is on the desktop.
+    func testNothingIsAskedAfterAStopOrOnTheDesktop() {
+        var asks = 0
+        let count: @MainActor () -> VrDisplay.Asked = {
+            asks += 1
+            return .taken
+        }
+        let stopped = driver(facts: Self.off, seen: true, askForDesktop: count)
+        start(stopped)
+        stopped.headsetChanged(Self.kept)
+        stopped.stop()
+        run(stopped)
+        let up = driver(askForDesktop: count)
+        start(up)
+        run(up)
+        XCTAssertEqual(asks, 0)
     }
 
     /// Cancel, the window's close button and sleep end a wait without a word; the headset coming
@@ -485,8 +599,7 @@ final class VrStreamDriverTests: XCTestCase {
 
     // MARK: Build
 
-    /// The DMG step adds the exception this code reads; a typo on either side turns VR off.
-    func testTheDmgBuildAddsTheExceptionThisCodeReads() throws {
+    private func workflow() throws -> String {
         let workflow = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -494,9 +607,25 @@ final class VrStreamDriverTests: XCTestCase {
         guard let text = try? String(contentsOf: workflow, encoding: .utf8) else {
             throw XCTSkip("no \(workflow.path) beside this source")
         }
+        return text
+    }
+
+    /// The DMG step adds the exception this code reads; a typo on either side turns VR off.
+    func testTheDmgBuildAddsTheExceptionThisCodeReads() throws {
+        let text = try workflow()
         XCTAssertTrue(text.contains("\"Add :\(VrUsbAccess.exceptionKey) array\""))
         XCTAssertTrue(text.contains(
             "\"Add :\(VrUsbAccess.exceptionKey):0 string \(VrUsbAccess.userClient)\""))
+    }
+
+    /// The App Store archive leaves the private display call out, and is searched for its name.
+    func testTheAppStoreBuildLeavesThePrivateDisplayCallOut() throws {
+        let text = try workflow()
+        let step = try XCTUnwrap(text.range(of: "- name: macOS App Store"))
+        let store = text[step.upperBound...].components(separatedBy: "\n      - name:")[0]
+        XCTAssertTrue(store.contains("SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) PUNKTFUNK_APP_STORE'"))
+        XCTAssertTrue(store.contains(#"grep -raq SLSConfigureDisplayIndependentOutput "${MAS_BIN%/Contents/MacOS/*}" || FOUND=$?"#))
+        XCTAssertFalse(text[..<step.lowerBound].contains("(inherited) PUNKTFUNK_APP_STORE"), "the DMG keeps the call")
     }
 
     // MARK: Dial
