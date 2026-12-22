@@ -91,6 +91,8 @@
 	"close_lock_pin_wait_seconds": "A locked profile's PIN lockout. {count} is seconds left, rounded up.",
 	"close_monitor_missing": "Why a session couldn't start. {monitor} is the connector name of the monitor the host is set to stream.",
 	"close_monitor_none": "{monitor} is a connector name such as HDMI-A-1.",
+	"close_vr_setup_question": "Why a VR session ended before its first picture. SteamVR shows a question or a password window on the host computer's screen while it starts, and nobody answered. That window closes soon after the session, so the user starts SteamVR once by hand to see it again.",
+	"close_vr_setup_stuck": "Why a VR session ended before its first picture. The steps SteamVR runs by itself before it starts did not finish, twice in a row. Setup is not the installation and nothing the user does.",
 	"diag_door_no_device_summary": "Why a device check does not apply on the door (the account-free login host).",
 	"diag_encoder_sharing_impact": "{sessions} names the other encoder sessions (process names), joined with commas by the host.",
 	"diag_gpu_firmware_impact": "{version} is the video firmware's version, such as 9.13.33.",
