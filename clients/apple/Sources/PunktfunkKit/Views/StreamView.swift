@@ -259,16 +259,15 @@ public final class StreamLayerView: NSView {
     /// The quick-action ring is up, however it opened. A return never grabs the pointer under it.
     private var ringOpen = false
 
-    /// Desktop (absolute) mouse model — remote-desktop-sweep M1: when true the pointer is
-    /// never disassociated (it enters and leaves the stream freely) and the mouse monitor
-    /// forwards ABSOLUTE positions through the letterbox; the local cursor is hidden only
-    /// while over this view (cursor rects — the host's composited cursor, tracking our
-    /// sends, is the one you see) and reappears the moment it leaves. When false the
-    /// captured/disassociated relative path runs unchanged. Initialized at session start
-    /// from the `mouseMode` setting gated by the host's resolved compositor (gamescope's
-    /// EIS is relative-only — absolute sends would be dropped, so it pins to capture);
-    /// flipped live by ⌃⌥⇧M. A live flip re-engages capture in the new model so
-    /// disassociation + the abs/rel choice swap atomically. Main-thread only.
+    /// The player's mouse model and whether Game Mode holds the capture one: the `mouseMode`
+    /// setting at session start, then ⌃⌥⇧M and each compositor the stream moves to. Main-thread
+    /// only.
+    private var mouseModel = MouseModel(choice: .capture, on: .auto)
+    /// `mouseModel`'s effective model as the view runs it (`setDesktopMouse`). True: the pointer
+    /// is never disassociated, so it enters and leaves the stream freely, the mouse monitor
+    /// forwards ABSOLUTE positions through the letterbox, and the local cursor is hidden only
+    /// while over this view (cursor rects). False: the captured, disassociated, relative path.
+    /// Main-thread only.
     private var desktopMouse = false
     /// Wire buttons whose press reached the host; only their releases follow. Main-thread only.
     private var pressedButtons = Set<UInt32>()
@@ -281,10 +280,14 @@ public final class StreamLayerView: NSView {
     private var lastTrackpadID: UInt64 = 0
     private var trackpadDmm: (width: UInt16, height: UInt16) = (0, 0)
     private var trackpadGate = TrackpadContactGate()
-    /// Cursor channel (M2): the host forwards shape/state and WE draw the pointer. Active
-    /// when the Welcome carried `HOST_CAP_CURSOR` (only sessions that advertised the client
-    /// cap get it). Shapes cache by serial; state is latest-wins. Main-thread only.
-    private var cursorChannelActive = false
+    /// The host's forwarded pointer, on while the host offers `HOST_CAP_CURSOR` (only a session
+    /// that advertised the client cap gets it). Main-thread only.
+    private var cursorChannel = CursorChannel<HostCursorShape>()
+    /// The connection the cursor pump runs on. The pump lives until that connection closes, so
+    /// one that is set starts no second pump. Main-thread only.
+    private weak var cursorPumped: PunktfunkConnection?
+    /// The compositor `followCaps` last saw. Main-thread only.
+    private var seenCompositor = PunktfunkConnection.Compositor.auto
     /// A forwarded host cursor shape, cached RAW (not as a finished `NSCursor`) so the pointer can be
     /// (re)built at the CURRENT video-fit scale — see `scaledCursor`. The host forwards the bitmap in
     /// host FRAMEBUFFER pixels, whose size tracks the host's display scaling (32 px at 100%, 96 px at
@@ -297,18 +300,6 @@ public final class StreamLayerView: NSView {
         let hotX: Int
         let hotY: Int
     }
-    private var hostCursors: [UInt32: HostCursorShape] = [:]
-    /// The last shape actually worn. State (`0xD0`, a per-frame datagram) announces a new serial the
-    /// moment the host QUEUES its bitmap on the reliable control stream, so the client routinely
-    /// knows a serial before it holds the pixels, and `hostCursors[serial]` is empty. Wearing the
-    /// previous pointer through that gap degrades it to a briefly-stale shape instead of
-    /// blinking the pointer out of existence.
-    private var lastWornShape: HostCursorShape?
-    private var cursorState: PunktfunkConnection.CursorStateEvent?
-    /// Last `CursorRenderMode.clientDraws` told to the host (the §8 mid-stream render flip);
-    /// nil = nothing sent yet. Edge-detected by [`reconcileCursorRender`] from the live mouse
-    /// model, so the chord, engage/release, and session start all reconcile through one path.
-    private var sentClientDraws: Bool?
     /// One-shot auto-engage request (stream start, trust confirmed) — attempted as soon
     /// as the view is in a window with real bounds, then dropped, so it can never fire
     /// surprisingly later (e.g. on a resize).
@@ -450,6 +441,14 @@ public final class StreamLayerView: NSView {
                   note.object as AnyObject === conn else { return }
             self.setTrackpadContacts(TrackpadContactGate.engages(
                 hostPresentsTouchpad: conn.hostPresentsTouchpad, desktopMouse: self.desktopMouse))
+        })
+        // The host changed what the session may do, as when the box switched between Game Mode
+        // and a desktop.
+        appObservers.append(NotificationCenter.default.addObserver(
+            forName: .punktfunkCapsChanged, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, let conn = self.connection, note.object as AnyObject === conn else { return }
+            self.followCaps(conn)
         })
         // The quick-action ring is SwiftUI ABOVE this layer, so a grabbed pointer can never click
         // one of its buttons — release for as long as it is up, and take capture back when it
@@ -891,13 +890,10 @@ public final class StreamLayerView: NSView {
     /// globally via `CursorCapture` (the pointer can't leave the view there).
     override public func resetCursorRects() {
         if captured && desktopMouse {
-            // Cursor channel active: wear the HOST's pointer shape; a hidden host pointer or none
-            // seen yet is invisible. Without the channel: invisible local cursor, the composited
-            // host cursor is the visible one. A missing bitmap wears `lastWornShape` (state outruns
-            // its bitmap on every shape change); only `st.visible == false` hides the pointer.
-            if cursorChannelActive, let st = cursorState, st.visible,
-               let shape = hostCursors[st.serial] ?? lastWornShape {
-                lastWornShape = shape
+            // Cursor channel on: wear the HOST's pointer shape; a hidden host pointer or none
+            // seen yet is invisible. Off: invisible local cursor, the composited host cursor is
+            // the visible one.
+            if let shape = cursorChannel.shape() {
                 addCursorRect(bounds, cursor: scaledCursor(shape))
             } else {
                 addCursorRect(bounds, cursor: Self.invisibleCursor)
@@ -920,28 +916,57 @@ public final class StreamLayerView: NSView {
     /// So "released" counts as WE draw it: the host stops compositing, the client keeps
     /// receiving shape/state over the channel (the forwarder only ticks on this side of the
     /// flip), and re-engaging is seamless. One edge-detected reconciler, called from every
-    /// transition (chord, engage/release, session start).
+    /// transition (chord, engage/release, session start, a change of the host's capabilities).
     private func reconcileCursorRender() {
-        guard cursorChannelActive, let connection else { return }
+        guard let connection else { return }
         let clientDraws = !captured || desktopMouse
-        guard sentClientDraws != clientDraws else { return }
-        sentClientDraws = clientDraws
+        guard cursorChannel.tells(clientDraws: clientDraws) else { return }
         connection.setCursorRender(clientDraws: clientDraws)
     }
 
-    /// Flip the mouse model (capture ⇄ desktop) live, re-engaging capture in the new model so
-    /// disassociation and the absolute/relative forwarding swap atomically. Only the key window
-    /// acts. A gamescope host grants only a relative pointer: absolute sends would be dropped.
+    /// The player's flip of the mouse model (capture ⇄ desktop), for the rest of the session.
+    /// Only the key window acts. In Game Mode the mouse stays in the capture model, so a flip is
+    /// ignored and the player's choice stands.
     private func toggleMouseMode() {
-        guard window?.isKeyWindow == true, let conn = connection else { return }
-        guard conn.resolvedCompositor != .gamescope else {
-            streamInputLog.info("mouse mode ignored: gamescope host is relative-only")
+        guard window?.isKeyWindow == true, connection != nil else { return }
+        guard mouseModel.toggle() else {
+            streamInputLog.info("mouse mode kept: Game Mode uses the capture model")
             return
         }
-        setDesktopMouse(!desktopMouse)
+        setDesktopMouse(mouseModel.effective == .desktop)
         streamInputLog.info("mouse mode \(self.desktopMouse ? "desktop" : "capture", privacy: .public)")
     }
 
+    /// Takes the host's compositor and capabilities as they are now, at session start and after
+    /// each change. The cursor channel goes first, so the mouse model's flip tells a host that
+    /// forwards again who draws. A new compositor may take a window size the last one refused.
+    private func followCaps(_ connection: PunktfunkConnection) {
+        cursorChannel.follow(granted: connection.hostSupportsCursor)
+        if cursorChannel.on, cursorPumped !== connection {
+            cursorPumped = connection
+            startCursorPump(connection)
+        }
+        let compositor = connection.resolvedCompositor
+        mouseModel.follow(compositor)
+        if mouseModel.pinned, mouseModel.choice == .desktop {
+            streamInputLog.info("Game Mode: the mouse uses the capture model, not the chosen desktop one")
+        }
+        setDesktopMouse(mouseModel.effective == .desktop)
+        if captured {
+            setTrackpadContacts(TrackpadContactGate.engages(
+                hostPresentsTouchpad: connection.hostPresentsTouchpad, desktopMouse: desktopMouse))
+        }
+        reconcileCursorRender()
+        window?.invalidateCursorRects(for: self)
+        if compositor != seenCompositor {
+            seenCompositor = compositor
+            matchFollower?.askAgain()
+        }
+    }
+
+    /// Run the desktop mouse model or the capture one. A captured view releases and engages again
+    /// in the new model, so disassociation and the absolute/relative forwarding swap atomically
+    /// and nothing stays held on the host.
     private func setDesktopMouse(_ on: Bool) {
         guard desktopMouse != on else { return }
         let wasCaptured = captured
@@ -954,8 +979,9 @@ public final class StreamLayerView: NSView {
 
     /// The single cursor pull thread (both planes share the connection's cursor lock):
     /// latest-wins state at a short timeout + a non-blocking shape poll per iteration.
-    /// Exits when the connection closes, which can be after `stop()`. Events hop to main, where
-    /// all cursor state lives, and land only while `connection` is still this view's.
+    /// Exits when the connection closes, which can be after `stop()`, and runs on while the host
+    /// forwards nothing. Events hop to main, where all cursor state lives, and land only while
+    /// `connection` is still this view's.
     private func startCursorPump(_ connection: PunktfunkConnection) {
         let thread = Thread { [weak self] in
             while true {
@@ -991,23 +1017,17 @@ public final class StreamLayerView: NSView {
 
     private func applyCursorShape(_ ev: PunktfunkConnection.CursorShapeEvent) {
         guard let shape = Self.makeShape(ev) else {
-            // The previous cursor stays: `resetCursorRects` falls back to `lastWornShape`.
+            // The previous cursor stays: `CursorChannel.shape` falls back to the one worn.
             streamInputLog.warning("cursor shape rejected (\(ev.width)x\(ev.height)) — keeping the previous cursor")
             return
         }
-        if hostCursors.count >= 64 { hostCursors.removeAll() } // degenerate host: reset
-        hostCursors[ev.serial] = shape
-        if cursorState?.serial == ev.serial {
+        if cursorChannel.store(shape, serial: ev.serial) {
             window?.invalidateCursorRects(for: self)
         }
     }
 
     private func applyCursorState(_ ev: PunktfunkConnection.CursorStateEvent) {
-        let prev = cursorState
-        cursorState = ev
-        if prev?.visible != ev.visible || prev?.serial != ev.serial {
-            window?.invalidateCursorRects(for: self)
-        }
+        if cursorChannel.note(ev) { window?.invalidateCursorRects(for: self) }
         // No host-driven mouse-model flip (M3): `relative_hint` comes from host cursor
         // VISIBILITY, which Windows drops for ordinary typing and clicking, and a flip re-engages
         // capture, releasing held buttons. Until the host exposes a pointer-LOCK signal, only
@@ -1375,24 +1395,13 @@ public final class StreamLayerView: NSView {
         capture.start()
         inputCapture = capture
 
-        // Desktop (absolute) mouse model — resolved at session start from the mouseMode
-        // setting, gated by the host's compositor: gamescope's input socket (EIS) grants
-        // only a relative pointer, so absolute sends would be silently dropped there
-        // (pointer stuck = "all input dead") — pinned to capture. ⌃⌥⇧M flips it live.
-        let mode = MouseInputMode(rawValue: connection.settings.mouseMode) ?? .capture
-        let absOK = connection.resolvedCompositor != .gamescope
-        desktopMouse = mode == .desktop && absOK
-        if mode == .desktop && !absOK {
-            streamInputLog.info("desktop mouse mode unavailable on a gamescope host (relative-only) — using capture")
-        }
-        // Cursor channel (M2): drain the host's shape/state planes and draw its pointer as the
-        // real NSCursor whenever the host does not composite it (`reconcileCursorRender`).
-        if connection.hostSupportsCursor {
-            cursorChannelActive = true
-            streamInputLog.info("cursor channel negotiated — host cursor renders locally")
-            startCursorPump(connection)
-            reconcileCursorRender() // initial render mode (a capture-model start composites)
-        }
+        // The mouse model and who draws the pointer, from the saved setting and the host's
+        // compositor and capabilities. `.punktfunkCapsChanged` runs the same step again.
+        seenCompositor = connection.resolvedCompositor
+        mouseModel = MouseModel(
+            choice: MouseInputMode(rawValue: connection.settings.mouseMode) ?? .capture,
+            on: seenCompositor)
+        followCaps(connection)
 
         // Presenter choice + lifecycle live in SessionPresenter (shared with iOS/tvOS); its link
         // comes from NSView.displayLink, so it tracks this view's display. The coded-dims callback
@@ -1500,7 +1509,7 @@ public final class StreamLayerView: NSView {
         displayLayer.videoGravity = SessionPresenter.gravity(fit)
         // The video-fit scale just changed (resize / retina move); rebuild the worn host pointer at
         // the new scale so it tracks the video instead of freezing at its build-time size.
-        if captured, desktopMouse, cursorChannelActive {
+        if captured, desktopMouse, cursorChannel.on {
             window?.invalidateCursorRects(for: self)
         }
     }
@@ -1648,13 +1657,8 @@ public final class StreamLayerView: NSView {
         containTimeout?.cancel()
         presenter.fit = nil
         connection = nil
-        // Cursor-channel state is per-session: a next session against a host WITHOUT the cap
-        // must not wear this session's shapes or inherit `cursorChannelActive`.
-        cursorChannelActive = false
-        cursorState = nil
-        hostCursors.removeAll()
-        lastWornShape = nil
-        sentClientDraws = nil
+        // Per session: the next one must not wear this one's shapes.
+        cursorChannel = CursorChannel()
         window?.invalidateCursorRects(for: self)
     }
 
