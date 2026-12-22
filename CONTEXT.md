@@ -171,6 +171,9 @@ newest of each part.
 **Edge**: one press or one release of a button. VR state carries each button's count of them, so
 a tap that fell between two datagrams still shows.
 
+**Raw height**: a height as the headset's tracker reports it, above a point the tracker chose when
+it started. A height the client sends is above the floor, which the client assumes.
+
 **VR output**: the datagram from host to client with what each hand's controller plays now: the
 newest pulse and the trigger effect. It repeats, so the next one heals a lost one.
 

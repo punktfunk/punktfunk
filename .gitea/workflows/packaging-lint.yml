@@ -109,8 +109,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # makepkg refuses root. Once as the AUR user builds it, once with the opt-in packages CI
-      # builds (web, scripting, bun).
+      # makepkg refuses root, and runuser needs no PAM account check where sudo does. Once as the
+      # AUR user builds it, once with the opt-in packages CI builds (web, scripting, bun).
       - name: makepkg --printsrcinfo
         run: |
           set -eu
@@ -121,6 +121,6 @@ jobs:
           for dir in $dirs; do
             for flags in "" "PF_WITH_WEB=1 PF_WITH_SCRIPTING=1"; do
               echo "== $dir $flags"
-              (cd "$dir" && sudo -u builder env $flags makepkg --printsrcinfo > /dev/null)
+              (cd "$dir" && runuser -u builder -- env $flags makepkg --printsrcinfo > /dev/null)
             done
           done
