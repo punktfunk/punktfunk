@@ -64,6 +64,9 @@ pub(super) struct RebuildFacts {
     /// The client's abilities the format rule reads now, and those its connect stated.
     pub(super) video_caps: u8,
     pub(super) connect_caps: u8,
+    /// [`runs_exact_rate`](crate::native::handshake::runs_exact_rate) for the compositor a
+    /// switch goes to. A call, not a copy: gamescope's answer reads the installed build.
+    pub(super) runs_exact: fn(Option<Compositor>, bool) -> bool,
 }
 
 /// The client's abilities the format rule reads after an HDR ask: those of the connect, less
@@ -249,6 +252,10 @@ pub(super) fn plan(ask: &RebuildAsk, f: &RebuildFacts) -> Option<RebuildPlan> {
         RebuildAsk::SessionSwitch(ref sw) => RebuildPlan {
             reason: SwapReason::SessionSwitch,
             build: Build::Retry(1..=8),
+            intent: {
+                let shared = f.tenure.shares_capture();
+                live.moved_to((f.runs_exact)(Some(sw.compositor), shared))
+            },
             display: Some(DisplayChange::Switch(sw.compositor)),
             epilogue: Epilogue {
                 input: true,
@@ -475,6 +482,7 @@ mod tests {
             vr: false,
             video_caps: HDR_CLIENT,
             connect_caps: HDR_CLIENT,
+            runs_exact: |c, shared| !shared && c != Some(Compositor::Gamescope),
         }
     }
 

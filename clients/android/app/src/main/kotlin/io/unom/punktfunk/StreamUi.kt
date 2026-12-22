@@ -27,6 +27,9 @@ internal class StreamUi(
     private val applyMicMuted: (Boolean) -> Unit = { NativeBridge.nativeSetMicMuted(handle, it) },
     /** Saves each mute change for the next session. */
     private val keepMicMuted: (Boolean) -> Unit = {},
+    private val readCapsSeq: () -> Int = { 0 },
+    /** The stream passes [HostCaps.read]; without it the host takes none of them. */
+    private val readCaps: () -> HostCaps = { HostCaps.NONE },
 ) {
     var invertScroll by mutableStateOf(initialInvertScroll)
         private set
@@ -36,6 +39,23 @@ internal class StreamUi(
     var touchpad by mutableStateOf(HostTouchpad.NONE)
         private set
 
+    /** What the host takes on the compositor its stream runs on, as of [capsSeq]. */
+    var caps by mutableStateOf(HostCaps.NONE)
+        private set
+
+    /** The host's change count as last read ([NativeBridge.nativeCapsSeq]). */
+    var capsSeq by mutableIntStateOf(0)
+        private set
+
+    /** Reads [caps] and [touchpad] again when the host changed what the session may do. */
+    fun followCaps() {
+        val seq = readCapsSeq()
+        if (seq == capsSeq) return
+        capsSeq = seq
+        caps = readCaps()
+        touchpad = readTouchpad()
+    }
+
     /**
      * Session start: the invert flag reaches core, then the touchpad is read. A saved mute
      * reaches the native flag here, before [StreamPlanes] opens the capture, so no audio leaves
@@ -43,6 +63,8 @@ internal class StreamUi(
      */
     fun seed() {
         applyInvertScroll(invertScroll)
+        capsSeq = readCapsSeq()
+        caps = readCaps()
         touchpad = readTouchpad()
         if (micMuted) applyMicMuted(true)
     }
@@ -172,6 +194,46 @@ internal class StreamUi(
         const val AUDIO_MUTE_LOCAL = 1
         const val AUDIO_MUTE_HOST = 2
     }
+}
+
+/** The offers a host can start or withdraw mid-stream; its touchpad is [HostTouchpad]. */
+internal data class HostCaps(val pen: Boolean, val touch: Boolean, val text: Boolean, val cursor: Boolean) {
+    companion object {
+        val NONE = HostCaps(pen = false, touch = false, text = false, cursor = false)
+
+        fun read(handle: Long) = HostCaps(
+            pen = NativeBridge.nativeHostSupportsPen(handle),
+            touch = NativeBridge.nativeHostSupportsTouch(handle),
+            text = NativeBridge.nativeTextInputSupported(handle),
+            cursor = NativeBridge.nativeCursorChannel(handle),
+        )
+    }
+}
+
+/**
+ * The mode the gesture layer runs for the player's [pick]: passthrough needs a host that takes
+ * touch, else every contact would vanish, so the trackpad model stands in.
+ */
+internal fun effectiveTouchMode(pick: TouchMode, hostTouch: Boolean): TouchMode =
+    if (pick == TouchMode.TOUCH && !hostTouch) TouchMode.TRACKPAD else pick
+
+/**
+ * [current] brought in line with the host's offer: made when the offer starts, dropped when it
+ * ends, and told [again] while it stands.
+ */
+internal fun <T : Any> followOffer(
+    current: T?,
+    offered: Boolean,
+    make: () -> T,
+    again: (T) -> Unit,
+    drop: (T) -> Unit,
+): T? = when {
+    !offered -> {
+        current?.let(drop)
+        null
+    }
+    current == null -> make()
+    else -> current.also(again)
 }
 
 /** The Access chip's time left in the app's language: "1 h 58 min", "12 min", "45 s". */

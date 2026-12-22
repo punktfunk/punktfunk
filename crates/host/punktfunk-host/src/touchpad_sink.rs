@@ -1,8 +1,8 @@
 //! One session's touchpad: [`TouchpadTracker`] gates frames by `seq` and turns each into the
 //! states to present, a tombstone's doubt before its lift. Each lands on a [`VirtualTouchpad`]
 //! in pad units ([`TouchpadFrame::to_pad`]), touching contacts only. The device appears on the
-//! first frame, an empty one included, and dies with the session. A session whose Welcome left
-//! out `FEATURE_TOUCHPAD` drops every frame and builds none. While another user's session holds
+//! first frame, an empty one included, and dies with the session. While the session does not
+//! offer the touchpad, every frame drops and none is built. While another user's session holds
 //! the desk ([`crate::inject::desk_is_ours`]), the device goes and the frames drop.
 //!
 //! Clients repeat their frame while anything is down, so [`TOUCHPAD_TIMEOUT_MS`] without one
@@ -43,7 +43,7 @@ pub(crate) struct TouchpadSink<D = VirtualTouchpad> {
 }
 
 impl<D: PadDevice> TouchpadSink<D> {
-    /// `offered` is the session's negotiated `FEATURE_TOUCHPAD`.
+    /// A session's sink, for a touchpad that is `offered` or not.
     pub(crate) fn new(offered: bool) -> Self {
         TouchpadSink {
             tracker: TouchpadTracker::default(),
@@ -82,6 +82,23 @@ impl<D: PadDevice> TouchpadSink<D> {
         }
         for state in self.tracker.apply(frame) {
             self.present(&state);
+        }
+    }
+
+    /// The session's compositor takes the touchpad, or does not. Withheld, every contact lifts
+    /// and the device goes. Offered again, the next frame builds a new one, also after a failed
+    /// create.
+    pub(crate) fn set_offered(&mut self, offered: bool) {
+        if self.withheld != offered {
+            return;
+        }
+        self.withheld = !offered;
+        if offered {
+            self.create_failed = false;
+        } else {
+            self.force_release();
+            self.dev = None;
+            self.tracker = TouchpadTracker::default();
         }
     }
 
@@ -133,11 +150,19 @@ mod tests {
     thread_local! {
         static CREATES: RefCell<u32> = const { RefCell::new(0) };
         static FAIL: RefCell<bool> = const { RefCell::new(false) };
+        /// What the last device dropped was shown last.
+        static LAST: RefCell<Option<PadState>> = const { RefCell::new(None) };
         static DESK: RefCell<bool> = const { RefCell::new(true) };
     }
 
     #[derive(Default)]
     struct Recorder(Vec<PadState>);
+
+    impl Drop for Recorder {
+        fn drop(&mut self) {
+            LAST.with(|l| *l.borrow_mut() = self.0.last().copied());
+        }
+    }
 
     impl PadDevice for Recorder {
         fn create() -> anyhow::Result<Self> {
@@ -230,6 +255,28 @@ mod tests {
         s.apply(&frame(1, &[finger(0)]));
         assert_eq!(creates(), 0);
         assert!(s.dev.is_none() && !s.active(), "the frames drop");
+    }
+
+    /// A contact lifts on its device before the device goes, and an offered touchpad gets a new
+    /// device and a new seq gate, also after a failed create.
+    #[test]
+    fn a_withheld_touchpad_lifts_and_an_offered_one_starts_over() {
+        let mut s = sink(false);
+        s.apply(&frame(10, &[finger(0)]));
+        s.set_offered(true);
+        assert!(s.active() && creates() == 1, "nothing moved");
+        s.set_offered(false);
+        assert!(s.dev.is_none() && !s.active());
+        let last = LAST.with(|l| *l.borrow()).expect("the device was driven");
+        assert!(last.contacts().is_empty(), "lifted before it went");
+        s.apply(&frame(11, &[finger(0)]));
+        assert_eq!(creates(), 1, "the frame drops");
+        s.create_failed = true;
+        s.set_offered(true);
+        s.apply(&frame(3, &[finger(5)]));
+        assert_eq!(creates(), 2);
+        assert_eq!(applied(&s).len(), 1, "no seq gate from before the move");
+        assert!(s.active());
     }
 
     #[test]

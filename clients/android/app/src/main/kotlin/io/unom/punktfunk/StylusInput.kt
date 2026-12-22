@@ -6,6 +6,7 @@ import android.view.MotionEvent
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.PointerType
 import kotlinx.coroutines.channels.Channel
@@ -85,6 +86,28 @@ internal class StylusStream(
     private val last = FloatArray(STRIDE)
     private val batch = FloatArray(MAX_SAMPLES * STRIDE)
 
+    /** The host takes a pen. Withdrawing it lifts what is down. Main thread. */
+    var offered = true
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) reset()
+        }
+
+    /** The contacts that began while [offered]: the pen lane's until they lift. */
+    private val pens = HashSet<PointerId>()
+
+    /**
+     * Whether stylus pointer [id] is the pen lane's and not a finger. A contact keeps the route
+     * it began on; a hover, and each new contact ([heldBefore] false), follows [offered].
+     */
+    fun takes(id: PointerId, heldBefore: Boolean): Boolean {
+        if (!heldBefore) {
+            if (offered) pens.add(id) else pens.remove(id)
+        }
+        return id in pens
+    }
+
     /** Wakes [heartbeatLoop] when the pen comes into range. */
     private val cameInRange = Channel<Unit>(Channel.CONFLATED)
 
@@ -101,10 +124,12 @@ internal class StylusStream(
     @OptIn(ExperimentalComposeUiApi::class)
     fun intercept(ev: PointerEvent, rect: FrameMap, layer: Any) {
         val stylusChanges = ev.changes.filter {
-            it.type == PointerType.Stylus || it.type == PointerType.Eraser
+            (it.type == PointerType.Stylus || it.type == PointerType.Eraser) &&
+                takes(it.id, it.previousPressed)
         }
         if (stylusChanges.isEmpty()) return
         stylusChanges.forEach { it.consume() }
+        if (!offered) return // a stroke the host withdrew: still not a finger
         val me = ev.motionEvent
         // Compose's own cancel has no MotionEvent; a hover that moves off this layer comes typed
         // Exit, carrying the move.
