@@ -1,6 +1,6 @@
 //! SteamVR on the host's account, as a VR session needs it: whether it is installed, whether
-//! the Punktfunk driver is registered with it, whether Steam and SteamVR run, starting SteamVR
-//! through Steam, and signalling its processes.
+//! the Punktfunk driver is registered with it, whether Steam and SteamVR run, whether OpenXR
+//! games use it, starting SteamVR through Steam, and signalling its processes.
 
 use anyhow::Result;
 use std::path::{Path, PathBuf};
@@ -48,6 +48,9 @@ pub(crate) trait Steamvr: Send + Sync {
     fn installed(&self) -> bool;
     fn driver_registered(&self) -> bool;
     fn steam_running(&self) -> bool;
+    /// Make SteamVR the account's OpenXR runtime when none is set. An error says why OpenXR games
+    /// may not use it ([`openxr`](super::openxr)).
+    fn openxr(&self) -> Result<()>;
     /// This account's SteamVR processes, each pinned to its start time.
     fn processes(&self) -> Vec<ProcRef>;
     /// This account's SteamVR servers.
@@ -189,6 +192,14 @@ fn names_in_command_line(path: &Path, text: &[u8]) -> bool {
     cmdline.windows(text.len()).any(|w| w == text)
 }
 
+/// The value of `key` in the `environ` of a process.
+fn value_of(environ: &[u8], key: &str) -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut vars = environ.split(|b| *b == 0);
+    let value = vars.find_map(|v| v.strip_prefix(key.as_bytes())?.strip_prefix(b"="))?;
+    Some(std::ffi::OsStr::from_bytes(value).to_owned())
+}
+
 /// Whether the `security.capability` attribute `caps` permits `CAP_SYS_NICE`, number 23. After
 /// a word of version and flags it holds the first 32 permitted capabilities, little-endian.
 fn grants_sys_nice(caps: &[u8]) -> bool {
@@ -230,8 +241,27 @@ impl Steamvr for Real {
 
     fn steam_running(&self) -> bool {
         // The Flatpak's Steam keeps its pid file under the app's own home.
-        crate::vdisplay::home_steam_running(&self.home)
-            || crate::vdisplay::home_steam_running(&self.home.join(FLATPAK_HOME))
+        crate::vdisplay::home_steam_pid(&self.home).is_some()
+            || crate::vdisplay::home_steam_pid(&self.home.join(FLATPAK_HOME)).is_some()
+    }
+
+    fn openxr(&self) -> Result<()> {
+        let flatpak = self.home.join(FLATPAK_HOME);
+        let mut installs = self.installs();
+        let native = crate::vdisplay::home_steam_pid(&self.home);
+        let steam = native.or_else(|| crate::vdisplay::home_steam_pid(&flatpak));
+        // With no Steam up, the SteamVR that is installed says which Steam a launch starts.
+        let sandboxed = native.is_none()
+            && (steam.is_some() || (installs.first()).is_some_and(|dir| dir.starts_with(&flatpak)));
+        installs.sort_by_key(|dir| dir.starts_with(&flatpak) != sandboxed);
+        let environ = steam.and_then(|pid| std::fs::read(format!("/proc/{pid}/environ")).ok());
+        let var = |key: &str| match &environ {
+            Some(environ) => value_of(environ, key),
+            // The host runs as the same user, so its environment stands in for a native Steam's.
+            None => std::env::var_os(key).filter(|_| !sandboxed),
+        };
+        let home = if sandboxed { &flatpak } else { &self.home };
+        super::openxr::Places::new(var, home.join(".config"), sandboxed).set_steamvr(&installs)
     }
 
     fn processes(&self) -> Vec<ProcRef> {
@@ -365,6 +395,7 @@ impl Steamvr for Real {
 
 #[cfg(test)]
 mod tests {
+    use super::super::openxr::steamvr_in;
     use super::*;
 
     /// A home whose `openvrpaths.vrpath` lists `runtime` and `drivers`.
@@ -377,9 +408,65 @@ mod tests {
         home
     }
 
-    fn steamvr_in(dir: &Path) {
-        std::fs::create_dir_all(dir.join("bin/linux64")).unwrap();
-        std::fs::write(dir.join("bin/linux64/vrserver"), "").unwrap();
+    /// `home`'s native Steam, or the one of the Flatpak below it, with SteamVR in its library.
+    fn steam_with_steamvr(home: &Path) -> PathBuf {
+        let steamapps = home.join(".local/share/Steam/steamapps");
+        let steamvr = steamapps.join("common/SteamVR");
+        steamvr_in(&steamvr);
+        std::fs::write(steamapps.join(format!("appmanifest_{APP_ID}.acf")), "").unwrap();
+        steamvr
+    }
+
+    /// The OpenXR runtime is set for the Steam that runs, in the folder its environment names.
+    /// With both Steams installed it is the running one's SteamVR, and with none running the one
+    /// that has SteamVR. A Flatpak's Steam reads the Flatpak's own folder.
+    #[test]
+    fn the_openxr_runtime_is_set_for_the_steam_that_runs() {
+        let set_in = |config: &Path| config.join("openxr/1/active_runtime.json").read_link().ok();
+        let home = tempfile::tempdir().unwrap();
+        let real = Real {
+            home: home.path().to_owned(),
+        };
+        let flatpak = home.path().join(FLATPAK_HOME);
+        let own = home.path().join(".config");
+        let sandboxed = steam_with_steamvr(&flatpak).join("steamxr_linux64.json");
+        real.openxr().unwrap();
+        assert_eq!(set_in(&flatpak.join(".config")), Some(sandboxed.clone()));
+        assert!(!own.exists());
+
+        let native = steam_with_steamvr(home.path()).join("steamxr_linux64.json");
+        let named = tempfile::tempdir().unwrap();
+        for (steams_home, steamvr) in [(home.path(), native), (&flatpak, sandboxed)] {
+            // A process with Steam's name and an environment of its own.
+            let steam = steams_home.join("steam");
+            std::os::unix::fs::symlink("/bin/sh", &steam).unwrap();
+            let config = named.path().join(steamvr.strip_prefix("/").unwrap());
+            let mut child = std::process::Command::new(&steam)
+                .args(["-c", "read _"])
+                .env_clear()
+                .env("XDG_CONFIG_HOME", &config)
+                .env("XDG_CONFIG_DIRS", named.path().join("none"))
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("a steam");
+            std::fs::create_dir_all(steams_home.join(".steam")).unwrap();
+            let pid = steams_home.join(".steam/steam.pid");
+            std::fs::write(&pid, child.id().to_string()).unwrap();
+            let set = real.openxr();
+            let _ = (child.kill(), child.wait());
+            set.unwrap();
+            assert_eq!(set_in(&config), Some(steamvr));
+        }
+        assert!(!own.exists());
+    }
+
+    /// A variable is found by its whole name, and one with no value is an empty one.
+    #[test]
+    fn a_variable_is_read_from_an_environment() {
+        let environ = b"XR_RUNTIME_JSON_OLD=/a\0XR_RUNTIME_JSON=/b=c\0EMPTY=\0";
+        assert_eq!(value_of(environ, "XR_RUNTIME_JSON"), Some("/b=c".into()));
+        assert_eq!(value_of(environ, "EMPTY"), Some("".into()));
+        assert_eq!(value_of(environ, "XDG_CONFIG_HOME"), None);
     }
 
     fn driver_in(dir: &Path, name: &str) {
@@ -603,6 +690,8 @@ pub(crate) mod fake {
         pub(crate) installed: bool,
         pub(crate) registered: bool,
         pub(crate) steam: bool,
+        /// The account's home, whose OpenXR runtime a session sets; with none SteamVR's is set.
+        pub(crate) home: Option<PathBuf>,
         /// SteamVR runs before any launch: the owner's. Its driver is the test's own.
         pub(crate) owners: bool,
         /// A launch starts a driver that draws; without, SteamVR runs with no driver.
@@ -650,6 +739,7 @@ pub(crate) mod fake {
                 installed: true,
                 registered: true,
                 steam: true,
+                home: None,
                 owners: false,
                 draws: true,
                 other_headset: false,
@@ -1152,6 +1242,11 @@ pub(crate) mod fake {
 
         fn steam_running(&self) -> bool {
             self.setup.steam
+        }
+
+        fn openxr(&self) -> Result<()> {
+            let home = self.setup.home.clone();
+            home.map_or(Ok(()), |home| Real { home }.openxr())
         }
 
         fn processes(&self) -> Vec<ProcRef> {

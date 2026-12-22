@@ -598,6 +598,7 @@
 	"launch_title_not_in_library": "No se pudo iniciar ese juego: ya no está en la biblioteca de este host",
 	"launch_title_not_on_desktop": "No se pudo iniciar ese juego: este escritorio no tiene su emulador, su lanzador ni los archivos del juego",
 	"launch_vr_home_crashing": "SteamVR Home se cierra por un error una y otra vez en el host y no deja iniciar ningún juego. Desactiva SteamVR Home en los ajustes de SteamVR y vuelve a iniciar el juego.",
+	"launch_vr_openxr_not_steamvr": "En el host, los juegos OpenXR no están configurados para usar SteamVR y puede que no aparezcan en el visor.",
 	"seatcheck_account_administrator": "Su cuenta de Windows {account} es de administrador, pero la cuenta de un puesto debe ser de usuario estándar. Cámbiala a usuario estándar en Windows.",
 	"seatcheck_account_gone": "Su cuenta de Windows {account} se eliminó o se volvió a crear. Elimina el perfil y vuelve a añadirlo.",
 	"seatcheck_account_group": "Su cuenta de Windows {account} ya no está en el grupo {group}. El puesto la vuelve a añadir la próxima vez que se inicia.",

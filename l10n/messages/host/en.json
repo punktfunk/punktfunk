@@ -660,6 +660,7 @@
 	"launch_title_not_in_library": "Couldn't start that game — it isn't in this host's library anymore",
 	"launch_title_not_on_desktop": "Couldn't start that game — this desktop doesn't have its emulator, launcher or game files",
 	"launch_vr_home_crashing": "SteamVR Home keeps crashing on the host, so games can't start. Turn off SteamVR Home in SteamVR's settings, then start the game again.",
+	"launch_vr_openxr_not_steamvr": "OpenXR games on the host aren't set to use SteamVR, so they may not appear in the headset.",
 	"seatcheck_account_administrator": "Its Windows account {account} is an administrator, but a seat's account must be a standard user. Change it to a standard user in Windows.",
 	"seatcheck_account_gone": "Its Windows account {account} was deleted or recreated. Remove the profile and add it again.",
 	"seatcheck_account_group": "Its Windows account {account} is no longer in the {group} group. The seat adds it back the next time it starts.",
