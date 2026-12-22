@@ -1680,7 +1680,7 @@ fn stream_body(
         fec_pct,
         enc_bps,
         adapt,
-        adapt_lost_seen: 0,
+        losses: LossWindows::new(loss),
         adapt_supported: true,
         fec_pct_live,
         stream_bps,
@@ -1760,7 +1760,7 @@ struct GsLoop<'a> {
     /// it; mid-stream rebuilds reopen at the live rate.
     enc_bps: u64,
     adapt: GsAdapt,
-    adapt_lost_seen: u64,
+    losses: LossWindows,
     /// Software paths refuse in-place retarget; raising FEC then overshoots the budget.
     adapt_supported: bool,
     fec_pct_live: Arc<std::sync::atomic::AtomicU8>,
@@ -2325,9 +2325,7 @@ impl GsLoop<'_> {
         if !(self.adapt_supported && gs_adapt_enabled()) {
             return;
         }
-        let lost_total = self.loss.lost.load(Ordering::Relaxed);
-        let lost_delta = lost_total.saturating_sub(self.adapt_lost_seen);
-        self.adapt_lost_seen = lost_total;
+        let lost_delta = self.losses.close(self.loss);
         if !self.adapt.step(lost_delta) {
             return;
         }
@@ -2379,6 +2377,26 @@ fn gs_encoder_bps(cfg: &StreamConfig, bitrate_kbps: u32, fec_pct: u8) -> u64 {
 fn gs_adapt_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| pf_host_config::row_bool("PUNKTFUNK_GAMESTREAM_ADAPT"))
+}
+
+/// The client-reported loss of one session, cut into the once-a-second windows. The counters it
+/// reads run on for the host's lifetime, so a window counts from the total the last one left.
+struct LossWindows {
+    seen: u64,
+}
+
+impl LossWindows {
+    fn new(loss: &super::GsLossStats) -> LossWindows {
+        LossWindows {
+            seen: loss.lost.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Close the window: the data packets lost past FEC in it.
+    fn close(&mut self, loss: &super::GsLossStats) -> u64 {
+        let total = loss.lost.load(Ordering::Relaxed);
+        total.saturating_sub(std::mem::replace(&mut self.seen, total))
+    }
 }
 
 /// Loss-driven FEC percent and wire budget, stepped ~1 s from client `0x0201` reports.
@@ -2685,6 +2703,18 @@ mod tests {
         assert!(a.fec_pct > 20);
     }
 
+    /// A session's first window holds its own loss, not what an earlier session's client reported.
+    #[test]
+    fn a_session_counts_loss_from_its_own_start() {
+        let loss = crate::gamestream::GsLossStats::default();
+        loss.lost.fetch_add(40, Ordering::Relaxed);
+        let mut windows = LossWindows::new(&loss);
+        assert_eq!(windows.close(&loss), 0, "the last session's loss");
+        loss.lost.fetch_add(3, Ordering::Relaxed);
+        assert_eq!(windows.close(&loss), 3);
+        assert_eq!(windows.close(&loss), 0);
+    }
+
     /// Budget floor cannot exceed the cap; a session below 5 Mbps never de-rates.
     #[test]
     fn loss_adaptation_tiny_session_never_derates_below_itself() {
@@ -2835,7 +2865,7 @@ mod tests {
                     fec_pct: 20,
                     enc_bps: 20_000_000,
                     adapt: GsAdapt::new(20, 20_000),
-                    adapt_lost_seen: 0,
+                    losses: LossWindows::new(&self.loss),
                     adapt_supported: true,
                     fec_pct_live: Arc::new(std::sync::atomic::AtomicU8::new(20)),
                     stream_bps: Arc::new(std::sync::atomic::AtomicU64::new(20_000_000)),
