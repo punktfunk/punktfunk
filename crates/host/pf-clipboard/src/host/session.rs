@@ -88,15 +88,15 @@ impl Bound {
         }
     }
 
-    /// Let go of the client's offer and close the backend, off the reactor: a backend joins its
-    /// thread as it drops. A fetch in flight keeps the backend it reads.
-    async fn close(self) {
-        let closed = tokio::task::spawn_blocking(move || {
+    /// Let go of the client's offer and close the backend, on a thread nobody waits for: a
+    /// compositor on its way out can leave either call unanswered. A fetch in flight keeps the
+    /// backend it reads.
+    fn close(self) {
+        tokio::task::spawn_blocking(move || {
             if let Err(e) = self.backend.clear_offer() {
                 tracing::debug!(error = %e, "clipboard clear_offer failed");
             }
         });
-        let _ = closed.await;
     }
 }
 
@@ -134,7 +134,7 @@ impl Session {
                     let Some(cmd) = cmd else { break };
                     self.on_cmd(cmd).await;
                 }
-                ev = next_event(&mut self.bound) => self.on_event(ev).await,
+                ev = next_event(&mut self.bound) => self.on_event(ev),
                 accepted = self.conn.accept_bi() => {
                     let Ok((send, recv)) = accepted else { break };
                     // Handshake already took the control stream; every accept here is a fetch.
@@ -182,7 +182,7 @@ impl Session {
         }
     }
 
-    async fn on_event(&mut self, ev: ClipEvent) {
+    fn on_event(&mut self, ev: ClipEvent) {
         match ev {
             ClipEvent::Selection { mimes } => {
                 if !mimes.is_empty() {
@@ -204,7 +204,7 @@ impl Session {
             ClipEvent::Closed => {
                 tracing::info!("clipboard backend closed — fetches will be declined");
                 if let Some(dead) = self.bound.take() {
-                    dead.close().await;
+                    dead.close();
                 }
                 self.publish();
             }
@@ -215,7 +215,7 @@ impl Session {
     /// copy goes along while sync is permitted; else [`ClipCoordCmd::SetEnabled`] brings it.
     async fn retarget(&mut self, target: crate::ClipTarget) {
         if let Some(old) = self.bound.take() {
-            old.close().await;
+            old.close();
         }
         let stale = self.take_seq();
         self.host_seq.store(stale, Ordering::SeqCst);
@@ -510,6 +510,29 @@ mod tests {
         assert_ne!(new.seq, old.seq);
         assert_eq!(r.fetch(old.seq).await.0, CLIP_FETCH_STALE);
         assert_eq!(r.fetch(new.seq).await, (CLIP_FETCH_OK, b"desk".to_vec()));
+    }
+
+    /// The old compositor answers nothing as it goes: the next one's clipboard opens all the
+    /// same, on a move and after the backend closed by itself.
+    #[tokio::test]
+    async fn a_backend_that_hangs_as_it_closes_holds_nothing_up() {
+        for closes_first in [false, true] {
+            let game = Board::holding(b"game");
+            let mut r = rig(ClipTarget::Fake(Some(game.clone()))).await;
+            r.enable(true);
+            r.offered().await;
+            game.hang(true);
+            if closes_first {
+                game.close();
+                r.available(false).await;
+            }
+            let desk = Board::holding(b"desk");
+            r.cmd(ClipCoordCmd::Retarget(ClipTarget::Fake(Some(desk))));
+            let new = r.offered().await;
+            assert_eq!(r.fetch(new.seq).await, (CLIP_FETCH_OK, b"desk".to_vec()));
+            game.hang(false);
+            game.wait_dropped().await;
+        }
     }
 
     /// The client's copy is the newest: it leaves the old compositor and lands on the new one,

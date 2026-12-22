@@ -19,6 +19,7 @@ struct State {
     events: Option<UnboundedSender<ClipEvent>>,
     offer: Option<String>,
     offers: Vec<String>,
+    hangs: bool,
     dropped: bool,
 }
 
@@ -35,6 +36,11 @@ impl Board {
     pub(crate) fn close(&self) {
         let events = self.state.lock().unwrap().events.take();
         let _ = events.expect("the board is open").send(ClipEvent::Closed);
+    }
+
+    /// The compositor stops answering, or answers again.
+    pub(crate) fn hang(&self, on: bool) {
+        self.state.lock().unwrap().hangs = on;
     }
 
     /// Every first mime the client's offers brought here.
@@ -91,7 +97,14 @@ impl FakeClipboard {
         Ok(())
     }
 
+    /// Blocks while the board hangs, ten seconds at most so a failed test still ends.
     pub(super) fn clear_offer(&self) -> anyhow::Result<()> {
+        for _ in 0..1000 {
+            if !self.0.state.lock().unwrap().hangs {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         self.0.state.lock().unwrap().offer = None;
         Ok(())
     }
