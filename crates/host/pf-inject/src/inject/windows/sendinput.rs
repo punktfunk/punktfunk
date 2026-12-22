@@ -9,9 +9,9 @@
 //! behind kernel anti-cheat drop it. `SendInput` keeps text, touch, and whatever the device
 //! can't carry.
 //!
-//! Keyboard (`crate::KEY_FLAG_SEMANTIC_VK`): first-party clients send US-positional
-//! VKs, resolved through [`positional_vk_to_scan`]. GameStream/Moonlight send
-//! layout-semantic VKs, resolved under the foreground app's layout. Never resolve a
+//! Keyboard: clients, Moonlight included, send US-positional VKs, resolved through
+//! [`positional_vk_to_scan`]. Only a VK marked `crate::KEY_FLAG_SEMANTIC_VK` belongs to a
+//! layout, and it is resolved under the foreground app's. Never resolve a
 //! positional VK through a layout: this thread is the SYSTEM service, whose layout
 //! is not the user's — a German host would y↔z / ü-on-ö scramble.
 

@@ -3,10 +3,11 @@
 //! The Windows SendInput positional table must stay bit-for-bit with [`vk_to_evdev`].
 //! [`KEY_FLAG_SEMANTIC_VK`] is in-process only. No state, no OS handles.
 
-/// High bit of `flags`: `code` is a layout-semantic VK (GameStream), not US-positional.
+/// High bit of `flags`: `code` is a VK of the client's own layout, not a US position.
 ///
-/// Windows maps semantic VKs through the foreground layout and positional VKs through a
-/// fixed table; mixing them swaps y/z on German layouts. Set by `gamestream::input::decode`.
+/// Windows maps it through the foreground layout and every other VK through a fixed table;
+/// mixing them swaps y/z on German layouts. `gamestream::input::decode` sets it for a key
+/// Moonlight flags as not normalized. Linux and macOS read the VK as a US position regardless.
 /// The punktfunk/1 ingest strips this bit from wire events.
 pub const KEY_FLAG_SEMANTIC_VK: u32 = 0x8000_0000;
 
