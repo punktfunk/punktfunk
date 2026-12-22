@@ -61,6 +61,10 @@ const HEAD_CARRY_NS: f64 = 100e6;
 const TRACKED_NS: i64 = 250 * MS;
 /// A place further than this from the head is no hand: an arm and a controller reach about 1 m.
 const REACH_M: f64 = 1.5;
+/// A controller that turns slower than this, rad/s, lies still. Recorded: at most 0.0035 in 50 s
+/// of two on a table. One held still read over the limit in 7 of 10 reports or more, and up to
+/// 0.020 in its stillest second.
+const LIES_BELOW: f32 = 0.01;
 /// The fastest arrivals are kept this long.
 const CLOCK_WINDOW_NS: i64 = 30_000 * MS;
 /// While the solver is busy its newest answer is carried by its speeds this far at most: about
@@ -265,6 +269,8 @@ struct HandState {
     given_ns: Option<i64>,
     held: Option<Held>,
     status: HandStatus,
+    /// An exposure placed it within reach of the head since the light report before.
+    placed: bool,
 }
 
 impl HandState {
@@ -282,6 +288,17 @@ impl HandState {
             given_ns: None,
             held: None,
             status,
+            placed: false,
+        }
+    }
+
+    /// Takes the library's place at the newest exposure, `at_ns`. A second solve can give an
+    /// exposure's place later, at a time of its own: each new time counts.
+    fn count(&mut self, h: &sys::Hand, at_ns: i64, head: Option<[f64; 3]>) {
+        if is_exposure(h.seen_ns, at_ns) && Some(h.seen_ns) != self.status.seen_ns {
+            self.status.seen += 1;
+            self.status.seen_ns = Some(h.seen_ns);
+            self.placed |= is_hand(h, head);
         }
     }
 }
@@ -390,11 +407,8 @@ impl State {
             return;
         };
         for (side, hand) in self.hands.iter_mut().enumerate() {
-            let seen = t.pose(side, at).map(|h| h.seen_ns);
-            let seen = seen.filter(|&ns| is_exposure(ns, at));
-            if seen.is_some() && seen != hand.status.seen_ns {
-                hand.status.seen += 1;
-                hand.status.seen_ns = seen;
+            if let Some(h) = t.pose(side, at) {
+                hand.count(&h, at, self.head);
             }
         }
     }
@@ -489,8 +503,8 @@ impl State {
     fn solved(&self, i: usize, at_ns: i64) -> Option<sys::Hand> {
         let hand = &self.hands[i];
         let h = self.tracker.as_ref()?.pose(i, at_ns)?;
-        let near = in_reach(h.position, self.head?);
-        (near && recent(at_ns, hand.status.seen_ns, hand.given_ns) && placed(&h)).then_some(h)
+        let recent = recent(at_ns, hand.status.seen_ns, hand.given_ns);
+        (recent && is_hand(&h, self.head)).then_some(h)
     }
 
     /// Where hand `i` is at `at_ns` on the exposures' clock; `arrival_ns`, the same moment on the
@@ -600,16 +614,32 @@ impl Hands {
         let time_us = report.time_us();
         let head = head_at(&view.poses, time_us, self.rig.calibration.head_late_ns);
         let lights = head.map(|_| self.rig.lights(&report));
-        let (solved, seen, of) = {
+        let (solved, placed, seen, of) = {
             let mut guard = lock(&self.state);
+            let exposures = guard.status.exposures;
             self.drain(&mut guard);
             let solved = self.solve(&mut guard, time_us, arrival_ns, head, lights);
             self.drain(&mut guard);
             self.refresh(&guard);
             let seen = guard.hands.each_ref().map(|h| h.status.seen);
-            (solved, seen, guard.status.exposures)
+            let placed = guard
+                .hands
+                .each_mut()
+                .map(|h| std::mem::take(&mut h.placed));
+            let moves = (guard.hands.each_ref())
+                .map(|h| crate::math::length(h.sense.angular_velocity()) > LIES_BELOW);
+            let of = guard.status.exposures;
+            (
+                solved,
+                (of > exposures).then_some((placed, moves)),
+                seen,
+                of,
+            )
         };
         self.give_queued();
+        if let Some((placed, moves)) = placed {
+            lock(&self.timing).timing.solved(placed, moves, arrival_ns);
+        }
         for line in self.light_lines(arrival_ns, seen, of) {
             tracing::info!("vr hand light {line}");
         }
@@ -971,6 +1001,11 @@ fn placed(h: &sys::Hand) -> bool {
     h.place_valid != 0 && h.place_tracked != 0 && finite.into_iter().all(|v| v.is_finite())
 }
 
+/// It placed the hand, within reach of the head.
+fn is_hand(h: &sys::Hand, head: Option<[f64; 3]>) -> bool {
+    placed(h) && head.is_some_and(|head| in_reach(h.position, head))
+}
+
 fn from_xyzw(q: [f32; 4]) -> Quat {
     Quat {
         w: q[3],
@@ -1159,6 +1194,15 @@ pub(crate) mod tests {
         b
     }
 
+    /// The headset at the origin, level, at `us`.
+    fn pose_report(us: u32) -> Vec<u8> {
+        let mut b = vec![0; 512];
+        b[..3].copy_from_slice(b"SLP");
+        b[8..12].copy_from_slice(&us.to_le_bytes());
+        b[28..32].copy_from_slice(&1f32.to_le_bytes());
+        b
+    }
+
     fn hands() -> Hands {
         Hands::new(Arc::new(Headset::new()), calibration()).unwrap()
     }
@@ -1195,19 +1239,28 @@ pub(crate) mod tests {
 
     /// The same, with `lamps` lights of the room in each exposure.
     fn among_lamps(h: &Hands, t: &mut i64, ms: i64, lamps: u8) -> usize {
+        in_play(h, t, ms, lamps, 0, true)
+    }
+
+    /// The same, with controllers that shake at `gyro` counts, and a head's pose or none.
+    fn in_play(h: &Hands, t: &mut i64, ms: i64, lamps: u8, gyro: i16, posed: bool) -> usize {
         let mut commands = 0;
         for _ in 0..ms {
             *t += MS;
             let us = (*t / 1000) as u32;
             h.headset.feed_motion(&status_report(us), *t).unwrap();
             if *t % 16_683_333 < MS {
+                if posed {
+                    h.headset.feed_pose(&pose_report(us), *t).unwrap();
+                }
                 let mut report = light_report(us, Some(300));
                 report[64] = lamps;
                 let _ = h.lights(&report, *t + 9 * MS);
             }
             for side in [Side::Left, Side::Right] {
                 if *t % (15 * MS) < MS {
-                    reports(h, side, *t, 1);
+                    let back = if *t % (30 * MS) < MS { -1 } else { 1 };
+                    turning(h, side, *t, 1, [gyro * back, 0, 0]);
                 }
             }
             for (side, blink) in h.due(*t) {
@@ -1224,8 +1277,9 @@ pub(crate) mod tests {
         let h = hands();
         let mut t = T0;
         unseen(&h, &mut t, 90_000);
-        assert_eq!(h.light_lines(t, [0; 2], 0), []);
-        let due: Vec<String> = (h.light_lines(t + 60_000 * MS, [0; 2], 0).iter())
+        let of = lock(&h.state).status.exposures;
+        assert_eq!(h.light_lines(t, [0; 2], of), []);
+        let due: Vec<String> = (h.light_lines(t + 60_000 * MS, [0; 2], of).iter())
             .map(|line| line.to_string())
             .collect();
         for (line, side) in due.iter().zip(["left", "right"]) {
@@ -1234,7 +1288,7 @@ pub(crate) mod tests {
         }
         assert_eq!(due.len(), 2);
         h.finish();
-        assert_eq!(h.light_lines(t + 200_000 * MS, [0; 2], 0), []);
+        assert_eq!(h.light_lines(t + 200_000 * MS, [0; 2], of), []);
     }
 
     /// Each search that sees nothing leaves a note. A session of them keeps none.
@@ -1280,6 +1334,66 @@ pub(crate) mod tests {
             "{} us",
             (fastest - way) / 1000
         );
+    }
+
+    /// Lamps come into view during a try. The library places no hand by them, so the delay they
+    /// gave stays unproven, until something places the hand. Nothing asks about it while the
+    /// controller lies still, by its gyroscope, or while no exposure can be solved.
+    #[test]
+    fn a_found_delay_waits_for_the_solver() {
+        let timing = |h: &Hands, f: fn(&Timing, Side) -> bool| {
+            let lights = lock(&h.timing);
+            [Side::Left, Side::Right].map(|side| f(&lights.timing, side))
+        };
+        // 3 counts are 0.006 rad/s, 10 are 0.021.
+        for (gyro, posed, asked) in [(3, true, false), (10, true, true), (10, false, false)] {
+            let h = hands();
+            let mut t = T0;
+            in_play(&h, &mut t, 4_000, 0, gyro, posed);
+            in_play(&h, &mut t, 26_000, 6, gyro, posed);
+            let found = timing(&h, Timing::found);
+            assert!(found.contains(&true));
+            assert_eq!(timing(&h, Timing::proven), [false; 2]);
+            let doubts = timing(&h, Timing::asked).contains(&true);
+            assert_eq!(doubts, asked, "{gyro} counts, posed {posed}");
+            if !posed {
+                continue;
+            }
+            for _ in 0..12_000 {
+                for hand in &mut lock(&h.state).hands {
+                    hand.placed = true;
+                }
+                in_play(&h, &mut t, 1, 6, gyro, posed);
+            }
+            assert_eq!(timing(&h, Timing::proven), found);
+        }
+    }
+
+    /// Each time the library gives counts once, also when a second solve gives a time of its own.
+    /// A place out of reach of the head is none.
+    #[test]
+    fn a_hand_counts_as_placed_by_each_solve_within_reach() {
+        let mut state = HandState::new(Side::Left, Default::default(), HandStatus::default());
+        let at = ORIGIN_NS + 5;
+        let head = Some([0.0, 1.6, 0.0]);
+        let mut take = |h: sys::Hand, head| {
+            state.count(&h, at, head);
+            (state.status.seen, std::mem::take(&mut state.placed))
+        };
+        assert_eq!(take(hand(0.2), head), (1, true));
+        assert_eq!(take(hand(0.2), head), (1, false));
+        let second = |x| sys::Hand {
+            seen_ns: ORIGIN_NS + 1,
+            ..hand(x)
+        };
+        assert_eq!(take(second(0.2), head), (2, true));
+        assert_eq!(take(hand(1.6), head), (3, false));
+        assert_eq!(take(second(0.2), None), (4, false));
+        let after = sys::Hand {
+            seen_ns: at + 1,
+            ..hand(0.2)
+        };
+        assert_eq!(take(after, head), (4, false));
     }
 
     #[test]
