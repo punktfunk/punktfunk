@@ -73,7 +73,8 @@ impl HevcParams {
     /// Coded size: the picture rounded up to the grid the driver codes on. A driver that codes
     /// the stated size reads every coded row from the surface, and no conversion writes one
     /// past the picture, so it takes the minimum block's grid: 1080 rows stay 1080 on 8×8.
-    /// radeonsi codes on 16 whatever we state. The surfaces, allocated at 16, cover both.
+    /// radeonsi codes on 16 whatever we state, and Gen9 Intel requires 16. The surfaces,
+    /// allocated at 16, cover both.
     pub fn coded_width(&self) -> u32 {
         self.common.width.next_multiple_of(self.coded_grid())
     }
@@ -497,6 +498,22 @@ mod tests {
                 "in chroma rows"
             );
         }
+    }
+
+    /// Gen9 iHD reports no HEVC attributes and requires the 16-row grid, so 1080 codes at 1088
+    /// there. The other words are a Rocket Lake's, which codes 1080 as it is, and an AMD's.
+    #[test]
+    fn a_silent_intel_driver_codes_on_the_16_row_grid() {
+        let coded = |features: u32, blocks: u32, intel: bool| {
+            let mut p = params(false);
+            p.common.height = 1080;
+            p.features = HevcFeatures::for_driver(features, blocks, 0, intel);
+            (p.coded_height(), p.va_sequence().pic_height_in_luma_samples)
+        };
+        let silent = crate::enc_h265::VA_ATTRIB_NOT_SUPPORTED;
+        assert_eq!(coded(silent, silent, true), (1088, 1088));
+        assert_eq!(coded(0x0190_0464, 0x88c7, true), (1080, 1080));
+        assert_eq!(coded(0x1054_1050, 0xcf, false), (1088, 1088));
     }
 
     /// A parser with our parameter sets active, and the slice it read back.
