@@ -33,6 +33,8 @@ pub(in crate::native) use none::*;
 #[cfg(target_os = "linux")]
 mod home;
 #[cfg(target_os = "linux")]
+mod openxr;
+#[cfg(target_os = "linux")]
 mod output;
 #[cfg(target_os = "linux")]
 mod steamvr;
@@ -234,6 +236,8 @@ mod imp {
 
     #[cfg(not(test))]
     use crate::encode::open_video;
+    #[cfg(test)]
+    pub(in crate::native) use openxr::steamvr_in;
     #[cfg(test)]
     pub(in crate::native) use steamvr::fake::{
         with_steamvr, Fake as FakeSteamvr, Setup as SteamvrSetup,
@@ -636,6 +640,12 @@ mod imp {
             let (stop, quit) = (holder.stop.clone(), holder.quit.clone());
             *slot = Some(holder);
             drop(slot);
+            // SteamVR and its games read the runtime as they start, so it is set before the
+            // session starts SteamVR.
+            let openxr = self.steamvr.openxr();
+            if let Err(e) = &openxr {
+                tracing::warn!(error = %format!("{e:#}"), "openxr games may not use steamvr");
+            }
             let session = VrSession {
                 host: self.clone(),
                 stop,
@@ -653,6 +663,7 @@ mod imp {
                 au_at: None,
                 reopened: None,
                 before: None,
+                openxr: openxr.is_ok(),
                 reports: Arc::default(),
             };
             Ok(Some((answer, session)))
@@ -1485,6 +1496,8 @@ mod imp {
         /// an encoder for the way back opens on its format and size
         /// ([`StreamState::leave_vr_range`]). Its payload is gone, which kept the pool allocated.
         before: Option<CapturedFrame>,
+        /// OpenXR games use SteamVR ([`openxr`]).
+        openxr: bool,
         /// Shared with this session's [`VrPoses`].
         reports: Arc<Mutex<[Reports; 2]>>,
     }
@@ -1511,8 +1524,14 @@ mod imp {
     }
 
     impl VrSession {
-        /// Tell the client, through `told`, when SteamVR Home keeps crashing ([`home::watch`]).
-        pub(in crate::native) fn watch_home(&self, told: crate::gamelease::OutcomeTx) {
+        /// Tell the client, through `told`, what keeps games out of the headset: now when OpenXR
+        /// games may not use SteamVR, and later when SteamVR Home keeps crashing
+        /// ([`home::watch`]). Called once a session.
+        pub(in crate::native) fn tell_of_games(&self, told: crate::gamelease::OutcomeTx) {
+            if !self.openxr {
+                let tell = || told.send(openxr::notice());
+                let _ = self.host.while_held(&self.stop, tell);
+            }
             tokio::spawn(home::watch(self.host.clone(), self.stop.clone(), told));
         }
 
@@ -2755,6 +2774,7 @@ mod imp {
                 au_at: None,
                 reopened: None,
                 before: None,
+                openxr: true,
                 reports: Arc::default(),
             }
         }
@@ -2789,6 +2809,27 @@ mod imp {
                 drop(said);
                 watch.await.expect("the watch");
                 assert_eq!(Arc::strong_count(&host), 1, "a watch still holds the host");
+            }
+        }
+
+        /// The notice about OpenXR games reaches the session in the driver's slot, and none that
+        /// was evicted.
+        #[tokio::test]
+        async fn an_evicted_session_is_not_told_about_openxr_games() {
+            for holds in [true, false] {
+                let dir = tempfile::tempdir().expect("a runtime dir");
+                let mut session = session(dir.path());
+                session.openxr = false;
+                *session.host.holder.lock().unwrap() = holds.then(|| VrHolder {
+                    identity: None,
+                    session: [0; 16],
+                    stop: session.stop.clone(),
+                    quit: Arc::default(),
+                });
+                let (told, mut said) = tokio::sync::mpsc::unbounded_channel();
+                session.tell_of_games(told);
+                let first = said.try_recv().ok().map(|o| o.message_id);
+                assert_eq!(first.is_some(), holds, "{first:?}");
             }
         }
 
@@ -4015,7 +4056,7 @@ mod none {
     }
 
     impl VrSession {
-        pub(in crate::native) fn watch_home(&self, _told: crate::gamelease::OutcomeTx) {
+        pub(in crate::native) fn tell_of_games(&self, _told: crate::gamelease::OutcomeTx) {
             match *self {}
         }
 
