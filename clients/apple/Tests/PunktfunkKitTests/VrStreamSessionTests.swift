@@ -20,9 +20,26 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(
             rig.events.all, ["headset.open", "presenter.start", "dial", "controllers.open", "link.start"])
         XCTAssertEqual(rig.states.all, [.openingHeadset, .connecting, .streaming])
-        XCTAssertEqual(rig.asked.last, rig.headset.optics.headset(refreshMilliHz: [90_000]))
         rig.session.stop()
         try rig.waitForEnd()
+    }
+
+    /// One rate reaches the presenter, the host and the poses: the mode's whole hertz picks the
+    /// display mode, and the host and the poses get what the panel runs at in it.
+    func testTheSessionRunsAtThePanelsOwnRate() throws {
+        for (hz, milliHz, photonUs) in [(90, 90_000, 5_152), (120, 119_880, 3_868)] as [(Int, UInt32, UInt32)] {
+            let link = FakeVrLink()
+            let rig = VrRig([.success(link)], refreshHz: hz)
+            rig.session.start()
+            try rig.waitFor { rig.states.last == .streaming }
+            XCTAssertEqual(rig.presenter?.refreshHz, hz)
+            XCTAssertEqual(rig.asked.last, rig.headset.optics.headset(refreshMilliHz: [milliHz]))
+            rig.presenter?.refresh(generation: 1, at: Int64(Psvr2Device.now()))
+            try rig.waitFor { !link.sent.isEmpty }
+            XCTAssertEqual(link.sent.last?.photon_latency_us, photonUs)
+            rig.session.stop()
+            try rig.waitForEnd()
+        }
     }
 
     func testAPlainAnswerEndsTheStreamWithNothingSubmitted() throws {
@@ -114,7 +131,7 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertFalse(noDisplay.events.all.contains("dial"))
         noDisplay.assertTeardown(quits: [])
 
-        for rate in [0, -1] {
+        for rate in [0, -1, 60] {
             let badRate = VrRig([], refreshHz: rate)
             XCTAssertEqual(badRate.session.stats().state, .openingHeadset)
             badRate.session.start()
@@ -1208,6 +1225,7 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     /// How long each submit takes.
     var submitDelay: TimeInterval = 0
     var drawsPanelCodes = true
+    private(set) var refreshHz: Int?
     private(set) var setLight: VrPresenter.SetLight?
     private(set) var onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)?
     private(set) var onEnd: ((VrPresenterError) -> Void)?
@@ -1223,7 +1241,9 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     func start(refreshHz: Int, setLight: VrPresenter.SetLight?, onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)?,
                onEnd: ((VrPresenterError) -> Void)?) throws {
         events.add("presenter.start")
-        if fails || refreshHz <= 0 { throw VrPresenterError.noDisplay }
+        if fails { throw VrPresenterError.noDisplay }
+        _ = try VrPresenter.period(refreshHz: refreshHz)
+        self.refreshHz = refreshHz
         self.setLight = setLight
         self.onRefresh = onRefresh
         self.onEnd = onEnd

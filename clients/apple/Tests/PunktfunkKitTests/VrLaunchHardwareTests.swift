@@ -60,7 +60,7 @@ final class VrLaunchHardwareTests: XCTestCase {
             VrStreamSession(refreshHz: 90, dial: { headset, w, h, rate in
                 try VrDial.connect(
                     host: host, settings: EffectiveSettings(), headset: headset,
-                    width: w, height: h, refreshHz: rate, identity: nil, pq: nil)
+                    width: w, height: h, refreshMilliHz: rate, identity: nil, pq: nil)
             }, onState: $0)
         })
         let end = Date() + seconds

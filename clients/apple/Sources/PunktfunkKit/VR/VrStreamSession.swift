@@ -96,10 +96,10 @@ private let sessionLog = ClientLog(category: "vr")
 /// they are now. What comes while a send is under way leaves in one send after it. A queue of its
 /// own waits for what the controllers shall play and passes it on.
 public final class VrStreamSession: @unchecked Sendable {
-    /// Opens a connection at `width` × `height` and `refreshHz` that asks for `headset`. Called
-    /// off the main thread for the first connect and for each redial.
+    /// Opens a connection at `width` × `height` and the panel's own rate that asks for `headset`.
+    /// Called off the main thread for the first connect and for each redial.
     public typealias Dial = @Sendable (
-        _ headset: VrHeadset, _ width: UInt32, _ height: UInt32, _ refreshHz: UInt32
+        _ headset: VrHeadset, _ width: UInt32, _ height: UInt32, _ refreshMilliHz: UInt32
     ) throws -> PunktfunkConnection
 
     /// A frame predicted this close to a tracking generation change is held, not turned. A new
@@ -181,7 +181,7 @@ public final class VrStreamSession: @unchecked Sendable {
         self.init(
             refreshHz: refreshHz, headset: headset, controllers: controllers,
             makePresenter: { VrPresenter(tracker: headset.tracker, optics: $0) },
-            dial: { VrConnectionLink(try dial($0, w, h, UInt32(refreshHz))) },
+            dial: { VrConnectionLink(try dial($0, w, h, $0.refreshMilliHz[0])) },
             redial: RedialBudget(), onState: onState)
     }
 
@@ -201,9 +201,10 @@ public final class VrStreamSession: @unchecked Sendable {
         self.dial = dial
         self.redial = redial
         self.onState = onState
-        // A rate of 0 or less stays unmeasured here; the presenter refuses it at start.
-        photonLatencyUs = refreshHz > 0
-            ? UInt32((VrPresenter.photonDelayRefreshes / Double(refreshHz) * 1e6).rounded()) : 0
+        // A rate the panel has no mode for stays unmeasured here; the presenter refuses it at start.
+        photonLatencyUs = VrDisplay.milliHz[refreshHz].map {
+            UInt32((VrPresenter.photonDelayRefreshes / Double($0) * 1e9).rounded())
+        } ?? 0
         poseSignal = DispatchSource.makeUserDataAddSource(queue: poseQueue)
         poseSignal.setEventHandler { [weak self] in self?.sendState() }
         poseSignal.activate()
@@ -309,7 +310,7 @@ public final class VrStreamSession: @unchecked Sendable {
         guard publish(.connecting) else { return }
         // Only the session's own rate: the presenter follows no change of it.
         ask = optics.headset(
-            refreshMilliHz: [UInt32(refreshHz) * 1000],
+            refreshMilliHz: [VrDisplay.milliHz[refreshHz] ?? 0],
             peakOverSdrWhite: takesLevels && presenter.drawsPanelCodes ? levels.hdr.peakOverSdrWhite : 1)
         dialHost(first: true)
     }

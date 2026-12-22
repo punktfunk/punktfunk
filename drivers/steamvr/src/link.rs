@@ -388,8 +388,12 @@ mod tests {
 
         drop(cap);
         until("the session's end", || shared.state().session.is_none());
-        let _cap = server.open(spec()).unwrap();
+        // A session at 119.88 Hz after one at 90: the driver takes each session's own rate.
+        let mut faster = spec();
+        faster.headset.refresh_mhz = 119_880;
+        let _cap = server.open(faster).unwrap();
         until("the second session", || shared.state().session.is_some());
+        assert_eq!(shared.state().session.unwrap().refresh_mhz, 119_880);
 
         drop(server);
         until("the host's loss", || shared.state().session.is_none());

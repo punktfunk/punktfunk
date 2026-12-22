@@ -8,6 +8,26 @@ import XCTest
 @testable import PunktfunkKit
 
 final class LoopbackIntegrationTests: XCTestCase {
+    #if os(macOS)
+    /// The VR connect asks for the panel's rate to the millihertz; the host answers with the rate
+    /// it streams at.
+    func testTheVrDialAsksForThePanelsRate() throws {
+        guard let port = ProcessInfo.processInfo.environment["PUNKTFUNK_LOOPBACK_PORT"].flatMap(UInt16.init) else {
+            throw XCTSkip("needs a running punktfunk1-host — use clients/apple/test-loopback.sh")
+        }
+        for (milliHz, hz) in [(119_880, 120), (90_000, 90)] as [(UInt32, UInt32)] {
+            let conn = try VrDial.connect(
+                host: StoredHost(name: "Loopback", address: "127.0.0.1", port: port),
+                settings: EffectiveSettings(),
+                headset: VrPresenterTests.optics.headset(refreshMilliHz: [milliHz]),
+                width: 4000, height: 2040, refreshMilliHz: milliHz, identity: nil, pq: nil)
+            defer { conn.close() }
+            XCTAssertEqual([conn.width, conn.height, conn.refreshHz], [4000, 2040, hz])
+            XCTAssertEqual(conn.refreshMilliHz, milliHz)
+        }
+    }
+    #endif
+
     func testSyntheticStreamRoundTrip() throws {
         guard let portStr = ProcessInfo.processInfo.environment["PUNKTFUNK_LOOPBACK_PORT"],
               let port = UInt16(portStr)

@@ -218,20 +218,21 @@ public enum VrDial {
     }
 
     /// Blocks on the handshake: never on the main thread. The connection's settings name the
-    /// preset to the host and carry the PyroWave quality; no host screen is asked for.
+    /// preset to the host and carry the PyroWave quality; no host screen is asked for. The rate
+    /// goes out whole and to the millihertz, as a window session's does.
     public static func connect(
         host: StoredHost, settings: EffectiveSettings, headset: VrHeadset,
-        width: UInt32, height: UInt32, refreshHz: UInt32, identity: ClientIdentity?, pq: PQTrust?
+        width: UInt32, height: UInt32, refreshMilliHz: UInt32, identity: ClientIdentity?, pq: PQTrust?
     ) throws -> PunktfunkConnection {
         let ask = Self.offer(
-            settings, headset: headset, mode: (width, height, refreshHz),
+            settings, headset: headset, mode: (width, height, UInt32(RefreshRate.whole(milliHz: Int(refreshMilliHz)))),
             pyroWave: MetalWaveletDecoder.supported, hw444: Stage444Probe.hwDecode444_8bit,
             hw444TenBit: Stage444Probe.hwDecode444_10bit)
         var settings = settings
         settings.hostScreen = ""
         return try PunktfunkConnection(
             host: host.address, port: host.port, width: ask.width, height: ask.height,
-            refreshHz: ask.hz, pinSHA256: host.pinnedSHA256, identity: identity, pq: pq,
+            refreshHz: ask.hz, refreshMilliHz: refreshMilliHz, pinSHA256: host.pinnedSHA256, identity: identity, pq: pq,
             bitrateKbps: ask.bitrateKbps, videoCaps: ask.videoCaps,
             audioChannels: ask.audioChannels,
             audioRateHz: ask.audioRateHz, audioBits: ask.audioBits,
