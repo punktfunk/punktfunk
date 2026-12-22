@@ -893,11 +893,17 @@ object NativeBridge {
         surfaceHeight: Int,
     )
 
-    /** One key transition. vk: Windows VK (0 = dropped by Rust). flags: 0, or [TAP_RELEASE] on a made-up press's release. */
+    /** One key transition. vk: Windows VK (0 = dropped by Rust). flags: [TAP_RELEASE] on a made-up press's release, [KEY_BY_CHARACTER], or 0. */
     external fun nativeSendKey(handle: Long, vk: Int, down: Boolean, flags: Int)
 
     /** `punktfunk_core::input::TAP_RELEASE`: the release of a press the client made up. */
     const val TAP_RELEASE = 0x4000_0000
+
+    /**
+     * `punktfunk_core::input::KEY_BY_CHARACTER`: the key stands for the character it types on a US
+     * board, and the host presses the one that types it on its own layout.
+     */
+    const val KEY_BY_CHARACTER = 0x2000_0000
 
     /**
      * Moves each time the host changes what the session may do; then read the pen, touch, text,

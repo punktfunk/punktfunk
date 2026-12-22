@@ -180,6 +180,10 @@ impl ExitPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::budget;
+    use crate::services::test_host::{json, TestHost};
+    use punktfunk_core::quic::endpoint::generate_identity;
+    use std::time::Instant;
 
     /// An action counts only when the host can run it now and this pairing holds its grant; a
     /// row the host omits counts as neither.
@@ -206,5 +210,67 @@ mod tests {
         )
         .expect("the host's rows decode");
         assert_eq!(rights(&ungranted.actions), PowerRights::default());
+    }
+
+    /// The rows are read with one `GET`. A refusal is a host that offers nothing; a host
+    /// without the route, or one whose answer has no rows, is a failure.
+    #[test]
+    fn the_rights_are_read_from_the_hosts_actions() {
+        let me = generate_identity().expect("this console's identity");
+        let probe = |status: u16, body: &'static str| {
+            let host = TestHost::start(move |_| json(status, body));
+            let (identity, pin) = store::mgmt_certs(&me, Some(host.pin), None);
+            let rights = probe_rights("127.0.0.1", host.port, identity, pin);
+            assert_eq!(host.lines(), ["GET /api/v1/actions"]);
+            rights
+        };
+        let rows = r#"{"actions": [{"id": "power.sleep", "available": true, "permitted": true}]}"#;
+        let sleeps = PowerRights {
+            sleep: true,
+            shutdown: false,
+        };
+        assert_eq!(probe(200, rows).expect("the rows"), sleeps);
+        for refused in [401, 403] {
+            let rights = probe(refused, "{}").expect("a refusal is an answer");
+            assert_eq!(rights, PowerRights::default());
+        }
+        assert!(matches!(probe(404, "{}"), Err(LibraryError::Http(404))));
+        assert!(matches!(probe(200, "{}"), Err(LibraryError::BadReply(_))));
+    }
+
+    fn quitting(host: &TestHost, action: ExitAction) -> ExitPlan {
+        ExitPlan {
+            addr: "127.0.0.1".into(),
+            mgmt_port: host.port,
+            identity: generate_identity().expect("this console's identity"),
+            name: host.pin,
+            action,
+        }
+    }
+
+    /// The action sent as the app quits is the menu's empty `POST`. No action, no request.
+    #[test]
+    fn the_exit_action_is_an_empty_post() {
+        let host = TestHost::start(|_| json(202, "{}"));
+        let plan = quitting(&host, ExitAction::Shutdown);
+        plan.send_within(budget::REQUEST).expect("it is accepted");
+        let none = quitting(&host, ExitAction::None);
+        none.send_within(budget::REQUEST).expect("nothing to send");
+        assert_eq!(host.lines(), ["POST /api/v1/actions/power.shutdown"]);
+        assert_eq!(host.asked()[0].body, "");
+    }
+
+    /// A host that takes the request and says nothing is too slow, not down, and it holds the
+    /// quitting app for [`budget::EXIT_ACTION`], far under any other request's limit.
+    #[test]
+    fn a_silent_host_does_not_hold_the_quitting_app() {
+        let host = TestHost::start(|_| Vec::new());
+        let plan = quitting(&host, ExitAction::Sleep);
+        let slow = plan.send_within(std::time::Duration::from_secs(1));
+        assert!(matches!(slow, Err(LibraryError::Timeout(_))), "{slow:?}");
+        assert_eq!(host.lines(), ["POST /api/v1/actions/power.sleep"]);
+        let started = Instant::now();
+        plan.run();
+        assert!(started.elapsed() < budget::PROBE);
     }
 }

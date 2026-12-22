@@ -30,7 +30,10 @@ class KeyRowTest {
             val case = cases.getJSONObject(i)
             val name = case.getString("name")
             val out = mutableListOf<String>()
-            val latch = KeyLatch { vk, down, _ -> out += (if (down) "+" else "-") + hex(vk) }
+            val latch = KeyLatch { vk, down, flags ->
+                val typed = if (flags and NativeBridge.KEY_BY_CHARACTER != 0) "c" else ""
+                out += (if (down) "+" else "-") + hex(vk) + typed
+            }
             val buttons = HashMap<String, RowButton>()
             fun button(id: String) = buttons.getOrPut(id) {
                 RowButton(latch, requireNotNull(RowSlot.parse(id)) { "$name: $id" }) { action, phase ->

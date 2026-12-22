@@ -97,6 +97,8 @@ public final class InputCapture {
     /// `startAutoRepeat`. Main-queue only, like every other field here.
     private var autoRepeatVK: UInt32?
     private var autoRepeatTimer: Timer?
+    /// The place (`ISOKeyboard.position`) each key down was read at, by its HID usage.
+    private var downAt: [Int: Int] = [:]
     #endif
     #if os(iOS) || os(visionOS)
     /// GameController's keys against UIKit's presses (see `pressKey`).
@@ -343,7 +345,7 @@ public final class InputCapture {
                 return event
             }
             if event.type == .keyUp {
-                if let vk = Self.keyCodeToVK[event.keyCode], self.shortcutTakes(vk, down: false) {
+                if let vk = Self.vk(keyCode: event.keyCode), self.shortcutTakes(vk, down: false) {
                     return nil
                 }
                 guard let vk = Self.takeRelease(
@@ -367,7 +369,7 @@ public final class InputCapture {
                 for vk in vks where self.shortcutKeys.contains(vk) { _ = self.shortcutTakes(vk, down: false) }
             }
             // Swallowed, so a fired shortcut never beeps; a held one swallows its repeats.
-            if let vk = Self.keyCodeToVK[event.keyCode],
+            if let vk = Self.vk(keyCode: event.keyCode),
                event.isARepeat ? self.firedVKs.contains(vk) : self.shortcutTakes(vk, down: true) {
                 return nil
             }
@@ -379,7 +381,7 @@ public final class InputCapture {
                 keyCode: event.keyCode, flags: flags, forwarding: self.forwarding,
                 inhibitShortcuts: self.connection.settings.inhibitShortcuts
             ) {
-                if let vk = Self.keyCodeToVK[event.keyCode] { self.sendCommandChordKey(vk) }
+                if let vk = Self.vk(keyCode: event.keyCode) { self.sendCommandChordKey(vk) }
                 return nil
             }
             // Captured with `inhibit_shortcuts` off, ⌃⌘F is the client's. The captured view swallows
@@ -755,7 +757,7 @@ public final class InputCapture {
     nonisolated static func takeRelease(
         _ event: NSEvent, forwarding: Bool, pressedVKs: Set<UInt32>, chordVKs: inout Set<UInt32>
     ) -> UInt32? {
-        guard forwarding, event.type == .keyUp, let vk = keyCodeToVK[event.keyCode]
+        guard forwarding, event.type == .keyUp, let vk = vk(keyCode: event.keyCode)
         else { return nil }
         if chordVKs.remove(vk) != nil { return vk }
         return chordFlags(event).contains(.command) && pressedVKs.contains(vk) ? vk : nil
@@ -987,7 +989,10 @@ public final class InputCapture {
     /// One edge of a physical key, as its HID usage: the toggle and the shortcuts in both
     /// capture states, then the host while forwarding.
     private func keyChanged(usage: Int, pressed: Bool) {
-        guard let vk = Self.hidToVK[usage] else { return }
+        // The release goes where its press went: `ISOKeyboard` can learn better in between.
+        let position = pressed ? ISOKeyboard.position(of: usage) : downAt.removeValue(forKey: usage) ?? usage
+        if pressed { downAt[usage] = position }
+        guard let vk = Self.hidToVK[position] else { return }
         if vk == 0x5B || vk == 0x5C { // physical ⌘ state, tracked in both states
             if pressed {
                 cmdKeysDown.insert(vk)

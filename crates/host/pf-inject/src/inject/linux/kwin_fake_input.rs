@@ -232,20 +232,7 @@ impl Dispatch<WlKeyboard, ()> for State {
             size,
         } = event
         {
-            // Read, not mapped: a file KWin shrinks under a mapping would fault this thread.
-            // From offset 0, whatever the descriptor's own position is.
-            use std::os::unix::fs::FileExt as _;
-            let mut text = vec![0; size as usize];
-            if std::fs::File::from(fd).read_exact_at(&mut text, 0).is_err() {
-                return;
-            }
-            // The file ends in a NUL the size counts.
-            let text = String::from_utf8_lossy(&text);
-            let text = text.trim_end_matches('\0').to_owned();
-            let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-            let format = xkb::KEYMAP_FORMAT_TEXT_V1;
-            let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
-            state.keymap = xkb::Keymap::new_from_string(&ctx, text, format, flags);
+            state.keymap = crate::typed_keys::read_keymap(fd, size);
         }
     }
 }
@@ -758,6 +745,13 @@ impl Drop for KwinFakeInjector {
 }
 
 impl InputInjector for KwinFakeInjector {
+    fn typed_keys(&mut self) -> Vec<(u8, char)> {
+        let layout = self.layout();
+        layout.map_or_else(Vec::new, |(keymap, layout)| {
+            crate::typed_keys::typed_keys(&keymap, layout)
+        })
+    }
+
     fn inject(&mut self, event: &InputEvent) -> Result<()> {
         if event.kind != InputKind::TextInput {
             self.settle_pipe();

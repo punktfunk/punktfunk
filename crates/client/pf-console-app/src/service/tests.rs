@@ -23,6 +23,8 @@ use crate::services::store::console::ConsoleStore;
 use crate::services::store::shared::known_host_key;
 use crate::services::store::StateWriter;
 
+mod requests;
+
 const PIN: [u8; 32] = [0xab; 32];
 const OTHER: [u8; 32] = [0x22; 32];
 

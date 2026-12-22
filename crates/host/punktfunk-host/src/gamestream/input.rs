@@ -15,6 +15,8 @@ const INPUT_DATA_TYPE: u16 = 0x0206;
 // Input.h magics. REL and scroll have Gen5+ replacements; both REL values are accepted.
 const MAGIC_KEY_DOWN: u32 = 0x03;
 const MAGIC_KEY_UP: u32 = 0x04;
+/// `SS_KBE_FLAG_NON_NORMALIZED` in a key packet's flags: the VK is no US position.
+const NOT_NORMALIZED: u8 = 0x01;
 const MAGIC_MOUSE_ABS: u32 = 0x05;
 const MAGIC_MOUSE_REL: u32 = 0x06;
 const MAGIC_MOUSE_REL_GEN5: u32 = 0x07;
@@ -80,9 +82,14 @@ fn decode_input_packet(p: &[u8]) -> Option<InputEvent> {
         MAGIC_SCROLL_GEN5 => scroll_ev(0, be16(0)?),
         MAGIC_HSCROLL => scroll_ev(SCROLL_HORIZONTAL, be16(0)?),
         MAGIC_KEY_DOWN | MAGIC_KEY_UP => {
-            // keyCode is LE; Sunshine masks the 0x80 key-down high byte (`& 0xFF`). Moonlight
-            // VKs are layout-semantic — tag them so Windows maps under the receiving layout,
-            // not the US-positional table first-party clients use.
+            // flags, keyCode (LE, key-down sets its high byte), modifiers. A VK is the key's US
+            // position, as a first-party client's, unless NOT_NORMALIZED says the client had
+            // no US name for the key and sent its own layout's VK.
+            let semantic = if *b.first()? & NOT_NORMALIZED != 0 {
+                crate::inject::KEY_FLAG_SEMANTIC_VK
+            } else {
+                0
+            };
             let key_code = (u16::from_le_bytes([*b.get(1)?, *b.get(2)?]) & 0x00FF) as u32;
             let modifiers = *b.get(3)? as u32;
             let kind = if magic == MAGIC_KEY_DOWN {
@@ -90,13 +97,7 @@ fn decode_input_packet(p: &[u8]) -> Option<InputEvent> {
             } else {
                 InputKind::KeyUp
             };
-            ev(
-                kind,
-                key_code,
-                0,
-                0,
-                modifiers | crate::inject::KEY_FLAG_SEMANTIC_VK,
-            )
+            ev(kind, key_code, 0, 0, modifiers | semantic)
         }
         // Gamepad/pen/touch: sibling decoders. Unknown magics drop in the control loop.
         _ => return None,
@@ -359,7 +360,15 @@ mod tests {
         assert_eq!(ev.len(), 1);
         assert_eq!(ev[0].kind, InputKind::KeyDown);
         assert_eq!(ev[0].code, 0xA4);
-        assert_eq!(ev[0].flags, 0x04 | crate::inject::KEY_FLAG_SEMANTIC_VK);
+        assert_eq!(ev[0].flags, 0x04, "a US position, as Moonlight sends it");
+    }
+
+    #[test]
+    fn only_a_key_flagged_not_normalized_follows_the_host_layout() {
+        let pt = wrap(MAGIC_KEY_UP, &[0x01, 0xe2, 0x80, 0x00, 0x00, 0x00]);
+        let ev = decode(&pt);
+        assert_eq!((ev[0].kind, ev[0].code), (InputKind::KeyUp, 0xE2));
+        assert_eq!(ev[0].flags, crate::inject::KEY_FLAG_SEMANTIC_VK);
     }
 
     #[test]

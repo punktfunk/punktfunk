@@ -8,8 +8,9 @@ import PunktfunkShared
 
 /// One thing the row sends, in order.
 enum KeyRowOut: Equatable {
-    /// `tap`: this up ends a press the row made up and sent just before it.
-    case key(UInt32, down: Bool, tap: Bool = false)
+    /// `tap`: this up ends a press the row made up and sent just before it. `typed`: the key
+    /// stands for the character typed, wherever the host's layout has it.
+    case key(UInt32, down: Bool, tap: Bool = false, typed: Bool = false)
     case text(String)
     /// A quick action for the session's shortcut path, by the phases a held shortcut uses.
     case fire(Shortcuts.Action, Shortcuts.Phase)
@@ -90,7 +91,8 @@ struct KeyRowEngine {
     mutating func type(_ text: String) -> [KeyRowOut]? {
         guard !latched.isEmpty, !text.isEmpty else { return nil }
         if text.count == 1, let vk = Self.typedVk(text[text.startIndex]) {
-            return [.key(vk, down: true), .key(vk, down: false)] + release()
+            let typed = vk > 0x20 // Tab, Return and Space sit in one place on every layout
+            return [.key(vk, down: true, typed: typed), .key(vk, down: false, typed: typed)] + release()
         }
         return release() + [.text(text)]
     }

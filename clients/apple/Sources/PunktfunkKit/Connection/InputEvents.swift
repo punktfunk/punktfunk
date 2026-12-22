@@ -43,10 +43,16 @@ public extension PunktfunkInputEvent {
     }
     /// `vk` is a Windows virtual-key code (the host's vk_to_evdev table consumes these).
     /// `tapRelease` marks an up as the end of a press the client made up just before it.
-    static func key(_ vk: UInt32, down: Bool, tapRelease: Bool = false) -> PunktfunkInputEvent {
+    /// `byCharacter`: `vk` stands for the character its key types on a US board, and the host
+    /// presses the key that types it on its own layout.
+    static func key(
+        _ vk: UInt32, down: Bool, tapRelease: Bool = false, byCharacter: Bool = false
+    ) -> PunktfunkInputEvent {
         make(
             (down ? PUNKTFUNK_INPUT_KIND_KEY_DOWN : PUNKTFUNK_INPUT_KIND_KEY_UP).rawValue,
-            code: vk, x: 0, y: 0, flags: tapReleaseFlag(down: down, tapRelease))
+            code: vk, x: 0, y: 0,
+            flags: tapReleaseFlag(down: down, tapRelease)
+                | (byCharacter ? UInt32(PUNKTFUNK_KEY_BY_CHARACTER) : 0))
     }
     /// The core holds a tap release back so the host sees the press; a down never carries it.
     private static func tapReleaseFlag(down: Bool, _ tapRelease: Bool) -> UInt32 {

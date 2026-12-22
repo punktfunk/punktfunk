@@ -3,10 +3,11 @@
 //! The Windows SendInput positional table must stay bit-for-bit with [`vk_to_evdev`].
 //! [`KEY_FLAG_SEMANTIC_VK`] is in-process only. No state, no OS handles.
 
-/// High bit of `flags`: `code` is a layout-semantic VK (GameStream), not US-positional.
+/// High bit of `flags`: `code` is a VK of the client's own layout, not a US position.
 ///
-/// Windows maps semantic VKs through the foreground layout and positional VKs through a
-/// fixed table; mixing them swaps y/z on German layouts. Set by `gamestream::input::decode`.
+/// Windows maps it through the foreground layout and every other VK through a fixed table;
+/// mixing them swaps y/z on German layouts. `gamestream::input::decode` sets it for a key
+/// Moonlight flags as not normalized. Linux and macOS read the VK as a US position regardless.
 /// The punktfunk/1 ingest strips this bit from wire events.
 pub const KEY_FLAG_SEMANTIC_VK: u32 = 0x8000_0000;
 
@@ -172,6 +173,48 @@ pub fn vk_to_evdev(vk: u8) -> Option<u16> {
     }
 }
 
+/// The US positions of the typing area, which a layout gives its characters.
+pub(crate) fn typing_vks() -> impl Iterator<Item = u8> {
+    (0x30..=0x39)
+        .chain(0x41..=0x5A)
+        .chain(0xBA..=0xC0)
+        .chain(0xDB..=0xDE)
+        .chain([0xE2])
+}
+
+/// What `vk` types unshifted on a US board. `None` outside its typing area.
+fn us_character(vk: u8) -> Option<char> {
+    Some(match vk {
+        0x30..=0x39 => vk.into(),
+        0x41..=0x5A => vk.to_ascii_lowercase().into(),
+        0xBA => ';',
+        0xBB => '=',
+        0xBC => ',',
+        0xBD => '-',
+        0xBE => '.',
+        0xBF => '/',
+        0xC0 => '`',
+        0xDB => '[',
+        0xDC => '\\',
+        0xDD => ']',
+        0xDE => '\'',
+        _ => return None,
+    })
+}
+
+/// The US position of the key that types the character `vk` names
+/// ([`KEY_BY_CHARACTER`](punktfunk_core::input::KEY_BY_CHARACTER)), by what each key types
+/// unshifted. `vk` itself where no key does.
+pub(crate) fn key_by_character(vk: u8, typed: &[(u8, char)]) -> u8 {
+    let Some(c) = us_character(vk) else {
+        return vk;
+    };
+    let on = |&&(at, types): &&(u8, char)| types == c && at == vk;
+    (typed.iter().find(on))
+        .or_else(|| typed.iter().find(|(_, types)| *types == c))
+        .map_or(vk, |(at, _)| *at)
+}
+
 /// GameStream button ids are not evdev order: 2 is middle, 3 is right.
 pub(crate) fn gs_button_to_evdev(b: u32) -> Option<u32> {
     Some(match b {
@@ -311,6 +354,38 @@ mod tests {
         assert!(vk_forced_extended(0x5B)); // VK_LWIN
         assert!(vk_forced_extended(0xA3)); // VK_RCONTROL
         assert!(vk_forced_extended(0xA5)); // VK_RMENU
+    }
+
+    #[test]
+    fn a_character_finds_its_key_on_the_hosts_layout() {
+        // German: z and y trade places, ß sits on US -, and / needs Shift.
+        let german = [
+            (0x59, 'z'),
+            (0x5A, 'y'),
+            (0x41, 'a'),
+            (0xBD, 'ß'),
+            (0xBF, '-'),
+        ];
+        assert_eq!(key_by_character(0x5A, &german), 0x59);
+        assert_eq!(key_by_character(0x59, &german), 0x5A);
+        assert_eq!(key_by_character(0x41, &german), 0x41);
+        assert_eq!(key_by_character(0xBD, &german), 0xBF);
+        assert_eq!(
+            key_by_character(0xBF, &german),
+            0xBF,
+            "no key types / unshifted"
+        );
+        assert_eq!(key_by_character(0x5A, &[]), 0x5A, "a layout nobody read");
+        assert_eq!(
+            key_by_character(0x09, &german),
+            0x09,
+            "Tab names no character"
+        );
+        let twice = [(0x41, 'a'), (0x51, 'a')];
+        assert_eq!(key_by_character(0x41, &twice), 0x41, "its own place first");
+        for vk in typing_vks() {
+            assert_eq!(us_character(vk).is_none(), vk == 0xE2, "{vk:#04x}");
+        }
     }
 
     #[test]

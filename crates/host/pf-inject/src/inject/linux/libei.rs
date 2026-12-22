@@ -19,6 +19,7 @@ use crate::gamescope_text::TextPipe;
 use crate::head_pick::{self, HeadFacts, StreamTarget};
 use crate::plan::{Abs, Op, Plan};
 use crate::scroll::{mutter_axis_calls, ScrollBackend, ScrollMapper, ScrollOp};
+use crate::typed_keys::read_keymap;
 use crate::{AbsoluteAnchor, Queued};
 use anyhow::{anyhow, Result};
 use ashpd::desktop::{
@@ -34,8 +35,10 @@ use reis::ei;
 use reis::event::{DeviceCapability, EiEvent};
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use xkbcommon::xkb;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EiSource {
@@ -56,7 +59,12 @@ pub enum EiSource {
 /// tests again right before it injects, so a backlog never outlives its session.
 pub struct LibeiInjector {
     tx: UnboundedSender<Queued>,
+    typed: TypedKeys,
 }
+
+/// [`InputInjector::typed_keys`] of the keymap in force, which the worker writes when the
+/// compositor sends one or switches its layout.
+type TypedKeys = Arc<Mutex<Vec<(u8, char)>>>;
 
 impl LibeiInjector {
     pub fn open() -> Result<Self> {
@@ -65,18 +73,24 @@ impl LibeiInjector {
 
     pub fn open_with(source: EiSource) -> Result<Self> {
         let (tx, rx) = unbounded_channel::<Queued>();
+        let typed = TypedKeys::default();
+        let publish = typed.clone();
         std::thread::Builder::new()
             .name("punktfunk-libei".into())
-            .spawn(move || worker(rx, source))
+            .spawn(move || worker(rx, source, publish))
             .map_err(|e| anyhow!("spawn libei worker thread: {e}"))?;
         // Handshake stays off the caller's thread (the injector service's): a slow or denied
         // portal would hold up every input event. Events enqueue until a device resumes; a few
         // early ones drop.
-        Ok(Self { tx })
+        Ok(Self { tx, typed })
     }
 }
 
 impl InputInjector for LibeiInjector {
+    fn typed_keys(&mut self) -> Vec<(u8, char)> {
+        self.typed.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     fn inject(&mut self, event: &InputEvent) -> Result<()> {
         self.inject_queued(&Queued::without_session(*event))
     }
@@ -91,7 +105,7 @@ impl InputInjector for LibeiInjector {
 /// Runs the EI session on this thread, raised by the [`crate::set_thread_boost`] hook: every
 /// event the injector sends wakes it, and an event whose session has ended is dropped here
 /// unless [`Queued::admitted`] keeps it.
-fn worker(rx: UnboundedReceiver<Queued>, source: EiSource) {
+fn worker(rx: UnboundedReceiver<Queued>, source: EiSource, typed: TypedKeys) {
     crate::boost_this_thread();
     // Shared, never dropped (`pf_portal`): the session's bus connection reads on it until
     // the session closes.
@@ -102,10 +116,10 @@ fn worker(rx: UnboundedReceiver<Queued>, source: EiSource) {
             return;
         }
     };
-    rt.block_on(session_main(rx, source));
+    rt.block_on(session_main(rx, source, typed));
 }
 
-async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource) {
+async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource, typed: TypedKeys) {
     // Closing the portal session (end of fn) closes EIS. Bound setup so an unanswered
     // approval dialog cannot hang the worker.
     let gamescope = matches!(source, EiSource::SocketPathFile(_));
@@ -130,6 +144,11 @@ async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource) {
     tracing::info!("libei: EIS connected — awaiting devices");
 
     let mut state = EiState::new();
+    state.typed = typed;
+    if gamescope {
+        // gamescope's EIS server sends no keymap. Its session was given this layout.
+        state.set_keymap(system_keymap());
+    }
     state.output_hint = output_hint;
     state.gamescope = gamescope;
     state.text_socket = eis;
@@ -591,6 +610,10 @@ struct EiState {
     text_socket: Option<std::path::PathBuf>,
     /// That input method, opened on the first character.
     text: Option<TextPipe>,
+    /// The compositor's keymap and its layout in force, which [`TypedKeys`] is read from.
+    keymap: Option<xkb::Keymap>,
+    layout: u32,
+    typed: TypedKeys,
 }
 
 /// Last-warned unmatched anchor, so a sticky miss logs once per change rather
@@ -657,6 +680,15 @@ fn exec_scroll_ops(s: &ei::Scroll, dev: &ei::Device, serial: u32, ops: Vec<Scrol
     }
 }
 
+/// The layout this machine records ([`pf_host_config::layout::system_layout`]).
+fn system_keymap() -> Option<xkb::Keymap> {
+    let resolved = pf_host_config::layout::system_layout();
+    let (rules, model, layout, variant, options) = resolved.names.as_args();
+    let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
+    xkb::Keymap::new_from_names(&ctx, rules, model, layout, variant, options, flags)
+}
+
 fn kind_bit(kind: InputKind) -> u32 {
     let i = match kind {
         InputKind::MouseMove => 0,
@@ -696,7 +728,21 @@ impl EiState {
             mutter_axis: None,
             text_socket: None,
             text: None,
+            keymap: None,
+            layout: 0,
+            typed: TypedKeys::default(),
         }
+    }
+
+    fn set_keymap(&mut self, keymap: Option<xkb::Keymap>) {
+        self.keymap = keymap;
+        self.publish_typed();
+    }
+
+    fn publish_typed(&self) {
+        let typed = (self.keymap.as_ref())
+            .map_or_else(Vec::new, |k| crate::typed_keys::typed_keys(k, self.layout));
+        *self.typed.lock().unwrap_or_else(|e| e.into_inner()) = typed;
     }
 
     /// Type `code` through gamescope's input method. A pipe that fails is dropped, and the
@@ -780,6 +826,10 @@ impl EiState {
             }
             EiEvent::DeviceAdded(e) => {
                 tracing::info!(device = ?e.device.name(), ty = ?e.device.device_type(), "libei: device added");
+                if let Some(sent) = e.device.keymap() {
+                    let fd = sent.fd.try_clone().ok();
+                    self.set_keymap(fd.and_then(|fd| read_keymap(fd, sent.size)));
+                }
                 self.devices.push(DeviceSlot {
                     device: e.device,
                     resumed: false,
@@ -820,7 +870,13 @@ impl EiState {
                 }
             }
             // Server reports resulting modifier/group state; we do not set it.
-            EiEvent::KeyboardModifiers(e) => self.last_serial = e.serial,
+            EiEvent::KeyboardModifiers(e) => {
+                self.last_serial = e.serial;
+                if self.layout != e.group {
+                    self.layout = e.group;
+                    self.publish_typed();
+                }
+            }
             _ => {}
         }
     }

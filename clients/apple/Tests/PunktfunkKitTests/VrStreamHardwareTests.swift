@@ -1,7 +1,7 @@
 // A VR stream from a real host to a plugged-in PS VR2:
 // `PUNKTFUNK_VR_HOST=host[:port] PUNKTFUNK_VR_SECONDS=600 swift test --filter VrStreamHardwareTests`
 // streams for that long and prints the session's counts. `PUNKTFUNK_VR_HZ` picks 90 or 120, as
-// in the app: without it, 90. The same guard as `VrPresenterHardwareTests`: only while the Punktfunk app is closed or idle.
+// in the app. The same guard as `VrPresenterHardwareTests`: only while the Punktfunk app is closed or idle.
 
 #if os(macOS)
 import os

@@ -750,6 +750,13 @@
 // move every such button release. A release without the bit is never held back.
 #define PUNKTFUNK_TAP_RELEASE 1073741824
 
+// [`InputKind::KeyDown`] and [`InputKind::KeyUp`] `flags` bit: `code` names a character, the
+// one its key types unshifted on a US board, and not a place. The host presses the key that
+// types it on its own layout, so Ctrl and a typed `z` are Ctrl+Z on a German host too. A
+// character that layout types only with a modifier, or not at all, keeps its US place. A host
+// that predates the bit ignores it and presses the US place, so nothing needs negotiating.
+#define PUNKTFUNK_KEY_BY_CHARACTER 536870912
+
 // [`InputKind::GamepadArrival`] `flags` bit 8: this pad renders haptics
 // ([`PAD_AUDIO_KIND_HAPTICS`](crate::quic::PAD_AUDIO_KIND_HAPTICS)). Sent only toward
 // a [`HOST_CAP_PAD_AUDIO`](crate::quic::HOST_CAP_PAD_AUDIO) host — an older host

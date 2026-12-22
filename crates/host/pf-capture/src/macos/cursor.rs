@@ -12,8 +12,8 @@ use std::time::Duration;
 use objc2_app_kit::NSCursor;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGDisplayBounds, CGEvent,
-    CGImageAlphaInfo,
+    kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGDisplayBounds,
+    CGDisplayMirrorsDisplay, CGEvent, CGImageAlphaInfo,
 };
 use pf_frame::CursorOverlay;
 
@@ -170,9 +170,12 @@ impl crate::CursorSource for Pointer {
 }
 
 /// The display's bounds in global points and where they land in the frame. A mode change moves
-/// both.
+/// both. A display that mirrors another shows that one's desktop, at that one's bounds.
 fn place(display_id: u32, frame: (u32, u32)) -> (Rect, Rect) {
-    let b = CGDisplayBounds(display_id);
+    let b = CGDisplayBounds(match CGDisplayMirrorsDisplay(display_id) {
+        0 => display_id,
+        shown => shown,
+    });
     let bounds = [
         b.origin.x,
         b.origin.y,

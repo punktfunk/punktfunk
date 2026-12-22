@@ -678,7 +678,7 @@ public final class StreamLayerView: NSView {
     public override var canBecomeKeyView: Bool { true }
     public override func keyDown(with event: NSEvent) {
         if captured {
-            if let ic = inputCapture, let vk = InputCapture.keyCodeToVK[event.keyCode] {
+            if let ic = inputCapture, let vk = InputCapture.vk(keyCode: event.keyCode) {
                 ic.sendKey(vk, down: true) // autorepeat (event.isARepeat) passes through — fine for VK
             }
             return // consume even unmapped keys while captured (no beep)
@@ -687,7 +687,7 @@ public final class StreamLayerView: NSView {
     }
     public override func keyUp(with event: NSEvent) {
         if captured {
-            if let ic = inputCapture, let vk = InputCapture.keyCodeToVK[event.keyCode] {
+            if let ic = inputCapture, let vk = InputCapture.vk(keyCode: event.keyCode) {
                 ic.sendKey(vk, down: false)
             }
             return
@@ -712,7 +712,7 @@ public final class StreamLayerView: NSView {
         if captured, window?.firstResponder === self,
            let inputCapture, inputCapture.forwarding, event.type == .keyDown,
            InputCapture.chordFlags(event) == .control,
-           let vk = InputCapture.keyCodeToVK[event.keyCode] {
+           let vk = InputCapture.vk(keyCode: event.keyCode) {
             inputCapture.sendKey(vk, down: true)
             return true // Own this press once; its release follows the ordinary keyUp path
         }
