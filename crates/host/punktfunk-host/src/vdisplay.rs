@@ -75,6 +75,19 @@ fn light_again(
     true
 }
 
+/// Whether the monitor a session mirrors, `mirrored` by its connector, can show HDR now. macOS
+/// composes PQ from any display, so an SDR panel would stream SDR content as HDR. Elsewhere, and
+/// for a session's own screen (`None`), the capture's answer already covers it.
+pub(crate) fn mirror_has_hdr(mirrored: Option<&str>) -> bool {
+    #[cfg(target_os = "macos")]
+    return mirrored.is_none_or(display_hdr);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = mirrored;
+        true
+    }
+}
+
 /// Open the display `client` gets on `compositor` now, by the rules of [`resolve_screen`], and
 /// anchor absolute input at it: the monitor it mirrors, or no monitor for its own screen. A
 /// running session opens here too, so this lights no monitor again.

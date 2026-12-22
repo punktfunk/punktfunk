@@ -2003,22 +2003,6 @@ impl FormatFacts {
         }
     }
 
-    /// Whether the monitor this session mirrors can show HDR now. macOS composes PQ from any
-    /// display, so an SDR panel would stream SDR content as HDR. Elsewhere, and for a session's
-    /// own screen, the capture's answer already covers it.
-    fn mirror_has_hdr(&self) -> bool {
-        let Some(connector) = &self.mirrored else {
-            return true;
-        };
-        #[cfg(target_os = "macos")]
-        return crate::vdisplay::display_hdr(connector);
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = connector;
-            true
-        }
-    }
-
     /// A source whose row says it names the HDR state of what it shows (gamescope) is followed;
     /// every other source streams what its display is lit in. A capture another session shares
     /// stays in its range: the stream asks before each move
@@ -2090,7 +2074,7 @@ impl FormatFacts {
         // twin here: that latch is per-source and this gate already used this session's source.
         let capture_supports_hdr = self.vr
             || crate::capture::capturer_supports_hdr_for(compositor, gamescope_route, encoder)
-                && self.mirror_has_hdr();
+                && crate::vdisplay::mirror_has_hdr(self.mirrored.as_deref());
         // An 8-bit desktop's SDR-10 only widens: a colour pass per frame for no source detail, and
         // the operator opts in (`sdr10_widen`). Our gamescope composites 10-bit SDR, and Windows 11
         // 24H2 composes the virtual display in SDR wide colour unless this host saw it refused
