@@ -4,6 +4,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use thiserror::Error;
 
+use crate::floor::{Floor, FloorMove};
 use crate::math::{Quat, Vec3};
 use crate::psvr2::protocol::{
     ImuRecord, ParseError, SlamRecord, StatusReport, IMU_RECORD_SIZE, STATUS_HEADER_SIZE,
@@ -49,10 +50,12 @@ pub enum Refused {
 }
 
 /// The head at one moment, in OpenVR's tracking space: metres, right-handed, +x right, +y up,
-/// -z forward. The origin is where the headset's own tracker put it.
+/// -z forward. Height 0 is the floor, as [`FloorMove`] says it was assumed; sideways the origin
+/// is where the headset's own tracker put it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PredictedPose {
-    /// The centre between the eyes.
+    /// The centre between the eyes. Its height jumps when the headset first goes on and when a
+    /// player who put it on sitting has stood up; `tracking_generation` stays.
     pub position: Vec3,
     /// Unit quaternion with components (w, x, y, z), turning head axes into tracking axes.
     pub orientation: Quat,
@@ -154,6 +157,10 @@ struct State {
     tracker: HeadTracker,
     pose: Stream,
     motion: Stream,
+    /// The tracker's positions are raw, above the point it chose; [`State::predict`] takes the
+    /// floor's height off.
+    floor: Floor,
+    shown: Option<Shown>,
     /// The newest pose reports taken, as sent, for the hand tracker: headset time, head pose.
     #[cfg(feature = "hands")]
     poses: std::collections::VecDeque<(u32, crate::math::Pose)>,
@@ -174,17 +181,61 @@ pub(crate) struct HeadView {
     pub motion: Option<(u32, i64)>,
 }
 
+/// The floors under the presenter's answers, in raw heights: a floor that moved is under them
+/// from the presenter's next prediction on.
+#[derive(Clone, Copy)]
+struct Shown {
+    floor_m: f32,
+    /// The moment of the first answer on `floor_m`, and the floor under those before it.
+    from_ns: i64,
+    before_m: f32,
+}
+
 impl State {
     fn new() -> State {
         State {
             tracker: HeadTracker::new(TrackerConfig::default()),
             pose: Stream::default(),
             motion: Stream::default(),
+            floor: Floor::default(),
+            shown: None,
             #[cfg(feature = "hands")]
             poses: std::collections::VecDeque::with_capacity(KEPT_POSES),
             #[cfg(feature = "hands")]
             newest_sample: None,
         }
+    }
+
+    /// A new tracker for a headset whose clock restarted. The floor goes on.
+    fn restart(&mut self) {
+        let mut floor = std::mem::take(&mut self.floor);
+        floor.tracker_restarted();
+        *self = State {
+            floor,
+            ..State::new()
+        };
+    }
+
+    /// The head at `at_ns`, above a floor at the raw height `floor_m`.
+    fn predict(&self, at_ns: i64, floor_m: f32) -> Option<PredictedPose> {
+        let mut pose = PredictedPose::from(self.tracker.predict_tracked(at_ns)?);
+        pose.position[1] -= floor_m;
+        Some(pose)
+    }
+
+    /// The presenter's head at `at_ns`, above the newest floor.
+    fn show(&mut self, at_ns: i64) -> Option<PredictedPose> {
+        let floor_m = self.floor.raw_m();
+        let pose = self.predict(at_ns, floor_m)?;
+        let last_m = self.shown.map_or(floor_m, |s| s.floor_m);
+        if self.shown.is_none() || last_m != floor_m {
+            self.shown = Some(Shown {
+                floor_m,
+                from_ns: at_ns,
+                before_m: last_m,
+            });
+        }
+        Some(pose)
     }
 }
 
@@ -197,7 +248,8 @@ impl State {
 ///
 /// A report whose headset time is out of step with its arrival time is refused as
 /// [`Refused::OutOfStep`] and changes nothing. Three in a row from one stream mean the headset's
-/// clock restarted: they start a new tracker, with a new `tracking_generation`.
+/// clock restarted: they start a new tracker, with a new `tracking_generation` and the eyes at the
+/// height they had.
 pub struct Headset {
     state: Mutex<State>,
     served: Mutex<Option<(i64, PredictedPose)>>,
@@ -217,8 +269,10 @@ impl Headset {
         }
     }
 
-    /// Takes one pose report (512 bytes) that arrived at `arrival_ns`.
-    pub fn feed_pose(&self, report: &[u8], arrival_ns: i64) -> Result<(), Refused> {
+    /// Takes one pose report (512 bytes) that arrived at `arrival_ns`. Answers with the
+    /// floor's move, if the report caused one. The next head that [`Headset::pose_at`] predicts
+    /// stands on the moved floor, and the hands from that head's moment on.
+    pub fn feed_pose(&self, report: &[u8], arrival_ns: i64) -> Result<Option<FloorMove>, Refused> {
         let record = SlamRecord::parse(report)?;
         let q = record.orientation;
         // `<=` is false for NaN, so this also refuses a position that is not finite.
@@ -236,7 +290,7 @@ impl Headset {
         match s.pose.step(stamp) {
             Step::Behind => return Err(Refused::OutOfOrder),
             Step::Jumped => return Err(Refused::OutOfStep),
-            Step::Resync => *s = State::new(),
+            Step::Resync => s.restart(),
             Step::Next => {}
         }
         if let Some(m) = s.motion.last {
@@ -250,15 +304,16 @@ impl Headset {
         }
         s.pose.last = Some(stamp);
         s.tracker.ingest_slam(&record, arrival_ns);
+        // As sent: a prediction would tell the tracker that a picture was drawn for it.
+        let pose = HeadTracker::slam_head_pose(&record);
         #[cfg(feature = "hands")]
         {
             if s.poses.len() == KEPT_POSES {
                 s.poses.pop_front();
             }
-            let pose = HeadTracker::slam_head_pose(&record);
             s.poses.push_back((record.vts_us, pose));
         }
-        Ok(())
+        Ok(s.floor.pose(pose.position[1], arrival_ns))
     }
 
     /// Takes one motion report that arrived at `arrival_ns` and returns what it says: the
@@ -285,7 +340,7 @@ impl Headset {
             match s.motion.step(stamp(first)) {
                 Step::Behind => return Err(Refused::OutOfOrder),
                 Step::Jumped => return Err(Refused::OutOfStep),
-                Step::Resync => *s = State::new(),
+                Step::Resync => s.restart(),
                 Step::Next => {}
             }
             s.motion.last = status.imu.last().map(stamp);
@@ -294,6 +349,7 @@ impl Headset {
                 s.newest_sample = status.imu.last().map(|r| (r.vts_us, arrival_ns));
             }
         }
+        s.floor.worn(status.worn);
         s.tracker.ingest_status(&status, arrival_ns);
         Ok(status)
     }
@@ -307,8 +363,8 @@ impl Headset {
     pub fn pose_at(&self, at_ns: i64) -> Option<PredictedPose> {
         let mut served = lock(&self.served);
         let pose = match self.state.try_lock() {
-            Ok(s) => s.tracker.predict_tracked(at_ns),
-            Err(TryLockError::Poisoned(e)) => e.into_inner().tracker.predict_tracked(at_ns),
+            Ok(mut s) => s.show(at_ns),
+            Err(TryLockError::Poisoned(e)) => e.into_inner().show(at_ns),
             Err(TryLockError::WouldBlock) => {
                 let (t, p) = (*served)?;
                 let dt = at_ns - t;
@@ -318,20 +374,26 @@ impl Headset {
                     _ => Some(p),
                 };
             }
-        }
-        .map(PredictedPose::from);
+        };
         *served = pose.map(|p| (at_ns, p));
         pose
     }
 
     /// The head predicted for `at_ns`, for a thread other than the presenter's: it waits for a
-    /// feed, and leaves the answer [`Headset::pose_at`] carries on untouched.
-    pub(crate) fn pose_beside(&self, at_ns: i64) -> Option<PredictedPose> {
+    /// feed, and leaves the answer [`Headset::pose_at`] carries on untouched. With it the raw height
+    /// of the floor it stands on, for places the cameras' tracker gives raw.
+    ///
+    /// That is the floor under the presenter's own answer for `at_ns`, also when the floor has
+    /// moved since: a state is sent with that answer as its head. While the presenter has not asked
+    /// this tracker, it is the newest floor.
+    pub(crate) fn pose_beside(&self, at_ns: i64) -> Option<(PredictedPose, f32)> {
         let state = lock(&self.state);
-        state
-            .tracker
-            .predict_tracked(at_ns)
-            .map(PredictedPose::from)
+        let floor_m = match state.shown {
+            Some(s) if at_ns < s.from_ns => s.before_m,
+            Some(s) => s.floor_m,
+            None => state.floor.raw_m(),
+        };
+        Some((state.predict(at_ns, floor_m)?, floor_m))
     }
 
     /// The headset's clock against the host's, `host - headset` in ns, as the head's pose takes
@@ -341,6 +403,7 @@ impl Headset {
         lock(&self.state).tracker.clock_offset_ns()
     }
 
+    /// The newest pose and motion reports, raw: the floor is not taken off.
     #[cfg(feature = "hands")]
     pub(crate) fn hand_view(&self) -> HeadView {
         let state = lock(&self.state);
@@ -375,8 +438,112 @@ fn sample_us(r: &ImuRecord) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    const MS: i64 = 1_000_000;
+
+    /// `s` seconds of a worn headset held level at a raw height, on one clock from `*ns` on: a motion
+    /// report every 4 ms and a pose report every 16 ms. Every move of the floor.
+    pub(crate) fn hold(h: &Headset, ns: &mut i64, s: f32, raw_m: f32) -> Vec<FloorMove> {
+        hold_on_clock(h, ns, 0, s, raw_m)
+    }
+
+    /// [`hold`] with the headset's clock `clock_us` ahead. Reports out of step are refused.
+    fn hold_on_clock(
+        h: &Headset,
+        ns: &mut i64,
+        clock_us: u32,
+        s: f32,
+        raw_m: f32,
+    ) -> Vec<FloorMove> {
+        let mut moves = Vec::new();
+        for k in 0..(s * 250.0) as i64 {
+            *ns += 4 * MS;
+            let us = ((*ns / 1000) as u32).wrapping_add(clock_us).to_le_bytes();
+            let mut motion = vec![0; STATUS_HEADER_SIZE + IMU_RECORD_SIZE];
+            motion[1] = 1;
+            motion[STATUS_HEADER_SIZE..][..4].copy_from_slice(&us);
+            motion[STATUS_HEADER_SIZE + 8..][..2].copy_from_slice(&8192i16.to_le_bytes());
+            motion[STATUS_HEADER_SIZE + 22] = 1;
+            let _ = h.feed_motion(&motion, *ns);
+            if k % 4 == 0 {
+                let mut pose = vec![0; 512];
+                pose[..4].copy_from_slice(b"SLP\x01");
+                pose[8..12].copy_from_slice(&us);
+                pose[20..24].copy_from_slice(&raw_m.to_le_bytes());
+                // Level: the turn that `SLAM_CORRECTION` undoes, under gravity along raw z.
+                let half = std::f32::consts::FRAC_1_SQRT_2;
+                pose[28..32].copy_from_slice(&half.to_le_bytes());
+                pose[40..44].copy_from_slice(&(-half).to_le_bytes());
+                moves.extend(h.feed_pose(&pose, *ns).ok().flatten());
+            }
+        }
+        moves
+    }
+
+    /// Before and after a move of the floor, the presenter and the hands get the head at one
+    /// height, also when the presenter's answer is the remembered one.
+    #[test]
+    fn both_ways_to_ask_agree_about_the_floor() {
+        let (h, mut ns) = (Headset::new(), 5_000 * MS);
+        hold(&h, &mut ns, 1.0, 0.5);
+        for (raw_m, moves) in [(0.5, 0), (0.94, 1)] {
+            assert_eq!(hold(&h, &mut ns, 3.0, raw_m).len(), moves);
+            let served = h.pose_at(ns).unwrap();
+            assert!((served.position[1] - 1.6).abs() < 1e-3, "{served:?}");
+            let (beside, floor_m) = h.pose_beside(ns).unwrap();
+            assert_eq!(beside, served);
+            assert!((floor_m + 1.6 - raw_m).abs() < 1e-3, "{floor_m}");
+            let feeding = lock(&h.state);
+            let remembered = h.pose_at(ns).unwrap();
+            drop(feeding);
+            assert_eq!(remembered.position, served.position);
+        }
+    }
+
+    /// The presenter's head stands on the old floor until it asks again, and the hands' head with
+    /// it, also for a moment asked about late. A floor's move starts no tracking generation.
+    #[test]
+    fn the_hands_head_stands_on_the_floor_under_the_presenters() {
+        let (h, mut ns) = (Headset::new(), 5_000 * MS);
+        let beside = |ns: i64| h.pose_beside(ns).unwrap().0.position[1];
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{a} {b}");
+        hold(&h, &mut ns, 1.0, 0.5);
+        near(beside(ns), 1.6);
+        // A whole number of poses: a pose 4 ms after the last would start a generation.
+        hold(&h, &mut ns, 0.96, 0.94);
+        let last = h.pose_at(ns).unwrap();
+        let shown_ns = ns;
+        near(last.position[1], 2.04);
+        assert_eq!(hold(&h, &mut ns, 0.2, 0.94).len(), 1);
+        near(beside(shown_ns), 2.04);
+        near(beside(ns), 2.04);
+        // An answer carried on during a feed is still the old one.
+        let feeding = lock(&h.state);
+        near(h.pose_at(ns).unwrap().position[1], 2.04);
+        drop(feeding);
+        near(beside(ns), 2.04);
+        ns += MS;
+        let next = h.pose_at(ns).unwrap();
+        near(next.position[1], 1.6);
+        near(beside(ns), 1.6);
+        near(beside(shown_ns), 2.04);
+        assert_eq!(next.tracking_generation, last.tracking_generation);
+    }
+
+    /// The old floor means nothing to a new tracker: before the presenter asks again, the hands'
+    /// head is at the height the eyes kept.
+    #[test]
+    fn a_new_tracker_forgets_the_floor_under_the_presenters_head() {
+        let (h, mut ns) = (Headset::new(), 5_000 * MS);
+        hold(&h, &mut ns, 1.0, 0.5);
+        h.pose_at(ns).unwrap();
+        let moves = hold_on_clock(&h, &mut ns, 1 << 30, 0.5, 1.8);
+        assert_eq!(moves.iter().map(|m| m.why).collect::<Vec<_>>(), ["restart"]);
+        let y = h.pose_beside(ns).unwrap().0.position[1];
+        assert!((y - 1.6).abs() < 1e-3, "{y}");
+    }
 
     /// Tilted 0.4 rad about x, turning at 1 rad/s about the world's y.
     fn turning() -> PredictedPose {

@@ -2897,15 +2897,17 @@ typedef struct {
 } PunktfunkPsvr2Status;
 
 // The head at one moment, in OpenVR's tracking space: metres, right-handed, +x right, +y up,
-// −z forward. The origin is where the headset's own tracker put it. The library writes it
-// whole; growing it is an ABI bump.
+// −z forward. Height 0 is the floor, assumed 1.6 m under the eyes of a player who puts the
+// headset on; sideways the origin is where the headset's own tracker put it. The library writes
+// it whole; growing it is an ABI bump.
 typedef struct {
     // Changes when the tracker jumps (a gap, a large correction): a picture drawn for another
     // generation must not be turned to this one.
     uint64_t tracking_generation;
     // How far the asked moment lies past the pose report the answer starts from.
     int64_t pose_age_ns;
-    // The centre between the eyes.
+    // The centre between the eyes. Its height jumps when the headset first goes on and when a
+    // player who put it on sitting has stood up; `tracking_generation` stays.
     float position[3];
     // `w, x, y, z`, turning head axes into tracking axes.
     float orientation[4];
@@ -5612,7 +5614,8 @@ void punktfunk_psvr2_headset_free(PunktfunkPsvr2Headset *h);
 // Feed one pose report (interface 3, bulk `0x83`, 512 bytes) that arrived at `arrival_ns`.
 // `BadPacket` when refused, with the reason in `refused` (`PUNKTFUNK_PSVR2_TAKEN` when taken;
 // null skips it). `refused` is untouched on `NullPointer` and `InvalidArg`. Open the motion
-// stream first: a stale pose is then refused.
+// stream first: a stale pose is then refused. A move of the floor is logged here, so not for a
+// real-time thread.
 //
 // # Safety
 // `h` is a live handle; `report` is readable for `len` bytes; `refused` is null or writable.

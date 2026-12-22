@@ -3,9 +3,11 @@
 
 use super::pace_step::{PaceAction, PaceFacts, PaceState, SideFacts, SideStep};
 use super::*;
+use crate::ceiling_hold::CeilingHold;
 use crate::present_pace::{CadenceProbe, LatchClock, PresentGate};
 use crate::slot_pick::SlotPick;
 use crate::vk::PresentedSample;
+use punktfunk_core::config::millihz_period_ns;
 use std::collections::VecDeque;
 
 impl Shell {
@@ -60,16 +62,24 @@ impl Shell {
                 && (st.store.front()).is_some_and(|p| !is_pq(&p.frame.image));
         }
         self.clock.note_refresh(&self.presenter);
+        // Smoothness with variable refresh asked for: a lone side's tearing presents keep one
+        // refresh apart. The latency intent takes the tear instead of the wait.
+        let holds = self.opts.allow_vrr && self.presenter.tears_beside_a_vblank_waiter();
+        self.clock.held_source_ns = match streams.as_slice() {
+            [(_, st)] if holds && st.store.is_smoothing() => st.source_interval_ns.max(0) as u64,
+            _ => 0,
+        };
         let now_ns = session::now_ns();
         let facts = (self.clock).facts(&self.presenter, self.pacing_active, now_ns, streams.len());
         let side_facts: Vec<SideFacts> = (streams.iter_mut())
             .map(|(_, st)| st.side_facts(&facts))
             .collect();
-        // At a latch slot the newest due frame wins; everywhere else the store's own rule.
+        // At a latch slot, and after a hold, the newest due frame wins; everywhere else the
+        // store's own rule.
         let due = move |p: &Paced| p.due_ns <= now_ns as i64;
         let mut takes: Vec<_> = (streams.iter_mut().zip(&side_facts))
             .map(|((_, st), f)| {
-                let newest = f.on_grid(facts.anchored) && !f.smoothing;
+                let newest = (f.on_grid(facts.anchored) && !f.smoothing) || facts.held_until_ns > 0;
                 move || match (st.waits_sdr, newest) {
                     (true, _) => None,
                     (false, true) => st.store.take_newest_due(due),
@@ -383,6 +393,9 @@ impl Shell {
                     // below (steps, judder, misses, gated) measured nothing.
                     glass = self.presenter.glass_source(),
                     vrr = present.vrr.label(),
+                    // Tearing presents spaced for a variable panel, and whether it follows.
+                    hold = (self.clock.ceiling)
+                        .label(self.clock.held_source_ns, self.clock.mode_period_ns),
                     native_zero_copy = ?native_zero_copy,
                     scanout = ?present.scanout,
                     replaced,
@@ -1091,6 +1104,10 @@ pub(super) struct WindowClock {
     carried: VecDeque<Carried>,
     /// The pace step's memory: the slot mark and what holds the present.
     pace: PaceState,
+    /// The spacing of tearing presents under variable refresh.
+    ceiling: CeilingHold,
+    /// The frame interval of the stream [`Self::ceiling`] holds; 0: none this pass.
+    held_source_ns: u64,
     /// Glass-gate force-opens in the last window. The VRR probe trusts only healthy windows.
     last_forced: u32,
     /// When this second of presents began; every side's numbers close with it.
@@ -1157,17 +1174,22 @@ impl SideGlass {
 }
 
 impl WindowClock {
-    /// A clock seeded from the display mode's `refresh_hz`; 0 seeds 60.
-    pub(super) fn new(refresh_hz: u32) -> WindowClock {
-        let latch = LatchClock::new(refresh_hz);
+    /// A clock seeded from the display mode's rate in millihertz; 0 seeds 60 Hz.
+    pub(super) fn new(refresh_mhz: u32) -> WindowClock {
+        let latch = LatchClock::new(refresh_mhz.saturating_add(500) / 1000);
         WindowClock {
-            mode_period_ns: latch.period_ns(),
+            mode_period_ns: match refresh_mhz {
+                0 => latch.period_ns(),
+                mhz => millihz_period_ns(mhz),
+            },
             latch,
             gate: PresentGate::default(),
             cadence: CadenceProbe::new(),
             slots: SlotPick::default(),
             carried: VecDeque::with_capacity(CARRIED_PER_SIDE),
             pace: PaceState::default(),
+            ceiling: CeilingHold::default(),
+            held_source_ns: 0,
             last_forced: 0,
             second: Instant::now(),
             sides: 1,
@@ -1181,7 +1203,13 @@ impl WindowClock {
     pub(super) fn note_sides(&mut self, n: usize) {
         if std::mem::replace(&mut self.sides, n) != n {
             self.cadence.reset();
+            self.ceiling = CeilingHold::default();
         }
+    }
+
+    /// The earliest instant the next present may go out; 0 when nothing holds it.
+    fn held_until_ns(&self) -> u64 {
+        (self.ceiling).until_ns(self.held_source_ns, self.mode_period_ns)
     }
 
     /// The refresh verdict pacing follows with `sides` sides playing. With more than one a
@@ -1211,6 +1239,7 @@ impl WindowClock {
             estimated: presenter.glass_estimated(),
             anchored: self.latch.anchored(),
             verdict: self.verdict(sides),
+            held_until_ns: self.held_until_ns(),
         }
     }
 
@@ -1234,6 +1263,8 @@ impl WindowClock {
         latency: bool,
     ) -> bool {
         self.gate.note_present(now_ns);
+        let held_until_ns = self.held_until_ns();
+        (self.ceiling).note_present(now_ns, held_until_ns, self.mode_period_ns);
         let half = self.latch.period_ns() / 2;
         let same_latch = |c: &Carried| c.aim_ns.abs_diff(aim_ns) < half;
         let taken_over = latency && aim_ns > 0 && self.carried.back().is_some_and(same_latch);
@@ -1322,6 +1353,14 @@ impl WindowClock {
             let target_ns = shares.get(first).map_or(0, |g| g.target_ns);
             self.cadence
                 .note_aimed(s.displayed_ns, target_ns, s.exact, self.mode_period_ns);
+            if self.held_until_ns() > 0 {
+                let gap_ns = s
+                    .displayed_ns
+                    .saturating_sub(s.gpu_done_ns.max(s.submitted_ns));
+                if (self.ceiling).note_gap(gap_ns, self.mode_period_ns) {
+                    tracing::info!("the panel does not follow the stream — presents are not held");
+                }
+            }
             stamps.push(s.displayed_ns);
             // An exact stamp (the engine's or the compositor's) is a display time in any
             // mode; a wake time is one only where the wait ends on a vblank.
@@ -1396,16 +1435,14 @@ impl WindowClock {
     /// Re-seed the latch grid and VRR verdict from the window's current display mode, and
     /// say so. Each stream re-anchors its own pacer ([`StreamState::relearn_pacer`]).
     pub(super) fn relearn_grid(&mut self, window: &sdl3::video::Window) {
-        let hz = window
-            .get_display()
-            .and_then(|d| d.get_mode())
-            .map(|m| m.refresh_rate.round().max(0.0) as u32)
-            .unwrap_or(0);
-        if hz > 0 {
+        let mode = shell::native_mode_of(window);
+        let hz = mode.map_or(0, |m| m.refresh_hz);
+        if let Some(mode) = mode.filter(|_| hz > 0) {
             self.latch = LatchClock::new(hz);
-            self.mode_period_ns = 1_000_000_000 / u64::from(hz);
+            self.mode_period_ns = millihz_period_ns(mode.millihz());
         }
         self.cadence.reset();
+        self.ceiling = CeilingHold::default();
         self.slots.reset_margin();
         self.missed = 0;
         tracing::info!(
@@ -1418,6 +1455,7 @@ impl WindowClock {
     /// variable refresh on or off. The panel grid stands; the verdict is re-measured.
     pub(super) fn forget_refresh_verdict(&mut self) {
         self.cadence.reset();
+        self.ceiling = CeilingHold::default();
     }
 }
 
@@ -2016,7 +2054,7 @@ mod tests {
         use pf_client_core::sides::{Sides, Who};
         let left = SideId::FIRST;
         let right = Sides::new(2).open(Who::Keyboard).expect("a second side");
-        let mut w = WindowClock::new(60);
+        let mut w = WindowClock::new(60_000);
         let late = |side, target_ns| SideGlass {
             side,
             sample: PresentedSample {
@@ -2044,7 +2082,7 @@ mod tests {
         use pf_client_core::sides::{Sides, Who};
         let left = SideId::FIRST;
         let right = Sides::new(2).open(Who::Keyboard).expect("a second side");
-        let mut w = WindowClock::new(60);
+        let mut w = WindowClock::new(60_000);
         assert!(!w.booked(&[(left, 10, 11), (right, 500, 501)], 1_000, 900, false));
         assert!(!w.booked(&[(left, 20, 21)], 2_000, 1_900, false));
         assert!(!w.booked(&[(left, 20, 22)], 3_000, 2_900, false));
@@ -2078,7 +2116,7 @@ mod tests {
     /// says what it measured.
     #[test]
     fn several_sides_pace_a_variable_panel_as_a_fixed_one() {
-        let mut w = WindowClock::new(60);
+        let mut w = WindowClock::new(60_000);
         w.cadence.note_engine_variable(true);
         assert_eq!(w.verdict(1), Cadence::Variable);
         assert_eq!(w.verdict(2), Cadence::Fixed);

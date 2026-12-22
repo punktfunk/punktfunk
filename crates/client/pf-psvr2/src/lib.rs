@@ -18,12 +18,13 @@
 //! as stale. Send the gaze SET again after 500 ms of silence: a display change ends the stream.
 //!
 //! [`Controllers`] takes the Sense controllers' HID input reports. [`Headset::pose_at`] is the
-//! presenter's call: OpenVR's tracking space, metres, right-handed, +x right, +y up, -z forward.
-//! [`summary`] says what is in a [`recording`] of `tools/psvr2-recorder`. The head tracker is
-//! Halliday's (`tracking::head`), copied with its notices under `src/vendor/halliday`.
+//! presenter's call: OpenVR's tracking space, metres, +x right, +y up from the floor (module
+//! `floor`), -z forward. [`summary`] says what is in a [`recording`] of `tools/psvr2-recorder`. The
+//! head tracker is Halliday's, copied with its notices under `src/vendor/halliday`.
 
 mod cameras;
 mod controllers;
+mod floor;
 mod gaze;
 #[cfg(feature = "hands")]
 pub mod hands;
@@ -38,6 +39,7 @@ pub use cameras::{
 pub use controllers::{
     Controllers, HandPose, Inputs, Output, Play, Power, Report, Side, CABLE_REPORT_LEN, SILENT_NS,
 };
+pub use floor::FloorMove;
 pub use gaze::{parse_gaze, Eye, Gaze, GAZE_REPORT_SIZE};
 pub use headset::{Headset, PredictedPose, Refused};
 
