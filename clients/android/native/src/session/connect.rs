@@ -858,6 +858,8 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
         pyrowave_bpp_x100,
         // The audio supervisor reopens its device on a packet in a new format.
         reopens_audio: true,
+        // Kotlin reads the offer again when `nativeCapsSeq` moves (`StreamUi.followCaps`).
+        follows_caps: true,
         video_caps: video_caps(hdr_enabled, ten_bit_sdr, multi_slice_ok),
         audio_channels,
         // The audio format this session ASKS for (resolved above). A non-zero pair makes core set

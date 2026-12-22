@@ -6,6 +6,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.PointerIcon
 import io.unom.punktfunk.kit.NativeBridge
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -56,7 +57,7 @@ internal class HostShape(val bitmap: Bitmap, val hotX: Int, val hotY: Int) {
 
 /**
  * The host's pointer, worn by the mouse pointer so it moves at input rate instead of with the
- * picture. Runs only when the host forwards its cursor (Desktop mouse mode with a mouse asks).
+ * picture. Runs only while the host forwards its cursor (Desktop mouse mode with a mouse asks).
  *
  * The client draws while the uncaptured mouse drives the host pointer over the picture. When
  * something else moves it — touch, the TV remote, a pad, a host app — or the mouse sits on a
@@ -74,6 +75,7 @@ internal class HostCursor(
 
     @Volatile private var running = false
     private var thread: Thread? = null
+    private val resend = AtomicBoolean()
 
     // Written on the main thread.
     @Volatile private var mouseX = 0
@@ -94,6 +96,9 @@ internal class HostCursor(
         thread?.join(300) // one pull timeout (100 ms) + slack
         thread = null
     }
+
+    /** The next poll tells the host who draws, changed or not. */
+    fun resend() = resend.set(true)
 
     /**
      * The mouse put the host pointer at frame pixel ([x], [y]). Off the picture the host clamps
@@ -132,9 +137,12 @@ internal class HostCursor(
                 handedBackMs = now
             }
             val draws = mouseMs > maxOf(handedBackMs, otherMs)
-            if (draws != sent) {
+            val flipped = draws != sent
+            if (resend.getAndSet(false) || flipped) {
                 sent = draws
                 NativeBridge.nativeSetCursorRender(handle, draws)
+            }
+            if (flipped) {
                 state = null // what the host sent before the flip is not this mode's
             } else if (draws && st != null) {
                 state = st

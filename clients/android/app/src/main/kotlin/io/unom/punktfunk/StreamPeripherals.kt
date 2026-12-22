@@ -170,19 +170,7 @@ internal class StreamPeripherals(
         // view it is still attached when stop() runs from the composable's dispose.
         mouse.onReleaseCapture = { decor?.releasePointerCapture() }
         activity?.mouseForwarder = mouse
-        // A host that forwards its cursor: the mouse pointer wears it while the mouse drives it.
-        hostCursor = if (NativeBridge.nativeCursorChannel(handle)) {
-            HostCursor(
-                handle,
-                mouseFree = { !mouse.captured && mouse.pointerGranted },
-                publish = { ui.hostPointer = it },
-            ).also {
-                mouse.onAbs = it::mouseAt
-                it.start()
-            }
-        } else {
-            null
-        }
+        followCursor()
         // TV remote-as-pointer: hold SELECT ≈ 0.8 s to toggle; the D-pad then glides the host
         // cursor (see RemotePointer). TV only — a phone's remote-less keys stay on the VK path.
         remote = if (isTv) {
@@ -407,6 +395,37 @@ internal class StreamPeripherals(
             ) { kishi.start(it) }
         }
         activity?.recaptureUsbPads = ::recaptureUsbPads
+    }
+
+    /**
+     * The host's forwarded cursor, on only while the host offers it: then the mouse pointer wears
+     * it while the mouse drives it. A standing one says again who draws, since the host
+     * composites after a switch until it hears that. Main thread, after [start].
+     */
+    fun followCursor() {
+        hostCursor = followOffer(
+            hostCursor,
+            ui.caps.cursor,
+            make = {
+                HostCursor(
+                    handle,
+                    // The channel is read here too, so a withdrawn one hides within one poll.
+                    mouseFree = {
+                        !mouse.captured && mouse.pointerGranted && NativeBridge.nativeCursorChannel(handle)
+                    },
+                    publish = { ui.hostPointer = it },
+                ).also {
+                    mouse.onAbs = it::mouseAt
+                    it.start()
+                }
+            },
+            again = HostCursor::resend,
+            drop = {
+                mouse.onAbs = null
+                it.stop()
+                ui.hostPointer = null
+            },
+        )
     }
 
     /** Touch or the remote moved the host pointer: a client-drawn cursor goes back to the host. */

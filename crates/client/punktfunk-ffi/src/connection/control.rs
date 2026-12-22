@@ -5,8 +5,8 @@
 #[cfg(feature = "quic")]
 use crate::*;
 
-/// Compositor the host resolved (`PUNKTFUNK_COMPOSITOR_*`; Welcome echo of
-/// [`punktfunk_connect_ex`]). `AUTO` = a host that didn't say. Stock gamescope's
+/// Compositor the stream runs on (`PUNKTFUNK_COMPOSITOR_*`) as it stands now: it moves with
+/// [`punktfunk_connection_caps_seq`]. `AUTO` = a host that didn't say. Stock gamescope's
 /// PipeWire node carries no cursor, so the host composites one in.
 ///
 /// # Safety
@@ -17,7 +17,7 @@ pub unsafe extern "C" fn punktfunk_connection_compositor(
     c: *const PunktfunkConnection,
     compositor: *mut u32,
 ) -> PunktfunkStatus {
-    conn_out!(c, compositor => c.inner.resolved_compositor.to_u8() as u32)
+    conn_out!(c, compositor => c.inner.resolved_compositor().to_u8() as u32)
 }
 
 /// Video encoder bitrate (kbps) the host configured — the [`punktfunk_connect_ex3`]

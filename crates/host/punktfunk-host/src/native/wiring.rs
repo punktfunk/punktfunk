@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::native::bitrate::EncoderCeiling;
+use crate::native::caps::{CapsLane, LiveCaps, SinkOffers};
 use crate::native::geometry::{Intent, Picture, Tenure, TenureCell};
 
 /// What epoch `epoch` delivers, from the stream thread's geometry, and its video format.
@@ -155,6 +156,8 @@ pub(crate) struct SessionShared {
     /// The display the stream last adopted: the control task refuses a switch while it is
     /// held. A joiner's is held until its stream knows the display it joined.
     pub(crate) tenure: Arc<TenureCell>,
+    /// The pen and the touchpad the client may drive, for the input thread.
+    pub(crate) sinks: SinkOffers,
 }
 
 /// [`SessionShared::acked`] before the client confirmed a frame.
@@ -219,6 +222,8 @@ pub(crate) struct ControlEnds {
     pub(crate) screen_tell_rx: tokio::sync::mpsc::UnboundedReceiver<ScreenTell>,
     /// [`StreamEnds::start_tx`] → `StartStatus`.
     pub(crate) start_rx: tokio::sync::mpsc::UnboundedReceiver<punktfunk_core::quic::StartStatus>,
+    /// [`StreamEnds::caps`].
+    pub(crate) caps_rx: tokio::sync::mpsc::UnboundedReceiver<LiveCaps>,
 }
 
 /// The stream thread's halves.
@@ -253,6 +258,8 @@ pub(crate) struct StreamEnds {
     /// What the display waits on before the first picture. The display's Steam watch holds a
     /// clone and may outlive the stream.
     pub(crate) start_tx: tokio::sync::mpsc::UnboundedSender<punktfunk_core::quic::StartStatus>,
+    /// What the session may do, once the stream runs on another compositor.
+    pub(crate) caps: CapsLane,
 }
 
 /// The wire-MTU watcher's halves of shard renegotiation ([`wire_mtu::ShardReneg`]). A session
@@ -271,11 +278,12 @@ pub(crate) struct SessionWiring {
 }
 
 impl SessionWiring {
-    /// Seeded from what Welcome promised and the session's `tenure`. Synthetic-abr aliases
-    /// `fec_requested` to `fec_target`: it re-derives frame bytes from FEC every frame and has no
-    /// retarget to coordinate.
+    /// Seeded from what Welcome promised, `sinks` among it ([`SessionShared::sinks`]), and the
+    /// session's `tenure`. Synthetic-abr aliases `fec_requested` to `fec_target`: it re-derives
+    /// frame bytes from FEC every frame and has no retarget to coordinate.
     pub(crate) fn new(
         welcome: &Welcome,
+        sinks: u8,
         tenure: &Tenure,
         source: Punktfunk1Source,
         ports: crate::send_pacing::Ports,
@@ -299,6 +307,7 @@ impl SessionWiring {
         let (screens_tx, screens_rx) = std::sync::mpsc::channel();
         let (screen_tell_tx, screen_tell_rx) = tokio::sync::mpsc::unbounded_channel();
         let (start_tx, start_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (caps, caps_rx) = CapsLane::new();
         let fec_target = Arc::new(AtomicU8::new(welcome.fec.fec_percent));
         let fec_requested = match source {
             Punktfunk1Source::SyntheticAbr(_) => fec_target.clone(),
@@ -324,6 +333,7 @@ impl SessionWiring {
                 screens_tx,
                 screen_tell_rx,
                 start_rx,
+                caps_rx,
             },
             stream: StreamEnds {
                 reconfig,
@@ -343,6 +353,7 @@ impl SessionWiring {
                 screens_rx,
                 screen_tell_tx,
                 start_tx,
+                caps,
             },
             shard: ShardEnds {
                 change_tx,
@@ -374,6 +385,7 @@ impl SessionWiring {
                 cursor_client_draws: Arc::new(AtomicBool::new(true)),
                 screens: Arc::new(ScreenWire::new()),
                 tenure: Arc::new(TenureCell::new(tenure)),
+                sinks: Arc::new(AtomicU8::new(sinks)),
             },
         }
     }

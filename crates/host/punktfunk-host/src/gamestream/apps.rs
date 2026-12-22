@@ -37,6 +37,12 @@ impl AppEntry {
             None => self.cmd.as_deref().is_some_and(|c| !c.trim().is_empty()),
         }
     }
+
+    /// Whether opening this entry starts anything on the host, which takes `GRANT_LAUNCH`: a
+    /// library title, a command or a prep step. Scans no library.
+    pub(super) fn starts_something(&self) -> bool {
+        self.library_id.is_some() || self.launches() || !self.prep.is_empty()
+    }
 }
 
 /// [`crate::gamestream::launch_hdr_capable`] for each of `apps`, one route resolution per

@@ -17,7 +17,7 @@ pub(crate) struct PenSink {
     create_failed: bool,
     /// Reused transition buffer (a batch yields a few).
     out: Vec<PenTransition>,
-    /// A native session whose Welcome left out `HOST_CAP_PEN`: batches drop, no tablet is built.
+    /// A native session that does not offer the pen: batches drop, no tablet is built.
     withheld: bool,
     /// The aim generation the tablet was last pinned for.
     #[cfg(target_os = "linux")]
@@ -25,7 +25,7 @@ pub(crate) struct PenSink {
 }
 
 impl PenSink {
-    /// A native session's sink; `offered` is its Welcome's `HOST_CAP_PEN`.
+    /// A native session's sink, for a pen that is `offered` or not.
     pub(crate) fn new(offered: bool) -> PenSink {
         PenSink {
             tracker: PenTracker::default(),
@@ -47,13 +47,7 @@ impl PenSink {
             return;
         }
         if !crate::inject::desk_is_ours() {
-            self.force_release();
-            self.dev = None;
-            self.tracker = PenTracker::default();
-            #[cfg(target_os = "linux")]
-            {
-                self.pinned = None;
-            }
+            self.drop_tablet();
             return;
         }
         if self.dev.is_none() && !self.create_failed {
@@ -75,6 +69,31 @@ impl PenSink {
         self.out.clear();
         self.tracker.apply(batch, &mut self.out);
         self.flush();
+    }
+
+    /// The session's compositor takes the pen, or does not. Withheld, the pen lifts and its
+    /// tablet goes. Offered again, the next batch builds a new one, also after a failed create.
+    pub(crate) fn set_offered(&mut self, offered: bool) {
+        if self.withheld != offered {
+            return;
+        }
+        self.withheld = !offered;
+        if offered {
+            self.create_failed = false;
+        } else {
+            self.drop_tablet();
+        }
+    }
+
+    /// Lifts the pen, takes its tablet away and starts the tracker over.
+    fn drop_tablet(&mut self) {
+        self.force_release();
+        self.dev = None;
+        self.tracker = PenTracker::default();
+        #[cfg(target_os = "linux")]
+        {
+            self.pinned = None;
+        }
     }
 
     /// Pins the tablet to the streamed head once per tablet and capture bring-up.
@@ -143,6 +162,31 @@ mod tests {
         s.apply(&PenBatch::new(0, &[tip]));
         assert!(s.dev.is_none() && !s.create_failed, "no create was tried");
         assert!(!s.active(), "the batch drops");
+    }
+
+    /// A pen in range lifts as the session moves to a compositor that takes none. Back on one
+    /// that does, a batch from before the seq gate applies, on a tablet asked for once more.
+    #[test]
+    fn a_withheld_pen_lifts_and_an_offered_one_starts_over() {
+        let mut s = PenSink::new(true);
+        let hover = PenSample {
+            state: PEN_IN_RANGE,
+            ..Default::default()
+        };
+        s.tracker
+            .apply(&PenBatch::new(10, &[hover]), &mut Vec::new());
+        s.create_failed = true;
+        s.set_offered(true);
+        assert!(s.active() && s.create_failed, "nothing moved");
+        s.set_offered(false);
+        assert!(!s.active() && s.dev.is_none());
+        s.apply(&PenBatch::new(11, &[hover]));
+        assert!(!s.active(), "the batch drops");
+        s.set_offered(true);
+        assert!(!s.create_failed, "the next batch tries a tablet again");
+        s.tracker
+            .apply(&PenBatch::new(3, &[hover]), &mut Vec::new());
+        assert!(s.active(), "no seq gate from before the move");
     }
 
     /// A pen in range keeps its stroke through a restart. Once lifted, a restart lets a batch

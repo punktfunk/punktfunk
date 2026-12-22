@@ -322,7 +322,7 @@ fn log_handshake(client: &NativeClient, negotiated: &Negotiated) {
         client.codec.bit(),
         negotiated.video_codecs,
         negotiated.preferred_codec.bits(),
-        client.resolved_compositor,
+        client.resolved_compositor(),
         client.audio_channels,
         client.audio_layout,
         client.color,

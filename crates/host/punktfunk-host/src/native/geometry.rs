@@ -22,6 +22,9 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Intent {
     mode: Mode,
+    /// The fraction the client last stated for its rate, as [`Mode::refresh_mhz`]. A compositor
+    /// that runs whole hertz only takes it off `mode`, and the next one can run it.
+    stated_mhz: u32,
     /// Smaller than `mode` on one axis and inside it on both; `None` shows the mode.
     view: Option<(u32, u32)>,
     /// The view at Fit, a joiner's own view at its fit, or a mirrored head fitted to the mode
@@ -43,6 +46,7 @@ impl Intent {
         if let Some((fit, shown)) = tenure.framing() {
             return Intent {
                 mode: asked,
+                stated_mhz: asked.refresh_mhz,
                 view: kept(Some(shown), &asked, codec),
                 framing: Some((fit, shown)),
             };
@@ -50,6 +54,7 @@ impl Intent {
         if tenure.mirrors() {
             return Intent {
                 mode: asked,
+                stated_mhz: asked.refresh_mhz,
                 view: None,
                 framing: Some((VideoFit::Fit, (asked.width, asked.height))),
             };
@@ -82,9 +87,28 @@ impl Intent {
         Intent { mode, ..*self }
     }
 
+    /// This intent for a client that stated `mhz`, which `mode` runs at whole hertz.
+    pub(crate) fn stating(self, mhz: u32) -> Self {
+        let stated_mhz = self.mode.stating(mhz).refresh_mhz;
+        Intent { stated_mhz, ..self }
+    }
+
+    /// This intent on another compositor, which runs an `exact` rate or whole hertz only: at the
+    /// fraction the client stated, or off it. A rate stated as whole hertz stays, and so does one
+    /// the source has moved to other whole hertz.
+    pub(crate) fn moved_to(&self, exact: bool) -> Self {
+        let stated = self.mode.stating(self.stated_mhz);
+        if stated.refresh_mhz == 0 {
+            return *self;
+        }
+        let mode = super::handshake::deliverable_rate(stated, exact);
+        Intent { mode, ..*self }
+    }
+
     fn fitted(mode: Mode, view: Option<(u32, u32)>) -> Self {
         Intent {
             mode,
+            stated_mhz: mode.refresh_mhz,
             view,
             framing: view.map(|v| (VideoFit::Fit, v)),
         }
@@ -416,6 +440,7 @@ pub(crate) mod tests {
         pub(crate) fn of(mode: Mode, framing: Option<(VideoFit, (u32, u32))>) -> Self {
             Intent {
                 mode,
+                stated_mhz: mode.refresh_mhz,
                 view: framing.map(|(_, v)| v),
                 framing,
             }
@@ -508,6 +533,37 @@ pub(crate) mod tests {
     /// The client's ask for `mode` at `view`, as the control task hands it on.
     pub(crate) fn asked(mode: Mode, view: Option<(u32, u32)>) -> Intent {
         Intent::fitted(mode, view)
+    }
+
+    /// The fraction a client stated goes off on a whole-hertz compositor and comes back on one
+    /// that runs it. An ask of the client's own replaces it, a source at other whole hertz drops
+    /// it, and a rate stated as whole hertz moves nowhere.
+    #[test]
+    fn a_stated_fraction_follows_the_compositor() {
+        let (ntsc, whole) = (Mode::exact(64, 64, 59_940), Mode::exact(64, 64, 60_000));
+        let game = asked(whole, None).stating(59_940);
+        assert_eq!(game.mode(), whole);
+        assert_eq!(game.moved_to(true), asked(ntsc, None));
+        assert_eq!(asked(ntsc, None).moved_to(false), game);
+        assert_eq!(game.moved_to(true).moved_to(true), asked(ntsc, None));
+
+        let small = Mode::exact(32, 32, 60_000);
+        let delivered = game.delivered_at(small).moved_to(true);
+        assert_eq!(delivered.mode(), Mode::exact(32, 32, 59_940));
+        let own = asked(ntsc, None).ask(whole, None, Codec::H265);
+        assert_eq!(own.moved_to(false).moved_to(true).mode(), whole);
+
+        let hz90 = Mode::exact(64, 64, 90_000);
+        for intent in [
+            game.delivered_at(hz90),
+            asked(whole, None),
+            asked(whole, None).stating(60_000),
+            asked(hz90, None).stating(59_940),
+            asked(whole, None).delivered_at(ntsc),
+        ] {
+            assert_eq!(intent.moved_to(true), intent);
+            assert_eq!(intent.moved_to(false), intent);
+        }
     }
 
     /// An intent prices pixels at its view; without one, at the mode.
