@@ -189,13 +189,18 @@ impl SessionAccess {
 /// `inject::windows_xbox_hid` (`cfg(windows)`, so not an intra-doc link): HID where
 /// `xinputhid` exists, XUSB where it does not, `PUNKTFUNK_XBOX_BACKEND` overriding both.
 ///
-/// Elsewhere there is no choice: Linux is one uinput X-Box pad; other platforms drop events.
+/// Elsewhere there is no choice: Linux is one uinput X-Box pad and macOS one virtual Xbox
+/// Wireless; other platforms drop events.
 enum PadDevices {
-    /// Linux uinput / the Windows XUSB companion — `crate::inject::gamepad`.
+    /// Linux uinput / the Windows XUSB companion / the macOS Xbox Wireless —
+    /// `crate::inject::gamepad`.
     Xusb(GamepadManager),
     /// Windows UMDF HID Xbox pad — the native plane's default.
     #[cfg(target_os = "windows")]
     Hid(crate::inject::xbox_windows::XboxWindowsManager),
+    /// Pads with no device behind them.
+    #[cfg(test)]
+    Fake(crate::inject::uhid_manager::UhidManager<tests::Buzzing>),
 }
 
 /// This session's pads, made under host-wide OS slots ([`crate::inject::pad_pool`]). Every
@@ -257,6 +262,8 @@ impl SessionPads {
             PadDevices::Xusb(m) => m.handle(&ev),
             #[cfg(target_os = "windows")]
             PadDevices::Hid(m) => m.handle(&ev),
+            #[cfg(test)]
+            PadDevices::Fake(m) => m.handle(&ev),
         }
     }
 
@@ -304,6 +311,22 @@ impl SessionPads {
         }
     }
 
+    /// Rests each pad's device: it forgets the rumble its game last wrote, so a level still held
+    /// goes to the client again. Only a macOS pad ever rests ([`crate::inject::pads_play`]).
+    fn rest(&mut self) {
+        #[cfg(any(target_os = "macos", test))]
+        for slot in (0..MAX_PADS).filter_map(|wire| self.slots.slot_of(wire)) {
+            match &mut self.dev {
+                #[cfg(target_os = "macos")]
+                PadDevices::Xusb(m) => m.rest(usize::from(slot)),
+                #[cfg(test)]
+                PadDevices::Fake(m) => m.rest(usize::from(slot)),
+                #[cfg(not(target_os = "macos"))]
+                _ => {}
+            }
+        }
+    }
+
     /// Pump force-feedback every tick: games block inside the kernel handshake until answered.
     /// HID rich-feedback is discarded — GameStream's rumble (`0x010B`) carries the two handle
     /// motors only, so trigger levels are dropped at the call site. `rumble` gets the client's
@@ -326,6 +349,8 @@ impl SessionPads {
             PadDevices::Xusb(m) => m.pump_rumble(to_wire),
             #[cfg(target_os = "windows")]
             PadDevices::Hid(m) => m.pump(to_wire, |_| {}),
+            #[cfg(test)]
+            PadDevices::Fake(m) => m.pump(to_wire, |_| {}),
         }
     }
 }
@@ -854,7 +879,8 @@ impl ControlPeer {
 
     /// Follows whether the pads play ([`crate::inject::pads_play`]). Off the console
     /// the pads rest in place as on a withdrawn grant, the client's rumble stops, and nothing a
-    /// game writes goes back. Back on the console the next packet plays.
+    /// game writes goes back. Back on the console the next packet plays, and so does a rumble the
+    /// game still holds ([`SessionPads::rest`]).
     fn follow_desk(&mut self, desk: bool, inj_tx: &InputSender) {
         if desk == self.desk {
             return;
@@ -862,6 +888,7 @@ impl ControlPeer {
         self.desk = desk;
         if desk {
             tracing::info!("gamestream: pads play, this login session holds the console again");
+            self.pads.rest();
             return;
         }
         tracing::info!("gamestream: pads at rest while another login session holds the console");
@@ -2625,6 +2652,72 @@ mod tests {
             raised.iter().any(|name| name == "punktfunk-control"),
             "raised: {raised:?}"
         );
+    }
+
+    /// A pad whose game holds one rumble level and writes it again on every poll.
+    #[derive(Default)]
+    pub(super) struct Buzzing;
+
+    impl crate::inject::uhid_manager::PadProto for Buzzing {
+        type Pad = ();
+        type State = crate::inject::xbox_proto::XboxState;
+        const LABEL: &'static str = "buzzing";
+        const DEVICE: &'static str = "test pad";
+        const CREATE_HINT: &'static str = "";
+
+        fn open(&mut self, _idx: u8) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn merge_frame(&self, _prev: &Self::State, f: &super::GamepadFrame) -> Self::State {
+            Self::State::from_frame(f)
+        }
+
+        fn apply_rich(&self, _st: &mut Self::State, _rich: punktfunk_core::quic::RichInput) {}
+
+        fn write_state(&self, _pad: &mut (), _st: &Self::State) {}
+
+        fn service(&self, _pad: &mut (), _idx: u8) -> crate::inject::uhid_manager::PadFeedback {
+            crate::inject::uhid_manager::PadFeedback {
+                rumble: Some((0x8000, 0x4000, 0, 0)),
+                hidout: Vec::new(),
+                rumble_drove: Some(true),
+                resync: false,
+            }
+        }
+    }
+
+    /// A rumble the game holds while the pads rest off the console was stopped on the client, so
+    /// it goes out again once the console is back, though its level never changed.
+    #[test]
+    fn a_held_rumble_plays_again_once_the_console_is_back() {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        let state = launched_state();
+        let mut peer = super::ControlPeer::new();
+        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+        peer.pads = super::SessionPads::with_slots(PadSlotMap::with_pool(pool));
+        peer.pads.dev = super::PadDevices::Fake(Default::default());
+        let (tx, _rx) = channel();
+        super::on_receive(
+            &state,
+            &client_seal(0, &gamepad_msg()),
+            &mut peer,
+            &tx,
+            GRANT_ALL,
+        );
+        let heard = |peer: &mut super::ControlPeer| {
+            let mut out = Vec::new();
+            peer.pads
+                .pump_rumble(peer.desk, |pad, low, high, _, _| out.push((pad, low, high)));
+            out
+        };
+        let buzz = [(0, 0x8000, 0x4000)];
+        assert_eq!(heard(&mut peer), buzz);
+        assert_eq!(heard(&mut peer), [], "a held level goes out once");
+        peer.follow_desk(false, &tx);
+        assert_eq!(heard(&mut peer), [], "off the console");
+        peer.follow_desk(true, &tx);
+        assert_eq!(heard(&mut peer), buzz, "the console is back");
     }
 
     /// A Moonlight pad takes a host-wide slot: alone, wire 0 is slot 0; beside a native
