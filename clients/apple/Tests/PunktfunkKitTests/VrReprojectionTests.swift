@@ -123,6 +123,79 @@ final class VrReprojectionTests: XCTestCase {
         XCTAssertGreaterThan(outside.min()!, 10, "a 10° turn uncovers each eye's left edge")
     }
 
+    /// The shader's `Eye` lays its fields out like this.
+    func testTheEyeUniformIsLaidOutAsTheShadersIs() {
+        let fields: [PartialKeyPath<VrEyeUniform>] = [
+            \.head, \.toFrame, \.toCard, \.tangents, \.origin, \.frame, \.room, \.card]
+        XCTAssertEqual(fields.map { MemoryLayout<VrEyeUniform>.offset(of: $0) }, [0, 48, 96, 144, 160, 176, 192, 208])
+        XCTAssertEqual(MemoryLayout<VrEyeUniform>.stride, 224)
+    }
+
+    /// A card whose red is its u and green its v, with the head turned and moved since it was placed:
+    /// each panel pixel shows the point where that eye's ray meets the card's plane.
+    func testTheShaderPlacesTheCardAsTheSumsDo() throws {
+        let plain = try XCTUnwrap(VrRenderer(optics: VrPresenterTests.optics, meshes: VrPresenterTests.plainMeshes),
+                                  "no Metal device")
+        let place = VrCardPlace(for: VrView(position: VrView.standing.position, orientation: yaw(20)), last: nil)
+        let (w, h) = (VrCardLayout.width, VrCardLayout.height)
+        try VrPresenterTests.fill(plain.texture(ofCard: 1)) { u, v in SIMD4(u, v, 1, 1) }
+        let size = (512, 256), at = VrView.standing.position + SIMD3(0.3, -0.1, -0.2)
+        for view in [VrView(position: at, orientation: yaw(12) * pitch(-8)),
+                     VrView(position: at, orientation: yaw(35) * pitch(-20) * yaw(-5))] {
+            let px = try VrPresenterTests.draw(plain, view: view, room: .zero, size: size) { cb, target in
+                plain.encode(cb, into: target, view: view, room: .zero,
+                             card: VrCardDraw(number: 1, place: place, weight: 1))
+            }
+            let bare = try VrPresenterTests.draw(plain, view: view, room: .zero, size: size)
+            // The card's plane and its axes, from the numbers alone.
+            let ahead = yaw(20).act(SIMD3<Float>(0, 0, -1)), below = Float(12) * .pi / 180
+            let to = cos(below) * ahead - SIMD3(0, sin(below), 0)
+            let right = yaw(20).act(SIMD3<Float>(1, 0, 0)), up = simd_cross(right, to)
+            let centre = VrView.standing.position + 2 * to, half = 2 * tan(Float(18) * .pi / 180)
+            func onCard(_ eye: SIMD3<Float>, _ ray: SIMD3<Float>) -> SIMD2<Float> {
+                let hit = eye + simd_dot(centre - eye, to) / simd_dot(ray, to) * ray - centre
+                return SIMD2(0.5 + simd_dot(hit, right) / (2 * half), 0.5 - simd_dot(hit, up) / (2 * half * Float(h) / Float(w)))
+            }
+            var inside = [0, 0], outside = [0, 0]
+            for y in stride(from: 2, to: 256, by: 4) {
+                for x in stride(from: 2, to: 512, by: 4) {
+                    let eye: Psvr2Lens.Eye = x < 256 ? .left : .right
+                    let uv = SIMD2(Float(x % 256) + 0.5, Float(y) + 0.5) / 256
+                    let origin = view.position + view.orientation.act(VrPresenterTests.optics.eyeOffset(eye))
+                    let ray = view.orientation.act(VrReprojection.ray(uv, tangents: VrPresenterTests.optics.projection(eye)))
+                    let want = onCard(origin, ray), got = px[y * size.0 + x]
+                    if min(want.x, want.y) > 0.01, max(want.x, want.y) < 0.99 {
+                        XCTAssertEqual(got.x, want.x, accuracy: 0.006, "u at \(x),\(y)")
+                        XCTAssertEqual(got.y, want.y, accuracy: 0.006, "v at \(x),\(y)")
+                        XCTAssertEqual(got.z, 1, "the card at \(x),\(y)")
+                        inside[eye.rawValue] += 1
+                    } else if min(want.x, want.y) < -0.01 || max(want.x, want.y) > 1.01 {
+                        XCTAssertEqual(got, bare[y * size.0 + x], "room at \(x),\(y)")
+                        outside[eye.rawValue] += 1
+                    }
+                }
+            }
+            XCTAssertGreaterThan(inside.min()!, 100)
+            XCTAssertGreaterThan(outside.min()!, 1000)
+        }
+        // Looking straight at the card, each eye's own place comes out of where its ray meets it: they
+        // are 64 mm apart.
+        let ahead = VrView(position: VrView.standing.position, orientation: yaw(20) * pitch(-12))
+        let px = try VrPresenterTests.draw(plain, view: ahead, room: .zero, size: size) { cb, target in
+            plain.encode(cb, into: target, view: ahead, room: .zero, card: VrCardDraw(number: 1, place: place, weight: 1))
+        }
+        func eyeX(_ eye: Psvr2Lens.Eye) -> Float {
+            let t = VrPresenterTests.optics.projection(eye)
+            let x = Int(-t.x / (t.y - t.x) * 256), y = Int(-t.z / (t.w - t.z) * 256)
+            let tangent = t.x + (Float(x) + 0.5) / 256 * (t.y - t.x)
+            return (px[y * size.0 + eye.rawValue * 256 + x].x - 0.5) * 4 * tan(18 * .pi / 180) - 2 * tangent
+        }
+        XCTAssertEqual(eyeX(.right) - eyeX(.left), 0.064, accuracy: 0.005)
+        // From behind it is no card.
+        let behind = VrView(position: place.centre + 2 * (place.centre - place.head), orientation: yaw(200))
+        XCTAssertNil(place.toCard(eye: behind.position, axes: simd_float3x3(behind.orientation)))
+    }
+
     /// Through the real lens meshes, each panel half shows its own eye's correction: each colour
     /// lands on the frame point the lens model gives for that eye, not the other eye's.
     func testEachHalfDrawsThroughItsOwnLens() throws {

@@ -487,8 +487,7 @@ final class SessionModel: ObservableObject {
                  onUnreachable: (@MainActor () -> Void)? = nil) {
         guard phase == .idle else { return }
         #if os(macOS)
-        VrStreamDriver.shared.yieldHost(host.id)
-        let streamsVr = VrStreamDriver.shared.live?.hostID == host.id
+        let streamsVr = VrStreamDriver.shared.yieldHost(host.id)
         #else
         let streamsVr = false
         #endif
