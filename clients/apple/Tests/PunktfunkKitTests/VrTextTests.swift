@@ -56,7 +56,7 @@ final class VrTextTests: XCTestCase {
                 try message(key).replacingOccurrences(of: "{host}", with: Self.host)
             }
             let notice = try said("launch_vr_home_crashing")
-            for key in ["dial_connecting_to", "notice_reconnecting"] {
+            for key in ["dial_connecting_to", "apple_vr_starting", "apple_vr_waiting_picture", "notice_reconnecting"] {
                 assertFits(VrWords(headline: try said(key)), "\(language) \(key)")
                 assertFits(VrWords(headline: try said(key), body: notice), "\(language) \(key) over the notice")
             }

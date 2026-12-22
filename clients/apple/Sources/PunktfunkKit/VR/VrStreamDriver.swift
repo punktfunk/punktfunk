@@ -42,10 +42,10 @@ public final class VrStreamStatus: ObservableObject {
 
 /// Whether pictures arrive on the stream's newest link.
 enum VrPictures {
-    /// None has come yet.
+    /// The stream has had none yet.
     case awaited
     case arriving
-    /// None came for a second or two.
+    /// None came for a second or two, or none since the last link.
     case stopped
 }
 
@@ -279,11 +279,10 @@ public final class VrStreamDriver: ObservableObject {
     /// What the headset says; nil while pictures arrive, and while no session holds the headset.
     /// The host's notice stands below, where it can't cover a picture. An end beats everything.
     static func words(_ state: VrStreamState, pictures: VrPictures, notice: String?, host: String) -> VrWords? {
-        let connecting = L10n.dialConnectingTo(host: host)
         switch (state, pictures) {
-        case (.openingHeadset, _), (.connecting, _): return VrWords(headline: connecting)
-        case (.streaming, .awaited): return VrWords(headline: connecting, body: notice)
-        case (.streaming, .stopped): return notice.map { VrWords(body: $0) }
+        case (.openingHeadset, _), (.connecting, _): return VrWords(headline: L10n.dialConnectingTo(host: host))
+        case (.streaming, .awaited): return VrWords(headline: String(localized: L10n.appleVrStarting), body: notice)
+        case (.streaming, .stopped): return VrWords(headline: L10n.appleVrWaitingPicture(host: host), body: notice)
         case (.reconnecting, _): return VrWords(headline: String(localized: L10n.noticeReconnecting))
         case (.ending(let end), _): return VrWords(body: end.message(host: host))
         case (.streaming, .arriving), (.waiting, _), (.ended, _): return nil
@@ -302,8 +301,11 @@ public final class VrStreamDriver: ObservableObject {
         }
         guard case .ended(let end) = state else {
             status.state = state
-            // The next link's pictures count anew.
-            if state == .reconnecting { (pictures, counted) = (.awaited, session?.stats().framesReceived ?? 0) }
+            // The next link's pictures count anew. SteamVR runs already when the last link had some.
+            if state == .reconnecting {
+                counted = session?.stats().framesReceived ?? 0
+                pictures = counted > 0 ? .stopped : .awaited
+            }
             return updateWords()
         }
         session = nil
