@@ -75,8 +75,7 @@ and SDL3 controllers. It adds:
 - A list of the app's keys under **Keyboard shortcuts** in the pane.
 
 For a TV or HTPC, open **Punktfunk Console** from the Start menu or **Controller interface** in the
-pane. The **Controller interface** setting opens it by itself when a controller connects. The Arm64
-build has no controller interface yet.
+pane. The **Controller interface** setting opens it by itself when a controller connects.
 
 ## Android app (phone + Android TV)
 

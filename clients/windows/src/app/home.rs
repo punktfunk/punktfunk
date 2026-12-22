@@ -3,7 +3,7 @@
 //! back here.
 
 use super::host_page::{HostPage, HostPageProps};
-use super::hosts::{self, HostsPage, HostsProps};
+use super::hosts::{HostsPage, HostsProps};
 use super::style::*;
 use super::{library, lucide, rules, update, Dest, Msg, Shell};
 use pf_l10n::{client, desktop};
@@ -42,21 +42,10 @@ pub(super) fn home(shell: &Shell, cx: &mut ViewContext<Shell>) -> View {
         ),
     ];
     // The footer's items are ways out of Home, never the picked one.
-    let mut footer = Vec::new();
-    if hosts::CONSOLE_UI_AVAILABLE {
-        footer.push(item(
-            "console",
-            desktop::desktop_menu_console_ui(),
-            "tv",
-            false,
-        ));
-    }
-    footer.push(item(
-        "help",
-        desktop::desktop_menu_shortcuts(),
-        "keyboard",
-        false,
-    ));
+    let mut footer = vec![
+        item("console", desktop::desktop_menu_console_ui(), "tv", false),
+        item("help", desktop::desktop_menu_shortcuts(), "keyboard", false),
+    ];
     footer.push(item(
         "settings",
         client::hosts_open_settings(),
