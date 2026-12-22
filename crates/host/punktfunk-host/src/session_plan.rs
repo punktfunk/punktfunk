@@ -518,6 +518,45 @@ pub(crate) fn sdr10_native_for(
         && crate::capture::capturer_delivers_sdr10_for(Some(compositor), gamescope_route)
 }
 
+/// Where the 10 bits of an SDR session come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Sdr10 {
+    /// The source composites 10-bit SDR itself.
+    pub source: bool,
+    /// The session can stream 10-bit SDR: off that source, or widened from an 8-bit one.
+    pub chain_ok: bool,
+}
+
+/// [`Sdr10`] for a `codec` session of `encoder` on `compositor` and `gamescope_route`. An 8-bit
+/// desktop's SDR-10 only widens: a colour pass per frame for no source detail, and the operator
+/// opts in (`widen`). Our gamescope composites 10-bit SDR, and Windows 11 24H2 composes the
+/// virtual display in SDR wide colour unless this host saw it refused, with no opt-in. A session
+/// that `joins` a Windows display captures through WGC, which reads an SDR display at 8 bits.
+pub(crate) fn sdr10_for(
+    compositor: Option<crate::vdisplay::Compositor>,
+    gamescope_route: Option<&pf_vdisplay::GamescopeRoute>,
+    joins: bool,
+    widen: bool,
+    codec: crate::encode::Codec,
+    encoder: &crate::encode::Resolved,
+) -> Sdr10 {
+    let source = crate::capture::capturer_delivers_sdr10_for(compositor, gamescope_route)
+        && !(cfg!(windows) && joins);
+    let chain_ok =
+        (widen || source) && codec_carries_sdr10(codec, source) && encoder.carries_sdr10(codec);
+    Sdr10 { source, chain_ok }
+}
+
+/// Codecs that carry 10-bit SDR. PyroWave on Linux widens 8-bit RGB to 10-bit codes in the
+/// pass that does the colour matrix; on Windows it takes only a real 10-bit source (SDR wide
+/// colour), since its planes from an 8-bit desktop are 8-bit.
+fn codec_carries_sdr10(codec: crate::encode::Codec, real_source: bool) -> bool {
+    matches!(
+        codec,
+        crate::encode::Codec::H265 | crate::encode::Codec::Av1
+    ) || (codec == crate::encode::Codec::PyroWave && (cfg!(target_os = "linux") || real_source))
+}
+
 #[cfg(target_os = "windows")]
 fn resolve_encoder(encoder: &crate::encode::Resolved) -> EncoderBackend {
     match encoder.backend() {
@@ -812,6 +851,24 @@ pub(crate) mod tests {
     use crate::encode::{ChromaFormat, Codec};
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     use pf_vdisplay::Compositor;
+
+    /// AV1 carries 10-bit SDR like HEVC; Linux PyroWave widens RGB→10-bit in its own CSC,
+    /// so it is in there too. Windows PyroWave needs a real 10-bit source: its planes from an
+    /// 8-bit desktop are 8-bit.
+    #[test]
+    fn sdr10_codecs_cover_hevc_av1_and_pyrowave_where_it_has_the_bits() {
+        use crate::encode::Codec;
+        for real in [false, true] {
+            assert!(codec_carries_sdr10(Codec::Av1, real));
+            assert!(codec_carries_sdr10(Codec::H265, real));
+            assert!(!codec_carries_sdr10(Codec::H264, real));
+        }
+        assert_eq!(
+            codec_carries_sdr10(Codec::PyroWave, false),
+            cfg!(target_os = "linux")
+        );
+        assert!(codec_carries_sdr10(Codec::PyroWave, true));
+    }
 
     /// The multi-slice bit gates the ask; no ask or an impossible one takes the default.
     #[test]

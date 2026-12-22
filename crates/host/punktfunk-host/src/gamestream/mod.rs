@@ -275,9 +275,7 @@ pub fn launch_hdr_capable(
         let _ = mirrored;
         let source_can_hdr = match pf_host_config::config().video_source.as_deref() {
             Some("portal") => true,
-            _ => launch_route(pin, launches).is_some_and(|(c, route)| {
-                let mirrors = crate::vdisplay::mirrors_pinned();
-                let captured = crate::vdisplay::GamescopeRoute::captured(route.as_ref(), mirrors);
+            _ => launch_source(pin, launches).is_some_and(|(c, captured)| {
                 crate::capture::capturer_supports_hdr_for(Some(c), captured.as_ref(), encoder)
             }),
         };
@@ -321,6 +319,21 @@ pub(crate) fn launch_route(
         || crate::vdisplay::detect().ok(),
     )?;
     Some((c, crate::vdisplay::resolve_gamescope_route(c, dedicated)))
+}
+
+/// The compositor of [`launch_route`], and the gamescope route the launch's capture reads there.
+#[cfg(target_os = "linux")]
+fn launch_source(
+    pin: Option<crate::vdisplay::Compositor>,
+    launches: bool,
+) -> Option<(
+    crate::vdisplay::Compositor,
+    Option<crate::vdisplay::GamescopeRoute>,
+)> {
+    let (c, route) = launch_route(pin, launches)?;
+    let mirrors = crate::vdisplay::mirrors_pinned();
+    let captured = crate::vdisplay::GamescopeRoute::captured(route.as_ref(), mirrors);
+    Some((c, captured))
 }
 
 /// The compositor a launch lands on, and whether gamescope runs it as a dedicated spawn:

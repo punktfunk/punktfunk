@@ -2075,17 +2075,19 @@ impl FormatFacts {
         let capture_supports_hdr = self.vr
             || crate::capture::capturer_supports_hdr_for(compositor, gamescope_route, encoder)
                 && crate::vdisplay::mirror_has_hdr(self.mirrored.as_deref());
-        // An 8-bit desktop's SDR-10 only widens: a colour pass per frame for no source detail, and
-        // the operator opts in (`sdr10_widen`). Our gamescope composites 10-bit SDR, and Windows 11
-        // 24H2 composes the virtual display in SDR wide colour unless this host saw it refused
-        // (`sdr10_source`), with no opt-in. Only our gamescope gives Linux H.26x 4:4:4 SDR 10 bits.
+        // Only our gamescope gives Linux H.26x 4:4:4 SDR 10 bits.
         let sdr10_widen = self.sdr10_widen;
-        // A Windows joiner captures through WGC, which reads an SDR display at 8 bits.
-        let sdr10_source = crate::capture::capturer_delivers_sdr10_for(compositor, gamescope_route)
-            && !(cfg!(windows) && self.owner_hdr.is_some());
-        let sdr10_chain_ok = (sdr10_widen || sdr10_source)
-            && codec_carries_sdr10(codec, sdr10_source)
-            && encoder.carries_sdr10(codec);
+        let crate::session_plan::Sdr10 {
+            source: sdr10_source,
+            chain_ok: sdr10_chain_ok,
+        } = crate::session_plan::sdr10_for(
+            compositor,
+            gamescope_route,
+            self.owner_hdr.is_some(),
+            sdr10_widen,
+            codec,
+            encoder,
+        );
         // The display can be lit in HDR; the stream is HDR while its content is.
         let lit_hdr = client_wants_hdr && capture_supports_hdr;
         let source_hdr = stream_hdr(lit_hdr, self.content_hdr, shared);
@@ -2315,16 +2317,6 @@ fn linux_depth_under_444(
 /// SDR. HDR 4:4:4 arrives as the white lift's P410.
 fn mac_sdr_10_stays_420(mac: bool, bit_depth: u8, session_hdr: bool) -> bool {
     mac && bit_depth == 10 && !session_hdr
-}
-
-/// Codecs that carry 10-bit SDR. PyroWave on Linux widens 8-bit RGB to 10-bit codes in the
-/// pass that does the colour matrix; on Windows it takes only a real 10-bit source (SDR wide
-/// colour), since its planes from an 8-bit desktop are 8-bit.
-fn codec_carries_sdr10(codec: crate::encode::Codec, real_source: bool) -> bool {
-    matches!(
-        codec,
-        crate::encode::Codec::H265 | crate::encode::Codec::Av1
-    ) || (codec == crate::encode::Codec::PyroWave && (cfg!(target_os = "linux") || real_source))
 }
 
 /// Whether Hello carried a format at all. Decode maps an absent one to 48 kHz/16-bit, so
@@ -3256,24 +3248,6 @@ pub(crate) mod tests {
         );
         // A pre-negotiation client (no codec byte) decodes HEVC only.
         assert_eq!(codec_preference_miss(0, host, av1), Some(CodecMiss::Client));
-    }
-
-    /// AV1 carries 10-bit SDR like HEVC; Linux PyroWave widens RGB→10-bit in its own CSC,
-    /// so it is in there too. Windows PyroWave needs a real 10-bit source: its planes from an
-    /// 8-bit desktop are 8-bit.
-    #[test]
-    fn sdr10_codecs_cover_hevc_av1_and_pyrowave_where_it_has_the_bits() {
-        use crate::encode::Codec;
-        for real in [false, true] {
-            assert!(codec_carries_sdr10(Codec::Av1, real));
-            assert!(codec_carries_sdr10(Codec::H265, real));
-            assert!(!codec_carries_sdr10(Codec::H264, real));
-        }
-        assert_eq!(
-            codec_carries_sdr10(Codec::PyroWave, false),
-            cfg!(target_os = "linux")
-        );
-        assert!(codec_carries_sdr10(Codec::PyroWave, true));
     }
 
     /// 1472-byte discovery ceiling minus QUIC header + AEAD. Same number `pcm`'s ladder test uses.
