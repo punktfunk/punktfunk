@@ -408,8 +408,8 @@ public struct DeepLink: Equatable, Sendable {
         /// `host=` recovery parameter. A link may not act on a guess, so this one waits for the
         /// user's confirmation; past that it is the `.known` path exactly.
         case confirm(StoredHost)
-        /// No record, but the link says where to dial. `DeepLinkRouter` turns it into a notice that
-        /// names the target, never a connect.
+        /// No record, but the link says where to dial. `DeepLinkRouter` offers its
+        /// pairing, never a connect.
         case unknown(address: String, port: UInt16, name: String?, fp: String?)
         /// The name matched more than one saved host — refuse with a notice, never guess.
         case ambiguous

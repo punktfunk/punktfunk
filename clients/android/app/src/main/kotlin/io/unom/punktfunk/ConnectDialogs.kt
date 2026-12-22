@@ -147,7 +147,7 @@ internal fun PairPinDialog(
         title = { Text(stringResource(R.string.pair_title, pt.name)) },
         text = {
             Column {
-                Text(stringResource(R.string.pair_intro_pin_only))
+                Text(pt.said ?: stringResource(R.string.pair_intro_pin_only))
                 OutlinedTextField(
                     value = pin,
                     onValueChange = { v -> pin = asciiDigits(v).take(4) },
@@ -182,7 +182,9 @@ internal fun PairPinDialog(
                                 is HostServices.Paired.Ok -> onPaired(paired)
                                 // Cause-specific: wrong PIN vs not-armed vs unreachable.
                                 is HostServices.Paired.Failed ->
-                                    err = context.getString(ConnectErrors.pairMessage(paired.token))
+                                    err = paired.said.ifEmpty {
+                                        context.getString(ConnectErrors.pairMessage(paired.token))
+                                    }
                             }
                         }
                     }

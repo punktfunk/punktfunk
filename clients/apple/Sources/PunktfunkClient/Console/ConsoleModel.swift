@@ -188,8 +188,11 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     }
 
     /// Open the console's Pair screen for `host`: a pairing the app was asked for elsewhere.
-    func pair(_ host: StoredHost) {
-        bridge.push(.navigate, ConsoleJSON.pairEntry(host, presets: presets.presets))
+    /// `fingerprint` is the certificate a request for access must be answered as.
+    func pair(_ host: StoredHost, fingerprint: Data? = nil) {
+        bridge.push(
+            .navigate,
+            ConsoleJSON.pairEntry(host, fingerprint: fingerprint, presets: presets.presets))
     }
 
     /// Ask in the console instead of a system alert a pad cannot answer. `answer` gets the

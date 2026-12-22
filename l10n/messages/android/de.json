@@ -189,7 +189,6 @@
 	"android_save_dialog_failed": "Auf diesem Gerät ließ sich kein Speichern-Dialog öffnen",
 	"android_link_file_unreadable": "In dieser Datei ließ sich kein Punktfunk-Link lesen",
 	"android_link_by_id_only": "Dieser Link verweist über Namen oder Adresse auf {host}, was eine andere App fälschen könnte. Öffne den Host über die Liste.",
-	"android_link_host_unpaired": "Dieser Link führt zu einem Host, mit dem dieses Gerät nicht gekoppelt ist.",
 	"android_overlay_app_capped": "⚠ App vom System auf {rate} Hz begrenzt",
 	"android_overlay_panel_rate": "⚠ Panel {rate} Hz statt {stream_rate} · Bildratenlimit des Spiels prüfen",
 	"android_redial_gave_up": "Verbindung zu {host} verloren – der Host schläft vielleicht. Weck ihn auf, um neu zu verbinden."

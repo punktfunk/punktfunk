@@ -80,6 +80,13 @@ pub fn access_error_message(err: &punktfunk_core::PunktfunkError) -> String {
     }
 }
 
+/// Whether a refused access request goes on to the PIN: the host pairs this device by PIN only,
+/// as it does for one on the internet, and [`access_error_message`] says so.
+pub fn request_needs_pin(err: &punktfunk_core::PunktfunkError) -> bool {
+    use punktfunk_core::{reject::RejectReason, PunktfunkError as E};
+    matches!(err, E::Rejected(RejectReason::PairingNotArmed, _))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

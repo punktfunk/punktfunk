@@ -8,8 +8,6 @@
 	"apple_link_confirm_asks_library": "A link asks to open {host}'s game library.",
 	"apple_link_open_library": "Open library",
 	"apple_link_unsaved_browse": "{host} isn't saved on this device yet. Add it with the + button to browse its library.",
-	"apple_link_unsaved_connect": "{host} isn't saved on this device yet. Add it with the + button. The link points to {address}.",
-	"apple_link_unsaved_connect_fp": "{host} isn't saved on this device yet. Add it with the + button. The link points to {address} and includes the host's identity.",
 	"apple_pair_keychain_failed": "Couldn't save this device's identity in the Keychain, so the pairing would be lost when the app restarts. Unlock the login keychain and try again.",
 	"apple_trust_keychain_read_failed": "Couldn't read this device's identity from the Keychain. Try again.",
 	"apple_trust_no_identity": "This device has no identity yet. Connect to a host once to create it.",

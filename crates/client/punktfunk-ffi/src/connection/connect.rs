@@ -1198,15 +1198,26 @@ impl Default for PunktfunkConnectOpts {
 
 #[cfg(feature = "quic")]
 thread_local! {
-    /// What the host said with the last connect it refused on this thread.
+    /// What the host said with the last connect or pairing it refused on this thread.
     static REFUSAL: std::cell::RefCell<punktfunk_core::quic::Refused> =
         std::cell::RefCell::new(Default::default());
 }
 
-/// The sentence the host sent when it refused the last connect on this thread, for a caller
-/// holding a `PUNKTFUNK_STATUS_REJECTED_*` status: a host can name what only it knows, such as
-/// who holds the seat. Empty when it said nothing. Read on the connecting thread, right after
-/// the failed connect. `INVALID_ARG` when `out` is null or `cap` too small for it and a NUL.
+/// Keep `e`'s sentence for [`punktfunk_connect_refusal`], and give its status.
+#[cfg(feature = "quic")]
+fn refused(e: &punktfunk_core::error::PunktfunkError) -> PunktfunkStatus {
+    let said = match e {
+        punktfunk_core::error::PunktfunkError::Rejected(_, said) => said.clone(),
+        _ => Default::default(),
+    };
+    REFUSAL.with(|r| *r.borrow_mut() = said);
+    e.status()
+}
+
+/// The sentence the host sent when it refused the last connect, pairing or access request on
+/// this thread, for a caller holding a `PUNKTFUNK_STATUS_REJECTED_*` status: a host can name
+/// what only it knows, such as who holds the seat. Empty when it said nothing. Read on the
+/// calling thread, right after the failed call. `INVALID_ARG` when `out` is null or `cap` too small for it and a NUL.
 ///
 /// # Safety
 /// `out` is null or writable for `cap` bytes.
@@ -1420,12 +1431,7 @@ unsafe fn connect_ex_impl(
                 }))
             }
             Err(e) => {
-                set_status(e.status());
-                let said = match &e {
-                    punktfunk_core::error::PunktfunkError::Rejected(_, said) => said.clone(),
-                    _ => Default::default(),
-                };
-                REFUSAL.with(|r| *r.borrow_mut() = said);
+                set_status(refused(&e));
                 std::ptr::null_mut()
             }
         }
@@ -2047,7 +2053,7 @@ pub unsafe extern "C" fn punktfunk_pair_pq(
                 unsafe { put_paired(paired, host_sha256_out, pq_state_out, pq_pin_sha256_out) };
                 PunktfunkStatus::Ok
             }
-            Err(e) => e.status(),
+            Err(e) => refused(&e),
         }
     })
 }
@@ -2109,7 +2115,7 @@ pub unsafe extern "C" fn punktfunk_request_access_pq(
                 unsafe { put_paired(paired, host_sha256_out, pq_state_out, pq_pin_sha256_out) };
                 PunktfunkStatus::Ok
             }
-            Err(e) => e.status(),
+            Err(e) => refused(&e),
         }
     })
 }

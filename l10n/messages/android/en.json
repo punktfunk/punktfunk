@@ -196,7 +196,6 @@
 	"android_save_dialog_failed": "Couldn't open a save dialog on this device",
 	"android_link_file_unreadable": "Couldn't read a Punktfunk link from that file",
 	"android_link_by_id_only": "This link names {host} by name or address, which another app could fake. Open the host from the list.",
-	"android_link_host_unpaired": "That link points at a host this device hasn't paired with.",
 	"android_overlay_app_capped": "⚠ app capped at {rate} Hz by the system",
 	"android_overlay_panel_rate": "⚠ panel {rate} Hz, not {stream_rate} · check the game frame-rate limit",
 	"android_redial_gave_up": "Lost the connection to {host} — the host may be asleep. Wake it to reconnect."

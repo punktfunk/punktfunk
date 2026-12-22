@@ -447,8 +447,20 @@ impl AppModel {
             }
             Ok(LinkStep::Pair(req)) => {
                 self.toast(&client::link_unpaired_host(&req.host.name));
+                let key = req.card_key();
                 self.begin(req.clone(), false);
-                gate::pin_dialog(&self.window, sender, self.identity.clone(), req);
+                let connect = &self.flights.of(&key).connect;
+                // A link with a fingerprint gets the card's choice, a request or a PIN.
+                if connect.as_ref().is_some_and(|c| {
+                    matches!(
+                        c.gate(&self.store.hosts()),
+                        Gate::Pair { request: true, .. }
+                    )
+                }) {
+                    self.gate(&key, sender);
+                } else {
+                    gate::pin_dialog(&self.window, sender, self.identity.clone(), req);
+                }
             }
             Ok(LinkStep::Browse(host)) => sender.input(AppMsg::OpenLibrary(ConnectRequest {
                 host,

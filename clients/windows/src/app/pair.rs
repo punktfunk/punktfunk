@@ -27,6 +27,7 @@ pub(crate) fn open(
     *ctx.shared.target.lock().unwrap() = target;
     *ctx.shared.connect.lock().unwrap() = connect;
     ctx.shared.pair_request.store(request, Ordering::SeqCst);
+    *ctx.shared.pair_said.lock().unwrap() = None;
     set_screen.call(Screen::Pair);
 }
 
@@ -135,6 +136,7 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
             .horizontal_alignment(HorizontalAlignment::Stretch)
     };
 
+    let said = ctx.shared.pair_said.lock().unwrap().clone();
     let live = live_pin.clone();
     let mut rows: Vec<View> = vec![
         Grid::new()
@@ -159,7 +161,7 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
             .into(),
         InfoBar::new()
             .title(desktop::desktop_pair_arm_title())
-            .message(client::pair_intro_pin_only())
+            .message(said.unwrap_or_else(|| client::pair_intro_pin_only().to_string()))
             .severity(InfoBarSeverity::Informational)
             .is_open(true)
             .is_closable(false)
