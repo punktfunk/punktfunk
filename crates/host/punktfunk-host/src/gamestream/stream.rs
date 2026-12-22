@@ -1365,7 +1365,7 @@ fn spawn_sender(
     std::thread::Builder::new()
         .name("punktfunk-send".into())
         .spawn(move || {
-            pf_frame::thread_qos::boost_thread_priority(false);
+            crate::send_pacing::raise_send_thread(frame_interval);
             let mut sent: u64 = 0;
             let mut dropped: u64 = 0;
             use crate::send_pacing as sp;
@@ -2625,6 +2625,32 @@ mod tests {
                 .expect("sender must return spent batches to the pool");
         }
         assert_eq!(spread.lock().unwrap().len(), 3, "per-frame spread recorded");
+    }
+
+    /// The send thread asks for its class at the stream's own rate before it takes a frame, by
+    /// the call the native send thread makes.
+    #[test]
+    fn the_send_thread_is_raised_as_it_starts() {
+        // An interval no other test sends at.
+        let frame = Duration::from_micros(7_654);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<PacketBatch>(1);
+        let (pool_tx, pool_rx) = std::sync::mpsc::sync_channel::<PacketBatch>(1);
+        spawn_sender(
+            UdpSocket::bind("127.0.0.1:0").unwrap(),
+            rx,
+            frame,
+            Arc::new(std::sync::atomic::AtomicU64::new(20_000_000)),
+            pool_tx,
+            Arc::default(),
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(|| {}),
+        )
+        .unwrap();
+        drop(tx);
+        // The thread drops its end of the pool as it leaves.
+        assert!(pool_rx.recv_timeout(Duration::from_secs(10)).is_err());
+        let raised = crate::send_pacing::RAISED.lock().unwrap();
+        assert!(raised.contains(&frame), "raised at: {raised:?}");
     }
 
     fn cfg(slices: u32, hdr: bool) -> StreamConfig {
