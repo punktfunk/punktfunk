@@ -1013,11 +1013,128 @@ fn wait_for(pred: impl Fn() -> bool) -> bool {
     false
 }
 
+/// The last session's end of the caps lane and what its threads share.
+type Wired = (caps::CapsLane, wiring::SessionShared);
+static WIRED: std::sync::Mutex<Option<Wired>> = std::sync::Mutex::new(None);
+
+/// Every session leaves its lane here, for a test to stand in for a stream that moves.
+pub(super) fn wired(lane: &caps::CapsLane, shared: &wiring::SessionShared) {
+    *WIRED.lock().unwrap_or_else(|p| p.into_inner()) = Some((lane.clone(), shared.clone()));
+}
+
+fn take_wired() -> Wired {
+    let mut wired = WIRED.lock().unwrap_or_else(|p| p.into_inner());
+    wired.take().expect("the session is wired")
+}
+
 /// The clipboard the next session shares, when a test scripts one.
 static CLIPBOARD: std::sync::Mutex<Option<pf_clipboard::ClipCoord>> = std::sync::Mutex::new(None);
 
 pub(super) fn scripted_clipboard() -> Option<pf_clipboard::ClipCoord> {
     CLIPBOARD.lock().unwrap_or_else(|p| p.into_inner()).take()
+}
+
+const GAME_MODE: crate::vdisplay::Compositor = crate::vdisplay::Compositor::Gamescope;
+const DESKTOP: crate::vdisplay::Compositor = crate::vdisplay::Compositor::Kwin;
+
+/// A size the synthetic host takes on a compositor that resizes.
+const RESIZED: punktfunk_core::Mode = punktfunk_core::Mode {
+    width: 1920,
+    height: 1080,
+    refresh_hz: 60,
+    refresh_mhz: 0,
+};
+
+/// A client that follows its session hears of each compositor once: the bits, the devices the
+/// host builds, the resize gate and the cursor channel all move with it.
+#[test]
+fn a_following_client_hears_what_each_compositor_takes() {
+    use caps::{tests::on, SINK_PEN};
+    use punktfunk_core::quic::{HOST_CAP_CURSOR, HOST_CAP_PEN};
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (client, host) = synthetic_session(19796, Punktfunk1Source::Synthetic, |p| {
+        punktfunk_core::client::ConnectParams {
+            follows_caps: true,
+            ..p
+        }
+    });
+    let (lane, shared) = take_wired();
+    let pen = || shared.sinks.load(Ordering::Relaxed) & SINK_PEN != 0;
+    let draws = || shared.cursor_client_draws.load(Ordering::Relaxed);
+    assert_eq!(client.caps_seq(), 0);
+
+    lane.send(on(DESKTOP, true));
+    assert!(wait_for(|| client.caps_seq() == 1), "the desktop is told");
+    assert_eq!(client.resolved_compositor(), DESKTOP.as_pref());
+    let bits = HOST_CAP_CURSOR | HOST_CAP_PEN;
+    assert_eq!(client.host_caps() & bits, bits);
+    assert!(pen());
+    client.set_cursor_render(false).unwrap();
+    assert!(wait_for(|| !draws()), "the cursor channel is open");
+
+    lane.send(on(GAME_MODE, false));
+    assert!(wait_for(|| client.caps_seq() == 2), "Game Mode is told");
+    assert_eq!(client.resolved_compositor(), GAME_MODE.as_pref());
+    assert_eq!(client.host_caps() & bits, 0);
+    assert!(!pen());
+    let before = client.mode();
+    client.set_cursor_render(true).unwrap();
+    client.request_mode(RESIZED).unwrap();
+    assert!(
+        wait_for(|| client.mode_refusals() == 1),
+        "the game's output keeps its size"
+    );
+    assert_eq!(client.mode(), before);
+    assert!(!draws(), "a late cursor mode changes nothing in Game Mode");
+
+    lane.send(on(GAME_MODE, false));
+    lane.send(on(DESKTOP, true));
+    assert!(wait_for(
+        || client.resolved_compositor() == DESKTOP.as_pref()
+    ));
+    assert_eq!(client.caps_seq(), 3, "a compositor told twice is no change");
+    client.request_mode(RESIZED).unwrap();
+    assert!(
+        wait_for(|| client.mode() == RESIZED),
+        "the desktop resizes: {:?}",
+        client.mode()
+    );
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
+/// A client that does not follow its session hears nothing and keeps its devices and its
+/// cursor channel. The host still refuses the resize the new compositor cannot take.
+#[test]
+fn a_client_that_does_not_follow_hears_nothing() {
+    use caps::tests::on;
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (client, host) = synthetic_session(19797, Punktfunk1Source::Synthetic, |p| p);
+    let (lane, shared) = take_wired();
+    let sinks = shared.sinks.load(Ordering::Relaxed);
+    let (bits, compositor) = (client.host_caps(), client.resolved_compositor());
+    for (refused, to) in [(1, on(GAME_MODE, false)), (1, on(DESKTOP, true))] {
+        lane.send(to);
+        // The control task reads its lanes in no fixed order: let it take the value first.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        client.request_mode(RESIZED).unwrap();
+        let taken = to.compositor == Some(DESKTOP);
+        assert!(wait_for(
+            || client.mode_refusals() == refused && (client.mode() == RESIZED) == taken
+        ));
+        assert_eq!(client.caps_seq(), 0);
+        assert_eq!(client.host_caps(), bits);
+        assert_eq!(client.resolved_compositor(), compositor);
+        assert_eq!(shared.sinks.load(Ordering::Relaxed), sinks);
+    }
+    client.set_cursor_render(false).unwrap();
+    assert!(wait_for(|| !shared
+        .cursor_client_draws
+        .load(Ordering::Relaxed)));
+    drop(client);
+    host.join().unwrap().unwrap();
 }
 
 /// A clipboard that goes and comes while the client wants sync on: each time the client hears
@@ -1027,7 +1144,7 @@ fn a_clipboard_that_comes_back_answers_the_standing_ask() {
     if !in_clipboard_child("a_clipboard_that_comes_back_answers_the_standing_ask") {
         return;
     }
-    use pf_clipboard::{ClipCoord, ClipCoordCmd};
+    use pf_clipboard::{ClipCoord, ClipCoordCmd, ClipTarget};
     use punktfunk_core::clipboard::ClipEventCore;
     use punktfunk_core::quic::{CLIP_REASON_BACKEND_UNAVAILABLE, CLIP_REASON_OK};
     let _registry = crate::session_status::tests::registry_lock();
@@ -1067,8 +1184,18 @@ fn a_clipboard_that_comes_back_answers_the_standing_ask() {
     assert_eq!(answer(HANG), none);
     assert!(cmds.is_empty(), "the client's copy waits for the next one");
 
+    let (lane, _) = take_wired();
+    lane.send(caps::tests::on(GAME_MODE, false));
     available.send_replace(true);
     assert_eq!(answer(HANG), Some((true, CLIP_REASON_OK)));
+    let moved = |c: &ClipCoordCmd| matches!(c, ClipCoordCmd::Retarget(ClipTarget::Gamescope(_)));
+    assert!(wait_for(|| cmds.len() == 2));
+    let cmds_now: Vec<_> = std::iter::from_fn(|| cmds.try_recv().ok()).collect();
+    assert!(
+        cmds_now.iter().any(moved),
+        "the clipboard moved to Game Mode"
+    );
+
     client.clip_control(false, 0).unwrap();
     assert_eq!(answer(HANG), Some((false, CLIP_REASON_OK)));
     available.send_replace(false);

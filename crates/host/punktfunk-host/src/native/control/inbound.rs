@@ -154,13 +154,13 @@ impl ControlTask {
         let too_soon = self
             .last_accepted_switch
             .is_some_and(|t| now.duration_since(t) < MIN_SWITCH_INTERVAL);
-        let exact = self.task.exact_rate_ok;
+        let (resizes, exact) = self.task.gates.on(self.compositor);
         let req = Reconfigure {
             mode: crate::native::handshake::deliverable_rate(req.mode, exact),
             ..req
         };
         let t = &self.task;
-        let live = t.live_reconfig_ok && !t.held();
+        let live = resizes && !t.held();
         let accepted = match reconfigure_ask(&req, &self.held, t.codec, live, too_soon) {
             Ask::Codec(exclude) => return self.on_codec_ask(exclude).await,
             Ask::Hdr(hdr) => return self.on_hdr_ask(hdr).await,
@@ -307,8 +307,18 @@ impl ControlTask {
     }
 
     /// The data plane edge-detects it per tick (forward and exclude, or composite). Inert
-    /// without the cursor cap.
+    /// without the cursor cap. One sent before the client heard that the host draws the pointer
+    /// is not for this compositor ([`ToldCaps::takes_cursor_mode`]).
+    ///
+    /// [`ToldCaps::takes_cursor_mode`]: crate::native::caps::ToldCaps::takes_cursor_mode
     fn on_cursor_mode(&mut self, m: punktfunk_core::quic::CursorRenderMode) -> Step {
+        if !self.task.told.takes_cursor_mode() {
+            tracing::debug!(
+                client_draws = m.client_draws,
+                "cursor render mode ignored, the host draws the pointer here"
+            );
+            return Ok(());
+        }
         self.task
             .shared
             .cursor_client_draws

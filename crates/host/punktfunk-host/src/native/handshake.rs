@@ -381,8 +381,8 @@ pub(super) fn resolve_audio_plane(
 
 /// Out-of-band cursor: client asked, capture can deliver metadata, `encoder` can blend.
 ///
-/// The Welcome's `HOST_CAP_CURSOR` comes from this. Denied, the host still composites wherever
-/// the backend can blend.
+/// The Welcome's `HOST_CAP_CURSOR` comes from this, and so does a rebuild's cursor plan on the
+/// compositor it moves to. Denied, the host still composites wherever the backend can blend.
 /// `worker` is a joiner's or a mirror's session, whose picture a capture worker takes.
 pub(super) fn cursor_forward(
     client_caps: u8,
@@ -607,6 +607,9 @@ pub(in crate::native) struct SessionTerms {
     /// What the session's compositor lets it do. The Welcome states it, and the prepared display
     /// and the first cursor plan read its `cursor_forward`.
     pub(in crate::native) caps: LiveCaps,
+    /// The client follows updates to [`Self::caps`] (`FEATURE_LIVE_CAPS`), so its session's
+    /// cursor plan may turn forwarding on and off with the compositor.
+    pub(in crate::native) follows_caps: bool,
     /// The audio reservation out of the wire budget, read off the Welcome.
     pub(in crate::native) audio_kbps: u32,
     /// What this session streams; `None` for a joiner, whose hello says `Shared`, or a synthetic
@@ -892,6 +895,10 @@ pub(super) async fn negotiate(
         chacha,
         audio_plane,
         caps,
+        follows_caps: n
+            .first
+            .features
+            .has(punktfunk_core::quic::v2::registry::FEATURE_LIVE_CAPS),
         // Read off the Welcome below.
         audio_kbps: 0,
         screen,
@@ -1227,6 +1234,7 @@ fn server_hello(
         .with(punktfunk_core::quic::v2::registry::FEATURE_SCROLL_AXIS_UNITS)
         .with(punktfunk_core::quic::v2::registry::FEATURE_STUDIO_RANGE)
         .with(punktfunk_core::quic::v2::registry::FEATURE_STUDIO_RANGE_HDR)
+        .with(punktfunk_core::quic::v2::registry::FEATURE_LIVE_CAPS)
         .union(t.caps.features());
     // Further screens only where this session builds displays of its own. gamescope has one
     // output: there the screen set holds them back until the session moves to a desktop, so a
@@ -2660,6 +2668,7 @@ pub(crate) mod tests {
             chacha: false,
             audio_plane: AudioPlane::opus(),
             caps: LiveCaps::default(),
+            follows_caps: false,
             audio_kbps: 0,
             screen: None,
             wanted: None,

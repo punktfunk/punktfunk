@@ -819,6 +819,7 @@ impl StreamState {
                 reconfig_result_tx: c.ends.reconfig_result_tx,
                 retarget_tx: c.ends.retarget_tx,
                 gap_tx: c.ends.gap_tx,
+                caps: c.ends.caps,
                 format_rx: c.ends.format_rx,
                 format_result_tx: c.ends.format_result_tx,
             },
@@ -1791,6 +1792,7 @@ mod tests {
             tenure: Arc::new(crate::native::geometry::TenureCell::new(
                 &crate::native::geometry::Tenure::of(None, false),
             )),
+            sinks: Arc::default(),
         };
         let common = StreamCommon {
             session,
@@ -1812,6 +1814,7 @@ mod tests {
                 reconfig_result_tx: unbounded_channel().0,
                 retarget_tx: unbounded_channel().0,
                 gap_tx: unbounded_channel().0,
+                caps: crate::native::caps::CapsLane::new().0,
                 start_tx: unbounded_channel().0,
                 cursor_shape_tx: tokio::sync::watch::channel(None).0,
                 screens_rx: channel().1,
@@ -2502,8 +2505,12 @@ mod tests {
                     vr: None,
                 },
                 codec: crate::encode::Codec::H265,
-                live_reconfig_ok: false,
-                exact_rate_ok: false,
+                gates: crate::native::caps::ModeGates {
+                    per_client_mode: true,
+                    mirrors: false,
+                    vr: false,
+                },
+                told: crate::native::caps::ToldCaps::new(Default::default(), Default::default()),
                 format_change_ok: false,
                 screens: None,
             }
