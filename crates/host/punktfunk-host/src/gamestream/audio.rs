@@ -300,7 +300,13 @@ fn run(
     tracing::debug!(port = AUDIO_PORT, "audio: awaiting client ping");
     // Same owner-IP + session-ping guard as video. It prevents an off-path peer
     // from diverting the stream or receiving plaintext audio.
-    let client = super::learn_client_endpoint(&sock, "audio", owner_ip, av_ping)?;
+    let stopped = || !running.load(Ordering::SeqCst);
+    let learned = super::learn_client_endpoint_until(&sock, "audio", owner_ip, av_ping, stopped);
+    let client = match learned {
+        Ok(client) => client,
+        Err(_) if stopped() => return Ok(()),
+        Err(e) => return Err(e),
+    };
     sock.connect(client)
         .context("connect client audio endpoint")?;
     // Keep `_qos_flow` for this function's lifetime — Windows qWAVE dies if the
@@ -320,7 +326,7 @@ fn run(
     // Hi-res `0xD3` is native-only (`design/hi-res-audio.md`).
     let route = capture_route(tap_from, shared);
     let mut lease = audio::CaptureLease::new(want, SAMPLE_RATE, route);
-    lease.open(audio_cap, || !running.load(Ordering::SeqCst));
+    lease.open(audio_cap, stopped);
     let result = audio_body(
         &mut lease,
         |p| sock.send(p),
