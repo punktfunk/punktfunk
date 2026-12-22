@@ -188,12 +188,13 @@ static TOUCH: Kind = Kind {
     ],
 };
 
-/// The PlayStation VR2 Sense, by the profile SteamVR ships in its Steam Link driver. It has no
-/// render model of its own. `/input/system/click` is not in that profile and opens the dashboard,
-/// as for [`TOUCH`].
+/// The PlayStation VR2 Sense, by the profile in this driver's own `resources` folder. SteamVR's
+/// Steam Link driver has another profile for the same type. A game without a Sense binding gets its
+/// Touch binding, by the remapping file the profile names, and is told of a Touch. PS, Create and
+/// Options have no touch sensor. Its render model is still the Quest 2's.
 static SENSE: Kind = Kind {
     controller_type: "playstation_vr2_sense",
-    profile: "{vrlink}/input/playstation_vr2_sense_controller_profile.json",
+    profile: "{punktfunk}/input/playstation_vr2_sense_profile.json",
     tracking_system: "playstation_vr2",
     manufacturer: "Sony",
     models: ["PlayStation VR2 Sense Left", "PlayStation VR2 Sense Right"],
@@ -208,8 +209,8 @@ static SENSE: Kind = Kind {
         ("/input/trigger_sensor/touch", Touch(button::TRIGGER)),
         ("/input/grip_sensor/value", Grip),
         ("/input/grip_sensor/click", Press(button::GRIP)),
+        ("/input/grip_sensor/touch", Touch(button::GRIP)),
         ("/input/ps/click", Press(button::SYSTEM)),
-        ("/input/ps/touch", Touch(button::SYSTEM)),
         ("/input/system/click", Press(button::SYSTEM)),
     ],
     own: [
@@ -219,7 +220,6 @@ static SENSE: Kind = Kind {
             ("/input/triangle/click", Press(button::UPPER)),
             ("/input/triangle/touch", Touch(button::UPPER)),
             ("/input/create/click", Press(button::MENU)),
-            ("/input/create/touch", Touch(button::MENU)),
         ],
         &[
             ("/input/cross/click", Press(button::LOWER)),
@@ -227,7 +227,6 @@ static SENSE: Kind = Kind {
             ("/input/circle/click", Press(button::UPPER)),
             ("/input/circle/touch", Touch(button::UPPER)),
             ("/input/options/click", Press(button::MENU)),
-            ("/input/options/touch", Touch(button::MENU)),
         ],
     ],
 };
@@ -585,6 +584,9 @@ impl Hands {
 }
 
 #[cfg(test)]
+mod resources;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use pf_vr_proto::pose::{tracking, BodyPose, Edges, CHARGE_UNKNOWN};
@@ -761,19 +763,21 @@ pub(crate) mod tests {
             ),
             (
                 GRIP,
-                [&["grip_sensor/click", "grip_sensor/value"], &[]],
-                [&["grip_sensor/click", "grip_sensor/value"], &[]],
+                [
+                    &["grip_sensor/click", "grip_sensor/value"],
+                    &["grip_sensor/touch"],
+                ],
+                [
+                    &["grip_sensor/click", "grip_sensor/value"],
+                    &["grip_sensor/touch"],
+                ],
             ),
             (
                 SYSTEM,
-                [&["ps/click", "system/click"], &["ps/touch"]],
-                [&["ps/click", "system/click"], &["ps/touch"]],
+                [&["ps/click", "system/click"], &[]],
+                [&["ps/click", "system/click"], &[]],
             ),
-            (
-                MENU,
-                [&["create/click"], &["create/touch"]],
-                [&["options/click"], &["options/touch"]],
-            ),
+            (MENU, [&["create/click"], &[]], [&["options/click"], &[]]),
         ];
         for (kind, table) in [(&TOUCH, touch), (&SENSE, sense)] {
             for (button, left, right) in table {
@@ -1060,7 +1064,11 @@ pub(crate) mod tests {
             (
                 &SENSE,
                 button::GRIP,
-                &["grip_sensor/click", "grip_sensor/value"],
+                &[
+                    "grip_sensor/click",
+                    "grip_sensor/value",
+                    "grip_sensor/touch",
+                ],
             ),
         ];
         for (kind, button, paths) in rows {
