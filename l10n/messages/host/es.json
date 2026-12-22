@@ -349,6 +349,8 @@
 	"apierr_worker_switch_stopped": "No se pudo activar ni desactivar «Accesible sin iniciar sesión»",
 	"apierr_worker_windows_accounts_stopped": "No se pudo crear el perfil para esa cuenta de Windows",
 	"close_display_asleep": "La pantalla del host está en suspensión y no se pudo activar. Actívala y vuelve a conectarte.",
+	"close_internet_listed": "El host ya muestra este dispositivo. Consigue un PIN para él en la página Dispositivos de la consola web del host y empareja con ese PIN.",
+	"close_internet_pin": "Por internet, este host solo acepta un PIN creado para este dispositivo. Abre el enlace del host en este dispositivo y solicita acceso primero.",
 	"close_join_needs_10bit": "No se pudo unir este dispositivo a la pantalla compartida — se transmite en color de 10 bits y este dispositivo no puede. Conecta primero este dispositivo y deja que el otro se una.",
 	"close_join_needs_444": "No se pudo unir este dispositivo a la pantalla compartida — se transmite con todo el detalle de color (4:4:4) y este dispositivo no puede. Conecta primero este dispositivo y deja que el otro se una.",
 	"close_join_needs_hdr": "No se pudo unir este dispositivo a la pantalla compartida — está en HDR y este dispositivo no transmite en HDR. Activa HDR en los ajustes de esta app o pide a quien se conectó primero que lo desactive.",

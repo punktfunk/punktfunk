@@ -4811,3 +4811,32 @@ async fn a_door_exits_on_a_stop_with_its_code() {
         .unwrap();
     assert_eq!(code, 3);
 }
+
+/// A request from the internet lists the device for a PIN and gets no wait. A LAN device parks.
+#[test]
+fn an_internet_request_is_listed_and_sent_to_its_pin() {
+    use crate::native_pairing::{KnockSource, PinAttempt};
+    let dir = tempfile::tempdir().unwrap();
+    let np = NativePairing::load_with(Some(dir.path().join("paired.json")), None, false).unwrap();
+    let ask = |fp: &str, ip: &str| {
+        super::list_internet_request(&np, "Friend's Deck", fp, ip.parse().unwrap(), None)
+    };
+    assert_eq!(ask("aa11", "192.168.1.20"), None);
+    assert!(np.pending().is_empty(), "the LAN wait lists it, not this");
+
+    let said = ask("bb22", "203.0.113.7").expect("an internet device is answered");
+    assert_eq!(said.id, "close_internet_listed");
+    let listed = np.pending();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].source, KnockSource::Wan);
+
+    // The PIN the console makes from that row is the one this device can use.
+    np.arm_for(
+        std::time::Duration::from_secs(60),
+        Some("bb22".into()),
+        None,
+    );
+    let attempt = |fp| np.pin_for_attempt(fp, KnockSource::Wan);
+    assert!(matches!(attempt("bb22"), PinAttempt::Pin(_)));
+    assert!(matches!(attempt("cc33"), PinAttempt::BoundToOther));
+}

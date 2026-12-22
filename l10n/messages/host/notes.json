@@ -89,6 +89,8 @@
 	"close_lock_pin_wait_hours": "A locked profile's PIN lockout once it lasts over two hours. {count} is hours left, rounded up.",
 	"close_lock_pin_wait_minutes": "A locked profile's PIN lockout. {count} is minutes left, rounded up.",
 	"close_lock_pin_wait_seconds": "A locked profile's PIN lockout. {count} is seconds left, rounded up.",
+	"close_internet_listed": "Shown after a device on the internet requests access: nobody can approve it, so it pairs with a PIN made for it. Devices page: the page of that name in the web console.",
+	"close_internet_pin": "Shown when a device on the internet tries a PIN that was not made for it. The link is the host's punktfunk:// link; request access is the button it opens on.",
 	"close_monitor_missing": "Why a session couldn't start. {monitor} is the connector name of the monitor the host is set to stream.",
 	"close_monitor_none": "{monitor} is a connector name such as HDMI-A-1.",
 	"close_vr_setup_question": "Why a VR session ended before its first picture. SteamVR shows a question or a password window on the host computer's screen while it starts, and nobody answered. That window closes soon after the session, so the user starts SteamVR once by hand to see it again.",

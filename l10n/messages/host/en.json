@@ -385,6 +385,8 @@
 	"apierr_worker_switch_stopped": "Couldn't turn Reachable without logging in on or off",
 	"apierr_worker_windows_accounts_stopped": "Couldn't create the profile for that Windows account",
 	"close_display_asleep": "The host's screen is asleep and couldn't be woken. Wake it, then connect again.",
+	"close_internet_listed": "The host now lists this device. Get a PIN for it from the host's Devices page, then pair with that PIN.",
+	"close_internet_pin": "Over the internet, this host only takes a PIN made for this device. Open the host's link on this device and request access first.",
 	"close_gamescope_no_vulkan": "The host's graphics driver doesn't load, so the host can't start this stream. A full system update on the host usually fixes it.",
 	"close_gpu_no_encoder": "The graphics card that draws the host's picture has no video encoder the host can use. The host's owner can install that card's video encoding driver to fix it.",
 	"close_join_needs_10bit": "Couldn't join the shared screen — it streams in 10-bit color, and this device can't. Connect this device first and let the other one join it.",

@@ -349,6 +349,8 @@
 	"apierr_worker_switch_stopped": "Impossibile attivare o disattivare “Raggiungibile senza accedere”",
 	"apierr_worker_windows_accounts_stopped": "Impossibile creare il profilo per quell’account Windows",
 	"close_display_asleep": "Lo schermo dell’host è in sospensione e non è stato possibile riattivarlo. Riattivalo, poi connettiti di nuovo.",
+	"close_internet_listed": "L’host ora elenca questo dispositivo. Ottieni un PIN dedicato dalla pagina “Dispositivi” della console web dell’host, poi usalo per l’associazione.",
+	"close_internet_pin": "Da internet, questo host accetta solo un PIN creato per questo dispositivo. Apri il link dell’host su questo dispositivo e richiedi prima l’accesso.",
 	"close_join_needs_10bit": "Impossibile unirsi allo schermo condiviso — trasmette in colore a 10 bit, cosa che questo dispositivo non supporta. Connetti prima questo dispositivo e lascia che l’altro si unisca.",
 	"close_join_needs_444": "Impossibile unirsi allo schermo condiviso — trasmette con il massimo dettaglio di colore (4:4:4), che questo dispositivo non supporta. Connetti prima questo dispositivo e lascia che l’altro si unisca.",
 	"close_join_needs_hdr": "Impossibile unirsi allo schermo condiviso — è in HDR e questo dispositivo non trasmette in HDR. Attiva HDR nelle impostazioni di questa app, oppure chiedi a chi si è connesso per primo di disattivarlo.",
