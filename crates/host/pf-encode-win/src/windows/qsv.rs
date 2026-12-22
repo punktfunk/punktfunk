@@ -582,8 +582,8 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
     set
 }
 
-/// The slice count to Init `cfg` with: Query corrects one that is out of range. 0, the runtime's
-/// choice, when none was asked for or Query refuses the parameters.
+/// The slice count to Init `cfg` with, as Query corrects the ask. 0, the runtime's choice, when
+/// none was asked for or Query refuses the parameters.
 fn query_slices(session: vpl::mfxSession, cfg: &EncodeConfig) -> u16 {
     if cfg.slices <= 1 {
         return 0;
@@ -1114,8 +1114,9 @@ impl QsvEncoder {
         self.full_range = full;
     }
 
-    /// Ask for `slices` per H.264 or HEVC frame, before the first frame. The runtime may take
-    /// fewer; it never fails the open.
+    /// Ask for `slices` per H.264 or HEVC frame, before the first frame. The runtime sets the
+    /// final count, and HEVC may come back with more than asked. A refused count opens with the
+    /// runtime's choice.
     pub fn set_slices(&mut self, slices: u32) {
         self.slices = slices.clamp(1, 32) as u16;
     }

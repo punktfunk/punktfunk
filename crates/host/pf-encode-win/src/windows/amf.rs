@@ -1231,8 +1231,8 @@ impl AmfEncoder {
         self.full_range = full;
     }
 
-    /// Ask for `slices` per H.264 or HEVC frame, before the first frame. The driver may take
-    /// fewer; it never fails the open.
+    /// Ask for `slices` per H.264 or HEVC frame, before the first frame. A count the driver
+    /// refuses is halved until one fits.
     pub fn set_slices(&mut self, slices: u32) {
         self.slices = slices.clamp(1, 32);
     }

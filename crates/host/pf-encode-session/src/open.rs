@@ -197,7 +197,7 @@ pub struct OpenSpec {
     pub bit_depth: u8,
     pub chroma: ChromaFormat,
     /// H.264/HEVC slices per frame the client takes; `0` and `1` are single-slice. NVENC, AMF
-    /// and QSV cut them, or as many as they take.
+    /// and QSV are asked for this count, and the encoder sets the final one.
     pub slices: u32,
     /// The range the host advertised: full, or studio under
     /// [`wire::SET_ENCODE_FLAG_STUDIO_RANGE`]. Every backend but PyroWave and every converter
