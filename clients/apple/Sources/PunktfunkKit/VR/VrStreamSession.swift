@@ -63,6 +63,10 @@ public struct VrStreamStats: Equatable {
     /// Frames with a render pose but no tracking generation: held, not turned.
     public var framesHeldForGeneration = 0
     public var posesSent = 0
+    /// The spread of postures over the stream, once it has ended: the eyes' height at each refresh,
+    /// in metres, above the floor the core assumed. It tells nothing of the player's own height,
+    /// and counts a headset that nobody wears too.
+    public var eyeHeightM = VrSpread()
     public var present = VrPresentStats()
 }
 
@@ -153,6 +157,8 @@ public final class VrStreamSession: @unchecked Sendable {
         var offsetNs: Int64 = 0
         var lead = VrLead()
         let leadLog = VrLeadLog()
+        /// In decimetres: the bins then lie 5 mm apart and reach 10 m.
+        let eyeHeightDm = VrTally.Histogram()
 
         /// A picture drawn for the first time by the refresh that lights at `ns`. Its light delay
         /// goes by the offset the stamps go by, so an error in the offset counts as delay.
@@ -288,6 +294,7 @@ public final class VrStreamSession: @unchecked Sendable {
                     if let pose { lastGeneration = pose.trackingGeneration }
                     shared.withLockUnchecked { s in
                         if changed, let pose { s.generations.note(pose.trackingGeneration, at: ns) }
+                        if let pose { s.eyeHeightDm.add(Double(pose.position.y) * 10) }
                         (s.refresh, s.refreshed) = ((pose, ns, nil), true)
                         if let drawn { s.firstDrawn(drawn, at: ns, head: pose) }
                     }
@@ -575,12 +582,17 @@ public final class VrStreamSession: @unchecked Sendable {
                     guard let presenter else { return }
                     presenter.stop()
                     let last = presenter.stats()
-                    shared.withLockUnchecked { $0.stats.present = last }
+                    let eyes = shared.withLockUnchecked { s in
+                        s.stats.present = last
+                        s.stats.eyeHeightM = s.eyeHeightDm.spread.scaled(by: 0.1)
+                        return s.stats.eyeHeightM
+                    }
                     // Each as count, least/median/most.
                     sessionLog.info("""
                         vr present refreshes=\(last.refreshes) missed=\(last.missedRefreshes) \
                         prediction_ms=\(last.predictionMs.logged) present_lag_ms=\(last.presentLagMs.logged) \
-                        pose_age_ms=\(last.poseAgeMs.logged) cpu_ms=\(last.cpuMs.logged) gpu_ms=\(last.gpuMs.logged)
+                        pose_age_ms=\(last.poseAgeMs.logged) cpu_ms=\(last.cpuMs.logged) gpu_ms=\(last.gpuMs.logged) \
+                        eye_height_m=\(eyes.logged)
                         """)
                     sessionLog.info("vr lead \(shared.withLockUnchecked { $0.leadLog.line })")
                 }
