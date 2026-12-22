@@ -121,19 +121,8 @@ pub(crate) fn is_buffer_full(e: &std::io::Error) -> bool {
 /// datagram is held and adopted only if the grace window expires with nothing better.
 ///
 /// A read that lost one datagram ([`is_dropped_datagram`]) is skipped. Any other failed read
-/// ends the wait.
-#[cfg(feature = "gamestream")]
-pub fn learn_client_endpoint(
-    sock: &UdpSocket,
-    label: &str,
-    owner_ip: Option<IpAddr>,
-    expect: &[u8; AV_PING_LEN],
-) -> Result<std::net::SocketAddr> {
-    learn_client_endpoint_until(sock, label, owner_ip, expect, || false)
-}
-
-/// [`learn_client_endpoint`] for a session that can end first: an `Err` within
-/// [`AV_PING_POLL`] of `stopped` answering true. `/resume` waits 2 s for the thread to go.
+/// ends the wait. So does the session's end: an `Err` within [`AV_PING_POLL`] of `stopped`
+/// answering true, since `/resume` waits 2 s for the thread to go.
 #[cfg(feature = "gamestream")]
 pub fn learn_client_endpoint_until(
     sock: &UdpSocket,
@@ -562,7 +551,7 @@ pub struct GsState {
     pub(crate) control_gate: control::Gate,
     /// This session's A/V ping payload, minted by `/launch` and `/resume`. Not in
     /// [`LaunchSession`]: the client does not supply it, and resume re-mints while that
-    /// struct's keys may not. See [`learn_client_endpoint`].
+    /// struct's keys may not. See [`learn_client_endpoint_until`].
     #[cfg(feature = "gamestream")]
     pub av_ping: std::sync::atomic::AtomicU64,
     /// RTSP ANNOUNCE video config, consumed on PLAY.
@@ -1047,7 +1036,8 @@ mod av_ping_tests {
         let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         other.send_to(&[0u8; 300], to).unwrap();
         client.send_to(&P, to).unwrap();
-        let learned = super::learn_client_endpoint(&sock, "t", Some(to.ip()), &P).unwrap();
+        let learned =
+            super::learn_client_endpoint_until(&sock, "t", Some(to.ip()), &P, || false).unwrap();
         assert_eq!(learned, client.local_addr().unwrap());
     }
 

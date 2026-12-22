@@ -353,14 +353,18 @@ fn run(
     let sock = UdpSocket::bind(("0.0.0.0", VIDEO_PORT)).context("bind video UDP")?;
     // QoS is after `connect` — Windows qWAVE derives the flow from the connected 5-tuple.
     punktfunk_core::transport::grow_socket_buffers(&sock);
-    // Client re-pings until video flows, so a missed early ping is fine.
-    sock.set_read_timeout(Some(Duration::from_secs(10)))?;
     tracing::info!(
         port = VIDEO_PORT,
         "video: awaiting client ping to learn endpoint"
     );
-    // Owner IP and this session's ping payload — both media planes share `learn_client_endpoint`.
-    let client = super::learn_client_endpoint(&sock, "video", life.owner_ip, &life.av_ping)?;
+    let ending = || session_over(running, stop);
+    let Some(client) = client_endpoint(&sock, life, &ending)? else {
+        // `stop` ends this session alone. `on_lost` clears its launch and its audio too.
+        if stop.load(Ordering::SeqCst) {
+            on_lost();
+        }
+        return Ok(());
+    };
     sock.connect(client)
         .context("connect client video endpoint")?;
     // Guard keeps the Windows qWAVE flow alive for this function's scope (the stream).
@@ -381,7 +385,6 @@ fn run(
 
     // Not pooled: a reconnect at a different resolution needs a freshly-sized output.
     if pf_host_config::config().video_source.as_deref() == Some("virtual") {
-        let ending = || session_over(running, stop);
         // `_held` outlives the source: prep is undone after the display is gone.
         let (launch, _held) =
             prepare_gs_launch(&cfg, app, &client_label, controls, life, lifecycle, running);
@@ -655,6 +658,21 @@ fn run(
 /// lost client, and `stop` rises when the session's own row is ended.
 fn session_over(running: &AtomicBool, stop: &AtomicBool) -> bool {
     !running.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst)
+}
+
+/// Wait on the video port for the client's first ping, which names where this session's video
+/// goes. `None` when the session `ended` first: `run` then returns and the port is free.
+fn client_endpoint(
+    sock: &UdpSocket,
+    life: &GameLifetime,
+    ended: &dyn Fn() -> bool,
+) -> Result<Option<std::net::SocketAddr>> {
+    let ping = &life.av_ping;
+    match super::learn_client_endpoint_until(sock, "video", life.owner_ip, ping, ended) {
+        Ok(client) => Ok(Some(client)),
+        Err(_) if ended() => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// A Moonlight session's launch, before its source opens; blocking. What launches is the
@@ -3505,6 +3523,27 @@ mod tests {
                 av_ping: [0; crate::gamestream::AV_PING_LEN],
                 on_game_exit: Arc::new(|| {}),
             }
+        }
+
+        /// A session that ends while its video thread waits for the client's first ping frees the
+        /// video port inside the 2 s `/resume` gives the thread, and that end is no error.
+        #[tokio::test]
+        async fn an_ended_session_frees_the_video_port_it_waits_on() {
+            let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let port = sock.local_addr().unwrap();
+            let running = Arc::new(AtomicBool::new(true));
+            let flag = running.clone();
+            let media = crate::gamestream::MediaThreads::default();
+            let (tell, told) = std::sync::mpsc::channel();
+            media.track(std::thread::spawn(move || {
+                let ended = || !flag.load(Ordering::SeqCst);
+                let _ = tell.send(client_endpoint(&sock, &lifetime(), &ended));
+            }));
+            running.store(false, Ordering::SeqCst);
+            let still_running = media.wait_idle(Duration::from_secs(2)).await;
+            assert_eq!(still_running, 0, "the ended session's thread still waits");
+            assert!(UdpSocket::bind(port).is_ok());
+            assert!(told.recv().unwrap().expect("an end is no error").is_none());
         }
 
         /// What a `compositor` display holds when [`open_gs_source_on`] asks it for a screen,
