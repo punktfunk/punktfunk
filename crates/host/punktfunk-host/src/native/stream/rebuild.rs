@@ -210,6 +210,7 @@ impl StreamState {
             vr: self.vr.is_some(),
             video_caps: self.facts.format_facts.video_caps,
             connect_caps: self.facts.terms.hello.video_caps,
+            runs_exact: crate::native::handshake::runs_exact_rate,
         }
     }
 
@@ -1112,10 +1113,25 @@ impl StreamState {
         }
     }
 
+    /// The session on another compositor, whose display the next build opens: at the rate it runs
+    /// of what the client stated (`exact`, or whole hertz), in the format the rule gives it.
+    fn land_on(
+        &mut self,
+        c: crate::vdisplay::Compositor,
+        route: Option<&crate::vdisplay::GamescopeRoute>,
+        exact: bool,
+    ) {
+        self.display.compositor = c;
+        let g = self.live.geometry;
+        let intent = g.intent().moved_to(exact);
+        self.live.geometry = g.reframed(intent, g.reframe());
+        self.display.vd_params.hdr = self.follow_to(c, route, intent.mode());
+    }
+
     /// One capture-loss attempt's re-detection: follow the live session's compositor, opening a
-    /// new backend with the session's request when it changed, at the format the rule gives
-    /// that source, and re-derive the cursor plan. Input follows on commit, onto the compositor
-    /// the build landed on.
+    /// new backend with the session's request when it changed, at the rate and format it runs
+    /// there ([`Self::land_on`]), and re-derive the cursor plan. Input follows on commit, onto
+    /// the compositor the build landed on.
     fn retarget_to_live_session(&mut self) {
         let active = crate::vdisplay::detect_active_session();
         crate::vdisplay::observe_session_instance(&active);
@@ -1138,7 +1154,6 @@ impl StreamState {
                         "capture loss: active session switched compositor — retargeting"
                     );
                     self.display.vd = v;
-                    self.display.compositor = c;
                     reopened = true;
                 }
                 Err(e2) => tracing::warn!(error = %format!("{e2:#}"),
@@ -1146,11 +1161,9 @@ impl StreamState {
             }
         }
         if reopened {
-            self.display.vd_params.hdr = self.follow_to(
-                c,
-                rebuilt_route.as_ref(),
-                self.live.geometry.intent().mode(),
-            );
+            let shared = self.display.tenure.shares_capture();
+            let exact = crate::native::handshake::runs_exact_rate(Some(c), shared);
+            self.land_on(c, rebuilt_route.as_ref(), exact);
         }
         // Also when only the gamescope route changed: Attach and Spawn differ in who draws.
         let hw_cursor = self.retarget_cursor_plan(self.display.compositor, rebuilt_route.as_ref());
@@ -1370,6 +1383,8 @@ pub(crate) mod tests {
     enum Script {
         /// A pipeline of this size, opened at this rate.
         Pipeline((u32, u32), u32),
+        /// A pipeline at [`SMALL`] on a display that runs the rate asked.
+        AtRate,
         /// An encoder alone.
         Encoder,
         Fails,
@@ -1413,6 +1428,13 @@ pub(crate) mod tests {
                 },
                 None,
             )),
+            Script::AtRate => {
+                let mut built = script(Script::Pipeline(SMALL, plan.rate_kbps), plan, keyframes)?;
+                if let Next::Pipeline(p) = &mut built.next {
+                    p.geometry = crate::native::geometry::tests::whole(plan.intent, SMALL);
+                }
+                Ok(built)
+            }
             Script::Encoder => Ok(Built {
                 next: Next::Encoder {
                     enc: enc(),
@@ -2248,15 +2270,63 @@ pub(crate) mod tests {
                 launch: None,
             }),
         };
-        let plan = rebuild_plan::plan(&ask, &f.st.rebuild_facts()).expect("a rebuild");
+        let runs_exact = |c, shared: bool| !shared && c != Some(Compositor::Gamescope);
+        let facts = RebuildFacts {
+            runs_exact,
+            ..f.st.rebuild_facts()
+        };
+        let plan = rebuild_plan::plan(&ask, &facts).expect("a rebuild");
         let built = f.st.perform(plan, ask, |st, plan, _, _| {
+            let mut plan = plan.clone();
             if by_loss {
-                st.display.compositor = to;
+                st.land_on(to, None, runs_exact(Some(to), false));
                 st.display.vd_params.hw_cursor = st.retarget_cursor_plan(to, None);
+                plan.intent = st.live.geometry.intent();
             }
-            script(how, plan, &Default::default())
+            script(how, &plan, &Default::default())
         });
         matches!(built, Ok(Rebuilt::Built))
+    }
+
+    /// The rate a client states comes and goes with the compositor that runs it, on a session
+    /// switch and on a capture loss, and the client hears the rate of each epoch. A client that
+    /// states whole hertz is asked for the same all along, a failed switch changes nothing, and
+    /// a rate the client picks later replaces the one it connected with.
+    #[test]
+    fn the_stated_rate_follows_the_compositor() {
+        use Compositor::{Gamescope, Kwin};
+        let at = |mhz| punktfunk_core::Mode::exact(SMALL.0, SMALL.1, mhz);
+        let runs = |f: &Session| f.st.live.geometry.intent().mode();
+        let told = |f: &mut Session| -> Vec<_> {
+            std::iter::from_fn(|| f.told.try_recv().ok())
+                .map(|d| d.delivered)
+                .collect()
+        };
+        for by_loss in [false, true] {
+            for (stated, in_game) in [(59_940, 60_000), (60_000, 60_000), (119_880, 120_000)] {
+                let mut f = super::super::swap::tests::fake();
+                let connected = ask(at(in_game), None).stating(stated);
+                running(&mut f, connected, INTERVAL, Reframe::full(SMALL));
+                f.st.display.compositor = Gamescope;
+                for (to, mhz) in [(Kwin, stated), (Gamescope, in_game), (Kwin, stated)] {
+                    let name = format!("{stated} mHz to {to:?}, by loss: {by_loss}");
+                    assert!(moves(&mut f, to, by_loss, Script::AtRate), "{name}");
+                    assert_eq!(runs(&f), at(mhz), "{name}");
+                    assert_eq!(told(&mut f), [at(mhz)], "{name}");
+                }
+                if !by_loss {
+                    assert!(!moves(&mut f, Gamescope, false, Script::Fails));
+                    assert_eq!((runs(&f), told(&mut f)), (at(stated), vec![]));
+                }
+                let g = f.st.live.geometry;
+                let picked = g.intent().ask(at(75_000), None, f.st.plan.codec);
+                running(&mut f, picked, INTERVAL, g.reframe());
+                for to in [Gamescope, Kwin] {
+                    assert!(moves(&mut f, to, by_loss, Script::AtRate));
+                    assert_eq!(runs(&f), at(75_000), "picked");
+                }
+            }
+        }
     }
 
     /// What the control task heard of the session's compositor and its cursor channel.

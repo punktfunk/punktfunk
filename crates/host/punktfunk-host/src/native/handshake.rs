@@ -736,11 +736,8 @@ pub(super) async fn negotiate(
         matches!(screen, Some(ScreenEcho::Monitor(_))),
     );
     let joined = joined.map(|(display, _)| display);
-    hello.mode = deliverable_rate(
-        hello.mode,
-        runs_exact_rate(compositor, tenure.shares_capture()),
-    );
-    let intent = Intent::at_hello(hello.mode, asked.view(), &tenure, codec);
+    let exact = runs_exact_rate(compositor, tenure.shares_capture());
+    let intent = settle_intent(&mut hello.mode, asked.view(), &tenure, codec, exact);
 
     // Library launch is resolved after Welcome into `SessionContext.launch`. Do not write
     // `PUNKTFUNK_GAMESCOPE_APP`: process env races concurrent sessions and only gamescope's bare spawn reads it.
@@ -1413,6 +1410,25 @@ pub(crate) fn deliverable_rate(mode: punktfunk_core::Mode, exact: bool) -> punkt
     } else {
         stated.at_millihz(stated.refresh_hz.saturating_mul(1000))
     }
+}
+
+/// The Hello's intent at `mode`, put at a rate its display delivers. A display of the session's
+/// own keeps the rate the client stated in mind, for a compositor that runs it; a joiner and a
+/// mirror run the display's.
+fn settle_intent(
+    mode: &mut punktfunk_core::Mode,
+    view: Option<(u32, u32)>,
+    tenure: &Tenure,
+    codec: crate::encode::Codec,
+    exact: bool,
+) -> Intent {
+    let stated_mhz = mode.refresh_mhz;
+    *mode = deliverable_rate(*mode, exact);
+    let intent = Intent::at_hello(*mode, view, tenure, codec);
+    if tenure.shares_capture() {
+        return intent;
+    }
+    intent.stating(stated_mhz)
 }
 
 /// The operator's cap for this device, then the launched game's overrides in the session
@@ -2541,6 +2557,32 @@ pub(crate) mod tests {
         assert!(runs_exact_rate(None, false));
     }
 
+    /// The Welcome on a whole-hertz compositor says whole hertz, and the session still knows the
+    /// fraction its client stated. A session on another's display, and one whose cap moved the
+    /// whole rate, know none.
+    #[test]
+    fn a_session_keeps_the_rate_its_client_stated() {
+        use punktfunk_core::{video_fit::VideoFit, Mode};
+        let settle = |mut mode: Mode, tenure: Tenure, exact| {
+            let codec = crate::encode::Codec::H265;
+            let intent = settle_intent(&mut mode, None, &tenure, codec, exact);
+            assert_eq!(intent.mode(), mode, "the Welcome's mode runs");
+            (mode, intent.moved_to(true).mode())
+        };
+        let own = || Tenure::of(None, false);
+        let ntsc = Mode::exact(1920, 1080, 59_940);
+        let whole = Mode::exact(1920, 1080, 60_000);
+        assert_eq!(settle(ntsc, own(), false), (whole, ntsc));
+        assert_eq!(settle(ntsc, own(), true), (ntsc, ntsc));
+        assert_eq!(settle(whole, own(), false), (whole, whole));
+        let mut capped = Mode::exact(1920, 1080, 119_880);
+        capped.refresh_hz = 60;
+        assert_eq!(settle(capped, own(), false), (whole, whole));
+        let joiner = Tenure::of(Some((VideoFit::Fit, (1280, 720))), false);
+        assert_eq!(settle(ntsc, joiner, false), (whole, whole));
+        assert_eq!(settle(ntsc, Tenure::of(None, true), false), (whole, whole));
+    }
+
     /// A Mac forwards the pointer to a client that asked, a mirror or a joiner too, and only
     /// while the system hands out the pointer's image.
     #[cfg(target_os = "macos")]
@@ -2775,8 +2817,7 @@ pub(crate) mod tests {
             Some(crate::vdisplay::Compositor::Mutter),
             tenure.shares_capture(),
         );
-        let mode = deliverable_rate(mode, exact);
-        let intent = Intent::at_hello(mode, asked.view(), &tenure, codec);
+        let intent = settle_intent(&mut mode, asked.view(), &tenure, codec, exact);
         let kbps = resolve_bitrate_kbps_for(
             codec,
             kbps,
