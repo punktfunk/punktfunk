@@ -74,6 +74,23 @@ final class LiveCapsTests: XCTestCase {
         XCTAssertNil(channel.shape(), "a new forwarder's first serial is not the old arrow")
     }
 
+    /// The pump's last events of the old compositor reach main after the channel went off.
+    func testALateEventIsNotWornWhenTheChannelComesBack() {
+        var channel = CursorChannel<String>()
+        channel.follow(granted: true)
+        channel.follow(granted: false)
+        XCTAssertFalse(channel.store("old arrow", serial: 1))
+        XCTAssertFalse(channel.note(state(1)))
+        channel.follow(granted: true)
+        XCTAssertNil(channel.shape())
+        XCTAssertTrue(channel.note(state(1)))
+        XCTAssertNil(channel.shape(), "the old shape is not kept under the new serial")
+        XCTAssertTrue(channel.store("new arrow", serial: 1))
+        XCTAssertEqual(channel.shape(), "new arrow")
+        channel.follow(granted: true)
+        XCTAssertEqual(channel.shape(), "new arrow", "a change that keeps the grant keeps the shape")
+    }
+
     func testAStateAheadOfItsBitmapKeepsTheShapeWorn() {
         var channel = CursorChannel<String>()
         channel.follow(granted: true)
