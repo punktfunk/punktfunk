@@ -22,6 +22,7 @@
 //! [`Calibration`] reads one headset's file. The file's `about` field names every unit and axis.
 
 mod calibration;
+mod light_log;
 mod sys;
 
 use std::collections::VecDeque;
@@ -336,6 +337,7 @@ pub struct Hands {
 /// gone, and whether the app ended the placing.
 struct Lights {
     timing: Timing,
+    log: light_log::LightLog,
     heard_ns: [Option<i64>; 2],
     gone: [bool; 2],
     ended: bool,
@@ -554,6 +556,7 @@ impl Hands {
             rig,
             timing: Mutex::new(Lights {
                 timing: Timing::default(),
+                log: light_log::LightLog::default(),
                 heard_ns: [None; 2],
                 gone: [false; 2],
                 ended: false,
@@ -591,16 +594,31 @@ impl Hands {
         let time_us = report.time_us();
         let head = head_at(&view.poses, time_us, self.rig.calibration.head_late_ns);
         let lights = head.map(|_| self.rig.lights(&report));
-        let solved = {
+        let (solved, seen, of) = {
             let mut guard = lock(&self.state);
             self.drain(&mut guard);
             let solved = self.solve(&mut guard, time_us, arrival_ns, head, lights);
             self.drain(&mut guard);
             self.refresh(&guard);
-            solved
+            let seen = guard.hands.each_ref().map(|h| h.status.seen);
+            (solved, seen, guard.status.exposures)
         };
         self.give_queued();
+        for line in self.light_lines(arrival_ns, seen, of) {
+            tracing::info!("vr hand light {line}");
+        }
         solved
+    }
+
+    /// The log lines about the controllers' lights that are due, none once the placing ended.
+    fn light_lines(&self, now_ns: i64, seen: [u64; 2], of: u64) -> Vec<light_log::Line> {
+        let mut guard = lock(&self.timing);
+        let Lights { timing, log, .. } = &mut *guard;
+        if timing.finishing() {
+            return Vec::new();
+        }
+        let lights = [Side::Left, Side::Right].map(|side| timing.light(side));
+        log.lines(now_ns, lights, seen, of)
     }
 
     fn solve(
@@ -1192,6 +1210,25 @@ pub(crate) mod tests {
             }
         }
         commands
+    }
+
+    /// Two unseen controllers: `lights` itself takes each line that is due.
+    #[test]
+    fn the_log_tells_of_each_hands_light() {
+        let h = hands();
+        let mut t = T0;
+        unseen(&h, &mut t, 90_000);
+        assert_eq!(h.light_lines(t, [0; 2], 0), []);
+        let due: Vec<String> = (h.light_lines(t + 60_000 * MS, [0; 2], 0).iter())
+            .map(|line| line.to_string())
+            .collect();
+        for (line, side) in due.iter().zip(["left", "right"]) {
+            let start = format!("hand={side} delay_us=none found=0 steps_back=0 lights=none ");
+            assert!(line.starts_with(&start), "{line}");
+        }
+        assert_eq!(due.len(), 2);
+        h.finish();
+        assert_eq!(h.light_lines(t + 200_000 * MS, [0; 2], 0), []);
     }
 
     /// Each search that sees nothing leaves a note. A session of them keeps none.

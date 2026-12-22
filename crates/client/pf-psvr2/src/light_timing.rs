@@ -267,6 +267,11 @@ struct Hand {
     good: Option<(i64, f32, i64)>,
     /// The second before this one had its light.
     seen: bool,
+    /// For the log, never set back: the lights at its delay, how often [`Timing::step_back`]
+    /// moved it, and the searches that ended with something new.
+    all: Count,
+    steps_back: u32,
+    ended: u32,
     /// The delay it had last, by a clock that is not late. This and all below outlive a connection.
     known: Option<i64>,
     misses: i64,
@@ -291,6 +296,29 @@ impl Hand {
     fn settled(&self, arrival_ns: i64) -> bool {
         !self.flashes || self.taken_ns.is_some_and(|t| arrival_ns >= t + LATE_NS)
     }
+}
+
+/// How one controller's light goes, for a log line. The counts only grow.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HandLight {
+    /// As [`Timing::delay_ms`], in ns.
+    pub delay_ns: Option<i64>,
+    /// It flashes at a delay that was found.
+    pub found: bool,
+    /// The lights an exposure held when its last search saw nothing of it.
+    pub dark: f32,
+    /// The lights of all cameras in the exposures it flashed for, and how many those were. The
+    /// other controller's lights and the room's are among them.
+    pub lights: usize,
+    pub exposures: u32,
+    /// How often the flash went back to where it was last seen.
+    pub steps_back: u32,
+    /// Searches that ended: each that found it, and the first of those in a row that did not.
+    pub searches: u32,
+    /// Its fastest way to the Mac less the headset's. Only its changes mean something: both clocks'
+    /// starts are in it. It moves evenly, 0.06 ms a minute for each millionth the two clocks run
+    /// apart: -0.43 ms for the left controller of a recording, +0.1 for the right.
+    pub way_ns: Option<i64>,
 }
 
 struct Search {
@@ -358,6 +386,7 @@ impl Timing {
             for hand in &mut self.hands {
                 if hand.delay.is_some() && !hand.aside && hand.settled(arrival_ns) {
                     hand.lights.add(lights);
+                    hand.all.add(lights);
                 }
             }
             return;
@@ -437,6 +466,24 @@ impl Timing {
     /// the exposure before instead, 0 to one cycle.
     pub fn delay_ms(&self, side: Side) -> Option<f64> {
         self.known(side).map(|ns| around(ns) as f64 / MS as f64)
+    }
+
+    /// How the light of the controller in `side` goes. `None` while nothing comes from it.
+    pub fn light(&self, side: Side) -> Option<HandLight> {
+        let hand = &self.hands[side as usize];
+        hand.ticks?;
+        let clocks = [&hand.clock, &self.exposures.clock];
+        let known = clocks.iter().all(|c| c.offset.is_some());
+        Some(HandLight {
+            delay_ns: self.known(side).map(around),
+            found: hand.delay.is_some(),
+            dark: hand.dark,
+            lights: hand.all.lights,
+            exposures: hand.all.exposures,
+            steps_back: hand.steps_back,
+            searches: hand.ended,
+            way_ns: known.then(|| clocks[0].least() - clocks[1].least()),
+        })
     }
 
     /// From now on [`Self::due`] gives only each controller's last command, "off".
@@ -594,6 +641,7 @@ impl Timing {
         let (now, story) = (after(now_ns), s.story);
         let Some(hit_ns) = s.hit_ns else {
             hand.misses += 1;
+            hand.ended += u32::from(hand.misses == 1);
             hand.rest_until_ns = if alone { now_ns } else { now_ns + REST_NS };
             let line = format!("light hand={side:?} not seen after={now:.1}s {story}");
             self.news.push(line);
@@ -609,6 +657,7 @@ impl Timing {
         let (ms, first) = (known as f64 / MS as f64, after(hit_ns));
         (hand.delay, hand.known, hand.misses) = (Some(delay), Some(known), 0);
         (hand.dark, hand.good) = (s.least, None);
+        hand.ended += 1;
         self.news.push(format!(
             "light hand={side:?} delay_ms={ms:.2} first={first:.1}s settled={now:.1}s {story}"
         ));
@@ -647,6 +696,7 @@ impl Timing {
             let lost = lights < before * 0.9 && (seen || hand.seen);
             if lost && back.abs() >= MOVED_NS && now_ns - at_ns < GOOD_NS {
                 hand.delay = hand.delay.map(|d| d + back);
+                hand.steps_back += 1;
                 return back;
             }
         }
