@@ -717,7 +717,8 @@ fn prepare_gs_launch(
 
 /// Once capture is live: [`crate::session_launch::SessionLaunch::start`], with no head of its
 /// own and no control channel, so a Moonlight launch keeps the `running` stage, never isolates,
-/// and its findings stay in the log. Then the row of `session` names the game. The pair
+/// and its findings stay in the log. A Steam title in this session's own gamescope ends on
+/// gamescope's atoms, as native's does. Then the row of `session` names the game. The pair
 /// drops in order: the row first, so the console never shows it beside the reconnect row.
 fn start_gs_launch(
     launch: crate::session_launch::SessionLaunch,
@@ -727,7 +728,11 @@ fn start_gs_launch(
     Option<impl Sized + use<>>,
     Option<crate::gamelease::SessionGuard>,
 ) {
-    let guard = launch.start(at, crate::session_launch::LeaseExtras::default());
+    let extras = crate::session_launch::LeaseExtras {
+        steam_exit: true,
+        ..Default::default()
+    };
+    let guard = launch.start(at, extras);
     let published = guard
         .as_ref()
         .map(|g| crate::session_status::publish_gamestream_game(session, g.shared()));
@@ -3301,6 +3306,35 @@ mod tests {
             assert_eq!(ends("Kept", false, false), (None, 0), "the host keeps it");
             #[cfg(target_os = "linux")]
             assert_eq!(ends("Switched", true, true), (None, 0), "a session switch");
+        }
+
+        /// A Steam title in a gamescope of its own ends its Moonlight session on gamescope's
+        /// atoms. Steam prepares a title in processes that look like the game, so an exit the
+        /// lease sees only reports.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_moonlight_steam_title_outlives_steams_preparation() {
+            const TEST: &str = "a_moonlight_steam_title_outlives_steams_preparation";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            launch_rows::settings(true);
+            let setup = Setup {
+                gamescope: Some(true),
+                ..launch_rows::plain()
+            };
+            let command = "steam steam://rungameid/4000";
+            let app = AppEntry {
+                library_id: Some(launch_rows::add_title("Steam", false, command, &[])),
+                ..entry("Steam", None)
+            };
+            let s = session();
+            let _game = launch(&s, &setup, Some(&app));
+            seen::fire_exit();
+            let ended = (s.lifecycle.reason(), s.quits.load(Ordering::SeqCst));
+            // Ends the watch on gamescope's atoms.
+            s.lifecycle.end(SessionEndReason::Lost);
+            assert_eq!(ended, (None, 0));
         }
 
         /// The console's row of a Moonlight game names the session that streams it, until the
