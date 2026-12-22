@@ -93,7 +93,7 @@ pub fn fetch_hidden(
             let body = Reply { status, body }.ok()?;
             Ok(String::from_utf8_lossy(&body).into_owned())
         },
-        LibraryError::Unreachable,
+        LibraryError::BadReply,
     )?;
     Ok(rows
         .into_iter()

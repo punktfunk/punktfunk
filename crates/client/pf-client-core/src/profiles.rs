@@ -451,7 +451,7 @@ pub fn fetch_enumerate(
     }
     serde_json::from_slice::<Vec<ListedProfile>>(&reply.ok()?)
         .map(|rows| Some(rows.into_iter().map(ListedProfile::worded).collect()))
-        .map_err(|e| LibraryError::Unreachable(format!("bad JSON: {e}")))
+        .map_err(|e| LibraryError::BadReply(format!("bad JSON: {e}")))
 }
 
 /// The picture at `path`, a row's [`ListedProfile::avatar`]: [`crate::art_cache`], else the
@@ -484,7 +484,7 @@ pub fn wake(
     let reply = api.call(&https, "POST", &format!("/api/v1/profiles/{id}/wake"), None)?;
     serde_json::from_slice::<ListedProfile>(&wake_answer(reply)?)
         .map(ListedProfile::worded)
-        .map_err(|e| LibraryError::Unreachable(format!("bad JSON: {e}")))
+        .map_err(|e| LibraryError::BadReply(format!("bad JSON: {e}")))
 }
 
 /// What `unlock-challenge` answers: 32 fresh bytes, good once and only for the host's
@@ -547,7 +547,7 @@ pub fn unlock_challenge(
     let https = api.agent()?;
     let path = format!("/api/v1/profiles/{id}/unlock-challenge");
     let body = api.call(&https, "POST", &path, None)?.ok()?;
-    UnlockChallenge::parse(&body).ok_or_else(|| LibraryError::Unreachable("bad challenge".into()))
+    UnlockChallenge::parse(&body).ok_or_else(|| LibraryError::BadReply("bad challenge".into()))
 }
 
 /// [`Reply::ok`](crate::library::Reply::ok) for a wake. The cert lane answers an unpaired
