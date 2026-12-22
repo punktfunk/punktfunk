@@ -730,6 +730,56 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(fake.stops, 2)
     }
 
+    // MARK: The Mac's screen
+
+    /// From the headset's opening to the end of the stream, whatever ends it. A wait for the
+    /// headset holds nothing, before the first session or after one lost before its dial.
+    func testAStreamHoldsTheScreenAwakeUntilItEnds() {
+        for end in [VrStreamEnd.stopped, .headsetLeft, .displayGone, .displayUnavailable, .connectFailed,
+                    .connectionLost, .hostEnded, .hostError] {
+            let d = driver(facts: Self.off, seen: true), fake = FakeVrControl()
+            var held = false
+            d.holdAwake = { held = $0 }
+            start(d, fake)
+            settle(d, Self.off)
+            XCTAssertFalse(held, "waits for the headset")
+            settle(d, Self.up)
+            XCTAssertTrue(held, "opens the headset")
+            d.headsetChanged(Self.off)
+            fake.onState?(.ended(.headsetLeft))
+            XCTAssertFalse(held, "waits for it again")
+            settle(d, Self.up)
+            for state in [VrStreamState.connecting, .streaming, .reconnecting, .ending(end)] {
+                fake.onState?(state)
+                d.tick()
+                XCTAssertTrue(held, "\(state)")
+            }
+            d.stop()
+            XCTAssertTrue(held, "the headset is not given back yet")
+            fake.onState?(.ended(end))
+            XCTAssertFalse(held, "\(end)")
+        }
+        let d = driver()
+        var held = false
+        d.holdAwake = { held = $0 }
+        d.start(hostID: host, hostName: "Desk", tier: .normal, coreLines: { _ in [] }) { _ in nil }
+        XCTAssertFalse(held, "the session can't be built")
+    }
+
+    /// With "Keep screen awake" off, a headset on the desk lets the Mac sleep.
+    func testWithKeepAwakeOffOnlyAWornHeadsetHoldsTheScreen() throws {
+        let d = driver()
+        try XCTUnwrap(UserDefaults(suiteName: "vr-driver-tests")).set(false, forKey: DefaultsKey.keepAwake)
+        var held = false
+        d.holdAwake = { held = $0 }
+        let fake = start(d)
+        for worn in [true, false, true] {
+            fake.worn = worn
+            d.tick()
+            XCTAssertEqual(held, worn)
+        }
+    }
+
     // MARK: Every way out reaches stop
 
     func testDisconnectStops() {
