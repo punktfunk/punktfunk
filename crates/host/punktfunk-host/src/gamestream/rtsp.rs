@@ -1372,6 +1372,71 @@ mod tests {
         }
     }
 
+    /// An HDR ask that streams SDR logs one advice, the one for its gate: the launch's before the
+    /// codec's. That SDR is 8-bit, also where the host opts in to widening a desktop to 10 bits.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_hdr_ask_that_streams_sdr_names_the_gate() {
+        const TEST: &str = "an_hdr_ask_that_streams_sdr_names_the_gate";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        const LAUNCH: &str = "client requested HDR (dynamicRangeMode != 0) but this launch can't \
+             be HDR — streaming 8-bit SDR";
+        const CODEC: &str = "client requested HDR but this host cannot encode 10-bit with the \
+             codec it negotiated — streaming 8-bit SDR (pick the other codec client-side for HDR)";
+        let widen = serde_json::json!({"sdr10_widen": true});
+        pf_host_config::save(widen.as_object().unwrap()).unwrap();
+        let view = crate::library::View::here();
+        let off = serde_json::from_value(serde_json::json!({"hdr": false})).unwrap();
+        crate::library::set_game_overrides(&view, "steam:570", off).unwrap();
+        let encoder = crate::encode::resolve();
+        for library_id in [None, Some("steam:570".to_owned())] {
+            let app = super::super::apps::AppEntry {
+                id: 1,
+                title: "t".into(),
+                compositor: None,
+                cmd: None,
+                library_id,
+                icon: None,
+                prep: Vec::new(),
+            };
+            let apps = std::slice::from_ref(&app);
+            let listed = super::super::apps::hdr_by_entry(apps, None, &encoder).any(|hdr| hdr);
+            for (format, codec) in [("0", Codec::H264), ("1", Codec::H265), ("2", Codec::Av1)] {
+                let row = format!("{codec:?} {:?} listed {listed}", app.library_id);
+                let advice = match (listed, crate::encode::offer_10bit(codec)) {
+                    (false, _) => Some(LAUNCH),
+                    (true, false) => Some(CODEC),
+                    (true, true) => None,
+                };
+                let map = announce(&[
+                    ("x-nv-vqos[0].bitStreamFormat", format),
+                    ("x-nv-video[0].dynamicRangeMode", "1"),
+                ]);
+                let mut cfg = None;
+                let log = crate::encode_recovery::tests::logged(|| {
+                    cfg = stream_config(&map, Some(&app));
+                });
+                let said: Vec<_> = (log.lines())
+                    .filter(|l| l.contains("client requested HDR"))
+                    .collect();
+                assert_eq!(said.len(), usize::from(advice.is_some()), "{row}: {said:?}");
+                assert!(
+                    advice.is_none_or(|a| said[0].contains(a)),
+                    "{row}: {said:?}"
+                );
+                let samples = super::super::stream::sample_format(&cfg.unwrap());
+                let want = if advice.is_some() {
+                    (false, 8)
+                } else {
+                    (true, 10)
+                };
+                assert_eq!((samples.hdr, samples.bit_depth), want, "{row}");
+            }
+        }
+    }
+
     #[test]
     fn announce_missing_required_keys() {
         let mut map = announce(&[]);

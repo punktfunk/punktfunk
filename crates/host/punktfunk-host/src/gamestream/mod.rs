@@ -1033,6 +1033,31 @@ mod route_tests {
         );
         assert_eq!(launch_compositor(None, false, || false, || None), None);
     }
+
+    /// A host set to stream a monitor captures the gamescope that lights it, so a launch's HDR is
+    /// judged by that one and not by the gamescope the launch would start.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_on_a_mirrored_gamescope_is_judged_by_the_gamescope_that_runs() {
+        use super::{launch_route, launch_source};
+        use crate::vdisplay::{policy, GamescopeRoute};
+        const TEST: &str = "a_launch_on_a_mirrored_gamescope_is_judged_by_the_gamescope_that_runs";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let of_its_own = launch_route(Some(Gamescope), true);
+        assert_eq!(launch_source(Some(Gamescope), true), of_its_own);
+        let displays = policy::DisplayPolicy {
+            screen: Some(policy::DisplayTarget::Monitor("DP-1".into())),
+            ..Default::default()
+        };
+        policy::prefs().set(displays).unwrap();
+        let runs = GamescopeRoute::Attach {
+            node: "auto".into(),
+        };
+        let judged = launch_source(Some(Gamescope), true);
+        assert_eq!(judged, Some((Gamescope, Some(runs))));
+    }
 }
 
 #[cfg(all(test, unix))]

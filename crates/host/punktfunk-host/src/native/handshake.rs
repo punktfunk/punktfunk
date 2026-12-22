@@ -2928,6 +2928,137 @@ pub(crate) mod tests {
         assert!(hdr_asked(hdr_client, None), "not a joiner: its own ask");
     }
 
+    /// What each fact does to a 10-bit HDR client's HEVC stream, on a host whose capture and
+    /// encoder can do HDR: depth, HDR, and how its display is lit.
+    #[test]
+    fn each_fact_settles_depth_hdr_and_the_display() {
+        use crate::encode::Codec::{H264, H265};
+        use crate::vdisplay::admission::SampleFormat;
+        use punktfunk_core::quic::{VIDEO_CAP_10BIT, VIDEO_CAP_HDR};
+        let encoder = crate::encode::resolve();
+        let own = cfg!(target_os = "macos").then_some(crate::vdisplay::Compositor::MacOs);
+        if !crate::capture::capturer_supports_hdr_for(own, None, &encoder)
+            || !encoder.can_encode_10bit(H265)
+        {
+            return;
+        }
+        let hello = Hello {
+            video_caps: VIDEO_CAP_10BIT | VIDEO_CAP_HDR,
+            ..hello_at(mode(1920, 1080, 60))
+        };
+        let knobs = SessionKnobs {
+            sdr10_widen: false,
+            ..SessionKnobs::read()
+        };
+        let base = FormatFacts::of(
+            &hello,
+            Default::default(),
+            own,
+            None,
+            &knobs,
+            None,
+            true,
+            None,
+        );
+        let shared = |bit_depth, hdr| {
+            Some(SampleFormat {
+                bit_depth,
+                chroma_444: false,
+                full_range: true,
+                hdr,
+            })
+        };
+        // An SDR stream has 10 bits where the capturer composes them, or where it widens.
+        let sdr10 = if crate::capture::capturer_delivers_sdr10_for(own, None) {
+            10
+        } else {
+            8
+        };
+        let widens = if encoder.carries_sdr10(H265) { 10 } else { 8 };
+        type Tweak<'a> = &'a dyn Fn(&mut FormatFacts);
+        let rows: [(&str, Tweak, (u8, bool, bool)); 14] = [
+            ("as asked", &|_| (), (10, true, true)),
+            ("no caps", &|f| f.video_caps = 0, (8, false, false)),
+            (
+                "HDR in 8 bits",
+                &|f| f.video_caps = VIDEO_CAP_HDR,
+                (8, false, false),
+            ),
+            (
+                "no HDR ask",
+                &|f| f.video_caps = VIDEO_CAP_10BIT,
+                (sdr10, false, false),
+            ),
+            (
+                "no HDR ask, widened",
+                &|f| (f.video_caps, f.sdr10_widen) = (VIDEO_CAP_10BIT, true),
+                (widens, false, false),
+            ),
+            (
+                "SDR content",
+                &|f| f.content_hdr = Some(false),
+                (sdr10, false, true),
+            ),
+            (
+                "HDR content",
+                &|f| f.content_hdr = Some(true),
+                (10, true, true),
+            ),
+            (
+                "a kept SDR display",
+                &|f| f.kept_hdr = Some(false),
+                (sdr10, false, false),
+            ),
+            (
+                "a kept HDR display",
+                &|f| f.kept_hdr = Some(true),
+                (10, true, true),
+            ),
+            (
+                "joins an HDR display",
+                &|f| f.owner_hdr = Some(true),
+                (10, true, true),
+            ),
+            (
+                "joins an 8-bit capture",
+                &|f| (f.owner_hdr, f.owner_format) = (Some(true), shared(8, false)),
+                (8, false, true),
+            ),
+            (
+                "joins a PQ capture",
+                &|f| (f.owner_hdr, f.owner_format) = (Some(true), shared(10, true)),
+                (10, true, true),
+            ),
+            // No monitor has this name, which macOS reads as one in SDR.
+            (
+                "mirrors a monitor",
+                &|f| f.mirrored = Some("none".into()),
+                match cfg!(target_os = "macos") {
+                    true => (sdr10, false, false),
+                    false => (10, true, true),
+                },
+            ),
+            (
+                "a VR source",
+                &|f| *f = f.clone().of_vr(),
+                (sdr10, false, true),
+            ),
+        ];
+        for (name, tweak, want) in rows {
+            let mut facts = base.clone();
+            tweak(&mut facts);
+            let v = facts.resolve(H265, &encoder, hello.mode);
+            assert_eq!((v.bit_depth, v.hdr, v.display_hdr), want, "{name}");
+            let v = facts.resolve(H264, &encoder, hello.mode);
+            let lit = facts.owner_hdr.or(facts.kept_hdr).unwrap_or(false);
+            assert_eq!(
+                (v.bit_depth, v.hdr, v.display_hdr),
+                (8, false, lit),
+                "H.264, {name}"
+            );
+        }
+    }
+
     /// A session back on a kept display a game runs on asks for that display as it is lit, so the
     /// acquire takes it: an HDR client is told SDR off one lit in SDR, and an SDR client gets SDR
     /// off one lit in HDR. Moved to another compositor, or with no such display, it asks its own.
