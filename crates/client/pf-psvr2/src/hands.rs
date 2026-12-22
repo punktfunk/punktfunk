@@ -22,6 +22,7 @@
 //! [`Calibration`] reads one headset's file. The file's `about` field names every unit and axis.
 
 mod calibration;
+mod light_log;
 mod sys;
 
 use std::collections::VecDeque;
@@ -30,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 pub use calibration::{Calibration, CalibrationError};
 
 use crate::headset::{lock, Headset};
-use crate::light_timing::{Clock, Timing};
+use crate::light_timing::{Burst, Clock, Timing};
 use crate::math::{scale, Quat, Vec3};
 use crate::sense::{self, Controller, InputReport, LedBlink, REPORT_ID_BLUETOOTH};
 use crate::tracking::clock::VtsUnwrapper;
@@ -108,7 +109,7 @@ pub struct HandStatus {
     pub seen_ns: Option<i64>,
     /// Times this hand's controller started over.
     pub restarts: u32,
-    /// The delay after an exposure the controller's lights flash at, ms.
+    /// When the controller's lights flash, ms from the nearest exposure; below zero is before it.
     pub light_delay_ms: Option<f64>,
 }
 
@@ -255,6 +256,7 @@ struct HandState {
     sense: Controller,
     calibration: sense::Calibration,
     clock: Clock,
+    burst: Burst,
     /// The motion sensor's clock, without its wraps.
     ticks: Option<i64>,
     heard_ns: Option<i64>,
@@ -273,6 +275,7 @@ impl HandState {
             sense,
             calibration,
             clock: Clock::new(CLOCK_WINDOW_NS, 1),
+            burst: Burst::default(),
             ticks: None,
             heard_ns: None,
             odd: Odd::default(),
@@ -336,6 +339,7 @@ pub struct Hands {
 /// gone, and whether the app ended the placing.
 struct Lights {
     timing: Timing,
+    log: light_log::LightLog,
     heard_ns: [Option<i64>; 2],
     gone: [bool; 2],
     ended: bool,
@@ -428,7 +432,11 @@ impl State {
         let hand = &mut self.hands[i];
         let device_ns = ticks * 1000 / 3;
         (hand.ticks, hand.odd) = (Some(ticks), Odd::default());
-        hand.clock.take(device_ns, arrival_ns);
+        // By the motion sensor's clock a connection's burst is up to 10 ms faster than any later
+        // report. It would put every reading of the first 30 s that much too early.
+        if hand.burst.has(device_ns, arrival_ns) == Some(false) {
+            hand.clock.take(device_ns, arrival_ns);
+        }
         hand.heard_ns = Some(arrival_ns);
         if hand.sense.ingest_at(report, arrival_ns).is_err() || !hand.sense.is_settled() {
             return;
@@ -554,6 +562,7 @@ impl Hands {
             rig,
             timing: Mutex::new(Lights {
                 timing: Timing::default(),
+                log: light_log::LightLog::default(),
                 heard_ns: [None; 2],
                 gone: [false; 2],
                 ended: false,
@@ -578,27 +587,44 @@ impl Hands {
     pub fn lights(&self, packet: &[u8], arrival_ns: i64) -> Result<(), Refused> {
         let report = LightReport::parse(packet)?;
         let view = self.headset.hand_view();
-        {
+        let news = {
             let timing = &mut lock(&self.timing).timing;
             if let Some((us, at)) = view.motion {
                 timing.motion(us, at);
             }
             let lights = (0..CAMERAS).map(|c| report.count(c)).sum();
             timing.exposure(lights, report.time_us(), arrival_ns);
-        }
+            timing.news()
+        };
+        write_down(news);
         let time_us = report.time_us();
         let head = head_at(&view.poses, time_us, self.rig.calibration.head_late_ns);
         let lights = head.map(|_| self.rig.lights(&report));
-        let solved = {
+        let (solved, seen, of) = {
             let mut guard = lock(&self.state);
             self.drain(&mut guard);
             let solved = self.solve(&mut guard, time_us, arrival_ns, head, lights);
             self.drain(&mut guard);
             self.refresh(&guard);
-            solved
+            let seen = guard.hands.each_ref().map(|h| h.status.seen);
+            (solved, seen, guard.status.exposures)
         };
         self.give_queued();
+        for line in self.light_lines(arrival_ns, seen, of) {
+            tracing::info!("vr hand light {line}");
+        }
         solved
+    }
+
+    /// The log lines about the controllers' lights that are due, none once the placing ended.
+    fn light_lines(&self, now_ns: i64, seen: [u64; 2], of: u64) -> Vec<light_log::Line> {
+        let mut guard = lock(&self.timing);
+        let Lights { timing, log, .. } = &mut *guard;
+        if timing.finishing() {
+            return Vec::new();
+        }
+        let lights = [Side::Left, Side::Right].map(|side| timing.light(side));
+        log.lines(now_ns, lights, seen, of)
     }
 
     fn solve(
@@ -692,7 +718,7 @@ impl Hands {
         st.status.headset = if same { Match::Same } else { Match::Foreign };
         if !same {
             st.tracker = None;
-            lock(&self.timing).timing.finish();
+            self.lights_off();
         }
         same
     }
@@ -820,9 +846,19 @@ impl Hands {
 
     /// The app ends the placing: from now on only "off" goes to each controller that may be lit.
     pub fn finish(&self) {
-        let mut lights = lock(&self.timing);
-        lights.timing.finish();
-        lights.ended = true;
+        self.lights_off();
+        lock(&self.timing).ended = true;
+    }
+
+    /// Only "off" goes to a controller from now on. No light report need come after this, so the
+    /// notes are written here.
+    fn lights_off(&self) {
+        let news = {
+            let timing = &mut lock(&self.timing).timing;
+            timing.finish();
+            timing.news()
+        };
+        write_down(news);
     }
 
     /// Only "off" may go to a controller from now on: the app ended the placing, or the headset is
@@ -850,6 +886,13 @@ impl Hands {
             hand.light_delay_ms = timing.delay_ms(side);
         }
         status
+    }
+}
+
+/// The light timing's notes, into the log.
+fn write_down(notes: Vec<String>) {
+    for note in notes {
+        tracing::debug!(%note, "light timing");
     }
 }
 
@@ -1142,6 +1185,101 @@ pub(crate) mod tests {
             position: [0.2, 1.1, -0.4],
             align: Quat::IDENTITY,
         });
+    }
+
+    /// Runs both controllers, the headset and its exposures for `ms` from `*t`, with no light of a
+    /// controller in any of them. How many commands went out.
+    fn unseen(h: &Hands, t: &mut i64, ms: i64) -> usize {
+        among_lamps(h, t, ms, 0)
+    }
+
+    /// The same, with `lamps` lights of the room in each exposure.
+    fn among_lamps(h: &Hands, t: &mut i64, ms: i64, lamps: u8) -> usize {
+        let mut commands = 0;
+        for _ in 0..ms {
+            *t += MS;
+            let us = (*t / 1000) as u32;
+            h.headset.feed_motion(&status_report(us), *t).unwrap();
+            if *t % 16_683_333 < MS {
+                let mut report = light_report(us, Some(300));
+                report[64] = lamps;
+                let _ = h.lights(&report, *t + 9 * MS);
+            }
+            for side in [Side::Left, Side::Right] {
+                if *t % (15 * MS) < MS {
+                    reports(h, side, *t, 1);
+                }
+            }
+            for (side, blink) in h.due(*t) {
+                h.taken(side, blink.sequence, *t);
+                commands += 1;
+            }
+        }
+        commands
+    }
+
+    /// Two unseen controllers: `lights` itself takes each line that is due.
+    #[test]
+    fn the_log_tells_of_each_hands_light() {
+        let h = hands();
+        let mut t = T0;
+        unseen(&h, &mut t, 90_000);
+        assert_eq!(h.light_lines(t, [0; 2], 0), []);
+        let due: Vec<String> = (h.light_lines(t + 60_000 * MS, [0; 2], 0).iter())
+            .map(|line| line.to_string())
+            .collect();
+        for (line, side) in due.iter().zip(["left", "right"]) {
+            let start = format!("hand={side} delay_us=none found=0 steps_back=0 lights=none ");
+            assert!(line.starts_with(&start), "{line}");
+        }
+        assert_eq!(due.len(), 2);
+        h.finish();
+        assert_eq!(h.light_lines(t + 200_000 * MS, [0; 2], 0), []);
+    }
+
+    /// Each search that sees nothing leaves a note. A session of them keeps none.
+    #[test]
+    fn the_light_timings_notes_do_not_pile_up() {
+        let h = hands();
+        let mut t = T0;
+        assert!(unseen(&h, &mut t, 60_000) > 20);
+        let _ = h.lights(&light_report((t / 1000) as u32, None), t + 9 * MS);
+        assert_eq!(lock(&h.timing).timing.news(), Vec::<String>::new());
+        // Lamps that come up during a try look like a hand's light. The end notes its delay.
+        let h = hands();
+        let mut t = T0;
+        unseen(&h, &mut t, 4_000);
+        among_lamps(&h, &mut t, 6_000, 6);
+        assert!([Side::Left, Side::Right]
+            .iter()
+            .any(|&s| lock(&h.timing).timing.found(s)));
+        h.finish();
+        assert_eq!(lock(&h.timing).timing.news(), Vec::<String>::new());
+    }
+
+    /// The burst lies in two quarter seconds of the clock, so its second fastest is of it as well.
+    #[test]
+    fn a_connections_burst_does_not_set_the_readings_clock() {
+        let h = hands();
+        let mut t = T0 + 200 * MS;
+        for n in 0..70 {
+            let device = (t / 1000 * 3) as u32;
+            h.motion(Side::Left, &sense_report(n, device, device), t);
+            t += MS;
+        }
+        assert_eq!(lock(&h.state).hands[0].given_ns, None);
+        for n in 70..700 {
+            let device = (t / 1000 * 3) as u32;
+            h.motion(Side::Left, &sense_report(n, device, device), t + 9 * MS);
+            t += 15 * MS;
+        }
+        let fastest = lock(&h.state).hands[0].clock.fastest().unwrap();
+        let way = 9 * MS + T0 - i64::from((T0 / 1000 * 3) as u32) * 1000 / 3;
+        assert!(
+            (fastest - way).abs() < MS / 100,
+            "{} us",
+            (fastest - way) / 1000
+        );
     }
 
     #[test]

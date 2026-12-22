@@ -53,6 +53,13 @@ const REST_NS: i64 = 5_000 * MS;
 const SLOT_NS: i64 = 250 * MS;
 /// A Bluetooth report that took the shortest way can be 10 s apart from the next one.
 const HAND_WINDOW_NS: i64 = 30_000 * MS;
+/// A new Bluetooth connection starts with a burst: a report each 1 to 2 ms for up to 140 ms, 1 to
+/// 2.5 ms faster than any later one. Taken as they come, they put the first try beside the light,
+/// and move the flash out of it when they leave the window. So they count as 2 ms slower. Later
+/// reports are made 15 ms apart.
+const BURST_NS: i64 = 150 * MS;
+const BURST_GAP_NS: i64 = 8 * MS;
+const BURST_FASTER_NS: i64 = 2 * MS;
 /// A controller's first estimate is 0 to 1.8 ms late, and as a rule good after this time.
 const YOUNG_NS: i64 = 8_000 * MS;
 const YOUNG_LATE_NS: i64 = MS * 8 / 10;
@@ -158,6 +165,26 @@ impl Clock {
     }
 }
 
+/// Tells a new connection's burst from its later reports, by either of the controller's clocks.
+#[derive(Default)]
+pub(crate) struct Burst {
+    /// When the connection's first report arrived, and the newest report's device time.
+    heard_ns: Option<(i64, i64)>,
+    on: bool,
+}
+
+impl Burst {
+    /// Whether this report is of the burst. `None` for a connection's first one, as nothing tells
+    /// yet: a [`Clock`] starts with the next.
+    pub(crate) fn has(&mut self, device_ns: i64, arrival_ns: i64) -> Option<bool> {
+        let since = self.heard_ns.map_or(arrival_ns, |(since, _)| since);
+        let (_, last) = self.heard_ns.replace((since, device_ns))?;
+        let close = device_ns - last < BURST_GAP_NS;
+        self.on = arrival_ns - since < BURST_NS && (self.on || close);
+        Some(self.on)
+    }
+}
+
 /// The exposures, from the light reports, on the headset's clock, from the motion packets.
 struct Exposures {
     clock: Clock,
@@ -255,6 +282,7 @@ struct Hand {
     /// The controller's clock in thirds of a microsecond, without its wraps. `None` while silent.
     ticks: Option<i64>,
     since_ns: i64,
+    burst: Burst,
     /// The delay it flashes at, by its own [`Clock`]. `None` until a search found it.
     delay: Option<i64>,
     /// Where its last flash was beside an exposure, by the two devices' own clocks.
@@ -267,6 +295,11 @@ struct Hand {
     good: Option<(i64, f32, i64)>,
     /// The second before this one had its light.
     seen: bool,
+    /// For the log, never set back: the lights at its delay, how often [`Timing::step_back`]
+    /// moved it, and the searches that ended with something new.
+    all: Count,
+    steps_back: u32,
+    ended: u32,
     /// The delay it had last, by a clock that is not late. This and all below outlive a connection.
     known: Option<i64>,
     misses: i64,
@@ -291,6 +324,30 @@ impl Hand {
     fn settled(&self, arrival_ns: i64) -> bool {
         !self.flashes || self.taken_ns.is_some_and(|t| arrival_ns >= t + LATE_NS)
     }
+}
+
+/// How one controller's light goes, for a log line. The counts only grow.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HandLight {
+    /// As [`Timing::delay_ms`], in ns.
+    pub delay_ns: Option<i64>,
+    /// It flashes at a delay that was found.
+    pub found: bool,
+    /// The lights an exposure held when its last search saw nothing of it.
+    pub dark: f32,
+    /// The lights of all cameras in the exposures it flashed for, and how many those were. The
+    /// other controller's lights and the room's are among them.
+    pub lights: usize,
+    pub exposures: u32,
+    /// How often the flash went back to where it was last seen.
+    pub steps_back: u32,
+    /// Searches that ended: each that found it, and the first of those in a row that did not.
+    pub searches: u32,
+    /// Its fastest way to the Mac less the headset's. Only its changes mean something: both clocks'
+    /// starts are in it. It moves evenly, 0.06 ms a minute for each millionth the two clocks run
+    /// apart: -0.43 ms for the left controller of a recording, +0.1 for the right. `None` while a
+    /// connection's burst is among the reports it is from, its first 30 s.
+    pub way_ns: Option<i64>,
 }
 
 struct Search {
@@ -358,6 +415,7 @@ impl Timing {
             for hand in &mut self.hands {
                 if hand.delay.is_some() && !hand.aside && hand.settled(arrival_ns) {
                     hand.lights.add(lights);
+                    hand.all.add(lights);
                 }
             }
             return;
@@ -381,15 +439,20 @@ impl Timing {
         if hand.ticks.is_some_and(|t| t.abs() > FAR_TICKS) {
             (hand.ticks, hand.clock) = (None, Clock::default());
         }
+        hand.here = true;
         let ticks = match hand.ticks {
-            Some(t) => t + i64::from(device_ticks.wrapping_sub(t as u32) as i32),
+            Some(last) => last + i64::from(device_ticks.wrapping_sub(last as u32) as i32),
             None => {
-                hand.since_ns = arrival_ns;
+                (hand.since_ns, hand.burst) = (arrival_ns, Burst::default());
                 i64::from(device_ticks)
             }
         };
-        (hand.here, hand.ticks) = (true, Some(ticks));
-        hand.clock.take(ticks * 1000 / 3, arrival_ns);
+        hand.ticks = Some(ticks);
+        let device_ns = ticks * 1000 / 3;
+        if let Some(burst) = hand.burst.has(device_ns, arrival_ns) {
+            let slower = if burst { BURST_FASTER_NS } else { 0 };
+            hand.clock.take(device_ns, arrival_ns + slower);
+        }
     }
 
     /// The controller is not connected any more. It gets no "off" until it is heard again.
@@ -431,9 +494,31 @@ impl Timing {
         self.hands[side as usize].delay.is_some()
     }
 
-    /// The delay `side` flashes at, or had last, in ms after an exposure.
+    /// The delay `side` flashes at, or had last, in ms from the nearest exposure. It is below zero
+    /// for a flash before that exposure: the number holds how long each device's fastest report
+    /// takes, and two such devices are about even. The `light` notes and [`Timing::new`] count from
+    /// the exposure before instead, 0 to one cycle.
     pub fn delay_ms(&self, side: Side) -> Option<f64> {
-        self.known(side).map(|ns| ns as f64 / MS as f64)
+        self.known(side).map(|ns| around(ns) as f64 / MS as f64)
+    }
+
+    /// How the light of the controller in `side` goes. `None` while nothing comes from it.
+    pub fn light(&self, side: Side) -> Option<HandLight> {
+        let hand = &self.hands[side as usize];
+        hand.ticks?;
+        let clocks = [&hand.clock, &self.exposures.clock];
+        // The burst's own way ends with the window it is in.
+        let known = hand.clock.age() > HAND_WINDOW_NS + SLOT_NS && clocks[1].offset.is_some();
+        Some(HandLight {
+            delay_ns: self.known(side).map(around),
+            found: hand.delay.is_some(),
+            dark: hand.dark,
+            lights: hand.all.lights,
+            exposures: hand.all.exposures,
+            steps_back: hand.steps_back,
+            searches: hand.ended,
+            way_ns: known.then(|| clocks[0].least() - clocks[1].least()),
+        })
     }
 
     /// From now on [`Self::due`] gives only each controller's last command, "off".
@@ -591,6 +676,7 @@ impl Timing {
         let (now, story) = (after(now_ns), s.story);
         let Some(hit_ns) = s.hit_ns else {
             hand.misses += 1;
+            hand.ended += u32::from(hand.misses == 1);
             hand.rest_until_ns = if alone { now_ns } else { now_ns + REST_NS };
             let line = format!("light hand={side:?} not seen after={now:.1}s {story}");
             self.news.push(line);
@@ -606,6 +692,7 @@ impl Timing {
         let (ms, first) = (known as f64 / MS as f64, after(hit_ns));
         (hand.delay, hand.known, hand.misses) = (Some(delay), Some(known), 0);
         (hand.dark, hand.good) = (s.least, None);
+        hand.ended += 1;
         self.news.push(format!(
             "light hand={side:?} delay_ms={ms:.2} first={first:.1}s settled={now:.1}s {story}"
         ));
@@ -644,6 +731,7 @@ impl Timing {
             let lost = lights < before * 0.9 && (seen || hand.seen);
             if lost && back.abs() >= MOVED_NS && now_ns - at_ns < GOOD_NS {
                 hand.delay = hand.delay.map(|d| d + back);
+                hand.steps_back += 1;
                 return back;
             }
         }
@@ -755,6 +843,10 @@ mod tests {
         /// on top.
         next: [(usize, i64); 2],
         longer: [i64; 2],
+        /// A controller switched on sends for its first 70 ms a report each ms, this much faster
+        /// than any later one: 1 to 2.5 ms in all ten connections made while recording.
+        burst: Option<i64>,
+        burst_until: [i64; 2],
         /// Per hand: whether it is connected, the part of its lights that the cameras could see,
         /// the light command it follows, and when the last one was due.
         on: [bool; 2],
@@ -794,6 +886,8 @@ mod tests {
                 ways: ways(),
                 next: [(0, 0); 2],
                 longer: [0; 2],
+                burst: None,
+                burst_until: [0; 2],
                 on: [false; 2],
                 view: [1.0; 2],
                 room: 3.0,
@@ -879,12 +973,15 @@ mod tests {
                     while now >= self.next[h].1 {
                         let (n, sent) = self.next[h];
                         let (_, way) = self.ways[h][n];
+                        let burst = self.burst.filter(|_| sent < self.burst_until[h]);
+                        let way = burst.map_or(way, |faster| -faster);
                         if self.on[h] {
                             let report = Arrival::Report(h, self.ticks(h, sent) as u32);
                             (self.arriving).push((sent + way + self.longer[h], report));
                         }
                         let n = (n + 1) % self.ways[h].len();
-                        self.next[h] = (n, sent + self.ways[h][n].0.max(MS));
+                        let gap = burst.map_or(self.ways[h][n].0.max(MS), |_| MS);
+                        self.next[h] = (n, sent + gap);
                     }
                 }
                 for (side, blink) in self.timing.due(now) {
@@ -921,6 +1018,10 @@ mod tests {
         /// ms.
         fn switch_on(&mut self, hand: usize) -> (i64, i64) {
             self.on[hand] = true;
+            if self.burst.is_some() {
+                self.next[hand].1 = self.now;
+                self.burst_until[hand] = self.now + 70 * MS;
+            }
             let mut first = None;
             for ms in (0..30_000).step_by(20) {
                 if self.run(20)[hand] > 0.0 {
@@ -1005,6 +1106,37 @@ mod tests {
         }
         println!("first light after {most} ms at most, {late} of 100 after 1.5 s");
         assert_eq!(late, 0, "{most}");
+    }
+
+    /// A connection's first reports are faster than all later ones. They move neither the first try
+    /// nor, once they leave the window, the flash.
+    #[test]
+    fn a_connections_fast_first_reports_do_not_move_the_flash() {
+        let (mut firsts, mut worst) = (Vec::new(), Vec::new());
+        for seed in 0..20 {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919);
+            w.burst = Some(MS + i64::from(seed % 4) * MS / 2);
+            // The burst starts at another place in the clock's quarter seconds each time.
+            w.run(i64::from(seed) * 13);
+            firsts.push(w.switch_on(0).0);
+            w.run(1_100);
+            w.worst = [0; 2];
+            let mut ways = Vec::new();
+            for _ in 0..40 {
+                w.run(1_000);
+                ways.extend(w.timing.light(Side::Left).unwrap().way_ns);
+            }
+            worst.push(w.worst[0] / 1000);
+            let step = ways.windows(2).map(|w| (w[1] - w[0]).abs()).max();
+            assert!(step.unwrap() < 200_000, "the burst's way: {ways:?}");
+        }
+        println!("first light, ms: {firsts:?}; worst in 40 s, us: {worst:?}");
+        // At 2.5 ms, the most recorded, the second or third try sees it.
+        let (most, rest): (Vec<_>, Vec<_>) =
+            (firsts.iter().enumerate()).partition(|(n, _)| n % 4 == 3);
+        assert!(rest.iter().all(|&(_, &ms)| ms <= 1_500), "{firsts:?}");
+        assert!(most.iter().all(|&(_, &ms)| ms <= 2_500), "{firsts:?}");
+        assert!(worst.iter().all(|&us| us < 800), "{worst:?}");
     }
 
     #[test]
@@ -1116,6 +1248,17 @@ mod tests {
             assert!(Timing::new([None, Some(ms)]).is_none(), "{ms}");
         }
         assert!(Timing::new([Some(0.0), Some(16.99)]).is_some());
+    }
+
+    #[test]
+    fn a_flash_before_the_exposure_reads_below_zero() {
+        let mut w = World::new([None; 2]);
+        // Against the headset's, the right one's reports take 0.6 ms less than the recorded ones.
+        w.longer = [0, -600_000];
+        w.held(10_000);
+        let read = [Side::Left, Side::Right].map(|s| w.timing.delay_ms(s).unwrap());
+        assert!((0.0..1.1).contains(&read[0]), "{read:?}");
+        assert!((-1.3..-0.2).contains(&read[1]), "{read:?}");
     }
 
     /// Each report steps the clock as far as it can: about 12 minutes.
