@@ -816,6 +816,7 @@ fn stream_config(
         chroma,
         min_fec,
         hdr,
+        sdr_bit_depth: colour.sdr_bit_depth,
         kept_hdr: None,
         slices,
         encrypt_video,

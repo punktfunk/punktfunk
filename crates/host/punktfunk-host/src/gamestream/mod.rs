@@ -1305,6 +1305,7 @@ mod session_tests {
                 chroma: crate::encode::ChromaFormat::Yuv420,
                 min_fec: 0,
                 hdr: false,
+                sdr_bit_depth: 8,
                 kept_hdr: None,
                 slices: 1, // no-request default; hardware decoders get single-slice AUs
                 encrypt_video: false,
