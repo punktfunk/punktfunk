@@ -294,10 +294,28 @@ fn colour_facts(hdr_asked: bool, game_hdr_off: bool) -> crate::session_plan::Col
         // The client chooses its codec from serverinfo, before the launch picks a GPU.
         advertised: true,
         gpu_picked: false,
-        // Only a PyroWave client asks for 4:4:4, and PyroWave keeps its depth under it.
+        // The ANNOUNCE names both. 4:4:4 is asked of PyroWave alone, whose HDR and depth stay the
+        // same under it.
         asks_444: false,
         size: None,
     }
+}
+
+/// The colour of a PyroWave client's 4:4:4 ask, at the `size` its ANNOUNCE names or `None` for
+/// the advert. HDR does not change the chroma, so none is asked.
+#[cfg(feature = "gamestream")]
+fn pyrowave_444(
+    size: Option<(u32, u32)>,
+    encoder: &crate::encode::Resolved,
+) -> crate::session_plan::Colour {
+    let facts = crate::session_plan::ColourFacts {
+        asks_444: true,
+        size,
+        ..colour_facts(false, false)
+    };
+    let source = || colour_source(None, false, None);
+    let codec = Some(crate::encode::Codec::PyroWave);
+    crate::session_plan::colour(&facts, source, codec, encoder)
 }
 
 /// [`colour_facts`] of a launch that shares the display of `owner`, which its own app does not
@@ -1269,6 +1287,38 @@ mod colour_tests {
         let facts = super::colour_facts(true, true);
         let c = colour_with(&facts, || source(SourceKind::Display), Some(H265), &HOST);
         assert_eq!((c.hdr, c.bit_depth(), c.no_hdr), (false, 10, off));
+    }
+
+    /// A PyroWave client is advertised 4:4:4 by the host's switch alone. Its ANNOUNCE names a
+    /// size, which can close it too. The H.26x encoder has no say.
+    #[test]
+    fn a_pyrowave_444_ask_ends_at_the_switch_or_the_size() {
+        use crate::session_plan::No444::{Host, Size};
+        let host = |chroma_444, pyrowave_fits_444| FakeHost {
+            chroma_444,
+            pyrowave_fits_444,
+            ingests_444: false,
+            ..HOST
+        };
+        let announce = Some((7680, 4320));
+        for (host, size, closed) in [
+            (host(true, true), None, None),
+            (host(true, false), None, None),
+            (host(false, true), None, Some(Host)),
+            (host(true, true), announce, None),
+            (host(true, false), announce, Some(Size)),
+            (host(false, false), announce, Some(Host)),
+        ] {
+            let facts = crate::session_plan::ColourFacts {
+                asks_444: true,
+                size,
+                ..super::colour_facts(false, false)
+            };
+            let codec = Some(Codec::PyroWave);
+            let c = colour_with(&facts, || panic!("no source"), codec, &host);
+            assert_eq!((c.no_444, c.bit_depth()), (closed, 8), "{size:?}");
+            assert_eq!(c.chroma.is_444(), closed.is_none(), "{size:?}");
+        }
     }
 
     /// A launch that shares an SDR display has the depth of its source under the format of a
