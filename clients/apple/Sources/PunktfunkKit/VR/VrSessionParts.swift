@@ -22,6 +22,8 @@ protocol VrHeadsetPort: AnyObject, Sendable {
     func close()
     /// The IPD dial's newest reading, mm; 0 before the first motion report.
     var ipdMM: UInt8 { get }
+    /// Whether somebody wears it, by the newest motion report; false before the first.
+    var worn: Bool { get }
 }
 
 /// The VR presenter, as the session drives it.
@@ -81,7 +83,7 @@ private let partsLog = ClientLog(category: "vr")
 final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
     let tracker: Psvr2Tracker
     private let device = Psvr2Device { _ in }
-    private let ipd = OSAllocatedUnfairLock<UInt8>(initialState: 0)
+    private let newest = OSAllocatedUnfairLock<(ipdMM: UInt8, worn: Bool)>(initialState: (0, false))
     /// A motion report this long after the open is overdue: the device sends 500 a second.
     static let firstMotionS = 1.0
 
@@ -90,11 +92,12 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
         self.tracker = tracker
     }
 
-    var ipdMM: UInt8 { ipd.withLock { $0 } }
+    var ipdMM: UInt8 { newest.withLock { $0.ipdMM } }
+    var worn: Bool { newest.withLock { $0.worn } }
 
     func open(cameras: SenseCameras?, onGone: @escaping @Sendable () -> Void) throws -> Psvr2Optics {
         let first = DispatchSemaphore(value: 0)
-        let tracker = tracker, ipd = ipd
+        let tracker = tracker, newest = newest
         var heard = false // the device's queue only
         let gone = { (error: Psvr2Error) in
             partsLog.warning("read vr headset: \(error)")
@@ -107,7 +110,7 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
                 switch stream {
                 case .motion:
                     guard let status = try? tracker.feedMotion(bytes, arrivalNs: ns) else { return }
-                    ipd.withLock { $0 = status.ipdMM }
+                    newest.withLock { $0 = (status.ipdMM, status.worn) }
                     if !heard {
                         heard = true
                         first.signal()

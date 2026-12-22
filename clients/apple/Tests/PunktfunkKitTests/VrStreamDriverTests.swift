@@ -555,6 +555,62 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(d.status.state, .streaming)
     }
 
+    /// An end the headset still shows: the window's alert and the headset say the same at once, and
+    /// Start in VR stays off. Once it is over the alert stays, raised once.
+    func testAnEndThatTheHeadsetShowsIsInTheWindowAtOnce() {
+        let d = driver(), fake = start(d)
+        fake.statsValue.framesReceived = 1
+        fake.onState?(.streaming)
+        d.tick()
+        let said = L10n.dialHostReason(host: "Desk", reason: "SteamVR didn't start.")
+        fake.onState?(.ending(.refused(.setupFailed, said: "SteamVR didn't start.")))
+        XCTAssertEqual(d.status.endMessage, said)
+        XCTAssertEqual(fake.said.last, VrWords(body: said))
+        XCTAssertEqual(d.status.lines, [])
+        XCTAssertFalse(d.canStart)
+        let count = fake.said.count
+        for _ in 0..<3 { d.tick() }
+        XCTAssertEqual(fake.said.count, count)
+        XCTAssertEqual(d.status.lines, [], "the ended link's statistics stay away")
+        XCTAssertEqual(fake.stops, 0)
+        var raised = 0
+        let watch = d.status.$endMessage.removeDuplicates().dropFirst().sink { if $0 != nil { raised += 1 } }
+        defer { watch.cancel() }
+        fake.onState?(.ended(.refused(.setupFailed, said: "SteamVR didn't start.")))
+        XCTAssertEqual(d.status.endMessage, said)
+        XCTAssertEqual(raised, 0)
+        XCTAssertTrue(d.canStart)
+    }
+
+    /// The alert answered in the window ends the show in the headset too, and is not raised again.
+    func testAnAnsweredAlertIsNotRaisedAgain() {
+        for answer in [{ $0.dismissEnd() }, { $0.windowClosed() }] as [@MainActor (VrStreamDriver) -> Void] {
+            let d = driver(), fake = start(d)
+            fake.onState?(.ending(.hostEnded))
+            answer(d)
+            XCTAssertGreaterThan(fake.stops, 0)
+            XCTAssertNil(d.status.endMessage)
+            XCTAssertFalse(d.canStart, "until the headset is given back")
+            fake.onState?(.ended(.hostEnded))
+            XCTAssertNil(d.status.endMessage)
+            XCTAssertTrue(d.canStart)
+        }
+    }
+
+    /// Sleep and a window that streams the host end the show; another host's window does not.
+    func testSleepAndTheHostsWindowEndTheShow() {
+        let center = NotificationCenter()
+        let d = driver(center: center), fake = start(d)
+        XCTAssertTrue(d.yieldHost(host), "a stream runs")
+        fake.onState?(.ending(.hostEnded))
+        XCTAssertFalse(d.yieldHost(UUID()))
+        XCTAssertEqual(fake.stops, 0)
+        XCTAssertFalse(d.yieldHost(host), "its link is closed")
+        XCTAssertEqual(fake.stops, 1)
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        XCTAssertEqual(fake.stops, 2)
+    }
+
     // MARK: Every way out reaches stop
 
     func testDisconnectStops() {
@@ -643,6 +699,37 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(
             events.all.filter { ["link.quit", "link.close", "presenter.stop", "headset.close"].contains($0) },
             ["link.quit", "link.close", "presenter.stop", "headset.close"])
+    }
+
+    /// Over a real session whose end somebody reads in the headset: the reason reaches the headset
+    /// before the presenter goes, and a quit then ends within its wait.
+    func testAQuitWhileTheHeadsetShowsTheEndIsInTime() throws {
+        let events = VrEvents(), headset = FakeVrHeadset(events: events), link = FakeVrLink()
+        headset.worn = true
+        link.events = events
+        var presenter: FakeVrPresenter?
+        let d = driver()
+        d.start(hostID: host, hostName: "Desk", tier: .normal, coreLines: { _ in [] }) {
+            VrStreamSession(
+                refreshHz: 90, headset: headset, controllers: FakeVrControllers(events: events),
+                makePresenter: { _ in
+                    presenter = FakeVrPresenter(events: events, fails: false)
+                    return presenter
+                },
+                dial: { _ in link }, redial: FakeVrRedial(waits: []), onState: $0)
+        }
+        try spin { d.status.state == .streaming }
+        link.onEnd?(.hostEnded)
+        try spin { d.status.endMessage != nil }
+        XCTAssertEqual(presenter?.said.last, VrWords(body: L10n.appleEndedByHost(host: "Desk")))
+        XCTAssertFalse(events.all.contains("presenter.stop"))
+        var replies: [Bool] = []
+        let asked = Date()
+        XCTAssertTrue(d.terminate { replies.append($0) })
+        try spin(VrStreamDriver.quitWaitS) { !replies.isEmpty }
+        XCTAssertLessThan(Date().timeIntervalSince(asked), VrStreamDriver.quitWaitS - 1, "ended, not given up on")
+        XCTAssertNil(d.live)
+        XCTAssertEqual(events.all.suffix(2), ["presenter.stop", "headset.close"])
     }
 
     /// An unplugged headset ends the stream by itself and says so.
