@@ -95,18 +95,22 @@ final class VrPresenterTests: XCTestCase {
 
     // MARK: The card of text
 
-    /// The lens shader without the one line that draws a card.
-    static func cardless() throws -> String {
-        let line = "behind = carded(behind, d, card, e);", shader = VrRenderer.shaderSource
-        XCTAssertEqual(shader.components(separatedBy: line).count, 2)
-        return shader.replacingOccurrences(of: line, with: "")
+    private static let under = "behind = carded(behind, d, card, e.card.x, e);"
+    private static let over = "seen = carded(seen, d, card, e.card.y, e);"
+
+    /// The lens shader without the lines that draw a card.
+    static func without(_ lines: String...) throws -> String {
+        try lines.reduce(VrRenderer.shaderSource) { shader, line in
+            XCTAssertEqual(shader.components(separatedBy: line).count, 2, line)
+            return shader.replacingOccurrences(of: line, with: "")
+        }
     }
 
     /// Without a card every pixel is the one a shader that knows no card draws, over the whole panel,
     /// with a frame and without one. A card that has faded out is no card.
     func testNoCardLeavesThePictureAsItIs() throws {
         let lens = try XCTUnwrap(VrRenderer(optics: Self.optics), "no Metal device")
-        let bare = try XCTUnwrap(VrRenderer(optics: Self.optics, shader: Self.cardless()))
+        let bare = try XCTUnwrap(VrRenderer(optics: Self.optics, shader: Self.without(Self.under, Self.over)))
         try Self.fill(lens.texture(ofCard: 1)) { _, _ in SIMD4(1, 1, 1, 1) }
         let view = VrView(position: SIMD3(0.2, 1.5, 0.1), orientation: simd_quatf(angle: 0.3, axis: SIMD3(0, 1, 0)))
         let faded = VrCardDraw(number: 1, place: VrCardPlace(for: view, last: nil), weight: 0)
@@ -126,20 +130,85 @@ final class VrPresenterTests: XCTestCase {
         }
     }
 
+    /// A card that is not over the game is drawn as by a shader that knows no card over one.
+    func testACardUnderTheGameIsDrawnAsWithoutTheOther() throws {
+        let lens = try XCTUnwrap(VrRenderer(optics: Self.optics), "no Metal device")
+        let bare = try XCTUnwrap(VrRenderer(optics: Self.optics, shader: Self.without(Self.over)))
+        let view = VrView(position: SIMD3(0.2, 1.5, 0.1), orientation: simd_quatf(angle: 0.3, axis: SIMD3(0, 1, 0)))
+        let words = VrWords(headline: "HHHH", body: "HHHHHHHH")
+        func picture(_ r: VrRenderer, _ card: VrCardDraw) throws -> [SIMD3<Float>] {
+            let frame = VrFrameDraw(
+                texture: try XCTUnwrap(r.convert(.planar(Self.frame(r.device, eye: 256, Self.pattern)))),
+                toFrame: matrix_identity_float3x3, weight: 0.7)
+            return try Self.draw(r, view: view, room: .zero) { cb, target in
+                r.encode(cb, into: target, view: view, room: .zero, white: 0.9, frame: frame, card: card)
+            }
+        }
+        var card = VrCardDraw(number: lens.write(words), place: VrCardPlace(for: view, last: nil), weight: 0.8)
+        XCTAssertEqual(bare.write(words), card.number)
+        XCTAssertTrue(try picture(lens, card) == picture(bare, card))
+        card.overGame = true
+        XCTAssertFalse(try picture(lens, card) == picture(bare, card))
+    }
+
+    /// Over the game the card hides what it covers, whatever that is: the text has the same codes over
+    /// a black picture and one at the panel's peak. Around it the picture stays as it is.
+    func testTheCardOverTheGameReadsTheSameOnAnyPicture() throws {
+        let r = try XCTUnwrap(VrRenderer(optics: Self.optics), "no Metal device")
+        let place = VrCardPlace(for: .standing, last: nil)
+        // Rows of ink and of ground, clear round them. The second card, all white, tells which pixels lie
+        // wholly inside.
+        for card in [UInt64(1), 2] {
+            try Self.fill(r.texture(ofCard: card)) { u, v in
+                guard abs(u - 0.5) < 0.4, abs(v - 0.5) < 0.4 else { return .zero }
+                let code = card == 2 ? 1 : Float(Int(v * 24) % 2 == 0 ? VrCardLayout.ink : VrCardLayout.ground)
+                return SIMD4(code, code, code, 1)
+            }
+        }
+        for white in [Float(1), VrLightTests.measured.white(.hdr)] {
+            func picture(_ code: Float, card: UInt64?) throws -> [SIMD3<Float>] {
+                let frame = VrFrameDraw(
+                    texture: try XCTUnwrap(r.convert(.planar(Self.frame(r.device, eye: 64) { _, _, _ in SIMD3(repeating: code) }))),
+                    toFrame: matrix_identity_float3x3, weight: 1)
+                return try Self.draw(r, view: .standing, room: .zero) { cb, target in
+                    r.encode(cb, into: target, view: .standing, room: .zero, white: white, frame: frame,
+                             card: card.map { VrCardDraw(number: $0, place: place, weight: 1, overGame: true) })
+                }
+            }
+            // `convert` ran at white 1, so 1 is the top code in both lights.
+            let dark = try picture(0, card: 1), bright = try picture(1, card: 1)
+            let bare = try picture(1, card: nil), inside = try picture(0, card: 2)
+            var ink = 0, ground = 0, around = 0
+            for i in stride(from: 0, to: dark.count, by: 7) where bare[i].y > 0.999 {
+                if inside[i] == .zero {
+                    XCTAssertEqual(bright[i], bare[i])
+                    around += 1
+                } else if inside[i].min() > white - 0.002 {
+                    XCTAssertEqual(bright[i], dark[i])
+                    ink += abs(dark[i].y - Float(VrCardLayout.ink) * white) < 0.004 ? 1 : 0
+                    ground += abs(dark[i].y - Float(VrCardLayout.ground) * white) < 0.004 ? 1 : 0
+                }
+            }
+            XCTAssertGreaterThan(ink, 10000, "white \(white)")
+            XCTAssertGreaterThan(ground, 10000, "white \(white)")
+            XCTAssertGreaterThan(around, 100_000, "white \(white)")
+        }
+    }
+
     /// A game picture covers the card as it covers the room: gone under a full one, half there under
     /// a half one. The card's own weight fades it into the room.
-    func testTheCardLiesUnderTheGame() throws {
+    func testTheCardLiesUnderTheGameOrOverIt() throws {
         let r = try XCTUnwrap(VrRenderer(optics: Self.optics, meshes: Self.plainMeshes), "no Metal device")
         try Self.fill(r.texture(ofCard: 1)) { _, _ in SIMD4(repeating: 0.8) * SIMD4(1, 1, 1, 1.25) }
         let game = try XCTUnwrap(r.convert(.planar(Self.frame(r.device, eye: 64) { _, _, _ in SIMD3(0.2, 0.2, 0.2) })))
         let place = VrCardPlace(for: .standing, last: nil)
         /// What the left eye sees 12° down, in the middle of the card.
-        func seen(card: Float?, game weight: Float, white: Float = 1) throws -> Float {
+        func seen(card: Float?, over: Bool = false, game weight: Float, white: Float = 1) throws -> Float {
             let size = (512, 256), t = Self.optics.projection(.left)
             let px = try Self.draw(r, view: .standing, room: .zero, size: size) { cb, target in
                 r.encode(cb, into: target, view: .standing, room: .zero, white: white,
                          frame: weight > 0 ? VrFrameDraw(texture: game, toFrame: matrix_identity_float3x3, weight: weight) : nil,
-                         card: card.map { VrCardDraw(number: 1, place: place, weight: $0) })
+                         card: card.map { VrCardDraw(number: 1, place: place, weight: $0, overGame: over) })
             }
             let x = -t.x / (t.y - t.x) * 256, y = (tan(12 * .pi / 180) - t.z) / (t.w - t.z) * 256
             return px[Int(y) * size.0 + Int(x)].y
@@ -151,6 +220,12 @@ final class VrPresenterTests: XCTestCase {
         XCTAssertEqual(try seen(card: 1, game: 0.5), 0.5, accuracy: 0.004, "half")
         XCTAssertEqual(try seen(card: 0.5, game: 0), (0.8 + room) / 2, accuracy: 0.004)
         XCTAssertEqual(try seen(card: 1, game: 0, white: 0.67), 0.8 * 0.67, accuracy: 0.003, "in HDR light")
+        // A card over the game: on top, whatever the picture under it does.
+        for weight in [Float(0), 0.5, 1] {
+            XCTAssertEqual(try seen(card: 1, over: true, game: weight), 0.8, accuracy: 0.003, "over a game at \(weight)")
+        }
+        XCTAssertEqual(try seen(card: 0.5, over: true, game: 1), 0.5, accuracy: 0.004, "half faded")
+        XCTAssertEqual(try seen(card: 1, over: true, game: 1, white: 0.67), 0.8 * 0.67, accuracy: 0.003, "in HDR light")
     }
 
     /// Through the real lens, looking at the card: a bar as high as a small letter of the body covers

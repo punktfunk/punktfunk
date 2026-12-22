@@ -147,6 +147,14 @@ final class VrReprojectionTests: XCTestCase {
                              card: VrCardDraw(number: 1, place: place, weight: 1))
             }
             let bare = try VrPresenterTests.draw(plain, view: view, room: .zero, size: size)
+            // Over a game drawn for another head pose the card is at the same place in both eyes.
+            let game = VrFrameDraw(
+                texture: try XCTUnwrap(plain.convert(.planar(VrPresenterTests.frame(plain.device, eye: 64) { _, _, _ in .zero }))),
+                toFrame: simd_float3x3(yaw(9)), weight: 1)
+            let over = try VrPresenterTests.draw(plain, view: view, room: .zero, size: size) { cb, target in
+                plain.encode(cb, into: target, view: view, room: .zero, frame: game,
+                             card: VrCardDraw(number: 1, place: place, weight: 1, overGame: true))
+            }
             // The card's plane and its axes, from the numbers alone.
             let ahead = yaw(20).act(SIMD3<Float>(0, 0, -1)), below = Float(12) * .pi / 180
             let to = cos(below) * ahead - SIMD3(0, sin(below), 0)
@@ -168,6 +176,7 @@ final class VrReprojectionTests: XCTestCase {
                         XCTAssertEqual(got.x, want.x, accuracy: 0.006, "u at \(x),\(y)")
                         XCTAssertEqual(got.y, want.y, accuracy: 0.006, "v at \(x),\(y)")
                         XCTAssertEqual(got.z, 1, "the card at \(x),\(y)")
+                        XCTAssertEqual(over[y * size.0 + x], got, "over the game at \(x),\(y)")
                         inside[eye.rawValue] += 1
                     } else if min(want.x, want.y) < -0.01 || max(want.x, want.y) > 1.01 {
                         XCTAssertEqual(got, bare[y * size.0 + x], "room at \(x),\(y)")
