@@ -58,6 +58,8 @@ mod start_tests;
 mod steam_home;
 mod sync;
 mod trust_copy;
+#[cfg(target_os = "linux")]
+pub mod unfolded;
 #[cfg(test)]
 mod unlock_tests;
 

@@ -16,11 +16,11 @@
 //! - `reader=<account>`: the account opens it with its own groups, so the account must be able to
 //!   walk to the folder, read it and enter it.
 //! - A seventh word, `<upper>`, makes the folder the lower layer of an overlay at `<stage>` that
-//!   writes into `<upper>/upper`. Where the kernel refuses the overlay, the seat gets the folder
-//!   read-only. A stage that is already mounted is left as it is.
+//!   writes into `<upper>/upper`, or read-only where the kernel refuses that. A mounted stage stays.
 //! - A Proton prefix has two layers in between, `<upper>/mask` above `<upper>/hide`
 //!   ([`libraries::make_mask`]). Where the kernel refuses that overlay, the stage stays empty:
 //!   the prefix is never shown without them.
+//! - A case-folded folder is mounted from its copy ([`super::unfolded`]), or else read-only.
 
 use super::libraries::IDMAP_FS;
 use std::path::{Component, Path};
@@ -30,6 +30,8 @@ pub const VERB: &str = "mount-share";
 /// Every name the verb answers to. `stage` was its first name: a drop-in that an earlier
 /// version wrote calls it until that seat next starts.
 pub const VERBS: [&str; 2] = [VERB, "stage"];
+/// The verb that removes the copy [`super::unfolded`] made in an overlay's folder.
+pub const DROP_COPY: &str = "drop-copy";
 
 /// Whom the folder answers to.
 #[derive(Debug, PartialEq, Eq)]
@@ -63,7 +65,7 @@ fn refusal(check: &Check, options: &str, uid: u32, fstype: Option<&str>) -> Opti
 
 /// Whether `upper` may hold an overlay's upper layer: a plain path in the seats' own folders,
 /// with nothing overlayfs reads as a separator in its options.
-fn upper_ok(upper: &str) -> bool {
+pub(super) fn upper_ok(upper: &str) -> bool {
     let path = Path::new(upper);
     path.starts_with(Path::new(super::STATE_DIR).join("seats"))
         && path
@@ -94,7 +96,7 @@ pub fn run(
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::super::{accounts, libraries};
+    use super::super::{accounts, libraries, unfolded};
     use super::{parse, refusal, upper_ok, Check};
     use rustix::mount::UnmountFlags;
     use rustix::process::{Gid, Uid};
@@ -124,7 +126,7 @@ mod linux {
         if upper.is_some() && mounted(stage) {
             return Ok(());
         }
-        let folder = match &check {
+        let mut folder = match &check {
             Check::Owner(_) => open_dir(Path::new(source)),
             Check::Reader(account) => open_as(&reader(account)?, Path::new(source)),
         }
@@ -132,6 +134,24 @@ mod linux {
         let uid = rustix::fs::fstat(&folder)
             .map_err(|e| format!("read its owner: {e}"))?
             .st_uid;
+        // An overlay over a case-folded folder mounts and then can't read it, so without a copy the
+        // folder is shown as it is.
+        let mut layered = true;
+        if let Some(upper) = upper
+            && unfolded::folds(&folder).map_err(|e| format!("look for folded case: {e}"))?
+        {
+            let masked = Path::new(&format!("{upper}/{}", libraries::MASK)).is_dir();
+            match unfolded::copy(Path::new(source), &folder, Path::new(upper), masked) {
+                Ok(copy) => {
+                    folder = open_dir(&copy).map_err(|e| format!("open its copy: {e}"))?;
+                }
+                Err(e) if masked => return Err(format!("copy it without folded case: {e}")),
+                Err(e) => {
+                    eprintln!("seat stage: {source} not copied without folded case: {e}");
+                    layered = false;
+                }
+            }
+        }
         let scratch = format!("{stage}.src");
         let mounted = clone_to(&folder, &scratch)
             .map_err(|e| format!("clone it: {e}"))
@@ -149,7 +169,8 @@ mod linux {
         let _ = std::fs::remove_dir(&scratch);
         mounted?;
         match upper {
-            Some(upper) => overlay(mount, &lower, upper, stage),
+            Some(upper) if layered => overlay(mount, &lower, upper, stage),
+            Some(_) => read_only(mount, &lower, stage),
             None => Ok(()),
         }
     }
@@ -161,14 +182,15 @@ mod linux {
     fn overlay(mount: &str, lower: &str, upper: &str, stage: &str) -> Result<(), String> {
         let mask = format!("{upper}/{}", libraries::MASK);
         let masked = Path::new(&mask).is_dir();
-        let lowers = if masked {
-            format!("{mask}:{upper}/{}:{lower}", libraries::HIDE)
+        let hide = format!("{upper}/{}", libraries::HIDE);
+        let lowers: &[&str] = if masked {
+            &[&mask, &hide, lower]
         } else {
-            lower.to_owned()
+            &[lower]
         };
         let mut refused = rustix::io::Errno::BUSY;
         for _ in 0..30 {
-            match overlay_once(&lowers, upper, stage) {
+            match overlay_once(lowers, upper, stage) {
                 Ok(()) => return Ok(()),
                 Err(e) if e == rustix::io::Errno::BUSY => refused = e,
                 Err(e) => {
@@ -184,19 +206,36 @@ mod linux {
             ));
         }
         eprintln!("seat stage: {stage} read-only, overlay refused: {refused}");
+        read_only(mount, lower, stage)
+    }
+
+    /// `lower`, which is mounted read-only, at `stage`.
+    fn read_only(mount: &str, lower: &str, stage: &str) -> Result<(), String> {
         let args = ["--bind", lower, stage];
         super::super::run("mount", mount, &args)
             .map(drop)
             .map_err(|e| e.message)
     }
 
-    fn overlay_once(lower: &str, upper: &str, stage: &str) -> rustix::io::Result<()> {
+    /// The overlay of `lowers`, the topmost first, and `<upper>/upper` at `stage`. The kernel takes
+    /// 256 bytes for one option, less than three of these paths need, so each lower layer is named
+    /// by its open handle.
+    fn overlay_once(lowers: &[&str], upper: &str, stage: &str) -> rustix::io::Result<()> {
+        use rustix::fs::{Mode, OFlags};
         use rustix::mount::{
             fsconfig_create, fsconfig_set_string, fsmount, fsopen, move_mount, FsMountFlags,
             FsOpenFlags, MountAttrFlags, MoveMountFlags,
         };
+        use std::os::fd::AsRawFd as _;
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let layers = (lowers.iter())
+            .map(|path| rustix::fs::open(*path, flags, Mode::empty()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let names: Vec<String> = (layers.iter())
+            .map(|layer| format!("/proc/self/fd/{}", layer.as_raw_fd()))
+            .collect();
         let fs = fsopen("overlay", FsOpenFlags::FSOPEN_CLOEXEC)?;
-        fsconfig_set_string(&fs, "lowerdir", lower)?;
+        fsconfig_set_string(&fs, "lowerdir", names.join(":").as_str())?;
         fsconfig_set_string(&fs, "upperdir", format!("{upper}/upper").as_str())?;
         fsconfig_set_string(&fs, "workdir", format!("{upper}/work").as_str())?;
         fsconfig_create(&fs)?;
@@ -313,7 +352,8 @@ mod linux {
             let temp = tempfile::tempdir().unwrap();
             let base = std::fs::canonicalize(temp.path()).unwrap();
             let (prefix, stage) = (base.join("prefix"), base.join("stage"));
-            let dir = base.join("overlay");
+            // As long as a real seat's: three such paths don't fit one mount option.
+            let dir = base.join("overlay".repeat(12));
             let saves = prefix.join("pfx/drive_c/users/steamuser");
             for made in [&saves, &prefix.join("pfx/drive_c/Game"), &stage] {
                 std::fs::create_dir_all(made).unwrap();

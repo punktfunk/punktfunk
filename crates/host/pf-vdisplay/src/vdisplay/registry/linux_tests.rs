@@ -977,6 +977,69 @@ fn a_kept_display_takes_the_new_mode_or_is_retired_for_a_spawn() {
     });
 }
 
+/// A reconnect that asks the other range. While a game runs in the kept gamescope, the acquire
+/// asks for the range that one is lit in and gets it back with nothing ended. With no game it
+/// asks for its own: the kept one is retired, and a new one made.
+#[test]
+fn a_reconnect_in_the_other_range_keeps_a_gamescope_a_game_runs_in() {
+    let name = "a_reconnect_in_the_other_range_keeps_a_gamescope_a_game_runs_in";
+    in_child(name, KEPT, || {
+        for (lit, game) in [(false, true), (true, true), (false, false), (true, false)] {
+            let case = format!("lit in HDR {lit}, game {game}");
+            let fake = spawning("gamescope");
+            fake.script(|s| (s.sole_instance, s.hdr) = (true, lit));
+            drop(acquire(&fake, MODE, false));
+            fake.take_calls();
+
+            let asked = !lit;
+            let kept = super::kept_compositor(&*fake.boxed(), &None, MODE);
+            let range = kept.filter(|_| game).map_or(asked, |k| k.hdr);
+            fake.script(|s| s.hdr = range);
+            let out = acquire(&fake, MODE, false);
+            let calls = fake.take_calls();
+            assert_eq!(out.reused_gen.is_some(), game, "{case}");
+            assert_eq!(calls.contains(&Call::KeepaliveDropped(1)), !game, "{case}");
+            assert_eq!(calls.contains(&Call::Create(MODE)), !game, "{case}");
+            drop(out);
+            assert_eq!(registry::release(None), 1, "{case}");
+        }
+    });
+}
+
+/// Only a compositor that an acquire in its own range takes counts as kept: one that streams, is
+/// dead, or differs in another reuse key does not, nor does a desktop's display.
+#[test]
+fn a_kept_compositor_is_one_the_acquire_would_take() {
+    let name = "a_kept_compositor_is_one_the_acquire_would_take";
+    in_child(name, KEPT, || {
+        let fake = spawning("gamescope");
+        let pid = Some(std::process::id());
+        fake.script(|s| (s.sole_instance, s.hdr, s.ends_with_app, s.pid) = (true, true, true, pid));
+        let kept = |isolation: Option<&str>, mode| {
+            super::kept_compositor(&*fake.boxed(), &isolation.map(String::from), mode)
+        };
+        let live = acquire(&fake, MODE, false);
+        assert_eq!(kept(None, MODE), None, "it streams");
+        drop(live);
+        fake.script(|s| (s.hdr, s.ends_with_app) = (false, false));
+        let want = registry::KeptCompositor {
+            hdr: true,
+            pid,
+            ends_with_app: true,
+        };
+        assert_eq!(kept(None, MODE), Some(want), "as it was made");
+        assert_eq!(kept(Some("cafe0123"), MODE), None, "another identity");
+        assert_eq!(kept(None, SMALL), None, "a new mode ends it");
+        fake.script(|s| s.can_resize = true);
+        assert_eq!(kept(None, SMALL), Some(want), "it takes the mode");
+        fake.script(|s| s.sole_instance = false);
+        assert_eq!(kept(None, MODE), None, "its apps outlive it");
+        reg().entries.lock().unwrap()[0].pid = Some(u32::MAX);
+        fake.script(|s| s.sole_instance = true);
+        assert_eq!(kept(None, MODE), None, "its process is gone");
+    });
+}
+
 /// Game Mode needs the Steam a kept game holds: that game's display ends. One that streams, or
 /// that another compositor runs, stays.
 #[test]

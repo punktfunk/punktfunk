@@ -2410,6 +2410,7 @@ fn display_half(
         handshake::follows_source(&features, &terms.tenure),
         terms.mirrored(),
     );
+    format_facts.kept_hdr = terms.kept_hdr;
     // The content the Welcome was resolved for, not a second look at it.
     format_facts.content_hdr = format_facts
         .follows_content()

@@ -63,7 +63,11 @@ impl GlyphStyle {
             | GamepadPref::SteamController2Puck
             | GamepadPref::SteamDeck
             | GamepadPref::EightBitDoUltimate2
-            | GamepadPref::HoripadSteam => GlyphStyle::Letters,
+            | GamepadPref::HoripadSteam
+            | GamepadPref::RazerKishiV2
+            | GamepadPref::RazerKishiV3
+            | GamepadPref::RazerKishiV3Pro
+            | GamepadPref::RazerKishiUltra => GlyphStyle::Letters,
         }
     }
 
@@ -90,9 +94,13 @@ pub fn pad_icon(pref: GamepadPref) -> Icon {
     match pref {
         GamepadPref::Auto | GamepadPref::Xbox360 => icons::PAD_XBOX_360,
         // No mark of their own: the nearest silhouette.
-        GamepadPref::XboxOne | GamepadPref::EightBitDoUltimate2 | GamepadPref::HoripadSteam => {
-            icons::PAD_XBOX_ONE
-        }
+        GamepadPref::XboxOne
+        | GamepadPref::EightBitDoUltimate2
+        | GamepadPref::HoripadSteam
+        | GamepadPref::RazerKishiV2
+        | GamepadPref::RazerKishiV3
+        | GamepadPref::RazerKishiV3Pro
+        | GamepadPref::RazerKishiUltra => icons::PAD_XBOX_ONE,
         GamepadPref::XboxElite => icons::PAD_XBOX_ELITE,
         GamepadPref::DualShock4 => icons::PAD_DUALSHOCK_4,
         GamepadPref::DualSense => icons::PAD_DUALSENSE,
