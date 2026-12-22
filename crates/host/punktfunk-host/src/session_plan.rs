@@ -1127,6 +1127,14 @@ pub(crate) fn encoder_bps_for_budget(
     }
 }
 
+/// Whether an encoder that takes a rate later than it is asked now runs at or under `want_bps`,
+/// the rate new parity leaves room for. `None` until it has settled the last ask: parity waits
+/// for that answer, and stays where it is on `false`, or the wire carries more than the budget.
+pub(crate) fn settled_within(enc: &dyn crate::encode::Encoder, want_bps: u64) -> Option<bool> {
+    enc.retarget_settled()
+        .then(|| enc.applied_bitrate_bps().unwrap_or(want_bps) <= want_bps)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1235,6 +1243,40 @@ pub(crate) mod tests {
         assert_eq!(gate(true, false, true, true), ((false, true), 1));
         assert_eq!(gate(true, false, false, true), ((false, false), 0));
         assert_eq!(gate(false, true, true, true), ((false, false), 0));
+    }
+
+    /// Parity waits for an unsettled encoder, follows one at or under the rate asked, and never
+    /// one that stayed above it. An encoder that reports no rate counts as running the asked one.
+    #[test]
+    fn parity_follows_an_encoder_settled_within_the_rate() {
+        struct Settled(bool, Option<u64>);
+        impl crate::encode::Encoder for Settled {
+            fn submit(&mut self, _: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn retarget_settled(&self) -> bool {
+                self.0
+            }
+            fn applied_bitrate_bps(&self) -> Option<u64> {
+                self.1
+            }
+        }
+        for (settled, applied, want) in [
+            (false, Some(12_000_000), None),
+            (true, Some(12_000_000), Some(true)),
+            (true, Some(11_500_000), Some(true)),
+            (true, Some(13_000_000), Some(false)),
+            (true, None, Some(true)),
+        ] {
+            let got = settled_within(&Settled(settled, applied), 12_000_000);
+            assert_eq!(got, want, "{settled} {applied:?}");
+        }
     }
 
     /// The multi-slice bit gates the ask; no ask or an impossible one takes the default.

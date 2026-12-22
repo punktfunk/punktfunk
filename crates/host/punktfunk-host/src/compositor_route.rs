@@ -243,14 +243,14 @@ pub(crate) fn resolve_compositor(
             Some(want) if want == chosen => {
                 tracing::info!(
                     compositor = chosen.id(),
-                    "honoring client compositor request"
+                    "honoring the requested compositor"
                 )
             }
             Some(want) => tracing::warn!(
                 requested = want.id(),
                 chosen = chosen.id(),
                 available = ?avail_ids,
-                "client-requested compositor unavailable — falling back to auto-detect"
+                "requested compositor unavailable — falling back to auto-detect"
             ),
             None => tracing::info!(
                 compositor = chosen.id(),

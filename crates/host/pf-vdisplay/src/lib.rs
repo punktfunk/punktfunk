@@ -511,7 +511,7 @@ pub fn resolve_topology(t: policy::Topology) -> policy::Topology {
 /// `unconfigured_topology`, the platform's own rule. Always concrete.
 ///
 /// `None` for a client is the host policy, which is also what an unidentified session
-/// (shared identity, GameStream) gets.
+/// (shared identity, no certificate) gets.
 pub fn effective_topology(client: Option<[u8; 32]>) -> policy::Topology {
     match topology_policy() {
         Some(p) => resolve_topology(p.effective_for(policy::fp_hex(client).as_deref()).topology),

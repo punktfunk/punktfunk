@@ -60,8 +60,8 @@ Use your bar's name in place of `default`. To scope the dock, set `enabled` the 
 An `[output.<name>]` section in Umbriel's config applies to the streamed output with that name.
 To give each device its own name, the same on every connect, set
 [Remember display settings](/docs/virtual-displays#remember-display-settings) to **Per device**:
-the devices then stream on `PF-1`, `PF-2` and so on. A Moonlight device, and every device under
-**Shared**, streams on `PF-0`.
+the devices then stream on `PF-1`, `PF-2` and so on, Moonlight devices included. Under
+**Shared**, every device streams on `PF-0`.
 
 ```toml
 [output.PF-0]

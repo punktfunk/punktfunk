@@ -15,8 +15,8 @@ const REJECTED_SLOT: &str = "pf-vdisplay refused this process's connector slot; 
 /// Reserve this client's connector slot before `create`, so a prior session on the same slot
 /// is the only one preempted. A rejected slot means this host would drive a connector that
 /// belongs to another one; refusing the session beats attaching to someone else's display.
-/// `None` for every other capture backend. GameStream passes no identity and takes the
-/// anonymous slot, which under a seats reservation resolves to this host's own connector.
+/// `None` for every other capture backend. A client with no identity takes the anonymous slot,
+/// which under a seats reservation resolves to this host's own connector.
 pub(crate) fn setup_guard(
     capture: crate::session_plan::CaptureBackend,
     identity: Option<[u8; 32]>,

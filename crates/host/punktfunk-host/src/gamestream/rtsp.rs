@@ -264,6 +264,10 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
             let app = super::apps::by_id(ls.appid);
             match stream_config(&map, app.as_ref(), ls.owner_fp) {
                 Some(mut cfg) => {
+                    if let Err(e) = crate::encode::validate_refresh(cfg.fps) {
+                        tracing::warn!(error = %format!("{e:#}"), "RTSP ANNOUNCE — refused maxFPS");
+                        return response_status("400 Bad Request", &req.cseq, &[], None);
+                    }
                     let owner = (state.joined.lock().unwrap_or_else(|e| e.into_inner()))
                         .as_ref()
                         .map(|(_, d)| (d.stream_hdr(), d.format));
@@ -362,6 +366,7 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                                 state.hold.lock().unwrap_or_else(|e| e.into_inner()).take(),
                             ),
                             fingerprint: ls.owner_fp.map(hex::encode),
+                            profile: super::nvhttp::owner_profile(state),
                             owner_ip: ls.peer_ip,
                             av_ping: state.av_ping_payload(),
                             on_game_exit: {
@@ -668,7 +673,8 @@ fn describe_sdp(codecs: u32) -> String {
 
 /// ANNOUNCE keys → [`StreamConfig`], carrying the encode resolution its HDR verdict read.
 /// `app` is the `/launch` entry and `device` the certificate that launched it: the route, the game
-/// and the device's screen decide HDR. Resolution and packetSize are required.
+/// and the device's screen decide HDR, and the device's cap the mode. Resolution and packetSize
+/// are required.
 fn stream_config(
     map: &HashMap<String, String>,
     app: Option<&super::apps::AppEntry>,
@@ -693,6 +699,11 @@ fn stream_config(
     let fps = parse_u("x-nv-video[0].maxFPS")
         .filter(|&f| f > 0)
         .unwrap_or(60);
+    // The device's cap, as `/launch` applied it: the picture is smaller than the client's own
+    // size, which no reply can tell it, so the client scales it.
+    let fp = crate::vdisplay::policy::fp_hex(device);
+    let (width, height, fps) =
+        crate::vdisplay::policy::prefs().cap_mode(fp.as_deref(), (width, height, fps));
     // Moonlight floors legacy `x-nv-vqos[0].bw.*` at 100 Mbps (old GFE) and
     // puts the real bitrate in `x-ml-video.configuredBitrateKbps`. Prefer
     // that; fall back to legacy, then 20 Mbps; clamp — ANNOUNCE is pre-auth.
@@ -860,7 +871,7 @@ fn kept_range(
     app: Option<&super::apps::AppEntry>,
     device: Option<[u8; 32]>,
 ) -> Option<bool> {
-    let shown = crate::vdisplay::resolve_screen(device, None, None).target;
+    let shown = crate::vdisplay::resolve_screen(device, None).target;
     if pf_host_config::config().video_source.as_deref() != Some("virtual")
         || crate::vdisplay::mirrors(&shown)
     {
@@ -1021,6 +1032,62 @@ mod tests {
             body.push_str(&format!("a={k}:{v}\r\n"));
         }
         parse_announce(&body)
+    }
+
+    /// A Moonlight session plays as the box's owner, so every event PLAY raises names the
+    /// owner's profile.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_moonlight_session_names_the_owners_profile() {
+        const TEST: &str = "a_moonlight_session_names_the_owners_profile";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let st = crate::gamestream::test_state();
+        let path = pf_paths::config_dir().join("profiles.json");
+        let profiles = crate::profiles::Profiles::load_with(Some(path), None);
+        profiles.ensure_owner("box").unwrap();
+        let owner = profiles.owner_id();
+        assert!(owner.is_some());
+        assert!(st.profiles.set(Arc::new(profiles)).is_ok());
+        *st.launch.lock().unwrap() = Some(LaunchSession {
+            gcm_key: [0; 16],
+            rikeyid: 0,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            appid: 1,
+            host_audio: false,
+            peer_ip: None,
+            owner_fp: Some([0x5e; 32]),
+        });
+        *st.stream.lock().unwrap() = stream_config(&announce(&[]), None);
+        // Already running, so PLAY opens no sound.
+        st.audio_streaming.store(true, Ordering::SeqCst);
+        let play = Request {
+            method: "PLAY".into(),
+            uri: "/".into(),
+            cseq: "7".into(),
+            head: String::new(),
+            body: String::new(),
+        };
+        assert!(handle_request(&play, &st, None).starts_with("RTSP/1.0 200"));
+
+        const RAISED: [&str; 3] = ["stream.started", "client.connected", "session.started"];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let named = loop {
+            let raised = crate::events::bus().subscribe(0).catch_up;
+            let named: Vec<_> = (raised.iter().map(|e| &e.kind))
+                .filter(|kind| RAISED.contains(&kind.name()))
+                .map(|kind| (kind.name(), kind.profile().map(|p| p.id.clone())))
+                .collect();
+            if named.len() == RAISED.len() || Instant::now() > deadline {
+                break named;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        st.streaming.store(false, Ordering::SeqCst);
+        assert_eq!(named, RAISED.map(|event| (event, owner.clone())));
     }
 
     /// Unauthenticated listener: a request that never finishes must not pin a
@@ -1413,6 +1480,72 @@ mod tests {
                 };
                 assert_eq!((samples.hdr, samples.bit_depth), want, "{row}");
             }
+        }
+    }
+
+    /// `maxFPS` answers to the rate check the launch's mode passed: an ANNOUNCE past it is
+    /// refused and leaves no stream to play.
+    #[test]
+    fn an_announce_past_the_refresh_limit_is_refused() {
+        let st = super::super::test_state();
+        *st.launch.lock().unwrap() = Some(LaunchSession {
+            gcm_key: [0; 16],
+            rikeyid: 0,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            appid: 1,
+            host_audio: false,
+            peer_ip: None,
+            owner_fp: None,
+        });
+        for (fps, status, streams) in [("2000", "400", None), ("240", "200", Some(240))] {
+            let body = format!(
+                "a=x-nv-video[0].clientViewportWd:1920\r\n\
+                 a=x-nv-video[0].clientViewportHt:1080\r\n\
+                 a=x-nv-video[0].packetSize:1392\r\n\
+                 a=x-nv-video[0].maxFPS:{fps}\r\n"
+            );
+            let announce = Request {
+                method: "ANNOUNCE".into(),
+                uri: "streamid=control/13/0".into(),
+                cseq: "6".into(),
+                head: String::new(),
+                body,
+            };
+            let answer = handle_request(&announce, &st, None);
+            let status = format!("RTSP/1.0 {status}");
+            assert!(answer.starts_with(&status), "{fps}: {answer}");
+            let stream = st.stream.lock().unwrap().as_ref().map(|c| c.fps);
+            assert_eq!(stream, streams, "{fps}");
+        }
+    }
+
+    /// The stream runs at the mode the cap of the device that launched it leaves of the ask.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_announce_obeys_its_devices_mode_cap() {
+        use crate::vdisplay::policy::{fp_hex, prefs, ClientOverlay};
+        const TEST: &str = "an_announce_obeys_its_devices_mode_cap";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let device = [7; 32];
+        let mut row = ClientOverlay::default();
+        row.max_mode = Some("1280x720@60".into());
+        let stored = prefs().update(|p| {
+            p.clients.insert(fp_hex(Some(device)).unwrap(), row.clone());
+            true
+        });
+        stored.expect("the console's write");
+        let asked = (1920, 1080, 120);
+        for (device, granted) in [
+            (Some(device), (1280, 720, 60)),
+            (Some([8; 32]), asked),
+            (None, asked),
+        ] {
+            let cfg = super::stream_config(&announce(&[]), None, device).unwrap();
+            assert_eq!((cfg.width, cfg.height, cfg.fps), granted);
         }
     }
 

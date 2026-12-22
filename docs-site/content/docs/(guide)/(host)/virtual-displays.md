@@ -153,7 +153,7 @@ host** or an answer for this device only:
 - The keep-alive, second-device and remember questions above, where your host acts on them.
 - **Largest screen this device gets**, such as `2560x1440@60`. When the device asks for more, it
   gets a smaller mode in its own screen's shape: a 2560×1600 device capped at `1920x1080@60` gets
-  1728×1080.
+  1728×1080. A Moonlight app scales the smaller picture up itself.
 - **Scale its screen at** (GNOME and niri hosts): the scale the device's first screen starts at.
   On GNOME it applies until you change the scale in Settings; from then on the host keeps your
   scale. On niri it applies on every connection and overrides a scale from niri's config. On KDE,

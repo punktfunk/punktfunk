@@ -13684,7 +13684,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ProfileRef",
-                "description": "The profile the session plays as. Absent on GameStream."
+                "description": "The profile the session plays as. On GameStream the owner's."
               },
               {
                 "type": "null"

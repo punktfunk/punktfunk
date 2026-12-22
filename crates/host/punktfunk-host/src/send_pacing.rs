@@ -26,6 +26,19 @@ pub(crate) struct PaceStat {
     pub(crate) paced: bool,
 }
 
+/// The frame interval of every thread that called [`raise_send_thread`], on every OS.
+#[cfg(test)]
+pub(crate) static RAISED: std::sync::Mutex<Vec<Duration>> = std::sync::Mutex::new(Vec::new());
+
+/// Raise the calling thread, which sends one frame every `frame`, above a game. On macOS it also
+/// joins the real-time band, where the pacer's waits end on time.
+pub(crate) fn raise_send_thread(frame: Duration) {
+    #[cfg(test)]
+    RAISED.lock().unwrap_or_else(|e| e.into_inner()).push(frame);
+    pf_frame::thread_qos::boost_thread_priority(false);
+    pf_frame::thread_qos::raise_to_frame_rate(frame);
+}
+
 /// Ceiling on one frame's spread. Past this the send thread is parked too long; the tail is
 /// late but still delivered whole.
 pub(crate) const MAX_PACE_SPREAD: Duration = Duration::from_millis(100);

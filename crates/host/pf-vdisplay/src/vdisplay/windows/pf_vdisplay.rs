@@ -1018,7 +1018,7 @@ impl VdisplayDriver for PfVdisplayDriver {
 /// session's settings to it, the client's fingerprint among them, so the manager can assign
 /// a stable per-client monitor id.
 pub struct PfVdisplayDisplay {
-    /// Connecting client's cert fingerprint (`None` = anonymous/GameStream → auto id).
+    /// Connecting client's cert fingerprint (`None` = anonymous → auto id).
     client_fp: Option<[u8; 32]>,
     /// The session's topology ([`VirtualDisplay::set_topology`]), for a group's first monitor.
     topology: Option<crate::policy::Topology>,
