@@ -1875,7 +1875,10 @@ impl Encoder for QsvEncoder {
         let Some(inner) = self.inner.as_ref() else {
             return Ok(None);
         };
-        let au = inner.retrieve.q.take_ready(poll_budget_ms(self.fps))?;
+        let au = inner
+            .retrieve
+            .q
+            .take_ready(poll_budget_ms(self.fps), self.codec)?;
         if au.is_some() {
             self.stall = Stall::Clear;
         }

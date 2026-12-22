@@ -2140,7 +2140,10 @@ impl Encoder for AmfEncoder {
         let Some(inner) = self.inner.as_mut() else {
             return Ok(None);
         };
-        let au = inner.retrieve.q.take_ready(poll_budget_ms(self.fps))?;
+        let au = inner
+            .retrieve
+            .q
+            .take_ready(poll_budget_ms(self.fps), self.codec)?;
         if let Some(au) = &au {
             self.stall = Stall::Clear;
             if let Some(unspent) = &mut inner.live.unspent {
