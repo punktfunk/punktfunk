@@ -108,7 +108,7 @@ pub struct HandStatus {
     pub seen_ns: Option<i64>,
     /// Times this hand's controller started over.
     pub restarts: u32,
-    /// The delay after an exposure the controller's lights flash at, ms.
+    /// When the controller's lights flash, ms from the nearest exposure; below zero is before it.
     pub light_delay_ms: Option<f64>,
 }
 

@@ -431,9 +431,12 @@ impl Timing {
         self.hands[side as usize].delay.is_some()
     }
 
-    /// The delay `side` flashes at, or had last, in ms after an exposure.
+    /// The delay `side` flashes at, or had last, in ms from the nearest exposure. It is below zero
+    /// for a flash before that exposure: the number holds how long each device's fastest report
+    /// takes, and two such devices are about even. The `light` notes and [`Timing::new`] count from
+    /// the exposure before instead, 0 to one cycle.
     pub fn delay_ms(&self, side: Side) -> Option<f64> {
-        self.known(side).map(|ns| ns as f64 / MS as f64)
+        self.known(side).map(|ns| around(ns) as f64 / MS as f64)
     }
 
     /// From now on [`Self::due`] gives only each controller's last command, "off".
@@ -1116,6 +1119,17 @@ mod tests {
             assert!(Timing::new([None, Some(ms)]).is_none(), "{ms}");
         }
         assert!(Timing::new([Some(0.0), Some(16.99)]).is_some());
+    }
+
+    #[test]
+    fn a_flash_before_the_exposure_reads_below_zero() {
+        let mut w = World::new([None; 2]);
+        // Against the headset's, the right one's reports take 0.6 ms less than the recorded ones.
+        w.longer = [0, -600_000];
+        w.held(10_000);
+        let read = [Side::Left, Side::Right].map(|s| w.timing.delay_ms(s).unwrap());
+        assert!((0.0..1.1).contains(&read[0]), "{read:?}");
+        assert!((-1.3..-0.2).contains(&read[1]), "{read:?}");
     }
 
     /// Each report steps the clock as far as it can: about 12 minutes.
