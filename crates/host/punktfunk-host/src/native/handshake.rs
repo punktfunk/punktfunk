@@ -3001,7 +3001,8 @@ pub(crate) mod tests {
         let ten_bit = VIDEO_CAP_10BIT | VIDEO_CAP_444;
         let hd = hello.mode;
         type Tweak<'a> = &'a dyn Fn(&mut FormatFacts);
-        let rows: [(&str, Codec, Tweak, punktfunk_core::Mode, (bool, u8)); 11] = [
+        type Row<'a> = (&'a str, Codec, Tweak<'a>, punktfunk_core::Mode, (bool, u8));
+        let rows: [Row; 11] = [
             ("HEVC", H265, &|_| (), hd, (hevc, 8)),
             ("PyroWave", PyroWave, &|_| (), hd, (pyrowave, 8)),
             (
