@@ -815,7 +815,8 @@ pub const PUNKTFUNK_PSVR2_HEADSET_FOREIGN: u8 = 2;
 pub struct PunktfunkPsvr2HandStatus {
     /// Light reports in which the cameras placed this hand.
     pub seen: u64,
-    /// When the controller's lights flash after an exposure, µs; −1 while not known.
+    /// When the controller's lights flash, µs from the nearest exposure: negative before it, at most
+    /// half a camera cycle either way. −1 while not known; a flash 1 µs before reads the same.
     pub light_delay_us: i32,
     /// Times the controller started over after a silence or a clock that jumped.
     pub restarts: u32,

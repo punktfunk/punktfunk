@@ -93,6 +93,12 @@ static LAST_INPUT_MS: AtomicU64 = AtomicU64::new(0);
 /// [`note_input`] off the mutex.
 static VETOING: AtomicBool = AtomicBool::new(false);
 
+#[cfg(test)]
+thread_local! {
+    /// [`note_input`] calls on this thread, so a test counts only its own.
+    pub(crate) static NOTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux only"))]
 fn quiet_for(last_input_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(last_input_ms) >= QUIET_BEFORE_VETO.as_millis() as u64
@@ -111,6 +117,8 @@ fn input_lifts_veto(desk_uid: Option<u32>, own_uid: u32) -> bool {
 /// Stamp last client input. Releases a veto that input lifts, so an intentional Sleep is
 /// not refused by our own block.
 pub fn note_input() {
+    #[cfg(test)]
+    NOTED.set(NOTED.get() + 1);
     LAST_INPUT_MS.store(now_ms(), Ordering::Relaxed);
     if VETOING.load(Ordering::Relaxed) {
         release("the client is sending input again — a deliberate suspend now reaches logind");

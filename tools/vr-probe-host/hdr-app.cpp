@@ -1,7 +1,10 @@
 // A SteamVR game for vr-probe-host: per eye, a ramp from 0.25 to 64 in scRGB above, the frame
 // number's low 16 bits below, one column per bit, 1.0 for a set bit. Each frame clears to green,
 // keeps the GPU busy, then draws, so a driver that reads too early shows green.
-// usage: hdr-app [seconds] [busy copies] [unorm]
+// It prints where it finds the head after a second in standing and in seated space. With
+// `recenter` as the last word it then recentres both, as SteamVR's own button does, and prints
+// the head again a second later.
+// usage: hdr-app [seconds] [busy copies] [unorm] [recenter]
 // build: g++ -O2 -std=c++17 hdr-app.cpp volk.o -DVK_NO_PROTOTYPES -I<volk> -I<vulkan include>
 //        -I<openvr headers> -L<openvr lib> -lopenvr_api -ldl -lpthread -Wl,-rpath,'$ORIGIN'
 #include "volk.h"
@@ -66,12 +69,24 @@ static void barrier(VkCommandBuffer c, VkImage i, VkImageLayout from, VkImageLay
 	vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
 
+static void print_head(vr::IVRSystem *sys, const char *when)
+{
+	for (auto space : {vr::TrackingUniverseStanding, vr::TrackingUniverseSeated}) {
+		vr::TrackedDevicePose_t p{};
+		sys->GetDeviceToAbsoluteTrackingPose(space, 0, &p, 1);
+		const auto &m = p.mDeviceToAbsoluteTracking.m;
+		printf("head %s, %s: %.3f %.3f %.3f%s\n", when, space == vr::TrackingUniverseSeated ? "seated" : "standing",
+			m[0][3], m[1][3], m[2][3], p.bPoseIsValid ? "" : " (no valid pose)");
+	}
+}
+
 int main(int argc, char **argv)
 {
 	setbuf(stdout, nullptr);
 	const double seconds = argc > 1 ? atof(argv[1]) : 20;
 	const int busy = argc > 2 ? atoi(argv[2]) : 20;
 	const bool unorm = argc > 3 && !strcmp(argv[3], "unorm");
+	const bool recenter = !strcmp(argv[argc - 1], "recenter");
 	const VkFormat fmt = unorm ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R16G16B16A16_SFLOAT;
 	vr::EVRInitError ie;
 	vr::IVRSystem *sys = vr::VR_Init(&ie, vr::VRApplication_Scene);
@@ -126,6 +141,11 @@ int main(int argc, char **argv)
 	for (; now() < seconds; n++) {
 		vr::TrackedDevicePose_t pose[vr::k_unMaxTrackedDeviceCount];
 		vr::VRCompositor()->WaitGetPoses(pose, vr::k_unMaxTrackedDeviceCount, nullptr, 0);
+		if (n == 90) {
+			print_head(sys, "at start");
+			if (recenter) for (auto space : {vr::TrackingUniverseSeated, vr::TrackingUniverseStanding}) vr::VRChaperone()->ResetZeroPose(space);
+		}
+		if (n == 180 && recenter) print_head(sys, "recentred");
 		const int s = n % N;
 		VK(vkWaitForFences(dev, 1, &fence[s], VK_TRUE, UINT64_MAX)); VK(vkResetFences(dev, 1, &fence[s]));
 		uint16_t *p = host + 128 * s;
