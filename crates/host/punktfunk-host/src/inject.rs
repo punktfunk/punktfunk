@@ -96,6 +96,14 @@ pub(crate) fn pads_play() -> bool {
     !cfg!(target_os = "macos") || desk_is_ours()
 }
 
+/// Raise the calling thread, which carries a client's input on its way to the game. Input is the
+/// first leg of input-to-photon: it runs above a game, as send does. Linux only: Windows raises
+/// the whole process for a session instead.
+pub(crate) fn raise_input_thread() {
+    #[cfg(target_os = "linux")]
+    pf_frame::thread_qos::boost_thread_priority(false);
+}
+
 /// Whether pad state `now` is a person acting, for [`crate::sleep_inhibit::note_input`]: the
 /// pad's first state, or another one than `last`. A client repeats the state of a pad nobody
 /// touches. The attached mask names every pad, so a change there is not this pad's.
