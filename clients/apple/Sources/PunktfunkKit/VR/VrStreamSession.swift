@@ -300,8 +300,11 @@ public final class VrStreamSession: @unchecked Sendable {
         return out
     }
 
-    /// Shows `words` on a card in the headset's waiting room, nil for none; as soon as there is a
-    /// presenter if there is none yet.
+    /// Whether somebody wears the headset; false before it is open.
+    public var worn: Bool { headset.worn }
+
+    /// Shows `words` on a card in the headset, nil for none; as soon as there is a presenter if there
+    /// is none yet.
     @MainActor
     public func say(_ words: VrWords?) {
         let presenter = shared.withLockUnchecked { s -> VrPresenting? in

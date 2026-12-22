@@ -148,7 +148,8 @@ final class VrRenderer {
     /// Encodes both eyes into `target`, a `pixelFormat` texture the panel's size. `room` is the
     /// floor point the waiting room is centred on, `white` the code of SDR white the frame was
     /// converted with. The frame holds both eyes side by side, left first, each drawn with that
-    /// eye's projection; it covers the room and `card`. Allocates nothing of its own.
+    /// eye's projection; it covers the room and a `card` that is not over the game. Allocates nothing of
+    /// its own.
     func encode(_ cb: MTLCommandBuffer, into target: MTLTexture, view: VrView, room: SIMD3<Float>,
                 white: Float = 1, frame: VrFrameDraw? = nil, card: VrCardDraw? = nil) {
         pass.colorAttachments[0].texture = target
@@ -162,12 +163,13 @@ final class VrRenderer {
             var side = Float(i)
             let origin = view.position + view.orientation.act(eye.offset)
             let toCard = card?.place.toCard(eye: origin, axes: head)
+            let shown = toCard == nil ? 0 : card?.weight ?? 0, over = card?.overGame ?? false
             var u = VrEyeUniform(
                 head: head, toFrame: frame?.toFrame ?? matrix_identity_float3x3,
                 toCard: toCard ?? matrix_identity_float3x3, tangents: eye.tangents,
                 origin: SIMD4(origin, frame?.weight ?? 0),
                 frame: SIMD4(side / 2, 0.5, 0.5 / Float(texture.width), 0), room: SIMD4(room, white),
-                card: SIMD4(toCard == nil ? 0 : card?.weight ?? 0, 0, 0, 0))
+                card: SIMD4(over ? 0 : shown, over ? shown : 0, 0, 0))
             encoder.setVertexBuffer(eye.vertices, offset: 0, index: 0)
             encoder.setVertexBytes(&side, length: MemoryLayout<Float>.size, index: 1)
             encoder.setFragmentBytes(&u, length: MemoryLayout<VrEyeUniform>.stride, index: 0)
@@ -272,7 +274,7 @@ final class VrRenderer {
         float4 origin;     // the eye in tracking space; w: the frame's weight
         float4 frame;      // the eye's left edge and width in the frame texture, half a texel
         float4 room;       // the floor point the room is centred on; w: the code of SDR white
-        float4 card;       // x: the card's weight
+        float4 card;       // the card's weight; x: under the frame, y: over it
     };
 
     constant float3 HORIZON = float3(0.16, 0.17, 0.19);
@@ -329,14 +331,14 @@ final class VrRenderer {
         return float4(tex.sample(s, float2(x, uv.y)).rgb, cover * e.origin.w);
     }
 
-    // The card of text along eye ray `d`, over the room behind it. Its texels are premultiplied
-    // and clear outside the card, so nothing shows of the texture's own edge.
-    static float3 carded(float3 behind, float3 d, texture2d<float> card, constant Eye &e) {
-        if (e.card.x <= 0.0) return behind;
+    // The card of text along eye ray `d` at `weight`, over what is behind it. Its texels are
+    // premultiplied and clear outside the card, so nothing shows of the texture's own edge.
+    static float3 carded(float3 behind, float3 d, texture2d<float> card, float weight, constant Eye &e) {
+        if (weight <= 0.0) return behind;
         float3 p = e.toCard * d;
         if (p.z <= 0.0 || any(abs(p.xy) >= p.z)) return behind;
         constexpr sampler s(filter::linear, address::clamp_to_edge);
-        float4 t = card.sample(s, 0.5 + 0.5 * float2(p.x, -p.y) / p.z) * e.card.x;
+        float4 t = card.sample(s, 0.5 + 0.5 * float2(p.x, -p.y) / p.z) * weight;
         return behind * (1.0 - t.a) + t.rgb * e.room.w;
     }
 
@@ -348,8 +350,10 @@ final class VrRenderer {
         float3 d = ray(uv, e.tangents);
         float4 f = framed(d, tex, e);
         float3 behind = room(e.origin.xyz, e.head * d, e.room.xyz) * e.room.w;
-        behind = carded(behind, d, card, e);
-        return mix(behind, f.rgb, f.a)[c];
+        behind = carded(behind, d, card, e.card.x, e);
+        float3 seen = mix(behind, f.rgb, f.a);
+        seen = carded(seen, d, card, e.card.y, e);
+        return seen[c];
     }
 
     fragment float4 vr_lens_fs(LensOut in [[stage_in]], constant Eye &e [[buffer(0)]],

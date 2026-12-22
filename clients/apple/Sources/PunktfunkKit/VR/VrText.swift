@@ -1,5 +1,6 @@
 // The text a VR stream shows in the headset, on a card: a dark plate with words that stands in the
-// waiting room like a sign, 2 m away and a little below the eyes, while no picture comes.
+// waiting room like a sign, 2 m away and a little below the eyes, while no picture comes. A notice of
+// the host stands at the same place over the game's picture.
 //
 // The main thread draws the words with Core Text into a bitmap (`VrCardLayout`), which
 // `VrRenderer` puts into a texture. The presenter's link thread places the card for each refresh
@@ -16,6 +17,8 @@ import simd
 public struct VrWords: Sendable, Equatable {
     var headline: String?
     var body: String?
+    /// The card covers the game's picture; else the picture covers the card.
+    var overGame = false
 }
 
 /// The card's words laid out in its texture.
@@ -191,6 +194,8 @@ struct VrCardDraw: Equatable {
     let number: UInt64
     let place: VrCardPlace
     let weight: Float
+    /// Whether it lies over the game's picture, not under it.
+    var overGame = false
 }
 
 /// Which card a refresh draws, where, and how much of it: a change of words or of place fades
@@ -203,14 +208,17 @@ struct VrCardRule {
     private var place: VrCardPlace?
     /// 0 while no card shows.
     private var shown: UInt64 = 0
+    private var overGame = false
     private var weight: Float = 0
     private var generation: UInt64?
     private var awaySince: CFTimeInterval?
     private var last: CFTimeInterval?
 
     /// One refresh, seen at `time` by a head at `view` in tracking generation `generation`.
-    /// `newest` is the card to show, 0 for none.
-    mutating func refresh(_ newest: UInt64, view: VrView, generation: UInt64?, at time: CFTimeInterval) -> VrCardDraw? {
+    /// `newest` is the card to show, 0 for none, and `overGame` whether it covers the game. A card on
+    /// its way out stays on its side of the picture.
+    mutating func refresh(_ newest: UInt64, overGame: Bool = false, view: VrView, generation: UInt64?,
+                          at time: CFTimeInterval) -> VrCardDraw? {
         let step = Float((time - (last ?? time)) / Self.fadeS)
         last = time
         // The poses jump into other axes, so the card does too, with no fade.
@@ -226,11 +234,11 @@ struct VrCardRule {
             weight = max(weight - step, 0)
             if weight == 0 {
                 if moves || shown == 0 { put(ahead: view) }
-                shown = newest
+                (shown, self.overGame) = (newest, overGame)
             }
         }
         guard shown != 0, weight > 0, let place else { return nil }
-        return VrCardDraw(number: shown, place: place, weight: weight)
+        return VrCardDraw(number: shown, place: place, weight: weight, overGame: self.overGame)
     }
 
     private mutating func put(ahead view: VrView) {

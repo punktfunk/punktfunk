@@ -410,6 +410,8 @@
 	"close_vr_driver_silent": "SteamVR non ha avviato il driver di Punktfunk sull’host. Riavvia SteamVR sull’host, poi connettiti di nuovo.",
 	"close_vr_headset_in_use": "SteamVR sull’host sta usando un altro visore. Chiudi SteamVR sull’host e scollega quel visore, poi connettiti di nuovo.",
 	"close_vr_not_installed": "SteamVR non è installato sull’host. Installalo da Steam sull’host, poi connettiti di nuovo.",
+	"close_vr_setup_question": "SteamVR attende una risposta sullo schermo dell’host. Avvia SteamVR una volta sull’host e rispondi lì, poi connettiti di nuovo.",
+	"close_vr_setup_stuck": "SteamVR non ha completato la configurazione sull’host. Riavvia Steam sull’host, poi connettiti di nuovo.",
 	"close_vr_steam_not_running": "Steam non si è avviato sull’host. Avvia Steam sull’host, poi connettiti di nuovo.",
 	"close_vr_stopped": "SteamVR si è chiuso sull’host. Connettiti di nuovo per riavviarlo.",
 	"diag_door_no_device_summary": "Questo controllo viene eseguito nella tua sessione, che al momento non è attiva.",

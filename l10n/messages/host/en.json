@@ -466,6 +466,8 @@
 	"close_vr_driver_silent": "SteamVR on the host didn't start the Punktfunk driver. Restart SteamVR on the host, then connect again.",
 	"close_vr_headset_in_use": "SteamVR on the host is using another headset. Quit SteamVR on the host and disconnect that headset, then connect again.",
 	"close_vr_not_installed": "SteamVR isn't installed on the host. Install it from Steam on the host, then connect again.",
+	"close_vr_setup_question": "SteamVR is waiting for an answer on the host's screen. Start SteamVR on the host once and answer it there, then connect again.",
+	"close_vr_setup_stuck": "SteamVR's setup didn't finish on the host. Restart Steam on the host, then connect again.",
 	"close_vr_steam_not_running": "Steam didn't start on the host. Start Steam on the host, then connect again.",
 	"close_vr_stopped": "SteamVR stopped on the host. Connect again to start it.",
 	"diag_door_no_device_summary": "This check runs in your own session, which isn't running right now.",

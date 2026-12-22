@@ -5,7 +5,7 @@
 // Each refresh asks the head tracker for the pose at the moment that refresh is seen and draws
 // with it, so a refresh that comes late still shows the head where it is. The newest frame is
 // turned to that pose over the waiting room, as `VrFrameRule` says, and a card of text stands in
-// the room, as `VrCardRule` says. The refresh path waits on nothing but the drawable: the tracker's
+// the room or over the frame, as `VrCardRule` says. The refresh path waits on nothing but the drawable: the tracker's
 // `pose(at:)` takes no lock a USB thread holds for long, and the frame's, the card's, the light's and
 // the counters' locks are held for a few stores. Nothing logs, and the only allocations per refresh
 // are inside Metal's calls: the command buffer and its handlers.
@@ -55,8 +55,8 @@ public final class VrPresenter: @unchecked Sendable {
     private let blackPresented: MTLDrawablePresentedHandler
     /// The newest converted frame, swapped in by `submit`.
     private let newest = OSAllocatedUnfairLock<Frame?>(uncheckedState: nil)
-    /// The number of the card to show, 0 for none, swapped in by `say`.
-    private let newestCard = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+    /// The card to show, number 0 for none, swapped in by `say`.
+    private let newestCard = OSAllocatedUnfairLock<(number: UInt64, overGame: Bool)>(initialState: (0, false))
     private let hdr: VrHdr
     private let lights: OSAllocatedUnfairLock<VrLightSwitch>
     /// Has the headset set to a light and tells whether it took the level, without blocking.
@@ -275,12 +275,12 @@ public final class VrPresenter: @unchecked Sendable {
         tally.submitted()
     }
 
-    /// Shows `words` on a card in the waiting room, nil for no card, from the next refresh on. A
-    /// frame covers the card with the room. Before `start` too.
+    /// Shows `words` on a card, nil for no card, from the next refresh on. A frame covers the card
+    /// with the room, unless the words belong over the game. Before `start` too.
     @MainActor
     public func say(_ words: VrWords?) {
-        let number = words.map(renderer.write) ?? 0
-        newestCard.withLock { $0 = number }
+        let card = (number: words.map(renderer.write) ?? 0, overGame: words?.overGame ?? false)
+        newestCard.withLock { $0 = card }
     }
 
     /// What the presenter has counted since `start`.
@@ -328,15 +328,16 @@ public final class VrPresenter: @unchecked Sendable {
         return f.renderPose
     }
 
-    /// Encodes the refresh shown at `target`: the newest frame over the room and its card, all in
-    /// the codes of the light the panel is in, or black while the light changes. `shown` hears of its
+    /// Encodes the refresh shown at `target`: the newest frame over the room, with the card,
+    /// all in the codes of the light the panel is in, or black while the light changes. `shown` hears of its
     /// present; `frame` is the newest frame, drawn unless `use` is the room alone.
     func draw(_ cb: MTLCommandBuffer, into texture: MTLTexture, now: CFTimeInterval, target: CFTimeInterval)
         -> (use: VrFrameRule.Use, shown: MTLDrawablePresentedHandler, frame: Frame?) {
         let newest = newest.withLockUnchecked { $0 }
         let draw = Self.frameDraw(newest, seenAt: target, head: view.orientation, generation: room?.generation)
+        let said = newestCard.withLock { $0 }
         let card = card.refresh(
-            newestCard.withLock { $0 }, view: view, generation: room?.generation, at: target)
+            said.number, overGame: said.overGame, view: view, generation: room?.generation, at: target)
         let step = lights.withLock {
             $0.refresh(draw.frame == nil ? nil : newest?.light, now: now, target: target, period: period)
         }

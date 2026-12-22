@@ -443,6 +443,8 @@
 	"close_vr_driver_silent": "SteamVR hat den Punktfunk-Treiber auf dem Host nicht gestartet. Starte SteamVR auf dem Host neu und verbinde dich dann erneut.",
 	"close_vr_headset_in_use": "SteamVR auf dem Host verwendet ein anderes Headset. Beende SteamVR auf dem Host, trenne das andere Headset und verbinde dich dann erneut.",
 	"close_vr_not_installed": "SteamVR ist auf dem Host nicht installiert. Installiere es dort über Steam und verbinde dich dann erneut.",
+	"close_vr_setup_question": "SteamVR wartet auf dem Bildschirm des Hosts auf eine Antwort. Starte SteamVR einmal direkt am Host, beantworte dort die Frage und verbinde dich dann erneut.",
+	"close_vr_setup_stuck": "SteamVR ist auf dem Host nicht über die Einrichtung hinausgekommen. Starte Steam auf dem Host neu und verbinde dich dann erneut.",
 	"close_vr_steam_not_running": "Steam ist auf dem Host nicht gestartet. Starte Steam auf dem Host und verbinde dich dann erneut.",
 	"close_vr_stopped": "SteamVR wurde auf dem Host beendet. Verbinde dich erneut, um es wieder zu starten.",
 	"diag_door_no_device_summary": "Diese Prüfung läuft in deiner eigenen Sitzung, die gerade nicht aktiv ist.",

@@ -188,8 +188,7 @@ export interface SessionActions {
  * fell in their frames (`link`, absent in the first minute).
  *
  * The row shows End and one ⋯ menu: mute, access and player. Their current values are badges
- * beside the title. Mute and the player slot ride native-only lanes: GameStream has no message
- * for them, so neither is offered there.
+ * beside the title. The player slot rides a native-only lane, so a GameStream row offers none.
  */
 export const SessionRowView: FC<
 	SessionActions & {
@@ -317,13 +316,11 @@ export const SessionRowView: FC<
 						<ZapOff className="size-3.5" />
 						<Label>{end ? end.label : m.action_stop_session()}</Label>
 					</Button>
-					{perSession && (nativeLanes || row.access_level) && (
+					{perSession && (
 						<RowMenu label={m.common_more_actions()} disabled={busy}>
-							{nativeLanes && (
-								<MenuItem onSelect={() => onMute(row, !row.muted)}>
-									{row.muted ? m.action_unmute() : m.action_mute()}
-								</MenuItem>
-							)}
+							<MenuItem onSelect={() => onMute(row, !row.muted)}>
+								{row.muted ? m.action_unmute() : m.action_mute()}
+							</MenuItem>
 							{row.access_level && (
 								<MenuChoice
 									label={m.access_level_label()}

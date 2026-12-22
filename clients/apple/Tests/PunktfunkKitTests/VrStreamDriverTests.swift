@@ -204,33 +204,147 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(fake.said.count, 3)
     }
 
-    /// Pictures that stop are waited for, with the notice below if there is one. A notice is not shown
-    /// while pictures arrive: it would have to cover them.
-    func testAStallSaysThatThePictureIsMissing() {
-        let d = driver(), fake = FakeVrControl()
+    /// A stream whose host tells the player `notice`; `second` lets one pass, with pictures or without.
+    @MainActor
+    private final class Told {
+        let driver: VrStreamDriver, fake = FakeVrControl()
         var notice: String?
-        d.start(hostID: host, hostName: "Desk", tier: .off, coreLines: { _ in [] }, hostNotice: { notice }) {
-            fake.onState = $0
-            return fake
+        let pass: () -> Void
+
+        init(_ driver: VrStreamDriver, host: UUID, pass: @escaping () -> Void) {
+            (self.driver, self.pass) = (driver, pass)
+            driver.start(hostID: host, hostName: "Desk", tier: .off, coreLines: { _ in [] },
+                         hostNotice: { [unowned self] in notice }) { [fake] in
+                fake.onState = $0
+                return fake
+            }
+            fake.onState?(.streaming)
         }
-        fake.onState?(.streaming)
-        notice = "SteamVR Home keeps crashing on the host."
-        d.tick()
-        XCTAssertEqual(fake.said.last, VrWords(headline: starting.headline, body: notice), "below the headline")
-        func picture() {
-            fake.statsValue.framesReceived += 90
-            d.tick()
+
+        func second(pictures: Bool = true, _ count: Int = 1) {
+            for _ in 0..<count {
+                pass()
+                if pictures { fake.statsValue.framesReceived += 90 }
+                driver.tick()
+            }
         }
-        picture()
-        XCTAssertEqual(fake.said.last, .some(nil))
-        d.tick()
-        XCTAssertEqual(fake.said.last, VrWords(headline: waiting.headline, body: notice))
-        picture()
-        XCTAssertEqual(fake.said.last, .some(nil))
-        notice = nil
-        picture()
-        d.tick()
-        XCTAssertEqual(fake.said.last, waiting)
+
+        var says: VrWords? { fake.said.last ?? nil }
+    }
+
+    private func told() -> Told { Told(driver(), host: host) { self.clock += 1 } }
+    private let crash = "SteamVR Home keeps crashing on the host."
+    private var card: VrWords { VrWords(body: crash, overGame: true) }
+
+    /// Pictures that stop are waited for, with the notice below if there is one.
+    func testAStallSaysThatThePictureIsMissing() {
+        let t = told()
+        t.notice = crash
+        t.second(pictures: false)
+        XCTAssertEqual(t.says, VrWords(headline: starting.headline, body: crash), "below the headline")
+        t.second()
+        t.second(pictures: false)
+        XCTAssertEqual(t.says, VrWords(headline: waiting.headline, body: crash))
+        t.notice = nil
+        t.second()
+        XCTAssertNil(t.says)
+        t.second(pictures: false)
+        XCTAssertEqual(t.says, waiting)
+    }
+
+    /// A notice that comes while pictures arrive covers them for 15 s, drawn once, and does not come
+    /// back by itself. Nothing else ever covers a picture.
+    func testANoticeCoversTheGameFor15Seconds() {
+        XCTAssertEqual(VrStreamDriver.noticeS, 15)
+        let t = told()
+        t.second(5)
+        XCTAssertNil(t.says)
+        let before = t.fake.said.count
+        t.notice = crash
+        t.second()
+        XCTAssertEqual(t.says, card)
+        t.second(14)
+        XCTAssertEqual(t.says, card, "14 s later")
+        XCTAssertEqual(t.driver.status.notice, crash)
+        t.second()
+        XCTAssertNil(t.says)
+        XCTAssertEqual(t.fake.said.count, before + 2, "drawn once, gone once")
+        t.second(100)
+        XCTAssertEqual(t.fake.said.count, before + 2)
+        XCTAssertEqual(t.driver.status.notice, crash, "the window keeps it")
+        t.second(pictures: false)
+        XCTAssertEqual(t.says, VrWords(headline: waiting.headline, body: crash))
+        t.second()
+        XCTAssertNil(t.says, "it had its time")
+        XCTAssertFalse(t.fake.said.contains { $0?.overGame == true && $0 != card })
+    }
+
+    /// A notice known before the first picture has its 15 s over the game all the same.
+    func testANoticeFromBeforeTheFirstPictureCoversTheGameOnce() {
+        let t = told()
+        t.notice = crash
+        t.second(pictures: false, 30)
+        XCTAssertEqual(t.says?.overGame, false)
+        t.second()
+        XCTAssertEqual(t.says, card)
+        t.second(14)
+        XCTAssertEqual(t.says, card)
+        t.second()
+        XCTAssertNil(t.says)
+    }
+
+    /// The seconds count while the notice covers the game and the headset is worn: not on a desk, and not
+    /// while the picture stands still and the notice is below the headline.
+    func testOnlySecondsOverTheGameOfAWornHeadsetCount() {
+        let t = told()
+        t.second()
+        t.fake.worn = false
+        t.notice = crash
+        t.second(60)
+        XCTAssertEqual(t.says, card)
+        t.fake.worn = true
+        t.second(10)
+        t.second(pictures: false, 40)
+        XCTAssertEqual(t.says?.headline, waiting.headline)
+        t.second()
+        XCTAssertEqual(t.says, card, "5 s less one tick are left")
+        t.second(3)
+        XCTAssertEqual(t.says, card)
+        t.second()
+        XCTAssertNil(t.says)
+    }
+
+    /// A notice taken back goes with the next tick. The same words sent again, and other words, have
+    /// their own 15 s.
+    func testATakenBackNoticeGoesAndANewOneHasItsOwnTime() {
+        let t = told()
+        t.second()
+        t.notice = crash
+        t.second(5)
+        t.notice = nil
+        t.second()
+        XCTAssertNil(t.says)
+        XCTAssertNil(t.driver.status.notice)
+        t.notice = crash
+        t.second(14)
+        XCTAssertEqual(t.says, card, "sent again")
+        t.notice = "Another one."
+        t.second(15)
+        XCTAssertEqual(t.says, VrWords(body: "Another one.", overGame: true))
+        t.second()
+        XCTAssertNil(t.says)
+    }
+
+    /// The end's reason takes the place of a notice that covers the game, and is under no rule of 15 s.
+    func testAnEndReplacesTheNotice() {
+        let t = told()
+        t.notice = crash
+        t.second(2)
+        XCTAssertEqual(t.says, card)
+        t.fake.onState?(.ending(.hostEnded))
+        XCTAssertEqual(t.says, VrWords(body: L10n.appleEndedByHost(host: "Desk")))
+        t.second(30)
+        XCTAssertEqual(t.says, VrWords(body: L10n.appleEndedByHost(host: "Desk")))
     }
 
     /// A lost link says so, and the next link's pictures count anew: the ones before it are not the
@@ -940,6 +1054,7 @@ final class FakeVrControl: VrStreamControl {
     private(set) var stopsBeforeWait: Int?
     /// Each card of text it was handed, in order.
     private(set) var said: [VrWords?] = []
+    var worn = true
 
     func start() { starts += 1 }
     func stop() { stops += 1 }

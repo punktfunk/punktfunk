@@ -548,8 +548,8 @@ pub fn capture_virtual_output(
 /// sub-mode, a capture that takes 10-bit (no `PUNKTFUNK_FORCE_SHM`), and no earlier
 /// virtual-output HDR downgrade latched. Direct capture (Hyprland,
 /// wlroots): a head lit in BT.2020 PQ ([`direct_capture_hdr`], which asks `encoder`). Anything
-/// else on Linux is 8-bit; GNOME 50+ portal HDR is the GameStream plane
-/// (`gamestream::launch_hdr_capable`).
+/// else on Linux is 8-bit; a GNOME 50+ portal monitor answers for itself
+/// ([`crate::session_plan::SourceKind::Portal`]).
 pub fn capturer_supports_hdr_for(
     compositor: Option<crate::vdisplay::Compositor>,
     gamescope_route: Option<&crate::vdisplay::GamescopeRoute>,

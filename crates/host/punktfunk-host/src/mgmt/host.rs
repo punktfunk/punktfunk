@@ -404,8 +404,8 @@ fn audio_wiring() -> Option<AudioWiring> {
 
 #[derive(Serialize, ToSchema)]
 pub(crate) struct ActiveGame {
-    /// Streaming session; `null` on the compat plane's game and on a `grace`, `detached` or
-    /// waiting-launch row. Pass it to `DELETE /session/{id}` to stop that one session.
+    /// Streaming session; `null` on a `local`, `grace`, `detached` or waiting-launch row. Pass
+    /// it to `DELETE /session/{id}` to stop that one session.
     // `value_type`: an `Option<u64>` alone generates as `never` in the SDK.
     #[schema(value_type = u64, required = false)]
     #[serde(skip_serializing_if = "Option::is_none")]

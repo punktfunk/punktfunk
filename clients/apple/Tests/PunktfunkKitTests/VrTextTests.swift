@@ -264,6 +264,28 @@ final class VrTextTests: XCTestCase {
         XCTAssertEqual(run(&rule, &time, 0.3, 3, turned)?.place, VrCardPlace(for: turned, last: nil))
     }
 
+    /// A card leaves on the side of the picture it was on, so a waiting line never covers the game
+    /// that ends it, and a notice does not vanish under the game before it has faded.
+    func testACardStaysOnItsSideOfThePictureWhileItFades() throws {
+        var rule = VrCardRule(), time = 100.0
+        func after(_ seconds: Double, _ card: UInt64, over: Bool) -> VrCardDraw? {
+            var last: VrCardDraw?
+            for _ in 0..<Int((seconds * 100).rounded()) {
+                time += 0.01
+                last = rule.refresh(card, overGame: over, view: head(yaw(0)), generation: 1, at: time)
+            }
+            return last
+        }
+        XCTAssertEqual(after(0.3, 1, over: false)?.overGame, false)
+        let leaving = try XCTUnwrap(after(0.05, 2, over: true))
+        XCTAssertEqual(leaving.number, 1)
+        XCTAssertFalse(leaving.overGame)
+        let notice = try XCTUnwrap(after(0.4, 2, over: true))
+        XCTAssertEqual(notice, VrCardDraw(number: 2, place: leaving.place, weight: 1, overGame: true))
+        XCTAssertEqual(try XCTUnwrap(after(0.05, 0, over: false)).overGame, true, "taken back")
+        XCTAssertNil(after(0.15, 0, over: false))
+    }
+
     private func run(_ rule: inout VrCardRule, _ time: inout Double, _ seconds: Double, _ view: VrView,
                      generation: UInt64? = 1) -> VrCardDraw? {
         run(&rule, &time, seconds, 1, view, generation: generation)
