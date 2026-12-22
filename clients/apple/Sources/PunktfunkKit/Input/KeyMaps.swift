@@ -4,12 +4,15 @@
 #if os(macOS)
 import Carbon.HIToolbox
 #endif
+import Foundation
 import PunktfunkShared
 
 extension InputCapture {
     /// The Windows VK of a HID usage (a UIKit `UIKey.keyCode` raw value), for the Shortcuts
     /// page's recorder.
-    public nonisolated static func vk(hidUsage: Int) -> UInt32? { hidToVK[hidUsage] }
+    public nonisolated static func vk(hidUsage: Int) -> UInt32? {
+        hidToVK[ISOKeyboard.position(of: hidUsage)]
+    }
 
     #if os(macOS)
     /// The Windows VK of an `NSEvent.keyCode` under the active layout. Main thread only.
@@ -19,28 +22,43 @@ extension InputCapture {
 
     /// ISO layouts put the key left of Z on kVK_ANSI_Grave and the one left of 1 on
     /// kVK_ISO_Section, the reverse of `keyCodeToVK`. `leftOfZ` is what the layout types on
-    /// kVK_ANSI_Grave, asked for those two keys alone; `<` or `\` is the key left of Z. A US or
-    /// British layout types its backtick there. The macOS host applies the same rule.
+    /// kVK_ANSI_Grave, asked for those two keys alone. The macOS host applies the same rule
+    /// (`is_iso_key`): these are the characters left of Z on the layouts macOS ships, and a US
+    /// or British layout types its backtick there.
     nonisolated static func vk(keyCode: UInt16, leftOfZ: () -> String?) -> UInt32? {
         let (grave, section) = (UInt16(kVK_ANSI_Grave), UInt16(kVK_ISO_Section))
-        guard keyCode == grave || keyCode == section, ["<", "\\"].contains(leftOfZ())
+        guard keyCode == grave || keyCode == section, ["<", "\\", "í", "]", "ù", "ż"].contains(leftOfZ())
         else { return keyCodeToVK[keyCode] }
         return keyCodeToVK[keyCode == grave ? section : grave]
     }
 
     /// What the active layout types on kVK_ANSI_Grave with no modifier; nil without key data.
     private nonisolated static func graveTypes() -> String? {
-        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
-        else { return nil }
-        let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        TISCopyCurrentKeyboardLayoutInputSource().flatMap { keyData(of: $0.takeRetainedValue()) }
+            .flatMap { types(UInt16(kVK_ANSI_Grave), on: $0, keyboard: UInt32(LMGetKbdType())) }
+    }
+
+    /// The key data of a layout macOS ships, installed or not. Main thread only.
+    nonisolated static func layoutData(id: String) -> Data? {
+        let named = [kTISPropertyInputSourceID as String: id] as CFDictionary
+        let found = TISCreateInputSourceList(named, true)?.takeRetainedValue() as? [TISInputSource]
+        return found?.first.flatMap(keyData)
+    }
+
+    private nonisolated static func keyData(of source: TISInputSource) -> Data? {
+        TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+            .map { Unmanaged<CFData>.fromOpaque($0).takeUnretainedValue() as Data }
+    }
+
+    /// What a key types with no modifier on a layout; a dead key, its accent.
+    nonisolated static func types(_ keyCode: UInt16, on layout: Data, keyboard: UInt32) -> String? {
         var dead: UInt32 = 0
         var length = 0
         var units = [UniChar](repeating: 0, count: 4)
-        let status = data.withUnsafeBytes { bytes in
+        let status = layout.withUnsafeBytes { bytes in
             UCKeyTranslate(
-                bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress, UInt16(kVK_ANSI_Grave),
-                UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()),
+                bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress, keyCode,
+                UInt16(kUCKeyActionDown), 0, keyboard,
                 OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, units.count, &length, &units)
         }
         return status == noErr ? String(utf16CodeUnits: units, count: length) : nil
@@ -85,6 +103,7 @@ extension InputCapture {
         m[0x2C] = 0x20 // space
         m[0x2D] = 0xBD; m[0x2E] = 0xBB // - =
         m[0x2F] = 0xDB; m[0x30] = 0xDD; m[0x31] = 0xDC // [ ] backslash
+        m[0x32] = 0xDC // the key left of Enter on a PC ISO board: # in German, a backslash's place
         m[0x33] = 0xBA; m[0x34] = 0xDE; m[0x35] = 0xC0 // ; ' `
         m[0x36] = 0xBC; m[0x37] = 0xBE; m[0x38] = 0xBF // , . /
         m[0x39] = 0x14 // caps lock
@@ -121,7 +140,7 @@ extension InputCapture {
     /// already produces for each physical key (A→0x41, Return→0x0D, KeypadEnter→0x6C, …), so
     /// the host's vk_to_evdev (keymap.rs) accepts both with zero change. Modifier keys come
     /// via flagsChanged (handleFlagsChanged), not keyDown, so they're absent here. Keys with
-    /// no host evdev arm (F13–F20, KeypadEquals, the Fn key) are omitted → nil → swallowed.
+    /// no host evdev arm (F16–F20, KeypadEquals, the Fn key) are omitted → nil → swallowed.
     nonisolated static let keyCodeToVK: [UInt16: UInt32] = {
         var m: [UInt16: UInt32] = [:]
         // Letters — kVK_ANSI_A..Z (scattered keycodes) → VK 'A'..'Z'.
@@ -152,10 +171,13 @@ extension InputCapture {
         m[0x0A] = 0xE2 // kVK_ISO_Section (OEM_102); `vk(keyCode:)` trades it with ` on ISO layouts
         // JIS ¥ ろ keypad-comma かな 英数: the VKs `hidToVK` sends for HID 0x89 0x87 0x85 0x90 0x91.
         m[0x5D] = 0xE1; m[0x5E] = 0xC1; m[0x5F] = 0xC2; m[0x68] = 0x15; m[0x66] = 0x19
-        // Function keys F1..F12 (scattered) → VK 0x70..0x7B. F13+ omitted (no host arm).
+        // Function keys F1..F12 (scattered) → VK 0x70..0x7B.
         m[0x7A] = 0x70; m[0x78] = 0x71; m[0x63] = 0x72; m[0x76] = 0x73 // F1 F2 F3 F4
         m[0x60] = 0x74; m[0x61] = 0x75; m[0x62] = 0x76; m[0x64] = 0x77 // F5 F6 F7 F8
         m[0x65] = 0x78; m[0x6D] = 0x79; m[0x67] = 0x7A; m[0x6F] = 0x7B // F9 F10 F11 F12
+        // F13 F14 F15 are where macOS puts a PC keyboard's Print Screen, Scroll Lock and Pause,
+        // and a Mac host maps them back. 0x6E is a PC keyboard's Menu key.
+        m[0x69] = 0x2C; m[0x6B] = 0x91; m[0x71] = 0x13; m[0x6E] = 0x5D
         // Arrows.
         m[0x7B] = 0x25; m[0x7C] = 0x27; m[0x7D] = 0x28; m[0x7E] = 0x26 // left right down up
         // Nav cluster (Apple keycodes; Help sits where Insert is).
@@ -190,6 +212,41 @@ extension InputCapture {
             54: (0x5C, 0x10_0000, 0x10, 0x8), // right command → VK_RWIN
         ]
     #endif
+}
+
+/// Whether the hardware keyboard reports its two extra ISO keys the wrong way round. HID gives
+/// the key left of 1 usage 0x35 and the one left of Z usage 0x64. Apple's own ISO keyboards
+/// send the reverse and the system puts it right in what a key types, so the characters tell.
+/// The last answer is stored: GameController can report a key before UIKit says what it types.
+enum ISOKeyboard {
+    private static let leftOf1 = 0x35
+    private static let leftOfZ = 0x64
+
+    /// What `usage` typing `text` says about the two keys; nil when it settles nothing. A
+    /// backslash can be either key. § is left of 1 on a British and a Swedish Apple keyboard
+    /// alike, and the British one keeps its usages, as on a Mac.
+    static func reversed(usage: Int, types text: String) -> Bool? {
+        let onlyLeftOfZ = ["<", ">", "í", "ù", "ż"].contains(text.lowercased())
+        let onlyLeftOf1 = ["^", "°", "@", "#", "²", "º", "ª", "0"].contains(text)
+        switch usage {
+        case leftOf1 where !text.isEmpty: return onlyLeftOfZ
+        case leftOfZ where onlyLeftOfZ || onlyLeftOf1: return onlyLeftOf1
+        default: return nil
+        }
+    }
+
+    static func saw(usage: Int, types text: String, in store: UserDefaults = .standard) {
+        guard let now = reversed(usage: usage, types: text),
+              now != store.bool(forKey: DefaultsKey.isoKeysReversed) else { return }
+        store.set(now, forKey: DefaultsKey.isoKeysReversed)
+    }
+
+    /// The usage of the key's place, which `hidToVK` reads. Every key but the two is itself.
+    static func position(of usage: Int, in store: UserDefaults = .standard) -> Int {
+        guard usage == leftOf1 || usage == leftOfZ,
+              store.bool(forKey: DefaultsKey.isoKeysReversed) else { return usage }
+        return leftOf1 + leftOfZ - usage
+    }
 }
 
 /// US-layout character → Windows VK for the on-screen keyboard (`StreamLayerUIView`'s

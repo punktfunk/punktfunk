@@ -820,10 +820,11 @@ pub(crate) fn on_layout(code: u16, iso: impl Fn() -> bool) -> u16 {
     }
 }
 
-/// Whether a layout that types `c` on [`KVK_GRAVE`] has the key left of Z there: `<` or `\\` is
-/// what that key types. A US, British or Korean layout types its key left of 1.
+/// Whether a layout that types `c` on [`KVK_GRAVE`] has the key left of Z there: these are what
+/// that key types on the layouts macOS ships, Hungarian, Russian, Canadian and Maltese last. A
+/// US, British or Korean layout types its key left of 1.
 pub(crate) fn is_iso_key(c: char) -> bool {
-    matches!(c, '<' | '\\')
+    matches!(c, '<' | '\\' | 'í' | ']' | 'ù' | 'ż')
 }
 
 #[cfg(test)]
@@ -927,7 +928,7 @@ mod tests {
     #[test]
     fn the_iso_key_follows_the_active_layout() {
         let code = |vk, left_of_z| on_layout(mac_key(vk).unwrap(), || is_iso_key(left_of_z));
-        for iso in ['<', '\\'] {
+        for iso in ['<', '\\', 'í', ']'] {
             assert_eq!((code(0xE2, iso), code(0xC0, iso)), (0x32, 0x0A), "{iso}");
         }
         for ansi in ['`', '₩', 'ـ'] {

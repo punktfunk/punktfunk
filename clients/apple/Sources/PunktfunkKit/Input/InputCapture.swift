@@ -97,6 +97,8 @@ public final class InputCapture {
     /// `startAutoRepeat`. Main-queue only, like every other field here.
     private var autoRepeatVK: UInt32?
     private var autoRepeatTimer: Timer?
+    /// The place (`ISOKeyboard.position`) each key down was read at, by its HID usage.
+    private var downAt: [Int: Int] = [:]
     #endif
     #if os(iOS) || os(visionOS)
     /// GameController's keys against UIKit's presses (see `pressKey`).
@@ -987,7 +989,10 @@ public final class InputCapture {
     /// One edge of a physical key, as its HID usage: the toggle and the shortcuts in both
     /// capture states, then the host while forwarding.
     private func keyChanged(usage: Int, pressed: Bool) {
-        guard let vk = Self.hidToVK[usage] else { return }
+        // The release goes where its press went: `ISOKeyboard` can learn better in between.
+        let position = pressed ? ISOKeyboard.position(of: usage) : downAt.removeValue(forKey: usage) ?? usage
+        if pressed { downAt[usage] = position }
+        guard let vk = Self.hidToVK[position] else { return }
         if vk == 0x5B || vk == 0x5C { // physical ⌘ state, tracked in both states
             if pressed {
                 cmdKeysDown.insert(vk)

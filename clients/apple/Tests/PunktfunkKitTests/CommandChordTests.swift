@@ -148,7 +148,7 @@ final class CommandChordTests: XCTestCase {
     /// The key left of Z is OEM_102 and the one left of 1 is OEM_3 on an ISO layout; a layout
     /// with its backtick on kVK_ANSI_Grave keeps the table. No other key asks for the layout.
     func testTheISOKeyFollowsTheLayout() {
-        for iso in ["<", "\\"] {
+        for iso in ["<", "\\", "í", "]"] {
             XCTAssertEqual(InputCapture.vk(keyCode: 0x32, leftOfZ: { iso }), 0xE2)
             XCTAssertEqual(InputCapture.vk(keyCode: 0x0A, leftOfZ: { iso }), 0xC0)
         }
@@ -157,6 +157,62 @@ final class CommandChordTests: XCTestCase {
             XCTAssertEqual(InputCapture.vk(keyCode: 0x0A, leftOfZ: { other }), 0xE2)
         }
         XCTAssertEqual(InputCapture.vk(keyCode: 0, leftOfZ: { XCTFail("asked"); return nil }), 0x41)
+    }
+
+    /// A PC keyboard's Print Screen, Scroll Lock, Pause and Menu reach the host from a Mac as they
+    /// do from an iPad, and so does its ISO # key.
+    func testAPCKeyboardsExtraKeysMapLikeTheHIDPath() {
+        let kvkToHID: [UInt16: Int] = [0x69: 0x46, 0x6B: 0x47, 0x71: 0x48, 0x6E: 0x65, 0x2A: 0x32]
+        for (kvk, hid) in kvkToHID {
+            XCTAssertNotNil(InputCapture.hidToVK[hid])
+            XCTAssertEqual(InputCapture.keyCodeToVK[kvk], InputCapture.hidToVK[hid], "kVK \(kvk)")
+        }
+    }
+
+    /// What the two ISO keys type says whether the keyboard reports them reversed, and the
+    /// answer holds until a key says otherwise.
+    func testAReversedISOKeyboardIsToldByWhatItTypes() throws {
+        let rows: [(Int, String, Bool?)] = [
+            (0x35, "<", true), (0x64, "^", true), (0x64, "@", true), // Apple, German and French
+            (0x64, "<", false), (0x35, "^", false), (0x35, "`", false), // PC, and any ANSI board
+            (0x35, "í", true), (0x64, "í", false), // Hungarian, Apple and PC
+            (0x64, "\\", nil), (0x64, "§", nil), (0x64, "«", nil), (0x64, "", nil), (0x04, "<", nil),
+        ]
+        for (usage, text, want) in rows {
+            XCTAssertEqual(ISOKeyboard.reversed(usage: usage, types: text), want, "\(usage) \(text)")
+        }
+        let name = "punktfunk.tests.iso"
+        let store = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { store.removePersistentDomain(forName: name) }
+        XCTAssertEqual(ISOKeyboard.position(of: 0x35, in: store), 0x35)
+        ISOKeyboard.saw(usage: 0x35, types: "<", in: store)
+        ISOKeyboard.saw(usage: 0x64, types: "§", in: store)
+        XCTAssertEqual(ISOKeyboard.position(of: 0x35, in: store), 0x64)
+        XCTAssertEqual(ISOKeyboard.position(of: 0x64, in: store), 0x35)
+        XCTAssertEqual(ISOKeyboard.position(of: 0x04, in: store), 0x04)
+    }
+
+    /// What macOS itself types must be what a PC keyboard prints on the key each VK names. A
+    /// table checked only against the host's own would pass with both wrong the same way.
+    func testEachVKIsTheKeyThatPrintsItsCharacter() throws {
+        let printed: [String: [UInt32: String]] = [
+            "German": [0xE2: "<", 0xC0: "^", 0x59: "z", 0x5A: "y", 0xDC: "#", 0xBA: "ö", 0xDE: "ä", 0xBD: "ß"],
+            "Italian-Pro": [0xE2: "<", 0xC0: "\\", 0xBA: "ò", 0xDE: "à", 0xDC: "ù"],
+            "French-PC": [0xE2: "<", 0xC0: "²", 0x41: "q", 0x51: "a", 0xBA: "m", 0xDE: "ù"],
+            "Spanish-ISO": [0xE2: "<", 0xC0: "º", 0xBA: "ñ"],
+            "Hungarian": [0xE2: "í", 0xC0: "0", 0x59: "z"],
+            "RussianWin": [0xE2: "]", 0xC0: "ё", 0x51: "й"],
+            "US": [0xC0: "`", 0xDC: "\\", 0x59: "y", 0xBA: ";"],
+        ]
+        for (layout, keys) in printed {
+            let data = try XCTUnwrap(InputCapture.layoutData(id: "com.apple.keylayout.\(layout)"), layout)
+            let types = { (code: UInt16) in InputCapture.types(code, on: data, keyboard: 41) } // ISO
+            let codes = InputCapture.keyCodeToVK.keys.filter { $0 < 0x34 }
+            for (vk, want) in keys {
+                let code = codes.first { InputCapture.vk(keyCode: $0, leftOfZ: { types(0x32) }) == vk }
+                XCTAssertEqual(types(try XCTUnwrap(code)), want, "\(layout) VK \(String(vk, radix: 16))")
+            }
+        }
     }
 
     // Release ownership follows the forwarded physical key, not the current modifier chord

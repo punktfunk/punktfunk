@@ -488,7 +488,9 @@ public final class StreamViewController: StreamViewControllerBase {
     /// Feeds the press's key to `InputCapture`. True when the stream claims it: while captured,
     /// the `systemKeys` and every key that feed carries.
     private func takesPress(_ press: UIPress, down: Bool) -> Bool {
-        guard let key = press.key?.keyCode else { return false }
+        guard let pressed = press.key else { return false }
+        let key = pressed.keyCode
+        ISOKeyboard.saw(usage: key.rawValue, types: pressed.charactersIgnoringModifiers)
         let fed = inputCapture?.pressKey(usage: key.rawValue, down: down) ?? false
         return captured && (fed || Self.systemKeys.contains(key))
     }
