@@ -83,6 +83,27 @@ fn peer_grants(peer: &Option<Extension<PeerCertFingerprint>>, st: &GsState) -> O
     }
 }
 
+/// The refusal Moonlight shows when this peer may not open or resume app `appid`. An entry that
+/// starts nothing on the host needs no `GRANT_LAUNCH`, like a native connect that names no title.
+/// An app the catalog lacks needs it.
+fn access_refusal(
+    what: &'static str,
+    peer: &Option<Extension<PeerCertFingerprint>>,
+    st: &GsState,
+    appid: Option<u32>,
+) -> Option<&'static str> {
+    let Some(grants) = peer_grants(peer, st) else {
+        tracing::warn!("{what} rejected — this client's access has expired");
+        return Some(EXPIRED);
+    };
+    let entry = || appid.and_then(super::apps::by_id);
+    if grants & GRANT_LAUNCH == 0 && entry().is_none_or(|a| a.starts_something()) {
+        tracing::warn!("{what} rejected — this client's access grants do not include Launch");
+        return Some(NO_LAUNCH);
+    }
+    None
+}
+
 /// [`owner_opens`] for this peer.
 fn opens_owner(peer: &Option<Extension<PeerCertFingerprint>>, st: &GsState) -> bool {
     let fp = match peer {
@@ -267,18 +288,9 @@ async fn launch_under(
     q: HashMap<String, String>,
     conflict: crate::vdisplay::policy::ModeConflict,
 ) -> Response {
-    // GRANT_LAUNCH + unexpired, besides pairing. GameStream has no join of an owner-launched
-    // session and no reject codes; the client shows the refusal's `status_message`.
-    match peer_grants(&peer, &st) {
-        Some(g) if g & GRANT_LAUNCH != 0 => {}
-        Some(_) => {
-            tracing::warn!("launch rejected — this client's access grants do not include Launch");
-            return xml(error_xml(NO_LAUNCH)).into_response();
-        }
-        None => {
-            tracing::warn!("launch rejected — this client's access has expired");
-            return xml(error_xml(EXPIRED)).into_response();
-        }
+    // GameStream has no reject codes; the client shows the refusal's `status_message`.
+    if let Some(why) = access_refusal("launch", &peer, &st, Some(asked_app(&q))) {
+        return xml(error_xml(why)).into_response();
     }
     if !opens_owner(&peer, &st) {
         tracing::warn!("launch rejected — the owner's profile is locked to other devices");
@@ -460,17 +472,10 @@ async fn h_resume(
     addr: Option<Extension<PeerAddr>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    // Resume re-attaches input and media, so the same GRANT_LAUNCH + expiry gate as `/launch`.
-    match peer_grants(&peer, &st) {
-        Some(g) if g & GRANT_LAUNCH != 0 => {}
-        Some(_) => {
-            tracing::warn!("resume rejected — this client's access grants do not include Launch");
-            return xml(error_xml(NO_LAUNCH));
-        }
-        None => {
-            tracing::warn!("resume rejected — this client's access has expired");
-            return xml(error_xml(EXPIRED));
-        }
+    // Resume re-attaches input and media, so the same gate as `/launch`, for the running app.
+    let app = (st.launch.lock().unwrap_or_else(|e| e.into_inner())).map(|s| s.appid);
+    if let Some(why) = access_refusal("resume", &peer, &st, app) {
+        return xml(error_xml(why));
     }
     if !opens_owner(&peer, &st) {
         tracing::warn!("resume rejected — the owner's profile is locked to other devices");
@@ -641,7 +646,7 @@ fn launch(_st: &GsState, q: &HashMap<String, String>) -> Result<LaunchSession> {
         .get("mode")
         .and_then(|m| parse_mode(m))
         .unwrap_or((1920, 1080, 60));
-    let appid = q.get("appid").and_then(|s| s.parse().ok()).unwrap_or(1);
+    let appid = asked_app(q);
     // A stale shortcut or cached tile must not quietly open the desktop instead.
     anyhow::ensure!(
         super::apps::by_id(appid).is_some(),
@@ -658,6 +663,11 @@ fn launch(_st: &GsState, q: &HashMap<String, String>) -> Result<LaunchSession> {
         peer_ip: None,  // `h_launch` fills from the verified HTTPS peer
         owner_fp: None, // `h_launch` fills from the client cert
     })
+}
+
+/// `/launch`'s `appid`; Desktop when it names none.
+fn asked_app(q: &HashMap<String, String>) -> u32 {
+    q.get("appid").and_then(|s| s.parse().ok()).unwrap_or(1)
 }
 
 /// Moonlight's "Play audio on host" (`localAudioPlayMode`), when the request carries it.
@@ -1138,6 +1148,52 @@ mod tests {
         let _ = std::fs::remove_file(&store);
     }
 
+    /// A device without the launch grant opens and resumes Desktop, as a native connect that
+    /// names no title does. An entry that starts something needs the grant on both routes.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn desktop_needs_no_launch_grant() {
+        use crate::session_launch::launch_rows;
+        if !launch_rows::in_scratch_child(module_path!(), "desktop_needs_no_launch_grant") {
+            return;
+        }
+        let apps = r#"[{"id":1,"title":"Desktop"}, {"id":7,"title":"Game","cmd":"true"},
+            {"id":8,"title":"Big Picture","prep":[{"do":"true"}]}]"#;
+        std::fs::write(pf_paths::config_dir().join("apps.json"), apps).unwrap();
+        let st = test_state();
+        let der = b"no-launch-client".to_vec();
+        let peer = PeerCertFingerprint(Some(fp_of(&der)));
+        st.paired.lock().unwrap().push(der.clone());
+        let (np, _store) = test_registry("desktop");
+        let access = crate::native_pairing::Access {
+            grants: GRANT_ALL & !GRANT_LAUNCH,
+            expires_unix: None,
+            until_disconnect: false,
+        };
+        np.add_with_access("Guest", &fp_of(&der), Some(access))
+            .unwrap();
+        assert!(st.access.set(np).is_ok());
+
+        let refused = error_xml(NO_LAUNCH);
+        let rikey = "22".repeat(16);
+        let launch = |appid: u32| format!("/launch?appid={appid}&rikey={rikey}&rikeyid=9");
+        for title in [7, 8] {
+            let (_, body) = drive(&st, &launch(title), Some(peer.clone())).await;
+            assert_eq!(body, refused, "app {title} starts something");
+            *st.launch.lock().unwrap() = Some(LaunchSession {
+                appid: title,
+                ..owned_session(&der)
+            });
+            let (_, body) = drive(&st, "/resume", Some(peer.clone())).await;
+            assert_eq!(body, refused, "resume of app {title}");
+            *st.launch.lock().unwrap() = None;
+        }
+        let (_, body) = drive(&st, &launch(1), Some(peer.clone())).await;
+        assert!(body.contains("<gamesession>1</gamesession>"), "{body}");
+        let (_, body) = drive(&st, "/resume", Some(peer)).await;
+        assert!(body.contains("<resume>1</resume>"), "{body}");
+    }
+
     #[tokio::test]
     async fn resume_and_cancel_honor_grants_and_expiry() {
         use crate::native_pairing::Access;
@@ -1166,7 +1222,7 @@ mod tests {
             width: 1920,
             height: 1080,
             fps: 60,
-            appid: 1,
+            appid: 987654321, // no catalog entry, so resuming it takes the launch grant
             host_audio: false,
             peer_ip: None,
             owner_fp: Some(owner_fp),
