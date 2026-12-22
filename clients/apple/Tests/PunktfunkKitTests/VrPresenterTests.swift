@@ -280,6 +280,37 @@ final class VrPresenterTests: XCTestCase {
         }
     }
 
+    /// While pictures come, the presenter hides what it is told under them, and shows on top what
+    /// belongs over the game.
+    func testThePresenterPutsOnlyANoticeOverTheGame() async throws {
+        try await MainActor.run {
+            let r = try XCTUnwrap(VrRenderer(optics: Self.optics, meshes: Self.plainMeshes), "no Metal device")
+            let presenter = VrPresenter(tracker: try XCTUnwrap(Psvr2Tracker()), renderer: r, hdr: .psvr2)
+            let game = ReadyImage.planar(try Self.frame(r.device, eye: 64) { _, _, _ in SIMD3(repeating: 0.3) })
+            // Each picture arrives at or after the refresh that shows it, so none is ever old.
+            func brightest() throws -> Float {
+                var last: [SIMD3<Float>] = []
+                for _ in 0..<20 {
+                    let time = CACurrentMediaTime()
+                    presenter.submit(game, renderPose: nil, trackingGeneration: nil)
+                    last = try Self.draw(r, view: .origin, room: .zero, size: (512, 256)) { cb, target in
+                        _ = presenter.draw(cb, into: target, now: time, target: time)
+                    }
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                return last.map(\.y).max() ?? 0
+            }
+            var words = VrWords(headline: "HHHHHHHH", body: "HHHHHHHHHHHH")
+            presenter.say(words)
+            XCTAssertEqual(try brightest(), 0.3, accuracy: 0.01)
+            words.overGame = true
+            presenter.say(words)
+            XCTAssertEqual(try brightest(), Float(VrCardLayout.ink), accuracy: 0.02)
+            presenter.say(nil)
+            XCTAssertEqual(try brightest(), 0.3, accuracy: 0.01)
+        }
+    }
+
     /// The room's floor and the pose the host gets share height 0: the captured headset, which
     /// lies on a desk, answers with the eyes 1.6 m above both.
     func testTheRoomsFloorIsTheSentPosesFloor() throws {

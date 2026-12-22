@@ -1073,12 +1073,14 @@ final class VrStreamSessionTests: XCTestCase {
     /// An "off" of a moment just as the stream ends does not lose the reason either.
     func testAnEndWhileTheHeadsetIsShiftedIsHeld() throws {
         let rig = try streaming()
+        XCTAssertTrue(rig.session.worn)
         rig.headset.sensor = false
         rig.headset.pass(0.3)
         rig.link(0).onEnd?(.hostEnded)
         try rig.waitFor { rig.states.last == .ending(.hostEnded) }
         rig.headset.pass(0.9)
         try rig.waitForEnd()
+        XCTAssertFalse(rig.session.worn)
         rig.assertTeardown(quits: [false])
     }
 
