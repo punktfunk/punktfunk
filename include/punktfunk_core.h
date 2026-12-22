@@ -3507,10 +3507,11 @@ PunktfunkStatus punktfunk_locked_profile_unlock_message(const uint8_t *challenge
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// The sentence the host sent when it refused the last connect, pairing or access request on
-// this thread, for a caller holding a `PUNKTFUNK_STATUS_REJECTED_*` status: a host can name
-// what only it knows, such as who holds the seat. Empty when it said nothing. Read on the
-// calling thread, right after the failed call. `INVALID_ARG` when `out` is null or `cap` too small for it and a NUL.
+// The sentence the host sent when it refused the last connect, pairing or request for
+// access on this thread, for a caller holding a `PUNKTFUNK_STATUS_REJECTED_*` status: a
+// host can name what only it knows, such as who holds the seat. Empty when it said nothing.
+// Read on the same thread, right after the failed call. `INVALID_ARG` when `out` is null or
+// `cap` too small for it and a NUL.
 //
 // # Safety
 // `out` is null or writable for `cap` bytes.
