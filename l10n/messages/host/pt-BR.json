@@ -595,6 +595,7 @@
 	"launch_shared_screen": "Não foi possível iniciar esse jogo — esta tela é compartilhada, e o primeiro dispositivo a conectar escolhe o jogo",
 	"launch_title_not_in_library": "Não foi possível iniciar esse jogo — ele não está mais na biblioteca deste host",
 	"launch_title_not_on_desktop": "Não foi possível iniciar esse jogo — esta área de trabalho não tem o emulador, o launcher nem os arquivos dele",
+	"launch_vr_home_crashing": "O SteamVR Home não para de falhar no host, e por isso nenhum jogo abre. Desative o SteamVR Home nas configurações do SteamVR e abra o jogo de novo.",
 	"seatcheck_account_administrator": "A conta do Windows {account} deste posto é de administrador, mas a conta de um posto precisa ser de usuário padrão. Mude-a para usuário padrão no Windows.",
 	"seatcheck_account_gone": "A conta do Windows {account} deste posto foi excluída ou recriada. Remova o perfil e adicione-o novamente.",
 	"seatcheck_account_group": "A conta do Windows {account} deste posto não está mais no grupo {group}. O posto a coloca de volta no grupo na próxima vez que iniciar.",

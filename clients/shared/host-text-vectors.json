@@ -88,6 +88,7 @@
     {"id": "launch_nothing_to_run", "params": {"title": "Quail"}, "english": "The host's own English.", "sentence": "Couldn't start Quail — this host had nothing to run for it"},
     {"id": "launch_shared_screen", "params": {}, "english": "The host's own English.", "sentence": "Couldn't start that game — this screen is shared, and the first device to connect picks the game"},
     {"id": "launch_title_not_in_library", "params": {}, "english": "The host's own English.", "sentence": "Couldn't start that game — it isn't in this host's library anymore"},
+    {"id": "launch_vr_home_crashing", "params": {}, "english": "The host's own English.", "sentence": "SteamVR Home keeps crashing on the host, so games can't start. Turn off SteamVR Home in SteamVR's settings, then start the game again."},
     {"id": "seatline_seat_gone", "params": {}, "english": "The host's own English.", "sentence": "This profile's seat is missing. Remove the profile and add it again."},
     {"id": "seatline_sign_in_once", "params": {"profile": "Kid"}, "english": "The host's own English.", "sentence": "Sign in to Kid's Windows account on the host computer first."},
     {"id": "seatline_stage_display_try", "params": {"attempt": "2", "total": "3"}, "english": "The host's own English.", "sentence": "Checking the seat's screen and graphics card (try 2 of 3)…"},

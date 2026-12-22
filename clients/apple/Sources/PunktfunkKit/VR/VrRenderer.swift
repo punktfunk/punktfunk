@@ -1,6 +1,7 @@
 // One refresh of the PS VR2's panel, drawn on the GPU: each eye through its lens mesh, showing
-// the newest frame turned to the head's pose over the waiting room. It draws into any texture,
-// so the presenter draws into the display link's drawable and a test into an offscreen one.
+// the newest frame turned to the head's pose over the waiting room and its card of text. It draws
+// into any texture, so the presenter draws into the display link's drawable and a test into an
+// offscreen one.
 //
 // Axes are OpenVR's tracking axes end to end: metres, +x right, +y up, -z forward. An eye looks
 // down its own -z; a point of its picture at tangents (x, y-down) looks along (x, -y, -1).
@@ -27,14 +28,16 @@ struct VrFrameDraw {
     let weight: Float
 }
 
-/// The lens shader's `Eye`, field for field: 144 bytes.
+/// The lens shader's `Eye`, field for field: 224 bytes.
 struct VrEyeUniform {
     var head: simd_float3x3
     var toFrame: simd_float3x3
+    var toCard: simd_float3x3
     var tangents: SIMD4<Float>
     var origin: SIMD4<Float>
     var frame: SIMD4<Float>
     var room: SIMD4<Float>
+    var card: SIMD4<Float>
 }
 
 final class VrRenderer {
@@ -52,8 +55,13 @@ final class VrRenderer {
     private let biplanar, planar, pqBiplanar, pqPlanar: MTLRenderPipelineState
     private let cache: CVMetalTextureCache
     private let eyes: [Eye]
-    /// Bound in place of a frame, so the shader always has a texture.
+    /// Bound in place of a frame or a card, so the shader always has its textures.
     private let noFrame: MTLTexture
+    /// Three cards, used in turn, so a card that fades out is not drawn over while a refresh still
+    /// reads it. Made once: no refresh ever frees one.
+    private let cards: [MTLTexture]
+    /// How many cards were written. The main thread's.
+    private var written: UInt64 = 0
     /// Three frame textures, used in turn: a refresh that took the newest frame just before the
     /// next one arrived still reads the frame it took, unless two more arrive before it encodes.
     private var frames: [MTLTexture] = []
@@ -70,16 +78,20 @@ final class VrRenderer {
     }
 
     /// `meshes` overrides the lens meshes, left eye first: a test draws through a plain grid.
-    init?(optics: Psvr2Optics, meshes: [Psvr2Lens.Mesh]? = nil) {
+    /// `shader` overrides the lens shader for a test.
+    init?(optics: Psvr2Optics, meshes: [Psvr2Lens.Mesh]? = nil, shader: String = shaderSource) {
         guard let video = MetalVideoPresenter.pipelines, let queue = video.device.makeCommandQueue(),
-              let library = try? video.device.makeLibrary(source: Self.shaderSource, options: nil)
+              let library = try? video.device.makeLibrary(source: shader, options: nil)
         else { return nil }
         let device = video.device
         var cache: CVMetalTextureCache?
         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
         let one = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
-        guard let cache, let noFrame = device.makeTexture(descriptor: one) else { return nil }
+        let card = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: VrCardLayout.width, height: VrCardLayout.height, mipmapped: false)
+        let cards = (0..<3).compactMap { _ in device.makeTexture(descriptor: card) }
+        guard let cache, let noFrame = device.makeTexture(descriptor: one), cards.count == 3 else { return nil }
         func state(_ library: MTLLibrary, _ vertex: String, _ fragment: String) -> MTLRenderPipelineState? {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = library.makeFunction(name: vertex)
@@ -112,30 +124,50 @@ final class VrRenderer {
         self.pqPlanar = pqPlanar
         self.cache = cache
         self.noFrame = noFrame
+        self.cards = cards
         self.eyes = eyes
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         pass.colorAttachments[0].storeAction = .store
     }
 
+    /// Draws `words` into the next card texture and returns the card's number, 1 for the first. A
+    /// refresh encoded after this returns may show it. The main thread's.
+    func write(_ words: VrWords) -> UInt64 {
+        written += 1
+        let texture = texture(ofCard: written)
+        VrCardLayout(words).draw { bytes, bytesPerRow in
+            texture.replace(region: MTLRegionMake2D(0, 0, VrCardLayout.width, VrCardLayout.height),
+                            mipmapLevel: 0, withBytes: bytes, bytesPerRow: bytesPerRow)
+        }
+        return written
+    }
+
+    func texture(ofCard number: UInt64) -> MTLTexture { cards[Int(number % 3)] }
+
     /// Encodes both eyes into `target`, a `pixelFormat` texture the panel's size. `room` is the
     /// floor point the waiting room is centred on, `white` the code of SDR white the frame was
     /// converted with. The frame holds both eyes side by side, left first, each drawn with that
-    /// eye's projection. Allocates nothing of its own.
+    /// eye's projection; it covers the room and `card`. Allocates nothing of its own.
     func encode(_ cb: MTLCommandBuffer, into target: MTLTexture, view: VrView, room: SIMD3<Float>,
-                white: Float = 1, frame: VrFrameDraw? = nil) {
+                white: Float = 1, frame: VrFrameDraw? = nil, card: VrCardDraw? = nil) {
         pass.colorAttachments[0].texture = target
         guard let encoder = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
         encoder.setRenderPipelineState(pipeline)
         let texture = frame?.texture ?? noFrame
         encoder.setFragmentTexture(texture, index: 0)
+        encoder.setFragmentTexture(card.map { self.texture(ofCard: $0.number) } ?? noFrame, index: 1)
         let head = simd_float3x3(view.orientation)
         for (i, eye) in eyes.enumerated() {
             var side = Float(i)
+            let origin = view.position + view.orientation.act(eye.offset)
+            let toCard = card?.place.toCard(eye: origin, axes: head)
             var u = VrEyeUniform(
-                head: head, toFrame: frame?.toFrame ?? matrix_identity_float3x3, tangents: eye.tangents,
-                origin: SIMD4(view.position + view.orientation.act(eye.offset), frame?.weight ?? 0),
-                frame: SIMD4(side / 2, 0.5, 0.5 / Float(texture.width), 0), room: SIMD4(room, white))
+                head: head, toFrame: frame?.toFrame ?? matrix_identity_float3x3,
+                toCard: toCard ?? matrix_identity_float3x3, tangents: eye.tangents,
+                origin: SIMD4(origin, frame?.weight ?? 0),
+                frame: SIMD4(side / 2, 0.5, 0.5 / Float(texture.width), 0), room: SIMD4(room, white),
+                card: SIMD4(toCard == nil ? 0 : card?.weight ?? 0, 0, 0, 0))
             encoder.setVertexBuffer(eye.vertices, offset: 0, index: 0)
             encoder.setVertexBytes(&side, length: MemoryLayout<Float>.size, index: 1)
             encoder.setFragmentBytes(&u, length: MemoryLayout<VrEyeUniform>.stride, index: 0)
@@ -218,7 +250,7 @@ final class VrRenderer {
     /// the horizon and a pool of light round the room's centre. Every colour stays under a fifth
     /// of SDR white: a bright full field glares in a headset. The colours are panel codes as they
     /// stand, on any panel.
-    private static let shaderSource = """
+    static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
 
@@ -231,18 +263,16 @@ final class VrRenderer {
         float2 uvB;
     };
 
-    // `VrEyeUniform` in Swift. `head` turns eye axes into tracking axes; `toFrame` turns them
-    // into the axes the frame was drawn in. Tangents are left, right, top, bottom with y down.
-    // `origin.xyz` is the eye in tracking space, `origin.w` the frame's weight; `frame.xy` is
-    // the eye's left edge and width in the frame texture, `frame.z` half a texel; `room.xyz`
-    // is the floor point the room is centred on, `room.w` the code of SDR white.
+    // `VrEyeUniform` in Swift.
     struct Eye {
-        float3x3 head;
-        float3x3 toFrame;
-        float4 tangents;
-        float4 origin;
-        float4 frame;
-        float4 room;
+        float3x3 head;     // eye axes into tracking axes
+        float3x3 toFrame;  // eye axes into the axes the frame was drawn in
+        float3x3 toCard;   // eye axes into the card's (`VrCardPlace.toCard`)
+        float4 tangents;   // left, right, top, bottom with y down
+        float4 origin;     // the eye in tracking space; w: the frame's weight
+        float4 frame;      // the eye's left edge and width in the frame texture, half a texel
+        float4 room;       // the floor point the room is centred on; w: the code of SDR white
+        float4 card;       // x: the card's weight
     };
 
     constant float3 HORIZON = float3(0.16, 0.17, 0.19);
@@ -299,19 +329,33 @@ final class VrRenderer {
         return float4(tex.sample(s, float2(x, uv.y)).rgb, cover * e.origin.w);
     }
 
+    // The card of text along eye ray `d`, over the room behind it. Its texels are premultiplied
+    // and clear outside the card, so nothing shows of the texture's own edge.
+    static float3 carded(float3 behind, float3 d, texture2d<float> card, constant Eye &e) {
+        if (e.card.x <= 0.0) return behind;
+        float3 p = e.toCard * d;
+        if (p.z <= 0.0 || any(abs(p.xy) >= p.z)) return behind;
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float4 t = card.sample(s, 0.5 + 0.5 * float2(p.x, -p.y) / p.z) * e.card.x;
+        return behind * (1.0 - t.a) + t.rgb * e.room.w;
+    }
+
     // One colour channel at a point of the lens's picture; outside the picture the panel is
-    // dark. `convert` has scaled the frame to SDR white's code; the room is scaled to it here.
-    static float channel(float2 uv, int c, texture2d<float> tex, constant Eye &e) {
+    // dark. `convert` has scaled the frame to SDR white's code; the room and the card are scaled
+    // to it here.
+    static float channel(float2 uv, int c, texture2d<float> tex, texture2d<float> card, constant Eye &e) {
         if (any(uv < 0.0) || any(uv > 1.0)) return 0.0;
         float3 d = ray(uv, e.tangents);
         float4 f = framed(d, tex, e);
-        return mix(room(e.origin.xyz, e.head * d, e.room.xyz) * e.room.w, f.rgb, f.a)[c];
+        float3 behind = room(e.origin.xyz, e.head * d, e.room.xyz) * e.room.w;
+        behind = carded(behind, d, card, e);
+        return mix(behind, f.rgb, f.a)[c];
     }
 
     fragment float4 vr_lens_fs(LensOut in [[stage_in]], constant Eye &e [[buffer(0)]],
-                               texture2d<float> tex [[texture(0)]]) {
-        float3 c = float3(channel(in.uvR, 0, tex, e), channel(in.uvG, 1, tex, e),
-                          channel(in.uvB, 2, tex, e));
+                               texture2d<float> tex [[texture(0)]], texture2d<float> card [[texture(1)]]) {
+        float3 c = float3(channel(in.uvR, 0, tex, card, e), channel(in.uvG, 1, tex, card, e),
+                          channel(in.uvB, 2, tex, card, e));
         return float4(c, 1.0);
     }
     """

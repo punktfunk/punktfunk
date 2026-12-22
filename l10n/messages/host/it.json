@@ -595,6 +595,7 @@
 	"launch_shared_screen": "Impossibile avviare quel gioco — questo schermo è condiviso e il gioco lo sceglie il primo dispositivo che si connette",
 	"launch_title_not_in_library": "Impossibile avviare quel gioco — non è più nella libreria di questo host",
 	"launch_title_not_on_desktop": "Impossibile avviare quel gioco — su questo desktop mancano il suo emulatore, il launcher o i file di gioco",
+	"launch_vr_home_crashing": "SteamVR Home continua ad arrestarsi in modo anomalo sull’host e impedisce l’avvio dei giochi. Disattiva SteamVR Home nelle impostazioni di SteamVR, poi avvia di nuovo il gioco.",
 	"seatcheck_account_administrator": "L’account Windows {account} della postazione è un amministratore, ma l’account di una postazione deve essere un utente standard. Impostalo come utente standard in Windows.",
 	"seatcheck_account_gone": "L’account Windows {account} della postazione è stato eliminato o ricreato. Rimuovi il profilo e aggiungilo di nuovo.",
 	"seatcheck_account_group": "L’account Windows {account} della postazione non è più nel gruppo {group}. La postazione lo aggiunge di nuovo al prossimo avvio.",

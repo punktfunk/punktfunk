@@ -23,6 +23,14 @@ final class HostTextTests: XCTestCase {
         }
     }
 
+    /// A German Mac shows the notice about SteamVR Home in German.
+    func testTheSteamVRHomeNoticeReadsInGerman() throws {
+        let path = try XCTUnwrap(HostText.bundle.path(forResource: "de", ofType: "lproj"))
+        let german = try XCTUnwrap(Bundle(path: path))
+        let said = HostText.word("launch_vr_home_crashing", english: "The host's English.", in: german)
+        XCTAssertTrue(said.hasPrefix("SteamVR Home stürzt auf dem Host immer wieder ab"), said)
+    }
+
     /// Every `screen_wish` row: the preset's spelling and the echo's reason word as its
     /// `sentence`, or as nothing. The reason codes are the C header's.
     func testAScreenWishTheHostDidNotGiveWordsAsItsSentence() throws {

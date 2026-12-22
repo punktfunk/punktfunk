@@ -310,6 +310,8 @@
 	"apple_vr_wait_usb_body": "Das Display des Headsets ist verbunden, die USB-Verbindung fehlt aber noch. Prüf das USB-Kabel.",
 	"apple_vr_wait_display_body": "Das Headset ist über USB verbunden, sein Display fehlt aber noch. Prüf das DisplayPort-Kabel.",
 	"apple_vr_wait_desktop_body": "macOS hält das Display des Headsets vom Schreibtisch fern. Stell das Headset unter Kontrollzentrum → Bildschirmsynchronisierung auf „Erweiterte Darstellung“.",
+	"apple_vr_starting": "SteamVR wird auf dem Host gestartet…",
+	"apple_vr_waiting_picture": "Warten auf das Bild von {host}…",
 	"apple_vr_streaming": "Stream von {host} läuft im Headset",
 	"apple_vr_headset_unavailable": "Das Headset ist nicht erreichbar. Zieh es ab, steck es wieder ein und versuch es dann noch mal.",
 	"apple_vr_headset_left": "Der VR-Stream ist zu Ende – das Headset wurde getrennt",

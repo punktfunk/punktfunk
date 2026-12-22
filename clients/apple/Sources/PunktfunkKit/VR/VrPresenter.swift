@@ -4,11 +4,11 @@
 //
 // Each refresh asks the head tracker for the pose at the moment that refresh is seen and draws
 // with it, so a refresh that comes late still shows the head where it is. The newest frame is
-// turned to that pose over the waiting room, as `VrFrameRule` says. The refresh path
-// waits on nothing but the drawable: the tracker's `pose(at:)` takes no lock a USB thread holds
-// for long, and the frame's, the light's and the counters' locks are held for a few stores. Nothing
-// logs, and the only allocations per refresh are inside Metal's calls: the command buffer and its
-// handlers.
+// turned to that pose over the waiting room, as `VrFrameRule` says, and a card of text stands in
+// the room, as `VrCardRule` says. The refresh path waits on nothing but the drawable: the tracker's
+// `pose(at:)` takes no lock a USB thread holds for long, and the frame's, the card's, the light's and
+// the counters' locks are held for a few stores. Nothing logs, and the only allocations per refresh
+// are inside Metal's calls: the command buffer and its handlers.
 //
 // `start` and `stop` run on the main thread. `stop` restores the display's mode; the mode is set
 // for this process only, so the system restores it too if the process dies. When the headset's
@@ -53,6 +53,8 @@ public final class VrPresenter: @unchecked Sendable {
     private let blackPresented: MTLDrawablePresentedHandler
     /// The newest converted frame, swapped in by `submit`.
     private let newest = OSAllocatedUnfairLock<Frame?>(uncheckedState: nil)
+    /// The number of the card to show, 0 for none, swapped in by `say`.
+    private let newestCard = OSAllocatedUnfairLock<UInt64>(initialState: 0)
     private let hdr: VrHdr
     private let lights: OSAllocatedUnfairLock<VrLightSwitch>
     /// Has the headset set to a light and tells whether it took the level, without blocking.
@@ -77,6 +79,7 @@ public final class VrPresenter: @unchecked Sendable {
     var period: CFTimeInterval = 1.0 / 90
     private var view = VrView.origin
     private var room: (centre: SIMD3<Float>, generation: UInt64)?
+    private var card = VrCardRule()
     private var onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)?
     /// The number of the frame drawn last.
     private var lastDrawn: UInt64 = 0
@@ -255,6 +258,14 @@ public final class VrPresenter: @unchecked Sendable {
         tally.submitted()
     }
 
+    /// Shows `words` on a card in the waiting room, nil for no card, from the next refresh on. A
+    /// frame covers the card with the room. Before `start` too.
+    @MainActor
+    public func say(_ words: VrWords?) {
+        let number = words.map(renderer.write) ?? 0
+        newestCard.withLock { $0 = number }
+    }
+
     /// What the presenter has counted since `start`.
     public func stats() -> VrPresentStats { tally.snapshot() }
 
@@ -300,20 +311,22 @@ public final class VrPresenter: @unchecked Sendable {
         return f.renderPose
     }
 
-    /// Encodes the refresh shown at `target`: the newest frame over the room, both in the codes of
-    /// the light the panel is in, or black while the light changes. `shown` hears of its present;
-    /// `frame` is the newest frame, drawn unless `use` is the room alone.
+    /// Encodes the refresh shown at `target`: the newest frame over the room and its card, all in
+    /// the codes of the light the panel is in, or black while the light changes. `shown` hears of its
+    /// present; `frame` is the newest frame, drawn unless `use` is the room alone.
     func draw(_ cb: MTLCommandBuffer, into texture: MTLTexture, now: CFTimeInterval, target: CFTimeInterval)
         -> (use: VrFrameRule.Use, shown: MTLDrawablePresentedHandler, frame: Frame?) {
         let newest = newest.withLockUnchecked { $0 }
         let draw = Self.frameDraw(newest, seenAt: target, head: view.orientation, generation: room?.generation)
+        let card = card.refresh(
+            newestCard.withLock { $0 }, view: view, generation: room?.generation, at: target)
         let step = lights.withLock {
             $0.refresh(draw.frame == nil ? nil : newest?.light, now: now, target: target, period: period)
         }
         switch step {
         case .show(let light):
             renderer.encode(cb, into: texture, view: view, room: room?.centre ?? .zero,
-                            white: hdr.white(light), frame: draw.frame)
+                            white: hdr.white(light), frame: draw.frame, card: card)
             return (draw.use, presented, newest)
         case .black(let ask):
             renderer.encodeBlack(cb, into: texture)

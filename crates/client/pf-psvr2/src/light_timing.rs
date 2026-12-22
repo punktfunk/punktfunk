@@ -43,6 +43,10 @@ const TRY_NS: i64 = CYCLE_NS / TRIES;
 pub const LATE_NS: i64 = 60 * MS;
 /// Exposures to count before lights are compared.
 const ENOUGH: u32 = 10;
+/// Two tries show the same hand if the darker one adds this part of what the brighter one adds. Two
+/// 0.76 ms apart reach every place of a light, the darker one with 0.68 of it in the tests' model.
+/// In 21 recorded searches the least was 0.63.
+const SAME_LIGHT: f32 = 0.5;
 /// Lights an exposure that a flash must add to count as seen. One camera that sees a controller
 /// well counts six and more.
 const CONTRAST: f32 = 3.0;
@@ -330,6 +334,10 @@ struct Hand {
     /// When the controller took the last command.
     taken_ns: Option<i64>,
     sequence: u8,
+    /// The search that found its delay saw it in one try only: it came or left meanwhile, or that
+    /// was a lamp. The delay can be at the edge of its light, where the flash soon leaves it. From
+    /// this time on the search can go on.
+    seen_once: Option<i64>,
     /// The last command was a flash.
     flashes: bool,
     /// The last command put the flash beside the exposures.
@@ -350,6 +358,8 @@ struct Proof {
     /// Those that placed the hand, moved or not, and all exposures since the first of them.
     places: u32,
     within: u32,
+    /// The last one did.
+    placed: bool,
 }
 
 impl Hand {
@@ -404,13 +414,30 @@ struct Search {
     /// last try, so the count before a new search may hold its light.
     least: f32,
     count: Count,
-    /// Exposures that placed the hand, in this try and in those before it that were seen.
+    /// Exposures that placed the hand: before the first try, then in this one and in those before
+    /// it that were seen.
     places: u32,
     /// When the command of the first delay that was seen went out.
     hit_ns: Option<i64>,
     /// That delay and the two or three beside it, with their lights.
     seen: Vec<(i64, f32)>,
+    /// It goes on from the one try that showed the hand in the search before.
+    goes_on: bool,
     story: String,
+}
+
+impl Search {
+    /// Two of the tries show the hand, about as bright.
+    fn shows_twice(&self) -> bool {
+        let more = |&(_, n): &(i64, f32)| n - self.least;
+        let most = self.seen.iter().map(more).fold(0.0, f32::max);
+        let same = self
+            .seen
+            .iter()
+            .map(more)
+            .filter(|n| *n >= most * SAME_LIGHT);
+        same.count() > 1
+    }
 }
 
 #[derive(Default)]
@@ -494,12 +521,13 @@ impl Timing {
             }
             // During the other hand's search the solver can put this one on the other's ring.
             if let Some(search) = &mut self.search {
-                if search.side == side && search.trying.is_some() {
+                if search.side == side {
                     search.places += placed;
                 }
             } else if let Some(proof) = hand.proof.as_mut().filter(|_| hand.delay.is_some()) {
                 proof.exposures += u32::from(moves[side as usize] || hand.old.is_some());
                 proof.places += placed;
+                proof.placed = placed > 0;
                 proof.within += u32::from(proof.places > 0);
                 if proof.within > PLACES_WITHIN {
                     (proof.places, proof.within) = (0, 0);
@@ -509,13 +537,17 @@ impl Timing {
         }
     }
 
-    /// Keeps the delay for good if enough exposures placed the hand.
+    /// Keeps the delay for good if enough exposures placed the hand. One that was seen once only is
+    /// the hand's then, but not for good: its search has to go on.
     fn prove(&mut self, side: Side) {
         let known = self.known(side);
         let hand = &mut self.hands[side as usize];
         if hand.proof.as_ref().is_some_and(|p| p.places >= PLACES) {
-            (hand.known, hand.misses) = (known, 0);
-            (hand.proof, hand.old, hand.asked) = (None, None, 0);
+            hand.old = None;
+            if hand.seen_once.is_none() {
+                (hand.known, hand.misses) = (known, 0);
+                (hand.proof, hand.asked) = (None, 0);
+            }
         }
     }
 
@@ -523,11 +555,15 @@ impl Timing {
     /// starts from the lights at that delay, and the hand keeps it if no try is seen.
     fn doubted(&self, side: Side, now_ns: i64) -> bool {
         let hand = &self.hands[side as usize];
-        let unproven = (hand.proof.as_ref()).is_some_and(|p| p.exposures >= UNPROVEN);
+        let Some(proof) = hand.proof.as_ref().filter(|_| hand.delay.is_some()) else {
+            return false;
+        };
+        let unproven = proof.exposures >= UNPROVEN && now_ns >= hand.rest_until_ns;
+        // It is in view again, so the search that saw it once can go on.
+        let goes_on = proof.placed && hand.seen_once.is_some_and(|from| now_ns >= from);
         // One that waits in `old` comes back first. So does the flash after a dropped search: a
         // hand that is searched for gets no command before its first try.
-        let there = hand.old.is_none() && hand.settled(now_ns);
-        hand.delay.is_some() && there && unproven && now_ns >= hand.rest_until_ns
+        hand.old.is_none() && hand.settled(now_ns) && (unproven || goes_on)
     }
 
     /// A delay that took another's place and is not proven either gives way to it.
@@ -540,6 +576,7 @@ impl Timing {
         }
         if let Some(old) = hand.old.take() {
             hand.go_to(old, 0);
+            hand.seen_once = None;
             hand.ended += 1;
             self.news
                 .push(format!("light hand={side:?} back to the delay before"));
@@ -732,6 +769,7 @@ impl Timing {
                 places: 0,
                 hit_ns: None,
                 seen: Vec::new(),
+                goes_on: false,
                 story: String::new(),
             });
         }
@@ -788,6 +826,17 @@ impl Timing {
             s.tries = self.tries(side);
             s.least = s.dark.mean();
             s.story = format!("dark:{:.1}", s.least);
+            // A hand that was seen in one try only is in that try's light again if it adds to the
+            // lights the room had, or, in a room that got darker, if it is placed. That try then
+            // counts as seen, and the two beside it follow, the one that came last before first.
+            let lit = s.least >= hand.dark + CONTRAST || s.places * 2 > s.dark.exposures;
+            let once = hand.delay.filter(|_| hand.seen_once.is_some() && lit);
+            (s.hit_ns, s.seen, s.goes_on) = (None, Vec::new(), once.is_some());
+            if let Some(delay) = once {
+                (s.hit_ns, s.seen) = (hand.told_ns, vec![(delay, s.least)]);
+                s.tries = [-TRY_NS / 2, TRY_NS / 2].map(|d| delay + d).into();
+                s.least = hand.dark.min(s.least - CONTRAST);
+            }
         }
         if !self.may(side, now_ns) {
             self.search = Some(s);
@@ -806,6 +855,10 @@ impl Timing {
                         s.tries.push_back(delay + (delay - hit));
                     }
                 }
+                // One that goes on takes no more of the other hand's light than it needs.
+                if s.goes_on && s.shows_twice() {
+                    s.tries.clear();
+                }
             } else if lights >= s.least + CONTRAST {
                 s.hit_ns = self.hands[side as usize].told_ns;
                 s.seen.push((tried, lights));
@@ -815,6 +868,9 @@ impl Timing {
             }
         }
         if let Some(delay) = s.tries.pop_front() {
+            if s.trying.is_none() {
+                s.places = 0;
+            }
             (s.trying, s.count) = (Some(delay), Count::default());
             self.search = Some(s);
             return self.flash(side, delay, now_ns).map(|blink| (side, blink));
@@ -823,7 +879,7 @@ impl Timing {
         let alone = self.hands[other(side) as usize].ticks.is_none();
         let hand = &mut self.hands[side as usize];
         let after = |ns: i64| (ns - hand.since_ns) as f64 * 1e-9;
-        let (now, story) = (after(now_ns), s.story);
+        let (now, story) = (after(now_ns), std::mem::take(&mut s.story));
         let Some(hit_ns) = s.hit_ns else {
             hand.misses += 1;
             hand.ended += u32::from(hand.misses == 1);
@@ -832,9 +888,13 @@ impl Timing {
             self.news.push(line);
             if hand.delay.is_some() {
                 self.ask_later(side, 0, now_ns);
+                let hand = &mut self.hands[side as usize];
+                hand.seen_once = hand.seen_once.map(|_| hand.rest_until_ns);
             }
             return None;
         };
+        // It goes on once: a hand that is in view for moments takes no more of the other's light.
+        hand.seen_once = (!s.goes_on && !s.shows_twice()).then_some(now_ns);
         // The middle of what was seen, each delay with the weight of its lights.
         let hit = s.seen[0].0;
         let more = |n: f32| f64::from(n - s.least);
@@ -843,7 +903,7 @@ impl Timing {
         let delay = hit + (s.seen.iter().map(off).sum::<f64>() / all) as i64;
         let known = (delay - late).rem_euclid(CYCLE_NS);
         let (ms, first) = (known as f64 / MS as f64, after(hit_ns));
-        hand.old = hand.delay.replace(delay);
+        hand.old = hand.delay.replace(delay).filter(|_| !s.goes_on);
         hand.dark = s.least;
         hand.ended += 1;
         self.news.push(format!(
@@ -1648,6 +1708,202 @@ mod tests {
         let theirs = w.timing.known(Side::Left).unwrap();
         assert_ne!(theirs, MS);
         assert_eq!(start(&w), theirs);
+    }
+
+    /// How far the left hand's flash is from its best place.
+    fn beside(w: &World) -> i64 {
+        w.off_by(0, w.exposures * w.period).unwrap().abs()
+    }
+
+    /// A search whose first try is `off` ns beside the best place of the left hand. The right one
+    /// is proven.
+    fn searched_beside(seed: u32, off: i64) -> World {
+        let mut w = world(seed);
+        w.switch_on(1);
+        // Until the clock of the left one is good.
+        w.on[0] = true;
+        w.timing.hands[0].rest_until_ns = i64::MAX;
+        w.run(35_000);
+        w.timing.hands[0].known = Some(BEST_NS[0] + off);
+        w.timing.hands[0].rest_until_ns = 0;
+        w
+    }
+
+    /// The first try is at the edge of the left hand's light, and the hand leaves the view before
+    /// the try that would show more of it. That delay is not proven, however often it places the
+    /// hand: once the hand is back the search goes on, and ends in full light.
+    #[test]
+    fn a_hand_that_leaves_during_its_search_is_not_kept_at_the_edge_of_its_light() {
+        for seed in 0..8 {
+            let mut w = searched_beside(seed, 800_000 + 30_000 * i64::from(seed));
+            // Before the second try, or before the third.
+            let tries = 1 + seed as usize % 2;
+            until(&mut w, |s| s.is_some_and(|s| s.seen.len() == tries));
+            assert!(w.timing.search.as_ref().unwrap().places >= PLACES);
+            w.view[0] = 0.0;
+            until(&mut w, |s| s.is_none());
+            w.run(3_000);
+            let edge = beside(&w);
+            assert!(edge > FULL_NS && edge < DARK_NS, "{seed}: {edge} ns");
+            assert!(w.timing.hands[0].proof.is_some(), "{seed}: proven there");
+            assert_eq!(w.run(1_000)[1], 1.0, "{seed}: asked while it is away");
+            w.view[0] = 1.0;
+            w.run(6_000);
+            assert!(beside(&w) < FULL_NS, "{seed}: {} ns", beside(&w));
+            assert!(w.timing.hands[0].proof.is_none(), "{seed}: not proven");
+            assert_eq!(w.run(5_000), [1.0, 1.0], "{seed}");
+        }
+    }
+
+    /// It is judged anew until the first try goes out whether the hand is in its light still.
+    #[test]
+    fn a_search_that_loses_the_hand_before_its_first_try_starts_over() {
+        let mut w = searched_beside(1, 600_000);
+        until(&mut w, |s| s.is_some_and(|s| s.seen.len() == 1));
+        w.view[0] = 0.0;
+        until(&mut w, |s| s.is_none());
+        w.view[0] = 1.0;
+        until(&mut w, |s| s.is_some_and(|s| !s.seen.is_empty()));
+        let search = w.timing.search.as_mut().unwrap();
+        assert!(search.trying.is_none());
+        // The solver placed it at first.
+        (search.dark.lights, search.places) = (0, 1);
+        w.run(1);
+        let search = w.timing.search.as_ref().unwrap();
+        assert!(search.seen.is_empty() && search.hit_ns.is_none());
+    }
+
+    /// A hand with few lights is seen in one try. In the first row the room has got darker when it
+    /// is back, and shows fewer lights with the hand than it did without: the search goes on as the
+    /// solver places the hand, for one try. In the second one that try shows only the room's many
+    /// lights, and another follows.
+    #[test]
+    fn a_search_goes_on_in_a_darker_room_or_a_bright_one() {
+        for (off, before, now, tries) in [(600_000, 15.0, 3.0, 1), (-600_000, 20.0, 20.0, 2)] {
+            let mut w = searched_beside(1, off);
+            (w.room, w.view[0]) = (before, 0.3);
+            until(&mut w, |s| s.is_some_and(|s| s.seen.len() == 1));
+            w.view[0] = 0.0;
+            until(&mut w, |s| s.is_none());
+            let hand = &w.timing.hands[0];
+            assert!(hand.seen_once.is_some() && hand.dark >= before as f32);
+            (w.room, w.view[0]) = (now, 0.3);
+            until(&mut w, |s| s.is_some());
+            w.run(2_500 + tries * 1_000);
+            assert!(w.timing.hands[0].proof.is_none(), "{:?}", w.timing.news());
+            let beside = beside(&w);
+            assert!(beside < 300_000, "{before} {now}: {beside} ns");
+            assert_eq!(w.run(5_000), [1.0, 1.0]);
+        }
+    }
+
+    /// A search asks about a delay, and its first try is that delay by chance. It is no search that
+    /// goes on: when it sees the hand twice, it has one more try to make, and `old` is kept.
+    #[test]
+    fn a_search_that_starts_at_the_hands_own_delay_does_not_go_on() {
+        let mut w = unproven(1);
+        w.view = [0.0; 2];
+        until(&mut w, |s| s.is_some());
+        let delay = w.timing.hands[0].delay.unwrap();
+        let late = w.timing.late(Side::Left);
+        w.timing.hands[0].known = Some((delay - late).rem_euclid(CYCLE_NS));
+        // What is placed before the first try is not of that try.
+        w.timing.solved([true, false], [true; 2], w.now);
+        assert_eq!(w.timing.search.as_ref().unwrap().places, 1);
+        until(&mut w, |s| s.is_some_and(|s| s.trying.is_some()));
+        let search = w.timing.search.as_ref().unwrap();
+        assert_eq!((search.trying, search.places), (Some(delay), 0));
+        w.view = [1.0; 2];
+        until(&mut w, |s| s.is_none_or(|s| s.seen.len() == 2));
+        assert!(w.timing.search.is_some());
+        until(&mut w, |s| s.is_none());
+        assert_eq!(w.timing.hands[0].old, Some(delay));
+    }
+
+    /// The hand is there for a moment while the search rests, and away when it could go on: that
+    /// would find nothing.
+    #[test]
+    fn a_search_goes_on_only_while_the_hand_is_in_view() {
+        let mut w = searched_beside(1, 600_000);
+        until(&mut w, |s| s.is_some_and(|s| s.seen.len() == 1));
+        w.view[0] = 0.0;
+        w.moves[0] = false;
+        until(&mut w, |s| s.is_none());
+        w.timing.hands[0].seen_once = Some(w.now + 5_000 * MS);
+        w.view[0] = 1.0;
+        w.run(1_500);
+        w.view[0] = 0.0;
+        w.run(10_000);
+        assert_eq!(w.timing.hands[0].ended, 1);
+        w.view[0] = 1.0;
+        w.run(4_000);
+        assert!(w.timing.hands[0].proof.is_none() && beside(&w) < FULL_NS);
+    }
+
+    /// A search that goes on is over as soon as a second try shows the hand. What it found stays
+    /// when the hand leaves right after, before anything placed it there.
+    #[test]
+    fn a_search_that_goes_on_is_over_at_the_second_light() {
+        for one_camera in [true, false] {
+            let mut w = searched_beside(1, 600_000);
+            until(&mut w, |s| s.is_some_and(|s| s.seen.len() == 1));
+            w.view[0] = 0.0;
+            until(&mut w, |s| s.is_none());
+            w.view[0] = 1.0;
+            until(&mut w, |s| s.is_some());
+            w.one_camera[0] = one_camera;
+            until(&mut w, |s| s.is_none_or(|s| s.trying.is_some()));
+            let from = w.now;
+            until(&mut w, |s| s.is_none());
+            assert!(w.now - from < 1_100 * MS, "one try: {} ns", w.now - from);
+            w.view[0] = 0.0;
+            let delay = w.timing.hands[0].delay;
+            w.run(4_000);
+            assert_eq!(w.timing.hands[0].delay, delay);
+            assert!(beside(&w) < FULL_NS);
+        }
+    }
+
+    /// The hand is seen in one try only of a search that asks about a false delay. Places enough to
+    /// prove a delay end the wait for the false one.
+    #[test]
+    fn a_hand_seen_once_does_not_get_its_false_delay_back() {
+        let mut w = false_beside_a_proven(1);
+        until(&mut w, |s| s.is_some_and(|s| s.seen.len() == 1));
+        assert!(w.timing.search.as_ref().unwrap().places >= PLACES);
+        w.view[0] = 0.0;
+        until(&mut w, |s| s.is_none());
+        let delay = w.timing.hands[0].delay;
+        assert!(w.timing.hands[0].seen_once.is_some());
+        w.run(4_000);
+        assert_eq!(w.timing.hands[0].delay, delay);
+        w.view[0] = 1.0;
+        w.run(6_000);
+        assert_eq!(w.run(5_000), [1.0, 1.0]);
+    }
+
+    /// The hand leaves again when the search goes on. It does so once. If the hand left before the
+    /// first try, it does later, after a rest: not each time the hand comes.
+    #[test]
+    fn a_search_goes_on_once() {
+        for (tried, times) in [(true, 1..=1), (false, 2..=3)] {
+            let mut w = searched_beside(1, 600_000);
+            until(&mut w, |s| s.is_some_and(|s| s.seen.len() == 1));
+            let mut searches = 0;
+            for _ in 0..12 {
+                w.view[0] = 0.0;
+                until(&mut w, |s| s.is_none());
+                w.run(1_000);
+                w.view[0] = 1.0;
+                let from = w.now;
+                while w.now < from + 1_000 * MS && w.timing.search.is_none() {
+                    w.run(10);
+                }
+                searches += usize::from(w.timing.search.is_some());
+                until(&mut w, |s| !tried || s.is_none_or(|s| s.trying.is_some()));
+            }
+            assert!(times.contains(&searches), "{tried}: {searches}");
+        }
     }
 
     /// The light reports stop while a search flashes a hand with a false delay at the right place.

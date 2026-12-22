@@ -2,6 +2,7 @@
 // what the waiting room looks like through the lenses, drawn offscreen.
 
 #if os(macOS)
+import CoreText
 import ImageIO
 import Metal
 import simd
@@ -132,6 +133,118 @@ final class VrPresenterTests: XCTestCase {
         XCTAssertGreaterThan(column[horizon], column[300] + 0.02, "the horizon outshines the sky")
     }
 
+    // MARK: The card of text
+
+    /// The lens shader without the one line that draws a card.
+    static func cardless() throws -> String {
+        let line = "behind = carded(behind, d, card, e);", shader = VrRenderer.shaderSource
+        XCTAssertEqual(shader.components(separatedBy: line).count, 2)
+        return shader.replacingOccurrences(of: line, with: "")
+    }
+
+    /// Without a card every pixel is the one a shader that knows no card draws, over the whole panel,
+    /// with a frame and without one. A card that has faded out is no card.
+    func testNoCardLeavesThePictureAsItIs() throws {
+        let lens = try XCTUnwrap(VrRenderer(optics: Self.optics), "no Metal device")
+        let bare = try XCTUnwrap(VrRenderer(optics: Self.optics, shader: Self.cardless()))
+        try Self.fill(lens.texture(ofCard: 1)) { _, _ in SIMD4(1, 1, 1, 1) }
+        let view = VrView(position: SIMD3(0.2, 1.5, 0.1), orientation: simd_quatf(angle: 0.3, axis: SIMD3(0, 1, 0)))
+        let faded = VrCardDraw(number: 1, place: VrCardPlace(for: view, last: nil), weight: 0)
+        for framed in [false, true] {
+            func picture(_ r: VrRenderer, _ card: VrCardDraw? = nil) throws -> [SIMD3<Float>] {
+                let frame = try framed ? VrFrameDraw(
+                    texture: XCTUnwrap(r.convert(.planar(Self.frame(r.device, eye: 256, Self.pattern)))),
+                    toFrame: matrix_identity_float3x3, weight: 0.7) : nil
+                return try Self.draw(r, view: view, room: .zero) { cb, target in
+                    r.encode(cb, into: target, view: view, room: .zero, white: 0.9, frame: frame, card: card)
+                }
+            }
+            let want = try picture(bare)
+            XCTAssertTrue(try picture(lens) == want, "no card, framed \(framed)")
+            XCTAssertTrue(try picture(lens, faded) == want, "faded out, framed \(framed)")
+            XCTAssertFalse(try picture(lens, VrCardDraw(number: 1, place: faded.place, weight: 1)) == want)
+        }
+    }
+
+    /// A game picture covers the card as it covers the room: gone under a full one, half there under
+    /// a half one. The card's own weight fades it into the room.
+    func testTheCardLiesUnderTheGame() throws {
+        let r = try XCTUnwrap(VrRenderer(optics: Self.optics, meshes: Self.plainMeshes), "no Metal device")
+        try Self.fill(r.texture(ofCard: 1)) { _, _ in SIMD4(repeating: 0.8) * SIMD4(1, 1, 1, 1.25) }
+        let game = try XCTUnwrap(r.convert(.planar(Self.frame(r.device, eye: 64) { _, _, _ in SIMD3(0.2, 0.2, 0.2) })))
+        let place = VrCardPlace(for: .standing, last: nil)
+        /// What the left eye sees 12° down, in the middle of the card.
+        func seen(card: Float?, game weight: Float, white: Float = 1) throws -> Float {
+            let size = (512, 256), t = Self.optics.projection(.left)
+            let px = try Self.draw(r, view: .standing, room: .zero, size: size) { cb, target in
+                r.encode(cb, into: target, view: .standing, room: .zero, white: white,
+                         frame: weight > 0 ? VrFrameDraw(texture: game, toFrame: matrix_identity_float3x3, weight: weight) : nil,
+                         card: card.map { VrCardDraw(number: 1, place: place, weight: $0) })
+            }
+            let x = -t.x / (t.y - t.x) * 256, y = (tan(12 * .pi / 180) - t.z) / (t.w - t.z) * 256
+            return px[Int(y) * size.0 + Int(x)].y
+        }
+        let room = try seen(card: nil, game: 0)
+        XCTAssertLessThan(room, 0.25)
+        XCTAssertEqual(try seen(card: 1, game: 0), 0.8, accuracy: 0.003)
+        XCTAssertEqual(try seen(card: 1, game: 1), 0.2, accuracy: 0.003, "gone")
+        XCTAssertEqual(try seen(card: 1, game: 0.5), 0.5, accuracy: 0.004, "half")
+        XCTAssertEqual(try seen(card: 0.5, game: 0), (0.8 + room) / 2, accuracy: 0.004)
+        XCTAssertEqual(try seen(card: 1, game: 0, white: 0.67), 0.8 * 0.67, accuracy: 0.003, "in HDR light")
+    }
+
+    /// Through the real lens, looking at the card: a bar as high as a small letter of the body covers
+    /// at least 14 panel rows. Without its size on the panel nobody can read the text.
+    func testASmallLetterIsHighEnoughOnThePanel() throws {
+        let r = try XCTUnwrap(VrRenderer(optics: Self.optics), "no Metal device")
+        BrandFont.registerIfNeeded()
+        let font = CTFontCreateWithName("Geist-Regular" as CFString, VrCardLayout.pixels(VrCardLayout.bodyDeg), nil)
+        XCTAssertEqual(CTFontCopyPostScriptName(font) as String, "Geist-Regular")
+        let high = Float(CTFontGetXHeight(font)) / Float(VrCardLayout.height)
+        try Self.fill(r.texture(ofCard: 1)) { _, v in abs(v - 0.5) < high / 2 ? SIMD4(1, 1, 1, 1) : SIMD4(0, 0, 0, 1) }
+        let place = VrCardPlace(for: .standing, last: nil)
+        let view = VrView(position: VrView.standing.position,
+                          orientation: simd_quatf(angle: -12 * .pi / 180, axis: SIMD3(1, 0, 0)))
+        let px = try Self.draw(r, view: view, room: .zero) { cb, target in
+            r.encode(cb, into: target, view: view, room: .zero, card: VrCardDraw(number: 1, place: place, weight: 1))
+        }
+        for x in [1180, 2820] {
+            let rows = (0..<VrDisplay.panelHeight).filter { px[$0 * VrDisplay.panelWidth + x].y > 0.5 }
+            XCTAssertGreaterThanOrEqual(rows.count, 14, "column \(x)")
+            XCTAssertEqual(rows.count, (rows.last ?? 0) - (rows.first ?? 0) + 1, "one bar")
+            XCTAssertLessThan(abs((rows.first ?? 0) - 1020), 120, "in the middle")
+        }
+    }
+
+    /// From `say` to the panel: the words stand in the room, no brighter than their ink, and fade
+    /// away; then the picture is the bare room's again.
+    func testThePresenterShowsWhatItIsTold() async throws {
+        try await MainActor.run {
+            let r = try XCTUnwrap(VrRenderer(optics: Self.optics, meshes: Self.plainMeshes), "no Metal device")
+            let presenter = VrPresenter(tracker: try XCTUnwrap(Psvr2Tracker()), renderer: r, hdr: .psvr2)
+            var time = 100.0
+            func shown(after seconds: Double) throws -> [SIMD3<Float>] {
+                var last: [SIMD3<Float>] = []
+                for _ in 0..<Int((seconds * 50).rounded()) {
+                    time += 0.02
+                    last = try Self.draw(r, view: .origin, room: .zero, size: (1024, 512)) { cb, target in
+                        _ = presenter.draw(cb, into: target, now: time, target: time)
+                    }
+                }
+                return last
+            }
+            func brightest(_ px: [SIMD3<Float>]) -> Float { px.map(\.y).max() ?? 0 }
+            let bare = try shown(after: 0.02)
+            presenter.say(VrWords(headline: "HHHHHHHH", body: "HHHHHHHHHHHH"))
+            let said = try shown(after: 0.4)
+            XCTAssertEqual(brightest(said), Float(VrCardLayout.ink), accuracy: 0.01)
+            // Dark ground replaces the room's horizon light nowhere: the card stays below it.
+            XCTAssertEqual(Array(said[..<(200 * 1024)]), Array(bare[..<(200 * 1024)]))
+            presenter.say(nil)
+            XCTAssertTrue(try shown(after: 0.4) == bare)
+        }
+    }
+
     /// The room's floor and the pose the host gets share height 0: the captured headset, which
     /// lies on a desk, answers with the eyes 1.6 m above both.
     func testTheRoomsFloorIsTheSentPosesFloor() throws {
@@ -244,6 +357,19 @@ final class VrPresenterTests: XCTestCase {
         }
         let pass = CscUniform(r0: SIMD4(1, 0, 0, 0), r1: SIMD4(0, 1, 0, 0), r2: SIMD4(0, 0, 1, 0))
         return WaveletPlanes(y: planes[0], cb: planes[1], cr: planes[2], csc: pass, pq: false)
+    }
+
+    /// Fills a card texture with premultiplied codes, by the point of the card: (0, 0) top left.
+    static func fill(_ texture: MTLTexture, _ rgba: (Float, Float) -> SIMD4<Float>) throws {
+        let (w, h) = (texture.width, texture.height)
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let c = rgba((Float(x) + 0.5) / Float(w), (Float(y) + 0.5) / Float(h))
+                for (i, v) in [c.z, c.y, c.x, c.w].enumerated() { bytes[(y * w + x) * 4 + i] = UInt8((v * 255).rounded()) }
+            }
+        }
+        texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: bytes, bytesPerRow: w * 4)
     }
 
     static let optics = Psvr2Optics(
