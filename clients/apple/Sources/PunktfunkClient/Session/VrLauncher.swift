@@ -18,7 +18,7 @@ enum VrLauncher {
         var facts = PunktfunkConnection.HudFacts()
         facts.preset = settings.presetName
         let dialed = DialedConnection()
-        VrStreamDriver.shared.holdAwake = { $0 ? screen.acquire() : screen.release() }
+        VrStreamDriver.shared.holdAwake = { $0 ? screen.acquire() : screen.releaseAfterStream() }
         VrStreamDriver.shared.start(
             hostID: host.id, hostName: host.displayName,
             tier: StatsVerbosity(rawValue: settings.statsVerbosity) ?? .normal,
