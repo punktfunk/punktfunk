@@ -917,13 +917,15 @@ impl StreamState {
 
     /// The content on the session's gamescope turned HDR or SDR: stop the capture and attach
     /// it again in that range, the display lit as it is. `Err` when no capture comes back up.
-    /// A display that is not lit in HDR streams SDR whatever it shows, and is left alone. A
-    /// client that asked for SDR gets HDR content in SDR too. A screen with company streams as
-    /// it is lit, and a capture a joiner is on stays as it is: the watcher's next look asks
-    /// again.
+    /// A display that is not lit in HDR streams SDR whatever it shows, and is left alone, as is
+    /// one lit in HDR under a client that takes none. A client that asked for SDR gets HDR
+    /// content in SDR too. A screen with company streams as it is lit, and a capture a joiner is
+    /// on stays as it is: the watcher's next look asks again.
     #[cfg(target_os = "linux")]
     pub(super) fn on_content(&mut self) -> Result<()> {
-        let streamed = (self.facts.format_facts.content_hdr).filter(|_| self.display.vd_params.hdr);
+        let facts = &self.facts.format_facts;
+        let takes_hdr = facts.video_caps & punktfunk_core::quic::VIDEO_CAP_HDR != 0;
+        let streamed = (facts.content_hdr).filter(|_| self.display.vd_params.hdr && takes_hdr);
         let generation = self.live.cur_display_gen;
         let Some(follow) = self.content.as_mut() else {
             return Ok(());

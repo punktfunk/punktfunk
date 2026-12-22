@@ -9,25 +9,82 @@ pub(crate) use pf_vdisplay::*;
 use pf_vdisplay::monitors::PhysicalMonitor;
 use pf_vdisplay::policy::{DisplayTarget, ScreenPick, ScreenReason};
 use punktfunk_core::quic::v2::hello::Role;
+use std::time::{Duration, Instant};
 
-/// The screen `client` gets now: `wanted`, else what the operator set it to ([`screen_target`]
-/// without its own pick), or its own screen when that monitor is off, missing, or streamed by
-/// another device.
+/// How long a connect waits for its monitor to light again, the release included. The native
+/// handshake ends after 10 s, and stopping the device's earlier session takes up to 1.5 of them.
+const RELIGHT_WAIT: Duration = Duration::from_secs(4);
+
+/// The screen `client` gets at a connect: `wanted`, else what the operator set it to
+/// ([`screen_target`] without its own pick), or its own screen when that monitor is off,
+/// missing, or streamed by another device. A monitor that only the displays kept for `holder`
+/// keep off is lit again first ([`light_again`]). `holder` is `client`, or on GameStream `None`:
+/// its displays carry no device. Blocking.
 pub(crate) fn resolve_screen(
     client: Option<[u8; 32]>,
     wanted: Option<DisplayTarget>,
+    holder: Option<[u8; 32]>,
 ) -> ScreenPick {
-    pick(None, policy::fp_hex(client).as_deref(), wanted)
+    let relight = |want: &str| {
+        let connector = want.to_owned();
+        let lit = || heads(None).is_ok_and(|h| unavailable(want, Some(&h), &[], None).is_none());
+        light_again(
+            want,
+            mirrors(&DisplayTarget::Monitor(want.into())),
+            move || registry::relight(&connector, holder),
+            lit,
+            RELIGHT_WAIT,
+        )
+    };
+    pick(None, policy::fp_hex(client).as_deref(), wanted, relight)
 }
 
-/// Open the display `client` gets on `compositor` ([`resolve_screen`]), and anchor absolute
-/// input at it: the monitor it mirrors, or no monitor for its own screen.
+/// Run `release` and wait until `lit`, both within `bound`. `false` when `release` released
+/// nothing, or the monitor `want` is not lit in time: a release that is still running then goes
+/// on, and the session's own display waits its turn behind it. A desktop that is not
+/// `capturable` shows a prompt or the lock screen, which the device answers on the virtual
+/// display it has, so nothing is released.
+fn light_again(
+    want: &str,
+    capturable: bool,
+    release: impl FnOnce() -> bool + Send + 'static,
+    lit: impl Fn() -> bool,
+    bound: Duration,
+) -> bool {
+    if !capturable {
+        return false;
+    }
+    let asked = Instant::now();
+    let (done, released) = std::sync::mpsc::channel();
+    let releasing = std::thread::Builder::new()
+        .name("vdisplay-relight".into())
+        .spawn(move || done.send(release()));
+    if releasing.is_err() || released.recv_timeout(bound) == Ok(false) {
+        return false;
+    }
+    while !lit() {
+        if asked.elapsed() >= bound {
+            tracing::warn!(connector = %want, waited_ms = bound.as_millis() as u64,
+                "monitor did not light again after its virtual display was released");
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    tracing::info!(connector = %want, took_ms = asked.elapsed().as_millis() as u64,
+        "monitor lit again for the device set to stream it");
+    true
+}
+
+/// Open the display `client` gets on `compositor` now, by the rules of [`resolve_screen`], and
+/// anchor absolute input at it: the monitor it mirrors, or no monitor for its own screen. A
+/// running session opens here too, so this lights no monitor again.
 pub(crate) fn open_for(
     compositor: Compositor,
     client: Option<[u8; 32]>,
     wanted: Option<DisplayTarget>,
 ) -> anyhow::Result<Box<dyn VirtualDisplay>> {
-    let pick = pick(Some(compositor), policy::fp_hex(client).as_deref(), wanted);
+    let fp = policy::fp_hex(client);
+    let pick = pick(Some(compositor), fp.as_deref(), wanted, |_| false);
     let vd = pf_vdisplay::open_for(compositor, pick.target.clone())?;
     #[cfg(target_os = "linux")]
     crate::aim_capture_anchor(pick.target.into_monitor(), "session open");
@@ -145,14 +202,16 @@ pub(crate) fn device_label(fp: &str) -> String {
         .unwrap_or_else(|| fp.chars().take(12).collect())
 }
 
-/// [`resolve_screen`] for the device `fp`, against the heads of `compositor`. On a macOS with
-/// no virtual displays a session's own screen is the main display, so the pick names it.
+/// [`resolve_screen`] for the device `fp`, against the heads of `compositor`. `relight` gets the
+/// name of a wanted monitor that is off, and says whether it lit it. On a macOS with no virtual
+/// displays a session's own screen is the main display, so the pick names it.
 fn pick(
     compositor: Option<Compositor>,
     fp: Option<&str>,
     wanted: Option<DisplayTarget>,
+    relight: impl FnOnce(&str) -> bool,
 ) -> ScreenPick {
-    let picked = pick_target(compositor, fp, wanted);
+    let picked = pick_target(compositor, fp, wanted, relight);
     #[cfg(target_os = "macos")]
     if matches!(picked.target, DisplayTarget::Own) && !creates_displays() {
         return ScreenPick {
@@ -168,6 +227,7 @@ fn pick_target(
     compositor: Option<Compositor>,
     fp: Option<&str>,
     wanted: Option<DisplayTarget>,
+    relight: impl FnOnce(&str) -> bool,
 ) -> ScreenPick {
     let (target, locked) = match wanted {
         Some(t) => (t, pf_host_config::config().capture_monitor.is_some()),
@@ -180,16 +240,18 @@ fn pick_target(
             reason: None,
         };
     };
-    let listed = if cfg!(any(
-        target_os = "linux",
-        target_os = "windows",
-        target_os = "macos"
-    )) {
-        heads(compositor).ok()
-    } else {
-        Some(Vec::new())
+    let listed = || {
+        if cfg!(any(
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "macos"
+        )) {
+            heads(compositor).ok()
+        } else {
+            Some(Vec::new())
+        }
     };
-    let reason = unavailable(want, listed.as_deref(), &streamed_monitors(), fp);
+    let reason = unavailable_now(want, listed, &streamed_monitors(), fp, relight);
     let Some(reason) = reason else {
         return ScreenPick {
             target,
@@ -210,6 +272,23 @@ fn pick_target(
         target: DisplayTarget::Own,
         locked,
         reason: Some(reason),
+    }
+}
+
+/// [`unavailable`] among the heads `read` lists, read again when `relight` lit a monitor that
+/// is off.
+fn unavailable_now(
+    want: &str,
+    read: impl Fn() -> Option<Vec<PhysicalMonitor>>,
+    streamed: &[(String, Option<String>)],
+    me: Option<&str>,
+    relight: impl FnOnce(&str) -> bool,
+) -> Option<ScreenReason> {
+    match unavailable(want, read().as_deref(), streamed, me) {
+        Some(ScreenReason::Off) if relight(want) => {
+            unavailable(want, read().as_deref(), streamed, me)
+        }
+        reason => reason,
     }
 }
 
@@ -295,12 +374,71 @@ mod tests {
         );
     }
 
+    /// How long [`connect`] waits for the monitor.
+    const BOUND: Duration = Duration::from_millis(600);
+
+    /// A desk whose monitor `DP-1` is off, at one connect: `capturable`, what the release does
+    /// (`releases`, `None` never returns in time) and whether the monitor then lights. Answers
+    /// why the device does not get it, whether a release was asked for, and the wait.
+    fn connect(
+        capturable: bool,
+        releases: Option<bool>,
+        lights: bool,
+    ) -> (Option<ScreenReason>, bool, Duration) {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use std::sync::Arc;
+        let (lit, asked) = (Arc::new(AtomicBool::new(false)), Arc::default());
+        let (light, ask): (_, Arc<AtomicBool>) = (lit.clone(), Arc::clone(&asked));
+        let release = move || {
+            ask.store(true, SeqCst);
+            if releases.is_none() {
+                std::thread::sleep(BOUND * 10);
+            }
+            light.store(releases == Some(true) && lights, SeqCst);
+            releases == Some(true)
+        };
+        let began = Instant::now();
+        let reason = unavailable_now(
+            "DP-1",
+            || Some(vec![head("DP-1", lit.load(SeqCst))]),
+            &[],
+            Some("aa"),
+            |want| light_again(want, capturable, release, || lit.load(SeqCst), BOUND),
+        );
+        (reason, asked.load(SeqCst), began.elapsed())
+    }
+
+    /// The prompt is gone: the kept display is released and the device gets its monitor.
+    #[test]
+    fn a_reconnect_returns_to_the_monitor_the_host_turned_off() {
+        let (reason, asked, _) = connect(true, Some(true), true);
+        assert_eq!((reason, asked), (None, true));
+    }
+
+    /// Otherwise the device gets its own screen, as off: at a prompt with the kept display left
+    /// alone, at once where the release is refused (a session uses the display, or the operator
+    /// turned the monitor off), and after the wait where the monitor or the release is late.
+    #[test]
+    fn a_monitor_that_does_not_light_leaves_the_device_its_own_screen() {
+        let off = Some(ScreenReason::Off);
+        let (reason, asked, _) = connect(false, Some(true), true);
+        assert_eq!((&reason, asked), (&off, false), "prompt still up");
+        let (reason, asked, took) = connect(true, Some(false), true);
+        assert_eq!((&reason, asked), (&off, true), "release refused");
+        assert!(took < BOUND, "waited {took:?}");
+        for releases in [Some(true), None] {
+            let (reason, _, took) = connect(true, releases, false);
+            assert_eq!(reason, off, "{releases:?}");
+            assert!(took < BOUND * 3, "waited {took:?}");
+        }
+    }
+
     /// A macOS session's own screen is a virtual display with a role on the desk, or without
     /// the classes the main display, which it mirrors. A monitor mirrors either way.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_macos_own_screen_is_virtual_where_macos_makes_one() {
-        let pick = resolve_screen(None, Some(DisplayTarget::Own));
+        let pick = resolve_screen(None, Some(DisplayTarget::Own), None);
         let desk = on_the_desk(false, Some(Compositor::MacOs), Some(true));
         if creates_displays() {
             assert_eq!(pick.target, DisplayTarget::Own);

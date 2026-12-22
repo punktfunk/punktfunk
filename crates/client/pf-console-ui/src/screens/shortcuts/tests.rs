@@ -388,6 +388,66 @@ fn a_row_names_the_buttons_of_the_pad_in_hand() {
     }
 }
 
+/// The list, the Press field and an open row take the legend's names, not those of the first
+/// pad's host kind, and follow another pad taking over.
+#[test]
+fn the_editor_follows_the_legend_over_the_first_pads_kind() {
+    use punktfunk_core::config::GamepadPref;
+    // An Xbox pad first; or an Xbox 360 host kind under Nintendo letters.
+    let pads = [pf_client_core::menu_nav::PadInfo {
+        name: "Pad".into(),
+        key: "pad".into(),
+        pref: GamepadPref::Xbox360,
+        forwarded: true,
+        ..Default::default()
+    }];
+    let (store, fonts) = (store(), crate::theme::build_fonts().unwrap());
+    let mut surface = skia_safe::surfaces::raster_n32_premul((640, 400)).unwrap();
+    let rect = Rect::from_xywh(0.0, 0.0, 640.0, 400.0);
+    let mut open = None;
+    for (glyphs, names) in [
+        (GlyphStyle::Shapes, Client::Ps5),
+        (GlyphStyle::Nintendo, Client::Switch),
+        (GlyphStyle::Letters, Client::Desktop),
+    ] {
+        let ui = crate::theme::Frame {
+            glyphs,
+            ..Default::default()
+        };
+        let (mut settings, library) = (store.load(), LibraryShared::default());
+        let mut ctx = Ctx {
+            store: &store,
+            pads: &pads,
+            ui: &ui,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let page = ShortcutsScreen::new(&ctx, Scope::Global);
+        let (i, shown) = (page.lines(&ctx).into_iter())
+            .find_map(|(line, row)| match line {
+                Line::Binding(i) if row.value.is_some() => {
+                    let b = page_binding(&ctx, i);
+                    (b.trigger.device() == Device::Pad).then_some((i, row.value))
+                }
+                _ => None,
+            })
+            .unwrap();
+        let want = page_binding(&ctx, i).trigger.label(names);
+        assert_eq!(shown, Some(want), "{glyphs:?}");
+
+        let row = open.get_or_insert_with(|| {
+            ShortcutRowScreen::edit(&ctx, Scope::Global, Client::Desktop, i)
+        });
+        let want = row.draft.trigger.chord(names);
+        assert_eq!(row.spec(Field::Press, &ctx).value, Some(want), "{glyphs:?}");
+        row.render(surface.canvas(), rect, 1.0, 1.0 / 30.0, &fonts, &mut ctx);
+        assert_eq!(row.names, names, "{glyphs:?}");
+    }
+}
+
+fn page_binding(ctx: &Ctx, i: usize) -> Binding {
+    bindings(ctx.settings, Client::Desktop, ctx.device.platform).bindings[i].clone()
+}
+
 /// On a pale palette the recorder's prompt is light on its dark plate, as every sheet's is.
 #[test]
 fn the_recorder_prompt_reads_on_a_pale_palette() {

@@ -168,9 +168,53 @@ impl State {
     }
 }
 
+/// Whether releasing a whole group of displays lights a monitor again for `device`. The group
+/// `turned_off` that monitor, and each member (its state, the device it is kept for) is kept for
+/// `device` with no session on it. One other member would keep the monitor off.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn frees_monitor(
+    turned_off: bool,
+    members: &[(State, Option<String>)],
+    device: Option<&str>,
+) -> bool {
+    let kept = |s: &State| matches!(s, State::Lingering { .. } | State::Pinned);
+    turned_off
+        && !members.is_empty()
+        && (members.iter()).all(|(state, of)| kept(state) && of.as_deref() == device)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A device gets its monitor back from its own kept displays alone: not while a session uses
+    /// one, not from another device's, and not where the group found the monitor already off.
+    #[test]
+    fn only_a_devices_own_kept_displays_free_its_monitor() {
+        let until = Instant::now();
+        let of = |state, device: &str| (state, Some(device.to_string()));
+        let (me, live) = (Some("aa"), State::Active { refs: 1 });
+        let kept = || {
+            vec![
+                of(State::Lingering { until }, "aa"),
+                of(State::Pinned, "aa"),
+            ]
+        };
+        let with = |member| [kept(), vec![member]].concat();
+        let unnamed = vec![(State::Pinned, None)];
+        assert!(frees_monitor(true, &kept(), me));
+        assert!(frees_monitor(true, &unnamed, None), "GameStream");
+        assert!(!frees_monitor(false, &kept(), me), "already off");
+        for members in [
+            with(of(live, "bb")),
+            with(of(live, "aa")),
+            with(of(State::Pinned, "bb")),
+            unnamed,
+            Vec::new(),
+        ] {
+            assert!(!frees_monitor(true, &members, me), "{members:?}");
+        }
+    }
 
     /// A sleep shorter than the window leaves the rest. A longer one leaves the grace, so a
     /// client that woke the box still finds its display; a shorter window is not stretched.
