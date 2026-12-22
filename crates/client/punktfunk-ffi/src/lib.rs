@@ -455,6 +455,13 @@ mod log_sink_tests {
         );
         assert!(!lines.iter().any(|l| l.2.contains("must not arrive")));
 
+        // Fed a headset's reports, the tracker says where it put the floor.
+        psvr2::the_tracker_answers_from_the_captured_headset();
+        let floor = |l: &(u8, String, String, usize)| {
+            l.0 == 3 && l.2.starts_with("vr floor why=start eye_raw_m=")
+        };
+        assert!(lock_recover(&LINES).iter().any(floor));
+
         // SAFETY: NULL callback detaches; no pointer is retained.
         let detached = unsafe { punktfunk_set_log_callback(3, None, ptr::null_mut()) };
         assert_eq!(detached, PunktfunkStatus::Ok);

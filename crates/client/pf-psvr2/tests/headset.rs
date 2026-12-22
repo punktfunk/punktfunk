@@ -27,7 +27,7 @@ fn feed(headset: &Headset, records: &[Record]) {
     for r in records {
         let t = r.t_ns as i64;
         match r.stream {
-            Stream::Slam => headset.feed_pose(&r.data, t).unwrap(),
+            Stream::Slam => drop(headset.feed_pose(&r.data, t).unwrap()),
             Stream::Status => drop(headset.feed_motion(&r.data, t).unwrap()),
             _ => {}
         }
@@ -313,6 +313,18 @@ fn still(
     ms: u32,
     spoil: impl Fn(bool, u32) -> u32,
 ) -> Vec<Fed> {
+    still_at(h, vts_us, at_ns, ms, 1.6, spoil)
+}
+
+/// [`still`] with the tracker's point at a raw height of `raw_m`.
+fn still_at(
+    h: &Headset,
+    vts_us: u32,
+    at_ns: i64,
+    ms: u32,
+    raw_m: f32,
+    spoil: impl Fn(bool, u32) -> u32,
+) -> Vec<Fed> {
     let mut fed = Vec::new();
     for k in 0..ms / 2 {
         let vts = vts_us.wrapping_add(k * 2000);
@@ -323,9 +335,9 @@ fn still(
             let pose = pose_report(
                 spoil(true, vts.wrapping_sub(21_000)),
                 SLAM_CORRECTION.conjugate(),
-                [0.0, 1.6, 0.0],
+                [0.0, raw_m, 0.0],
             );
-            fed.push((true, h.feed_pose(&pose, at)));
+            fed.push((true, h.feed_pose(&pose, at).map(|_| ())));
         }
     }
     fed
@@ -362,6 +374,50 @@ fn a_clock_restart_recovers_within_three_reports() {
     }
 }
 
+/// The floor stays where it is when the tracker corrects itself by 20 cm, and goes along when a
+/// restarted clock brings a starting point 0.5 m away.
+#[test]
+fn the_floor_outlives_a_generation_and_a_clock() {
+    let h = Headset::new();
+    let eyes = |s: i64, want: f32| {
+        let pose = h.pose_at(s * S).unwrap();
+        assert!((pose.position[1] - want).abs() < 0.002, "{pose:?}");
+        pose.tracking_generation
+    };
+    let clock = 1_000_000_000;
+    still_at(&h, clock, S, 1000, 0.5, |_, t| t);
+    let first = eyes(2, 1.6);
+    still_at(&h, clock + 1_000_000, 2 * S, 1000, 0.3, |_, t| t);
+    let corrected = eyes(3, 1.4);
+    still_at(&h, 100_000, 3 * S, 1000, 0.8, |_, t| t);
+    let restarted = eyes(4, 1.4);
+    assert!(first != corrected && corrected != restarted);
+}
+
+/// The same when pose reports alone tell of the new clock, with no motion report in between.
+#[test]
+fn the_floor_outlives_a_clock_that_poses_alone_restart() {
+    let h = Headset::new();
+    still_at(&h, 1_000_000_000, S, 1000, 0.5, |_, t| t);
+    still_at(&h, 1_001_000_000, 2 * S, 1000, 0.3, |_, t| t);
+    let mut moves = Vec::new();
+    for k in 0..4u32 {
+        let report = pose_report(
+            100_000 + k * 16_000,
+            SLAM_CORRECTION.conjugate(),
+            [0.0, 0.8, 0.0],
+        );
+        moves.push(h.feed_pose(&report, 3 * S + i64::from(k) * 16 * MS));
+    }
+    assert_eq!(
+        moves[..2],
+        [Err(Refused::OutOfStep), Err(Refused::OutOfStep)]
+    );
+    assert_eq!(moves[2].as_ref().unwrap().unwrap().why, "restart");
+    let y = h.pose_at(3 * S + 50 * MS).unwrap().position[1];
+    assert!((y - 1.4).abs() < 0.002, "{y}");
+}
+
 #[test]
 fn one_corrupt_far_future_report_costs_only_itself() {
     let base = 50_000_000;
@@ -391,7 +447,7 @@ fn a_position_past_100_m_is_refused() {
     let far = pose_report(1_000_000, Quat::IDENTITY, [0.0, 0.0, -150.0]);
     assert_eq!(h.feed_pose(&far, S), Err(Refused::BadPose));
     let near = pose_report(1_000_000, Quat::IDENTITY, [0.0, 0.0, -99.0]);
-    assert_eq!(h.feed_pose(&near, S), Ok(()));
+    assert_eq!(h.feed_pose(&near, S), Ok(None));
 }
 
 #[test]
@@ -408,7 +464,7 @@ fn a_pose_left_over_from_before_the_motion_stream_is_refused() {
     let old = pose_report(newest - 1_000_000, q, [0.0; 3]);
     assert_eq!(headset.feed_pose(&old, at), Err(Refused::Stale));
     let fresh = pose_report(newest - 21_000, q, [0.0; 3]);
-    assert_eq!(headset.feed_pose(&fresh, at), Ok(()));
+    assert_eq!(headset.feed_pose(&fresh, at), Ok(None));
 }
 
 /// The same measurements over a longer capture: `PF_PSVR2_CAPTURE=<file.hallrec>`.
@@ -427,4 +483,79 @@ fn measure_a_capture() {
     let config = pf_psvr2::tracking::TrackerConfig::default();
     let h = replay::evaluate_horizon(Reader::new(&bytes[..]).unwrap(), config, 20 * MS, 20 * MS);
     println!("{:?}", h.unwrap());
+}
+
+/// The floor over a real sitting, asked 20 ms ahead at each pose as the presenter asks:
+/// `PF_PSVR2_CAPTURE=<sitting-hands-2.rec or sitting-hands-3.rec>`.
+#[test]
+#[ignore = "needs a recording of a sitting"]
+fn a_real_sitting_stands_on_the_floor() {
+    let path = std::env::var("PF_PSVR2_CAPTURE").expect("PF_PSVR2_CAPTURE");
+    // The moves after the start, in seconds, and the stretches of one posture: from, to, and the
+    // least and the most that a minute's median may be, by the recording's own
+    // minutes and to the centimetre.
+    type Move = (f64, &'static str, f32);
+    type Stretch = (i64, i64, f32, f32);
+    let (moves, stretches): (&[Move], &[Stretch]) = if path.ends_with("sitting-hands-3.rec") {
+        (
+            &[(2.69, "put_on", 0.03), (234.75, "stood", 0.53)],
+            &[(3, 232, 1.6, 1.75), (236, 604, 1.55, 1.7)],
+        )
+    } else if path.ends_with("sitting-hands-2.rec") {
+        (
+            &[(242.41, "stood", 0.53)],
+            &[
+                (1, 240, 1.6, 1.75),
+                (243, 601, 1.55, 1.7),
+                (965, 1290, 1.15, 1.35),
+            ],
+        )
+    } else {
+        panic!("no numbers for {path}");
+    };
+    let file = std::io::BufReader::new(std::fs::File::open(&path).unwrap());
+    let headset = Headset::new();
+    let (mut worn, mut found, mut eyes) = (false, Vec::new(), Vec::new());
+    for r in Reader::new(file).unwrap() {
+        let r = r.unwrap();
+        let t = r.t_ns as i64;
+        match r.stream {
+            Stream::Status => worn = headset.feed_motion(&r.data, t).map_or(worn, |s| s.worn),
+            Stream::Slam => {
+                if let Ok(Some(m)) = headset.feed_pose(&r.data, t) {
+                    println!("{:8.2} s  {m}", t as f64 * 1e-9);
+                    found.push((t as f64 * 1e-9, m));
+                }
+                if let Some(p) = headset.pose_at(t + 20 * MS).filter(|_| worn) {
+                    eyes.push((t, p.position[1]));
+                }
+            }
+            _ => {}
+        }
+    }
+    for &(from, to, least, most) in stretches {
+        for minute in from / 60..=to / 60 {
+            let (from, until) = (from.max(minute * 60), to.min(minute * 60 + 60));
+            let mut m: Vec<f32> = eyes
+                .iter()
+                .filter(|(t, _)| (from * S..until * S).contains(t))
+                .map(|(_, m)| *m)
+                .collect();
+            m.sort_by(f32::total_cmp);
+            if from == until {
+                continue;
+            }
+            let median = *m.get(m.len() / 2).expect("a pose in every minute");
+            let (low, high) = (m[0], m[m.len() - 1]);
+            println!("{from:5} to {until} s: {low:.2}/{median:.3}/{high:.2}");
+            let cm = (median * 100.0).round() / 100.0;
+            assert!((least..=most).contains(&cm), "{median}");
+        }
+    }
+    assert_eq!(found[0].1.why, "start");
+    assert_eq!(found.len(), 1 + moves.len());
+    for ((at, m), (want_at, why, moved)) in found[1..].iter().zip(moves) {
+        assert_eq!(&m.why, why);
+        assert!((at - want_at).abs() < 1.0 && (m.moved_m - moved).abs() < 0.02);
+    }
 }
