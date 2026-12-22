@@ -362,16 +362,32 @@ pub struct LaunchSession {
     pub owner_fp: Option<[u8; 32]>,
 }
 
-/// The compat plane's media threads, by handle. PLAY tracks what it starts; a wait reaps the
-/// finished and says how many still run. A panic finishes a handle as a return does.
+/// The compat plane's media threads, by handle, and what one session's video and audio threads
+/// share. PLAY tracks what it starts; a wait reaps the finished and says how many still run. A
+/// panic finishes a handle as a return does.
 #[cfg(feature = "gamestream")]
 #[derive(Default)]
-pub struct MediaThreads(std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>);
+pub struct MediaThreads {
+    threads: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
+    audio: std::sync::Mutex<audio::SessionAudio>,
+}
 
 #[cfg(feature = "gamestream")]
 impl MediaThreads {
+    /// Fresh audio handles for the session whose video starts now. PLAY starts its audio next.
+    pub fn new_session_audio(&self) -> audio::SessionAudio {
+        let fresh = audio::SessionAudio::default();
+        *self.audio.lock().unwrap_or_else(|e| e.into_inner()) = fresh.clone();
+        fresh
+    }
+
+    /// The audio handles of the session whose video started last.
+    pub fn session_audio(&self) -> audio::SessionAudio {
+        self.audio.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub fn track(&self, thread: std::thread::JoinHandle<()>) {
-        self.0
+        self.threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(thread);
@@ -392,7 +408,7 @@ impl MediaThreads {
 
     /// Join the finished threads; the count left running.
     fn reap(&self) -> usize {
-        let mut threads = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
         let (done, live): (Vec<_>, Vec<_>) = std::mem::take(&mut *threads)
             .into_iter()
             .partition(|t| t.is_finished());

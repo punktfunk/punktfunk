@@ -90,6 +90,13 @@ pub const LAYOUT_714: OpusLayout = OpusLayout {
     bitrate: 600_000,
 };
 
+/// What a session's video thread, which registers the session, shares with its audio thread.
+#[derive(Clone, Default)]
+pub struct SessionAudio {
+    /// The session row's `controls.muted`: the operator's mute, or a title's audio rule.
+    pub muted: Arc<AtomicBool>,
+}
+
 /// Channels the capture opens: 7.1 at most.
 const MAX_CAPTURE_CHANNELS: u8 = 8;
 
@@ -227,7 +234,8 @@ fn build_fec_rtp(
 
 /// Spawn the audio thread. `aes_key` is present only when the client negotiated
 /// AES-CBC audio; `rikeyid` seeds its per-packet IV. `tap_from` is a joined owner's sink
-/// slot. The thread is tracked on `media`, for `/resume` and the next PLAY to wait on.
+/// slot. `media` holds what this session's video thread shares, and tracks the thread for
+/// `/resume` and the next PLAY to wait on.
 #[allow(clippy::too_many_arguments)] // one construction site (RTSP PLAY)
 pub fn start(
     running: Arc<AtomicBool>,
@@ -242,6 +250,7 @@ pub fn start(
     tap_from: Option<Arc<std::sync::Mutex<Option<String>>>>,
     media: &super::MediaThreads,
 ) {
+    let shared = media.session_audio();
     match std::thread::Builder::new()
         .name("punktfunk-audio".into())
         .spawn(move || {
@@ -256,6 +265,7 @@ pub fn start(
                 owner_ip,
                 &av_ping,
                 tap_from,
+                &shared,
             ) {
                 tracing::error!(error = %format!("{e:#}"), "audio stream failed");
             }
@@ -278,6 +288,7 @@ fn run(
     owner_ip: Option<std::net::IpAddr>,
     av_ping: &[u8; super::AV_PING_LEN],
     tap_from: Option<Arc<std::sync::Mutex<Option<String>>>>,
+    shared: &SessionAudio,
 ) -> Result<()> {
     // The native audio plane's boost: a stall on 5 ms frames is a click.
     pf_frame::thread_qos::boost_thread_priority(true);
@@ -319,6 +330,7 @@ fn run(
         rikeyid,
         params,
         running,
+        &shared.muted,
         on_lost,
         Instant::now,
     );
@@ -377,6 +389,9 @@ fn audio_body(
     rikeyid: i32,
     params: AudioParams,
     running: &AtomicBool,
+    // Read per frame. Moonlight has no message for a mute, so a muted session gets silence at the
+    // same pace: its sequence, timestamps and FEC blocks stay whole.
+    muted: &AtomicBool,
     // Tears the whole session down when a send says the client is gone; otherwise video keeps
     // streaming at the dead endpoint (`GsState::end_session`).
     on_lost: &super::OnSessionLost,
@@ -475,11 +490,15 @@ fn audio_body(
             let Some(frame) = asm.next(slot, &mut acc) else {
                 break;
             };
-            let frame = pad_channels(
+            let mut frame = pad_channels(
                 frame.samples.iter().copied(),
                 cap_ch.into(),
                 layout.channels.into(),
             );
+            if muted.load(Ordering::SeqCst) {
+                frame.fill(0.0);
+                asm.fade_in_next();
+            }
             let n = match enc.as_mut() {
                 Some(enc) => enc.encode_float(&frame, &mut out).context("opus encode")?,
                 None => pcm_s16le(&frame, &mut out),
@@ -668,14 +687,27 @@ mod tests {
         }
     }
 
-    /// `audio_body` on [`Scripted`] capture for `secs`, 5 ms stereo frames, PCM unless `key`
-    /// asks for sealed Opus: every packet and when it left, from the start.
+    /// [`replay_muted`] of a session nobody mutes.
     fn replay(
         chunk: usize,
         ppm: i64,
         secs: u64,
         hole: std::ops::Range<Duration>,
         key: Option<[u8; 16]>,
+    ) -> Vec<(Duration, Vec<u8>)> {
+        replay_muted(chunk, ppm, secs, hole, key, Duration::ZERO..Duration::ZERO)
+    }
+
+    /// `audio_body` on [`Scripted`] capture for `secs`, 5 ms stereo frames, PCM unless `key`
+    /// asks for sealed Opus: every packet and when it left, from the start. The operator mutes
+    /// the session for `mute`.
+    fn replay_muted(
+        chunk: usize,
+        ppm: i64,
+        secs: u64,
+        hole: std::ops::Range<Duration>,
+        key: Option<[u8; 16]>,
+        mute: std::ops::Range<Duration>,
     ) -> Vec<(Duration, Vec<u8>)> {
         let t = Arc::new(AtomicU64::new(0));
         let running = Arc::new(AtomicBool::new(true));
@@ -698,17 +730,20 @@ mod tests {
             ..AudioParams::default()
         };
         let on_lost: super::super::OnSessionLost = Arc::new(|| {});
+        let muted = AtomicBool::new(false);
         let mut sent = Vec::new();
         audio_body(
             &mut lease,
             |p| {
                 sent.push((at(), p.to_vec()));
+                muted.store(mute.contains(&at()), Ordering::SeqCst);
                 Ok(p.len())
             },
             key.as_ref(),
             0,
             params,
             &running,
+            &muted,
             &on_lost,
             || t0 + at(),
         )
@@ -795,6 +830,33 @@ mod tests {
             data += 1;
         }
         assert_eq!(parity, 2 * (data / 4));
+    }
+
+    /// A muted session's packets keep their pace, sequence and timestamps and carry silence.
+    /// The unmute fades back in.
+    #[test]
+    fn a_muted_session_is_sent_silence_at_the_same_pace() {
+        let none = Duration::ZERO..Duration::ZERO;
+        let mute = MS(400)..MS(600);
+        let heard = replay(480, 0, 1, none.clone(), None);
+        let muted = replay_muted(480, 0, 1, none, None, mute.clone());
+        let headers = |sent: &[(Duration, Vec<u8>)]| -> Vec<_> {
+            sent.iter().map(|(at, p)| (*at, p[..12].to_vec())).collect()
+        };
+        assert_eq!(headers(&heard), headers(&muted));
+        let silent: Vec<_> = pcm_packets(&muted)
+            .into_iter()
+            .filter(|(_, s)| s.iter().all(|&v| v == 0))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(silent.len(), 40, "{silent:?}");
+        assert!(silent.iter().all(|at| mute.start <= *at && *at <= mute.end));
+        let back = pcm_packets(&muted)
+            .into_iter()
+            .find(|(at, _)| *at > mute.end)
+            .unwrap()
+            .1;
+        assert_eq!((back[0], back[96]), (1, 16383));
     }
 
     /// Audio held in the host at a 5 ms and a 21 ms chunk. A capture clock 100 ppm fast holds

@@ -165,6 +165,7 @@ pub fn start(
     counters: Arc<crate::session_status::SessionCounters>,
     life: GameLifetime,
 ) {
+    let audio = media.new_session_audio();
     match std::thread::Builder::new()
         .name("punktfunk-video".into())
         .spawn(move || {
@@ -220,6 +221,7 @@ pub fn start(
             // mask its input filter reads, with the owner's record as `ceiling` and deadline.
             let controls = crate::session_status::SessionControls {
                 fingerprint: life.fingerprint.clone(),
+                muted: audio.muted.clone(),
                 ..crate::session_status::SessionControls::open()
             };
             let live_session =

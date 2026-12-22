@@ -5913,9 +5913,9 @@ readonly "setSessionAccess": {
     <Config extends OperationConfig | undefined = undefined>(id: string, options: { readonly payload: typeof SetSessionAccessRequestJson.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<typeof SetSessionAccess200.Type, Config | undefined>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"SetSessionAccess400", typeof SetSessionAccess400.Type> | PunktfunkError<"SetSessionAccess401", typeof SetSessionAccess401.Type> | PunktfunkError<"SetSessionAccess404", typeof SetSessionAccess404.Type>>;
   }
   /**
-* Drops this session's audio at the wire, nothing else: the capturer and the sink
-* stay up, so a session sharing the display keeps hearing. The client is told, so
-* its overlay can name the silence instead of the player guessing.
+* Silences this session's audio, nothing else: the capturer and the sink stay up, so a
+* session sharing the display keeps hearing. A Punktfunk app is told, so its overlay can
+* name the silence. Moonlight has no message for it.
 */
 readonly "setSessionAudio": {
     <Config extends OperationConfig | undefined = undefined>(id: string, options: { readonly payload: typeof SetSessionAudioRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<void, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"SetSessionAudio401", typeof SetSessionAudio401.Type> | PunktfunkError<"SetSessionAudio404", typeof SetSessionAudio404.Type>>;

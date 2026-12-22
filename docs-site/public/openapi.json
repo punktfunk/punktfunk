@@ -10595,7 +10595,7 @@
           "session"
         ],
         "summary": "Mute or unmute one session",
-        "description": "Drops this session's audio at the wire, nothing else: the capturer and the sink\nstay up, so a session sharing the display keeps hearing. The client is told, so\nits overlay can name the silence instead of the player guessing.",
+        "description": "Silences this session's audio, nothing else: the capturer and the sink stay up, so a\nsession sharing the display keeps hearing. A Punktfunk app is told, so its overlay can\nname the silence. Moonlight has no message for it.",
         "operationId": "setSessionAudio",
         "parameters": [
           {
