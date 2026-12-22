@@ -2954,7 +2954,8 @@ typedef struct {
 typedef struct {
     // Light reports in which the cameras placed this hand.
     uint64_t seen;
-    // When the controller's lights flash after an exposure, µs; −1 while not known.
+    // When the controller's lights flash, µs from the nearest exposure: negative before it, at most
+    // half a camera cycle either way. −1 while not known; a flash 1 µs before reads the same.
     int32_t light_delay_us;
     // Times the controller started over after a silence or a clock that jumped.
     uint32_t restarts;
