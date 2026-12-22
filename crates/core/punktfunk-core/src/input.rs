@@ -137,6 +137,13 @@ pub const MOUSE_MOVE_TIMED: u32 = 0x4000_0000;
 /// move every such button release. A release without the bit is never held back.
 pub const TAP_RELEASE: u32 = 0x4000_0000;
 
+/// [`InputKind::KeyDown`] and [`InputKind::KeyUp`] `flags` bit: `code` names a character, the
+/// one its key types unshifted on a US board, and not a place. The host presses the key that
+/// types it on its own layout, so Ctrl and a typed `z` are Ctrl+Z on a German host too. A
+/// character that layout types only with a modifier, or not at all, keeps its US place. A host
+/// that predates the bit ignores it and presses the US place, so nothing needs negotiating.
+pub const KEY_BY_CHARACTER: u32 = 0x2000_0000;
+
 /// How long a press ended by a [`TAP_RELEASE`] stays down: three frames at 60 Hz, so a game
 /// that reads key state once per frame sees it.
 pub const TAP_HOLD: std::time::Duration = std::time::Duration::from_millis(50);

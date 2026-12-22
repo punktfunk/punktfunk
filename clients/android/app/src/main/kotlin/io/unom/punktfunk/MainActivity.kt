@@ -996,7 +996,10 @@ class MainActivity : FragmentActivity() {
                     val imeShift = event.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD &&
                         event.isShiftPressed && vk != 0xA0 && vk != 0xA1
                     if (down && imeShift) NativeBridge.nativeSendKey(handle, 0xA0, true, 0)
-                    NativeBridge.nativeSendKey(handle, vk, down, 0)
+                    // An IME's letter is the letter it shows, not a place on a keyboard.
+                    val letter = event.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD &&
+                        event.keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z
+                    NativeBridge.nativeSendKey(handle, vk, down, if (letter) NativeBridge.KEY_BY_CHARACTER else 0)
                     if (!down && !KeyEvent.isModifierKey(event.keyCode)) keyLatch?.release()
                     if (down) hostKeys[id] = vk else hostKeys.remove(id)
                     if (!down && imeShift) NativeBridge.nativeSendKey(handle, 0xA0, false, 0)

@@ -169,8 +169,10 @@ internal class KeyLatch(private val sink: KeySink) {
     fun type(text: String, asText: (String) -> Unit) {
         val vk = text.singleOrNull()?.let(::typedVk)
         if (vk != null) {
-            send(vk, true)
-            send(vk, false)
+            // Tab, Return and Space sit in one place on every layout.
+            val flags = if (vk > 0x20) NativeBridge.KEY_BY_CHARACTER else 0
+            sink.key(vk, true, flags)
+            sink.key(vk, false, flags)
         }
         release()
         if (vk == null) asText(text)

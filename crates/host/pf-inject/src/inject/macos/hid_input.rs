@@ -11,7 +11,9 @@
 //! - Buttons and wheel turns while the device moved the pointer last. A drag then stays on the
 //!   one path that knows the button is down; a release goes where its press went.
 //! - Every key with a HID usage. macOS repeats a held key itself, so a repeated press sends
-//!   nothing. Text, touch, finger scroll and unmapped keys stay on CGEvent.
+//!   nothing. Text, touch, finger scroll and unmapped keys stay on CGEvent. So do the keys
+//!   left of 1 and left of Z on an ISO layout: which one a usage reaches depends on the
+//!   keyboard type macOS gives this device ([`posted`]).
 
 use crate::plan::{mouse_op, MouseOp};
 use crate::scroll::WheelAxis;
@@ -105,6 +107,12 @@ impl Router {
     }
 }
 
+/// Whether a press of `vk` is left to CGEvent, which names the key code itself. `iso` is
+/// whether the active layout is an ISO one, asked for the two keys such a layout trades.
+fn posted(vk: u8, iso: impl Fn() -> bool) -> bool {
+    matches!(vk, 0xC0 | 0xE2) && iso()
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) use device::{on_console, HidInput};
 
@@ -117,7 +125,7 @@ mod device {
     use pf_driver_proto::mouse::{
         rel_keyboard_rdesc, MOUSE_PID, MOUSE_REL_REPORT_ID, MOUSE_VER, MOUSE_VID,
     };
-    use punktfunk_core::input::InputEvent;
+    use punktfunk_core::input::{InputEvent, InputKind};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
@@ -179,6 +187,12 @@ mod device {
                 for report in self.router.release() {
                     let _ = self.dev.write_input(&report);
                 }
+                return false;
+            }
+            // Its release follows by itself: the router lets go only of what it pressed.
+            if ev.kind == InputKind::KeyDown
+                && super::posted(ev.code as u8, crate::mac_layout::iso_left_of_z)
+            {
                 return false;
             }
             let Some(reports) = self.router.route(ev) else {
@@ -397,5 +411,16 @@ mod tests {
         assert_eq!(r.release(), vec![rel(0, 0, 0, 0, 0), keys(&[])]);
         assert!(r.release().is_empty());
         assert_eq!(r.route(&button(1, false)), None, "released already");
+    }
+
+    #[test]
+    fn an_iso_layout_leaves_its_two_traded_keys_to_cgevent() {
+        assert!(posted(0xE2, || true) && posted(0xC0, || true));
+        assert!(!posted(0xE2, || false) && !posted(0x41, || true));
+        // CGEvent took the press, so the release is no report either.
+        assert_eq!(
+            Router::default().route(&ev(InputKind::KeyUp, 0xE2, 0, 0, 0)),
+            None
+        );
     }
 }

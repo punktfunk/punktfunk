@@ -79,6 +79,12 @@ pub trait InputInjector {
         0
     }
 
+    /// What each typing key, by its US position, types unshifted under the layout the events
+    /// injected here are read with. Empty where that layout is unknown.
+    fn typed_keys(&mut self) -> Vec<(u8, char)> {
+        Vec::new()
+    }
+
     /// Switch off those of `locks` that are on, by state and not by a key press.
     fn clear_locks(&mut self, _locks: u32) -> Result<()> {
         Ok(())
@@ -1585,6 +1591,9 @@ mod cgevent_plan;
 #[cfg(any(target_os = "macos", test))]
 #[path = "inject/macos/hid_input.rs"]
 mod hid_input;
+#[cfg(target_os = "macos")]
+#[path = "inject/macos/layout.rs"]
+mod mac_layout;
 #[cfg(any(target_os = "macos", test))]
 #[path = "inject/macos/pen_plan.rs"]
 mod pen_plan;
@@ -1660,6 +1669,9 @@ mod mouse;
 #[cfg(target_os = "windows")]
 #[path = "inject/windows/sendinput.rs"]
 mod sendinput;
+#[cfg(target_os = "linux")]
+#[path = "inject/linux/typed_keys.rs"]
+mod typed_keys;
 /// Whether the session's compositor reads this crate's uinput devices.
 #[cfg(target_os = "linux")]
 #[path = "inject/linux/uinput_reach.rs"]

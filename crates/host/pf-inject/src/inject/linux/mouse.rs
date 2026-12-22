@@ -215,6 +215,10 @@ impl MouseLayer {
 }
 
 impl InputInjector for MouseLayer {
+    fn typed_keys(&mut self) -> Vec<(u8, char)> {
+        self.inner.typed_keys()
+    }
+
     fn inject(&mut self, event: &InputEvent) -> Result<()> {
         if self.take(event) {
             return Ok(());
