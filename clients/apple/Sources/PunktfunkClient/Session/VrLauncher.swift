@@ -38,7 +38,7 @@ enum VrLauncher {
                         let identity = (try? ClientIdentityStore.shared.load())?.identity
                         let connection = try VrDial.connect(
                             host: host, settings: settings, headset: headset,
-                            width: width, height: height, refreshHz: rate, identity: identity,
+                            width: width, height: height, refreshMilliHz: rate, identity: identity,
                             pq: ClientIdentityStore.pqTrust(for: host))
                         dialed.connection = connection
                         return connection

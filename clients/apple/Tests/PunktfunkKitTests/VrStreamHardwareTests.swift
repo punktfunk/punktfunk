@@ -29,7 +29,7 @@ final class VrStreamHardwareTests: XCTestCase {
             refreshHz: hz,
             dial: { headset, w, h, rate in
                 try PunktfunkConnection(
-                    host: host, port: port, width: w, height: h, refreshHz: rate,
+                    host: host, port: port, width: w, height: h, refreshHz: UInt32(hz), refreshMilliHz: rate,
                     videoCodecs: codecs, vrHeadset: headset)
             },
             onState: { s in states.withLock { $0.append(s) } }))

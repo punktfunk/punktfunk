@@ -2034,6 +2034,31 @@ mod tests {
         d(1.0) || d(-1.0)
     }
 
+    /// `PostPresent` paces at the session's rate to the millihertz, and at 90 Hz with no session.
+    #[test]
+    fn the_refresh_interval_is_the_sessions() {
+        let shared = Shared::default();
+        let at = |refresh_mhz| pf_vr_proto::msg::SessionStart {
+            session: 1,
+            eye_width: 64,
+            eye_height: 32,
+            refresh_mhz,
+            flags: 0,
+            vsync_to_photons_ns: 0,
+            ipd_m: 0.063,
+            projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+        };
+        assert_eq!(refresh(&shared), Duration::from_nanos(11_111_111));
+        for (mhz, ns) in [
+            (119_880, 8_341_675),
+            (120_000, 8_333_333),
+            (90_000, 11_111_111),
+        ] {
+            shared.state().session = Some(at(mhz));
+            assert_eq!(refresh(&shared), Duration::from_nanos(ns), "{mhz} mHz");
+        }
+    }
+
     /// Each branch of the matrix-to-quaternion conversion, against the quaternions they came from.
     #[test]
     fn a_render_pose_turns_back_into_its_quaternion() {

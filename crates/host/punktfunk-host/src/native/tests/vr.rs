@@ -916,6 +916,43 @@ fn a_vr_session_ends_when_no_driver_returns() {
     host.join().unwrap().unwrap();
 }
 
+/// A rate that is not whole hertz reaches the driver and the client's own mode to the
+/// millihertz, and a whole one stays whole.
+#[test]
+fn a_vr_session_keeps_the_headsets_exact_rate() {
+    if child("a_vr_session_keeps_the_headsets_exact_rate", true).is_some() {
+        return;
+    }
+    use pf_vr::proto::driver::{DriverLink, Event};
+    use pf_vr::proto::{msg::FormatModifier, XB24};
+    let host = host(19899, 2);
+    assert!(wait_for(listening), "the host never listened for a driver");
+    let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
+    let mut link = DriverLink::connect(&path, &[FormatModifier::new(XB24, 0)]).expect("connect");
+    for mhz in [119_880, 90_000] {
+        let mode = punktfunk_core::Mode::exact(MODE.width, MODE.height, mhz);
+        let client = NativeClient::connect(ConnectParams {
+            vr: Some(headset()),
+            ..ConnectParams::new("127.0.0.1", 19899, mode, HANG)
+        })
+        .expect("the client connects");
+        assert_eq!(client.mode(), mode);
+        let mut told = None;
+        let deadline = Instant::now() + HANG;
+        while told.is_none() && Instant::now() < deadline {
+            for event in link.poll().expect("the driver's link") {
+                if let Event::SessionStart(s) = event {
+                    told = Some(s.refresh_mhz);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(told, Some(mhz), "what the driver is told");
+        leaves(client);
+    }
+    host.join().unwrap().unwrap();
+}
+
 /// A driver that connects and never draws leaves bring-up waiting for the first frame no
 /// longer than the return window, and the session ends. The limit tells that window's 3 s from
 /// the 30 s a source waits for a first frame by itself.

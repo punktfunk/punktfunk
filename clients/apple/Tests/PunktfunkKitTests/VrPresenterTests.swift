@@ -48,6 +48,15 @@ final class VrPresenterTests: XCTestCase {
         XCTAssertNil(VrDisplay.pick(modes.filter { $0.pixelWidth != 4000 }, hz: 90))
     }
 
+    /// The time between refreshes is the panel's, not that of the mode's whole hertz.
+    func testTheRefreshPeriodIsThePanelsOwn() throws {
+        XCTAssertEqual(try VrPresenter.period(refreshHz: 120), 1 / 119.88, accuracy: 1e-12)
+        XCTAssertEqual(try VrPresenter.period(refreshHz: 90), 1 / 90.0)
+        XCTAssertThrowsError(try VrPresenter.period(refreshHz: 60)) {
+            XCTAssertEqual($0 as? VrPresenterError, .badRate(60))
+        }
+    }
+
     func testTheCurrentModeIsKeptWhenItFits() {
         var m = modes
         m[2].current = true

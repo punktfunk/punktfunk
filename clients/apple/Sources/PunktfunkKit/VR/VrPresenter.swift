@@ -140,6 +140,12 @@ public final class VrPresenter: @unchecked Sendable {
         }
     }
 
+    /// Seconds between two refreshes of the panel in its mode of `refreshHz`.
+    static func period(refreshHz: Int) throws -> CFTimeInterval {
+        guard let milliHz = VrDisplay.milliHz[refreshHz] else { throw VrPresenterError.badRate(refreshHz) }
+        return 1000 / Double(milliHz)
+    }
+
     /// Takes the headset's display at `refreshHz`, 90 or 120, and starts drawing. `onRefresh` is
     /// called on the link thread at every refresh with the pose it drew, nil while the headset has
     /// none, the moment it was predicted for (ns, `CLOCK_UPTIME_RAW`), and the render pose of a
@@ -151,7 +157,7 @@ public final class VrPresenter: @unchecked Sendable {
     public func start(refreshHz: Int, setLight: SetLight? = nil,
                       onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)? = nil,
                       onEnd: ((VrPresenterError) -> Void)? = nil) throws {
-        guard refreshHz == 90 || refreshHz == 120 else { throw VrPresenterError.badRate(refreshHz) }
+        let period = try Self.period(refreshHz: refreshHz)
         if let thread {
             guard thread.gone.wait(timeout: .now()) == .success else { throw VrPresenterError.running }
             self.thread = nil
@@ -179,13 +185,13 @@ public final class VrPresenter: @unchecked Sendable {
         self.window = window
 
         let hz = Float(refreshHz)
-        period = 1 / Double(refreshHz)
+        self.period = period
         tally.reset(period: period)
         let stop = OSAllocatedUnfairLock(initialState: false), gone = DispatchSemaphore(value: 0)
         thread = (stop, gone)
         let delegate = LinkDelegate(self)
         let t = Thread { [layer] in
-            Self.makeRealtime(period: 1 / Double(hz))
+            Self.makeRealtime(period: period)
             let link = CAMetalDisplayLink(metalLayer: layer)
             link.preferredFrameLatency = 1
             link.preferredFrameRateRange = CAFrameRateRange(minimum: hz, maximum: hz, preferred: hz)
@@ -422,6 +428,10 @@ enum VrDisplay {
     static let model: UInt32 = 0xC207
     static let panelWidth = 4000
     static let panelHeight = 2040
+    /// The panel's true rate in each of its modes, by the mode's whole hertz. At 120 it runs at
+    /// 120/1.001, counted by its own refresh counter: a stream at 120.000 has one picture in a
+    /// thousand too many, a hitch every 8 s. The rate at 90 is not measured.
+    static let milliHz: [Int: UInt32] = [90: 90_000, 120: 119_880]
 
     /// A display taken for presenting, with the mode to restore; nil when the mode was right.
     struct Taken {
