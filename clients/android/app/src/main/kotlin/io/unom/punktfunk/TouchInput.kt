@@ -180,12 +180,13 @@ internal data class FrameMap(
     }
 }
 
-/** Whether this change belongs to the stylus lane (only when a pen-capable host is live). */
+/** Whether this change belongs to the stylus lane ([StylusStream.takes]). */
 private fun isStylus(c: PointerInputChange, stylus: StylusStream?): Boolean =
-    stylus != null && (c.type == PointerType.Stylus || c.type == PointerType.Eraser)
+    stylus != null && (c.type == PointerType.Stylus || c.type == PointerType.Eraser) &&
+        stylus.takes(c.id, c.previousPressed)
 
 /** [awaitFirstDown] that skips the pen lane's pointers: a pen never starts a mouse or touch
- *  gesture. Toward a pen-less host ([stylus] == null) a stylus stays a finger. */
+ *  gesture. Toward a pen-less host a stylus stays a finger. */
 private suspend fun AwaitPointerEventScope.awaitFirstFingerDown(stylus: StylusStream?): PointerInputChange {
     while (true) {
         val ev = awaitPointerEvent()

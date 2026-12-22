@@ -1,5 +1,6 @@
 package io.unom.punktfunk
 
+import androidx.compose.ui.input.pointer.PointerId
 import io.unom.punktfunk.kit.SessionAccess
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -67,6 +68,21 @@ class LiveCapsTest {
         for (mode in TouchMode.entries - TouchMode.TOUCH) {
             assertEquals(mode, effectiveTouchMode(mode, hostTouch = false))
         }
+    }
+
+    @Test
+    fun aStylusContactKeepsTheRouteItBeganOn() {
+        val stylus = StylusStream(now = { 0L }) { _, _ -> }
+        stylus.offered = false
+        val early = PointerId(1)
+        assertEquals("down without a pen: a finger", false, stylus.takes(early, heldBefore = false))
+        stylus.offered = true
+        assertEquals("still that finger mid-drag", false, stylus.takes(early, heldBefore = true))
+        val next = PointerId(2)
+        assertEquals(true, stylus.takes(next, heldBefore = false))
+        stylus.offered = false
+        assertEquals("a withdrawn stroke is no finger", true, stylus.takes(next, heldBefore = true))
+        assertEquals(false, stylus.takes(PointerId(3), heldBefore = false))
     }
 
     @Test

@@ -747,15 +747,17 @@ fun StreamScreen(
     fun upperFrame(): VideoFrame = if (spanned) halves().first else videoFrame()
     fun lowerFrame(): VideoFrame = halves().second
     // One pen lane per session, whichever box the pen is over (design/pen-tablet-input.md §7),
-    // against a HOST_CAP_PEN host with the POINTER grant. Its heartbeat keeps a still stroke
-    // alive; cancelling it lifts the pen.
-    val stylus = remember(handle, pointerOk, ui.caps.pen) {
-        if (pointerOk && ui.caps.pen) {
+    // with the POINTER grant. It takes contacts only while the host offers a pen, and is not
+    // keyed on that offer, so a finger mid-drag keeps its gesture. Its heartbeat keeps a still
+    // stroke alive; cancelling it lifts the pen.
+    val stylus = remember(handle, pointerOk) {
+        if (pointerOk) {
             StylusStream { s, n -> NativeBridge.nativeSendPen(handle, s, n) }
         } else {
             null
         }
     }
+    SideEffect { stylus?.offered = ui.caps.pen }
     if (stylus != null) LaunchedEffect(stylus) { stylus.heartbeatLoop() }
     /**
      * The picture in one box: [surface] at [frame]'s placement, the gesture layer over it, and
@@ -884,8 +886,7 @@ fun StreamScreen(
                 Box(
                     Modifier.fillMaxSize().then(
                         if (stylus != null) Modifier.pointerInput(stylus) { streamStylus(stylus, liveFrame) } else Modifier,
-                    // Keyed on the pen too: without one a stylus is a finger here.
-                    ).pointerInput(handle, touchMode, pointerOk, stylus) {
+                    ).pointerInput(handle, touchMode, pointerOk) {
                         when {
                             !pointerOk -> {} // no capture — the Access chip is what says why
                             touchMode == TouchMode.TOUCH ->
