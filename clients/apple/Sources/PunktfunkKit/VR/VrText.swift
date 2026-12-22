@@ -135,6 +135,9 @@ struct VrCardPlace: Equatable {
     static let spanDeg: Float = 36
     /// It moves once the head has turned or walked this far from it.
     static let asideDeg: Float = 40, walked: Float = 0.7
+    /// Or once the eyes are this much higher or lower: standing up lifts them by 0.4 m, sitting up
+    /// straight by under 0.15 m. A floor the core moves changes their height too.
+    static let risen: Float = 0.3
 
     /// The head it was placed for, and the level direction to the card.
     let head: SIMD3<Float>
@@ -155,7 +158,8 @@ struct VrCardPlace: Equatable {
     /// Whether the card is too far to the side of a head at `view`, or that head too far from
     /// where it stood. Looking up or down does not count.
     func isAway(from view: VrView) -> Bool {
-        if simd_distance(view.position, head) > Self.walked { return true }
+        let way = view.position - head
+        if simd_length(way) > Self.walked || abs(way.y) > Self.risen { return true }
         guard let heading = Self.heading(view) else { return false }
         let to = centre - view.position
         return simd_dot(simd_normalize(SIMD3(to.x, 0, to.z)), heading) < cos(Self.asideDeg * .pi / 180)

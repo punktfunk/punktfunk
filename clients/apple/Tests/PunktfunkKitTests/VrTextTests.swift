@@ -161,7 +161,6 @@ final class VrTextTests: XCTestCase {
             var rule = VrCardRule()
             let before = run(&rule, &time, 0.5, head(yaw(0)))!
             let last = run(&rule, &time, seconds, turned)
-            // Back to where it was: a card on its way out comes back to the same place.
             return (before, last)
         }
         for (deg, seconds) in [(Float(39), 5.0), (-39, 5), (41, 0.9), (-41, 0.9)] {
@@ -189,10 +188,10 @@ final class VrTextTests: XCTestCase {
         XCTAssertEqual(run(&rule, &time, 0.01, head(yaw(0))), before)
     }
 
-    /// 0.7 m in any direction: a step aside, a step to the card, standing up.
+    /// 0.7 m aside or to the card.
     func testACardFollowsAHeadThatWalksAway() {
         let from = VrView.standing.position
-        for way in [SIMD3<Float>(1, 0, 0), SIMD3(0, 0, -1), SIMD3(0, 1, 0)] {
+        for way in [SIMD3<Float>(1, 0, 0), SIMD3(0, 0, -1)] {
             for (m, moves) in [(Float(0.69), false), (0.71, true)] {
                 var rule = VrCardRule(), time = 100.0
                 let before = run(&rule, &time, 0.5, head(yaw(0)))
@@ -201,6 +200,29 @@ final class VrTextTests: XCTestCase {
                 XCTAssertEqual(after?.place, moves ? VrCardPlace(for: there, last: nil) : before?.place, "\(way) \(m)")
             }
         }
+    }
+
+    /// Standing up or sitting down moves it, straightening up does not.
+    func testACardFollowsTheEyesUpAndDown() {
+        for (m, moves) in [(Float(0.29), false), (-0.29, false), (0.31, true), (-0.31, true)] {
+            var rule = VrCardRule(), time = 100.0
+            let before = run(&rule, &time, 0.5, head(yaw(0)))
+            let there = head(yaw(0), at: VrView.standing.position + SIMD3(0, m, 0))
+            XCTAssertEqual(run(&rule, &time, 0.9, there), before, "\(m) for 0.9 s")
+            let after = run(&rule, &time, 0.6, there)
+            XCTAssertEqual(after?.place, moves ? VrCardPlace(for: there, last: nil) : before?.place, "\(m)")
+        }
+    }
+
+    /// Lifted off a table and put on: the core then puts the floor 1.6 m under the eyes, in the same
+    /// tracking generation. The card ends 12° below them.
+    func testACardIsBelowTheEyesOfAHeadsetJustPutOn() throws {
+        var rule = VrCardRule(), time = 100.0
+        _ = run(&rule, &time, 1, head(yaw(0)))
+        _ = run(&rule, &time, 1.5, head(yaw(0), at: SIMD3(0.5, 2.2, 0)))
+        let worn = SIMD3<Float>(0.5, 1.6, 0)
+        let to = try XCTUnwrap(run(&rule, &time, 1.5, head(yaw(0), at: worn))).place.centre - worn
+        XCTAssertEqual(asin(to.y / simd_length(to)) * 180 / .pi, -12, accuracy: 1e-2)
     }
 
     /// The poses of a new tracking generation are in other axes: the card moves at once, unfaded.
