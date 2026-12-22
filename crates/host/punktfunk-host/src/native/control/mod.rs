@@ -868,6 +868,7 @@ impl ControlTask {
         };
         tracing::info!(
             outcome = outcome.kind.as_str(),
+            message_id = %outcome.message_id,
             said = %outcome.message,
             "told the client how its launch turned out"
         );

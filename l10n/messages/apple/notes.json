@@ -237,6 +237,8 @@
 	"apple_vr_wait_usb_body": "Under the VR window's waiting headline: the Mac has the headset's display but not its USB connection.",
 	"apple_vr_wait_display_body": "Under the VR window's waiting headline: the Mac has the headset's USB connection but not its display.",
 	"apple_vr_wait_desktop_body": "Under the VR window's waiting headline: the headset's display is connected, but macOS 27.3 shows no desktop on it. Control Center, Screen Mirroring and Extended Display are macOS's own labels; use the ones macOS shows in your language.",
+	"apple_vr_starting": "Headline in the headset and of the VR window: the connection to the host stands, and the host starts SteamVR, which can take over a minute. Goes when the first picture comes.",
+	"apple_vr_waiting_picture": "Headline in the headset and of the VR window while a stream that already showed pictures gets none. {host}: the host's name.",
 	"apple_vr_streaming": "Headline of the VR window while the stream runs. {host}: the host's name.",
 	"apple_vr_headset_unavailable": "Why a VR stream ended: the app couldn't read the headset over USB.",
 	"apple_vr_headset_left": "Why a VR stream ended: the headset was unplugged, stopped answering, or its display went away.",

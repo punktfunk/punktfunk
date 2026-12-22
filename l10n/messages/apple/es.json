@@ -298,6 +298,8 @@
 	"apple_vr_wait_usb_body": "La pantalla del visor está conectada, pero falta su conexión USB. Comprueba el cable USB.",
 	"apple_vr_wait_display_body": "El visor está conectado por USB, pero su pantalla no. Comprueba el cable DisplayPort.",
 	"apple_vr_wait_desktop_body": "macOS mantiene la pantalla del visor fuera del escritorio. En Centro de control → Duplicar pantalla, configura el visor como Pantalla ampliada.",
+	"apple_vr_starting": "Iniciando SteamVR en el host…",
+	"apple_vr_waiting_picture": "Esperando la imagen de {host}…",
 	"apple_vr_streaming": "Transmitiendo {host} al visor",
 	"apple_vr_headset_unavailable": "No se pudo acceder al visor. Desconéctalo, vuelve a conectarlo e inténtalo de nuevo.",
 	"apple_vr_headset_left": "La transmisión de RV terminó — el visor se desconectó",

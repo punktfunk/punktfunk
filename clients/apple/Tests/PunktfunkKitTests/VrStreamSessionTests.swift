@@ -970,6 +970,230 @@ final class VrStreamSessionTests: XCTestCase {
         }
     }
 
+    // MARK: The card of text
+
+    /// The words set before the headset is open are on the presenter's first refresh; later ones go
+    /// straight to it, and none after the end.
+    @MainActor
+    func testAPresenterThatStartsLateGetsTheWords() throws {
+        let rig = VrRig([.success(FakeVrLink())])
+        rig.session.say(VrWords(headline: "one"))
+        rig.session.say(VrWords(headline: "two"))
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let presenter = try XCTUnwrap(rig.presenter)
+        XCTAssertEqual(presenter.saidBeforeStart, [VrWords(headline: "two")])
+        rig.session.say(nil)
+        XCTAssertEqual(presenter.said, [VrWords(headline: "two"), nil])
+        rig.session.stop()
+        try rig.waitForEnd()
+        rig.session.say(VrWords(headline: "late"))
+        XCTAssertEqual(presenter.said.count, 2)
+    }
+
+    // MARK: An end held in the headset
+
+    /// A session with a headset somebody wears. The hold is longer than any wait here, so a hold that
+    /// ends late fails the test.
+    private func worn(_ links: [Result<FakeVrLink, Error>] = [.success(FakeVrLink())], holdS: Double = 600,
+                      hdr: VrHdr = .psvr2) -> VrRig {
+        let rig = VrRig(links, holdS: holdS, hdr: hdr)
+        rig.headset.sensor = true
+        rig.session.start()
+        return rig
+    }
+
+    private func streaming(holdS: Double = 600, hdr: VrHdr = .psvr2) throws -> VrRig {
+        let rig = worn(holdS: holdS, hdr: hdr)
+        try rig.waitFor { rig.states.last == .streaming }
+        return rig
+    }
+
+    /// The link and the controllers go back before the hold is told, so a window may dial the host by
+    /// then, and the headset only after it: the room and its text need the presenter and the head's pose.
+    func testAnEndIsHeldBetweenTheLinkAndThePresenter() throws {
+        let ends: [VrStreamEnd] = [
+            .hostEnded, .hostError, .unknown, .connectionLost, .refused(.busy, said: "SteamVR didn't start")]
+        for reason in ends {
+            let rig = try streaming()
+            rig.link(0).closesOnMain = true
+            var atTheHold: [String] = []
+            rig.onState = { [events = rig.events] in if $0 == .ending(reason) { atTheHold = events.all.suffix(3) } }
+            rig.link(0).onEnd?(reason)
+            try rig.waitFor { rig.states.last == .ending(reason) }
+            XCTAssertEqual(atTheHold.sorted(), ["controllers.close", "link.close", "link.closing"])
+            try rig.waitForLooks()
+            XCTAssertEqual(rig.states.last, .ending(reason), "still held")
+            XCTAssertEqual(rig.session.stats().state, .ending(reason))
+            XCTAssertFalse(rig.teardownSteps.contains("presenter.stop"))
+            rig.session.stop()
+            try rig.waitForEnd()
+            XCTAssertEqual(rig.states.all.suffix(2), [.ending(reason), .ended(reason)], "the reason stays")
+            XCTAssertEqual(rig.states.all.count, 5)
+            rig.assertTeardown(quits: [false])
+        }
+    }
+
+    /// The room is still drawn in the codes of the light the panel is in, so the headset's own level
+    /// comes back only after the hold.
+    func testThePanelKeepsItsLevelInTheHold() throws {
+        let rig = try streaming(hdr: VrLightTests.measured)
+        let taken = OSAllocatedUnfairLock(initialState: false)
+        try XCTUnwrap(XCTUnwrap(rig.presenter).setLight)(.hdr) { ok in taken.withLock { $0 = ok } }
+        try rig.waitFor { taken.withLock { $0 } }
+        rig.link(0).onEnd?(.hostEnded)
+        try rig.waitFor { rig.states.last == .ending(.hostEnded) }
+        try rig.waitForLooks()
+        XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("level") }, ["level 12", "level 31"])
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.events.all.suffix(3), ["presenter.stop", "level 12", "headset.close"])
+    }
+
+    /// A connect that fails is held too: the presenter runs before the dial.
+    func testAConnectThatFailsIsHeld() throws {
+        for (links, reason, quits) in [
+            ([.failure(PunktfunkClientError.connectFailed)], VrStreamEnd.connectFailed, [Bool]()),
+            ([.success(FakeVrLink(eyeSize: nil))], .hostAnsweredPlain, [true]),
+        ] as [([Result<FakeVrLink, Error>], VrStreamEnd, [Bool])] {
+            let rig = worn(links)
+            try rig.waitFor { rig.states.last == .ending(reason) }
+            rig.session.stop()
+            try rig.waitForEnd()
+            rig.assertTeardown(quits: quits)
+        }
+    }
+
+    /// A headset shifted on the head reads "off" for a moment: only a second of it without a break ends
+    /// the hold.
+    func testTakingTheHeadsetOffEndsTheHold() throws {
+        let rig = try streaming()
+        rig.link(0).onEnd?(.hostEnded)
+        try rig.waitFor { rig.states.last == .ending(.hostEnded) }
+        for off in [0.3, 0.9] {
+            rig.headset.sensor = false
+            rig.headset.pass(off)
+            try rig.waitForLooks()
+            XCTAssertEqual(rig.states.last, .ending(.hostEnded), "off for \(off) s")
+            rig.headset.sensor = true
+            rig.headset.pass(5)
+            try rig.waitForLooks()
+            XCTAssertEqual(rig.states.last, .ending(.hostEnded), "worn again")
+        }
+        rig.headset.sensor = false
+        rig.headset.pass(1.2)
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.states.last, .ended(.hostEnded))
+        rig.assertTeardown(quits: [false])
+    }
+
+    /// An "off" of a moment just as the stream ends does not lose the reason either.
+    func testAnEndWhileTheHeadsetIsShiftedIsHeld() throws {
+        let rig = try streaming()
+        rig.headset.sensor = false
+        rig.headset.pass(0.3)
+        rig.link(0).onEnd?(.hostEnded)
+        try rig.waitFor { rig.states.last == .ending(.hostEnded) }
+        rig.headset.pass(0.9)
+        try rig.waitForEnd()
+        rig.assertTeardown(quits: [false])
+    }
+
+    func testTheHoldEndsByTime() throws {
+        XCTAssertEqual(VrStreamSession.holdS, 20)
+        let rig = try streaming(holdS: 0.6)
+        // Before the end, so however late this thread runs, the hold lies inside.
+        let before = DispatchTime.now()
+        rig.link(0).onEnd?(.hostEnded)
+        try rig.waitForEnd()
+        XCTAssertGreaterThanOrEqual(DispatchTime.now().uptimeNanoseconds - before.uptimeNanoseconds, 600_000_000)
+        XCTAssertEqual(rig.states.all.suffix(2), [.ending(.hostEnded), .ended(.hostEnded)])
+        rig.assertTeardown(quits: [false])
+    }
+
+    /// The player's own stop and a lost headset or display end at once, though the headset is worn. So
+    /// does every end of a headset nobody wears.
+    func testWhatIsNotHeld() throws {
+        let cases: [(VrStreamEnd, worn: Bool, (VrRig) -> Void)] = [
+            (.stopped, true, { $0.session.stop() }),
+            (.headsetLeft, true, { $0.headset.onGone?() }),
+            (.displayGone, true, { rig in MainActor.assumeIsolated { rig.presenter!.onEnd?(.displayGone) } }),
+            (.displayUnavailable, true, { $0.link(0).onEnd?(.displayUnavailable) }),
+            (.hostEnded, false, { $0.link(0).onEnd?(.hostEnded) }),
+        ]
+        for (reason, worn, trigger) in cases {
+            let rig = try streaming()
+            if !worn {
+                rig.headset.sensor = false
+                rig.headset.pass(1.2)
+            }
+            trigger(rig)
+            try rig.waitForEnd()
+            XCTAssertEqual(rig.states.all.suffix(2), [.streaming, .ended(reason)], "\(reason)")
+        }
+        // Without a presenter there is nothing to read it on.
+        let noDisplay = VrRig([])
+        noDisplay.headset.sensor = true
+        noDisplay.presenterFails = true
+        noDisplay.session.start()
+        try noDisplay.waitForEnd()
+        XCTAssertFalse(noDisplay.states.all.contains { if case .ending = $0 { true } else { false } })
+    }
+
+    /// During the hold another end keeps the reason. One that takes the headset away ends the hold,
+    /// any other leaves it alone.
+    func testALaterEndKeepsTheReason() throws {
+        let ways: [(String, (VrRig) -> Void)] = [
+            ("headset", { $0.headset.onGone?() }),
+            ("display", { rig in MainActor.assumeIsolated { rig.presenter!.onEnd?(.displayGone) } }),
+        ]
+        for (name, lose) in ways {
+            let rig = try streaming()
+            let link = rig.link(0)
+            link.onEnd?(.hostEnded)
+            try rig.waitFor { rig.states.last == .ending(.hostEnded) }
+            link.onEnd?(.hostError)
+            try rig.waitForLooks()
+            XCTAssertEqual(rig.states.last, .ending(.hostEnded), name)
+            lose(rig)
+            try rig.waitForEnd()
+            XCTAssertEqual(rig.states.all.suffix(2), [.ending(.hostEnded), .ended(.hostEnded)], name)
+            rig.assertTeardown(quits: [false])
+        }
+    }
+
+    /// A stop in the same moment as the end: no hold outlives it, whichever claims the end and
+    /// wherever the teardown is.
+    func testAStopThatRacesTheEndHoldsNothing() throws {
+        for i in 0..<30 {
+            let rig = try streaming(), link = rig.link(0)
+            DispatchQueue.concurrentPerform(iterations: 3) { j in
+                if j == 0 { link.onEnd?(.hostEnded) } else {
+                    Thread.sleep(forTimeInterval: Double(i % 6) * 0.0002)
+                    rig.session.stop()
+                }
+            }
+            try rig.waitForEnd()
+            RunLoop.main.run(until: Date() + 0.01)
+            XCTAssertEqual(rig.states.all.filter { if case .ended = $0 { true } else { false } }.count, 1)
+            XCTAssertEqual(Array(rig.teardownSteps.suffix(2)), ["presenter.stop", "headset.close"])
+            XCTAssertEqual(rig.teardownSteps.filter { $0 == "presenter.stop" }.count, 1)
+        }
+    }
+
+    /// A session let go during the hold ends it, and leaves nothing behind.
+    func testASessionReleasedDuringTheHoldEnds() throws {
+        let rig = try streaming()
+        rig.link(0).onEnd?(.hostEnded)
+        try rig.waitFor { rig.states.last == .ending(.hostEnded) }
+        weak var session = rig.session, presenter = rig.presenter
+        rig.session = nil
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.states.last, .ended(.hostEnded))
+        rig.assertTeardown(quits: [false])
+        try rig.waitFor { session == nil && presenter == nil }
+    }
+
     // MARK: Release
 
     func testAStoppedSessionLeavesNothingBehind() throws {
@@ -985,12 +1209,14 @@ final class VrStreamSessionTests: XCTestCase {
 
     func testAReleasedSessionEndsAsAStop() throws {
         let rig = VrRig([.success(FakeVrLink())])
+        // Worn, and not held all the same.
+        rig.headset.sensor = true
         rig.session.start()
         try rig.waitFor { rig.states.last == .streaming }
         weak var session = rig.session, presenter = rig.presenter, link = rig.link(0)
         rig.session = nil
         try rig.waitForEnd()
-        XCTAssertEqual(rig.states.last, .ended(.stopped))
+        XCTAssertEqual(rig.states.all.suffix(2), [.streaming, .ended(.stopped)])
         rig.assertTeardown(quits: [true])
         try rig.waitFor { session == nil && presenter == nil && link == nil }
     }
@@ -1019,6 +1245,8 @@ final class VrRig: @unchecked Sendable {
     /// Holds each dial until signalled.
     var dialGate: DispatchSemaphore?
     private(set) weak var presenter: FakeVrPresenter?
+    /// Hears each state on the main thread.
+    var onState: ((VrStreamState) -> Void)?
     private let lock = NSLock()
     private var pending: [Result<FakeVrLink, Error>]
     private var dialed: [() -> FakeVrLink?] = []
@@ -1028,7 +1256,7 @@ final class VrRig: @unchecked Sendable {
     /// `releaseWaitS` is long here, so no test ends because it ran slowly. The session gets `real`
     /// in place of the fake controllers, if given.
     init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], refreshHz: Int = 90,
-         releaseWaitS: Double = 60, hdr: VrHdr = .psvr2, events: VrEvents = VrEvents(),
+         releaseWaitS: Double = 60, holdS: Double = 60, hdr: VrHdr = .psvr2, events: VrEvents = VrEvents(),
          real: VrControllersPort? = nil) {
         self.events = events
         headset = FakeVrHeadset(events: events)
@@ -1043,8 +1271,12 @@ final class VrRig: @unchecked Sendable {
                 presenter = made
                 return made
             },
-            dial: { [unowned self] ask in try self.dial(ask) }, redial: redial, releaseWaitS: releaseWaitS, hdr: hdr,
-            onState: { [unowned self] state in self.lock.withLock { self.heard.append(state) } })
+            dial: { [unowned self] ask in try self.dial(ask) }, redial: redial, releaseWaitS: releaseWaitS,
+            holdS: holdS, hdr: hdr,
+            onState: { [unowned self] state in
+                self.lock.withLock { self.heard.append(state) }
+                self.onState?(state)
+            })
     }
 
     private func dial(_ ask: VrHeadset) throws -> VrStreamLink {
@@ -1077,6 +1309,12 @@ final class VrRig: @unchecked Sendable {
             guard Date() < end else { throw VrTimeout() }
             RunLoop.main.run(until: Date() + 0.005)
         }
+    }
+
+    /// Until the session has looked `n` more times whether the headset is worn, or has ended.
+    func waitForLooks(_ n: Int = 3) throws {
+        let from = headset.looks
+        try waitFor { if case .ended = self.states.last { true } else { headset.looks >= from + n } }
     }
 
     func waitForEnd() throws {
@@ -1156,6 +1394,29 @@ final class FakeVrHeadset: VrHeadsetPort, @unchecked Sendable {
         events.add("headset.close")
     }
     var ipdMM: UInt8 { 63 }
+
+    private let wearing = OSAllocatedUnfairLock(initialState: (reading: false, ns: Int64(0), worn: VrWorn(), looks: 0))
+    /// What the sensor reads in each report. Off, so no end is held.
+    var sensor: Bool {
+        get { wearing.withLock { $0.reading } }
+        set {
+            wearing.withLock {
+                $0.worn.note($0.reading, at: $0.ns)
+                $0.reading = newValue
+            }
+        }
+    }
+    /// Lets `s` seconds pass for the reports. No others pass, however slow the machine is.
+    func pass(_ s: Double) { wearing.withLock { $0.ns += Int64(s * 1e9) } }
+    /// How often the session has asked whether somebody wears it.
+    var looks: Int { wearing.withLock { $0.looks } }
+    var worn: Bool {
+        wearing.withLock {
+            $0.looks += 1
+            $0.worn.note($0.reading, at: $0.ns)
+            return $0.worn.isWorn(at: $0.ns)
+        }
+    }
 }
 
 final class FakeVrControllers: VrControllersPort, @unchecked Sendable {
@@ -1241,7 +1502,8 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     func start(refreshHz: Int, setLight: VrPresenter.SetLight?, onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)?,
                onEnd: ((VrPresenterError) -> Void)?) throws {
         events.add("presenter.start")
-        if fails { throw VrPresenterError.noDisplay }
+        saidBeforeStart = said
+        if fails || refreshHz <= 0 { throw VrPresenterError.noDisplay }
         _ = try VrPresenter.period(refreshHz: refreshHz)
         self.refreshHz = refreshHz
         self.setLight = setLight
@@ -1250,6 +1512,11 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     }
 
     @MainActor func stop() { events.add("presenter.stop") }
+
+    /// Each card of text it was handed, in order.
+    private(set) var said: [VrWords?] = []
+    private(set) var saidBeforeStart: [VrWords?] = []
+    @MainActor func say(_ words: VrWords?) { said.append(words) }
 
     func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?) {
         if submitDelay > 0 { Thread.sleep(forTimeInterval: submitDelay) }
