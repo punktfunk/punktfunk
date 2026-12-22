@@ -447,6 +447,24 @@ enum VrDisplay {
             ?? fits.first
     }
 
+    /// The mode a session runs in, by its whole hertz: 120 where the display offers it, else 90.
+    /// A session keeps it, as another mode turns the panel black for a moment. `asked` is
+    /// `PUNKTFUNK_VR_HZ`, a diagnostic switch to compare the two; it picks an offered mode only.
+    static func rate(_ modes: [ModeFacts], asked: String? = nil) -> Int {
+        let offered = { (hz: Int) in milliHz[hz] != nil && pick(modes, hz: hz) != nil }
+        if let asked {
+            if let hz = Int(asked), offered(hz) { return hz }
+            presenterLog.warning("PUNKTFUNK_VR_HZ=\(asked) names no rate the headset's display offers")
+        }
+        return offered(120) ? 120 : 90
+    }
+
+    /// `rate` for the headset's display as it is now. Without one it is 90, and `take` refuses.
+    static func refreshHz() -> Int {
+        rate(find().map { modes(of: $0).facts } ?? [],
+             asked: ProcessInfo.processInfo.environment["PUNKTFUNK_VR_HZ"])
+    }
+
     /// The headset's display among the online ones, by its EDID.
     static func find() -> CGDirectDisplayID? {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
@@ -546,17 +564,24 @@ enum VrDisplay {
         guard CGDisplayIsInMirrorSet(id) == 0 else {
             throw VrPresenterError.mirrored
         }
-        let options = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
-        let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] ?? []
-        let current = CGDisplayCopyDisplayMode(id)
-        let facts = modes.map {
-            ModeFacts(pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight, width: $0.width,
-                      hz: $0.refreshRate, current: $0.ioDisplayModeID == current?.ioDisplayModeID)
-        }
+        let (modes, facts, current) = modes(of: id)
         guard let i = pick(facts, hz: hz) else { throw VrPresenterError.noMode(hz: hz) }
         if facts[i].current { return Taken(id: id, restore: nil) }
         try configure(id, modes[i])
         return Taken(id: id, restore: current)
+    }
+
+    /// Every mode macOS has for the display, what `pick` needs of each, and the one it runs in.
+    private static func modes(
+        of id: CGDirectDisplayID
+    ) -> (all: [CGDisplayMode], facts: [ModeFacts], current: CGDisplayMode?) {
+        let options = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
+        let all = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] ?? []
+        let current = CGDisplayCopyDisplayMode(id)
+        return (all, all.map {
+            ModeFacts(pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight, width: $0.width,
+                      hz: $0.refreshRate, current: $0.ioDisplayModeID == current?.ioDisplayModeID)
+        }, current)
     }
 
     static func give(_ taken: Taken) {
