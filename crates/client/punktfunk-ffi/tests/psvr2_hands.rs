@@ -1,6 +1,6 @@
 //! A real sitting through the C calls, as the app feeds it, beside the same sitting fed to
-//! `pf_psvr2::hands::Hands` directly: both must place the hands at the same spots. Needs files
-//! outside the repository, so it is ignored:
+//! `pf_psvr2::hands::Hands` directly: both must place the hands at the same spots, once the
+//! floor's height is off the direct ones. Needs files outside the repository, so it is ignored:
 //!
 //! ```sh
 //! PF_HANDS_RECORDING=sitting-hands-3.rec PF_HANDS_CALIBRATION=hands-calibration.json \
@@ -48,6 +48,8 @@ fn the_c_calls_place_the_hands_as_the_module_does() {
         ))
         .unwrap();
         let mut parts: [[Option<Vec<u8>>; 2]; 2] = Default::default();
+        // The floor's raw height, from the move at the start on.
+        let mut floor_raw_m = None;
         let (mut next, mut compared, mut placed, mut worst) = (None::<i64>, 0u64, 0u64, 0f32);
         while let Some(r) = reader.next_record().unwrap() {
             let (t, data) = (r.t_ns as i64, &r.data[..]);
@@ -64,9 +66,11 @@ fn the_c_calls_place_the_hands_as_the_module_does() {
                 );
                 for (i, body) in [state.left_hand, state.right_hand].iter().enumerate() {
                     let bit = [PUNKTFUNK_VR_STATE_LEFT_HAND, PUNKTFUNK_VR_STATE_RIGHT_HAND][i];
-                    let Some(p) = direct.place_at([Side::Left, Side::Right][i], *tick) else {
+                    let place = direct.place_at([Side::Left, Side::Right][i], *tick);
+                    let (Some(mut p), Some(floor_raw_m)) = (place, floor_raw_m) else {
                         continue;
                     };
+                    p.position[1] -= floor_raw_m;
                     if state.present & bit == 0 {
                         continue;
                     }
@@ -87,7 +91,10 @@ fn the_c_calls_place_the_hands_as_the_module_does() {
                     punktfunk_psvr2_headset_feed_motion(h, p, n, t, null(), null());
                 }
                 Stream::Slam => {
-                    let _ = direct_headset.feed_pose(data, t);
+                    if let Ok(Some(m)) = direct_headset.feed_pose(data, t) {
+                        println!("{:.2} s  {m}", t as f64 * 1e-9);
+                        floor_raw_m = Some(m.floor_raw_m);
+                    }
                     punktfunk_psvr2_headset_feed_pose(h, p, n, t, null());
                 }
                 Stream::Lights => {

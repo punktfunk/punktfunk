@@ -39,8 +39,9 @@ pub const PUNKTFUNK_PSVR2_ANGULAR_VELOCITY: u8 = 2;
 pub const PUNKTFUNK_PSVR2_PREDICTED: u8 = 4;
 
 /// The head at one moment, in OpenVR's tracking space: metres, right-handed, +x right, +y up,
-/// −z forward. The origin is where the headset's own tracker put it. The library writes it
-/// whole; growing it is an ABI bump.
+/// −z forward. Height 0 is the floor, assumed 1.6 m under the eyes of a player who puts the
+/// headset on; sideways the origin is where the headset's own tracker put it. The library writes
+/// it whole; growing it is an ABI bump.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PunktfunkPsvr2Pose {
@@ -49,7 +50,8 @@ pub struct PunktfunkPsvr2Pose {
     pub tracking_generation: u64,
     /// How far the asked moment lies past the pose report the answer starts from.
     pub pose_age_ns: i64,
-    /// The centre between the eyes.
+    /// The centre between the eyes. Its height jumps when the headset first goes on and when a
+    /// player who put it on sitting has stood up; `tracking_generation` stays.
     pub position: [f32; 3],
     /// `w, x, y, z`, turning head axes into tracking axes.
     pub orientation: [f32; 4],
@@ -238,7 +240,8 @@ unsafe fn fed<T>(r: Result<T, Refused>, refused: *mut u8) -> Result<T, Punktfunk
 /// Feed one pose report (interface 3, bulk `0x83`, 512 bytes) that arrived at `arrival_ns`.
 /// `BadPacket` when refused, with the reason in `refused` (`PUNKTFUNK_PSVR2_TAKEN` when taken;
 /// null skips it). `refused` is untouched on `NullPointer` and `InvalidArg`. Open the motion
-/// stream first: a stale pose is then refused.
+/// stream first: a stale pose is then refused. A move of the floor is logged here, so not for a
+/// real-time thread.
 ///
 /// # Safety
 /// `h` is a live handle; `report` is readable for `len` bytes; `refused` is null or writable.
@@ -258,7 +261,12 @@ pub unsafe extern "C" fn punktfunk_psvr2_headset_feed_pose(
         };
         // SAFETY: `refused` is null or writable (contract).
         match unsafe { fed(h.feed_pose(report, arrival_ns), refused) } {
-            Ok(()) => PunktfunkStatus::Ok,
+            Ok(moved) => {
+                if let Some(m) = moved {
+                    tracing::info!("vr floor {m}");
+                }
+                PunktfunkStatus::Ok
+            }
             Err(s) => s,
         }
     })
@@ -1099,6 +1107,9 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_at(
 }
 
 #[cfg(test)]
+pub(crate) use tests::the_tracker_answers_from_the_captured_headset;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use pf_psvr2::recording::{Reader, Stream};
@@ -1117,7 +1128,7 @@ mod tests {
     /// Fed the captured headset through the C calls, the tracker answers with a predicted pose
     /// near the headset's own, and every motion report says the headset lies unworn.
     #[test]
-    fn the_tracker_answers_from_the_captured_headset() {
+    pub(crate) fn the_tracker_answers_from_the_captured_headset() {
         let h = punktfunk_psvr2_headset_new();
         assert!(!h.is_null());
         let (mut last, mut poses, mut motions) = (0, 0, 0);
