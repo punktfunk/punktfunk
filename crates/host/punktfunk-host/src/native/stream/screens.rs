@@ -4,9 +4,9 @@
 //! pacing, cursor forwarding, the game. Each further screen is one thread running the session's
 //! plan with the pointer drawn into its picture, framed for the client's view of it, and sending
 //! whole access units into the session's one send thread under its own stream id, epoch and frame
-//! index. It keyframes on the client's ask, rebuilds on a lost capture and encodes at its share
-//! of the session's budget. [`ScreenSet`] follows the client's `Screens` and tells it what was
-//! built.
+//! index. It encodes at its share of the session's budget. Its recovery and its waits are the
+//! steps every encode loop shares ([`crate::encode_recovery`], [`crate::send_pacing`]).
+//! [`ScreenSet`] follows the client's `Screens` and tells it what was built.
 
 #[cfg(target_os = "linux")]
 use super::pipeline::reattach_pipeline;
@@ -876,11 +876,12 @@ fn enc_of(base: &ScreenBase, run: &ScreenRun) -> EncDerive {
     )
 }
 
-/// One pipeline's frames, at its own cadence, until stopped or its capture is lost. An encoder
-/// that stops answering is reset in place ([`EncoderWatchdog::on_stall`]); one that cannot be
-/// takes a new pipeline. The keyframe asks of the client and of the source go through a
-/// [`KeyframeGate`]. A frame delivered and encoded clears `rebuilds`. A screen the client moved
-/// is placed again on `vd`, with no rebuild.
+/// One pipeline's frames, each on arrival and a repeat when none comes
+/// ([`wait_next_tick`](crate::send_pacing::wait_next_tick)), until stopped or its capture is
+/// lost. An encoder that stops answering is reset in place ([`EncoderWatchdog::on_stall`]); one
+/// that cannot be takes a new pipeline. The keyframe asks of the client and of the source go
+/// through a [`KeyframeGate`], and the client's ends the wait. A frame delivered and encoded
+/// clears `rebuilds`. A screen the client moved is placed again on `vd`, with no rebuild.
 fn stream_screen(
     base: &ScreenBase,
     run: &mut ScreenRun,
@@ -910,6 +911,10 @@ fn stream_screen(
     let mut keyframes = KeyframeGate::new(keyframe_coalesce_window(interval));
     keyframes.emitted(std::time::Instant::now());
     let mut next = std::time::Instant::now();
+    let mut credit = CaptureCredit::new(next);
+    if let Some(slot) = base.wire.poke(run.stream) {
+        crate::capture::publish_poke(&mut **capturer, slot);
+    }
     loop {
         if run.leaving(base) {
             return Ended::Stop;
@@ -929,11 +934,7 @@ fn stream_screen(
             rate = now_rate;
             enc.reconfigure_bitrate(u64::from(rate.1.enc_kbps(rate.0)) * 1000);
         }
-        if let Some(feed) = capturer.feed() {
-            feed.wait_arrival(next);
-        } else if let Some(wait) = next.checked_duration_since(std::time::Instant::now()) {
-            std::thread::sleep(wait);
-        }
+        let t_cap = std::time::Instant::now();
         let grabbed = grab_frame(&mut **capturer, &mut asks, enc.telemetry());
         run_parked_stage(
             &mut **capturer,
@@ -967,8 +968,9 @@ fn stream_screen(
         } else {
             now
         };
-        let owed =
-            crate::send_pacing::owed_aus(frame, &mut **enc, std::time::Instant::now() + interval);
+        // The driver's access units are waited for after a new frame, never on a repeat.
+        let au_wait = if fresh { t_cap + interval } else { t_cap };
+        let owed = crate::send_pacing::owed_aus(frame, &mut **enc, au_wait);
         if owed.is_none() {
             let wire_index = au_seq.wrapping_add(inflight.len() as u32);
             if let Err(e) = enc.submit_indexed(frame, wire_index) {
@@ -1045,10 +1047,16 @@ fn stream_screen(
             }
         }
         next += interval;
-        let now = std::time::Instant::now();
-        if next < now {
-            next = now;
-        }
+        crate::send_pacing::wait_next_tick(
+            &mut **capturer,
+            &mut **enc,
+            frame,
+            &mut credit,
+            &mut next,
+            fresh.then_some(t_cap),
+            interval,
+            None,
+        );
     }
 }
 
@@ -2229,5 +2237,35 @@ mod tests {
             streamed_after(&mut rebuilds, source, true, |_, _| false);
             assert_eq!(rebuilds, left);
         }
+    }
+
+    /// A still desktop costs a further screen a quarter of its rate once its repeats have
+    /// sharpened the picture, as it costs the first screen.
+    #[test]
+    fn a_further_screen_slows_down_on_a_still_desktop() {
+        let begun = std::time::Instant::now();
+        let until = move |_: &EncAsks, _: &ScreenWire| {
+            begun.elapsed() > std::time::Duration::from_millis(400)
+        };
+        let asks = streamed(StillSource::default(), true, until);
+        let submits = asks.submits.len();
+        assert!(
+            submits < 50,
+            "{submits} frames in 400 ms, 100 are the full rate"
+        );
+    }
+
+    /// A keyframe ask ends the wait of the further screen it names, which is long on a still
+    /// desktop.
+    #[test]
+    fn a_keyframe_ask_wakes_a_further_screen() {
+        let source = StillSource::default();
+        let pokes = source.pokes.clone();
+        let until = |a: &EncAsks, wire: &ScreenWire| {
+            wire.ask_keyframe(punktfunk_core::packet::screen_stream(1));
+            a.submits.len() == 1
+        };
+        streamed(source, true, until);
+        assert_eq!(pokes.load(Ordering::SeqCst), 1);
     }
 }
