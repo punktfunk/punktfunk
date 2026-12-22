@@ -7,9 +7,6 @@ import PunktfunkKit
 
 @MainActor
 enum VrLauncher {
-    /// The headset's lower panel rate, which the presenter holds on a busy Mac.
-    static let refreshHz = 90
-
     /// Dials with this Mac's identity and the host's pins, on the settings a normal connect with
     /// `preset` resolves; `VrDial.offer` says which of them a VR stream takes. A host a window
     /// already streams is left alone: the host would end that stream for this one.
@@ -33,7 +30,6 @@ enum VrLauncher {
             hostNotice: { dialed.connection?.launchNotice },
             make: { onState in
                 VrStreamSession(
-                    refreshHz: refreshHz,
                     dial: { headset, width, height, rate in
                         // Blocking Keychain work on the first load; the dial runs off the main thread.
                         let identity = (try? ClientIdentityStore.shared.load())?.identity

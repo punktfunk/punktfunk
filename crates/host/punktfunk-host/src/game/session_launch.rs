@@ -233,7 +233,7 @@ pub(in crate::game) struct LaunchOwner {
     plane: Plane,
     preset: Option<PresetRef>,
     /// The session's profile, credited in play stats beside the title and named on the game
-    /// events. `None` on GameStream.
+    /// events. On GameStream the owner's.
     profile: Option<crate::events::ProfileRef>,
     /// The pads an emulator's players are bound to.
     pads: Pads,
@@ -1352,7 +1352,7 @@ pub(crate) mod launch_rows {
     pub(crate) const PEER: &str = "127.0.0.1";
     /// The stream's picture on both planes.
     pub(crate) const SCREEN: (u32, u32) = (1280, 720);
-    /// The native session's preset and profile ids.
+    /// The native session's preset id, and the profile id of both planes' sessions.
     pub(crate) const PRESET: &str = "handheld";
     pub(crate) const PROFILE: &str = "0f0f0f0f0f0f";
     /// What a title runs: a copy of `sleep` in the scratch config dir, for 30 s. An absolute
@@ -1457,7 +1457,7 @@ pub(crate) mod launch_rows {
                 fingerprint: Some(fp.into()),
                 plane,
                 preset: None,
-                profile: None,
+                profile: Some(PROFILE.into()),
                 pad_kind: Some(GamepadPref::Xbox360),
                 roster: false,
                 pad_device: None,
@@ -1873,6 +1873,11 @@ pub(crate) mod launch_rows {
     /// library, the settings and the launch records are process-wide, and a launch writes play
     /// time to the config dir.
     pub(crate) fn in_scratch_child(module: &str, test: &str) -> bool {
+        in_scratch_child_with(module, test, &[])
+    }
+
+    /// [`in_scratch_child`], with `vars` set in the child's environment.
+    pub(crate) fn in_scratch_child_with(module: &str, test: &str, vars: &[(&str, &str)]) -> bool {
         if std::env::var_os(CHILD).is_some() {
             return true;
         }
@@ -1892,6 +1897,7 @@ pub(crate) mod launch_rows {
         let status = child
             .env(CHILD, "1")
             .env("PUNKTFUNK_CONFIG_DIR", dir.path())
+            .envs(vars.iter().copied())
             .stdout(file.try_clone().expect("child log"))
             .stderr(file)
             .status()

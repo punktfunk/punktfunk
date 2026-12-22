@@ -925,11 +925,11 @@ fn a_vr_session_keeps_the_headsets_exact_rate() {
     }
     use pf_vr::proto::driver::{DriverLink, Event};
     use pf_vr::proto::{msg::FormatModifier, XB24};
-    let host = host(19899, 2);
+    let host = host(19899, 3);
     assert!(wait_for(listening), "the host never listened for a driver");
     let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
     let mut link = DriverLink::connect(&path, &[FormatModifier::new(XB24, 0)]).expect("connect");
-    for mhz in [119_880, 90_000] {
+    for mhz in [119_880, 89_910, 90_000] {
         let mode = punktfunk_core::Mode::exact(MODE.width, MODE.height, mhz);
         let client = NativeClient::connect(ConnectParams {
             vr: Some(headset()),

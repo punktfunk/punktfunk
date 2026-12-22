@@ -21,6 +21,7 @@ use super::GsState;
 use super::{LaunchSession, CONTROL_PORT};
 use crate::events::Plane;
 use crate::inject::gamepad::GamepadManager;
+use crate::inject::pad_pool::{PadIdentity, PadSlotMap};
 use crate::inject::{InputSender, Queued};
 use crate::session_status::GrantDrops;
 use anyhow::{anyhow, Context, Result};
@@ -208,7 +209,7 @@ enum PadDevices {
 /// is never the device's: a native session beside this one holds slots too.
 struct SessionPads {
     dev: PadDevices,
-    slots: crate::inject::pad_pool::PadSlotMap<'static>,
+    slots: PadSlotMap<'static>,
     /// Native sessions sharing one of these slots post into it ([`crate::inject::pad_buddy`]).
     buddy: crate::inject::pad_buddy::BuddyMember,
     /// Each present wire pad's last frame, written again when a buddy moves.
@@ -219,10 +220,10 @@ struct SessionPads {
 
 impl SessionPads {
     fn new() -> SessionPads {
-        SessionPads::with_slots(crate::inject::pad_pool::PadSlotMap::default())
+        SessionPads::with_slots(PadSlotMap::default())
     }
 
-    fn with_slots(slots: crate::inject::pad_pool::PadSlotMap<'static>) -> SessionPads {
+    fn with_slots(slots: PadSlotMap<'static>) -> SessionPads {
         #[cfg(target_os = "windows")]
         let dev = if crate::inject::windows_xbox_hid() {
             PadDevices::Hid(crate::inject::xbox_windows::XboxWindowsManager::new())
@@ -639,7 +640,7 @@ fn serve_on(socket: UdpSocket, state: Arc<GsState>) -> Result<Running> {
                                 let from = p.address().map(|a| a.ip());
                                 if accept_connect(launch, from) {
                                     tracing::info!("control: client connected");
-                                    peer.track(p.id(), &inj_tx);
+                                    peer.track(&state, p.id(), &inj_tx);
                                 } else {
                                     tracing::warn!(
                                         ?from,
@@ -784,6 +785,15 @@ fn tick_access(
     }
 }
 
+/// Whose pads the launch owner's are, as the native plane keys them: its certificate, and the
+/// player number the operator picked for that device. An owner with no certificate is nobody.
+fn pad_identity(state: &GsState) -> PadIdentity {
+    let launch = *state.launch.lock().unwrap_or_else(|e| e.into_inner());
+    let fp_hex = launch.and_then(|l| l.owner_fp).map(hex::encode);
+    let picked = (fp_hex.as_deref()).and_then(|fp| state.access.get()?.pad_slot_of(fp));
+    PadIdentity::new(fp_hex.as_deref(), picked)
+}
+
 /// The connected control peer and everything scoped to it. [`ControlPeer::reset`] ends it;
 /// `host_seq` and `last_key` outlive it.
 struct ControlPeer {
@@ -905,12 +915,17 @@ impl ControlPeer {
         }
     }
 
-    /// Make `id` the session's peer. A reconnect that replaces a tracked peer releases what that
-    /// peer held: its late Disconnect is ignored, so nothing else would.
-    fn track(&mut self, id: PeerID, inj_tx: &InputSender) {
-        if self.id.is_some_and(|old| old != id) {
+    /// Make `id` the session's peer, its pads under the launch owner's player number. A
+    /// reconnect that replaces a tracked peer releases what that peer held: its late Disconnect
+    /// is ignored, so nothing else would.
+    fn track(&mut self, state: &GsState, id: PeerID, inj_tx: &InputSender) {
+        if self.id == Some(id) {
+            return;
+        }
+        if self.id.is_some() {
             self.reset(inj_tx);
         }
+        self.pads.slots = PadSlotMap::new(pad_identity(state));
         self.id = Some(id);
     }
 
@@ -2848,7 +2863,7 @@ mod tests {
         let state = launched_state();
         let mut peer = super::ControlPeer::new();
         let (tx, rx) = channel();
-        peer.track(rusty_enet::PeerID(0), &tx);
+        peer.track(&state, rusty_enet::PeerID(0), &tx);
         super::on_receive(
             &state,
             &client_seal(0, &key_msg(true, 30)),
@@ -2857,10 +2872,10 @@ mod tests {
             GRANT_ALL,
         );
         let press = rx.try_recv().expect("the key-down is queued");
-        peer.track(rusty_enet::PeerID(0), &tx);
+        peer.track(&state, rusty_enet::PeerID(0), &tx);
         assert!(rx.try_recv().is_err(), "the same peer keeps its keys");
         assert!(press.admitted());
-        peer.track(rusty_enet::PeerID(1), &tx);
+        peer.track(&state, rusty_enet::PeerID(1), &tx);
         let ups: Vec<_> = rx.try_iter().map(|q| (q.ev.kind, q.ev.code)).collect();
         assert_eq!(ups, [(InputKind::KeyUp, 30)]);
         assert!(
@@ -2869,6 +2884,35 @@ mod tests {
         );
         assert!(peer.held.is_empty());
         assert_eq!(peer.id, Some(rusty_enet::PeerID(1)));
+    }
+
+    /// A Moonlight device's pads take the player number the operator picked for it. Without a
+    /// pick, a reconnect plays on the number it had, as a native device's does.
+    #[test]
+    fn a_moonlight_devices_pads_take_its_player_number() {
+        use crate::native_pairing::NativePairing;
+        /// High enough that no other test's pads on the host-wide pool reach it.
+        const PLAYER: u8 = 13;
+        let owner = [0xd3; 32];
+        let fp_hex = hex::encode(owner);
+        let p = crate::test_support::scratch().join("pf-gs-player-number.json");
+        let np = std::sync::Arc::new(NativePairing::load_with(Some(p), None, false).unwrap());
+        np.add("Deck", &fp_hex).unwrap();
+        assert!(np.set_pad_slot(&fp_hex, Some(PLAYER)).unwrap());
+        let state = launched_state();
+        if let Some(launch) = state.launch.lock().unwrap().as_mut() {
+            launch.owner_fp = Some(owner);
+        }
+        let _ = state.access.set(np.clone());
+        let mut peer = super::ControlPeer::new();
+        let (tx, _rx) = channel();
+
+        peer.track(&state, rusty_enet::PeerID(0), &tx);
+        assert_eq!(peer.pads.slots.claim_for(0), Some(PLAYER), "the pick");
+        assert!(np.set_pad_slot(&fp_hex, None).unwrap());
+        peer.reset(&tx);
+        peer.track(&state, rusty_enet::PeerID(0), &tx);
+        assert_eq!(peer.pads.slots.claim_for(0), Some(PLAYER), "a reconnect");
     }
 
     /// A removal sent again restarts the pad's grace: the slot goes back 400 ms after the last
