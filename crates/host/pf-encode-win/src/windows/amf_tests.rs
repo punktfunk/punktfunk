@@ -10,6 +10,17 @@ fn variant_payload_packing_matches_c() {
     assert_eq!(AmfVariant::from_i64(-1).payload[0], u64::MAX);
 }
 
+/// A refused count is halved until one fits, and one slice offers nothing at all.
+#[test]
+fn slice_counts_halve_down_to_two() {
+    let offers = |ask| slice_counts(ask).collect::<Vec<_>>();
+    assert_eq!(offers(8), [8, 4, 2]);
+    assert_eq!(offers(5), [5, 2]);
+    for ask in [0, 1] {
+        assert!(offers(ask).is_empty(), "{ask}");
+    }
+}
+
 /// HDR10 grade for live tests: BT.2020, 1000-nit, ST.2086 wire order (primaries G, B, R).
 fn sample_hdr_meta() -> pf_frame::HdrMeta {
     pf_frame::HdrMeta {

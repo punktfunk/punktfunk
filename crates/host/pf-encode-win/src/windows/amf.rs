@@ -318,6 +318,8 @@ struct CodecProps {
     in_full_range: &'static HSTRING,
     /// `*InHDRMetadata` (`AMFBuffer` of [`sys::AmfHdrMetadata`]). `None` on AVC — no HDR on the wire.
     hdr_metadata: Option<&'static HSTRING>,
+    /// `SlicesPerFrame`, 1 by default. `None` on AV1, which has tiles.
+    slices: Option<&'static HSTRING>,
     /// Intra-refresh: (units-per-slot, block edge px). AVC 16-px MBs, HEVC 64-px CTBs. `None` on
     /// AV1 (mode enum only, no slot-size control).
     intra_refresh: Option<(&'static HSTRING, u32)>,
@@ -388,6 +390,7 @@ fn codec_props(codec: Codec) -> CodecProps {
             in_primaries: h!("InColorPrimaries"),
             in_full_range: h!("InputFullRangeColor"),
             hdr_metadata: None,
+            slices: Some(h!("SlicesPerFrame")),
             intra_refresh: Some((h!("IntraRefreshMBsNumberPerSlot"), 16)),
             ltr: Some(LtrProps {
                 max_ltr_frames: h!("MaxOfLTRFrames"),
@@ -429,6 +432,7 @@ fn codec_props(codec: Codec) -> CodecProps {
             in_primaries: h!("HevcInColorPrimaries"),
             in_full_range: h!("HevcInputFullRangeColor"),
             hdr_metadata: Some(h!("HevcInHDRMetadata")),
+            slices: Some(h!("HevcSlicesPerFrame")),
             intra_refresh: Some((h!("HevcIntraRefreshCTBsNumberPerSlot"), 64)),
             ltr: Some(LtrProps {
                 max_ltr_frames: h!("HevcMaxOfLTRFrames"),
@@ -470,6 +474,7 @@ fn codec_props(codec: Codec) -> CodecProps {
             in_primaries: h!("Av1InputColorPrimaries"),
             in_full_range: h!("Av1InputFullRangeColor"),
             hdr_metadata: Some(h!("Av1InHDRMetadata")),
+            slices: None,
             intra_refresh: None,
             ltr: Some(LtrProps {
                 max_ltr_frames: h!("Av1MaxNumLTRFrames"),
@@ -514,6 +519,12 @@ fn ltr_disabled() -> bool {
 /// [`NUM_LTR_SLOTS`] then covers ~1 s of recent references. `PUNKTFUNK_LTR_INTERVAL_FRAMES` overrides.
 fn ltr_mark_interval(fps: u32) -> i64 {
     super::policy::ltr_interval().unwrap_or_else(|| (fps.max(2) / 2).max(1) as i64)
+}
+
+/// The slice counts to offer for `ask`: itself, then half of the last while that is still more
+/// than one. Empty for one slice, which leaves the property as the usage preset set it.
+fn slice_counts(ask: u32) -> impl Iterator<Item = u32> {
+    std::iter::successors(Some(ask), |n| Some(n / 2)).take_while(|&n| n > 1)
 }
 
 // Owned-pointer guards: Terminate before Release (amfenc.c teardown order). Each holds one
@@ -1072,6 +1083,8 @@ struct Live {
     /// The driver keeps the slots a force leaves out (`LTRMode` 1): a mark awaiting the
     /// client's confirmation survives the forces before it.
     ltr_keep: bool,
+    /// Slices per frame the driver took a property for, 1 when it was asked for none.
+    slices: u32,
     /// The long-term slots this `Init` marked.
     ltr: LtrMirror,
     /// What the firmware may carry unspent since this `Init`, on an adapter that carries any
@@ -1096,6 +1109,10 @@ pub struct AmfEncoder {
     hdr: bool,
     /// Full-range YUV out and signalled; `false` is studio ([`Self::set_full_range`]).
     full_range: bool,
+    /// Slices per frame the client asked for ([`Self::set_slices`]).
+    slices: u32,
+    /// `Init` failed with several slices and passed with one, so every later one asks for one.
+    one_slice: bool,
     /// Lazy from the first frame's device; rebuilt on capturer-device change.
     inner: Option<Inner>,
     bound_device: isize,
@@ -1188,6 +1205,8 @@ impl AmfEncoder {
             ten_bit,
             hdr,
             full_range: true,
+            slices: 1,
+            one_slice: false,
             inner: None,
             bound_device: 0,
             carries_unspent: false,
@@ -1210,6 +1229,12 @@ impl AmfEncoder {
     /// stream then says what it carries.
     pub fn set_full_range(&mut self, full: bool) {
         self.full_range = full;
+    }
+
+    /// Ask for `slices` per H.264 or HEVC frame, before the first frame. The driver may take
+    /// fewer; it never fails the open.
+    pub fn set_slices(&mut self, slices: u32) {
+        self.slices = slices.clamp(1, 32);
     }
 
     /// Attempt LTR-RFI unless `PUNKTFUNK_NO_AMF_LTR` or the periodic wave asked otherwise. Driver
@@ -1284,6 +1309,15 @@ impl AmfEncoder {
             AmfVariant::from_i64(p.idr_period_value),
             false,
         )?;
+        let mut slices = 1;
+        if let Some(name) = p.slices.filter(|_| !self.one_slice) {
+            for n in slice_counts(self.slices) {
+                if comp.set_prop(name, AmfVariant::from_i64(n.into()), false)? {
+                    slices = n;
+                    break;
+                }
+            }
+        }
         // Intra-refresh: per-slot units = ceil(total blocks / period). Optional; gates `caps()`.
         let mut ir_active = false;
         let mut ltr_active = false;
@@ -1459,6 +1493,7 @@ impl AmfEncoder {
             ir_active,
             ltr_active,
             ltr_keep,
+            slices,
             ltr: LtrMirror::default(),
             unspent: self.carries_unspent.then(|| Unspent::new(!lcvbr)),
         })
@@ -1502,10 +1537,24 @@ impl AmfEncoder {
         let live = self.apply_static_props(&comp)?;
         let blocking = set_query_timeout(&comp, self.props.query_timeout);
         let (fmt, _) = input_formats(self.input).context("AMF input format")?;
-        amf_ok(
-            comp.init(fmt, self.width as i32, self.height as i32),
-            "AMF encoder Init",
-        )?;
+        let init = comp.init(fmt, self.width as i32, self.height as i32);
+        if init != sys::AMF_OK && live.slices > 1 {
+            tracing::warn!(
+                slices = live.slices,
+                result = result_name(init),
+                "AMF Init refused several slices per frame — retrying with one"
+            );
+            // Dropped first: a second component beside this one can exhaust VCN's sessions.
+            drop((live, comp, ctx));
+            self.one_slice = true;
+            let opened = self.ensure_inner(device);
+            // A failure that stays was not the slices'.
+            self.one_slice = opened.is_ok();
+            return opened;
+        }
+        amf_ok(init, "AMF encoder Init")?;
+        // What the component says it cuts; the first AU's log line counts what it did cut.
+        let slices = self.props.slices.and_then(|name| comp.get_prop_i64(name));
 
         // Bump after successful Init so a failed bring-up never counts.
         let context_no = AMF_CONTEXTS_OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -1519,6 +1568,8 @@ impl AmfEncoder {
             ring = ?self.input,
             ltr = live.ltr_active,
             intra_refresh = live.ir_active,
+            slices_asked = self.slices,
+            slices_accepted = slices.unwrap_or(live.slices.into()),
             runtime = %format_args!(
                 "{}.{}.{}",
                 (lib.version >> 48) & 0xffff,
