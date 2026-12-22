@@ -4,6 +4,7 @@ per video and probe frame, the timing and capacity figures of SQP, NDTC and Pudi
 
     abr-packet-log.py HOST_LOG CLIENT_LOG [--csv out.csv] [--truth-kbps N] [--frames N]
         [--wire-overhead BYTES] [--window-frames W]
+        [--allow-loss] [--merge-full-reads] [--min-burst-us N]
     abr-packet-log.py --selftest
 
 Host and client stamps come from unrelated monotonic clocks. A client stamp minus a host stamp
@@ -171,7 +172,7 @@ COLUMNS = (
     "first_batch_pkts first_batch_bytes last_batch_pkts stretch "
     "pump_delay_p50_us pump_delay_max_us complete parity_used given_up transit_first_us "
     "transit_min_us wait_us link_time_us t_us share stretched c_disp_kbps c_disp_b_kbps "
-    "c_sqp_kbps c_slope_kbps pace_obs_kbps pace_obs_b_kbps bur c_sum_kbps c_line_kbps line_a_us"
+    "c_sqp_kbps c_slope_kbps pace_obs_kbps pace_obs_b_kbps bur c_sum_kbps c_line_kbps line_a_us valid c_top_kbps c_max_kbps"
 ).split()
 
 Join = collections.namedtuple("Join", "sent refused received lost orphans dups host_dups")
@@ -241,7 +242,27 @@ def join(host, client):
     return frames, totals
 
 
-def frame_row(key, sent, refused, got, host_rec, client_rec, overhead):
+def read_sizes(packets):
+    """Packets each client read returned, keyed (batch, stamp)."""
+    return collections.Counter((p.batch, p.t) for p in packets)
+
+
+def first_read(got, sizes):
+    """The frame's first read. With `sizes`, also each read queued behind a full one:
+    the read before returned the log's largest count and this one is within 200 us."""
+    last = got[0]
+    first = []
+    full = max(sizes.values()) if sizes else 0
+    for p in got:
+        if (p.batch, p.t) != (last.batch, last.t):
+            if not sizes or sizes[(last.batch, last.t)] < full or p.t - last.t > 200_000:
+                break
+        first.append(p)
+        last = p
+    return first
+
+
+def frame_row(key, sent, refused, got, host_rec, client_rec, overhead, sizes=None):
     """The figures one frame has on its own; `sent` and `got` are in stamp order.
 
     Byte columns are UDP payload; a rate counts `overhead` more per packet."""
@@ -291,7 +312,7 @@ def frame_row(key, sent, refused, got, host_rec, client_rec, overhead):
     row["first_gap_pos"] = None if gap is None else gap / len(sent)
     if got:
         delays = [p.dt / 1000 for p in got]
-        first = [p.size for p in got if p.batch == got[0].batch]
+        first = [p.size for p in first_read(got, sizes)]
         row.update(
             first_batch_pkts=len(first),
             first_batch_bytes=sum(first),
@@ -364,13 +385,27 @@ def window_capacity(rows, width):
             row["line_a_us"] = sum(r for _, r in window) / len(window) - slope * mean
 
 
+def held_capacity(rows, width):
+    """c_top (p90) and c_max of the c_disp_b of the last `width` valid frames, per
+    (stream, probe). Written on every frame once 5 valid frames are in."""
+    windows = collections.defaultdict(lambda: collections.deque(maxlen=width))
+    for row in rows:
+        window = windows[(row["stream"], row["probe"])]
+        if row["valid"]:
+            window.append(row["c_disp_b_kbps"])
+        if len(window) >= 5:
+            row["c_top_kbps"] = percentile(window, 90)
+            row["c_max_kbps"] = max(window)
+
+
 def analyze(host, client, opts):
     frames, totals = join(host, client)
+    sizes = read_sizes(client.packets) if opts.merge_full_reads else None
     rows = []
     for key in sorted(frames):
         sent, refused, got = frames[key]
         if sent:
-            row = frame_row(key, sent, refused, got, host.frames.get(key), client.frames.get(key), opts.wire_overhead)
+            row = frame_row(key, sent, refused, got, host.frames.get(key), client.frames.get(key), opts.wire_overhead, sizes)
             row["_got"] = got
             rows.append(row)
 
@@ -400,6 +435,7 @@ def analyze(host, client, opts):
         row["t_us"] = interval.get(row["stream"])
         got = row.pop("_got")
         last = row.pop("_r_last_minus_s_first", None)
+        row["valid"] = 0
         if not got:
             continue
         send, recv = row["send_us"], row["recv_us"]
@@ -409,17 +445,25 @@ def analyze(host, client, opts):
         row["stretched"] = int(
             recv > send * (1 + opts.stretch_tol) and recv - send > opts.min_stretch_us
         )
-        if row["lost_pkts"] == 0 and row["recv_pkts"] >= opts.min_packets:
+        whole = row["lost_pkts"] == 0
+        if (whole or opts.allow_loss) and row["recv_pkts"] >= opts.min_packets:
             row["c_disp_kbps"] = kbps(row["recv_bytes"] - got[0].size + over * (row["recv_pkts"] - 1), recv)
-            if row["recv_batches"] >= 2:
+            if row["first_batch_pkts"] < row["recv_pkts"]:
                 # A read stamps its packets when it returns: count what arrived after the first.
                 after = row["recv_bytes"] - row["first_batch_bytes"]
                 after += over * (row["recv_pkts"] - row["first_batch_pkts"])
                 row["c_disp_b_kbps"] = kbps(after, recv)
                 row["_after"] = after
-            row["c_sqp_kbps"] = kbps(row["sent_bytes"] + over * row["sent_pkts"], row["link_time_us"])
+            if whole:
+                row["c_sqp_kbps"] = kbps(row["sent_bytes"] + over * row["sent_pkts"], row["link_time_us"])
             row["c_slope_kbps"] = slope_capacity(got, over)
+        row["valid"] = int(
+            row["c_disp_b_kbps"] is not None
+            and bool(row["stretched"])
+            and recv >= opts.min_burst_us
+        )
     window_capacity(rows, opts.window_frames)
+    held_capacity(rows, opts.window_frames)
     return rows, totals
 
 
@@ -459,7 +503,34 @@ def batches(packets):
     return list(groups.values())
 
 
-def section(out, title, rows, host_pkts, client_pkts, truth):
+def bound_line(values, truth):
+    """How often `values` exceed the truth, and how often they fall far under it."""
+    line = f"n={len(values):<6}"
+    for label, hit in (
+        (">+10%", lambda v: v > truth * 1.10),
+        (">+25%", lambda v: v > truth * 1.25),
+        ("<-25%", lambda v: v < truth * 0.75),
+    ):
+        share = ratio(sum(map(hit, values)) * 100, len(values))
+        line += f"  {label}: {num(share)}%"
+    return line
+
+
+def convergence(rows, truth, start_us):
+    """When c_top is first within 10% of the truth, and how often it stays there."""
+    held = [r for r in rows if r["c_top_kbps"] is not None]
+    near = [abs(r["c_top_kbps"] - truth) <= truth * 0.10 for r in held]
+    if True not in near:
+        return "never within 10%"
+    i = near.index(True)
+    later = near[i + 1 :]
+    return (
+        f"frame {held[i]['frame']}  at {(held[i]['s_first_us'] - start_us) / 1e6:.3f} s  "
+        f"later frames within 10%: {num(ratio(sum(later) * 100, len(later)))}% of {len(later)}"
+    )
+
+
+def section(out, title, rows, host_pkts, client_pkts, truth, start_us):
     sent = sum(r["sent_pkts"] for r in rows)
     lost = sum(r["lost_pkts"] for r in rows)
     out.append("")
@@ -511,10 +582,10 @@ def section(out, title, rows, host_pkts, client_pkts, truth):
     )
 
     out.append("-- capacity kbit/s")
-    for name in ("c_disp", "c_disp_b", "c_sqp", "c_slope", "c_sum", "c_line"):
+    for name in ("c_disp", "c_disp_b", "c_sqp", "c_slope", "c_sum", "c_line", "c_top", "c_max"):
         subsets = [("all", rows), ("stretched", [r for r in rows if r["stretched"]])]
         # A window pools frames of both sorts, so it has no stretched row.
-        for label, chosen in subsets[: 1 if name in ("c_sum", "c_line") else 2]:
+        for label, chosen in subsets[: 1 if name in ("c_sum", "c_line", "c_top", "c_max") else 2]:
             values = [r[name + "_kbps"] for r in chosen if r[name + "_kbps"] is not None]
             line = f"{name:<8} {label:<10} n={len(values):<6} {pcts(values, (10, 50, 90), 0)}"
             if truth and values:
@@ -528,6 +599,15 @@ def section(out, title, rows, host_pkts, client_pkts, truth):
         values = pcts((r[name + "_kbps"] for r in rows), (10, 50, 90), 0)
         out.append(f"{name:<10} {values}")
     out.append(f"line_a_us  {pcts((r['line_a_us'] for r in rows), (10, 50, 90))}")
+    if truth:
+        out.append("-- as a bound")
+        for name in ("c_disp", "c_disp_b", "c_slope", "c_top", "c_max"):
+            subsets = [("all", rows), ("valid", [r for r in rows if r["valid"]])]
+            for label, chosen in subsets[: 1 if name in ("c_top", "c_max") else 2]:
+                values = [r[name + "_kbps"] for r in chosen if r[name + "_kbps"] is not None]
+                out.append(f"{name:<8} {label:<10} {bound_line(values, truth)}")
+        out.append("-- convergence")
+        out.append(f"c_top      {convergence(rows, truth, start_us)}")
 
 
 def summary(host, client, rows, totals, truth, per_class=False, overhead=0):
@@ -559,7 +639,8 @@ def summary(host, client, rows, totals, truth, per_class=False, overhead=0):
                 [p for p in log.packets if (p.stream, p.flags & F_PROBE) == (stream, probe)]
                 for log in (host, client)
             ]
-            section(out, title, chosen, mine[0], mine[1], truth)
+            start = min(r["s_first_us"] for r in rows if r["stream"] == stream)
+            section(out, title, chosen, mine[0], mine[1], truth, start)
     slope, span = baseline_drift(rows)
     out.append("")
     out.append(f"baseline drift: {num(slope, 2)} us/s, minima range {num(span)} us")
@@ -669,6 +750,41 @@ def selftest(parser):
     check("loss: given up", all(r["given_up"] for r in hit))
     check("loss: others have no gap", rows[0]["first_gap_pos"] is None)
 
+    rows = run(synth(drop=lossy), "--allow-loss")[2]
+    hit = [r for r in rows if r["frame"] in lossy]
+    names = ("c_disp_kbps", "c_disp_b_kbps", "c_slope_kbps")
+    check(
+        "allow-loss: lossy frames sampled, no c_sqp",
+        all(near(r[n], 50000, 0.02) for r in hit for n in names)
+        and all(r["c_sqp_kbps"] is None for r in hit),
+    )
+
+    # One frame read as 4 + 4 (50 us on) + 4 (950 us on) packets.
+    host = pack_header(HOST) + b"".join(pack_packet(0, 1000, n, 0) for n in range(12))
+    client = pack_header(CLIENT) + b"".join(
+        pack_packet(0, (5_000_000, 5_050_000, 6_000_000)[n // 4], n, n // 4) for n in range(12)
+    )
+    plain = run((host, client))[2][0]["first_batch_pkts"]
+    merged = run((host, client), "--merge-full-reads")[2][0]["first_batch_pkts"]
+    check("merge-full-reads: 4 alone, 8 merged", (plain, merged) == (4, 8), f"{plain} {merged}")
+
+    rows = run(synth())[2]
+    none = run(synth(), "--min-burst-us", "100000")[2]
+    check(
+        "min-burst-us: all valid, none above the burst",
+        all(r["valid"] == 1 for r in rows) and all(r["valid"] == 0 for r in none),
+    )
+    check(
+        "c_top, c_max: from the 5th valid frame",
+        all(r["c_top_kbps"] is None and r["c_max_kbps"] is None for r in rows[:4])
+        and all(near(r["c_top_kbps"], 50000, 0.02) and r["c_max_kbps"] >= r["c_top_kbps"] for r in rows[4:])
+        and all(r["c_top_kbps"] is None for r in none),
+    )
+    line = bound_line([100, 115, 130, 70], 100)
+    check("as a bound: shares", line.split()[1:] == [">+10%:", "50.0%", ">+25%:", "25.0%", "<-25%:", "25.0%"], line)
+    line = convergence(rows, 50000, rows[0]["s_first_us"])
+    check("convergence: frame 4 at 4/60 s, stays", line.startswith("frame 4  at 0.067 s") and "100.0%" in line, line)
+
     rows = run(synth(reads=32))[2]
     check("coarse stamps: 4 reads per frame", all(r["recv_batches"] == 4 for r in rows))
     error = (med(rows, "c_disp_kbps") - 50000) / 50000
@@ -765,6 +881,9 @@ def build_parser():
     ap.add_argument("--truth-kbps", type=float)
     ap.add_argument("--wire-overhead", type=int, default=0, metavar="BYTES")
     ap.add_argument("--window-frames", type=int, default=30, metavar="W")
+    ap.add_argument("--allow-loss", action="store_true", help="sample frames with lost packets")
+    ap.add_argument("--merge-full-reads", action="store_true", help="first read includes queued ones")
+    ap.add_argument("--min-burst-us", type=float, default=1000, metavar="N")
     ap.add_argument("--csv", metavar="PATH")
     ap.add_argument("--frames", type=int, default=0, metavar="N")
     ap.add_argument("--selftest", action="store_true")
