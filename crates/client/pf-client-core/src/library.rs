@@ -305,12 +305,43 @@ pub fn base_url(addr: &str, mgmt_port: u16) -> String {
     }
 }
 
-/// mTLS agent: client cert from `identity`, server checked by `pin`, the host's name. A host
-/// whose ML-DSA-87 pin a connect confirmed is called on that pin with this client's ML-DSA-87
-/// identity ([`crate::trust::mgmt_certs`]).
+/// The time limits of one management request.
+#[cfg(fetch)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    /// Until the host takes the TCP connection.
+    pub connect: Duration,
+    /// Until the answer is read, the connect included.
+    pub whole: Duration,
+}
+
+#[cfg(fetch)]
+impl Budget {
+    /// Every request of a desktop client.
+    pub const DESKTOP: Budget = Budget {
+        connect: Duration::from_secs(5),
+        whole: Duration::from_secs(10),
+    };
+}
+
+/// [`agent_within`] the desktop's limits, for the host named `pin`. A host whose ML-DSA-87 pin
+/// a connect confirmed is called on that pin with this client's ML-DSA-87 identity, both from
+/// the known-hosts store ([`crate::trust::mgmt_certs`]).
 #[cfg(fetch)]
 pub fn agent(identity: &(String, String), pin: [u8; 32]) -> Result<ureq::Agent, LibraryError> {
     let (identity, pin) = crate::trust::mgmt_certs(identity, pin);
+    agent_within(identity, pin, Budget::DESKTOP)
+}
+
+/// mTLS agent: client cert from `identity`, server checked by `pin`, each request within
+/// `budget`. Both certificates are used as given, for a caller that keeps its hosts in a store
+/// of its own and picks them with [`crate::trust::mgmt_certs_of`].
+#[cfg(fetch)]
+pub fn agent_within(
+    identity: &(String, String),
+    pin: [u8; 32],
+    budget: Budget,
+) -> Result<ureq::Agent, LibraryError> {
     let verify = punktfunk_core::tls::PinVerify::new(Some(pin));
     let cfg = punktfunk_core::tls::client_auth_config(verify, (&identity.0, &identity.1))
         .map_err(|e| LibraryError::Unreachable(format!("client auth: {e}")))?;
@@ -319,8 +350,8 @@ pub fn agent(identity: &(String, String), pin: [u8; 32]) -> Result<ureq::Agent, 
     Ok(punktfunk_core::tls::ureq_agent::agent(
         Arc::new(cfg),
         ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(Duration::from_secs(10)))
+            .timeout_connect(Some(budget.connect))
+            .timeout_global(Some(budget.whole))
             .build(),
     ))
 }
@@ -2049,6 +2080,23 @@ mod tests {
         let identity = (String::new(), String::new());
         let api = HostApi::new("192.0.2.7", DEFAULT_MGMT_PORT, 0, &identity, None);
         assert!(matches!(api.agent(), Err(LibraryError::NotPaired)));
+    }
+
+    /// The desktop's limits, then a console's: 9 s for a request, 3 s of it to connect, and
+    /// 200 ms in all for the action it sends as it quits.
+    #[cfg(fetch)]
+    #[test]
+    fn a_request_has_the_callers_limits() {
+        punktfunk_core::tls::install_default_provider();
+        let me = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+        let (s, ms) = (Duration::from_secs, Duration::from_millis);
+        let desktop = (Budget::DESKTOP.connect, Budget::DESKTOP.whole);
+        assert_eq!(desktop, (s(5), s(10)));
+        for (connect, whole) in [desktop, (s(3), s(9)), (ms(200), ms(200))] {
+            let agent = agent_within(&me, [7; 32], Budget { connect, whole }).unwrap();
+            let set = agent.config().timeouts();
+            assert_eq!((set.connect, set.global), (Some(connect), Some(whole)));
+        }
     }
 
     /// A changed host certificate is a pin mismatch however ureq wraps it, never a host that
