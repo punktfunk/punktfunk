@@ -211,8 +211,10 @@ impl Session {
         }
     }
 
-    /// Move to the clipboard `target` names. Offers made from the old one are stale. The newest
-    /// copy goes along while sync is permitted; else [`ClipCoordCmd::SetEnabled`] brings it.
+    /// Move to the clipboard `target` names. Offers made from the old one are stale. While sync
+    /// is permitted the client's copy goes along, or the client hears what the new clipboard
+    /// holds, nothing included: it still has the old one's offer. Else
+    /// [`ClipCoordCmd::SetEnabled`] brings the newest copy.
     async fn retarget(&mut self, target: crate::ClipTarget) {
         if let Some(old) = self.bound.take() {
             old.close();
@@ -221,7 +223,10 @@ impl Session {
         self.host_seq.store(stale, Ordering::SeqCst);
         self.bound = Bound::open(target).await;
         if self.permitted() {
-            self.share_newest();
+            match &self.client_offer {
+                Some(mimes) => self.install(mimes),
+                None => self.announce(self.selection()),
+            }
         }
         self.publish();
     }
@@ -229,16 +234,21 @@ impl Session {
     /// Give each side the newest copy: the client's offer to the host, else the host's selection
     /// to the client, so an enable is not a silent empty clipboard.
     fn share_newest(&mut self) {
-        let Some(b) = &self.bound else { return };
         match &self.client_offer {
             Some(mimes) => self.install(mimes),
             None => {
-                let mimes = b.backend.current_wire_mimes();
+                let mimes = self.selection();
                 if !mimes.is_empty() {
                     self.announce(mimes);
                 }
             }
         }
+    }
+
+    /// What a host app copied, as wire mimes. No backend holds nothing.
+    fn selection(&self) -> Vec<String> {
+        let bound = self.bound.as_ref();
+        bound.map_or_else(Vec::new, |b| b.backend.current_wire_mimes())
     }
 
     fn permitted(&self) -> bool {
@@ -491,8 +501,8 @@ mod tests {
         assert_eq!(r.offered().await.kinds[0].mime, WIRE_TEXT);
     }
 
-    /// A move with the host's copy the newest: the old compositor's offer is stale, also where
-    /// the new one's clipboard is empty, and a selection it has is announced.
+    /// A move with the host's copy the newest: the old compositor's offer is stale, and what the
+    /// new one's clipboard holds is announced. An empty one takes the old offer off the client.
     #[tokio::test]
     async fn a_move_makes_the_old_offers_stale() {
         let game = Board::holding(b"game");
@@ -502,7 +512,8 @@ mod tests {
         assert_eq!(r.fetch(old.seq).await, (CLIP_FETCH_OK, b"game".to_vec()));
         let empty = Board::holding(b"");
         r.cmd(ClipCoordCmd::Retarget(ClipTarget::Fake(Some(empty))));
-        game.wait_dropped().await;
+        let gone = r.offered().await;
+        assert!(gone.kinds.is_empty() && gone.seq != old.seq, "{gone:?}");
         assert_eq!(r.fetch(old.seq).await.0, CLIP_FETCH_STALE);
         let desk = Board::holding(b"desk");
         r.cmd(ClipCoordCmd::Retarget(ClipTarget::Fake(Some(desk))));
