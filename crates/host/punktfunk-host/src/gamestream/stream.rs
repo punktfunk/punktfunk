@@ -357,7 +357,7 @@ fn run(
         .as_deref()
         .and_then(|h| <[u8; 32] as hex::FromHex>::from_hex(h).ok());
     // Decided once: every plan of this stream, and the pooled capturer's key, read this pick.
-    let screen = crate::vdisplay::resolve_screen(device, None);
+    let screen = crate::vdisplay::resolve_screen(device, None, None);
     cfg.mirrored = crate::vdisplay::mirrors(&screen.target);
 
     // Not pooled: a reconnect at a different resolution needs a freshly-sized output.

@@ -873,7 +873,7 @@ fn kept_range(
     app: Option<&super::apps::AppEntry>,
     device: Option<[u8; 32]>,
 ) -> Option<bool> {
-    let shown = crate::vdisplay::resolve_screen(device, None).target;
+    let shown = crate::vdisplay::resolve_screen(device, None, None).target;
     if pf_host_config::config().video_source.as_deref() != Some("virtual")
         || crate::vdisplay::mirrors(&shown)
     {

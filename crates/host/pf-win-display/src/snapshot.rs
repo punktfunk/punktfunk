@@ -9,6 +9,7 @@
 //! rules are unit-tested on every platform. The OS glue lives in `win_display` /
 //! `display_events`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -74,7 +75,8 @@ pub struct TargetInventory {
     pub monitor_device_path: String,
     /// Ours (the `PNK` EDID manufacturer) — the connector class cannot tell.
     pub ours: bool,
-    /// Empty when inactive (no source).
+    /// Empty from the OS when inactive (no source). A published snapshot then carries the last
+    /// name the target had ([`SnapshotCache::publish`]).
     pub gdi_name: String,
     /// Pixels. All zero when inactive: CCD mode indices are only valid for
     /// active paths.
@@ -251,6 +253,8 @@ pub struct SnapshotCache {
     current: Arc<DisplaySnapshot>,
     generation: u64,
     failures: u32,
+    /// The last GDI name of each target seen active. One target holds a name.
+    names: HashMap<CcdTargetKey, String>,
 }
 
 /// Events arriving inside this window collapse into one refresh (a hot-plug or mode set fires
@@ -267,6 +271,7 @@ impl SnapshotCache {
             current: Arc::new(DisplaySnapshot::empty(now)),
             generation: 0,
             failures: 0,
+            names: HashMap::new(),
         }
     }
 
@@ -279,7 +284,20 @@ impl SnapshotCache {
     }
 
     /// A read succeeded: publish it as a fresh snapshot (even if empty — zero targets is an answer).
-    pub fn publish(&mut self, targets: Vec<TargetInventory>, now: Instant) -> Arc<DisplaySnapshot> {
+    /// A connected target that is off keeps its last GDI name, until another target takes it.
+    pub fn publish(
+        &mut self,
+        mut targets: Vec<TargetInventory>,
+        now: Instant,
+    ) -> Arc<DisplaySnapshot> {
+        for t in targets.iter().filter(|t| !t.gdi_name.is_empty()) {
+            self.names
+                .retain(|key, name| *key == t.key || *name != t.gdi_name);
+            self.names.insert(t.key, t.gdi_name.clone());
+        }
+        for t in targets.iter_mut().filter(|t| t.gdi_name.is_empty()) {
+            t.gdi_name = self.names.get(&t.key).cloned().unwrap_or_default();
+        }
         self.generation += 1;
         self.failures = 0;
         self.current = Arc::new(DisplaySnapshot {

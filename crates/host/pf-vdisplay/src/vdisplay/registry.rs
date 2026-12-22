@@ -285,6 +285,22 @@ pub fn release(slot: Option<u64>) -> usize {
     }
 }
 
+/// Release the displays kept for `device` that keep the host's monitor `connector` off, which
+/// lights it again ([`crate::lifecycle::frees_monitor`]). `false` when nothing was released: a
+/// session uses one of them, or the host did not turn that monitor off. Blocks for the teardown.
+/// Only Windows records which monitors a display turned off; elsewhere this is `false`.
+pub fn relight(connector: &str, device: Option<[u8; 32]>) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        super::manager::relight(connector, device)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (connector, device);
+        false
+    }
+}
+
 /// Host stopping: run every display's topology restore and drop every output, active ones
 /// included. Windows keeps its own manager. Returns the count torn down.
 pub fn teardown_all() -> usize {
