@@ -22,7 +22,8 @@ final class VrStreamDriverTests: XCTestCase {
     private func driver(
         access: Bool = true, facts: VrHeadsetFacts = VrHeadsetFacts(usb: true, display: .desktop), seen: Bool = false,
         center: NotificationCenter = NotificationCenter(),
-        askForDesktop: @escaping @MainActor () -> VrDisplay.Asked = { .unavailable }
+        askForDesktop: @escaping @MainActor () -> VrDisplay.Asked = { .unavailable },
+        quitWaitS: Double = VrStreamDriver.quitWaitS
     ) -> VrStreamDriver {
         let suite = "vr-driver-tests"
         let defaults = UserDefaults(suiteName: suite)!
@@ -31,7 +32,7 @@ final class VrStreamDriverTests: XCTestCase {
         if seen { defaults.set(true, forKey: DefaultsKey.vrHeadsetSeen) }
         let driver = VrStreamDriver(
             access: access, watches: false, windows: false, defaults: defaults, center: center,
-            askForDesktop: askForDesktop, now: { self.clock })
+            askForDesktop: askForDesktop, quitWaitS: quitWaitS, now: { self.clock })
         driver.headsetChanged(facts)
         clock += VrHeadsetWait.settleS
         return driver
@@ -709,10 +710,11 @@ final class VrStreamDriverTests: XCTestCase {
     /// before the presenter goes, and a quit then ends within its wait.
     func testAQuitWhileTheHeadsetShowsTheEndIsInTime() throws {
         let events = VrEvents(), headset = FakeVrHeadset(events: events), link = FakeVrLink()
-        headset.worn = true
+        headset.sensor = true
         link.events = events
         var presenter: FakeVrPresenter?
-        let d = driver()
+        // The quit is answered by the end alone, however slow the machine is.
+        let d = driver(quitWaitS: 600)
         d.start(hostID: host, hostName: "Desk", tier: .normal, coreLines: { _ in [] }) {
             VrStreamSession(
                 refreshHz: 90, headset: headset, controllers: FakeVrControllers(events: events),
@@ -722,16 +724,16 @@ final class VrStreamDriverTests: XCTestCase {
                 },
                 dial: { _ in link }, redial: FakeVrRedial(waits: []), onState: $0)
         }
-        try spin { d.status.state == .streaming }
+        try spin(60) { d.status.state == .streaming }
         link.onEnd?(.hostEnded)
-        try spin { d.status.endMessage != nil }
+        try spin(60) { d.status.endMessage != nil }
         XCTAssertEqual(presenter?.said.last, VrWords(body: L10n.appleEndedByHost(host: "Desk")))
         XCTAssertFalse(events.all.contains("presenter.stop"))
         var replies: [Bool] = []
-        let asked = Date()
+        let beats = Beats()
         XCTAssertTrue(d.terminate { replies.append($0) })
-        try spin(VrStreamDriver.quitWaitS) { !replies.isEmpty }
-        XCTAssertLessThan(Date().timeIntervalSince(asked), VrStreamDriver.quitWaitS - 1, "ended, not given up on")
+        try spin(60) { !replies.isEmpty }
+        XCTAssertLessThan(beats.count, 50, "half a second with parts that take no time")
         XCTAssertNil(d.live)
         XCTAssertEqual(events.all.suffix(2), ["presenter.stop", "headset.close"])
     }
@@ -911,6 +913,21 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(h264.videoCodecs, PunktfunkConnection.codecHEVC | PunktfunkConnection.codecPyroWave)
         XCTAssertEqual(h264.preferredCodec, 0)
     }
+}
+
+/// Counts the 10 ms sleeps of a thread of its own: time as a slow machine has it.
+private final class Beats: @unchecked Sendable {
+    private let lock = NSLock()
+    private var beats = 0
+    var count: Int { lock.withLock { beats } }
+
+    init() {
+        Thread.detachNewThread { [weak self] in
+            while self?.beat() != nil { Thread.sleep(forTimeInterval: 0.01) }
+        }
+    }
+
+    private func beat() { lock.withLock { beats += 1 } }
 }
 
 /// A VR stream that does nothing but count, and reports the states a test gives it.

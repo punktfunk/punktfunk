@@ -621,7 +621,7 @@ public final class VrStreamSession: @unchecked Sendable {
             link?.close(quit: true)
             let worn = headset.worn
             let holds = shared.withLockUnchecked { s -> Bool in
-                guard worn, !s.holdsNothing, s.presenter != nil else { return false }
+                guard worn, !s.holdsNothing else { return false }
                 s.held = (reason, releaseEnd)
                 return true
             }

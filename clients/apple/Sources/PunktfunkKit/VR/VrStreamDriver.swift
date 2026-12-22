@@ -57,7 +57,7 @@ public final class VrStreamDriver: ObservableObject {
 
     /// How long a quit waits for a live stream to end, as `SessionModel.quitAll` waits for its
     /// connections to close.
-    static let quitWaitS = 3.0
+    nonisolated static let quitWaitS = 3.0
 
     public struct Live: Equatable {
         public let hostID: UUID
@@ -80,6 +80,7 @@ public final class VrStreamDriver: ObservableObject {
     private let defaults: UserDefaults
     private let askForDesktop: @MainActor () -> VrDisplay.Asked
     private let now: @MainActor () -> TimeInterval
+    private let quitWaitS: Double
     private var watch: VrHeadsetWatch?
     private var session: VrStreamControl?
     /// Builds a session; nil once the stream may open the headset no more.
@@ -104,12 +105,14 @@ public final class VrStreamDriver: ObservableObject {
     init(access: Bool, watches: Bool, windows: Bool = true, defaults: UserDefaults = .standard,
          center: NotificationCenter = NSWorkspace.shared.notificationCenter,
          askForDesktop: @escaping @MainActor () -> VrDisplay.Asked = { .unavailable },
+         quitWaitS: Double = VrStreamDriver.quitWaitS,
          now: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.access = access
         self.windows = windows
         self.defaults = defaults
         self.askForDesktop = askForDesktop
         self.now = now
+        self.quitWaitS = quitWaitS
         seen = defaults.bool(forKey: DefaultsKey.vrHeadsetSeen)
         sleepObserver = center.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
@@ -228,7 +231,7 @@ public final class VrStreamDriver: ObservableObject {
         guard session != nil else { return false }
         quitReplies.append(reply)
         stop()
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.quitWaitS) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + quitWaitS) { [weak self] in
             self?.answerQuit()
         }
         return true
