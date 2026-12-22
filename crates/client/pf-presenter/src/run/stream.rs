@@ -42,6 +42,7 @@ impl StreamState {
             frames,
             connector: None,
             capture: None,
+            caps: None,
             cursor_chan: None,
             access: pf_client_core::access::SessionAccess::default(),
             session_notice: None,
@@ -423,6 +424,19 @@ pub(super) fn resize_decision(
     ResizeAction::Settled(Some(target))
 }
 
+/// The host runs on another compositor, which may take the size the last one refused: forget
+/// the last ask and restamp the debounce. [`resize_decision`] still skips a size that streams.
+fn ask_again(pending: &mut Option<Instant>, requested: &mut Option<SizeAsk>, now: Instant) {
+    *requested = None;
+    *pending = Some(now);
+}
+
+/// Whether the host forwards its pointer to this client. `offered`: this session asked for it
+/// at connect, which it does in Desktop mouse mode only.
+fn forwards_cursor(offered: bool, host_caps: u8) -> bool {
+    offered && host_caps & punktfunk_core::quic::HOST_CAP_CURSOR != 0
+}
+
 /// Resize-in-progress overlay. A mid-stream Match-window switch takes the host a rebuild
 /// of virtual display + encoder; the first new-mode frame is an IDR the decoder re-inits
 /// on. A scrim + spinner from request until the sharp new-resolution frame is on screen.
@@ -791,6 +805,55 @@ impl Shell {
         }
     }
 
+    /// The host changed what this session may do, for example because it went from Game Mode to
+    /// a desktop: every pick and ask made against its old answer is made again. Runs before
+    /// [`Shell::cursor_tick`], which says who draws the pointer. Only the keyboard's side holds
+    /// the window's grab, and with the ring up the pointer stays the ring's.
+    pub(super) fn caps_tick(&mut self, side: &mut Side) {
+        let split = self.layout.count() > 1;
+        let (id, ring_open) = (side.id, side.ring_was_open);
+        let Some(st) = side.stream.as_mut() else {
+            return;
+        };
+        let (Some(c), Some(seen), Some(cap), Some(chan)) = (
+            st.connector.as_ref(),
+            st.caps.as_mut(),
+            st.capture.as_mut(),
+            st.cursor_chan.as_mut(),
+        ) else {
+            return;
+        };
+        let Some(switched) = seen.step(c.caps_seq(), || c.resolved_compositor()) else {
+            return;
+        };
+        let now = Instant::now();
+        let fell_back = cap.touch_fell_back();
+        let flipped = cap.follow_host(switched);
+        let turned = chan.follow(c, forwards_cursor(st.params.cursor_forward, c.host_caps()));
+        let picked = switched.then(|| cap.picked_desktop());
+        st.cursor.host_changed(picked, now);
+        if cap.touch_fell_back() && !fell_back {
+            st.session_notice = Some((pf_l10n::client::notice_touch_unsupported().into(), now));
+        }
+        // The streams a new window size restamps, and the one still on its way out of a split.
+        if switched && (split || st.params.match_window || st.split_sized) {
+            ask_again(&mut st.resize_pending, &mut st.resize_requested, now);
+        }
+        tracing::info!(
+            compositor = c.resolved_compositor().as_str(),
+            desktop = cap.desktop(),
+            touch = cap.touch_mode().as_name(),
+            cursor = chan.negotiated(),
+            "session follows the host"
+        );
+        if (flipped || turned) && cap.captured() && id == self.layout.keyboard() {
+            match ring_open {
+                true => self.capture_off(),
+                false => self.capture_on(cap),
+            }
+        }
+    }
+
     /// A dial that is not dialled again. A single stream alone ends on it; otherwise the side's
     /// console gets its typed end, which routes a refusal by its reason, and the window's grab
     /// lifts if the side holds the keyboard. A dial the player cancelled ends silent.
@@ -866,49 +929,38 @@ impl Shell {
         self.gamepad.attach(side, c.clone());
         st.clock_offset = Some(c.clock_offset_shared());
         st.video_e2e = Some(c.video_e2e_shared());
-        // gamescope's EIS grants only a relative pointer — absolute would be
-        // dropped, so desktop mode is pinned off. Auto (a host that never
-        // said) stays allowed.
-        let abs_ok = c.resolved_compositor() != CompositorPref::Gamescope;
-        if st.chosen.mouse_mode == MouseMode::Desktop && !abs_ok {
-            tracing::info!(
-                "desktop mouse mode unavailable on a gamescope host \
-                 (relative-only input) — using capture"
-            );
-        }
+        // Before the capture reads the host, so a change in between shows in `caps_tick`.
+        let seq = c.caps_seq();
+        let compositor = c.resolved_compositor();
+        st.caps = Some(crate::live_caps::CapsSeen::new(seq, compositor));
         // Access off the Welcome. The pump's Access event lands in this drain,
         // but capture below must be built gated, not re-gated a beat later.
         st.access = pf_client_core::access::SessionAccess::from_connector(&c);
-        // Passthrough needs a host that injects touch. Without the bit every
-        // contact would vanish with no error, so the session runs the trackpad
-        // model and the notice says so.
-        let touch_mode = if st.chosen.touch_mode == TouchMode::Touch
-            && c.host_caps2() & punktfunk_core::quic::HOST_CAP2_TOUCH == 0
-        {
+        let mut cap = Capture::new(
+            c.clone(),
+            st.chosen.touch_mode,
+            st.chosen.invert_scroll,
+            st.chosen.mouse_mode,
+            st.access.grants,
+            st.params.inhibit_shortcuts,
+        );
+        if cap.touch_fell_back() {
             st.session_notice = Some((
                 pf_l10n::client::notice_touch_unsupported().into(),
                 Instant::now(),
             ));
-            TouchMode::Trackpad
-        } else {
-            st.chosen.touch_mode
-        };
-        let mut cap = Capture::new(
-            c.clone(),
-            touch_mode,
-            st.chosen.invert_scroll,
-            st.chosen.mouse_mode,
-            abs_ok,
-            st.access.grants,
-            st.params.inhibit_shortcuts,
-        );
+        }
+        if cap.pinned() && cap.picked_desktop() {
+            tracing::info!("desktop mouse mode waits — Game Mode keeps the mouse captured");
+        }
         // Capture engages when the stream starts unless access covers neither
         // pointer nor keyboard, where `engage` refuses and the pointer stays free.
         if cap.engage() {
             self.capture_on(&cap);
         }
         st.capture = Some(cap);
-        st.cursor_chan = Some(crate::cursor::CursorChannel::new(&c));
+        let forwards = forwards_cursor(st.params.cursor_forward, c.host_caps());
+        st.cursor_chan = Some(crate::cursor::CursorChannel::new(forwards));
         // Read the mgmt port before `c` is moved into `st` — the Welcome's
         // library address, which the binary persists so it survives without mDNS.
         let mgmt_port = c.mgmt_port();
@@ -1642,6 +1694,34 @@ mod tests {
             ),
             ResizeAction::Settled(Some(viewed))
         );
+    }
+
+    /// A size Game Mode refused is asked again once the host is on a desktop, and only once.
+    #[test]
+    fn a_new_compositor_gets_the_refused_ask_once() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let (streams, window) = (((1280, 720), None), ((1000, 600), None));
+        let (mut pending, mut requested) = (Some(t0), Some(window));
+        let ask = |pending: &mut Option<Instant>, requested, at| {
+            resize_decision(at, pending, Some(t0), requested, streams, window)
+        };
+        let at = t0 + ms(2000);
+        let refused = ask(&mut pending, requested, at);
+        assert_eq!(refused, ResizeAction::Settled(None), "asked already");
+        ask_again(&mut pending, &mut requested, at);
+        let again = ask(&mut pending, requested, at + ms(400));
+        assert_eq!(again, ResizeAction::Settled(Some(window)));
+        let next = ask(&mut pending, Some(window), at + ms(4000));
+        assert_eq!(next, ResizeAction::Wait, "nothing pending");
+    }
+
+    #[test]
+    fn the_cursor_channel_needs_the_offer_and_the_hosts_bit() {
+        let bit = punktfunk_core::quic::HOST_CAP_CURSOR;
+        assert!(forwards_cursor(true, bit));
+        assert!(!forwards_cursor(true, !bit));
+        assert!(!forwards_cursor(false, bit), "never offered, never on");
     }
 
     #[test]

@@ -128,8 +128,8 @@ impl AudioOutput {
 pub enum MouseMode {
     /// Pointer lock (relative deltas, hidden cursor). Default: the only cursor is the host's.
     Capture,
-    /// Uncaptured absolute pointer through the letterbox. Needs an injector with
-    /// absolute support (not gamescope).
+    /// Uncaptured absolute pointer through the letterbox. While the host is in Game Mode the
+    /// mouse stays captured all the same.
     Desktop,
 }
 
