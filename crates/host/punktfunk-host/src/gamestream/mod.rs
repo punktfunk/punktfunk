@@ -375,13 +375,14 @@ pub struct LaunchSession {
 }
 
 /// The compat plane's media threads, by handle, and what one session's video and audio threads
-/// share. PLAY tracks what it starts; a wait reaps the finished and says how many still run. A
-/// panic finishes a handle as a return does.
+/// share. PLAY tracks what it starts, and the video thread, on its clone, the threads that send
+/// for it. A wait reaps the finished and says how many still run. A panic finishes a handle as
+/// a return does.
 #[cfg(feature = "gamestream")]
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MediaThreads {
-    threads: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
-    audio: std::sync::Mutex<audio::SessionAudio>,
+    threads: Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    audio: Arc<std::sync::Mutex<audio::SessionAudio>>,
 }
 
 #[cfg(feature = "gamestream")]
