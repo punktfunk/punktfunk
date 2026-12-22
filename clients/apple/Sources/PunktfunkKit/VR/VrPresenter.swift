@@ -484,7 +484,7 @@ enum VrDisplay {
             ?? fits.first
     }
 
-    /// The mode a session runs in, by its whole hertz: 90, or 120 on a display without 90.
+    /// The mode a session runs in, by its whole hertz: 120 where the display offers it, else 90.
     /// A session keeps it, as another mode turns the panel black for a moment. `asked` is
     /// `PUNKTFUNK_VR_HZ`, a diagnostic switch to compare the two; it picks an offered mode only.
     static func rate(_ modes: [ModeFacts], asked: String? = nil) -> Int {
@@ -493,9 +493,7 @@ enum VrDisplay {
             if let hz = Int(asked), offered(hz) { return hz }
             presenterLog.warning("PUNKTFUNK_VR_HZ=\(asked) names no rate the headset's display offers")
         }
-        // Beside 90, 120 runs only on request: it misses more refreshes than
-        // `VrPresenterHardwareTests` allows.
-        return offered(90) || !offered(120) ? 90 : 120
+        return offered(120) ? 120 : 90
     }
 
     /// `rate` for the headset's display as it is now. Without one it is 90, and `take` refuses.
