@@ -273,10 +273,9 @@ async fn h_launch(
     addr: Option<Extension<PeerAddr>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    // GameStream holds one session, so the default `separate` steals it (`gamestream_admission`).
-    // GameStream has no per-device overlay to apply: its peer identity is the
-    // pairing cert, not the native fingerprint the overlay is keyed by.
-    let conflict = crate::vdisplay::admission::effective_conflict(None);
+    // This device's own rule, else the host's. GameStream holds one session, so the default
+    // `separate` steals it (`gamestream_admission`).
+    let conflict = crate::vdisplay::admission::effective_conflict(peer_fp(&peer));
     launch_under(st, peer, addr, q, conflict).await
 }
 
@@ -1483,6 +1482,60 @@ mod tests {
         );
         assert!(!resumes(&st, &owner).await, "the victim cannot resume");
         assert!(resumes(&st, &thief).await);
+    }
+
+    /// `/launch` answers a second device by that device's own row, as a native connect does: one
+    /// set to `reject` leaves a live Moonlight or native session alone. A device with no row
+    /// follows the host, whose `separate` takes the session over.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_launch_obeys_its_devices_takeover_rule() {
+        use crate::session_launch::launch_rows;
+        use crate::vdisplay::admission::{register, LiveDisplay};
+        use crate::vdisplay::policy::{prefs, ClientOverlay, ModeConflict};
+        if !launch_rows::in_scratch_child(
+            module_path!(),
+            "a_launch_obeys_its_devices_takeover_rule",
+        ) {
+            return;
+        }
+        let (polite, plain) = (b"polite-client".to_vec(), b"plain-client".to_vec());
+        let mut row = ClientOverlay::default();
+        row.mode_conflict = Some(ModeConflict::Reject);
+        let stored = prefs().update(|p| {
+            p.clients.insert(fp_of(&polite), row.clone());
+            true
+        });
+        stored.expect("the console's write");
+        let st = test_state();
+        st.paired
+            .lock()
+            .unwrap()
+            .extend([polite.clone(), plain.clone()]);
+        let path = format!("/launch?appid=1&rikey={}&rikeyid=9", "22".repeat(16));
+        let launch = |der: &[u8]| {
+            let peer = PeerCertFingerprint(Some(fp_of(der)));
+            let (st, path) = (st.clone(), path.clone());
+            async move { drive(&st, &path, Some(peer)).await }
+        };
+        let busy = (StatusCode::SERVICE_UNAVAILABLE, error_xml(BUSY));
+
+        let owner = owned_session(b"live-owner");
+        *st.launch.lock().unwrap() = Some(owner);
+        assert_eq!(launch(&polite).await, busy, "a Moonlight session streams");
+        let live = st.launch.lock().unwrap().map(|s| s.owner_fp);
+        assert_eq!(live, Some(owner.owner_fp), "the live session stays");
+        let (_, body) = launch(&plain).await;
+        assert!(body.contains("<gamesession>1</gamesession>"), "{body}");
+        st.quit_session("test");
+
+        let stop = Arc::<std::sync::atomic::AtomicBool>::default();
+        let display = LiveDisplay::default();
+        let mode = (2560, 1440, 120);
+        let _native = register(Some([0x4e; 32]), mode, stop, "native".into(), display, None);
+        assert_eq!(launch(&polite).await, busy, "a native session streams");
+        let (_, body) = launch(&plain).await;
+        assert!(body.contains("<gamesession>1</gamesession>"), "{body}");
     }
 
     /// Native sessions share the display table: under `reject`, a launch while one streams is
