@@ -241,7 +241,7 @@ pub fn start(
                     hdr: cfg.hdr,
                     ttff_ms: Arc::new(std::sync::atomic::AtomicU32::new(0)),
                     last_resize_ms: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-                    // The compat plane publishes its launched game separately
+                    // The title starts after this row is up, and is named on it then
                     // (`session_status::publish_gamestream_game`).
                     game: None,
                     capture_health: live.capture_health.clone(),
@@ -275,6 +275,7 @@ pub fn start(
                 &lifecycle,
                 &controls,
                 &audio.sink,
+                live_session.id,
             );
             // Clean return is a stop; error is `error`. Compat has no typed close code.
             let reason = match &result {
@@ -329,6 +330,8 @@ fn run(
     controls: &crate::session_status::SessionControls,
     // The audio thread names its sink here, for a session that joins this display.
     audio_sink: &Arc<std::sync::Mutex<Option<String>>>,
+    // This session's row in the registry, which names the game.
+    session: u64,
 ) -> Result<()> {
     pf_frame::session_tuning::on_hot_thread();
     // Every source below resolves the compositor, which cancels a pending Game Mode hand-back.
@@ -422,7 +425,7 @@ fn run(
             h = cfg.height,
             "video source: virtual display (native client resolution)"
         );
-        let _game_life = start_gs_launch(launch, &landed);
+        let _game_life = start_gs_launch(launch, &landed, session);
         // The output the stream captures now, for a re-attach after a loss that leaves it up.
         #[cfg(target_os = "linux")]
         let attached = std::cell::RefCell::new((compositor, gamescope_route.clone(), lease));
@@ -714,11 +717,12 @@ fn prepare_gs_launch(
 
 /// Once capture is live: [`crate::session_launch::SessionLaunch::start`], with no head of its
 /// own and no control channel, so a Moonlight launch keeps the `running` stage, never isolates,
-/// and its findings stay in the log. Then the game's row is published for the console. The pair
+/// and its findings stay in the log. Then the row of `session` names the game. The pair
 /// drops in order: the row first, so the console never shows it beside the reconnect row.
 fn start_gs_launch(
     launch: crate::session_launch::SessionLaunch,
     at: &crate::session_launch::Landed,
+    session: u64,
 ) -> (
     Option<impl Sized + use<>>,
     Option<crate::gamelease::SessionGuard>,
@@ -726,7 +730,7 @@ fn start_gs_launch(
     let guard = launch.start(at, crate::session_launch::LeaseExtras::default());
     let published = guard
         .as_ref()
-        .map(|g| crate::session_status::publish_gamestream_game(g.shared()));
+        .map(|g| crate::session_status::publish_gamestream_game(session, g.shared()));
     (published, guard)
 }
 
@@ -3054,6 +3058,8 @@ mod tests {
             life: GameLifetime,
             running: AtomicBool,
             lifecycle: crate::lifecycle::Lifecycle,
+            /// The session's row, listed before its game starts.
+            row: crate::session_status::LiveSessionGuard,
             controls: crate::session_status::SessionControls,
             quits: Arc<AtomicUsize>,
         }
@@ -3080,6 +3086,7 @@ mod tests {
                     fingerprint: Some(FP.into()),
                     ..crate::session_status::SessionControls::open()
                 },
+                row: crate::session_status::tests::fake_compat().0,
                 quits,
             }
         }
@@ -3119,6 +3126,7 @@ mod tests {
             setup: &Setup,
             cfg: &StreamConfig,
             launch: crate::session_launch::SessionLaunch,
+            session: u64,
         ) -> (
             Option<impl Sized + use<>>,
             Option<crate::gamelease::SessionGuard>,
@@ -3144,7 +3152,7 @@ mod tests {
                 None,
                 cfg.joined.is_some(),
             );
-            start_gs_launch(launch, &landed)
+            start_gs_launch(launch, &landed, session)
         }
 
         /// A display that says only whether its acquire spawned gamescope with the launch.
@@ -3181,7 +3189,7 @@ mod tests {
             let cfg = config(setup);
             seen::take();
             let (launch, _held) = prepare(s, &cfg, app);
-            let pair = start(setup, &cfg, launch);
+            let pair = start(setup, &cfg, launch, s.row.id);
             (pair, seen::take())
         }
 
@@ -3293,6 +3301,31 @@ mod tests {
             assert_eq!(ends("Kept", false, false), (None, 0), "the host keeps it");
             #[cfg(target_os = "linux")]
             assert_eq!(ends("Switched", true, true), (None, 0), "a session switch");
+        }
+
+        /// The console's row of a Moonlight game names the session that streams it, until the
+        /// game's guard drops.
+        #[test]
+        fn a_moonlight_game_row_names_its_session() {
+            const TEST: &str = "a_moonlight_game_row_names_its_session";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            launch_rows::settings(true);
+            let setup = launch_rows::plain();
+            let app = app(&setup, "Named", Vec::new());
+            let s = session();
+            let rows = || {
+                let games = crate::session_status::games().into_iter();
+                games
+                    .filter(|g| g.title == "Named")
+                    .map(|g| g.session_id)
+                    .collect::<Vec<_>>()
+            };
+            let ((published, _guard), _) = launch(&s, &setup, app.as_ref());
+            assert_eq!(rows(), [Some(s.row.id)]);
+            drop(published);
+            assert_eq!(rows(), []);
         }
 
         /// A Moonlight session that drops leaves its game a reconnect window, and the next
@@ -3411,7 +3444,7 @@ mod tests {
                     );
                     *at_source_drop.lock().unwrap() = Some(seen);
                 });
-                let _game_life = start(&setup, &cfg, launch);
+                let _game_life = start(&setup, &cfg, launch, s.row.id);
             }
             let (grace_only, lines) = at_source_drop.lock().unwrap().take().unwrap();
             assert!(

@@ -12375,7 +12375,7 @@
           "session_id": {
             "type": "integer",
             "format": "int64",
-            "description": "Streaming session; `null` on the compat plane's game and on a `grace`, `detached` or\nwaiting-launch row. Pass it to `DELETE /session/{id}` to stop that one session.",
+            "description": "Streaming session; `null` on a `local`, `grace`, `detached` or waiting-launch row. Pass\nit to `DELETE /session/{id}` to stop that one session.",
             "minimum": 0
           },
           "state": {
