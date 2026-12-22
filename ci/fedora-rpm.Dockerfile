@@ -39,6 +39,10 @@ RUN dnf -y install \
       # (pyrowave-sys bindgens its own vendored copy; host and client both reach Vulkan through
       # ash, which dlopens the loader), and packaging/rpm/punktfunk.spec BuildRequires none.
       # rpm.yml's HDR gamescope leg needs them and pulls them with `dnf builddep gamescope`.
+  # clang-devel pulls libzstd-devel, which upgrades libzstd. The base image's zstd program
+  # refuses any other library version, and `dnf install zstd` does not upgrade it. actions/cache
+  # packs with zstd.
+  && dnf -y upgrade zstd libzstd \
   && dnf clean all
 
 # bun — both the BUILD tool and the RUNTIME for the punktfunk-web console, which the RPM vendors.
@@ -84,3 +88,7 @@ RUN curl -fsSL -o /tmp/sccache.tar.gz \
 # rust-ci.Dockerfile for why the `mold --version` assertion sits next to the COPY.
 COPY cargo-config-mold.toml /usr/local/cargo/config.toml
 RUN mold --version && test -r /usr/local/cargo/config.toml
+
+# actions/cache packs and unpacks with these two programs. A zstd that refuses its library only
+# warns in a job, so a broken pair fails the image build here, after every step that installs.
+RUN echo pf | zstdmt | unzstd | grep -qx pf

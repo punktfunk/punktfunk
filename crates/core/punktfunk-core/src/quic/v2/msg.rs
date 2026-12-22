@@ -6,9 +6,10 @@
 //! what it holds (name and reason lengths, cursor size, clipboard kinds), checked on decode.
 //! Tags are per message and, like every number on this wire, never reused.
 
+use super::features::FeatureSet;
 use super::field::*;
 use super::registry as reg;
-use crate::config::Mode;
+use crate::config::{CompositorPref, Mode};
 use crate::error::{PunktfunkError, Result};
 use crate::quic::*;
 /// The buffer [`ProfileUnlock::secret`] lives in, for callers that build one.
@@ -231,6 +232,25 @@ impl FieldValue for StartStage {
     }
 }
 
+/// The wire byte the Welcome carries. A byte no row has reads as `Auto`.
+impl FieldValue for CompositorPref {
+    fn put(&self, f: Fields, tag: u64) -> Fields {
+        f.u8(tag, self.to_u8())
+    }
+    fn get(v: &[u8]) -> Result<Self> {
+        u8_of(v).map(CompositorPref::from_u8)
+    }
+}
+
+impl FieldValue for FeatureSet {
+    fn put(&self, f: Fields, tag: u64) -> Fields {
+        f.bytes(tag, &self.encode())
+    }
+    fn get(v: &[u8]) -> Result<Self> {
+        Ok(FeatureSet::decode(v))
+    }
+}
+
 /// A yes or no a message may leave out: `None` writes nothing.
 impl FieldValue for Option<bool> {
     fn put(&self, f: Fields, tag: u64) -> Fields {
@@ -357,6 +377,8 @@ v2_message!(CursorShape = reg::MSG_CURSOR_SHAPE,
         && m.rgba.len() == m.w as usize * m.h as usize * 4);
 v2_message!(CursorRenderMode = reg::MSG_CURSOR_RENDER, { 1 => client_draws });
 v2_message!(AccessUpdate = reg::MSG_ACCESS_UPDATE, { 1 => grants, 2 => remaining_secs });
+v2_message!(SessionCaps = reg::MSG_SESSION_CAPS,
+    { 1 => compositor, 2 => host_caps, 3 => host_caps2, 4 => features });
 v2_message!(AudioState = reg::MSG_AUDIO_STATE, { 1 => muted });
 v2_message!(LaunchOutcome = reg::MSG_LAUNCH_OUTCOME,
     { 1 => kind, 2 => message, 3 => message_id, 4 => message_params },
@@ -1112,6 +1134,7 @@ macro_rules! typed_v2_messages {
             $crate::quic::CursorShape,
             $crate::quic::CursorRenderMode,
             $crate::quic::AccessUpdate,
+            $crate::quic::SessionCaps,
             $crate::quic::AudioState,
             $crate::quic::LaunchOutcome,
             $crate::quic::PadSlots,
@@ -1358,6 +1381,14 @@ mod tests {
             grants: GRANT_ALL,
             remaining_secs: 60,
         });
+        round_trip(SessionCaps {
+            compositor: CompositorPref::Kwin,
+            host_caps: HOST_CAP_CURSOR | HOST_CAP_PEN,
+            host_caps2: HOST_CAP2_TOUCH,
+            features: FeatureSet::default()
+                .with(reg::FEATURE_TOUCHPAD)
+                .with(reg::FEATURE_LIVE_CAPS),
+        });
         round_trip(AudioState { muted: true });
         round_trip(LaunchOutcome::new(
             LaunchOutcomeKind::Failed,
@@ -1498,6 +1529,21 @@ mod tests {
             }
             .encode_v2(),
             [0x13, 0x03, 0x01, 0x01, 0x01]
+        );
+        assert_eq!(
+            SessionCaps {
+                compositor: CompositorPref::Kwin,
+                host_caps: HOST_CAP_CURSOR | HOST_CAP_PEN,
+                host_caps2: HOST_CAP2_TOUCH,
+                features: FeatureSet::default()
+                    .with(reg::FEATURE_TOUCHPAD)
+                    .with(reg::FEATURE_LIVE_CAPS),
+            }
+            .encode_v2(),
+            [
+                0x3D, 0x12, 0x01, 0x01, 0x01, 0x02, 0x01, 0x18, 0x03, 0x01, 0x02, 0x04, 0x07, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x20, 0x10
+            ]
         );
         assert_eq!(
             Redirect {

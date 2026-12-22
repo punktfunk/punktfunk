@@ -16,11 +16,14 @@ final class VrStreamDriverTests: XCTestCase {
     private var clock: TimeInterval = 100
     private static let up = VrHeadsetFacts(usb: true, display: .desktop)
     private static let off = VrHeadsetFacts()
+    private static let kept = VrHeadsetFacts(usb: true, display: .offDesktop)
 
     /// A driver on a Mac that saw a headset before only when `seen`, whose facts have settled.
     private func driver(
         access: Bool = true, facts: VrHeadsetFacts = VrHeadsetFacts(usb: true, display: .desktop), seen: Bool = false,
-        center: NotificationCenter = NotificationCenter()
+        center: NotificationCenter = NotificationCenter(),
+        askForDesktop: @escaping @MainActor () -> VrDisplay.Asked = { .unavailable },
+        quitWaitS: Double = VrStreamDriver.quitWaitS
     ) -> VrStreamDriver {
         let suite = "vr-driver-tests"
         let defaults = UserDefaults(suiteName: suite)!
@@ -29,7 +32,7 @@ final class VrStreamDriverTests: XCTestCase {
         if seen { defaults.set(true, forKey: DefaultsKey.vrHeadsetSeen) }
         let driver = VrStreamDriver(
             access: access, watches: false, windows: false, defaults: defaults, center: center,
-            now: { self.clock })
+            askForDesktop: askForDesktop, quitWaitS: quitWaitS, now: { self.clock })
         driver.headsetChanged(facts)
         clock += VrHeadsetWait.settleS
         return driver
@@ -145,6 +148,254 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(redraws, 2)
     }
 
+    /// What the host says on the connection is in the window a second later, with the statistics
+    /// on or off, and gone with the stream or once the host takes it back. A host that says
+    /// nothing leaves the window without.
+    func testTheHostsNoticeReachesTheWindow() {
+        for tier in [StatsVerbosity.off, .normal] {
+            let (d, fake) = (driver(), FakeVrControl())
+            var said: String?
+            d.start(hostID: host, hostName: "Desk", tier: tier, coreLines: { _ in [] }, hostNotice: { said }) {
+                fake.onState = $0
+                return fake
+            }
+            fake.onState?(.streaming)
+            d.tick()
+            XCTAssertNil(d.status.notice)
+            said = "SteamVR Home keeps crashing on the host."
+            d.tick()
+            XCTAssertEqual(d.status.notice, said)
+            XCTAssertEqual(d.status.lines.isEmpty, tier == .off, "the notice is no statistics line")
+            said = nil
+            d.tick()
+            XCTAssertNil(d.status.notice, "taken back while the stream runs")
+            said = "SteamVR Home keeps crashing on the host."
+            d.tick()
+            XCTAssertEqual(d.status.notice, said)
+            fake.onState?(.ended(.stopped))
+            XCTAssertNil(d.status.notice)
+        }
+    }
+
+    // MARK: What the headset says
+
+    private let connecting = VrWords(headline: L10n.dialConnectingTo(host: "Desk"))
+    private let reconnecting = VrWords(headline: String(localized: L10n.noticeReconnecting))
+    private let starting = VrWords(headline: String(localized: L10n.appleVrStarting))
+    private let waiting = VrWords(headline: L10n.appleVrWaitingPicture(host: "Desk"))
+
+    /// From the click to the first picture the headset says what the stream waits for, once: neither
+    /// a tick nor the next state draws the same words again.
+    func testTheHeadsetSaysThatItConnectsUntilTheFirstPicture() {
+        let d = driver(), fake = start(d)
+        for state in [VrStreamState.openingHeadset, .connecting, .streaming] {
+            fake.onState?(state)
+            for _ in 0..<3 { d.tick() }
+        }
+        XCTAssertEqual(fake.said, [connecting, starting])
+        XCTAssertEqual(d.status.words, starting)
+        fake.statsValue.framesReceived = 1
+        d.tick()
+        XCTAssertEqual(fake.said, [connecting, starting, nil])
+        for n in 2...5 {
+            fake.statsValue.framesReceived = n
+            d.tick()
+        }
+        XCTAssertEqual(fake.said.count, 3)
+    }
+
+    /// A stream whose host tells the player `notice`; `second` lets one pass, with pictures or without.
+    @MainActor
+    private final class Told {
+        let driver: VrStreamDriver, fake = FakeVrControl()
+        var notice: String?
+        let pass: () -> Void
+
+        init(_ driver: VrStreamDriver, host: UUID, pass: @escaping () -> Void) {
+            (self.driver, self.pass) = (driver, pass)
+            driver.start(hostID: host, hostName: "Desk", tier: .off, coreLines: { _ in [] },
+                         hostNotice: { [unowned self] in notice }) { [fake] in
+                fake.onState = $0
+                return fake
+            }
+            fake.onState?(.streaming)
+        }
+
+        func second(pictures: Bool = true, _ count: Int = 1) {
+            for _ in 0..<count {
+                pass()
+                if pictures { fake.statsValue.framesReceived += 90 }
+                driver.tick()
+            }
+        }
+
+        var says: VrWords? { fake.said.last ?? nil }
+    }
+
+    private func told() -> Told { Told(driver(), host: host) { self.clock += 1 } }
+    private let crash = "SteamVR Home keeps crashing on the host."
+    private var card: VrWords { VrWords(body: crash, overGame: true) }
+
+    /// Pictures that stop are waited for, with the notice below if there is one.
+    func testAStallSaysThatThePictureIsMissing() {
+        let t = told()
+        t.notice = crash
+        t.second(pictures: false)
+        XCTAssertEqual(t.says, VrWords(headline: starting.headline, body: crash), "below the headline")
+        t.second()
+        t.second(pictures: false)
+        XCTAssertEqual(t.says, VrWords(headline: waiting.headline, body: crash))
+        t.notice = nil
+        t.second()
+        XCTAssertNil(t.says)
+        t.second(pictures: false)
+        XCTAssertEqual(t.says, waiting)
+    }
+
+    /// A notice that comes while pictures arrive covers them for 15 s, drawn once, and does not come
+    /// back by itself. Nothing else ever covers a picture.
+    func testANoticeCoversTheGameFor15Seconds() {
+        XCTAssertEqual(VrStreamDriver.noticeS, 15)
+        let t = told()
+        t.second(5)
+        XCTAssertNil(t.says)
+        let before = t.fake.said.count
+        t.notice = crash
+        t.second()
+        XCTAssertEqual(t.says, card)
+        t.second(14)
+        XCTAssertEqual(t.says, card, "14 s later")
+        XCTAssertEqual(t.driver.status.notice, crash)
+        t.second()
+        XCTAssertNil(t.says)
+        XCTAssertEqual(t.fake.said.count, before + 2, "drawn once, gone once")
+        t.second(100)
+        XCTAssertEqual(t.fake.said.count, before + 2)
+        XCTAssertEqual(t.driver.status.notice, crash, "the window keeps it")
+        t.second(pictures: false)
+        XCTAssertEqual(t.says, VrWords(headline: waiting.headline, body: crash))
+        t.second()
+        XCTAssertNil(t.says, "it had its time")
+        XCTAssertFalse(t.fake.said.contains { $0?.overGame == true && $0 != card })
+    }
+
+    /// A notice known before the first picture has its 15 s over the game all the same.
+    func testANoticeFromBeforeTheFirstPictureCoversTheGameOnce() {
+        let t = told()
+        t.notice = crash
+        t.second(pictures: false, 30)
+        XCTAssertEqual(t.says?.overGame, false)
+        t.second()
+        XCTAssertEqual(t.says, card)
+        t.second(14)
+        XCTAssertEqual(t.says, card)
+        t.second()
+        XCTAssertNil(t.says)
+    }
+
+    /// The seconds count while the notice covers the game and the headset is worn: not on a desk, and not
+    /// while the picture stands still and the notice is below the headline.
+    func testOnlySecondsOverTheGameOfAWornHeadsetCount() {
+        let t = told()
+        t.second()
+        t.fake.worn = false
+        t.notice = crash
+        t.second(60)
+        XCTAssertEqual(t.says, card)
+        t.fake.worn = true
+        t.second(10)
+        t.second(pictures: false, 40)
+        XCTAssertEqual(t.says?.headline, waiting.headline)
+        t.second()
+        XCTAssertEqual(t.says, card, "5 s less one tick are left")
+        t.second(3)
+        XCTAssertEqual(t.says, card)
+        t.second()
+        XCTAssertNil(t.says)
+    }
+
+    /// A notice taken back goes with the next tick. The same words sent again, and other words, have
+    /// their own 15 s.
+    func testATakenBackNoticeGoesAndANewOneHasItsOwnTime() {
+        let t = told()
+        t.second()
+        t.notice = crash
+        t.second(5)
+        t.notice = nil
+        t.second()
+        XCTAssertNil(t.says)
+        XCTAssertNil(t.driver.status.notice)
+        t.notice = crash
+        t.second(14)
+        XCTAssertEqual(t.says, card, "sent again")
+        t.notice = "Another one."
+        t.second(15)
+        XCTAssertEqual(t.says, VrWords(body: "Another one.", overGame: true))
+        t.second()
+        XCTAssertNil(t.says)
+    }
+
+    /// The end's reason takes the place of a notice that covers the game, and is under no rule of 15 s.
+    func testAnEndReplacesTheNotice() {
+        let t = told()
+        t.notice = crash
+        t.second(2)
+        XCTAssertEqual(t.says, card)
+        t.fake.onState?(.ending(.hostEnded))
+        XCTAssertEqual(t.says, VrWords(body: L10n.appleEndedByHost(host: "Desk")))
+        t.second(30)
+        XCTAssertEqual(t.says, VrWords(body: L10n.appleEndedByHost(host: "Desk")))
+    }
+
+    /// A lost link says so, and the next link's pictures count anew: the ones before it are not the
+    /// first picture.
+    func testALostLinkSaysSoAndTheNextOneWaitsForItsOwnPicture() {
+        let d = driver(), fake = start(d)
+        fake.onState?(.streaming)
+        fake.statsValue.framesReceived = 90
+        d.tick()
+        fake.statsValue.framesReceived = 130
+        fake.onState?(.reconnecting)
+        d.tick()
+        XCTAssertEqual(fake.said, [connecting, starting, nil, reconnecting])
+        fake.onState?(.streaming)
+        d.tick()
+        XCTAssertEqual(fake.said.last, waiting, "SteamVR runs already")
+        fake.statsValue.framesReceived = 131
+        d.tick()
+        XCTAssertEqual(fake.said, [connecting, starting, nil, reconnecting, waiting, nil])
+        // A link lost before any picture: SteamVR may still be starting.
+        let early = driver(), none = start(early)
+        for state in [VrStreamState.streaming, .reconnecting, .streaming] { none.onState?(state) }
+        XCTAssertEqual(none.said, [connecting, starting, reconnecting, starting])
+    }
+
+    /// While the headset is waited for there is nothing to draw on; the session made after it is
+    /// told its words like the first.
+    func testASecondSessionIsToldItsWords() {
+        let d = driver(), fake = start(d)
+        d.headsetChanged(Self.off)
+        fake.onState?(.ended(.headsetLeft))
+        XCTAssertNil(d.status.words)
+        settle(d, Self.up)
+        XCTAssertEqual(fake.starts, 2)
+        XCTAssertEqual(fake.said, [connecting, connecting])
+    }
+
+    /// The window's headline is the headset's, so it does not claim a stream before a picture came.
+    func testTheWindowClaimsAStreamOnlyWithAPicture() {
+        let d = driver(), fake = start(d)
+        func headline() -> String { VrStreamView(driver: d, status: d.status).headline }
+        fake.onState?(.streaming)
+        d.tick()
+        XCTAssertEqual(headline(), starting.headline)
+        fake.statsValue.framesReceived = 1
+        d.tick()
+        XCTAssertEqual(headline(), L10n.appleVrStreaming(host: "Desk"))
+        fake.onState?(.reconnecting)
+        XCTAssertEqual(headline(), reconnecting.headline)
+    }
+
     // MARK: Waiting for the headset
 
     /// With the headset up the session starts inside the click, and nothing shows a wait.
@@ -180,6 +431,118 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(d.status.state, .openingHeadset)
         d.tick()
         XCTAssertEqual(fake.starts, 1)
+    }
+
+    /// The driver's timer, once a second for `seconds`.
+    private func run(_ driver: VrStreamDriver, seconds: Int = 20) {
+        for _ in 0..<seconds {
+            clock += 1
+            driver.tick()
+        }
+    }
+
+    /// macOS takes the display back after the first ask and leaves it after the second; then the
+    /// stream opens by itself.
+    func testADisplayOffTheDesktopIsAskedOntoIt() {
+        var asks = 0
+        let d = driver(facts: Self.kept) {
+            asks += 1
+            return .taken
+        }
+        var texts: [VrStreamState] = []
+        let watch = d.status.$state.sink { texts.append($0) }
+        defer { watch.cancel() }
+        run(d)
+        XCTAssertEqual(asks, 0, "no stream was started")
+        let fake = start(d)
+        run(d, seconds: 1)
+        XCTAssertEqual(asks, 1)
+        d.headsetChanged(Self.up)
+        clock += 0.5
+        settle(d, Self.kept)
+        XCTAssertEqual(asks, 2)
+        XCTAssertEqual(fake.starts, 0)
+        settle(d, Self.up)
+        XCTAssertEqual(fake.starts, 1)
+        XCTAssertFalse(texts.contains(.waiting(.desktop)))
+        d.headsetChanged(Self.kept)
+        run(d)
+        XCTAssertEqual(asks, 2, "a session runs")
+    }
+
+    /// An ask holds the main thread and moves windows: the click only shows the wait, and a
+    /// Cancel before the timer runs leaves the displays alone.
+    func testTheClickItselfAsksNothing() {
+        var asks = 0
+        let count: @MainActor () -> VrDisplay.Asked = {
+            asks += 1
+            return .taken
+        }
+        let d = driver(facts: Self.kept, askForDesktop: count)
+        start(d)
+        XCTAssertEqual(d.status.state, .waiting(nil))
+        XCTAssertNotNil(d.live)
+        XCTAssertEqual(asks, 0)
+        d.tick()
+        XCTAssertEqual(asks, 1)
+        let cancelled = driver(facts: Self.kept, askForDesktop: count)
+        start(cancelled)
+        cancelled.stop()
+        run(cancelled)
+        XCTAssertEqual(asks, 1)
+    }
+
+    /// The 2 s between two asks run from the first one's return.
+    func testASlowAskIsNotFollowedByAnotherAtOnce() {
+        var returns: [TimeInterval] = []
+        var gaps: [TimeInterval] = []
+        let d = driver(facts: Self.kept) {
+            if let last = returns.last { gaps.append(self.clock - last) }
+            self.clock += VrHeadsetWait.settleS
+            returns.append(self.clock)
+            return .taken
+        }
+        start(d)
+        run(d)
+        XCTAssertEqual(gaps, Array(repeating: VrHeadsetWait.settleS, count: VrHeadsetWait.asks - 1))
+    }
+
+    /// Refused or without effect, every ask is made; without the call one is enough. Each ends in
+    /// the text about the desktop, and the wait goes on.
+    func testAskingInVainEndsInTheText() {
+        for (answer, count) in [(VrDisplay.Asked.taken, VrHeadsetWait.asks), (.refused, VrHeadsetWait.asks), (.unavailable, 1)] {
+            var asks = 0
+            let d = driver(facts: Self.kept) {
+                asks += 1
+                return answer
+            }
+            let fake = start(d)
+            XCTAssertEqual(d.status.state, .waiting(nil), "\(answer)")
+            run(d)
+            XCTAssertEqual(asks, count, "\(answer)")
+            XCTAssertEqual(d.status.state, .waiting(.desktop), "\(answer)")
+            XCTAssertNotNil(d.live, "\(answer)")
+            settle(d, Self.up)
+            XCTAssertEqual(fake.starts, 1, "\(answer)")
+        }
+    }
+
+    /// Nothing is asked after a stop, nor for a display that is on the desktop.
+    func testNothingIsAskedAfterAStopOrOnTheDesktop() {
+        var asks = 0
+        let count: @MainActor () -> VrDisplay.Asked = {
+            asks += 1
+            return .taken
+        }
+        let stopped = driver(facts: Self.off, seen: true, askForDesktop: count)
+        start(stopped)
+        stopped.headsetChanged(Self.kept)
+        stopped.stop()
+        run(stopped)
+        let up = driver(askForDesktop: count)
+        start(up)
+        run(up)
+        XCTAssertEqual(asks, 0)
     }
 
     /// Cancel, the window's close button and sleep end a wait without a word; the headset coming
@@ -311,6 +674,112 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(d.status.state, .streaming)
     }
 
+    /// An end the headset still shows: the window's alert and the headset say the same at once, and
+    /// Start in VR stays off. Once it is over the alert stays, raised once.
+    func testAnEndThatTheHeadsetShowsIsInTheWindowAtOnce() {
+        let d = driver(), fake = start(d)
+        fake.statsValue.framesReceived = 1
+        fake.onState?(.streaming)
+        d.tick()
+        let said = L10n.dialHostReason(host: "Desk", reason: "SteamVR didn't start.")
+        fake.onState?(.ending(.refused(.setupFailed, said: "SteamVR didn't start.")))
+        XCTAssertEqual(d.status.endMessage, said)
+        XCTAssertEqual(fake.said.last, VrWords(body: said))
+        XCTAssertEqual(d.status.lines, [])
+        XCTAssertFalse(d.canStart)
+        let count = fake.said.count
+        for _ in 0..<3 { d.tick() }
+        XCTAssertEqual(fake.said.count, count)
+        XCTAssertEqual(d.status.lines, [], "the ended link's statistics stay away")
+        XCTAssertEqual(fake.stops, 0)
+        var raised = 0
+        let watch = d.status.$endMessage.removeDuplicates().dropFirst().sink { if $0 != nil { raised += 1 } }
+        defer { watch.cancel() }
+        fake.onState?(.ended(.refused(.setupFailed, said: "SteamVR didn't start.")))
+        XCTAssertEqual(d.status.endMessage, said)
+        XCTAssertEqual(raised, 0)
+        XCTAssertTrue(d.canStart)
+    }
+
+    /// The alert answered in the window ends the show in the headset too, and is not raised again.
+    func testAnAnsweredAlertIsNotRaisedAgain() {
+        for answer in [{ $0.dismissEnd() }, { $0.windowClosed() }] as [@MainActor (VrStreamDriver) -> Void] {
+            let d = driver(), fake = start(d)
+            fake.onState?(.ending(.hostEnded))
+            answer(d)
+            XCTAssertGreaterThan(fake.stops, 0)
+            XCTAssertNil(d.status.endMessage)
+            XCTAssertFalse(d.canStart, "until the headset is given back")
+            fake.onState?(.ended(.hostEnded))
+            XCTAssertNil(d.status.endMessage)
+            XCTAssertTrue(d.canStart)
+        }
+    }
+
+    /// Sleep and a window that streams the host end the show; another host's window does not.
+    func testSleepAndTheHostsWindowEndTheShow() {
+        let center = NotificationCenter()
+        let d = driver(center: center), fake = start(d)
+        XCTAssertTrue(d.yieldHost(host), "a stream runs")
+        fake.onState?(.ending(.hostEnded))
+        XCTAssertFalse(d.yieldHost(UUID()))
+        XCTAssertEqual(fake.stops, 0)
+        XCTAssertFalse(d.yieldHost(host), "its link is closed")
+        XCTAssertEqual(fake.stops, 1)
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        XCTAssertEqual(fake.stops, 2)
+    }
+
+    // MARK: The Mac's screen
+
+    /// From the headset's opening to the end of the stream, whatever ends it. A wait for the
+    /// headset holds nothing, before the first session or after one lost before its dial.
+    func testAStreamHoldsTheScreenAwakeUntilItEnds() {
+        for end in [VrStreamEnd.stopped, .headsetLeft, .displayGone, .displayUnavailable, .connectFailed,
+                    .connectionLost, .hostEnded, .hostError] {
+            let d = driver(facts: Self.off, seen: true), fake = FakeVrControl()
+            var held = false
+            d.holdAwake = { held = $0 }
+            start(d, fake)
+            settle(d, Self.off)
+            XCTAssertFalse(held, "waits for the headset")
+            settle(d, Self.up)
+            XCTAssertTrue(held, "opens the headset")
+            d.headsetChanged(Self.off)
+            fake.onState?(.ended(.headsetLeft))
+            XCTAssertFalse(held, "waits for it again")
+            settle(d, Self.up)
+            for state in [VrStreamState.connecting, .streaming, .reconnecting, .ending(end)] {
+                fake.onState?(state)
+                d.tick()
+                XCTAssertTrue(held, "\(state)")
+            }
+            d.stop()
+            XCTAssertTrue(held, "the headset is not given back yet")
+            fake.onState?(.ended(end))
+            XCTAssertFalse(held, "\(end)")
+        }
+        let d = driver()
+        var held = false
+        d.holdAwake = { held = $0 }
+        d.start(hostID: host, hostName: "Desk", tier: .normal, coreLines: { _ in [] }) { _ in nil }
+        XCTAssertFalse(held, "the session can't be built")
+    }
+
+    /// With "Keep screen awake" off, a headset on the desk lets the Mac sleep.
+    func testWithKeepAwakeOffOnlyAWornHeadsetHoldsTheScreen() throws {
+        let d = driver()
+        try XCTUnwrap(UserDefaults(suiteName: "vr-driver-tests")).set(false, forKey: DefaultsKey.keepAwake)
+        var held = false
+        d.holdAwake = { held = $0 }
+        let fake = start(d)
+        for worn in [true, false, true] {
+            fake.worn = worn
+            d.tick()
+            XCTAssertEqual(held, worn)
+        }
+    }
+
     // MARK: Every way out reaches stop
 
     func testDisconnectStops() {
@@ -401,6 +870,38 @@ final class VrStreamDriverTests: XCTestCase {
             ["link.quit", "link.close", "presenter.stop", "headset.close"])
     }
 
+    /// Over a real session whose end somebody reads in the headset: the reason reaches the headset
+    /// before the presenter goes, and a quit then ends within its wait.
+    func testAQuitWhileTheHeadsetShowsTheEndIsInTime() throws {
+        let events = VrEvents(), headset = FakeVrHeadset(events: events), link = FakeVrLink()
+        headset.sensor = true
+        link.events = events
+        var presenter: FakeVrPresenter?
+        // The quit is answered by the end alone, however slow the machine is.
+        let d = driver(quitWaitS: 600)
+        d.start(hostID: host, hostName: "Desk", tier: .normal, coreLines: { _ in [] }) {
+            VrStreamSession(
+                refreshHz: 90, headset: headset, controllers: FakeVrControllers(events: events),
+                makePresenter: { _ in
+                    presenter = FakeVrPresenter(events: events, fails: false)
+                    return presenter
+                },
+                dial: { _ in link }, redial: FakeVrRedial(waits: []), onState: $0)
+        }
+        try spin(60) { d.status.state == .streaming }
+        link.onEnd?(.hostEnded)
+        try spin(60) { d.status.endMessage != nil }
+        XCTAssertEqual(presenter?.said.last, VrWords(body: L10n.appleEndedByHost(host: "Desk")))
+        XCTAssertFalse(events.all.contains("presenter.stop"))
+        var replies: [Bool] = []
+        let beats = Beats()
+        XCTAssertTrue(d.terminate { replies.append($0) })
+        try spin(60) { !replies.isEmpty }
+        XCTAssertLessThan(beats.count, 50, "half a second with parts that take no time")
+        XCTAssertNil(d.live)
+        XCTAssertEqual(events.all.suffix(2), ["presenter.stop", "headset.close"])
+    }
+
     /// An unplugged headset ends the stream by itself and says so.
     func testAnUnpluggedHeadsetEndsTheStream() throws {
         let events = VrEvents()
@@ -456,8 +957,7 @@ final class VrStreamDriverTests: XCTestCase {
 
     // MARK: Build
 
-    /// The DMG step adds the exception this code reads; a typo on either side turns VR off.
-    func testTheDmgBuildAddsTheExceptionThisCodeReads() throws {
+    private func workflow() throws -> String {
         let workflow = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -465,9 +965,25 @@ final class VrStreamDriverTests: XCTestCase {
         guard let text = try? String(contentsOf: workflow, encoding: .utf8) else {
             throw XCTSkip("no \(workflow.path) beside this source")
         }
+        return text
+    }
+
+    /// The DMG step adds the exception this code reads; a typo on either side turns VR off.
+    func testTheDmgBuildAddsTheExceptionThisCodeReads() throws {
+        let text = try workflow()
         XCTAssertTrue(text.contains("\"Add :\(VrUsbAccess.exceptionKey) array\""))
         XCTAssertTrue(text.contains(
             "\"Add :\(VrUsbAccess.exceptionKey):0 string \(VrUsbAccess.userClient)\""))
+    }
+
+    /// The App Store archive leaves the private display call out, and is searched for its name.
+    func testTheAppStoreBuildLeavesThePrivateDisplayCallOut() throws {
+        let text = try workflow()
+        let step = try XCTUnwrap(text.range(of: "- name: macOS App Store"))
+        let store = text[step.upperBound...].components(separatedBy: "\n      - name:")[0]
+        XCTAssertTrue(store.contains("SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) PUNKTFUNK_APP_STORE'"))
+        XCTAssertTrue(store.contains(#"grep -raq SLSConfigureDisplayIndependentOutput "${MAS_BIN%/Contents/MacOS/*}" || FOUND=$?"#))
+        XCTAssertFalse(text[..<step.lowerBound].contains("(inherited) PUNKTFUNK_APP_STORE"), "the DMG keeps the call")
     }
 
     // MARK: Dial
@@ -563,6 +1079,21 @@ final class VrStreamDriverTests: XCTestCase {
     }
 }
 
+/// Counts the 10 ms sleeps of a thread of its own: time as a slow machine has it.
+private final class Beats: @unchecked Sendable {
+    private let lock = NSLock()
+    private var beats = 0
+    var count: Int { lock.withLock { beats } }
+
+    init() {
+        Thread.detachNewThread { [weak self] in
+            while self?.beat() != nil { Thread.sleep(forTimeInterval: 0.01) }
+        }
+    }
+
+    private func beat() { lock.withLock { beats += 1 } }
+}
+
 /// A VR stream that does nothing but count, and reports the states a test gives it.
 final class FakeVrControl: VrStreamControl {
     var onState: (@MainActor (VrStreamState) -> Void)?
@@ -571,10 +1102,14 @@ final class FakeVrControl: VrStreamControl {
     private(set) var stops = 0
     /// The stops it had when asked to wait for the controllers; nil when never asked.
     private(set) var stopsBeforeWait: Int?
+    /// Each card of text it was handed, in order.
+    private(set) var said: [VrWords?] = []
+    var worn = true
 
     func start() { starts += 1 }
     func stop() { stops += 1 }
     func waitForControllers() { stopsBeforeWait = stops }
+    func say(_ words: VrWords?) { said.append(words) }
     func stats() -> VrStreamStats { statsValue }
 }
 #endif

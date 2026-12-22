@@ -227,6 +227,18 @@ impl Launcher {
     }
 }
 
+/// Whether this device can keep its Wi-Fi on one access point for a stream, asked of
+/// NetworkManager after taking out a lock a client that died left in a profile.
+fn wifi_lock_offered() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        pf_client_core::wifi_lock::clear_stale();
+        pf_client_core::wifi_lock::offered()
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 pub fn run(target: Option<&str>) -> u8 {
     // Publish the desktop's theme to the shell ("Follow system theme"), and keep it
     // current: a 2 s poll, the same interval and reason as the GTK shell and the web
@@ -284,6 +296,8 @@ pub fn run(target: Option<&str>) -> u8 {
         entry => entry,
     };
     let mut opts = ConsoleOptions::desktop(trust::device_name(), is_steam_deck());
+    let wifi_lock = wifi_lock_offered();
+    opts.device.wifi_lock = wifi_lock;
     opts.device.code = trust::device_code(&identity);
     opts.device.version = crate::version::get().into();
     let pairs = crate::pairing::pairs();
@@ -324,6 +338,7 @@ pub fn run(target: Option<&str>) -> u8 {
         let mut opts = ConsoleOptions::desktop(trust::device_name(), is_steam_deck());
         opts.device.code = code.clone();
         opts.device.pairs = pairs;
+        opts.device.wifi_lock = wifi_lock;
         opts
     };
     let (joins, bus, side_consoles) =
@@ -577,8 +592,8 @@ struct Console {
     pair_gen: Arc<AtomicU64>,
     /// The newest pairing's request and the flag that withdraws it.
     pair_cancel: Option<(RequestKey, Arc<AtomicBool>)>,
-    /// The input test is on: controller readings go to this console.
-    pad_test: bool,
+    /// The input test is on, with the controller it names: its readings go to this console.
+    pad_test: Option<Option<u32>>,
 }
 
 impl Console {
@@ -590,7 +605,7 @@ impl Console {
             woken: WokenSlot::default(),
             pair_gen: Arc::new(AtomicU64::new(0)),
             pair_cancel: None,
-            pad_test: false,
+            pad_test: None,
         }
     }
 }
@@ -833,10 +848,8 @@ impl ServiceState {
                 flag.store(true, Ordering::SeqCst);
             }
             gone.handles.bus.drain();
-            if gone.pad_test {
-                let testing = (self.consoles.iter()).filter(|c| c.pad_test);
-                let testing = testing.map(|c| c.handles.console.clone()).collect();
-                pf_client_core::gamepad::set_pad_test(pad_test_sink(testing));
+            if gone.pad_test.is_some() {
+                pf_client_core::gamepad::set_pad_tests(pad_tests(&self.consoles));
             }
             if self.order_owner == Some(gone.side) {
                 self.order_owner = None;
@@ -1085,13 +1098,11 @@ impl ServiceState {
                     }
                 }
             }
-            // While on, the menu pads feed the test instead of moving the menu.
-            ConsoleCmd::PadTest { on } => {
-                self.consoles[at].pad_test = on;
-                let testing = (self.consoles.iter())
-                    .filter(|c| c.pad_test)
-                    .map(|c| c.handles.console.clone());
-                pf_client_core::gamepad::set_pad_test(pad_test_sink(testing.collect()));
+            // While on, this console's menu pads feed the test instead of moving its menu.
+            ConsoleCmd::PadTest { on, pad } => {
+                let pad = pad.and_then(|id| id.parse().ok());
+                self.consoles[at].pad_test = on.then_some(pad);
+                pf_client_core::gamepad::set_pad_tests(pad_tests(&self.consoles));
             }
             // Only a host that raised a prompt hears its answer; the desktop raises none.
             ConsoleCmd::PromptAnswer { .. } => {}
@@ -2350,22 +2361,23 @@ fn to_model(games: &[library::GameEntry]) -> Vec<LibraryGame> {
         .collect()
 }
 
-/// The input test's names for a pad reading: Xbox positions, the drawn pads' paddle and
-/// trackpad names, a trigger past half travel as held, and a finger as its pad's axes.
-/// What the input test hears: each reading goes to every console whose test is on. `None`, the
-/// test off, with no console testing.
-fn pad_test_sink(testing: Vec<ConsoleShared>) -> Option<pf_client_core::gamepad::PadTestSink> {
-    if testing.is_empty() {
-        return None;
-    }
-    Some(Box::new(move |r: PadReading| {
-        let state = pad_test_state(r);
-        for console in &testing {
-            console.set_pad_test(state.clone());
-        }
-    }))
+/// The input test of each console that runs one: its side, the controller it names, and the
+/// console its readings go to.
+fn pad_tests(consoles: &[Console]) -> Vec<pf_client_core::gamepad::PadTest> {
+    (consoles.iter())
+        .filter_map(|c| {
+            let console = c.handles.console.clone();
+            Some(pf_client_core::gamepad::PadTest {
+                side: c.side,
+                pad: c.pad_test?,
+                sink: Box::new(move |r| console.set_pad_test(pad_test_state(r))),
+            })
+        })
+        .collect()
 }
 
+/// The input test's names for a pad reading: Xbox positions, the drawn pads' paddle and
+/// trackpad names, a trigger past half travel as held, and a finger as its pad's axes.
 fn pad_test_state(r: PadReading) -> PadTestState {
     const NAMES: [(u32, &str); 21] = [
         (wire::BTN_A, "A"),
@@ -2418,6 +2430,7 @@ fn pad_test_state(r: PadReading) -> PadTestState {
     PadTestState {
         held,
         axes,
+        leave: r.leave,
         ..PadTestState::default()
     }
 }

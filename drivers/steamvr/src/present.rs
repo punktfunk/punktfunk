@@ -3,14 +3,15 @@
 //!
 //! `Present` has 5 ms before the compositor gives up on it, so it only records the copy. A
 //! submit thread waits, bounded, for SteamVR's per-texture semaphores, then submits the copy with
-//! no GPU wait: nothing unbounded is ever queued. A completion thread waits for the copy's fence,
-//! then tells the host the buffer is ready, unless a texture got a new write submitted meanwhile.
-//! `PostPresent` holds until that fence too, bounded, because SteamVR may write the next frame
-//! once it returns; then it sleeps to the next vsync of the driver's own timer and reports it.
-//! When the compositor's `Present` was already waiting three times in a row, it skips that sleep
-//! once, so the compositor falls back into step. Every Vulkan object a submitted copy reads is held by its job until the fence signals, so
-//! a destroyed texture set or a replaced pool goes away only after the GPU is done with it. A copy
-//! whose fence never signals keeps them, and its slot, for good.
+//! no GPU wait: nothing unbounded is ever queued. `PostPresent` holds until the copy's fence,
+//! bounded, because SteamVR may write the next frame once it returns; then it sleeps to the next
+//! vsync of the driver's own timer and reports it. The end of that hold wakes the completion
+//! thread, which tells the host the buffer is ready, unless a texture got a new write submitted
+//! meanwhile. When the compositor's `Present` was already waiting three times in a row, it skips
+//! that sleep once, so the compositor falls back into step. Every Vulkan object a submitted copy
+//! reads is held by its job until the fence signals, so a destroyed texture set or a replaced pool
+//! goes away only after the GPU is done with it. A copy whose fence never signals keeps them, and
+//! its slot, for good.
 
 use crate::ffi::{self, LayerEye, SwapDesc, SwapSet};
 use crate::gpu::{Gpu, FORMATS};
@@ -21,7 +22,7 @@ use pf_vr_proto::msg::{range, semaphore, FormatModifier, FrameReady, Pool};
 use pf_vr_proto::pose::Pose;
 use std::collections::HashMap;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -47,6 +48,8 @@ pub const MAX_LAYERS: usize = 7;
 const MAX_AHEAD: u64 = 16;
 /// How often the completion thread logs the frame counts.
 const REPORT_EVERY: Duration = Duration::from_secs(10);
+/// Times kept per interval of the log: ten seconds at 144 Hz, with room.
+const TIMES: usize = 2048;
 /// The refresh before a session names one.
 const FALLBACK_HZ: f64 = 90.0;
 /// A `Present` this soon after `PostPresent` returned was waiting behind its sleep: normal gaps
@@ -211,6 +214,24 @@ fn hold(slot: &Slot, wait: impl FnOnce(Duration) -> bool) -> bool {
     !done
 }
 
+/// The copy `PostPresent` holds for.
+struct Held {
+    slot: Arc<Slot>,
+    /// When `Present` had recorded it.
+    recorded: Instant,
+    /// Dropping it lets the completion thread go on ([`follow`]).
+    holds: Sender<()>,
+}
+
+/// The completion thread's `wait` for a copy's fence, once `PostPresent`'s hold on the copy is over
+/// (the sender of `hold_over` is gone) or `limit` has passed. A hold that ends late loses a refresh,
+/// which the count of presents shows. On the RTX box no hold is late, while a completion thread
+/// beside it sees the same copy end up to 10 ms later.
+fn follow<T>(hold_over: &Receiver<()>, limit: Duration, wait: impl FnOnce() -> T) -> T {
+    let _ = hold_over.recv_timeout(limit);
+    wait()
+}
+
 /// One recorded copy, through the submit and completion threads.
 struct Job {
     slot: Arc<Slot>,
@@ -222,8 +243,13 @@ struct Job {
     waited: Vec<(Arc<Semaphore>, u64)>,
     /// A texture had no semaphore: nothing orders the copy after its write.
     missing: bool,
-    /// The submit thread submitted the copy: its fence will signal.
-    submitted: bool,
+    /// When the frame's `Present` began.
+    began: Instant,
+    /// When the submit thread called the copy's submit and when that call returned: the fence will
+    /// signal.
+    submitted: Option<[Instant; 2]>,
+    /// Its sender goes when `PostPresent`'s hold on the copy ends.
+    hold_over: Receiver<()>,
     _held: (Arc<Targets>, Vec<Arc<Texture>>),
 }
 
@@ -276,11 +302,120 @@ struct Ring {
     next: usize,
 }
 
+/// The last [`TIMES`] times one thread measured, in microseconds. That thread writes with no lock;
+/// the completion thread reads what is new at each log line.
+pub struct Times {
+    us: [AtomicU32; TIMES],
+    written: AtomicUsize,
+    /// How many of `written` a log line has shown.
+    read: AtomicUsize,
+}
+
+impl Default for Times {
+    fn default() -> Self {
+        Times {
+            us: [const { AtomicU32::new(0) }; TIMES],
+            written: AtomicUsize::new(0),
+            read: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Times {
+    pub fn add(&self, took: Duration) {
+        let us = took.as_micros().min(u32::MAX.into()) as u32;
+        let at = self.written.load(Ordering::Relaxed);
+        self.us[at % TIMES].store(us, Ordering::Relaxed);
+        self.written.store(at + 1, Ordering::Release);
+    }
+
+    /// The times since the last call, the newest [`TIMES`] of them, smallest first.
+    pub fn take(&self) -> Vec<u32> {
+        let end = self.written.load(Ordering::Acquire);
+        let from = self.read.swap(end, Ordering::Relaxed);
+        let mut us: Vec<u32> = (from.max(end.saturating_sub(TIMES))..end)
+            .map(|i| self.us[i % TIMES].load(Ordering::Relaxed))
+            .collect();
+        us.sort_unstable();
+        us
+    }
+}
+
+/// p50, p99 and the largest of sorted times; zeros for none.
+fn marks(us: &[u32]) -> [u32; 3] {
+    [50, 99, 100].map(|p| match (us.len() * p).div_ceil(100) {
+        0 => 0,
+        rank => us[rank - 1],
+    })
+}
+
+/// [`marks`] as the log has them.
+fn spread(us: &[u32]) -> String {
+    let [p50, p99, max] = marks(us);
+    format!("p50 {p50} p99 {p99} max {max} us")
+}
+
+/// How many of the times are over half a refresh.
+fn long(us: &[u32], refresh: Duration) -> usize {
+    let half = refresh / 2;
+    us.iter()
+        .filter(|&&t| Duration::from_micros(t.into()) > half)
+        .count()
+}
+
+/// What the log's `run frame:` line shows. vrserver calls `RunFrame` from one thread, the only
+/// writer of all but `ahead`.
+#[derive(Default)]
+pub struct Runs {
+    pub calls: AtomicU64,
+    /// From one call to the next.
+    pub gaps: Times,
+    /// The longest a controller's new report can have waited in the pose plane, which does not say
+    /// when it was written: from the read before, which did not find it, to the
+    /// `TrackedDevicePoseUpdated` that follows it.
+    pub hands: Times,
+    /// How far ahead of `SubmitLayer` SteamVR predicted the head pose its scene was drawn from.
+    /// Only the compositor's thread writes it.
+    ahead: Times,
+}
+
+impl Runs {
+    /// The log's line of the calls since the last one. Past [`TIMES`] calls, the gaps are those of
+    /// the newest.
+    fn line(&self) -> String {
+        format!(
+            "run frame: {} calls, gaps {}, new hand reports told within {}, \
+             scene pose predicted ahead {}",
+            self.calls.swap(0, Ordering::Relaxed),
+            spread(&self.gaps.take()),
+            spread(&self.hands.take()),
+            spread(&self.ahead.take()),
+        )
+    }
+}
+
 /// Counts for the log, beside the health the host gets.
 #[derive(Default)]
 struct Counts {
+    runs: Runs,
     presents: AtomicU64,
     worst_ns: AtomicU64,
+    /// From `PostPresent`'s return to the next `Present`: SteamVR's part of a frame.
+    steamvr: Times,
+    /// From `Present` to its copy's submit: the wait for SteamVR's writes, with the hand-over to
+    /// the submit thread in it.
+    writes: Times,
+    /// From that submit until the completion thread saw the copy's fence: the driver's part.
+    /// `writes` and `copy` count the same frames, whole copies only: one that is given back does
+    /// not count.
+    copy: Times,
+    /// The submit call itself: `copy` starts with it, for the same frames.
+    submit: Times,
+    /// From that call's return until the completion thread began to wait for the copy. The rest of
+    /// `copy` is that wait.
+    handover: Times,
+    /// From a recorded copy in `Present` to the call of `PostPresent`, which holds for it.
+    post: Times,
     waited: AtomicU64,
     unwaited: AtomicU64,
     held_out: AtomicU64,
@@ -308,6 +443,15 @@ struct Pace {
     threads_logged: bool,
 }
 
+/// The session's refresh interval.
+fn refresh(shared: &Shared) -> Duration {
+    let hz = shared
+        .state()
+        .session
+        .map_or(FALLBACK_HZ, |s| f64::from(s.refresh_mhz) / 1000.0);
+    Duration::from_secs_f64(1.0 / hz)
+}
+
 /// Whether a `Present` arriving at `now` was queued behind the `PostPresent` that returned at
 /// `posted`.
 fn queued(posted: Option<Instant>, now: Instant) -> bool {
@@ -331,7 +475,7 @@ pub struct Frames {
     targets: Mutex<Option<Arc<Targets>>>,
     submitted: Mutex<Submitted>,
     ring: Mutex<Ring>,
-    held: Mutex<Option<Arc<Slot>>>,
+    held: Mutex<Option<Held>>,
     pace: Mutex<Pace>,
     frame: AtomicU64,
     counts: Arc<Counts>,
@@ -339,6 +483,10 @@ pub struct Frames {
     ahead_logged: AtomicBool,
     /// The scene layer's format in the last frame: a change is logged.
     scene_logged: AtomicI32,
+    /// The last process that drew the scene in float ([`hdr_game`]); 0 before the first.
+    float_pid: AtomicU32,
+    /// Whether an HDR game ran in the last frame: a change is logged.
+    hdr_logged: AtomicBool,
     /// Recorded copies, to the submit thread, which hands each on to the completion thread.
     jobs: Mutex<Option<SyncSender<Job>>>,
     asks: Mutex<Option<Sender<Arc<Texture>>>>,
@@ -391,10 +539,17 @@ impl Frames {
             missing_logged: AtomicBool::new(false),
             ahead_logged: AtomicBool::new(false),
             scene_logged: AtomicI32::new(0),
+            float_pid: AtomicU32::new(0),
+            hdr_logged: AtomicBool::new(false),
             jobs: Mutex::new(Some(tx)),
             asks: Mutex::new(Some(ask)),
             threads: Mutex::new(threads),
         }))
+    }
+
+    /// Where `RunFrame` puts its times.
+    pub fn runs(&self) -> &Runs {
+        &self.counts.runs
     }
 
     pub fn create_set(&self, pid: u32, desc: &SwapDesc) -> SwapSet {
@@ -491,6 +646,12 @@ impl Frames {
             keep
         });
         drop(map);
+        if !gone.is_empty() {
+            ffi::log(&format!(
+                "process {pid} released its {} swap textures",
+                gone.len()
+            ));
+        }
         drop(gone);
     }
 
@@ -507,6 +668,7 @@ impl Frames {
         if s.layers.is_empty() {
             let ahead = (f64::from(eyes[0].prediction_s) * 1e9).clamp(0.0, 1e9) as u64;
             s.target_ns = pf_vr_proto::monotonic_ns() + ahead;
+            self.counts.runs.ahead.add(Duration::from_nanos(ahead));
             s.pose = pose_of(&eyes[0].pose);
         }
         if s.layers.len() < MAX_LAYERS {
@@ -518,7 +680,11 @@ impl Frames {
         let start = Instant::now();
         {
             let mut pace = lock(&self.pace);
-            let q = queued(pace.posted.take(), start);
+            let posted = pace.posted.take();
+            if let Some(p) = posted {
+                self.counts.steamvr.add(start.saturating_duration_since(p));
+            }
+            let q = queued(posted, start);
             pace.run = if q { pace.run + 1 } else { 0 };
             if std::mem::take(&mut pace.skipped) && q && !pace.stays_logged {
                 pace.stays_logged = true;
@@ -529,7 +695,7 @@ impl Frames {
         }
         let frame = std::mem::take(&mut *lock(&self.submitted));
         let mut marks = [start; 3];
-        self.render(frame, &mut marks);
+        self.render(frame, start, &mut marks);
         let took = start.elapsed();
         self.counts.presents.fetch_add(1, Ordering::Relaxed);
         self.counts
@@ -552,26 +718,25 @@ impl Frames {
     }
 
     pub fn post_present(&self) {
-        if let Some(slot) = lock(&self.held).take() {
+        let held = lock(&self.held).take();
+        if let Some(held) = held {
+            self.counts.post.add(held.recorded.elapsed());
             let wait = |limit: Duration| {
                 // SAFETY: a fence of the live device; waiting needs no exclusion.
                 let done = unsafe {
                     self.gpu
                         .dev
-                        .wait_for_fences(&[slot.fence], true, limit.as_nanos() as u64)
+                        .wait_for_fences(&[held.slot.fence], true, limit.as_nanos() as u64)
                 };
                 done.is_ok()
             };
-            if hold(&slot, wait) {
+            if hold(&held.slot, wait) {
                 self.counts.held_out.fetch_add(1, Ordering::Relaxed);
             }
+            // Before the sleep below: the completion thread hands the frame on from here.
+            drop(held.holds);
         }
-        let hz = self
-            .shared
-            .state()
-            .session
-            .map_or(FALLBACK_HZ, |s| f64::from(s.refresh_mhz) / 1000.0);
-        let interval = Duration::from_secs_f64(1.0 / hz);
+        let interval = refresh(&self.shared);
         let now = Instant::now();
         let mut pace = lock(&self.pace);
         if let Some(present) = pace.present_thread.filter(|_| !pace.threads_logged) {
@@ -610,8 +775,9 @@ impl Frames {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `marks`: when the buffer was taken, the waits found, the copy recorded.
-    fn render(&self, frame: Submitted, marks: &mut [Instant; 3]) {
+    /// `began`: when `Present` did. `marks`: when the buffer was taken, the waits found, the copy
+    /// recorded.
+    fn render(&self, frame: Submitted, began: Instant, marks: &mut [Instant; 3]) {
         if frame.layers.is_empty() || self.shared.state().session.is_none() {
             return;
         }
@@ -622,11 +788,22 @@ impl Frames {
         let Some(scene) = layers.first().map(|eyes| eyes[0].0.format) else {
             return;
         };
-        let scene_float = scene_float(&layers, |(t, _)| t.format);
         if self.scene_logged.swap(scene.as_raw(), Ordering::Relaxed) != scene.as_raw() {
-            ffi::log(&format!(
-                "scene layer format {scene:?}, float: {scene_float}"
-            ));
+            ffi::log(&format!("scene layer format {scene:?}"));
+        }
+        let drawn = float_scene(&layers, |(t, _)| (t.pid, t.format));
+        let hdr = {
+            let map = lock(&self.textures);
+            hdr_game(
+                &self.float_pid,
+                drawn,
+                map.values().map(|t| (t.pid, t.format)),
+            )
+        };
+        if self.hdr_logged.swap(hdr, Ordering::Relaxed) != hdr {
+            let pid = self.float_pid.load(Ordering::Relaxed);
+            let state = if hdr { "holds" } else { "let go of its" };
+            ffi::log(&format!("process {pid} {state} float textures"));
         }
         let textures = unique(&layers);
         // Every texture is looked at, so each one not looked up yet is asked for this frame.
@@ -682,7 +859,12 @@ impl Frames {
         marks[2] = Instant::now();
         slot.suspect.store(false, Ordering::Relaxed);
         slot.busy.store(true, Ordering::Release);
-        *lock(&self.held) = Some(slot.clone());
+        let (holds, hold_over) = channel();
+        *lock(&self.held) = Some(Held {
+            slot: slot.clone(),
+            recorded: marks[2],
+            holds,
+        });
         let job = Job {
             slot,
             ready: FrameReady {
@@ -691,14 +873,16 @@ impl Frames {
                 generation,
                 index,
                 range: if pq { range::PQ } else { range::SDR },
-                scene_float: scene_float.into(),
+                hdr_game: hdr.into(),
                 reserved: 0,
                 pose: frame.pose,
             },
             waits: waits.iter().map(|w| (w.0, w.1)).collect(),
-            submitted: false,
+            submitted: None,
+            hold_over,
             waited: waits.into_iter().map(|w| (w.2, w.1)).collect(),
             missing: !found,
+            began,
             _held: (targets, textures),
         };
         let sent = match lock(&self.jobs).as_ref() {
@@ -1015,6 +1199,8 @@ impl Events for FrameEvents {
 
 impl Drop for Frames {
     fn drop(&mut self) {
+        // The completion thread does not wait for a `PostPresent` that will not come.
+        lock(&self.held).take();
         lock(&self.jobs).take();
         lock(&self.asks).take();
         for t in lock(&self.threads).drain(..) {
@@ -1129,32 +1315,35 @@ fn submit(gpu: &Gpu, counts: &Counts, jobs: Receiver<Job>, completion: SyncSende
         if reached {
             let cmds = [job.slot.cmd];
             let info = vk::SubmitInfo::default().command_buffers(&cmds);
+            let called = Instant::now();
             // SAFETY: the job holds the recorded buffer, its slot and everything the copy reads;
             // the queue lock serialises the submit.
             let sent = unsafe {
                 gpu.dev
                     .queue_submit(*lock(&gpu.queue), &[info], job.slot.fence)
             };
+            let returned = Instant::now();
             if let Err(e) = sent {
                 ffi::log(&format!("frame copy submit: {e}"));
             }
-            job.submitted = sent.is_ok();
+            job.submitted = sent.is_ok().then_some([called, returned]);
         } else {
             counts.unreached.fetch_add(1, Ordering::Relaxed);
         }
         if let Err(e) = completion.send(job) {
             // Unload ended the completion thread: a running copy keeps what it reads.
-            if e.0.submitted {
+            if e.0.submitted.is_some() {
                 std::mem::forget(e.0);
             }
         }
     }
 }
 
-/// Each copy's end: the fence, then the host told. A copy that never reached the GPU, that
-/// `PostPresent` gave up on or that carries a broken pose hands its buffer back unwritten. A copy
-/// whose fence does not signal within [`COPY_WAIT`] is stuck: it keeps its buffer and slot until
-/// the fence signals, and at unload whatever it holds is left undestroyed.
+/// Each copy's end: `PostPresent`'s hold over ([`follow`]), the fence, then the host told. A copy
+/// that never reached the GPU, that `PostPresent` gave up on or that carries a broken pose hands
+/// its buffer back unwritten. A copy whose fence does not signal within [`COPY_WAIT`] is stuck: it
+/// keeps its buffer and slot until the fence signals, and at unload whatever it holds is left
+/// undestroyed.
 fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
     use std::sync::mpsc::RecvTimeoutError;
     let mut report_at = Instant::now() + REPORT_EVERY;
@@ -1192,24 +1381,40 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        let done = job.submitted && {
-            // SAFETY: a fence of the live device; the job holds its slot.
-            let waited = unsafe {
-                gpu.dev
-                    .wait_for_fences(&[job.slot.fence], true, COPY_WAIT.as_nanos() as u64)
-            };
+        let submitted = job.submitted.is_some();
+        let begun = Instant::now();
+        let done = submitted && {
+            let waited = follow(&job.hold_over, HOLD, || {
+                // SAFETY: a fence of the live device; the job holds its slot.
+                unsafe {
+                    gpu.dev
+                        .wait_for_fences(&[job.slot.fence], true, COPY_WAIT.as_nanos() as u64)
+                }
+            });
             match waited {
                 Err(vk::Result::TIMEOUT) | Ok(()) => {}
                 Err(e) => fence_error(e),
             }
             waited.is_ok()
         };
+        let ended = Instant::now();
         let clean = done && job.clean();
         if done && !clean {
             counts.overwritten.fetch_add(1, Ordering::Relaxed);
         }
-        match end(job.submitted, done, clean, job.ready.pose.is_finite()) {
-            End::Ready => ready(gpu, shared, job),
+        match end(submitted, done, clean, job.ready.pose.is_finite()) {
+            End::Ready => {
+                if let Some([called, returned]) = job.submitted {
+                    let add = |t: &Times, from, to: Instant| {
+                        t.add(to.saturating_duration_since(from));
+                    };
+                    add(&counts.writes, job.began, called);
+                    add(&counts.copy, called, ended);
+                    add(&counts.submit, called, returned);
+                    add(&counts.handover, returned, begun);
+                }
+                ready(gpu, shared, job);
+            }
             End::Back => give_back(gpu, shared, job),
             End::Stuck => {
                 if counts.stuck.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -1238,11 +1443,18 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
     }
 }
 
-/// The frame counts, every [`REPORT_EVERY`].
+/// The frame counts and [`Runs::line`], every [`REPORT_EVERY`]. The presents, the worst and
+/// everything from `steamvr` on are since the last line; the other counts are since the driver
+/// started. Each line stays under 500 characters, the longest that is known to reach SteamVR's log
+/// whole.
 fn report(shared: &Shared, counts: &Counts) {
+    let times = |t: &Times| spread(&t.take());
+    let copy = counts.copy.take();
     ffi::log(&format!(
         "frames: {} presents, worst {} us, {} over 5 ms, {} dropped, {} held out, \
-         {} overwritten, {} unreached, {} stuck, {} resynced, semaphore waits {} of {}",
+         {} overwritten, {} unreached, {} stuck, {} resynced, semaphore waits {} of {}, \
+         steamvr {}, writes {}, copy {}, {} of {} copies over half a refresh, \
+         submit {}, handover {}, postpresent {}",
         counts.presents.swap(0, Ordering::Relaxed),
         counts.worst_ns.swap(0, Ordering::Relaxed) / 1000,
         shared.stats.presents_late.load(Ordering::Relaxed),
@@ -1254,7 +1466,16 @@ fn report(shared: &Shared, counts: &Counts) {
         counts.resynced.load(Ordering::Relaxed),
         counts.waited.load(Ordering::Relaxed),
         counts.waited.load(Ordering::Relaxed) + counts.unwaited.load(Ordering::Relaxed),
+        times(&counts.steamvr),
+        times(&counts.writes),
+        spread(&copy),
+        long(&copy, refresh(shared)),
+        copy.len(),
+        times(&counts.submit),
+        times(&counts.handover),
+        times(&counts.post),
     ));
+    ffi::log(&counts.runs.line());
 }
 
 /// Hands a finished copy's buffer to the host and frees its slot.
@@ -1287,12 +1508,29 @@ fn free(gpu: &Gpu, slot: &Slot) {
     slot.busy.store(false, Ordering::Release);
 }
 
-/// Whether the game draws in float, the one format that holds light above SDR white. The scene,
-/// the game's own picture, is the first layer; the others are overlays and do not count.
-/// `A2B10G10R10` is linear but ends at 1.0.
-fn scene_float<T>(layers: &[[T; 2]], format: impl Fn(&T) -> vk::Format) -> bool {
-    let float = |t| format(t) == vk::Format::R16G16B16A16_SFLOAT;
-    layers.first().is_some_and(|eyes| eyes.iter().any(float))
+/// The one format that holds light above SDR white: `A2B10G10R10` is linear but ends at 1.0.
+const FLOAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
+
+/// The process that drew the scene in float. The scene is the first layer; the others are
+/// overlays and do not count. `of`: a texture's process and format.
+fn float_scene<T>(layers: &[[T; 2]], of: impl Fn(&T) -> (u32, vk::Format)) -> Option<u32> {
+    let (pid, _) = layers.first()?.iter().map(of).find(|(_, f)| *f == FLOAT)?;
+    Some(pid)
+}
+
+/// Whether an HDR game runs: the last process that drew the scene in float still holds a float
+/// texture. The layer drawn now can't tell: while the dashboard is open, SteamVR hands over one
+/// 8-bit layer of its own in place of the game's. `textures`: each one's process and format.
+fn hdr_game(
+    last: &AtomicU32,
+    drawn: Option<u32>,
+    mut textures: impl Iterator<Item = (u32, vk::Format)>,
+) -> bool {
+    if let Some(pid) = drawn {
+        last.store(pid, Ordering::Relaxed);
+    }
+    let game = last.load(Ordering::Relaxed);
+    textures.any(|t| t == (game, FLOAT))
 }
 
 /// Each texture once, in layer order.
@@ -1796,6 +2034,32 @@ mod tests {
         d(1.0) || d(-1.0)
     }
 
+    /// `PostPresent` paces at the session's rate to the millihertz, and at 90 Hz with no session.
+    #[test]
+    fn the_refresh_interval_is_the_sessions() {
+        let shared = Shared::default();
+        let at = |refresh_mhz| pf_vr_proto::msg::SessionStart {
+            session: 1,
+            eye_width: 64,
+            eye_height: 32,
+            refresh_mhz,
+            flags: 0,
+            vsync_to_photons_ns: 0,
+            ipd_m: 0.063,
+            projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+        };
+        assert_eq!(refresh(&shared), Duration::from_nanos(11_111_111));
+        for (mhz, ns) in [
+            (89_910, 11_122_233),
+            (119_880, 8_341_675),
+            (120_000, 8_333_333),
+            (90_000, 11_111_111),
+        ] {
+            shared.state().session = Some(at(mhz));
+            assert_eq!(refresh(&shared), Duration::from_nanos(ns), "{mhz} mHz");
+        }
+    }
+
     /// Each branch of the matrix-to-quaternion conversion, against the quaternions they came from.
     #[test]
     fn a_render_pose_turns_back_into_its_quaternion() {
@@ -1881,6 +2145,74 @@ mod tests {
         assert_eq!(gather::<u8>([]), Some(vec![]));
     }
 
+    /// A line has the calls, their gaps, the hands' waits and the scene's prediction since the
+    /// last one.
+    #[test]
+    fn the_run_frame_line_starts_anew_each_time() {
+        let runs = Runs::default();
+        runs.calls.store(901, Ordering::Relaxed);
+        for us in 1..=100 {
+            runs.gaps.add(Duration::from_micros(11_000 + us));
+            runs.hands.add(Duration::from_micros(11_100 + us));
+            runs.ahead.add(Duration::from_micros(25_000 + us));
+        }
+        assert_eq!(
+            runs.line(),
+            "run frame: 901 calls, gaps p50 11050 p99 11099 max 11100 us, \
+             new hand reports told within p50 11150 p99 11199 max 11200 us, \
+             scene pose predicted ahead p50 25050 p99 25099 max 25100 us"
+        );
+        assert_eq!(
+            runs.line(),
+            "run frame: 0 calls, gaps p50 0 p99 0 max 0 us, \
+             new hand reports told within p50 0 p99 0 max 0 us, \
+             scene pose predicted ahead p50 0 p99 0 max 0 us"
+        );
+    }
+
+    /// Each line's times are its own: an interval with no frame, with one, with a hundred, one
+    /// that passes the end of the ring and one longer than it.
+    #[test]
+    fn a_log_line_gets_the_times_since_the_last_one() {
+        let t = Times::default();
+        let add = |us: std::ops::RangeInclusive<usize>| {
+            us.for_each(|us| t.add(Duration::from_micros(us as u64)));
+        };
+        let take = || marks(&t.take());
+        assert_eq!(take(), [0; 3], "no frame");
+        add(1500..=1500);
+        assert_eq!(take(), [1500; 3], "one frame");
+        assert_eq!(take(), [0; 3], "none since");
+        for us in (1..=100).rev() {
+            add(us..=us);
+        }
+        assert_eq!(take(), [50, 99, 100]);
+        add(1..=TIMES - 102);
+        take();
+        add(7..=9);
+        assert_eq!(take(), [8, 9, 9], "past the ring's end");
+        add(1..=TIMES + 100);
+        let newest = [
+            100 + TIMES / 2,
+            100 + (TIMES * 99).div_ceil(100),
+            TIMES + 100,
+        ];
+        assert_eq!(take().map(|us| us as usize), newest, "longer than the ring");
+        t.add(Duration::from_secs(5_000));
+        assert_eq!(
+            take(),
+            [u32::MAX; 3],
+            "a pause longer than the number holds"
+        );
+    }
+
+    #[test]
+    fn a_copy_over_half_a_refresh_counts_as_long() {
+        let refresh = Duration::from_millis(10);
+        assert_eq!(long(&[200, 5_000, 5_001, 10_900], refresh), 2);
+        assert_eq!(long(&[], refresh), 0);
+    }
+
     #[test]
     fn only_a_present_right_after_post_present_was_queued() {
         let t = Instant::now();
@@ -1907,19 +2239,38 @@ mod tests {
     /// Only a float texture of the game itself counts: not its 10-bit one, and no overlay's.
     #[test]
     fn only_the_games_own_float_picture_counts() {
+        const GAME: u32 = 7;
         let [float, codes, ten] = [
-            vk::Format::R16G16B16A16_SFLOAT,
-            vk::Format::R8G8B8A8_SRGB,
-            vk::Format::A2B10G10R10_UNORM_PACK32,
+            (GAME, FLOAT),
+            (GAME, vk::Format::R8G8B8A8_SRGB),
+            (GAME, vk::Format::A2B10G10R10_UNORM_PACK32),
         ];
-        let fact = |layers: &[[vk::Format; 2]]| scene_float(layers, |f| *f);
-        assert!(fact(&[[float; 2]]));
-        assert!(fact(&[[float; 2], [codes; 2]]));
-        assert!(!fact(&[[codes; 2], [float; 2]]));
-        assert!(!fact(&[[ten; 2]]));
-        assert!(!fact(&[]));
-        let table = TEXTURE_FORMATS.map(|(f, _)| fact(&[[f; 2]]));
+        let drew = |layers: &[[(u32, vk::Format); 2]]| float_scene(layers, |t| *t);
+        assert_eq!(drew(&[[float; 2]]), Some(GAME));
+        assert_eq!(drew(&[[codes, float]]), Some(GAME), "one eye");
+        assert_eq!(drew(&[[float; 2], [codes; 2]]), Some(GAME));
+        assert_eq!(drew(&[[codes; 2], [float; 2]]), None);
+        assert_eq!(drew(&[[ten; 2]]), None);
+        assert_eq!(drew(&[]), None);
+        let table = TEXTURE_FORMATS.map(|(f, _)| drew(&[[(GAME, f); 2]]).is_some());
         assert_eq!(table, [false, false, false, false, true, false]);
+    }
+
+    /// HDR lasts from a game's first float picture until it holds no float texture: the
+    /// dashboard's layer, a menu in 8 bits and another process's textures change nothing.
+    #[test]
+    fn an_hdr_game_lasts_as_long_as_its_float_textures() {
+        const CODES: vk::Format = vk::Format::R8G8B8A8_SRGB;
+        let (steamvr, game, other) = ((1, CODES), (7, FLOAT), (8, FLOAT));
+        let last = AtomicU32::new(0);
+        let hdr = |drawn, held: &[_]| hdr_game(&last, drawn, held.iter().copied());
+        assert!(!hdr(None, &[steamvr, game]), "nothing drawn in float yet");
+        assert!(hdr(Some(7), &[steamvr, game]));
+        assert!(hdr(None, &[steamvr, game]), "the dashboard is open");
+        assert!(!hdr(None, &[steamvr, (7, CODES)]), "its float set is gone");
+        assert!(hdr(None, &[steamvr, (7, CODES), game]), "it made another");
+        assert!(!hdr(None, &[steamvr, other]), "it left");
+        assert!(hdr(Some(8), &[steamvr, other]), "the next game");
     }
 
     /// A copy is clean while no texture got a newer write; without a semaphore, while
@@ -1946,6 +2297,32 @@ mod tests {
         assert!(!s.suspect.load(Ordering::Relaxed));
         assert!(hold(&s, |_| false));
         assert!(s.suspect.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn the_completion_thread_leaves_the_fence_to_a_running_hold() {
+        let over = Arc::new(AtomicBool::new(false));
+        // The wait's answer is whether the hold was over when it ran.
+        let start = |limit| {
+            let (holds, hold_over) = channel();
+            let (tx, rx) = channel();
+            let over = over.clone();
+            std::thread::spawn(move || {
+                tx.send(follow(&hold_over, limit, || over.load(Ordering::Relaxed)))
+            });
+            (holds, rx)
+        };
+        let soon = Duration::from_secs(10);
+
+        let (_holds, rx) = start(Duration::ZERO);
+        let waited = rx.recv_timeout(soon);
+        assert_eq!(waited, Ok(false), "a hold that never ends keeps the frame");
+
+        let (holds, rx) = start(Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(20));
+        over.store(true, Ordering::Relaxed);
+        drop(holds);
+        assert_eq!(rx.recv_timeout(soon), Ok(true), "waited beside the hold");
     }
 
     #[test]
@@ -2121,7 +2498,7 @@ mod tests {
             };
             let meta = cap.control().frame(frame.pts_ns).unwrap();
             let float = format == vk::Format::R16G16B16A16_SFLOAT;
-            assert_eq!(meta.scene_float, float, "case {n}");
+            assert_eq!(meta.hdr_game, float, "case {n}");
             // SAFETY: the device is live; the frame's hold keeps the buffer from the driver.
             let got = unsafe { read_back(&gpu, d, format_of(fourcc), frame.width, frame.height) };
             for (e, px) in got.into_iter().enumerate() {

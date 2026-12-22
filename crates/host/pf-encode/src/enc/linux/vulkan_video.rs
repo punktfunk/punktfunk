@@ -796,8 +796,16 @@ pub(crate) fn probe_encode_caps(node: &std::path::Path, codec: Codec) -> Option<
             None,
         ) {
             Ok(instance) => instance,
-            // The loader found no driver: this box has no Vulkan.
+            // The loader found no driver: this box has no Vulkan. Said once, apart from the
+            // line for a device with no encode queue.
             Err(vk::Result::ERROR_INCOMPATIBLE_DRIVER) => {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::warn!(
+                        "no Vulkan driver loads on this box — Vulkan Video encode is off, and \
+                         a gamescope session can't start"
+                    );
+                });
                 return Some(VulkanEncodeCaps::default());
             }
             Err(_) => return None,

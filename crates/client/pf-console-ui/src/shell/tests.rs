@@ -33,11 +33,17 @@ mod shots;
 
 mod board;
 mod consoles;
+mod corners;
 mod dial_end;
+mod dump_sides_board;
+mod dump_sides_map;
+mod dump_sides_window;
 mod launch_hold;
 mod legend;
+mod plates;
 mod profile_gate;
 mod pseudo;
+mod short_sides;
 mod takeover;
 mod unlock_gate;
 
@@ -1080,7 +1086,10 @@ fn a_recording_shortcut_takes_the_pad_and_saves_its_chord() {
     ]);
     let mut frame = |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
     frame(&mut s);
-    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest { on: true }));
+    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest {
+        on: true,
+        pad: None,
+    }));
     for held in [&[][..], &["Y"], &["Y", "B"], &["B"]] {
         console.set_pad_test(PadTestState {
             held: held.iter().map(|h| h.to_string()).collect(),
@@ -1099,25 +1108,42 @@ fn a_recording_shortcut_takes_the_pad_and_saves_its_chord() {
         }
     );
     frame(&mut s);
-    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest { on: false }));
+    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest {
+        on: false,
+        pad: None,
+    }));
 }
 
-/// The host's test mode follows the test screen: on while it is on top, drawn from the
-/// host's readings, and off again once a held B takes it away.
+/// The host's test mode follows the test screen: on while it is on top with the controller the
+/// test names, drawn as that controller from the host's readings, and off again once a held B
+/// takes it away.
 #[test]
 fn the_input_test_turns_the_hosts_test_mode_on_and_off() {
     use crate::model::{ConsoleCmd, PadTestState};
+    use punktfunk_core::config::GamepadPref;
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let test = crate::screens::input_test::InputTestScreen::new();
+    let deck = Some(("7", GamepadPref::SteamDeck));
+    let test = crate::screens::input_test::InputTestScreen::new(deck);
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
         Screen::InputTest(test),
     ]);
     s.fake_clock = Some((100.0, 1.0 / 60.0));
-    let mut frame = |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
+    // Another controller drives the console: the test still draws the one it names.
+    let driving = Some(GamepadPref::DualSense);
+    let mut frame =
+        |s: &mut Shell| s.render(surface.canvas(), 1280, 800, &fonts, None, driving, &[]);
     frame(&mut s);
-    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest { on: true }));
+    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest {
+        on: true,
+        pad: Some("7".into()),
+    }));
+    let drawn = match s.stack.last() {
+        Some(Screen::InputTest(test)) => test.pref,
+        _ => None,
+    };
+    assert_eq!(drawn, Some(GamepadPref::SteamDeck));
     for _ in 0..80 {
         console.set_pad_test(PadTestState {
             held: vec!["B".into()],
@@ -1132,7 +1158,10 @@ fn the_input_test_turns_the_hosts_test_mode_on_and_off() {
         matches!(s.stack.last(), Some(Screen::Home(_))),
         "a held B finished"
     );
-    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest { on: false }));
+    assert!(s.bus.drain().contains(&ConsoleCmd::PadTest {
+        on: false,
+        pad: None,
+    }));
 }
 
 /// The Add card's search is renewed every 2 s while the card is open and the tab is on top, and
@@ -2722,7 +2751,7 @@ fn every_screen_speaks_its_focus() {
             "Couch".into(),
             Default::default(),
         )),
-        Screen::InputTest(sc::input_test::InputTestScreen::new()),
+        Screen::InputTest(sc::input_test::InputTestScreen::new(None)),
         Screen::ChangeOrder(sc::change_order::ChangeOrderScreen::new()),
         Screen::Profiles(sc::profiles::ProfilesScreen::games(
             &host,
@@ -3128,7 +3157,7 @@ fn a_pinned_plate_lands_in_device_space_under_an_inset() {
         for _ in 0..frames {
             s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
         }
-        let drawn = s.ui.el.drawn.borrow().clone();
+        let drawn: Vec<skia_safe::Rect> = crate::el::drawn().iter().map(|d| d.rect).collect();
         assert_eq!(drawn.len(), 1, "one plate at rest: {drawn:?}");
         drawn[0]
     };
@@ -3251,7 +3280,8 @@ fn a_long_toast_wraps_inside_the_margin() {
     );
 }
 
-/// A toast over the Games tab sits above the focused title's band, never on its lines.
+/// A toast over the Games tab takes the foot band under the focused title's band, never its
+/// lines.
 #[test]
 fn a_toast_clears_the_focused_titles_band() {
     let (mut s, _console, library) = shell(vec![
@@ -3292,10 +3322,17 @@ fn a_toast_clears_the_focused_titles_band() {
             .any(|r| r.text != toast.text && r.y0 >= band_top),
         "the focused title's band shows: {runs:?}"
     );
+    let foot = (800.0 - BOTTOM_BAND) as f32;
     assert!(
-        toast.y1 <= band_top,
-        "{toast:?} reaches into the band at {band_top}"
+        toast.y0 >= foot,
+        "{toast:?} stands above the foot band at {foot}"
     );
+    for r in runs
+        .iter()
+        .filter(|r| r.text != toast.text && r.y0 >= band_top)
+    {
+        assert!(r.y1 <= toast.y0, "{toast:?} lies on {:?}", r.text);
+    }
 }
 
 /// ☰ on a device that plays one stream opens the map with no sides from its host: the one side,
@@ -3361,4 +3398,24 @@ fn menu_on_a_one_stream_device_opens_the_map_that_says_so() {
         None,
         "the desktop opens its map from its run loop"
     );
+}
+
+/// A stream that a Wi-Fi scan stalled ends on the question, once: the answer is kept, so the
+/// next stalled stream ends quietly. A device that can't lock is never asked.
+#[test]
+fn a_stalled_stream_asks_about_the_wifi_lock_once() {
+    let (mut shell, _shared, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let over = |shell: &mut Shell| {
+        shell.scan_stalled = true;
+        shell.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
+        matches!(shell.stack.last(), Some(Screen::Prompt(_)))
+    };
+    assert!(!over(&mut shell), "this device can't lock its Wi-Fi");
+    shell.device.wifi_lock = true;
+    assert!(over(&mut shell));
+    finish_motion(&mut shell);
+    shell.handle_menu(MenuEvent::Confirm);
+    assert!(shell.settings.wifi_lock, "the first row turns the lock on");
+    shell.settings.wifi_lock = false;
+    assert!(!over(&mut shell), "asked before");
 }

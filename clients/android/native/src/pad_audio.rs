@@ -2,9 +2,10 @@
 //!
 //! The Android twin of [`pf_client_core::pad_audio`]: drain the host's per-pad DualSense streams,
 //! Opus-decode haptics (kind 0) and speaker (kind 1), interleave them into the pad's own
-//! 4-channel layout, and render them on the physical pad.
+//! 4-channel layout, and render them on the physical pad, over USB here or over Bluetooth in
+//! [`bluetooth`].
 //!
-//! # Why this needs a USB driver instead of an audio API
+//! # Why USB needs a driver instead of an audio API
 //! AOSP's `UsbAlsaManager` (Android 14+) denylists the DualSense by VID/PID (`054c:0ce6`), so
 //! the framework discards the pad's playback node (`hasOutput: false`) and no `AudioDeviceInfo`
 //! exists to target; `/dev/snd` is closed to apps by SELinux, and `UsbRequest` rejects any
@@ -19,14 +20,19 @@
 //! established. Haptics therefore own the coils only while haptics frames are actually arriving
 //! ([`haptics_owns_coils`]): a rumble-only title sends no 0xD1 frames and keeps its rumble.
 
+#[cfg(target_os = "android")]
+pub(crate) mod bluetooth;
+
 use punktfunk_core::audio::pad_mix::HapticsLiveness;
 #[cfg(target_os = "android")]
 use punktfunk_core::audio::pad_mix::{
-    is_haptics_evidence, PadDecode, QuadMixer, MAX_FRAME_SAMPLES, PAD_CHANNELS,
+    is_haptics_evidence, peak, PadDecode, PadSample, QuadMixer, MAX_FRAME_SAMPLES, PAD_CHANNELS,
 };
 
 #[cfg(target_os = "android")]
 use punktfunk_core::client::NativeClient;
+#[cfg(target_os = "android")]
+use punktfunk_core::quic::PadAudioFrame;
 #[cfg(target_os = "android")]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "android")]
@@ -167,7 +173,7 @@ mod sink {
 /// claim succeeds on this kernel. A standalone harness proves neither — it owns its descriptor
 /// by construction, so it cannot show that another engine is already driving the one handed over.
 ///
-/// Opens the sink the same way [`render`] does and writes a sine into the voice-coil pair, which
+/// Opens the sink the same way [`render_usb`] does and writes a sine into the voice-coil pair, which
 /// is felt rather than heard. Returns sample frames written, or a negative [`SelfTest`] code.
 ///
 /// # Safety
@@ -265,7 +271,7 @@ impl SelfTest {
 /// about to close.
 #[cfg(target_os = "android")]
 pub(crate) struct PadAudio {
-    pad: u8,
+    pub(crate) pad: u8,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
@@ -284,7 +290,7 @@ impl Drop for PadAudio {
     }
 }
 
-/// Start the renderer for a pad whose descriptor Java has handed over.
+/// Start the USB renderer for a pad whose descriptor Java has handed over.
 ///
 /// Returns `None` when neither kind is enabled (nothing to render) or the thread will not start.
 ///
@@ -299,12 +305,77 @@ pub(crate) unsafe fn start(
     haptics: bool,
     speaker: bool,
 ) -> Option<PadAudio> {
+    spawn(client, pad, haptics, speaker, move |r| {
+        // SAFETY: forwarded from this function's contract; dropping the handle joins the thread.
+        let dev = unsafe { sink::device(fd) };
+        // Through a reference: `UsbFsDevice` has a `Drop`, and opening the stream in this same
+        // scope would make the borrow outlive the value it borrows.
+        render_usb(r, &dev);
+    })
+}
+
+/// Start the Bluetooth renderer, which hands each output report to `link`, a Kotlin
+/// `DsBluetooth.Link`. `None` as for [`start`].
+#[cfg(target_os = "android")]
+pub(crate) fn start_bluetooth(
+    client: Arc<NativeClient>,
+    pad: u8,
+    link: jni::refs::Global<jni::objects::JObject<'static>>,
+    haptics: bool,
+    speaker: bool,
+) -> Option<PadAudio> {
+    spawn(client, pad, haptics, speaker, move |r| {
+        bluetooth::render(r, &link)
+    })
+}
+
+/// What a renderer thread serves. It is the 0xD1 plane's only consumer on Android.
+#[cfg(target_os = "android")]
+struct Render {
+    client: Arc<NativeClient>,
+    stop: Arc<AtomicBool>,
+    pad: u8,
+    haptics: bool,
+    speaker: bool,
+}
+
+/// Run `render` on its own thread, for a session whose host can send 0xD1.
+#[cfg(target_os = "android")]
+fn spawn(
+    client: Arc<NativeClient>,
+    pad: u8,
+    haptics: bool,
+    speaker: bool,
+    render: impl FnOnce(&Render) + Send + 'static,
+) -> Option<PadAudio> {
     if !haptics && !speaker {
         return None;
     }
     let stop = Arc::new(AtomicBool::new(false));
-    // SAFETY: forwarded from this function's contract; dropping the handle joins the thread.
-    let join = unsafe { spawn(client, Arc::clone(&stop), pad, fd, haptics, speaker) }?;
+    let r = Render {
+        client,
+        stop: Arc::clone(&stop),
+        pad,
+        haptics,
+        speaker,
+    };
+    let join = std::thread::Builder::new()
+        .name("pf-pad-audio".into())
+        .spawn(move || {
+            // Android does not hand SCHED_FIFO to ordinary app threads, so -16
+            // (ANDROID_PRIORITY_AUDIO) is the realistic knob. It holds the 4 ms USB floor
+            // against eight busy cores.
+            let _ = crate::sys::set_thread_nice(None, -16);
+            // Without the cap there is nothing to render, so the sink stays unopened.
+            if r.client.host_caps() & punktfunk_core::quic::HOST_CAP_PAD_AUDIO == 0 {
+                log::warn!("pad audio: host cannot send it (no HOST_CAP_PAD_AUDIO) — pad {pad} stays on wire rumble");
+                r.drain_until_stop();
+                return;
+            }
+            render(&r);
+        })
+        .map_err(|e| log::warn!("pad-audio thread not started: {e}"))
+        .ok()?;
     Some(PadAudio {
         pad,
         stop,
@@ -312,189 +383,135 @@ pub(crate) unsafe fn start(
     })
 }
 
-/// Spawn the pad-audio renderer — the 0xD1 plane's single consumer on Android. Returns `None` if
-/// the thread could not be started.
-///
-/// # Safety
-/// `fd` is the pad's usbfs descriptor from `UsbDeviceConnection.getFileDescriptor()`, and that
-/// connection stays open until the returned handle is joined.
 #[cfg(target_os = "android")]
-unsafe fn spawn(
-    client: Arc<NativeClient>,
-    stop: Arc<AtomicBool>,
-    pad: u8,
-    fd: i32,
-    haptics: bool,
-    speaker: bool,
-) -> Option<JoinHandle<()>> {
-    std::thread::Builder::new()
-        .name("pf-pad-audio".into())
-        // SAFETY: the caller keeps `fd` open until this thread is joined.
-        .spawn(move || unsafe { run(&client, &stop, pad, fd, haptics, speaker) })
-        .map_err(|e| log::warn!("pad-audio thread not started: {e}"))
-        .ok()
-}
-
-/// The renderer thread's body.
-///
-/// # Safety
-/// `fd` stays open until this returns (see [`spawn`]).
-#[cfg(target_os = "android")]
-unsafe fn run(
-    client: &NativeClient,
-    stop: &AtomicBool,
-    pad: u8,
-    fd: i32,
-    haptics: bool,
-    speaker: bool,
-) {
-    // Ask the scheduler for audio priority. Android does not hand SCHED_FIFO to ordinary app
-    // threads, so -16 (ANDROID_PRIORITY_AUDIO) is the realistic knob; it was measured to hold
-    // the 4 ms floor against eight busy cores.
-    let _ = crate::sys::set_thread_nice(None, -16);
-
-    // SAFETY: forwarded from this function's contract.
-    let dev = unsafe { sink::device(fd) };
-    // Through a reference, deliberately: `UsbFsDevice` has a `Drop`, and opening the stream in
-    // this same scope would make the borrow outlive the value it borrows.
-    render(&dev, client, stop, pad, haptics, speaker);
-}
-
-/// Open the pad's stream and render on it until the session stops or the device goes away.
-#[cfg(target_os = "android")]
-fn render(
-    dev: &usbfs_iso::UsbFsDevice,
-    client: &NativeClient,
-    stop: &AtomicBool,
-    pad: u8,
-    haptics: bool,
-    speaker: bool,
-) {
-    // A host that cannot send 0xD1 renders nothing here, so opening the stream would claim the
-    // interface for no gain. Checked before `sink::open` so the iso interface is never claimed
-    // pointlessly.
-    if client.host_caps() & punktfunk_core::quic::HOST_CAP_PAD_AUDIO == 0 {
-        log::warn!("pad audio: host cannot send it (no HOST_CAP_PAD_AUDIO) — pad {pad} stays on wire rumble");
-        drain_until_stop(client, stop);
-        return;
+impl Render {
+    /// Declare the pad's render capability while `pump` runs. Called only once the sink is
+    /// open: the declaration makes the host send 0xD1 and arms the coils for haptics, and a pad
+    /// whose sink never opened must keep its rumble.
+    fn declared<T>(&self, pump: impl FnOnce() -> T) -> T {
+        let caps = (if self.haptics { 0x01 } else { 0 }) | (if self.speaker { 0x02 } else { 0 });
+        self.client.set_pad_audio_caps(self.pad, caps);
+        // The HAPTICS lane only: no rumble write disturbs the speaker pair, so a speaker-only
+        // setup keeps its motors.
+        set_tier_a(self.pad, self.haptics);
+        let out = pump();
+        self.client.set_pad_audio_caps(self.pad, 0);
+        set_tier_a(self.pad, false);
+        clear_haptics_liveness(self.pad);
+        out
     }
-    match sink::open(dev) {
-        Ok(mut playback) => {
-            log::info!(
-                "pad audio: pad={pad} {} ch {} at {} Hz, {} us in flight",
-                playback.channels(),
-                playback.format(),
-                playback.rate(),
-                playback.schedule().in_flight_us()
-            );
-            // ONLY NOW commit the trade. Declaring the pad's render capability makes the host
-            // emit 0xD1, and taking the pad off wire rumble is what makes tier A and tier C
-            // mutually exclusive — doing either before the stream is known to open would, on a
-            // kernel that refuses the claim, leave the user with no haptics of any kind.
-            let caps = (if haptics { 0x01 } else { 0 }) | (if speaker { 0x02 } else { 0 });
-            client.set_pad_audio_caps(pad, caps);
-            // Arm the HAPTICS lane only — a speaker-only setup drives channels 0/1, which no
-            // rumble write can disturb, so taking the motors away would kill rumble with nothing
-            // rendering haptics in exchange.
-            set_tier_a(pad, haptics);
 
-            pump(client, stop, pad, haptics, speaker, &mut playback);
-
-            // Give the pad back to wire rumble before this thread goes away.
-            client.set_pad_audio_caps(pad, 0);
-            set_tier_a(pad, false);
-            clear_haptics_liveness(pad);
-        }
-        Err(e) => {
-            // A kernel that refuses the claim: some OEM kernels do, and there is no app-side fix.
-            // Nothing was declared and nothing was suppressed, so the session simply carries on
-            // at tier C with ordinary rumble — a clean degrade rather than silent total loss.
-            log::warn!("pad audio unavailable on pad {pad}, staying on rumble: {e}");
-            drain_until_stop(client, stop);
-        }
-    }
-}
-
-#[cfg(target_os = "android")]
-/// Keep the plane drained without rendering, so a host that is sending 0xD1 does not back up
-/// against a consumer that never reads.
-fn drain_until_stop(client: &NativeClient, stop: &AtomicBool) {
-    while !stop.load(Ordering::Relaxed) {
-        if client.next_pad_audio(Duration::from_millis(20)).is_none()
-            && (stop.load(Ordering::Relaxed) || client.is_session_ended())
-        {
-            return;
-        }
-    }
-}
-
-/// The steady state: decode arriving frames, interleave, and hand whole frames to the pad.
-#[cfg(target_os = "android")]
-fn pump(
-    client: &NativeClient,
-    stop: &AtomicBool,
-    pad: u8,
-    haptics: bool,
-    speaker: bool,
-    playback: &mut uac_host::Playback<'_>,
-) {
-    let mut mixer = QuadMixer::<i16>::new(MAX_BUFFER_FRAMES);
-    let mut stage = PadDecode::new(haptics, speaker);
-    let mut tally = Tally::new();
-    let mut pcm = vec![0i16; MAX_FRAME_SAMPLES * 2];
-    let mut out: Vec<i16> = Vec::with_capacity(MAX_BUFFER_FRAMES * PAD_CHANNELS);
-
-    while !stop.load(Ordering::Relaxed) {
-        // Report BEFORE the frame gate. Silence on the plane is a legitimate — and highly
-        // diagnostic — state: it means the host's capture hears nothing, which is a routing
-        // problem upstream rather than anything here. Reporting only when a frame arrives makes
-        // that state indistinguishable from the renderer being dead.
-        tally.report(playback);
-
-        let mut next = client.next_pad_audio(Duration::from_millis(10));
-        if next.is_none() {
-            // `next_pad_audio` returns the same `None` for a timeout and for a closed session, so
-            // ask the connection: left to `continue`, a closed session would spin this loop at
-            // nice -16 until the owner's stop flag lands.
-            if client.is_session_ended() {
-                log::debug!("pad audio: session ended, leaving the render loop");
-                break;
+    /// Keep the plane drained without rendering, so a host that is sending 0xD1 does not back up
+    /// against a consumer that never reads.
+    fn drain_until_stop(&self) {
+        while !self.stop.load(Ordering::Relaxed) {
+            if self
+                .client
+                .next_pad_audio(Duration::from_millis(20))
+                .is_none()
+                && (self.stop.load(Ordering::Relaxed) || self.client.is_session_ended())
+            {
+                return;
             }
-            continue;
         }
-        // Everything queued goes into the mixer before one write, so its MAX_BUFFER_FRAMES
-        // ceiling bounds the backlog. One frame per USB-paced write never sheds a burst.
+    }
+
+    /// Pass `frame` and everything queued behind it to `decode`, which drops a kind the settings
+    /// turn off.
+    fn absorb(&self, frame: PadAudioFrame, mut decode: impl FnMut(&PadAudioFrame)) {
+        let mut next = Some(frame);
         while let Some(frame) = next.take() {
-            next = client.next_pad_audio(Duration::ZERO);
+            next = self.client.next_pad_audio(Duration::ZERO);
 
-            // `PadAudioFrame` carries the wire pad it was addressed to, and this renderer serves
-            // exactly one. A frame for another pad (a queue holding the previous occupant's after
-            // a slot is re-used, or a host bug) would be decoded here and seed the gap tracker
-            // from a foreign sequence space, which shows up as phantom concealment.
-            if frame.pad != pad {
+            // The renderer serves exactly one wire pad. Another pad's frame (a queue still
+            // holding the slot's previous occupant) would seed the gap tracker from a foreign
+            // sequence space and show up as phantom concealment.
+            if frame.pad != self.pad {
                 log::debug!(
-                    "pad audio: dropping frame for pad {} on pad {pad}",
-                    frame.pad
+                    "pad audio: dropping frame for pad {} on pad {}",
+                    frame.pad,
+                    self.pad
                 );
-                continue;
-            }
-
-            // Haptics off with the speaker on is a legitimate setup, and the host may send both.
-            if !stage.wants(frame.kind) {
                 continue;
             }
 
             // Stamped on arrival, so a decoder hiccup cannot hand the coils back mid-effect. The
             // sink is open for the whole pump.
             if is_haptics_evidence(&frame, true) {
-                HAPTICS.note(pad);
+                HAPTICS.note(self.pad);
             }
 
+            decode(&frame);
+        }
+    }
+}
+
+/// Open the pad's USB stream and render on it until the session stops or the device goes away.
+#[cfg(target_os = "android")]
+fn render_usb(r: &Render, dev: &usbfs_iso::UsbFsDevice) {
+    match sink::open(dev) {
+        Ok(mut playback) => {
+            log::info!(
+                "pad audio: pad={} {} ch {} at {} Hz, {} us in flight",
+                r.pad,
+                playback.channels(),
+                playback.format(),
+                playback.rate(),
+                playback.schedule().in_flight_us()
+            );
+            r.declared(|| pump(r, &mut playback));
+        }
+        Err(e) => {
+            // Some OEM kernels refuse the claim, and there is no app-side fix. Nothing was
+            // declared, so the session carries on with ordinary rumble.
+            log::warn!(
+                "pad audio unavailable on pad {}, staying on rumble: {e}",
+                r.pad
+            );
+            r.drain_until_stop();
+        }
+    }
+}
+
+/// The USB steady state: decode arriving frames, interleave, and hand whole frames to the pad.
+#[cfg(target_os = "android")]
+fn pump(r: &Render, playback: &mut uac_host::Playback<'_>) {
+    let mut mixer = QuadMixer::<i16>::new(MAX_BUFFER_FRAMES);
+    let mut stage = PadDecode::new(r.haptics, r.speaker);
+    let mut tally = Tally::new();
+    let mut pcm = vec![0i16; MAX_FRAME_SAMPLES * 2];
+    let mut out: Vec<i16> = Vec::with_capacity(MAX_BUFFER_FRAMES * PAD_CHANNELS);
+
+    while !r.stop.load(Ordering::Relaxed) {
+        // Before the frame gate: silence on the plane means the host's capture hears nothing,
+        // and reporting only on arrival would make that look like a dead renderer.
+        tally.report(|short| {
+            let st = playback.stats();
+            format!(
+                "{} written, {} underruns, {} short, {short} dropped to back-pressure",
+                playback.frames_written(),
+                st.underruns,
+                st.short_bytes,
+            )
+        });
+
+        let Some(frame) = r.client.next_pad_audio(Duration::from_millis(10)) else {
+            // `next_pad_audio` returns the same `None` for a timeout and for a closed session, so
+            // ask the connection: left to `continue`, a closed session would spin this loop at
+            // nice -16 until the owner's stop flag lands.
+            if r.client.is_session_ended() {
+                log::debug!("pad audio: session ended, leaving the render loop");
+                break;
+            }
+            continue;
+        };
+        // All of the backlog before one write: one frame per USB-paced write never sheds a burst.
+        r.absorb(frame, |frame| {
             tally.frames_in += 1;
-            if let Some(n) = stage.decode_frame(&frame, &mut pcm, &mut mixer) {
+            if let Some(n) = stage.decode_frame(frame, &mut pcm, &mut mixer, Instant::now()) {
                 tally.decoded(&pcm[..n * 2]);
             }
-        }
+        });
 
         // Hand over whole frames only. `write` stages any remainder internally, so a partial
         // chunk is never padded with silence mid-stream.
@@ -550,7 +567,8 @@ fn write_out(
 struct Tally {
     frames_in: u64,
     samples_in: u64,
-    peak: i32,
+    /// Full scale 1.0.
+    peak: f32,
     last_report: std::time::Instant,
     /// Caller-side short-write accounting (distinct from `st.short_bytes`, a URB-level
     /// statistic from inside the transport).
@@ -565,40 +583,34 @@ impl Tally {
         Tally {
             frames_in: 0,
             samples_in: 0,
-            peak: 0,
+            peak: 0.0,
             last_report: now,
             st_short: 0,
             st_short_logged: now,
         }
     }
 
-    /// The 1 s line.
-    fn report(&mut self, playback: &uac_host::Playback<'_>) {
+    /// The 1 s line, ending in what `sink` says of itself given the short-write total.
+    fn report(&mut self, sink: impl FnOnce(u64) -> String) {
         if self.last_report.elapsed() < Duration::from_secs(1) {
             return;
         }
-        let st = playback.stats();
         log::info!(
-            "pad audio: {} frames in, {} samples, peak={}, {} written, {} underruns, {} short, \
-             {} dropped to back-pressure",
+            "pad audio: {} frames in, {} samples, peak={:.3}, {}",
             self.frames_in,
             self.samples_in,
             self.peak,
-            playback.frames_written(),
-            st.underruns,
-            st.short_bytes,
-            self.st_short,
+            sink(self.st_short),
         );
         self.last_report = std::time::Instant::now();
-        self.peak = 0;
+        self.peak = 0.0;
     }
 
     /// Count one decoded frame and its peak. The peak tells "frames arriving but silent" (host
     /// routing) from "signal that does not reach the actuators" (here).
-    fn decoded(&mut self, stereo: &[i16]) {
+    fn decoded<S: PadSample>(&mut self, stereo: &[S]) {
         self.samples_in += (stereo.len() / 2) as u64;
-        let peak = stereo.iter().map(|s| i32::from(s.unsigned_abs())).max();
-        self.peak = self.peak.max(peak.unwrap_or(0));
+        self.peak = self.peak.max(peak(stereo));
     }
 
     fn short_write(&mut self, wrote: usize, len: usize) {

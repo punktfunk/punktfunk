@@ -17,6 +17,8 @@ enum E {
     /// Pad `.0` connects over Bluetooth and reports serial `s{.1}`, under key `pad{.1}`.
     Bt(u32, u32),
     G(u32),
+    /// The controller of pad `.0` goes on under the handle `.1`, which is not Steam's pad.
+    Carry(u32, u32),
     P(u32),
     /// A press on a side that shows the console, during a split.
     OnConsole(u32),
@@ -119,6 +121,11 @@ fn run(row: &Row) {
             E::Usb(pad, of) => linked(&p, pad, of, PadLink::Usb),
             E::Bt(pad, of) => linked(&p, pad, of, PadLink::Bluetooth),
             E::G(pad) => Event::Gone { pad },
+            E::Carry(from, to) => Event::Carried {
+                from,
+                to,
+                steam: false,
+            },
             E::P(pad) => Event::Pressed { pad, in_game: true },
             E::OnConsole(pad) => Event::Pressed {
                 pad,
@@ -791,6 +798,36 @@ const TABLE: &[Row] = &[
         ..ROW
     },
     Row {
+        name: "§8.6 a Deck's controls on another handle: the number and the place stay",
+        order: &[1],
+        script: &[E::Steam(1), E::C(2), E::Carry(1, 3)],
+        numbers: &[(3, Some(1)), (2, Some(2))],
+        uncounted: &[1],
+        marked: Some(&[3]),
+        ..ROW
+    },
+    Row {
+        name: "§8.6 a Deck's controls on another handle in a game: nothing is held or removed",
+        script: &[
+            E::Steam(1),
+            E::C(2),
+            E::Play,
+            E::P(1),
+            E::P(2),
+            E::Carry(1, 3),
+            E::G(1),
+        ],
+        numbers: &[(3, Some(1)), (2, Some(2))],
+        uncounted: &[1],
+        ..ROW
+    },
+    Row {
+        name: "§8.6 a handle the rules know is not carried onto",
+        script: &[E::C(1), E::C(2), E::Carry(1, 2)],
+        numbers: &[(1, Some(1)), (2, Some(2))],
+        ..ROW
+    },
+    Row {
         name: "§8.6 one serial on two radios: two controllers",
         script: &[E::Bt(1, 7), E::Bt(2, 7)],
         numbers: &[(1, Some(1)), (2, Some(2))],
@@ -803,6 +840,28 @@ fn every_rule_and_case_holds() {
     for row in TABLE {
         run(row);
     }
+}
+
+/// A carried controller tells the window its old handle, so its side follows, and is no
+/// longer Steam's once the new handle is a raw pad.
+#[test]
+fn a_carried_controller_hands_its_handle_over() {
+    let t = Instant::now();
+    let mut p = Players::default();
+    p.step(connect(&p, 1, 1, true, true), t);
+    assert!(p.steam_in_front());
+    let carried = Event::Carried {
+        from: 1,
+        to: 2,
+        steam: false,
+    };
+    let c = p.step(carried, t);
+    assert_eq!(c.handed, [(1, 2)]);
+    assert!(c.board, "its card names the new handle");
+    let now = p.controller(2).expect("the new handle carries it");
+    assert_eq!((now.number, now.was), (Some(1), Some(1)));
+    assert_eq!(now.id, id(1), "the same controller");
+    assert!(!p.steam_in_front());
 }
 
 /// Twins without a serial share `key#0`, `key#1`: whichever twin connects first takes the

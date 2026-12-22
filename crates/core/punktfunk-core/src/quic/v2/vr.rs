@@ -157,10 +157,13 @@ impl BodyPose {
     }
 }
 
-/// The instant the poses and the gaze of one datagram describe. 12 bytes on the wire.
+/// The stamp of one datagram's poses and gaze. 12 bytes on the wire.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Moment {
-    /// The session clock, in a video pts's form. It may lead now by the client's prediction.
+    /// The session clock, in a video pts's form. SteamVR carries the poses from this instant to
+    /// the moment it predicts for. A client may stamp them earlier than the instant they
+    /// describe, so that SteamVR carries them on to the moment the picture lights. It may lead
+    /// now by the client's prediction.
     pub pose_ns: u64,
     /// From a frame shown to light leaving the panel; 0 not measured.
     pub photon_latency_us: u32,
@@ -427,8 +430,9 @@ pub enum Hand {
 /// field 6, 7  46 bytes  left controller, right controller
 /// ```
 ///
-/// A complete one leaves every refresh; one with only the controllers leaves the moment a
-/// controller's report changes its [`Edges`] or touches.
+/// A complete one leaves at every refresh, and again the moment a controller reports, with the
+/// refresh's own moment and head. One with only the controllers leaves at a report that comes
+/// before the first refresh, or after that moment has passed.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct State {
     pub moment: Option<Moment>,

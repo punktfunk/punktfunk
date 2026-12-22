@@ -93,17 +93,20 @@ struct ConnectFlow {
     /// `preset=`). `.inherit` — the default, and what a plain card tap passes — falls through to
     /// the host's binding. A one-off NEVER rebinds the host: rebinding is always an explicit act
     /// in the edit sheet (design §5.2). `fromLink`: a pairing on the way resumes this connect.
+    /// `linkFingerprint`: the certificate the link names, for a host no advert speaks for.
     /// `ConnectPlan.door` picks the way in.
     func connect(
         _ host: StoredHost, launchID: String? = nil,
         preset: PresetSelection = .inherit, allowTofu: Bool? = nil,
-        fromLibrary: Bool = false, profile: ProfileChoice = .ask(), fromLink: Bool = false
+        fromLibrary: Bool = false, profile: ProfileChoice = .ask(), fromLink: Bool = false,
+        linkFingerprint: String? = nil
     ) {
         guard life.isOpen, life.asking == nil else { return }
         let door = ConnectPlan.door(
             pinned: host.pinnedSHA256 != nil, allowTofu: allowTofu,
             advertsTofu: discovery.hosts.contains { host.matches($0) && $0.allowsTofu },
-            advertisedFingerprint: advertisedFingerprint(for: host), fromLink: fromLink,
+            advertisedFingerprint: pinFingerprint(linkFingerprint) ?? advertisedFingerprint(for: host),
+            fromLink: fromLink,
             isDemo: DemoMode.isDemo(host))
         switch door {
         case .approvalChoice(let fingerprint, let resumes):
@@ -527,8 +530,10 @@ struct ConnectFlow {
             approvalChoice = req
             return
         }
+        store.keep(req.host)
         awaitingApproval = req
         let (store, model, awaiting) = (store, model, $awaitingApproval)
+        let choice = $approvalChoice
         let (address, port) = (req.host.address, req.host.port)
         Task { @MainActor in
             let result = await Task.detached(priority: .userInitiated) {
@@ -552,9 +557,18 @@ struct ConnectFlow {
                     req.host.id, fingerprint: paired.fingerprint, pqPin: paired.pqPin)
                 req.thenConnect?(kept ?? pinned)
             case .failure(let error):
-                model.errorMessage = ConnectOffer.failureMessage(
+                let why = ConnectOffer.failureMessage(
                     error, hostName: req.host.displayName, pinned: false, requestAccess: true,
                     callerRecovers: false)
+                // The host takes a PIN from this device: back to the choice, which offers only
+                // that now, under the host's words.
+                if case PunktfunkClientError.rejected(.pairingNotArmed, _) = error {
+                    choice.wrappedValue = ApprovalRequest(
+                        host: req.host, advertisedFingerprint: nil,
+                        thenConnect: req.thenConnect, said: why)
+                } else {
+                    model.errorMessage = why
+                }
             }
         }
     }

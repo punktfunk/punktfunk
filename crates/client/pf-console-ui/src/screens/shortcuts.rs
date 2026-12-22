@@ -21,7 +21,7 @@ use crate::pointer::Pointer;
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
 use crate::theme::Fonts;
 use crate::widgets::picker::{Picked, Picker};
-use crate::widgets::sheet::{self, Look, Sheet};
+use crate::widgets::sheet::{self, Look, Shape, Sheet};
 use crate::widgets::{blurb, KeyTray, ListMsg, MenuList, RowSpec, TrayMsg, LIST_FLOOR};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
@@ -110,8 +110,8 @@ fn missing(action: &Action, cfg: &OverlayConfig) -> bool {
 }
 
 /// A binding's row: `label` is its item's text, the chord on the right.
-fn binding_row(b: &Binding, label: String, cfg: &OverlayConfig, client: Client) -> RowSpec {
-    let mut r = RowSpec::field(label, b.trigger.label(client), "");
+fn binding_row(b: &Binding, label: String, cfg: &OverlayConfig, names: Client) -> RowSpec {
+    let mut r = RowSpec::field(label, b.trigger.label(names), "");
     if missing(&b.action, cfg) {
         r.enabled = false;
         r.note = Some(c::shortcuts_not_on_device().into());
@@ -127,6 +127,37 @@ fn pad_style(ctx: &Ctx) -> GlyphStyle {
             (ctx.pads.first()).map_or(GlyphStyle::Letters, |p| GlyphStyle::from_pref(Some(p.pref)))
         }
         pad => pad,
+    }
+}
+
+/// Whose names `t`'s chord takes. A pad's buttons take those of the pad family
+/// ([`pad_style`]): a DualSense names them by shape and a Switch pad by its own letters, as
+/// the PS5 and Switch clients' chords do. Keys, and Xbox letters, keep `client`'s.
+fn names_for(t: &Trigger, ctx: &Ctx, client: Client) -> Client {
+    match t.device() {
+        Device::Pad => pad_names(ctx, client),
+        Device::Keyboard => client,
+    }
+}
+
+/// [`names_for`] a pad's buttons.
+fn pad_names(ctx: &Ctx, client: Client) -> Client {
+    match pad_style(ctx) {
+        GlyphStyle::Shapes => Client::Ps5,
+        GlyphStyle::Nintendo => Client::Switch,
+        _ => client,
+    }
+}
+
+/// The button grid's legend in `names`.
+fn grid_legend(names: Client) -> impl Fn(&str) -> String {
+    move |n| {
+        let buttons = button_bit(n).into_iter().collect();
+        Trigger::Pad {
+            buttons,
+            hold: false,
+        }
+        .chord(names)
     }
 }
 
@@ -199,7 +230,10 @@ impl ShortcutsScreen {
                     rows.push((Line::Fixed, row.locked(c::shortcuts_fixed())));
                     continue;
                 };
-                let row = |b| binding_row(b, item.text().into_owned(), &cfg, self.client);
+                let row = |b: &Binding| {
+                    let names = names_for(&b.trigger, ctx, self.client);
+                    binding_row(b, item.text().into_owned(), &cfg, names)
+                };
                 rows.push((Line::Binding(i), row(&list.bindings[i])));
                 // An Either row is two bindings; each gets its own row to open.
                 if let (Press::Either(..), Some(j)) = (item.keys, list.partner(i)) {
@@ -400,7 +434,7 @@ fn no_action() -> Action {
 pub(crate) struct ShortcutRowScreen {
     scope: Scope,
     client: Client,
-    /// Whose button names the grid and the recorder write: the pad in hand's family.
+    /// Whose button names the grid and the recorder write ([`pad_names`]), as last drawn.
     names: Client,
     /// The binding this screen edits; `None` until a new one is first saved.
     index: Option<usize>,
@@ -421,21 +455,7 @@ pub(crate) struct ShortcutRowScreen {
 
 impl ShortcutRowScreen {
     fn new(ctx: &Ctx, scope: Scope, client: Client, index: Option<usize>, draft: Binding) -> Self {
-        // A DualSense names its buttons by shape and a Switch pad by its own letters; the PS5
-        // and Switch clients' chords already do.
-        let names = match pad_style(ctx) {
-            GlyphStyle::Shapes => Client::Ps5,
-            GlyphStyle::Nintendo => Client::Switch,
-            _ => client,
-        };
-        let legend = move |n: &str| {
-            let buttons = button_bit(n).into_iter().collect();
-            Trigger::Pad {
-                buttons,
-                hold: false,
-            }
-            .chord(names)
-        };
+        let names = pad_names(ctx, client);
         ShortcutRowScreen {
             scope,
             client,
@@ -449,7 +469,7 @@ impl ShortcutRowScreen {
             picker: None,
             tray: None,
             keys: KeyTray::keys(),
-            buttons: KeyTray::new(&PAD_GRID, legend),
+            buttons: KeyTray::new(&PAD_GRID, grid_legend(names)),
             recorder: None,
         }
     }
@@ -554,7 +574,7 @@ impl ShortcutRowScreen {
                 let chord = match &self.draft.trigger {
                     Trigger::Pad { buttons, .. } if buttons.is_empty() => String::new(),
                     Trigger::Key { key, .. } if key.is_empty() => String::new(),
-                    t => t.chord(self.client),
+                    t => t.chord(names_for(t, ctx, self.client)),
                 };
                 let mut r = RowSpec::field(
                     c::shortcuts_press(),
@@ -653,7 +673,7 @@ impl ShortcutRowScreen {
                 others.bindings.remove(i);
             }
             if let Err(conflict) = others.validate(&self.draft) {
-                self.refuse(conflict, &others, index);
+                self.refuse(conflict, &others, index, ctx);
                 return;
             }
         }
@@ -669,8 +689,8 @@ impl ShortcutRowScreen {
 
     /// What a conflict leaves on screen. `others` is the list without the draft's own row,
     /// which sits at `index` in the whole list.
-    fn refuse(&mut self, conflict: Conflict, others: &Shortcuts, index: Option<usize>) {
-        let label = |t: &Trigger| t.label(self.client);
+    fn refuse(&mut self, conflict: Conflict, others: &Shortcuts, index: Option<usize>, ctx: &Ctx) {
+        let label = |t: &Trigger| t.label(names_for(t, ctx, self.client));
         self.line = Some(match conflict {
             Conflict::Identical(j) => {
                 self.replace = Some(match index {
@@ -713,7 +733,8 @@ impl ShortcutRowScreen {
         let other = self.list_now(ctx).bindings.get(r)?.action.clone();
         let groups = actions(&s, ctx.device.platform);
         let action = action_label(&groups, &other).unwrap_or_else(|| other.id());
-        let keys = self.draft.trigger.label(self.client);
+        let t = &self.draft.trigger;
+        let keys = t.label(names_for(t, ctx, self.client));
         Some(c::shortcuts_identical_replace(keys, action))
     }
 
@@ -876,10 +897,12 @@ impl ShortcutRowScreen {
     fn draw_recorder(&self, canvas: &Canvas, rect: Rect, k: f64, fonts: &Fonts, ctx: &Ctx) {
         let s = Sheet {
             title: Some(c::shortcuts_record_prompt()),
+            tag: None,
             hints: &[],
             width: RECORDER_W,
             height: RECORDER_H,
             look: Look::Modal,
+            shape: Shape::Card,
         };
         let chord = self.recorder.as_ref().map(|r| r.chord.clone());
         sheet::draw(canvas, ctx.ui, fonts, rect, &s, k, |ui, inner| {
@@ -1059,6 +1082,12 @@ impl ScreenView for ShortcutRowScreen {
     ) {
         let ui = ctx.ui;
         self.title = self.action_name(ctx);
+        // Another pad can take over while the screen is open.
+        let names = pad_names(ctx, self.client);
+        if names != self.names {
+            self.names = names;
+            self.buttons.relabel(grid_legend(names));
+        }
         let top = match self.question(ctx) {
             Some(q) => blurb(canvas, ui, fonts, &q, rect, k).top,
             None => rect.top,

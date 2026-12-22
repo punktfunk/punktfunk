@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Sun, 20 Dec 2026 21:30:00 +0100
+Subject: [PATCH] steamcompmgr: answer a no-op ConfigureRequest with the
+ server's geometry
+
+A ConfigureRequest that changes nothing gets a synthetic
+ConfigureNotify, because the X server sends none. The no-op test and
+the reply read the window's cached geometry, which trails a resize of
+gamescope's own until that resize's ConfigureNotify is read.
+
+Steam's Big Picture window is created at 1280x800 and resized to the
+output. A request of Steam's already queued at that moment is answered
+with the cached 1280x800, after the real event with the output's size.
+Steam then lays its interface out at 1280x800 in a window of the
+output's size, until a later request is answered with the right size.
+With Steam's system composer, NVIDIA's route under Xwayland, the
+interface stays in the top left corner.
+
+Read the geometry from the server before the request is applied.
+---
+ src/steamcompmgr.cpp | 28 +++++++++++++++++-----------
+ 1 file changed, 17 insertions(+), 11 deletions(-)
+
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index c396df3..d9e7cb8 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -7176,16 +7176,22 @@ static void configure_request(xwayland_ctx_t *ctx, XConfigureRequestEvent *confi
+ 		wlserver_unlock();
+ 	}
+ 
++	// The cached geometry trails a resize of gamescope's own until its ConfigureNotify is read.
++	// The no-op test and the reply below take the server's geometry instead.
++	XWindowAttributes attr = {};
++	const bool bHaveGeometry = w && !w->xwayland().a.override_redirect &&
++		XGetWindowAttributes( ctx->dpy, configureRequest->window, &attr );
++
+ 	XConfigureWindow( ctx->dpy, configureRequest->window, configureRequest->value_mask, &changes );
+ 
+-	if ( w && !w->xwayland().a.override_redirect )
++	if ( bHaveGeometry )
+ 	{
+ 		const unsigned long mask = configureRequest->value_mask;
+-		bool bSameX = !( mask & CWX ) || changes.x == w->xwayland().a.x;
+-		bool bSameY = !( mask & CWY ) || changes.y == w->xwayland().a.y;
+-		bool bSameW = !( mask & CWWidth ) || changes.width == w->xwayland().a.width;
+-		bool bSameH = !( mask & CWHeight ) || changes.height == w->xwayland().a.height;
+-		bool bSameBorder = !( mask & CWBorderWidth ) || changes.border_width == w->xwayland().a.border_width;
++		bool bSameX = !( mask & CWX ) || changes.x == attr.x;
++		bool bSameY = !( mask & CWY ) || changes.y == attr.y;
++		bool bSameW = !( mask & CWWidth ) || changes.width == attr.width;
++		bool bSameH = !( mask & CWHeight ) || changes.height == attr.height;
++		bool bSameBorder = !( mask & CWBorderWidth ) || changes.border_width == attr.border_width;
+ 		bool bSameStack = false;
+ 		if ( !( mask & CWStackMode ) )
+ 		{
+@@ -7216,11 +7222,11 @@ static void configure_request(xwayland_ctx_t *ctx, XConfigureRequestEvent *confi
+ 			ev.xconfigure.type = ConfigureNotify;
+ 			ev.xconfigure.event = w->xwayland().id;
+ 			ev.xconfigure.window = w->xwayland().id;
+-			ev.xconfigure.x = w->xwayland().a.x;
+-			ev.xconfigure.y = w->xwayland().a.y;
+-			ev.xconfigure.width = w->xwayland().a.width;
+-			ev.xconfigure.height = w->xwayland().a.height;
+-			ev.xconfigure.border_width = w->xwayland().a.border_width;
++			ev.xconfigure.x = attr.x;
++			ev.xconfigure.y = attr.y;
++			ev.xconfigure.width = attr.width;
++			ev.xconfigure.height = attr.height;
++			ev.xconfigure.border_width = attr.border_width;
+ 			ev.xconfigure.above = w->xwayland().next ? w->xwayland().next->xwayland().id : None;
+ 			ev.xconfigure.override_redirect = False;
+ 			XSendEvent( ctx->dpy, w->xwayland().id, False, StructureNotifyMask, &ev );
+-- 
+2.54.0 (Apple Git-157)
+

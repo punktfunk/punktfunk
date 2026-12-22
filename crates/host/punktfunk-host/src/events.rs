@@ -109,7 +109,7 @@ pub struct ClientRef {
     /// The preset the client dialled with. Absent for plain settings and on GameStream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<PresetRef>,
-    /// The profile the session plays as. Absent on GameStream.
+    /// The profile the session plays as. On GameStream the owner's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<ProfileRef>,
 }

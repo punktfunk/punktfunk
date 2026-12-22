@@ -56,6 +56,7 @@ pub(crate) use discovery::{
 };
 pub(crate) use heads::list_monitors;
 pub(crate) use spawn::log_silent_spawn;
+pub use spawn::NoVulkanDriver;
 pub(crate) use splash::run as splash_run;
 pub(crate) use steam_launch::{
     flatpak_with_args, home_steam_pid, is_steam_launch, launch_into_session,
@@ -97,6 +98,8 @@ pub struct GamescopeDisplay {
     /// This acquire spawned gamescope, so `cmd` is already its primary child. A keep-alive reuse
     /// leaves it `false` and the session must launch into the live compositor instead.
     spawned_nested_launch: bool,
+    /// The last bare spawn runs an app that is not Steam ([`VirtualDisplay::ends_with_app`]).
+    ends_with_app: bool,
     /// `mode_conflict: join` admitted this session.
     join_live: bool,
     /// Seat key of the last bare spawn (`gamescope-N`), which names it for a joiner.
@@ -246,6 +249,19 @@ impl VirtualDisplay for GamescopeDisplay {
         self.spawned_nested_launch
     }
 
+    fn ends_with_app(&self) -> bool {
+        self.ends_with_app
+    }
+
+    fn managed_range(&self, mode: Mode) -> Option<bool> {
+        if !matches!(self.route, Some(crate::GamescopeRoute::Managed { .. })) {
+            return None;
+        }
+        let t = takeover();
+        let session = t.managed.as_ref().filter(|s| s.matches(mode, s.hdr))?;
+        Some(session.hdr)
+    }
+
     fn first_frame_wait(&self) -> Option<Duration> {
         // A bare spawn paints its splash at once; only a managed session waits on Steam.
         if !matches!(self.route, Some(crate::GamescopeRoute::Managed { .. })) {
@@ -381,6 +397,8 @@ impl GamescopeDisplay {
         // instance free.
         let app = resolved_spawn_app(self.cmd.as_deref());
         let steam = app.as_deref().is_some_and(is_steam_launch);
+        // A spawn with no app runs a placeholder; Steam outlives the games it runs.
+        self.ends_with_app = app.is_some() && !steam;
         // The desktop's Steam this launch asked to quit: the spawn's teardown starts it again.
         let mut freed_desktop_steam = false;
         if steam {
@@ -442,17 +460,19 @@ impl GamescopeDisplay {
             steam_dir: steam.then(|| steam_runtime_dir(inst)),
             started: Instant::now(),
         };
-        // Give up early if the process is already gone: a `vkCreateDevice` failure exits in under
-        // a second, and waiting 15 s on its corpse would blame the GPU. Dropping `proc` logs the
-        // tail of gamescope's own log, which says which.
-        let node_id =
-            wait_for_node(Duration::from_secs(15), &log, &mut proc.child).ok_or_else(|| {
-                anyhow!(
-                    "gamescope published no PipeWire node within 15s (or exited first) — it may \
-                     have failed to start, or headless capture may be unsupported on this \
-                     GPU/driver; the tail of its log just above says which"
-                )
-            })?;
+        // A gamescope that exits ends the wait at once. Dropping `proc` logs the tail of
+        // gamescope's own log; a box with no Vulkan driver gets its own error, which no retry
+        // follows.
+        let Some(node_id) = wait_for_node(Duration::from_secs(15), &log, &mut proc.child) else {
+            if NoVulkanDriver::ended(&log) {
+                return Err(NoVulkanDriver.into());
+            }
+            bail!(
+                "gamescope published no PipeWire node within 15s (or exited first) — it may \
+                 have failed to start, or headless capture may be unsupported on this \
+                 GPU/driver; the tail of its log just above says which"
+            );
+        };
         tracing::info!(
             node_id,
             w = mode.width,
@@ -1612,6 +1632,46 @@ mod tests {
             );
         });
         let _ = std::fs::remove_dir_all(&fake);
+    }
+
+    /// A managed session is taken over in the range it runs in, at its own mode only, and only by
+    /// a session on the managed route.
+    #[test]
+    fn a_managed_session_names_the_range_it_is_lit_in() {
+        let name = "a_managed_session_names_the_range_it_is_lit_in";
+        crate::fake::in_child(module_path!(), name, &[], || {
+            let mode = |refresh_hz| Mode {
+                width: 1280,
+                height: 800,
+                refresh_hz,
+                refresh_mhz: 0,
+            };
+            let range = |route, mode| {
+                let kept = crate::registry::kept_compositor(
+                    crate::Compositor::Gamescope,
+                    Some(route),
+                    None,
+                    mode,
+                );
+                kept.map(|k| (k.hdr, k.pid))
+            };
+            let managed = || crate::GamescopeRoute::Managed {
+                client: "steam".into(),
+            };
+            assert_eq!(range(managed(), mode(90)), None, "no session runs");
+            for hdr in [false, true] {
+                takeover().managed = Some(SessionState {
+                    width: 1280,
+                    height: 800,
+                    refresh_hz: 90,
+                    hdr,
+                    steam: None,
+                });
+                assert_eq!(range(managed(), mode(90)), Some((hdr, None)));
+                assert_eq!(range(managed(), mode(60)), None, "a new mode relaunches it");
+                assert_eq!(range(crate::GamescopeRoute::Spawn, mode(90)), None);
+            }
+        });
     }
 
     /// A fake `systemctl` for `test`'s [`crate::fake::in_child`]: its directory, and the `PATH`

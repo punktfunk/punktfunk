@@ -467,7 +467,7 @@ pub trait VirtualDisplay: Send {
     }
     /// Client cert fingerprint for a stable virtual-monitor identity across reconnects (DPI, etc.).
     /// Windows: EDID serial. KWin: per-slot output name. Mutter: host-side persistence (virtual
-    /// monitors cannot carry identity). `None` = anonymous / GameStream → auto slot. Default no-op.
+    /// monitors cannot carry identity). `None` = anonymous → auto slot. Default no-op.
     fn set_client_identity(&mut self, _fingerprint: Option<[u8; 32]>) {}
     /// The topology the next [`create`](Self::create) applies ([`SessionParams::topology`]).
     /// `None` reads [`crate::effective_topology`] there. Default no-op: a backend that applies
@@ -639,6 +639,16 @@ pub trait VirtualDisplay: Send {
     /// shorter than this fails on a display that is fine, and a failed try costs no attempt
     /// while this is `Some`. Default `None`.
     fn first_frame_wait(&self) -> Option<std::time::Duration> {
+        None
+    }
+    /// The compositor the last [`create`](Self::create) started runs an app other than Steam and
+    /// ends with it: while it lives, so does the app. Default `false`.
+    fn ends_with_app(&self) -> bool {
+        false
+    }
+    /// Whether the managed session this request reuses at `mode` is lit in HDR. `None` (the
+    /// default) where the host manages no session, or `mode` starts it again.
+    fn managed_range(&self, _mode: Mode) -> Option<bool> {
         None
     }
     /// At most one live display of this backend may share an isolation identity. Registry retires

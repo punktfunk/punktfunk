@@ -59,8 +59,10 @@ const NAV_REVEAL_ALPHA: f64 = 0.4;
 /// the question is whether the screen under the cursor is the one being aimed at.
 const NAV_INPUT_OPENS: f64 = 0.85;
 /// Chrome bands, design units: pinned title above, hints below.
-const TOP_BAND: f64 = 88.0;
+pub(crate) const TOP_BAND: f64 = 88.0;
 const BOTTOM_BAND: f64 = 86.0;
+/// The hint bar's bottom over the window's foot, design units.
+const HINT_FOOT: f64 = 18.0;
 /// A tab switch slides the new root this share of the width.
 pub(crate) const TAB_SLIDE: f64 = 0.25;
 /// Seconds OK stays down on a remote before it opens the focused card's menu instead.
@@ -365,6 +367,8 @@ pub(crate) struct Shell {
     /// The `host_sort` / `host_grouping` values `hosts` was last arranged by.
     hosts_order: (Option<serde_json::Value>, Option<serde_json::Value>),
     pub(crate) in_stream: bool,
+    /// A Wi-Fi scan stalled the stream that runs or just ended; `session_over` asks on it.
+    pub(crate) scan_stalled: bool,
     /// The embedder reports each stream's first picture ([`Self::first_picture`]), so the
     /// connect card stays up until it. Otherwise the card goes when the host answers.
     pub(crate) pictures: bool,
@@ -516,6 +520,7 @@ impl Shell {
             order_own: None,
             scan_beat: None,
             in_stream: false,
+            scan_stalled: false,
             pictures: false,
             start: None,
             connect: Connect::Idle,
@@ -895,14 +900,16 @@ impl Shell {
     /// it off the top. Change order runs while its screen is on top: a screen that leaves
     /// without OK keeps the old order, and the worker's end closes the screen.
     fn feed_top(&mut self) {
-        let testing = match self.stack.last() {
-            Some(Screen::InputTest(_)) => true,
-            Some(Screen::ShortcutRow(r)) => r.recording(),
-            _ => false,
-        } && !self.in_stream;
+        let (testing, pad) = match self.stack.last() {
+            Some(Screen::InputTest(test)) => (true, test.pad.clone()),
+            Some(Screen::ShortcutRow(r)) => (r.recording(), None),
+            _ => (false, None),
+        };
+        let testing = testing && !self.in_stream;
         if testing != self.pad_testing {
             self.pad_testing = testing;
-            self.bus.send(ConsoleCmd::PadTest { on: testing });
+            let pad = pad.filter(|_| testing);
+            self.bus.send(ConsoleCmd::PadTest { on: testing, pad });
         }
         let ordering = matches!(self.stack.last(), Some(Screen::ChangeOrder(_))) && !self.in_stream;
         if ordering != self.ordering {

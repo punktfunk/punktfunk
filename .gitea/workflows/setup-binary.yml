@@ -59,6 +59,8 @@ jobs:
       # rust-lld and the musl target's bundled crt objects; no musl-gcc anywhere. rustc strips
       # the binary itself: the image's GNU strip cannot read the aarch64 ELF.
       RUSTFLAGS: -C linker=rust-lld -C link-self-contained=yes -C strip=symbols
+      # Cargo's own git client fails on GitHub's early 103 status; the git program does not. See ci.yml.
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # cargo clones every git dependency to resolve the workspace, windows-rs among them

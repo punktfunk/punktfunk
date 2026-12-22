@@ -176,8 +176,10 @@ pub struct PunktfunkVrState {
     pub present: u8,
     /// Zero.
     pub reserved: [u8; 3],
-    /// The instant every pose here is for: host time, this client's clock plus
-    /// `punktfunk_connection_clock_offset_now_ns`.
+    /// The stamp of every pose here, host time: this client's clock plus
+    /// `punktfunk_connection_clock_offset_now_ns`. SteamVR carries the poses from it to the
+    /// moment it predicts for, so a stamp earlier than the poses' own instant makes SteamVR
+    /// carry them further.
     pub pose_ns: u64,
     /// Frame shown to light leaving the panel; 0 not measured.
     pub photon_latency_us: u32,
@@ -432,8 +434,8 @@ fn c_output((hand, o): (vr::Hand, vr::HandOutput)) -> PunktfunkVrOutput {
     }
 }
 
-/// Send what this client knows. Once each refresh with [`PUNKTFUNK_VR_STATE_COMPLETE`], and
-/// without it at once when a report changes a controller's `edges` or `touched`. `InvalidArg` for
+/// Send what this client knows. With [`PUNKTFUNK_VR_STATE_COMPLETE`] at each refresh, and at once
+/// when a controller reports before the moment that refresh's poses are for; without it after. `InvalidArg` for
 /// a `struct_size` under the first one, for a state that says nothing, and for a value that is not
 /// finite in a present body. `Unsupported` outside VR, `Closed` after the end. Callable from any
 /// thread.

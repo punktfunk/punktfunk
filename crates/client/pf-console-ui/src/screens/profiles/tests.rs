@@ -332,6 +332,57 @@ fn a_circle_scrolled_out_of_view_takes_no_pointer() {
     assert_eq!(s.focus, last);
 }
 
+/// In a 444 dp side (270 dp between the bands) a circle's name and note end above
+/// Remember's switch: the faces shrink instead.
+#[test]
+fn a_short_side_keeps_the_captions_above_remember() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((711, 400)).unwrap();
+    let rect = Rect::from_xywh(0.0, 88.0, 711.0, 270.0);
+    let h = host(None);
+    let intent = ConnectIntent::to_host(&h, None);
+    let ask = intent.ask.clone().unwrap();
+    let mut s = ProfilesScreen::before(intent, ask, listed(), None, None);
+    with_ctx(&[], &NO_PROFILES, |ctx| {
+        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx)
+    });
+    let face = s.tree.rect(card_id(0)).expect("a circle");
+    let switch = s.tree.rect(remember_id()).expect("the switch");
+    let caption = face.bottom + 14.0 + 52.0;
+    assert!(caption <= switch.top, "{caption} over {}", switch.top);
+    assert!(face.width() < 132.0, "the face gave way: {}", face.width());
+}
+
+/// In a side 640 dp wide the circles take three rows: every face with its caption stands
+/// above Remember's switch, so none is cut and the grid does not scroll.
+#[test]
+fn a_narrow_side_keeps_every_row_above_remember() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((640, 800)).unwrap();
+    let rect = Rect::from_xywh(0.0, 88.0, 640.0, 626.0);
+    let names = ["Ben", "Kid", "Anna", "Mia", "Leo"];
+    let five: Vec<ListedProfile> = names.iter().map(|n| profile(n, n)).collect();
+    let h = host(None);
+    let intent = ConnectIntent::to_host(&h, None);
+    let ask = intent.ask.clone().unwrap();
+    let mut s = ProfilesScreen::before(intent, ask, five, None, None);
+    with_ctx(&[], &NO_PROFILES, |ctx| {
+        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx)
+    });
+    let switch = s.tree.rect(remember_id()).expect("the switch");
+    let faces: Vec<Rect> = (0..6).filter_map(|i| s.tree.rect(card_id(i))).collect();
+    assert!(faces.len() >= 5, "a circle each: {faces:?}");
+    assert!(
+        faces.last().unwrap().top > faces[0].bottom,
+        "more than one row"
+    );
+    for f in &faces {
+        assert!(f.top >= rect.top, "{f:?} runs over the grid's top");
+        assert!(f.bottom + 66.0 <= switch.top, "{f:?} over {}", switch.top);
+        assert!(f.width() >= 66.0, "under the floor: {f:?}");
+    }
+}
+
 /// Remember's switch glides as a row's does: part way after a frame, on once it lands, and
 /// on at once under Reduce Motion.
 #[test]
@@ -430,8 +481,196 @@ fn dump_people_states() {
     shoot(desk(), Screen::BindPreset(bind), "15-bind-preset-empty");
     let pin = PinHostsScreen::new("p1".into(), "Work".into());
     shoot(Vec::new(), Screen::PinHosts(pin), "16-pin-hosts-empty");
-    let test = crate::screens::input_test::InputTestScreen::new();
+    let test = crate::screens::input_test::InputTestScreen::new(None);
     shoot(desk(), Screen::InputTest(test), "17-input-test");
     let licenses = crate::screens::licenses::LicensesScreen::new(&mut Outbox::default());
     shoot(desk(), Screen::Licenses(licenses), "18-licenses");
+}
+
+/// Down from the first row of faces walks every row of faces before it reaches Remember, also
+/// where the grid shows one row and the rest lie hidden past its foot: 3 to 8 profiles at
+/// 444, 500 and 600 dp, a line over the circles taking its room.
+#[test]
+fn down_walks_every_row_of_faces_before_remember() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((960, 540)).unwrap();
+    for (w, h) in [(640.0f32, 400.0f32), (534.0, 450.0), (960.0, 540.0)] {
+        for n in 3..=8 {
+            let k = crate::theme::SIDE_FLOOR;
+            let kf = k as f32;
+            let rect = Rect::from_ltrb(0.0, 88.0 * kf, w, h - 86.0 * kf);
+            let names = ["Ben", "Mia", "Kid", "Guest", "Ana", "Leo", "Ida", "Max"];
+            let some = names[..n].iter().map(|m| profile(m, m)).collect();
+            let hh = host(None);
+            let intent = ConnectIntent::to_host(&hh, None);
+            let ask = intent.ask.clone().unwrap();
+            let mut s = ProfilesScreen::before(intent, ask, some, Some("Theo".into()), None);
+            let mut draw = |s: &mut ProfilesScreen| {
+                for _ in 0..30 {
+                    with_ctx(&[], &NO_PROFILES, |ctx| {
+                        s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, ctx)
+                    });
+                }
+            };
+            draw(&mut s);
+            let row_of =
+                |s: &ProfilesScreen, i: usize| s.tree.rect(card_id(i)).map(|r| r.top as i32);
+            let mut tops: Vec<i32> = (0..n).filter_map(|i| row_of(&s, i)).collect();
+            tops.dedup();
+            let mut seen = Vec::new();
+            for _ in 0..tops.len() + 1 {
+                if let Focus::Face(i) = s.focus {
+                    seen.push(row_of(&s, i));
+                }
+                press(&mut s, MenuEvent::Move(MenuDir::Down), &[]);
+                draw(&mut s);
+            }
+            assert_eq!(s.focus, Focus::Remember, "{h} with {n}: {seen:?}");
+            assert_eq!(
+                seen.len(),
+                tops.len(),
+                "{h} with {n}: rows {tops:?}, walked {seen:?}"
+            );
+        }
+    }
+}
+
+/// While a row of faces lies hidden past an end of the grid, a face of the next row shows part
+/// drawn at that end: 3 to 8 profiles in the two narrow sides at 444, 500 and 600 dp, with and
+/// without a line over the circles, resting on the first face and on the last.
+#[test]
+fn a_hidden_row_of_faces_peeks_at_its_end() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((640, 540)).unwrap();
+    let k = crate::theme::SIDE_FLOOR;
+    let kf = k as f32;
+    let names = ["Ben", "Mia", "Kid", "Guest", "Ana", "Leo", "Ida", "Max"];
+    for (w, h) in [640.0f32, 534.0]
+        .into_iter()
+        .flat_map(|w| [400.0, 450.0, 540.0].map(|h| (w, h)))
+    {
+        for (n, gone) in (3..=8).flat_map(|n| [(n, None), (n, Some("Theo".to_string()))]) {
+            let rect = Rect::from_ltrb(0.0, 88.0 * kf, w, h - 86.0 * kf);
+            let some = names[..n].iter().map(|m| profile(m, m)).collect();
+            let hh = host(None);
+            let intent = ConnectIntent::to_host(&hh, None);
+            let ask = intent.ask.clone().unwrap();
+            let mut s = ProfilesScreen::before(intent, ask, some, gone.clone(), None);
+            for (end, focus) in [("foot", 0), ("top", n - 1)] {
+                s.focus = Focus::Face(focus);
+                for _ in 0..90 {
+                    with_ctx(&[], &NO_PROFILES, |ctx| {
+                        s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, ctx)
+                    });
+                }
+                let at = format!("{w}x{h}, {n} faces, {gone:?}, at the {end}");
+                let view = s.tree.visible(Id::new(GRID, 0)).expect("the grid");
+                let faces: Vec<Rect> = (0..n).filter_map(|i| s.tree.rect(card_id(i))).collect();
+                // A row's span: its circle and the caption under it.
+                let span = |f: &Rect| (f.top, f.bottom + ((14.0 + 52.0) * k) as f32);
+                let seen = |f: &Rect| {
+                    let (a, b) = span(f);
+                    (b.min(view.bottom) - a.max(view.top)).max(0.0) / (b - a)
+                };
+                let past = |f: &Rect| match end {
+                    "foot" => span(f).0 >= view.bottom,
+                    _ => span(f).1 <= view.top,
+                };
+                if faces.iter().any(past) {
+                    let part = faces.iter().any(|f| (0.05..0.99).contains(&seen(f)));
+                    let shares: Vec<f32> = faces.iter().map(seen).collect();
+                    assert!(part, "{at}: a row hides with none part drawn: {shares:?}");
+                }
+                for f in &faces {
+                    assert!(
+                        f.width() >= (FACE * k / 2.0) as f32 - 0.5,
+                        "{at}: under the floor"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Where the grid rests: on a face, that face's whole cell stands clear of the fading ends; on
+/// Remember, the grid rests on its end, the last row whole and clear of Remember's plate, and
+/// a caption of a part-hidden row shows only inside the fading end. 3 to 8 profiles at 444,
+/// 500 and 600 dp, with and without a line over the circles.
+#[test]
+fn the_grid_rests_with_the_focused_cell_whole() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((960, 540)).unwrap();
+    let k = crate::theme::SIDE_FLOOR;
+    let kf = k as f32;
+    let names = ["Ben", "Mia", "Kid", "Guest", "Ana", "Leo", "Ida", "Max"];
+    // Remember's plate: its outset, and its shadow's reach above it (blur less offset).
+    let plate = (crate::el::PLATE_OUTSET + 14.0) * kf;
+    for (w, h) in [(640.0f32, 400.0f32), (534.0, 450.0), (960.0, 540.0)] {
+        for (n, gone) in (3..=8).flat_map(|n| [(n, None), (n, Some("Theo".to_string()))]) {
+            let rect = Rect::from_ltrb(0.0, 88.0 * kf, w, h - 86.0 * kf);
+            let some = names[..n].iter().map(|m| profile(m, m)).collect();
+            let hh = host(None);
+            let intent = ConnectIntent::to_host(&hh, None);
+            let ask = intent.ask.clone().unwrap();
+            let mut s = ProfilesScreen::before(intent, ask, some, gone.clone(), None);
+            let mut rest = |s: &mut ProfilesScreen, f: Focus| {
+                s.focus = f;
+                for _ in 0..90 {
+                    with_ctx(&[], &NO_PROFILES, |ctx| {
+                        s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, ctx)
+                    });
+                }
+            };
+            // A cell's ink: its circle, then its name and its note, whose baseline lies 42 dp
+            // down the caption and whose descent is under a third of its 14 dp.
+            let cell = |f: Rect| (f.top, f.bottom + ((14.0 + 42.0 + 14.0 / 3.0) * k) as f32);
+            let caption = |f: Rect| (f.bottom + (14.0 * k) as f32, cell(f).1);
+            // Remember last, reached from the first face.
+            let walk = (0..n)
+                .map(Focus::Face)
+                .chain([Focus::Face(0), Focus::Remember]);
+            for focus in walk {
+                let at = format!("{w}x{h}, {n} faces, {gone:?}");
+                rest(&mut s, focus);
+                let grid = Id::new(GRID, 0);
+                let view = s.tree.visible(grid).expect("the grid");
+                let faces: Vec<Rect> = (0..n).filter_map(|j| s.tree.rect(card_id(j))).collect();
+                let (top, foot) = (view.top + s.fades.0, view.bottom - s.fades.1);
+                if let Focus::Face(i) = focus {
+                    let (a, b) = cell(faces[i]);
+                    assert!(
+                        a >= top - 0.5 && b <= foot + 0.5,
+                        "{at}: face {i} spans {a}..{b}, clear {top}..{foot}"
+                    );
+                    continue;
+                }
+                let r = s.tree.rect(remember_id()).expect("Remember");
+                let low = faces.iter().map(|f| f.top).fold(0.0, f32::max);
+                for f in faces.iter().filter(|f| f.top >= low - 0.5) {
+                    let (a, b) = cell(*f);
+                    assert!(
+                        a >= top - 0.5 && b <= foot + 0.5 && b <= r.top - plate + 0.5,
+                        "{at}, on Remember: the last row spans {a}..{b}, clear {top}..{foot}, \
+                         plate from {}",
+                        r.top - plate
+                    );
+                }
+                for f in faces.iter() {
+                    let (a, b) = cell(*f);
+                    if a >= view.top - 0.5 && b <= view.bottom + 0.5 {
+                        continue;
+                    }
+                    let (ca, cb) = caption(*f);
+                    let (ca, cb) = (ca.max(view.top), cb.min(view.bottom));
+                    let soft_top = view.top + s.fades.0;
+                    let soft_foot = view.bottom - s.fades.1;
+                    assert!(
+                        cb <= ca || cb <= soft_top + 0.5 || ca >= soft_foot - 0.5,
+                        "{at}, on Remember: a part-hidden caption shows at {ca}..{cb}, \
+                         fading only above {soft_top} and below {soft_foot}"
+                    );
+                }
+            }
+        }
+    }
 }

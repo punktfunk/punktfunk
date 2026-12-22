@@ -3,8 +3,8 @@
 //!
 //! The plane and `DriverPose_t` share the tracking space and the units. Two things differ:
 //! `DriverPose_t` wants the pose's time as `poseTimeOffset`, seconds from the `PoseUpdated` call
-//! to the instant the pose describes: negative for a pose in the past, positive for one the client
-//! predicted ahead, so SteamVR does not predict again over it. It also wants angular velocity
+//! to the pose's stamp: negative for a stamp in the past, positive for one ahead. SteamVR carries
+//! the pose from that stamp to the moment it predicts for. It also wants angular velocity
 //! about the device's own axes. The plane carries it about the tracking axes, so it turns by the
 //! inverse orientation. Valve's driver docs name the driver's world space for it, but both
 //! Monado's SteamVR driver (`ovrd_driver.cpp`) and ALVR (`offset_controller_motion`) turn it so.
@@ -13,9 +13,9 @@
 //! SteamVR wants the raw pose its render model and its tip are measured from ([`raw_of`]).
 
 use crate::ffi::PfPose;
-pub use pf_vr_proto::pose::stale;
 #[cfg(test)]
 pub use pf_vr_proto::pose::STALE_NS;
+pub use pf_vr_proto::pose::{newer, stale};
 use pf_vr_proto::pose::{present, tracking, BodyPose, PoseSample};
 
 /// The furthest ahead a pose may claim to be: the host's own bound on a client's prediction.

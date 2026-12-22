@@ -200,6 +200,12 @@ impl DroughtConceal {
         }
     }
 
+    /// As [`AudioGapTracker::set_frame_us`], for a plane that learns its frame from what it decodes.
+    #[cfg(feature = "quic")]
+    pub(crate) fn set_frame_us(&mut self, frame_us: u32) {
+        self.frame_us = frame_us.max(1);
+    }
+
     /// How long a drought must last before it is concealed at all. Two frames, so an ordinary
     /// inter-packet gap is never mistaken for a stall.
     fn after(&self) -> std::time::Duration {
@@ -238,6 +244,12 @@ impl DroughtConceal {
         self.concealed += 1;
         self.total += 1;
         true
+    }
+
+    /// The bound is used up, until the next packet.
+    #[cfg(feature = "quic")]
+    pub(crate) fn spent(&self) -> bool {
+        self.concealed_ms() >= self.max_ms
     }
 
     fn concealed_ms(&self) -> u32 {

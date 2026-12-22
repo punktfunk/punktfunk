@@ -1,32 +1,55 @@
 //! A VR session from the command line: dial with the VR bit and a headset, count frames and
 //! the frames that carry a render pose, then end as the user's stop does, or as a drop with
 //! `--drop`. No decode, no presentation. Writes a new identity to `CERT` and `KEY` when they
-//! do not exist, so a host can trust it.
+//! do not exist, so a host can trust it. [`USAGE`] names the arguments.
 //!
-//! Usage: `vr-smoke <host> <port> <CERT> <KEY> [seconds] [--drop] [--controllers[=KIND]]
-//! [--wait-file PATH] [--wait-s N]`
+//! It sends a head that moves slowly from connect on: without one SteamVR shows plain grey.
+//! `--no-head` sends no VR state at all. `--lead-ms N` stamps each state N ms (0 to 100) early.
 //!
-//! `--controllers` sends VR state from connect on: a head and both hands that move slowly, and
-//! both controllers. 5 s after the first frame a row of steps starts. `KIND` is `rest` (no step),
-//! `inputs` (every button, stick, trigger, grip and proximity in turn), `poses` (a hand absent,
-//! a hand rotation-only, all silent for a while) or `all`, the default. Each step prints a
-//! `STEP` line, each VR output the host sends an `OUT` line, both with Unix seconds. With
-//! `--wait-file` the row waits for that file instead, at most `--wait-s` seconds (45). A file
-//! that holds `dash=1` says SteamVR's dashboard is open, and the row closes it first.
+//! `--controllers` adds both hands and both controllers. 5 s after the first frame a row of
+//! steps starts. `KIND` is `rest` (no step), `inputs` (every input in turn), `poses` (a hand
+//! absent, a hand rotation-only, all silent for a while) or `all`, the default. `--wait-file`
+//! holds the row for that file instead, at most `--wait-s` seconds (45); when it holds `dash=1`,
+//! SteamVR's dashboard is open and the row closes it first.
+//!
+//! `--hdr` offers 10 bits, HDR, format epochs and a panel of [`HDR_PEAK`] times SDR white;
+//! without it the client asks for nothing. `--codec` names the codec to prefer. With either, or
+//! `--dump`, each frame prints an `F` line, each format epoch an `EPOCH` and a `SWITCH` line.
+//! `--dump` writes the first `--dump-n` frames (20) of each epoch to `DIR`: HEVC as it is, any
+//! other codec with a little-endian `u32` length before each unit.
+//!
+//! Times in the output are Unix seconds; an `F` line's is the frame's arrival. The `LEAD` line at
+//! the end says how far the moment SteamVR predicted a frame for lies ahead of that arrival, and
+//! ahead of the frame's stamp, set as the host took it from the driver. A minus: already past.
 
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::registry::VR_MODEL_PSVR2_SENSE;
 use punktfunk_core::quic::v2::vr::{
-    button, plays, BodyPose, Controller, Head, Moment, Power, State, Tracking, VrHeadset,
+    button, plays, BodyPose, Controller, DynamicRange, Head, Moment, Power, State, Tracking,
+    VrHeadset,
 };
-use punktfunk_core::quic::wall_clock_ns;
+use punktfunk_core::quic::{
+    wall_clock_ns, Codec, CodecPreference, CODEC_HEVC, CODEC_PYROWAVE, VIDEO_CAP_10BIT,
+    VIDEO_CAP_HDR,
+};
+use punktfunk_core::session::Frame;
 use punktfunk_core::{Mode, PunktfunkError};
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+const USAGE: &str = "usage: vr-smoke <host> <port> <CERT> <KEY> [seconds] [--drop] [--no-head] \
+     [--controllers[=rest|inputs|poses|all]] [--wait-file PATH] [--wait-s N] \
+     [--hdr] [--codec=hevc|pyrowave] [--dump DIR] [--dump-n N] [--lead-ms N]";
+
+/// What `--hdr` says the panel reaches over SDR white while it shows HDR.
+const HDR_PEAK: f32 = 2.4;
 /// One state a refresh at 90 Hz.
 const REFRESH: Duration = Duration::from_micros(11_111);
+/// A frame this long after the one before is late: 1.3 refreshes.
+const LATE: Duration = Duration::from_micros(14_444);
 /// The buttons in the order the row presses them: name, number, whether a finger rests on it.
 /// PS comes last: it opens SteamVR's dashboard, which takes the input focus.
 const BUTTONS: [(&str, usize, bool); 7] = [
@@ -86,11 +109,9 @@ fn main() {
         "--controllers" | "--controllers=all" => Some(Some(Kind::All)),
         a => a.starts_with("--controllers").then_some(None),
     });
-    if args.len() < 5 || kind == Some(None) {
-        eprintln!(
-            "usage: vr-smoke <host> <port> <CERT> <KEY> [seconds] [--drop] [--controllers[=KIND]] \
-             [--wait-file PATH] [--wait-s N]"
-        );
+    let head = !args.iter().any(|a| a == "--no-head");
+    if args.len() < 5 || kind == Some(None) || kind.is_some() && !head {
+        eprintln!("{USAGE}");
         std::process::exit(2);
     }
     let host = args[1].clone();
@@ -104,6 +125,26 @@ fn main() {
     };
     let wait_file = after("--wait-file");
     let wait_s: u64 = after("--wait-s").and_then(|s| s.parse().ok()).unwrap_or(45);
+    let hdr = args.iter().any(|a| a == "--hdr");
+    let codec = args.iter().find_map(|a| match a.as_str() {
+        "--codec=hevc" => Some(Codec::H265),
+        "--codec=pyrowave" => Some(Codec::PyroWave),
+        _ => None,
+    });
+    let dump = after("--dump").map(PathBuf::from);
+    let dump_n: u32 = after("--dump-n").and_then(|s| s.parse().ok()).unwrap_or(20);
+    let lead_ms = match args.iter().position(|a| a == "--lead-ms") {
+        None => 0.0,
+        Some(at) => args
+            .get(at + 1)
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|ms| (0.0..=100.0).contains(ms))
+            .unwrap_or_else(|| {
+                eprintln!("vr-smoke: --lead-ms wants milliseconds from 0 to 100");
+                std::process::exit(2);
+            }),
+    };
+    let lead_ns = (lead_ms * 1e6).round() as u64;
     let default_s = if kind.is_some() { 300 } else { 20 };
     let secs: u64 = args
         .get(5)
@@ -117,10 +158,7 @@ fn main() {
         // The key is the identity a host trusts: only its owner reads it.
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        let written = opts.open(key).and_then(|mut f| {
-            use std::io::Write;
-            f.write_all(k.as_bytes())
-        });
+        let written = opts.open(key).and_then(|mut f| f.write_all(k.as_bytes()));
         written.expect("write the key");
     }
     let identity = (
@@ -138,7 +176,7 @@ fn main() {
         projection: [[-1.2, 1.0, -1.1, 1.1], [-1.0, 1.2, -1.1, 1.1]],
         eye_offset: [[-0.032, 0.0, 0.0], [0.032, 0.0, 0.0]],
         refresh_mhz: vec![90_000, 120_000],
-        peak_over_sdr_white: 1.0,
+        peak_over_sdr_white: if hdr { HDR_PEAK } else { 1.0 },
         gaze: false,
     };
     let started = Instant::now();
@@ -146,6 +184,15 @@ fn main() {
         vr: Some(headset),
         identity: Some(identity),
         name: Some("vr-smoke".into()),
+        video_caps: if hdr {
+            VIDEO_CAP_10BIT | VIDEO_CAP_HDR
+        } else {
+            0
+        },
+        rebuilds_decoder: hdr,
+        // HEVC stays on offer: a host that can't do the preferred codec answers with it.
+        video_codecs: codec.map_or(0, |_| CODEC_HEVC | CODEC_PYROWAVE),
+        preferred_codec: codec.map_or(CodecPreference::None, CodecPreference::Known),
         ..ConnectParams::new(host, port, mode, Duration::from_secs(40))
     }) {
         Ok(client) => client,
@@ -156,19 +203,27 @@ fn main() {
         Err(e) => panic!("connect: {e:?}"),
     };
     println!("vr-smoke: answered {:?}", client.vr());
+    println!("STAMP lead_ms={lead_ms}");
+    let mut watch = (hdr || codec.is_some() || dump.is_some()).then(|| Watch::new(dump, dump_n));
+    if watch.is_some() {
+        println!("FORMAT0 {}", describe(&client.video_format()));
+    }
     let deadline = Instant::now() + Duration::from_secs(secs);
     let first = OnceLock::<Duration>::new();
     let ended = AtomicBool::new(false);
     let (mut frames, mut posed) = (0u64, 0u64);
     std::thread::scope(|s| {
-        let states = kind.map(|kind| {
-            let scene = Scene::new(&client, kind);
+        let states = head.then(|| {
+            let scene = Scene::new(&client, kind, lead_ns);
             let (first, ended, wait) = (&first, &ended, wait_file.as_deref());
             s.spawn(move || scene.run(first, ended, deadline, wait, wait_s))
         });
         while Instant::now() < deadline && !ended.load(Ordering::Relaxed) {
             match client.next_frame(Duration::from_millis(100)) {
                 Ok(f) => {
+                    if let Some(watch) = watch.as_mut() {
+                        watch.frame(&client, &f);
+                    }
                     frames += 1;
                     posed += u64::from(client.render_pose(f.frame_index).is_some());
                     if first.set(started.elapsed()).is_ok() {
@@ -192,15 +247,216 @@ fn main() {
         "RESULT frames={frames} posed={posed} first_frame_ms={} ended={words:?}",
         first.get().map_or(0, |d| d.as_millis())
     );
+    if let Some(watch) = &watch {
+        println!(
+            "WATCH epochs={} late={} skipped={} {}",
+            watch.epochs,
+            watch.late,
+            watch.skipped,
+            watch.per_format()
+        );
+        println!(
+            "LEAD frames={} ahead_of_arrival_ms {} ahead_of_stamp_ms {}",
+            watch.leads.len(),
+            spread_ms(watch.leads.iter().map(|l| l[0]).collect()),
+            spread_ms(watch.leads.iter().map(|l| l[1]).collect())
+        );
+    }
     if !drop_only {
         client.disconnect_quit();
     }
     drop(client);
 }
 
+/// A format as a log field: codec, bit depth, CICP colour, chroma.
+fn describe(f: &punktfunk_core::quic::VideoFormat) -> String {
+    format!(
+        "{:?}/{}bit/cicp={:?}/chroma={}",
+        f.codec,
+        f.bit_depth,
+        f.color.cicp(),
+        f.chroma_format
+    )
+}
+
+fn range_name(r: Option<DynamicRange>) -> &'static str {
+    match r {
+        Some(DynamicRange::Sdr) => "sdr",
+        Some(DynamicRange::Pq) => "pq",
+        None => "none",
+    }
+}
+
+/// p10, p50 and p90 of nanoseconds, as milliseconds.
+fn spread_ms(mut ns: Vec<i64>) -> String {
+    ns.sort_unstable();
+    let at = |q: usize| {
+        ns.get(ns.len() * q / 100)
+            .map_or(f64::NAN, |v| *v as f64 / 1e6)
+    };
+    format!("p10={:.2} p50={:.2} p90={:.2}", at(10), at(50), at(90))
+}
+
+/// The frame before the one being read.
+struct Seen {
+    received_ns: u64,
+    index: u32,
+    epoch: u8,
+}
+
+impl Seen {
+    /// Nanoseconds from this frame's arrival to the next one's, and the indices between them.
+    fn until(&self, received_ns: u64, index: u32) -> (u64, u64) {
+        let gap = received_ns.saturating_sub(self.received_ns);
+        (
+            gap,
+            u64::from(index.wrapping_sub(self.index).saturating_sub(1)),
+        )
+    }
+}
+
+/// What `--hdr`, `--codec` and `--dump` read off the frames: arrivals, epochs, ranges.
+struct Watch {
+    dir: Option<PathBuf>,
+    keep: u32,
+    /// The epoch's dump file and the frames still to go into it.
+    file: Option<(std::fs::File, u32)>,
+    last: Option<Seen>,
+    epochs: u32,
+    /// Frames that arrived over [`LATE`] after the one before, in the same epoch.
+    late: u64,
+    /// Frame indices missing between two frames, summed.
+    skipped: u64,
+    /// Frames per format, in the order the formats came.
+    counts: Vec<(String, u64)>,
+    /// From each frame's arrival, and from its stamp, to the moment SteamVR predicted it for, in
+    /// ns of the host's clock.
+    leads: Vec<[i64; 2]>,
+}
+
+impl Watch {
+    fn new(dir: Option<PathBuf>, keep: u32) -> Watch {
+        if let Some(dir) = &dir {
+            std::fs::create_dir_all(dir).expect("create the dump folder");
+        }
+        Watch {
+            dir,
+            keep,
+            file: None,
+            last: None,
+            epochs: 0,
+            late: 0,
+            skipped: 0,
+            counts: Vec::new(),
+            leads: Vec::new(),
+        }
+    }
+
+    fn per_format(&self) -> String {
+        let rows: Vec<String> = self
+            .counts
+            .iter()
+            .map(|(f, n)| format!("{f}={n}"))
+            .collect();
+        rows.join(" ")
+    }
+
+    fn frame(&mut self, client: &NativeClient, f: &Frame) {
+        let format = client.video_format();
+        let trailer = client.render_pose(f.frame_index);
+        let range = trailer.map(|t| t.range);
+        if let Some(t) = trailer {
+            let arrived = f.received_ns as i64 + client.clock_offset_now_ns();
+            let ahead_of = |ns: i64| t.predicted_ns as i64 - ns;
+            self.leads
+                .push([ahead_of(arrived), ahead_of(f.pts_ns as i64)]);
+        }
+        let name = format!(
+            "{:?}/{}bit/{}",
+            format.codec,
+            format.bit_depth,
+            range_name(range)
+        );
+        let new_epoch = self.last.as_ref().is_none_or(|l| l.epoch != f.epoch);
+        let since = self
+            .last
+            .as_ref()
+            .map(|last| (last.epoch, last.until(f.received_ns, f.frame_index)));
+        if let Some((_, (gap, skipped))) = since {
+            self.late += u64::from(!new_epoch && gap > LATE.as_nanos() as u64);
+            self.skipped += skipped;
+        }
+        if new_epoch {
+            self.epochs += 1;
+            println!(
+                "EPOCH t={:.6} ep={} index={} new_format={} {}",
+                f.received_ns as f64 / 1e9,
+                f.epoch,
+                f.frame_index,
+                f.new_format.is_some(),
+                describe(&format)
+            );
+            if let Some((from, (gap, skipped))) = since {
+                println!(
+                    "SWITCH ep={from}->{} gap_ms={:.1} skipped={skipped}",
+                    f.epoch,
+                    gap as f64 / 1e6
+                );
+            }
+            self.file = self.dir.as_ref().map(|dir| {
+                let ext = if format.codec == Codec::H265 {
+                    "hevc"
+                } else {
+                    "au"
+                };
+                let path = dir.join(format!(
+                    "e{:02}-{:?}-{}bit-{}.{ext}",
+                    self.epochs,
+                    format.codec,
+                    format.bit_depth,
+                    range_name(range)
+                ));
+                (
+                    std::fs::File::create(path).expect("create the dump"),
+                    self.keep,
+                )
+            });
+        }
+        match self.counts.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, n)) => *n += 1,
+            None => self.counts.push((name, 1)),
+        }
+        println!(
+            "F t={:.6} i={} ep={} n={} fl={:#x} bits={} r={}",
+            f.received_ns as f64 / 1e9,
+            f.frame_index,
+            f.epoch,
+            f.data.len(),
+            f.flags,
+            format.bit_depth,
+            range_name(range)
+        );
+        if let Some((file, left)) = self.file.as_mut().filter(|(_, left)| *left > 0) {
+            if format.codec != Codec::H265 {
+                file.write_all(&(f.data.len() as u32).to_le_bytes())
+                    .expect("write the dump");
+            }
+            file.write_all(&f.data).expect("write the dump");
+            *left -= 1;
+        }
+        self.last = Some(Seen {
+            received_ns: f.received_ns,
+            index: f.frame_index,
+            epoch: f.epoch,
+        });
+    }
+}
+
 /// The VR state this client sends, and the row it plays.
 struct Scene<'a> {
     client: &'a NativeClient,
+    /// Hands and controllers go out beside the head, and the row plays.
+    controllers: bool,
     born: Instant,
     steps: Vec<Step>,
     /// Where the pose phases start in the row, in ms.
@@ -210,16 +466,19 @@ struct Scene<'a> {
     held: [Controller; 2],
     /// Datagrams sent: complete ones, then the controllers' alone.
     sent: [u64; 2],
+    /// How far before now a state's moment is stamped, in ns.
+    lead_ns: u64,
 }
 
 impl<'a> Scene<'a> {
-    fn new(client: &'a NativeClient, kind: Kind) -> Self {
+    /// `kind`: the controllers' row; `None` sends a head alone. `lead_ns`: see [`state`].
+    fn new(client: &'a NativeClient, kind: Option<Kind>, lead_ns: u64) -> Self {
         let mut steps = Vec::new();
-        let inputs_end = matches!(kind, Kind::Inputs | Kind::All).then(|| inputs(&mut steps));
+        let inputs_end = matches!(kind, Some(Kind::Inputs | Kind::All)).then(|| inputs(&mut steps));
         let poses_from_ms =
-            matches!(kind, Kind::Poses | Kind::All).then(|| inputs_end.unwrap_or(0));
+            matches!(kind, Some(Kind::Poses | Kind::All)).then(|| inputs_end.unwrap_or(0));
         let end_ms = match kind {
-            Kind::Rest => None,
+            None | Some(Kind::Rest) => None,
             _ => Some(poses_from_ms.map_or(inputs_end.unwrap_or(0), |from| from + 33_000)),
         };
         let held = [0, 1].map(|hand| Controller {
@@ -233,12 +492,14 @@ impl<'a> Scene<'a> {
         steps.sort_by_key(|s| s.at_ms);
         Scene {
             client,
+            controllers: kind.is_some(),
             born: Instant::now(),
             steps,
             poses_from_ms,
             end_ms,
             held,
             sent: [0; 2],
+            lead_ns,
         }
     }
 
@@ -272,7 +533,7 @@ impl<'a> Scene<'a> {
         );
     }
 
-    /// Send a state every refresh from connect on. The row starts at the first frame, after
+    /// Send a state every refresh from connect on. The controllers' row starts at the first frame, after
     /// `wait_file` exists, or after 5 s when there is none.
     fn run(
         mut self,
@@ -288,7 +549,7 @@ impl<'a> Scene<'a> {
         println!("BORN t={:.6}", unix_s() - self.born.elapsed().as_secs_f64());
         while !ended.load(Ordering::Relaxed) && Instant::now() < deadline {
             let now = Instant::now();
-            if row.is_none() && first.get().is_some() {
+            if self.controllers && row.is_none() && first.get().is_some() {
                 let waited = now.duration_since(*seen_first.get_or_insert(now));
                 let ready = match wait_file {
                     Some(f) => std::path::Path::new(f).exists(),
@@ -390,42 +651,61 @@ impl<'a> Scene<'a> {
     /// One datagram: a complete state, or the controllers alone.
     fn send(&mut self, phase: Phase, complete: bool) {
         let now = (wall_clock_ns() as i64 + self.client.clock_offset_now_ns()) as u64;
-        let shown = [
-            phase != Phase::Silent,
-            !matches!(phase, Phase::RightGone | Phase::Silent),
-        ];
-        let mut state = State {
-            controllers: [0, 1].map(|h| {
-                shown[h].then_some(Controller {
-                    reported_ns: now,
-                    ..self.held[h]
-                })
-            }),
-            ..State::default()
-        };
-        if complete {
-            let t = self.born.elapsed().as_secs_f64();
-            let left = match phase {
-                Phase::LeftRotationOnly => Tracking::RotationOnly,
-                _ => Tracking::Tracked,
-            };
-            state.moment = Some(Moment {
-                pose_ns: now,
-                photon_latency_us: 0,
-            });
-            state.head = Some(Head {
-                pose: body(t, head_path, Tracking::Tracked),
-                lens_distance_m: 0.063,
-            });
-            state.hands = [
-                shown[0].then(|| body(t, hand_path(0), left)),
-                shown[1].then(|| body(t, hand_path(1), Tracking::Tracked)),
-            ];
-        }
-        if self.client.send_vr_state(&state).is_ok() {
+        let held = self.controllers.then_some(&self.held);
+        let t = complete.then(|| self.born.elapsed().as_secs_f64());
+        if self
+            .client
+            .send_vr_state(&state(held, phase, t, now, self.lead_ns))
+            .is_ok()
+        {
             self.sent[usize::from(!complete)] += 1;
         }
     }
+}
+
+/// What goes out at `now`: a complete state at second `t` of the paths, or without `t` the
+/// controllers alone. With no controller `held` there are no hands either. The state's moment
+/// is stamped `lead_ns` before `now`; a controller's `reported_ns` stays `now`.
+fn state(
+    held: Option<&[Controller; 2]>,
+    phase: Phase,
+    t: Option<f64>,
+    now: u64,
+    lead_ns: u64,
+) -> State {
+    let shown = [
+        phase != Phase::Silent,
+        !matches!(phase, Phase::RightGone | Phase::Silent),
+    ]
+    .map(|shown| shown && held.is_some());
+    let mut state = State {
+        controllers: [0, 1].map(|h| {
+            held.filter(|_| shown[h]).map(|held| Controller {
+                reported_ns: now,
+                ..held[h]
+            })
+        }),
+        ..State::default()
+    };
+    if let Some(t) = t {
+        let left = match phase {
+            Phase::LeftRotationOnly => Tracking::RotationOnly,
+            _ => Tracking::Tracked,
+        };
+        state.moment = Some(Moment {
+            pose_ns: now.saturating_sub(lead_ns),
+            photon_latency_us: 0,
+        });
+        state.head = Some(Head {
+            pose: body(t, head_path, Tracking::Tracked),
+            lens_distance_m: 0.063,
+        });
+        state.hands = [
+            shown[0].then(|| body(t, hand_path(0), left)),
+            shown[1].then(|| body(t, hand_path(1), Tracking::Tracked)),
+        ];
+    }
+    state
 }
 
 /// What a step does to a controller.
@@ -578,6 +858,68 @@ fn unix_s() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frame's arrival after another's: the time between them, and the frame indices that
+    /// never came, also across the index's wrap.
+    #[test]
+    fn a_switch_names_its_gap_and_the_frames_it_skipped() {
+        let last = Seen {
+            received_ns: 1_000_000_000,
+            index: 40,
+            epoch: 1,
+        };
+        assert_eq!(last.until(1_011_000_000, 41), (11_000_000, 0));
+        assert_eq!(last.until(1_190_000_000, 44), (190_000_000, 3));
+        let wrapped = Seen {
+            index: u32::MAX,
+            ..last
+        };
+        assert_eq!(wrapped.until(1_011_000_000, 0), (11_000_000, 0));
+        assert_eq!(wrapped.until(1_011_000_000, 2), (11_000_000, 2));
+    }
+
+    /// Without controllers a tracked head goes out alone; with them both hands and both
+    /// controllers go beside it.
+    #[test]
+    fn a_head_goes_out_with_or_without_controllers() {
+        let held = [Controller::default(); 2];
+        for held in [None, Some(&held)] {
+            let s = state(held, Phase::Moving, Some(1.0), 7, 0);
+            let head = s.head.expect("a head").pose;
+            assert_eq!(head.tracking, Tracking::Tracked);
+            let beside = s.hands.map(|h| h.is_some());
+            assert_eq!(beside, [held.is_some(); 2]);
+            assert_eq!(s.controllers.map(|c| c.is_some()), beside);
+        }
+    }
+
+    /// A lead moves the state's moment and nothing else: the poses are those of the same second
+    /// and a controller still reports at `now`.
+    #[test]
+    fn a_lead_stamps_the_moment_earlier_and_leaves_the_rest() {
+        let held = [Controller::default(); 2];
+        let at = |lead_ns| {
+            state(
+                Some(&held),
+                Phase::Moving,
+                Some(1.0),
+                5_000_000_000,
+                lead_ns,
+            )
+        };
+        let (plain, led) = (at(0), at(40_000_000));
+        assert_eq!(plain.moment.expect("a moment").pose_ns, 5_000_000_000);
+        assert_eq!(led.moment.expect("a moment").pose_ns, 4_960_000_000);
+        assert_eq!(
+            State {
+                moment: plain.moment,
+                ..led
+            },
+            plain
+        );
+        let reported = |s: State| s.controllers.map(|c| c.map(|c| c.reported_ns));
+        assert_eq!(reported(led), [Some(5_000_000_000); 2]);
+    }
 
     /// The row leaves every button up, every finger off and every axis at rest, and no press of
     /// any button is missing.

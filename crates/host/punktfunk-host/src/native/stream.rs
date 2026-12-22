@@ -844,4 +844,41 @@ mod tests {
             );
         }
     }
+
+    /// The resize gate reads the device's own identity. Under a host-wide per-client, only the
+    /// device set to per-client-mode is refused. Under a host-wide per-client-mode, only the
+    /// device set to per-client resizes.
+    #[test]
+    fn the_resize_gate_reads_the_device_s_own_identity() {
+        use crate::native::slot_follows_the_mode;
+        use crate::vdisplay::policy::{DisplayPolicy, DisplayPolicyStore};
+        let dir = std::env::temp_dir().join(format!("pf-resize-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = DisplayPolicyStore::load_from(dir.join("display-settings.json"));
+        let (own, other) = ([7; 32], [9; 32]);
+        assert!(
+            !slot_follows_the_mode(&store, Some(own)),
+            "nothing configured"
+        );
+        let doc = format!(
+            r#"{{"identity":"per-client","clients":{{"{}":{{"identity":"per-client-mode"}}}}}}"#,
+            hex::encode(own)
+        );
+        let policy: DisplayPolicy = serde_json::from_str(&doc).unwrap();
+        store.set(policy).unwrap();
+        assert!(slot_follows_the_mode(&store, Some(own)));
+        assert!(!slot_follows_the_mode(&store, Some(other)));
+        assert!(!slot_follows_the_mode(&store, None));
+        let doc = format!(
+            r#"{{"identity":"per-client-mode","clients":{{"{}":{{"identity":"per-client"}}}}}}"#,
+            hex::encode(own)
+        );
+        let policy: DisplayPolicy = serde_json::from_str(&doc).unwrap();
+        store.set(policy).unwrap();
+        assert!(!slot_follows_the_mode(&store, Some(own)));
+        assert!(slot_follows_the_mode(&store, Some(other)));
+        assert!(slot_follows_the_mode(&store, None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

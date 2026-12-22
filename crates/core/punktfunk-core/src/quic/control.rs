@@ -463,7 +463,9 @@ pub struct CursorShape {
 /// `client_draws: true` = desktop model: host excludes the pointer and
 /// forwards [`CursorShape`]/`0xD0`. `false` = capture model: host composites
 /// (DWM / encoder blend, including XOR inversion) and the forwarder goes
-/// quiet. Cap-negotiated sessions start `true` until told otherwise.
+/// quiet. Cap-negotiated sessions start `true` until told otherwise. After a [`SessionCaps`] that
+/// adds [`HOST_CAP_CURSOR`](super::caps::HOST_CAP_CURSOR) it is `false` until the client sends
+/// this, so the picture always holds a pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CursorRenderMode {
     pub client_draws: bool,
@@ -482,6 +484,21 @@ pub struct AccessUpdate {
     pub grants: u32,
     /// Seconds until expiry; `0` = permanent.
     pub remaining_secs: u32,
+}
+
+/// `host → client`: what the session may do on the compositor its stream runs on now. Each field
+/// is the Welcome's (`ServerHello`'s for `features`) as the host would answer this client today,
+/// so a bit the client did not offer stays clear. The client takes the compositor and the bits of
+/// [`LIVE_HOST_CAPS`](super::caps::LIVE_HOST_CAPS),
+/// [`LIVE_HOST_CAPS2`](super::caps::LIVE_HOST_CAPS2) and
+/// [`LIVE_FEATURES`](super::v2::features::LIVE_FEATURES), and ignores every other bit
+/// ([`apply_live`](super::caps::apply_live)). The newest one wins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SessionCaps {
+    pub compositor: crate::config::CompositorPref,
+    pub host_caps: u8,
+    pub host_caps2: u8,
+    pub features: super::v2::features::FeatureSet,
 }
 
 /// `host → client` ([`MSG_AUDIO_STATE`]): the operator muted this session from the

@@ -23,7 +23,8 @@ pub const MEDIA_EXPORTER_LABEL: &[u8] = b"EXPORTER-punktfunk/2 media";
 pub const UNKNOWN_MAX_BODY: usize = 64 * 1024;
 
 // Frame types. Handshake 0x01–0x0F, pairing 0x10–0x1F, session control 0x20–0x3F,
-// clipboard 0x40–0x4F, input 0x50–0x5F.
+// clipboard 0x40–0x4F, input 0x50–0x5F. Never hand out 0x27, 0x2E, 0x2F, 0x36 or 0x37:
+// clients up to 0.43 send them ([`super::dgram::RetiredFeedback`]).
 
 /// `client → host`, first frame: everything the client knows about itself and its ask.
 pub const MSG_CLIENT_HELLO: u64 = 0x01;
@@ -105,6 +106,9 @@ pub const MSG_CLOCK_PROBE: u64 = 0x3A;
 pub const MSG_CLOCK_ECHO: u64 = 0x3B;
 /// `host → client`: what the host waits on before the first picture (`StartStatus`).
 pub const MSG_START_STATUS: u64 = 0x3C;
+/// `host → client`: what the session may do on the compositor its stream runs on now
+/// (`SessionCaps`). Under [`FEATURE_LIVE_CAPS`].
+pub const MSG_SESSION_CAPS: u64 = 0x3D;
 
 /// `client → host`, control stream: turn the shared clipboard on or off.
 pub const MSG_CLIP_CONTROL: u64 = 0x40;
@@ -186,6 +190,7 @@ pub const FRAMES: &[(&str, u64, usize, Reader)] = {
         ("MSG_CLOCK_PROBE", MSG_CLOCK_PROBE, 256, Host),
         ("MSG_CLOCK_ECHO", MSG_CLOCK_ECHO, 256, Client),
         ("MSG_START_STATUS", MSG_START_STATUS, 256, Client),
+        ("MSG_SESSION_CAPS", MSG_SESSION_CAPS, 256, Client),
         ("MSG_CLIP_CONTROL", MSG_CLIP_CONTROL, 256, Host),
         ("MSG_CLIP_STATE", MSG_CLIP_STATE, 256, Client),
         ("MSG_CLIP_OFFER", MSG_CLIP_OFFER, 8 * 1024, Both),
@@ -454,6 +459,11 @@ pub const FEATURE_VR: u32 = 50;
 /// Host: it serves VR, with the gate on and SteamVR installed. The client offers it to read it,
 /// with or without a headset; an old host drops it.
 pub const FEATURE_VR_OFFER: u32 = 51;
+/// Both ends: the host tells the client what the session may do each time the compositor its
+/// stream runs on changes (`SessionCaps`). A client sets it only when its embedder reads the
+/// compositor and the capabilities again after a change; a host sends `SessionCaps` only to a
+/// client that set it.
+pub const FEATURE_LIVE_CAPS: u32 = 52;
 
 #[cfg(test)]
 mod tests {
@@ -509,6 +519,7 @@ mod tests {
         ("FEATURE_VR_OFFER_RETIRED", FEATURE_VR_OFFER_RETIRED),
         ("FEATURE_VR", FEATURE_VR),
         ("FEATURE_VR_OFFER", FEATURE_VR_OFFER),
+        ("FEATURE_LIVE_CAPS", FEATURE_LIVE_CAPS),
     ];
 
     const VR_MODELS: &[(&str, u16)] = &[

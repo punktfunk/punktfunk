@@ -7,9 +7,6 @@ import PunktfunkKit
 
 @MainActor
 enum VrLauncher {
-    /// The headset's lower panel rate, which the presenter holds on a busy Mac.
-    static let refreshHz = 90
-
     /// Dials with this Mac's identity and the host's pins, on the settings a normal connect with
     /// `preset` resolves; `VrDial.offer` says which of them a VR stream takes. A host a window
     /// already streams is left alone: the host would end that stream for this one.
@@ -21,6 +18,7 @@ enum VrLauncher {
         var facts = PunktfunkConnection.HudFacts()
         facts.preset = settings.presetName
         let dialed = DialedConnection()
+        VrStreamDriver.shared.holdAwake = { $0 ? screen.acquire() : screen.release() }
         VrStreamDriver.shared.start(
             hostID: host.id, hostName: host.displayName,
             tier: StatsVerbosity(rawValue: settings.statsVerbosity) ?? .normal,
@@ -29,15 +27,15 @@ enum VrLauncher {
                 connection.hudDrain()
                 return connection.hudLines(tier: tier, advanced: advanced, facts: facts)
             },
+            hostNotice: { dialed.connection?.launchNotice },
             make: { onState in
                 VrStreamSession(
-                    refreshHz: refreshHz,
                     dial: { headset, width, height, rate in
                         // Blocking Keychain work on the first load; the dial runs off the main thread.
                         let identity = (try? ClientIdentityStore.shared.load())?.identity
                         let connection = try VrDial.connect(
                             host: host, settings: settings, headset: headset,
-                            width: width, height: height, refreshHz: rate, identity: identity,
+                            width: width, height: height, refreshMilliHz: rate, identity: identity,
                             pq: ClientIdentityStore.pqTrust(for: host))
                         dialed.connection = connection
                         return connection
@@ -45,6 +43,8 @@ enum VrLauncher {
                     onState: onState)
             })
     }
+
+    private static let screen = DisplaySleepGuard()
 }
 
 /// The newest connection a VR stream dialed, for the stats overlay. Weak: the session owns it.

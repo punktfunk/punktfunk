@@ -245,9 +245,9 @@ pub fn open_for(
         }
         tracing::warn!(
             pinned = %connector,
-            "the streamed-screen pin names a monitor but the host is locked or signed out, and \
-             that screen cannot be captured — creating a virtual display instead; the pin applies \
-             again at the next session"
+            "the streamed-screen pin names a monitor but the host is locked, signed out or showing \
+             an admin prompt, and that screen cannot be captured — creating a virtual display \
+             instead; the pin applies again at the next session"
         );
     }
     #[cfg(target_os = "windows")]
@@ -511,7 +511,7 @@ pub fn resolve_topology(t: policy::Topology) -> policy::Topology {
 /// `unconfigured_topology`, the platform's own rule. Always concrete.
 ///
 /// `None` for a client is the host policy, which is also what an unidentified session
-/// (shared identity, GameStream) gets.
+/// (shared identity, no certificate) gets.
 pub fn effective_topology(client: Option<[u8; 32]>) -> policy::Topology {
     match topology_policy() {
         Some(p) => resolve_topology(p.effective_for(policy::fp_hex(client).as_deref()).topology),
@@ -614,6 +614,8 @@ fn unconfigured_topology() -> policy::Topology {
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/gamescope.rs"]
 mod gamescope;
+#[cfg(target_os = "linux")]
+pub use gamescope::NoVulkanDriver;
 
 /// The SteamOS takeover's restart verdict. Unconditional so its table runs without systemd.
 #[path = "vdisplay/linux/gamescope/launch.rs"]

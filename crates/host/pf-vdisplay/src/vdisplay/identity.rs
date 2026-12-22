@@ -546,11 +546,7 @@ pub(crate) fn identity_policy_for(
     default: crate::policy::Identity,
 ) -> crate::policy::Identity {
     crate::policy::prefs()
-        .configured()
-        .map(|p| {
-            p.effective_for(device_of(crate::policy::fp_hex(fp)).as_deref())
-                .identity
-        })
+        .identity_for(device_of(crate::policy::fp_hex(fp)).as_deref())
         .unwrap_or(default)
 }
 
@@ -866,7 +862,7 @@ mod tests {
         // A device's rebuild stays where it is, before and after the other one leaves.
         assert_eq!(console.connector(0, a, &[(0, a), (4, b)], none), 0);
         assert_eq!(console.connector(0, b, &[(4, b)], none), 4);
-        // Another device, or a Moonlight session, holds slot 0.
+        // Another device, or an anonymous session, holds slot 0.
         assert_eq!(console.connector(0, b, &[(0, a)], own), 4);
         assert_eq!(console.connector(0, b, &[(0, None)], own), 4);
         // No free identity slot leaves it where it was.

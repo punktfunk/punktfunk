@@ -1,5 +1,7 @@
 //! The driver's state and what each OpenVR call does with it.
 //!
+//! The driver stays out of a SteamVR that starts while no host listens ([`init`]).
+//!
 //! The headset exists only while the host runs a session. OpenVR cannot take a device back once
 //! added, so the driver adds the headset at the first session it sees, and between sessions
 //! reports it disconnected, with no valid pose. Before the first session it adds nothing, and a
@@ -19,14 +21,15 @@ use crate::pose;
 use crate::present::{FrameEvents, Frames};
 use pf_vr_proto::msg::SessionStart;
 use pf_vr_proto::pose::PoseSample;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How long `Init` waits for a session that is already running, so the headset is there from
-/// SteamVR's start. A host that starts SteamVR for a session has it open by then. With no host
-/// to connect to, `Init` does not wait.
+/// SteamVR's start. A host that starts SteamVR for a session has it open by then. `Init` does
+/// not wait for a host that refuses the driver.
 const INIT_WAIT: Duration = Duration::from_millis(500);
 
 /// The display SteamVR reads before any session: never shown, as no headset exists then.
@@ -35,6 +38,14 @@ pub const FALLBACK_DISPLAY: PfDisplay = PfDisplay {
     eye_height: 1920,
     projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
 };
+
+/// OpenVR's `EVRInitError` values that `Init` returns.
+const INIT_NONE: i32 = 0;
+/// `VRInitError_Init_HmdNotFound`: no hardware here, and nothing broken. vrserver itself gives
+/// apps this error when no driver has a headset, so the owner reads what they would anyway.
+const INIT_HMD_NOT_FOUND: i32 = 108;
+/// `VRInitError_Driver_Failed`: the driver is broken here.
+pub const INIT_FAILED: i32 = 200;
 
 const NO_DEVICE: u32 = u32::MAX;
 /// OpenVR's `TrackedDeviceClass_HMD`, and its `k_unMaxTrackedDeviceCount`.
@@ -84,6 +95,9 @@ const _: () = assert!(UNIVERSE_ID > 1);
 const PLAY_AREA_M: f32 = 2.0;
 const BOUNDS_M: f32 = 100.0;
 const WALL_M: f32 = 2.5;
+/// How far the seated origin lies above the floor, in metres. OpenVR puts it at the resting head,
+/// and the client takes the eyes to be this high when the headset goes on.
+const SEATED_ORIGIN_M: f32 = 1.6;
 
 struct Driver {
     shared: Arc<Shared>,
@@ -105,6 +119,8 @@ struct Device {
     shown: Option<(u64, u32)>,
     /// When `RunFrame` last looked for another driver's headset.
     looked: Option<Instant>,
+    /// When `RunFrame` last came.
+    ran: Option<Instant>,
 }
 
 /// What [`Driver::follow`] tells vrserver.
@@ -211,16 +227,28 @@ impl Driver {
         };
         let headset = self.id.load(Ordering::Relaxed) != NO_DEVICE;
         let now = pf_vr_proto::monotonic_ns();
-        self.hands.follow(read, session, headset, now);
+        let waits = &self.frames.runs().hands;
+        self.hands.follow(read, session, headset, now, waits);
     }
 }
 
-pub fn init() -> bool {
+/// Starts the driver for the host that listens at `path`, and returns an `EVRInitError`. With no
+/// host it opens no Vulkan device and leaves no thread or file behind, because vrserver unloads
+/// a driver whose `Init` fails.
+pub fn init(path: Option<PathBuf>) -> i32 {
+    let Some(path) = path else {
+        ffi::log("vr link: HOME is not set");
+        return INIT_FAILED;
+    };
+    if link::nobody_listens(&path) {
+        ffi::log("stays out of SteamVR: no host listens");
+        return INIT_HMD_NOT_FOUND;
+    }
     let gpu = match Gpu::new() {
         Ok(gpu) => Arc::new(gpu),
         Err(e) => {
             ffi::log(&format!("vulkan device: {e}"));
-            return false;
+            return INIT_FAILED;
         }
     };
     ffi::log(&format!(
@@ -235,19 +263,15 @@ pub fn init() -> bool {
         Ok(f) => f,
         Err(e) => {
             ffi::log(&format!("frame path: {e}"));
-            return false;
+            return INIT_FAILED;
         }
     };
     let events = FrameEvents(frames.clone());
-    let Some(path) = pf_vr_proto::default_socket() else {
-        ffi::log("vr link: HOME is not set");
-        return false;
-    };
     let thread = match link::spawn(shared.clone(), path, gpu.caps.clone(), events) {
         Ok(t) => t,
         Err(e) => {
             ffi::log(&format!("start the vr link thread: {e}"));
-            return false;
+            return INIT_FAILED;
         }
     };
     let end = Instant::now() + INIT_WAIT;
@@ -265,7 +289,7 @@ pub fn init() -> bool {
     });
     *DRIVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(d.clone());
     d.follow();
-    true
+    INIT_NONE
 }
 
 /// The frame path, between `Init` and `Cleanup`.
@@ -299,6 +323,11 @@ pub fn run_frame() {
     let now = Instant::now();
     let due = {
         let mut dev = d.device();
+        let runs = d.frames.runs();
+        runs.calls.fetch_add(1, Ordering::Relaxed);
+        if let Some(last) = dev.ran.replace(now) {
+            runs.gaps.add(now - last);
+        }
         let due = dev.looked.is_none_or(|t| now - t >= LOOK_EVERY);
         if due {
             dev.looked = Some(now);
@@ -407,12 +436,14 @@ fn display_of(s: &SessionStart) -> PfDisplay {
     }
 }
 
-/// The headset's chaperone, in the shape OpenVR's driver docs give it: one universe whose
-/// standing and seated origins are the raw origin, so a pose reaches an app as the driver
-/// reports it. The docs name the first key `json_id`, but SteamVR reads `jsonid`, as in its
-/// other JSON files, and refuses a chaperone without it. OpenVR has a calibration error for
-/// missing collision bounds (`ChaperoneCalibrationState_Error_CollisionBoundsInvalid`), so
-/// the universe has walls.
+/// The headset's chaperone, in the shape OpenVR's driver docs give it: one universe. The client
+/// sends heights above the floor, so the standing origin is the raw origin and the seated origin
+/// is [`SEATED_ORIGIN_M`] above it. SteamVR adds a `translation` to a raw position to get the
+/// position in that space, so an origin above the raw origin has a negative one.
+///
+/// The docs name the first key `json_id`, but SteamVR reads `jsonid`, as in its other JSON files,
+/// and refuses a chaperone without it. OpenVR has a calibration error for missing collision
+/// bounds (`ChaperoneCalibrationState_Error_CollisionBoundsInvalid`), so the universe has walls.
 /// The host does not know the player's room, so the walls stand out of anyone's reach.
 /// It never changes, so its time is fixed.
 fn chaperone() -> String {
@@ -424,9 +455,10 @@ fn chaperone() -> String {
             format!("[[{x0},0,{z0}],[{x0},{WALL_M},{z0}],[{x1},{WALL_M},{z1}],[{x1},0,{z1}]]")
         })
         .collect();
-    let origin = r#"{"translation":[0,0,0],"yaw":0}"#;
+    let origin = |y: f32| format!(r#"{{"translation":[0,{y},0],"yaw":0}}"#);
+    let (standing, seated) = (origin(0.0), origin(-SEATED_ORIGIN_M));
     format!(
-        r#"{{"jsonid":"chaperone_info","version":5,"time":"2026-12-18T00:00:00","universes":[{{"collision_bounds":[{}],"play_area":[{PLAY_AREA_M},{PLAY_AREA_M}],"seated":{origin},"standing":{origin},"universeID":{UNIVERSE_ID}}}]}}"#,
+        r#"{{"jsonid":"chaperone_info","version":5,"time":"2026-12-22T00:00:00","universes":[{{"collision_bounds":[{}],"play_area":[{PLAY_AREA_M},{PLAY_AREA_M}],"seated":{seated},"standing":{standing},"universeID":{UNIVERSE_ID}}}]}}"#,
         walls.join(",")
     )
 }
@@ -473,11 +505,11 @@ mod tests {
         assert!(other_headset([dev(CLASS_HMD, SERIAL), dev(CLASS_HMD, "")]));
     }
 
-    /// The chaperone is one universe, the headset's own, with both origins at the raw origin and
-    /// four walls 50 m from the origin. Each wall is an upright rectangle whose corners run
+    /// The chaperone is one universe, the headset's own, with the standing origin at the raw origin
+    /// and four walls 50 m from it. Each wall is an upright rectangle whose corners run
     /// bottom, top, top, bottom, so its outline does not cross itself.
     #[test]
-    fn the_chaperone_is_the_headsets_universe_at_the_raw_origin() {
+    fn the_chaperone_is_the_headsets_universe() {
         let json: serde_json::Value = serde_json::from_str(&chaperone()).expect("valid JSON");
         assert_eq!(json["jsonid"], "chaperone_info");
         assert_eq!(json["version"], 5);
@@ -489,8 +521,10 @@ mod tests {
             let all = v.as_array().expect("an array").iter();
             all.map(|n| n.as_f64().expect("a number")).collect()
         };
+        assert_eq!(numbers(&u["standing"]["translation"]), [0.0; 3]);
+        // Added to a head 1.6 m above the floor, this gives seated height 0.
+        assert_eq!(numbers(&u["seated"]["translation"]), [0.0, -1.6, 0.0]);
         for origin in [&u["standing"], &u["seated"]] {
-            assert_eq!(numbers(&origin["translation"]), [0.0; 3]);
             assert_eq!(origin["yaw"].as_f64(), Some(0.0));
         }
         let side = f64::from(PLAY_AREA_M);

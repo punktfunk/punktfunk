@@ -82,6 +82,9 @@ struct DrawnKey {
     players: u32,
     /// The tags' alpha, quantized as the banner's.
     tags_step: u8,
+    /// The side's map is over the chrome. An open map redraws every frame, and the frame after
+    /// it closes has to redraw too.
+    map: bool,
 }
 
 impl DrawnKey {
@@ -108,6 +111,7 @@ impl DrawnKey {
                 .iter()
                 .fold(u32::from(c.lost), |m, &n| m | 1 << n.min(31)),
             tags_step: (c.tags_alpha * 32.0).round() as u8,
+            map: c.map,
         }
     }
 }
@@ -239,6 +243,8 @@ pub struct SkiaOverlay {
     console_cost: FrameCost,
     /// The compact map across the window, and the controller it is open for.
     compact: Option<(u32, crate::Map)>,
+    /// When the compact map last drew: its clock, as the ring keeps its own.
+    compact_drawn_at: Option<Instant>,
 }
 
 /// What builds the console of a side opened later: the first console's handles, which give
@@ -280,6 +286,7 @@ impl SkiaOverlay {
             console_at: None,
             console_cost: FrameCost::default(),
             compact: None,
+            compact_drawn_at: None,
         }
     }
 
@@ -634,7 +641,7 @@ impl Side {
             self.ring_k = f64::from(scale);
         }
         let map = (self.shell.as_mut())
-            .is_some_and(|s| s.draw_own_map(canvas, size.0, size.1, fonts, ctx.pads));
+            .is_some_and(|s| s.draw_own_map(canvas, size, ctx.height, fonts, ctx.pads));
         let hud_only = c.resize_phase.is_none() && !banner && c.ring_key == 0 && !map;
         (hud_rects, hud_only)
     }
@@ -849,6 +856,12 @@ impl Overlay for SkiaOverlay {
         }
     }
 
+    fn wifi_scan_stalled(&mut self, side: SideId) {
+        if let Some(shell) = self.side_mut(side).and_then(|s| s.shell.as_mut()) {
+            shell.scan_stalled = true;
+        }
+    }
+
     fn start_status(&mut self, side: SideId, status: punktfunk_core::quic::StartStatus) {
         if let Some(shell) = self.side_mut(side).and_then(|s| s.shell.as_mut()) {
             shell.start_status(status);
@@ -922,6 +935,7 @@ impl Overlay for SkiaOverlay {
         let plays = self.plays();
         let map = crate::Map::compact(sides, pad, |side| plays_of(&plays, side));
         self.compact = Some((pad, map));
+        self.compact_drawn_at = None;
     }
 
     fn compact_for(&self) -> Option<u32> {
@@ -1116,7 +1130,9 @@ impl SkiaOverlay {
         let on_glass = self.slots[self.current]
             .as_ref()
             .filter(|s| (s.width, s.height, s.ten_bit) == (width, height, ten_bit));
-        let maps = self.compact.is_some() || chromes.iter().flatten().any(|c| c.map);
+        // The slot that last drew the compact map is not handed back once the map is closed.
+        let compact = self.compact.is_some() || self.compact_drawn_at.is_some();
+        let maps = compact || chromes.iter().flatten().any(|c| c.map);
         let unchanged = on_glass.is_some()
             && !maps
             && ctxs.iter().zip(&chromes).all(|(ctx, chrome)| {
@@ -1146,6 +1162,7 @@ impl SkiaOverlay {
             sides,
             fonts,
             compact,
+            compact_drawn_at,
             ..
         } = self;
         let gpu = gpu.as_mut().expect("init ran");
@@ -1183,7 +1200,11 @@ impl SkiaOverlay {
         let console = sides.iter_mut().find_map(|s| s.shell.as_mut());
         if let (Some((_, map)), Some(shell)) = (compact.as_mut(), console) {
             let pads = ctxs.iter().map(|c| c.pads).find(|p| !p.is_empty());
-            shell.draw_map(canvas, map, width, height, fonts, pads.unwrap_or_default());
+            let dt = ring_dt(compact_drawn_at);
+            let pads = pads.unwrap_or_default();
+            shell.draw_map(canvas, map, width, height, fonts, pads, dt);
+        } else {
+            *compact_drawn_at = None;
         }
         let budget = match ks.is_empty() {
             true => base,
@@ -1486,6 +1507,18 @@ mod tests {
             assert!(c.tags.is_empty() && !c.lost);
             assert!(DrawnKey::of(&ctx, c, 1280, 800) == DrawnKey::of(&ctx, &before, 1280, 800));
         }
+    }
+
+    /// A map that closes leaves nothing else changed, and its last frame is not handed back.
+    #[test]
+    fn a_closed_map_redraws_the_slot() {
+        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
+        let ctx = hint_only(&shortcuts, WHOLE);
+        let mut c = Side::new(SideId::FIRST, None).chrome(&ctx);
+        let closed = DrawnKey::of(&ctx, &c, 1280, 800);
+        c.map = true;
+        let open = DrawnKey::of(&ctx, &c, 1280, 800);
+        assert!(!Drawn::of(open, &ctx, None).shows(closed, &ctx, None));
     }
 
     /// The exit hint's words are part of what the slot shows: a pad plugged in while the hint

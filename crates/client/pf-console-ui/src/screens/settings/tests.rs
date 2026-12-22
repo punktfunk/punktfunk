@@ -2038,7 +2038,7 @@ fn every_row_has_exactly_one_tab() {
             seen.push(*id);
         }
     }
-    assert_eq!(seen.len(), 77, "{seen:?}");
+    assert_eq!(seen.len(), 78, "{seen:?}");
     assert!(
         !seen.contains(&RowId::AdvancedChanged),
         "built per tab, never listed"
@@ -2686,6 +2686,31 @@ fn a_presets_hdr_yes_leaves_the_device_off() {
 }
 
 mod platforms;
+
+/// Rows run on under the section strip and the explainer, on the shell's trays. Each tray
+/// reaches a run-up past its band; the top one only once rows lie under the strip, so the
+/// first row rests sharp.
+#[test]
+fn the_trays_run_up_into_the_rows_under_the_strip_and_the_explainer() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut settings = Settings {
+        show_advanced: true,
+        ..Settings::default()
+    };
+    let library = crate::library::LibraryShared::default();
+    let mut ctx = Ctx::test(&mut settings, &library);
+    let mut s = SettingsScreen::with_presets(Vec::new());
+    let (k, rect) = (1.0, Rect::from_ltrb(0.0, 88.0, 1280.0, 400.0));
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 486)).unwrap();
+    let (strip, lead) = (TAB_STRIP_H as f32, crate::widgets::TRAY_LEAD as f32);
+    s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
+    assert!(s.list.bleed, "the rows run under the trays");
+    assert_eq!(s.pinned(k), (strip, FOOT_DETAIL_H as f32 + lead), "at rest");
+    s.list.jump_to(s.row_ids(&ctx).len() - 1);
+    s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
+    assert!(s.list.scrolled() > lead, "the section scrolls here");
+    assert_eq!(s.pinned(k).0, strip + lead, "rows lie under the strip");
+}
 
 /// A hint that wraps takes the band it needs: the rows end above it, and its last line ends
 /// above the screen's foot.

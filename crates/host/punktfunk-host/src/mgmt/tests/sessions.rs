@@ -188,6 +188,26 @@ async fn muting_one_session_leaves_the_other_hearing() {
     assert!(!muted(one.id));
 }
 
+/// The operator mutes a Moonlight session like any other. Its access and player stay refused:
+/// that plane has no lane for either.
+#[tokio::test]
+async fn a_moonlight_session_can_be_muted() {
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    let app = test_app(test_state(), None);
+    let (row, _life) = crate::session_status::tests::fake_compat();
+    let mut answers = Vec::new();
+    for (lane, body) in [
+        ("audio", serde_json::json!({ "muted": true })),
+        ("player", serde_json::json!({ "slot": 1 })),
+    ] {
+        let uri = format!("/api/v1/session/{}/{lane}", row.id);
+        answers.push(send(&app, json_req(Method::PUT, &uri, body)).await.0);
+    }
+    assert_eq!(answers, [StatusCode::NO_CONTENT, StatusCode::CONFLICT]);
+    let controls = crate::session_status::controls(row.id).unwrap();
+    assert!(controls.muted.load(Ordering::SeqCst));
+}
+
 /// The operator places one session's player: the pick lands on that row of `/status`
 /// and nothing else, and it can be handed back.
 ///

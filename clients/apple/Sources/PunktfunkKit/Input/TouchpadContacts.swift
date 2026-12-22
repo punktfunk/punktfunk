@@ -3,8 +3,8 @@
 // fraction of it, a platform timestamp in µs, what the touch mouse still sends while a
 // touchscreen's fingers travel as contacts (frame mode), and what a captured Mac trackpad sends
 // beside its contacts. Both decide again when core's touchpad changes
-// (`.punktfunkTouchpadChanged`) and fall back to the ordinary pointer path when core refuses a
-// call.
+// (`.punktfunkTouchpadChanged`, `.punktfunkCapsChanged`) and fall back to the ordinary pointer
+// path when core refuses a call.
 //
 // The capture halves: StreamViewIOS.swift (touchscreen frames, the iPad trackpad's pinch) and
 // StreamView.swift (the Mac trackpad). TouchpadContactsTests pins this file.
@@ -72,9 +72,9 @@ enum TouchpadContacts {
 }
 
 /// Whether a touchscreen's fingers travel as the host touchpad's contacts (frame mode). The
-/// host's touchpad is read at `refresh`: session start and each change of the scroll inversion,
-/// which core answers with no touchpad. A refused call drops it until the next `refresh`, so a
-/// finger is never muted while core takes nothing.
+/// host's touchpad is read at `refresh`: session start, each change of the scroll inversion,
+/// which core answers with no touchpad, and each change of the host's capabilities. A refused call
+/// drops it until the next `refresh`, so a finger is never muted while core takes nothing.
 struct FrameMode {
     /// The host's touchpad as last read: it presents one, and its OS clicks on taps.
     private(set) var touchpad = (presents: false, taps: false)

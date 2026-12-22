@@ -198,6 +198,11 @@ macro_rules! compositor_names {
                 }
             }
 
+            /// The host streams Steam's Game Mode or a game's own gamescope, not a desktop.
+            pub fn is_game_mode(self) -> bool {
+                matches!(self, Self::Gamescope)
+            }
+
             /// The spellings that name this row besides its name.
             #[cfg(test)]
             fn aliases(self) -> &'static [&'static str] {
@@ -395,6 +400,17 @@ pad_kinds! {
     /// [`GamepadPref::Switch2Pro`].
     Switch2GameCube = 18, "switch2gamecube", ["switch2-gamecube", "gamecube"],
         "GameCube (Switch 2)", false, false;
+    /// Razer Kishi V2 and V2 Pro, a phone grip: two extra buttons by the triggers. No host builds
+    /// a Kishi; each builds what it builds for [`GamepadPref::XboxElite`], as for the three below.
+    RazerKishiV2 = 19, "razerkishiv2", ["kishi-v2", "kishiv2"], "Razer Kishi V2", false, false;
+    /// Razer Kishi V3: two back buttons.
+    RazerKishiV3 = 20, "razerkishiv3", ["kishi-v3", "kishiv3"], "Razer Kishi V3", false, false;
+    /// Razer Kishi V3 Pro and V3 Pro XL: two back buttons, two extra bumpers.
+    RazerKishiV3Pro = 21, "razerkishiv3pro", ["kishi-v3-pro", "kishiv3pro"], "Razer Kishi V3 Pro",
+        false, false;
+    /// Razer Kishi Ultra: two extra bumpers.
+    RazerKishiUltra = 22, "razerkishiultra", ["kishi-ultra", "kishiultra"], "Razer Kishi Ultra",
+        false, false;
 }
 
 /// Pads whose own kind a platform's pad type cannot name, by USB vendor and product id. SDL 3.4
@@ -429,6 +445,10 @@ const PAD_USB_IDS: &[(u16, u16, GamepadPref)] = {
         (0x0F0D, 0x0196, HoripadSteam),
         (0x057E, 0x2069, Switch2Pro),
         (0x057E, 0x2073, Switch2GameCube),
+        // A Kishi in its HID mode. Its X-input mode shares one id across models: the name decides.
+        (0x1532, 0x071A, RazerKishiUltra),
+        (0x1532, 0x0721, RazerKishiV3),
+        (0x1532, 0x0724, RazerKishiV3Pro),
     ]
 };
 
@@ -440,6 +460,26 @@ pub fn pad_kind_for_usb_id(vid: u16, pid: u16) -> Option<GamepadPref> {
         .iter()
         .find(|&&(v, p, _)| (v, p) == (vid, pid))
         .map(|&(_, _, kind)| kind)
+}
+
+/// The kind of a Razer Kishi by the name it gives itself, for a pad whose USB id does not say:
+/// a Kishi's X-input mode has one id for every model, and iOS shows no id at all. `None`: not a
+/// Kishi this table knows. The longer model name is tried first, so "V3 Pro XL" is a V3 Pro.
+/// `clients/shared/pad-name-vectors.json` pins it for Android and Apple too.
+pub fn pad_kind_for_name(name: &str) -> Option<GamepadPref> {
+    let name = name.to_ascii_lowercase();
+    if !name.contains("kishi") {
+        return None;
+    }
+    [
+        ("v3 pro", GamepadPref::RazerKishiV3Pro),
+        ("v3", GamepadPref::RazerKishiV3),
+        ("ultra", GamepadPref::RazerKishiUltra),
+        ("v2", GamepadPref::RazerKishiV2),
+    ]
+    .into_iter()
+    .find(|(model, _)| name.contains(model))
+    .map(|(_, kind)| kind)
 }
 
 /// Whether motion for one pad can reach the game.
@@ -1118,6 +1158,10 @@ mod tests {
             GamepadPref::XboxOne,
             GamepadPref::XboxElite,
             GamepadPref::Switch2GameCube,
+            GamepadPref::RazerKishiV2,
+            GamepadPref::RazerKishiV3,
+            GamepadPref::RazerKishiV3Pro,
+            GamepadPref::RazerKishiUltra,
         ] {
             assert!(
                 !p.has_motion(),
@@ -1184,7 +1228,7 @@ mod tests {
             assert_eq!(GamepadPref::from_u8(p.to_u8()), p);
             assert_eq!(GamepadPref::from_name(p.as_str()), Some(p));
         }
-        // Bytes 0..=18 are assigned and pinned; older peers may know only a prefix.
+        // Bytes 0..=22 are assigned and pinned; older peers may know only a prefix.
         for (v, p) in [
             (0, GamepadPref::Auto),
             (1, GamepadPref::Xbox360),
@@ -1205,12 +1249,16 @@ mod tests {
             (16, GamepadPref::JoyConPair),
             (17, GamepadPref::Switch2Pro),
             (18, GamepadPref::Switch2GameCube),
+            (19, GamepadPref::RazerKishiV2),
+            (20, GamepadPref::RazerKishiV3),
+            (21, GamepadPref::RazerKishiV3Pro),
+            (22, GamepadPref::RazerKishiUltra),
         ] {
             assert_eq!(p.to_u8(), v);
             assert_eq!(GamepadPref::from_u8(v), p);
         }
         // Next unassigned byte degrades to Auto; assigning it later must update this.
-        assert_eq!(GamepadPref::from_u8(19), GamepadPref::Auto);
+        assert_eq!(GamepadPref::from_u8(23), GamepadPref::Auto);
         assert_eq!(GamepadPref::from_name("PS5"), Some(GamepadPref::DualSense));
         assert_eq!(GamepadPref::from_name("x360"), Some(GamepadPref::Xbox360));
         assert_eq!(GamepadPref::from_name("ps4"), Some(GamepadPref::DualShock4));
@@ -1288,6 +1336,17 @@ mod tests {
         }
         // An id the table lacks is its platform's to decide: 8BitDo's X-input mode.
         assert_eq!(pad_kind_for_usb_id(0x2DC8, 0x310B), None);
+    }
+
+    /// Each row's name gives its kind, the same in Kotlin and Swift.
+    #[test]
+    fn pad_name_vectors() {
+        let raw = include_str!("../../../../clients/shared/pad-name-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
+        for row in file["names"].as_array().expect("names") {
+            let kind = pad_kind_for_name(row["name"].as_str().unwrap());
+            assert_eq!(kind.map(GamepadPref::as_str), row["kind"].as_str(), "{row}");
+        }
     }
 
     /// The cross-language contract: each row of the file holds every column of its kind's row,

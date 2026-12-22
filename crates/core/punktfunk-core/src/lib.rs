@@ -13,9 +13,9 @@
 
 // `unsafe` is crate-denied. Parsers of network bytes stay safe Rust. Carve-outs are only
 // `client` (thread ids, QoS pins, hostname), `crash_windows`, the transport syscall shims
-// (`udp`, `qos_windows`, `ifinfo`, `sockstat`), the parity lane's frame borrow (`session::seal`),
-// the version slot's volatile read (`version_slot`) and two tests. A wire parser may not add one;
-// SAFETY proofs sit next to each `unsafe`.
+// (`udp`, `qos_windows`, `ifinfo`, `sockstat`, `wifi_scan`), the parity lane's frame borrow
+// (`session::seal`), the version slot's volatile read (`version_slot`) and two tests. A wire
+// parser may not add one; SAFETY proofs sit next to each `unsafe`.
 #![deny(unsafe_code)]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
@@ -120,11 +120,11 @@ fn env_value_on(value: &str) -> bool {
 ///
 /// The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 /// (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-pub const ABI_VERSION: u32 = 97;
+pub const ABI_VERSION: u32 = 100;
 /// FNV-1a of the generated `include/punktfunk_core.h` without comments or the version define.
 /// `gen-headers`'s `abi_header_hash` test fails on a change; update this beside `ABI_VERSION`.
 /// cbindgen:ignore
-pub const ABI_HEADER_HASH: u64 = 0xb2a0_eeee_198f_9a3b;
+pub const ABI_HEADER_HASH: u64 = 0x1ec6_611f_52fd_c520;
 
 #[cfg(test)]
 mod env_tests {

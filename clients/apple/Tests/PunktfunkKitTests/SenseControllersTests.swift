@@ -1,6 +1,6 @@
 // The Sense controllers of a VR stream, with fakes for the HID devices over the real core: which
 // device is which hand, devices that come, go, stall and refuse, the calibration's retries, the
-// presses told at once and the output reports at their times. No controller and no headset.
+// reports told at once and the output reports at their times. No controller and no headset.
 
 #if os(macOS)
 import os
@@ -14,7 +14,7 @@ final class SenseControllersTests: XCTestCase {
     private static let free: [UInt8] = [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     /// Resistance from the middle of the trigger's way.
     private static let stiff: [UInt8] = [0x21, 0xE0, 3, 0, 0, 0, 0, 0, 0, 0, 0]
-    private let presses = OSAllocatedUnfairLock(initialState: 0)
+    private let told = OSAllocatedUnfairLock(initialState: 0)
     private var pulse: UInt8 = 0
     /// When every report of a test arrives and every state is asked for, also the head's last
     /// report: a slow test is no silence.
@@ -42,7 +42,9 @@ final class SenseControllersTests: XCTestCase {
         let tracker = try stillTracker()
         let bus = FakeSenseBus()
         self.bus = bus
-        sense = try XCTUnwrap(SenseControllers(tracker: tracker, openWaitsS: openWaitsS, makeBus: { bus }))
+        // No test here is slow enough for silence to move a hand: those below that test it make their own.
+        sense = try XCTUnwrap(
+            SenseControllers(tracker: tracker, openWaitsS: openWaitsS, silentS: 60, makeBus: { bus }))
         open()
         XCTAssertEqual(bus.started.wait(timeout: .now() + 60), .success)
     }
@@ -53,8 +55,8 @@ final class SenseControllersTests: XCTestCase {
     }
 
     private func open() {
-        let presses = presses
-        sense.open(onPress: { presses.withLock { $0 += 1 } })
+        let told = told
+        sense.open(onReport: { told.withLock { $0 += 1 } })
     }
 
     /// The controllers the stream sends at `ns`, of `controllers` or else of the test's own.
@@ -112,21 +114,22 @@ final class SenseControllersTests: XCTestCase {
         XCTAssertEqual(state.right.reported_ns, r.reported_ns + 7)
     }
 
-    /// Each press, release and touch is told as its report comes; a report without one is not.
-    func testAPressIsToldAtOnce() throws {
-        let right = bus.connect(.right)
-        let told = { self.presses.withLock { $0 } }
+    /// Each report is told as it comes, with a press or without one. One that is broken, or of a
+    /// controller that left, is not.
+    func testEachReportIsToldAtOnce() throws {
+        let left = bus.connect(.left), right = bus.connect(.right)
+        let count = { self.told.withLock { $0 } }
         right.report(at: t)
-        right.report(trigger: 90, at: t)
-        XCTAssertEqual(told(), 0)
-        right.report(buttons: [0x20, 0, 0], at: t)
-        XCTAssertEqual(told(), 1, "grip pressed")
-        right.report(buttons: [0x20, 0, 0], at: t)
-        XCTAssertEqual(told(), 1)
+        XCTAssertEqual(count(), 1)
         right.report(at: t)
-        XCTAssertEqual(told(), 2, "grip released")
-        right.report(buttons: [0, 0, 0x01], at: t)
-        XCTAssertEqual(told(), 3, "a finger on the upper button")
+        XCTAssertEqual(count(), 2, "nothing changed")
+        left.report(trigger: 90, at: t)
+        XCTAssertEqual(count(), 3)
+        left.brokenReport(at: t)
+        XCTAssertEqual(count(), 3)
+        bus.disconnect(left)
+        left.report(at: t)
+        XCTAssertEqual(count(), 3)
     }
 
     func testACabledControllerGetsTheCablesReport() throws {
@@ -172,11 +175,11 @@ final class SenseControllersTests: XCTestCase {
     func testAControllerThatIsConnectedBeforeTheStreamJoins() throws {
         let left = FakeSenseDevice(.left), right = FakeSenseDevice(.right)
         let early = FakeSenseBus(present: [left, right])
-        let told = presses
+        let told = told
         let controllers = try XCTUnwrap(
             SenseControllers(tracker: try stillTracker(), openWaitsS: openWaitsS, makeBus: { early }))
         defer { controllers.close() }
-        controllers.open(onPress: { told.withLock { $0 += 1 } })
+        controllers.open(onReport: { told.withLock { $0 += 1 } })
         XCTAssertEqual(early.started.wait(timeout: .now() + 60), .success)
         early.settle()
         XCTAssertEqual([left.opens, right.opens], [1, 1], "both opened, with no callback after the start")
@@ -186,7 +189,7 @@ final class SenseControllersTests: XCTestCase {
         let hands = at(t, of: controllers)
         XCTAssertEqual(try XCTUnwrap(hands.left).trigger, 0.2, accuracy: 1e-6)
         XCTAssertEqual(try XCTUnwrap(hands.right).grip, 1)
-        XCTAssertEqual(told.withLock { $0 }, 1, "the grip's press is told")
+        XCTAssertEqual(told.withLock { $0 }, 3)
         try wait { left.sent.count == 1 && right.sent.count == 1 }
     }
 
@@ -493,8 +496,148 @@ final class SenseControllersTests: XCTestCase {
         XCTAssertEqual(gone.reads, reads)
     }
 
+    /// Controllers that count `silentS` without a report as silence, on a bus of their own.
+    private func quick(silentS: Double = 0.2) throws -> (SenseControllers, FakeSenseBus) {
+        let bus = FakeSenseBus()
+        let controllers = try XCTUnwrap(SenseControllers(
+            tracker: try stillTracker(), openWaitsS: openWaitsS, silentS: silentS, makeBus: { bus }))
+        controllers.open(onReport: {})
+        XCTAssertEqual(bus.started.wait(timeout: .now() + 60), .success)
+        return (controllers, bus)
+    }
+
+    /// macOS may not say that a controller went. When its hand comes again, the silent one gives
+    /// way, and a removal of it that still comes changes nothing.
+    func testASilentControllerGivesWayToANewOneOfItsHand() throws {
+        let (controllers, bus) = try quick()
+        defer { controllers.close() }
+        let old = bus.connect(.left)
+        old.report(trigger: 255, at: t)
+        Thread.sleep(forTimeInterval: 0.25)
+        let new = bus.connect(.left)
+        XCTAssertEqual(new.opens, 1)
+        try wait { old.closes == 1 }
+        new.report(trigger: 0, at: t)
+        XCTAssertEqual(at(t, of: controllers).left?.trigger, 0)
+        bus.disconnect(old)
+        bus.settle()
+        XCTAssertEqual([old.closes, new.closes], [1, 0])
+        new.report(trigger: 51, at: t)
+        XCTAssertEqual(try XCTUnwrap(at(t, of: controllers).left).trigger, 0.2, accuracy: 1e-6)
+        XCTAssertEqual(bus.live(.left), 1)
+    }
+
+    /// One that comes while the hand's controller reports waits, and takes the hand once that one
+    /// leaves, or falls silent. Twelve reports in each silence: a stalled scheduler opens nothing.
+    func testANewControllerWaitsWhileTheHandsOneReports() throws {
+        let (controllers, bus) = try quick(silentS: 0.6)
+        defer { controllers.close() }
+        let first = bus.connect(.left), second = bus.connect(.left)
+        XCTAssertEqual(second.opens, 0, "the first one opened just now")
+        bus.disconnect(first)
+        XCTAssertEqual(second.opens, 1)
+
+        let third = bus.connect(.left)
+        for _ in 0..<10 {
+            second.report(at: t)
+            Thread.sleep(forTimeInterval: 0.05)
+            XCTAssertEqual(third.opens, 0)
+        }
+        second.report(at: t)
+        let quiet = Date()
+        try wait(5) { third.opens == 1 }
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(quiet), 0.59)
+        try wait { second.closes == 1 }
+        third.report(trigger: 0, at: t)
+        XCTAssertNotNil(at(t, of: controllers).left)
+    }
+
+    /// One that waited behind a reporting controller, and that macOS refuses once that one falls
+    /// silent, is opened on a later try without another controller coming or going.
+    func testAWaitingControllerRefusedAfterTheSilenceIsTriedAgain() throws {
+        let (controllers, bus) = try quick(silentS: 0.6)
+        defer { controllers.close() }
+        let holder = bus.connect(.left)
+        let waiting = bus.connect(.left, refuses: 1)
+        for _ in 0..<5 {
+            holder.report(at: t)
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertEqual(waiting.opens, 0)
+        try wait(5) { waiting.opens == 2 }
+        try wait { holder.closes == 1 }
+        waiting.report(trigger: 0, at: t)
+        XCTAssertNotNil(at(t, of: controllers).left)
+    }
+
+    /// The same when the silent holder gives way to a controller that comes.
+    func testANewControllerRefusedAfterTheSilenceIsTriedAgain() throws {
+        let (controllers, bus) = try quick()
+        defer { controllers.close() }
+        let holder = bus.connect(.left)
+        Thread.sleep(forTimeInterval: 0.25)
+        let new = bus.connect(.left, refuses: 1)
+        XCTAssertEqual(holder.closes, 1)
+        try wait(5) { new.opens == 2 }
+        new.report(trigger: 0, at: t)
+        XCTAssertNotNil(at(t, of: controllers).left)
+    }
+
+    /// Of two that wait, the newer takes the free hand. The older never displaces it, also not
+    /// across a gap: it may be a device that went without a removal.
+    func testAnOlderSpareNeverDisplacesALaterHolder() throws {
+        let (controllers, bus) = try quick()
+        defer { controllers.close() }
+        let first = bus.connect(.left)
+        let older = bus.connect(.left), newer = bus.connect(.left)
+        bus.disconnect(first)
+        XCTAssertEqual([older.opens, newer.opens], [0, 1])
+        newer.report(at: t)
+        Thread.sleep(forTimeInterval: 0.5)
+        newer.report(trigger: 0, at: t)
+        XCTAssertEqual([older.opens, newer.closes], [0, 0])
+        XCTAssertNotNil(at(t, of: controllers).left)
+    }
+
+    /// A clear while a spare waits for its holder's silence: the look that was due opens nothing.
+    func testAClearStopsTheWatchForSilence() {
+        final class Heard { var ns = Int64(Psvr2Device.now()) }
+        let queue = DispatchQueue(label: "hands"), heard = Heard()
+        let hands = SenseHands(
+            queue: queue, silentS: 0.1, take: { $0.open(onReport: { _, _ in }) },
+            heardNs: { _ in heard.ns }, release: { _ in }, forget: { _ in })
+        let holder = FakeSenseDevice(.left), waiting = FakeSenseDevice(.left)
+        queue.sync {
+            hands.found(holder)
+            hands.found(waiting)
+            hands.clear()
+            heard.ns = 0
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        queue.sync {}
+        XCTAssertEqual([holder.opens, waiting.opens], [1, 0])
+    }
+
+    /// Controllers switched off and on again whose removals never come leave one device per hand,
+    /// on the bus too.
+    func testPowerCyclesInARowLeaveOneDevicePerHand() throws {
+        let (controllers, bus) = try quick()
+        defer { controllers.close() }
+        var cycles: [FakeSenseDevice] = []
+        for _ in 0..<5 {
+            let device = bus.connect(.left)
+            device.report(at: t)
+            cycles.append(device)
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        XCTAssertEqual(cycles.map(\.opens), [1, 1, 1, 1, 1])
+        try wait { cycles.dropLast().allSatisfy { $0.closes == 1 } }
+        XCTAssertEqual(cycles.last?.closes, 0)
+        XCTAssertEqual(bus.live(.left), 1)
+    }
+
     /// One half of a plausible calibration: 540°/s over 4420 counts, 1 g over 4080.
-    private static func calibration(part: UInt8) -> [UInt8] {
+    static func calibration(part: UInt8) -> [UInt8] {
         var data = [UInt8](repeating: 0, count: 116)
         func put(_ at: Int, _ v: Int16) {
             data[at] = UInt8(truncatingIfNeeded: v)
@@ -517,12 +660,14 @@ final class SenseControllersTests: XCTestCase {
 
 /// Connects and disconnects fakes as IOKit's callbacks do, on the queue it was given. `present`
 /// are connected already: `start` names them before it returns, as IOKit does.
-private final class FakeSenseBus: SenseBus {
+final class FakeSenseBus: SenseBus {
     private var queue: DispatchQueue?
     private var found: ((SenseDevice) -> Void)?
     private var left: ((SenseDevice) -> Void)?
     private let present: [FakeSenseDevice]
     private(set) var stops = 0
+    /// Connected, and neither disconnected nor forgotten. Touched on `queue`.
+    private var connected: [FakeSenseDevice] = []
     let started = DispatchSemaphore(value: 0)
 
     init(present: [FakeSenseDevice] = []) { self.present = present }
@@ -539,22 +684,35 @@ private final class FakeSenseBus: SenseBus {
         (found, left) = (nil, nil)
     }
 
+    func forget(_ device: SenseDevice) { connected.removeAll { $0 === device } }
+
+    func live(_ hand: SenseHand) -> Int { queue?.sync { connected.filter { $0.hand == hand }.count } ?? 0 }
+
     func connect(_ hand: SenseHand, refuses: Int = 0, halves: [[UInt8]?] = []) -> FakeSenseDevice {
         let device = FakeSenseDevice(hand, refuses: refuses, halves: halves)
-        queue?.sync { found?(device) }
+        queue?.sync {
+            connected.append(device)
+            found?(device)
+        }
         return device
     }
 
     func connectLater(_ device: FakeSenseDevice) { queue?.async { self.found?(device) } }
 
-    func disconnect(_ device: FakeSenseDevice) { queue?.sync { left?(device) } }
+    /// Also one it was told to forget: a removal that comes late.
+    func disconnect(_ device: FakeSenseDevice) {
+        queue?.sync {
+            connected.removeAll { $0 === device }
+            left?(device)
+        }
+    }
 
     /// Returns once everything queued before has run.
     func settle() { queue?.sync {} }
 }
 
 /// One controller lying still. It keeps `onReport` past its close, as a report under way does.
-private final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
+final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
     struct Sent {
         let bytes: [UInt8]
         let ns: UInt64
@@ -644,6 +802,13 @@ private final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
         withUnsafeBytes(of: DualSenseHID.crc32(seed: 0xA1, b[..<74]).littleEndian) {
             b.replaceSubrange(74..<78, with: $0)
         }
+        b.withUnsafeBytes { onReport?($0, ns) }
+    }
+
+    /// A Bluetooth report whose checksum does not fit.
+    func brokenReport(at ns: Int64) {
+        var b = [UInt8](repeating: 0, count: 78)
+        b[0] = 0x31
         b.withUnsafeBytes { onReport?($0, ns) }
     }
 

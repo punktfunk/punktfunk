@@ -1,7 +1,7 @@
 // A VR stream from a real host to a plugged-in PS VR2:
 // `PUNKTFUNK_VR_HOST=host[:port] PUNKTFUNK_VR_SECONDS=600 swift test --filter VrStreamHardwareTests`
-// streams for that long and prints the session's counts. `PUNKTFUNK_VR_HZ` picks 90 or 120. The
-// same guard as `VrPresenterHardwareTests`: only while the Punktfunk app is closed or idle.
+// streams for that long and prints the session's counts. `PUNKTFUNK_VR_HZ` picks 90 or 120, as
+// in the app: without it, 90. The same guard as `VrPresenterHardwareTests`: only while the Punktfunk app is closed or idle.
 
 #if os(macOS)
 import os
@@ -15,7 +15,6 @@ final class VrStreamHardwareTests: XCTestCase {
             throw XCTSkip("set PUNKTFUNK_VR_HOST to stream from a VR host to a plugged-in PS VR2")
         }
         let seconds = env["PUNKTFUNK_VR_SECONDS"].flatMap(Double.init) ?? 60
-        let hz = env["PUNKTFUNK_VR_HZ"].flatMap(Int.init) ?? 90
         let parts = target.split(separator: ":", maxSplits: 1)
         let host = String(parts[0]), port = parts.count > 1 ? UInt16(parts[1]) ?? 9777 : 9777
         guard (VrPresenterHardwareTests.appShare() ?? 0) < VrPresenterHardwareTests.idleShare else {
@@ -26,10 +25,11 @@ final class VrStreamHardwareTests: XCTestCase {
             | (MetalWaveletDecoder.supported ? PunktfunkConnection.codecPyroWave : 0)
         let states = OSAllocatedUnfairLock<[VrStreamState]>(initialState: [])
         let session = try XCTUnwrap(VrStreamSession(
-            refreshHz: hz,
             dial: { headset, w, h, rate in
-                try PunktfunkConnection(
-                    host: host, port: port, width: w, height: h, refreshHz: rate,
+                print("vr: asks for \(RefreshRate.statsLabel(milliHz: rate)) hz")
+                return try PunktfunkConnection(
+                    host: host, port: port, width: w, height: h,
+                    refreshHz: UInt32(RefreshRate.whole(milliHz: Int(rate))), refreshMilliHz: rate,
                     videoCodecs: codecs, vrHeadset: headset)
             },
             onState: { s in states.withLock { $0.append(s) } }))

@@ -198,10 +198,16 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
 
     data object Cancelled : Opened, Dialed
 
-    /** The host's fingerprint and its ML-DSA-87 pin after a pairing, or the failure token. */
+    /**
+     * The host's fingerprint and its ML-DSA-87 pin after a pairing, or the failure token and what
+     * the host said, which outranks the token's sentence.
+     */
     sealed interface Paired {
         data class Ok(val fp: String, val pq: LearnedPin? = null) : Paired
-        data class Failed(val token: String) : Paired
+        data class Failed(val token: String, val said: String = "") : Paired {
+            /** A refused access request the host takes a PIN for instead, as it does from the internet. */
+            val needsPin: Boolean get() = token == "not-armed"
+        }
     }
 
     /** What one presence sweep found: who answered, and whether that or a record moved. */
@@ -358,7 +364,7 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
 
     private fun paired(ask: () -> String): Paired {
         val host = parsePaired(runCatching(ask).getOrDefault(""))
-        return if (host != null) Paired.Ok(host.fp, host.pq) else Paired.Failed(native.lastError())
+        return if (host != null) Paired.Ok(host.fp, host.pq) else Paired.Failed(native.lastError(), native.lastSaid())
     }
 
     // ---- wake ---------------------------------------------------------------------------------

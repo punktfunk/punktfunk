@@ -106,6 +106,7 @@ on:
       - 'clients/shared/**'
       - 'scripts/build-xcframework.sh'
       - 'tools/gen-headers/**'
+      - 'tools/psvr2-recorder/**'
       - 'scripts/ci/ensure-sccache.sh'
       - 'ci/install-rustup.sh'
       - 'ci/rustup.env'
@@ -134,6 +135,7 @@ on:
       - 'clients/shared/**'
       - 'scripts/build-xcframework.sh'
       - 'tools/gen-headers/**'
+      - 'tools/psvr2-recorder/**'
       - 'scripts/ci/ensure-sccache.sh'
       - 'ci/install-rustup.sh'
       - 'ci/rustup.env'
@@ -267,6 +269,10 @@ jobs:
       - name: Build (PunktfunkKit + PunktfunkClient app shell)
         working-directory: clients/apple
         run: swift build
+
+      # The PS VR2 recorder compiles `Psvr2Device`, `SenseDevice` and `SenseHid` outside the package.
+      - name: Build the PS VR2 recorder (the app's VR Swift through its bridge)
+        run: cargo build --locked -p psvr2-recorder
 
       - name: Test (unit + real-codec round trip; remote tests self-skip)
         working-directory: clients/apple
@@ -594,6 +600,7 @@ jobs:
             -authenticationKeyID "${{ secrets.ASC_API_KEY_ID }}" \
             -authenticationKeyIssuerID "${{ secrets.ASC_API_ISSUER_ID }}" \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) PUNKTFUNK_APP_STORE' \
             CODE_SIGN_STYLE=Automatic \
             DEVELOPMENT_TEAM="$TEAM_ID"
           # App Review rejects an Accessibility event tap (guideline 2.4.5); never upload one.
@@ -602,6 +609,16 @@ jobs:
             echo "::error::App Store build links an Accessibility trust check or event tap (guideline 2.4.5)"
             exit 1
           fi
+          # Nor the private display call (guideline 2.5.1). It is looked up by name, so nm can't
+          # see it; PUNKTFUNK_APP_STORE above keeps it out of the package's code.
+          # Only grep's 1, searched without a match, passes: it answers 2 for what it can't read.
+          FOUND=0
+          grep -raq SLSConfigureDisplayIndependentOutput "${MAS_BIN%/Contents/MacOS/*}" || FOUND=$?
+          case "$FOUND" in
+            1) ;;
+            0) echo "::error::App Store build holds a private display call (guideline 2.5.1)"; exit 1 ;;
+            *) echo "::error::App Store build not searched for the private display call (grep exit $FOUND)"; exit 1 ;;
+          esac
           cat > "$RUNNER_TEMP/export-macos-appstore.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

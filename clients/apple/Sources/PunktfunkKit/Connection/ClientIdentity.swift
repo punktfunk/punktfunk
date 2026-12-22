@@ -116,6 +116,15 @@ private func paired(
     return (rc, PairedHost(fingerprint: Data(observed), pqPin: pin))
 }
 
+/// What the host said with the call it just refused, read on the thread that made the call. The
+/// wire caps it at 853 bytes with the separators. Nil when it said nothing.
+func hostRefusalText() -> String? {
+    var said = [CChar](repeating: 0, count: 1024)
+    let rc = punktfunk_connect_refusal_message(&said, UInt(said.count))
+    guard rc == PUNKTFUNK_STATUS_OK.rawValue else { return nil }
+    return HostText.message(lines: String(cString: said))
+}
+
 /// Run the PIN pairing ceremony: the host displays a 4-digit PIN (its log/UI), the user
 /// types it here. On success the host stores this client's identity and the returned
 /// fingerprint is the host's now-VERIFIED identity — persist it and pass it as `pinSHA256`
@@ -152,7 +161,7 @@ public func pair(
         // A typed host rejection (pairing not armed / rate-limited / armed for another
         // device) carries its own reason — never report it as a bad PIN or dead network.
         if let rejection = HostRejection(status: rc) {
-            throw PunktfunkClientError.rejected(rejection)
+            throw PunktfunkClientError.rejected(rejection, said: hostRefusalText())
         }
         throw PunktfunkClientError.status(rc)
     }
@@ -181,7 +190,7 @@ public func requestAccess(
     }
     if rc == PUNKTFUNK_STATUS_OK.rawValue { return result }
     if let rejection = HostRejection(status: rc) {
-        throw PunktfunkClientError.rejected(rejection)
+        throw PunktfunkClientError.rejected(rejection, said: hostRefusalText())
     }
     throw PunktfunkClientError.connectFailed
 }

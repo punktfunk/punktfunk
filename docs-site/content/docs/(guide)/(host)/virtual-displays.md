@@ -46,7 +46,8 @@ built-in preset leaves Dedicated game sessions as it is.
 - **Keep for** a number of seconds, up to 24 hours. A device that reconnects within that time gets
   the same screen back.
 - **Keep until released**: the screen stays until you click **Release** on its row in **Screens**,
-  click **Release all kept screens** at the top of the page, or restart the host.
+  click **Release all kept screens** at the top of the page, or restart the host. On Windows it
+  also goes when its device connects to [stream a monitor](/docs/stream-a-monitor) it keeps off.
 
 When you stop the stream on the device, the host skips the **Keep for** time and removes the screen
 at once. When the connection drops instead, the host notices after the **Disconnect timeout**
@@ -152,7 +153,7 @@ host** or an answer for this device only:
 - The keep-alive, second-device and remember questions above, where your host acts on them.
 - **Largest screen this device gets**, such as `2560x1440@60`. When the device asks for more, it
   gets a smaller mode in its own screen's shape: a 2560×1600 device capped at `1920x1080@60` gets
-  1728×1080.
+  1728×1080. A Moonlight app scales the smaller picture up itself.
 - **Scale its screen at** (GNOME and niri hosts): the scale the device's first screen starts at.
   On GNOME it applies until you change the scale in Settings; from then on the host keeps your
   scale. On niri it applies on every connection and overrides a scale from niri's config. On KDE,

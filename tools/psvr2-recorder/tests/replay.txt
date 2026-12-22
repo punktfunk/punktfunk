@@ -1,0 +1,43 @@
+2.0 s
+
+stream            packets  a second    from s longest gap  bytes
+motion sensor         999     500.0      0.00      2.0 ms  80
+head pose              99      50.0      0.02     20.0 ms  512
+lights                 99      49.6      0.00     40.0 ms  36944
+calibration             1       0.0      0.00      0.0 ms  2560
+pictures                2       0.0      2.00      0.0 ms  256 to 520448
+gaze                    0
+left controller       101      50.5      0.00     20.0 ms  64 to 78
+right controller        1       0.0      2.00      0.0 ms  78
+sent to left            2       0.9      0.50   1100.0 ms  78
+sent to right           0
+sent to headset         1       0.0      2.00      0.0 ms  16
+
+whole pictures kept: 1
+pose: 10.0 ms old on arrival (median), 10.0 ms (95 of 100)
+lights: 25.0 ms old on arrival (median), 25.0 ms (95 of 100)
+eyes while worn, raw: 0.50 to 0.50 m, 0.50 m (median)
+eyes while worn, above the floor: 1.60 to 1.60 m, 1.60 m (median)
+floor     0.22 s  why=start eye_raw_m=0.50 floor_raw_m=-1.10 moved_m=0.00
+
+exposures: 98 read, 1 missed, 0 refused, one every 20000.0 us
+  1 from before the recording, left out
+  bottom left     4.9 lights on average,   9 at most, 4 or more in 54 %
+  bottom right    3.0 lights on average,   3 at most, 4 or more in 0 %
+  top left        4.1 lights on average,   8 at most, 4 or more in 51 %
+  top right       0.0 lights on average,   0 at most, 4 or more in 0 %
+
+light commands to left: 2, at least 1.10 s apart, the last one "off"
+light commands to right: 0
+lights an exposure: 7.2 before the first command (25 exposures), 7.0 after the last (16)
+
+camera calibration: 4 cameras, 3 links between them
+  camera 0: 1016 x 1016, focal 400.5 and 401.5, centre 508.0 and 507.0
+  camera 1: 1016 x 1016, focal 400.5 and 401.5, centre 508.0 and 507.0
+  camera 2: 1016 x 1016, focal 400.5 and 401.5, centre 508.0 and 507.0
+  camera 3: 1016 x 1016, focal 400.5 and 401.5, centre 508.0 and 507.0
+  entries, kind (bytes): 0x11 (2048)
+left controller: 0 missed, 0 refused, calibration read
+right controller: 0 missed, 1 refused, calibration not read
+
+    0.00  step=2.01 begins up=left,right

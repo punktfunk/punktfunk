@@ -363,6 +363,20 @@ fn stock_niri_reaches_the_client_in_words() {
     assert!(said.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
 }
 
+/// A box with no Vulkan driver tells the player so, whatever the retry loop wrapped it in.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_vulkan_driver_reaches_the_client_in_words() {
+    let buried = anyhow::Error::new(pf_vdisplay::NoVulkanDriver)
+        .context("create virtual output")
+        .context("pipeline build failed (permanent) after 1 attempt(s)");
+    let said = setup_failed_sentence(&buried).expect("a box with no Vulkan driver has words");
+    assert_eq!(said.id, "close_gamescope_no_vulkan");
+    let message = pf_l10n::get("close_gamescope_no_vulkan").expect("the message exists");
+    assert_eq!(said.text, message.format(&[]));
+    assert!(said.text.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
+}
+
 /// An Umbriel whose IPC this host can't parse tells the player what to update.
 #[cfg(target_os = "linux")]
 #[test]
@@ -806,39 +820,46 @@ fn a_synthetic_abr_session_registers_while_it_streams() {
 /// Set on the clipboard test's child only.
 const CLIPBOARD_CHILD: &str = "PF_CLIPBOARD_TEST_CHILD";
 
+/// Runs the test `name` of this module in a child of this test binary, with the clipboard on,
+/// and passes on its verdict. True in that child, which runs the body. The operator policy is
+/// process config, and no thread of this process may write the environment while others read it.
+fn in_clipboard_child(name: &str) -> bool {
+    if std::env::var_os(CLIPBOARD_CHILD).is_some() {
+        return true;
+    }
+    let module = module_path!().split_once("::").expect("crate::module").1;
+    let test = format!("{module}::{name}");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this test binary"));
+    child.args(["--exact", &test, "--nocapture"]);
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("PUNKTFUNK_") {
+            child.env_remove(key);
+        }
+    }
+    let out = child
+        .env(CLIPBOARD_CHILD, "1")
+        .env("PUNKTFUNK_CLIPBOARD", "1")
+        .output()
+        .expect("run the child");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "the child ran no test: {stdout}"
+    );
+    false
+}
+
 /// Clipboard over a synthetic session: host advertises the cap, acks enable with
 /// `BACKEND_UNAVAILABLE` (no compositor), declines a fetch. Live-backend paths are
-/// not covered here. `design/clipboard-and-file-transfer.md`. The operator policy is process
-/// config, so the body runs in a child of this test binary started with it on: no thread of
-/// this process writes the environment while others read it.
+/// not covered here. `design/clipboard-and-file-transfer.md`.
 #[test]
 fn clipboard_control_and_fetch_decline_over_session() {
-    if std::env::var_os(CLIPBOARD_CHILD).is_none() {
-        let module = module_path!().split_once("::").expect("crate::module").1;
-        let test = format!("{module}::clipboard_control_and_fetch_decline_over_session");
-        let mut child =
-            std::process::Command::new(std::env::current_exe().expect("this test binary"));
-        child.args(["--exact", &test, "--nocapture"]);
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("PUNKTFUNK_") {
-                child.env_remove(key);
-            }
-        }
-        let out = child
-            .env(CLIPBOARD_CHILD, "1")
-            .env("PUNKTFUNK_CLIPBOARD", "1")
-            .output()
-            .expect("run the child");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success(),
-            "{stdout}{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            stdout.contains("1 passed"),
-            "the child ran no test: {stdout}"
-        );
+    if !in_clipboard_child("clipboard_control_and_fetch_decline_over_session") {
         return;
     }
     let _registry = crate::session_status::tests::registry_lock();
@@ -990,6 +1011,199 @@ fn wait_for(pred: impl Fn() -> bool) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     false
+}
+
+/// The last session's end of the caps lane and what its threads share.
+type Wired = (caps::CapsLane, wiring::SessionShared);
+static WIRED: std::sync::Mutex<Option<Wired>> = std::sync::Mutex::new(None);
+
+/// Every session leaves its lane here, for a test to stand in for a stream that moves.
+pub(super) fn wired(lane: &caps::CapsLane, shared: &wiring::SessionShared) {
+    *WIRED.lock().unwrap_or_else(|p| p.into_inner()) = Some((lane.clone(), shared.clone()));
+}
+
+fn take_wired() -> Wired {
+    let mut wired = WIRED.lock().unwrap_or_else(|p| p.into_inner());
+    wired.take().expect("the session is wired")
+}
+
+/// The clipboard the next session shares, when a test scripts one.
+static CLIPBOARD: std::sync::Mutex<Option<pf_clipboard::ClipCoord>> = std::sync::Mutex::new(None);
+
+pub(super) fn scripted_clipboard() -> Option<pf_clipboard::ClipCoord> {
+    CLIPBOARD.lock().unwrap_or_else(|p| p.into_inner()).take()
+}
+
+const GAME_MODE: crate::vdisplay::Compositor = crate::vdisplay::Compositor::Gamescope;
+const DESKTOP: crate::vdisplay::Compositor = crate::vdisplay::Compositor::Kwin;
+
+/// A size the synthetic host takes on a compositor that resizes.
+const RESIZED: punktfunk_core::Mode = punktfunk_core::Mode {
+    width: 1920,
+    height: 1080,
+    refresh_hz: 60,
+    refresh_mhz: 0,
+};
+
+/// A client that follows its session hears of each compositor once: the bits, the devices the
+/// host builds, the resize gate and the cursor channel all move with it.
+#[test]
+fn a_following_client_hears_what_each_compositor_takes() {
+    use caps::{tests::on, SINK_PEN};
+    use punktfunk_core::quic::{HOST_CAP_CURSOR, HOST_CAP_PEN};
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (client, host) = synthetic_session(19796, Punktfunk1Source::Synthetic, |p| {
+        punktfunk_core::client::ConnectParams {
+            follows_caps: true,
+            ..p
+        }
+    });
+    let (lane, shared) = take_wired();
+    let pen = || shared.sinks.load(Ordering::Relaxed) & SINK_PEN != 0;
+    let draws = || shared.cursor_client_draws.load(Ordering::Relaxed);
+    assert_eq!(client.caps_seq(), 0);
+
+    lane.send(on(DESKTOP, true));
+    assert!(wait_for(|| client.caps_seq() == 1), "the desktop is told");
+    assert_eq!(client.resolved_compositor(), DESKTOP.as_pref());
+    let bits = HOST_CAP_CURSOR | HOST_CAP_PEN;
+    assert_eq!(client.host_caps() & bits, bits);
+    assert!(pen());
+    client.set_cursor_render(false).unwrap();
+    assert!(wait_for(|| !draws()), "the cursor channel is open");
+
+    lane.send(on(GAME_MODE, false));
+    assert!(wait_for(|| client.caps_seq() == 2), "Game Mode is told");
+    assert_eq!(client.resolved_compositor(), GAME_MODE.as_pref());
+    assert_eq!(client.host_caps() & bits, 0);
+    assert!(!pen());
+    let before = client.mode();
+    client.set_cursor_render(true).unwrap();
+    client.request_mode(RESIZED).unwrap();
+    assert!(
+        wait_for(|| client.mode_refusals() == 1),
+        "the game's output keeps its size"
+    );
+    assert_eq!(client.mode(), before);
+    assert!(!draws(), "a late cursor mode changes nothing in Game Mode");
+
+    lane.send(on(GAME_MODE, false));
+    lane.send(on(DESKTOP, true));
+    assert!(wait_for(
+        || client.resolved_compositor() == DESKTOP.as_pref()
+    ));
+    assert_eq!(client.caps_seq(), 3, "a compositor told twice is no change");
+    client.request_mode(RESIZED).unwrap();
+    assert!(
+        wait_for(|| client.mode() == RESIZED),
+        "the desktop resizes: {:?}",
+        client.mode()
+    );
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
+/// A client that does not follow its session hears nothing and keeps its devices and its
+/// cursor channel. The host still refuses the resize the new compositor cannot take.
+#[test]
+fn a_client_that_does_not_follow_hears_nothing() {
+    use caps::tests::on;
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (client, host) = synthetic_session(19797, Punktfunk1Source::Synthetic, |p| p);
+    let (lane, shared) = take_wired();
+    let sinks = shared.sinks.load(Ordering::Relaxed);
+    let (bits, compositor) = (client.host_caps(), client.resolved_compositor());
+    for (refused, to) in [(1, on(GAME_MODE, false)), (1, on(DESKTOP, true))] {
+        lane.send(to);
+        // The control task reads its lanes in no fixed order: let it take the value first.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        client.request_mode(RESIZED).unwrap();
+        let taken = to.compositor == Some(DESKTOP);
+        assert!(wait_for(
+            || client.mode_refusals() == refused && (client.mode() == RESIZED) == taken
+        ));
+        assert_eq!(client.caps_seq(), 0);
+        assert_eq!(client.host_caps(), bits);
+        assert_eq!(client.resolved_compositor(), compositor);
+        assert_eq!(shared.sinks.load(Ordering::Relaxed), sinks);
+    }
+    client.set_cursor_render(false).unwrap();
+    assert!(wait_for(|| !shared
+        .cursor_client_draws
+        .load(Ordering::Relaxed)));
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
+/// A clipboard that goes and comes while the client wants sync on: each time the client hears
+/// what its ask resolves to, without asking again. Once it asked for off, it hears nothing.
+#[test]
+fn a_clipboard_that_comes_back_answers_the_standing_ask() {
+    if !in_clipboard_child("a_clipboard_that_comes_back_answers_the_standing_ask") {
+        return;
+    }
+    use pf_clipboard::{ClipCoord, ClipCoordCmd, ClipTarget};
+    use punktfunk_core::clipboard::ClipEventCore;
+    use punktfunk_core::quic::{CLIP_REASON_BACKEND_UNAVAILABLE, CLIP_REASON_OK};
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (available, available_rx) = tokio::sync::watch::channel(false);
+    let (cmd_tx, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+    let (_offers, offer_rx) = tokio::sync::mpsc::unbounded_channel();
+    *CLIPBOARD.lock().unwrap() = Some(ClipCoord {
+        available: available_rx,
+        cmd_tx,
+        offer_rx,
+    });
+    let (client, host) = synthetic_session(19798, Punktfunk1Source::Synthetic, |p| p);
+    let answer = |within| {
+        let until = std::time::Instant::now() + within;
+        while std::time::Instant::now() < until {
+            let ev = client.next_clip(std::time::Duration::from_millis(50));
+            if let Ok(ClipEventCore::State {
+                enabled, reason, ..
+            }) = ev
+            {
+                return Some((enabled, reason));
+            }
+        }
+        None
+    };
+    client.clip_control(true, 0).unwrap();
+    let none = Some((false, CLIP_REASON_BACKEND_UNAVAILABLE));
+    assert_eq!(answer(HANG), none);
+    available.send_replace(true);
+    assert_eq!(answer(HANG), Some((true, CLIP_REASON_OK)));
+    assert!(matches!(
+        cmds.try_recv(),
+        Ok(ClipCoordCmd::SetEnabled(true))
+    ));
+    available.send_replace(false);
+    assert_eq!(answer(HANG), none);
+    assert!(cmds.is_empty(), "the client's copy waits for the next one");
+
+    let (lane, _) = take_wired();
+    lane.send(caps::tests::on(GAME_MODE, false));
+    available.send_replace(true);
+    assert_eq!(answer(HANG), Some((true, CLIP_REASON_OK)));
+    let moved = |c: &ClipCoordCmd| matches!(c, ClipCoordCmd::Retarget(ClipTarget::Gamescope(_)));
+    assert!(wait_for(|| cmds.len() == 2));
+    let cmds_now: Vec<_> = std::iter::from_fn(|| cmds.try_recv().ok()).collect();
+    assert!(
+        cmds_now.iter().any(moved),
+        "the clipboard moved to Game Mode"
+    );
+
+    client.clip_control(false, 0).unwrap();
+    assert_eq!(answer(HANG), Some((false, CLIP_REASON_OK)));
+    available.send_replace(false);
+    available.send_replace(true);
+    let quiet = std::time::Duration::from_millis(500);
+    assert_eq!(answer(quiet), None, "nothing was asked");
+    drop(client);
+    host.join().unwrap().unwrap();
 }
 
 /// The first `StreamConfig` carries the host's end of the path: the data socket's send
@@ -1405,6 +1619,7 @@ fn delegated_approval_admits_after_knock() {
                 mdns: false,
                 ipv6: Ipv6::Off,
             },
+            crate::session_slots::pool(1),
             47995,
             np_host,
             test_profiles(),
@@ -1553,6 +1768,7 @@ fn access_request_pairs_without_a_session() {
                 mdns: false,
                 ipv6: Ipv6::Off,
             },
+            crate::session_slots::pool(1),
             0,
             np_host,
             test_profiles(),
@@ -1948,6 +2164,7 @@ fn spawn_logged_host(
                 mdns: false,
                 ipv6: Ipv6::Off,
             },
+            crate::session_slots::pool(1),
             0,
             np,
             profiles,
@@ -4574,4 +4791,52 @@ fn a_client_that_stops_reading_its_control_stream_is_closed() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::native) enum Verdict {
     Wanted,
+}
+
+/// A door gives nothing back on a stop: it exits at once, with the stop's code. The test has
+/// its own stop, so it never wakes the shutdown task of a host another test is serving.
+#[tokio::test]
+async fn a_door_exits_on_a_stop_with_its_code() {
+    static STOP: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    static CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    exit_on_stop(&STOP, &CODE, move |code| {
+        let _ = tx.send(code);
+    });
+    CODE.store(3, std::sync::atomic::Ordering::SeqCst);
+    STOP.notify_one();
+    let code = tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+        .await
+        .expect("the door heard the stop")
+        .unwrap();
+    assert_eq!(code, 3);
+}
+
+/// A request from the internet lists the device for a PIN and gets no wait. A LAN device parks.
+#[test]
+fn an_internet_request_is_listed_and_sent_to_its_pin() {
+    use crate::native_pairing::{KnockSource, PinAttempt};
+    let dir = tempfile::tempdir().unwrap();
+    let np = NativePairing::load_with(Some(dir.path().join("paired.json")), None, false).unwrap();
+    let ask = |fp: &str, ip: &str| {
+        super::list_internet_request(&np, "Friend's Deck", fp, ip.parse().unwrap(), None)
+    };
+    assert_eq!(ask("aa11", "192.168.1.20"), None);
+    assert!(np.pending().is_empty(), "the LAN wait lists it, not this");
+
+    let said = ask("bb22", "203.0.113.7").expect("an internet device is answered");
+    assert_eq!(said.id, "close_internet_listed");
+    let listed = np.pending();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].source, KnockSource::Wan);
+
+    // The PIN the console makes from that row is the one this device can use.
+    np.arm_for(
+        std::time::Duration::from_secs(60),
+        Some("bb22".into()),
+        None,
+    );
+    let attempt = |fp| np.pin_for_attempt(fp, KnockSource::Wan);
+    assert!(matches!(attempt("bb22"), PinAttempt::Pin(_)));
+    assert!(matches!(attempt("cc33"), PinAttempt::BoundToOther));
 }

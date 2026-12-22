@@ -771,13 +771,42 @@ object NativeBridge {
     ): Boolean
 
     /**
+     * Start pad audio for a Bluetooth DualSense on wire pad [pad]: its native renderer hands every
+     * output report to [link]. Declares the pad's render capability as [nativeStartPadAudio] does,
+     * and [nativeStopPadAudio] ends it. False when there is nothing to render or another pad's
+     * renderer runs.
+     */
+    external fun nativeStartPadAudioBt(
+        handle: Long,
+        pad: Int,
+        link: DsBluetooth.Link,
+        haptics: Boolean,
+        speaker: Boolean,
+    ): Boolean
+
+    /** Whether [nativeHidHostSend] works on this Android. Looks the platform's method up once. */
+    external fun nativeHidHostReady(): Boolean
+
+    /**
+     * Write one Bluetooth output report, [hex] encoded, to [device] through [host], the
+     * `BluetoothHidHost` proxy. False when the platform refuses it; a report lost on the radio
+     * still answers true. Only where [nativeHidHostReady] said so.
+     */
+    external fun nativeHidHostSend(
+        host: android.bluetooth.BluetoothProfile,
+        device: android.bluetooth.BluetoothDevice,
+        hex: String,
+    ): Boolean
+
+    /**
      * Set wire pad [pad]'s speaker volume, [percent] 0..100 (100 = unscaled). Takes effect on the
      * next decoded frame, so it may be called before [nativeStartPadAudio] and while it runs.
      */
     external fun nativeSetPadSpeakerVolume(pad: Int, percent: Int)
 
     /**
-     * Stop tier-A pad audio and join its render thread, and hand the pad back to wire rumble.
+     * Stop [pad]'s audio and join its render thread, and hand the pad back to wire rumble. Another
+     * pad's renderer keeps running.
      *
      * Returns only once the thread is joined — so the `UsbDeviceConnection` may be closed as soon
      * as this returns, and not before.
@@ -869,6 +898,12 @@ object NativeBridge {
 
     /** `punktfunk_core::input::TAP_RELEASE`: the release of a press the client made up. */
     const val TAP_RELEASE = 0x4000_0000
+
+    /**
+     * Moves each time the host changes what the session may do; then read the pen, touch, text,
+     * cursor and touchpad getters again. Read it before them. `0` until the first change.
+     */
+    external fun nativeCapsSeq(handle: Long): Int
 
     /**
      * Whether the host advertised full-fidelity stylus injection (`HOST_CAP_PEN`) — the gate

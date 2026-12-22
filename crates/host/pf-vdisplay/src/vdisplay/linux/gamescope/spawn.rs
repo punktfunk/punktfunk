@@ -647,6 +647,38 @@ fn log_tail(log: &std::path::Path) -> String {
     }
 }
 
+/// What gamescope logs when the Vulkan loader has no driver it can load: `vkCreateInstance`
+/// returned `VK_ERROR_INCOMPATIBLE_DRIVER`. Every spawn on that box ends the same way.
+const NO_VULKAN_DRIVER: &str = "vkCreateInstance failed (VkResult: -9)";
+
+/// The box's Vulkan loader has no driver it can load, so gamescope aborts as it starts.
+#[derive(Debug)]
+pub struct NoVulkanDriver;
+
+impl std::fmt::Display for NoVulkanDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "no Vulkan driver loads on this box, so gamescope can't start — a partial system \
+             update is the usual cause; update every package",
+        )
+    }
+}
+
+impl std::error::Error for NoVulkanDriver {}
+
+impl NoVulkanDriver {
+    /// The sentence the client shows.
+    pub fn user_message(&self) -> &'static str {
+        "The host's graphics driver doesn't load, so the host can't start this stream. A full \
+         system update on the host usually fixes it."
+    }
+
+    /// Whether the spawn that wrote `log` ended for want of a driver.
+    pub(super) fn ended(log: &std::path::Path) -> bool {
+        log_tail(log).contains(NO_VULKAN_DRIVER)
+    }
+}
+
 impl Drop for GamescopeProc {
     fn drop(&mut self) {
         // The log is about to go, and a launch that died at once left its reason only there.
@@ -791,6 +823,25 @@ mod tests {
             "90",
             "unset, we advertise exactly the rate the client asked for"
         );
+    }
+
+    /// The end of a real log from a box whose Vulkan loader found no driver.
+    #[test]
+    fn a_spawn_with_no_vulkan_driver_is_named() {
+        let path = std::env::temp_dir().join(format!("pf-gs-novk-{}.log", std::process::id()));
+        std::fs::write(
+            &path,
+            "[punktfunk-gamescope] [\x1b[0;31mError\x1b[0m] \x1b[0;37mvulkan:\x1b[0m \
+             vkCreateInstance failed (VkResult: -9)\n\
+             punktfunk-gamescope: ../src/rendervulkan.cpp:372: bool CVulkanDevice::BInit(\
+             VkInstance, VkSurfaceKHR): Assertion `instance' failed.\n",
+        )
+        .unwrap();
+        assert!(NoVulkanDriver::ended(&path));
+        std::fs::write(&path, "vulkan: vkCreateDevice failed (VkResult: -3)\n").unwrap();
+        assert!(!NoVulkanDriver::ended(&path));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!NoVulkanDriver::ended(&path));
     }
 
     #[test]

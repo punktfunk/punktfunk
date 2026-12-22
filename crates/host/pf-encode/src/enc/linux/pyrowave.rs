@@ -34,8 +34,8 @@ use crate::cpu_ingest::{CpuIngest, Target};
 use crate::env_knobs::Knobs;
 use crate::pyrowave_ffi::{forward_log, packetize_to, pw_check, Packets};
 use crate::pyrowave_open::{
-    plan_open, DeviceFacts, DeviceStep, Features, OpenStep, Plane, PlaneFormat, Priority, Shader,
-    EXT_FOREIGN, PROBED, SLOTS,
+    converts_to, plan_open, DeviceFacts, DeviceStep, Features, OpenStep, Plane, PlaneFormat,
+    Priority, Shader, EXT_FOREIGN, PROBED, SLOTS,
 };
 use crate::pyrowave_wire::{AuLayout, AuStream, FrameBudget};
 use crate::vk_util::ext_advertised;
@@ -433,6 +433,16 @@ fn check_wire_sequence(bitstream: &[u8], offset: usize, seq: u8) {
     }
 }
 
+/// A depth and colour this encoder took before: its CSC pipeline, and the planes that pipeline
+/// writes, two a slot. Kept until `Drop`, so the next switch to it builds nothing, and no later
+/// image takes the handle of one whose view pyrowave still caches.
+struct Parked {
+    ten_bit: bool,
+    pq: bool,
+    pipe: vk::Pipeline,
+    planes: Vec<[VkImageAlloc; 2]>,
+}
+
 /// Exclusive resources for one in-flight frame. Overlap on a shared copy is a
 /// correctness bug: `csc_set` rewritten while still PENDING
 /// (VUID-vkUpdateDescriptorSets-None-03047), CSC of N+1 writing images N is sampling,
@@ -450,6 +460,16 @@ struct Slot {
     /// CPU-input staging at the capture's size, lazily (re)created on a format or size change.
     cpu_img: Option<(VkImageAlloc, vk::Format, (u32, u32))>,
     cpu_stage: Option<(VkBufferAlloc, u64)>,
+}
+
+impl Parked {
+    /// The device must be idle.
+    unsafe fn destroy(self, dev: &ash::Device) {
+        dev.destroy_pipeline(self.pipe, None);
+        for image in self.planes.into_iter().flatten() {
+            image.destroy(dev);
+        }
+    }
 }
 
 impl Slot {
@@ -520,8 +540,10 @@ pub struct PyroWaveEncoder {
     /// counter regardless of which handle encodes.
     wire_seq: u32,
 
-    // Shared CSC pipeline + sampler: immutable once built, read-only while recording.
+    // Shared CSC pipeline + sampler, read-only while recording. [`Self::recolour`] swaps the
+    // pipeline and the slots' planes with those of another depth and colour.
     csc_pipe: vk::Pipeline,
+    parked: Vec<Parked>,
     csc_layout: vk::PipelineLayout,
     csc_dsl: vk::DescriptorSetLayout,
     csc_pool: vk::DescriptorPool,
@@ -983,6 +1005,7 @@ impl PyroWaveEncoder {
             pw_encs: Vec::new(),
             wire_seq: 0,
             csc_pipe: vk::Pipeline::null(),
+            parked: Vec::new(),
             csc_layout: vk::PipelineLayout::null(),
             csc_dsl: vk::DescriptorSetLayout::null(),
             csc_pool: vk::DescriptorPool::null(),
@@ -1019,7 +1042,7 @@ impl PyroWaveEncoder {
         for step in plan.into_iter().skip(1) {
             me.run(step)?;
         }
-        me.log_open(fps);
+        me.log_open();
         Ok(me)
     }
 
@@ -1159,6 +1182,32 @@ impl PyroWaveEncoder {
                 .get_physical_device_properties(self.pd)
                 .vendor_id,
         )?;
+        self.csc_pipe = self.csc_pipeline(shader)?;
+        let dev = &self.device;
+        let pool_sizes = [
+            vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(sampled),
+            vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::STORAGE_IMAGE)
+                .descriptor_count(storage),
+            // Binding 4: a LINEAR source's words.
+            vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_count(sets),
+        ];
+        self.csc_pool = dev.create_descriptor_pool(
+            &vk::DescriptorPoolCreateInfo::default()
+                .max_sets(sets)
+                .pool_sizes(&pool_sizes),
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// `shader`'s pipeline on the CSC layout.
+    unsafe fn csc_pipeline(&self, shader: Shader) -> Result<vk::Pipeline> {
+        let dev = &self.device;
         let spv = ash::util::read_spv(&mut std::io::Cursor::new(match shader {
             Shader::Sdr420 => CSC_SPV,
             Shader::Sdr444 => CSC444_SPV,
@@ -1183,89 +1232,78 @@ impl PyroWaveEncoder {
         // Destroy the module before `?`ing: it lives in no field. On failure the batch-of-1
         // out array is all VK_NULL_HANDLE; a multi-entry batch could not assume that.
         dev.destroy_shader_module(module, None);
-        self.csc_pipe = pipe_res.map_err(|(_, e)| e)?[0];
-        let pool_sizes = [
-            vk::DescriptorPoolSize::default()
-                .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(sampled),
-            vk::DescriptorPoolSize::default()
-                .ty(vk::DescriptorType::STORAGE_IMAGE)
-                .descriptor_count(storage),
-            // Binding 4: a LINEAR source's words.
-            vk::DescriptorPoolSize::default()
-                .ty(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(sets),
-        ];
-        self.csc_pool = dev.create_descriptor_pool(
-            &vk::DescriptorPoolCreateInfo::default()
-                .max_sets(sets)
-                .pool_sizes(&pool_sizes),
-            None,
-        )?;
-        Ok(())
+        Ok(pipe_res.map_err(|(_, e)| e)?[0])
+    }
+
+    /// An image the CSC writes and the wavelet samples.
+    unsafe fn plane(&self, p: Plane) -> Result<VkImageAlloc> {
+        let format = match p.format {
+            PlaneFormat::R8 => vk::Format::R8_UNORM,
+            PlaneFormat::Rg8 => vk::Format::R8G8_UNORM,
+            PlaneFormat::R16 => vk::Format::R16_UNORM,
+            PlaneFormat::Rg16 => vk::Format::R16G16_UNORM,
+        };
+        let usage = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED;
+        make_plain_image(
+            &self.device,
+            &self.mem_props,
+            format,
+            p.width,
+            p.height,
+            usage,
+        )
+    }
+
+    /// Point `slot`'s descriptor set at its planes: bindings 1 and 2, luma and chroma.
+    unsafe fn bind_planes(&self, slot: &Slot) {
+        for (binding, plane) in [(1, &slot.y), (2, &slot.uv)] {
+            let info = [vk::DescriptorImageInfo::default()
+                .image_view(plane.view)
+                .image_layout(vk::ImageLayout::GENERAL)];
+            self.device.update_descriptor_sets(
+                &[vk::WriteDescriptorSet::default()
+                    .dst_set(slot.csc_set)
+                    .dst_binding(binding)
+                    .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
+                    .image_info(&info)],
+                &[],
+            );
+        }
     }
 
     /// The command pool, then `count` slots, one complete `Slot` per iteration: a failure leaves
     /// earlier slots formed and the last one partly null, which `Drop` handles.
     unsafe fn build_slots(&mut self, count: usize, luma: Plane, chroma: Plane) -> Result<()> {
-        let dev = &self.device;
+        let dev = &self.device.clone();
         self.cmd_pool = dev.create_command_pool(
             &vk::CommandPoolCreateInfo::default()
                 .queue_family_index(self.family)
                 .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
             None,
         )?;
-        let usage = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED;
-        let plane = |p: Plane| {
-            let format = match p.format {
-                PlaneFormat::R8 => vk::Format::R8_UNORM,
-                PlaneFormat::Rg8 => vk::Format::R8G8_UNORM,
-                PlaneFormat::R16 => vk::Format::R16_UNORM,
-                PlaneFormat::Rg16 => vk::Format::R16G16_UNORM,
-            };
-            make_plain_image(dev, &self.mem_props, format, p.width, p.height, usage)
-        };
-        for _ in 0..count {
+        for i in 0..count {
             self.slots.push(Slot::null());
-            let slot = self.slots.last_mut().expect("a slot was just pushed");
-            slot.y = plane(luma)?;
-            slot.uv = plane(chroma)?;
+            self.slots[i].y = self.plane(luma)?;
+            self.slots[i].uv = self.plane(chroma)?;
+            let slot = &mut self.slots[i];
             slot.cursor = CursorPlane::new(dev, &self.mem_props)?;
             slot.csc_set = dev.allocate_descriptor_sets(
                 &vk::DescriptorSetAllocateInfo::default()
                     .descriptor_pool(self.csc_pool)
                     .set_layouts(&[self.csc_dsl]),
             )?[0];
-            // Bindings 1–3 are fixed for the slot's life; only binding 0 is rewritten per
-            // frame — that is why each slot needs its own set.
-            let yi = [vk::DescriptorImageInfo::default()
-                .image_view(slot.y.view)
-                .image_layout(vk::ImageLayout::GENERAL)];
-            let uvi = [vk::DescriptorImageInfo::default()
-                .image_view(slot.uv.view)
-                .image_layout(vk::ImageLayout::GENERAL)];
+            // Binding 0 is rewritten per frame, so each slot needs its own set. 1 and 2 are
+            // the planes ([`Self::bind_planes`]), 3 is fixed for the slot's life.
             let curi = [vk::DescriptorImageInfo::default()
                 .sampler(self.sampler)
                 .image_view(slot.cursor.img.view)
                 .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
             dev.update_descriptor_sets(
-                &[
-                    vk::WriteDescriptorSet::default()
-                        .dst_set(slot.csc_set)
-                        .dst_binding(1)
-                        .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
-                        .image_info(&yi),
-                    vk::WriteDescriptorSet::default()
-                        .dst_set(slot.csc_set)
-                        .dst_binding(2)
-                        .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
-                        .image_info(&uvi),
-                    vk::WriteDescriptorSet::default()
-                        .dst_set(slot.csc_set)
-                        .dst_binding(3)
-                        .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                        .image_info(&curi),
-                ],
+                &[vk::WriteDescriptorSet::default()
+                    .dst_set(slot.csc_set)
+                    .dst_binding(3)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .image_info(&curi)],
                 &[],
             );
             slot.cmd = dev.allocate_command_buffers(
@@ -1275,26 +1313,108 @@ impl PyroWaveEncoder {
                     .command_buffer_count(1),
             )?[0];
             slot.fence = dev.create_fence(&vk::FenceCreateInfo::default(), None)?;
+            self.bind_planes(&self.slots[i]);
         }
+        Ok(())
+    }
+
+    /// The pipeline and planes for another depth and colour. A failure destroys what it made.
+    unsafe fn build_colour(&self, ten_bit: bool, pq: bool) -> Result<Parked> {
+        let (shader, formats) = converts_to(self.chroma444, ten_bit, pq);
+        let (w, h) = (self.width, self.height);
+        let chroma = if self.chroma444 {
+            (w, h)
+        } else {
+            (w / 2, h / 2)
+        };
+        let mut made = Parked {
+            ten_bit,
+            pq,
+            pipe: self.csc_pipeline(shader)?,
+            planes: Vec::new(),
+        };
+        for slot in 0..self.slots.len() {
+            made.planes.push([VkImageAlloc::default(); 2]);
+            for (i, (width, height)) in [(w, h), chroma].into_iter().enumerate() {
+                let format = formats[i];
+                match self.plane(Plane {
+                    format,
+                    width,
+                    height,
+                }) {
+                    Ok(image) => made.planes[slot][i] = image,
+                    Err(e) => {
+                        made.destroy(&self.device);
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        Ok(made)
+    }
+
+    /// Encode at another depth, colour and rate from the next frame on, with no crop, as after
+    /// [`Self::open`]. The device, its queue priority, pyrowave's encoders and their compiled
+    /// shaders stay. The last pool's imports go. An error leaves the encoder as it was. The wire
+    /// sequence counts on.
+    pub(crate) fn recolour(&mut self, bit_depth: u8, hdr: bool, bitrate_bps: u64) -> Result<()> {
+        anyhow::ensure!(self.inflight.is_empty(), "a frame is in flight");
+        let ten_bit = bit_depth >= 10;
+        let pq = hdr && ten_bit;
+        // SAFETY: nothing is in flight and the device is idle before a handle changes hands, so
+        // no queued command reads the pipeline, the planes, the sets or the imports.
+        unsafe {
+            self.device.device_wait_idle()?;
+            if (ten_bit, pq) != (self.ten_bit, self.pq) {
+                let known = |c: &Parked| (c.ten_bit, c.pq) == (ten_bit, pq);
+                let mut next = match self.parked.iter().position(known) {
+                    Some(i) => self.parked.swap_remove(i),
+                    None => self.build_colour(ten_bit, pq)?,
+                };
+                std::mem::swap(&mut self.csc_pipe, &mut next.pipe);
+                (next.ten_bit, next.pq) = (self.ten_bit, self.pq);
+                (self.ten_bit, self.pq) = (ten_bit, pq);
+                for (slot, [y, uv]) in self.slots.iter_mut().zip(&mut next.planes) {
+                    std::mem::swap(&mut slot.y, y);
+                    std::mem::swap(&mut slot.uv, uv);
+                }
+                self.parked.push(next);
+                for slot in &self.slots {
+                    self.bind_planes(slot);
+                }
+            }
+            self.import_cache.clear(&self.device);
+            self.words.clear(&self.device);
+            if let Some(mut r) = self.reframe.take() {
+                r.destroy(&self.device);
+            }
+        }
+        self.budget.retarget(bitrate_bps.max(1_000_000));
+        self.stream = AuStream::default();
+        self.pending.clear();
+        self.log_open();
         Ok(())
     }
 
     /// The open log, with a slot's size as the driver reports it (not an estimate). CPU
     /// staging is excluded: lazy, software capture only.
-    unsafe fn log_open(&self, fps: u32) {
+    fn log_open(&self) {
         let s = &self.slots[0];
-        let slot_bytes: u64 = [s.y.image, s.uv.image, s.cursor.img.image]
-            .iter()
-            .map(|&i| self.device.get_image_memory_requirements(i).size)
-            .sum::<u64>()
-            + self
+        // SAFETY: queries on this encoder's live device, its first slot's images and buffer.
+        let (slot_bytes, props) = unsafe {
+            let images = [s.y.image, s.uv.image, s.cursor.img.image]
+                .iter()
+                .map(|&i| self.device.get_image_memory_requirements(i).size)
+                .sum::<u64>();
+            let stage = self
                 .device
-                .get_buffer_memory_requirements(s.cursor.stage.buffer)
-                .size;
-        let props = self.instance.get_physical_device_properties(self.pd);
+                .get_buffer_memory_requirements(s.cursor.stage.buffer);
+            let props = self.instance.get_physical_device_properties(self.pd);
+            (images + stage.size, props)
+        };
         tracing::info!(
             gpu = %props.device_name_as_c_str().unwrap_or(c"?").to_string_lossy(),
-            mode = %format!("{}x{}@{fps}", self.width, self.height),
+            mode = %format!("{}x{}@{}", self.width, self.height, self.budget.fps),
             budget_kib = self.budget.bytes / 1024,
             chroma = if self.chroma444 { "4:4:4" } else { "4:2:0" },
             bit_depth = if self.ten_bit { 10 } else { 8 },
@@ -2129,6 +2249,9 @@ impl Drop for PyroWaveEncoder {
             self.device.destroy_command_pool(self.cmd_pool, None);
             self.device.destroy_descriptor_pool(self.csc_pool, None);
             self.device.destroy_pipeline(self.csc_pipe, None);
+            for c in std::mem::take(&mut self.parked) {
+                c.destroy(&self.device);
+            }
             self.device.destroy_pipeline_layout(self.csc_layout, None);
             self.device
                 .destroy_descriptor_set_layout(self.csc_dsl, None);

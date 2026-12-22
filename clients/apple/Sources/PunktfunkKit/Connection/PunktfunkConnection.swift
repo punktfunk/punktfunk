@@ -31,6 +31,8 @@ private let statusOK: Int32 = PUNKTFUNK_STATUS_OK.rawValue
 private let statusNoFrame: Int32 = PUNKTFUNK_STATUS_NO_FRAME.rawValue
 private let statusClosed: Int32 = PUNKTFUNK_STATUS_CLOSED.rawValue
 
+private let capsLog = ClientLog(category: "session")
+
 /// The screens a connect asks the host for, screen 0 first; none for one picture. `views` holds
 /// the size each is shown at when smaller than its mode, zero for none.
 public struct ScreenAsk: Sendable {
@@ -474,6 +476,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
     private var accessUnitMemory: AccessUnitMemory?
     /// The lenders the core can still call, kept until it can't. Under `pumpLock`.
     private let accessUnitLenders = AccessUnitLenders()
+    /// The capability sequence `noteCaps` last saw. Under `pumpLock`.
+    private var seenCapsSeq: UInt32 = 0
     /// Same role for the audio drain thread (its own plane in the core).
     private let audioLock = NSLock()
     /// Same role for the feedback drain thread (rumble + HID-output — two core planes,
@@ -544,6 +548,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
         case niri = 7
         case umbriel = 8
         case mango = 9
+
+        /// The stream runs in Game Mode: gamescope sizes its output for the game, so it takes no
+        /// window's size, and the mouse stays in the capture model (`MouseModel`).
+        public var isGameMode: Bool { self == .gamescope }
 
         /// Loose name parsing for env/dev hooks: the same names as the host's
         /// `CompositorPref::from_name`.
@@ -633,6 +641,12 @@ public final class PunktfunkConnection: @unchecked Sendable {
         case joyConPair = 16
         case switch2Pro = 17
         case switch2GameCube = 18
+        // A Razer Kishi, declared by its name (`GamepadManager.padKind(name:)`). Every host builds
+        // an Xbox Elite pad for it.
+        case razerKishiV2 = 19
+        case razerKishiV3 = 20
+        case razerKishiV3Pro = 21
+        case razerKishiUltra = 22
 
         /// Loose name parsing for env/dev hooks: the host's `GamepadPref::from_name` names,
         /// trimmed and in any case.
@@ -660,6 +674,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
             case "joyconpair", "joycon-pair", "joycons": self = .joyConPair
             case "switch2pro", "switch2-pro", "procontroller2": self = .switch2Pro
             case "switch2gamecube", "switch2-gamecube", "gamecube": self = .switch2GameCube
+            case "razerkishiv2", "kishi-v2", "kishiv2": self = .razerKishiV2
+            case "razerkishiv3", "kishi-v3", "kishiv3": self = .razerKishiV3
+            case "razerkishiv3pro", "kishi-v3-pro", "kishiv3pro": self = .razerKishiV3Pro
+            case "razerkishiultra", "kishi-ultra", "kishiultra": self = .razerKishiUltra
             default: return nil
             }
         }
@@ -686,13 +704,17 @@ public final class PunktfunkConnection: @unchecked Sendable {
             case .joyConPair: return "joyconpair"
             case .switch2Pro: return "switch2pro"
             case .switch2GameCube: return "switch2gamecube"
+            case .razerKishiV2: return "razerkishiv2"
+            case .razerKishiV3: return "razerkishiv3"
+            case .razerKishiV3Pro: return "razerkishiv3pro"
+            case .razerKishiUltra: return "razerkishiultra"
             }
         }
 
         /// Whether this backend has a motion plane at all — whether a `sendMotion` sample to a
         /// host running it can reach the game, or is decoded and dropped. Mirrors the host's
-        /// `GamepadPref::has_motion`: no X-Box pad, Elite included, and not the Switch 2 GameCube
-        /// pad has a gyro in its HID contract.
+        /// `GamepadPref::has_motion`: no X-Box pad, Elite included, no Razer Kishi and not the
+        /// Switch 2 GameCube pad has a gyro in its HID contract.
         ///
         /// This answers for ONE backend. To ask it of a particular pad, go through
         /// `PunktfunkConnection.motionReaches(declared:)` — `resolvedGamepad` is not that pad's
@@ -706,7 +728,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
         public var hasMotion: Bool {
             switch self {
             case .auto: return true // unknown; assume it can, see above
-            case .xbox360, .xboxOne, .xboxElite, .switch2GameCube: return false
+            case .xbox360, .xboxOne, .xboxElite, .switch2GameCube,
+                 .razerKishiV2, .razerKishiV3, .razerKishiV3Pro, .razerKishiUltra:
+                return false
             case .dualSense, .dualShock4, .dualSenseEdge, .switchPro,
                  .steamController, .steamDeck, .steamController2, .steamController2Puck,
                  .eightBitDoUltimate2, .eightBitDoPro2, .eightBitDoPro3, .horipadSteam,
@@ -747,7 +771,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
                 return true
             case .auto, .xbox360, .dualSense, .xboxOne, .dualShock4, .steamController,
                  .dualSenseEdge, .switchPro, .xboxElite, .eightBitDoUltimate2, .eightBitDoPro2,
-                 .eightBitDoPro3, .joyConPair, .switch2Pro, .switch2GameCube:
+                 .eightBitDoPro3, .joyConPair, .switch2Pro, .switch2GameCube, .razerKishiV2,
+                 .razerKishiV3, .razerKishiV3Pro, .razerKishiUltra:
                 return false
             }
         }
@@ -787,11 +812,27 @@ public final class PunktfunkConnection: @unchecked Sendable {
             resolved: resolvedGamepad)
     }
 
-    /// The compositor the host actually resolved for this session's virtual output (the
-    /// Welcome's echo of the requested `compositor`, with `.auto` resolved to a concrete
-    /// backend). `.auto` = an older host that didn't say. The stream view pins the capture
-    /// mouse model on `.gamescope`, whose input socket takes only relative pointer motion.
-    public private(set) var resolvedCompositor: Compositor = .auto
+    /// How often the host changed what this session may do, as when the stream moves to another
+    /// compositor: `0` until the first change. `.punktfunkCapsChanged` follows each change, and
+    /// says that ``resolvedCompositor``, ``hostCaps``, ``hostCaps2`` and the touchpad getters may
+    /// read differently.
+    public var capsSeq: UInt32 {
+        withLiveHandle(or: 0) { h in
+            var seq: UInt32 = 0
+            _ = punktfunk_connection_caps_seq(h, &seq)
+            return seq
+        }
+    }
+
+    /// The compositor the stream runs on. Live: it moves with ``capsSeq``. `.auto` = an older host
+    /// that didn't say, or a closed connection.
+    public var resolvedCompositor: Compositor {
+        withLiveHandle(or: .auto) { h in
+            var comp: UInt32 = 0
+            _ = punktfunk_connection_compositor(h, &comp)
+            return Compositor(rawValue: comp) ?? .auto
+        }
+    }
 
     /// Host clock minus client clock (nanoseconds) — LIVE: the connect-time skew handshake's
     /// estimate, kept fresh by the core's mid-stream re-syncs (every `CLOCK_RESYNC_INTERVAL` and
@@ -952,9 +993,15 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// (design/pyrowave-codec-plan.md §4.4). Other codecs never need it.
     public private(set) var shardPayload: UInt32 = 1408
 
-    /// The host capability bitfield (`Welcome.host_caps`): `PUNKTFUNK_HOST_CAP_*` bits. `0` for
-    /// an older host that didn't say.
-    public private(set) var hostCaps: UInt8 = 0
+    /// The host capability bitfield: `PUNKTFUNK_HOST_CAP_*` bits. Live: the cursor, pen and text
+    /// bits move with ``capsSeq``. `0` for an older host that didn't say, or a closed connection.
+    public var hostCaps: UInt8 {
+        withLiveHandle(or: 0) { h in
+            var caps: UInt8 = 0
+            _ = punktfunk_connection_host_caps(h, &caps)
+            return caps
+        }
+    }
     /// The host's management-API port, from this session's `Welcome` — where its game library is
     /// served. `0` when the host advertised none (an older host, or one with no management API);
     /// resolve through `StoredHost.effectiveMgmtPort` rather than dialing a `0`.
@@ -970,8 +1017,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
         hostCaps & UInt8(PUNKTFUNK_HOST_CAP_CLIPBOARD) != 0
     }
 
-    /// The host answered `HOST_CAP_CURSOR`: it stopped compositing the pointer and forwards
-    /// shape/state on the cursor planes — the client MUST draw the cursor locally.
+    /// The host can forward the pointer's shape and state on the cursor planes
+    /// (`HOST_CAP_CURSOR`). It composites the pointer into the video until
+    /// ``setCursorRender(clientDraws:)`` says this client draws it, again after each ``capsSeq``
+    /// change that turned the bit on.
     public var hostSupportsCursor: Bool {
         hostCaps & UInt8(PUNKTFUNK_HOST_CAP_CURSOR) != 0
     }
@@ -987,8 +1036,15 @@ public final class PunktfunkConnection: @unchecked Sendable {
         hostCaps & UInt8(PUNKTFUNK_HOST_CAP_TEXT_INPUT) != 0
     }
 
-    /// The second host capability byte (`punktfunk_connection_host_caps2`); `0` from an older host.
-    public private(set) var hostCaps2: UInt8 = 0
+    /// The second host capability byte (`punktfunk_connection_host_caps2`). Live: the touch bit
+    /// moves with ``capsSeq``. `0` from an older host, or on a closed connection.
+    public var hostCaps2: UInt8 {
+        withLiveHandle(or: 0) { h in
+            var caps: UInt8 = 0
+            _ = punktfunk_connection_host_caps2(h, &caps)
+            return caps
+        }
+    }
 
     /// The host injects wire touch contacts (`HOST_CAP2_TOUCH`) — the gate for the passthrough
     /// touch model. Without it the stream view routes fingers through the trackpad engine and the
@@ -1000,7 +1056,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// The host presents touchpad contacts on a touchpad of its own (`FEATURE_TOUCHPAD`), the
     /// gate for ``touchpadSurface(_:maxContacts:keep:retractTaps:widthDmm:heightDmm:timeUs:)``.
     /// Live: core reads false while scroll is inverted, since the host's pad scrolls by the
-    /// host's own setting. `.punktfunkTouchpadChanged` follows each change of the inversion.
+    /// host's own setting. `.punktfunkTouchpadChanged` follows each change of the inversion,
+    /// `.punktfunkCapsChanged` each change the host makes.
     public var hostPresentsTouchpad: Bool {
         withLiveHandle(or: false) { h in
             var presents = false
@@ -1428,6 +1485,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         opts.audio_bits = wantsHiRes ? audioBits : 0
         // The drain reopens playback when `withNextAudioPcm` reports a new audio format.
         opts.reformat |= UInt8(PUNKTFUNK_REFORMAT_AUDIO)
+        // The stream views read the compositor and the caps again on `.punktfunkCapsChanged`.
+        opts.reformat |= UInt8(PUNKTFUNK_REFORMAT_CAPS)
         opts.video_codecs = videoCodecs
         opts.preferred_codec = preferredCodec
         opts.client_caps = clientCaps
@@ -1516,12 +1575,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         } }
         guard let opened = dialed else {
             if let rejection = HostRejection(status: connectStatus) {
-                // The host's own words, read on this thread right after the refusal. The wire
-                // caps them at 853 bytes with the separators.
-                var said = [CChar](repeating: 0, count: 1024)
-                let ok = punktfunk_connect_refusal_message(&said, UInt(said.count)) == statusOK
-                let text = ok ? HostText.message(lines: String(cString: said)) : nil
-                throw PunktfunkClientError.rejected(rejection, said: text)
+                throw PunktfunkClientError.rejected(rejection, said: hostRefusalText())
             }
             throw PunktfunkClientError.connectFailed
         }
@@ -1552,9 +1606,6 @@ public final class PunktfunkConnection: @unchecked Sendable {
         // What we asked for, straight off the parameter — the echo above only speaks for a pad
         // that declared this same kind (see `motionReaches(declared:)`).
         requestedGamepad = gamepad
-        var comp: UInt32 = 0
-        _ = punktfunk_connection_compositor(opened, &comp)
-        resolvedCompositor = Compositor(rawValue: comp) ?? .auto
         var br: UInt32 = 0
         _ = punktfunk_connection_bitrate(opened, &br)
         resolvedBitrateKbps = br
@@ -1573,12 +1624,6 @@ public final class PunktfunkConnection: @unchecked Sendable {
         var shard: UInt32 = 1408
         _ = punktfunk_connection_shard_payload(opened, &shard)
         shardPayload = shard
-        var caps: UInt8 = 0
-        _ = punktfunk_connection_host_caps(opened, &caps)
-        hostCaps = caps
-        var caps2: UInt8 = 0
-        _ = punktfunk_connection_host_caps2(opened, &caps2)
-        hostCaps2 = caps2
         var shared = false
         _ = punktfunk_connection_shares_screen(opened, &shared)
         sharesScreen = shared
@@ -2049,6 +2094,22 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// Posts `.punktfunkCapsChanged` on main when the capability sequence moved since the last
+    /// look. The pump thread's, under `pumpLock`.
+    private func noteCaps(_ h: OpaquePointer) {
+        var seq: UInt32 = 0
+        guard punktfunk_connection_caps_seq(h, &seq) == statusOK, seq != seenCapsSeq else { return }
+        seenCapsSeq = seq
+        DispatchQueue.main.async {
+            let line = "capabilities changed seq=\(seq) compositor=\(self.resolvedCompositor.canonicalName)"
+                + " cursor=\(self.hostSupportsCursor) pen=\(self.hostSupportsPen)"
+                + " touch=\(self.hostSupportsTouch) text=\(self.hostSupportsText)"
+                + " touchpad=\(self.hostPresentsTouchpad)"
+            capsLog.info("\(line, privacy: .public)")
+            NotificationCenter.default.post(name: .punktfunkCapsChanged, object: self)
+        }
+    }
+
     /// `currentMode()`'s rate to the millihertz: 59 940 while the host delivers 59.94 Hz.
     public func currentRefreshMilliHz() -> UInt32 {
         withLiveHandle(or: 0) { hd in
@@ -2059,11 +2120,14 @@ public final class PunktfunkConnection: @unchecked Sendable {
     }
 
     /// Pull the next access unit; nil on timeout, throws `.closed` once the session ended.
-    /// Call from a single pump thread.
+    /// Call from a single pump thread. Each pull also looks for a change of ``capsSeq``, so a
+    /// session follows its host within a frame, or within `timeoutMs` while the picture is still.
     public func nextAU(timeoutMs: UInt32 = 100) throws -> AccessUnit? {
         var frame = PunktfunkFrame()
         return try poll(pumpLock) { h in
-            punktfunk_connection_next_au(h, &frame, timeoutMs)
+            let rc = punktfunk_connection_next_au(h, &frame, timeoutMs)
+            noteCaps(h)
+            return rc
         } decode: {
             guard let base = frame.data, frame.len > 0 else { return nil }
             let count = Int(frame.len)
@@ -3238,4 +3302,7 @@ extension Notification.Name {
     /// The connection (`object`) changed its scroll inversion, so `hostPresentsTouchpad` may read
     /// differently and every touchpad source decides again. Posted on the caller's thread.
     static let punktfunkTouchpadChanged = Notification.Name("io.unom.punktfunk.touchpad-changed")
+    /// The host changed what the connection (`object`) may do, so its compositor and its live
+    /// capability getters may read differently (`capsSeq`). Posted on main.
+    static let punktfunkCapsChanged = Notification.Name("io.unom.punktfunk.caps-changed")
 }

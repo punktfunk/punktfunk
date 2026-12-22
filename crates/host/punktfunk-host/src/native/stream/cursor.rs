@@ -110,9 +110,11 @@ fn park_due(attempts: u32, unconditional: u32, starved: bool, steered: bool) -> 
 
 impl StreamState {
     /// Re-derive the cursor plan for compositor `c` on `route` before the next pipeline is built
-    /// from it: blend, gamescope reader, both composite flags. Returns whether the display asks
-    /// for a metadata cursor ([`crate::vdisplay::VirtualDisplay::set_hw_cursor`]). Shared by the
-    /// capture-loss retarget and the session switch so neither keeps the old compositor's plan.
+    /// from it: whether the pointer is forwarded, to a client that follows its session's
+    /// capabilities, then blend, gamescope reader and both composite flags. Returns whether the
+    /// display asks for a metadata cursor ([`crate::vdisplay::VirtualDisplay::set_hw_cursor`]).
+    /// Shared by the capture-loss retarget and the session switch so neither keeps the old
+    /// compositor's plan.
     pub(super) fn retarget_cursor_plan(
         &mut self,
         c: crate::vdisplay::Compositor,
@@ -121,6 +123,19 @@ impl StreamState {
         let mirrors = self.display.vd.kind().mirrors();
         let captured = crate::vdisplay::GamescopeRoute::captured(route, mirrors);
         let route = captured.as_ref();
+        let terms = &self.facts.terms;
+        // Only a Linux box moves a stream to another compositor.
+        if cfg!(target_os = "linux") && terms.follows_caps {
+            self.plan.cursor_forward = super::super::handshake::cursor_forward(
+                terms.hello.client_caps,
+                Some(c),
+                self.plan.codec,
+                self.plan.bit_depth,
+                self.plan.hdr,
+                self.display.tenure.shares_capture(),
+                &terms.encoder,
+            );
+        }
         self.plan.cursor_blend = crate::session_plan::cursor_blend_for(
             self.plan.cursor_forward,
             c,
@@ -128,7 +143,7 @@ impl StreamState {
             self.plan.bit_depth,
             self.plan.hdr,
             route,
-            &self.facts.terms.encoder,
+            &terms.encoder,
         );
         self.plan.gamescope_cursor =
             crate::session_plan::gamescope_cursor_for(c.pointer().has_own_seat(), route);
@@ -138,10 +153,28 @@ impl StreamState {
             self.display.metadata_composite,
         ) = composite_plan(
             &self.plan,
-            self.display.cursor_fwd.is_some(),
+            self.plan.cursor_forward,
             !c.pointer().carries_metadata(),
         );
         self.plan.cursor_forward || self.display.metadata_composite
+    }
+
+    /// Forward the pointer exactly while the plan that runs says so. A session that starts to
+    /// forward composites the pointer until its client says it draws it, so the picture holds
+    /// one throughout.
+    pub(super) fn settle_forwarder(&mut self) {
+        let forwards = self.plan.cursor_forward;
+        if forwards == self.display.cursor_fwd.is_some() {
+            return;
+        }
+        if forwards {
+            self.shared
+                .cursor_client_draws
+                .store(false, Ordering::Relaxed);
+            self.display.cursor_client_drew = false;
+        }
+        self.display.cursor_fwd = forwards.then(super::super::cursor_fwd::CursorForwarder::new);
+        tracing::info!(forwards, "cursor channel follows the compositor");
     }
 
     /// Route this tick's cursor: forward it when the client draws, else put the live overlay on

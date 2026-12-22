@@ -21,6 +21,7 @@ use super::GsState;
 use super::{LaunchSession, CONTROL_PORT};
 use crate::events::Plane;
 use crate::inject::gamepad::GamepadManager;
+use crate::inject::pad_pool::{PadIdentity, PadSlotMap};
 use crate::inject::{InputSender, Queued};
 use crate::session_status::GrantDrops;
 use anyhow::{anyhow, Context, Result};
@@ -189,13 +190,18 @@ impl SessionAccess {
 /// `inject::windows_xbox_hid` (`cfg(windows)`, so not an intra-doc link): HID where
 /// `xinputhid` exists, XUSB where it does not, `PUNKTFUNK_XBOX_BACKEND` overriding both.
 ///
-/// Elsewhere there is no choice: Linux is one uinput X-Box pad; other platforms drop events.
+/// Elsewhere there is no choice: Linux is one uinput X-Box pad and macOS one virtual Xbox
+/// Wireless; other platforms drop events.
 enum PadDevices {
-    /// Linux uinput / the Windows XUSB companion — `crate::inject::gamepad`.
+    /// Linux uinput / the Windows XUSB companion / the macOS Xbox Wireless —
+    /// `crate::inject::gamepad`.
     Xusb(GamepadManager),
     /// Windows UMDF HID Xbox pad — the native plane's default.
     #[cfg(target_os = "windows")]
     Hid(crate::inject::xbox_windows::XboxWindowsManager),
+    /// Pads with no device behind them.
+    #[cfg(test)]
+    Fake(crate::inject::uhid_manager::UhidManager<tests::Buzzing>),
 }
 
 /// This session's pads, made under host-wide OS slots ([`crate::inject::pad_pool`]). Every
@@ -203,7 +209,7 @@ enum PadDevices {
 /// is never the device's: a native session beside this one holds slots too.
 struct SessionPads {
     dev: PadDevices,
-    slots: crate::inject::pad_pool::PadSlotMap<'static>,
+    slots: PadSlotMap<'static>,
     /// Native sessions sharing one of these slots post into it ([`crate::inject::pad_buddy`]).
     buddy: crate::inject::pad_buddy::BuddyMember,
     /// Each present wire pad's last frame, written again when a buddy moves.
@@ -214,10 +220,10 @@ struct SessionPads {
 
 impl SessionPads {
     fn new() -> SessionPads {
-        SessionPads::with_slots(crate::inject::pad_pool::PadSlotMap::default())
+        SessionPads::with_slots(PadSlotMap::default())
     }
 
-    fn with_slots(slots: crate::inject::pad_pool::PadSlotMap<'static>) -> SessionPads {
+    fn with_slots(slots: PadSlotMap<'static>) -> SessionPads {
         #[cfg(target_os = "windows")]
         let dev = if crate::inject::windows_xbox_hid() {
             PadDevices::Hid(crate::inject::xbox_windows::XboxWindowsManager::new())
@@ -235,6 +241,19 @@ impl SessionPads {
         }
     }
 
+    /// Whether `f`, not yet handled, is a person acting: it moves its pad
+    /// ([`crate::inject::pad_moves`]) or unplugs it.
+    fn moves(&self, f: &GamepadFrame) -> bool {
+        let Some(wire) = usize::try_from(f.index).ok().filter(|&w| w < MAX_PADS) else {
+            return false;
+        };
+        let last = self.last[wire];
+        if f.active_mask & (1 << wire) == 0 {
+            return last.is_some();
+        }
+        crate::inject::pad_moves(last, *f)
+    }
+
     /// Apply one decoded controller event (create/destroy by mask, then state) in OS-slot space.
     fn handle(&mut self, ev: &GamepadEvent) {
         let Some(ev) = self.in_slot_space(ev, std::time::Instant::now()) else {
@@ -244,6 +263,8 @@ impl SessionPads {
             PadDevices::Xusb(m) => m.handle(&ev),
             #[cfg(target_os = "windows")]
             PadDevices::Hid(m) => m.handle(&ev),
+            #[cfg(test)]
+            PadDevices::Fake(m) => m.handle(&ev),
         }
     }
 
@@ -291,6 +312,22 @@ impl SessionPads {
         }
     }
 
+    /// Rests each pad's device: it forgets the rumble its game last wrote, so a level still held
+    /// goes to the client again. Only a macOS pad ever rests ([`crate::inject::pads_play`]).
+    fn rest(&mut self) {
+        #[cfg(any(target_os = "macos", test))]
+        for slot in (0..MAX_PADS).filter_map(|wire| self.slots.slot_of(wire)) {
+            match &mut self.dev {
+                #[cfg(target_os = "macos")]
+                PadDevices::Xusb(m) => m.rest(usize::from(slot)),
+                #[cfg(test)]
+                PadDevices::Fake(m) => m.rest(usize::from(slot)),
+                #[cfg(not(target_os = "macos"))]
+                _ => {}
+            }
+        }
+    }
+
     /// Pump force-feedback every tick: games block inside the kernel handshake until answered.
     /// HID rich-feedback is discarded — GameStream's rumble (`0x010B`) carries the two handle
     /// motors only, so trigger levels are dropped at the call site. `rumble` gets the client's
@@ -313,6 +350,8 @@ impl SessionPads {
             PadDevices::Xusb(m) => m.pump_rumble(to_wire),
             #[cfg(target_os = "windows")]
             PadDevices::Hid(m) => m.pump(to_wire, |_| {}),
+            #[cfg(test)]
+            PadDevices::Fake(m) => m.pump(to_wire, |_| {}),
         }
     }
 }
@@ -531,14 +570,20 @@ fn control_host<S: rusty_enet::Socket>(socket: S) -> Result<Host<S>> {
 
 fn spawn(state: Arc<GsState>) -> Result<Running> {
     let socket = UdpSocket::bind(("0.0.0.0", CONTROL_PORT)).context("bind control UDP")?;
-    let mut host = control_host(OwnerFilteredSocket::new(socket, state.clone(), IDLE_TICK))?;
+    let running = serve_on(socket, state)?;
     tracing::info!(port = CONTROL_PORT, "ENet control listening");
+    Ok(running)
+}
 
+/// The control thread on `socket`, until its [`Running::stop`].
+fn serve_on(socket: UdpSocket, state: Arc<GsState>) -> Result<Running> {
+    let mut host = control_host(OwnerFilteredSocket::new(socket, state.clone(), IDLE_TICK))?;
     let stop = Arc::new(AtomicBool::new(false));
     let stop_seen = stop.clone();
     let thread = std::thread::Builder::new()
         .name("punktfunk-control".into())
         .spawn(move || {
+            crate::inject::raise_input_thread();
             // Keyboard/mouse goes to a host-lifetime injector thread, never inline: a slow
             // Wayland/libei/SendInput must not head-block ENet keepalive. The `inj_tx` clone
             // keeps `InjectorService` (non-Send compositor state) alive for this thread.
@@ -595,7 +640,7 @@ fn spawn(state: Arc<GsState>) -> Result<Running> {
                                 let from = p.address().map(|a| a.ip());
                                 if accept_connect(launch, from) {
                                     tracing::info!("control: client connected");
-                                    peer.track(p.id(), &inj_tx);
+                                    peer.track(&state, p.id(), &inj_tx);
                                 } else {
                                     tracing::warn!(
                                         ?from,
@@ -740,6 +785,15 @@ fn tick_access(
     }
 }
 
+/// Whose pads the launch owner's are, as the native plane keys them: its certificate, and the
+/// player number the operator picked for that device. An owner with no certificate is nobody.
+fn pad_identity(state: &GsState) -> PadIdentity {
+    let launch = *state.launch.lock().unwrap_or_else(|e| e.into_inner());
+    let fp_hex = launch.and_then(|l| l.owner_fp).map(hex::encode);
+    let picked = (fp_hex.as_deref()).and_then(|fp| state.access.get()?.pad_slot_of(fp));
+    PadIdentity::new(fp_hex.as_deref(), picked)
+}
+
 /// The connected control peer and everything scoped to it. [`ControlPeer::reset`] ends it;
 /// `host_seq` and `last_key` outlive it.
 struct ControlPeer {
@@ -835,7 +889,8 @@ impl ControlPeer {
 
     /// Follows whether the pads play ([`crate::inject::pads_play`]). Off the console
     /// the pads rest in place as on a withdrawn grant, the client's rumble stops, and nothing a
-    /// game writes goes back. Back on the console the next packet plays.
+    /// game writes goes back. Back on the console the next packet plays, and so does a rumble the
+    /// game still holds ([`SessionPads::rest`]).
     fn follow_desk(&mut self, desk: bool, inj_tx: &InputSender) {
         if desk == self.desk {
             return;
@@ -843,6 +898,7 @@ impl ControlPeer {
         self.desk = desk;
         if desk {
             tracing::info!("gamestream: pads play, this login session holds the console again");
+            self.pads.rest();
             return;
         }
         tracing::info!("gamestream: pads at rest while another login session holds the console");
@@ -859,12 +915,17 @@ impl ControlPeer {
         }
     }
 
-    /// Make `id` the session's peer. A reconnect that replaces a tracked peer releases what that
-    /// peer held: its late Disconnect is ignored, so nothing else would.
-    fn track(&mut self, id: PeerID, inj_tx: &InputSender) {
-        if self.id.is_some_and(|old| old != id) {
+    /// Make `id` the session's peer, its pads under the launch owner's player number. A
+    /// reconnect that replaces a tracked peer releases what that peer held: its late Disconnect
+    /// is ignored, so nothing else would.
+    fn track(&mut self, state: &GsState, id: PeerID, inj_tx: &InputSender) {
+        if self.id == Some(id) {
+            return;
+        }
+        if self.id.is_some() {
             self.reset(inj_tx);
         }
+        self.pads.slots = PadSlotMap::new(pad_identity(state));
         self.id = Some(id);
     }
 
@@ -1010,15 +1071,18 @@ impl ControlPeer {
 
     /// Inject one input plaintext under the grant mask, each class one mask test: gamepad to
     /// this session's pads, pen/touch through the pointer, keys and mouse to the injector.
-    /// Decodable input lifts the suspend veto whether or not it is granted; a keepalive is
-    /// not input and lifts nothing. While the pads rest off the console a pad packet only
-    /// removes pads: its mask goes through on a frame at rest. Keys and mouse carry this
-    /// peer's end flag.
+    /// Keys, mouse, touch, pen and a pad's arrival lift the suspend veto whether or not they are
+    /// granted. A pad's state lifts it only where it plays and moves the pad
+    /// ([`SessionPads::moves`]), since a client repeats the state of a pad nobody touches; a
+    /// keepalive lifts nothing. While the pads rest off the console a pad packet only removes
+    /// pads: its mask goes through on a frame at rest. Keys and mouse carry this peer's end flag.
     fn inject(&mut self, state: &GsState, pt: &[u8], inj_tx: &InputSender, grants: u32) {
         // Gate gamepad before the manager sees it: without GAMEPAD the creating event never
         // arrives, so no uinput node and no pad-audio streamer.
         if let Some(gp) = super::gamepad::decode(pt) {
-            crate::sleep_inhibit::note_input();
+            if matches!(gp, GamepadEvent::Arrival { .. }) {
+                crate::sleep_inhibit::note_input();
+            }
             if !self.desk {
                 if let GamepadEvent::State(f) = &gp {
                     if f.active_mask != self.pads_active && f.active_mask & !self.pads_active == 0 {
@@ -1035,6 +1099,9 @@ impl ControlPeer {
             if self.drops.permitted(grants, GrantClass::Gamepad) {
                 state.counters.input_rich.fetch_add(1, Ordering::Relaxed);
                 if let GamepadEvent::State(f) = &gp {
+                    if self.pads.moves(f) {
+                        crate::sleep_inhibit::note_input();
+                    }
                     self.pads_active = f.active_mask;
                 }
                 self.pads.handle(&gp);
@@ -2556,6 +2623,118 @@ mod tests {
         assert_eq!((rich(), peer.pads_active), (2, 1));
     }
 
+    /// A client repeats the state of a pad nobody touches, which must not lift the suspend veto:
+    /// only the pad's first state, a change and its removal do.
+    #[test]
+    fn a_resting_pad_does_not_lift_the_suspend_veto() {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        let state = launched_state();
+        let mut peer = super::ControlPeer::new();
+        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+        peer.pads = super::SessionPads::with_slots(PadSlotMap::with_pool(pool));
+        let (tx, _rx) = channel();
+        let held = gamepad_msg();
+        let mut released = held.clone();
+        released[20] = 0; // buttons, low half
+        let gone = gamepad_msg_with(0);
+        let mut seq = 0;
+        let mut lifts = |msg: &[u8], grants| {
+            let before = crate::sleep_inhibit::NOTED.get();
+            super::on_receive(&state, &client_seal(seq, msg), &mut peer, &tx, grants);
+            seq += 1;
+            crate::sleep_inhibit::NOTED.get() - before
+        };
+        assert_eq!(lifts(&held, GRANT_ALL), 1, "the first state");
+        assert_eq!(lifts(&held, GRANT_ALL), 0, "the same state again");
+        assert_eq!(lifts(&released, GRANT_ALL), 1, "a button came up");
+        assert_eq!(lifts(&released, GRANT_ALL), 0, "at rest");
+        assert_eq!(lifts(&held, GRANT_KEYBOARD), 0, "a pad that may not play");
+        assert_eq!(lifts(&gone, GRANT_ALL), 1, "unplugged");
+        assert_eq!(lifts(&gone, GRANT_ALL), 0, "its removal again");
+        assert_eq!(lifts(&key_msg(true, 30), 0), 1, "a key, granted or not");
+    }
+
+    /// Every Moonlight input crosses the control thread, so it is raised as it starts, by the
+    /// call the native input thread makes.
+    #[test]
+    fn the_control_thread_is_raised_as_it_starts() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let running = super::serve_on(socket, launched_state()).unwrap();
+        running.stop.store(true, Ordering::SeqCst);
+        running.thread.join().unwrap();
+        let raised = crate::inject::RAISED.lock().unwrap();
+        assert!(
+            raised.iter().any(|name| name == "punktfunk-control"),
+            "raised: {raised:?}"
+        );
+    }
+
+    /// A pad whose game holds one rumble level and writes it again on every poll.
+    #[derive(Default)]
+    pub(super) struct Buzzing;
+
+    impl crate::inject::uhid_manager::PadProto for Buzzing {
+        type Pad = ();
+        type State = crate::inject::xbox_proto::XboxState;
+        const LABEL: &'static str = "buzzing";
+        const DEVICE: &'static str = "test pad";
+        const CREATE_HINT: &'static str = "";
+
+        fn open(&mut self, _idx: u8) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn merge_frame(&self, _prev: &Self::State, f: &super::GamepadFrame) -> Self::State {
+            Self::State::from_frame(f)
+        }
+
+        fn apply_rich(&self, _st: &mut Self::State, _rich: punktfunk_core::quic::RichInput) {}
+
+        fn write_state(&self, _pad: &mut (), _st: &Self::State) {}
+
+        fn service(&self, _pad: &mut (), _idx: u8) -> crate::inject::uhid_manager::PadFeedback {
+            crate::inject::uhid_manager::PadFeedback {
+                rumble: Some((0x8000, 0x4000, 0, 0)),
+                hidout: Vec::new(),
+                rumble_drove: Some(true),
+                resync: false,
+            }
+        }
+    }
+
+    /// A rumble the game holds while the pads rest off the console was stopped on the client, so
+    /// it goes out again once the console is back, though its level never changed.
+    #[test]
+    fn a_held_rumble_plays_again_once_the_console_is_back() {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        let state = launched_state();
+        let mut peer = super::ControlPeer::new();
+        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+        peer.pads = super::SessionPads::with_slots(PadSlotMap::with_pool(pool));
+        peer.pads.dev = super::PadDevices::Fake(Default::default());
+        let (tx, _rx) = channel();
+        super::on_receive(
+            &state,
+            &client_seal(0, &gamepad_msg()),
+            &mut peer,
+            &tx,
+            GRANT_ALL,
+        );
+        let heard = |peer: &mut super::ControlPeer| {
+            let mut out = Vec::new();
+            peer.pads
+                .pump_rumble(peer.desk, |pad, low, high, _, _| out.push((pad, low, high)));
+            out
+        };
+        let buzz = [(0, 0x8000, 0x4000)];
+        assert_eq!(heard(&mut peer), buzz);
+        assert_eq!(heard(&mut peer), [], "a held level goes out once");
+        peer.follow_desk(false, &tx);
+        assert_eq!(heard(&mut peer), [], "off the console");
+        peer.follow_desk(true, &tx);
+        assert_eq!(heard(&mut peer), buzz, "the console is back");
+    }
+
     /// A Moonlight pad takes a host-wide slot: alone, wire 0 is slot 0; beside a native
     /// session that holds slot 0, it is made elsewhere and still answers to wire 0.
     #[test]
@@ -2684,7 +2863,7 @@ mod tests {
         let state = launched_state();
         let mut peer = super::ControlPeer::new();
         let (tx, rx) = channel();
-        peer.track(rusty_enet::PeerID(0), &tx);
+        peer.track(&state, rusty_enet::PeerID(0), &tx);
         super::on_receive(
             &state,
             &client_seal(0, &key_msg(true, 30)),
@@ -2693,10 +2872,10 @@ mod tests {
             GRANT_ALL,
         );
         let press = rx.try_recv().expect("the key-down is queued");
-        peer.track(rusty_enet::PeerID(0), &tx);
+        peer.track(&state, rusty_enet::PeerID(0), &tx);
         assert!(rx.try_recv().is_err(), "the same peer keeps its keys");
         assert!(press.admitted());
-        peer.track(rusty_enet::PeerID(1), &tx);
+        peer.track(&state, rusty_enet::PeerID(1), &tx);
         let ups: Vec<_> = rx.try_iter().map(|q| (q.ev.kind, q.ev.code)).collect();
         assert_eq!(ups, [(InputKind::KeyUp, 30)]);
         assert!(
@@ -2705,6 +2884,35 @@ mod tests {
         );
         assert!(peer.held.is_empty());
         assert_eq!(peer.id, Some(rusty_enet::PeerID(1)));
+    }
+
+    /// A Moonlight device's pads take the player number the operator picked for it. Without a
+    /// pick, a reconnect plays on the number it had, as a native device's does.
+    #[test]
+    fn a_moonlight_devices_pads_take_its_player_number() {
+        use crate::native_pairing::NativePairing;
+        /// High enough that no other test's pads on the host-wide pool reach it.
+        const PLAYER: u8 = 13;
+        let owner = [0xd3; 32];
+        let fp_hex = hex::encode(owner);
+        let p = crate::test_support::scratch().join("pf-gs-player-number.json");
+        let np = std::sync::Arc::new(NativePairing::load_with(Some(p), None, false).unwrap());
+        np.add("Deck", &fp_hex).unwrap();
+        assert!(np.set_pad_slot(&fp_hex, Some(PLAYER)).unwrap());
+        let state = launched_state();
+        if let Some(launch) = state.launch.lock().unwrap().as_mut() {
+            launch.owner_fp = Some(owner);
+        }
+        let _ = state.access.set(np.clone());
+        let mut peer = super::ControlPeer::new();
+        let (tx, _rx) = channel();
+
+        peer.track(&state, rusty_enet::PeerID(0), &tx);
+        assert_eq!(peer.pads.slots.claim_for(0), Some(PLAYER), "the pick");
+        assert!(np.set_pad_slot(&fp_hex, None).unwrap());
+        peer.reset(&tx);
+        peer.track(&state, rusty_enet::PeerID(0), &tx);
+        assert_eq!(peer.pads.slots.claim_for(0), Some(PLAYER), "a reconnect");
     }
 
     /// A removal sent again restarts the pad's grace: the slot goes back 400 ms after the last

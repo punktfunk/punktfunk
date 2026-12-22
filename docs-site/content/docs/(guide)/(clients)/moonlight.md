@@ -76,5 +76,5 @@ An `apps.json` in the host's config directory replaces that list, **Desktop** in
 - **Bitrate:** the number covers video and error correction together. Start moderate and raise it.
 - The host adapts error correction and bitrate to the loss Moonlight reports. Nothing to set.
 - Moonlight's overlay and the Punktfunk [stats overlay](/docs/stats) measure different things.
-- A session's **Mute**, **Access level** and **Player** in the console work on Punktfunk-app
-  sessions only.
+- A session's **Access level** and **Player** in the console work on Punktfunk-app sessions only.
+  **Mute** works on a Moonlight session too, but Moonlight can't show that it's muted.

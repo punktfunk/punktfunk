@@ -1203,6 +1203,12 @@ impl DisplayPolicyStore {
         self.configured().map(|p| p.effective())
     }
 
+    /// The display identity for device `fp`: its own overlay's identity, else the configured
+    /// policy's identity. `None` on a contract seat and while nothing is configured.
+    pub fn identity_for(&self, fp: Option<&str>) -> Option<Identity> {
+        self.configured().map(|p| p.effective_for(fp).identity)
+    }
+
     /// Linger once the last session leaves the display of device `fp`: this store's
     /// `keep_alive`, else `PUNKTFUNK_MONITOR_LINGER_MS`, else teardown at once. The env read
     /// takes the lock: a release runs beside another session's setup.
@@ -2088,6 +2094,32 @@ mod tests {
         assert!(seat.configured().is_none());
         assert!(seat.set(DisplayPolicy::default()).is_err());
         assert!(seat.update(|_| true).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A device's own identity outranks the host's identity.
+    #[test]
+    fn a_device_s_identity_outranks_the_host_s() {
+        let dir = std::env::temp_dir().join(format!("pf-disp-own-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = DisplayPolicyStore::load_from(dir.join("display.json"));
+        assert_eq!(store.identity_for(Some("aa")), None, "nothing configured");
+        let mut policy = DisplayPolicy::default();
+        policy.clients.insert(
+            "aa".into(),
+            ClientOverlay {
+                identity: Some(Identity::PerClientMode),
+                ..ClientOverlay::default()
+            },
+        );
+        store.set(policy).unwrap();
+        assert_eq!(
+            store.identity_for(Some("aa")),
+            Some(Identity::PerClientMode)
+        );
+        assert_eq!(store.identity_for(Some("zz")), Some(Identity::PerClient));
+        assert_eq!(store.identity_for(None), Some(Identity::PerClient));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

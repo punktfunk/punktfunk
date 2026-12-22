@@ -82,6 +82,8 @@ struct VrHeadsetWait {
         case open
         /// Keep waiting; nil while there is nothing yet to tell the player to do.
         case wait(VrHeadsetMissing?)
+        /// Ask macOS to put the display on the desktop, tell `askReturned`, and keep waiting.
+        case ask
     }
 
     /// The age at which facts count. macOS can take a display off the desktop again up to a
@@ -89,11 +91,16 @@ struct VrHeadsetWait {
     static let settleS = 2.0
     /// Opens tried for a headset that came up during the wait, before its end is shown.
     static let opens = 3
+    /// Asks made for a display off the desktop before the player is told. On macOS 27.3 Control
+    /// Center takes the display back after the first and leaves it after the second; two are
+    /// spare. Each waits `settleS`, by when Control Center is done with the one before.
+    static let asks = 4
 
     private(set) var facts = VrHeadsetFacts()
     private var since = -TimeInterval.infinity
     private var waited = false
     private var opened = 0
+    private var asked = 0
     private var shown: VrHeadsetMissing?
 
     mutating func note(_ facts: VrHeadsetFacts, at now: TimeInterval) {
@@ -105,7 +112,14 @@ struct VrHeadsetWait {
 
     /// A new stream was asked for.
     mutating func begin() {
-        (waited, opened, shown) = (false, 0, nil)
+        (waited, opened, asked, shown) = (false, 0, 0, nil)
+    }
+
+    /// An ask came back at `now`, which can be a while after the step: the next one waits from
+    /// here. Without a way to ask, the player is told next.
+    mutating func askReturned(_ answer: VrDisplay.Asked, at now: TimeInterval) {
+        since = now
+        if answer == .unavailable { asked = Self.asks }
     }
 
     mutating func step(at now: TimeInterval) -> Step {
@@ -115,6 +129,14 @@ struct VrHeadsetWait {
             return .open
         }
         waited = true
+        // Only a settled loss counts as an unplug: an ask may drop the display for a moment, and a
+        // loose cable the USB. Counting those would ask without end.
+        if settled, !facts.usb || facts.missing == .display { asked = 0 }
+        if settled, facts.missing == .desktop, asked < Self.asks {
+            asked += 1
+            shown = nil
+            return .ask
+        }
         if facts.complete { shown = nil } else if settled { shown = facts.missing }
         return .wait(shown)
     }
@@ -196,20 +218,21 @@ public enum VrDial {
     }
 
     /// Blocks on the handshake: never on the main thread. The connection's settings name the
-    /// preset to the host and carry the PyroWave quality; no host screen is asked for.
+    /// preset to the host and carry the PyroWave quality; no host screen is asked for. The rate
+    /// goes out whole and to the millihertz, as a window session's does.
     public static func connect(
         host: StoredHost, settings: EffectiveSettings, headset: VrHeadset,
-        width: UInt32, height: UInt32, refreshHz: UInt32, identity: ClientIdentity?, pq: PQTrust?
+        width: UInt32, height: UInt32, refreshMilliHz: UInt32, identity: ClientIdentity?, pq: PQTrust?
     ) throws -> PunktfunkConnection {
         let ask = Self.offer(
-            settings, headset: headset, mode: (width, height, refreshHz),
+            settings, headset: headset, mode: (width, height, UInt32(RefreshRate.whole(milliHz: Int(refreshMilliHz)))),
             pyroWave: MetalWaveletDecoder.supported, hw444: Stage444Probe.hwDecode444_8bit,
             hw444TenBit: Stage444Probe.hwDecode444_10bit)
         var settings = settings
         settings.hostScreen = ""
         return try PunktfunkConnection(
             host: host.address, port: host.port, width: ask.width, height: ask.height,
-            refreshHz: ask.hz, pinSHA256: host.pinnedSHA256, identity: identity, pq: pq,
+            refreshHz: ask.hz, refreshMilliHz: refreshMilliHz, pinSHA256: host.pinnedSHA256, identity: identity, pq: pq,
             bitrateKbps: ask.bitrateKbps, videoCaps: ask.videoCaps,
             audioChannels: ask.audioChannels,
             audioRateHz: ask.audioRateHz, audioBits: ask.audioBits,

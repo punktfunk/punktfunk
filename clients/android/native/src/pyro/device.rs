@@ -97,6 +97,21 @@ fn probe_features(instance: &ash::Instance, pdev: vk::PhysicalDevice) -> Feature
         .map(|c| c.to_string_lossy().into_owned())
         .unwrap_or_default();
     let api = props.api_version.min(INSTANCE_API);
+    // A Vulkan 1.0 driver has neither of the `...2` queries below, and calling a missing one
+    // aborts the process.
+    if props.api_version < features::MIN_API {
+        return FeatureProbe {
+            ok: false,
+            facts: features::Facts::default(),
+            limits: features::Limits::default(),
+            missing: None,
+            exts: Vec::new(),
+            api,
+            api_version: props.api_version,
+            vendor_id: props.vendor_id,
+            name,
+        };
+    }
     // SAFETY: read-only query on a live physical device.
     let offered =
         unsafe { instance.enumerate_device_extension_properties(pdev) }.unwrap_or_default();
@@ -114,10 +129,7 @@ fn probe_features(instance: &ash::Instance, pdev: vk::PhysicalDevice) -> Feature
     // SAFETY: `pdev` is a physical device of the live `instance`.
     let limits = unsafe { features::Limits::read(instance, pdev, api, has) };
     FeatureProbe {
-        ok: props.api_version >= features::MIN_API
-            && exts.is_ok()
-            && facts.decodes()
-            && limits.decode(facts.storage8),
+        ok: exts.is_ok() && facts.decodes() && limits.decode(facts.storage8),
         facts,
         limits,
         missing: exts.as_ref().err().copied(),

@@ -89,8 +89,9 @@ impl PocWidener {
     }
 
     /// Recode an access unit. An unchanged unit stays borrowed. `None` means the stream
-    /// cannot be recoded (for example, long-term candidates in the SPS or an invalid header).
-    /// Discard this recoder and wait for a keyframe on failure.
+    /// cannot be recoded: long-term candidates in the SPS, a parameter set or slice header
+    /// that does not parse, or a NAL header cut short. Discard this recoder and wait for a
+    /// keyframe on failure.
     pub fn recode<'a>(&mut self, au: &'a [u8]) -> Option<Cow<'a, [u8]>> {
         let mut out: Option<Vec<u8>> = None;
         let mut copied = 0;
@@ -98,7 +99,7 @@ impl PocWidener {
         // a picture in one slice gets its set rewritten.
         let single = vcl_nals(au) == 1;
         let mut cursor = Cursor::new(au);
-        while let Ok(nalu) = Nalu::next(&mut cursor) {
+        while let Some(nalu) = next_nal(&mut cursor).ok()? {
             let at = cursor.position() as usize;
             let stop = at + nalu.size;
             cursor.set_position(stop as u64);
@@ -316,12 +317,31 @@ fn short_term_set<'a>(hdr: &'a SliceHeader, sps: &'a Sps) -> Option<&'a ShortTer
     }
 }
 
+/// The next NAL unit the parser reads. `Ok(None)` at the end of the access unit, `Err` at a
+/// NAL header cut short. A NAL of an unspecified type (48..=63) is stepped over: the parser
+/// refuses its header and a decoder ignores the unit.
+fn next_nal<'a>(cursor: &mut Cursor<&'a [u8]>) -> Result<Option<Nalu<'a>>, ()> {
+    loop {
+        let before = cursor.position();
+        match Nalu::next(cursor) {
+            Ok(nalu) => return Ok(Some(nalu)),
+            // No start code leaves the cursor in place.
+            Err(_) if cursor.position() == before => return Ok(None),
+            // A refused header has its two bytes; a header cut short does not.
+            Err(_) => {
+                let at = cursor.position() as usize;
+                cursor.get_ref().get(at..at + 2).ok_or(())?;
+            }
+        }
+    }
+}
+
 /// Slice segment NALs in the access unit. An intra-refresh wave from NVENC codes its
 /// stripe as a slice of its own, so each of its pictures has two or three.
 pub fn vcl_nals(au: &[u8]) -> usize {
     let mut cursor = Cursor::new(au);
     let mut n = 0;
-    while let Ok(nalu) = Nalu::next(&mut cursor) {
+    while let Ok(Some(nalu)) = next_nal(&mut cursor) {
         let at = cursor.position() as usize;
         n += usize::from(au.get(at).is_some_and(|b| (b >> 1) & 0x3f < 32));
         cursor.set_position((at + nalu.size) as u64);
@@ -368,8 +388,8 @@ fn one_current(mut b: Bits, slice_type: u32, hdr: &SliceHeader, pps: &Pps) -> Op
         return None;
     }
     let kept = from..b.pos;
-    // ref_pic_list_modification_flag_l0, list_entry_l0[0]
-    let entry = match pps.lists_modification_present_flag && b.flag()? {
+    // The list modification syntax exists only with more than one current picture.
+    let entry = match total > 1 && pps.lists_modification_present_flag && b.flag()? {
         true => b.u(ceil_log2(total))? as usize,
         false => 0,
     };
@@ -921,6 +941,59 @@ mod tests {
         let next = trail_p(5, &[(0, true)], 1);
         assert!(matches!(repair.recode(&next), Some(Cow::Borrowed(_))));
         assert!(planner.plan_au(&next).unwrap().warnings.is_empty());
+    }
+
+    #[test]
+    fn a_missing_reference_repair_preserves_the_single_current_header() {
+        let mut opening = param_sets_lists(&SpsOpts::default());
+        opening.extend(idr_slice());
+        let mut repair = PocWidener::repairing_missing();
+        for au in [
+            opening,
+            trail_p(1, &[(0, true)], 1),
+            trail_p(2, &[(0, true)], 1),
+        ] {
+            assert!(matches!(repair.recode(&au), Some(Cow::Borrowed(_))));
+        }
+        let au = trail_p(3, &[(0, true), (1, false)], 1);
+        let repaired = repair.recode(&au).expect("recodes");
+        assert_eq!(repaired.as_ref(), trail_p(3, &[(0, true)], 1).as_slice());
+    }
+
+    #[test]
+    fn a_malformed_nal_tail_reports_parse_failure() {
+        let mut opening = param_sets(&SpsOpts::default());
+        opening.extend(idr_slice());
+        let mut repair = PocWidener::repairing_missing();
+        assert!(repair.recode(&opening).is_some());
+        let mut valid = trail_p(1, &[(0, true)], 1);
+        valid.extend([0, 0]);
+        assert!(matches!(repair.recode(&valid), Some(Cow::Borrowed(_))));
+        let mut au = trail_p(2, &[(0, true)], 1);
+        au.extend([0, 0, 0, 1, 2]);
+        assert!(repair.recode(&au).is_none());
+    }
+
+    /// A NAL of an unspecified type stays where it is, and the slice between two of them is
+    /// still repaired and counted.
+    #[test]
+    fn a_nal_of_an_unspecified_type_is_stepped_over() {
+        let mut opening = param_sets_lists(&SpsOpts::default());
+        opening.extend(idr_slice());
+        let mut repair = PocWidener::repairing_missing();
+        for au in [
+            opening,
+            trail_p(1, &[(0, true)], 1),
+            trail_p(2, &[(0, true)], 1),
+        ] {
+            assert!(repair.recode(&au).is_some());
+        }
+        let unspecified = [0, 0, 1, 62 << 1, 1, 0xaa, 0x80];
+        let around = |slice: Vec<u8>| [&unspecified[..], &slice, &unspecified].concat();
+        let au = around(trail_p(3, &[(0, true), (1, false)], 1));
+        assert_eq!(vcl_nals(&au), 1);
+        let repaired = repair.recode(&au).expect("recodes");
+        assert_eq!(repaired.as_ref(), around(trail_p(3, &[(0, true)], 1)));
     }
 
     /// The header bits after the widened POC, entry points included, and the slice data

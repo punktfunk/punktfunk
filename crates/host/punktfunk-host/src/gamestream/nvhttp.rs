@@ -83,6 +83,27 @@ fn peer_grants(peer: &Option<Extension<PeerCertFingerprint>>, st: &GsState) -> O
     }
 }
 
+/// The refusal Moonlight shows when this peer may not open or resume app `appid`. An entry that
+/// starts nothing on the host needs no `GRANT_LAUNCH`, like a native connect that names no title.
+/// An app the catalog lacks needs it.
+fn access_refusal(
+    what: &'static str,
+    peer: &Option<Extension<PeerCertFingerprint>>,
+    st: &GsState,
+    appid: Option<u32>,
+) -> Option<&'static str> {
+    let Some(grants) = peer_grants(peer, st) else {
+        tracing::warn!("{what} rejected — this client's access has expired");
+        return Some(EXPIRED);
+    };
+    let entry = || appid.and_then(super::apps::by_id);
+    if grants & GRANT_LAUNCH == 0 && entry().is_none_or(|a| a.starts_something()) {
+        tracing::warn!("{what} rejected — this client's access grants do not include Launch");
+        return Some(NO_LAUNCH);
+    }
+    None
+}
+
 /// [`owner_opens`] for this peer.
 fn opens_owner(peer: &Option<Extension<PeerCertFingerprint>>, st: &GsState) -> bool {
     let fp = match peer {
@@ -103,6 +124,17 @@ pub(super) fn owner_opens(st: &GsState, fp: Option<&str>) -> bool {
         .owner_id()
         .unwrap_or_else(|| crate::profiles::OPERATOR_PROFILE_ID.to_string());
     profiles.opens(&owner, fp) == crate::profiles::Opens::Yes
+}
+
+/// The owner's profile as events and play time name it. `None` with no profile store or no owner
+/// in it.
+pub(super) fn owner_profile(st: &GsState) -> Option<crate::events::ProfileRef> {
+    let profiles = st.profiles.get()?;
+    let owner = profiles.pick(None, Some(&profiles.owner_id()?)).ok()?;
+    Some(crate::events::ProfileRef {
+        id: owner.id,
+        display_name: owner.display_name,
+    })
 }
 
 /// Resume/cancel: true if there is no session, fingerprints match, or either side is unknown.
@@ -230,8 +262,8 @@ fn owner_current_game(launch: &Option<LaunchSession>, caller: Option<[u8; 32]>) 
     }
 }
 
-async fn h_applist() -> impl IntoResponse {
-    xml(super::apps::applist_xml())
+async fn h_applist(peer: Option<Extension<PeerCertFingerprint>>) -> impl IntoResponse {
+    xml(super::apps::applist_xml(peer_fp(&peer)))
 }
 
 /// Cover or mark tile for `appid`. Fetch is disk+network, so `spawn_blocking`. 404 (no art, no
@@ -252,10 +284,9 @@ async fn h_launch(
     addr: Option<Extension<PeerAddr>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    // GameStream holds one session, so the default `separate` steals it (`gamestream_admission`).
-    // GameStream has no per-device overlay to apply: its peer identity is the
-    // pairing cert, not the native fingerprint the overlay is keyed by.
-    let conflict = crate::vdisplay::admission::effective_conflict(None);
+    // This device's own rule, else the host's. GameStream holds one session, so the default
+    // `separate` steals it (`gamestream_admission`).
+    let conflict = crate::vdisplay::admission::effective_conflict(peer_fp(&peer));
     launch_under(st, peer, addr, q, conflict).await
 }
 
@@ -267,18 +298,9 @@ async fn launch_under(
     q: HashMap<String, String>,
     conflict: crate::vdisplay::policy::ModeConflict,
 ) -> Response {
-    // GRANT_LAUNCH + unexpired, besides pairing. GameStream has no join of an owner-launched
-    // session and no reject codes; the client shows the refusal's `status_message`.
-    match peer_grants(&peer, &st) {
-        Some(g) if g & GRANT_LAUNCH != 0 => {}
-        Some(_) => {
-            tracing::warn!("launch rejected — this client's access grants do not include Launch");
-            return xml(error_xml(NO_LAUNCH)).into_response();
-        }
-        None => {
-            tracing::warn!("launch rejected — this client's access has expired");
-            return xml(error_xml(EXPIRED)).into_response();
-        }
+    // GameStream has no reject codes; the client shows the refusal's `status_message`.
+    if let Some(why) = access_refusal("launch", &peer, &st, Some(asked_app(&q))) {
+        return xml(error_xml(why)).into_response();
     }
     if !opens_owner(&peer, &st) {
         tracing::warn!("launch rejected — the owner's profile is locked to other devices");
@@ -308,9 +330,15 @@ async fn launch_under(
         }
     }
 
-    match launch(&st, &q) {
+    match launch(&q, req_fp) {
         Ok(mut session) => {
             let mode = (session.width, session.height, session.fps);
+            // Before admission ends anybody's session. Held across the steal below, so a native
+            // dial that waits for a slot does not take this one.
+            let Some(slot) = st.session_slot() else {
+                tracing::warn!("GameStream launch rejected — every session slot is taken");
+                return (StatusCode::SERVICE_UNAVAILABLE, xml(error_xml(BUSY))).into_response();
+            };
             let (reservation, joined) = match admit_native(&st, conflict, mode, hdr_asked(&q)).await
             {
                 Ok(admitted) => admitted,
@@ -335,16 +363,20 @@ async fn launch_under(
             }
             // Bind unauthenticated RTSP/UDP to this paired client's source IP.
             session.peer_ip = addr.map(|Extension(PeerAddr(a))| a.ip());
-            session.owner_fp = req_fp;
             // New session: last quit reason does not apply (`GsState::quit`).
             st.quit.store(false, std::sync::atomic::Ordering::SeqCst);
             // Mint ping before RTSP SETUP. Media planes use it to tell this client's first
             // datagram from others at the same address.
             st.mint_av_ping();
             *st.joined.lock().unwrap_or_else(|e| e.into_inner()) = joined;
-            let_go_unplayed(&st, reservation.id(), PLAY_WAIT);
+            let_go_unplayed(&st, Some(reservation.id()), PLAY_WAIT);
             *st.hold.lock().unwrap_or_else(|e| e.into_inner()) = Some(reservation);
-            *st.launch.lock().unwrap_or_else(|e| e.into_inner()) = Some(session);
+            {
+                // Under `launch`, which a session's end clears first.
+                let mut live = st.launch.lock().unwrap_or_else(|e| e.into_inner());
+                *st.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(slot);
+                *live = Some(session);
+            }
             tracing::info!(
                 w = session.width,
                 h = session.height,
@@ -365,16 +397,32 @@ async fn launch_under(
 /// One RTSP request's whole deadline: a client with no PLAY by then has stopped connecting.
 const PLAY_WAIT: std::time::Duration = super::rtsp::RTSP_REQUEST_DEADLINE;
 
-/// After `wait`, the launch's hold `id` on the display goes if no PLAY took it. The launch
-/// itself stays, to resume or cancel. A later launch's hold is not this one's.
-fn let_go_unplayed(st: &Arc<GsState>, id: u64, wait: std::time::Duration) {
-    let st = st.clone();
+/// After `wait`, the launch's hold `id` on the display goes if no PLAY took it. The session slot
+/// goes once nothing streams, asked every `wait` until a later launch or resume mints its own
+/// ping. The launch itself stays, to resume or cancel.
+fn let_go_unplayed(st: &Arc<GsState>, id: Option<u64>, wait: std::time::Duration) {
+    let (st, ping) = (st.clone(), st.av_ping_payload());
     tokio::spawn(async move {
         tokio::time::sleep(wait).await;
-        let mut hold = st.hold.lock().unwrap_or_else(|e| e.into_inner());
-        if hold.as_ref().is_some_and(|r| r.id() == id) {
-            tracing::info!("launch display hold released — no PLAY came");
-            hold.take();
+        {
+            let mut hold = st.hold.lock().unwrap_or_else(|e| e.into_inner());
+            if id.is_some() && hold.as_ref().map(|r| r.id()) == id {
+                tracing::info!("launch display hold released — no PLAY came");
+                hold.take();
+            }
+        }
+        loop {
+            {
+                let mut slot = st.slot.lock().unwrap_or_else(|e| e.into_inner());
+                if st.av_ping_payload() != ping {
+                    return;
+                }
+                if !st.streaming.load(std::sync::atomic::Ordering::SeqCst) {
+                    slot.take();
+                    return;
+                }
+            }
+            tokio::time::sleep(wait).await;
         }
     });
 }
@@ -460,17 +508,10 @@ async fn h_resume(
     addr: Option<Extension<PeerAddr>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    // Resume re-attaches input and media, so the same GRANT_LAUNCH + expiry gate as `/launch`.
-    match peer_grants(&peer, &st) {
-        Some(g) if g & GRANT_LAUNCH != 0 => {}
-        Some(_) => {
-            tracing::warn!("resume rejected — this client's access grants do not include Launch");
-            return xml(error_xml(NO_LAUNCH));
-        }
-        None => {
-            tracing::warn!("resume rejected — this client's access has expired");
-            return xml(error_xml(EXPIRED));
-        }
+    // Resume re-attaches input and media, so the same gate as `/launch`, for the running app.
+    let app = (st.launch.lock().unwrap_or_else(|e| e.into_inner())).map(|s| s.appid);
+    if let Some(why) = access_refusal("resume", &peer, &st, app) {
+        return xml(error_xml(why));
     }
     if !opens_owner(&peer, &st) {
         tracing::warn!("resume rejected — the owner's profile is locked to other devices");
@@ -480,6 +521,11 @@ async fn h_resume(
         tracing::warn!("resume rejected — caller does not own the session");
         return xml(error_xml(NOT_OWNER));
     }
+    // The session's own slot, or a free one if it streamed nothing and gave its slot back.
+    let Some(slot) = st.session_slot() else {
+        tracing::warn!("resume rejected — every session slot is taken");
+        return xml(error_xml(BUSY));
+    };
     // PLAY skips if `streaming` is still true, so clear the flags and wait for exit.
     st.streaming
         .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -526,10 +572,12 @@ async fn h_resume(
         if let Some(on) = host_audio(&q) {
             session.host_audio = on;
         }
+        // New ping: RTSP is plaintext until `SS_ENC_CONTROL_V2`, so the previous payload may
+        // already be on the wire. Before the slot, whose wait tells sessions apart by ping.
+        st.mint_av_ping();
+        *st.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(slot);
     }
-    // New ping: RTSP is plaintext until `SS_ENC_CONTROL_V2`, so the previous payload may
-    // already be on the wire.
-    st.mint_av_ping();
+    let_go_unplayed(&st, None, PLAY_WAIT);
     xml(session_url_xml(&st, "resume"))
 }
 
@@ -635,18 +683,29 @@ mod rikey_tests {
     }
 }
 
-fn launch(_st: &GsState, q: &HashMap<String, String>) -> Result<LaunchSession> {
+/// The session `/launch` asks for, at the mode the cap of its `device` leaves of the asked one.
+fn launch(q: &HashMap<String, String>, device: Option<[u8; 32]>) -> Result<LaunchSession> {
     let (gcm_key, rikeyid) = parse_rikey(q)?;
-    let (width, height, fps) = q
+    let asked = q
         .get("mode")
         .and_then(|m| parse_mode(m))
         .unwrap_or((1920, 1080, 60));
-    let appid = q.get("appid").and_then(|s| s.parse().ok()).unwrap_or(1);
+    let fp = crate::vdisplay::policy::fp_hex(device);
+    let (width, height, fps) = crate::vdisplay::policy::prefs().cap_mode(fp.as_deref(), asked);
+    if (width, height, fps) != asked {
+        tracing::info!(
+            requested = %format_args!("{}x{}@{}", asked.0, asked.1, asked.2),
+            granted = %format_args!("{width}x{height}@{fps}"),
+            "per-device mode cap applied"
+        );
+    }
+    let appid = asked_app(q);
     // A stale shortcut or cached tile must not quietly open the desktop instead.
     anyhow::ensure!(
         super::apps::by_id(appid).is_some(),
         "appid {appid} is not in the catalog"
     );
+    makeable((width, height, fps)).context("client-requested mode")?;
     Ok(LaunchSession {
         gcm_key,
         rikeyid,
@@ -655,9 +714,33 @@ fn launch(_st: &GsState, q: &HashMap<String, String>) -> Result<LaunchSession> {
         fps,
         appid,
         host_audio: host_audio(q).unwrap_or(false),
-        peer_ip: None,  // `h_launch` fills from the verified HTTPS peer
-        owner_fp: None, // `h_launch` fills from the client cert
+        peer_ip: None, // `h_launch` fills from the verified HTTPS peer
+        owner_fp: device,
     })
+}
+
+/// The host's checks of a client's mode, asked before admission ends anybody's session. The
+/// size passes if any codec the host offers takes it: the client names its codec at ANNOUNCE.
+fn makeable((width, height, fps): (u32, u32, u32)) -> Result<()> {
+    use super::{SCM_AV1_MAIN8, SCM_H264, SCM_HEVC, SCM_PYROWAVE};
+    use crate::encode::{validate_dimensions, validate_refresh, Codec};
+    validate_refresh(fps)?;
+    let offered = serverinfo::codec_mode_support();
+    let taken = [
+        (SCM_H264, Codec::H264),
+        (SCM_HEVC, Codec::H265),
+        (SCM_AV1_MAIN8, Codec::Av1),
+        (SCM_PYROWAVE, Codec::PyroWave),
+    ]
+    .iter()
+    .any(|&(bit, codec)| offered & bit != 0 && validate_dimensions(codec, width, height).is_ok());
+    anyhow::ensure!(taken, "no codec of this host takes {width}x{height}");
+    Ok(())
+}
+
+/// `/launch`'s `appid`; Desktop when it names none.
+fn asked_app(q: &HashMap<String, String>) -> u32 {
+    q.get("appid").and_then(|s| s.parse().ok()).unwrap_or(1)
 }
 
 /// Moonlight's "Play audio on host" (`localAudioPlayMode`), when the request carries it.
@@ -674,13 +757,13 @@ fn hdr_asked(q: &HashMap<String, String>) -> bool {
         .is_some_and(|v| v != 0)
 }
 
-/// GameStream `mode`: `"WxHxFPS"`.
+/// GameStream `mode`: `"WxHxFPS"`. A rate of 0 names none and is read as ANNOUNCE reads it.
 fn parse_mode(mode: &str) -> Option<(u32, u32, u32)> {
     let mut it = mode.split('x');
     let w = it.next()?.parse().ok()?;
     let h = it.next()?.parse().ok()?;
     let fps = it.next()?.parse().ok()?;
-    Some((w, h, fps))
+    Some((w, h, if fps == 0 { 60 } else { fps }))
 }
 
 /// `(owner_fp, mode)` snapshot for [`gamestream_admission`].
@@ -851,6 +934,13 @@ mod tests {
         hex::encode(punktfunk_core::quic::endpoint::cert_fingerprint(der))
     }
 
+    async fn body_of(resp: Response) -> String {
+        let b = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        String::from_utf8(b.to_vec()).unwrap()
+    }
+
     /// One request through the router as the TLS layer would deliver it.
     async fn drive(
         st: &Arc<GsState>,
@@ -995,19 +1085,17 @@ mod tests {
 
     #[test]
     fn launch_reads_play_audio_on_host() {
-        let st = test_state();
         let mut q = HashMap::from([("rikey".to_string(), "11".repeat(16))]);
-        assert!(!launch(&st, &q).unwrap().host_audio, "absent means off");
+        assert!(!launch(&q, None).unwrap().host_audio, "absent means off");
         q.insert("localAudioPlayMode".into(), "1".into());
-        assert!(launch(&st, &q).unwrap().host_audio);
+        assert!(launch(&q, None).unwrap().host_audio);
     }
 
     #[test]
     fn launch_refuses_an_app_the_catalog_lacks() {
-        let st = test_state();
         let mut q = HashMap::from([("rikey".to_string(), "11".repeat(16))]);
         q.insert("appid".into(), "987654321".into());
-        assert!(launch(&st, &q).is_err());
+        assert!(launch(&q, None).is_err());
     }
 
     #[tokio::test]
@@ -1138,17 +1226,56 @@ mod tests {
         let _ = std::fs::remove_file(&store);
     }
 
+    /// A device without the launch grant opens and resumes Desktop, as a native connect that
+    /// names no title does. An entry that starts something needs the grant on both routes.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn desktop_needs_no_launch_grant() {
+        use crate::session_launch::launch_rows;
+        if !launch_rows::in_scratch_child(module_path!(), "desktop_needs_no_launch_grant") {
+            return;
+        }
+        let apps = r#"[{"id":1,"title":"Desktop"}, {"id":7,"title":"Game","cmd":"true"},
+            {"id":8,"title":"Big Picture","prep":[{"do":"true"}]}]"#;
+        std::fs::write(pf_paths::config_dir().join("apps.json"), apps).unwrap();
+        let st = test_state();
+        let der = b"no-launch-client".to_vec();
+        let peer = PeerCertFingerprint(Some(fp_of(&der)));
+        st.paired.lock().unwrap().push(der.clone());
+        let (np, _store) = test_registry("desktop");
+        let access = crate::native_pairing::Access {
+            grants: GRANT_ALL & !GRANT_LAUNCH,
+            expires_unix: None,
+            until_disconnect: false,
+        };
+        np.add_with_access("Guest", &fp_of(&der), Some(access))
+            .unwrap();
+        assert!(st.access.set(np).is_ok());
+
+        let refused = error_xml(NO_LAUNCH);
+        let rikey = "22".repeat(16);
+        let launch = |appid: u32| format!("/launch?appid={appid}&rikey={rikey}&rikeyid=9");
+        for title in [7, 8] {
+            let (_, body) = drive(&st, &launch(title), Some(peer.clone())).await;
+            assert_eq!(body, refused, "app {title} starts something");
+            *st.launch.lock().unwrap() = Some(LaunchSession {
+                appid: title,
+                ..owned_session(&der)
+            });
+            let (_, body) = drive(&st, "/resume", Some(peer.clone())).await;
+            assert_eq!(body, refused, "resume of app {title}");
+            *st.launch.lock().unwrap() = None;
+        }
+        let (_, body) = drive(&st, &launch(1), Some(peer.clone())).await;
+        assert!(body.contains("<gamesession>1</gamesession>"), "{body}");
+        let (_, body) = drive(&st, "/resume", Some(peer)).await;
+        assert!(body.contains("<resume>1</resume>"), "{body}");
+    }
+
     #[tokio::test]
     async fn resume_and_cancel_honor_grants_and_expiry() {
         use crate::native_pairing::Access;
         use punktfunk_core::quic::GRANT_GAMEPAD;
-
-        async fn body_of(resp: Response) -> String {
-            let b = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-                .await
-                .unwrap();
-            String::from_utf8(b.to_vec()).unwrap()
-        }
 
         let _registry = crate::session_status::tests::REGISTRY.lock().await;
         let (_row, life) = crate::session_status::tests::fake_compat();
@@ -1166,7 +1293,7 @@ mod tests {
             width: 1920,
             height: 1080,
             fps: 60,
-            appid: 1,
+            appid: 987654321, // no catalog entry, so resuming it takes the launch grant
             host_audio: false,
             peer_ip: None,
             owner_fp: Some(owner_fp),
@@ -1282,12 +1409,6 @@ mod tests {
 
     #[tokio::test]
     async fn resume_rekeys_the_session() {
-        async fn body_of(resp: Response) -> String {
-            let b = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-                .await
-                .unwrap();
-            String::from_utf8(b.to_vec()).unwrap()
-        }
         let st = test_state();
         let der = b"resume-rekey-client".to_vec();
         let fp_hex = fp_of(&der);
@@ -1429,6 +1550,135 @@ mod tests {
         assert!(resumes(&st, &thief).await);
     }
 
+    /// `/launch` answers a second device by that device's own row, as a native connect does: one
+    /// set to `reject` leaves a live Moonlight or native session alone. A device with no row
+    /// follows the host, whose `separate` takes the session over.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_launch_obeys_its_devices_takeover_rule() {
+        use crate::session_launch::launch_rows;
+        use crate::vdisplay::admission::{register, LiveDisplay};
+        use crate::vdisplay::policy::{prefs, ClientOverlay, ModeConflict};
+        if !launch_rows::in_scratch_child(
+            module_path!(),
+            "a_launch_obeys_its_devices_takeover_rule",
+        ) {
+            return;
+        }
+        let (polite, plain) = (b"polite-client".to_vec(), b"plain-client".to_vec());
+        let mut row = ClientOverlay::default();
+        row.mode_conflict = Some(ModeConflict::Reject);
+        let stored = prefs().update(|p| {
+            p.clients.insert(fp_of(&polite), row.clone());
+            true
+        });
+        stored.expect("the console's write");
+        let st = test_state();
+        st.paired
+            .lock()
+            .unwrap()
+            .extend([polite.clone(), plain.clone()]);
+        let path = format!("/launch?appid=1&rikey={}&rikeyid=9", "22".repeat(16));
+        let launch = |der: &[u8]| {
+            let peer = PeerCertFingerprint(Some(fp_of(der)));
+            let (st, path) = (st.clone(), path.clone());
+            async move { drive(&st, &path, Some(peer)).await }
+        };
+        let busy = (StatusCode::SERVICE_UNAVAILABLE, error_xml(BUSY));
+
+        let owner = owned_session(b"live-owner");
+        *st.launch.lock().unwrap() = Some(owner);
+        assert_eq!(launch(&polite).await, busy, "a Moonlight session streams");
+        let live = st.launch.lock().unwrap().map(|s| s.owner_fp);
+        assert_eq!(live, Some(owner.owner_fp), "the live session stays");
+        let (_, body) = launch(&plain).await;
+        assert!(body.contains("<gamesession>1</gamesession>"), "{body}");
+        st.quit_session("test");
+
+        let stop = Arc::<std::sync::atomic::AtomicBool>::default();
+        let display = LiveDisplay::default();
+        let mode = (2560, 1440, 120);
+        let _native = register(Some([0x4e; 32]), mode, stop, "native".into(), display, None);
+        assert_eq!(launch(&polite).await, busy, "a native session streams");
+        let (_, body) = launch(&plain).await;
+        assert!(body.contains("<gamesession>1</gamesession>"), "{body}");
+    }
+
+    /// A capped device launches at the mode its cap leaves of what it asked, as a native connect
+    /// does; a device with no cap launches as it asked.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_launch_obeys_its_devices_mode_cap() {
+        use crate::vdisplay::policy::{prefs, ClientOverlay};
+        const TEST: &str = "a_launch_obeys_its_devices_mode_cap";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let (capped, plain) = (b"capped-client".to_vec(), b"plain-client".to_vec());
+        let mut row = ClientOverlay::default();
+        row.max_mode = Some("1920x1080@60".into());
+        let stored = prefs().update(|p| {
+            p.clients.insert(fp_of(&capped), row.clone());
+            true
+        });
+        stored.expect("the console's write");
+        let st = test_state();
+        for (der, granted) in [(capped, (1920, 1080, 60)), (plain, (3840, 2160, 120))] {
+            st.paired.lock().unwrap().push(der.clone());
+            let rikey = "22".repeat(16);
+            let path = format!("/launch?appid=1&mode=3840x2160x120&rikey={rikey}");
+            let (_, body) = drive(&st, &path, Some(PeerCertFingerprint(Some(fp_of(&der))))).await;
+            assert!(body.contains("<gamesession>1</gamesession>"), "{body}");
+            let mode = st
+                .launch
+                .lock()
+                .unwrap()
+                .map(|s| (s.width, s.height, s.fps));
+            assert_eq!(mode, Some(granted));
+        }
+    }
+
+    /// A mode this host can't make is refused before the launch ends the live Moonlight session
+    /// or a native one. A rate of 0 names none, as in ANNOUNCE.
+    #[tokio::test]
+    async fn a_launch_of_an_impossible_mode_ends_nobodys_session() {
+        use crate::vdisplay::admission::{register, LiveDisplay};
+        use crate::vdisplay::policy::ModeConflict;
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let _registry = crate::session_status::tests::REGISTRY.lock().await;
+        let st = test_state();
+        let owner = owned_session(b"mode-owner");
+        *st.launch.lock().unwrap() = Some(owner);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mode, display) = ((2560, 1440, 120), LiveDisplay::default());
+        let _native = register(
+            Some([0x4e; 32]),
+            mode,
+            stop.clone(),
+            "n".into(),
+            display,
+            None,
+        );
+        let launch = |mode: &str| {
+            let q = HashMap::from([
+                ("rikey".to_string(), "22".repeat(16)),
+                ("mode".to_string(), mode.to_string()),
+            ]);
+            let peer = Some(Extension(PeerCertFingerprint(Some(fp_of(b"mode-asker")))));
+            launch_under(st.clone(), peer, None, q, ModeConflict::Steal)
+        };
+        for mode in ["1920x1080x2000", "1921x1080x60", "0x0x60", "16384x8192x60"] {
+            let body = body_of(launch(mode).await).await;
+            assert_eq!(body, error_xml(LAUNCH_FAILED), "{mode}");
+            assert!(!stop.load(SeqCst), "{mode}: the native session streams on");
+            let live = st.launch.lock().unwrap().map(|s| s.owner_fp);
+            assert_eq!(live, Some(owner.owner_fp), "{mode}: the live session stays");
+        }
+        let body = body_of(launch("1920x1080x0").await).await;
+        assert!(body.contains("<gamesession>1</gamesession>"), "{body}");
+        assert_eq!(st.launch.lock().unwrap().map(|s| s.fps), Some(60));
+    }
+
     /// Native sessions share the display table: under `reject`, a launch while one streams is
     /// refused, that session keeps streaming, and the refused launch leaves no row behind.
     #[tokio::test]
@@ -1515,16 +1765,96 @@ mod tests {
         let held = || st.hold.lock().unwrap().as_ref().map(|r| r.id());
         let short = std::time::Duration::from_millis(50);
         assert_eq!(launch().await.status(), StatusCode::OK);
-        let_go_unplayed(&st, held().unwrap(), short);
+        let_go_unplayed(&st, held(), short);
         assert_eq!(launch().await.status(), StatusCode::OK);
         let later = held();
         tokio::time::sleep(short * 4).await;
         assert_eq!(held(), later, "an earlier launch's wait took a later hold");
-        let_go_unplayed(&st, later.unwrap(), short);
+        let_go_unplayed(&st, later, short);
         tokio::time::sleep(short * 4).await;
         let plane = std::slice::from_ref(&st.preempted);
         assert!(all_gone(plane), "the hold outlives its wait");
         assert!(st.launch.lock().unwrap().is_some(), "the launch stays");
+    }
+
+    fn query() -> HashMap<String, String> {
+        HashMap::from([
+            ("rikey".to_string(), "22".repeat(16)),
+            ("rikeyid".to_string(), "9".to_string()),
+        ])
+    }
+
+    /// `/launch` from `der` where a second Moonlight device takes the session over.
+    async fn launch_from(st: &Arc<GsState>, der: &[u8]) -> StatusCode {
+        use crate::vdisplay::policy::ModeConflict;
+        let peer = Some(Extension(PeerCertFingerprint(Some(fp_of(der)))));
+        let resp = launch_under(st.clone(), peer, None, query(), ModeConflict::Separate).await;
+        resp.status()
+    }
+
+    /// Both planes take from one limit. A full host refuses a launch, while a native dial waits.
+    /// A Moonlight session holds one slot through a relaunch, a resume and a takeover, and its
+    /// end frees it.
+    #[tokio::test]
+    async fn a_moonlight_session_holds_one_of_the_hosts_slots() {
+        let _registry = crate::session_status::tests::REGISTRY.lock().await;
+        let st = test_state();
+        let slots = crate::session_slots::pool(2);
+        st.slots.set(slots.clone()).unwrap();
+        let native = || slots.clone().try_acquire_owned();
+        let (first, second) = (native().unwrap(), native().unwrap());
+        let full = launch_from(&st, b"slot-owner").await;
+        assert_eq!(full, StatusCode::SERVICE_UNAVAILABLE, "the host is full");
+        assert!(st.launch.lock().unwrap().is_none(), "no session");
+
+        drop(second);
+        assert_eq!(launch_from(&st, b"slot-owner").await, StatusCode::OK);
+        assert!(native().is_err(), "one native session fewer");
+        // A native dial that waits takes a slot the moment one is free, so none may be.
+        let mut dial = tokio::spawn(slots.clone().acquire_owned());
+        tokio::task::yield_now().await;
+        assert_eq!(launch_from(&st, b"slot-owner").await, StatusCode::OK);
+        assert!(resumes(&st, b"slot-owner").await);
+        assert_eq!(launch_from(&st, b"slot-thief").await, StatusCode::OK);
+        let short = std::time::Duration::from_millis(50);
+        let waited = tokio::time::timeout(short, &mut dial).await;
+        assert!(waited.is_err(), "the dial waits while both slots are held");
+
+        st.quit_session("test");
+        let wait = std::time::Duration::from_secs(5);
+        let dialed = tokio::time::timeout(wait, dial).await;
+        let dialed = dialed.expect("the session's end frees its slot");
+        drop((first, dialed));
+        assert_eq!(slots.available_permits(), 2);
+    }
+
+    /// A launch or a resume that streams nothing gives its slot back after the wait, and the
+    /// next resume takes one again. A stream keeps its slot past the wait and frees it when it
+    /// stops on its own.
+    #[tokio::test]
+    async fn a_session_that_streams_nothing_gives_its_slot_back() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let _registry = crate::session_status::tests::REGISTRY.lock().await;
+        let st = test_state();
+        let slots = crate::session_slots::pool(1);
+        st.slots.set(slots.clone()).unwrap();
+        let short = std::time::Duration::from_millis(50);
+        assert_eq!(launch_from(&st, b"slot-idle").await, StatusCode::OK);
+        let_go_unplayed(&st, None, short);
+        tokio::time::sleep(short * 4).await;
+        let native = slots.clone().try_acquire_owned();
+        assert!(native.is_ok(), "the slot outlives its wait");
+        assert!(!resumes(&st, b"slot-idle").await, "the host is full");
+        drop(native);
+
+        assert!(resumes(&st, b"slot-idle").await);
+        st.streaming.store(true, SeqCst);
+        let_go_unplayed(&st, None, short);
+        tokio::time::sleep(short * 4).await;
+        assert_eq!(slots.available_permits(), 0, "a stream keeps its slot");
+        st.streaming.store(false, SeqCst);
+        tokio::time::sleep(short * 4).await;
+        assert_eq!(slots.available_permits(), 1);
     }
 
     /// Under `join` a launch shares a native session's display: it is served, that session

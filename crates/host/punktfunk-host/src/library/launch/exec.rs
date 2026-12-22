@@ -523,7 +523,7 @@ mod exec_tests {
     /// download; a program never runs from a write the plugin declared.
     #[test]
     fn a_program_not_installed_yet_resolves_outside_the_declared_writes() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::test_support::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         std::fs::write(root.join("game"), "x").unwrap();
         let mut m = manifest();

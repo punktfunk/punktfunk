@@ -118,6 +118,7 @@
 	"android_pad_group_other": "Outros dispositivos de entrada",
 	"android_pad_other_none": "Nenhum",
 	"android_pad_sc2_bt_paired": "Pareado por Bluetooth. O Punktfunk precisa de acesso ao Bluetooth para capturá-lo. Até lá, ele funciona como teclado e mouse, e os jogos não veem um controle.",
+	"android_pad_ds_bt_needs_access": "Precisa de acesso ao Bluetooth para gatilhos adaptáveis, barra de luz, resposta tátil e alto-falante. Até lá, os jogos usam apenas botões, direcionais, movimento e vibração.",
 	"android_pad_grant_bluetooth": "Conceder acesso ao Bluetooth",
 	"android_pad_navigating_ui": "Navegando nos menus",
 	"android_pad_paired_bluetooth": "Pareado via Bluetooth",
@@ -183,7 +184,6 @@
 	"android_save_dialog_failed": "Não foi possível abrir uma caixa de diálogo de salvamento neste dispositivo",
 	"android_link_file_unreadable": "Não foi possível ler um link do Punktfunk nesse arquivo",
 	"android_link_by_id_only": "Este link identifica {host} pelo nome ou endereço, que outro app poderia falsificar. Abra o host pela lista.",
-	"android_link_host_unpaired": "Esse link aponta para um host com o qual este dispositivo não está pareado.",
 	"android_overlay_app_capped": "⚠ app limitado a {rate} Hz pelo sistema",
 	"android_overlay_panel_rate": "⚠ painel a {rate} Hz, não {stream_rate} · verifique o limite de taxa de quadros do jogo",
 	"android_redial_gave_up": "A conexão com {host} foi perdida — o host pode estar suspenso. Ative o host para reconectar."

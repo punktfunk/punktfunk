@@ -487,8 +487,7 @@ final class SessionModel: ObservableObject {
                  onUnreachable: (@MainActor () -> Void)? = nil) {
         guard phase == .idle else { return }
         #if os(macOS)
-        VrStreamDriver.shared.yieldHost(host.id)
-        let streamsVr = VrStreamDriver.shared.live?.hostID == host.id
+        let streamsVr = VrStreamDriver.shared.yieldHost(host.id)
         #else
         let streamsVr = false
         #endif
@@ -1421,8 +1420,8 @@ final class SessionModel: ObservableObject {
 
     #if !os(tvOS)
     /// Create + start the session's clipboard bridge and route its host acks into the published
-    /// UI state. `ClipboardSync.start()` sends the enable; the host's `.state` answer flips
-    /// `clipboardEnabled`, or leaves it false. Its stop disables sync on the wire and, on iOS,
+    /// UI state. `ClipboardSync.start()` sends the enable; each `.state` answer of the host sets
+    /// `clipboardEnabled`, the unasked ones too, while the bridge runs on. Its stop disables sync on the wire and, on iOS,
     /// pulls an unpasted host offer down to bytes, so it joins before the connection closes.
     private func startClipboardSync(_ conn: PunktfunkConnection) {
         let sync = ClipboardSync(connection: conn)
@@ -1447,18 +1446,23 @@ final class SessionModel: ObservableObject {
 
     private var clipboardShared = true
 
-    /// Flip clipboard sync mid-session (the Stream menu). Off → on requires the host cap; on →
-    /// off tears the bridge down (off-main — the drain join must not block the main actor) and
-    /// tells the host, which drops any selection we own there. No-op on tvOS or while idle.
+    /// Flip clipboard sync mid-session (the Stream menu), by `ClipboardWish.press`. Off → on
+    /// requires the host cap; on → off tears the bridge down (off-main — the drain join must not
+    /// block the main actor) and tells the host, which drops any selection we own there. While the
+    /// host refuses, the bridge stays and asks again. No-op on tvOS or while idle.
     func toggleClipboardSync() {
         #if !os(tvOS)
         guard let conn = connection, phase == .streaming else { return }
-        if let sync = clipboardSync {
+        let sync = clipboardSync
+        switch ClipboardWish.press(wished: sync != nil, shares: clipboardEnabled) {
+        case .stop:
+            guard let sync else { return }
             resources.remove(sync)
             clipboardEnabled = false
             Task.detached { sync.stop() }
-        } else if conn.hostSupportsClipboard, conn.canUseClipboard {
-            startClipboardSync(conn)
+        case .ask: sync?.ask()
+        case .start:
+            if conn.hostSupportsClipboard, conn.canUseClipboard { startClipboardSync(conn) }
         }
         #endif
     }

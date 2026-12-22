@@ -6,22 +6,53 @@
 //! a dump with neither variable is the frames it always was. A test whose size is its subject
 //! takes [`Dump::fixed`] and ignores both.
 //!
-//! [`dump_diff`] compares two folders of such frames.
+//! `PF_DUMP_LANG=<code>` (en, de, es, fr, it, pt-BR) draws every message in that language. It
+//! sets the process's language, so a test gets it by taking [`Dump::from_env`] or
+//! [`Dump::fixed`] and does nothing else. `PF_DUMP_GROUND=pale` draws on the pale background:
+//! a test that builds a shell calls [`Dump::ground`] on the shell's settings before its first
+//! frame. A test with no shell chooses its ground by [`Dump::ground_id`].
+//!
+//! [`Dump::probe`] writes nothing: a guard walks a dump's scenes with it and reads the lines
+//! the walk said ([`said`]). [`dump_diff`] compares two folders of such frames.
 
 use crate::console::{Insets, Viewport};
 use skia_safe::{surfaces, EncodedImageFormat, Surface};
 
 /// The folder, the size and the scale one dump test draws at.
 pub(crate) struct Dump {
-    dir: String,
+    /// `None`: a probe, which writes no file.
+    dir: Option<String>,
     pub(crate) w: i32,
     pub(crate) h: i32,
     /// `None` leaves the scale to the shell's rule on the height.
     pub(crate) scale: Option<f64>,
+    /// `PF_DUMP_GROUND=pale`: the frames stand on the pale background.
+    pale: bool,
+    /// The surface keeps no pixels: a walk that reads only plates and text.
+    blind: bool,
 }
+
+/// The palette `PF_DUMP_GROUND=pale` draws on, and the one it leaves alone.
+const PALE: &str = "paper";
 
 fn out_dir() -> String {
     std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir")
+}
+
+/// Reads `PF_DUMP_LANG` into the process's language, and `PF_DUMP_GROUND`: whether it is pale.
+fn look() -> bool {
+    if let Ok(tag) = std::env::var("PF_DUMP_LANG") {
+        let said = pf_l10n::set_languages(&[tag.as_str()]);
+        assert!(
+            said.eq_ignore_ascii_case(&tag),
+            "PF_DUMP_LANG is a shipped language such as en, de, es, fr, it or pt-BR, not {tag:?}"
+        );
+    }
+    match std::env::var("PF_DUMP_GROUND").as_deref() {
+        Err(_) => false,
+        Ok("pale") => true,
+        Ok(other) => panic!("PF_DUMP_GROUND is pale, not {other:?}"),
+    }
 }
 
 impl Dump {
@@ -39,20 +70,63 @@ impl Dump {
                 .unwrap_or_else(|| panic!("PF_DUMP_SCALE is a positive number, not {s:?}"))
         });
         Dump {
-            dir: out_dir(),
+            dir: Some(out_dir()),
             w,
             h,
             scale,
+            pale: look(),
+            blind: false,
+        }
+    }
+
+    /// A dump at `size` and `scale` that reads no variable and writes no file.
+    pub(crate) fn probe(size: (i32, i32), scale: Option<f64>) -> Dump {
+        Dump {
+            dir: None,
+            w: size.0,
+            h: size.1,
+            scale,
+            pale: false,
+            blind: false,
+        }
+    }
+
+    /// A probe whose surface keeps no pixels: the frame's plates, clips and text are all its
+    /// walk reads, and nothing is rastered.
+    pub(crate) fn blind(size: (i32, i32), scale: Option<f64>) -> Dump {
+        Dump {
+            blind: true,
+            ..Dump::probe(size, scale)
         }
     }
 
     /// A dump at `size`, whatever the variables say.
     pub(crate) fn fixed(size: (i32, i32)) -> Dump {
         Dump {
-            dir: out_dir(),
+            dir: Some(out_dir()),
             w: size.0,
             h: size.1,
             scale: None,
+            pale: look(),
+            blind: false,
+        }
+    }
+
+    /// The palette id a frame stands on: the pale one under `PF_DUMP_GROUND=pale`, else
+    /// `dark`, the id the test would use without the switch.
+    pub(crate) fn ground_id(&self, dark: &'static str) -> &'static str {
+        if self.pale {
+            PALE
+        } else {
+            dark
+        }
+    }
+
+    /// Puts a shell's settings on the pale background under `PF_DUMP_GROUND=pale`, and leaves
+    /// them alone otherwise.
+    pub(crate) fn ground(&self, settings: &mut pf_client_core::trust::Settings) {
+        if self.pale {
+            settings.ui_palette = PALE.into();
         }
     }
 
@@ -74,16 +148,48 @@ impl Dump {
     }
 
     pub(crate) fn surface(&self) -> Surface {
+        if self.blind {
+            return surfaces::null((self.w, self.h)).expect("a surface with no pixels");
+        }
         surfaces::raster_n32_premul((self.w, self.h)).expect("a raster surface")
     }
 
-    /// Writes `surface` as `<dir>/<name>.png`.
+    /// Writes `surface` as `<dir>/<name>.png`, and says a `dump:` line for each focus plate of
+    /// the frame that its clip or the canvas cuts.
     pub(crate) fn save(&self, surface: &mut Surface, name: &str) {
-        let png = (surface.image_snapshot())
-            .encode(None, EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{}/{name}.png", self.dir), png.as_bytes()).unwrap();
+        if let Some(dir) = &self.dir {
+            let png = (surface.image_snapshot())
+                .encode(None, EncodedImageFormat::PNG, 100)
+                .unwrap();
+            std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        }
+        for d in crate::el::cut_plates() {
+            let (p, c) = (d.plate, d.clip);
+            say(format!(
+                "dump: {name} at {}x{}: focus plate cut, plate {:?} px, clip {:?} px",
+                self.w,
+                self.h,
+                (p.left, p.top, p.right, p.bottom),
+                (c.left, c.top, c.right, c.bottom),
+            ));
+        }
     }
+}
+
+thread_local! {
+    /// The `dump:` lines said on this thread since [`said`] last took them.
+    static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Prints `line` and keeps it for [`said`].
+pub(crate) fn say(line: String) {
+    println!("{line}");
+    SAID.with_borrow_mut(|all| all.push(line));
+}
+
+/// The lines [`say`] printed on this thread since the last call.
+pub(crate) fn said() -> Vec<String> {
+    SAID.with_borrow_mut(std::mem::take)
 }
 
 /// A frame decoded to straight RGBA, 4 bytes a pixel.

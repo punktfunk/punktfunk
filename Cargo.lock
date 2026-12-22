@@ -3908,6 +3908,7 @@ dependencies = [
  "openh264",
  "pf-bitstream",
  "pf-capture",
+ "pf-dmabuf",
  "pf-encode-core",
  "pf-encode-win",
  "pf-frame",
@@ -4145,7 +4146,10 @@ dependencies = [
 name = "pf-psvr2"
 version = "0.49.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -4567,6 +4571,15 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
+]
+
+[[package]]
+name = "psvr2-recorder"
+version = "0.49.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "pf-psvr2",
 ]
 
 [[package]]

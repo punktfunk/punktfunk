@@ -11,7 +11,7 @@ const CHILD: &str = "PF_OWN_ACCOUNT_TEST_CHILD";
 #[tokio::test]
 async fn a_person_s_own_account_refuses_what_would_run_code_as_them() {
     let Some(config) = std::env::var_os(CHILD) else {
-        let config = tempfile::tempdir().unwrap();
+        let config = crate::test_support::tempdir().unwrap();
         let stored = serde_json::json!({"hooks": [
             {"on": "game.launching", "run": "true", "hold": true},
             {"on": "stream.*", "run": "true"},
@@ -124,9 +124,9 @@ fn on_own_account(name: &str, marker: &str) {
 /// its own, so its data and emulator folders never land in this user's. Returns what it printed.
 /// `marker` names the child its library dir.
 pub(super) fn on_seat(path: &str, marker: &str, own: bool) -> String {
-    let config = tempfile::tempdir().unwrap();
-    let library = tempfile::tempdir().unwrap();
-    let home = tempfile::tempdir().unwrap();
+    let config = crate::test_support::tempdir().unwrap();
+    let library = crate::test_support::tempdir().unwrap();
+    let home = crate::test_support::tempdir().unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().expect("this test binary"));
     child.args(["--exact", path, "--nocapture"]);
     for (key, _) in std::env::vars_os() {

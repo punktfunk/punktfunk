@@ -227,7 +227,7 @@ async fn a_seat_s_own_plugin_reads_its_own_grants() {
     }
     install(&library.join("plugins"), "demo", "/box/reads");
     install(&library.join("plugins"), "boxonly", "/box/only");
-    let folders = tempfile::tempdir().unwrap();
+    let folders = crate::test_support::tempdir().unwrap();
     let folder = |name: &str| {
         let dir = folders.path().join(name);
         std::fs::create_dir_all(&dir).unwrap();

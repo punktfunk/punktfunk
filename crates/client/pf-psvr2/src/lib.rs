@@ -9,26 +9,37 @@
 //! | Pose | 3, bulk `0x83` | 60 a second, about 21 ms old | [`Headset::feed_pose`] |
 //! | Motion sensor and status | 7 alternate 1, interrupt `0x88` | 500 a second, 4 samples each | [`Headset::feed_motion`] |
 //! | Gaze | 5, bulk `0x85`, after the gaze-enable SET of report `0x0C` | 120 a second | [`parse_gaze`] |
+//! | Lights the cameras saw | 8, bulk `0x89` | one an exposure | [`LightReport`] |
+//! | Camera calibration | 10, bulk `0x8B` | not known yet | [`calibration_entries`] |
 //!
 //! The transport may send SET `0x0C` (gaze), `0x12` (brightness), `0x0B` (camera mode) and GET
 //! `0x8F` (lens calibration), and nothing else. Never GET `0x80`, never a scan of report numbers.
 //! Open the motion stream first: a pose left in its endpoint by an earlier reader is then refused
-//! as stale. The gaze stream stops after a display change: send its SET again when it has been
-//! silent for 500 ms.
+//! as stale. Send the gaze SET again after 500 ms of silence: a display change ends the stream.
 //!
-//! The Sense controllers are HID devices of their own: [`Controllers`] takes their input reports
-//! and gives their poses and the output reports due.
-//! [`Headset::pose_at`] is the presenter's call: OpenVR's tracking space, metres, right-handed,
-//! +x right, +y up, -z forward. The tracker under it is Halliday's (`tracking::head`), copied with
-//! its notices under `src/vendor/halliday`.
+//! [`Controllers`] takes the Sense controllers' HID input reports. [`Headset::pose_at`] is the
+//! presenter's call: OpenVR's tracking space, metres, +x right, +y up from the floor (module
+//! `floor`), -z forward. [`summary`] says what is in a [`recording`] of `tools/psvr2-recorder`. The
+//! head tracker is Halliday's, copied with its notices under `src/vendor/halliday`.
 
+mod cameras;
 mod controllers;
+mod floor;
 mod gaze;
+#[cfg(feature = "hands")]
+pub mod hands;
 mod headset;
+pub mod light_timing;
+pub mod summary;
 
-pub use controllers::{
-    Controllers, HandPose, Inputs, Output, Play, Power, Report, Side, CABLE_REPORT_LEN,
+pub use cameras::{
+    calibration_entries, CameraCalibration, CameraLens, CameraLink, Light, LightReport, CAMERAS,
+    CAMERA_CALIBRATION, LIGHT_REPORT_SIZE,
 };
+pub use controllers::{
+    Controllers, HandPose, Inputs, Output, Play, Power, Report, Side, CABLE_REPORT_LEN, SILENT_NS,
+};
+pub use floor::FloorMove;
 pub use gaze::{parse_gaze, Eye, Gaze, GAZE_REPORT_SIZE};
 pub use headset::{Headset, PredictedPose, Refused};
 

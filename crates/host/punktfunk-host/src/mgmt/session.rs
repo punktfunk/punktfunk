@@ -111,9 +111,9 @@ pub(crate) async fn request_session_idr(Path(id): Path<u64>) -> Response {
 
 /// Mute or unmute one session
 ///
-/// Drops this session's audio at the wire, nothing else: the capturer and the sink
-/// stay up, so a session sharing the display keeps hearing. The client is told, so
-/// its overlay can name the silence instead of the player guessing.
+/// Silences this session's audio, nothing else: the capturer and the sink stay up, so a
+/// session sharing the display keeps hearing. A Punktfunk app is told, so its overlay can
+/// name the silence. Moonlight has no message for it.
 #[utoipa::path(
     put,
     path = "/session/{id}/audio",
@@ -134,9 +134,6 @@ pub(crate) async fn set_session_audio(
     let Some(controls) = crate::session_status::controls(id) else {
         return no_such_session();
     };
-    if crate::session_status::has_native_lanes(id) == Some(false) {
-        return not_on_this_plane();
-    }
     controls.set_muted(req.muted);
     tracing::info!(
         session = id,
@@ -428,8 +425,8 @@ fn no_such_session() -> Response {
     api_error_coded(StatusCode::NOT_FOUND, "session_not_streaming")
 }
 
-/// The session is live but its plane cannot carry this. GameStream has no message for a
-/// mute, an access change or a player slot, so the honest answer is that it did not happen.
+/// The session is live but its plane cannot carry this. GameStream has no message for an
+/// access change or a player slot, so the honest answer is that it did not happen.
 fn not_on_this_plane() -> Response {
     api_error_coded(StatusCode::CONFLICT, "session_gamestream_cannot")
 }

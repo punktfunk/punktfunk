@@ -177,6 +177,8 @@ env:
   # sccache and incremental compilation are mutually exclusive; CI wants the shared
   # cache, dev boxes keep incremental.
   CARGO_INCREMENTAL: "0"
+  # Cargo's own git client fails on GitHub's early 103 status; the git program does not. See ci.yml.
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
   build-publish:

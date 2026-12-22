@@ -12,9 +12,10 @@ runs one. Install the host first: [Bazzite](/docs/bazzite) or [SteamOS (Host)](/
   [below](#how-the-host-gets-a-gamescope)).
 - On a box with Game Mode (Bazzite, SteamOS, Nobara), the stream follows **Switch to Desktop** and
   back without a reconnect. On other boxes, turn on **Follow mode switches** in the console
-  (`PUNKTFUNK_SESSION_WATCH=1`). On the desktop the stream runs at 60 Hz unless KWin is 6.6 or
-  newer ([KDE](/docs/kde#known-limits)), and SteamOS 3.8 ships KWin 6.4. Game Mode keeps your
-  client's refresh rate.
+  (`PUNKTFUNK_SESSION_WATCH=1`). Mouse mode, window resizing, the clipboard, the pen and the
+  separate cursor follow the switch too. On the desktop the stream runs at 60 Hz unless KWin is
+  6.6 or newer ([KDE](/docs/kde#known-limits)), and SteamOS 3.8 ships KWin 6.4. Game Mode keeps
+  your client's refresh rate.
 - Controllers, including a virtual Steam Deck controller when you are in the
   [`punktfunk` group](#the-punktfunk-group).
 - With [`punktfunk-gamescope`](#hdr-on-gamescope): HDR, the real resolution and refresh rate in
@@ -158,7 +159,8 @@ chain, and what to check when a stream comes out SDR, is on [HDR](/docs/hdr#linu
   `punktfunk-gamescope` paints it itself.
 - **Touch is a single-finger pointer**: taps and drags work, pinch doesn't. The trackpad and pointer
   [touch modes](/docs/input#touch-modes) are unaffected.
-- **Desktop [mouse mode](/docs/input#mouse-modes) is unavailable**; the mouse stays captured.
+- **The mouse stays captured**, whichever [mouse mode](/docs/input#mouse-modes) you picked. On a
+  box with Game Mode, your mode applies after **Switch to Desktop**.
 - **The [clipboard](/docs/clipboard) carries text only**: gamescope keeps one plain-text
   clipboard.
 

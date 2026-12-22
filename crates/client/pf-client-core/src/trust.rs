@@ -45,6 +45,7 @@ pub use identity::{
 };
 pub use messages::{
     access_error_message, connect_reject_message, pair_error_message, reject_message,
+    request_needs_pin,
 };
 #[cfg(fetch)]
 pub use probe::sweep;

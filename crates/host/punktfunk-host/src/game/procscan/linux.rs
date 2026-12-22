@@ -14,7 +14,7 @@ const MAX_PROC_BLOB: u64 = 512 * 1024;
 /// `/proc` reader. Root, uid, and clock are parameters so tests can feed a fixture tree.
 pub struct Scanner {
     root: PathBuf,
-    /// Own-uid filter. `None` is tests-only and considers every process.
+    /// Own-uid filter. `None` considers every process ([`Self::any_user`]).
     uid: Option<u32>,
     ticks_per_sec: f64,
 }
@@ -31,6 +31,15 @@ impl Scanner {
             uid: Some(uid),
             // Non-positive sysconf would poison every start-time comparison; 100 is the usual Linux CLK_TCK.
             ticks_per_sec: if ticks > 0 { ticks as f64 } else { 100.0 },
+        }
+    }
+
+    /// [`Self::system`] with no filter by account: for what runs as another user below a process
+    /// of this one's.
+    pub fn any_user() -> Self {
+        Self {
+            uid: None,
+            ..Self::system()
         }
     }
 
@@ -105,6 +114,17 @@ impl Scanner {
         out
     }
 
+    /// The launch reaper of every game Steam runs now.
+    pub fn steam_games(&self) -> Vec<ProcRef> {
+        let pids = self.parents().into_iter().map(|(pid, _)| pid);
+        pids.filter(|pid| {
+            read_capped(&self.root.join(pid.to_string()).join("cmdline"))
+                .is_some_and(|argv| is_steam_game(&argv, None))
+        })
+        .filter_map(|pid| self.resolve(pid))
+        .collect()
+    }
+
     /// Pin a pid the host just spawned to *this* process by reading its start time.
     ///
     /// The only safe entry into rule 2 from a bare pid: the caller spawned it and resolves it
@@ -131,6 +151,12 @@ impl Scanner {
             .filter(|p| p.start as f64 / self.ticks_per_sec <= until)
     }
 
+    /// How long `p` has run; `None` with the clock unread.
+    pub fn age(&self, p: ProcRef) -> Option<std::time::Duration> {
+        let ran = self.now_stamp()? - p.start as f64 / self.ticks_per_sec;
+        Some(std::time::Duration::from_secs_f64(ran.max(0.0)))
+    }
+
     /// Diagnostics only ([`super::names`]). Gone processes yield `?`.
     pub fn name_of(&self, p: ProcRef) -> String {
         std::fs::read_to_string(self.root.join(p.pid.to_string()).join("comm"))
@@ -147,7 +173,7 @@ impl Scanner {
             .collect()
     }
 
-    /// `(pid, parent)` for every own process, from `stat`.
+    /// `(pid, parent)` for every process of the account the scanner reads, from `stat`.
     pub fn parents(&self) -> Vec<(u32, u32)> {
         let Ok(entries) = std::fs::read_dir(&self.root) else {
             return Vec::new();
@@ -205,23 +231,7 @@ impl Scanner {
         let cmdline = read_capped(&dir_path.join("cmdline"));
         if let Some(cmdline) = cmdline.as_deref() {
             if let Some(tok) = steam_tok {
-                // Both tokens, exact: `AppId=57` must not satisfy 570. Skip the pre-launch payloads —
-                // Steam wraps shader pre-caching and Proton's install-script step in the same
-                // `SteamLaunch AppId=` reaper, and adopting one treats its exit as the game exiting.
-                let mut launch = false;
-                let mut appid = false;
-                let mut prelaunch = false;
-                for arg in cmdline.split(|&b| b == 0) {
-                    let name = program_name(arg);
-                    if arg == b"SteamLaunch" {
-                        launch = true;
-                    } else if arg == tok.as_bytes() {
-                        appid = true;
-                    } else if name == b"fossilize_replay" || name == b"iscriptevaluator.exe" {
-                        prelaunch = true;
-                    }
-                }
-                if launch && appid && !prelaunch {
+                if is_steam_game(cmdline, Some(tok)) {
                     return true;
                 }
             }
@@ -283,6 +293,26 @@ impl Scanner {
         }
         fields.nth(18)?.parse().ok()
     }
+}
+
+/// Whether `cmdline` is Steam's launch reaper for the game `tok` (`AppId=<appid>`, matched whole:
+/// `AppId=57` is not 570), or for any game without one. The pre-launch payloads are not a game:
+/// Steam wraps shader pre-caching and Proton's install-script step in the same reaper, and
+/// adopting one treats its exit as the game exiting.
+fn is_steam_game(cmdline: &[u8], tok: Option<&str>) -> bool {
+    let mut launch = false;
+    let mut appid = false;
+    for arg in cmdline.split(|&b| b == 0) {
+        let name = program_name(arg);
+        if arg == b"SteamLaunch" {
+            launch = true;
+        } else if tok.map_or(arg.starts_with(b"AppId="), |t| arg == t.as_bytes()) {
+            appid = true;
+        } else if name == b"fossilize_replay" || name == b"iscriptevaluator.exe" {
+            return false;
+        }
+    }
+    launch && appid
 }
 
 /// Bytes: an argv entry is not required to be UTF-8.
@@ -404,6 +434,40 @@ mod tests {
         let td = fake_proc_root(100.0, &[FakeProc::new(1, 100).exe("/games/x/run")]);
         let s = scanner(td.path());
         assert!(s.find(&DetectSpec::default(), None).is_empty());
+    }
+
+    /// Every game's reaper counts, whoever launched it. Steam itself, and the reaper around its
+    /// pre-launch work, are no game.
+    #[test]
+    fn steam_games_are_the_launch_reapers() {
+        let td = fake_proc_root(
+            1000.0,
+            &[
+                FakeProc::new(20, 50_000).cmdline(&["steam", "-gamepadui", "-steamos3"]),
+                FakeProc::new(21, 50_000).cmdline(&[
+                    "reaper",
+                    "SteamLaunch",
+                    "AppId=570",
+                    "--",
+                    "dota2",
+                ]),
+                FakeProc::new(22, 50_000).cmdline(&[
+                    "reaper",
+                    "SteamLaunch",
+                    "AppId=1478500",
+                    "--",
+                    "big",
+                ]),
+                FakeProc::new(23, 50_000).cmdline(&[
+                    "reaper",
+                    "SteamLaunch",
+                    "AppId=730",
+                    "--",
+                    "/steam/fossilize_replay",
+                ]),
+            ],
+        );
+        assert_eq!(pids(scanner(td.path()).steam_games()), [21, 22]);
     }
 
     #[test]

@@ -19,7 +19,7 @@ use crate::screens::{Ctx, Device, Outbox, Screen, ScreenView};
 use crate::store::{PresetEntry, SettingsStore};
 use crate::theme::{corner, Fonts, Frame, Tone, Type, HALF_CAP};
 use crate::widgets::cover::{crop, draw_poster_placeholder};
-use crate::widgets::{blurb, ListMsg, MenuList, RowSpec, TabStrip, TAB_STRIP_H};
+use crate::widgets::{blurb, ListMsg, MenuList, RowSpec, TabStrip, LIST_FLOOR, TAB_STRIP_H};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::display_targets::{RowKind, ScreenRow};
 use pf_client_core::library::InstallAction;
@@ -1301,7 +1301,8 @@ impl ScreenView for CardMenu {
 
 /// A poster's card: the cover at the left, cropped to 2:3 as the shelf crops it and drawn at
 /// the frame's opacity, the facts beside it. Under [`TITLE_STACKS_BELOW`] the cover shrinks
-/// to [`STACKED_COVER`] of the height and the facts stand under it. Returns where its verbs go.
+/// to [`STACKED_COVER`] of the height and the facts stand under it, where that leaves the
+/// verbs two rows ([`LIST_FLOOR`]); a short side keeps them beside. Returns where its verbs go.
 fn title_card(
     canvas: &Canvas,
     ui: &Frame,
@@ -1312,8 +1313,35 @@ fn title_card(
     k: f64,
 ) -> Rect {
     let pad = ui.edge(k);
-    let stacked = f64::from(rect.width()) < TITLE_STACKS_BELOW * k;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let store = [Some(game.store.clone()), game.platform.clone()]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    let facts = [
+        Some(store),
+        game.developer.clone(),
+        game.year.map(|y| y.to_string()),
+        (!game.genres.is_empty()).then(|| game.genres.join(", ")),
+        game.stats
+            .as_ref()
+            .and_then(|s| crate::library::stats_line(s, now)),
+    ];
+    let facts: Vec<String> = facts
+        .into_iter()
+        .flatten()
+        .filter(|l| !l.is_empty())
+        .collect();
+    let title = fonts.at(Type::SECTION, k);
     let room = f64::from(rect.height()) - 24.0 * k;
+    // Under a stacked cover: the title's cap 24 below it, a line per fact, 24 to the verbs.
+    let under = 24.0 * k + 2.0 * HALF_CAP * title.size() + (facts.len() + 1) as f64 * 24.0 * k;
+    let stacked = f64::from(rect.width()) < TITLE_STACKS_BELOW * k
+        && room * (1.0 - STACKED_COVER) - under >= LIST_FLOOR * k;
     let ch = (room * if stacked { STACKED_COVER } else { 1.0 }).min(420.0 * k);
     let cw = ch * 2.0 / 3.0;
     let art = Rect::from_xywh(
@@ -1340,7 +1368,6 @@ fn title_card(
         None => draw_poster_placeholder(canvas, ui, fonts, Some(game), art, k, 1.0),
     }
     canvas.restore();
-    let title = fonts.at(Type::SECTION, k);
     // Under the cover the title's cap stands 24 below it.
     let (x, mut y) = match stacked {
         true => (
@@ -1354,28 +1381,10 @@ fn title_card(
     };
     let w = f64::from(rect.right) - x - pad;
     title.draw_clipped(canvas, &game.title, x, y, ui.ink(Tone::FULL), w);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    let store = [Some(game.store.clone()), game.platform.clone()]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ");
-    let facts = [
-        Some(store),
-        game.developer.clone(),
-        game.year.map(|y| y.to_string()),
-        (!game.genres.is_empty()).then(|| game.genres.join(", ")),
-        game.stats
-            .as_ref()
-            .and_then(|s| crate::library::stats_line(s, now)),
-    ];
     let fact = fonts.at(Type::BODY, k);
-    for line in facts.into_iter().flatten().filter(|l| !l.is_empty()) {
+    for line in &facts {
         y += 24.0 * k;
-        fact.draw_clipped(canvas, &line, x, y, ui.ink(Tone::SECOND), w);
+        fact.draw_clipped(canvas, line, x, y, ui.ink(Tone::SECOND), w);
     }
     // Stacked, the verbs take the screen's width, as every menu's do.
     let left = if stacked {

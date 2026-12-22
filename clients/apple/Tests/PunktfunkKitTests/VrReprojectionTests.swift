@@ -92,15 +92,14 @@ final class VrReprojectionTests: XCTestCase {
                                   "no Metal device")
         let planes = try VrPresenterTests.frame(plain.device, eye: 256) { eye, u, v in SIMD3(u, v, Float(eye)) }
         let texture = try XCTUnwrap(plain.convert(.planar(planes)))
-        let view = VrView(position: .zero, orientation: yaw(10))
+        let view = VrView(position: VrView.standing.position, orientation: yaw(10))
         let m = VrReprojection.toFrame(render: still, now: view.orientation)
-        let room = SIMD3<Float>(0, -VrRenderer.eyeHeightM, 0)
         let size = (512, 256)
-        let turned = try VrPresenterTests.draw(plain, view: view, room: room, size: size) { cb, target in
-            plain.encode(cb, into: target, view: view, room: room,
+        let turned = try VrPresenterTests.draw(plain, view: view, room: .zero, size: size) { cb, target in
+            plain.encode(cb, into: target, view: view, room: .zero,
                          frame: VrFrameDraw(texture: texture, toFrame: m, weight: 1))
         }
-        let bare = try VrPresenterTests.draw(plain, view: view, room: room, size: size)
+        let bare = try VrPresenterTests.draw(plain, view: view, room: .zero, size: size)
         var inside = [0, 0], outside = [0, 0]
         for y in stride(from: 8, to: 256, by: 16) {
             for x in stride(from: 4, to: 512, by: 8) {
@@ -124,6 +123,88 @@ final class VrReprojectionTests: XCTestCase {
         XCTAssertGreaterThan(outside.min()!, 10, "a 10° turn uncovers each eye's left edge")
     }
 
+    /// The shader's `Eye` lays its fields out like this.
+    func testTheEyeUniformIsLaidOutAsTheShadersIs() {
+        let fields: [PartialKeyPath<VrEyeUniform>] = [
+            \.head, \.toFrame, \.toCard, \.tangents, \.origin, \.frame, \.room, \.card]
+        XCTAssertEqual(fields.map { MemoryLayout<VrEyeUniform>.offset(of: $0) }, [0, 48, 96, 144, 160, 176, 192, 208])
+        XCTAssertEqual(MemoryLayout<VrEyeUniform>.stride, 224)
+    }
+
+    /// A card whose red is its u and green its v, with the head turned and moved since it was placed:
+    /// each panel pixel shows the point where that eye's ray meets the card's plane.
+    func testTheShaderPlacesTheCardAsTheSumsDo() throws {
+        let plain = try XCTUnwrap(VrRenderer(optics: VrPresenterTests.optics, meshes: VrPresenterTests.plainMeshes),
+                                  "no Metal device")
+        let place = VrCardPlace(for: VrView(position: VrView.standing.position, orientation: yaw(20)), last: nil)
+        let (w, h) = (VrCardLayout.width, VrCardLayout.height)
+        try VrPresenterTests.fill(plain.texture(ofCard: 1)) { u, v in SIMD4(u, v, 1, 1) }
+        let size = (512, 256), at = VrView.standing.position + SIMD3(0.3, -0.1, -0.2)
+        for view in [VrView(position: at, orientation: yaw(12) * pitch(-8)),
+                     VrView(position: at, orientation: yaw(35) * pitch(-20) * yaw(-5))] {
+            let px = try VrPresenterTests.draw(plain, view: view, room: .zero, size: size) { cb, target in
+                plain.encode(cb, into: target, view: view, room: .zero,
+                             card: VrCardDraw(number: 1, place: place, weight: 1))
+            }
+            let bare = try VrPresenterTests.draw(plain, view: view, room: .zero, size: size)
+            // Over a game drawn for another head pose the card is at the same place in both eyes.
+            let game = VrFrameDraw(
+                texture: try XCTUnwrap(plain.convert(.planar(VrPresenterTests.frame(plain.device, eye: 64) { _, _, _ in .zero }))),
+                toFrame: simd_float3x3(yaw(9)), weight: 1)
+            let over = try VrPresenterTests.draw(plain, view: view, room: .zero, size: size) { cb, target in
+                plain.encode(cb, into: target, view: view, room: .zero, frame: game,
+                             card: VrCardDraw(number: 1, place: place, weight: 1, overGame: true))
+            }
+            // The card's plane and its axes, from the numbers alone.
+            let ahead = yaw(20).act(SIMD3<Float>(0, 0, -1)), below = Float(12) * .pi / 180
+            let to = cos(below) * ahead - SIMD3(0, sin(below), 0)
+            let right = yaw(20).act(SIMD3<Float>(1, 0, 0)), up = simd_cross(right, to)
+            let centre = VrView.standing.position + 2 * to, half = 2 * tan(Float(18) * .pi / 180)
+            func onCard(_ eye: SIMD3<Float>, _ ray: SIMD3<Float>) -> SIMD2<Float> {
+                let hit = eye + simd_dot(centre - eye, to) / simd_dot(ray, to) * ray - centre
+                return SIMD2(0.5 + simd_dot(hit, right) / (2 * half), 0.5 - simd_dot(hit, up) / (2 * half * Float(h) / Float(w)))
+            }
+            var inside = [0, 0], outside = [0, 0]
+            for y in stride(from: 2, to: 256, by: 4) {
+                for x in stride(from: 2, to: 512, by: 4) {
+                    let eye: Psvr2Lens.Eye = x < 256 ? .left : .right
+                    let uv = SIMD2(Float(x % 256) + 0.5, Float(y) + 0.5) / 256
+                    let origin = view.position + view.orientation.act(VrPresenterTests.optics.eyeOffset(eye))
+                    let ray = view.orientation.act(VrReprojection.ray(uv, tangents: VrPresenterTests.optics.projection(eye)))
+                    let want = onCard(origin, ray), got = px[y * size.0 + x]
+                    if min(want.x, want.y) > 0.01, max(want.x, want.y) < 0.99 {
+                        XCTAssertEqual(got.x, want.x, accuracy: 0.006, "u at \(x),\(y)")
+                        XCTAssertEqual(got.y, want.y, accuracy: 0.006, "v at \(x),\(y)")
+                        XCTAssertEqual(got.z, 1, "the card at \(x),\(y)")
+                        XCTAssertEqual(over[y * size.0 + x], got, "over the game at \(x),\(y)")
+                        inside[eye.rawValue] += 1
+                    } else if min(want.x, want.y) < -0.01 || max(want.x, want.y) > 1.01 {
+                        XCTAssertEqual(got, bare[y * size.0 + x], "room at \(x),\(y)")
+                        outside[eye.rawValue] += 1
+                    }
+                }
+            }
+            XCTAssertGreaterThan(inside.min()!, 100)
+            XCTAssertGreaterThan(outside.min()!, 1000)
+        }
+        // Looking straight at the card, each eye's own place comes out of where its ray meets it: they
+        // are 64 mm apart.
+        let ahead = VrView(position: VrView.standing.position, orientation: yaw(20) * pitch(-12))
+        let px = try VrPresenterTests.draw(plain, view: ahead, room: .zero, size: size) { cb, target in
+            plain.encode(cb, into: target, view: ahead, room: .zero, card: VrCardDraw(number: 1, place: place, weight: 1))
+        }
+        func eyeX(_ eye: Psvr2Lens.Eye) -> Float {
+            let t = VrPresenterTests.optics.projection(eye)
+            let x = Int(-t.x / (t.y - t.x) * 256), y = Int(-t.z / (t.w - t.z) * 256)
+            let tangent = t.x + (Float(x) + 0.5) / 256 * (t.y - t.x)
+            return (px[y * size.0 + eye.rawValue * 256 + x].x - 0.5) * 4 * tan(18 * .pi / 180) - 2 * tangent
+        }
+        XCTAssertEqual(eyeX(.right) - eyeX(.left), 0.064, accuracy: 0.005)
+        // From behind it is no card.
+        let behind = VrView(position: place.centre + 2 * (place.centre - place.head), orientation: yaw(200))
+        XCTAssertNil(place.toCard(eye: behind.position, axes: simd_float3x3(behind.orientation)))
+    }
+
     /// Through the real lens meshes, each panel half shows its own eye's correction: each colour
     /// lands on the frame point the lens model gives for that eye, not the other eye's.
     func testEachHalfDrawsThroughItsOwnLens() throws {
@@ -131,10 +212,9 @@ final class VrReprojectionTests: XCTestCase {
         let lens = try XCTUnwrap(VrRenderer(optics: VrPresenterTests.optics), "no Metal device")
         let planes = try VrPresenterTests.frame(lens.device, eye: 512) { _, u, v in SIMD3(u, v, 0) }
         let texture = try XCTUnwrap(lens.convert(.planar(planes)))
-        let room = SIMD3<Float>(0, -VrRenderer.eyeHeightM, 0)
         let size = (1000, 510)
-        let px = try VrPresenterTests.draw(lens, view: .origin, room: room, size: size) { cb, target in
-            lens.encode(cb, into: target, view: .origin, room: room,
+        let px = try VrPresenterTests.draw(lens, view: .standing, room: .zero, size: size) { cb, target in
+            lens.encode(cb, into: target, view: .standing, room: .zero,
                         frame: VrFrameDraw(texture: texture, toFrame: matrix_identity_float3x3, weight: 1))
         }
         var checked = 0
@@ -162,9 +242,9 @@ final class VrReprojectionTests: XCTestCase {
     func testTheRoomMovesAgainstTheHeadsTurn() throws {
         let plain = try XCTUnwrap(VrRenderer(optics: VrPresenterTests.optics, meshes: VrPresenterTests.plainMeshes),
                                   "no Metal device")
-        let room = SIMD3<Float>(0, -VrRenderer.eyeHeightM, -3)
+        let room = SIMD3<Float>(0, 0, -3)
         func centroid(_ deg: Float) throws -> Float {
-            let view = VrView(position: .zero, orientation: yaw(deg))
+            let view = VrView(position: VrView.standing.position, orientation: yaw(deg))
             let px = try VrPresenterTests.draw(plain, view: view, room: room, size: (512, 256))
             var sum: Float = 0, weighted: Float = 0
             for y in 170..<256 {
@@ -186,7 +266,10 @@ final class VrReprojectionTests: XCTestCase {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice(), "no Metal device")
         let one = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
         let texture = try XCTUnwrap(device.makeTexture(descriptor: one))
-        let frame = VrPresenter.Frame(texture: texture, light: .sdr, renderOrientation: yaw(10), generation: 4, arrival: 100)
+        var render = VrRenderPose.predicted(forUptimeNs: 0)
+        render.orientation = yaw(10)
+        let frame = VrPresenter.Frame(
+            texture: texture, light: .sdr, renderPose: render, generation: 4, arrival: 100, number: 1)
         let head = pitch(5)
         let turned = VrPresenter.frameDraw(frame, seenAt: 100.01, head: head, generation: 4)
         XCTAssertEqual(turned.use, .turned(1))
@@ -201,6 +284,27 @@ final class VrReprojectionTests: XCTestCase {
         XCTAssertEqual(old.use, .room)
         XCTAssertNil(old.frame)
         XCTAssertEqual(VrPresenter.frameDraw(nil, seenAt: 100, head: head, generation: 4).use, .room)
+    }
+
+    /// Only a frame's first drawing, turned, reports its render pose: not a repeat, not a held
+    /// frame, not a refresh that shows only the room, not a frame without a render pose.
+    func testOnlyAFramesFirstDrawingReportsItsRenderPose() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice(), "no Metal device")
+        let one = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: one))
+        let render = VrRenderPose.predicted(forUptimeNs: 0)
+        let frame = { (n: UInt64, pose: VrRenderPose?) in
+            VrPresenter.Frame(texture: texture, light: .sdr, renderPose: pose, generation: 4, arrival: 100, number: n)
+        }
+        var last: UInt64 = 0
+        XCTAssertNil(VrPresenter.firstDrawing(frame(1, render), use: .room, last: &last))
+        XCTAssertEqual(VrPresenter.firstDrawing(frame(1, render), use: .turned(1), last: &last), render)
+        XCTAssertNil(VrPresenter.firstDrawing(frame(1, render), use: .turned(1), last: &last))
+        XCTAssertNil(VrPresenter.firstDrawing(frame(2, render), use: .held(1), last: &last))
+        XCTAssertNil(VrPresenter.firstDrawing(frame(2, render), use: .turned(1), last: &last), "not its first drawing")
+        XCTAssertEqual(VrPresenter.firstDrawing(frame(3, render), use: .turned(0.5), last: &last), render)
+        XCTAssertNil(VrPresenter.firstDrawing(frame(4, nil), use: .turned(1), last: &last))
+        XCTAssertNil(VrPresenter.firstDrawing(nil, use: .room, last: &last))
     }
 }
 #endif

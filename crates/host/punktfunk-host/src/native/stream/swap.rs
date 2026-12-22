@@ -277,6 +277,13 @@ pub(super) mod tests {
     pub(in crate::native::stream) struct NullEnc;
 
     impl crate::encode::Encoder for NullEnc {
+        /// Only a VR session's range moves its encoder alone.
+        fn hand_over(
+            &mut self,
+            p: &crate::encode::OpenParams,
+        ) -> Option<Box<dyn crate::encode::Encoder>> {
+            panic!("a flat stream's encoder handed over for {p:?}");
+        }
         fn submit(&mut self, _frame: &CapturedFrame) -> anyhow::Result<()> {
             Ok(())
         }
@@ -399,11 +406,14 @@ pub(super) mod tests {
         /// What the swap told the control task.
         pub(in crate::native::stream) told:
             tokio::sync::mpsc::UnboundedReceiver<crate::native::wiring::Delivered>,
-        /// The gaps, codec outcomes and rate corrections the loop sent the control task.
+        /// The gaps, codec outcomes, rate corrections and capabilities the loop sent the
+        /// control task.
         pub(in crate::native::stream) gaps: tokio::sync::mpsc::UnboundedReceiver<u32>,
         pub(in crate::native::stream) codecs:
             tokio::sync::mpsc::UnboundedReceiver<crate::native::wiring::FormatOutcome>,
         pub(in crate::native::stream) rates: tokio::sync::mpsc::UnboundedReceiver<(u32, AckReason)>,
+        pub(in crate::native::stream) caps:
+            tokio::sync::mpsc::UnboundedReceiver<crate::native::caps::LiveCaps>,
         pub(in crate::native::stream) display: Arc<Mutex<DisplayAsks>>,
         _client: quinn::Connection,
         _endpoints: (quinn::Endpoint, quinn::Endpoint),
@@ -464,6 +474,7 @@ pub(super) mod tests {
         let (gap_tx, gaps) = tokio::sync::mpsc::unbounded_channel();
         let (codec_tx, codecs) = tokio::sync::mpsc::unbounded_channel();
         let (rate_tx, rates) = tokio::sync::mpsc::unbounded_channel();
+        let (caps_tx, caps) = crate::native::caps::CapsLane::new();
         let display = Arc::new(Mutex::new(DisplayAsks::default()));
         let encoder = crate::encode::resolve();
         let knobs = crate::native::SessionKnobs::read();
@@ -496,6 +507,7 @@ pub(super) mod tests {
                     sdr10_widen: false,
                     studio_asked: crate::session_plan::StudioAsk::default(),
                     owner_hdr: None,
+                    kept_hdr: None,
                     owner_format: None,
                     mirrored: None,
                     follows: false,
@@ -611,6 +623,8 @@ pub(super) mod tests {
             following: None,
             #[cfg(target_os = "linux")]
             content: None,
+            #[cfg(target_os = "linux")]
+            sdr_asked: false,
             live_session: crate::session_status::register(
                 crate::session_status::Registration::fake("swap-test"),
             ),
@@ -704,6 +718,7 @@ pub(super) mod tests {
                 reconfig_result_tx: told_tx,
                 retarget_tx: rate_tx,
                 gap_tx,
+                caps: caps_tx,
                 format_rx: std::sync::mpsc::channel().1,
                 format_result_tx: codec_tx,
             },
@@ -715,6 +730,7 @@ pub(super) mod tests {
             gaps,
             codecs,
             rates,
+            caps,
             display,
             _client: client_conn,
             _endpoints: (server, client),

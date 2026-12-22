@@ -14,6 +14,19 @@ use crate::input::InputEvent;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64, AtomicU8};
 use std::sync::{Arc, Mutex};
 
+/// What the host says the session may do: its answer to the connect, then each
+/// [`SessionCaps`](crate::quic::SessionCaps).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HostCaps {
+    pub(crate) compositor: crate::config::CompositorPref,
+    pub(crate) host_caps: u8,
+    pub(crate) host_caps2: u8,
+    /// The native features in force (`ServerHello::features`).
+    pub(crate) features: crate::quic::v2::features::FeatureSet,
+    /// How many `SessionCaps` it took.
+    pub(crate) seq: u32,
+}
+
 /// Cells [`NativeClient`] and the worker's tasks share, one `Arc` per dial.
 ///
 /// `clock_offset` stays an `Arc`: the HUD and embedders hold that cell on their own
@@ -90,6 +103,9 @@ pub(crate) struct ClientShared {
     /// The address the host's packets arrive at, where `data_sock` is unconnected
     /// (`punktfunk/2`'s shared socket) and its own address names no interface.
     pub(crate) local_ip: Mutex<Option<std::net::IpAddr>>,
+    /// The watch on this device's Wi-Fi scans; `None` on a wired path and where the OS
+    /// doesn't announce them.
+    pub(crate) wifi_scan: Mutex<Option<crate::transport::wifi_scan::ScanWatch>>,
     /// The `punktfunk/2` session id the host issued, kept for a resume if the link is lost.
     pub(crate) v2_session: Mutex<Option<[u8; 16]>>,
     /// Moves [`Self::mode`] at the first frame of each configured epoch, and books each
@@ -141,6 +157,8 @@ pub(crate) struct ClientShared {
     pub(crate) access_grants: AtomicU32,
     /// Client-wall unix seconds; `0` = permanent. Re-anchored by every `AccessUpdate`.
     pub(crate) access_deadline_unix: AtomicU64,
+    /// One lock over all of it, so a reader never sees half of a change.
+    pub(crate) host_caps: Mutex<HostCaps>,
     /// Mid-session [`crate::reject::RejectReason`] close code; `0` = none.
     pub(crate) end_reject_code: AtomicU32,
     /// What the host said with that close. Set once, only when it said something.
@@ -194,6 +212,7 @@ impl ClientShared {
             data_sock: Mutex::default(),
             demux: Mutex::default(),
             local_ip: Mutex::default(),
+            wifi_scan: Mutex::default(),
             v2_session: Mutex::default(),
             anchor: Mutex::default(),
             video_format: Mutex::default(),
@@ -217,6 +236,7 @@ impl ClientShared {
             start_status: Mutex::default(),
             access_grants: AtomicU32::new(crate::quic::GRANT_ALL),
             access_deadline_unix: AtomicU64::new(0),
+            host_caps: Mutex::default(),
             end_reject_code: AtomicU32::new(0),
             end_reject_said: std::sync::OnceLock::new(),
             streamed: AtomicBool::new(false),
@@ -224,6 +244,21 @@ impl ClientShared {
             screens: Default::default(),
             vr: std::sync::OnceLock::new(),
         }
+    }
+
+    /// What the host says the session may do, as it stands now.
+    pub(crate) fn host_caps(&self) -> HostCaps {
+        *self.host_caps.lock().unwrap()
+    }
+
+    /// Take what `new` may move, and return the count of updates so far.
+    pub(crate) fn update_host_caps(&self, new: &crate::quic::SessionCaps) -> u32 {
+        let mut now = self.host_caps.lock().unwrap();
+        let old = (now.host_caps, now.host_caps2, now.features);
+        (now.host_caps, now.host_caps2, now.features) = crate::quic::apply_live(old, new);
+        now.compositor = new.compositor;
+        now.seq = now.seq.wrapping_add(1);
+        now.seq
     }
 
     /// A diagnostic session: the dial asked for probes only, so no video ever comes.

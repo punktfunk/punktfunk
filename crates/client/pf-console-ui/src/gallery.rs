@@ -255,13 +255,13 @@ fn outlines(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
 }
 
 /// The pill family, a row each: its sizes, its looks, its leads and its trails, the heights a
-/// caller owns, a label cut to its rectangle, the tag at its three sides, low and held, the
-/// keyboard's tag, and the switch.
+/// caller owns, a label cut to its rectangle, the tag at its three sides, low, held, dashed and
+/// ringed, the keyboard's tag, and the switch.
 fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     use crate::icons::{self, Icon};
     use crate::widgets::{
-        keyboard_tag, open_tag, switch, tag, Lead, Look, Mark, Pill, Size, Tag, Trail, SWITCH_W,
-        TAG_IN_TEXT, TAG_ON_CARD, TAG_ON_STREAM,
+        dashed_tag, keyboard_tag, open_tag, switch, tag, tag_ring, Lead, Look, Mark, Pill, Size,
+        Tag, Trail, SWITCH_W, TAG_IN_TEXT, TAG_ON_CARD, TAG_ON_STREAM,
     };
     use pf_client_core::lucide;
     use pf_client_core::menu_nav::PadBattery;
@@ -457,7 +457,8 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         right = right.max(x);
         y += PITCH;
     }
-    // The tag at its three sides, in the four players' colours, then low and open.
+    // The tag at its three sides, in the four players' colours, then low, held, open, the
+    // keyboard's, dashed and ringed.
     let cy = (y + PITCH / 2.0) * k;
     label(c, ui, fonts, "Tag 16, 20, 26", 0.0, cy, k);
     let mut x = NAME_W * k;
@@ -484,6 +485,11 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     x += (TAG_ON_CARD + GAP) * k;
     keyboard_tag(c, ui, square(x, TAG_ON_STREAM), k);
     x += (TAG_ON_STREAM + GAP) * k;
+    dashed_tag(c, ui, fonts, players[1], square(x, TAG_ON_STREAM), k);
+    x += (TAG_ON_STREAM + GAP) * k;
+    tag(c, ui, fonts, players[1], square(x, TAG_ON_STREAM));
+    tag_ring(c, ui, square(x, TAG_ON_STREAM), k);
+    x += (TAG_ON_STREAM + GAP) * k;
     right = right.max(x);
     y += PITCH;
     // The switch off, gliding, on, and one that cannot be used.
@@ -499,8 +505,8 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     (right.max(x), y * k)
 }
 
-/// What lies over a screen and the cards under it: a sheet bare and with a title and hints, ☰
-/// among them, each scrimming only its own box; a notice whose line wraps over two buttons; the
+/// What lies over a screen and the cards under it: a sheet of rows bare, and a sheet of the
+/// card's shape with a title and hints, ☰ among them, each scrimming only its own box; a notice whose line wraps over two buttons; the
 /// two headings and one with a lead; a card in each state.
 fn over(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     use crate::glyphs::{Hint, HintKey};
@@ -513,21 +519,24 @@ fn over(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         Hint::new(HintKey::Menu, "Split screen"),
     ];
     let sheets = [
-        (None, &hints[..0], "Mouse mode"),
+        (None, &hints[..0], "Mouse mode", sheet::Shape::Rows),
         (
             Some("Press the buttons or keys now"),
             &hints[..],
             "Select + A",
+            sheet::Shape::Card,
         ),
     ];
-    for (i, (title, hints, row)) in sheets.into_iter().enumerate() {
+    for (i, (title, hints, row, shape)) in sheets.into_iter().enumerate() {
         let area = dp(i as f64 * (BOX.0 + GAP), 0.0, BOX.0, BOX.1, k);
         let s = sheet::Sheet {
             title,
+            tag: None,
             hints,
             width: 480.0,
             height: 60.0,
             look: sheet::Look::Modal,
+            shape,
         };
         c.save();
         c.clip_rect(area, None, None);

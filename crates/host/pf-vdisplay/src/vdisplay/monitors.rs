@@ -182,14 +182,14 @@ pub fn list_windows() -> Result<Vec<PhysicalMonitor>> {
 
 /// CCD inventory → [`PhysicalMonitor`]. Split from the OS call so tests can
 /// cover the pin mapping without touching the display database.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) fn from_inventory(
-    inv: Vec<pf_win_display::win_display::TargetInventory>,
+    inv: Vec<pf_win_display::snapshot::TargetInventory>,
 ) -> Vec<PhysicalMonitor> {
     inv.into_iter()
         .map(|t| {
-            // GDI name is what capture pins on; inactive paths have none, so
-            // fall back to `target-{id}` — `resolve` matches this, a blank cannot.
+            // The GDI name is what a pin holds. A head that is off lists under its last one; a
+            // head this process never saw lit has none, and `resolve` cannot match a blank.
             let connector = if t.gdi_name.is_empty() {
                 format!("target-{}", t.target_id)
             } else {
@@ -745,15 +745,16 @@ mod tests {
 }
 
 /// Windows inventory mapping — exercises [`from_inventory`] without an OS call.
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod windows_tests {
     use super::*;
-    use pf_win_display::win_display::TargetInventory;
+    use pf_win_display::snapshot::{CcdTargetKey, SnapshotCache, TargetInventory};
+    use std::time::Instant;
 
     /// One inventory row. The foreign struct has no `Default`.
     fn target(target_id: u32, gdi_name: &str, active: bool) -> TargetInventory {
         TargetInventory {
-            key: pf_win_display::win_display::CcdTargetKey::new(0, target_id),
+            key: CcdTargetKey::new(0, target_id),
             target_id,
             active,
             external_physical: true,
@@ -775,6 +776,50 @@ mod windows_tests {
             source_id: target_id,
             source_adapter_luid: 0,
         }
+    }
+
+    /// The list a read of `targets` leaves in the console.
+    fn listed(cache: &mut SnapshotCache, targets: Vec<TargetInventory>) -> Vec<PhysicalMonitor> {
+        from_inventory(cache.publish(targets, Instant::now()).targets.to_vec())
+    }
+
+    /// An exclusive session turns the pinned monitor off: the pin still finds it, as off. Lit
+    /// again it is on under the same name, and unplugged it is not listed.
+    #[test]
+    fn a_pinned_monitor_the_host_turned_off_stays_listed() {
+        const PIN: &str = r"\\.\DISPLAY1";
+        let mut ours = target(257, r"\\.\DISPLAY9", true);
+        ours.ours = true;
+        let mut cache = SnapshotCache::new(Instant::now());
+
+        let lit = listed(&mut cache, vec![target(1, PIN, true)]);
+        assert!(resolve(&lit, PIN).unwrap().enabled);
+
+        let off = listed(&mut cache, vec![target(1, "", false), ours.clone()]);
+        assert!(!resolve(&off, PIN).expect("off, not missing").enabled);
+
+        let unplugged = listed(&mut cache, vec![ours.clone()]);
+        assert!(resolve(&unplugged, PIN).is_err());
+
+        let replugged = listed(&mut cache, vec![target(1, "", false), ours]);
+        assert!(!resolve(&replugged, PIN).unwrap().enabled);
+
+        let back = listed(&mut cache, vec![target(1, PIN, true)]);
+        assert!(resolve(&back, PIN).unwrap().enabled);
+    }
+
+    /// Windows can hand a dark monitor's name to another one: the pin follows the lit monitor.
+    #[test]
+    fn a_reused_name_belongs_to_the_lit_monitor() {
+        const NAME: &str = r"\\.\DISPLAY1";
+        let mut cache = SnapshotCache::new(Instant::now());
+        listed(&mut cache, vec![target(1, NAME, true)]);
+        let mons = listed(
+            &mut cache,
+            vec![target(1, "", false), target(2, NAME, true)],
+        );
+        assert_eq!(mons[0].connector, "target-1");
+        assert!(resolve(&mons, NAME).unwrap().enabled);
     }
 
     /// Inactive paths have no GDI name; list them under a pinnable `target-{id}`.

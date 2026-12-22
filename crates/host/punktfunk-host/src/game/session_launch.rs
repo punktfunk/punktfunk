@@ -233,7 +233,7 @@ pub(in crate::game) struct LaunchOwner {
     plane: Plane,
     preset: Option<PresetRef>,
     /// The session's profile, credited in play stats beside the title and named on the game
-    /// events. `None` on GameStream.
+    /// events. On GameStream the owner's.
     profile: Option<crate::events::ProfileRef>,
     /// The pads an emulator's players are bound to.
     pads: Pads,
@@ -322,7 +322,7 @@ pub(in crate::game) fn prepare(
     gone: &dyn Fn() -> bool,
 ) -> Prepared {
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-    seen::prepare(target, owner);
+    seen::prepare(target, owner, gone);
     // Before prep and spawn: a later stamp would reject the process it is meant to find.
     let fresh_stamp = crate::gamelease::launch_clock();
     let fp = owner.fingerprint.as_deref();
@@ -481,6 +481,54 @@ impl SpawnAt<'static> {
             joined: false,
         }
     }
+}
+
+/// What the gamescope a disconnect left running for this session is lit in, `true` for HDR,
+/// while a game that outlives this session's launch runs in it. The session then streams what
+/// that display gives: a gamescope lit otherwise is a new one, which ends every game in the old.
+/// `None` where none is kept for it, or no such game runs there. `starts` is the title the
+/// client `fingerprint` launches now. Blocking: reads `/proc` and the library.
+#[cfg(target_os = "linux")]
+pub(crate) fn kept_range(
+    compositor: crate::vdisplay::Compositor,
+    route: Option<&crate::vdisplay::GamescopeRoute>,
+    isolation: Option<String>,
+    mode: punktfunk_core::Mode,
+    fingerprint: Option<&str>,
+    starts: impl FnOnce() -> Option<LaunchTarget>,
+) -> Option<bool> {
+    let route = route.cloned();
+    let kept = crate::vdisplay::registry::kept_compositor(compositor, route, isolation, mode)?;
+    let plays = keeps_a_game(kept, fingerprint, starts().as_ref());
+    tracing::info!(
+        hdr = kept.hdr,
+        plays,
+        "a gamescope is kept for this session"
+    );
+    plays.then_some(kept.hdr)
+}
+
+/// Whether a game runs in `kept` that starting `starts` leaves alone. A game [`spawn`] ends for
+/// the title does not count, nor does a Steam reaper around it, nor the app `kept` was started
+/// around when it is that game.
+#[cfg(target_os = "linux")]
+fn keeps_a_game(
+    kept: crate::vdisplay::registry::KeptCompositor,
+    fingerprint: Option<&str>,
+    starts: Option<&LaunchTarget>,
+) -> bool {
+    let ends = starts
+        .map(|t| (t.game.id.as_deref(), t.launcher))
+        .filter(|&(id, launcher)| !crate::launchreg::adopts(fingerprint, id, launcher))
+        .map(|(id, _)| crate::gamelease::others_a_launch_ends(fingerprint, id))
+        .unwrap_or_default();
+    let ended: Vec<_> = (ends.iter())
+        .flat_map(|e| crate::procscan::tree(&e.procs))
+        .collect();
+    let app_ends = |pid| !crate::procscan::under(&ended, pid).is_empty();
+    kept.ends_with_app && !kept.pid.is_some_and(app_ends)
+        || crate::launchreg::runs_in(kept.pid, &ends)
+        || crate::procscan::steam_game_runs(kept.pid, &ended)
 }
 
 /// Where a session's display came up, read off that display once it is open.
@@ -741,7 +789,8 @@ pub(in crate::game) fn spawn(
     out
 }
 
-/// What a plane with a head of its own and a control channel adds to its session's lease.
+/// What a plane switches on for its session's lease. `head` and `outcome` need a streamed head
+/// and a control channel of the plane's own.
 #[derive(Default)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux scopes"))]
 pub(crate) struct LeaseExtras {
@@ -926,6 +975,89 @@ mod tests {
         }
     }
 
+    /// A client starts another title while its game A runs in the kept gamescope. Set to end A,
+    /// the launch leaves the display free to be lit anew, Steam's reaper around A and A as the
+    /// gamescope's own app included. Any game the launch leaves alone still holds the display.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_game_the_launch_ends_does_not_hold_the_kept_display() {
+        use crate::session_settings::{GameOnNewLaunch, SessionSettings};
+        let name = "a_game_the_launch_ends_does_not_hold_the_kept_display";
+        if !launch_rows::in_scratch_child(module_path!(), name) {
+            return;
+        }
+        let end_others = |on| {
+            crate::session_settings::store()
+                .set(SessionSettings {
+                    game_on_new_launch: on,
+                    ..SessionSettings::default()
+                })
+                .expect("the settings are stored");
+        };
+        // A fake gamescope, and a Steam reaper with its game for each `appid` in it.
+        let gamescope = |appids: &[u32]| {
+            let games: String = (appids.iter())
+                .map(|id| format!("sh -c 'sleep 60; :' reaper SteamLaunch AppId={id} & echo $!; "))
+                .collect();
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", &format!("{games} echo up; wait")])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("the fake gamescope");
+            let out = std::io::BufReader::new(child.stdout.take().expect("its stdout"));
+            let reapers: Vec<_> = std::io::BufRead::lines(out)
+                .map_while(Result::ok)
+                .take_while(|l| l != "up")
+                .map(|pid| crate::procscan::resolve(pid.parse().unwrap()).expect("a reaper"))
+                .collect();
+            (child, reapers)
+        };
+        let kept = |pid, ends_with_app| crate::vdisplay::registry::KeptCompositor {
+            hdr: false,
+            pid: Some(pid),
+            ends_with_app,
+        };
+        let launched = |fp, id, host: u32, procs: &[crate::procscan::ProcRef]| {
+            let c = crate::launchreg::claim(Some(fp), Some(id), false, None);
+            c.nested_in(crate::procscan::resolve(host).expect("the gamescope"));
+            c.launched();
+            *c.procs().expect("a record").lock().unwrap() = procs.to_vec();
+        };
+        let (a, b) = (target("steam:570"), target("steam:730"));
+
+        let (mut one, reapers) = gamescope(&[570]);
+        launched("fp-a", "steam:570", one.id(), &reapers);
+        let holds = |starts| keeps_a_game(kept(one.id(), false), Some("fp-a"), starts);
+        assert!(holds(Some(&b)), "the default keeps A");
+        end_others(GameOnNewLaunch::End);
+        assert!(!holds(Some(&b)), "A ends for B");
+        assert!(holds(Some(&a)), "A is resumed");
+        assert!(holds(None), "nothing starts");
+        let other = keeps_a_game(kept(one.id(), false), Some("fp-b"), Some(&b));
+        assert!(other, "A is another client's");
+        let app = keeps_a_game(kept(one.id(), true), Some("fp-a"), Some(&b));
+        assert!(!app, "A is the gamescope's own app");
+        launched("fp-a", "steam:730", one.id(), &[]);
+        assert!(
+            holds(Some(&b)),
+            "B runs already: it is adopted, and A stays"
+        );
+
+        let (mut two, reapers) = gamescope(&[571, 731]);
+        launched("fp-c", "steam:571", two.id(), &reapers[..1]);
+        let holds = |starts| keeps_a_game(kept(two.id(), false), Some("fp-c"), starts);
+        assert!(
+            holds(Some(&b)),
+            "the host has no record of the other Steam game"
+        );
+        for pid in reapers.iter().map(|r| r.pid.to_string()) {
+            let _ = std::process::Command::new("pkill")
+                .args(["-P", &pid])
+                .status();
+        }
+        let _ = (one.kill(), two.kill(), one.wait(), two.wait());
+    }
+
     /// A reconnect adopts the running launch and spawns nothing, so its lease gets no pid
     /// of its own. It still has to watch the process the first session started: quitting the
     /// game must end the session that came back. The Windows pid-only shape, driven here.
@@ -1050,9 +1182,11 @@ pub(crate) mod seen {
     /// One call into the layer, in call order.
     #[derive(Clone, Debug, PartialEq)]
     pub(crate) enum Step {
+        /// `gone` is what the session's end check said as the launch began.
         Prepare {
             owner: Owner,
             title: Option<String>,
+            gone: bool,
         },
         /// `now` and `child` are what `spawn` returned.
         Spawn {
@@ -1063,9 +1197,7 @@ pub(crate) mod seen {
             child: bool,
         },
         /// [`super::end_on_game_exit`] built a rule; `box_session` says it took a mark.
-        ExitRule {
-            box_session: bool,
-        },
+        ExitRule { box_session: bool },
         Lease {
             nested: bool,
             scope_pid: Option<u32>,
@@ -1107,7 +1239,11 @@ pub(crate) mod seen {
         STEPS.with(|s| s.borrow_mut().push(step));
     }
 
-    pub(super) fn prepare(target: Option<&super::LaunchTarget>, owner: &super::LaunchOwner) {
+    pub(super) fn prepare(
+        target: Option<&super::LaunchTarget>,
+        owner: &super::LaunchOwner,
+        gone: &dyn Fn() -> bool,
+    ) {
         let (pad_kind, roster, pad_device) = match &owner.pads {
             super::Pads::Session {
                 kind,
@@ -1129,6 +1265,7 @@ pub(crate) mod seen {
                 screen: owner.screen.map(|s| (s.width, s.height)),
             },
             title: target.map(|t| t.game.title.clone()),
+            gone: gone(),
         });
     }
 
@@ -1215,7 +1352,7 @@ pub(crate) mod launch_rows {
     pub(crate) const PEER: &str = "127.0.0.1";
     /// The stream's picture on both planes.
     pub(crate) const SCREEN: (u32, u32) = (1280, 720);
-    /// The native session's preset and profile ids.
+    /// The native session's preset id, and the profile id of both planes' sessions.
     pub(crate) const PRESET: &str = "handheld";
     pub(crate) const PROFILE: &str = "0f0f0f0f0f0f";
     /// What a title runs: a copy of `sleep` in the scratch config dir, for 30 s. An absolute
@@ -1320,7 +1457,7 @@ pub(crate) mod launch_rows {
                 fingerprint: Some(fp.into()),
                 plane,
                 preset: None,
-                profile: None,
+                profile: Some(PROFILE.into()),
                 pad_kind: Some(GamepadPref::Xbox360),
                 roster: false,
                 pad_device: None,
@@ -1382,7 +1519,7 @@ pub(crate) mod launch_rows {
     pub(crate) fn answer(steps: Vec<seen::Step>, guard: bool, told: Vec<Told>) -> Answer {
         use seen::Step;
         let mut steps = steps.into_iter();
-        let Some(Step::Prepare { owner, title }) = steps.next() else {
+        let Some(Step::Prepare { owner, title, .. }) = steps.next() else {
             panic!("the plane's first call is not `prepare`");
         };
         let Some(Step::Spawn {
@@ -1460,11 +1597,11 @@ pub(crate) mod launch_rows {
         use crate::vdisplay::Compositor::{Gamescope, Kwin};
         let gs = owner(Plane::Gamestream, gs_fp);
         let native = owner(Plane::Native, native_fp);
-        // GameStream's lease: no window, no outcome channel, no scope.
-        let gs_lease = |nested, stamp_is_original| Lease {
+        // GameStream's lease: the window the compositor lists, no outcome channel, no scope.
+        let gs_lease = |nested, window, stamp_is_original| Lease {
             nested,
             scope_pid: None,
-            window: None,
+            window,
             outcome: false,
             stamp_is_original,
         };
@@ -1514,7 +1651,7 @@ pub(crate) mod launch_rows {
             Case {
                 row: Row::Spawns,
                 setup: Setup { ..plain },
-                gamestream: spawns(&gs, gs_lease(false, false), vec![]),
+                gamestream: spawns(&gs, gs_lease(false, toplevels, false), vec![]),
                 native: spawns(
                     &native,
                     native_lease(false, toplevels, false),
@@ -1530,7 +1667,7 @@ pub(crate) mod launch_rows {
                 gamestream: Answer {
                     started: false,
                     child: false,
-                    ..spawns(&gs, gs_lease(false, true), vec![])
+                    ..spawns(&gs, gs_lease(false, toplevels, true), vec![])
                 },
                 native: Answer {
                     started: false,
@@ -1553,7 +1690,7 @@ pub(crate) mod launch_rows {
                     child: false,
                     at: at(Gamescope, true),
                     exit_rule: Some(false),
-                    ..spawns(&gs, gs_lease(true, false), vec![])
+                    ..spawns(&gs, gs_lease(true, None, false), vec![])
                 },
                 native: Answer {
                     child: false,
@@ -1576,7 +1713,7 @@ pub(crate) mod launch_rows {
                 gamestream: Answer {
                     at: at(Gamescope, false),
                     exit_rule: Some(false),
-                    ..spawns(&gs, gs_lease(true, false), vec![])
+                    ..spawns(&gs, gs_lease(true, None, false), vec![])
                 },
                 native: Answer {
                     at: at(Gamescope, false),
@@ -1617,7 +1754,7 @@ pub(crate) mod launch_rows {
                     mirrored: true,
                     ..plain
                 },
-                gamestream: spawns(&gs, gs_lease(false, false), vec![]),
+                gamestream: spawns(&gs, gs_lease(false, toplevels, false), vec![]),
                 native: spawns(
                     &native,
                     native_lease(false, toplevels, false),
@@ -1736,6 +1873,11 @@ pub(crate) mod launch_rows {
     /// library, the settings and the launch records are process-wide, and a launch writes play
     /// time to the config dir.
     pub(crate) fn in_scratch_child(module: &str, test: &str) -> bool {
+        in_scratch_child_with(module, test, &[])
+    }
+
+    /// [`in_scratch_child`], with `vars` set in the child's environment.
+    pub(crate) fn in_scratch_child_with(module: &str, test: &str, vars: &[(&str, &str)]) -> bool {
         if std::env::var_os(CHILD).is_some() {
             return true;
         }
@@ -1755,6 +1897,7 @@ pub(crate) mod launch_rows {
         let status = child
             .env(CHILD, "1")
             .env("PUNKTFUNK_CONFIG_DIR", dir.path())
+            .envs(vars.iter().copied())
             .stdout(file.try_clone().expect("child log"))
             .stderr(file)
             .status()

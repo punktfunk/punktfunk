@@ -26,6 +26,8 @@ pub const CHEVRON_UP: Icon = Icon(pf_client_core::lucide::CHEVRON_UP);
 pub const CORNER_DOWN_LEFT: Icon = Icon(pf_client_core::lucide::CORNER_DOWN_LEFT);
 pub const MENU: Icon = Icon(pf_client_core::lucide::MENU);
 pub const PLUS: Icon = Icon(pf_client_core::lucide::PLUS);
+/// Two panes side by side: split screen, on a host card that joins a side.
+pub const SPLIT: Icon = Icon(pf_client_core::lucide::COLUMNS_2);
 
 /// Drawn here on Lucide's `gamepad-2` body: the Xbox layout's offset sticks and its ABXY
 /// diamond. Also the mark for a pad of no known kind.

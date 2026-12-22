@@ -3,7 +3,8 @@
 // waits until the app's headset watch sees a PS VR2, prints whether a host on the network
 // advertises VR, then runs the stream through `VrStreamDriver` with the app's dial and window, and
 // prints the states, the overlay lines and the end's message. With only part of the headset up the
-// stream waits for the rest within the same seconds. The guard of
+// stream waits for the rest within the same seconds. `PUNKTFUNK_VR_HZ` picks 90 or 120, as in the
+// app. The guard of
 // `VrPresenterHardwareTests` applies: only while the Punktfunk app is closed or idle.
 
 #if os(macOS)
@@ -57,10 +58,10 @@ final class VrLaunchHardwareTests: XCTestCase {
 
         var streamed = false
         XCTAssertTrue(driver.start(hostID: host.id, hostName: host.displayName, tier: .normal, coreLines: { _ in [] }) {
-            VrStreamSession(refreshHz: 90, dial: { headset, w, h, rate in
+            VrStreamSession(dial: { headset, w, h, rate in
                 try VrDial.connect(
                     host: host, settings: EffectiveSettings(), headset: headset,
-                    width: w, height: h, refreshHz: rate, identity: nil, pq: nil)
+                    width: w, height: h, refreshMilliHz: rate, identity: nil, pq: nil)
             }, onState: $0)
         })
         let end = Date() + seconds

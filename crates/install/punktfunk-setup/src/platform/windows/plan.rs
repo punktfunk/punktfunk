@@ -837,20 +837,18 @@ fn client_install(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
     plan.push(t::setup_win_phase_registry(), std::mem::take(&mut registry));
 
     let [start, console, desktop] = CLIENT_LINKS;
-    let mut shortcuts = vec![WinAction::Shortcut {
-        link: start.into(),
-        target: client_exe.clone(),
-        args: String::new(),
-    }];
-    // The ARM64 session is built without the console (no Skia for the target), so its
-    // shortcut would open nothing.
-    if facts.arch != "arm64" {
-        shortcuts.push(WinAction::Shortcut {
+    let mut shortcuts = vec![
+        WinAction::Shortcut {
+            link: start.into(),
+            target: client_exe.clone(),
+            args: String::new(),
+        },
+        WinAction::Shortcut {
             link: console.into(),
             target: console_exe(choices),
             args: String::new(),
-        });
-    }
+        },
+    ];
     if choices.desktop_icon {
         shortcuts.push(WinAction::Shortcut {
             link: desktop.into(),
@@ -988,10 +986,9 @@ mod tests {
         assert!(accounts.is_some() && accounts < app);
     }
 
-    /// The ARM64 session has no console, so its install offers no shortcut to one.
     #[test]
-    fn only_a_build_with_the_console_links_it() {
+    fn every_client_install_links_the_console() {
         assert!(console_shortcut("x64"));
-        assert!(!console_shortcut("arm64"));
+        assert!(console_shortcut("arm64"));
     }
 }

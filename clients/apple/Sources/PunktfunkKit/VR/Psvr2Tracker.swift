@@ -52,15 +52,16 @@ public struct Psvr2Status: Sendable, Equatable {
     public var ipdMM: UInt8
 }
 
-/// The head at one moment, in OpenVR's tracking space. The origin is where the headset's own
-/// tracker put it.
+/// The head at one moment, in OpenVR's tracking space. Height 0 is the floor, where the core
+/// assumes it; sideways the origin is where the headset's own tracker put it.
 public struct Psvr2Pose: Sendable, Equatable {
     /// Changes when the tracker jumps: a picture drawn for another generation must not be turned
     /// to this one.
     public var trackingGeneration: UInt64
     /// How far the asked moment lies past the pose report the answer starts from.
     public var poseAgeNs: Int64
-    /// The centre between the eyes.
+    /// The centre between the eyes. Its height jumps when the headset first goes on and when a
+    /// player who put it on sitting has stood up; `trackingGeneration` stays.
     public var position: SIMD3<Float>
     /// Turns head axes into tracking axes.
     public var orientation: simd_quatf

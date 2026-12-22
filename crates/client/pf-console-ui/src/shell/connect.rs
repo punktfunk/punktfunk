@@ -381,7 +381,8 @@ impl Shell {
     /// and says the host's reason. A failure says "Couldn't connect" with its sentence, unless
     /// the route reads the profiles again or reopens the unlock prompt. The card's pick goes
     /// only when the route says so. A stream that failed before its first picture while other
-    /// sides play offers to join one of them ([`Self::offer_playing_sides`]).
+    /// sides play offers, in place of the toast, to join one of them
+    /// ([`Self::offer_playing_sides`]).
     pub(crate) fn session_ended(&mut self, outcome: ConnectOutcome) {
         self.connect.end_dial();
         let started = std::mem::take(&mut self.in_stream);
@@ -428,27 +429,29 @@ impl Shell {
             (ExitRoute::Repair(_), intent) => return self.repair(line, intent.as_ref()),
             _ => {}
         }
-        self.show_toast_kind(line, ToastKind::Error);
-        if failed && !started {
-            self.offer_playing_sides();
+        let asked = failed && !started && self.offer_playing_sides();
+        if !asked {
+            self.show_toast_kind(line, ToastKind::Error);
         }
     }
 
     /// This side's stream failed to start: where other sides play, a question names each, and
     /// its row joins that side ([`Self::join_and_close`]). The streams that play are not touched.
-    fn offer_playing_sides(&mut self) {
+    /// `true` when the question opened: it says the failure, so no toast says it again.
+    fn offer_playing_sides(&mut self) -> bool {
         let Some(split) = &self.split else {
-            return;
+            return false;
         };
         let playing: Vec<(pf_client_core::sides::SideId, &str)> = (split.sides.iter())
             .filter(|f| f.side != split.this && f.plays.is_some())
             .filter_map(|f| Some((f.side, crate::screens::map::side_name(f.part)?)))
             .collect();
         if playing.is_empty() {
-            return;
+            return false;
         }
         let ask = crate::screens::prompt::PromptScreen::second_stream(&playing);
         self.apply_nav(Nav::Push(Box::new(Screen::Prompt(ask))));
+        true
     }
 
     /// Everyone on this side moves to `side`, then this side closes and its room goes back.
@@ -498,10 +501,13 @@ impl Shell {
         self.connect.card().is_some() && self.dialed.as_ref().is_some_and(|d| d.streamed)
     }
 
-    /// What this console's stream plays, for the map: [`Self::dialed_plays`] while it streams.
+    /// What this console's stream plays, for the other sides: [`Self::dialed_plays`] from the
+    /// host's answer to the stream's end. The run loop tells the sides at the answer, while the
+    /// connect card is still up, and not again at the first picture.
     #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
     pub(crate) fn plays(&self) -> Option<crate::Plays> {
-        self.dialed_plays().filter(|_| self.in_stream)
+        self.dialed_plays()
+            .filter(|_| self.dialed.as_ref().is_some_and(|d| d.streamed))
     }
 
     /// What this console dialed, for the map and the mixer: the host's name as listed, the
@@ -917,6 +923,11 @@ impl Shell {
         self.status_until = self.t() + super::AFTER_STREAM;
         if let Some(reason) = reason {
             self.show_toast(pf_l10n::client::ended_with_reason(reason));
+        }
+        let stalled = std::mem::take(&mut self.scan_stalled);
+        if stalled && crate::screens::settings::rows::wifi_lock_asks(&self.device, &self.settings) {
+            let ask = crate::screens::prompt::PromptScreen::wifi_lock();
+            self.apply_nav(Nav::Push(Box::new(Screen::Prompt(ask))));
         }
     }
 

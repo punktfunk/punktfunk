@@ -241,8 +241,9 @@ pub(super) async fn connect_and_handshake(
 
 /// What this client offers. A format epoch and an HDR ask are the embedder's promise to
 /// rebuild its decoder, screens its promise to show more than one picture, asked for at Hello
-/// or later, studio range its report that the display mishandles full range, and a profile
-/// unlock its promise to prompt, so core offers each only when the embedder made it. PCM parts
+/// or later, studio range its report that the display mishandles full range, a profile unlock
+/// its promise to prompt, and live caps its promise to read the host's capabilities again after a
+/// change, so core offers each only when the embedder made it. PCM parts
 /// need no promise: the datagram task joins them before any embedder sees a packet. The VR
 /// offer needs none either: the client only reads it back.
 fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
@@ -280,6 +281,9 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     }
     if p.prompts_unlock {
         set = set.with(registry::FEATURE_PROFILE_UNLOCK);
+    }
+    if p.follows_caps {
+        set = set.with(registry::FEATURE_LIVE_CAPS);
     }
     if p.vr.is_some() {
         set = set.with(registry::FEATURE_VR);
@@ -658,6 +662,13 @@ async fn dial(
         *args.shared.demux.lock().unwrap() = Some(media.stats().clone());
         *args.shared.local_ip.lock().unwrap() = conn.local_ip();
         *args.shared.client_link.lock().unwrap() = link;
+        *args.shared.wifi_scan.lock().unwrap() = (link.kind == crate::transport::IFACE_KIND_WIFI)
+            .then(|| {
+                conn.local_ip()
+                    .and_then(crate::transport::ifinfo::iface_for)
+            })
+            .flatten()
+            .and_then(|iface| crate::transport::wifi_scan::ScanWatch::start(&iface));
         tracing::info!(kind = link.kind, mbps = link.mbps, "this end's link facts");
         *args.shared.v2_session.lock().unwrap() = Some(server.session_id);
         {
@@ -1380,12 +1391,32 @@ mod tests {
 
     /// Answers one dial at `door` with `hello_out` and echoes its clock probes.
     async fn answer(door: &quinn::Endpoint, hello_out: &ServerHello) -> quinn::Connection {
+        let (_, no_caps) = tokio::sync::mpsc::unbounded_channel();
+        answer_then(door, hello_out, no_caps).await
+    }
+
+    /// [`answer`], then sends each of `caps` on the control stream as it comes.
+    async fn answer_then(
+        door: &quinn::Endpoint,
+        hello_out: &ServerHello,
+        mut caps: tokio::sync::mpsc::UnboundedReceiver<crate::quic::SessionCaps>,
+    ) -> quinn::Connection {
         use crate::quic::v2::{io, msg::decode};
         use crate::quic::{ClockEcho, ClockProbe};
         let (conn, mut tx, mut r, _) = hello(door).await;
         io::send(&mut tx, hello_out).await.unwrap();
         tokio::spawn(async move {
-            while let Ok((ty, body)) = r.read_frame().await {
+            loop {
+                let (ty, body) = tokio::select! {
+                    Some(c) = caps.recv() => {
+                        let _ = io::send(&mut tx, &c).await;
+                        continue;
+                    }
+                    frame = r.read_frame() => match frame {
+                        Ok(frame) => frame,
+                        Err(_) => break,
+                    },
+                };
                 if let Ok(p) = decode::<ClockProbe>(ty, &body) {
                     let t = crate::quic::wall_clock_ns();
                     let (t1_ns, t2_ns, t3_ns) = (p.t1_ns, t, t);
@@ -1693,6 +1724,109 @@ mod tests {
         rt.block_on(tokio::time::timeout(five, host))
             .unwrap()
             .unwrap();
+    }
+
+    /// A session connected on gamescope with `follows_caps` as given, to a host that grants
+    /// live caps. The sender hands the host's control stream each `SessionCaps`.
+    fn live_caps_session(
+        rt: &tokio::runtime::Runtime,
+        follows_caps: bool,
+    ) -> (
+        crate::client::NativeClient,
+        tokio::sync::mpsc::UnboundedSender<crate::quic::SessionCaps>,
+    ) {
+        use crate::quic::v2::{features::FeatureSet, registry::FEATURE_LIVE_CAPS};
+        let _in_rt = rt.enter();
+        let (door, _media, pin) = media_box();
+        let port = door.local_addr().unwrap().port();
+        let mut hello_out = vr_hello(None);
+        hello_out.features = FeatureSet::default().with(FEATURE_LIVE_CAPS);
+        hello_out.welcome.compositor = CompositorPref::Gamescope;
+        hello_out.welcome.host_caps = crate::quic::HOST_CAP_TEXT_INPUT;
+        let (caps_tx, caps_rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.spawn(async move {
+            let conn = answer_then(&door, &hello_out, caps_rx).await;
+            conn.closed().await;
+        });
+        let client = crate::client::NativeClient::connect(ConnectParams {
+            pin: Some(pin),
+            follows_caps,
+            ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+        })
+        .unwrap();
+        (client, caps_tx)
+    }
+
+    /// The desktop's answer, with bits beside it that no `SessionCaps` may move.
+    fn on_kwin() -> crate::quic::SessionCaps {
+        use crate::quic::v2::{features::FeatureSet, registry};
+        crate::quic::SessionCaps {
+            compositor: CompositorPref::Kwin,
+            host_caps: crate::quic::HOST_CAP_PEN
+                | crate::quic::HOST_CAP_CURSOR
+                | crate::quic::HOST_CAP_CLIPBOARD,
+            host_caps2: crate::quic::HOST_CAP2_TOUCH | crate::quic::HOST_CAP2_SCROLL,
+            features: FeatureSet::default()
+                .with(registry::FEATURE_TOUCHPAD)
+                .with(registry::FEATURE_TOUCHPAD_TAPS)
+                .with(registry::FEATURE_HDR_ASK),
+        }
+    }
+
+    /// A client that follows takes the compositor and the live bits from Game Mode to a desktop
+    /// and back, wakes its waiter each time, and keeps every other bit as the Welcome said.
+    #[test]
+    fn a_following_client_takes_the_hosts_live_caps() {
+        use crate::quic::{PenSample, HOST_CAP2_TOUCH, HOST_CAP_CURSOR, HOST_CAP_PEN};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (client, caps) = live_caps_session(&rt, true);
+        let five = Duration::from_secs(5);
+        let pen = [PenSample::default()];
+        assert_eq!(client.caps_seq(), 0);
+        assert_eq!(client.resolved_compositor(), CompositorPref::Gamescope);
+        assert!(client.send_pen(&pen).is_err() && !client.host_presents_touchpad());
+
+        caps.send(on_kwin()).unwrap();
+        assert_eq!(client.next_caps_update(five).unwrap(), 1);
+        assert_eq!(client.caps_seq(), 1);
+        assert_eq!(client.resolved_compositor(), CompositorPref::Kwin);
+        assert_eq!(client.host_caps(), HOST_CAP_PEN | HOST_CAP_CURSOR);
+        assert_eq!(client.host_caps2(), HOST_CAP2_TOUCH);
+        assert!(client.host_presents_touchpad() && client.host_taps_click());
+        assert!(!client.takes_hdr_asks(), "not a live feature");
+        client.send_pen(&pen).unwrap();
+
+        caps.send(crate::quic::SessionCaps {
+            compositor: CompositorPref::Gamescope,
+            host_caps: crate::quic::HOST_CAP_TEXT_INPUT,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(client.next_caps_update(five).unwrap(), 2);
+        assert_eq!(client.resolved_compositor(), CompositorPref::Gamescope);
+        assert_eq!(client.host_caps(), crate::quic::HOST_CAP_TEXT_INPUT);
+        assert!(client.send_pen(&pen).is_err() && !client.host_presents_touchpad());
+        let none = client.next_caps_update(Duration::ZERO);
+        assert!(matches!(none, Err(PunktfunkError::NoFrame)), "{none:?}");
+    }
+
+    /// Without the promise the client offers no bit, and a `SessionCaps` moves nothing.
+    #[test]
+    fn a_client_that_does_not_follow_ignores_live_caps() {
+        use crate::quic::v2::registry::FEATURE_LIVE_CAPS;
+        let mut p = ConnectParams::new("couch-pc", 9777, mode(), Duration::from_secs(1));
+        assert!(!client_features(&p).has(FEATURE_LIVE_CAPS));
+        p.follows_caps = true;
+        assert!(client_features(&p).has(FEATURE_LIVE_CAPS));
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (client, caps) = live_caps_session(&rt, false);
+        caps.send(on_kwin()).unwrap();
+        let update = client.next_caps_update(Duration::from_millis(500));
+        assert!(matches!(update, Err(PunktfunkError::NoFrame)), "{update:?}");
+        assert_eq!(client.caps_seq(), 0);
+        assert_eq!(client.resolved_compositor(), CompositorPref::Gamescope);
+        assert_eq!(client.host_caps(), crate::quic::HOST_CAP_TEXT_INPUT);
     }
 
     /// Studio range is asked for only on the embedder's report, SDR and HDR each on its own.

@@ -31,7 +31,7 @@ use super::nvenc_session::{
     POOL,
 };
 use super::nvenc_status;
-use super::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps};
+use super::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, OpenParams};
 use crate::cpu_ingest::{CpuIngest, Target};
 use crate::cursor_cache::{CursorCache, Key, Verdict};
 use crate::env_knobs::Knobs;
@@ -290,14 +290,101 @@ fn cursor_mark(captured: &CapturedFrame) -> Option<(u64, i32, i32)> {
         .map(|ov| (ov.serial, ov.x, ov.y))
 }
 
-/// A producer NV12 or P010's chroma `(offset, stride)`: the reported plane, else the contiguous
-/// one below the luma. `None` for packed RGB, which the worker converts instead of copying.
+/// A producer NV12 or P010's chroma `(offset, stride)`: the reported plane, else
+/// [`unreported_chroma`]. `None` for packed RGB, which the worker converts instead of copying.
 fn chroma_plane(captured: &CapturedFrame, d: &DmabufFrame) -> Option<(u32, u32)> {
     use pf_frame::PixelFormat::{Nv12, P010};
     matches!(captured.format, Nv12 | P010).then(|| {
-        d.plane1
-            .unwrap_or((d.offset + d.stride * captured.height, d.stride))
+        d.plane1.unwrap_or_else(|| {
+            let len = rustix::fs::fstat(&d.fd).map_or(0, |s| u64::try_from(s.st_size).unwrap_or(0));
+            unreported_chroma(
+                driver_planes(captured),
+                d.offset,
+                d.stride,
+                captured.height,
+                len,
+            )
+        })
     })
+}
+
+/// `(offset, pitch)` of a two-plane picture's luma plane, then of its chroma plane.
+type Planes = [(u32, u32); 2];
+
+/// The chroma `(offset, stride)` of a planar frame that came as one block, with luma at `offset`
+/// and `stride`, `height` rows, in a buffer of `len` bytes. One block names no second plane, and
+/// NVIDIA's driver pads the first plane of a LINEAR image. `planes` is that driver's layout, luma
+/// then chroma. It stands for a buffer that has the layout's pitch and is long enough to hold
+/// the layout. Any other buffer is not such an image: its chroma sits right below the luma.
+fn unreported_chroma(
+    planes: Option<Planes>,
+    offset: u32,
+    stride: u32,
+    height: u32,
+    len: u64,
+) -> (u32, u32) {
+    let contiguous = (offset + stride * height, stride);
+    let Some([luma, chroma]) = planes.filter(|[luma, chroma]| chroma.0 >= luma.0) else {
+        return contiguous;
+    };
+    let at = u64::from(offset) + u64::from(chroma.0 - luma.0);
+    let end = at + u64::from(chroma.1) * u64::from(height.div_ceil(2));
+    match u32::try_from(at) {
+        Ok(at) if luma.1 == stride && end <= len => (at, chroma.1),
+        _ => contiguous,
+    }
+}
+
+/// Where NVIDIA's driver puts the planes of a LINEAR image of this frame's format and size: it
+/// paints one and reads the layout back. Each size is painted once a process. `None` when no
+/// such image could be made, and the next frame asks again.
+fn driver_planes(captured: &CapturedFrame) -> Option<Planes> {
+    type Key = (bool, u32, u32);
+    static SEEN: std::sync::Mutex<Vec<(Key, Planes)>> = std::sync::Mutex::new(Vec::new());
+    let ten_bit = captured.format == pf_frame::PixelFormat::P010;
+    let (w, h) = (captured.width, captured.height);
+    let key = (ten_bit, w, h);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, planes)) = seen.iter().find(|(k, _)| *k == key) {
+        return Some(*planes);
+    }
+    let bytes = w as usize * h as usize * 3 / 2 * if ten_bit { 2 } else { 1 };
+    let node = pf_zerocopy::egl::nvidia_render_node();
+    let planes = crate::planar_probe::paint(&node, 0, ten_bit, (w, h), &vec![0; bytes])?.planes;
+    tracing::info!(
+        width = w,
+        height = h,
+        ten_bit,
+        luma = ?planes[0],
+        chroma = ?planes[1],
+        "the driver's layout of a LINEAR planar image, for a producer that sends one block"
+    );
+    seen.push((key, planes));
+    Some(planes)
+}
+
+/// A planar frame that came as one block while the driver gives no layout for it: its chroma
+/// offset would be a guess. Its capture stops offering planar frames and rebuilds on packed RGB.
+/// `true` = this frame is dropped. A frame that arrives after the refusal is dropped unasked.
+fn chroma_unknown(captured: &CapturedFrame, d: &DmabufFrame) -> bool {
+    use pf_frame::PixelFormat::{Nv12, P010};
+    use pf_zerocopy::Refusal::Planar;
+    if !matches!(captured.format, Nv12 | P010) || d.plane1.is_some() {
+        return false;
+    }
+    if !d.health.ladder().refused(Planar) && driver_planes(captured).is_some() {
+        return false;
+    }
+    if d.health.refuse(Planar) {
+        tracing::warn!(
+            width = captured.width,
+            height = captured.height,
+            "a planar frame came as one block and the driver gave no layout for it — \
+             its capture rebuilds on packed RGB"
+        );
+    }
+    d.rebuild.store(true, std::sync::atomic::Ordering::Relaxed);
+    true
 }
 
 /// Retrieve thread: blocking-lock, copy, unlock, send, which rings the loop's AU wake. Exits
@@ -2051,6 +2138,11 @@ impl Encoder for NvencCudaEncoder {
                     super::vk_util::reject_dmabuf(d, why);
                     bail!("Linux direct-NVENC needs a CUDA or CPU frame; got a dmabuf")
                 }
+                if chroma_unknown(captured, d) {
+                    bail!(
+                        "NVENC (Linux): a planar frame sent as one block has no known chroma plane"
+                    )
+                }
                 Source::Dmabuf(d)
             }
             _ => bail!("Linux direct-NVENC needs a CUDA or CPU frame"),
@@ -2195,6 +2287,46 @@ impl Encoder for NvencCudaEncoder {
     fn reset(&mut self) -> bool {
         // SAFETY: encode thread, between submit/poll. `teardown` no-ops a closed session.
         unsafe { self.act(Observation::Reset) }
+    }
+
+    /// The slot device and the convert worker, with its bridge, go to the next encoder: their
+    /// bring-up is most of an open's time. Both convert at the range they were made for, so a
+    /// session at another range gets its own. A dead worker stays here: the next encoder would
+    /// count its death against the pool it was lent.
+    fn hand_over(&mut self, p: &OpenParams) -> Option<Box<dyn Encoder>> {
+        let s = &self.s;
+        let same = (p.codec, p.width, p.height, p.full_range)
+            == (s.codec, s.width, s.height, s.full_range);
+        if !same {
+            return None;
+        }
+        let mut next = Self::open(
+            p.codec,
+            p.format,
+            p.width,
+            p.height,
+            p.fps,
+            p.bitrate_bps,
+            p.cuda,
+            p.bit_depth,
+            p.hdr,
+            p.chroma,
+            p.cursor_blend,
+            p.slices,
+            p.full_range,
+            &Knobs::from_env(),
+        )
+        .ok()?;
+        // SAFETY: encode thread, between submit/poll. `teardown` no-ops a closed session.
+        if !unsafe { self.teardown() } {
+            return None;
+        }
+        if let Some(vk) = self.vk_blend.take() {
+            next.vk_blend = Some(vk);
+            next.step(Observation::SlotDevice(true));
+        }
+        next.worker = self.worker.take().filter(|w| !w.dead());
+        Some(Box::new(next))
     }
 
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {

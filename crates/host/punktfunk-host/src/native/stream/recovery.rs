@@ -6,6 +6,7 @@ use super::rebuild::Rebuilt;
 use super::rebuild_plan::RebuildAsk;
 use super::state::{announce_pipeline_gap, StreamState};
 use super::*;
+use crate::session_plan::settled_within;
 
 impl StreamState {
     /// Apply adaptive FEC behind the encoder rate it implies.
@@ -21,15 +22,13 @@ impl StreamState {
         let discarded = self.fec.pending.take();
         if let Some((fec, want)) = discarded {
             if fec == requested && want == self.enc_derive(fec).enc_kbps(self.live.bitrate_kbps) {
-                if !self.live.enc.retarget_settled() {
+                let want_bps = u64::from(want) * 1000;
+                let Some(fits) = settled_within(&*self.live.enc, want_bps) else {
                     self.fec.pending = Some((fec, want));
                     return;
-                }
-                let want_bps = u64::from(want) * 1000;
-                let applied = self.live.enc.applied_bitrate_bps().unwrap_or(want_bps);
+                };
                 let moved = settle_fec(
-                    applied,
-                    want_bps,
+                    fits,
                     &self.fec.target,
                     &self.fec.requested,
                     &mut self.fec.last,
@@ -738,18 +737,16 @@ pub(super) fn fec_retarget(
     }
 }
 
-/// An asynchronous retarget the encoder has settled. Parity follows only when
-/// the encoder is no higher than the rate the new parity leaves room for:
-/// above it, the wire would carry more than the budget.
+/// An asynchronous retarget the encoder has settled. Parity follows only when the encoder
+/// `fits` the rate the new parity leaves room for ([`settled_within`]).
 pub(super) fn settle_fec(
-    applied_bps: u64,
-    want_bps: u64,
+    fits: bool,
     fec_target: &AtomicU8,
     fec_requested: &AtomicU8,
     last_fec: &mut u8,
     requested: u8,
 ) -> bool {
-    if applied_bps <= want_bps {
+    if fits {
         publish_fec(fec_target, last_fec, requested);
         true
     } else {
@@ -2012,30 +2009,21 @@ mod tests {
     }
 
     /// Settled: parity follows an encoder that made room for it, and is held
-    /// behind one that stayed above the rate the new parity leaves — that
-    /// wire would carry more than the budget.
+    /// behind one that stayed above the rate the new parity leaves.
     #[test]
     fn a_settled_retarget_moves_parity_only_inside_the_budget() {
-        for (applied_bps, moved) in [(12_000_000, true), (11_500_000, true), (13_000_000, false)] {
+        for moved in [true, false] {
             let target = AtomicU8::new(10);
             let requested = AtomicU8::new(30);
             let mut last_fec = 10;
             assert_eq!(
-                settle_fec(
-                    applied_bps,
-                    12_000_000,
-                    &target,
-                    &requested,
-                    &mut last_fec,
-                    30
-                ),
-                moved,
-                "{applied_bps}"
+                settle_fec(moved, &target, &requested, &mut last_fec, 30),
+                moved
             );
             let (fec, slot) = if moved { (30, 30) } else { (10, 10) };
-            assert_eq!(last_fec, fec, "{applied_bps}");
-            assert_eq!(target.load(Ordering::Relaxed), fec, "{applied_bps}");
-            assert_eq!(requested.load(Ordering::Relaxed), slot, "{applied_bps}");
+            assert_eq!(last_fec, fec, "{moved}");
+            assert_eq!(target.load(Ordering::Relaxed), fec, "{moved}");
+            assert_eq!(requested.load(Ordering::Relaxed), slot, "{moved}");
         }
     }
 

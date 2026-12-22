@@ -177,6 +177,8 @@ mod send_pacing;
 // `serve`'s flags, then what it writes before the planes start.
 mod serve_cli;
 mod session_plan;
+// The session limit every plane takes its slots from.
+mod session_slots;
 mod slug;
 mod spike;
 // Session status, stats and log capture; the flat names keep `crate::session_status::*`.
@@ -188,13 +190,23 @@ use telemetry::{
 };
 #[cfg(test)]
 mod test_support {
+    /// A fresh directory a plugin may be granted. No plugin root lies in macOS's own temp
+    /// folder, so there the directory sits under `/tmp`, as it does on Linux.
+    pub(crate) fn tempdir() -> std::io::Result<tempfile::TempDir> {
+        if cfg!(target_os = "macos") {
+            tempfile::tempdir_in("/tmp")
+        } else {
+            tempfile::tempdir()
+        }
+    }
+
     /// A fresh directory that lives until the calling test's thread ends, for a helper that
     /// returns a path rather than a guard. The test harness runs each test on its own thread.
     pub(crate) fn scratch() -> std::path::PathBuf {
         thread_local!(static DIRS: std::cell::RefCell<Vec<tempfile::TempDir>> = const {
             std::cell::RefCell::new(Vec::new())
         });
-        let dir = tempfile::tempdir().expect("create a scratch dir");
+        let dir = tempdir().expect("create a scratch dir");
         let path = dir.path().to_path_buf();
         DIRS.with_borrow_mut(|dirs| dirs.push(dir));
         path
@@ -687,7 +699,7 @@ fn parse_punktfunk1(args: &[String]) -> Result<native::Punktfunk1Options> {
         seconds: 30,
         frames: 300,
         max_sessions: 0,
-        max_concurrent: native::DEFAULT_MAX_CONCURRENT,
+        max_concurrent: session_slots::DEFAULT_MAX_CONCURRENT,
         // Pairing required unless `--allow-tofu`. `--require-pairing`/`--allow-pairing` are no-ops.
         require_pairing: true,
         allow_pairing: true,

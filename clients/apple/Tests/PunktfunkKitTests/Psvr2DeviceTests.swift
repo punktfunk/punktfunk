@@ -115,6 +115,72 @@ final class Psvr2DeviceTests: XCTestCase {
         XCTAssertFalse(rearm.due(at: 10_000 * ms), "stopped")
     }
 
+    /// `open` runs this before it claims an interface; only the list's shape is tested, so no
+    /// headset on this Mac is touched.
+    func testAStreamListMustStartWithMotionAndNameEachOnce() throws {
+        try Psvr2Device.Stream.check(Psvr2Device.Stream.session)
+        try Psvr2Device.Stream.check([.motion, .pose, .lights, .calibration, .pictures])
+        for wrong: [Psvr2Device.Stream] in [[], [.pose], [.pose, .motion], [.motion, .lights, .lights], [.motion, .motion]] {
+            XCTAssertThrowsError(try Psvr2Device.Stream.check(wrong), "\(wrong)")
+        }
+    }
+
+    /// With `onLost` each stream for the hands fails alone. The motion stream and an unplug
+    /// end the session whichever stream says so.
+    func testAStreamForTheHandsFailsAlone() throws {
+        let all = Psvr2Device.Stream.session + Psvr2Device.Stream.hands
+        try Psvr2Device.Stream.check(all)
+        XCTAssertEqual(all, [.motion, .pose, .gaze, .lights, .calibration, .pictures])
+        for stream in Psvr2Device.Stream.hands {
+            XCTAssertTrue(Psvr2ReadGate.failsAlone(stream, .io("read")))
+            XCTAssertFalse(Psvr2ReadGate.failsAlone(stream, .unplugged))
+        }
+        XCTAssertFalse(Psvr2ReadGate.failsAlone(.motion, .io("read")))
+    }
+
+    /// A session whose light reads do not start, or are not queued again, goes on without them. Without
+    /// `onLost`, and for the motion stream, it ends.
+    func testASessionGoesOnWithoutAStreamForTheHands() throws {
+        final class Reads {
+            var queued: [(IOReturn, Int) -> Void] = [], fails = false
+            func finish() { queued.removeFirst()(kIOReturnSuccess, 4) }
+        }
+        for (atStart, alone, fails) in [
+            (true, true, Psvr2Device.Stream.lights), (false, true, .lights), (true, false, .lights),
+            (false, false, .lights), (false, true, .motion),
+        ] {
+            let what = "\(fails) at start \(atStart), alone \(alone)"
+            var read: [Psvr2Device.Stream] = [], lost: [Psvr2Device.Stream] = [], ended = 0
+            let session = Psvr2Device.Session(
+                queue: DispatchQueue(label: "psvr2"), streams: [.motion, .lights],
+                onReport: { stream, _, _ in read.append(stream) },
+                onLost: alone ? { stream, _ in lost.append(stream) } : nil, onEnd: { _ in ended += 1 })
+            let reads = [Psvr2Device.Stream.motion: Reads(), .lights: Reads()]
+            for stream in session.streams {
+                let reads = reads[stream]!
+                session.reads.append(.init(buffer: { NSMutableData(length: $0)! }, queue: { _, done in
+                    if reads.fails { throw Psvr2Error.io("stalled") }
+                    reads.queued.append(done)
+                }))
+            }
+            let motion = reads[.motion]!, lights = reads[.lights]!
+            try session.start(.motion)
+            lights.fails = atStart
+            motion.finish()
+            if !atStart {
+                reads[fails]!.fails = true
+                reads[fails]!.finish()
+            }
+            let goesOn = alone && fails == .lights
+            XCTAssertEqual(lost, goesOn ? [.lights] : [], what)
+            XCTAssertEqual(ended, goesOn ? 0 : 1, what)
+            read = []
+            if !lights.queued.isEmpty { lights.finish() }
+            motion.finish()
+            XCTAssertEqual(read, goesOn ? [.motion] : [], what)
+        }
+    }
+
     func testClosedDeviceRefusesRequests() {
         let device = Psvr2Device { _ in }
         device.close()
@@ -203,7 +269,7 @@ final class Psvr2DeviceTests: XCTestCase {
         XCTAssertNil(firstSession, "session released after close")
 
         print(String(format: "psvr2: %.1f s, process CPU %.2f %% of one core", wall, cpuPercent))
-        for stream in Psvr2Device.Stream.allCases {
+        for stream in Psvr2Device.Stream.session {
             let i = stream.rawValue
             print(String(format: "psvr2 %@: %d reports, %.2f a second, largest gap %.2f ms, %d bytes",
                          "\(stream)", tally.count[i], Double(tally.count[i]) / wall,

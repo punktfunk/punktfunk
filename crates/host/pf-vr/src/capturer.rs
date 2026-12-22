@@ -30,8 +30,8 @@ pub struct VrFrameMeta {
     pub target_ns: u64,
     /// A [`pf_vr_proto::msg::range`] code.
     pub range: u32,
-    /// The game drew its picture in float, so it may hold light above SDR white.
-    pub scene_float: bool,
+    /// An HDR game runs ([`pf_vr_proto::msg::FrameReady::hdr_game`]).
+    pub hdr_game: bool,
     pub generation: u32,
 }
 

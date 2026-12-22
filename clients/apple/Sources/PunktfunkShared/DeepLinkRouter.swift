@@ -2,7 +2,7 @@
 //
 // Connect and browse share three checks — resolve a `preset=` reference, refuse a fingerprint that
 // disagrees with the saved record, refuse to preempt a live session — so the two routes cannot
-// disagree on them. Only the wording for an unsaved host differs, by `browse`.
+// disagree on them. Only a host to pair first differs, by `browse`.
 //
 // A value, so the rules are testable without a window. The caller supplies what it knows and
 // performs the outcome; nothing here touches the store, the session or the view.
@@ -19,6 +19,9 @@ public enum DeepLinkRouter {
         case confirm(StoredHost, PresetSelection)
         /// Named by its unguessable record id, or already confirmed: go.
         case proceed(StoredHost, PresetSelection)
+        /// A host with no pin: offer the pairing. The link's certificate fingerprint, when it
+        /// carries one, is what a request for access must be answered as.
+        case pair(StoredHost, PresetSelection, fingerprint: String?)
         /// The link points at the session already running. The open foregrounded the app, which
         /// is all "focus it" can mean mid-stream.
         case alreadyHere
@@ -37,9 +40,8 @@ public enum DeepLinkRouter {
         }
     }
 
-    /// `browse` picks the wording for an unsaved host — a library needs a paired identity, so
-    /// there is nothing to show before the host is saved, where a connect can at least name the
-    /// address the link pointed at.
+    /// `browse`: a library needs a paired identity, so an unsaved host gets a notice there, where
+    /// a connect offers the pairing.
     public static func resolve(
         link: DeepLink,
         hosts: [StoredHost],
@@ -74,25 +76,27 @@ public enum DeepLinkRouter {
                 }
                 return .alreadyHere
             }
+            // A host added by address has no certificate to request access from; the link does.
+            if !browse, host.pinnedSHA256 == nil, let fp = link.fp {
+                return .pair(host, selection, fingerprint: fp)
+            }
             if case .confirm = resolution {
                 return .confirm(host, selection)
             }
             return .proceed(host, selection)
 
         case .unknown(let address, let port, let name, let fingerprint):
-            // Never a silent connect: an unsaved host is a trust decision, and a link is not
-            // where it gets made. This only NAMES what the link pointed at.
+            // Never a silent connect: an unsaved host is a trust decision, which the pairing
+            // prompt puts to the player.
             guard session.isIdle || browse else {
                 return .notice(String(localized: L10n.linkSessionRunning))
             }
             if browse {
                 return .notice(L10n.appleLinkUnsavedBrowse(host: name ?? address))
             }
-            let target = "\(address):\(String(port))"
-            return .notice(
-                fingerprint == nil
-                    ? L10n.appleLinkUnsavedConnect(host: name ?? address, address: target)
-                    : L10n.appleLinkUnsavedConnectFp(host: name ?? address, address: target))
+            return .pair(
+                StoredHost(name: name ?? "", address: address, port: port), selection,
+                fingerprint: fingerprint)
 
         case .ambiguous:
             return .notice(L10n.linkAmbiguousHost(name: link.hostRef))

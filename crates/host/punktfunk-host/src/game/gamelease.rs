@@ -26,6 +26,8 @@ mod exit;
 mod terminate;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use exit::{Presence, Sighting, Verdict};
+#[cfg(target_os = "linux")]
+pub use terminate::others_a_launch_ends;
 pub use terminate::{end_others_for_new_launch, end_previous_launch, terminate};
 
 /// 300 s cold-start budget. A Steam boot plus first-run shader compile can take

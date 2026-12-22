@@ -42,9 +42,11 @@ impl StreamState {
             frames,
             connector: None,
             capture: None,
+            caps: None,
             cursor_chan: None,
             access: pf_client_core::access::SessionAccess::default(),
             session_notice: None,
+            limited_said: false,
             launch_told: None,
             ending_game: None,
             host_notice: None,
@@ -82,7 +84,6 @@ impl StreamState {
             resize_pending: None,
             resize_sent_at: None,
             resize_requested: None,
-            own_sdr: false,
             waits_sdr: false,
             mic_open: false,
             lone_size: (0, 0),
@@ -423,6 +424,29 @@ pub(super) fn resize_decision(
     ResizeAction::Settled(Some(target))
 }
 
+/// The host runs on another compositor, which may take the size the last one refused: forget
+/// the last ask and restamp the debounce. [`resize_decision`] still skips a size that streams.
+/// Game Mode (`pinned`) never takes a window's size, so arriving there asks nothing and shows
+/// no scrim; leaving it asks.
+fn ask_again(
+    pinned: bool,
+    pending: &mut Option<Instant>,
+    requested: &mut Option<SizeAsk>,
+    now: Instant,
+) {
+    if pinned {
+        return;
+    }
+    *requested = None;
+    *pending = Some(now);
+}
+
+/// Whether the host forwards its pointer to this client. `offered`: this session asked for it
+/// at connect, which it does in Desktop mouse mode only.
+fn forwards_cursor(offered: bool, host_caps: u8) -> bool {
+    offered && host_caps & punktfunk_core::quic::HOST_CAP_CURSOR != 0
+}
+
 /// Resize-in-progress overlay. A mid-stream Match-window switch takes the host a rebuild
 /// of virtual display + encoder; the first new-mode frame is an IDR the decoder re-inits
 /// on. A scrim + spinner from request until the sharp new-resolution frame is on screen.
@@ -496,14 +520,15 @@ impl ResizeIndicator {
     }
 }
 
-/// What the window's screen shows while streams play side by side. The client never
-/// tone-maps for a split: one side without HDR means SDR for all, sent by the hosts.
+/// What the window's screen shows while streams play side by side. One side without HDR means
+/// SDR for all, sent by the hosts. A picture still in HDR on an SDR screen is tone-mapped until
+/// its host has turned it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ScreenMode {
     /// Every stream in the HDR its connect asked for.
     #[default]
     Hdr,
-    /// Every stream asked for SDR, and a stream that starts connects without HDR.
+    /// Every stream that shows HDR is asked for SDR.
     Sdr,
 }
 
@@ -512,7 +537,7 @@ pub(super) enum ScreenMode {
 pub(super) struct Playing {
     /// Its picture is SDR, or its first picture waits as SDR.
     pub sdr: bool,
-    /// It was SDR while the screen was HDR: SDR of its own, not because it was asked.
+    /// It is SDR without having been asked for it.
     pub own_sdr: bool,
 }
 
@@ -526,6 +551,16 @@ pub(super) fn screen_step(mode: ScreenMode, playing: &[Playing], closed: bool) -
         ScreenMode::Hdr if playing.len() > 1 && any(|p| p.sdr) => ScreenMode::Sdr,
         ScreenMode::Sdr if closed && (playing.len() < 2 || !any(|p| p.own_sdr)) => ScreenMode::Hdr,
         mode => mode,
+    }
+}
+
+/// What a stream is asked for on a `screen` in this mode: whether to show HDR, `None` to leave
+/// it alone. `wants` is the HDR asked last or the connect's, `shows` whether its picture is
+/// HDR. An ask costs the host a rebuild, so a stream already in SDR gets none.
+fn hdr_ask(screen: ScreenMode, wants: bool, shows: bool) -> Option<bool> {
+    match screen {
+        ScreenMode::Sdr => (wants && shows).then_some(false),
+        ScreenMode::Hdr => (!wants).then_some(true),
     }
 }
 
@@ -659,6 +694,10 @@ impl Shell {
                     refused,
                 } => return self.on_failed(side, others, msg, trust_rejected, refused),
                 SessionEvent::Ended(reason) | SessionEvent::Lost(reason) => {
+                    let scans = (st.connector.as_ref()).map_or(0, |c| c.wifi_scan_stalled());
+                    if let (true, Some(o)) = (scans > 0, self.overlay.as_mut()) {
+                        o.wifi_scan_stalled(id);
+                    }
                     self.release_stream(id, st);
                     if aim::on_end(self.browse, others) == aim::End::Exit {
                         return ControlFlow::Break(Outcome::Ended(reason));
@@ -776,6 +815,56 @@ impl Shell {
         }
     }
 
+    /// The host changed what this session may do, for example because it went from Game Mode to
+    /// a desktop: every pick and ask made against its old answer is made again. Runs before
+    /// [`Shell::cursor_tick`], which says who draws the pointer. Only the keyboard's side holds
+    /// the window's grab, and with the ring up the pointer stays the ring's.
+    pub(super) fn caps_tick(&mut self, side: &mut Side) {
+        let split = self.layout.count() > 1;
+        let (id, ring_open) = (side.id, side.ring_was_open);
+        let Some(st) = side.stream.as_mut() else {
+            return;
+        };
+        let (Some(c), Some(seen), Some(cap), Some(chan)) = (
+            st.connector.as_ref(),
+            st.caps.as_mut(),
+            st.capture.as_mut(),
+            st.cursor_chan.as_mut(),
+        ) else {
+            return;
+        };
+        let Some(switched) = seen.step(c.caps_seq(), || c.resolved_compositor()) else {
+            return;
+        };
+        let now = Instant::now();
+        let fell_back = cap.touch_fell_back();
+        let flipped = cap.follow_host(switched);
+        let turned = chan.follow(c, forwards_cursor(st.params.cursor_forward, c.host_caps()));
+        let picked = switched.then(|| cap.picked_desktop());
+        st.cursor.host_changed(picked, now);
+        if cap.touch_fell_back() && !fell_back {
+            st.session_notice = Some((pf_l10n::client::notice_touch_unsupported().into(), now));
+        }
+        // The streams a new window size restamps, and the one still on its way out of a split.
+        if switched && (split || st.params.match_window || st.split_sized) {
+            let (pending, requested) = (&mut st.resize_pending, &mut st.resize_requested);
+            ask_again(cap.pinned(), pending, requested, now);
+        }
+        tracing::info!(
+            compositor = c.resolved_compositor().as_str(),
+            desktop = cap.desktop(),
+            touch = cap.touch_mode().as_name(),
+            cursor = chan.negotiated(),
+            "session follows the host"
+        );
+        if (flipped || turned) && cap.captured() && id == self.layout.keyboard() {
+            match ring_open {
+                true => self.capture_off(),
+                false => self.capture_on(cap),
+            }
+        }
+    }
+
     /// A dial that is not dialled again. A single stream alone ends on it; otherwise the side's
     /// console gets its typed end, which routes a refusal by its reason, and the window's grab
     /// lifts if the side holds the keyboard. A dial the player cancelled ends silent.
@@ -851,49 +940,38 @@ impl Shell {
         self.gamepad.attach(side, c.clone());
         st.clock_offset = Some(c.clock_offset_shared());
         st.video_e2e = Some(c.video_e2e_shared());
-        // gamescope's EIS grants only a relative pointer — absolute would be
-        // dropped, so desktop mode is pinned off. Auto (a host that never
-        // said) stays allowed.
-        let abs_ok = c.resolved_compositor != CompositorPref::Gamescope;
-        if st.chosen.mouse_mode == MouseMode::Desktop && !abs_ok {
-            tracing::info!(
-                "desktop mouse mode unavailable on a gamescope host \
-                 (relative-only input) — using capture"
-            );
-        }
+        // Before the capture reads the host, so a change in between shows in `caps_tick`.
+        let seq = c.caps_seq();
+        let compositor = c.resolved_compositor();
+        st.caps = Some(crate::live_caps::CapsSeen::new(seq, compositor));
         // Access off the Welcome. The pump's Access event lands in this drain,
         // but capture below must be built gated, not re-gated a beat later.
         st.access = pf_client_core::access::SessionAccess::from_connector(&c);
-        // Passthrough needs a host that injects touch. Without the bit every
-        // contact would vanish with no error, so the session runs the trackpad
-        // model and the notice says so.
-        let touch_mode = if st.chosen.touch_mode == TouchMode::Touch
-            && c.host_caps2() & punktfunk_core::quic::HOST_CAP2_TOUCH == 0
-        {
+        let mut cap = Capture::new(
+            c.clone(),
+            st.chosen.touch_mode,
+            st.chosen.invert_scroll,
+            st.chosen.mouse_mode,
+            st.access.grants,
+            st.params.inhibit_shortcuts,
+        );
+        if cap.touch_fell_back() {
             st.session_notice = Some((
                 pf_l10n::client::notice_touch_unsupported().into(),
                 Instant::now(),
             ));
-            TouchMode::Trackpad
-        } else {
-            st.chosen.touch_mode
-        };
-        let mut cap = Capture::new(
-            c.clone(),
-            touch_mode,
-            st.chosen.invert_scroll,
-            st.chosen.mouse_mode,
-            abs_ok,
-            st.access.grants,
-            st.params.inhibit_shortcuts,
-        );
+        }
+        if cap.pinned() && cap.picked_desktop() {
+            tracing::info!("desktop mouse mode waits — Game Mode keeps the mouse captured");
+        }
         // Capture engages when the stream starts unless access covers neither
         // pointer nor keyboard, where `engage` refuses and the pointer stays free.
         if cap.engage() {
             self.capture_on(&cap);
         }
         st.capture = Some(cap);
-        st.cursor_chan = Some(crate::cursor::CursorChannel::new(&c));
+        let forwards = forwards_cursor(st.params.cursor_forward, c.host_caps());
+        st.cursor_chan = Some(crate::cursor::CursorChannel::new(forwards));
         // Read the mgmt port before `c` is moved into `st` — the Welcome's
         // library address, which the binary persists so it survives without mDNS.
         let mgmt_port = c.mgmt_port();
@@ -920,7 +998,6 @@ impl Shell {
         alone: bool,
     ) -> StreamState {
         let split = self.layout.count() > 1;
-        params.sdr |= self.screen == ScreenMode::Sdr;
         if split {
             params.audio_name = self.overlay.as_ref().and_then(|o| o.plays_name(side));
         }
@@ -949,7 +1026,7 @@ impl Shell {
         st.screens = screens;
         (st.lone_size, st.split_sized) = (lone, split);
         if alone {
-            self.clock = WindowClock::new(self.native.refresh_hz);
+            self.clock = WindowClock::new(self.native.millihz());
         }
         st
     }
@@ -1184,8 +1261,8 @@ impl Shell {
     }
 
     /// Once a pass: the screen's mode over the playing sides ([`screen_step`]), then each
-    /// stream that can show HDR is asked for the mode. A way back to HDR waits for the stream's
-    /// size ask to go out first, so the host turns both at once.
+    /// stream that can show HDR is asked for what [`hdr_ask`] says. A way back to HDR waits for
+    /// the stream's size ask to go out first, so the host turns both at once.
     pub(super) fn screen_tick(&mut self, sides: &mut [Side]) {
         let was = self.screen;
         let mut playing = Vec::new();
@@ -1194,10 +1271,9 @@ impl Shell {
                 continue;
             }
             let sdr = (st.ready_announced && !st.hdr) || st.waits_sdr;
-            st.own_sdr |= sdr && was == ScreenMode::Hdr;
             playing.push(Playing {
                 sdr,
-                own_sdr: st.own_sdr,
+                own_sdr: sdr && st.handle.wants_hdr(),
             });
         }
         let closed = std::mem::take(&mut self.side_closed);
@@ -1205,12 +1281,13 @@ impl Shell {
         if self.screen != was {
             tracing::info!(mode = ?self.screen, sides = playing.len(), "screen mode");
         }
-        let hdr = self.screen == ScreenMode::Hdr;
         for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
             let can = st.params.video_caps & punktfunk_core::quic::VIDEO_CAP_HDR != 0;
-            let now = !hdr || st.resize_pending.is_none();
-            if can && now && st.handle.wants_hdr() != hdr {
-                st.handle.ask_hdr(hdr);
+            let shows = st.ready_announced && st.hdr;
+            match hdr_ask(self.screen, st.handle.wants_hdr(), shows).filter(|_| can) {
+                Some(true) if st.resize_pending.is_some() => {}
+                Some(hdr) => st.handle.ask_hdr(hdr),
+                None => {}
             }
         }
     }
@@ -1630,6 +1707,37 @@ mod tests {
         );
     }
 
+    /// A size Game Mode refused is asked again once the host is on a desktop, and only once.
+    #[test]
+    fn a_new_compositor_gets_the_refused_ask_once() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let (streams, window) = (((1280, 720), None), ((1000, 600), None));
+        let (mut pending, mut requested) = (Some(t0), Some(window));
+        let ask = |pending: &mut Option<Instant>, requested, at| {
+            resize_decision(at, pending, Some(t0), requested, streams, window)
+        };
+        let at = t0 + ms(2000);
+        let refused = ask(&mut pending, requested, at);
+        assert_eq!(refused, ResizeAction::Settled(None), "asked already");
+        ask_again(true, &mut pending, &mut requested, at);
+        let arrived = ask(&mut pending, requested, at + ms(400));
+        assert_eq!(arrived, ResizeAction::Wait, "Game Mode is not asked");
+        ask_again(false, &mut pending, &mut requested, at);
+        let again = ask(&mut pending, requested, at + ms(400));
+        assert_eq!(again, ResizeAction::Settled(Some(window)));
+        let next = ask(&mut pending, Some(window), at + ms(4000));
+        assert_eq!(next, ResizeAction::Wait, "nothing pending");
+    }
+
+    #[test]
+    fn the_cursor_channel_needs_the_offer_and_the_hosts_bit() {
+        let bit = punktfunk_core::quic::HOST_CAP_CURSOR;
+        assert!(forwards_cursor(true, bit));
+        assert!(!forwards_cursor(true, !bit));
+        assert!(!forwards_cursor(false, bit), "never offered, never on");
+    }
+
     #[test]
     fn resize_indicator_shows_until_the_target_frame_or_timeout() {
         let t0 = Instant::now();
@@ -1746,6 +1854,23 @@ mod tests {
         ];
         for (name, was, playing, closed, want) in rows {
             assert_eq!(screen_step(was, playing, closed), want, "{name}");
+        }
+    }
+
+    /// Only a stream that shows HDR is asked down, and only one asked down is asked back.
+    #[test]
+    fn a_stream_already_in_sdr_is_left_alone() {
+        use ScreenMode::{Hdr, Sdr};
+        for (screen, wants, shows, ask) in [
+            (Sdr, true, true, Some(false)),
+            (Sdr, true, false, None),
+            (Sdr, false, true, None),
+            (Hdr, false, false, Some(true)),
+            (Hdr, true, false, None),
+            (Hdr, true, true, None),
+        ] {
+            let name = format!("{screen:?}, wants {wants}, shows {shows}");
+            assert_eq!(hdr_ask(screen, wants, shows), ask, "{name}");
         }
     }
 

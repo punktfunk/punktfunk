@@ -526,7 +526,7 @@ pub fn pad_test_state(batch: &[PadSample], hide: u32) -> PadTestState {
     PadTestState {
         held,
         axes,
-        pref: None,
+        ..PadTestState::default()
     }
 }
 

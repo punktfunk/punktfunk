@@ -3,7 +3,7 @@
 	"version"		"3"
 	"revision"		"2"
 	"title"		"Punktfunk"
-	"description"		"Native touchscreen + full gamepad passthrough for the Punktfunk streaming client."
+	"description"		"Sends the Deck's controls and touchscreen to the host. Set up a game's controls in Steam on the host."
 	"creator"		"0"
 	"progenitor"		"template://controller_neptune_gamepad_fps.vdf"
 	"url"		"template://controller_neptune_gamepad_fps.vdf"
@@ -18,7 +18,7 @@
 		"english"
 		{
 			"title"		"Punktfunk"
-			"description"		"Native touchscreen + full gamepad for Punktfunk streaming."
+			"description"		"Sends the Deck's controls and touchscreen to the host. Set up a game's controls in Steam on the host."
 		}
 	}
 	"group"

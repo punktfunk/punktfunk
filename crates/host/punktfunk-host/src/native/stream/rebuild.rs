@@ -210,6 +210,7 @@ impl StreamState {
             vr: self.vr.is_some(),
             video_caps: self.facts.format_facts.video_caps,
             connect_caps: self.facts.terms.hello.video_caps,
+            runs_exact: crate::native::handshake::runs_exact_rate,
         }
     }
 
@@ -552,11 +553,14 @@ impl StreamState {
     }
 
     /// The encoder alone, on the live capture at the rate it runs, through `open_video`, at the
-    /// plan's rate as [`Self::pricing`] holds it. Its geometry is the live one reframed.
+    /// plan's rate as [`Self::pricing`] holds it. Its geometry is the live one reframed. Where
+    /// only the content's range moved, the running encoder hands over what it can: every device
+    /// and process opened anew is a frozen picture. One that has sent nothing in its range hands
+    /// nothing over, since what made it fail may be one of them.
     fn build_encoder(
         &mut self,
         plan: &RebuildPlan,
-        open_video: impl FnMut(
+        mut open_video: impl FnMut(
             &crate::encode::Resolved,
             crate::encode::OpenParams,
         ) -> Result<Box<dyn crate::encode::Encoder>>,
@@ -564,6 +568,9 @@ impl StreamState {
         let ed = self.enc_now();
         let wire_seq_base = self.clock.next_au();
         let (intent, live, price) = (plan.intent, self.live.geometry, self.pricing(plan));
+        let ranged = matches!(plan.display, Some(DisplayChange::Content(_)))
+            && self.vr.as_ref().is_none_or(|vr| !vr.opening());
+        let running = &mut self.live.enc;
         let (enc, framing) = open_session_encoder_with(
             &self.facts.terms.encoder,
             &self.plan,
@@ -575,7 +582,10 @@ impl StreamState {
             self.bit_depth,
             self.facts.terms.client_hdr(),
             wire_seq_base,
-            open_video,
+            |encoder, p| match ranged.then(|| running.hand_over(&p)).flatten() {
+                Some(enc) => Ok(enc),
+                None => open_video(encoder, p),
+            },
         )?;
         let geometry = live.reframed(intent, framing);
         let rate_kbps = price(&geometry);
@@ -633,8 +643,8 @@ impl StreamState {
 
     /// Swap the build in, then the plan's epilogue: the display request it commits to, what later
     /// joiners read off it (colour, format, and the compositor and route it moved to), the input
-    /// route, the rate, the further screens, who hears the mode, the gap. The swap's tell gives
-    /// later joiners the mode.
+    /// route, the cursor channel, what the session may do there, the rate, the further screens,
+    /// who hears the mode, the gap. The swap's tell gives later joiners the mode.
     fn commit(
         &mut self,
         plan: &RebuildPlan,
@@ -664,7 +674,8 @@ impl StreamState {
         }
         // A capture loss retargets in its build, with no switch in the plan: compare, not ask.
         let moved = self.display.compositor != prep.before.compositor;
-        if moved || self.display.vd_params.route != prep.before.params.route {
+        let moved_or_rerouted = moved || self.display.vd_params.route != prep.before.params.route;
+        if moved_or_rerouted {
             let d = &self.display;
             let mirrors = d.vd.kind().mirrors();
             let route = d.vd_params.route.as_ref();
@@ -678,6 +689,11 @@ impl StreamState {
         }
         if e.input {
             self.repoint_input();
+        }
+        self.settle_forwarder();
+        // Past the input's repoint: the injector answers for the compositor it points at.
+        if moved_or_rerouted || self.plan.cursor_forward != prep.before.plan.cursor_forward {
+            self.tell_caps();
         }
         match e.rate {
             Rate::Built => self.adopt_built_bitrate(built.rate_kbps),
@@ -723,6 +739,18 @@ impl StreamState {
         // bump this rebuild caused is not somebody else's.
         if e.reassert_sync {
             self.seen_reassert_gen = crate::windows::idd::topology_reassert_gen();
+        }
+    }
+
+    /// Tell the control task what the session may do on the compositor it runs on. A client that
+    /// follows it hears of the pen and the touchpad once the compositor said it reads them.
+    fn tell_caps(&self) {
+        let compositor = Some(self.display.compositor);
+        let caps = crate::native::caps::LiveCaps::on(compositor, self.plan.cursor_forward);
+        self.ends.caps.send(caps);
+        #[cfg(target_os = "linux")]
+        if self.facts.terms.follows_caps {
+            self.ends.caps.ask_uinput(caps);
         }
     }
 
@@ -851,12 +879,19 @@ impl StreamState {
     /// The client's codec or HDR ask, vetted by the control task: rebuild at the current mode
     /// with the depth, HDR and chroma the handshake's rule gives the codec and the client's HDR
     /// wish. The control task acks from the outcome; a failed or refused rebuild keeps the old
-    /// plan and pipeline.
-    pub(super) fn on_format_change(&mut self) {
+    /// plan and pipeline. A gamescope session answers an HDR ask with its capture alone
+    /// ([`Self::turn_capture`]), and `Err` is that capture not coming back up.
+    pub(super) fn on_format_change(&mut self) -> Result<()> {
         use crate::native::wiring::FormatAsk;
         let Some(asked) = self.ends.format_rx.try_iter().last() else {
-            return;
+            return Ok(());
         };
+        #[cfg(target_os = "linux")]
+        if let FormatAsk::Hdr(hdr) = asked {
+            if self.turn_capture(hdr)? {
+                return Ok(());
+            }
+        }
         let ask = match asked {
             FormatAsk::Codec(codec) => RebuildAsk::Format(codec),
             FormatAsk::Hdr(hdr) => RebuildAsk::Hdr(hdr),
@@ -865,16 +900,51 @@ impl StreamState {
             tracing::warn!(error = %format!("{e:#}"), ?asked,
                 "format-change rebuild failed — staying on the current format");
         }
+        Ok(())
+    }
+
+    /// The client's HDR ask on a session that follows its gamescope's content. A display lit
+    /// otherwise is a new gamescope, which ends the game in the running one, so only the capture
+    /// turns. SDR attaches it again in SDR and holds it there; HDR gives the range back to
+    /// [`Self::on_content`]. A capture that shows SDR already is left alone. `false` where the
+    /// format rule answers the ask instead: any other source, a shared display, or a display the
+    /// rule turned SDR.
+    #[cfg(target_os = "linux")]
+    fn turn_capture(&mut self, hdr: bool) -> Result<bool> {
+        let facts = self.rebuild_facts();
+        let lit_as_asked = facts.video_caps == facts.connect_caps;
+        let own = !facts.vr && facts.tenure.follows_content(facts.hold);
+        let content = self.facts.format_facts.content_hdr;
+        let Some(shows) = content.filter(|_| own && lit_as_asked) else {
+            return Ok(false);
+        };
+        let mut answer = Some(self.plan.codec);
+        if !hdr && shows && self.display.vd_params.hdr {
+            let stop = self.facts.life.stop_flag();
+            match crate::vdisplay::admission::move_format(stop) {
+                Some(_claim) => self
+                    .rebuild(RebuildAsk::Content(false))
+                    .context("re-attach capture in SDR for the client")
+                    .map(drop)?,
+                None => answer = None,
+            }
+        }
+        self.sdr_asked = !hdr && answer.is_some();
+        let _ = self.ends.format_result_tx.send(answer);
+        Ok(true)
     }
 
     /// The content on the session's gamescope turned HDR or SDR: stop the capture and attach
     /// it again in that range, the display lit as it is. `Err` when no capture comes back up.
-    /// A display that is not lit in HDR streams SDR whatever it shows, and is left alone. A
-    /// screen with company streams as it is lit, and a capture a joiner is on stays as it is:
-    /// the watcher's next look asks again.
+    /// A display that is not lit in HDR streams SDR whatever it shows, and is left alone, as is
+    /// one lit in HDR under a client that takes none. A client that asked for SDR gets HDR
+    /// content in SDR too. A screen with company streams as it is lit, and a capture a joiner is
+    /// on stays as it is: the watcher's next look asks again.
     #[cfg(target_os = "linux")]
     pub(super) fn on_content(&mut self) -> Result<()> {
-        let streamed = (self.facts.format_facts.content_hdr).filter(|_| self.display.vd_params.hdr);
+        let facts = &self.facts.format_facts;
+        let takes_hdr = facts.video_caps & punktfunk_core::quic::VIDEO_CAP_HDR != 0;
+        let streamed = (facts.content_hdr).filter(|_| self.display.vd_params.hdr && takes_hdr);
         let generation = self.live.cur_display_gen;
         let Some(follow) = self.content.as_mut() else {
             return Ok(());
@@ -884,7 +954,7 @@ impl StreamState {
             return Ok(());
         };
         let stop = self.facts.life.stop_flag();
-        let hdr = look || crate::vdisplay::admission::company(stop);
+        let hdr = (look && !self.sdr_asked) || crate::vdisplay::admission::company(stop);
         if hdr == streamed {
             return Ok(());
         }
@@ -1043,10 +1113,25 @@ impl StreamState {
         }
     }
 
+    /// The session on another compositor, whose display the next build opens: at the rate it runs
+    /// of what the client stated (`exact`, or whole hertz), in the format the rule gives it.
+    fn land_on(
+        &mut self,
+        c: crate::vdisplay::Compositor,
+        route: Option<&crate::vdisplay::GamescopeRoute>,
+        exact: bool,
+    ) {
+        self.display.compositor = c;
+        let g = self.live.geometry;
+        let intent = g.intent().moved_to(exact);
+        self.live.geometry = g.reframed(intent, g.reframe());
+        self.display.vd_params.hdr = self.follow_to(c, route, intent.mode());
+    }
+
     /// One capture-loss attempt's re-detection: follow the live session's compositor, opening a
-    /// new backend with the session's request when it changed, at the format the rule gives
-    /// that source, and re-derive the cursor plan. Input follows on commit, onto the compositor
-    /// the build landed on.
+    /// new backend with the session's request when it changed, at the rate and format it runs
+    /// there ([`Self::land_on`]), and re-derive the cursor plan. Input follows on commit, onto
+    /// the compositor the build landed on.
     fn retarget_to_live_session(&mut self) {
         let active = crate::vdisplay::detect_active_session();
         crate::vdisplay::observe_session_instance(&active);
@@ -1069,7 +1154,6 @@ impl StreamState {
                         "capture loss: active session switched compositor — retargeting"
                     );
                     self.display.vd = v;
-                    self.display.compositor = c;
                     reopened = true;
                 }
                 Err(e2) => tracing::warn!(error = %format!("{e2:#}"),
@@ -1077,11 +1161,9 @@ impl StreamState {
             }
         }
         if reopened {
-            self.display.vd_params.hdr = self.follow_to(
-                c,
-                rebuilt_route.as_ref(),
-                self.live.geometry.intent().mode(),
-            );
+            let shared = self.display.tenure.shares_capture();
+            let exact = crate::native::handshake::runs_exact_rate(Some(c), shared);
+            self.land_on(c, rebuilt_route.as_ref(), exact);
         }
         // Also when only the gamescope route changed: Attach and Spawn differ in who draws.
         let hw_cursor = self.retarget_cursor_plan(self.display.compositor, rebuilt_route.as_ref());
@@ -1188,7 +1270,7 @@ pub(crate) mod tests {
                     crate::encode::Codec::H264,
                 ))
                 .expect("the loop's end is open");
-                f.st.on_format_change();
+                f.st.on_format_change().expect("the session goes on");
             },
             gap: Some(true),
             corrects: false,
@@ -1301,6 +1383,8 @@ pub(crate) mod tests {
     enum Script {
         /// A pipeline of this size, opened at this rate.
         Pipeline((u32, u32), u32),
+        /// A pipeline at [`SMALL`] on a display that runs the rate asked.
+        AtRate,
         /// An encoder alone.
         Encoder,
         Fails,
@@ -1344,6 +1428,13 @@ pub(crate) mod tests {
                 },
                 None,
             )),
+            Script::AtRate => {
+                let mut built = script(Script::Pipeline(SMALL, plan.rate_kbps), plan, keyframes)?;
+                if let Next::Pipeline(p) = &mut built.next {
+                    p.geometry = crate::native::geometry::tests::whole(plan.intent, SMALL);
+                }
+                Ok(built)
+            }
             Script::Encoder => Ok(Built {
                 next: Next::Encoder {
                     enc: enc(),
@@ -2167,6 +2258,167 @@ pub(crate) mod tests {
         }
     }
 
+    /// The stream moves to `to`, by the box's session switch or by a capture loss that finds
+    /// `to` streaming.
+    fn moves(f: &mut Session, to: Compositor, by_loss: bool, how: Script) -> bool {
+        let ask = match by_loss {
+            true => RebuildAsk::CaptureLost(None),
+            false => RebuildAsk::SessionSwitch(SessionSwitch {
+                kind: crate::vdisplay::ActiveKind::Gaming,
+                compositor: to,
+                env: None,
+                launch: None,
+            }),
+        };
+        let runs_exact = |c, shared: bool| !shared && c != Some(Compositor::Gamescope);
+        let facts = RebuildFacts {
+            runs_exact,
+            ..f.st.rebuild_facts()
+        };
+        let plan = rebuild_plan::plan(&ask, &facts).expect("a rebuild");
+        let built = f.st.perform(plan, ask, |st, plan, _, _| {
+            let mut plan = plan.clone();
+            if by_loss {
+                st.land_on(to, None, runs_exact(Some(to), false));
+                st.display.vd_params.hw_cursor = st.retarget_cursor_plan(to, None);
+                plan.intent = st.live.geometry.intent();
+            }
+            script(how, &plan, &Default::default())
+        });
+        matches!(built, Ok(Rebuilt::Built))
+    }
+
+    /// The rate a client states comes and goes with the compositor that runs it, on a session
+    /// switch and on a capture loss, and the client hears the rate of each epoch. A client that
+    /// states whole hertz is asked for the same all along, a failed switch changes nothing, and
+    /// a rate the client picks later replaces the one it connected with.
+    #[test]
+    fn the_stated_rate_follows_the_compositor() {
+        use Compositor::{Gamescope, Kwin};
+        let at = |mhz| punktfunk_core::Mode::exact(SMALL.0, SMALL.1, mhz);
+        let runs = |f: &Session| f.st.live.geometry.intent().mode();
+        let told = |f: &mut Session| -> Vec<_> {
+            std::iter::from_fn(|| f.told.try_recv().ok())
+                .map(|d| d.delivered)
+                .collect()
+        };
+        for by_loss in [false, true] {
+            for (stated, in_game) in [(59_940, 60_000), (60_000, 60_000), (119_880, 120_000)] {
+                let mut f = super::super::swap::tests::fake();
+                let connected = ask(at(in_game), None).stating(stated);
+                running(&mut f, connected, INTERVAL, Reframe::full(SMALL));
+                f.st.display.compositor = Gamescope;
+                for (to, mhz) in [(Kwin, stated), (Gamescope, in_game), (Kwin, stated)] {
+                    let name = format!("{stated} mHz to {to:?}, by loss: {by_loss}");
+                    assert!(moves(&mut f, to, by_loss, Script::AtRate), "{name}");
+                    assert_eq!(runs(&f), at(mhz), "{name}");
+                    assert_eq!(told(&mut f), [at(mhz)], "{name}");
+                }
+                if !by_loss {
+                    assert!(!moves(&mut f, Gamescope, false, Script::Fails));
+                    assert_eq!((runs(&f), told(&mut f)), (at(stated), vec![]));
+                }
+                let g = f.st.live.geometry;
+                let picked = g.intent().ask(at(75_000), None, f.st.plan.codec);
+                running(&mut f, picked, INTERVAL, g.reframe());
+                for to in [Gamescope, Kwin] {
+                    assert!(moves(&mut f, to, by_loss, Script::AtRate));
+                    assert_eq!(runs(&f), at(75_000), "picked");
+                }
+            }
+        }
+    }
+
+    /// What the control task heard of the session's compositor and its cursor channel.
+    fn heard_caps(f: &mut Session) -> Vec<(Option<Compositor>, bool)> {
+        std::iter::from_fn(|| f.caps.try_recv().ok())
+            .map(|c| (c.compositor, c.cursor_forward))
+            .collect()
+    }
+
+    const BUILDS: Script = Script::Pipeline(SMALL, 20_000);
+
+    /// A client that follows its session's capabilities: the cursor channel is there on the
+    /// desktop and gone in Game Mode, and one that comes back starts with the host drawing the
+    /// pointer. A move whose build fails tells nobody and changes nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_cursor_channel_follows_the_compositor() {
+        use Compositor::{Gamescope, Kwin};
+        for by_loss in [false, true] {
+            let mut f = super::super::swap::tests::fake();
+            let terms = Arc::get_mut(&mut f.st.facts.terms).expect("the fake's own terms");
+            terms.follows_caps = true;
+            terms.hello.client_caps = punktfunk_core::quic::CLIENT_CAP_CURSOR;
+            // PyroWave blends a pointer on every box.
+            f.st.plan.codec = crate::encode::Codec::PyroWave;
+            assert!(moves(&mut f, Gamescope, by_loss, BUILDS));
+            assert_eq!(heard_caps(&mut f), [(Some(Gamescope), false)]);
+            assert!(f.st.display.cursor_fwd.is_none());
+            let game = format!("{:?}", f.st.plan);
+
+            f.st.shared
+                .cursor_client_draws
+                .store(true, Ordering::Relaxed);
+            assert!(moves(&mut f, Kwin, by_loss, BUILDS));
+            assert_eq!(heard_caps(&mut f), [(Some(Kwin), true)]);
+            assert!(f.st.display.cursor_fwd.is_some() && f.st.plan.cursor_forward);
+            assert!(
+                f.st.display.vd_params.hw_cursor,
+                "the pointer beside the picture"
+            );
+            assert!(!f.st.shared.cursor_client_draws.load(Ordering::Relaxed));
+            assert!(!f.st.display.cursor_client_drew);
+            let desk = format!("{:?}", f.st.plan);
+
+            f.st.shared
+                .cursor_client_draws
+                .store(true, Ordering::Relaxed);
+            assert!(!moves(&mut f, Gamescope, by_loss, Script::Fails));
+            assert_eq!(heard_caps(&mut f), []);
+            assert!(f.st.display.cursor_fwd.is_some());
+            assert!(f.st.shared.cursor_client_draws.load(Ordering::Relaxed));
+            assert_eq!(format!("{:?}", f.st.plan), desk);
+
+            assert!(moves(&mut f, Gamescope, by_loss, BUILDS));
+            assert_eq!(heard_caps(&mut f), [(Some(Gamescope), false)]);
+            assert!(f.st.display.cursor_fwd.is_none());
+            assert_eq!(
+                format!("{:?}", f.st.plan),
+                game,
+                "two moves end where they began"
+            );
+        }
+    }
+
+    /// A client that does not: its cursor channel stays as its Welcome said, there or not, and
+    /// the control task still hears of each compositor.
+    #[test]
+    fn a_client_that_follows_nothing_keeps_its_cursor_channel() {
+        use Compositor::{Gamescope, Kwin};
+        for (by_loss, forwards) in [(false, true), (true, true), (false, false), (true, false)] {
+            let mut f = super::super::swap::tests::fake();
+            let terms = Arc::get_mut(&mut f.st.facts.terms).expect("the fake's own terms");
+            terms.hello.client_caps = punktfunk_core::quic::CLIENT_CAP_CURSOR;
+            f.st.plan.codec = crate::encode::Codec::PyroWave;
+            f.st.plan.cursor_forward = forwards;
+            f.st.display.cursor_fwd =
+                forwards.then(crate::native::cursor_fwd::CursorForwarder::new);
+            f.st.shared
+                .cursor_client_draws
+                .store(true, Ordering::Relaxed);
+            for to in [Gamescope, Kwin] {
+                assert!(moves(&mut f, to, by_loss, BUILDS));
+                assert_eq!(heard_caps(&mut f), [(Some(to), forwards)]);
+                assert_eq!(f.st.plan.cursor_forward, forwards);
+                assert_eq!(f.st.display.cursor_fwd.is_some(), forwards);
+                assert!(f.st.shared.cursor_client_draws.load(Ordering::Relaxed));
+            }
+            assert!(!moves(&mut f, Gamescope, by_loss, Script::Fails));
+            assert_eq!(heard_caps(&mut f), []);
+        }
+    }
+
     /// U13: a switch into gamescope that runs the format rule for it again builds framed at the
     /// view, keeps it, and tells the new epoch at the size it encodes.
     #[test]
@@ -2361,6 +2613,37 @@ pub(crate) mod tests {
             });
             assert!(matches!(out, Ok(Rebuilt::Built)), "hdr {hdr}");
             assert_eq!(f.st.facts.format_facts.video_caps, read, "hdr {hdr}");
+        }
+    }
+
+    /// A client's HDR ask on a gamescope whose capture is SDR already, or is let back to HDR,
+    /// builds nothing: the display stays lit, the client's abilities stay, and the control task
+    /// hears the codec that runs. A source that does not name its content is left to the rule.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_hdr_ask_on_gamescope_leaves_the_display_alone() {
+        for (content, hdr, taken) in [
+            (Some(false), false, true),
+            (Some(false), true, true),
+            (Some(true), true, true),
+            (None, false, false),
+        ] {
+            let name = format!("content {content:?}, asked {hdr}");
+            let mut f = super::super::swap::tests::fake();
+            let connect = hdr_client(&mut f);
+            f.st.facts.format_facts.content_hdr = content;
+            f.st.display.vd_params.hdr = true;
+            let codec = f.st.plan.codec;
+            assert_eq!(f.st.turn_capture(hdr).expect("no build"), taken, "{name}");
+            assert_eq!(f.st.sdr_asked, taken && !hdr, "{name}");
+            assert_eq!(f.st.facts.format_facts.video_caps, connect, "{name}");
+            assert_eq!(f.st.facts.format_facts.content_hdr, content, "{name}");
+            assert!(f.st.display.vd_params.hdr, "{name}: the display stays lit");
+            assert_eq!(
+                f.codecs.try_recv().ok(),
+                taken.then_some(Some(codec)),
+                "{name}"
+            );
         }
     }
 

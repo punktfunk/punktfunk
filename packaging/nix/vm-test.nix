@@ -74,6 +74,25 @@ testers.runNixOSTest {
     ):
         assert want in sandbox, f"{want!r} missing from:\n{sandbox}"
 
+    # A made seat's account, as the supervisor's useradd makes it, runs its own runner. The host and
+    # console units stay off there, and all three stay off for a person `host.users` doesn't name.
+    machine.succeed("useradd -r -m -U -G punktfunk-games pf-seat-1", "useradd -m carol")
+    for user in ("pf-seat-1", "carol"):
+        machine.succeed(f"systemctl start user@$(id -u {user}).service")
+        machine.wait_for_unit("default.target", user)
+    machine.wait_for_unit("punktfunk-scripting.service", "pf-seat-1")
+    for user, unit in (
+        ("pf-seat-1", "punktfunk-host"),
+        ("pf-seat-1", "punktfunk-web"),
+        ("carol", "punktfunk-host"),
+        ("carol", "punktfunk-web"),
+        ("carol", "punktfunk-scripting"),
+    ):
+        state = machine.succeed(f"systemctl --user -M {user}@ show {unit} -p ActiveState --value").strip()
+        assert state == "inactive", f"{unit} is {state} for {user}"
+    for user in ("pf-seat-1", "carol"):
+        machine.succeed(f"systemctl stop user@$(id -u {user}).service")
+
     # The door, as a member starts it. No seat starts here: the VM has no GPU.
     seats = "${nodes.machine.services.punktfunk.seats.package}/libexec/punktfunk/punktfunk-seats"
     box = "/var/lib/punktfunk"

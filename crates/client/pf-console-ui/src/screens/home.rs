@@ -723,7 +723,7 @@ impl ScreenView for HomeScreen {
         Some(match self.slot(hosts) {
             Slot::Host(h) => {
                 let s = host_status(h);
-                let line = status(ctx.ui, h, &s, joins_side(ctx, h)).0;
+                let line = status(ctx.ui, h, &s, playing_side(ctx, h)).0;
                 let mut say = format!("{}, {line}", h.name);
                 if let Some((p, _)) = preset(h, &s) {
                     say += &format!(", {}", p.name);
@@ -918,7 +918,7 @@ impl ScreenView for HomeScreen {
                     k,
                     starred: matches!(slot, Slot::Host(h) if is_default(h, default)),
                     side: match &slot {
-                        Slot::Host(h) => joins_side(ctx, h),
+                        Slot::Host(h) => playing_side(ctx, h),
                         _ => None,
                     },
                 };
@@ -1049,7 +1049,7 @@ struct TileLook {
     k: f64,
     /// The default host's card: a star after its name.
     starred: bool,
-    /// The side OK joins instead of connecting, by name ([`joins_side`]).
+    /// The other side that plays on the host, by name ([`playing_side`]).
     side: Option<&'static str>,
 }
 
@@ -1157,9 +1157,10 @@ fn draw_host_tile(
     );
 }
 
-/// A card's line at baseline `base`, `w` wide from `x`: a lock first while OK would pair,
-/// the words ([`status`] of `s` and `side`), and the preset chip whole at the end. The words
-/// shorten first.
+/// A card's line at baseline `base`, `w` wide from `x`: a lock first while OK would pair, the
+/// other `side` that plays on the host in the accent after the split screen mark
+/// ([`crate::icons::SPLIT`]), the words ([`status`] of `s`), and the preset chip whole at the
+/// end. The words shorten first.
 #[allow(clippy::too_many_arguments)]
 fn draw_line(
     canvas: &Canvas,
@@ -1183,8 +1184,28 @@ fn draw_line(
         let most = end - from - SENTENCE_MIN * k;
         end -= draw_chip(canvas, ui, fonts, p, prominent, (end, base), most, k) + 8.0 * k;
     }
-    let (words, ink) = status(ui, h, s, side);
     let line = fonts.at(LINE, k);
+    let (words, ink) = status(ui, h, s, None);
+    let words = match side {
+        Some(side) if end - from >= line.size() => {
+            let (mark, accent) = (line.size(), ui.accent(ACCENT));
+            let (cx, cy) = (from + mark / 2.0, base - line.size() * HALF_CAP);
+            crate::icons::draw_icon(
+                canvas,
+                crate::icons::SPLIT,
+                cx as f32,
+                cy as f32,
+                mark as f32,
+                k as f32,
+                accent,
+            );
+            from += mark + space::MARK_GAP * k;
+            line.draw_clipped(canvas, side, from, base, accent, (end - from).max(0.0));
+            from += f64::from(line.measure(side));
+            format!(" \u{b7} {words}")
+        }
+        _ => words,
+    };
     if end - from >= line.size() {
         line.draw_clipped(canvas, &words, from, base, ink, end - from);
     }
@@ -1242,17 +1263,11 @@ fn preset<'a>(h: &'a HostRow, s: &Status) -> Option<(&'a crate::model::PresetChi
     }
 }
 
-/// The side OK on `h` joins instead of connecting, by name: another side plays on `h`, and
-/// what `h` listed of its profiles this run leaves this device no second seat beside it, as
-/// the connect itself reads it (`Shell::tick_asking`). This device's own host dials nothing.
-fn joins_side(ctx: &Ctx, h: &HostRow) -> Option<&'static str> {
+/// The other side that plays on `h`, by name; the first when several do. This device's own
+/// host dials nothing.
+fn playing_side(ctx: &Ctx, h: &HostRow) -> Option<&'static str> {
     let split = ctx.split.filter(|_| !h.local && !h.fp_hex.is_empty())?;
     let (side, _) = split.others_on(&h.fp_hex).next()?;
-    let in_use: Vec<Option<&str>> = split.others_on(&h.fp_hex).map(|(_, p)| p).collect();
-    let listed = ctx.profiles.listed(&h.fp_hex);
-    if pf_client_core::profiles::second_seat(listed, &in_use) {
-        return None;
-    }
     let facts = split.sides.iter().find(|f| f.side == side)?;
     super::map::side_name(facts.part)
 }
@@ -1304,9 +1319,9 @@ fn no_games(slot: &Slot<'_>) -> Option<String> {
     })
 }
 
-/// The words of a card's line and their ink. A saved card's: the name of the `side` OK joins
-/// when there is one, the status sentence `s`, then the screen it streams unless that is the
-/// default, the bound preset's when it decides
+/// The words of a card's line and their ink. A saved card's: the name of the other `side`
+/// that plays on the host when there is one, the status sentence `s`, then the screen it streams
+/// unless that is the default, the bound preset's when it decides
 /// ([`pf_client_core::display_targets::Targets::card_line_under`]); "This device" streams
 /// nothing. A found card's: its address, after "Pairing required" while OK pairs first.
 /// Green is for a game up and nothing else.

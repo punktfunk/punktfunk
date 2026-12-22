@@ -21,6 +21,9 @@ struct ConsoleHomeView: View {
     /// A pairing asked for outside the console (the trust card's "Pair with PIN…", a Mac host
     /// window): the console's Pair screen takes it. Cleared once taken.
     @Binding var pairing: StoredHost?
+    /// A connect to a host with no pin, in place of the app's alert: the console's Pair screen
+    /// takes it, with the fingerprint a request for access needs. Cleared once taken.
+    @Binding var approval: ApprovalRequest?
     /// A link waiting on the player's word: the console asks, in place of a system alert.
     @Binding var linkConfirm: ContentView.DeepLinkConfirm?
     let runLink: (ContentView.DeepLinkConfirm) -> Void
@@ -91,6 +94,7 @@ struct ConsoleHomeView: View {
                 entry = nil
             }
             .onChange(of: pairing?.id) { _, _ in takePairing() }
+            .onChange(of: approval?.token) { _, _ in takeApproval() }
             .onChange(of: linkConfirm?.id) { _, _ in takeLinkConfirm() }
             .onChange(of: waker.waking) { _, _ in console?.pushWake() }
     }
@@ -147,6 +151,7 @@ struct ConsoleHomeView: View {
             model.errorMessage = nil
         }
         takePairing()
+        takeApproval()
         takeLinkConfirm()
     }
 
@@ -154,6 +159,12 @@ struct ConsoleHomeView: View {
         guard let host = pairing, let console else { return }
         pairing = nil
         console.pair(host)
+    }
+
+    private func takeApproval() {
+        guard let asked = approval, let console else { return }
+        approval = nil
+        console.pair(asked.host, fingerprint: asked.advertisedFingerprint)
     }
 
     private func takeLinkConfirm() {

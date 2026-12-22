@@ -40,8 +40,9 @@ use worker::{run, Worker};
 /// A shortcut a forwarded pad fired: the pad's side and wire index, the action and its phase.
 pub type ShortcutFired = (SideId, u8, Action, Phase);
 
-/// The menu pads while the console's input test runs: wire bits held on any of them, and the
-/// axes of the one pushed furthest. On a two-trackpad pad `BTN_TOUCHPAD` is the right pad.
+/// What the console's input test reads of the pads under test: wire bits held on any of them,
+/// and the axes of the one pushed furthest. On a two-trackpad pad `BTN_TOUCHPAD` is the right
+/// pad.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PadReading {
     pub buttons: u32,
@@ -51,9 +52,22 @@ pub struct PadReading {
     pub left_pad: bool,
     /// A finger on the touchpad (a Valve pad's right one), then on the left pad: −1…1, +y down.
     pub fingers: [Option<(f32, f32)>; 2],
+    /// A menu pad of the test's side holds B, the pad under test or another: the hold that
+    /// ends the test.
+    pub leave: bool,
 }
 
 pub type PadTestSink = Box<dyn Fn(PadReading) + Send>;
+
+/// One console's input test. While it runs, the menu pads of `side` move no menu.
+pub struct PadTest {
+    /// The side whose console shows the test.
+    pub side: SideId,
+    /// The controller it reads, as [`PadInfo::id`] names it. `None`: every menu pad of `side`.
+    pub pad: Option<u32>,
+    /// Hears each reading that differs from the last.
+    pub sink: PadTestSink,
+}
 
 /// Told the connected-pad count, on the gamepad thread ([`GamepadService::on_pads_changed`]).
 pub type PadsHook = Box<dyn Fn(usize) + Send>;
@@ -75,19 +89,20 @@ pub type LinkHook = Box<dyn Fn(LinkAction, &str) + Send>;
 /// Wakes the loop that pumps a [`GamepadPump`], from the pad thread ([`GamepadPump::bind`]).
 pub type PadWake = Box<dyn Fn() + Send>;
 
-// One sink per process: the console's service thread never holds the pumped service.
-static PAD_TEST: Mutex<Option<PadTestSink>> = Mutex::new(None);
+// One list per process: the console's service thread never holds the pumped service.
+static PAD_TEST: Mutex<Vec<PadTest>> = Mutex::new(Vec::new());
 
-/// While `Some`, the menu pads feed the console's input test on every change instead of
-/// moving the menu. `None` hands them back, what is still held adopted, not fired.
-pub fn set_pad_test(sink: Option<PadTestSink>) {
-    *PAD_TEST.lock().unwrap_or_else(|e| e.into_inner()) = sink;
+/// The input tests that run now, at most one a side. A side with a test feeds it instead of
+/// moving its menu; a side whose test ended gets its pads back, what is still held adopted,
+/// not fired.
+pub fn set_pad_tests(tests: Vec<PadTest>) {
+    *PAD_TEST.lock().unwrap_or_else(|e| e.into_inner()) = tests;
 }
 
 /// The Deck's HIDAPI driver on/off. It sends `ID_CLEAR_DIGITAL_MAPPINGS` +
 /// `TRACKPAD_NONE` at *enumeration* and feeds the lizard-mode watchdog, so the
-/// trackpad-mouse dies while the driver merely runs. Enable only in-session (paddles,
-/// trackpads, gyro). SDL3 applies live; disable restores lizard mode in seconds.
+/// trackpad-mouse dies while the driver merely runs. Enable only in-session and in an input
+/// test of the Deck (paddles, trackpads, gyro). SDL3 applies live; disable restores lizard mode in seconds.
 ///
 /// The Steam Controller drivers (SC1, SC2) stay on: they touch lizard mode only on open,
 /// and without them an idle Steam Controller exists only as Steam Input's virtual pad.
@@ -295,6 +310,13 @@ impl GamepadService {
             .filter(|p| p.side.is_none_or(|on| on == side))
             .filter_map(|p| Some((p.number?, p.held?)))
             .collect()
+    }
+
+    /// A Deck's own controls play on `side` without grips, trackpads or gyro
+    /// ([`PadInfo::limited`]).
+    pub fn limited(&self, side: SideId) -> bool {
+        let pads = self.pads.lock().unwrap();
+        pads.iter().any(|p| p.limited && p.side == Some(side))
     }
 
     pub fn active(&self) -> Option<PadInfo> {

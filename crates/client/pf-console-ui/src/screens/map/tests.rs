@@ -389,8 +389,9 @@ fn a_side_is_named_by_where_it_lies() {
     );
 }
 
-/// The map at the console's five sizes, open on two sides and on four, and the compact map:
-/// every word and the card inside the window, the cells inside the card.
+/// The map at the console's five sizes and the Deck's quarter, open on two sides and on four,
+/// and the compact map: every word and the card inside the window, the cells inside the card,
+/// a modal card under the console's title band.
 #[test]
 fn the_map_lays_out_at_every_size() {
     let w = world();
@@ -407,6 +408,7 @@ fn the_map_lays_out_at_every_size() {
         (1280, 800, None),
         (710, 800, None),
         (960, 540, Some(0.9)),
+        (640, 400, Some(0.9)),
         (780, 1688, Some(2.0)),
         (2130, 2400, Some(3.0)),
     ];
@@ -444,11 +446,23 @@ fn the_map_lays_out_at_every_size() {
         for (name, mut map) in maps {
             let mut surface = skia_safe::surfaces::raster_n32_premul((sw, sh)).unwrap();
             let ui = Frame::default();
+            let top = (crate::shell::TOP_BAND * k) as f32;
+            let mut draw = |map: &mut Map| {
+                let canvas = surface.canvas();
+                map.draw(canvas, &ui, &fonts, area, top, &pads, k, 1.0 / 60.0);
+            };
+            // The compact map rises into place.
+            for _ in 0..30 {
+                draw(&mut map);
+            }
             crate::textprobe::begin();
-            map.draw(surface.canvas(), &ui, &fonts, area, &pads, k, 1.0 / 60.0);
+            draw(&mut map);
             let runs = crate::textprobe::end();
             let at = format!("{name} at {sw}x{sh}");
             assert!(within(area, map.card), "{at}: the card {:?}", map.card);
+            if name != "compact" {
+                assert!(map.card.top >= top, "{at}: the card covers the tabs");
+            }
             assert!(!runs.is_empty(), "{at}: words are drawn");
             for r in &runs {
                 let inside = r.x0 >= map.card.left - 0.5
@@ -492,6 +506,7 @@ fn a_press_picks_a_side_or_leaves() {
         &Frame::default(),
         &fonts,
         area,
+        0.0,
         &[],
         1.0,
         0.0,
@@ -505,4 +520,267 @@ fn a_press_picks_a_side_or_leaves() {
     let picked = map.pointer(press(r.center_x(), r.center_y()));
     assert_eq!(picked, Some(MapAction::Move(Who::Pad(1), w.b)));
     assert_eq!(map.pointer(press(2.0, 2.0)), Some(MapAction::Cancel));
+}
+/// The first frame of an opened map has its plate on the focused cell, with and without
+/// Reduce Motion.
+#[test]
+fn an_opened_map_shows_its_focus_at_once() {
+    let w = world();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let pads: Vec<PadInfo> = (1..=4)
+        .map(|n| PadInfo {
+            id: n.to_string(),
+            number: Some(n as u8),
+            ..Default::default()
+        })
+        .collect();
+    for reduce in [false, true] {
+        let split = Split::of(&w.two, w.a, |_| None);
+        let mut map = Map::open(&w.two, &split, Who::Pad(1));
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let ui = Frame {
+            reduce_motion: reduce,
+            ..Frame::default()
+        };
+        crate::el::frame_begins();
+        let area = Rect::from_wh(1280.0, 800.0);
+        map.draw(
+            surface.canvas(),
+            &ui,
+            &fonts,
+            area,
+            0.0,
+            &pads,
+            1.0,
+            1.0 / 60.0,
+        );
+        let focus = match map.state {
+            State::At(Spot::Side(side)) => cell_id(side),
+            other => panic!("the map opens on a cell: {other:?}"),
+        };
+        let cell = map.tree.rect(focus).expect("the focused cell");
+        let drawn = crate::el::drawn();
+        let on = drawn
+            .iter()
+            .any(|d| (d.rect.left - cell.left).abs() < 1.0 && (d.rect.top - cell.top).abs() < 1.0);
+        assert!(on, "reduce {reduce}: {drawn:?} has no plate on {cell:?}");
+    }
+}
+
+/// The ten sizes a side is judged at, px, and the scale a short side takes.
+const SIDE_SIZES: [(i32, i32, Option<f64>); 10] = [
+    (1280, 800, None),
+    (640, 800, None),
+    (1280, 400, Some(0.9)),
+    (640, 400, Some(0.9)),
+    (1920, 1080, None),
+    (960, 1080, None),
+    (1920, 540, Some(0.9)),
+    (960, 540, Some(0.9)),
+    (534, 450, None),
+    (534, 450, Some(0.9)),
+];
+
+/// Every map the guards draw: one side to four, a side with eight people on it, and the
+/// compact map over two sides and three.
+fn every_map(w: &World) -> Vec<(&'static str, Map)> {
+    let mut many = Sides::new(4);
+    for pad in 1..=8 {
+        many.came_into_use(pad);
+    }
+    many.open(Who::Pad(8)).unwrap();
+    let open = |sides: &Sides, plays: bool| {
+        let split = Split::of(sides, sides.keyboard(), |_| plays.then(game));
+        Map::open(sides, &split, Who::Pad(1))
+    };
+    let mut many_map = {
+        let split = Split::of(&many, many.keyboard(), |_| None);
+        Map::open(&many, &split, Who::Pad(8))
+    };
+    many_map.menu(MenuEvent::Move(MenuDir::Left));
+    vec![
+        ("one", open(&w.one, false)),
+        ("two", open(&w.two, false)),
+        ("two playing", open(&w.two, true)),
+        ("three", open(&w.three, false)),
+        ("four", open(&w.four, false)),
+        ("many", many_map),
+        (
+            "compact two",
+            Map::compact(&w.two, 9, |s| (s == w.a).then(game)),
+        ),
+        (
+            "compact three",
+            Map::compact(&w.three, 9, |s| (s == w.a).then(game)),
+        ),
+    ]
+}
+
+/// Draws each of [`every_map`] at each of [`SIDE_SIZES`] until it has settled, then hands it
+/// to `check` with the place it is named by.
+fn at_every_size(check: impl Fn(&str, &Map, f64)) {
+    let w = world();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let pads: Vec<PadInfo> = (1..=9)
+        .map(|n| PadInfo {
+            name: format!("Pad {n}"),
+            id: n.to_string(),
+            number: Some(n as u8),
+            ..Default::default()
+        })
+        .collect();
+    for (sw, sh, scale) in SIDE_SIZES {
+        let k = scale.unwrap_or_else(|| crate::theme::scale_for(f64::from(sh)));
+        let area = Rect::from_wh(sw as f32, sh as f32);
+        let top = (crate::shell::TOP_BAND * k) as f32;
+        for (name, mut map) in every_map(&w) {
+            let mut surface = skia_safe::surfaces::raster_n32_premul((sw, sh)).unwrap();
+            let ui = Frame::default();
+            for _ in 0..30 {
+                map.draw(
+                    surface.canvas(),
+                    &ui,
+                    &fonts,
+                    area,
+                    top,
+                    &pads,
+                    k,
+                    1.0 / 60.0,
+                );
+            }
+            check(&format!("{name} at {sw}x{sh} k {k}"), &map, k);
+        }
+    }
+}
+
+/// The people on `cell` as the model holds them: its pads and the keyboard, and the opener
+/// where the focus stands or where it plays.
+fn people_on(map: &Map, cell: &Cell) -> usize {
+    let side = cell.facts.side;
+    let opener = map.facts.who;
+    let here = (cell.facts.pads.iter())
+        .filter(|&&p| Who::Pad(p) != opener)
+        .count()
+        + usize::from(cell.facts.keyboard && opener != Who::Keyboard);
+    let focused = matches!(map.state, State::At(Spot::Side(s)) | State::Armed(s) if s == side);
+    here + usize::from(focused || map.facts.yours == Some(side))
+}
+
+/// Every person on a side has a tag inside its cell; the tags and the words never meet and
+/// both lie inside the cell.
+#[test]
+fn every_person_on_a_side_shows_and_nothing_overlaps() {
+    at_every_size(|at, map, _| {
+        assert_eq!(map.laid.len(), map.facts.cells.len(), "{at}");
+        for (cell, (r, laid)) in map.facts.cells.iter().zip(&map.laid) {
+            assert_eq!(
+                laid.tags.len(),
+                people_on(map, cell),
+                "{at}: {:?}",
+                cell.facts
+            );
+            for (_, _, t) in &laid.tags {
+                assert!(within(*r, *t), "{at}: a tag {t:?} leaves {r:?}");
+            }
+            assert!(
+                within(*r, laid.words),
+                "{at}: words {:?} leave {r:?}",
+                laid.words
+            );
+            let mut tags = Rect::new_empty();
+            for (_, _, t) in &laid.tags {
+                tags.join(t);
+            }
+            let meet = !tags.is_empty() && Rect::intersects(&tags, laid.words);
+            assert!(!meet, "{at}: tags {tags:?} meet words {:?}", laid.words);
+        }
+    });
+}
+
+/// Console cells of one size in one map all draw the console small or none does, each the
+/// same distance under its cell's top.
+#[test]
+fn console_cells_of_one_size_draw_alike() {
+    at_every_size(|at, map, _| {
+        let console: Vec<_> = (map.facts.cells.iter().zip(&map.laid))
+            .filter(|(c, _)| c.facts.plays.is_none())
+            .map(|(_, l)| l)
+            .collect();
+        for (a, la) in &console {
+            for (b, lb) in &console {
+                let alike =
+                    (a.width() - b.width()).abs() < 1.0 && (a.height() - b.height()).abs() < 1.0;
+                if !alike {
+                    continue;
+                }
+                match (la.wire, lb.wire) {
+                    (Some(x), Some(y)) => {
+                        let (dx, dy) = (x.top - a.top, y.top - b.top);
+                        assert!((dx - dy).abs() <= 1.0, "{at}: {dx} against {dy}");
+                    }
+                    (None, None) => {}
+                    _ => panic!("{at}: one cell of a size draws the console, another not"),
+                }
+            }
+        }
+    });
+}
+
+/// The compact map's title is never cut: with the fixtures' longest controller name and a long
+/// one, in English, German and French at every size, each drawn line of the title lies in the
+/// card and the lines together read the whole message.
+#[test]
+fn the_compact_title_is_never_cut() {
+    let w = world();
+    let fonts = crate::theme::build_fonts().unwrap();
+    for lang in ["en", "de", "fr"] {
+        pf_l10n::with_language(lang, || {
+            for name in ["Stadia Controller", "DualSense Wireless Controller"] {
+                let mut pads: Vec<PadInfo> = (1..=2)
+                    .map(|n| PadInfo {
+                        id: n.to_string(),
+                        number: Some(n as u8),
+                        ..Default::default()
+                    })
+                    .collect();
+                pads.push(PadInfo {
+                    name: name.into(),
+                    id: "9".into(),
+                    number: Some(3),
+                    ..Default::default()
+                });
+                let want = c::console_pad_joined(name, 3);
+                for (sw, sh, scale) in SIDE_SIZES {
+                    let k = scale.unwrap_or_else(|| crate::theme::scale_for(f64::from(sh)));
+                    let area = Rect::from_wh(sw as f32, sh as f32);
+                    let mut map = Map::compact(&w.two, 9, |s| (s == w.a).then(game));
+                    let mut surface = skia_safe::surfaces::raster_n32_premul((sw, sh)).unwrap();
+                    let ui = Frame::default();
+                    for _ in 0..30 {
+                        map.draw(
+                            surface.canvas(),
+                            &ui,
+                            &fonts,
+                            area,
+                            0.0,
+                            &pads,
+                            k,
+                            1.0 / 60.0,
+                        );
+                    }
+                    let at = format!("{lang} {name} at {sw}x{sh} k {k}");
+                    let drawn = crate::widgets::sheet::TITLE.with_borrow(Clone::clone);
+                    let lines: Vec<&str> = drawn.iter().map(|(l, _)| l.as_str()).collect();
+                    assert_eq!(lines.join(" "), want, "{at}");
+                    for (line, r) in &drawn {
+                        assert!(
+                            within(map.card, *r),
+                            "{at}: {line:?} {r:?} leaves {:?}",
+                            map.card
+                        );
+                    }
+                }
+            }
+        });
+    }
 }

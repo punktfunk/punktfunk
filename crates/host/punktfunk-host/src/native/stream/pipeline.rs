@@ -106,7 +106,7 @@ pub(super) fn plan_for(
     let captured = crate::vdisplay::GamescopeRoute::captured(route, tenure.mirrors());
     let route = captured.as_ref();
     let blend = crate::session_plan::cursor_blend_for(
-        terms.cursor_forward,
+        terms.caps.cursor_forward,
         compositor,
         codec,
         v.bit_depth,
@@ -142,7 +142,7 @@ pub(super) fn plan_off_display(
         v.chroma,
         codec,
         cursor_blend,
-        terms.cursor_forward,
+        terms.caps.cursor_forward,
         terms.slices,
     )
     .mirroring(tenure.mirrors());
@@ -173,7 +173,7 @@ pub(in crate::native) fn prepare_display(
     let plan = resolve_plan(&terms, compositor, None);
     let (_, metadata_composite) = super::cursor::composite_plan(
         &plan,
-        terms.cursor_forward,
+        terms.caps.cursor_forward,
         !compositor.pointer().carries_metadata(),
     );
     let mut vd = crate::vdisplay::open_for(compositor, client_identity, terms.wanted.clone())?;
@@ -186,7 +186,7 @@ pub(in crate::native) fn prepare_display(
         display_mm: terms.display_mm,
         monitor_mm: terms.monitor_mm,
         hdr: terms.verdict.hdr,
-        hw_cursor: terms.cursor_forward || metadata_composite,
+        hw_cursor: terms.caps.cursor_forward || metadata_composite,
         join_live: terms.tenure.join_live(),
         quit: quit.clone(),
         // Only Linux nests a launch in `create`, and Linux never preps.

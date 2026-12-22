@@ -773,8 +773,9 @@ pub struct PunktfunkConnectOpts {
     /// ([`punktfunk_pyrowave_kbps`]). `0`, which a shorter prefix defaults to, leaves the
     /// host's own.
     pub pyrowave_bpp_x100: u16,
-    /// `PUNKTFUNK_REFORMAT_*` bits: what this caller rebuilds when the host changes the stream's
-    /// format mid-session. `0`, which a shorter prefix defaults to, keeps the format fixed.
+    /// `PUNKTFUNK_REFORMAT_*` bits: what this caller follows when the host changes it
+    /// mid-session, by rebuilding or by reading it again. `0`, which a shorter prefix defaults
+    /// to, keeps all of it as it was at connect.
     pub reformat: u8,
     /// Always `0`. Fills what would otherwise be padding.
     pub reserved4: [u8; 5],
@@ -1054,6 +1055,12 @@ pub const PUNKTFUNK_REFORMAT_VIDEO: u8 = 1;
 #[cfg(feature = "quic")]
 pub const PUNKTFUNK_REFORMAT_AUDIO: u8 = 2;
 
+/// [`PunktfunkConnectOpts::reformat`]: this caller reads the compositor, the host capability
+/// bytes and the two host touchpad getters again whenever [`punktfunk_connection_caps_seq`]
+/// moves.
+#[cfg(feature = "quic")]
+pub const PUNKTFUNK_REFORMAT_CAPS: u8 = 4;
+
 // No tail padding (append contract). On grow: freeze `CONNECT_OPTS_MIN_SIZE`, update these sizes.
 // `video_fit` sits in the byte v35–v40 callers zeroed as `reserved0`, `display_*_mm` in the
 // v73–v75 `reserved7`, `monitor_*_mm` in bytes of the v80–v85 `reserved8`.
@@ -1191,15 +1198,27 @@ impl Default for PunktfunkConnectOpts {
 
 #[cfg(feature = "quic")]
 thread_local! {
-    /// What the host said with the last connect it refused on this thread.
+    /// What the host said with the last connect or pairing it refused on this thread.
     static REFUSAL: std::cell::RefCell<punktfunk_core::quic::Refused> =
         std::cell::RefCell::new(Default::default());
 }
 
-/// The sentence the host sent when it refused the last connect on this thread, for a caller
-/// holding a `PUNKTFUNK_STATUS_REJECTED_*` status: a host can name what only it knows, such as
-/// who holds the seat. Empty when it said nothing. Read on the connecting thread, right after
-/// the failed connect. `INVALID_ARG` when `out` is null or `cap` too small for it and a NUL.
+/// Keep `e`'s sentence for [`punktfunk_connect_refusal`], and give its status.
+#[cfg(feature = "quic")]
+fn refused(e: &punktfunk_core::error::PunktfunkError) -> PunktfunkStatus {
+    let said = match e {
+        punktfunk_core::error::PunktfunkError::Rejected(_, said) => said.clone(),
+        _ => Default::default(),
+    };
+    REFUSAL.with(|r| *r.borrow_mut() = said);
+    e.status()
+}
+
+/// The sentence the host sent when it refused the last connect, pairing or request for
+/// access on this thread, for a caller holding a `PUNKTFUNK_STATUS_REJECTED_*` status: a
+/// host can name what only it knows, such as who holds the seat. Empty when it said nothing.
+/// Read on the same thread, right after the failed call. `INVALID_ARG` when `out` is null or
+/// `cap` too small for it and a NUL.
 ///
 /// # Safety
 /// `out` is null or writable for `cap` bytes.
@@ -1413,12 +1432,7 @@ unsafe fn connect_ex_impl(
                 }))
             }
             Err(e) => {
-                set_status(e.status());
-                let said = match &e {
-                    punktfunk_core::error::PunktfunkError::Rejected(_, said) => said.clone(),
-                    _ => Default::default(),
-                };
-                REFUSAL.with(|r| *r.borrow_mut() = said);
+                set_status(refused(&e));
                 std::ptr::null_mut()
             }
         }
@@ -1555,6 +1569,7 @@ unsafe fn connect_params(
         probe_only: o.delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PROBE_ONLY != 0,
         rebuilds_decoder: o.reformat & PUNKTFUNK_REFORMAT_VIDEO != 0,
         reopens_audio: o.reformat & PUNKTFUNK_REFORMAT_AUDIO != 0,
+        follows_caps: o.reformat & PUNKTFUNK_REFORMAT_CAPS != 0,
         screens,
         shows_screens: o.shows_screens != 0,
         on_pending: o.on_pending.map(|f| {
@@ -2039,7 +2054,7 @@ pub unsafe extern "C" fn punktfunk_pair_pq(
                 unsafe { put_paired(paired, host_sha256_out, pq_state_out, pq_pin_sha256_out) };
                 PunktfunkStatus::Ok
             }
-            Err(e) => e.status(),
+            Err(e) => refused(&e),
         }
     })
 }
@@ -2101,7 +2116,7 @@ pub unsafe extern "C" fn punktfunk_request_access_pq(
                 unsafe { put_paired(paired, host_sha256_out, pq_state_out, pq_pin_sha256_out) };
                 PunktfunkStatus::Ok
             }
-            Err(e) => e.status(),
+            Err(e) => refused(&e),
         }
     })
 }

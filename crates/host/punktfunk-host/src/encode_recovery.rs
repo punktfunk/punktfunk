@@ -1,8 +1,9 @@
-//! Encoder and capture recovery policy both encode loops share: the silent-wedge watch with
-//! its in-place reset budget, the submit-error and ladder-rung hooks around it, and the time a
-//! capture loss may spend rebuilding. [`rebuild_after_capture_loss`] and [`follow_source_mode`]
-//! spend those budgets for a loop that lost or outgrew its source. [`build_with_retry`] is how
-//! a session's source build retries a missed first frame.
+//! Encoder and capture recovery policy every encode loop shares: the silent-wedge watch with
+//! its in-place reset budget, the submit-error and ladder-rung hooks around it, the gate
+//! keyframe asks go through, and the time a capture loss may spend rebuilding.
+//! [`rebuild_after_capture_loss`] and [`follow_source_mode`] spend those budgets for a loop that
+//! lost or outgrew its source. [`build_with_retry`] is how a session's source build retries a
+//! missed first frame.
 
 use anyhow::{Context as _, Result};
 use std::time::{Duration, Instant};
@@ -172,6 +173,60 @@ pub(crate) fn on_submit_error(
         max = MAX_ENCODER_RESETS,
         "encoder submit failed — encoder rebuilt in place, forcing an IDR");
     Ok(backoff)
+}
+
+/// At most one IDR per this window. Floor is 100 ms: `frame_interval * 2` is 16.7 ms at
+/// 120 fps, while a client under loss re-asks after each loss — every request would pass and the
+/// IDR storm would feed the loss that prompts the next request.
+pub(crate) fn keyframe_coalesce_window(frame_interval: Duration) -> Duration {
+    (frame_interval * 2).max(Duration::from_millis(100))
+}
+
+/// Keyframe requests, one IDR per [`keyframe_coalesce_window`]. A request inside the window
+/// stays owed and fires once it passes. Moonlight asks again only after its next loss, so a
+/// dropped re-ask for a lost IDR freezes the picture until the client's 120-frame drop limit. A
+/// Punktfunk client asks again for a further screen after 200 ms.
+pub(crate) struct KeyframeGate {
+    window: Duration,
+    pub(crate) last: Option<Instant>,
+    pub(crate) owed: bool,
+}
+
+impl KeyframeGate {
+    pub(crate) fn new(window: Duration) -> Self {
+        KeyframeGate {
+            window,
+            last: None,
+            owed: false,
+        }
+    }
+
+    /// An IDR is needed but not asked for this tick (a dropped frame).
+    #[cfg(any(test, feature = "gamestream"))]
+    pub(crate) fn owe(&mut self) {
+        self.owed = true;
+    }
+
+    /// Notes `asked`; true when an IDR is due now.
+    pub(crate) fn due(&mut self, asked: bool, now: Instant) -> bool {
+        self.owed |= asked;
+        if !self.owed
+            || self
+                .last
+                .is_some_and(|t| now.duration_since(t) < self.window)
+        {
+            return false;
+        }
+        self.emitted(now);
+        true
+    }
+
+    /// An IDR was asked of the encoder, came with a rebuild or left for the client; it settles
+    /// every request so far.
+    pub(crate) fn emitted(&mut self, now: Instant) {
+        self.last = Some(now);
+        self.owed = false;
+    }
 }
 
 /// What the capture source asked and the loop has not answered yet ([`Capturer::events`]).
@@ -588,6 +643,8 @@ pub(crate) fn is_permanent_build_error(chain: &str) -> bool {
         "its virtual outputs are windows",
         // The screen's one stream stays in the other session's format while that one lives.
         "shared capture is taken",
+        // A box whose Vulkan loader finds no driver aborts every gamescope it spawns.
+        "no vulkan driver loads",
     ];
     let lower = chain.to_ascii_lowercase();
     PERMANENT.iter().any(|p| lower.contains(p))
@@ -788,6 +845,49 @@ pub(crate) mod tests {
         assert_eq!(
             (asks.stage, asks.outage, asks.idr),
             (Some(Stage::EncoderReset), None, true)
+        );
+    }
+
+    /// Window is time, not frames: at 120 fps two intervals is 16.7 ms, under a ~30 ms re-ask.
+    #[test]
+    fn keyframe_coalesce_window_outlasts_a_clients_request_cadence() {
+        let at_120 = keyframe_coalesce_window(Duration::from_secs_f64(1.0 / 120.0));
+        assert!(
+            at_120 >= Duration::from_millis(100),
+            "120 fps window {at_120:?} does not outlast a ~30 ms request cadence"
+        );
+        // 60 fps is 33.3 ms — also under the floor.
+        assert!(keyframe_coalesce_window(Duration::from_secs_f64(1.0 / 60.0)) >= at_120);
+        // Slow stream keeps the frame-scaled window; the floor only raises.
+        assert_eq!(
+            keyframe_coalesce_window(Duration::from_millis(200)),
+            Duration::from_millis(400)
+        );
+    }
+
+    #[test]
+    fn keyframe_gate_holds_a_request_until_the_window_passes() {
+        let t0 = Instant::now();
+        let w = Duration::from_millis(100);
+        let mut g = KeyframeGate::new(w);
+        assert!(g.due(true, t0), "first request emits");
+        assert!(!g.due(true, t0 + w / 5), "inside the window: held");
+        assert!(!g.due(false, t0 + w / 2));
+        assert!(
+            g.due(false, t0 + w),
+            "the held request fires once the window passes"
+        );
+        assert!(!g.due(false, t0 + w * 3), "settled: nothing owed");
+        g.owe();
+        assert!(
+            g.due(false, t0 + w * 3),
+            "a dropped frame is owed an IDR too"
+        );
+        g.owe();
+        g.emitted(t0 + w * 5);
+        assert!(
+            !g.due(false, t0 + w * 7),
+            "a rebuild's IDR settles what was owed"
         );
     }
 
@@ -1055,6 +1155,17 @@ pub(crate) mod tests {
         let chain = format!(
             "{:#}",
             anyhow::Error::new(pf_vdisplay::NoVirtualOutputs).context("create virtual output")
+        );
+        assert!(is_permanent_build_error(&chain), "{chain}");
+    }
+
+    /// A box with no Vulkan driver gets none between attempts. Reads the real error's chain.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_vulkan_driver_is_permanent() {
+        let chain = format!(
+            "{:#}",
+            anyhow::Error::new(pf_vdisplay::NoVulkanDriver).context("create virtual output")
         );
         assert!(is_permanent_build_error(&chain), "{chain}");
     }

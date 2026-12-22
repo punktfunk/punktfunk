@@ -792,6 +792,74 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartPadAud
     })
 }
 
+/// `NativeBridge.nativeStartPadAudioBt(handle, pad, link, haptics, speaker): Boolean` — start pad
+/// audio for a Bluetooth DualSense, writing each output report through `link`, a
+/// `DsBluetooth.Link`. `false` when there is nothing to render or another pad's renderer runs:
+/// the 0xD1 plane has one consumer.
+#[unsafe(no_mangle)]
+#[cfg(target_os = "android")]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartPadAudioBt<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    pad: jni::sys::jint,
+    link: JObject<'local>,
+    haptics: jboolean,
+    speaker: jboolean,
+) -> jboolean {
+    env.with_env(|env| -> jni::errors::Result<jboolean> {
+        if !(0..16).contains(&pad) || link.is_null() {
+            return Ok(false);
+        }
+        let Some(h) = SESSIONS.get(handle) else {
+            return Ok(false);
+        };
+        if h.pad_audio.running() {
+            return Ok(false);
+        }
+        let link = env.new_global_ref(&link)?;
+        let client = std::sync::Arc::clone(&h.client);
+        Ok(h.pad_audio.replace(|| {
+            crate::pad_audio::start_bluetooth(client, pad as u8, link, haptics, speaker)
+        }))
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>()
+}
+
+/// `NativeBridge.nativeHidHostReady(): Boolean` — whether [`nativeHidHostSend`] works here.
+///
+/// [`nativeHidHostSend`]: Java_io_unom_punktfunk_kit_NativeBridge_nativeHidHostSend
+#[unsafe(no_mangle)]
+#[cfg(target_os = "android")]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeHidHostReady(
+    mut env: EnvUnowned,
+    _this: JObject,
+) -> jboolean {
+    // `with_env` for its side effect: the lookup needs the Java VM this records.
+    env.with_env(|_| -> jni::errors::Result<jboolean> { Ok(crate::pad_audio::bluetooth::ready()) })
+        .resolve::<jni::errors::LogErrorAndDefault>()
+}
+
+/// `NativeBridge.nativeHidHostSend(host, device, hex): Boolean` — write one Bluetooth output
+/// report ([`crate::pad_audio::bluetooth::send`]).
+#[unsafe(no_mangle)]
+#[cfg(target_os = "android")]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeHidHostSend<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    host: JObject<'local>,
+    device: JObject<'local>,
+    hex: jni::objects::JString<'local>,
+) -> jboolean {
+    env.with_env(|env| -> jni::errors::Result<jboolean> {
+        if host.is_null() || device.is_null() {
+            return Ok(false);
+        }
+        crate::pad_audio::bluetooth::send(env, &host, &device, &hex)
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>()
+}
+
 /// `NativeBridge.nativeSetPadSpeakerVolume(pad, percent)` — the speaker gain the decode stage
 /// applies to wire pad `pad`. Static per pad, so it needs no session and may precede the renderer.
 #[unsafe(no_mangle)]
@@ -837,7 +905,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadAudioSel
     })
 }
 
-/// `NativeBridge.nativeStopPadAudio(handle, pad)` — stop tier-A pad audio and join its thread.
+/// `NativeBridge.nativeStopPadAudio(handle, pad)` — stop `pad`'s renderer and join its thread. A
+/// renderer another pad has started since stays.
 ///
 /// Returns only once the render thread is joined, which is the point: Kotlin may close the
 /// `UsbDeviceConnection` as soon as this returns and not before.
@@ -851,7 +920,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStopPadAudi
 ) {
     jni_guard((), || {
         if let Some(h) = SESSIONS.get(handle) {
-            h.stop_pad_audio();
+            h.pad_audio.stop_if(|p| i32::from(p.pad) == pad);
             if (0..16).contains(&pad) {
                 // Withdraw the capability and hand the pad back to wire rumble, in that order:
                 // the host stops sending 0xD1 before tier C resumes, so the two never overlap.

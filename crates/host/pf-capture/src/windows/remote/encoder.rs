@@ -435,6 +435,11 @@ impl EncoderProxy {
 }
 
 impl Encoder for EncoderProxy {
+    /// The far side opens its own encoder in each range.
+    fn hand_over(&mut self, _params: &pf_encode_core::OpenParams) -> Option<Box<dyn Encoder>> {
+        None
+    }
+
     fn submit(&mut self, _frame: &CapturedFrame) -> Result<()> {
         // Unreachable by the loop: `ready_aus` answers `Some`, so it owes records instead of
         // submitting. A caller that lands here is a bug worth one visible reset.

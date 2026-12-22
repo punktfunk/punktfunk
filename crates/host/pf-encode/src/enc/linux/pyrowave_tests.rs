@@ -540,6 +540,58 @@ fn pyrowave_smoke_444() {
     );
 }
 
+/// One encoder moved between 8-bit BT.709 and 10-bit PQ codes the colour it is asked for each
+/// time, on the planes of that depth, and keeps its wavelet.
+#[test]
+#[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+fn a_recoloured_encoder_codes_the_other_colour() {
+    let (w, h) = (256u32, 256u32);
+    let mut enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
+        w,
+        h,
+        60,
+        40_000_000,
+        crate::ChromaFormat::Yuv420,
+        8,
+        false,
+        &Knobs::from_env(),
+    )
+    .expect("open");
+    let wavelets = enc.pw_encs.clone();
+    for (i, hdr) in [false, true, false, true, true].into_iter().enumerate() {
+        if i > 0 {
+            let t0 = std::time::Instant::now();
+            enc.recolour(if hdr { 10 } else { 8 }, hdr, 40_000_000)
+                .expect("recolour");
+            println!("recolour {i} hdr={hdr}: {:?}", t0.elapsed());
+        }
+        for (n, fill) in [[40u8, 40, 200, 255], [40, 200, 40, 255]]
+            .iter()
+            .enumerate()
+        {
+            enc.submit(&cpu_frame(w, h, n as u64 * 16_666_667, *fill))
+                .expect("submit");
+            let au = enc.poll().expect("poll").expect("one AU per frame");
+            assert_eq!(au.data[7] & 0x38 != 0, hdr, "the stamped colour, pass {i}");
+            // SAFETY: test-only FFI into the vendored decoder with locally-owned buffers.
+            let (y, cb, cr) = unsafe { decode_plane_means(w, h, &au.data, false) };
+            let want = if hdr {
+                code10_as_u8(*fill, true)
+            } else {
+                bt709(*fill)
+            };
+            assert!(
+                (y - want.0).abs() < 3.0 && (cb - want.1).abs() < 3.0 && (cr - want.2).abs() < 3.0,
+                "pass {i} hdr={hdr}: {:?} vs {want:?}",
+                (y, cb, cr)
+            );
+        }
+    }
+    assert_eq!(enc.pw_encs, wavelets);
+    assert_eq!(enc.parked.len(), 1, "the planes of the other depth");
+}
+
 /// The four 10-bit mode combinations: SDR and BT.2020 PQ, each at 4:2:0 and 4:4:4.
 /// The AU's colour byte is the honest stamp (`stamp_color_bits`), and the decode
 /// means must match the shader's own matrix — a wrong shader picks the wrong matrix.

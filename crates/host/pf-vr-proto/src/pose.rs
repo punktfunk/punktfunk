@@ -19,6 +19,13 @@ pub fn stale(at_ns: u64, now_ns: u64) -> bool {
     at_ns == 0 || now_ns.saturating_sub(at_ns) > STALE_NS
 }
 
+/// Whether a controller's report stamped `at_ns` came after its one stamped `last_ns`. The client
+/// and the host read two clocks each for every state, so the stamp of one report moves by tens of
+/// microseconds from state to state. Two reports come 2.5 ms apart or more.
+pub fn newer(at_ns: u64, last_ns: u64) -> bool {
+    at_ns.saturating_sub(last_ns) > 500_000
+}
+
 /// A position and an orientation in OpenVR's tracking space.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -195,9 +202,10 @@ pub mod present {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct PoseSample {
-    /// The instant the poses and the gaze describe, host `CLOCK_MONOTONIC` ns; 0 before the
-    /// first. It may lead now by the client's prediction: a client that predicts sends the pose
-    /// of the next refresh's photons.
+    /// The stamp of the poses and the gaze, host `CLOCK_MONOTONIC` ns; 0 before the first.
+    /// SteamVR carries the poses from it to the moment it predicts for. A client may stamp them
+    /// earlier than the instant they describe, so that SteamVR carries them on to the moment the
+    /// picture lights. It may lead now by the client's prediction.
     pub pose_ns: u64,
     /// From a frame shown to light leaving the panel; 0 not measured.
     pub photon_latency_us: u32,

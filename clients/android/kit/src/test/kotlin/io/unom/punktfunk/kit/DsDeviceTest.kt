@@ -1,5 +1,6 @@
 package io.unom.punktfunk.kit
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -345,6 +346,35 @@ class DsDeviceTest {
         assertEquals(1, DsDevice.ds5RumbleReport(DsDevice.Model.DUALSENSE, 0x00FF, 0)[4].toInt())
         // The Edge's output report is the 64-byte variant.
         assertEquals(64, DsDevice.ds5RumbleReport(DsDevice.Model.DUALSENSE_EDGE, 0, 0).size)
+    }
+
+    /** SDL's stop: no valid flag set, so the emulation ends and the coils answer haptics again. */
+    @Test
+    fun ds5RumbleStopGivesTheCoilsBack() {
+        val stop = DsDevice.ds5RumbleReport(DsDevice.Model.DUALSENSE, 0, 0)
+        assertArrayEquals(ByteArray(48).also { it[0] = 0x02 }, stop)
+    }
+
+    /** The USB report of `Ds5Feedback::audio_ctl_packet`: the haptics select never replays. */
+    @Test
+    fun ds5AudioCtlReportCarriesTheGamesBytes() {
+        val raw = byteArrayOf(0x50, 0x60, 0x70, 0x05, 0x11, 0x22)
+        val r = DsDevice.ds5AudioCtlReport(DsDevice.Model.DUALSENSE, 0x17, raw)
+        assertEquals(0xB0, r[1].toInt() and 0xFF)
+        assertArrayEquals(raw, r.copyOfRange(5, 11))
+        assertTrue(r.drop(11).all { it == 0.toByte() })
+    }
+
+    /** Every field two bytes further in; the CRC is zlib's over `0xA2` and the first 74 bytes. */
+    @Test
+    fun ds5BluetoothReportWrapsTheUsbReport() {
+        val r = DsDevice.ds5BluetoothReport(DsDevice.ds5LightbarReport(DsDevice.Model.DUALSENSE, 0x11, 0x22, 0x33))
+        assertEquals(78, r.size)
+        assertArrayEquals(byteArrayOf(0x31, 0x00, 0x10, 0x00, 0x04), r.copyOfRange(0, 5))
+        assertArrayEquals(byteArrayOf(0x11, 0x22, 0x33), r.copyOfRange(47, 50))
+        val crc = (0 until 4).fold(0L) { v, i -> v or ((r[74 + i].toLong() and 0xFF) shl (8 * i)) }
+        assertEquals(0xEA4F7273L, crc)
+        assertEquals(78, DsDevice.ds5BluetoothReport(DsDevice.ds5RumbleReport(DsDevice.Model.DUALSENSE_EDGE, 1, 1)).size)
     }
 
     /** The USB report of `Ds5Feedback::speaker_enable_packet(0x64, 0x20)`: payload offset + 1. */

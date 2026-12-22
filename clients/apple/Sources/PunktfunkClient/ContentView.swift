@@ -739,6 +739,11 @@ struct ContentView: View {
             flow.connect(
                 host, launchID: link.launch, preset: selection,
                 profile: .ask(link: link.asProfile), fromLink: true)
+        case .pair(let host, let selection, let fingerprint):
+            // Never on first use, whatever an advert allows: a link establishes no trust.
+            flow.connect(
+                host, launchID: link.launch, preset: selection, allowTofu: false,
+                profile: .ask(link: link.asProfile), fromLink: true, linkFingerprint: fingerprint)
         }
     }
 
@@ -764,6 +769,8 @@ struct ContentView: View {
                 host: host, launch: nil, preset: selection, browse: true)
         case .proceed(let host, let selection):
             libraryTarget = LibraryTarget(host: host, preset: selection)
+        case .pair:
+            break // a browse link offers no pairing
         }
     }
 

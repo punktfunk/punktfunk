@@ -275,18 +275,22 @@ impl SettingsScreen {
     }
 
     /// The section strip above the rows and the explainer band under them: the shell's
-    /// trays run in this far so the rows bleed under both on one ramp. The keyboard
-    /// lifts the bottom reach away, or the tray would slab the keys.
+    /// trays run in this far so the rows bleed under both on one ramp, and a run-up
+    /// further. The top run-up grows with what is scrolled under the strip, so the first
+    /// row rests sharp. The keyboard lifts the bottom reach away, or the tray would slab
+    /// the keys.
     pub(crate) fn pinned(&self, k: f64) -> (f32, f32) {
-        let bottom = self.detail_h * k * (1.0 - self.keyboard.seated().min(1.0)) + self.lead(k);
-        ((TAB_STRIP_H * k) as f32, bottom as f32)
+        let lead = self.lead(k);
+        let top = TAB_STRIP_H * k + lead.min(f64::from(self.list.scrolled()));
+        let bottom = self.detail_h * k * (1.0 - self.keyboard.seated().min(1.0)) + lead;
+        (top as f32, bottom as f32)
     }
 
-    /// The tray's run-up over the explainer while rows bleed under it: the blur is under
-    /// way where the line starts. None once the keyboard is up or nothing blurs.
+    /// A tray's run-up into the rows that bleed under it: the blur is under way where the
+    /// pinned words start. None once the keyboard is up or nothing blurs.
     fn lead(&self, k: f64) -> f64 {
         if crate::blur::active() {
-            crate::widgets::FOOT_LEAD * k * (1.0 - self.keyboard.seated().min(1.0))
+            crate::widgets::TRAY_LEAD * k * (1.0 - self.keyboard.seated().min(1.0))
         } else {
             0.0
         }
@@ -311,6 +315,12 @@ impl SettingsScreen {
     #[cfg(test)]
     pub(crate) fn tab_for_test(&self) -> usize {
         self.tab
+    }
+
+    /// The focused row's explainer, as the last frame drew it.
+    #[cfg(test)]
+    pub(crate) fn detail_for_test(&self) -> &str {
+        &self.detail
     }
 
     /// Last-drawn row rect — hit tests press real coordinates.

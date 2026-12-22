@@ -513,6 +513,10 @@ pub struct PadTestState {
     /// GameController twin of a Steam Controller 2) or not at all. Absent: the driving pad.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pref: Option<u8>,
+    /// A controller that drives this console holds B while the test reads another one: the
+    /// hold ends the test as the tested controller's B does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leave: bool,
 }
 
 /// An input device that is not a controller: `kind` is `keyboard`, `mouse` or `other`.
@@ -1062,8 +1066,12 @@ pub enum ConsoleCmd {
     },
     /// The input test is on screen (`true`) or gone. While on, the host sends
     /// [`PadTestState`]s and keeps the pad out of menu moves, so every button can be tried.
+    /// `pad` is the controller under test, as its `PadInfo::id`; `None` reads whichever
+    /// controller drives the console.
     PadTest {
         on: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pad: Option<String>,
     },
     /// The Licences screen opened: send this host's [`LicenseSection`]s.
     LoadLicenses,

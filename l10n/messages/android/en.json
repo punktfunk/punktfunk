@@ -118,6 +118,7 @@
 	"android_pad_group_other": "Other input devices",
 	"android_pad_other_none": "None",
 	"android_pad_sc2_bt_paired": "Paired over Bluetooth. Punktfunk needs Bluetooth access to capture it. Until then, it acts as a keyboard and mouse, and games don't see a controller.",
+	"android_pad_ds_bt_needs_access": "Needs Bluetooth access for adaptive triggers, lightbar, haptics and speaker. Until then, games only get its buttons, sticks, motion and rumble.",
 	"android_pad_grant_bluetooth": "Grant Bluetooth access",
 	"android_pad_navigating_ui": "Navigating menus",
 	"android_pad_paired_bluetooth": "Paired via Bluetooth",
@@ -195,7 +196,6 @@
 	"android_save_dialog_failed": "Couldn't open a save dialog on this device",
 	"android_link_file_unreadable": "Couldn't read a Punktfunk link from that file",
 	"android_link_by_id_only": "This link names {host} by name or address, which another app could fake. Open the host from the list.",
-	"android_link_host_unpaired": "That link points at a host this device hasn't paired with.",
 	"android_overlay_app_capped": "⚠ app capped at {rate} Hz by the system",
 	"android_overlay_panel_rate": "⚠ panel {rate} Hz, not {stream_rate} · check the game frame-rate limit",
 	"android_redial_gave_up": "Lost the connection to {host} — the host may be asleep. Wake it to reconnect."

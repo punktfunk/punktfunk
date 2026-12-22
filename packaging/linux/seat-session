@@ -66,6 +66,10 @@ read_env_file() {
     done <"$1"
 }
 
+# Apps the desktop opens start where this script stands: the account's home, or / when the
+# home is missing or closed to the account. The unit's root commands stay in /.
+enter_home() { cd -- "${HOME:-/}" 2>/dev/null || cd /; }
+
 # `seat-session --self-test`: read_env_file on the lines host.env and the NixOS settings hold.
 if [[ ${1-} == --self-test ]]; then
     env_file=$(mktemp)
@@ -102,6 +106,13 @@ EOF
     want PF_TEST_COMMENTED unset
     want PF_TEST_EXPORT unset
     want PF_TEST_LAST 'no newline'
+    home=$(cd "$(mktemp -d)" && pwd -P)
+    [[ $(HOME=$home && enter_home && pwd -P) == "$home" &&
+        $(HOME=$home/gone && enter_home && pwd) == / && $(HOME='' && enter_home && pwd) == / ]] || {
+        echo "seat-session self-test: the session doesn't start in a home it can enter, else /" >&2
+        fails=1
+    }
+    rmdir "$home"
     # The compositor pick needs a runtime directory and the functions below: a second run.
     run=$(mktemp -d)
     if ! XDG_SESSION_ID=self-test RUNTIME_DIRECTORY=$run PUNKTFUNK_SEAT_OWNER='' \
@@ -587,6 +598,7 @@ EOF
     exit 0
 fi
 
+enter_home
 if [[ -n "$OWNER" ]]; then
     load_owner_settings
     # The owner's own host must not hold the row's ports. Nothing streams their headless desktop

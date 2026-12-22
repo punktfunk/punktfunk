@@ -163,12 +163,16 @@ describe it to SteamVR: each eye's projection and offset, the panel's refresh ra
 over SDR white, and whether it tracks gaze.
 
 **VR state**: the datagram from client to host with the newest of everything the client tracks:
-head, hands, gaze and controllers. A **complete** one leaves every refresh, and what it lacks is
-gone. One with only the controllers leaves the moment a button or touch changes. The host keeps
-the newest of each part.
+head, hands, gaze and controllers. A **complete** one leaves at every refresh, and what it lacks
+is gone. Each controller report sends it again, until the moment of that refresh's poses. A report
+after that moment, or before the first refresh, sends the controllers alone. The host keeps the
+newest of each part.
 
 **Edge**: one press or one release of a button. VR state carries each button's count of them, so
 a tap that fell between two datagrams still shows.
+
+**Raw height**: a height as the headset's tracker reports it, above a point the tracker chose when
+it started. A height the client sends is above the floor, which the client assumes.
 
 **VR output**: the datagram from host to client with what each hand's controller plays now: the
 newest pulse and the trigger effect. It repeats, so the next one heals a lost one.
@@ -185,6 +189,14 @@ newest pulse and the trigger effect. It repeats, so the next one heals a lost on
 other stream carries one. It carries the
 frame's render pose and the time it was predicted for, and a check that tells it from other
 bytes. The client takes it off before decoding.
+
+**Light delay**: how long after the time a frame was predicted for its picture first lights on
+the headset's panel. Encoding, the network, decoding and the client's own refresh all fall in it,
+and SteamVR knows of none of them.
+
+**Pose lead**: how much earlier than the moment its poses are for the client stamps a VR state.
+SteamVR carries the poses from the stamp to the time it predicts for, so it carries them that
+much further, toward the light. The client sets it to part of the light delay.
 
 **Lens distance**: the distance between the headset's lens centres, which the player can change
 during a session. SteamVR calls it the IPD.

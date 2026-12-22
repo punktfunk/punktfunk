@@ -86,8 +86,9 @@ pub struct NativeVaapiEncoder {
     crop: Option<[u32; 4]>,
     /// `PUNKTFUNK_VAAPI_DUMP=<file>`: every access unit, appended, for a decoder to look at.
     dump: Option<std::fs::File>,
-    /// What the firmware may carry unspent since the session opened, on a VCN that carries
-    /// any ([`crate::VcnFirmware::carries_unspent`]). The session is CBR with no filler.
+    /// What the firmware may carry unspent since the session opened, on an AMD encoder that
+    /// reopens on a count ([`crate::vcn_firmware::unspent_due_bits`]). The session is CBR
+    /// with no filler.
     rate_unspent: Option<Unspent>,
     /// Access units collected ahead of a planned reopen, oldest first. `poll` hands them out
     /// before the new session's.
@@ -185,6 +186,7 @@ impl NativeVaapiEncoder {
             bitrate_bps,
             slots = params.slots,
             reopens_on_a_count = this.rate_unspent.is_some(),
+            reopen_due_bits = this.rate_unspent.map(|u| u.due_bits()),
             "native VAAPI encode session open"
         );
         Ok(this)
@@ -203,9 +205,8 @@ impl NativeVaapiEncoder {
         session.set_au_buffers(crate::au_pool::take);
         self.session = Some(session);
         self.force_kf = true;
-        self.rate_unspent = crate::vcn_firmware::query(&node)
-            .filter(|vcn| vcn.carries_unspent())
-            .map(|_| Unspent::new(true));
+        self.rate_unspent = crate::vcn_firmware::unspent_due_bits(&node)
+            .map(|due_bits| Unspent::with_due_bits(true, due_bits));
         Ok(())
     }
 
@@ -1457,6 +1458,11 @@ mod tests {
             &Knobs::from_env(),
         )
         .expect("open");
+        assert_eq!(
+            enc.rate_unspent.map(|u| u.due_bits()),
+            crate::vcn_firmware::unspent_due_bits(&box_node()),
+            "the session counts to its own card's threshold"
+        );
         for i in 0..2u32 {
             enc.submit_indexed(&scroll_frame(w, h, i), 100 + i)
                 .expect("submit");

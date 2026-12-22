@@ -1,0 +1,647 @@
+// The hands placed by the headset's cameras: whether a stream asks for them, the order of its
+// start, the light reports' queue, a stream that fails alone, and the order of every end. The core's
+// hand library is a fake, so the tests hold with and without it; the rest of the core is real.
+// No headset, no controller and no host.
+
+#if os(macOS)
+import os
+import PunktfunkCore
+import XCTest
+@testable import PunktfunkKit
+
+final class VrHandsTests: XCTestCase {
+    private var events: VrEvents!
+    private var library: HandLibrary!
+    private var bus: FakeSenseBus!
+    private var folder: URL!
+    private var file: URL { folder.appendingPathComponent("hands-calibration.json") }
+
+    override func setUpWithError() throws {
+        events = VrEvents()
+        library = HandLibrary(events)
+        bus = FakeSenseBus()
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: file)
+        ClientLogRing.note("begin \(folder.lastPathComponent)")
+    }
+
+    override func tearDownWithError() throws { try FileManager.default.removeItem(at: folder) }
+
+    /// The log lines of this test that hold `text`.
+    private func logged(_ text: String) -> Int {
+        let all = ClientLogRing.render(header: "").components(separatedBy: "begin \(folder.lastPathComponent)")
+        return all.last!.split(separator: "\n").filter { $0.contains(text) }.count
+    }
+
+    private func controllers() throws -> SenseControllers {
+        let core = try XCTUnwrap(FakeHandsCore(library, tracker: XCTUnwrap(Psvr2Tracker())))
+        let bus = bus!
+        return SenseControllers(core: core, handsFile: file, makeBus: { bus })
+    }
+
+    private func rig(releaseWaitS: Double = 60) throws -> VrRig {
+        VrRig([.success(FakeVrLink())], releaseWaitS: releaseWaitS, events: events, real: try controllers())
+    }
+
+    /// A stream that runs with both controllers there and lit.
+    private func streaming(_ rig: VrRig) throws -> (left: FakeSenseDevice, right: FakeSenseDevice) {
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        XCTAssertEqual(bus.started.wait(timeout: .now() + 60), .success)
+        let pair = (bus.connect(.left), bus.connect(.right))
+        for device in [pair.0, pair.1] { device.report(at: Int64(Psvr2Device.now())) }
+        try rig.waitFor { pair.0.sent.count == 1 && pair.1.sent.count == 1 }
+        library.set { $0.lit = [.left, .right] }
+        return pair
+    }
+
+    private func light(_ number: UInt8, to cameras: SenseCameras) {
+        [number].withUnsafeBytes { cameras.lights($0, at: Int64(number)) }
+    }
+
+    /// What the hands do, of all that happened.
+    private var steps: [String] {
+        events.all.filter { e in ["hands", "headset", "cameras", "off", "free"].contains { e.hasPrefix($0) } }
+    }
+
+    // MARK: The start
+
+    func testTheStartAsksOpensAndSwitchesTheCamerasOnInOrder() throws {
+        library.set { $0.askAgainS = 3600 }
+        let rig = try rig()
+        let (left, right) = try streaming(rig)
+        XCTAssertEqual(
+            events.all.prefix(4), ["hands hands-calibration.json", "headset.open hands", "cameras 4", "presenter.start"])
+        let cameras = try XCTUnwrap(rig.headset.cameras)
+        [7].withUnsafeBytes { cameras.calibration($0, at: 70) }
+        light(8, to: cameras)
+        try rig.waitFor { self.library.now.fed.count == 2 }
+        XCTAssertEqual(library.now.fed.map(\.source),
+                       [PUNKTFUNK_PSVR2_SOURCE_CAMERA_CALIBRATION, PUNKTFUNK_PSVR2_SOURCE_LIGHTS])
+        XCTAssertEqual(library.now.fed.map(\.ns), [70, 8], "each with its own arrival")
+        // Nothing else makes a report due: the light report has both controllers asked again.
+        library.set { $0.waiting = [.left, .right] }
+        light(9, to: cameras)
+        try rig.waitFor { left.sent.count == 2 && right.sent.count == 2 }
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    /// While the hands run the core wants to be asked every 100 ms, with nothing else going on.
+    func testTheControllersAreAskedAtTheTimeTheCoreSays() throws {
+        let rig = try rig()
+        let (left, _) = try streaming(rig)
+        for sent in 2...4 {
+            library.set { $0.waiting = [.left] }
+            try rig.waitFor { left.sent.count == sent }
+        }
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    /// The stream is today's: no light stream, no camera mode, no wait at the end.
+    func testWithoutAFileOrTheLibraryOrWithARefusedFileNothingChanges() throws {
+        let cases: [(String, [String], String, () throws -> Void)] = [
+            ("no library", [], "no calibration at", { self.library.set { $0.linked = false } }),
+            ("refused", ["hands hands-calibration.json"], "refused, status", {
+                self.library.set { ($0.linked, $0.answer) = (true, PUNKTFUNK_STATUS_INVALID_ARG.rawValue) } }),
+            ("no file", [], "no calibration at", { try FileManager.default.removeItem(at: self.file) }),
+        ]
+        for (name, asked, line, given) in cases {
+            try given()
+            events = VrEvents()
+            library.set { $0.events = self.events }
+            bus = FakeSenseBus()
+            let before = logged(line), rig = try rig()
+            rig.session.start()
+            try rig.waitFor { rig.states.last == .streaming }
+            rig.session.stop()
+            try rig.waitForEnd()
+            XCTAssertEqual(steps.filter { $0 != "free" }, asked + ["headset.open", "headset.close"], name)
+            XCTAssertEqual(logged(line) - before, name == "no library" ? 0 : 1, name)
+            XCTAssertEqual(logged("vr hands solved"), 0, name)
+        }
+        // The library as this framework has it, or has it not, takes no file that is none.
+        try Data("{}".utf8).write(to: file)
+        let real = SenseControllers(core: try XCTUnwrap(SenseCore(tracker: XCTUnwrap(Psvr2Tracker()))),
+                                    handsFile: file, makeBus: { FakeSenseBus() })
+        XCTAssertNil(real.startHands(setCameras: { _ in }))
+    }
+
+    /// The real library, from a framework built with it: it takes the file, and the end of a stream
+    /// with no light lit needs no second.
+    func testTheRealLibraryTakesACalibration() throws {
+        guard let path = ProcessInfo.processInfo.environment["PUNKTFUNK_HANDS_FILE"]
+        else { throw XCTSkip("set PUNKTFUNK_HANDS_FILE to a hand calibration, on a framework built with the hands") }
+        let core = try XCTUnwrap(SenseCore(tracker: XCTUnwrap(Psvr2Tracker()))), bus = bus!
+        let real = SenseControllers(core: core, handsFile: URL(fileURLWithPath: path), makeBus: { bus })
+        let events = events!
+        let cameras = try XCTUnwrap(real.startHands(setCameras: { events.add("cameras \($0.rawValue)") }))
+        cameras.begin()
+        real.open(onReport: {})
+        XCTAssertNotNil(core.handsStatus(at: Int64(Psvr2Device.now())))
+        light(1, to: cameras)
+        let released = DispatchGroup(), begun = Date()
+        real.close(in: released)
+        XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
+        XCTAssertLessThan(Date().timeIntervalSince(begun), 1)
+        XCTAssertNil(core.handsStatus(at: Int64(Psvr2Device.now())))
+        XCTAssertEqual(events.all, ["cameras 4", "cameras 0"])
+        XCTAssertEqual(logged("headset=unknown"), 1)
+    }
+
+    // MARK: The light reports' queue
+
+    /// The USB queue gets its thread back at once, whatever the core does. Past the bound the
+    /// oldest light report goes, and the newest calibration transfer.
+    func testABacklogDropsTheOldestLightReports() throws {
+        let rig = try rig()
+        _ = try streaming(rig)
+        let cameras = try XCTUnwrap(rig.headset.cameras)
+        let solve = DispatchSemaphore(value: 0)
+        library.set { $0.solve = solve }
+        let usb = DispatchQueue(label: "usb")
+        usb.sync { light(1, to: cameras) }
+        try rig.waitFor { self.library.now.fed.count == 1 }
+        usb.sync {
+            for number in 20...26 { [0].withUnsafeBytes { cameras.calibration($0, at: Int64(number)) } }
+            for number in 2...10 { light(UInt8(number), to: cameras) }
+        }
+        XCTAssertEqual(library.now.fed.count, 1, "the first one is still being solved")
+        XCTAssertEqual(cameras.dropped, 9 - SenseCameras.mostLights)
+        library.set { $0.solve = nil }
+        solve.signal()
+        try rig.waitFor { self.library.now.fed.count == 8 }
+        XCTAssertEqual(library.now.fed.map(\.ns), [1, 20, 21, 22, 23, 8, 9, 10])
+        XCTAssertEqual(Set(library.now.fed.map(\.queue)), ["io.unom.punktfunk.vr-lights"])
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(logged("dropped=6"), 1)
+    }
+
+    /// A state, an output and an input report go on while a light report is solved, also while the
+    /// calibration of the motion sensor waits for that solve.
+    func testNothingElseWaitsForASolve() throws {
+        for calibrating in [false, true] {
+            (library, bus) = (HandLibrary(events), FakeSenseBus())
+            let solve = DispatchSemaphore(value: 0), told = OSAllocatedUnfairLock(initialState: 0)
+            defer { solve.signal() }
+            library.set { if calibrating { $0.calibrating = solve } else { $0.solve = solve } }
+            let sense = try controllers()
+            let cameras = try XCTUnwrap(sense.startHands(setCameras: { _ in }))
+            sense.open(onReport: { told.withLock { $0 += 1 } })
+            XCTAssertEqual(bus.started.wait(timeout: .now() + 60), .success)
+            let half = SenseControllersTests.calibration(part: 0)
+            let left = bus.connect(.left, halves: calibrating ? [half, half] : [])
+            let given = Date()
+            if !calibrating { light(1, to: cameras) }
+            XCTAssertLessThan(Date().timeIntervalSince(given), 2)
+            wait { calibrating ? self.library.now.calibrates : !self.library.now.fed.isEmpty }
+            let begun = Date()
+            left.report(at: Int64(Psvr2Device.now()))
+            var state = PunktfunkVrState.empty
+            sense.add(to: &state, at: Int64(Psvr2Device.now()), toHostNs: 0)
+            XCTAssertLessThan(Date().timeIntervalSince(begun), 2)
+            XCTAssertEqual(told.withLock { $0 }, 1)
+            // A controller's own output does wait for its own calibration.
+            if !calibrating {
+                var o = PunktfunkVrOutput.silence(.left)
+                (o.pulse, o.frequency_hz, o.amplitude, o.remaining_us) = (1, 160, 1, 10_000_000)
+                sense.play(o)
+                wait(10) { left.amplitudes.last == 255 }
+            }
+            solve.signal()
+            let released = DispatchGroup()
+            sense.close(in: released)
+            XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
+        }
+    }
+
+    private func wait(_ timeout: TimeInterval = 60, line: UInt = #line, _ condition: () -> Bool) {
+        let end = Date() + timeout
+        while !condition(), Date() < end { Thread.sleep(forTimeInterval: 0.002) }
+        XCTAssertTrue(condition(), line: line)
+    }
+
+    // MARK: The placing ends, the stream goes on
+
+    func testALostLightStreamEndsThePlacingAlone() throws {
+        let rig = try rig()
+        let (left, right) = try streaming(rig)
+        let cameras = try XCTUnwrap(rig.headset.cameras)
+        cameras.lost(Psvr2Error.io("read psvr2 lights stream: overrun"))
+        try rig.waitFor { self.events.all.contains("cameras 0") }
+        XCTAssertEqual(steps.suffix(4).map { $0.hasPrefix("off") ? "off" : $0 }, ["hands end", "off", "off", "cameras 0"])
+        light(1, to: cameras)
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertEqual(library.now.fed.count, 0)
+        XCTAssertEqual(rig.states.last, .streaming)
+        XCTAssertEqual([left.closes, right.closes], [0, 0])
+        rig.session.stop()
+        try rig.waitForEnd()
+        for once in ["hands end", "cameras 0"] { XCTAssertEqual(events.all.filter { $0 == once }.count, 1) }
+        XCTAssertEqual(logged("vr hands go back beside the head: read psvr2 lights stream: overrun"), 1)
+        XCTAssertEqual([left.closes, right.closes], [1, 1])
+    }
+
+    /// The pictures are read and dropped: none reaches the light reports' queue or the core, and the
+    /// placing goes on when their stream ends. The other two streams for the hands end it.
+    func testThePicturesReachNothingAndAreNotMissed() throws {
+        let rig = try rig()
+        _ = try streaming(rig)
+        let cameras = try XCTUnwrap(rig.headset.cameras)
+        func give(_ stream: Psvr2Device.Stream, at ns: Int64) {
+            [0].withUnsafeBytes { Psvr2Headset.pass(stream, $0, at: ns, to: cameras) }
+        }
+        let error = Psvr2Error.io("read psvr2 pictures stream: overrun")
+        give(.pictures, at: 1)
+        XCTAssertTrue(Psvr2Headset.goesOn(without: .pictures, error, cameras))
+        give(.calibration, at: 2)
+        give(.lights, at: 3)
+        try rig.waitFor { self.library.now.fed.count == 2 }
+        XCTAssertEqual(library.now.fed.map(\.ns), [2, 3])
+        XCTAssertFalse(steps.contains("hands end"))
+        XCTAssertEqual(logged("read psvr2 pictures stream: overrun"), 1)
+        for needed in Psvr2Device.Stream.session {
+            XCTAssertFalse(Psvr2Headset.goesOn(without: needed, error, cameras))
+        }
+        XCTAssertTrue(Psvr2Headset.goesOn(without: .lights, .io("read psvr2 lights stream: overrun"), cameras))
+        try rig.waitFor { self.events.all.contains("cameras 0") }
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(logged("vr hands go back beside the head: read psvr2 lights stream: overrun"), 1)
+    }
+
+    func testAnotherHeadsetThanTheFilesEndsThePlacing() throws {
+        let rig = try rig()
+        _ = try streaming(rig)
+        library.set { $0.status.headset = UInt8(PUNKTFUNK_PSVR2_HEADSET_FOREIGN) }
+        [0].withUnsafeBytes { rig.headset.cameras?.calibration($0, at: 0) }
+        try rig.waitFor { self.events.all.contains("cameras 0") }
+        XCTAssertEqual(rig.states.last, .streaming)
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(logged("the headset is not the calibration file's"), 1)
+        XCTAssertEqual(logged("headset=foreign"), 1)
+    }
+
+    /// A mode request that failed may still have reached the cameras, so "off" goes out after it.
+    func testCamerasThatDoNotStartAreSwitchedOff() throws {
+        let rig = try rig()
+        rig.headset.refusedCameras = [.controllers]
+        _ = try streaming(rig)
+        try rig.waitFor { self.events.all.contains("cameras 0") }
+        XCTAssertEqual(rig.states.last, .streaming)
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    /// An "off" that failed in the stream goes again at its end, and one that was taken does not.
+    func testCamerasThatStayedOnAreSwitchedOffAtTheEnd() throws {
+        let rig = try rig()
+        rig.headset.refusedCameras = [.controllers, .off]
+        _ = try streaming(rig)
+        try rig.waitFor { self.logged("vr cameras may still be on") == 1 }
+        XCTAssertEqual(events.all.filter { $0 == "cameras 0" }.count, 3)
+        rig.headset.refusedCameras = []
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(events.all.filter { $0 == "cameras 0" }.count, 4)
+        XCTAssertEqual(steps.suffix(2), ["cameras 0", "headset.close"])
+        XCTAssertEqual(logged("vr cameras may still be on"), 1)
+    }
+
+    func testAHeadsetThatRefusesTheLightStreamOpensWithoutIt() throws {
+        let rig = try rig()
+        rig.headset.refusesHands = .busy
+        _ = try streaming(rig)
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(steps.filter { $0.hasPrefix("headset") }, ["headset.open hands", "headset.open", "headset.close"])
+        XCTAssertFalse(steps.contains { $0.hasPrefix("cameras") })
+        XCTAssertEqual(logged("vr hands go back beside the head"), 1)
+    }
+
+    /// A second open would only make the player wait longer for the news.
+    func testAHeadsetThatIsNotThereIsOpenedOnce() throws {
+        for error in [Psvr2Error.notFound, .unplugged] {
+            events = VrEvents()
+            library = HandLibrary(events)
+            let rig = try rig()
+            rig.headset.refusesHands = error
+            rig.session.start()
+            try rig.waitForEnd()
+            XCTAssertEqual(rig.states.last, .ended(.headsetUnavailable))
+            XCTAssertEqual(steps.filter { $0.hasPrefix("headset.open") }, ["headset.open hands"])
+        }
+    }
+
+    /// A stop while the headset opens: the cameras stay off, and no second open follows a failed one.
+    /// The controllers here are a fake whose close leaves the cameras' side running, so the session
+    /// has to look at its own end.
+    func testAStopDuringTheOpenLeavesTheCamerasOff() throws {
+        for error in [nil, Psvr2Error.busy] {
+            events = VrEvents()
+            let core = try XCTUnwrap(SenseCore(tracker: XCTUnwrap(Psvr2Tracker())))
+            let rig = VrRig([], events: events), gate = DispatchSemaphore(value: 0)
+            rig.controllers.hands = { SenseCameras(core: core, setMode: $0, onFed: {}, onLost: { _ in }) }
+            (rig.headset.openGate, rig.headset.refusesHands) = (gate, error)
+            rig.session.start()
+            try rig.waitFor { self.events.all.contains("headset.open hands") }
+            rig.session.stop()
+            gate.signal()
+            try rig.waitFor { self.events.all.contains("headset.close") }
+            XCTAssertEqual(steps, ["headset.open hands", "headset.close"])
+            try rig.waitForEnd()
+        }
+    }
+
+    /// The request to switch them on is under way: "off" follows it.
+    func testAStopWhileTheCamerasStartSwitchesThemOff() throws {
+        let rig = try rig(), gate = DispatchSemaphore(value: 0)
+        rig.headset.cameraGates[.controllers] = gate
+        rig.session.start()
+        try rig.waitFor { self.events.all.contains("cameras 4") }
+        rig.session.stop()
+        Thread.sleep(forTimeInterval: 0.1)
+        XCTAssertFalse(events.all.contains("cameras 0"))
+        gate.signal()
+        try rig.waitForEnd()
+        XCTAssertLessThan(try XCTUnwrap(steps.firstIndex(of: "cameras 4")), try XCTUnwrap(steps.firstIndex(of: "cameras 0")))
+        XCTAssertEqual(steps.last, "headset.close")
+    }
+
+    // MARK: The end
+
+    /// The lights go off, then the cameras, then the USB session closes and the core's side is
+    /// freed. On an unplug the cameras cannot be told, and the log says so.
+    func testEachEndPutsOutTheLightsThenTheCamerasThenFrees() throws {
+        let ends: [(String, (VrRig) -> Void)] = [
+            ("stop", { $0.session.stop() }),
+            ("error", { $0.link(0).onEnd?(.hostError) }),
+            ("unplug", { rig in
+                rig.headset.refusedCameras = [.off]
+                rig.headset.onGone?()
+            }),
+            ("release", { $0.session = nil }),
+        ]
+        for (name, end) in ends {
+            events = VrEvents()
+            library = HandLibrary(events)
+            bus = FakeSenseBus()
+            let warned = logged("vr cameras may still be on"), rig = try rig()
+            let (left, right) = try streaming(rig)
+            library.set { $0.offAfterS = 0.2 }
+            end(rig)
+            try rig.waitForEnd()
+            rig.session = nil
+            try rig.waitFor { self.events.all.contains("free") }
+            XCTAssertEqual(
+                steps.map { $0.hasPrefix("off") ? "off" : $0 },
+                ["hands hands-calibration.json", "headset.open hands", "cameras 4",
+                 "hands end", "off", "off"] + Array(repeating: "cameras 0", count: name == "unplug" ? 3 : 1)
+                    + ["headset.close", "free"], name)
+            for device in [left, right] {
+                XCTAssertTrue(device.sent.contains { $0.bytes[1] == HandLibrary.offMark }, name)
+                XCTAssertEqual(device.log.last, "close", name)
+                XCTAssertEqual(device.closes, 1, name)
+            }
+            XCTAssertEqual(logged("vr cameras may still be on") - warned, name == "unplug" ? 1 : 0, name)
+        }
+    }
+
+    /// A controller whose light never goes off holds an end up for `handsEndS`, and no longer.
+    func testAControllerThatStaysLitHoldsTheEndForItsBound() throws {
+        let rig = try rig()
+        let (left, _) = try streaming(rig)
+        library.set { $0.offAfterS = 3600 }
+        let begun = Date()
+        rig.session.stop()
+        try rig.waitFor { left.closes == 1 }
+        let took = Date().timeIntervalSince(begun)
+        XCTAssertGreaterThanOrEqual(took, SenseControllers.handsEndS)
+        XCTAssertLessThan(took, SenseControllers.handsEndS + 0.9)
+        try rig.waitForEnd()
+        XCTAssertEqual(steps.suffix(2), ["cameras 0", "headset.close"])
+        XCTAssertEqual(logged("a sense controller may still be lit"), 1)
+    }
+
+    /// macOS refuses the report that puts a light off: it goes again before the controller is released.
+    func testARefusedLightsOffGoesAgain() throws {
+        let rig = try rig()
+        let (left, _) = try streaming(rig)
+        left.refuse(2)
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(left.refused.map { $0[1] }, [HandLibrary.offMark, HandLibrary.offMark])
+        XCTAssertEqual(left.sent.last?.bytes[1], HandLibrary.offMark)
+        XCTAssertEqual(left.log.last, "close")
+    }
+
+    /// The end of the USB session cuts the request off, and the next one gets through.
+    func testCamerasThatRefuseToStopAreAskedAgain() throws {
+        let rig = try rig()
+        _ = try streaming(rig)
+        rig.headset.cameraRefusals = 2
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(steps.suffix(4), ["cameras 0", "cameras 0", "cameras 0", "headset.close"])
+        XCTAssertEqual(logged("vr cameras may still be on"), 0)
+    }
+
+    /// The motors do not run on for the second the lights take.
+    func testTheMotorsStopBeforeTheLights() throws {
+        let rig = try rig()
+        let (left, _) = try streaming(rig)
+        var o = PunktfunkVrOutput.silence(.left)
+        (o.pulse, o.frequency_hz, o.amplitude, o.remaining_us) = (1, 160, 1, 10_000_000)
+        rig.link(0).outputs = [o]
+        try rig.waitFor { left.amplitudes.last == 255 }
+        library.set { $0.offAfterS = 0.5 }
+        rig.session.stop()
+        try rig.waitFor { left.amplitudes.last == 0 }
+        XCTAssertFalse(steps.contains("off left"))
+        try rig.waitForEnd()
+    }
+
+    /// Sleep waits on the main thread, for the lights and the cameras too, past `releaseWaitS`.
+    func testTheWaitForTheControllersCoversTheCameras() throws {
+        let rig = try rig(releaseWaitS: 0.01)
+        _ = try streaming(rig)
+        library.set { $0.offAfterS = 0.3 }
+        rig.session.stop()
+        rig.session.waitForControllers()
+        XCTAssertTrue(events.all.contains("cameras 0"))
+        try rig.waitForEnd()
+    }
+
+    /// The longest end of a stream with hands stays inside what a quit waits for.
+    @MainActor
+    func testTheEndFitsAQuit() {
+        XCTAssertLessThan(VrStreamSession.releaseWaitS + VrStreamSession.handsWaitS, VrStreamDriver.quitWaitS)
+    }
+
+    /// Lights that never go off and a headset that never answers, then a controller's last write
+    /// that never ends too. The controllers are given back as soon as the lights had their time, and
+    /// the log says what may still be on.
+    @MainActor
+    func testTheLongestEndFitsAQuit() throws {
+        for stalled in [false, true] {
+            events = VrEvents()
+            (library, bus) = (HandLibrary(events), FakeSenseBus())
+            let warned = logged("vr cameras may still be on: no answer")
+            let rig = try rig(releaseWaitS: VrStreamSession.releaseWaitS)
+            let (left, right) = try streaming(rig)
+            let camera = DispatchSemaphore(value: 0), write = DispatchSemaphore(value: 0)
+            defer { [camera, write].forEach { $0.signal() } }
+            rig.headset.cameraGates[.off] = camera
+            library.set { $0.offAfterS = 3600 }
+            if stalled {
+                // The motor's stop is the write that hangs.
+                var o = PunktfunkVrOutput.silence(.right)
+                (o.pulse, o.frequency_hz, o.amplitude, o.remaining_us) = (1, 160, 1, 10_000_000)
+                rig.link(0).outputs = [o]
+                try rig.waitFor { right.amplitudes.last == 255 }
+                right.stallNextWrite(until: write)
+            }
+            let begun = Date()
+            rig.session.stop()
+            try rig.waitFor { left.closes == 1 }
+            let released = Date().timeIntervalSince(begun)
+            XCTAssertFalse(events.all.contains("headset.close"), "the cameras still have their time")
+            try rig.waitForEnd()
+            let ended = Date().timeIntervalSince(begun)
+            print("vr end stalled=\(stalled) controllers_s=\(released) ended_s=\(ended)")
+            XCTAssertLessThan(released, SenseControllers.handsEndS + 0.9)
+            XCTAssertLessThan(ended, VrStreamDriver.quitWaitS)
+            XCTAssertEqual(right.closes, stalled ? 0 : 1)
+            XCTAssertEqual(logged("vr cameras may still be on: no answer") - warned, 1)
+        }
+    }
+
+    func testTheLogLineHasEachNumber() {
+        var s = PunktfunkPsvr2Hands()
+        (s.exposures, s.headset) = (900, UInt8(PUNKTFUNK_PSVR2_HEADSET_SAME))
+        (s.left.seen, s.left.restarts, s.left.light_delay_us) = (800, 1, 12_070)
+        (s.right.seen, s.right.restarts, s.right.light_delay_us) = (700, 2, -1)
+        XCTAssertEqual(
+            SenseCameras.line(s, dropped: 5),
+            "vr hands solved=900 dropped=5 headset=same left_seen=800 left_restarts=1 left_light_delay_us=12070 "
+                + "right_seen=700 right_restarts=2 right_light_delay_us=-1")
+        s.headset = UInt8(PUNKTFUNK_PSVR2_HEADSET_FOREIGN)
+        XCTAssertTrue(SenseCameras.line(s, dropped: 0).contains("headset=foreign"))
+        s.headset = UInt8(PUNKTFUNK_PSVR2_HEADSET_UNKNOWN)
+        XCTAssertTrue(SenseCameras.line(s, dropped: 0).contains("headset=unknown"))
+    }
+}
+
+/// What a test sets for `FakeHandsCore` and reads from it. Apart from it, so a test does not keep
+/// the core from being freed.
+private final class HandLibrary: @unchecked Sendable {
+    /// The second byte of a report that puts the lights off.
+    static let offMark: UInt8 = 0xEE
+
+    struct State {
+        var events: VrEvents
+        var linked = true
+        var answer = PUNKTFUNK_STATUS_OK.rawValue
+        var status = PunktfunkPsvr2Hands()
+        var running = false
+        /// When the "off" of each lit controller is due, from the end on.
+        var offNs: Int64?
+        var offAfterS = 0.0
+        var lit: Set<SenseHand> = []
+        /// How soon it wants to be asked again.
+        var askAgainS = 0.1
+        /// Hands with a light command to send.
+        var waiting: Set<SenseHand> = []
+        var fed: [(source: Int32, ns: Int64, queue: String)] = []
+        /// Holds each solve, and each motion calibration, until signalled or for a minute.
+        var solve: DispatchSemaphore?
+        var calibrating: DispatchSemaphore?
+        var calibrates = false
+    }
+
+    private let lock: OSAllocatedUnfairLock<State>
+    init(_ events: VrEvents) { lock = OSAllocatedUnfairLock(uncheckedState: State(events: events)) }
+    var now: State { lock.withLockUnchecked { $0 } }
+    @discardableResult
+    func set<T>(_ change: (inout State) -> T) -> T { lock.withLockUnchecked(change) }
+}
+
+/// The core with a hand library that answers as the test says, in the order the C ABI gives.
+private final class FakeHandsCore: SenseCore, @unchecked Sendable {
+    private let library: HandLibrary
+    private let events: VrEvents
+
+    init?(_ library: HandLibrary, tracker: Psvr2Tracker) {
+        (self.library, events) = (library, library.now.events)
+        super.init(tracker: tracker)
+    }
+
+    deinit { events.add("free") }
+
+    override var hasHands: Bool { library.now.linked }
+
+    override func startHands(_ path: String) -> Int32 {
+        events.add("hands \((path as NSString).lastPathComponent)")
+        return library.set {
+            $0.running = $0.answer == PUNKTFUNK_STATUS_OK.rawValue
+            return $0.answer
+        }
+    }
+
+    override func endHands() {
+        events.add("hands end")
+        library.set { $0.offNs = Int64(Psvr2Device.now()) + Int64($0.offAfterS * 1e9) }
+    }
+
+    override func handsStatus(at ns: Int64) -> PunktfunkPsvr2Hands? {
+        library.set { $0.running ? $0.status : nil }
+    }
+
+    override func feed(_ source: Int32, _ bytes: UnsafeRawBufferPointer, at ns: Int64) -> Bool {
+        guard source >= PUNKTFUNK_PSVR2_SOURCE_LIGHTS else { return super.feed(source, bytes, at: ns) }
+        let queue = String(cString: __dispatch_queue_get_label(nil))
+        let solve = library.set {
+            $0.fed.append((source, ns, queue))
+            return $0.solve
+        }
+        _ = solve?.wait(timeout: .now() + 60)
+        return true
+    }
+
+    override func calibrate(_ hand: SenseHand, _ a: [UInt8], _ b: [UInt8]) -> Bool {
+        let held = library.set {
+            $0.calibrates = true
+            return $0.calibrating
+        }
+        _ = held?.wait(timeout: .now() + 60)
+        return true
+    }
+
+    override func detach(_ hand: SenseHand) {
+        super.detach(hand)
+        library.set { _ = $0.lit.remove(hand) }
+    }
+
+    /// The library is asked at least every 100 ms while it runs, and sees its end only then.
+    override func nextOutput(_ hand: SenseHand, at ns: Int64) -> (report: [UInt8]?, due: Int64) {
+        let own = super.nextOutput(hand, at: ns)
+        guard own.report == nil, library.now.running else { return own }
+        let (report, off) = library.set { s -> ([UInt8]?, Bool) in
+            var report = [UInt8](repeating: 0, count: 78)
+            if let offNs = s.offNs {
+                let off = ns >= offNs && s.lit.remove(hand) != nil
+                if s.lit.isEmpty { s.running = false }
+                report[1] = HandLibrary.offMark
+                return (off ? report : nil, off)
+            }
+            return (s.waiting.remove(hand) == nil ? nil : report, false)
+        }
+        if off { events.add("off \(hand)") }
+        return (report, min(own.due, ns + Int64(library.now.askAgainS * 1e9)))
+    }
+}
+#endif

@@ -104,20 +104,35 @@ final class DeepLinkRouterTests: XCTestCase {
         }
     }
 
-    func testAnUnsavedHostIsWordedForItsRoute() throws {
-        // The one place the two are meant to differ: a library rides the paired identity, so
-        // there is nothing to show before the host is saved, while a connect can at least name
-        // the address the link pointed at.
+    func testALinkToAHostWithNoPinOffersItsPairing() throws {
+        let fp = String(repeating: "cd", count: 32)
+        let parsed = try link("punktfunk://connect/203.0.113.7:9777?fp=\(fp)&name=Desk")
+        // Added by its address, so it holds no certificate: the link's one still counts.
+        let typed = host(address: "203.0.113.7")
+        for saved in [[], [typed]] {
+            let out = DeepLinkRouter.resolve(
+                link: parsed, hosts: saved, catalog: PresetCatalog(presets: []), session: idle,
+                browse: false)
+            guard case .pair(let h, _, let named) = out else { return XCTFail("got \(out)") }
+            XCTAssertEqual(h.address, "203.0.113.7")
+            XCTAssertEqual(named, fp)
+            if let kept = saved.first { XCTAssertEqual(h.id, kept.id) }
+        }
+    }
+
+    func testAnUnsavedHostPairsOnAConnectAndIsRefusedOnABrowse() throws {
+        // A library rides the paired identity, so there is nothing to browse before the host is
+        // saved, while a connect can offer the pairing.
         let parsed = try link("punktfunk://connect/nosuchhost")
         let empty = PresetCatalog(presets: [])
         let connect = DeepLinkRouter.resolve(
             link: parsed, hosts: [], catalog: empty, session: idle, browse: false)
         let browse = DeepLinkRouter.resolve(
             link: parsed, hosts: [], catalog: empty, session: idle, browse: true)
-        guard case .notice(let c) = connect, case .notice(let b) = browse else {
-            return XCTFail("expected notices")
+        guard case .pair(let h, _, nil) = connect, case .notice(let b) = browse else {
+            return XCTFail("got \(connect), \(browse)")
         }
-        XCTAssertTrue(c.contains("9777"), "connect names the address it pointed at: \(c)")
+        XCTAssertEqual(h.port, 9777)
         XCTAssertTrue(b.contains("browse its library"), b)
     }
 }

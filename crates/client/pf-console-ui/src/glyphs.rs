@@ -12,7 +12,9 @@
 
 use crate::icons::{self, Icon};
 use crate::platform::Platform;
-use crate::theme::{fill, stroke, Fonts, Frame, Tone, Type, FLOAT_REST, GLYPH_STROKE, HAIRLINE, W};
+use crate::theme::{
+    fill, space, stroke, Fonts, Frame, Tone, Type, FLOAT_REST, GLYPH_STROKE, HAIRLINE, W,
+};
 use crate::widgets::{Look, Pill, Size};
 use pf_client_core::ring::SLOT_DIAMETER as SLOT_D;
 use pf_client_core::shortcuts::Press;
@@ -61,7 +63,11 @@ impl GlyphStyle {
             | GamepadPref::SteamController2Puck
             | GamepadPref::SteamDeck
             | GamepadPref::EightBitDoUltimate2
-            | GamepadPref::HoripadSteam => GlyphStyle::Letters,
+            | GamepadPref::HoripadSteam
+            | GamepadPref::RazerKishiV2
+            | GamepadPref::RazerKishiV3
+            | GamepadPref::RazerKishiV3Pro
+            | GamepadPref::RazerKishiUltra => GlyphStyle::Letters,
         }
     }
 
@@ -88,9 +94,13 @@ pub fn pad_icon(pref: GamepadPref) -> Icon {
     match pref {
         GamepadPref::Auto | GamepadPref::Xbox360 => icons::PAD_XBOX_360,
         // No mark of their own: the nearest silhouette.
-        GamepadPref::XboxOne | GamepadPref::EightBitDoUltimate2 | GamepadPref::HoripadSteam => {
-            icons::PAD_XBOX_ONE
-        }
+        GamepadPref::XboxOne
+        | GamepadPref::EightBitDoUltimate2
+        | GamepadPref::HoripadSteam
+        | GamepadPref::RazerKishiV2
+        | GamepadPref::RazerKishiV3
+        | GamepadPref::RazerKishiV3Pro
+        | GamepadPref::RazerKishiUltra => icons::PAD_XBOX_ONE,
         GamepadPref::XboxElite => icons::PAD_XBOX_ELITE,
         GamepadPref::DualShock4 => icons::PAD_DUALSHOCK_4,
         GamepadPref::DualSense => icons::PAD_DUALSENSE,
@@ -233,27 +243,80 @@ pub struct HintBar {
     pub rects: Vec<(HintKey, Rect)>,
 }
 
-/// The width and height [`hint_bar`] takes for `hints` in `style`, px, without drawing it.
-/// A hint the style has no glyph for takes no room; with none left the bar is empty.
-pub fn hint_bar_size(fonts: &Fonts, hints: &[Hint], style: GlyphStyle, k: f64) -> (f64, f64) {
+/// The width and height [`hint_row`] takes for `hints` in `style`, px, without drawing it.
+/// A hint the style has no glyph for takes no room; with none left the row is empty.
+pub fn hint_row_size(fonts: &Fonts, hints: &[Hint], style: GlyphStyle, k: f64) -> (f64, f64) {
     let label = fonts.at(Type::STRONG, k);
-    let (mut shown, mut content_w) = (0, 0.0);
+    let (mut shown, mut w) = (0, 0.0);
     for h in hints {
         if let Some(gw) = glyph_width(fonts, h.key, style, k) {
-            content_w += gw + GLYPH_GAP * k + f64::from(label.measure(&h.label));
+            w += gw + GLYPH_GAP * k + f64::from(label.measure(&h.label));
             shown += 1;
         }
     }
     if shown == 0 {
         return (0.0, 0.0);
     }
-    content_w += HINT_GAP * k * (shown - 1) as f64;
-    let pad = HINT_PAD * k;
-    (content_w + 2.0 * pad, BADGE_D * k + 2.0 * pad)
+    (w + HINT_GAP * k * (shown - 1) as f64, BADGE_D * k)
 }
 
-/// Draws the bar with its bottom-left at `(x, bottom)`, px, and returns its size and each
-/// hint's box. Its body is a pill on the resting wash.
+/// The hints in rows no wider than `room` px: a row breaks before a hint that would run past
+/// it, so no hint is cut and none is dropped.
+fn hint_lines<'h>(
+    fonts: &Fonts,
+    hints: &'h [Hint],
+    style: GlyphStyle,
+    room: f64,
+    k: f64,
+) -> Vec<&'h [Hint]> {
+    let mut rows = Vec::new();
+    let mut start = 0;
+    for end in 1..=hints.len() {
+        let wide = hint_row_size(fonts, &hints[start..end], style, k).0 > room;
+        if wide && end - start > 1 {
+            rows.push(&hints[start..end - 1]);
+            start = end - 1;
+        }
+    }
+    if start < hints.len() {
+        rows.push(&hints[start..]);
+    }
+    rows
+}
+
+/// A row's height in a bar of several, and the air between two rows, px.
+fn line_pitch(k: f64) -> f64 {
+    (BADGE_D + space::MARK_GAP) * k
+}
+
+/// The width and height [`hint_bar`] takes with its words in `room` px: its rows of
+/// [`hint_row_size`] and the pill's pad round them.
+pub fn hint_bar_size(
+    fonts: &Fonts,
+    hints: &[Hint],
+    style: GlyphStyle,
+    room: f64,
+    k: f64,
+) -> (f64, f64) {
+    let rows = hint_lines(fonts, hints, style, room, k);
+    let w = (rows.iter().map(|r| hint_row_size(fonts, r, style, k).0)).fold(0.0, f64::max);
+    if w == 0.0 {
+        return (0.0, 0.0);
+    }
+    let pad = HINT_PAD * k;
+    let h = BADGE_D * k + (rows.len() - 1) as f64 * line_pitch(k);
+    (w + 2.0 * pad, h + 2.0 * pad)
+}
+
+/// The middle of a bar whose bottom is at `bottom`, px: what stands in the bar's band centres
+/// on it.
+pub fn hint_bar_mid(bottom: f64, k: f64) -> f64 {
+    bottom - (BADGE_D / 2.0 + HINT_PAD) * k
+}
+
+/// Draws the bar with its bottom-left at `(x, bottom)`, px, its words in `room` px, and returns
+/// its size and each hint's box. Its body is a pill on the resting wash, with a [`hint_row`]
+/// for each row the hints wrap onto.
 #[allow(clippy::too_many_arguments)]
 pub fn hint_bar(
     canvas: &Canvas,
@@ -263,25 +326,54 @@ pub fn hint_bar(
     style: GlyphStyle,
     x: f64,
     bottom: f64,
+    room: f64,
     k: f64,
 ) -> HintBar {
-    let (w, h) = hint_bar_size(fonts, hints, style, k);
+    let (w, h) = hint_bar_size(fonts, hints, style, room, k);
     if w == 0.0 {
         return HintBar {
             size: (0.0, 0.0),
             rects: Vec::new(),
         };
     }
-    let (pad, gap_hint, gap_glyph) = (HINT_PAD * k, HINT_GAP * k, GLYPH_GAP * k);
     let rect = Rect::from_xywh((x) as f32, (bottom - h) as f32, w as f32, h as f32);
     // The wash separates the bar from the aurora under it; the outline alone does not.
     let size = Size::Own(BADGE_D + 2.0 * HINT_PAD);
     let body = Pill::new(size, Look::Fill(ui.shade(FLOAT_REST)), "");
     body.capsule(canvas, ui, rect, k);
+    let pad = HINT_PAD * k;
+    let rows = hint_lines(fonts, hints, style, room, k);
+    let n = rows.len();
+    let rects = (rows.into_iter().enumerate())
+        .flat_map(|(i, row)| {
+            let foot = bottom - pad - (n - 1 - i) as f64 * line_pitch(k);
+            hint_row(canvas, ui, fonts, row, style, x + pad, foot, k)
+        })
+        .collect();
+    HintBar {
+        size: (w, h),
+        rects,
+    }
+}
 
+/// Draws the hints bare, each a glyph and its word, with the row's bottom-left at `(x, bottom)`,
+/// px. Returns each hint's box, as tall as a hint bar's.
+#[allow(clippy::too_many_arguments)]
+pub fn hint_row(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    hints: &[Hint],
+    style: GlyphStyle,
+    x: f64,
+    bottom: f64,
+    k: f64,
+) -> Vec<(HintKey, Rect)> {
+    let (gap_hint, gap_glyph) = (HINT_GAP * k, GLYPH_GAP * k);
     let label = fonts.at(Type::STRONG, k);
-    let cy = bottom - h / 2.0;
-    let mut pen = x + pad;
+    let cy = bottom - BADGE_D * k / 2.0;
+    let reach = (BADGE_D / 2.0 + HINT_PAD) * k;
+    let mut pen = x;
     let mut rects = Vec::with_capacity(hints.len());
     for hint in hints {
         let Some(gw) = glyph_width(fonts, hint.key, style, k) else {
@@ -293,9 +385,9 @@ pub fn hint_bar(
             hint.key,
             Rect::from_xywh(
                 (pen - gap_glyph / 2.0) as f32,
-                (bottom - h) as f32,
+                (cy - reach) as f32,
                 (gw + gap_glyph + lw + gap_hint / 2.0) as f32,
-                h as f32,
+                (2.0 * reach) as f32,
             ),
         ));
         draw_glyph(canvas, ui, fonts, hint.key, style, pen, cy, k);
@@ -303,10 +395,7 @@ pub fn hint_bar(
         label.mid(canvas, &hint.label, pen, cy, ui.ink(Tone::TEXT));
         pen += lw + gap_hint;
     }
-    HintBar {
-        size: (w, h),
-        rects,
-    }
+    rects
 }
 
 /// `None` when the style has no glyph; the hint takes no space.
@@ -890,6 +979,55 @@ pub(crate) fn draw_keycap_disc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Five German hints in the least quartered side (593 dp wide at 0.9): the bar wraps onto a
+    /// second row, no word runs past the bar's right edge, and the bar stays inside the side
+    /// by the page margin, as far in as it starts.
+    #[test]
+    fn a_bar_too_wide_wraps_inside_the_side() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let ui = Frame::default();
+        let (w, k) = (534.0, 0.9);
+        let hint = |key, label: &str| Hint::new(key, label);
+        let hints = [
+            hint(HintKey::Shoulders, "Tabs"),
+            hint(HintKey::Up, "Optionen"),
+            hint(HintKey::Tertiary, "Einstellungen"),
+            hint(HintKey::Back, "Beenden"),
+            hint(HintKey::Menu, "Geteilter Bildschirm"),
+        ];
+        let mut surface = skia_safe::surfaces::raster_n32_premul((534, 450)).unwrap();
+        let (x, room) = (ui.edge(k) - HINT_PAD * k, w - 2.0 * ui.edge(k));
+        crate::textprobe::begin();
+        let style = GlyphStyle::Letters;
+        let bar = hint_bar(
+            surface.canvas(),
+            &ui,
+            &fonts,
+            &hints,
+            style,
+            x,
+            440.0,
+            room,
+            k,
+        );
+        let runs = crate::textprobe::end();
+        let right = x + bar.size.0;
+        assert!(
+            right <= w - x + 0.01,
+            "the bar ends at {right}, past {}",
+            w - x
+        );
+        assert_eq!(bar.rects.len(), hints.len(), "every hint shows");
+        for h in &hints {
+            let run = runs.iter().find(|r| r.text == h.label).expect("drawn");
+            assert!(f64::from(run.x1) <= right, "{} runs past {right}", h.label);
+        }
+        assert!(
+            bar.size.1 > (BADGE_D + 2.0 * HINT_PAD) * k,
+            "it wraps onto a second row"
+        );
+    }
 
     /// A chord splits into badges and the words between them; a letter is a face button
     /// only on a pad, and Back is the remote's arrow only on a remote.

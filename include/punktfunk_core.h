@@ -201,6 +201,18 @@
 // Switch 2 GameCube controller (`057E:2073`): analog triggers. Linux hosts only (usbip).
 #define PUNKTFUNK_GAMEPAD_SWITCH2_GAMECUBE 18
 
+// Razer Kishi V2 or V2 Pro. Every host builds its Xbox Elite pad.
+#define PUNKTFUNK_GAMEPAD_RAZER_KISHI_V2 19
+
+// Razer Kishi V3 (`1532:0721`): two back buttons. Every host builds its Xbox Elite pad.
+#define PUNKTFUNK_GAMEPAD_RAZER_KISHI_V3 20
+
+// Razer Kishi V3 Pro or V3 Pro XL (`1532:0724`). Every host builds its Xbox Elite pad.
+#define PUNKTFUNK_GAMEPAD_RAZER_KISHI_V3_PRO 21
+
+// Razer Kishi Ultra (`1532:071A`). Every host builds its Xbox Elite pad.
+#define PUNKTFUNK_GAMEPAD_RAZER_KISHI_ULTRA 22
+
 // [`punktfunk_connection_set_pad_audio_caps`] bit: the pad renders the HAPTICS stream
 // (DualSense voice coils).
 #define PUNKTFUNK_PAD_AUDIO_CAP_HAPTICS 1
@@ -250,6 +262,13 @@
 // [`PunktfunkConnectOpts::reformat`]: this caller reopens its audio player when
 // `punktfunk_connection_next_audio_pcm` returns `PUNKTFUNK_STATUS_AUDIO_FORMAT`.
 #define PUNKTFUNK_REFORMAT_AUDIO 2
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`PunktfunkConnectOpts::reformat`]: this caller reads the compositor, the host capability
+// bytes and the two host touchpad getters again whenever [`punktfunk_connection_caps_seq`]
+// moves.
+#define PUNKTFUNK_REFORMAT_CAPS 4
 #endif
 
 // Controller mouse is off: the pad plays. Equals `PadMouseMode::Off`.
@@ -586,6 +605,14 @@
 // bulk endpoint gave it. `Unsupported`: this library has no camera tracker.
 #define PUNKTFUNK_PSVR2_SOURCE_CAMERA 2
 
+// [`punktfunk_psvr2_controllers_feed`]: a light report of the tracking cameras (interface 8,
+// bulk `0x89`, 36,944 bytes), for [`punktfunk_psvr2_controllers_hands`].
+#define PUNKTFUNK_PSVR2_SOURCE_LIGHTS 3
+
+// [`punktfunk_psvr2_controllers_feed`]: one transfer from the camera calibration endpoint
+// (interface 10, bulk `0x8B`), for [`punktfunk_psvr2_controllers_hands`].
+#define PUNKTFUNK_PSVR2_SOURCE_CAMERA_CALIBRATION 4
+
 // Bytes of the longest report for a controller.
 #define PUNKTFUNK_PSVR2_REPORT_MAX 78
 
@@ -597,6 +624,15 @@
 
 // [`PunktfunkPsvr2Report::kind`]: a HID feature report, to be set.
 #define PUNKTFUNK_PSVR2_REPORT_FEATURE 2
+
+// [`PunktfunkPsvr2Hands::headset`]: no camera calibration came yet; nothing is placed.
+#define PUNKTFUNK_PSVR2_HEADSET_UNKNOWN 0
+
+// [`PunktfunkPsvr2Hands::headset`]: the headset is the calibration file's.
+#define PUNKTFUNK_PSVR2_HEADSET_SAME 1
+
+// [`PunktfunkPsvr2Hands::headset`]: another headset; nothing is placed and the lights are off.
+#define PUNKTFUNK_PSVR2_HEADSET_FOREIGN 2
 
 // C-ABI generation. Mirrors `punktfunk_abi_version()`; embedders abort on mismatch.
 //
@@ -610,7 +646,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 97
+#define PUNKTFUNK_ABI_VERSION 100
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1920,9 +1956,12 @@ typedef struct PunktfunkLibraryWatch PunktfunkLibraryWatch;
 #endif
 
 // Both Sense controllers of one headset, from [`punktfunk_psvr2_controllers_new`]. Any thread but
-// a real-time one may call: a camera feed takes as long as its tracker needs, every other call
-// holds a lock for a few microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one
-// monotonic clock, the one the headset's reports are fed with: `CLOCK_UPTIME_RAW` on a Mac.
+// a real-time one may call. While [`punktfunk_psvr2_controllers_hands`] places the hands, a light
+// report solves, and a controller's report now and then does too: at most 15 ms of work, longer
+// when the thread waits for a core (134 ms measured on a loaded Mac). The states, the output reports and the controllers' reports never wait for
+// another call's solve; the calibrations and the hands status do. Everything else takes
+// microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one monotonic clock, the one
+// the headset's reports are fed with: `CLOCK_UPTIME_RAW` on a Mac.
 typedef struct PunktfunkPsvr2Controllers PunktfunkPsvr2Controllers;
 
 // A PS VR2 head tracker from [`punktfunk_psvr2_headset_new`]. Feed it from the USB threads, ask
@@ -2146,8 +2185,9 @@ typedef struct {
     // ([`punktfunk_pyrowave_kbps`]). `0`, which a shorter prefix defaults to, leaves the
     // host's own.
     uint16_t pyrowave_bpp_x100;
-    // `PUNKTFUNK_REFORMAT_*` bits: what this caller rebuilds when the host changes the stream's
-    // format mid-session. `0`, which a shorter prefix defaults to, keeps the format fixed.
+    // `PUNKTFUNK_REFORMAT_*` bits: what this caller follows when the host changes it
+    // mid-session, by rebuilding or by reading it again. `0`, which a shorter prefix defaults
+    // to, keeps all of it as it was at connect.
     uint8_t reformat;
     // Always `0`. Fills what would otherwise be padding.
     uint8_t reserved4[5];
@@ -2769,8 +2809,10 @@ typedef struct {
     uint8_t present;
     // Zero.
     uint8_t reserved[3];
-    // The instant every pose here is for: host time, this client's clock plus
-    // `punktfunk_connection_clock_offset_now_ns`.
+    // The stamp of every pose here, host time: this client's clock plus
+    // `punktfunk_connection_clock_offset_now_ns`. SteamVR carries the poses from it to the
+    // moment it predicts for, so a stamp earlier than the poses' own instant makes SteamVR
+    // carry them further.
     uint64_t pose_ns;
     // Frame shown to light leaving the panel; 0 not measured.
     uint32_t photon_latency_us;
@@ -2863,15 +2905,17 @@ typedef struct {
 } PunktfunkPsvr2Status;
 
 // The head at one moment, in OpenVR's tracking space: metres, right-handed, +x right, +y up,
-// −z forward. The origin is where the headset's own tracker put it. The library writes it
-// whole; growing it is an ABI bump.
+// −z forward. Height 0 is the floor, assumed 1.6 m under the eyes of a player who puts the
+// headset on; sideways the origin is where the headset's own tracker put it. The library writes
+// it whole; growing it is an ABI bump.
 typedef struct {
     // Changes when the tracker jumps (a gap, a large correction): a picture drawn for another
     // generation must not be turned to this one.
     uint64_t tracking_generation;
     // How far the asked moment lies past the pose report the answer starts from.
     int64_t pose_age_ns;
-    // The centre between the eyes.
+    // The centre between the eyes. Its height jumps when the headset first goes on and when a
+    // player who put it on sitting has stood up; `tracking_generation` stays.
     float position[3];
     // `w, x, y, z`, turning head axes into tracking axes.
     float orientation[4];
@@ -2927,6 +2971,34 @@ typedef struct {
     // Zero.
     uint8_t reserved[3];
 } PunktfunkPsvr2Distortion;
+
+// One hand in [`PunktfunkPsvr2Hands`].
+typedef struct {
+    // Light reports in which the cameras placed this hand.
+    uint64_t seen;
+    // When the controller's lights flash, µs from the nearest exposure: negative before it, at most
+    // half a camera cycle either way. −1 while not known; a flash 1 µs before reads the same.
+    int32_t light_delay_us;
+    // Times the controller started over after a silence or a clock that jumped.
+    uint32_t restarts;
+    // Non-zero while the cameras place the hand at the asked moment.
+    uint8_t placed;
+    // Zero.
+    uint8_t reserved[7];
+} PunktfunkPsvr2HandStatus;
+
+// How the placing by the cameras goes, for a log line. The library writes it whole; growing it
+// is an ABI bump.
+typedef struct {
+    // Light reports solved.
+    uint64_t exposures;
+    PunktfunkPsvr2HandStatus left;
+    PunktfunkPsvr2HandStatus right;
+    // `PUNKTFUNK_PSVR2_HEADSET_*`: whether the headset is the calibration file's.
+    uint8_t headset;
+    // Zero.
+    uint8_t reserved[7];
+} PunktfunkPsvr2Hands;
 
 // A report for a controller. The library writes it whole; growing it is an ABI bump.
 typedef struct {
@@ -3435,10 +3507,11 @@ PunktfunkStatus punktfunk_locked_profile_unlock_message(const uint8_t *challenge
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// The sentence the host sent when it refused the last connect on this thread, for a caller
-// holding a `PUNKTFUNK_STATUS_REJECTED_*` status: a host can name what only it knows, such as
-// who holds the seat. Empty when it said nothing. Read on the connecting thread, right after
-// the failed connect. `INVALID_ARG` when `out` is null or `cap` too small for it and a NUL.
+// The sentence the host sent when it refused the last connect, pairing or request for
+// access on this thread, for a caller holding a `PUNKTFUNK_STATUS_REJECTED_*` status: a
+// host can name what only it knows, such as who holds the seat. Empty when it said nothing.
+// Read on the same thread, right after the failed call. `INVALID_ARG` when `out` is null or
+// `cap` too small for it and a NUL.
 //
 // # Safety
 // `out` is null or writable for `cap` bytes.
@@ -4524,8 +4597,9 @@ PunktfunkStatus punktfunk_connection_mgmt_port(const PunktfunkConnection *c, uin
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Host capability bitfield from `Welcome` (`PUNKTFUNK_HOST_CAP_*`). Test
+// Host capability bitfield (`PUNKTFUNK_HOST_CAP_*`) as it stands now. Test
 // `CLIPBOARD` before offering the toggle, `PEN` before sending stylus batches.
+// `CURSOR`, `PEN` and `TEXT_INPUT` move with [`punktfunk_connection_caps_seq`].
 // Safe any time after connect.
 //
 // # Safety
@@ -4534,8 +4608,9 @@ PunktfunkStatus punktfunk_connection_host_caps(const PunktfunkConnection *c, uin
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Second host capability byte from `Welcome` (`PUNKTFUNK_HOST_CAP2_*`).
-// `0` toward a host that never sends the byte. Safe any time after connect.
+// Second host capability byte (`PUNKTFUNK_HOST_CAP2_*`) as it stands now. `TOUCH` moves
+// with [`punktfunk_connection_caps_seq`]. `0` toward a host that never sends the byte.
+// Safe any time after connect.
 //
 // # Safety
 // `c` is a valid connection handle; `caps` is writable (NULL is skipped).
@@ -4543,10 +4618,23 @@ PunktfunkStatus punktfunk_connection_host_caps2(const PunktfunkConnection *c, ui
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// How often the host changed what this session may do: `0` until the first change, one more
+// after each, as when the stream moves to another compositor. Stays `0` without
+// `PUNKTFUNK_REFORMAT_CAPS`. When it moved, read [`punktfunk_connection_compositor`],
+// [`punktfunk_connection_host_caps`], [`punktfunk_connection_host_caps2`],
+// [`punktfunk_connection_host_touchpad`] and [`punktfunk_connection_host_touchpad_taps`]
+// again, after this. Cheap enough to poll. Safe any time after connect.
+//
+// # Safety
+// `c` is a valid connection handle; `seq` is writable (NULL is skipped).
+PunktfunkStatus punktfunk_connection_caps_seq(const PunktfunkConnection *c, uint32_t *seq);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // `true` when the host presents touchpad frames as a touchpad of its own: test it before
 // [`punktfunk_connection_send_touchpad`]. With the player's Invert scroll direction on, the
 // client keeps its own scroll path, so the host's touchpad is not used: read this again after
-// [`punktfunk_connection_set_invert_scroll`].
+// [`punktfunk_connection_set_invert_scroll`], and when [`punktfunk_connection_caps_seq`] moves.
 //
 // # Safety
 // `c` is a valid connection handle; `presents` is writable (NULL is skipped).
@@ -4791,8 +4879,8 @@ PunktfunkStatus punktfunk_connection_next_clipboard(PunktfunkConnection *c,
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Compositor the host resolved (`PUNKTFUNK_COMPOSITOR_*`; Welcome echo of
-// [`punktfunk_connect_ex`]). `AUTO` = a host that didn't say. Stock gamescope's
+// Compositor the stream runs on (`PUNKTFUNK_COMPOSITOR_*`) as it stands now: it moves with
+// [`punktfunk_connection_caps_seq`]. `AUTO` = a host that didn't say. Stock gamescope's
 // PipeWire node carries no cursor, so the host composites one in.
 //
 // # Safety
@@ -5331,8 +5419,8 @@ PunktfunkStatus punktfunk_connection_vr_render_pose(const PunktfunkConnection *c
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Send what this client knows. Once each refresh with [`PUNKTFUNK_VR_STATE_COMPLETE`], and
-// without it at once when a report changes a controller's `edges` or `touched`. `InvalidArg` for
+// Send what this client knows. With [`PUNKTFUNK_VR_STATE_COMPLETE`] at each refresh, and at once
+// when a controller reports before the moment that refresh's poses are for; without it after. `InvalidArg` for
 // a `struct_size` under the first one, for a state that says nothing, and for a value that is not
 // finite in a present body. `Unsupported` outside VR, `Closed` after the end. Callable from any
 // thread.
@@ -5550,7 +5638,8 @@ void punktfunk_psvr2_headset_free(PunktfunkPsvr2Headset *h);
 // Feed one pose report (interface 3, bulk `0x83`, 512 bytes) that arrived at `arrival_ns`.
 // `BadPacket` when refused, with the reason in `refused` (`PUNKTFUNK_PSVR2_TAKEN` when taken;
 // null skips it). `refused` is untouched on `NullPointer` and `InvalidArg`. Open the motion
-// stream first: a stale pose is then refused.
+// stream first: a stale pose is then refused. A move of the floor is logged here, so not for a
+// real-time thread.
 //
 // # Safety
 // `h` is a live handle; `report` is readable for `len` bytes; `refused` is null or writable.
@@ -5646,8 +5735,16 @@ void punktfunk_psvr2_controllers_free(PunktfunkPsvr2Controllers *c);
 // 64 on a cable. `BadPacket` for anything else or a wrong checksum, which changes nothing.
 // `Unsupported` for the camera, `InvalidArg` for an unknown source.
 //
-// `changed` (null skips it) gets 1 when a button or a touch changed, and 0 otherwise: the state
-// then leaves at once, with [`punktfunk_connection_send_vr_state`].
+// Light reports and camera calibration transfers go in as their endpoints give them, while
+// [`punktfunk_psvr2_controllers_hands`] runs; without it they change nothing and answer `Ok`. A
+// light report that is cut short, older than the one before or out of step with its arrival is
+// `BadPacket`. A hand is placed only once the headset's camera calibration is the file's; one of
+// another headset stops the placing and turns the lights off, and
+// [`punktfunk_psvr2_controllers_hands_status`] says so until the app ends it. `Unsupported` for
+// both in a library built without the hands.
+//
+// `changed` (null skips it) gets 1 when a button or a touch changed, and 0 otherwise. A state
+// leaves after each report that is taken, with [`punktfunk_connection_send_vr_state`].
 //
 // # Safety
 // `c` is a live handle; `bytes` is readable for `len` bytes; `changed` is null or writable.
@@ -5657,6 +5754,42 @@ PunktfunkStatus punktfunk_psvr2_controllers_feed(const PunktfunkPsvr2Controllers
                                                  uintptr_t len,
                                                  int64_t arrival_ns,
                                                  uint8_t *changed);
+
+// Place both controllers by the headset's cameras, with the hand calibration file at `path`
+// (UTF-8, NUL-terminated): one headset's cameras, lenses and controllers. Until the cameras saw
+// a hand, and without a file, a hand stays at its assumed place beside the head.
+//
+// After `Ok`: send [`punktfunk_psvr2_camera_mode_request`] with
+// `PUNKTFUNK_PSVR2_CAMERAS_CONTROLLERS`, that one SET and no GET; feed every light report and
+// the camera calibration transfer, without which no hand is placed, with
+// `PUNKTFUNK_PSVR2_SOURCE_LIGHTS` and `_CAMERA_CALIBRATION`; send each report
+// [`punktfunk_psvr2_controllers_next_output`] gives, with the light timing in it, and ask it
+// again at its `due_ns`.
+//
+// A null `path` ends the placing, at the end of a stream and on every other way out: no flash
+// is handed out after it, and each lit controller's "off" is, by that hand's first `next_output`
+// 1 s after this call at the latest. A silent controller gets it too, a detached one does not.
+// Keep asking `next_output` for both hands until [`punktfunk_psvr2_controllers_hands_status`]
+// answers `NoFrame`, then send the camera mode request with `PUNKTFUNK_PSVR2_CAMERAS_OFF`.
+//
+// `Io` when the file cannot be read, `InvalidArg` when it is not a hand calibration or while a
+// placing has not ended, `Unsupported` in a library built without the hands.
+//
+// # Safety
+// `c` is a live handle; `path` is null or a NUL-terminated string.
+PunktfunkStatus punktfunk_psvr2_controllers_hands(const PunktfunkPsvr2Controllers *c,
+                                                  const char *path);
+
+// How the placing goes at `now_ns`, into `out`. `NoFrame`, with `out` untouched, while no
+// placing runs: before [`punktfunk_psvr2_controllers_hands`] and once the last "off" after its
+// end went. A placing for another headset runs, placing nothing, until the app ends it.
+// `Unsupported` in a library built without the hands.
+//
+// # Safety
+// `c` is a live handle; `out` is writable for one [`PunktfunkPsvr2Hands`].
+PunktfunkStatus punktfunk_psvr2_controllers_hands_status(const PunktfunkPsvr2Controllers *c,
+                                                         int64_t now_ns,
+                                                         PunktfunkPsvr2Hands *out);
 
 // Take the motion sensor's calibration of the controller in `hand` (`PUNKTFUNK_VR_HAND_*`): its
 // feature report `0x05`, 64 bytes, read twice in a row, since each read gives one half. Until
@@ -5698,7 +5831,10 @@ PunktfunkStatus punktfunk_psvr2_controllers_output(const PunktfunkPsvr2Controlle
 // `NoFrame` when none is due: `out` then holds only `due_ns`. Ask again at `due_ns`, after each
 // [`punktfunk_psvr2_controllers_output`], after a controller's first report and after each camera
 // feed. Send the reports in the order they come, one sender per controller: each carries a
-// running number.
+// running number. While [`punktfunk_psvr2_controllers_hands`] places the hands, every report
+// carries the controller's light command, a new one at most once a second, and `due_ns` is at
+// most 100 ms away. A command counts as taken once its report is handed out here: send a
+// refused report again until the system takes it.
 //
 // # Safety
 // `c` is a live handle; `out` is writable for one [`PunktfunkPsvr2Report`].

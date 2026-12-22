@@ -353,8 +353,8 @@ mod abi_version_tests {
     #[test]
     fn abi_version_is_pinned() {
         // Current ABI. A bump must update this pin.
-        assert_eq!(punktfunk_core::ABI_VERSION, 97);
-        assert_eq!(super::punktfunk_abi_version(), 97);
+        assert_eq!(punktfunk_core::ABI_VERSION, 100);
+        assert_eq!(super::punktfunk_abi_version(), 100);
     }
 
     /// The C cap and the wire's are one number.
@@ -454,6 +454,13 @@ mod log_sink_tests {
             info.2
         );
         assert!(!lines.iter().any(|l| l.2.contains("must not arrive")));
+
+        // Fed a headset's reports, the tracker says where it put the floor.
+        psvr2::the_tracker_answers_from_the_captured_headset();
+        let floor = |l: &(u8, String, String, usize)| {
+            l.0 == 3 && l.2.starts_with("vr floor why=start eye_raw_m=")
+        };
+        assert!(lock_recover(&LINES).iter().any(floor));
 
         // SAFETY: NULL callback detaches; no pointer is retained.
         let detached = unsafe { punktfunk_set_log_callback(3, None, ptr::null_mut()) };

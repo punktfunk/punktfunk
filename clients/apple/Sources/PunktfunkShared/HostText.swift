@@ -15,6 +15,17 @@ public enum HostText {
 
     /// The message `id` names, filled from `params`; `english` when this build has none.
     public static func word(_ id: String, params: [String: String] = [:], english: String) -> String {
+        word(id, params: params, english: english, in: bundle)
+    }
+
+    /// This target's messages in every language.
+    static let bundle = Bundle.module
+
+    /// `word` with a message of at most one placeholder read from `bundle`: a test passes one
+    /// language's.
+    static func word(
+        _ id: String, params: [String: String] = [:], english: String, in bundle: Bundle
+    ) -> String {
         guard ids.contains(where: id.hasPrefix) else { return english }
         if let plural = plurals[id] {
             return params["count"].flatMap(Int.init).map(plural) ?? english
@@ -22,7 +33,7 @@ public enum HostText {
         if let several = several[id] {
             return several(params) ?? english
         }
-        let format = Bundle.module.localizedString(forKey: id, value: missing, table: nil)
+        let format = bundle.localizedString(forKey: id, value: missing, table: nil)
         guard format != missing else { return english }
         if !format.contains("%") { return format }
         // One placeholder takes the one value. A host that sends more than this message holds is

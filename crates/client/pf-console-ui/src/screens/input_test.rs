@@ -1,11 +1,12 @@
-//! A live controller test: the driving pad drawn large, each button lit while held, the sticks
-//! tilting and the triggers filling, and the last thing that moved named. Raised from a pad
-//! card's menu on the Controllers tab, whose cards draw the same pad at rest ([`draw_pad`]).
+//! A live controller test: the card's controller drawn large, each button lit while held, the
+//! sticks tilting and the triggers filling, and the last thing that moved named. Raised from a
+//! pad card's menu on the Controllers tab, whose cards draw the same pad at rest ([`draw_pad`]).
+//! The test reads and draws that card's controller, whichever controller opened the menu.
 //!
 //! While it is on top the shell asks the host for [`PadTestState`]s and the host stops
 //! turning the pad into menu moves ([`crate::model::ConsoleCmd::PadTest`]), so B shows as a
-//! button instead of backing out. Holding B for [`HOLD_TO_LEAVE`] leaves; a remote or keyboard
-//! Back leaves at once.
+//! button instead of backing out. Holding B for [`HOLD_TO_LEAVE`] leaves, on the controller
+//! under test or on one that drives the console; a remote or keyboard Back leaves at once.
 
 use crate::glyphs::{button_name, GlyphStyle, Hint, HintKey};
 use crate::model::PadTestState;
@@ -39,7 +40,12 @@ pub(crate) struct InputTestScreen {
     last: Option<LastInput>,
     /// When B went down, while it stays down.
     b_since: Option<f64>,
-    /// The driving pad's family, set by the shell each frame.
+    /// The controller under test, as its `PadInfo::id`. `None`: whichever drives the console.
+    pub(crate) pad: Option<String>,
+    /// The family of the controller under test, where the test names one.
+    pub(crate) kind: Option<GamepadPref>,
+    /// The family drawn, set by the shell each frame: the reading's own, else `kind`, else
+    /// the driving pad's.
     pub(crate) pref: Option<GamepadPref>,
     /// The drawing for `pref`, parsed once per controller rather than every frame.
     drawing: Option<Drawing>,
@@ -47,11 +53,15 @@ pub(crate) struct InputTestScreen {
 }
 
 impl InputTestScreen {
-    pub(crate) fn new() -> InputTestScreen {
+    /// The test of controller `pad`, its `PadInfo::id` and family. `None` tests whichever
+    /// controller drives the console.
+    pub(crate) fn new(pad: Option<(&str, GamepadPref)>) -> InputTestScreen {
         InputTestScreen {
             state: PadTestState::default(),
             last: None,
             b_since: None,
+            pad: pad.map(|(id, _)| id.to_owned()),
+            kind: pad.map(|(_, kind)| kind),
             pref: None,
             drawing: None,
             done: false,
@@ -68,7 +78,7 @@ impl InputTestScreen {
                 self.last = Some(LastInput::Axis(name.clone(), *v));
             }
         }
-        let b_down = state.held.iter().any(|b| b == "B");
+        let b_down = state.leave || state.held.iter().any(|b| b == "B");
         self.b_since = if b_down {
             Some(self.b_since.unwrap_or(t))
         } else {
@@ -146,7 +156,20 @@ impl ScreenView for InputTestScreen {
         let (w, h) = (f64::from(art.w) * scale, f64::from(art.h) * scale);
         let x = f64::from(rect.center_x()) - w / 2.0;
         let top = f64::from(below.top) + gap;
-        draw_pad(canvas, ui, fonts, drawing, &self.state, x, top, scale, k);
+        // The test's pad lies on the screen, not on a card: the face it flattens onto is its own.
+        let face = Some(ui.card_face(0.12));
+        draw_pad(
+            canvas,
+            ui,
+            fonts,
+            drawing,
+            &self.state,
+            face,
+            x,
+            top,
+            scale,
+            k,
+        );
         let last = match &self.last {
             Some(LastInput::Pressed(b)) => c::console_pad_test_last_pressed(engraved(art, b)),
             Some(LastInput::Axis(name, v)) => {
@@ -186,7 +209,7 @@ mod tests {
     /// A press or a real stick move becomes the last input; stick noise does not.
     #[test]
     fn the_last_input_is_what_moved() {
-        let mut s = InputTestScreen::new();
+        let mut s = InputTestScreen::new(None);
         s.set_state(state(&["A"], &[]), 0.0);
         let pressed = Some(LastInput::Pressed("A".into()));
         assert_eq!(s.last, pressed);
@@ -199,7 +222,7 @@ mod tests {
     /// B held a second finishes; a tap does not, and letting go restarts the count.
     #[test]
     fn holding_b_finishes() {
-        let mut s = InputTestScreen::new();
+        let mut s = InputTestScreen::new(None);
         s.set_state(state(&["B"], &[]), 0.0);
         s.set_state(state(&[], &[]), 0.5);
         s.set_state(state(&["B"], &[]), 0.6);
@@ -209,10 +232,27 @@ mod tests {
         assert!(s.done);
     }
 
+    /// A controller that drives the console ends the test of another one with the same hold,
+    /// and shows as nothing on the tested controller.
+    #[test]
+    fn a_hold_on_the_pad_in_hand_finishes() {
+        let mut s = InputTestScreen::new(Some(("7", GamepadPref::SteamDeck)));
+        let held = PadTestState {
+            leave: true,
+            ..PadTestState::default()
+        };
+        s.set_state(held, 0.0);
+        s.tick(0.9);
+        assert!(!s.done);
+        s.tick(1.0);
+        assert!(s.done);
+        assert_eq!(s.last, None);
+    }
+
     /// A pad that sends nothing while B stays down still finishes on the frame clock.
     #[test]
     fn a_silent_hold_finishes() {
-        let mut s = InputTestScreen::new();
+        let mut s = InputTestScreen::new(None);
         s.set_state(state(&["B"], &[]), 0.0);
         s.tick(0.9);
         assert!(!s.done);
@@ -224,7 +264,7 @@ mod tests {
     /// pad.
     #[test]
     fn a_reading_can_name_its_pad() {
-        let mut s = InputTestScreen::new();
+        let mut s = InputTestScreen::new(None);
         assert_eq!(s.own_pref(), None);
         let sc2 = GamepadPref::SteamController2;
         let mut named = state(&["LPad"], &[]);

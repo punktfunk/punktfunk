@@ -102,6 +102,11 @@ pub fn local_link_facts(toward: Option<IpAddr>) -> LinkFacts {
     ip.map_or(LinkFacts::default(), link_facts)
 }
 
+/// The interface this device reaches `peer` through, by name; `None` when the OS did not say.
+pub fn iface_toward(peer: IpAddr) -> Option<String> {
+    local_ip_toward(peer).and_then(iface_for)
+}
+
 /// MTU of the interface this device reaches `peer` through; `0` when the OS did not say.
 pub fn mtu_toward(peer: IpAddr) -> u32 {
     let Some(ip) = local_ip_toward(peer) else {

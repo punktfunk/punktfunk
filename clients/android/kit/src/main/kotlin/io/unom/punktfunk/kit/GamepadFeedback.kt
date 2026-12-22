@@ -51,12 +51,12 @@ class GamepadFeedback(
 ) {
     /**
      * A capture link's feedback renderer for the wire pads it owns, consulted BEFORE the
-     * InputDevice vibrator/lights paths. A captured controller has no [android.view.InputDevice]
-     * (its slot is an [GamepadRouter.ExternalPad] on a synthetic id, so [GamepadRouter.deviceForPad]
-     * resolves null and the platform paths no-op) — the link renders instead, by composing USB
-     * output reports on the physical pad. This is also the ONLY route to adaptive triggers:
-     * Android has no platform API for them (through API 37), so without a sink a Trigger event
-     * is log-and-drop.
+     * InputDevice vibrator/lights paths. A controller captured over USB has no
+     * [android.view.InputDevice], so the platform paths no-op; one on a Bluetooth link
+     * ([DsBluetooth]) keeps its InputDevice and the link still comes first. Either way the link
+     * composes output reports for the physical pad. This is also the ONLY route to adaptive
+     * triggers: Android has no platform API for them (through API 37), so without a sink a
+     * Trigger event is log-and-drop.
      * Invoked on the feedback poll threads; implementations must be thread-safe.
      */
     interface PadFeedbackSink {
@@ -80,14 +80,25 @@ class GamepadFeedback(
         /** One adaptive-trigger effect: [which] 0 = L2, 1 = R2; [effect] = the raw DS5 trigger
          *  block (mode byte + parameters) exactly as the game wrote it host-side. */
         fun trigger(pad: Int, which: Int, effect: ByteArray)
+
+        /** The game's own speaker volume and output path, as bytes of the report it wrote
+         *  ([DsDevice.ds5AudioCtlReport]). Applied only while the pad plays audio: a volume left
+         *  on an idle pad would mute or blast the next session's start. */
+        fun audioCtl(pad: Int, flags: Int, raw: ByteArray) {}
     }
 
     /**
-     * The active capture link's sink (a [DsCapture]), or null. Wired by StreamScreen alongside
-     * [onHidRaw]; cleared before the poll threads stop.
+     * The capture links' sinks ([DsCapture], [DsBluetooth]); the first that owns a pad renders it.
+     * Wired by StreamPeripherals alongside [onHidRaw]; cleared before the poll threads stop.
      */
     @Volatile
-    var sink: PadFeedbackSink? = null
+    var sinks: List<PadFeedbackSink> = emptyList()
+
+    private fun sinkFor(pad: Int): PadFeedbackSink? = sinks.firstOrNull { it.ownsPad(pad) }
+
+    /** The link to a Razer Kishi's coils, or null. It plays the rumble of the Kishi it holds. */
+    @Volatile
+    var coils: KishiCoils? = null
 
     private companion object {
         const val TAG = "pf.feedback"
@@ -95,6 +106,7 @@ class GamepadFeedback(
         const val TAG_PLAYER_LEDS: Byte = 0x02
         const val TAG_TRIGGER: Byte = 0x03
         const val TAG_HID_RAW: Byte = 0x05
+        const val TAG_AUDIO_CTL: Byte = 0x06
         const val TAG_MIC_LED: Byte = 0x07
 
         /** Sparse-log cadence for swallowed render failures — see [noteRenderFailure]. */
@@ -281,7 +293,7 @@ class GamepadFeedback(
      * addressed to wire pad [pad]. `durationMs` is the engine command's backstop — the one-shot's
      * self-termination net under a stalled poll thread; the engine emits explicit zero commands at
      * every policy stop (lease expiry, legacy staleness, session close), so cancel-on-zero is the
-     * real stop mechanism.
+     * real stop mechanism. A Razer Kishi held by [coils] plays the command there.
      */
     private fun renderRumble(pad: Int, low: Int, high: Int, durationMs: Long) {
         Log.i(TAG, "rumble pad=$pad low=$low high=$high backstopMs=$durationMs") // verification line — BEFORE any no-op return
@@ -291,9 +303,16 @@ class GamepadFeedback(
         if (mirrored) renderDeviceRumble(low, high, durationMs)
         // A captured pad's link renders on the physical controller itself (its slot has no
         // InputDevice, so the vibrator bind below would resolve null and drop the command).
-        sink?.takeIf { it.ownsPad(pad) }?.let {
+        sinkFor(pad)?.let {
             it.rumble(pad, low, high, durationMs)
             return
+        }
+        // A Kishi's coils are no Android vibrator: the bind below would find none.
+        coils?.let { kishi ->
+            if (router?.deviceForPad(pad)?.let(kishi::plays) == true) {
+                kishi.rumble(low, high, durationMs)
+                return
+            }
         }
         val bind = rumbleBindFor(pad) ?: return
         if (mirrored && bind.legacy === bodyVibrator) return // the mirror already drove the body
@@ -381,7 +400,7 @@ class GamepadFeedback(
                 val g = buf.get().toInt() and 0xFF
                 val b = buf.get().toInt() and 0xFF
                 Log.i(TAG, "hidout pad=$pad Led r=$r g=$g b=$b") // verification line
-                val s = sink?.takeIf { it.ownsPad(pad) }
+                val s = sinkFor(pad)
                 if (s != null) s.led(pad, r, g, b)
                 else if (Build.VERSION.SDK_INT >= 33) setLightbar(pad, Color.rgb(r, g, b))
             }
@@ -389,19 +408,24 @@ class GamepadFeedback(
                 val bits = buf.get().toInt() and 0x1F
                 val player = playerIndexForBits(bits)
                 Log.i(TAG, "hidout pad=$pad PlayerLeds bits=$bits player=$player") // verification line
-                val s = sink?.takeIf { it.ownsPad(pad) }
+                val s = sinkFor(pad)
                 if (s != null) s.playerLeds(pad, bits)
                 else if (Build.VERSION.SDK_INT >= 33) setPlayerId(pad, player)
             }
             TAG_MIC_LED -> {
                 // No InputDevice route is wired for it: only a captured DualSense lights it.
                 val mode = buf.get().toInt() and 0xFF
-                sink?.takeIf { it.ownsPad(pad) }?.micLed(pad, mode)
+                sinkFor(pad)?.micLed(pad, mode)
+            }
+            TAG_AUDIO_CTL -> {
+                val flags = buf.get().toInt() and 0xFF
+                val raw = ByteArray(6).also(buf::get)
+                sinkFor(pad)?.audioCtl(pad, flags, raw)
             }
             TAG_TRIGGER -> {
                 val which = buf.get().toInt() and 0xFF // 0 = L2, 1 = R2
                 val effLen = n - 3 // [pad][kind][which] header, then the effect block
-                val s = sink?.takeIf { it.ownsPad(pad) }
+                val s = sinkFor(pad)
                 if (s != null && effLen > 0) {
                     // A captured DualSense: the raw trigger block replays onto the physical pad.
                     val effect = ByteArray(effLen)

@@ -660,7 +660,7 @@ fn split_beside_kid(s: &mut Shell) -> pf_client_core::sides::SideId {
 }
 
 /// `ids` listed, each profile on a seat of its own: a box's door.
-fn on_seats(ids: &[(&str, &str)]) -> ProfilesAnswer {
+pub(super) fn on_seats(ids: &[(&str, &str)]) -> ProfilesAnswer {
     let ProfilesAnswer::Listed(rows) = listed(ids) else {
         unreachable!()
     };
@@ -694,8 +694,8 @@ fn a_host_without_a_second_seat_joins_the_side_that_plays_on_it() {
     assert_eq!(s.take_map_action(), None, "the keyboard stays on the left");
 }
 
-/// The card of a host another side plays on names that side first, where OK joins it: not
-/// with one side, and not once the host's list offers this device a second seat.
+/// The card of a host another side plays on names that side first, whether OK joins it or the
+/// host's list offers this device a second seat. With one side no card names any.
 #[test]
 fn a_host_card_names_the_side_that_plays_on_it() {
     let (mut s, _console, _bus, row) = asking(None);
@@ -709,15 +709,39 @@ fn a_host_card_names_the_side_that_plays_on_it() {
         "{alone}"
     );
     split_beside_kid(&mut s);
-    assert_eq!(said(&mut s), alone.replacen(", ", ", Left side \u{b7} ", 1));
+    let named = alone.replacen(", ", ", Left side \u{b7} ", 1);
+    assert_eq!(said(&mut s), named);
     s.profiles
         .learn("aa11", &on_seats(&[("kid", "Kid"), ("own", "Ben")]));
-    assert_eq!(said(&mut s), alone, "a door: Who plays asks instead");
+    assert_eq!(said(&mut s), named, "a second seat hides nothing");
+}
+
+/// A side plays from its host's answer, which is when the run loop tells the other sides: its
+/// connect card is still up then, waiting for the first picture.
+#[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
+#[test]
+fn a_side_plays_from_the_hosts_answer() {
+    use pf_client_core::connect::ConnectOutcome;
+    use pf_client_core::console::SessionPhase;
+    let (mut s, console, _bus, row) = asking(pick("own", "Ben"));
+    s.pictures = true;
+    s.start_connect(ConnectIntent::to_host(&row, None));
+    console.set_profiles("aa11", listed(&[("kid", "Kid"), ("own", "Ben")]));
+    s.sync();
+    assert_eq!(launched_as(&mut s), Some(Some("own".into())));
+    assert!(s.plays().is_none(), "no answer yet");
+    s.session_phase(SessionPhase::Streaming);
+    assert!(!s.in_stream, "the card waits for the first picture");
+    let plays = s.plays().expect("it plays");
+    assert_eq!(plays.fp_hex, "aa11");
+    assert_eq!(plays.profile_id.as_deref(), Some("own"));
+    s.session_ended(ConnectOutcome::Ended(None));
+    assert!(s.plays().is_none(), "the stream is over");
 }
 
 /// A stream that fails before its first picture while another side plays offers that side: its
-/// row moves everyone here there and closes this side. An end, a stream that played, or a
-/// screen of one side keeps the toast alone.
+/// row moves everyone here there and closes this side, and no toast says the failure twice. An
+/// end, a stream that played, or a screen of one side keeps the toast alone.
 #[test]
 fn a_failed_second_stream_offers_to_join_the_side_that_plays() {
     use pf_client_core::connect::ConnectOutcome;
@@ -734,8 +758,10 @@ fn a_failed_second_stream_offers_to_join_the_side_that_plays() {
     s.in_stream = true;
     s.session_ended(failed());
     assert_eq!(s.stack.len(), depth, "a stream that played dropped");
+    s.toast = None;
     s.session_ended(failed());
     assert!(matches!(s.stack.last(), Some(Screen::Prompt(_))));
+    assert!(s.toast.is_none(), "the question says the failure, no toast");
     finish_motion(&mut s);
     draw(&mut s);
     let say = s.focus_announcement().unwrap_or_default();
@@ -770,10 +796,7 @@ fn a_door_asks_who_plays_with_the_profile_in_use_marked() {
     // Ben leads; Kid beside him plays on the left.
     s.handle_menu(MenuEvent::Move(MenuDir::Right));
     let say = s.focus_announcement().unwrap_or_default();
-    assert!(
-        say.contains(pf_l10n::console::console_profile_other_side()),
-        "{say}"
-    );
+    assert!(say.contains(pf_l10n::console::console_side_left()), "{say}");
     s.handle_menu(MenuEvent::Confirm);
     assert_eq!(launched_as(&mut s), None, "Kid can't be picked here");
     s.handle_menu(MenuEvent::Move(MenuDir::Left));
