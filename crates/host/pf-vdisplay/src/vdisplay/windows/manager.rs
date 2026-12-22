@@ -761,7 +761,7 @@ fn needs_resize(requested: Mode, committed: Mode, want: Mode) -> bool {
 #[derive(Default)]
 struct MgrInner {
     /// Live/kept slots, keyed by identity slot (`1..=15`) or `0` for
-    /// anonymous/GameStream (at most one; no identity to find another slot by).
+    /// anonymous (at most one; no identity to find another slot by).
     slots: BTreeMap<u32, Slot>,
     group: GroupState,
     /// When a stream end last disconnected this seat's session ([`rebuild_after_last_remove`]).
@@ -2881,7 +2881,7 @@ fn process_slot_plan(
 
 /// Resolves one logical connector through the process-wide seat plan. Seat
 /// hosts bypass the identity map. Console hosts use its bounded candidate set,
-/// with slot 0 for anonymous/GameStream and shared-identity clients, one
+/// with slot 0 for anonymous and shared-identity clients, one
 /// device at a time ([`WindowsSlotPlan::connector`](super::identity::WindowsSlotPlan::connector)).
 fn resolve_slot_id(
     client_fp: Option<[u8; 32]>,

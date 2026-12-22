@@ -17,13 +17,11 @@ const RELIGHT_WAIT: Duration = Duration::from_secs(4);
 
 /// The screen `client` gets at a connect: `wanted`, else what the operator set it to
 /// ([`screen_target`] without its own pick), or its own screen when that monitor is off,
-/// missing, or streamed by another device. A monitor that only the displays kept for `holder`
-/// keep off is lit again first ([`light_again`]). `holder` is `client`, or on GameStream `None`:
-/// its displays carry no device. Blocking.
+/// missing, or streamed by another device. A monitor that only the displays kept for `client`
+/// keep off is lit again first ([`light_again`]). Blocking.
 pub(crate) fn resolve_screen(
     client: Option<[u8; 32]>,
     wanted: Option<DisplayTarget>,
-    holder: Option<[u8; 32]>,
 ) -> ScreenPick {
     let relight = |want: &str| {
         let connector = want.to_owned();
@@ -31,7 +29,7 @@ pub(crate) fn resolve_screen(
         light_again(
             want,
             mirrors(&DisplayTarget::Monitor(want.into())),
-            move || registry::relight(&connector, holder),
+            move || registry::relight(&connector, client),
             lit,
             RELIGHT_WAIT,
         )
@@ -451,7 +449,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_macos_own_screen_is_virtual_where_macos_makes_one() {
-        let pick = resolve_screen(None, Some(DisplayTarget::Own), None);
+        let pick = resolve_screen(None, Some(DisplayTarget::Own));
         let desk = on_the_desk(false, Some(Compositor::MacOs), Some(true));
         if creates_displays() {
             assert_eq!(pick.target, DisplayTarget::Own);

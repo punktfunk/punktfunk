@@ -239,7 +239,7 @@ pub fn host_hdr_capable(encoder: &crate::encode::Resolved) -> bool {
 #[cfg(feature = "gamestream")]
 fn mirrored_by(device: Option<[u8; 32]>) -> Option<String> {
     #[cfg(target_os = "macos")]
-    return crate::vdisplay::resolve_screen(device, None, None)
+    return crate::vdisplay::resolve_screen(device, None)
         .target
         .into_monitor();
     #[cfg(not(target_os = "macos"))]

@@ -381,12 +381,9 @@ fn run(
     tracing::info!(%client, "video: client endpoint learned");
     let client_label = client.ip().to_string();
     // The Moonlight cert names the device whose screen this stream opens.
-    let device = life
-        .fingerprint
-        .as_deref()
-        .and_then(|h| <[u8; 32] as hex::FromHex>::from_hex(h).ok());
+    let device = GsDevice::of(life);
     // Decided once: every plan of this stream, and the pooled capturer's key, read this pick.
-    let screen = crate::vdisplay::resolve_screen(device, None, None);
+    let screen = crate::vdisplay::resolve_screen(device.fp, None);
     cfg.mirrored = crate::vdisplay::mirrors(&screen.target);
 
     // Not pooled: a reconnect at a different resolution needs a freshly-sized output.
@@ -406,7 +403,7 @@ fn run(
             landed,
             #[cfg(target_os = "linux")]
             lease,
-        } = open_gs_virtual_source(&cfg, app, command.as_deref(), life, true, device, &ending)?;
+        } = open_gs_virtual_source(&cfg, app, command.as_deref(), life, true, &device, &ending)?;
         cfg.encoder = encoder;
         // GameStream holds a real display; without this, Windows `admit` budgets cannot see it.
         // The launch's row takes the display, or a resume adds an anonymous one. A joiner's row
@@ -494,7 +491,7 @@ fn run(
                 command.as_deref(),
                 life,
                 false,
-                device,
+                &device,
                 &ending,
             )?;
             // A native client joining this display next finds it where it moved.
@@ -897,6 +894,44 @@ fn blend_capable_metadata_cursor(cfg: &StreamConfig) -> bool {
     crate::session_plan::encoder_blends_cursor(cfg.codec, cfg.bit_depth(), cfg.hdr, &cfg.encoder)
 }
 
+/// The paired device a stream opens its display for.
+#[derive(Default)]
+struct GsDevice {
+    /// SHA-256 of its certificate. `None` when the launch named no device.
+    fp: Option<[u8; 32]>,
+    /// [`GsDevice::topology`]'s answer at the first open. A rebuild keeps it, so a device that
+    /// connected since does not change what the monitors do.
+    topology: std::cell::OnceCell<Option<crate::vdisplay::policy::Topology>>,
+}
+
+impl GsDevice {
+    fn of(life: &GameLifetime) -> GsDevice {
+        let fp = life.fingerprint.as_deref();
+        GsDevice {
+            fp: fp.and_then(|h| <[u8; 32] as hex::FromHex>::from_hex(h).ok()),
+            ..Default::default()
+        }
+    }
+
+    /// What this device's own screen on `compositor` does with the host's monitors, as a native
+    /// session settles it: the operator's setting for the device, then the first-session rule.
+    /// `None` for a shared display and for a monitor, which leave the monitors alone.
+    fn topology(
+        &self,
+        cfg: &StreamConfig,
+        compositor: crate::vdisplay::Compositor,
+    ) -> Option<crate::vdisplay::policy::Topology> {
+        if cfg.joined.is_some() || cfg.mirrored {
+            return None;
+        }
+        *self.topology.get_or_init(|| {
+            let fp = crate::vdisplay::policy::fp_hex(self.fp);
+            let wanted = crate::vdisplay::wanted_topology(fp.as_deref(), false);
+            crate::vdisplay::session_topology(self.fp, wanted, compositor).0
+        })
+    }
+}
+
 /// An opened virtual source.
 struct GsSource {
     capturer: Box<dyn Capturer>,
@@ -927,7 +962,7 @@ fn open_gs_virtual_source(
     command: Option<&str>,
     life: &GameLifetime,
     revive: bool,
-    device: Option<[u8; 32]>,
+    device: &GsDevice,
     ending: &dyn Fn() -> bool,
 ) -> Result<GsSource> {
     // The owner moves on a Desktop↔Game switch; once it is gone, the display joined at launch.
@@ -973,13 +1008,15 @@ fn open_gs_virtual_source(
         }
         None => cfg,
     };
-    let vd = crate::vdisplay::open_for(compositor, device, None).context("open virtual display")?;
+    let vd =
+        crate::vdisplay::open_for(compositor, device.fp, None).context("open virtual display")?;
     let launch = command.filter(|_| revive);
     open_gs_source_on(
         vd,
         cfg,
         launch,
         life,
+        device,
         joined,
         compositor,
         gamescope_route,
@@ -988,13 +1025,13 @@ fn open_gs_virtual_source(
     )
 }
 
-/// The source on `vd`, opened on `compositor` and `gamescope_route`, or on the display `joined`
-/// shares. `vd` takes the session's display request before the registry acquires it. Does not
-/// launch the app — a rebuild must not re-spawn it — but hands `command` to a display that
-/// starts the launch with itself, and says where a launch lands. Each attempt acquires an
-/// output and waits for its first frame ([`build_with_retry`]), with an IDD-push capture's
-/// lease held across them ([`idd_retry_hold`]); a `connect` gets a native bring-up's attempts.
-/// The capturer owns the output keepalive; the factory is dropped here.
+/// The source on `vd`, opened for `device` on `compositor` and `gamescope_route`, or on the
+/// display `joined` shares. `vd` takes the session's display request before the registry
+/// acquires it. Does not launch the app — a rebuild must not re-spawn it — but hands `command`
+/// to a display that starts the launch with itself, and says where a launch lands. Each attempt
+/// acquires an output and waits for its first frame ([`build_with_retry`]), with an IDD-push
+/// capture's lease held across them ([`idd_retry_hold`]); a `connect` gets a native bring-up's
+/// attempts. The capturer owns the output keepalive; the factory is dropped here.
 ///
 /// [`build_with_retry`]: crate::encode_recovery::build_with_retry
 /// [`idd_retry_hold`]: crate::encode_recovery::idd_retry_hold
@@ -1004,17 +1041,18 @@ fn open_gs_source_on(
     cfg: &StreamConfig,
     command: Option<&str>,
     life: &GameLifetime,
+    device: &GsDevice,
     joined: Option<super::GsJoin>,
     compositor: crate::vdisplay::Compositor,
     gamescope_route: Option<crate::vdisplay::GamescopeRoute>,
     connect: bool,
     ending: &dyn Fn() -> bool,
 ) -> Result<GsSource> {
-    // The display is nobody's screen: no identity, topology, glass, isolation or start report.
+    // Moonlight names no glass, no HDR volume and no screen wish, and takes no start report.
     let params = crate::vdisplay::SessionParams {
         screen: None,
-        topology: None,
-        client_fp: None,
+        topology: device.topology(cfg, compositor),
+        client_fp: device.fp,
         screen_of: None,
         client_hdr: None,
         display_mm: None,
@@ -1034,11 +1072,11 @@ fn open_gs_source_on(
     };
     params.apply(&mut *vd);
     // Register an unread stop flag so a later session can preempt (3 s grace, then force).
-    // Anonymous slot 0 — only another slot-0 connect preempts it.
+    // Only another connect on this device's slot preempts it.
     let capture = gs_session_plan(cfg, false).capture;
     let _idd_setup_guard = crate::windows::idd::setup_guard(
         capture,
-        None,
+        device.fp,
         (cfg.width, cfg.height),
         &std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     )?;
@@ -3718,6 +3756,9 @@ mod tests {
         use crate::vdisplay::{Compositor, DisplayKind, GamescopeRoute};
         use std::sync::Mutex;
 
+        /// The certificate hash of the paired device a session names.
+        const DEVICE: [u8; 32] = [0x5e; 32];
+
         /// The title a launch hands its display.
         const GAME: &str = "steam steam://rungameid/1";
 
@@ -3800,7 +3841,7 @@ mod tests {
                 quit: Arc::new(AtomicBool::new(false)),
                 preempted: Arc::new(AtomicBool::new(false)),
                 hold: Default::default(),
-                fingerprint: None,
+                fingerprint: Some(hex::encode(DEVICE)),
                 owner_ip: None,
                 av_ping: [0; crate::gamestream::AV_PING_LEN],
                 on_game_exit: Arc::new(|| {}),
@@ -3839,6 +3880,7 @@ mod tests {
         ) -> (Handed, bool) {
             let held = Held::default();
             let life = lifetime();
+            let device = GsDevice::of(&life);
             let vd = Box::new(Recorder(DisplayKind::Own(compositor), held.clone()));
             let joined = cfg.joined.clone();
             let connect = false;
@@ -3847,6 +3889,7 @@ mod tests {
                 cfg,
                 command,
                 &life,
+                &device,
                 joined,
                 compositor,
                 route,
@@ -3862,7 +3905,7 @@ mod tests {
             )
         }
 
-        /// The screen nobody's display of `compositor` is asked for at `(width, height, hz)`.
+        /// The screen [`DEVICE`]'s display of `compositor` is asked for at `(width, height, hz)`.
         fn screen(compositor: Compositor, (width, height, refresh_hz): (u32, u32, u32)) -> String {
             let mode = punktfunk_core::Mode {
                 width,
@@ -3871,15 +3914,22 @@ mod tests {
                 refresh_mhz: 0,
             };
             let kind = DisplayKind::Own(compositor);
-            format!("{:?}", crate::vdisplay::Screen::without_client(kind, mode))
+            let glass = crate::vdisplay::Glass::default();
+            let screen = crate::vdisplay::Screen::resolve(kind, mode, Some(DEVICE), glass);
+            format!("{screen:?}")
         }
 
-        /// GameStream's own display opens at the client's size and rate, not a multiple, for
-        /// nobody's device and glass. It holds the session's HDR, the launch command and the
-        /// route, no join, and no identity, topology, client HDR, isolation or start report.
+        /// GameStream's own display opens at the client's size and rate, not a multiple, for the
+        /// paired device and no glass. It holds the session's HDR, the launch command and the
+        /// route, no join, and no client HDR, isolation or start report. No topology is carried
+        /// on a host with no saved display settings.
         /// gamescope's capture carries no pointer metadata, so the hardware cursor stays off.
         #[test]
         fn a_moonlight_display_opens_at_the_clients_mode() {
+            const TEST: &str = "a_moonlight_display_opens_at_the_clients_mode";
+            if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
             let cfg = StreamConfig {
                 width: 2560,
                 height: 1440,
@@ -3898,7 +3948,7 @@ mod tests {
                     join_live: false,
                     launch: Some(GAME.into()),
                     route,
-                    client_fp: None,
+                    client_fp: Some(DEVICE),
                     topology: None,
                     client_hdr: None,
                     isolation: None,
@@ -3931,13 +3981,63 @@ mod tests {
                     join_live: true,
                     launch: None,
                     route: None,
-                    client_fp: None,
+                    client_fp: Some(DEVICE),
                     topology: None,
                     client_hdr: None,
                     isolation: None,
                     start_report: false,
                 }
             );
+        }
+
+        /// The operator's display setting for a Moonlight device reaches its display, and one
+        /// the device made itself does not. A rebuild keeps what the first open settled. A shared
+        /// display and a monitor carry none.
+        #[test]
+        fn a_moonlight_device_opens_under_its_own_display_settings() {
+            use crate::session_launch::launch_rows;
+            use crate::vdisplay::policy::{prefs, SetBy, Topology};
+            const TEST: &str = "a_moonlight_device_opens_under_its_own_display_settings";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            let set = |topology, set_by| {
+                let edited = prefs().update(|p| {
+                    p.topology = Topology::Primary;
+                    let row = p.clients.entry(hex::encode(DEVICE)).or_default();
+                    (row.topology, row.set_by) = (Some(topology), set_by);
+                    true
+                });
+                assert!(edited.unwrap());
+            };
+            let cfg = cfg(1, false);
+            let opens = |cfg: &StreamConfig| opened(Compositor::Kwin, cfg, None, None).0;
+            set(Topology::Extend, None);
+            assert_eq!(opens(&cfg).topology, Some(Topology::Extend));
+            set(Topology::Extend, Some(SetBy::Device));
+            assert_eq!(opens(&cfg).topology, Some(Topology::Primary));
+
+            let device = GsDevice::of(&lifetime());
+            assert_eq!(
+                device.topology(&cfg, Compositor::Kwin),
+                Some(Topology::Primary)
+            );
+            set(Topology::Extend, None);
+            assert_eq!(
+                device.topology(&cfg, Compositor::Kwin),
+                Some(Topology::Primary)
+            );
+
+            let mirrored = StreamConfig {
+                mirrored: true,
+                ..cfg.clone()
+            };
+            assert_eq!(opens(&mirrored).topology, None);
+            let joined = StreamConfig {
+                joined: Some(((1920, 1080, 60), Default::default())),
+                ..cfg
+            };
+            assert_eq!(opens(&joined).topology, None);
         }
 
         /// A display that fails its first create for a moment and every later one for good.
@@ -3974,6 +4074,7 @@ mod tests {
                 &cfg,
                 None,
                 &lifetime(),
+                &GsDevice::default(),
                 None,
                 compositor,
                 None,

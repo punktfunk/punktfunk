@@ -467,7 +467,7 @@ pub trait VirtualDisplay: Send {
     }
     /// Client cert fingerprint for a stable virtual-monitor identity across reconnects (DPI, etc.).
     /// Windows: EDID serial. KWin: per-slot output name. Mutter: host-side persistence (virtual
-    /// monitors cannot carry identity). `None` = anonymous / GameStream → auto slot. Default no-op.
+    /// monitors cannot carry identity). `None` = anonymous → auto slot. Default no-op.
     fn set_client_identity(&mut self, _fingerprint: Option<[u8; 32]>) {}
     /// The topology the next [`create`](Self::create) applies ([`SessionParams::topology`]).
     /// `None` reads [`crate::effective_topology`] there. Default no-op: a backend that applies
