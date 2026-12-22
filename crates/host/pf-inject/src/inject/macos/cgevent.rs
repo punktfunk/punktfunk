@@ -20,7 +20,7 @@ use objc2_core_foundation::{
     CGPoint,
 };
 use objc2_core_graphics::{
-    CGDirectDisplayID, CGDisplayBounds, CGDisplayChangeSummaryFlags,
+    CGDirectDisplayID, CGDisplayBounds, CGDisplayChangeSummaryFlags, CGDisplayMirrorsDisplay,
     CGDisplayRegisterReconfigurationCallback, CGEvent, CGEventField, CGEventFlags,
     CGEventTapLocation, CGEventType, CGMainDisplayID, CGMouseButton, CGPreflightPostEventAccess,
     CGRequestPostEventAccess, CGScrollEventUnit,
@@ -365,12 +365,17 @@ fn build(p: Post) -> Option<CFRetained<CGEvent>> {
     Some(event)
 }
 
-/// The cursor, read now, and each screen's display bounds, read once per display epoch.
+/// The cursor, read now, and each screen's display bounds, read once per display epoch. A
+/// display that mirrors another shows that one's desktop, so its bounds are the other's: its
+/// own can read 1x1.
 pub(crate) fn desk() -> Desk {
     WATCH.call_once(watch_displays);
     let cursor = CGEvent::new(None).map_or_else(CGPoint::default, |e| CGEvent::location(Some(&e)));
     let rect = |id| {
-        let r = CGDisplayBounds(id);
+        let r = CGDisplayBounds(match CGDisplayMirrorsDisplay(id) {
+            0 => id,
+            shown => shown,
+        });
         (r.origin.x, r.origin.y, r.size.width, r.size.height)
     };
     let epoch = DISPLAY_EPOCH.load(Ordering::Acquire);

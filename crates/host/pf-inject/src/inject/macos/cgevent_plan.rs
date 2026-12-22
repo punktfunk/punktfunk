@@ -615,9 +615,10 @@ fn button_types(button: u32) -> (u32, u32, u32) {
     }
 }
 
-/// The stream display's bounds, or `main` when there is none or it is gone (an empty rect).
+/// The stream display's bounds, or `main` when there is none, it is gone (an empty rect) or
+/// macOS dropped it to 1x1, a display with no usable mode.
 pub(crate) fn pick_bounds(stream: Option<Rect>, main: Rect) -> Rect {
-    stream.filter(|r| r.2 >= 1.0 && r.3 >= 1.0).unwrap_or(main)
+    stream.filter(|r| r.2 > 1.0 && r.3 > 1.0).unwrap_or(main)
 }
 
 /// Display rects read once per display-configuration epoch, keyed by display id. A new epoch
@@ -1511,6 +1512,8 @@ mod tests {
             main,
             "a gone display"
         );
+        // A move over a display macOS dropped to 1x1 must not pin the pointer to its corner.
+        assert_eq!(pick_bounds(Some((3000.0, 0.0, 1.0, 1.0)), main), main);
     }
 
     /// A rect is read once per epoch and display; a new epoch, a resize included, reads again.
