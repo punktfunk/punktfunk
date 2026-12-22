@@ -240,7 +240,8 @@ in
           users, so no other user's `systemd --user` instance can start them. That matters because
           `systemd.user.*` installs into every user's manager — including root's, which exists as
           soon as anyone logs in as root — and a second host silently wins the race for the fixed
-          ports, leaving the real one restarting forever on "Address already in use".
+          ports, leaving the real one restarting forever on "Address already in use". With
+          `seats.enable`, the plugin runner also starts for the seats and the box's owner.
 
           Left empty, the units are merely refused to SYSTEM users (`ConditionUser=!@system`), so
           any normal login can still run the host by hand and root still cannot.
@@ -820,7 +821,16 @@ in
       systemd.packages = [ cfg.scripting.package ];
       systemd.user.services.punktfunk-scripting = {
         # Same scoping as the host: a root-side runner would talk to the wrong session's mgmt API.
-        unitConfig.ConditionUser = userScope;
+        # With seats on, a made seat's account runs this unit too. That is a system user no list
+        # names, so its group lets it in; `|` on both lines means either is enough.
+        unitConfig =
+          if cfg.seats.enable then
+            {
+              ConditionUser = if cfg.host.users == [ ] then "|!@system" else userScope;
+              ConditionGroup = "|punktfunk-games";
+            }
+          else
+            { ConditionUser = userScope; };
         wantedBy = optional cfg.scripting.autoStart "default.target";
         # Each plugin runs inside its own `bwrap` sandbox, built by the runner. A network plugin's
         # namespace comes from `unshare` and is connected by pasta.
@@ -938,7 +948,7 @@ in
       # seats on is the opt-in the other distros ask for with `usermod`, so `host.users` join it.
       users.groups.punktfunk-update = { };
       # Every seat user and the owner (the supervisor adds seat users at each start); it also
-      # gates the encode-worker wrapper.
+      # gates the encode-worker wrapper, and lets the plugin runner start for them.
       users.groups.punktfunk-games = { };
       users.users = genAttrs cfg.host.users (_: {
         extraGroups = [
