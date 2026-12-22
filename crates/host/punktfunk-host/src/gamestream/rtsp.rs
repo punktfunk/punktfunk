@@ -362,6 +362,7 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                                 state.hold.lock().unwrap_or_else(|e| e.into_inner()).take(),
                             ),
                             fingerprint: ls.owner_fp.map(hex::encode),
+                            profile: super::nvhttp::owner_profile(state),
                             owner_ip: ls.peer_ip,
                             av_ping: state.av_ping_payload(),
                             on_game_exit: {
@@ -1021,6 +1022,62 @@ mod tests {
             body.push_str(&format!("a={k}:{v}\r\n"));
         }
         parse_announce(&body)
+    }
+
+    /// A Moonlight session plays as the box's owner, so every event PLAY raises names the
+    /// owner's profile.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_moonlight_session_names_the_owners_profile() {
+        const TEST: &str = "a_moonlight_session_names_the_owners_profile";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let st = crate::gamestream::test_state();
+        let path = pf_paths::config_dir().join("profiles.json");
+        let profiles = crate::profiles::Profiles::load_with(Some(path), None);
+        profiles.ensure_owner("box").unwrap();
+        let owner = profiles.owner_id();
+        assert!(owner.is_some());
+        assert!(st.profiles.set(Arc::new(profiles)).is_ok());
+        *st.launch.lock().unwrap() = Some(LaunchSession {
+            gcm_key: [0; 16],
+            rikeyid: 0,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            appid: 1,
+            host_audio: false,
+            peer_ip: None,
+            owner_fp: Some([0x5e; 32]),
+        });
+        *st.stream.lock().unwrap() = stream_config(&announce(&[]), None);
+        // Already running, so PLAY opens no sound.
+        st.audio_streaming.store(true, Ordering::SeqCst);
+        let play = Request {
+            method: "PLAY".into(),
+            uri: "/".into(),
+            cseq: "7".into(),
+            head: String::new(),
+            body: String::new(),
+        };
+        assert!(handle_request(&play, &st, None).starts_with("RTSP/1.0 200"));
+
+        const RAISED: [&str; 3] = ["stream.started", "client.connected", "session.started"];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let named = loop {
+            let raised = crate::events::bus().subscribe(0).catch_up;
+            let named: Vec<_> = (raised.iter().map(|e| &e.kind))
+                .filter(|kind| RAISED.contains(&kind.name()))
+                .map(|kind| (kind.name(), kind.profile().map(|p| p.id.clone())))
+                .collect();
+            if named.len() == RAISED.len() || Instant::now() > deadline {
+                break named;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        st.streaming.store(false, Ordering::SeqCst);
+        assert_eq!(named, RAISED.map(|event| (event, owner.clone())));
     }
 
     /// Unauthenticated listener: a request that never finishes must not pin a

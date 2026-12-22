@@ -126,6 +126,17 @@ pub(super) fn owner_opens(st: &GsState, fp: Option<&str>) -> bool {
     profiles.opens(&owner, fp) == crate::profiles::Opens::Yes
 }
 
+/// The owner's profile as events and play time name it. `None` with no profile store or no owner
+/// in it.
+pub(super) fn owner_profile(st: &GsState) -> Option<crate::events::ProfileRef> {
+    let profiles = st.profiles.get()?;
+    let owner = profiles.pick(None, Some(&profiles.owner_id()?)).ok()?;
+    Some(crate::events::ProfileRef {
+        id: owner.id,
+        display_name: owner.display_name,
+    })
+}
+
 /// Resume/cancel: true if there is no session, fingerprints match, or either side is unknown.
 /// Unknown fingerprints fail open so a same-client control is never locked out.
 fn peer_may_control_session(peer: &Option<Extension<PeerCertFingerprint>>, st: &GsState) -> bool {

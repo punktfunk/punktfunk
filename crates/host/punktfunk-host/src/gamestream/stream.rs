@@ -133,6 +133,8 @@ pub struct GameLifetime {
     pub hold: std::sync::Mutex<Option<crate::vdisplay::admission::Reservation>>,
     /// Paired client's cert fingerprint; only it can reclaim the launch. `None` if unread.
     pub fingerprint: Option<String>,
+    /// The profile the session plays as ([`super::nvhttp::owner_profile`]).
+    pub profile: Option<crate::events::ProfileRef>,
     /// Launching peer's source IP ([`super::LaunchSession::peer_ip`]). Bound when the video
     /// thread learns its UDP endpoint so an off-path LAN peer cannot win the race. `None` = open.
     pub owner_ip: Option<std::net::IpAddr>,
@@ -205,14 +207,14 @@ pub fn start(
                 launch: app.as_ref().map(|a| a.title.clone()),
                 plane: crate::events::Plane::Gamestream,
                 preset: None,
-                profile: None,
+                profile: life.profile.clone(),
             });
             let event_client = crate::events::ClientRef {
                 name: client_label.clone(),
                 fingerprint: life.fingerprint.clone(),
                 plane: crate::events::Plane::Gamestream,
                 preset: None,
-                profile: None,
+                profile: life.profile.clone(),
             };
             crate::events::emit(crate::events::EventKind::ClientConnected {
                 client: event_client.clone(),
@@ -235,6 +237,7 @@ pub fn start(
             // mask its input filter reads, with the owner's record as `ceiling` and deadline.
             let controls = crate::session_status::SessionControls {
                 fingerprint: life.fingerprint.clone(),
+                profile: life.profile.clone(),
                 muted: audio.muted.clone(),
                 ..crate::session_status::SessionControls::open()
             };
@@ -3334,6 +3337,14 @@ mod tests {
             quits: Arc<AtomicUsize>,
         }
 
+        /// The box owner's profile, as `/launch` finds it.
+        fn profile() -> crate::events::ProfileRef {
+            crate::events::ProfileRef {
+                id: launch_rows::PROFILE.into(),
+                display_name: "Owner".into(),
+            }
+        }
+
         fn session() -> Session {
             let quit = Arc::new(AtomicBool::new(false));
             let quits = Arc::new(AtomicUsize::new(0));
@@ -3346,6 +3357,7 @@ mod tests {
                     preempted: Arc::new(AtomicBool::new(false)),
                     hold: Default::default(),
                     fingerprint: Some(FP.into()),
+                    profile: Some(profile()),
                     owner_ip: launch_rows::PEER.parse().ok(),
                     av_ping: [0; crate::gamestream::AV_PING_LEN],
                     on_game_exit: Arc::new(move || {
@@ -3354,6 +3366,7 @@ mod tests {
                 },
                 controls: crate::session_status::SessionControls {
                     fingerprint: Some(FP.into()),
+                    profile: Some(profile()),
                     ..crate::session_status::SessionControls::open()
                 },
                 row: crate::session_status::tests::fake_compat().0,
@@ -3855,6 +3868,7 @@ mod tests {
                 preempted: Arc::new(AtomicBool::new(false)),
                 hold: Default::default(),
                 fingerprint: Some(hex::encode(DEVICE)),
+                profile: None,
                 owner_ip: None,
                 av_ping: [0; crate::gamestream::AV_PING_LEN],
                 on_game_exit: Arc::new(|| {}),
