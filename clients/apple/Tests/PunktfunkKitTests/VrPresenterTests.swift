@@ -112,6 +112,17 @@ final class VrPresenterTests: XCTestCase {
         }
     }
 
+    /// Refused before the display is looked for, so nothing of the headset is touched.
+    @MainActor
+    func testAStoppedPresenterDoesNotStartAgain() throws {
+        let presenter = try XCTUnwrap(
+            VrPresenter(tracker: XCTUnwrap(Psvr2Tracker()), optics: Self.optics), "no Metal device")
+        presenter.stop()
+        XCTAssertThrowsError(try presenter.start(refreshHz: 90)) {
+            XCTAssertEqual($0 as? VrPresenterError, .startedBefore)
+        }
+    }
+
     /// A start that kept the display's mode renews it at the first picture, once; one that changed
     /// the mode does not.
     func testAKeptModeIsRenewedAtTheFirstPicture() throws {
