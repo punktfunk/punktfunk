@@ -608,50 +608,82 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
         }
     };
     params.apply(&mut *vd);
-    let quit = base.life.quit_flag().clone();
+    let mut display = ScreenDisplay {
+        vd,
+        plan,
+        intent,
+        who: Some(fp),
+        glass: params.glass(),
+    };
+    if run.leaving(&base) {
+        return;
+    }
+    let au_seq = run.seq.au_seq.load(Ordering::Relaxed);
+    let pipe = match display.build(&base, &run, au_seq) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen did not build");
+            return;
+        }
+    };
+    run_pipelines(&base, &mut run, &mut display, pipe);
+    run.set_built(None);
+}
+
+/// The display of one further screen and what each pipeline built on it asks for.
+struct ScreenDisplay {
+    vd: Box<dyn crate::vdisplay::VirtualDisplay>,
+    plan: crate::session_plan::SessionPlan,
+    intent: crate::native::geometry::Intent,
+    /// The screen's display identity ([`screen_identity`]).
+    who: Option<[u8; 32]>,
+    glass: crate::vdisplay::Glass,
+}
+
+impl ScreenDisplay {
+    /// A pipeline whose first access unit is numbered `au_seq`, at the rate and share now.
+    fn build(&mut self, base: &ScreenBase, run: &ScreenRun, au_seq: u32) -> Result<Pipeline> {
+        let _idd_setup = crate::windows::idd::setup_guard(
+            self.plan.capture,
+            self.who,
+            (run.mode.width, run.mode.height),
+            &run.stop,
+        )?;
+        let req = BuildRequest {
+            terms: base.terms.clone(),
+            intent: self.intent,
+            bitrate_kbps: base.live_bitrate.load(Ordering::Relaxed),
+            bitrate_auto: false,
+            bit_depth: base.bit_depth,
+            enc_of: enc_of(base, run),
+            plan: self.plan,
+            wire_seq_base: au_seq,
+            screen: run.index,
+            who: self.who,
+            glass: self.glass,
+        };
+        let quit = base.life.quit_flag();
+        build_pipeline_with_retry(&mut self.vd, &req, quit, &run.stop, None, 1..=4, None)
+    }
+}
+
+/// Tell the client what `pipe` delivers under `epoch` and stream it, then the pipeline built
+/// after each loss, until the screen stops or a build fails. The slot's next loop continues
+/// the epoch and the frame index.
+fn run_pipelines(
+    base: &ScreenBase,
+    run: &mut ScreenRun,
+    display: &mut ScreenDisplay,
+    mut pipe: Pipeline,
+) {
     let (mut epoch, mut au_seq, mut lost) = (
         run.seq.epoch.load(Ordering::Relaxed),
         run.seq.au_seq.load(Ordering::Relaxed),
         0u32,
     );
-    while !run.leaving(&base) && lost <= MAX_REBUILDS {
-        let pipe = {
-            let _idd_setup = match crate::windows::idd::setup_guard(
-                plan.capture,
-                Some(fp),
-                (run.mode.width, run.mode.height),
-                &run.stop,
-            ) {
-                Ok(g) => g,
-                Err(e) => {
-                    tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen slot refused");
-                    break;
-                }
-            };
-            let req = BuildRequest {
-                terms: base.terms.clone(),
-                intent,
-                bitrate_kbps: base.live_bitrate.load(Ordering::Relaxed),
-                bitrate_auto: false,
-                bit_depth: base.bit_depth,
-                enc_of: enc_of(&base, &run),
-                plan,
-                wire_seq_base: au_seq,
-                screen: run.index,
-                who: params.client_fp,
-                glass: params.glass(),
-            };
-            build_pipeline_with_retry(&mut vd, &req, &quit, &run.stop, None, 1..=4, None)
-        };
-        let pipe = match pipe {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen did not build");
-                break;
-            }
-        };
+    loop {
         let delivered = pipe.geometry.delivered();
-        let (x, y) = place(&mut *vd, pipe.display_gen, false);
+        let (x, y) = place(&mut *display.vd, pipe.display_gen, false);
         let mut cfg = StreamConfig {
             stream: run.stream,
             epoch,
@@ -660,7 +692,7 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
             ..Default::default()
         };
         cfg.set_format(super::state::format_of(
-            &plan,
+            &display.plan,
             &*pipe.capturer,
             base.bit_depth,
         ));
@@ -668,7 +700,7 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
         // config names this screen until it stops, and no config follows one that dropped it.
         {
             let mut built = run.built.lock().unwrap_or_else(|e| e.into_inner());
-            if run.leaving(&base) {
+            if run.leaving(base) {
                 break;
             }
             *built = Some(Screen {
@@ -687,26 +719,36 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
         }
         tracing::info!(screen = run.index, ?delivered, x, y, "screen built");
         let sent_before = au_seq;
-        match stream_screen(&base, &mut run, &mut *vd, pipe, epoch, &mut au_seq) {
+        match stream_screen(base, run, &mut *display.vd, pipe, epoch, &mut au_seq) {
             Ended::Stop => break,
             Ended::Rebuild => {
                 lost = losses_in_a_row(lost, au_seq != sent_before);
                 epoch = epoch.wrapping_add(1);
             }
         }
+        if run.leaving(base) {
+            break;
+        }
+        if lost > MAX_REBUILDS {
+            tracing::warn!(
+                screen = run.index,
+                lost,
+                "screen's capture was lost again after each rebuild — the screen is left out"
+            );
+            break;
+        }
+        pipe = match display.build(base, run, au_seq) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen did not build");
+                break;
+            }
+        };
     }
     run.seq
         .epoch
         .store(epoch.wrapping_add(1), Ordering::Relaxed);
     run.seq.au_seq.store(au_seq, Ordering::Relaxed);
-    if lost > MAX_REBUILDS {
-        tracing::warn!(
-            screen = run.index,
-            lost,
-            "screen's capture was lost again after each rebuild — the screen is left out"
-        );
-    }
-    run.set_built(None);
 }
 
 /// A further screen the client may ask for: a slot past the first, at a mode the handshake
