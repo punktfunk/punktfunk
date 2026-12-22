@@ -242,6 +242,14 @@ impl InputInjector for MouseLayer {
     fn motion_reports(&self) -> usize {
         self.inner.motion_reports()
     }
+
+    fn locks(&self) -> u32 {
+        self.inner.locks()
+    }
+
+    fn clear_locks(&mut self, locks: u32) -> Result<()> {
+        self.inner.clear_locks(locks)
+    }
 }
 
 #[cfg(test)]

@@ -36,7 +36,8 @@ public final class VrStreamStatus: ObservableObject {
 /// What a home observes: whether a VR stream can start, and which host one runs to.
 @MainActor
 public final class VrStreamDriver: ObservableObject {
-    public static let shared = VrStreamDriver(access: VrUsbAccess.current, watches: true)
+    public static let shared = VrStreamDriver(
+        access: VrUsbAccess.current, watches: true, askForDesktop: VrDisplay.askForDesktop)
 
     /// How long a quit waits for a live stream to end, as `SessionModel.quitAll` waits for its
     /// connections to close.
@@ -61,6 +62,7 @@ public final class VrStreamDriver: ObservableObject {
     private let access: Bool
     private let windows: Bool
     private let defaults: UserDefaults
+    private let askForDesktop: @MainActor () -> VrDisplay.Asked
     private let now: @MainActor () -> TimeInterval
     private var watch: VrHeadsetWatch?
     private var session: VrStreamControl?
@@ -77,13 +79,16 @@ public final class VrStreamDriver: ObservableObject {
 
     /// `access`: this build may read the headset (`VrUsbAccess`); without it nothing watches and
     /// nothing starts. `watches` starts the headset watch; `windows` opens the stream's window.
-    /// `now` is a clock in seconds.
+    /// `askForDesktop` changes this Mac's displays, so only the app's own driver passes the real
+    /// one. `now` is a clock in seconds.
     init(access: Bool, watches: Bool, windows: Bool = true, defaults: UserDefaults = .standard,
          center: NotificationCenter = NSWorkspace.shared.notificationCenter,
+         askForDesktop: @escaping @MainActor () -> VrDisplay.Asked = { .unavailable },
          now: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.access = access
         self.windows = windows
         self.defaults = defaults
+        self.askForDesktop = askForDesktop
         self.now = now
         seen = defaults.bool(forKey: DefaultsKey.vrHeadsetSeen)
         sleepObserver = center.addObserver(
@@ -139,19 +144,25 @@ public final class VrStreamDriver: ObservableObject {
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         headset.begin()
-        // Before the window, so a headset that is up shows no waiting view.
-        advance()
+        // Before the window, so a headset that is up shows no waiting view. An ask for its display
+        // holds the main thread and moves windows, so that comes with the timer, after the window.
+        if headset.facts.missing == .desktop { status.state = .waiting(nil) } else { advance() }
         openWindow()
         return live != nil
     }
 
-    /// Opens the headset for the stream that waits for it, or says what it waits for.
+    /// Opens the headset for the stream that waits for it, asks macOS for its display, or says
+    /// what it waits for.
     private func advance() {
         guard live != nil, session == nil, let make else { return }
         watch?.lookAgain()
         switch headset.step(at: now()) {
         case .wait(let missing):
             if status.state != .waiting(missing) { status.state = .waiting(missing) }
+        case .ask:
+            if status.state != .waiting(nil) { status.state = .waiting(nil) }
+            let answer = askForDesktop()
+            headset.askReturned(answer, at: now())
         case .open:
             generation += 1
             let mine = generation

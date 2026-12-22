@@ -42,9 +42,6 @@ final class VrRenderer {
     /// resamples every pixel, and the waiting room's dark gradients band in 8. The first presenter
     /// prototype showed this format on the headset at 120 Hz.
     static let pixelFormat: MTLPixelFormat = .bgr10a2Unorm
-    /// The waiting room's floor lies this far under the head where the room was placed: between
-    /// a seated eye height (about 1.2 m) and a standing one (about 1.6 m).
-    static let eyeHeightM: Float = 1.4
 
     let device: MTLDevice
     let queue: MTLCommandQueue

@@ -521,6 +521,7 @@ impl StreamState {
         let base = super::screens::ScreenBase {
             terms: self.facts.terms.clone(),
             compositor: self.display.compositor,
+            plane: self.facts.conn.plane(),
             params: self.display.vd_params.clone(),
             plan: self.plan,
             bit_depth: self.bit_depth,

@@ -1127,8 +1127,7 @@ impl Shared {
 /// Controller-optimized UI: the first controller opens the console unless `busy` holds the
 /// shell or a session child is alive.
 fn open_console_on_pad(svc: &Svc, busy: bool, prev: usize, now: usize) {
-    if hosts::CONSOLE_UI_AVAILABLE
-        && !busy
+    if !busy
         && !svc.ctx.shared.session.lock().unwrap().is_running()
         && orchestrate::console_opens(Settings::load().gamepad_ui(), prev, now)
     {
@@ -1144,7 +1143,7 @@ fn open_start_screen(svc: &Svc) {
     }
     let settings = svc.ctx.settings.lock().unwrap().clone();
     // On Always the console is home, and it follows Start in itself.
-    if hosts::CONSOLE_UI_AVAILABLE && settings.gamepad_ui() == GamepadUi::Always {
+    if settings.gamepad_ui() == GamepadUi::Always {
         connect::open_console(&svc.ctx, &svc.set_screen, &svc.set_status, false);
         return;
     }

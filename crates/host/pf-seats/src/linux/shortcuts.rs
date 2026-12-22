@@ -347,7 +347,7 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
         .and_then(|dir| read_owned(&dir, "config.vdf", owner.uid));
     let config = String::from_utf8_lossy(config.as_deref().unwrap_or_default());
     picked.compat = shortcuts::compat_rows(&config, &ids, &windows);
-    tools(state, owner, root, &steam, libraries, &idmap, &mut picked);
+    tools(state, owner, root, libraries, &idmap, &mut picked);
     picked
 }
 
@@ -358,16 +358,17 @@ fn tools(
     state: &Path,
     owner: &Passwd,
     root: &Path,
-    steam: &OwnedFd,
     libraries: &[Library],
     idmap: &str,
     picked: &mut Picked,
 ) {
     let wanted: BTreeSet<&str> = picked.compat.iter().map(|row| row.tool.as_str()).collect();
-    let Some(dir) = (!wanted.is_empty())
-        .then(|| safe_open::dir_at(steam, TOOLS).ok().flatten())
-        .flatten()
-    else {
+    if wanted.is_empty() {
+        return;
+    }
+    // The owner may keep the tools on another drive, behind a link of theirs.
+    let at = std::fs::canonicalize(root.join(TOOLS));
+    let Ok(dir) = at.and_then(|at| owned_dir(&at, owner.uid)) else {
         return;
     };
     let mut found = Vec::new();
@@ -545,7 +546,9 @@ fn place_in(
                 .flatten();
             let Some(config) = config else { continue };
             let had = read(&config, "shortcuts.vdf", MAX_STEAM_FILE_BYTES);
-            let Some(merged) = shortcuts::merge(had.as_deref(), &picked.entries, before) else {
+            let ours_there = &boxed(had.as_deref()) | before;
+            let merged = shortcuts::merge(had.as_deref(), &picked.entries, &ours_there);
+            let Some(merged) = merged else {
                 tracing::warn!(account = %seat.name, steam_account = %account,
                     "seat's shortcuts.vdf unreadable; left as it is");
                 continue;
@@ -600,7 +603,10 @@ fn place_in(
             trust_copy::put_file(&config, "config.vdf", merged.as_bytes(), reader)?;
         }
     }
-    link_views(steam, seat, &[TOOLS], "tools", None, &picked.tools)?;
+    // A seat may keep its tools folder elsewhere, behind a link. The games don't wait for it.
+    if let Err(error) = link_views(steam, seat, &[TOOLS], "tools", None, &picked.tools) {
+        tracing::warn!(account = %seat.name, folder = TOOLS, %error, "seat's proton tools not linked");
+    }
     let compatdata = ["steamapps", "compatdata"];
     link_views(
         steam,
@@ -612,6 +618,17 @@ fn place_in(
     )?;
     ours.extend(here);
     Ok(())
+}
+
+/// The appids in `file`, a seat's `shortcuts.vdf`, that start in one of the box's views. Only the
+/// box writes such an entry, so it is the box's even where a start ended before its record.
+fn boxed(file: Option<&[u8]>) -> BTreeSet<u32> {
+    let views = Path::new(VIEW).join("shortcuts");
+    let entries = file.and_then(shortcuts::parse).unwrap_or_default();
+    (entries.iter())
+        .filter(|e| shortcuts::folder(e).is_some_and(|f| Path::new(&f).starts_with(&views)))
+        .filter_map(shortcuts::appid)
+        .collect()
 }
 
 /// Links each of `links`, a name and the view it names, into the seat's folder at `path` below
@@ -1321,6 +1338,36 @@ mod tests {
         assert_eq!(read("grid/1_hero.jpg").as_deref(), Some("hero"));
         assert_eq!(inode(), cover, "the same art isn't rewritten");
         assert_eq!(budget, 96, "only the new art is charged");
+    }
+
+    /// A seat whose tools folder is a link of its own gets no tool there, and still every game with
+    /// the link to its prefix, also where an earlier start wrote the game but no record of it.
+    #[test]
+    fn a_linked_tools_folder_keeps_only_the_tools_away() {
+        let temp = tempfile::tempdir().unwrap();
+        let seat = seat_user(temp.path());
+        let steam = seat.home.join(steam_home::SEAT_STEAMS[0]);
+        let elsewhere = temp.path().join("elsewhere");
+        std::fs::create_dir_all(steam.join("userdata/10/config")).unwrap();
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, steam.join(TOOLS)).unwrap();
+        let view = Path::new(VIEW).join("shortcuts/00aa");
+        let picked = Picked {
+            entries: vec![entry(1)],
+            tools: vec![("Tool".into(), Path::new(VIEW).join("tools/00bb"))],
+            prefixes: vec![("1".into(), view.clone())],
+            ..Picked::default()
+        };
+        // An entry of the box's that no record names, as a start that broke off leaves it.
+        let mut left = entry(1);
+        let dir = shortcuts::Value::Str(view.display().to_string().into_bytes());
+        left.push((b"StartDir".to_vec(), dir));
+        let file = steam.join("userdata/10/config/shortcuts.vdf");
+        std::fs::write(file, shortcuts::write(&[left])).unwrap();
+        assert_eq!(place(&seat, &picked, &BTreeSet::new()), BTreeSet::from([1]));
+        let link = std::fs::read_link(steam.join("steamapps/compatdata/1")).unwrap();
+        assert_eq!(link, view);
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
     /// A seat's `config.vdf` over the cap gets no Proton row and stays as it is, while the

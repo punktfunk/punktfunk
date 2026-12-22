@@ -197,7 +197,7 @@ impl Shell {
             osd_scale_pref,
             game_mode: game_mode(),
             pacing_active: !arrival_override,
-            clock: WindowClock::new(native.refresh_hz),
+            clock: WindowClock::new(native.millihz()),
             knobs,
             backend,
             present_priority,
@@ -367,7 +367,11 @@ impl Shell {
     /// frame error is fatal there. While a title plays here the console only ticks: no frame
     /// is asked for.
     pub(super) fn overlay_tick(&mut self, sides: &mut [Side]) -> Result<()> {
-        for st in sides.iter_mut().filter_map(|side| side.stream.as_mut()) {
+        for side in sides.iter_mut() {
+            let id = side.id;
+            let Some(st) = side.stream.as_mut() else {
+                continue;
+            };
             if st
                 .session_notice
                 .as_ref()
@@ -395,6 +399,12 @@ impl Shell {
                 } else {
                     st.session_notice = Some((answer.notice(&title), Instant::now()));
                 }
+            }
+            // Waits its turn behind a notice that is up.
+            if !st.limited_said && st.session_notice.is_none() && self.gamepad.limited(id) {
+                st.limited_said = true;
+                let said = pf_l10n::desktop::desktop_notice_deck_controls_limited();
+                st.session_notice = Some((said.into(), Instant::now()));
             }
         }
         self.screen_saver_tick(sides);

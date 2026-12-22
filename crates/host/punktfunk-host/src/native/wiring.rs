@@ -51,6 +51,8 @@ pub(crate) struct ScreenWire {
     ///
     /// [`Feedback::stream`]: punktfunk_core::quic::v2::dgram::Feedback::stream
     keyframe: [AtomicBool; 16],
+    /// Each further screen's running capturer's poke, by stream id: an ask ends its loop's wait.
+    poke: [crate::capture::PokeSlot; 16],
     /// The first screen's share of the video, per mille.
     pub(crate) primary_share: std::sync::atomic::AtomicU16,
 }
@@ -59,6 +61,7 @@ impl ScreenWire {
     pub(crate) fn new() -> Self {
         ScreenWire {
             keyframe: std::array::from_fn(|_| AtomicBool::new(false)),
+            poke: Default::default(),
             primary_share: std::sync::atomic::AtomicU16::new(super::bitrate::SHARE_ALL),
         }
     }
@@ -67,6 +70,14 @@ impl ScreenWire {
         if let Some(f) = self.keyframe.get(usize::from(stream)) {
             f.store(true, Ordering::Relaxed);
         }
+        if let Some(slot) = self.poke(stream) {
+            crate::capture::fire_poke(slot);
+        }
+    }
+
+    /// Where the loop of `stream` puts its capturer's poke.
+    pub(crate) fn poke(&self, stream: u8) -> Option<&crate::capture::PokeSlot> {
+        self.poke.get(usize::from(stream))
     }
 
     /// Whether a keyframe of `stream` was asked since the last take.

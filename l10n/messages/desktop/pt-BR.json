@@ -139,6 +139,7 @@
 	"desktop_licenses_rust_crates": "Crates do Rust",
 	"desktop_licenses_section_bundled": "Incluídos",
 	"desktop_licenses_section_open_source": "Código aberto",
+	"desktop_notice_deck_controls_limited": "Os botões traseiros, os trackpads e o giroscópio não estão chegando ao host. Reinicie a transmissão para tentar de novo.",
 	"desktop_notice_steam_touch_mouse": "O Steam Input está transformando o toque em movimento do mouse. Escolha o layout de controle do Punktfunk para usar o toque.",
 	"desktop_capture_release": "{keys} libera a entrada",
 	"desktop_capture_mouse_mode": "{keys} modo do mouse",

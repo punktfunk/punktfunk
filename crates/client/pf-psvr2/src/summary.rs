@@ -1,5 +1,5 @@
 //! What a recording of `tools/psvr2-recorder` holds: which streams flowed and how fast, how many
-//! lights each camera saw, and whether the calibrations are there.
+//! lights each camera saw, how high the eyes were, and whether the calibrations are there.
 //!
 //! [`Summary::take`] gets every record in turn and keeps numbers, not packets. `Display` prints
 //! the text of `psvr2-recorder --replay`.
@@ -11,8 +11,10 @@ use crate::psvr2::protocol::{SlamRecord, StatusReport};
 use crate::recording::{Record, Stream};
 use crate::sense::{led_phase, Calibration, InputReport, CALIBRATION_REPORT_ID, OUTPUT_REPORT_LEN};
 use crate::tracking::clock::{ClockOffset, VtsUnwrapper};
+use crate::tracking::HeadTracker;
 use crate::{
-    calibration_entries, CameraCalibration, LightReport, Side, CAMERAS, CAMERA_CALIBRATION,
+    calibration_entries, CameraCalibration, FloorMove, Headset, LightReport, Side, CAMERAS,
+    CAMERA_CALIBRATION,
 };
 
 const CAMERA_NAMES: [&str; CAMERAS] = ["bottom left", "bottom right", "top left", "top right"];
@@ -105,6 +107,12 @@ pub struct Summary {
     clock: ClockOffset,
     unwrap: VtsUnwrapper,
     pose_ages_ns: Vec<i64>,
+    /// Fed as the app feeds it, for the floor.
+    headset: Headset,
+    worn: bool,
+    /// The eyes' height at each pose while the headset is worn: raw, and above the floor.
+    eyes_m: [Vec<f32>; 2],
+    floor_moves: Vec<(u64, FloorMove)>,
     light_ages_ns: Vec<i64>,
     cameras: [Seen; CAMERAS],
     exposures: u64,
@@ -150,11 +158,15 @@ impl Summary {
                     }
                     self.clock.update(vts_ns, at_ns);
                 }
+                if let Ok(status) = self.headset.feed_motion(data, at_ns) {
+                    self.worn = status.worn;
+                }
             }
             Stream::Slam => {
                 if let Ok(pose) = SlamRecord::parse(data) {
                     let age = self.age(pose.vts_us, at_ns);
                     self.pose_ages_ns.extend(age);
+                    self.eyes(&pose, data, at_ns);
                 }
             }
             Stream::Lights => self.lights(data, at_ns),
@@ -178,6 +190,19 @@ impl Summary {
             | Stream::DistortionCalibration
             | Stream::Gaze
             | Stream::HeadsetOut => {}
+        }
+    }
+
+    /// A pose report as sent, and what the app would answer at its arrival.
+    fn eyes(&mut self, pose: &SlamRecord, data: &[u8], at_ns: i64) {
+        let Ok(moved) = self.headset.feed_pose(data, at_ns) else {
+            return;
+        };
+        self.floor_moves.extend(moved.map(|m| (at_ns as u64, m)));
+        if let Some(head) = self.headset.pose_at(at_ns).filter(|_| self.worn) {
+            let raw_m = HeadTracker::slam_head_pose(pose).position[1];
+            self.eyes_m[0].push(raw_m);
+            self.eyes_m[1].push(head.position[1]);
         }
     }
 
@@ -309,6 +334,13 @@ impl Controller {
     }
 }
 
+/// The least, the median and the most.
+fn spread(values: &[f32]) -> Option<(f32, f32, f32)> {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable_by(f32::total_cmp);
+    Some((*sorted.first()?, sorted[sorted.len() / 2], *sorted.last()?))
+}
+
 /// The median, and the age 95 of 100 stay under, in milliseconds.
 fn ages(ages_ns: &[i64]) -> Option<(f64, f64)> {
     let mut sorted = ages_ns.to_vec();
@@ -360,6 +392,17 @@ impl fmt::Display for Summary {
                     "{name}: {median:.1} ms old on arrival (median), {most:.1} ms (95 of 100)"
                 )?;
             }
+        }
+        for (name, values) in ["raw", "above the floor"].iter().zip(&self.eyes_m) {
+            if let Some((least, median, most)) = spread(values) {
+                writeln!(
+                    f,
+                    "eyes while worn, {name}: {least:.2} to {most:.2} m, {median:.2} m (median)"
+                )?;
+            }
+        }
+        for (at_ns, moved) in &self.floor_moves {
+            writeln!(f, "floor {:>8.2} s  {moved}", *at_ns as f64 * 1e-9)?;
         }
         writeln!(f)?;
         writeln!(

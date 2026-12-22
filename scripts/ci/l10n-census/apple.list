@@ -99,6 +99,10 @@ clients/apple/Sources/PunktfunkKit/Demo/DemoScene.swift	Scroll up
 clients/apple/Sources/PunktfunkKit/Demo/DemoScene.swift	Streamed from the demo host running inside this app.
 clients/apple/Sources/PunktfunkKit/Gamepad/GamepadManager.swift	Steam Controller
 clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	HORIPAD for Steam
+clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Razer Kishi Ultra
+clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Razer Kishi V2
+clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Razer Kishi V3
+clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Razer Kishi V3 Pro
 clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Steam Controller
 clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Steam Controller 2
 clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Steam Controller 2 Puck

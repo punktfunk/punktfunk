@@ -324,18 +324,12 @@ impl Encoder {
         let codec = match codec {
             CodecParams::H264 => Codec::H264,
             CodecParams::Hevc { ten_bit, colour } => {
-                let (features, blocks) = (probe[3].value, probe[4].value);
-                let mut features = if features == vahevc::VA_ATTRIB_NOT_SUPPORTED
-                    || blocks == vahevc::VA_ATTRIB_NOT_SUPPORTED
-                {
-                    HevcFeatures::guessed()
-                } else {
-                    HevcFeatures::from_attributes(features, blocks)
-                };
-                let direction = probe[5].value;
-                features.gpb = direction != vahevc::VA_ATTRIB_NOT_SUPPORTED
-                    && direction & vahevc::VA_PREDICTION_DIRECTION_BI_NOT_EMPTY != 0;
-                features.exact_size = vendor == Some(PCI_VENDOR_INTEL);
+                let features = HevcFeatures::for_driver(
+                    probe[3].value,
+                    probe[4].value,
+                    probe[5].value,
+                    vendor == Some(PCI_VENDOR_INTEL),
+                );
                 Codec::Hevc(HevcParams {
                     common: params,
                     ten_bit,

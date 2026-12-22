@@ -14,9 +14,9 @@ use super::VIDEO_PORT;
 use crate::capture::{self, Capturer, FastSyntheticCapturer};
 use crate::encode::{self, Codec};
 use crate::encode_recovery::{
-    count_capture_loss, follow_source_mode, grab_frame, on_submit_error,
+    count_capture_loss, follow_source_mode, grab_frame, keyframe_coalesce_window, on_submit_error,
     rebuild_after_capture_loss, reset_stalled_encoder, run_parked_stage, CaptureLossRebuild,
-    EncoderWatchdog, RebuildBudget, SourceAsks, SourceFollow,
+    EncoderWatchdog, KeyframeGate, RebuildBudget, SourceAsks, SourceFollow,
 };
 use crate::session_plan::{encoder_bps_for_budget, open_session_encoder, WireFraming};
 use crate::session_status::session_client_label;
@@ -42,6 +42,9 @@ pub struct StreamConfig {
     /// Client asked for HDR (`dynamicRangeMode != 0`) and the host can deliver it.
     /// Encoder picks Main10 from the captured (P010) format. Always `false` on SDR hosts.
     pub hdr: bool,
+    /// Whether the kept display this stream goes back to is lit in HDR, while a game runs on it
+    /// ([`crate::session_launch::kept_range`]).
+    pub kept_hdr: Option<bool>,
     /// Client's `x-nv-video[0].videoEncoderSlicesPerFrame`, the session's slice count. Hardware
     /// TV decoders wedge on multi-slice AUs they did not request. Absent ⇒ 1.
     pub slices: u32,
@@ -61,6 +64,14 @@ pub struct StreamConfig {
     pub joined: Option<super::GsJoin>,
 }
 
+impl StreamConfig {
+    /// Whether the stream's own display is lit in HDR: as a kept one is, else in the stream's
+    /// range. An SDR stream can come off a display lit in HDR.
+    pub(super) fn display_hdr(&self) -> bool {
+        self.kept_hdr.unwrap_or(self.hdr)
+    }
+}
+
 /// The negotiated values without the resolution's probe cells, for the log lines.
 impl std::fmt::Debug for StreamConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -74,6 +85,7 @@ impl std::fmt::Debug for StreamConfig {
             .field("chroma", &self.chroma)
             .field("min_fec", &self.min_fec)
             .field("hdr", &self.hdr)
+            .field("kept_hdr", &self.kept_hdr)
             .field("slices", &self.slices)
             .field("encrypt_video", &self.encrypt_video)
             .field("studio_asked", &self.studio_asked)
@@ -345,7 +357,7 @@ fn run(
         .as_deref()
         .and_then(|h| <[u8; 32] as hex::FromHex>::from_hex(h).ok());
     // Decided once: every plan of this stream, and the pooled capturer's key, read this pick.
-    let screen = crate::vdisplay::resolve_screen(device, None);
+    let screen = crate::vdisplay::resolve_screen(device, None, None);
     cfg.mirrored = crate::vdisplay::mirrors(&screen.target);
 
     // Not pooled: a reconnect at a different resolution needs a freshly-sized output.
@@ -380,7 +392,7 @@ fn run(
                     route: gamescope_route.clone(),
                     isolation: None,
                     audio_sink: Default::default(),
-                    hdr: cfg.hdr,
+                    hdr: cfg.display_hdr(),
                     format: crate::vdisplay::admission::shares_capture(Some(compositor))
                         .then(|| sample_format(&cfg)),
                 },
@@ -462,7 +474,7 @@ fn run(
                 &life.preempted,
                 s.compositor,
                 s.route.clone(),
-                cfg.hdr,
+                cfg.display_hdr(),
                 sample_format(&cfg),
             );
             let blend = gs_cursor_blend(s.compositor, s.route.as_ref(), &cfg);
@@ -747,7 +759,9 @@ fn open_gs_mirror_source(
 
 /// Resolve a `/launch` catalog entry against the host's own library. The client sends only
 /// an appid. `None` = nothing to launch (Desktop, or an unresolvable entry).
-fn resolve_gs_app(app: Option<&super::apps::AppEntry>) -> Option<crate::library::LaunchTarget> {
+pub(super) fn resolve_gs_app(
+    app: Option<&super::apps::AppEntry>,
+) -> Option<crate::library::LaunchTarget> {
     let app = app?;
     if let Some(id) = app.library_id.as_deref() {
         match crate::library::resolve_launch(&crate::library::View::here(), id) {
@@ -946,7 +960,7 @@ fn open_gs_source_on(
         // gamescope takes its HDR flags and display-reuse key from this. An HDR plan captures
         // PQ only, so without it an SDR gamescope streams SDR inside a PQ container. A joiner
         // asks for the display as its owner lit it, which may stream SDR.
-        hdr: joined.as_ref().map_or(cfg.hdr, |(_, d)| d.hdr),
+        hdr: (joined.as_ref()).map_or_else(|| cfg.display_hdr(), |(_, d)| d.hdr),
         hw_cursor: host_composites_metadata_cursor(compositor, cfg),
         join_live: cfg.joined.is_some(),
         // Quit App / management stop / game exit skip linger; only a real drop lingers.
@@ -1356,57 +1370,6 @@ fn instant_of(pts_ns: u64) -> Option<Instant> {
     }
     let age = punktfunk_core::quic::wall_clock_ns().checked_sub(pts_ns)?;
     Instant::now().checked_sub(Duration::from_nanos(age))
-}
-
-/// At most one IDR per this window. Floor is 100 ms: `frame_interval * 2` is 16.7 ms at
-/// 120 fps, while a client under loss re-asks after each loss — every request would pass and the
-/// IDR storm would feed the loss that prompts the next request.
-fn keyframe_coalesce_window(frame_interval: Duration) -> Duration {
-    (frame_interval * 2).max(Duration::from_millis(100))
-}
-
-/// Keyframe requests, one IDR per [`keyframe_coalesce_window`]. A request inside the window
-/// stays owed and fires once it passes: Moonlight re-asks only after its next loss, so a
-/// dropped re-ask for a lost IDR freezes the picture until the client's 120-frame drop limit.
-struct KeyframeGate {
-    window: Duration,
-    last: Option<Instant>,
-    owed: bool,
-}
-
-impl KeyframeGate {
-    fn new(window: Duration) -> Self {
-        KeyframeGate {
-            window,
-            last: None,
-            owed: false,
-        }
-    }
-
-    /// An IDR is needed but not asked for this tick (a dropped frame).
-    fn owe(&mut self) {
-        self.owed = true;
-    }
-
-    /// Notes `asked`; true when an IDR is due now.
-    fn due(&mut self, asked: bool, now: Instant) -> bool {
-        self.owed |= asked;
-        if !self.owed
-            || self
-                .last
-                .is_some_and(|t| now.duration_since(t) < self.window)
-        {
-            return false;
-        }
-        self.emitted(now);
-        true
-    }
-
-    /// An IDR went out, here or from a rebuild; it settles every request so far.
-    fn emitted(&mut self, now: Instant) {
-        self.last = Some(now);
-        self.owed = false;
-    }
 }
 
 /// The access units' side of the Moonlight wire: frame numbering, units in flight and the IDR
@@ -2468,23 +2431,6 @@ mod tests {
         assert_eq!(t.game.title, "/opt/game/run");
     }
 
-    /// Window is time, not frames: at 120 fps two intervals is 16.7 ms, under a ~30 ms re-ask.
-    #[test]
-    fn keyframe_coalesce_window_outlasts_a_clients_request_cadence() {
-        let at_120 = keyframe_coalesce_window(Duration::from_secs_f64(1.0 / 120.0));
-        assert!(
-            at_120 >= Duration::from_millis(100),
-            "120 fps window {at_120:?} does not outlast a ~30 ms request cadence"
-        );
-        // 60 fps is 33.3 ms — also under the floor.
-        assert!(keyframe_coalesce_window(Duration::from_secs_f64(1.0 / 60.0)) >= at_120);
-        // Slow stream keeps the frame-scaled window; the floor only raises.
-        assert_eq!(
-            keyframe_coalesce_window(Duration::from_millis(200)),
-            Duration::from_millis(400)
-        );
-    }
-
     /// A driver present 5 ms back starts the processing clock 5 ms back.
     #[test]
     fn instant_of_maps_a_present_stamp_onto_the_monotonic_clock() {
@@ -2496,32 +2442,6 @@ mod tests {
         );
         assert!(instant_of(0).is_none());
         assert!(instant_of(now_ns + 1_000_000_000).is_none());
-    }
-
-    #[test]
-    fn keyframe_gate_holds_a_request_until_the_window_passes() {
-        let t0 = Instant::now();
-        let w = Duration::from_millis(100);
-        let mut g = KeyframeGate::new(w);
-        assert!(g.due(true, t0), "first request emits");
-        assert!(!g.due(true, t0 + w / 5), "inside the window: held");
-        assert!(!g.due(false, t0 + w / 2));
-        assert!(
-            g.due(false, t0 + w),
-            "the held request fires once the window passes"
-        );
-        assert!(!g.due(false, t0 + w * 3), "settled: nothing owed");
-        g.owe();
-        assert!(
-            g.due(false, t0 + w * 3),
-            "a dropped frame is owed an IDR too"
-        );
-        g.owe();
-        g.emitted(t0 + w * 5);
-        assert!(
-            !g.due(false, t0 + w * 7),
-            "a rebuild's IDR settles what was owed"
-        );
     }
 
     /// End-to-end check of the send thread: batches pushed on the channel arrive, complete and
@@ -2602,6 +2522,7 @@ mod tests {
             chroma: encode::ChromaFormat::Yuv420,
             min_fec: 0,
             hdr,
+            kept_hdr: None,
             slices,
             encrypt_video: false,
             studio_asked: crate::session_plan::StudioAsk::default(),

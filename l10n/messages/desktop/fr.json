@@ -139,6 +139,7 @@
 	"desktop_licenses_rust_crates": "Crates Rust",
 	"desktop_licenses_section_bundled": "Intégrés",
 	"desktop_licenses_section_open_source": "Open source",
+	"desktop_notice_deck_controls_limited": "Les boutons arrière, les pavés tactiles et le gyroscope n’atteignent pas l’hôte. Relancez le flux pour réessayer.",
 	"desktop_notice_steam_touch_mouse": "Steam Input convertit le tactile en mouvements de souris. Choisissez la disposition de manette Punktfunk pour utiliser le tactile.",
 	"desktop_capture_release": "{keys} libère la saisie",
 	"desktop_capture_mouse_mode": "{keys} mode souris",

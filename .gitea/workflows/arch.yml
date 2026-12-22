@@ -145,9 +145,7 @@ on:
 env:
   REGISTRY: git.unom.io
   OWNER: unom
-  # Shared compile cache: sccache -> RustFS S3 (storage.unom.io). NOTE: makepkg runs
-  # behind `sudo -u builder env ...`, which strips ambient env — the makepkg step
-  # re-exports these explicitly.
+  # Shared compile cache: sccache -> RustFS S3 (storage.unom.io).
   RUSTC_WRAPPER: sccache
   SCCACHE_BUCKET: unom-ci-sccache
   SCCACHE_ENDPOINT: https://storage.unom.io
@@ -155,9 +153,7 @@ env:
   AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_ACCESS_KEY_ID }}
   AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_SECRET_ACCESS_KEY }}
   # The C/C++ half of the cache (aws-lc-sys, vendored libopus, openh264's C++). Safe at workflow
-  # level — no cross-compiling job here (see ci.yml's `rust` job for that trap). NOTE these ALSO
-  # have to be named in the makepkg step's `sudo -u builder env …` list: sudo's env_reset drops
-  # everything not listed, which is why the sccache vars are already spelled out there.
+  # level — no cross-compiling job here (see ci.yml's `rust` job for that trap).
   CMAKE_C_COMPILER_LAUNCHER: sccache
   CMAKE_CXX_COMPILER_LAUNCHER: sccache
   CC_x86_64_unknown_linux_gnu: sccache cc
@@ -300,17 +296,16 @@ jobs:
       - name: Build packages (makepkg)
         run: |
           git config --global --add safe.directory "$PWD"
-          # makepkg refuses to run as root; deps are already installed above (-d skips the
-          # dependency check that can't see the script-installed bun anyway).
+          # makepkg refuses root; runuser needs no PAM account check. -d skips the dependency
+          # check, which can't see the script-installed bun; the deps are installed above.
           useradd -m builder
           mkdir -p "$CARGO_HOME"   # actions/cache doesn't create it on a cache miss
           chown -R builder: "$PWD" "$CARGO_HOME"
-          sudo -u builder git config --global --add safe.directory "$PWD"
+          runuser -u builder -- git config --global --add safe.directory "$PWD"
           mkdir -p dist && chown builder: dist
           cd packaging/arch
-          # sudo env_reset strips the ambient env, so the sccache wiring must cross the
-          # boundary explicitly (same values as the workflow env block).
-          sudo -u builder env PF_SRCDIR="$GITHUB_WORKSPACE" PF_WITH_WEB=1 PF_WITH_SCRIPTING=1 \
+          # runuser keeps the step's env; the list below names what this build reads.
+          runuser -u builder -- env PF_SRCDIR="$GITHUB_WORKSPACE" PF_WITH_WEB=1 PF_WITH_SCRIPTING=1 \
             PF_PKGVER="$PF_PKGVER" PF_PKGREL="$PF_PKGREL" \
             PF_COMMIT="$(case "$PF_PKGREL" in (0.*) printf %.8s "$GITHUB_SHA" ;; esac)" \
             PF_PREBUILT_STEAMVR_DRIVER=/tmp/steamvr-driver \
@@ -329,7 +324,7 @@ jobs:
           # Visibility only. The stats have to be read as the SAME user that ran the compiles —
           # sccache keeps its stats in a per-user server process, so a root `--show-stats` here
           # would report an idle server and zero everything.
-          sudo -u builder env SCCACHE_BUCKET="$SCCACHE_BUCKET" SCCACHE_ENDPOINT="$SCCACHE_ENDPOINT" \
+          runuser -u builder -- env SCCACHE_BUCKET="$SCCACHE_BUCKET" SCCACHE_ENDPOINT="$SCCACHE_ENDPOINT" \
             SCCACHE_REGION="$SCCACHE_REGION" \
             AWS_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY" \
             sccache --show-stats || true
@@ -384,7 +379,7 @@ jobs:
             meson cmake glm wayland-protocols benchmark libxcursor || true
           mkdir -p dist-gamescope && chown builder: dist-gamescope
           chown -R builder: packaging/gamescope
-          if ! sudo -u builder env PKGDEST="$GITHUB_WORKSPACE/dist-gamescope" \
+          if ! runuser -u builder -- env PKGDEST="$GITHUB_WORKSPACE/dist-gamescope" \
                bash -c 'cd packaging/gamescope && makepkg -f -d --holdver'; then
             rm -rf dist-gamescope   # never cache a failed build (an empty path is not saved)
             exit 1

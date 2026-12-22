@@ -198,6 +198,20 @@ export const ScreenRows: FC<{
 													: m.display_stream_this()}
 											</Button>
 										)}
+										{/* The host turns the pinned monitor off for a device's own screen; the pin can
+										    still be undone then. */}
+										{pinSupported &&
+											!mon.enabled &&
+											isPinned(mon.connector) && (
+												<Button
+													size="sm"
+													variant="outline"
+													disabled={locked}
+													onClick={() => onPick(null)}
+												>
+													{m.display_stream_virtual()}
+												</Button>
+											)}
 									</>
 								}
 							/>

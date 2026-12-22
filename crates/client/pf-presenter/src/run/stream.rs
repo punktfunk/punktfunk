@@ -45,6 +45,7 @@ impl StreamState {
             cursor_chan: None,
             access: pf_client_core::access::SessionAccess::default(),
             session_notice: None,
+            limited_said: false,
             launch_told: None,
             ending_game: None,
             host_notice: None,
@@ -962,7 +963,7 @@ impl Shell {
         st.screens = screens;
         (st.lone_size, st.split_sized) = (lone, split);
         if alone {
-            self.clock = WindowClock::new(self.native.refresh_hz);
+            self.clock = WindowClock::new(self.native.millihz());
         }
         st
     }
