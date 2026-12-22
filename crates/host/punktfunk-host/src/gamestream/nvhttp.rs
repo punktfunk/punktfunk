@@ -251,8 +251,8 @@ fn owner_current_game(launch: &Option<LaunchSession>, caller: Option<[u8; 32]>) 
     }
 }
 
-async fn h_applist() -> impl IntoResponse {
-    xml(super::apps::applist_xml())
+async fn h_applist(peer: Option<Extension<PeerCertFingerprint>>) -> impl IntoResponse {
+    xml(super::apps::applist_xml(peer_fp(&peer)))
 }
 
 /// Cover or mark tile for `appid`. Fetch is disk+network, so `spawn_blocking`. 404 (no art, no

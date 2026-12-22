@@ -261,7 +261,7 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                 return response_status("400 Bad Request", &req.cseq, &[], None);
             }
             let app = super::apps::by_id(ls.appid);
-            match stream_config(&map, app.as_ref()) {
+            match stream_config(&map, app.as_ref(), ls.owner_fp) {
                 Some(mut cfg) => {
                     let owner = (state.joined.lock().unwrap_or_else(|e| e.into_inner()))
                         .as_ref()
@@ -666,11 +666,12 @@ fn describe_sdp(codecs: u32) -> String {
 }
 
 /// ANNOUNCE keys → [`StreamConfig`], carrying the encode resolution its HDR verdict read.
-/// `app` is the `/launch` entry, whose route and game decide HDR. Resolution and packetSize are
-/// required.
+/// `app` is the `/launch` entry and `device` the certificate that launched it: the route, the game
+/// and the device's screen decide HDR. Resolution and packetSize are required.
 fn stream_config(
     map: &HashMap<String, String>,
     app: Option<&super::apps::AppEntry>,
+    device: Option<[u8; 32]>,
 ) -> Option<StreamConfig> {
     let parse_u = |k: &str| map.get(k).and_then(|s| s.trim().parse::<u32>().ok());
     let width = parse_u("x-nv-video[0].clientViewportWd")?;
@@ -727,6 +728,7 @@ fn stream_config(
             app.and_then(|a| a.compositor),
             app.is_some_and(super::apps::AppEntry::launches),
             game_hdr_off,
+            crate::gamestream::mirrored_by(device).as_deref(),
             &encoder,
         );
     if hdr_requested && !hdr {
@@ -1019,6 +1021,14 @@ mod tests {
     use super::*;
     use crate::gamestream::rtsp_wire::header_value;
 
+    /// [`super::stream_config`] for a device this host knows nothing of.
+    fn stream_config(
+        map: &HashMap<String, String>,
+        app: Option<&super::super::apps::AppEntry>,
+    ) -> Option<StreamConfig> {
+        super::stream_config(map, app, None)
+    }
+
     fn announce(extra: &[(&str, &str)]) -> HashMap<String, String> {
         let mut body = String::from(
             "v=0\r\n\
@@ -1262,8 +1272,9 @@ mod tests {
 
     /// Each ANNOUNCE streams what its launch was advertised: HDR exactly when asked, where the
     /// entry's `IsHdrSupported` and the codec's 10-bit bit both say yes; 10 bits only with HDR;
-    /// 4:4:4 only for a PyroWave ask. A game this host switches HDR off for is advertised none.
-    /// The portal source has more gates and is not run here.
+    /// 4:4:4 only for a PyroWave ask. A game this host switches HDR off for is advertised none,
+    /// nor is any launch of a device that mirrors a Mac's SDR monitor. The portal source has more
+    /// gates and is not run here.
     #[test]
     fn each_announce_streams_the_format_its_launch_was_advertised() {
         use crate::encode::ChromaFormat::{Yuv420, Yuv444};
@@ -1279,12 +1290,13 @@ mod tests {
         };
         #[cfg_attr(windows, allow(unused_mut))]
         let mut launches = vec![
-            None,
-            Some(app(None, None)),
-            Some(app(Some(Compositor::Gamescope), Some("game"))),
-            Some(app(Some(Compositor::Kwin), None)),
+            (None, None),
+            (Some(app(None, None)), None),
+            (Some(app(Some(Compositor::Gamescope), Some("game"))), None),
+            (Some(app(Some(Compositor::Kwin), None)), None),
         ];
-        // The overrides are the config dir's, so the rows run in a child with one of its own.
+        // The overrides and the device's screen are the config dir's, so the rows run in a child
+        // with one of its own.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             const TEST: &str = "each_announce_streams_the_format_its_launch_was_advertised";
@@ -1294,10 +1306,25 @@ mod tests {
             let off = serde_json::from_value(serde_json::json!({"hdr": false})).unwrap();
             let view = crate::library::View::here();
             crate::library::set_game_overrides(&view, "steam:570", off).unwrap();
-            launches.push(Some(super::super::apps::AppEntry {
+            let game = super::super::apps::AppEntry {
                 library_id: Some("steam:570".into()),
                 ..app(None, None)
-            }));
+            };
+            launches.push((Some(game), None));
+        }
+        // The test's main thread runs no loop, so `display_hdr` reads every monitor as SDR.
+        #[cfg(target_os = "macos")]
+        {
+            use crate::vdisplay::{monitors, policy};
+            let device = [7; 32];
+            let mut row = policy::ClientOverlay::default();
+            row.screen = Some(policy::DisplayTarget::Monitor(monitors::main_display()));
+            let mut displays = policy::DisplayPolicy::default();
+            displays
+                .clients
+                .insert(policy::fp_hex(Some(device)).unwrap(), row);
+            policy::prefs().set(displays).unwrap();
+            launches.push((Some(app(None, None)), Some(device)));
         }
         let codecs = [
             ("0", Codec::H264),
@@ -1306,16 +1333,24 @@ mod tests {
             ("3", Codec::PyroWave),
         ];
         let encoder = crate::encode::resolve();
-        for (launch, (format, codec)) in launches
+        for ((launch, device), (format, codec)) in launches
             .iter()
             .flat_map(|l| codecs.iter().map(move |c| (l, *c)))
         {
             let entry = launch.clone().unwrap_or_else(|| app(None, None));
-            let listed = super::super::apps::hdr_by_entry(std::slice::from_ref(&entry), &encoder)
-                .next()
-                .unwrap();
-            let id = &entry.library_id;
-            assert!(!(listed && id.is_some()), "{id:?} is listed as HDR");
+            let mirrored = crate::gamestream::mirrored_by(*device);
+            let listed = super::super::apps::hdr_by_entry(
+                std::slice::from_ref(&entry),
+                mirrored.as_deref(),
+                &encoder,
+            )
+            .next()
+            .unwrap();
+            let refused = entry.library_id.is_some() || mirrored.is_some();
+            assert!(
+                !(listed && refused),
+                "{entry:?} mirroring {mirrored:?} is listed as HDR"
+            );
             let advertised = codec != Codec::H264 && listed && crate::encode::offer_10bit(codec);
             for (hdr_asked, chroma_asked) in [("0", "0"), ("0", "1"), ("1", "0"), ("1", "1")] {
                 let map = announce(&[
@@ -1323,9 +1358,10 @@ mod tests {
                     ("x-nv-video[0].dynamicRangeMode", hdr_asked),
                     ("x-ss-video[0].chromaSamplingType", chroma_asked),
                 ]);
-                let cfg = stream_config(&map, launch.as_ref()).unwrap();
+                let cfg = super::stream_config(&map, launch.as_ref(), *device).unwrap();
                 let samples = super::super::stream::sample_format(&cfg);
-                let row = format!("{codec:?} hdr {hdr_asked} 444 {chroma_asked} {entry:?}");
+                let row =
+                    format!("{codec:?} hdr {hdr_asked} 444 {chroma_asked} {entry:?} {mirrored:?}");
                 let hdr = hdr_asked == "1" && advertised;
                 assert_eq!((cfg.hdr, samples.hdr), (hdr, hdr), "{row}");
                 assert_eq!(samples.bit_depth, if hdr { 10 } else { 8 }, "{row}");

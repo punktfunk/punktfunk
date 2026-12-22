@@ -333,8 +333,8 @@ pub fn hdr_probe() -> Result<()> {
     );
     println!(
         "GameStream HDR (PUNKTFUNK_10BIT + the launch's display + encoder): desktop {}, game {}",
-        crate::gamestream::launch_hdr_capable(None, false, false, &encoder),
-        crate::gamestream::launch_hdr_capable(None, true, false, &encoder)
+        crate::gamestream::launch_hdr_capable(None, false, false, None, &encoder),
+        crate::gamestream::launch_hdr_capable(None, true, false, None, &encoder)
     );
     Ok(())
 }

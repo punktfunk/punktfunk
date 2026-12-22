@@ -204,9 +204,9 @@ pub const PYROWAVE_BITSTREAM_ID: &str = "c0b997f8";
 #[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
 pub const SERVER_CODEC_MODE_SUPPORT: u32 = SCM_H264 | SCM_HEVC | SCM_AV1_MAIN8;
 
-/// Whether some catalog entry's launch can be HDR: the 10-bit codec bits in serverinfo,
-/// which Moonlight needs before it asks for HDR at all. Each launch's own answer is
-/// [`launch_hdr_capable`], rechecked at RTSP.
+/// Whether some catalog entry's launch can be HDR on a device with its own screen: the 10-bit
+/// codec bits in serverinfo, which Moonlight needs before it asks for HDR at all. Each launch's
+/// own answer is [`launch_hdr_capable`], rechecked at RTSP.
 ///
 /// Moonlight polls serverinfo every few seconds, and an answer resolves the gamescope
 /// route, which logs and may run `gamescope`. An answer is reused for [`HDR_ADVERT_TTL`].
@@ -217,9 +217,24 @@ pub fn host_hdr_capable(encoder: &crate::encode::Resolved) -> bool {
     if let Some((_, hdr)) = last.filter(|(at, _)| at.elapsed() < HDR_ADVERT_TTL) {
         return hdr;
     }
-    let hdr = apps::hdr_by_entry(&apps::catalog(), encoder).any(|hdr| hdr);
+    let hdr = apps::hdr_by_entry(&apps::catalog(), None, encoder).any(|hdr| hdr);
     *last = Some((std::time::Instant::now(), hdr));
     hdr
+}
+
+/// The connector of the monitor a launch by `device` mirrors, for [`launch_hdr_capable`]. Asked on
+/// macOS alone: elsewhere the capture answers for a mirrored monitor.
+#[cfg(feature = "gamestream")]
+fn mirrored_by(device: Option<[u8; 32]>) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return crate::vdisplay::resolve_screen(device, None, None)
+        .target
+        .into_monitor();
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = device;
+        None
+    }
 }
 
 /// 30 s: one route check per half minute of polling; a policy change shows within that.
@@ -229,19 +244,22 @@ const HDR_ADVERT_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// Whether a GameStream launch can deliver HDR (10-bit BT.2020 PQ). `pin` is the entry's
 /// own compositor; `launches` is whether it runs a command, which the game-session policy
 /// routes on; `hdr_off` is whether this host switches HDR off for its game
-/// ([`apps::AppEntry::hdr_off`]). Gates the entry's `IsHdrSupported` and, with the live capture
-/// checks at RTSP, honoring `dynamicRangeMode`. Behind `PUNKTFUNK_10BIT` (default on).
+/// ([`apps::AppEntry::hdr_off`]); `mirrored` is the connector of the monitor it streams, `None`
+/// for a screen of its own. Gates the entry's `IsHdrSupported` and, with the live capture checks
+/// at RTSP, honoring `dynamicRangeMode`. Behind `PUNKTFUNK_10BIT` (default on).
 ///
 /// Windows: always true once the policy is on — the IDD capturer can enable PQ on the
 /// virtual display. Linux: portal sessions claim yes (HDR is a live monitor fact, rechecked
 /// at RTSP via [`pf_capture::gnome_hdr_monitor_active`]); a virtual output asks
 /// [`crate::capture::capturer_supports_hdr_for`] about the compositor and gamescope route
-/// this launch opens. Both Linux arms also need `encoder` to encode 10-bit, as macOS, whose
-/// launches all capture through one backend, does.
+/// this launch opens. macOS launches all capture through one backend; one that mirrors a monitor
+/// also needs that monitor in HDR ([`crate::vdisplay::mirror_has_hdr`]). Both Linux arms and
+/// macOS need `encoder` to encode 10-bit.
 pub fn launch_hdr_capable(
     pin: Option<crate::vdisplay::Compositor>,
     launches: bool,
     hdr_off: bool,
+    mirrored: Option<&str>,
     encoder: &crate::encode::Resolved,
 ) -> bool {
     if hdr_off || !pf_host_config::config().ten_bit {
@@ -249,11 +267,12 @@ pub fn launch_hdr_capable(
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = (pin, launches, encoder);
+        let _ = (pin, launches, mirrored, encoder);
         true
     }
     #[cfg(target_os = "linux")]
     {
+        let _ = mirrored;
         let source_can_hdr = match pf_host_config::config().video_source.as_deref() {
             Some("portal") => true,
             _ => launch_route(pin, launches).is_some_and(|(c, route)| {
@@ -275,10 +294,11 @@ pub fn launch_hdr_capable(
         crate::capture::capturer_supports_hdr_for(macos, None, encoder)
             && (encoder.can_encode_10bit(crate::encode::Codec::H265)
                 || encoder.can_encode_10bit(crate::encode::Codec::Av1))
+            && crate::vdisplay::mirror_has_hdr(mirrored)
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
-        let _ = (pin, launches, encoder);
+        let _ = (pin, launches, mirrored, encoder);
         false
     }
 }
