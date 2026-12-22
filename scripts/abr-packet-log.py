@@ -3,6 +3,7 @@
 per video and probe frame, the timing and capacity figures of SQP, NDTC and Pudica.
 
     abr-packet-log.py HOST_LOG CLIENT_LOG [--csv out.csv] [--truth-kbps N] [--frames N]
+        [--wire-overhead BYTES]
     abr-packet-log.py --selftest
 
 Host and client stamps come from unrelated monotonic clocks. A client stamp minus a host stamp
@@ -118,6 +119,7 @@ def synth(
     queue_from=None,
     drift_ppm=0,
     probes=0,
+    overhead=0,
 ):
     """A 60 fps session: each frame leaves in 5 batches over 2 ms and crosses a 3 ms path.
 
@@ -136,7 +138,7 @@ def synth(
             sent = start + (n // per_batch) * 500_000
             batch = host_batch + n // per_batch
             host.append(pack_packet(frame, sent, n, batch, probe, size, dt=20_000))
-            link_free = max(link_free, sent + 3_000_000) + round(size * 8e9 / cap_bps)
+            link_free = max(link_free, sent + 3_000_000) + round((size + overhead) * 8e9 / cap_bps)
             late = 5_000_000 if queue_from is not None and frame >= queue_from else 0
             if not (not probe and frame in drop and n >= count - 10):
                 arrivals.append((n, link_free + late))
@@ -234,8 +236,10 @@ def join(host, client):
     return frames, totals
 
 
-def frame_row(key, sent, refused, got, host_rec, client_rec):
-    """The figures one frame has on its own; `sent` and `got` are in stamp order."""
+def frame_row(key, sent, refused, got, host_rec, client_rec, overhead):
+    """The figures one frame has on its own; `sent` and `got` are in stamp order.
+
+    Byte columns are UDP payload; a rate counts `overhead` more per packet."""
     row = dict.fromkeys(COLUMNS)
     s_first, s_last = sent[0].t, sent[-1].t
     sent_bytes = sum(p.size for p in sent)
@@ -255,12 +259,12 @@ def frame_row(key, sent, refused, got, host_rec, client_rec):
         recv_bytes=sum(p.size for p in got),
         lost_pkts=len(sent) - len(got),
         recv_batches=len({p.batch for p in got}),
-        pace_obs_kbps=kbps(sent_bytes - sent[0].size, send_us),
+        pace_obs_kbps=kbps(sent_bytes - sent[0].size + overhead * (len(sent) - 1), send_us),
         _s_first=s_first,
     )
     if row["send_batches"] >= 2:
         # A send call is stamped before it: the last call's bytes leave after SEND ends.
-        before = sum(p.size for p in sent if p.batch != sent[-1].batch)
+        before = sum(p.size + overhead for p in sent if p.batch != sent[-1].batch)
         row["pace_obs_b_kbps"] = kbps(before, send_us)
     if host_rec:
         row.update(
@@ -320,11 +324,11 @@ def set_baseline(rows, window_us):
         row["transit_min_us"] = low[0][1] if low else None
 
 
-def slope_capacity(got):
+def slope_capacity(got, overhead):
     """Slope of cumulative bytes at the end of each client read, over the read's stamp."""
     ends, total = {}, 0
     for p in got:
-        total += p.size
+        total += p.size + overhead
         ends[p.batch] = (p.t, total)
     if len(ends) < 3:
         return None
@@ -339,7 +343,7 @@ def analyze(host, client, opts):
     for key in sorted(frames):
         sent, refused, got = frames[key]
         if sent:
-            row = frame_row(key, sent, refused, got, host.frames.get(key), client.frames.get(key))
+            row = frame_row(key, sent, refused, got, host.frames.get(key), client.frames.get(key), opts.wire_overhead)
             row["_got"] = got
             rows.append(row)
 
@@ -364,6 +368,7 @@ def analyze(host, client, opts):
         elif gaps.get((stream, 0)):
             interval[stream] = statistics.median(gaps[(stream, 0)])
 
+    over = opts.wire_overhead
     for row in rows:
         row["t_us"] = interval.get(row["stream"])
         got = row.pop("_got")
@@ -378,13 +383,14 @@ def analyze(host, client, opts):
             recv > send * (1 + opts.stretch_tol) and recv - send > opts.min_stretch_us
         )
         if row["lost_pkts"] == 0 and row["recv_pkts"] >= opts.min_packets:
-            row["c_disp_kbps"] = kbps(row["recv_bytes"] - got[0].size, recv)
+            row["c_disp_kbps"] = kbps(row["recv_bytes"] - got[0].size + over * (row["recv_pkts"] - 1), recv)
             if row["recv_batches"] >= 2:
                 # A read stamps its packets when it returns: count what arrived after the first.
                 after = row["recv_bytes"] - row["first_batch_bytes"]
+                after += over * (row["recv_pkts"] - row["first_batch_pkts"])
                 row["c_disp_b_kbps"] = kbps(after, recv)
-            row["c_sqp_kbps"] = kbps(row["sent_bytes"], row["link_time_us"])
-            row["c_slope_kbps"] = slope_capacity(got)
+            row["c_sqp_kbps"] = kbps(row["sent_bytes"] + over * row["sent_pkts"], row["link_time_us"])
+            row["c_slope_kbps"] = slope_capacity(got, over)
     return rows, totals
 
 
@@ -492,7 +498,7 @@ def section(out, title, rows, host_pkts, client_pkts, truth):
         out.append(f"{name:<10} {values}")
 
 
-def summary(host, client, rows, totals, truth, per_class=False):
+def summary(host, client, rows, totals, truth, per_class=False, overhead=0):
     out = []
     for name, log in (("host", host), ("client", client)):
         wall = datetime.fromtimestamp(log.wall_ns / 1e9, timezone.utc)
@@ -507,6 +513,8 @@ def summary(host, client, rows, totals, truth, per_class=False):
         + (f"  host duplicates {totals.host_dups}" if totals.host_dups else "")
     )
     out.append(f"baseline: {'per (stream, probe)' if per_class else 'pooled over all frames'}")
+    if overhead:
+        out.append(f"wire overhead: {overhead} bytes per packet, counted in every rate")
     streams = sorted({r["stream"] for r in rows})
     for stream in streams:
         for probe, title in ((0, "video"), (1, "probe")):
@@ -640,6 +648,10 @@ def selftest(parser):
     slope = baseline_drift(rows)[0]
     check("drift: 50 us per second", near(slope, 50, 0.05), f"{slope:.2f}")
 
+    rows = run(synth(overhead=42), "--wire-overhead", "42")[2]
+    names = ("c_disp_kbps", "c_disp_b_kbps", "c_sqp_kbps", "c_slope_kbps")
+    check("wire overhead: matches truth", all(near(med(rows, n), 50000, 0.05) for n in names))
+
     both = synth(frames=4, probes=2)
     rows = run(both, "--baseline-per-class")[2]
     check("per-class baseline: each class starts at 0", all(abs(r["wait_us"]) < 1 for r in rows))
@@ -710,6 +722,7 @@ def build_parser():
     ap.add_argument("--min-stretch-us", type=float, default=100)
     ap.add_argument("--min-packets", type=int, default=8)
     ap.add_argument("--truth-kbps", type=float)
+    ap.add_argument("--wire-overhead", type=int, default=0, metavar="BYTES")
     ap.add_argument("--csv", metavar="PATH")
     ap.add_argument("--frames", type=int, default=0, metavar="N")
     ap.add_argument("--selftest", action="store_true")
@@ -744,7 +757,7 @@ def main():
         logs.append(log)
     rows, totals = analyze(logs[0], logs[1], opts)
     print(
-        summary(logs[0], logs[1], rows, totals, opts.truth_kbps, opts.baseline_per_class)
+        summary(logs[0], logs[1], rows, totals, opts.truth_kbps, opts.baseline_per_class, opts.wire_overhead)
     )
     if opts.frames > 0:
         print()
