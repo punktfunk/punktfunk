@@ -25,8 +25,7 @@ and `{app}` on the user PATH for the `punktfunk` CLI.
 **Two architectures, one x64 runner.** `x86_64-pc-windows-msvc` builds natively and
 `aarch64-pc-windows-msvc` cross-compiles, because the x64 MSVC toolset ships the ARM64 cross
 compiler. Nothing in the package links FFmpeg, so neither arch needs a per-arch `FFMPEG_DIR` staged
-on the runner. ARM64 builds `punktfunk-session` with `--no-default-features` (no Skia console UI)
-until rust-skia ships aarch64-pc-windows-msvc prebuilts.
+on the runner. ARM64 builds `punktfunk-session` with the `ui` feature alone, without PyroWave.
 
 **No FFmpeg DLLs, and no FFmpeg notice.** The client decodes natively, so shipping the LGPL notice
 would claim a dependency the package does not have. The *host* installer is unchanged —
