@@ -193,6 +193,12 @@ let
     services.punktfunk.seats.enable = true;
     users.mutableUsers = false;
   };
+  # Seats with no user named, so the units refuse system users, and a made seat is one.
+  seatsUnnamed = evalWith {
+    services.punktfunk.host.enable = true;
+    services.punktfunk.host.gamescopeHdr = false;
+    services.punktfunk.seats.enable = true;
+  };
 
   unit = cfg: name: cfg.systemd.user.units."${name}.service".text;
   has =
@@ -267,6 +273,20 @@ let
       ok =
         has appliance "punktfunk-host" "ConditionUser=!@system"
         && !(has appliance "punktfunk-host" "ConditionUser=|");
+    }
+    {
+      # A made seat's plugins run in its account's own `punktfunk-scripting`. Both conditions need
+      # the `|`: a plain one is ANDed and refuses the seat.
+      name = "with seats on, the runner starts for seat accounts, and the host still does not";
+      ok =
+        has seats "punktfunk-scripting" "ConditionUser=|alice"
+        && has seatsUnnamed "punktfunk-scripting" "ConditionUser=|!@system"
+        && lib.all (
+          cfg:
+          has cfg "punktfunk-scripting" "ConditionGroup=|punktfunk-games"
+          && !(has cfg "punktfunk-host" "ConditionGroup=")
+        ) [ seats seatsUnnamed ]
+        && !(has desktop "punktfunk-scripting" "ConditionGroup=");
     }
 
     # --- the KWin identification trap (packaging/arch/punktfunk-host.install) -------------------
