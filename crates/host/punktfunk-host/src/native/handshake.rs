@@ -3015,6 +3015,124 @@ pub(crate) mod tests {
         }
     }
 
+    /// The chroma and depth of a 4:4:4 client's SDR stream on this host, for each thing that closes
+    /// 4:4:4. HEVC follows the encoder's probe, PyroWave its size.
+    #[test]
+    fn a_444_client_streams_the_chroma_its_facts_leave_open() {
+        use crate::encode::Codec::{self, Av1, PyroWave, H264, H265};
+        use crate::vdisplay::admission::SampleFormat;
+        use punktfunk_core::quic::{VIDEO_CAP_10BIT, VIDEO_CAP_444};
+        let encoder = crate::encode::resolve();
+        let hello = Hello {
+            video_caps: VIDEO_CAP_444,
+            ..hello_at(mode(1920, 1080, 60))
+        };
+        let knobs = SessionKnobs {
+            sdr10_widen: true,
+            ..SessionKnobs::read()
+        };
+        let base = FormatFacts::of(
+            &hello,
+            Default::default(),
+            None,
+            None,
+            &knobs,
+            None,
+            true,
+            None,
+        );
+        let shared = |chroma_444| {
+            Some(SampleFormat {
+                bit_depth: 8,
+                chroma_444,
+                full_range: true,
+                hdr: false,
+            })
+        };
+        let hevc = crate::capture::capturer_supports_444(encoder.ingests_rgb_444())
+            && encoder.can_encode_444_at_depth(H265, 8);
+        let pyrowave = crate::encode::pyrowave_mode_fits_rdo(1920, 1080, true);
+        let ten = |codec| {
+            let sdr10 = crate::session_plan::sdr10_for(None, None, false, true, codec, &encoder);
+            if sdr10.chain_ok && encoder.can_encode_10bit(codec) {
+                10
+            } else {
+                8
+            }
+        };
+        // Widened HEVC gives up 4:4:4 on a Mac and its 10 bits on Linux.
+        let widened = match ten(H265) {
+            10 if cfg!(target_os = "macos") => (false, 10),
+            _ if cfg!(target_os = "linux") && hevc => (true, 8),
+            depth => (hevc, depth),
+        };
+        let ten_bit = VIDEO_CAP_10BIT | VIDEO_CAP_444;
+        let hd = hello.mode;
+        type Tweak<'a> = &'a dyn Fn(&mut FormatFacts);
+        let rows: [(&str, Codec, Tweak, punktfunk_core::Mode, (bool, u8)); 11] = [
+            ("HEVC", H265, &|_| (), hd, (hevc, 8)),
+            ("PyroWave", PyroWave, &|_| (), hd, (pyrowave, 8)),
+            (
+                "PyroWave at 8K",
+                PyroWave,
+                &|_| (),
+                mode(7680, 4320, 60),
+                (false, 8),
+            ),
+            ("H.264", H264, &|_| (), hd, (false, 8)),
+            ("AV1", Av1, &|_| (), hd, (false, 8)),
+            (
+                "HEVC, not asked",
+                H265,
+                &|f| f.video_caps = 0,
+                hd,
+                (false, 8),
+            ),
+            (
+                "PyroWave, not asked",
+                PyroWave,
+                &|f| f.video_caps = 0,
+                hd,
+                (false, 8),
+            ),
+            (
+                "PyroWave on a 4:2:0 capture",
+                PyroWave,
+                &|f| f.owner_format = shared(false),
+                hd,
+                (false, 8),
+            ),
+            (
+                "PyroWave on a 4:4:4 capture",
+                PyroWave,
+                &|f| f.owner_format = shared(true),
+                hd,
+                (pyrowave, 8),
+            ),
+            (
+                "PyroWave, widened",
+                PyroWave,
+                &|f| f.video_caps = ten_bit,
+                hd,
+                (pyrowave, ten(PyroWave)),
+            ),
+            (
+                "HEVC, widened",
+                H265,
+                &|f| f.video_caps = ten_bit,
+                hd,
+                widened,
+            ),
+        ];
+        for (name, codec, tweak, mode, want) in rows {
+            let mut facts = base.clone();
+            tweak(&mut facts);
+            let v = facts.resolve(codec, &encoder, mode);
+            assert_eq!((v.chroma.is_444(), v.bit_depth), want, "{name}");
+            assert!(!v.hdr, "{name}");
+        }
+    }
+
     /// A session back on a kept display a game runs on asks for that display as it is lit, so the
     /// acquire takes it: an HDR client is told SDR off one lit in SDR, and an SDR client gets SDR
     /// off one lit in HDR. Moved to another compositor, or with no such display, it asks its own.
