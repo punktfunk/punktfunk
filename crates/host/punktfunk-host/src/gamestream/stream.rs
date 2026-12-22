@@ -2203,15 +2203,21 @@ impl GsLoop<'_> {
     }
 
     /// Hand one tick's access units to the packetizer. Never blocks: a full queue drops the
-    /// batch and owes an IDR, so encode is never capped. `false` once the packetizer is gone.
+    /// batch and owes an IDR, so encode is never capped. An IDR that goes out starts the
+    /// keyframe window, asked for or made by the encoder itself. `false` once the packetizer
+    /// is gone.
     fn enqueue(&mut self, aus: AuBatch, ts: u32) -> bool {
         if aus.is_empty() {
             return true;
         }
         let batch_len = aus.len() as u32;
+        let has_idr = aus.iter().any(|(_, ft, ..)| *ft == FrameType::Idr);
         match self.raw_tx.try_send(RawFrame { aus, ts }) {
             Ok(()) => {
                 self.sent_batches += 1;
+                if has_idr {
+                    self.video.wire.keyframes.emitted(Instant::now());
+                }
                 self.video.wire.au_seq = self.video.wire.au_seq.wrapping_add(batch_len);
             }
             Err(std::sync::mpsc::TrySendError::Full(_)) => {
@@ -3091,6 +3097,71 @@ mod tests {
                     && log.contains("reset=1 max=5 why=poll failed: boom"),
                 "{log}"
             );
+        }
+
+        /// An encoder that makes one keyframe nobody asked for.
+        struct Unasked {
+            made: bool,
+            asked: Arc<Mutex<Asked>>,
+        }
+
+        impl encode::Encoder for Unasked {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                let first = !std::mem::replace(&mut self.made, true);
+                Ok(first.then(|| encode::EncodedFrame {
+                    data: vec![0; 4],
+                    pts_ns: 0,
+                    keyframe: true,
+                    recovery_anchor: false,
+                    recovery_point: false,
+                    recovery_close: false,
+                    chunk_aligned: false,
+                }))
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn request_keyframe(&mut self) {
+                self.asked.lock().unwrap().keyframes += 1;
+            }
+        }
+
+        /// A keyframe the encoder made itself holds the client's next ask for the window, as an
+        /// asked one does. One that a full queue dropped holds nothing.
+        #[test]
+        fn a_keyframe_nobody_asked_for_holds_the_next_ask() {
+            for (queue_full, forced) in [(false, 0), (true, 1)] {
+                let mut rig = Rig::new();
+                let asked = rig.asked.clone();
+                let mut lp = rig.gs_loop(true, 0);
+                // A window no test run outlasts.
+                lp.video.wire.keyframes = KeyframeGate::new(Duration::from_secs(600));
+                lp.video.enc = Box::new(Unasked {
+                    made: false,
+                    asked: asked.clone(),
+                });
+                let (raw_tx, _raw_rx) = std::sync::mpsc::sync_channel(1);
+                if queue_full {
+                    let aus = Vec::new();
+                    assert!(raw_tx.try_send(RawFrame { aus, ts: 0 }).is_ok());
+                }
+                lp.raw_tx = raw_tx;
+                let tick = GsTick {
+                    start: Instant::now(),
+                    fresh: true,
+                    t_cap: Duration::ZERO,
+                    measure: false,
+                };
+                assert!(matches!(lp.encode_and_send(&tick), Ok(GsFlow::Next)));
+                lp.force_idr.store(true, Ordering::SeqCst);
+                lp.request_keyframes();
+                let keyframes = asked.lock().unwrap().keyframes;
+                assert_eq!(keyframes, forced, "queue full: {queue_full}");
+                assert_eq!(lp.video.wire.keyframes.owed, !queue_full, "held, not lost");
+            }
         }
 
         /// A rung the capture ladder parked resets the encoder in the tick's grab, and the wire

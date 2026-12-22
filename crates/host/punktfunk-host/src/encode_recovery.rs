@@ -221,7 +221,8 @@ impl KeyframeGate {
         true
     }
 
-    /// An IDR went out, here or from a rebuild; it settles every request so far.
+    /// An IDR was asked of the encoder, came with a rebuild or left for the client; it settles
+    /// every request so far.
     pub(crate) fn emitted(&mut self, now: Instant) {
         self.last = Some(now);
         self.owed = false;
