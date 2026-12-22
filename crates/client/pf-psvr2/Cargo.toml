@@ -12,12 +12,13 @@ publish = false
 [features]
 # Places the Sense controllers by the headset's cameras. Off by default: it links the static
 # library `libpf_hands.a` from the folder `PF_HANDS_LIB_DIR` names, which is not in this repository.
-hands = ["dep:serde", "dep:serde_json"]
+hands = ["dep:serde", "dep:serde_json", "dep:tracing"]
 
 [dependencies]
 thiserror = "2"
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
+tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
 
 [lints]
 workspace = true

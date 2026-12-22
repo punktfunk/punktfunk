@@ -24,9 +24,8 @@
 # the target triple (SDL3 + libopus build-from-source cross-compile fine). The one thing the aarch64
 # build can't do is *run* on the x64 host, so fmt + test run only for x64.
 #
-# ARM64 note: the session builds --no-default-features there (no Skia console UI; streaming is
-# unaffected). rust-skia 0.158.0 publishes aarch64-pc-windows-msvc archives, so the
-# flag can go once the console is wanted on ARM64.
+# ARM64 note: the session builds with the Skia `ui` feature and without `pyrowave` there, whose
+# C++ has no MSVC-ARM64 SIMD path.
 #
 # NO FFmpeg here (design/client-native-decode.md §6): the client decodes with
 # pf-vkdecode / pf-dxvadec / openh264+rav1d and links no libav* at all, so this workflow sets
@@ -237,9 +236,8 @@ jobs:
           - arch: arm64
             target: aarch64-pc-windows-msvc
             td: C:\t-a64
-            # The session ships without the Skia console UI on ARM64 (streaming unaffected).
-            # rust-skia 0.158.0 publishes the aarch64-pc-windows-msvc archive.
-            session_flags: '--no-default-features'
+            # Everything but PyroWave.
+            session_flags: '--no-default-features --features punktfunk-client-session/ui'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -313,7 +311,7 @@ jobs:
 
       # All three client packages, ONCE, in release. The shell spawns punktfunk-session.exe (a
       # package sibling) for every stream, and punktfunk-cli builds the `punktfunk.exe` the manifest
-      # aliases and pack-msix.ps1 requires. --no-default-features on ARM64 is a no-op for the shell.
+      # aliases and pack-msix.ps1 requires. The ARM64 flags change nothing in the shell.
       #
       # Release, not debug, for the lint legs below too; tests build under `ci-test` (see the header).
       - name: Build (release)
@@ -325,10 +323,10 @@ jobs:
         run: |
           # `cargo clippy -p X` BUILDS a dependency but only LINTS the packages it is given. Of
           # the `paths:` crates above, punktfunk-core, pf-fluent and pf-l10n are not named here.
-          # The arm64 build has no Skia console and no PyroWave, so those two are x64 only.
-          $pkgs = @('-p','punktfunk-client-windows','-p','punktfunk-client-session','-p','punktfunk-cli','-p','pf-client-core','-p','pf-client-video','-p','pf-presenter','-p','pf-bitstream','-p','pf-vkdecode','-p','pf-dxvadec','-p','pf-update-check','-p','pf-installer-fetch')
+          # The arm64 build has no PyroWave, so pyrowave-sys is x64 only.
+          $pkgs = @('-p','punktfunk-client-windows','-p','punktfunk-client-session','-p','punktfunk-cli','-p','pf-client-core','-p','pf-client-video','-p','pf-presenter','-p','pf-bitstream','-p','pf-vkdecode','-p','pf-dxvadec','-p','pf-update-check','-p','pf-installer-fetch','-p','pf-console-ui')
           $sf = @()
-          if ('${{ matrix.target }}' -eq 'aarch64-pc-windows-msvc') { $sf = @('--no-default-features') } else { $pkgs += @('-p','pf-console-ui','-p','pyrowave-sys') }
+          if ('${{ matrix.target }}' -eq 'aarch64-pc-windows-msvc') { $sf = @('--no-default-features','--features','punktfunk-client-session/ui') } else { $pkgs += @('-p','pyrowave-sys') }
           cargo clippy --release --locked @pkgs --all-targets @sf --target ${{ matrix.target }} -- -D warnings
           if ($LASTEXITCODE) { throw "clippy" }
 

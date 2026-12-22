@@ -187,11 +187,6 @@ function Write-PackageIdentity([string]$dir, [string]$name, [string]$publisher, 
     $x = [System.Security.SecurityElement]
     $manifest = (Get-Content -Raw $manifestTemplate).Replace('{NAME}', $x::Escape($name)).Replace('{PUBLISHER}', $x::Escape($publisher))
     $manifest = $manifest.Replace('{PUBLISHER_DISPLAY_NAME}', $x::Escape($displayName)).Replace('{VERSION}', $version).Replace('{ARCH}', $Arch)
-    # The ARM64 session is built --no-default-features, which drops its Skia console: no tile for it.
-    if ($Arch -eq 'arm64') {
-        $manifest = [regex]::Replace($manifest, '(?s)\s*<!-- console:begin -->.*?<!-- console:end -->', '')
-        if ($manifest -match 'PunktfunkConsole') { throw 'the console entry survived the arm64 strip' }
-    }
     Set-Content -Path (Join-Path $dir 'AppxManifest.xml') -Value $manifest -Encoding UTF8
 
     # The shell resolves the manifest's logos through MRT, so the qualified variants
