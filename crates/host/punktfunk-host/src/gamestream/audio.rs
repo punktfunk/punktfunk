@@ -95,6 +95,9 @@ pub const LAYOUT_714: OpusLayout = OpusLayout {
 pub struct SessionAudio {
     /// The session row's `controls.muted`: the operator's mute, or a title's audio rule.
     pub muted: Arc<AtomicBool>,
+    /// The session's live-display record: the audio thread puts the sink it captures here, and a
+    /// native session that joins the display taps it.
+    pub sink: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// Channels the capture opens: 7.1 at most.
@@ -315,12 +318,7 @@ fn run(
         .then(crate::audio::capture_policy::keep_host_audio_guard);
     // Always 48 kHz: GameStream Opus has no rate field, and libopus tops out here.
     // Hi-res `0xD3` is native-only (`design/hi-res-audio.md`).
-    // A joiner taps the owner's sink: a second default-sink claim would take the owner's audio.
-    let route = audio::CaptureRoute {
-        tap: tap_from.is_some(),
-        tap_from,
-        ..Default::default()
-    };
+    let route = capture_route(tap_from, shared);
     let mut lease = audio::CaptureLease::new(want, SAMPLE_RATE, route);
     lease.open(audio_cap, || !running.load(Ordering::SeqCst));
     let result = audio_body(
@@ -337,6 +335,20 @@ fn run(
     // Releases the routing claim and parks a live capturer; a dead one is already gone.
     lease.park(audio_cap);
     result
+}
+
+/// Where this session captures, and where it names that sink for a later joiner. A joiner taps
+/// the owner's sink: a second default-sink claim would take the owner's audio.
+fn capture_route(
+    tap_from: Option<Arc<std::sync::Mutex<Option<String>>>>,
+    shared: &SessionAudio,
+) -> audio::CaptureRoute {
+    audio::CaptureRoute {
+        tap: tap_from.is_some(),
+        tap_from,
+        published: shared.sink.clone(),
+        ..Default::default()
+    }
 }
 
 fn audio_payload(opus: &[u8], aes_key: Option<&[u8; 16]>, iv_seq: u32) -> Vec<u8> {
@@ -632,6 +644,33 @@ mod tests {
     fn frame_sizing() {
         assert_eq!(SAMPLE_RATE as usize * 5 / 1000, 240);
         assert_eq!(SAMPLE_RATE as usize * 10 / 1000, 480);
+    }
+
+    /// Once a Moonlight session's capture is open, its display names the sink, so a native session
+    /// that joins the display taps it instead of claiming a second one from under the owner.
+    #[test]
+    fn a_joiner_finds_the_sink_a_moonlight_owner_captures() {
+        struct OnSink;
+        impl audio::AudioCapturer for OnSink {
+            fn next_chunk(&mut self) -> Result<Vec<f32>> {
+                Ok(Vec::new())
+            }
+            fn sink_name(&self) -> Option<&str> {
+                Some("punktfunk-speaker-1-0")
+            }
+        }
+        let media = super::super::MediaThreads::default();
+        let display = crate::vdisplay::admission::LiveDisplay {
+            audio_sink: media.new_session_audio().sink,
+            ..Default::default()
+        };
+        let parked: audio::AudioCapSlot = Default::default();
+        *parked.lock().unwrap() = Some(Box::new(OnSink));
+        let route = capture_route(None, &media.session_audio());
+        let mut owner = audio::CaptureLease::new(2, SAMPLE_RATE, route);
+        owner.open(&parked, || false);
+        let joiner_taps = display.audio_sink.lock().unwrap().clone();
+        assert_eq!(joiner_taps.as_deref(), Some("punktfunk-speaker-1-0"));
     }
 
     /// Capture on simulated time: 48 kHz stereo in `chunk`-sample chunks at [`LEVEL`] from a

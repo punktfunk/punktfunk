@@ -274,6 +274,7 @@ pub fn start(
                 &life,
                 &lifecycle,
                 &controls,
+                &audio.sink,
             );
             // Clean return is a stop; error is `error`. Compat has no typed close code.
             let reason = match &result {
@@ -326,6 +327,8 @@ fn run(
     life: &GameLifetime,
     lifecycle: &crate::lifecycle::Lifecycle,
     controls: &crate::session_status::SessionControls,
+    // The audio thread names its sink here, for a session that joins this display.
+    audio_sink: &Arc<std::sync::Mutex<Option<String>>>,
 ) -> Result<()> {
     pf_frame::session_tuning::on_hot_thread();
     // Every source below resolves the compositor, which cancels a pending Game Mode hand-back.
@@ -393,7 +396,7 @@ fn run(
                     compositor: Some(compositor),
                     route: gamescope_route.clone(),
                     isolation: None,
-                    audio_sink: Default::default(),
+                    audio_sink: audio_sink.clone(),
                     hdr: cfg.display_hdr(),
                     format: crate::vdisplay::admission::shares_capture(Some(compositor))
                         .then(|| sample_format(&cfg)),
