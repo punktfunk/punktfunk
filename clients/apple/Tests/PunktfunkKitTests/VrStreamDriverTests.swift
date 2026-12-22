@@ -147,6 +147,35 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(redraws, 2)
     }
 
+    /// What the host says on the connection is in the window a second later, with the statistics
+    /// on or off, and gone with the stream or once the host takes it back. A host that says
+    /// nothing leaves the window without.
+    func testTheHostsNoticeReachesTheWindow() {
+        for tier in [StatsVerbosity.off, .normal] {
+            let (d, fake) = (driver(), FakeVrControl())
+            var said: String?
+            d.start(hostID: host, hostName: "Desk", tier: tier, coreLines: { _ in [] }, hostNotice: { said }) {
+                fake.onState = $0
+                return fake
+            }
+            fake.onState?(.streaming)
+            d.tick()
+            XCTAssertNil(d.status.notice)
+            said = "SteamVR Home keeps crashing on the host."
+            d.tick()
+            XCTAssertEqual(d.status.notice, said)
+            XCTAssertEqual(d.status.lines.isEmpty, tier == .off, "the notice is no statistics line")
+            said = nil
+            d.tick()
+            XCTAssertNil(d.status.notice, "taken back while the stream runs")
+            said = "SteamVR Home keeps crashing on the host."
+            d.tick()
+            XCTAssertEqual(d.status.notice, said)
+            fake.onState?(.ended(.stopped))
+            XCTAssertNil(d.status.notice)
+        }
+    }
+
     // MARK: Waiting for the headset
 
     /// With the headset up the session starts inside the click, and nothing shows a wait.

@@ -29,6 +29,8 @@ public final class VrStreamStatus: ObservableObject {
     @Published public internal(set) var state = VrStreamState.openingHeadset
     /// The core's overlay lines at the player's tier, then the VR lines, once a second.
     @Published public internal(set) var lines: [PunktfunkConnection.HudLine] = []
+    /// What the host last told this stream's player, at any statistics tier; nil when nothing.
+    @Published public internal(set) var notice: String?
     /// Why the last stream ended, or did not start; nil when the player ended it.
     @Published public internal(set) var endMessage: String?
 }
@@ -74,6 +76,7 @@ public final class VrStreamDriver: ObservableObject {
     private var timer: Timer?
     private var tier = StatsVerbosity.normal
     private var coreLines: (StatsVerbosity) -> [PunktfunkConnection.HudLine] = { _ in [] }
+    private var hostNotice: () -> String? = { nil }
     private var quitReplies: [(Bool) -> Void] = []
     private var sleepObserver: NSObjectProtocol?
 
@@ -122,12 +125,13 @@ public final class VrStreamDriver: ObservableObject {
     /// Starts a VR stream to the host when `canStart`, and opens its window: at once with the
     /// headset up, else once it is. `make` builds a session around the state callback it is
     /// handed, once for each time the headset is opened; when it can't, the window says the
-    /// headset is unreachable. `coreLines` gives the connection's own overlay lines at a tier;
-    /// `tier` is the player's statistics tier.
+    /// headset is unreachable. `coreLines` gives the connection's own overlay lines at a tier, and
+    /// `hostNotice` what the host told the player on it; `tier` is the player's statistics tier.
     @discardableResult
     public func start(
         hostID: UUID, hostName: String, tier: StatsVerbosity,
-        coreLines: @escaping (StatsVerbosity) -> [PunktfunkConnection.HudLine], make: @escaping Make
+        coreLines: @escaping (StatsVerbosity) -> [PunktfunkConnection.HudLine],
+        hostNotice: @escaping () -> String? = { nil }, make: @escaping Make
     ) -> Bool {
         guard canStart else { return false }
         // The last stream's window may still say how it ended.
@@ -136,6 +140,7 @@ public final class VrStreamDriver: ObservableObject {
         status.endMessage = nil
         self.tier = tier
         self.coreLines = coreLines
+        self.hostNotice = hostNotice
         self.make = make
         live = Live(hostID: hostID, hostName: hostName)
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -222,6 +227,8 @@ public final class VrStreamDriver: ObservableObject {
         guard let session else { return advance() }
         let next = tier == .off ? [] : coreLines(tier) + VrStatsLines.lines(session.stats(), tier: tier)
         if next != status.lines { status.lines = next }
+        let notice = hostNotice()
+        if notice != status.notice { status.notice = notice }
     }
 
     /// A session that ended before its dial may wait for the headset again, unless the player
@@ -251,6 +258,7 @@ public final class VrStreamDriver: ObservableObject {
         timer?.invalidate()
         timer = nil
         status.lines = []
+        status.notice = nil
         answerQuit()
         status.endMessage = message
         if message == nil { window?.close() }
@@ -308,10 +316,10 @@ struct VrStreamView: View {
                     .font(.geist(15, .bold, relativeTo: .title3))
             }
             if case .waiting(let missing?) = status.state {
-                // A fixed width: the window takes its size from its text, and would not wrap it.
-                Text(missing.message)
-                    .frame(width: 340, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                wrapped(Text(missing.message))
+            }
+            if let notice = status.notice {
+                wrapped(Label(notice, systemImage: "exclamationmark.triangle"))
             }
             if !status.lines.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
@@ -340,6 +348,13 @@ struct VrStreamView: View {
         } message: {
             Text(status.endMessage ?? "")
         }
+    }
+
+    /// A fixed width: the window takes its size from its text, and would not wrap it.
+    private func wrapped(_ text: some View) -> some View {
+        text
+            .frame(width: 340, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var waits: Bool {

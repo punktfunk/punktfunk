@@ -26,6 +26,9 @@ const PROGRAMS: &[&str] = &[
     "vrurlhandler",
 ];
 
+/// The script SteamVR starts Home with. Each process of a start names it on its command line.
+const HOME_SCRIPT: &[u8] = b"steamtours.sh";
+
 /// Where OpenVR keeps the paths file under a home: the native Steam's, then the Flatpak's.
 const VRPATHS: [&str; 2] = [
     ".config/openvr/openvrpaths.vrpath",
@@ -42,6 +45,9 @@ pub(crate) trait Steamvr: Send + Sync {
     fn steam_running(&self) -> bool;
     /// This account's SteamVR processes, each pinned to its start time.
     fn processes(&self) -> Vec<ProcRef>;
+    /// This account's processes that start SteamVR Home, the host's SteamVR or the owner's, each
+    /// with its age.
+    fn homes(&self) -> Vec<(ProcRef, std::time::Duration)>;
     /// This account's reapers of SteamVR's app: Steam's process above the app's tree, which
     /// lives while any process of the app does.
     fn reapers(&self) -> Vec<ProcRef>;
@@ -109,6 +115,14 @@ impl Real {
 
     /// This account's processes named one of `names` whose command line names SteamVR.
     fn scan(&self, names: &[&str]) -> Vec<ProcRef> {
+        self.own(|path| {
+            let comm = std::fs::read_to_string(path.join("comm")).unwrap_or_default();
+            names.contains(&comm.trim_end()) && names_in_command_line(path, b"SteamVR")
+        })
+    }
+
+    /// This account's processes whose `/proc` directory `pick` takes.
+    fn own(&self, pick: impl Fn(&Path) -> bool) -> Vec<ProcRef> {
         use std::os::unix::fs::MetadataExt;
         let uid = rustix::process::getuid().as_raw();
         let Ok(dir) = std::fs::read_dir("/proc") else {
@@ -117,14 +131,16 @@ impl Real {
         dir.flatten()
             .filter_map(|e| Some((e.file_name().to_str()?.parse::<u32>().ok()?, e.path())))
             .filter(|(_, path)| std::fs::metadata(path).is_ok_and(|m| m.uid() == uid))
-            .filter(|(_, path)| {
-                let comm = std::fs::read_to_string(path.join("comm")).unwrap_or_default();
-                let cmdline = std::fs::read(path.join("cmdline")).unwrap_or_default();
-                names.contains(&comm.trim_end()) && cmdline.windows(7).any(|w| w == b"SteamVR")
-            })
+            .filter(|(_, path)| pick(path))
             .filter_map(|(pid, _)| crate::procscan::resolve(pid))
             .collect()
     }
+}
+
+/// Whether the command line of the process at `path` in `/proc` holds `text`.
+fn names_in_command_line(path: &Path, text: &[u8]) -> bool {
+    let cmdline = std::fs::read(path.join("cmdline")).unwrap_or_default();
+    cmdline.windows(text.len()).any(|w| w == text)
 }
 
 /// The strings `key` lists in an `openvrpaths.vrpath`.
@@ -176,6 +192,13 @@ impl Steamvr for Real {
 
     fn processes(&self) -> Vec<ProcRef> {
         self.scan(PROGRAMS)
+    }
+
+    fn homes(&self) -> Vec<(ProcRef, std::time::Duration)> {
+        let scanner = crate::procscan::Scanner::system();
+        let homes = self.own(|path| names_in_command_line(path, HOME_SCRIPT));
+        let aged = |p| Some((p, scanner.age(p)?));
+        homes.into_iter().filter_map(aged).collect()
     }
 
     fn reapers(&self) -> Vec<ProcRef> {
@@ -360,6 +383,29 @@ mod tests {
         let _ = (child.kill(), child.wait());
         assert!(below.contains(&kid), "the child");
         assert!(!below.contains(&me), "the process itself");
+    }
+
+    /// A process counts as SteamVR Home's by its command line, with its age, and no longer once
+    /// it has ended.
+    #[test]
+    fn homes_processes_are_found_by_their_command_line() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "read line", "game/steamtours.sh"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("a child");
+        let kid = crate::procscan::resolve(child.id()).expect("its process");
+        let home = PathBuf::new();
+        let real = Real { home };
+        // The child has its own command line once it has exec'd the shell.
+        let found = (0..500).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            real.homes().into_iter().find(|(p, _)| *p == kid)
+        });
+        let _ = (child.kill(), child.wait());
+        let (_, age) = found.expect("the child");
+        assert!(age < std::time::Duration::from_secs(60), "{age:?}");
+        assert!(real.homes().iter().all(|(p, _)| *p != kid), "it has ended");
     }
 }
 
@@ -668,6 +714,13 @@ pub(crate) mod fake {
         pub(crate) kill_held: AtomicBool,
         /// A launch's stamp was read and no scan for SteamVR followed yet.
         stamped: AtomicBool,
+        /// SteamVR Home crashes in a loop: every third look for it finds a new process, any
+        /// other look none.
+        pub(crate) home_loops: AtomicBool,
+        /// Looks for SteamVR Home that have begun.
+        pub(crate) home_looks: AtomicU32,
+        /// The number of the look for SteamVR Home that waits until this is another; 0 is none.
+        pub(crate) home_held: AtomicU32,
     }
 
     impl Fake {
@@ -687,6 +740,9 @@ pub(crate) mod fake {
                 looks: AtomicU32::new(0),
                 kill_held: AtomicBool::new(false),
                 stamped: AtomicBool::new(false),
+                home_loops: AtomicBool::new(false),
+                home_looks: AtomicU32::new(0),
+                home_held: AtomicU32::new(0),
             });
             if fake.setup.owners {
                 fake.owner_starts();
@@ -930,6 +986,18 @@ pub(crate) mod fake {
                 crate::native::stream::vr::stop_launching();
             }
             self.state().some(Role::steamvr)
+        }
+
+        fn homes(&self) -> Vec<(ProcRef, Duration)> {
+            let look = self.home_looks.fetch_add(1, Ordering::SeqCst) + 1;
+            while self.home_held.load(Ordering::SeqCst) == look {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let start = u64::from(look);
+            let home = ProcRef { pid: look, start };
+            let found = look % 3 == 1 && self.home_loops.load(Ordering::SeqCst);
+            let found = found.then_some(home).into_iter();
+            found.map(|p| (p, Duration::from_millis(100))).collect()
         }
 
         fn reapers(&self) -> Vec<ProcRef> {
