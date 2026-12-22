@@ -544,8 +544,8 @@ pub fn set_pick(
         );
         let path = crate::library::named(&path, profile);
         let body = serde_json::json!(pick).to_string();
-        let https = crate::library::agent(identity, pin).map_err(|e| e.to_string())?;
         let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
+        let https = api.agent().map_err(|e| e.to_string())?;
         let json = Some(("application/json", body.as_bytes()));
         let reply = api
             .call(&https, "PUT", &path, json)

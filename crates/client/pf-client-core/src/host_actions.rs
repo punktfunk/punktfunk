@@ -115,8 +115,8 @@ pub fn invoke(
     action_id: &str,
 ) -> Result<(), crate::library::LibraryError> {
     use crate::library::{HostApi, LibraryError};
-    let https = crate::library::agent(identity, pin)?;
     let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
+    let https = api.agent()?;
     // Empty body: no request field reaches the privileged path. Do not percent-encode; ids are `[a-z.]`.
     let path = format!("/api/v1/actions/{action_id}");
     match api.call(&https, "POST", &path, None)?.status {

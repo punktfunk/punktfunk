@@ -307,14 +307,10 @@ pub fn base_url(addr: &str, mgmt_port: u16) -> String {
 
 /// mTLS agent: client cert from `identity`, server checked by `pin`, the host's name. A host
 /// whose ML-DSA-87 pin a connect confirmed is called on that pin with this client's ML-DSA-87
-/// identity ([`crate::trust::mgmt_certs`]). A host with no pin has no certificate to be checked
-/// against, so no call goes out to it: it fails as not paired.
+/// identity ([`crate::trust::mgmt_certs`]).
 #[cfg(fetch)]
-pub fn agent(
-    identity: &(String, String),
-    pin: Option<[u8; 32]>,
-) -> Result<ureq::Agent, LibraryError> {
-    let (identity, pin) = crate::trust::mgmt_certs(identity, pin.ok_or(LibraryError::NotPaired)?);
+pub fn agent(identity: &(String, String), pin: [u8; 32]) -> Result<ureq::Agent, LibraryError> {
+    let (identity, pin) = crate::trust::mgmt_certs(identity, pin);
     let verify = punktfunk_core::tls::PinVerify::new(Some(pin));
     let cfg = punktfunk_core::tls::client_auth_config(verify, (&identity.0, &identity.1))
         .map_err(|e| LibraryError::Unreachable(format!("client auth: {e}")))?;
@@ -435,6 +431,12 @@ impl HostApi {
             identity: identity.clone(),
             pin,
         }
+    }
+
+    /// [`agent`] for this host. A host with no pin has no certificate to be checked against, so
+    /// no call goes out to it: it fails as not paired.
+    pub fn agent(&self) -> Result<ureq::Agent, LibraryError> {
+        agent(&self.identity, self.pin.ok_or(LibraryError::NotPaired)?)
     }
 
     /// `https://addr:mgmt_port`, the origin host-relative art resolves against.
@@ -638,7 +640,7 @@ impl HostApi {
         &self,
         profile: Option<&'p str>,
     ) -> Result<Fetched<'p>, LibraryError> {
-        let https = agent(&self.identity, self.pin)?;
+        let https = self.agent()?;
         fetch_catalog_with_seq(profile, |path| {
             let reply = self.call(&https, "GET", path, None)?;
             Ok((reply.status, reply.body))
@@ -800,12 +802,12 @@ pub fn launch_local(
     pin: [u8; 32],
     app_id: &str,
 ) -> LocalLaunch {
-    let https = match agent(identity, Some(pin)) {
+    let lo = crate::trust::local::LOOPBACK;
+    let api = HostApi::new(lo, mgmt_port, stream_port, identity, Some(pin));
+    let https = match api.agent() {
         Ok(a) => a,
         Err(e) => return LocalLaunch::Failed(e.to_string()),
     };
-    let lo = crate::trust::local::LOOPBACK;
-    let api = HostApi::new(lo, mgmt_port, stream_port, identity, Some(pin));
     let body = serde_json::json!({ "app_id": app_id }).to_string();
     // The host's game is not this process's child: Windows lets it take the foreground only
     // when the window in front says so first.
@@ -1076,11 +1078,11 @@ pub fn change_install(
     app_id: &str,
     action: InstallAction,
 ) -> InstallOutcome {
-    let https = match agent(identity, pin) {
+    let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
+    let https = match api.agent() {
         Ok(a) => a,
         Err(e) => return InstallOutcome::Failed(e.to_string()),
     };
-    let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
     let path = format!("/api/v1/library/install/{}", path_segment(app_id));
     let reply = match action {
         InstallAction::Install | InstallAction::Resume => api.call(&https, "POST", &path, None),
@@ -1292,11 +1294,11 @@ pub fn end_game(
     app_id: &str,
     profile: Option<&str>,
 ) -> GameEnd {
-    let https = match agent(identity, pin) {
+    let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
+    let https = match api.agent() {
         Ok(a) => a,
         Err(e) => return GameEnd::Failed(e.to_string()),
     };
-    let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
     let body = serde_json::json!({ "app_id": app_id, "streaming": true }).to_string();
     let json = Some(("application/json", body.as_bytes()));
     match api.call(&https, "POST", &named("/api/v1/game/end", profile), json) {
@@ -1332,10 +1334,10 @@ pub(crate) fn get_json<T: serde::de::DeserializeOwned + Default>(
     pin: Option<[u8; 32]>,
     path: &str,
 ) -> T {
-    let Ok(https) = agent(identity, pin) else {
+    let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
+    let Ok(https) = api.agent() else {
         return T::default();
     };
-    let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
     match api.call(&https, "GET", path, None).and_then(Reply::ok) {
         Ok(body) => serde_json::from_slice(&body).unwrap_or_default(),
         Err(_) => T::default(),
@@ -1806,7 +1808,7 @@ pub fn spawn_art_fetch(
         std::thread::Builder::new()
             .name("punktfunk-lib-art".into())
             .spawn(move || {
-                let Ok(agent) = agent(&api.identity, api.pin) else {
+                let Ok(agent) = api.agent() else {
                     return;
                 };
                 loop {
@@ -1928,7 +1930,7 @@ impl<H: Send + 'static> ArtPool<H> {
             let spawned = std::thread::Builder::new()
                 .name("punktfunk-lib-art".into())
                 .spawn(move || {
-                    let Ok(agent) = agent(&api.identity, api.pin) else {
+                    let Ok(agent) = api.agent() else {
                         return;
                     };
                     let gone = || tx.is_closed() || shared.0.lock().unwrap().closed;
@@ -2045,10 +2047,8 @@ mod tests {
     #[test]
     fn a_management_call_needs_the_hosts_pin() {
         let identity = (String::new(), String::new());
-        assert!(matches!(
-            agent(&identity, None),
-            Err(LibraryError::NotPaired)
-        ));
+        let api = HostApi::new("192.0.2.7", DEFAULT_MGMT_PORT, 0, &identity, None);
+        assert!(matches!(api.agent(), Err(LibraryError::NotPaired)));
     }
 
     /// A changed host certificate is a pin mismatch however ureq wraps it, never a host that

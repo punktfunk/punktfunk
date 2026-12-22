@@ -442,9 +442,9 @@ pub fn fetch_enumerate(
     identity: &(String, String),
     pin: Option<[u8; 32]>,
 ) -> Result<Option<Vec<ListedProfile>>, crate::library::LibraryError> {
-    use crate::library::{agent, HostApi, LibraryError};
-    let https = agent(identity, pin)?;
+    use crate::library::{HostApi, LibraryError};
     let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
+    let https = api.agent()?;
     let reply = api.call(&https, "GET", "/api/v1/profiles/enumerate", None)?;
     if reply.status == 404 {
         return Ok(None);
@@ -462,7 +462,7 @@ pub fn fetch_avatar(api: &crate::library::HostApi, path: &str) -> Option<Vec<u8>
     if !path.starts_with('/') {
         return None;
     }
-    let https = crate::library::agent(&api.identity, api.pin).ok()?;
+    let https = api.agent().ok()?;
     let url = format!("{}{path}", api.base());
     crate::library::resolve_art(api, &https, path, &[url], || false)
 }
@@ -478,9 +478,9 @@ pub fn wake(
     pin: Option<[u8; 32]>,
     id: &str,
 ) -> Result<ListedProfile, crate::library::LibraryError> {
-    use crate::library::{agent, HostApi, LibraryError};
-    let https = agent(identity, pin)?;
+    use crate::library::{HostApi, LibraryError};
     let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
+    let https = api.agent()?;
     let reply = api.call(&https, "POST", &format!("/api/v1/profiles/{id}/wake"), None)?;
     serde_json::from_slice::<ListedProfile>(&wake_answer(reply)?)
         .map(ListedProfile::worded)
@@ -538,13 +538,13 @@ pub fn unlock_challenge(
     api: &crate::library::HostApi,
     id: &str,
 ) -> Result<UnlockChallenge, crate::library::LibraryError> {
-    use crate::library::{agent, LibraryError};
+    use crate::library::LibraryError;
     if api.pin.is_none() || !crate::unlock::is_profile_id(id) {
         return Err(LibraryError::Unreachable(
             "no pinned profile to unlock".into(),
         ));
     }
-    let https = agent(&api.identity, api.pin)?;
+    let https = api.agent()?;
     let path = format!("/api/v1/profiles/{id}/unlock-challenge");
     let body = api.call(&https, "POST", &path, None)?.ok()?;
     UnlockChallenge::parse(&body).ok_or_else(|| LibraryError::Unreachable("bad challenge".into()))
