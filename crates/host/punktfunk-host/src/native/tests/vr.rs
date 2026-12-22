@@ -1469,6 +1469,61 @@ fn the_first_ask_registers_the_driver_and_streams() {
     host.join().unwrap().unwrap();
 }
 
+/// The ask that registers the driver may meet a setup that stalls. The host starts SteamVR once
+/// more, as for any stalled setup, and the ask streams with one entry in the paths file.
+#[test]
+fn the_ask_that_registers_the_driver_gets_the_second_launch() {
+    if child(
+        "the_ask_that_registers_the_driver_gets_the_second_launch",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        files: Some(steamvr_files()),
+        stalls: 1..2,
+        ..Default::default()
+    });
+    let host = host(19999, 1);
+    let client = dial(19999, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 2);
+    let listed = std::fs::read_to_string(paths_file()).expect("a paths file");
+    assert_eq!(listed.matches("steamvr/punktfunk\"").count(), 1);
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
+/// A driver turned off while SteamVR's setup stalls ends the session with that reason: a second
+/// launch would not load it.
+#[test]
+fn a_driver_blocked_during_a_stalled_setup_gets_no_second_launch() {
+    if child(
+        "a_driver_blocked_during_a_stalled_setup_gets_no_second_launch",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        files: Some(steamvr_files()),
+        stalls: 1..2,
+        ..Default::default()
+    });
+    let _host = host(20000, 0);
+    let client = dial(20000, Some(headset()));
+    assert!(wait_for(|| seen(&fake).0 == 1), "steamvr was not started");
+    block_driver();
+    assert_eq!(ended_with(&client), "close_vr_driver_blocked");
+    drop(client);
+    assert!(wait_for(|| !fake.running()), "steamvr still runs");
+    assert_eq!(seen(&fake).0, 1);
+}
+
 /// A SteamVR that runs has read its drivers already: the ask that adds the driver is refused at
 /// once and leaves that SteamVR alone. A driver the settings turn off is named first, as a
 /// restart does not help it. One that runs already serves while its files are put back, and the
