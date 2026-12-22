@@ -26,6 +26,10 @@ const NAMES: [&str; 2] = ["left", "right"];
 pub const SERIALS: [&str; 2] = ["punktfunk-controller-left", "punktfunk-controller-right"];
 
 const HAPTIC: &str = "/output/haptic";
+/// The wire's buttons by their [`button`] number, as the input log names them.
+const BUTTONS: [&str; 7] = [
+    "trigger", "grip", "stick", "system", "menu", "lower", "upper",
+];
 /// How long after vrserver refused a controller the driver offers it again.
 const ADD_AGAIN_NS: u64 = 5_000_000_000;
 /// How long an edge stays before the next one of its button shows. A game that draws at half of
@@ -312,6 +316,8 @@ struct Hand {
     /// What SteamVR was shown of each [`button`]; `None` while the controller is gone or silent.
     /// The first edges after that are where the count starts, not edges to show.
     buttons: Option<[Button; 8]>,
+    /// What the input log last told of.
+    logged: Held,
     /// When the last vibration ends.
     vibration_end_ns: u64,
     device: Option<Device>,
@@ -336,6 +342,21 @@ pub struct Update {
     pub charge: Option<(u32, bool)>,
     /// For a new report of the controller: when the read before was, which did not find it.
     pub missed_ns: Option<u64>,
+    /// For the input log, when it is on and something changed: what was held before, what is now,
+    /// and the trigger's travel as SteamVR gets it.
+    changed: Option<(Held, Held, f32)>,
+}
+
+impl Update {
+    /// The input log's line on the controller of `hand`: `left controller: trigger pressed at 0.42`.
+    fn log_line(&self, hand: usize) -> Option<String> {
+        let (was, now, travel) = self.changed?;
+        Some(format!(
+            "{} controller: {}",
+            NAMES[hand],
+            now.since(was, travel)
+        ))
+    }
 }
 
 impl Hand {
@@ -406,7 +427,57 @@ impl Hand {
                 .collect(),
             charge: news,
             missed_ns: None,
+            changed: None,
         })
+    }
+
+    /// What this step tells SteamVR is held, by the edges shown: only what it has an input for. The
+    /// trigger is pressed from its click point on, as the client counts it.
+    fn held(&self, c: &Controller) -> Held {
+        let mut held = Held::default();
+        let (Some(d), Some(shown)) = (&self.device, &self.buttons) else {
+            return held;
+        };
+        for (_, input) in &d.inputs {
+            let Some(b) = input.button() else { continue };
+            let (bits, input) = match input {
+                Touch(_) => (&mut held.touched, Touch(b)),
+                _ => (&mut held.pressed, Press(b)),
+            };
+            *bits |= u8::from(input.value(c, shown) != 0.0) << b;
+        }
+        held
+    }
+}
+
+/// The buttons SteamVR is told are pressed and touched, a bit each by [`button`] number.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Held {
+    pressed: u8,
+    touched: u8,
+}
+
+impl Held {
+    /// What changed since `was`, in the input log's words. A trigger's click names its `travel`: a
+    /// Touch has no trigger click, so the travel is all a game gets of it there.
+    fn since(self, was: Held, travel: f32) -> String {
+        let mut changes = Vec::new();
+        for (b, name) in BUTTONS.iter().enumerate() {
+            for (now, was, on, off) in [
+                (self.touched, was.touched, "touched", "let go"),
+                (self.pressed, was.pressed, "pressed", "released"),
+            ] {
+                if (now ^ was) & 1 << b != 0 {
+                    let word = if now & 1 << b != 0 { on } else { off };
+                    let at = match (b, on) {
+                        (button::TRIGGER, "pressed") => format!(" at {travel:.2}"),
+                        _ => String::new(),
+                    };
+                    changes.push(format!("{name} {word}{at}"));
+                }
+            }
+        }
+        changes.join(", ")
     }
 }
 
@@ -414,6 +485,8 @@ impl Hand {
 pub struct Hands {
     /// Offer a PlayStation VR2 Sense to SteamVR by its own name ([`kind`]).
     sense: bool,
+    /// Log each button that changes, for a look at whether a press reached SteamVR.
+    log_inputs: bool,
     state: Mutex<State>,
 }
 
@@ -431,9 +504,10 @@ struct State {
 }
 
 impl Hands {
-    pub fn new(sense: bool) -> Hands {
+    pub fn new(sense: bool, log_inputs: bool) -> Hands {
         Hands {
             sense,
+            log_inputs,
             state: Mutex::default(),
         }
     }
@@ -473,6 +547,14 @@ impl Hands {
             if let Step::Update(u) = &mut step {
                 let news = pose::newer(new[hand], old[hand]) && !pose::stale(new[hand], now_ns);
                 u.missed_ns = missed_ns.filter(|_| news);
+                if self.log_inputs {
+                    let h = &mut hands[hand];
+                    let now = h.held([&last.left, &last.right][hand]);
+                    let was = std::mem::replace(&mut h.logged, now);
+                    let shown = h.buttons.unwrap_or_default();
+                    let travel = Trigger.value([&last.left, &last.right][hand], &shown);
+                    u.changed = (was != now).then_some((was, now, travel));
+                }
             }
             step
         })
@@ -507,12 +589,16 @@ impl Hands {
                 }
                 Step::Update(u) => {
                     ffi::pose_updated(u.id, &u.pose);
+                    let line = u.log_line(hand);
                     if let Some(ns) = u.missed_ns {
                         let wait_ns = pf_vr_proto::monotonic_ns().saturating_sub(ns);
                         waits.add(Duration::from_nanos(wait_ns));
                     }
                     for (component, kind, value, offset_s) in u.inputs {
                         ffi::input_updated(component, kind, value, offset_s);
+                    }
+                    if let Some(line) = line {
+                        ffi::log(&line);
                     }
                     if let Some((percent, charging)) = u.charge {
                         let (c, level) = (u.container, percent as f32 / 100.0);
@@ -635,7 +721,7 @@ pub(crate) mod tests {
 
     /// Both controllers activated as Touch, with a motor's component each.
     pub(crate) fn both_there() -> (Hands, [u64; 2]) {
-        let hands = Hands::new(false);
+        let hands = Hands::new(false, false);
         let motors = [0, 1].map(|hand| {
             let (device, paths) = activated(&TOUCH, hand, 100 * hand as u64);
             let motor = 100 * hand as u64 + paths.len() as u64;
@@ -892,7 +978,7 @@ pub(crate) mod tests {
     /// that sample is too old. Unread from the start, it has no controller.
     #[test]
     fn an_unreadable_plane_holds_nothing_for_long() {
-        let empty = Hands::new(false).steps(None, SESSION, true, NOW);
+        let empty = Hands::new(false, false).steps(None, SESSION, true, NOW);
         assert_eq!(empty, [Step::Nothing, Step::Nothing]);
         let (hands, _) = both_there();
         let mut s = both(NOW);
@@ -1274,9 +1360,103 @@ pub(crate) mod tests {
         let all = TOUCH.both.len() + TOUCH.own[LEFT].len();
         assert_eq!(device.inputs.len(), all - 1);
         assert!(device.inputs.iter().all(|(handle, _)| *handle != 0));
-        let hands = Hands::new(false);
+        let hands = Hands::new(false, false);
         hands.state().hands[LEFT].device = Some(device);
         hands.steps(Some(both(NOW)), SESSION, true, NOW);
         assert_eq!(hands.pulse(0, 0.1, 160.0, 1.0, NOW), None);
+    }
+
+    /// The input log's lines: each press, touch and release once, also of a tap that came whole
+    /// between two looks. A trigger's click names its travel. The travel alone, a stick's place, a
+    /// repeated report and a button that SteamVR has no input for are no change, and a controller that
+    /// goes lets go of all. With the log off there is no line.
+    #[test]
+    fn the_input_log_tells_of_changes_alone() {
+        let on = |log_inputs| {
+            let (mut hands, _) = both_there();
+            hands.log_inputs = log_inputs;
+            hands
+        };
+        let changes = |hands: &Hands, ms: u64, right: Controller| {
+            let t = NOW + ms * MS;
+            let mut s = both(t);
+            s.right = Controller {
+                reported_ns: t,
+                ..right
+            };
+            let steps = hands.steps(Some(s), SESSION, true, t);
+            [LEFT, RIGHT].map(|hand| match &steps[hand] {
+                Step::Update(u) => u.log_line(hand).unwrap_or_default(),
+                other => panic!("no update: {other:?}"),
+            })
+        };
+        let line = |changes: &str| match changes {
+            "" => String::new(),
+            _ => format!("right controller: {changes}"),
+        };
+        let idle = Controller::default();
+        let edges = |button, n| pressed(0, button, n);
+        let pulled = Controller {
+            touched: 1 << button::TRIGGER,
+            trigger: 0.4,
+            stick: [0.5, 0.0],
+            ..idle
+        };
+        let clicked = Controller {
+            trigger: 0.9,
+            touched: pulled.touched,
+            ..edges(button::TRIGGER, 1)
+        };
+        let hands = on(true);
+        for (ms, right, want) in [
+            (0, idle, ""),
+            (10, pulled, "trigger touched"),
+            (
+                20,
+                Controller {
+                    trigger: 0.6,
+                    ..pulled
+                },
+                "",
+            ),
+            (30, clicked, "trigger pressed at 0.90"),
+            (
+                40,
+                Controller {
+                    trigger: 1.0,
+                    ..clicked
+                },
+                "",
+            ),
+            (100, idle, "trigger let go, trigger released at 0.00"),
+        ] {
+            assert_eq!(changes(&hands, ms, right), ["", &line(want)], "{ms} ms");
+        }
+        let hands = on(true);
+        let tap = edges(button::LOWER, 2);
+        let mut all = Controller { touched: !0, ..tap };
+        all.edges.0[button::MENU] = 1;
+        for (ms, right, want) in [
+            (0, idle, ""),
+            (100, tap, "lower touched, lower pressed"),
+            (110, tap, ""),
+            (125, tap, "lower let go, lower released"),
+        ] {
+            assert_eq!(changes(&hands, ms, right), ["", &line(want)], "{ms} ms");
+        }
+        let [_, held] = changes(&hands, 200, all);
+        assert!(!held.contains("menu"), "a Touch has no menu input: {held}");
+        let gone = hands.steps(Some(PoseSample::default()), SESSION, true, NOW + 210 * MS);
+        let [_, Step::Update(gone)] = gone else {
+            panic!("no update");
+        };
+        assert_eq!(
+            gone.log_line(RIGHT),
+            Some(held.replace("touched", "let go"))
+        );
+        let hands = on(false);
+        for (ms, right) in [(0, idle), (10, clicked)] {
+            assert_eq!(changes(&hands, ms, right), ["", ""]);
+        }
     }
 }

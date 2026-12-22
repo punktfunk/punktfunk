@@ -285,7 +285,10 @@ pub fn init(path: Option<PathBuf>) -> i32 {
         frames,
         device: Mutex::default(),
         id: AtomicU32::new(NO_DEVICE),
-        hands: Hands::new(std::env::var("PUNKTFUNK_VR_CONTROLLER").is_ok_and(|v| v == "sense")),
+        hands: Hands::new(
+            std::env::var("PUNKTFUNK_VR_CONTROLLER").is_ok_and(|v| v == "sense"),
+            std::env::var("PUNKTFUNK_VR_INPUT_DEBUG").is_ok_and(|v| v == "1"),
+        ),
     });
     *DRIVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(d.clone());
     d.follow();
