@@ -86,6 +86,7 @@
 	"desktop_licenses_bundled_body": "Windows licenses page. licenses\\\\ is a folder name: keep it.",
 	"desktop_licenses_section_bundled": "Section heading on the Windows licenses page.",
 	"desktop_licenses_section_open_source": "Section heading on the Windows licenses page.",
+	"desktop_notice_deck_controls_limited": "Pill once per stream on a Steam Deck when the client reads its controls only through Steam's virtual controller.",
 	"desktop_notice_steam_touch_mouse": "Pill once per stream in SteamOS Gaming Mode when Steam turns touches into mouse motion.",
 	"desktop_capture_release": "Capture hint field. keys = the release shortcut, e.g. 'Ctrl+Alt+Shift+Q'.",
 	"desktop_capture_mouse_mode": "Capture hint field. keys = the mouse-mode shortcut, e.g. 'Ctrl+Alt+Shift+M'.",

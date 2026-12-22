@@ -82,7 +82,8 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $assets = Join-Path $here 'assets'
 $manifestTemplate = Join-Path $here 'AppxManifest.xml'
 
-# The toolset's redistributable CRT for one arch (...\VC\Redist\MSVC\<ver>\<arch>\Microsoft.VC143.CRT).
+# The toolset's redistributable CRT for one arch (...\VC\Redist\MSVC\<ver>\<arch>\Microsoft.VC145.CRT).
+# The folder's number follows the toolset, so any is accepted.
 # VCToolsRedistDir is what vcvars exports; without it, ask vswhere for every VS/Build Tools install
 # and take the newest redist found. The DLLs must be at least as new as the STL that built Skia.
 function Find-VcRedistCrt([string]$arch) {
@@ -94,13 +95,13 @@ function Find-VcRedistCrt([string]$arch) {
             ForEach-Object { Join-Path $_ 'VC\Redist\MSVC' }
     }
     $hit = $roots | Where-Object { Test-Path $_ } |
-        ForEach-Object { Get-ChildItem -Path $_ -Recurse -Directory -Filter 'Microsoft.VC143.CRT' -ErrorAction SilentlyContinue } |
-        Where-Object { $_.FullName -match "\\$arch\\Microsoft\.VC143\.CRT$" } |
+        ForEach-Object { Get-ChildItem -Path $_ -Recurse -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue } |
+        Where-Object { $_.FullName -match "\\$arch\\Microsoft\.VC\d+\.CRT$" } |
         # Newest version wins; at equal version the desktop set beats onecore\<arch> (Build Tools
         # ships arm64 only under onecore, so that one stays as the fallback).
         Sort-Object { [version]([regex]::Match($_.FullName, '\\(\d+\.\d+\.\d+)\\').Groups[1].Value) }, { $_.FullName -notmatch '\\onecore\\' } |
         Select-Object -Last 1
-    if (-not $hit) { throw "Microsoft.VC143.CRT for $arch not found under $($roots -join '; ') - install the MSVC v143 toolset." }
+    if (-not $hit) { throw "Microsoft.VC*.CRT for $arch not found under $($roots -join '; ') - install the MSVC toolset." }
     $hit.FullName
 }
 $makeappx = Find-SdkTool 'makeappx.exe'

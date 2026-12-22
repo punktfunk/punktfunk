@@ -356,9 +356,9 @@ pub(crate) fn names_ours_conclusively(compositor: Compositor) -> bool {
     }
 }
 
-/// Whether a capture of the desktop can start now. Windows Graphics Capture shows neither the
-/// lock screen nor the sign-in screen, and nobody signed in means no user to capture as, so a
-/// pinned session that starts on either opens the ordinary virtual display instead.
+/// Whether a capture of the desktop can start now. Windows Graphics Capture shows no lock
+/// screen, sign-in screen or admin prompt, and nobody signed in means no user to capture as, so
+/// a pinned session that starts on one of them opens the ordinary virtual display instead.
 #[cfg(target_os = "windows")]
 pub(crate) fn desktop_capturable() -> bool {
     pf_win_display::refresh_secure_desktop();

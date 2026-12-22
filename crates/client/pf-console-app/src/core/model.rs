@@ -404,7 +404,11 @@ impl GamepadType {
             | P::EightBitDoPro3
             | P::HoripadSteam
             | P::Switch2Pro
-            | P::Switch2GameCube => return None,
+            | P::Switch2GameCube
+            | P::RazerKishiV2
+            | P::RazerKishiV3
+            | P::RazerKishiV3Pro
+            | P::RazerKishiUltra => return None,
         })
     }
 

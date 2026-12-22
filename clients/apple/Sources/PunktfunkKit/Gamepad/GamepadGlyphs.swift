@@ -136,11 +136,12 @@ public enum GamepadGlyphs {
             case .y: return "x.circle"
             default: return "a.circle"
             }
-        // Xbox, the Steam pads (Deck included — its ABXY is the Xbox layout), and `.auto`, which
-        // is what a client with no remembered pad has. Xbox letters double as the neutral default
-        // because they ARE the positional names in `GCExtendedGamepad`.
+        // Xbox, the Razer Kishi, the Steam pads (Deck included — its ABXY is the Xbox layout), and
+        // `.auto`, which is what a client with no remembered pad has. Xbox letters double as the
+        // neutral default because they ARE the positional names in `GCExtendedGamepad`.
         case .auto, .xbox360, .xboxOne, .xboxElite, .steamController, .steamDeck,
-             .steamController2, .steamController2Puck, .eightBitDoUltimate2, .horipadSteam:
+             .steamController2, .steamController2Puck, .eightBitDoUltimate2, .horipadSteam,
+             .razerKishiV2, .razerKishiV3, .razerKishiV3Pro, .razerKishiUltra:
             switch role {
             case .a: return "a.circle"
             case .b: return "b.circle"

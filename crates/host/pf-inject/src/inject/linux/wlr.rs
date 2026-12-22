@@ -746,6 +746,7 @@ impl Drop for WlrootsInjector {
                     .update_key(xkb_keycode(evdev), key_direction(false));
             }
         }
+        clear_locks(&mut self.xkb_state, !0);
         self.send_modifiers();
         self.release_buttons(t);
         let ops = self.scroll.cancel_all();
@@ -785,6 +786,31 @@ impl InputInjector for WlrootsInjector {
         self.emit_scroll_ops(t, ops);
         self.pump()
     }
+
+    fn locks(&self) -> u32 {
+        self.xkb_state.serialize_mods(xkb::STATE_MODS_LOCKED)
+    }
+
+    fn clear_locks(&mut self, locks: u32) -> Result<()> {
+        if self.locks() & locks == 0 {
+            return Ok(());
+        }
+        clear_locks(&mut self.xkb_state, locks);
+        self.send_modifiers();
+        self.pump()
+    }
+}
+
+/// Take `locks` out of the locked modifiers. Held keys, latches and the layout stay.
+fn clear_locks(state: &mut xkb::State, locks: xkb::ModMask) {
+    state.update_mask(
+        state.serialize_mods(xkb::STATE_MODS_DEPRESSED),
+        state.serialize_mods(xkb::STATE_MODS_LATCHED),
+        state.serialize_mods(xkb::STATE_MODS_LOCKED) & !locks,
+        state.serialize_layout(xkb::STATE_LAYOUT_DEPRESSED),
+        state.serialize_layout(xkb::STATE_LAYOUT_LATCHED),
+        state.serialize_layout(xkb::STATE_LAYOUT_LOCKED),
+    );
 }
 
 fn xkb_keycode(evdev: u16) -> xkb::Keycode {
@@ -934,5 +960,52 @@ mod tests {
         assert_ne!(depressed(&ring, true), 0, "Left Shift still held");
         let lifted = [ring.as_slice(), &[(VK_LSHIFT, false)]].concat();
         assert_eq!(depressed(&lifted, true), 0);
+    }
+
+    /// Clearing Caps Lock leaves Num Lock, a held Shift and the layout as they are, also while
+    /// the Caps Lock key itself is down, and its next press switches it on again.
+    #[test]
+    fn a_cleared_lock_leaves_the_rest_of_the_state() {
+        const CAPS: u16 = 58;
+        const NUM: u16 = 69;
+        const LEFT_SHIFT: u16 = 42;
+        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
+        let Some(keymap) =
+            xkb::Keymap::new_from_names(&ctx, "evdev", "pc105", "us,de", "", None, flags)
+        else {
+            eprintln!("no xkb data on this box — skipped");
+            return;
+        };
+        let mut st = xkb::State::new(&keymap);
+        st.update_mask(0, 0, 0, 0, 0, 1);
+        let key = |st: &mut xkb::State, evdev, down| {
+            st.update_key(xkb_keycode(evdev), key_direction(down));
+        };
+        let locked = |st: &xkb::State| st.serialize_mods(xkb::STATE_MODS_LOCKED);
+        for down in [true, false] {
+            key(&mut st, NUM, down);
+        }
+        let num = locked(&st);
+        assert_ne!(num, 0);
+        key(&mut st, LEFT_SHIFT, true);
+        let shift = st.serialize_mods(xkb::STATE_MODS_DEPRESSED);
+        assert_ne!(shift, 0);
+        key(&mut st, CAPS, true);
+        let caps = locked(&st) & !num;
+        assert_ne!(caps, 0);
+
+        clear_locks(&mut st, caps);
+        assert_eq!(locked(&st), num);
+        key(&mut st, CAPS, false);
+        assert_eq!(locked(&st), num, "the late key-up brings nothing back");
+        assert_eq!(st.serialize_mods(xkb::STATE_MODS_DEPRESSED), shift);
+        assert_eq!(st.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE), 1);
+        key(&mut st, LEFT_SHIFT, false);
+        assert_eq!(st.serialize_mods(xkb::STATE_MODS_DEPRESSED), 0);
+        for down in [true, false] {
+            key(&mut st, CAPS, down);
+        }
+        assert_eq!(locked(&st), num | caps);
     }
 }
