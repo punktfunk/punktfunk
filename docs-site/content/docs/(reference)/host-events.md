@@ -11,7 +11,7 @@ event, see [Events & hooks](/docs/automation#hooks).
 
 | Kind | Fires when | Carries |
 |---|---|---|
-| `client.connected` / `client.disconnected` | a device connects / goes away | name, fingerprint, plane (`native`, `gamestream`, or `web` for a browser), the `profile` it plays as (`id`, `display_name`; not on `gamestream`); disconnect adds `reason`: `quit`, `timeout` or `error` |
+| `client.connected` / `client.disconnected` | a device connects / goes away | name, fingerprint, plane (`native`, `gamestream`, or `web` for a browser), the `profile` it plays as (`id`, `display_name`; on `gamestream`, the owner's); disconnect adds `reason`: `quit`, `timeout` or `error` |
 | `session.started` / `session.ended` | a session starts / ends | session id, client, fingerprint, plane, mode (`3840x2160@120`), HDR, `profile`. `session.ended` adds a `summary` (duration, codec, bitrate span, frames, bring-up time, and `ended`: `local`, `game_exited`, `host_ended`, `host_error`, `lost`, `stopped_by_operator` or `stolen`), the same shape as `GET /api/v1/session/last` |
 | `stream.started` / `stream.stopped` | video starts / stops | mode, HDR, client, fingerprint, launched app, plane, `profile` |
 | `game.launching` | the host is about to start a launched game; not when it picks up one still running | app id, title, store, client, fingerprint, plane, preset, `profile` |
@@ -50,7 +50,7 @@ carries `seat`: the id of the profile whose seat raised it.
 
 The `client.*`, `session.*`, `stream.*` and `game.*` events also carry `preset`: the settings
 preset the device streamed with. It is absent when the device used its plain settings, and on
-Moonlight. `profile` names who plays (`id`, `display_name`); it is absent on Moonlight too.
+Moonlight. `profile` names who plays (`id`, `display_name`); on Moonlight that is the owner.
 
 ## Reacting to a game, not a stream
 

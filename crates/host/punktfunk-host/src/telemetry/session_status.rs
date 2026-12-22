@@ -145,7 +145,7 @@ pub struct SessionControls {
     pub fingerprint: Option<String>,
     /// The settings preset the client dialled with, when it named one.
     pub preset: Option<crate::events::PresetRef>,
-    /// The profile the session plays as. `None` on GameStream.
+    /// The profile the session plays as. On GameStream the owner's.
     pub profile: Option<crate::events::ProfileRef>,
     /// This device's key in [`crate::inject::pad_pool`]. A reservation and a
     /// reconnect are keyed by it, so both follow the pairing, never the address.

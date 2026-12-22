@@ -20,7 +20,7 @@ pub(crate) fn next_output_name() -> String {
 }
 
 /// The name a create gives its head: the standing `PF-<slot>`, or `PF-0` for a device with no
-/// slot (Moonlight, shared identity), which compositor config can key on. Slot ids start at 1.
+/// slot (shared identity, anonymous), which compositor config can key on. Slot ids start at 1.
 /// A standing name the compositor lists already (the device's own head during a rebuild, or a
 /// leftover the journal has not taken back) takes the counter's. Nothing is removed here.
 pub(crate) fn head_name(slot: Option<u32>, listed: impl FnOnce(&str) -> bool) -> String {

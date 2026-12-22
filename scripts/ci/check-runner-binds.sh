@@ -41,6 +41,12 @@ for n in $names; do
 	}
 done
 
+# Root's manager applies the binds to ExecStartPre too, before its mkdir has made the directories.
+if grep -nE '^Bind(ReadOnly)?Paths=(.* )?%h/' "$UNIT"; then
+	echo "$UNIT: a bind in the home needs a '-' prefix, or root's runner fails at NAMESPACE"
+	exit 1
+fi
+
 if [ "$rc" != 0 ]; then
 	echo "add a Bind*Paths line — under the tmpfs home an unbound path is ENOENT, not a permission error"
 fi

@@ -48,10 +48,41 @@ final class VrPresenterTests: XCTestCase {
         XCTAssertNil(VrDisplay.pick(modes.filter { $0.pixelWidth != 4000 }, hz: 90))
     }
 
+    /// 90 where offered. 120 when asked for or without a 90, where the display has the panel's own
+    /// size at that rate, whole or 120/1.001.
+    func testASessionRunsAt90UnlessAskedForAnOffered120() {
+        XCTAssertEqual(VrDisplay.rate(modes), 90)
+        let measured = [mode(4000, 2040, points: 4000, 119.88), mode(4000, 2040, points: 4000, 89.91)]
+        XCTAssertEqual(VrDisplay.rate(measured), 90)
+        XCTAssertEqual(VrDisplay.rate(measured, asked: "120"), 120)
+        XCTAssertEqual(VrDisplay.rate(Array(measured.reversed()), asked: "120"), 120, "whatever the order")
+        let otherSize = modes.filter { $0.hz == 90 || $0.pixelWidth != 4000 }
+        XCTAssertEqual(VrDisplay.rate(otherSize, asked: "120"), 90, "120 in another size is no mode for the panel")
+        XCTAssertEqual(VrDisplay.rate([mode(4000, 2040, points: 4000, 119)], asked: "120"), 90)
+        XCTAssertEqual(VrDisplay.rate(modes.filter { $0.hz == 120 }), 120, "the only rate it can run")
+        XCTAssertEqual(VrDisplay.rate([]), 90)
+        var now120 = modes
+        now120[4].current = true
+        XCTAssertEqual(VrDisplay.rate(now120), 90, "the rate it runs at now decides nothing")
+    }
+
+    /// `PUNKTFUNK_VR_HZ` picks one of the offered rates; anything else leaves the choice as it is.
+    func testTheDiagnosticSwitchPicksAnOfferedRateOnly() {
+        XCTAssertEqual(VrDisplay.rate(modes, asked: "90"), 90)
+        XCTAssertEqual(VrDisplay.rate(modes, asked: "120"), 120)
+        let only90 = modes.filter { $0.hz == 90 }
+        XCTAssertEqual(VrDisplay.rate(only90, asked: "120"), 90)
+        XCTAssertEqual(VrDisplay.rate(modes.filter { $0.hz == 120 }, asked: "90"), 120)
+        for no in ["", "fast", "0", "-90", "119.88", "60"] {
+            XCTAssertEqual(VrDisplay.rate(modes + [mode(4000, 2040, points: 4000, 60)], asked: no), 90, no)
+            XCTAssertEqual(VrDisplay.rate(only90, asked: no), 90, no)
+        }
+    }
+
     /// The time between refreshes is the panel's, not that of the mode's whole hertz.
     func testTheRefreshPeriodIsThePanelsOwn() throws {
         XCTAssertEqual(try VrPresenter.period(refreshHz: 120), 1 / 119.88, accuracy: 1e-12)
-        XCTAssertEqual(try VrPresenter.period(refreshHz: 90), 1 / 90.0)
+        XCTAssertEqual(try VrPresenter.period(refreshHz: 90), 1 / 89.91, accuracy: 1e-12)
         XCTAssertThrowsError(try VrPresenter.period(refreshHz: 60)) {
             XCTAssertEqual($0 as? VrPresenterError, .badRate(60))
         }
@@ -66,6 +97,90 @@ final class VrPresenterTests: XCTestCase {
         XCTAssertEqual(VrDisplay.pick(m, hz: 90), 5, "a current mode of another size is changed")
     }
 
+    /// The presenter renews the display's mode then, once a start.
+    func testOnlyTheFirstDrawableShownIsTheFirst() {
+        let tally = VrTally()
+        for start in 1...2 {
+            tally.reset(period: 0.01)
+            XCTAssertFalse(tally.presented(10 * start - 1, at: 0.9), "a drawable of the start before")
+            for i in 1...9 {
+                tally.refreshed(at: 0.98, target: 1, drawable: 10 * start + i, poseAgeMs: nil, predictionMs: 20, cpuMs: 0)
+                XCTAssertEqual(tally.presented(10 * start + i, at: i == 1 ? 0 : 1), i == 2, "\(i): 1 is never shown")
+            }
+            XCTAssertEqual(tally.snapshot().presented, 8)
+            XCTAssertEqual(tally.snapshot().dropped, 1)
+        }
+    }
+
+    /// A start that kept the display's mode renews it at the first picture, once; one that changed
+    /// the mode does not.
+    func testAKeptModeIsRenewedAtTheFirstPicture() throws {
+        let r = try XCTUnwrap(VrRenderer(optics: Self.optics, meshes: Self.plainMeshes), "no Metal device")
+        // Any display's mode will do, and no display has the number: nothing here is set.
+        let modes = [nil, CGDisplayCopyDisplayMode(CGMainDisplayID())]
+        if modes[1] == nil { print("vr renewal after a changed mode not tested: no main display") }
+        let none: CGDirectDisplayID = 0xFFFF_FFF1
+        for (i, restore) in modes.enumerated() where i == 0 || restore != nil {
+            let presenter = VrPresenter(tracker: try XCTUnwrap(Psvr2Tracker()), renderer: r, hdr: .psvr2)
+            presenter.display = VrDisplay.Taken(id: none, restore: restore)
+            defer { presenter.display = nil }
+            var renewed: [CGDirectDisplayID] = []
+            presenter.renew = { renewed.append($0) }
+            var shown: MTLDrawablePresentedHandler = { _ in }
+            _ = try Self.draw(r, view: .origin, room: .zero, size: (64, 32)) { cb, target in
+                shown = presenter.draw(cb, into: target, now: 1, target: 1.01).shown
+            }
+            presenter.tally.refreshed(at: 1, target: 1.01, drawable: 0, poseAgeMs: nil, predictionMs: 10, cpuMs: 0)
+            for time in [0, 1.01, 1.02] { shown(VrLightTests.FakeDrawable(shown: time)) }
+            let queued = expectation(description: "the main queue ran")
+            DispatchQueue.main.async { queued.fulfill() }
+            wait(for: [queued], timeout: 10)
+            XCTAssertEqual(renewed, restore == nil ? [none] : [])
+        }
+    }
+
+    func testATraceTellsMissesRateAndAStrangeClock() {
+        let tally = VrTally(), trace = VrTrace(capacity: 7300)
+        tally.trace = trace
+        tally.refreshed(at: 1, target: 1.02, drawable: 0, poseAgeMs: nil, predictionMs: 20, cpuMs: 0) // an earlier start's
+        tally.reset(period: 0.01)
+        // 70 s at 100 Hz: 50 and 150 are left out, 6500 to 6502 are too, and 6600 is never shown.
+        for i in 0..<7000 where i != 50 && i != 150 && !(6500...6502).contains(i) {
+            let t = 5 + Double(i) * 0.01, early = i % 10 == 0 ? 0.003 : 0
+            tally.refreshed(at: t - 0.02 - early, deadline: t - 0.01, target: t, drawable: i, poseAgeMs: nil, predictionMs: 20, cpuMs: 0)
+            tally.presented(i, at: i == 6600 ? 0 : t)
+        }
+        let run = VrTraceSummary(tally.traced(), period: 0.01)
+        XCTAssertEqual(run.hz, 100, accuracy: 1e-6)
+        XCTAssertEqual(run.refreshes, 7000)
+        XCTAssertEqual(run.missedAtStart, 1, "the first second stands by itself")
+        XCTAssertEqual(run.perMinute, [1, 4])
+        XCTAssertEqual(run.longest, 3)
+        XCTAssertEqual(run.missedShare, 5.0 / 6899, accuracy: 1e-12)
+        XCTAssertEqual(run.offClock, 0.1, accuracy: 0.001)
+        XCTAssertEqual(trace.all[0].deadline, 4.99, accuracy: 1e-9)
+    }
+
+    /// The runs a gate on missed refreshes alone lets pass.
+    func testARunThatStoppedDrawingIsNotAGoodOne() {
+        let good = (0..<1000).map { i in VrTrace.Row(at: Double(i) * 0.01, deadline: 0, target: Double(i) * 0.01 + 0.02, shown: Double(i) * 0.01 + 0.02) }
+        XCTAssertNil(VrTraceSummary(good, period: 0.01).fault(seconds: 10, allowed: 0.002))
+        XCTAssertNotNil(VrTraceSummary(good, period: 0.01).fault(seconds: 60, allowed: 0.002), "cut short")
+        let dark = good.prefix(25).map { VrTrace.Row(at: $0.at, deadline: 0, target: $0.target) }
+        for rows in [[], dark, dark + good.prefix(1)] {
+            XCTAssertNotNil(VrTraceSummary(rows, period: 0.01).fault(seconds: 0.5, allowed: 0.002), "\(rows.count) rows")
+        }
+        var holed = good
+        holed.removeSubrange(500..<503)
+        XCTAssertNotNil(VrTraceSummary(holed, period: 0.01).fault(seconds: 10, allowed: 0.002))
+    }
+
+    func testAFullTraceDropsTheRest() {
+        let trace = VrTrace(capacity: 1)
+        for i in 0..<3 { trace.shown(trace.add(.init(at: 1, deadline: 2, target: 3)), at: 10 + Double(i)) }
+        XCTAssertEqual(trace.all, [.init(at: 1, deadline: 2, target: 3, shown: 10)])
+    }
+
     func testAPresentGapOfNRefreshesMissesNMinusOne() {
         let tally = VrTally()
         tally.reset(period: 0.01)
@@ -73,6 +188,7 @@ final class VrPresenterTests: XCTestCase {
             tally.refreshed(at: t - 0.009, target: t, drawable: i, poseAgeMs: 30, predictionMs: 12, cpuMs: 0.2)
             tally.presented(i, at: t)
         }
+        tally.refreshed(at: 1.09, target: 1.1, drawable: 99, poseAgeMs: nil, predictionMs: 12, cpuMs: 0.2)
         tally.presented(99, at: 0)
         let s = tally.snapshot()
         XCTAssertEqual(s.presented, 7)
