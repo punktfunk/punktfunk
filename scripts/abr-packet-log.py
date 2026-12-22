@@ -3,7 +3,7 @@
 per video and probe frame, the timing and capacity figures of SQP, NDTC and Pudica.
 
     abr-packet-log.py HOST_LOG CLIENT_LOG [--csv out.csv] [--truth-kbps N] [--frames N]
-        [--wire-overhead BYTES]
+        [--wire-overhead BYTES] [--window-frames W]
     abr-packet-log.py --selftest
 
 Host and client stamps come from unrelated monotonic clocks. A client stamp minus a host stamp
@@ -120,6 +120,8 @@ def synth(
     drift_ppm=0,
     probes=0,
     overhead=0,
+    vary=False,
+    late_last_ns=0,
 ):
     """A 60 fps session: each frame leaves in 5 batches over 2 ms and crosses a 3 ms path.
 
@@ -128,7 +130,8 @@ def synth(
     """
     host, client = [pack_header(HOST)], [pack_header(CLIENT)]
     host_batch = client_batch = 0
-    jobs = [(i, 0, packets, 1200) for i in range(frames)]
+    # vary: frame sizes from half of `packets` to all of them.
+    jobs = [(i, 0, packets * (4 + i % 5) // 8 if vary else packets, 1200) for i in range(frames)]
     jobs += [(i, F_PROBE, 20, 1200) for i in range(probes)]
     for frame, probe, count, size in jobs:
         start = 1_000_000_000 + frame * INTERVAL_NS + (8_000_000 if probe else 0)
@@ -149,6 +152,8 @@ def synth(
             group = arrivals[i : i + reads]
             true = group[-1][1]
             stamp = OFFSET_NS + true + round(true * drift_ppm / 1e6)
+            if i + reads >= len(arrivals):
+                stamp += late_last_ns
             for n, _ in group:
                 client.append(pack_packet(frame, stamp, n, client_batch, probe, size, dt=5_000))
             client_batch += 1
@@ -166,7 +171,7 @@ COLUMNS = (
     "first_batch_pkts first_batch_bytes last_batch_pkts stretch "
     "pump_delay_p50_us pump_delay_max_us complete parity_used given_up transit_first_us "
     "transit_min_us wait_us link_time_us t_us share stretched c_disp_kbps c_disp_b_kbps "
-    "c_sqp_kbps c_slope_kbps pace_obs_kbps pace_obs_b_kbps bur"
+    "c_sqp_kbps c_slope_kbps pace_obs_kbps pace_obs_b_kbps bur c_sum_kbps c_line_kbps line_a_us"
 ).split()
 
 Join = collections.namedtuple("Join", "sent refused received lost orphans dups host_dups")
@@ -337,6 +342,28 @@ def slope_capacity(got, overhead):
     return None if slope is None or slope <= 0 else slope * 8000
 
 
+def window_capacity(rows, width):
+    """c_sum and c_line over the last `width` frames with a c_disp_b, per (stream, probe).
+
+    B is the bytes after the first read, R is RECV; c_line fits R = a + b * B."""
+    windows = collections.defaultdict(lambda: collections.deque(maxlen=width))
+    for row in rows:
+        after = row.pop("_after", None)
+        if row["c_disp_b_kbps"] is None:
+            continue
+        window = windows[(row["stream"], row["probe"])]
+        window.append((after, row["recv_us"]))
+        if len(window) < 8:
+            continue
+        sizes = [b for b, _ in window]
+        row["c_sum_kbps"] = kbps(sum(sizes), sum(r for _, r in window))
+        slope = fit_slope(window)
+        mean = sum(sizes) / len(sizes)
+        if slope is not None and slope > 0 and max(sizes) - min(sizes) >= 0.2 * mean:
+            row["c_line_kbps"] = 8000 / slope
+            row["line_a_us"] = sum(r for _, r in window) / len(window) - slope * mean
+
+
 def analyze(host, client, opts):
     frames, totals = join(host, client)
     rows = []
@@ -389,8 +416,10 @@ def analyze(host, client, opts):
                 after = row["recv_bytes"] - row["first_batch_bytes"]
                 after += over * (row["recv_pkts"] - row["first_batch_pkts"])
                 row["c_disp_b_kbps"] = kbps(after, recv)
+                row["_after"] = after
             row["c_sqp_kbps"] = kbps(row["sent_bytes"] + over * row["sent_pkts"], row["link_time_us"])
             row["c_slope_kbps"] = slope_capacity(got, over)
+    window_capacity(rows, opts.window_frames)
     return rows, totals
 
 
@@ -482,8 +511,10 @@ def section(out, title, rows, host_pkts, client_pkts, truth):
     )
 
     out.append("-- capacity kbit/s")
-    for name in ("c_disp", "c_disp_b", "c_sqp", "c_slope"):
-        for label, chosen in (("all", rows), ("stretched", [r for r in rows if r["stretched"]])):
+    for name in ("c_disp", "c_disp_b", "c_sqp", "c_slope", "c_sum", "c_line"):
+        subsets = [("all", rows), ("stretched", [r for r in rows if r["stretched"]])]
+        # A window pools frames of both sorts, so it has no stretched row.
+        for label, chosen in subsets[: 1 if name in ("c_sum", "c_line") else 2]:
             values = [r[name + "_kbps"] for r in chosen if r[name + "_kbps"] is not None]
             line = f"{name:<8} {label:<10} n={len(values):<6} {pcts(values, (10, 50, 90), 0)}"
             if truth and values:
@@ -496,6 +527,7 @@ def section(out, title, rows, host_pkts, client_pkts, truth):
     for name in ("pace_obs", "pace_obs_b"):
         values = pcts((r[name + "_kbps"] for r in rows), (10, 50, 90), 0)
         out.append(f"{name:<10} {values}")
+    out.append(f"line_a_us  {pcts((r['line_a_us'] for r in rows), (10, 50, 90))}")
 
 
 def summary(host, client, rows, totals, truth, per_class=False, overhead=0):
@@ -652,6 +684,15 @@ def selftest(parser):
     names = ("c_disp_kbps", "c_disp_b_kbps", "c_sqp_kbps", "c_slope_kbps")
     check("wire overhead: matches truth", all(near(med(rows, n), 50000, 0.05) for n in names))
 
+    rows = run(synth(vary=True, late_last_ns=1_000_000))[2]
+    fits = [r["c_line_kbps"] for r in rows if r["c_line_kbps"] is not None]
+    low = med(rows, "c_disp_b_kbps")
+    check(
+        "late last read: c_line within 5%, c_disp_b low",
+        len(fits) == len(rows) - 7 and all(near(v, 50000, 0.05) for v in fits) and low < 47500,
+        f"c_disp_b {low:.0f}",
+    )
+
     both = synth(frames=4, probes=2)
     rows = run(both, "--baseline-per-class")[2]
     check("per-class baseline: each class starts at 0", all(abs(r["wait_us"]) < 1 for r in rows))
@@ -723,6 +764,7 @@ def build_parser():
     ap.add_argument("--min-packets", type=int, default=8)
     ap.add_argument("--truth-kbps", type=float)
     ap.add_argument("--wire-overhead", type=int, default=0, metavar="BYTES")
+    ap.add_argument("--window-frames", type=int, default=30, metavar="W")
     ap.add_argument("--csv", metavar="PATH")
     ap.add_argument("--frames", type=int, default=0, metavar="N")
     ap.add_argument("--selftest", action="store_true")
