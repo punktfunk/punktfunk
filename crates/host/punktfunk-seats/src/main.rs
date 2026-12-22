@@ -93,6 +93,13 @@ mod linux {
                 return ExitCode::from(pf_seats::linux::loopback::run(account));
             }
         }
+        // No flags here: the folder is data from a seat unit's drop-in.
+        #[cfg(target_os = "linux")]
+        if let [verb, overlay] = args.as_slice()
+            && verb == pf_seats::linux::mount_share::DROP_COPY
+        {
+            return ExitCode::from(pf_seats::linux::unfolded::run(overlay));
+        }
         // No flags here: the supervisor checked the id and runs this as the emulators' account.
         if let [verb, id] = args.as_slice()
             && let Some(code) = crate::emulators::run(verb, id)

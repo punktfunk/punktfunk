@@ -106,6 +106,10 @@ pub(crate) struct Script {
     pub(crate) pid: Option<u32>,
     /// `sole_instance`.
     pub(crate) sole_instance: bool,
+    /// `hdr`: the range the next acquire asks for.
+    pub(crate) hdr: bool,
+    /// `ends_with_app`.
+    pub(crate) ends_with_app: bool,
     /// `kept_display_alive`.
     pub(crate) alive: bool,
     /// `can_resize_kept`.
@@ -195,6 +199,8 @@ impl FakeDisplay {
                     isolation: None,
                     pid: None,
                     sole_instance: false,
+                    hdr: false,
+                    ends_with_app: false,
                     alive: true,
                     can_resize: false,
                     resizes: false,
@@ -404,6 +410,14 @@ impl VirtualDisplay for FakeDisplay {
 
     fn set_hdr(&mut self, on: bool) {
         self.log(Call::SetHdr(on));
+    }
+
+    fn hdr(&self) -> bool {
+        self.answer(|s| s.hdr)
+    }
+
+    fn ends_with_app(&self) -> bool {
+        self.answer(|s| s.ends_with_app)
     }
 
     fn set_hw_cursor(&mut self, on: bool) {

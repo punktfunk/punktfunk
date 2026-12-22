@@ -325,6 +325,20 @@ fn signal(procs: &[crate::procscan::ProcRef], force: Force) -> usize {
     }
 }
 
+/// The games [`end_others_for_new_launch`] ends when this client starts `game_id` now. None on
+/// the default.
+pub fn others_a_launch_ends(
+    fingerprint: Option<&str>,
+    game_id: Option<&str>,
+) -> Vec<crate::launchreg::StillRunning> {
+    match crate::session_settings::get().game_on_new_launch {
+        crate::session_settings::GameOnNewLaunch::End => {
+            crate::launchreg::others_still_running(fingerprint, game_id)
+        }
+        crate::session_settings::GameOnNewLaunch::Keep => Vec::new(),
+    }
+}
+
 /// [`crate::session_settings::GameOnNewLaunch`] for a session about to launch
 /// `game_id`.
 ///
@@ -332,12 +346,7 @@ fn signal(procs: &[crate::procscan::ProcRef], force: Force) -> usize {
 /// Bare-spawn gamescope nests earlier, so the previous game closes *after*
 /// the new one starts; it has its own display, so the contention is moot.
 pub fn end_others_for_new_launch(fingerprint: Option<&str>, game_id: Option<&str>) {
-    if crate::session_settings::get().game_on_new_launch
-        != crate::session_settings::GameOnNewLaunch::End
-    {
-        return;
-    }
-    for other in crate::launchreg::others_still_running(fingerprint, game_id) {
+    for other in others_a_launch_ends(fingerprint, game_id) {
         end_previous_launch(
             &other.game_id,
             &other.procs,

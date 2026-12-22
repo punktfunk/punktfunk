@@ -183,6 +183,16 @@ compatibility tool to **Default**, then restart Steam.
 
 Start it from the panel, not by launching the client yourself.
 
+### Grips, trackpads or gyro don't reach the host
+
+When the stream says so, the client couldn't read the Deck's controls directly and plays through
+Steam's virtual controller, which has none of them. Restart the stream. If it says so again,
+[send the logs](/docs/report-an-issue).
+
+Without that message the host gets them, and the game needs bindings: open its controller settings
+in Steam on the host. **Test controller**, in the menu of the Deck's card under **Controllers** in
+**Open Punktfunk**, shows what the Deck itself sends.
+
 ### A host is missing from a game's ▾ menu
 
 The host must be paired and online, and have the game in its library as a Steam title. Open the

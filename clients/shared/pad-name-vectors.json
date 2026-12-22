@@ -1,0 +1,14 @@
+{
+  "$comment": "Pad names and the Razer Kishi kind each names. kind is GamepadPref::as_str of punktfunk-core's config::pad_kind_for_name, null for a name that is no Kishi this table knows. Android reads the name InputDevice.getName gives; Swift reads GCController.vendorName. Pinned by punktfunk-core config::tests::pad_name_vectors, the Android PadNameVectorTest and the Swift PadNameVectorTests.",
+  "names": [
+    {"name": "Razer Kishi V3 Pro XL", "kind": "razerkishiv3pro"},
+    {"name": "Razer Kishi V3 Pro", "kind": "razerkishiv3pro"},
+    {"name": "Razer Kishi V3", "kind": "razerkishiv3"},
+    {"name": "razer kishi ultra", "kind": "razerkishiultra"},
+    {"name": "Razer Kishi V2 Pro", "kind": "razerkishiv2"},
+    {"name": "Razer Kishi V2", "kind": "razerkishiv2"},
+    {"name": "Razer Kishi", "kind": null},
+    {"name": "Razer Wolverine V3 Pro", "kind": null},
+    {"name": "Xbox Wireless Controller", "kind": null}
+  ]
+}

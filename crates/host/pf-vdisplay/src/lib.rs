@@ -245,9 +245,9 @@ pub fn open_for(
         }
         tracing::warn!(
             pinned = %connector,
-            "the streamed-screen pin names a monitor but the host is locked or signed out, and \
-             that screen cannot be captured — creating a virtual display instead; the pin applies \
-             again at the next session"
+            "the streamed-screen pin names a monitor but the host is locked, signed out or showing \
+             an admin prompt, and that screen cannot be captured — creating a virtual display \
+             instead; the pin applies again at the next session"
         );
     }
     #[cfg(target_os = "windows")]

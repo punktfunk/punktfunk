@@ -1621,7 +1621,13 @@ fn stage_lines(
     let (upper, lower) = match upper {
         Some(upper) => (
             format!(" {}", upper.display()),
-            format!("ExecStopPost=-+{host} {umount} -l {stage}.lower\n"),
+            format!(
+                "ExecStopPost=-+{host} {umount} -l {stage}.lower\n\
+                 ExecStopPost=-+{host} \"{}\" {} {}\n",
+                shares.seats.display(),
+                super::mount_share::DROP_COPY,
+                upper.display(),
+            ),
         ),
         None => Default::default(),
     };
@@ -2035,6 +2041,8 @@ mod tests {
                  \"/home/enrico/Games/My Game\" {stage} {upper}\n\
                  {umount} {stage}\n\
                  {umount} {stage}.lower\n\
+                 ExecStopPost=-+/usr/bin/nsenter -t 1 -m -- \
+                 \"/usr/libexec/punktfunk/punktfunk-seats\" drop-copy {upper}\n\
                  BindPaths={stage}:/run/media/punktfunk/shortcuts/33dd\n"
             )
         );

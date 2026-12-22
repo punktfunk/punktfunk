@@ -144,11 +144,24 @@ impl InputInjector for CgEventInjector {
     fn on_deadline(&mut self) -> Result<()> {
         post(self.plan.flush(Instant::now(), &desk))
     }
+
+    /// Caps Lock, unless the HID keyboard is there: macOS keeps that keyboard's lock.
+    fn locks(&self) -> u32 {
+        u32::from(self.hid.is_none() && self.plan.caps())
+    }
+
+    fn clear_locks(&mut self, locks: u32) -> Result<()> {
+        if self.locks() & locks == 0 {
+            return Ok(());
+        }
+        post(self.plan.clear_caps())
+    }
 }
 
 impl Drop for CgEventInjector {
-    /// Lift what is still down, which nothing else releases.
+    /// Switch this injector's own Caps Lock off and lift what is still down. Nothing else does.
     fn drop(&mut self) {
+        let _ = self.clear_locks(!0);
         let _ = post(self.plan.release(Instant::now(), &desk));
     }
 }
