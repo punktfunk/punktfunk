@@ -39,6 +39,7 @@ cleanup() {
   [ -n "${HOST_PID:-}" ] && kill "$HOST_PID" 2>/dev/null
   [ -n "${WANDER_PID:-}" ] && kill "$WANDER_PID" 2>/dev/null
   [ -n "${REBIND_PID:-}" ] && kill "$REBIND_PID" 2>/dev/null
+  [ -n "${SPIN_PIDS:-}" ] && kill $SPIN_PIDS 2>/dev/null
   ip netns pids h 2>/dev/null | xargs -r kill 2>/dev/null
   ip netns pids c 2>/dev/null | xargs -r kill 2>/dev/null
   ip netns del h 2>/dev/null
@@ -113,6 +114,16 @@ ip netns exec c iperf3 -c $HOST_IP -u -b "${OFFER_KBIT}k" -t 3 -f k 2>&1 | tail 
 wait %2 2>/dev/null || true
 
 # ---- the session ------------------------------------------------------------
+# One idle-priority busy loop per CPU: an idle VM wakes late for a timer, which clumps the
+# shaped link's packets. Disowned so the probes' `wait` never waits on them.
+if [ "${PF_RIG_KEEP_AWAKE:-0}" = 1 ]; then
+  say "keep awake: $(nproc) idle-priority busy loops"
+  for _ in $(seq "$(nproc)"); do
+    chrt -i 0 bash -c 'while :; do :; done' &
+    SPIN_PIDS="${SPIN_PIDS:-} $!"
+    disown
+  done
+fi
 NO_RAMP_ARG=""
 if [ "$NO_RAMP" = 1 ]; then NO_RAMP_ARG="--no-ramp"; fi
 # A PIN pairs one device, so a run with more than one probe trusts on first use instead
