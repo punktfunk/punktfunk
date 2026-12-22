@@ -146,6 +146,8 @@ public final class VrStreamSession: @unchecked Sendable {
         var hands = false
         var stats = VrStreamStats()
         var presenter: VrPresenting?
+        /// What the card says, for a presenter that starts later.
+        var words: VrWords?
         var link: VrStreamLink?
         /// The newest refresh: the head's pose, if it has one, and the moment it is for; on the
         /// host's clock too, once a state on this link has carried it.
@@ -274,6 +276,17 @@ public final class VrStreamSession: @unchecked Sendable {
         return out
     }
 
+    /// Shows `words` on a card in the headset's waiting room, nil for none; as soon as there is a
+    /// presenter if there is none yet.
+    @MainActor
+    public func say(_ words: VrWords?) {
+        let presenter = shared.withLockUnchecked { s -> VrPresenting? in
+            s.words = words
+            return s.presenter
+        }
+        presenter?.say(words)
+    }
+
     @MainActor
     private func startPresenter(_ optics: Psvr2Optics, takesLevels: Bool) {
         guard !isEnded else { return }
@@ -282,7 +295,11 @@ public final class VrStreamSession: @unchecked Sendable {
             end(.displayUnavailable)
             return
         }
-        shared.withLockUnchecked { $0.presenter = presenter }
+        let words = shared.withLockUnchecked { s -> VrWords? in
+            s.presenter = presenter
+            return s.words
+        }
+        presenter.say(words)
         let shared = shared, signal = poseSignal, levels = levels
         var lastGeneration: UInt64? // the refresh thread's
         do {

@@ -953,6 +953,27 @@ final class VrStreamSessionTests: XCTestCase {
         }
     }
 
+    // MARK: The card of text
+
+    /// The words set before the headset is open are on the presenter's first refresh; later ones go
+    /// straight to it, and none after the end.
+    @MainActor
+    func testAPresenterThatStartsLateGetsTheWords() throws {
+        let rig = VrRig([.success(FakeVrLink())])
+        rig.session.say(VrWords(headline: "one"))
+        rig.session.say(VrWords(headline: "two"))
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let presenter = try XCTUnwrap(rig.presenter)
+        XCTAssertEqual(presenter.saidBeforeStart, [VrWords(headline: "two")])
+        rig.session.say(nil)
+        XCTAssertEqual(presenter.said, [VrWords(headline: "two"), nil])
+        rig.session.stop()
+        try rig.waitForEnd()
+        rig.session.say(VrWords(headline: "late"))
+        XCTAssertEqual(presenter.said.count, 2)
+    }
+
     // MARK: Release
 
     func testAStoppedSessionLeavesNothingBehind() throws {
@@ -1223,6 +1244,7 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     func start(refreshHz: Int, setLight: VrPresenter.SetLight?, onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)?,
                onEnd: ((VrPresenterError) -> Void)?) throws {
         events.add("presenter.start")
+        saidBeforeStart = said
         if fails || refreshHz <= 0 { throw VrPresenterError.noDisplay }
         self.setLight = setLight
         self.onRefresh = onRefresh
@@ -1230,6 +1252,11 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     }
 
     @MainActor func stop() { events.add("presenter.stop") }
+
+    /// Each card of text it was handed, in order.
+    private(set) var said: [VrWords?] = []
+    private(set) var saidBeforeStart: [VrWords?] = []
+    @MainActor func say(_ words: VrWords?) { said.append(words) }
 
     func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?) {
         if submitDelay > 0 { Thread.sleep(forTimeInterval: submitDelay) }

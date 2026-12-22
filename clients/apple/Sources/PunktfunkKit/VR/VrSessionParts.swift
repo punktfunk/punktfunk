@@ -32,6 +32,7 @@ protocol VrPresenting: AnyObject {
     /// Whether its frames hold the display's own codes. Asked after the start.
     var drawsPanelCodes: Bool { get }
     @MainActor func stop()
+    @MainActor func say(_ words: VrWords?)
     func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?)
     func stats() -> VrPresentStats
 }

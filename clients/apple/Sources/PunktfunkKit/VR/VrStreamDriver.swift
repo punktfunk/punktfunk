@@ -17,6 +17,8 @@ public protocol VrStreamControl: AnyObject {
     func stop()
     /// After a `stop`, returns soon: once nothing is left on in a controller, or too late for it.
     func waitForControllers()
+    /// Shows `words` in the headset while no picture covers them; nil for none.
+    @MainActor func say(_ words: VrWords?)
     func stats() -> VrStreamStats
 }
 
@@ -31,8 +33,19 @@ public final class VrStreamStatus: ObservableObject {
     @Published public internal(set) var lines: [PunktfunkConnection.HudLine] = []
     /// What the host last told this stream's player, at any statistics tier; nil when nothing.
     @Published public internal(set) var notice: String?
+    /// What the headset says while no picture comes; nil when it says nothing.
+    @Published public internal(set) var words: VrWords?
     /// Why the last stream ended, or did not start; nil when the player ended it.
     @Published public internal(set) var endMessage: String?
+}
+
+/// Whether pictures arrive on the stream's newest link.
+enum VrPictures {
+    /// None has come yet.
+    case awaited
+    case arriving
+    /// None came for a second or two.
+    case stopped
 }
 
 /// What a home observes: whether a VR stream can start, and which host one runs to.
@@ -75,6 +88,9 @@ public final class VrStreamDriver: ObservableObject {
     private(set) var window: VrStreamWindow?
     private var timer: Timer?
     private var tier = StatsVerbosity.normal
+    private var pictures = VrPictures.awaited
+    /// The pictures the session had received when they were last looked at.
+    private var counted = 0
     private var coreLines: (StatsVerbosity) -> [PunktfunkConnection.HudLine] = { _ in [] }
     private var hostNotice: () -> String? = { nil }
     private var quitReplies: [(Bool) -> Void] = []
@@ -174,6 +190,8 @@ public final class VrStreamDriver: ObservableObject {
             status.state = .openingHeadset
             session = make { [weak self] in self?.changed($0, generation: mine) }
             guard let session else { return finish(String(localized: L10n.appleVrHeadsetUnavailable)) }
+            (pictures, counted) = (.awaited, 0)
+            updateWords()
             session.start()
         }
     }
@@ -225,10 +243,41 @@ public final class VrStreamDriver: ObservableObject {
     /// Once a second while a stream runs or waits.
     func tick() {
         guard let session else { return advance() }
-        let next = tier == .off ? [] : coreLines(tier) + VrStatsLines.lines(session.stats(), tier: tier)
+        let stats = session.stats()
+        let next = tier == .off ? [] : coreLines(tier) + VrStatsLines.lines(stats, tier: tier)
         if next != status.lines { status.lines = next }
         let notice = hostNotice()
         if notice != status.notice { status.notice = notice }
+        if stats.framesReceived > counted {
+            pictures = .arriving
+        } else if pictures == .arriving {
+            pictures = .stopped
+        }
+        counted = stats.framesReceived
+        updateWords()
+    }
+
+    /// Hands the headset its words when they changed: each change is drawn once.
+    private func updateWords() {
+        let words = live.flatMap {
+            Self.words(status.state, pictures: pictures, notice: status.notice, host: $0.hostName)
+        }
+        guard words != status.words else { return }
+        status.words = words
+        session?.say(words)
+    }
+
+    /// What the headset says; nil while pictures arrive, and while no session holds the headset.
+    /// The host's notice stands below, where it can't cover a picture.
+    static func words(_ state: VrStreamState, pictures: VrPictures, notice: String?, host: String) -> VrWords? {
+        let connecting = L10n.dialConnectingTo(host: host)
+        switch (state, pictures) {
+        case (.openingHeadset, _), (.connecting, _): return VrWords(headline: connecting)
+        case (.streaming, .awaited): return VrWords(headline: connecting, body: notice)
+        case (.streaming, .stopped): return notice.map { VrWords(body: $0) }
+        case (.reconnecting, _): return VrWords(headline: String(localized: L10n.noticeReconnecting))
+        case (.streaming, .arriving), (.waiting, _), (.ended, _): return nil
+        }
     }
 
     /// A session that ended before its dial may wait for the headset again, unless the player
@@ -237,14 +286,16 @@ public final class VrStreamDriver: ObservableObject {
         guard generation == self.generation, let live else { return }
         guard case .ended(let end) = state else {
             status.state = state
-            return
+            // The next link's pictures count anew.
+            if state == .reconnecting { (pictures, counted) = (.awaited, session?.stats().framesReceived ?? 0) }
+            return updateWords()
         }
         session = nil
         if status.state == .openingHeadset, make != nil {
             watch?.lookAgain()
             if headset.waitsAgain(after: end, at: now()) {
                 status.state = .waiting(nil)
-                return
+                return updateWords()
             }
         }
         finish(end.message(host: live.hostName))
@@ -259,6 +310,7 @@ public final class VrStreamDriver: ObservableObject {
         timer = nil
         status.lines = []
         status.notice = nil
+        status.words = nil
         answerQuit()
         status.endMessage = message
         if message == nil { window?.close() }
@@ -361,14 +413,10 @@ struct VrStreamView: View {
         if case .waiting = status.state { driver.live != nil } else { false }
     }
 
-    private var headline: String {
+    var headline: String {
         guard let live = driver.live else { return "" }
-        switch status.state {
-        case .waiting: return String(localized: L10n.appleVrWaiting)
-        case .openingHeadset, .connecting: return L10n.dialConnectingTo(host: live.hostName)
-        case .reconnecting: return String(localized: L10n.noticeReconnecting)
-        case .streaming, .ended: return L10n.appleVrStreaming(host: live.hostName)
-        }
+        if case .waiting = status.state { return String(localized: L10n.appleVrWaiting) }
+        return status.words?.headline ?? L10n.appleVrStreaming(host: live.hostName)
     }
 }
 #endif
