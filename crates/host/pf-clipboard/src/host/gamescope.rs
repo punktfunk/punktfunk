@@ -77,6 +77,8 @@ struct Shared {
     live: Mutex<Option<Arc<Live>>>,
     /// A host window owns `CLIPBOARD`.
     foreign: AtomicBool,
+    /// The client offered text before there was a connection to take `CLIPBOARD` on.
+    owed: AtomicBool,
     /// The read waiting on our `PF_CLIP` conversion.
     read: Mutex<Option<oneshot::Sender<Result<Vec<u8>>>>>,
 }
@@ -123,7 +125,8 @@ impl GamescopeClipboard {
     }
 
     /// Takes `CLIPBOARD` when the offer has text, which is all gamescope keeps. A rich-only offer
-    /// counts; a paste then asks the client for plain text, which it may not have.
+    /// counts; a paste then asks the client for plain text, which it may not have. Without a
+    /// connection yet, the thread takes it as it connects.
     pub fn set_offer(&self, wire_mimes: &[String]) -> Result<()> {
         let text = wire_mimes
             .iter()
@@ -131,16 +134,19 @@ impl GamescopeClipboard {
         if !text {
             return self.clear_offer();
         }
-        let Some(live) = self.live() else {
-            return Ok(());
-        };
-        live.conn
-            .set_selection_owner(live.window, live.atoms.CLIPBOARD, x11rb::CURRENT_TIME)?;
-        live.conn.flush().context("flush set_selection_owner")
+        let slot = self.shared.live.lock().unwrap();
+        match slot.as_ref() {
+            Some(live) => live.take_clipboard(),
+            None => {
+                self.shared.owed.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        }
     }
 
     /// Lets go of `CLIPBOARD` only while we still own it; gamescope's own copy stays.
     pub fn clear_offer(&self) -> Result<()> {
+        self.shared.owed.store(false, Ordering::SeqCst);
         let Some(live) = self.live() else {
             return Ok(());
         };
@@ -214,7 +220,15 @@ fn run(
             }
         };
         tracing::info!(%dpy, "gamescope clipboard: following the session's Xwayland");
-        *shared.live.lock().unwrap() = Some(Arc::clone(&live));
+        {
+            let mut slot = shared.live.lock().unwrap();
+            if shared.owed.swap(false, Ordering::SeqCst) {
+                if let Err(e) = live.take_clipboard() {
+                    tracing::debug!(%dpy, error = format!("{e:#}"), "gamescope clipboard: offer not taken");
+                }
+            }
+            *slot = Some(Arc::clone(&live));
+        }
         let served = serve(&live, shared, stop, tx);
         *shared.live.lock().unwrap() = None;
         // Not an empty offer: the client would clear its own clipboard for a gamescope restart.
@@ -231,6 +245,12 @@ fn run(
 }
 
 impl Live {
+    fn take_clipboard(&self) -> Result<()> {
+        self.conn
+            .set_selection_owner(self.window, self.atoms.CLIPBOARD, x11rb::CURRENT_TIME)?;
+        self.conn.flush().context("flush set_selection_owner")
+    }
+
     fn connect(display: &str) -> Result<Live> {
         let (conn, screen) = connect_unauthenticated(display)?;
         conn.xfixes_query_version(5, 0)?.reply().context("XFixes")?;

@@ -252,7 +252,12 @@ Fill a `PunktfunkInputEvent` and call `punktfunk_connection_send_input`. Fields 
 
 Check `punktfunk_connection_host_caps` before the capability-gated paths: `send_pen` needs
 `PUNKTFUNK_HOST_CAP_PEN`, `TEXT_INPUT` events need `PUNKTFUNK_HOST_CAP_TEXT_INPUT`, and
-`GAMEPAD_STATE` snapshots need `PUNKTFUNK_HOST_CAP_GAMEPAD_STATE`. Other uplinks: `send_mic`
+`GAMEPAD_STATE` snapshots need `PUNKTFUNK_HOST_CAP_GAMEPAD_STATE`. A host box can switch between
+Game Mode and its desktop under a running stream, and pen, text input, touch, the cursor
+channel and the compositor change with it. Set `PUNKTFUNK_REFORMAT_CAPS` in the connect
+options to follow: read `punktfunk_connection_caps_seq` each frame, and when it moves read
+`_host_caps`, `_host_caps2` and `_compositor` again. Without the flag they keep their
+connect-time values. Other uplinks: `send_mic`
 (48 kHz Opus you encode), `send_rich_input2` (touchpads, motion), `send_hid_report` (raw reports for a
 `PUNKTFUNK_GAMEPAD_STEAMCONTROLLER2` pad).
 

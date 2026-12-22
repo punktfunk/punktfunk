@@ -886,7 +886,7 @@ struct PenSession {
 }
 
 impl PenSession {
-    /// `offered` is the Welcome's `HOST_CAP_PEN`; without it batches build no tablet.
+    /// While the pen is not `offered`, batches build no tablet.
     fn new(offered: bool) -> PenSession {
         PenSession {
             sink: crate::pen_sink::PenSink::new(offered),
@@ -1458,6 +1458,8 @@ struct InputLoop {
     held: Held,
     pen: PenSession,
     touchpad: crate::touchpad_sink::TouchpadSink,
+    /// Whether the client may drive the two above, live.
+    sinks: super::caps::SinkOffers,
     /// The operator's share pick ([`crate::session_status::SessionControls::shared`]).
     shared: Arc<std::sync::atomic::AtomicU8>,
     /// The slot this session's pads post into instead of building devices.
@@ -1685,6 +1687,15 @@ impl InputLoop {
         let pointer = now_granted & GRANT_POINTER != 0
             && (!cfg!(target_os = "linux") || crate::inject::desk_is_ours());
         self.pads.backends.set_gamepad_only(!pointer);
+    }
+
+    /// Follows which of the pen and the touchpad the client may drive. The control task moves
+    /// them as the stream changes compositor.
+    fn on_sinks(&mut self) {
+        let on = self.sinks.load(Ordering::Relaxed);
+        self.pen.sink.set_offered(on & super::caps::SINK_PEN != 0);
+        self.touchpad
+            .set_offered(on & super::caps::SINK_TOUCHPAD != 0);
     }
 
     /// A console just opened the Controllers page. A held button sends no further frames, so
@@ -2008,8 +2019,8 @@ impl InputLoop {
 /// Ends on `stop` ([`InputLoop::finish`]), or when `rx` disconnects, which a [`queue`] does not
 /// while the pads' waker holds its sender. `pad_id` names the device its pads belong to and the
 /// player slot the operator picked for it; `pad_slots` and `pad_tx` publish the slots it ends up
-/// with, to `/status` and to the client's overlay. `touchpad_on` and `pen_on` are what the
-/// Welcome offered: frames for a device it left out build nothing.
+/// with, to `/status` and to the client's overlay. Frames for a device `sinks` leaves out build
+/// nothing.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn input_thread(
     rx: std::sync::mpsc::Receiver<ClientInput>,
@@ -2024,8 +2035,8 @@ pub(super) fn input_thread(
     pad_tx: Option<tokio::sync::mpsc::UnboundedSender<PadToClient>>,
     // The client reads feature reports off the control stream (`FEATURE_PAD_WRITES`).
     pad_writes: bool,
-    touchpad_on: bool,
-    pen_on: bool,
+    // The pen and touchpad the client may drive, live.
+    sinks: super::caps::SinkOffers,
     // Live grant mask. Dispatch already drops non-granted traffic; `InputLoop::on_input`
     // tests it again, deny-at-setup: without `GRANT_GAMEPAD` no arm that could create a
     // virtual pad or pad-audio streamer runs. One relaxed load per item.
@@ -2053,8 +2064,10 @@ pub(super) fn input_thread(
             route: inj_tx,
             ended: stop.clone(),
         },
-        pen: PenSession::new(pen_on),
-        touchpad: crate::touchpad_sink::TouchpadSink::new(touchpad_on),
+        // `on_sinks` offers them before the first input.
+        pen: PenSession::new(false),
+        touchpad: crate::touchpad_sink::TouchpadSink::new(false),
+        sinks,
         granted: grants.load(Ordering::Relaxed),
         conn,
         pad_audio_on,
@@ -2081,6 +2094,7 @@ pub(super) fn input_thread(
     while !stop.load(Ordering::SeqCst) {
         lp.on_desk();
         lp.on_grants();
+        lp.on_sinks();
         lp.on_shared();
         lp.resync_feed();
         let due = ticked + lp.poll_interval();
@@ -2773,8 +2787,7 @@ mod tests {
                     )),
                     None,
                     false,
-                    false,
-                    false,
+                    Arc::default(),
                     Arc::new(AtomicU32::new(0)),
                     Arc::new(std::sync::Mutex::new(
                         punktfunk_core::video_fit::Reframe::default(),

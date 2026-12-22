@@ -3,9 +3,10 @@
 //! is down the last frame goes again [`TOUCHPAD_REPEAT_MS`] after the previous send, with the
 //! same `seq`: the host's gate drops the copy and its timeout clock still sees it. A frame with
 //! a tombstone goes once more after [`TOMBSTONE_ECHO`] unless a newer one went first. Nothing
-//! leaves without the pointer grant.
+//! leaves without the pointer grant, and a repeat ends with the host's touchpad.
 
 use super::*;
+use crate::quic::v2::registry::FEATURE_TOUCHPAD;
 use crate::quic::{TouchpadFrame, GRANT_POINTER, TOUCHPAD_REPEAT_MS};
 
 /// One lost datagram must not turn a retracted tap into a click; the second copy trails the
@@ -48,6 +49,10 @@ pub(super) async fn run(
                 }
             }
             () = &mut repeat, if held.is_some() => {
+                // The host took its touchpad away. The finger must not repeat onto the next one.
+                if !shared.host_caps().features.has(FEATURE_TOUCHPAD) {
+                    held = None;
+                }
                 if let Some(f) = &held {
                     send(f);
                 }
@@ -77,6 +82,15 @@ mod tests {
         TouchpadFrame::new(0, false, 700, 1500, contacts).unwrap()
     }
 
+    fn set_touchpad(c: &ClientShared, on: bool) {
+        let none = crate::quic::v2::features::FeatureSet::default();
+        c.host_caps.lock().unwrap().features = if on {
+            none.with(FEATURE_TOUCHPAD)
+        } else {
+            none
+        };
+    }
+
     fn shared(grants: u32) -> Arc<ClientShared> {
         let c = ClientShared::new(crate::config::Mode {
             width: 1920,
@@ -85,6 +99,7 @@ mod tests {
             refresh_mhz: 0,
         });
         c.access_grants.store(grants, Ordering::Relaxed);
+        set_touchpad(&c, true);
         Arc::new(c)
     }
 
@@ -136,6 +151,30 @@ mod tests {
             None,
             "no repeat once lifted"
         );
+        task.abort();
+    }
+
+    /// A finger down when the host takes its touchpad away stops repeating, and stays stopped
+    /// when the host offers a touchpad again.
+    #[tokio::test]
+    async fn a_held_finger_ends_with_the_hosts_touchpad() {
+        let (_server, _client, host_conn, client_conn) =
+            crate::quic::test_util::connect_pair().await;
+        let shared = shared(crate::quic::GRANT_ALL);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(run(ClientConn::new(client_conn), rx, shared.clone()));
+        let down = TouchpadContact {
+            tip: true,
+            confident: true,
+            ..TOMB
+        };
+        tx.send(frame(&[down])).unwrap();
+        assert!(next_frame(&host_conn, 2000).await.is_some());
+        set_touchpad(&shared, false);
+        let _on_its_way = next_frame(&host_conn, 400).await;
+        assert_eq!(next_frame(&host_conn, 400).await, None);
+        set_touchpad(&shared, true);
+        assert_eq!(next_frame(&host_conn, 400).await, None);
         task.abort();
     }
 

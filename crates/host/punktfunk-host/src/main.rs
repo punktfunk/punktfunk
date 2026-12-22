@@ -177,6 +177,8 @@ mod send_pacing;
 // `serve`'s flags, then what it writes before the planes start.
 mod serve_cli;
 mod session_plan;
+// The session limit every plane takes its slots from.
+mod session_slots;
 mod slug;
 mod spike;
 // Session status, stats and log capture; the flat names keep `crate::session_status::*`.
@@ -697,7 +699,7 @@ fn parse_punktfunk1(args: &[String]) -> Result<native::Punktfunk1Options> {
         seconds: 30,
         frames: 300,
         max_sessions: 0,
-        max_concurrent: native::DEFAULT_MAX_CONCURRENT,
+        max_concurrent: session_slots::DEFAULT_MAX_CONCURRENT,
         // Pairing required unless `--allow-tofu`. `--require-pairing`/`--allow-pairing` are no-ops.
         require_pairing: true,
         allow_pairing: true,

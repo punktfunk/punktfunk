@@ -813,6 +813,8 @@ fn dial(
             frame_parts: false,
             // `Pump::on_frame` rebuilds the decoder on a frame in a new format.
             rebuilds_decoder: true,
+            // The run loop reads the host's caps again when `caps_seq` moves.
+            follows_caps: true,
             launch: params.launch.clone(),
             profile: params.profile.clone(),
             // Host's trust-store label. `None` knocks as the placeholder "device abcd1234".

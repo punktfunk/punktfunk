@@ -12,9 +12,9 @@
 // `resize_decision`): debounce to resize-end; ≥ 1 s between requests; skip a size and view equal to
 // the live ones; and skip an ask equal to the last one sent — which both stops re-asking a rejected
 // size and keeps a host-side rollback (accepted, rebuild failed, corrective ack restored the old
-// mode) from looping request → rollback → request. The size is `RenderScale.apply`'s: rounded
-// DOWN to even (the host rejects odd dimensions), ≥ 320×200, within the codec ceiling. A clamped
-// mode still moves its view.
+// mode) from looping request → rollback → request. A stream that moved to a desktop asks once
+// more (`follow`). The size is `RenderScale.apply`'s: rounded DOWN to even (the host rejects odd
+// dimensions), ≥ 320×200, within the codec ceiling. A clamped mode still moves its view.
 //
 // A side of a split Mac window (CONTEXT.md, *Side*) asks for its own pixels whatever the setting
 // says, and for the size it streams at alone once the window is whole again. Which size a side
@@ -106,6 +106,10 @@ public final class MatchWindowFollower {
     private var work: DispatchWorkItem?
     private var pendingSize: (width: Int, height: Int)?
     private var lastRequested: MatchWindow.Ask?
+    /// The last size `noteSize` was fed, for `follow`.
+    private var lastSize: (width: Int, height: Int)?
+    /// The stream moved to Game Mode: a layout at the size already fed asks nothing.
+    private var inGameMode = false
     /// The view the host scales the live mode to, as this side last asked it.
     private var liveView: (width: UInt32, height: UInt32)?
     /// `systemUptime` of the last request, so a wall-clock step never stretches the spacing.
@@ -170,12 +174,25 @@ public final class MatchWindowFollower {
 
     /// Feed the presenting view's current PHYSICAL-PIXEL size (its `bounds` × the backing/display
     /// scale). Called from every layout pass; coalesced by the debounce so a drag-resize sends one
-    /// request at its end, never one per frame.
+    /// request at its end, never one per frame. A frame of a new size lays the view out too; after
+    /// a move to Game Mode that pass asks nothing.
     public func noteSize(widthPx: Int, heightPx: Int) {
+        if inGameMode, let last = lastSize, last == (widthPx, heightPx) { return }
+        lastSize = (widthPx, heightPx)
         guard let target = ask(widthPx: widthPx, heightPx: heightPx) else { return }
         pendingSize = (widthPx, heightPx)
         schedule()
         reportSteering(target)
+    }
+
+    /// The stream moved to `compositor`: forget the last ask, and ask a desktop for the view's
+    /// size again, which Game Mode may have refused. Game Mode takes no window's size, so nothing
+    /// is asked of it and no resize shows.
+    public func follow(_ compositor: PunktfunkConnection.Compositor) {
+        lastRequested = nil
+        lastSteered = nil
+        inGameMode = compositor.isGameMode
+        if !inGameMode, let size = lastSize { noteSize(widthPx: size.width, heightPx: size.height) }
     }
 
     /// Report the resize overlay's START signal (deduped): the moment the normalized window size

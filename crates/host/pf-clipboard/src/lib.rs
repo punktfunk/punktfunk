@@ -61,12 +61,15 @@ pub enum ClipCoordCmd {
     /// Client copy: install the offered wire MIMEs as a lazy host selection
     /// (empty = clear). Ignored while sync is off.
     RemoteOffer { seq: u32, mimes: Vec<String> },
+    /// The session streams from another compositor: share the clipboard there.
+    Retarget(ClipTarget),
 }
 
 pub struct ClipCoord {
-    /// False when no backend bound. The control loop then answers enable with
-    /// `CLIP_REASON_BACKEND_UNAVAILABLE` and [`spawn_decline_loop`] takes fetch.
-    pub available: bool,
+    /// False while no backend is bound. The control loop then answers enable with
+    /// `CLIP_REASON_BACKEND_UNAVAILABLE`, and answers it again when the value moves. Its sender
+    /// is gone on an inert handle and once the coordinator ended.
+    pub available: tokio::sync::watch::Receiver<bool>,
     pub cmd_tx: tokio::sync::mpsc::UnboundedSender<ClipCoordCmd>,
     pub offer_rx: tokio::sync::mpsc::UnboundedReceiver<ClipOffer>,
 }
@@ -79,6 +82,20 @@ pub enum ClipTarget {
     Session,
     /// A gamescope session's Xwayland, once the stream has one.
     Gamescope(GamescopeXwayland),
+    /// A clipboard in this process's memory; `None` opens none.
+    #[cfg(test)]
+    Fake(Option<Arc<host::fake::Board>>),
+}
+
+impl ClipCoord {
+    /// A handle nothing runs behind: no clipboard, and it takes every command.
+    pub fn inert() -> ClipCoord {
+        ClipCoord {
+            available: tokio::sync::watch::channel(false).1,
+            cmd_tx: tokio::sync::mpsc::unbounded_channel().0,
+            offer_rx: tokio::sync::mpsc::unbounded_channel().1,
+        }
+    }
 }
 
 /// The X displays of the session's gamescope, set by the stream once it has a gamescope. The
@@ -102,62 +119,55 @@ impl GamescopeXwayland {
     }
 }
 
-/// Open the backend `target` names and spawn [`host::session`], or return an inert handle
-/// (`available = false`). `grants` is the session's live grant mask, read by [`sync_permitted`].
+/// Open the backend `target` names and spawn [`host::session`], which runs on without one when it
+/// does not open. `None` for [`ClipTarget::None`] and while the operator has the clipboard off:
+/// nothing runs, so the caller declines fetches ([`spawn_decline_loop`]). `grants` is the
+/// session's live grant mask, read by [`sync_permitted`].
 pub async fn start(
     conn: quinn::Connection,
     clip_enabled: Arc<AtomicBool>,
     grants: Arc<AtomicU32>,
     target: ClipTarget,
-) -> ClipCoord {
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (offer_tx, offer_rx) = tokio::sync::mpsc::unbounded_channel();
+) -> Option<ClipCoord> {
+    if matches!(target, ClipTarget::None) || !enabled() {
+        return None;
+    }
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    let available = if !matches!(target, ClipTarget::None) && enabled() {
-        host::session::start(conn, clip_enabled, grants, target, cmd_rx, offer_tx).await
-    } else {
-        drop((conn, clip_enabled, grants, cmd_rx, offer_tx));
-        false
-    };
+    return Some(host::session::start(conn, clip_enabled, grants, target).await);
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    let available = {
-        let _ = (conn, clip_enabled, grants, cmd_rx, offer_tx, target);
-        false
-    };
-    ClipCoord {
-        available,
-        cmd_tx,
-        offer_rx,
+    {
+        let _ = (conn, clip_enabled, grants);
+        None
     }
 }
 
-/// `accept_bi` fallback when [`start`] did not bind a backend. Answers
+/// The `accept_bi` consumer of a session [`start`] runs nothing for. Answers
 /// `CLIP_FETCH_UNAVAILABLE` instead of hanging. Exactly one consumer of
 /// `accept_bi` runs (this or the coordinator). The control stream is already
 /// accepted, so this loop only sees clipboard fetch streams.
 pub fn spawn_decline_loop(conn: quinn::Connection) {
     tokio::spawn(async move {
-        use punktfunk_core::quic::{clipstream, ClipFetchHdr, CLIP_FETCH_UNAVAILABLE};
-        while let Ok((mut send, mut recv)) = conn.accept_bi().await {
-            tokio::spawn(async move {
-                if clipstream::read_stream_header(&mut recv).await.is_err() {
-                    let _ = send.reset(clipstream::cancelled_code());
-                    return;
-                }
-                if clipstream::read_fetch(&mut recv).await.is_err() {
-                    return;
-                }
-                let _ = clipstream::write_fetch_hdr(
-                    &mut send,
-                    &ClipFetchHdr {
-                        status: CLIP_FETCH_UNAVAILABLE,
-                        total_size: 0,
-                    },
-                )
-                .await;
-            });
+        while let Ok((send, recv)) = conn.accept_bi().await {
+            tokio::spawn(decline_fetch(send, recv));
         }
     });
+}
+
+/// Read one fetch and answer that there is no clipboard to read.
+async fn decline_fetch(mut send: quinn::SendStream, mut recv: quinn::RecvStream) {
+    use punktfunk_core::quic::{clipstream, ClipFetchHdr, CLIP_FETCH_UNAVAILABLE};
+    if clipstream::read_stream_header(&mut recv).await.is_err() {
+        let _ = send.reset(clipstream::cancelled_code());
+        return;
+    }
+    if clipstream::read_fetch(&mut recv).await.is_err() {
+        return;
+    }
+    let none = ClipFetchHdr {
+        status: CLIP_FETCH_UNAVAILABLE,
+        total_size: 0,
+    };
+    let _ = clipstream::write_fetch_hdr(&mut send, &none).await;
 }
 
 #[cfg(test)]

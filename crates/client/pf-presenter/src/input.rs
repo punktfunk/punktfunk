@@ -14,10 +14,11 @@
 //!
 //! Desktop mode (`design/remote-desktop-sweep.md`) reuses engage/release but
 //! never locks: the local cursor moves freely (hidden over the window) and
-//! motion is latest-wins `MouseMoveAbs` through the letterbox. Gamescope EIS
-//! is relative-only; those sessions pin to capture ([`Capture::new`] `abs_ok`).
+//! motion is latest-wins `MouseMoveAbs` through the letterbox. While the host is in
+//! Game Mode the mouse stays captured, whatever the player picked ([`MouseModel`]).
 
 use crate::keymap_sdl;
+use crate::live_caps::MouseModel;
 use crate::touch::{
     view_dmm, Abs, Act, FingerPhase, FrameMode, Gestures, SurfaceUpdate, TouchScrollPhase,
     FRAME_CONTACTS,
@@ -27,7 +28,7 @@ use pf_client_core::trust::{MouseMode, TouchMode};
 use punktfunk_core::client::{NativeClient, SurfaceTouch};
 use punktfunk_core::input::scroll::{ScrollAccumulator, ScrollEvent, ScrollPhase, ScrollSource};
 use punktfunk_core::input::{InputEvent, InputKind, MOUSE_MOVE_COUNTS, TAP_RELEASE};
-use punktfunk_core::quic::{GRANT_KEYBOARD, GRANT_POINTER, HOST_CAP_TEXT_INPUT};
+use punktfunk_core::quic::{GRANT_KEYBOARD, GRANT_POINTER, HOST_CAP2_TOUCH, HOST_CAP_TEXT_INPUT};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -86,20 +87,14 @@ pub struct Capture {
     pending_abs: Option<(u8, Abs)>,
     /// See [`Self::last_abs`].
     last_abs: Option<(i32, i32)>,
-    /// Never true unless `abs_ok`.
-    desktop: bool,
-    /// Host injector accepts `MouseMoveAbs` (any compositor but gamescope).
-    abs_ok: bool,
+    mouse: MouseModel,
     /// SDL wheel quantization — SDL reports detents with no source or phase, so
     /// the fallback rides as `Unknown` v120.
     scroll_acc: ScrollAccumulator,
     /// Scroll axes a native capture path (`wayland_scroll`) has open, so a
     /// capture release can cancel them.
     scroll_axes: [Option<ScrollSource>; 2],
-    /// SDL finger id → compact host slot (`TouchDown`). SDL ids are opaque and
-    /// large; slots reuse after up, flush on release. [`TouchMode::Touch`] only.
-    touch_slots: HashMap<u64, u32>,
-    touch_mode: TouchMode,
+    touch: TouchModel,
     gestures: Gestures,
     /// On in Trackpad toward a host that presents a touchpad.
     frames: FrameMode,
@@ -111,6 +106,65 @@ pub struct Capture {
     grants: u32,
     /// This stream's launch sends system chords (Alt+Tab, Super) to the host while captured.
     inhibit_shortcuts: bool,
+}
+
+/// The touch model the player picked and the one that runs. Touch runs only toward a host that
+/// takes touch, or every contact would vanish with no error; Trackpad stands in.
+struct TouchModel {
+    picked: TouchMode,
+    runs: TouchMode,
+    /// SDL finger id → compact host slot (`TouchDown`). SDL ids are opaque and
+    /// large; slots reuse after up, flush on release. [`TouchMode::Touch`] only.
+    slots: HashMap<u64, u32>,
+}
+
+impl TouchModel {
+    fn new(picked: TouchMode, host_takes: bool) -> TouchModel {
+        let mut touch = TouchModel {
+            picked,
+            runs: picked,
+            slots: HashMap::new(),
+        };
+        touch.follow(host_takes);
+        touch
+    }
+
+    /// Run the pick as far as the host takes it. `true` when the running model changed. The
+    /// slots go with Touch: a host that stops taking touch has let go of every contact.
+    fn follow(&mut self, host_takes: bool) -> bool {
+        let runs = match self.picked {
+            TouchMode::Touch if !host_takes => TouchMode::Trackpad,
+            picked => picked,
+        };
+        if runs != TouchMode::Touch {
+            self.slots.clear();
+        }
+        std::mem::replace(&mut self.runs, runs) != runs
+    }
+
+    fn fell_back(&self) -> bool {
+        self.runs != self.picked
+    }
+
+    /// The slot of a finger that lands: its own, else the lowest free one.
+    fn slot(&mut self, finger_id: u64) -> u32 {
+        if let Some(&slot) = self.slots.get(&finger_id) {
+            return slot;
+        }
+        let used: HashSet<u32> = self.slots.values().copied().collect();
+        let slot = (0u32..).find(|s| !used.contains(s)).unwrap_or(0);
+        self.slots.insert(finger_id, slot);
+        slot
+    }
+}
+
+/// The host is in Game Mode, which pins the mouse model to Capture ([`MouseModel`]).
+fn in_game_mode(connector: &NativeClient) -> bool {
+    connector.resolved_compositor().is_game_mode()
+}
+
+fn takes_touch(connector: &NativeClient) -> bool {
+    connector.host_caps2() & HOST_CAP2_TOUCH != 0
 }
 
 /// SDL's clock in µs: the clock every finger event's timestamp is on.
@@ -131,8 +185,8 @@ fn send(connector: &NativeClient, kind: InputKind, code: u32, x: i32, y: i32, fl
 }
 
 impl Capture {
-    /// Without `abs_ok` the desktop model is unavailable and `mouse_mode`
-    /// silently resolves to capture. `invert_scroll` seeds the live core
+    /// `touch_mode` and `mouse_mode` are the player's picks; which models run is the host's
+    /// answer too ([`Self::follow_host`]). `invert_scroll` seeds the live core
     /// setting; [`NativeClient::set_invert_scroll`] changes it later, and the caller
     /// then calls [`Self::follow_touch_mode`]. Frame mode is decided here first.
     pub fn new(
@@ -140,12 +194,13 @@ impl Capture {
         touch_mode: TouchMode,
         invert_scroll: bool,
         mouse_mode: MouseMode,
-        abs_ok: bool,
         grants: u32,
         inhibit_shortcuts: bool,
     ) -> Capture {
         // Before the frame-mode decision below: core offers the touchpad only uninverted.
         connector.set_invert_scroll(invert_scroll);
+        let mouse = MouseModel::new(mouse_mode == MouseMode::Desktop, in_game_mode(&connector));
+        let touch = TouchModel::new(touch_mode, takes_touch(&connector));
         let mut cap = Capture {
             connector,
             captured: false,
@@ -155,13 +210,11 @@ impl Capture {
             pending_rel: (0.0, 0.0),
             pending_abs: None,
             last_abs: None,
-            desktop: abs_ok && mouse_mode == MouseMode::Desktop,
-            abs_ok,
+            mouse,
             scroll_acc: ScrollAccumulator::new(),
             scroll_axes: [None; 2],
-            touch_slots: HashMap::new(),
-            touch_mode,
-            gestures: Gestures::new(touch_mode != TouchMode::Pointer),
+            gestures: Gestures::new(touch.runs != TouchMode::Pointer),
+            touch,
             frames: FrameMode::default(),
             view_px: (0, 0),
             view_dmm: (0, 0),
@@ -180,12 +233,12 @@ impl Capture {
         self.view_dmm = view_dmm(px, scale);
     }
 
-    /// Decide frame mode again ([`FrameMode::wanted`]). Call it when the touch mode or the
-    /// scroll direction changes.
+    /// Decide frame mode again ([`FrameMode::wanted`]). Call it when the touch mode, the
+    /// scroll direction or the host's touchpad changes.
     pub fn follow_touch_mode(&mut self) {
         let c = &self.connector;
         let on = FrameMode::wanted(
-            self.touch_mode == TouchMode::Trackpad,
+            self.touch.runs == TouchMode::Trackpad,
             c.host_presents_touchpad(),
             c.invert_scroll(),
         );
@@ -270,8 +323,42 @@ impl Capture {
         self.grants = grants;
     }
 
+    /// The Desktop mouse model runs.
     pub fn desktop(&self) -> bool {
-        self.desktop
+        self.mouse.desktop()
+    }
+
+    /// The player picked the Desktop model, whichever runs.
+    pub fn picked_desktop(&self) -> bool {
+        self.mouse.picked()
+    }
+
+    /// The host changed what this session may do: the player's picks are held against its new
+    /// answer. `switched`: it runs on another compositor, where nobody has placed the pointer
+    /// yet. A button held across the switch flips the model all the same, and stays in
+    /// `held_buttons`: its release still goes out, so one pressed after the host let go does
+    /// not stay down. `true` when the mouse model flipped.
+    pub fn follow_host(&mut self, switched: bool) -> bool {
+        if self.touch.follow(takes_touch(&self.connector)) {
+            self.release_contacts();
+            self.reset_touch_gestures();
+            self.gestures = Gestures::new(self.touch.runs != TouchMode::Pointer);
+        }
+        self.follow_touch_mode();
+        if !switched {
+            return false;
+        }
+        self.last_abs = None;
+        let flipped = self.mouse.switched(in_game_mode(&self.connector));
+        if flipped {
+            self.drop_motion();
+        }
+        flipped
+    }
+
+    fn drop_motion(&mut self) {
+        self.pending_rel = (0.0, 0.0);
+        self.pending_abs = None;
     }
 
     /// A mouse button is down on the host: a model flip now would cut the drag.
@@ -279,29 +366,23 @@ impl Capture {
         !self.held_buttons.is_empty()
     }
 
-    /// Ctrl+Alt+Shift+M. `None` if the host cannot take absolute events
-    /// (gamescope). Pending motion from the old model is dropped, not sent.
+    /// The player flips the mouse model ([`MouseModel::toggle`]); `None` while Game Mode
+    /// keeps the mouse captured. Pending motion from the old model is dropped, not sent.
     pub fn toggle_desktop(&mut self) -> Option<bool> {
-        if !self.abs_ok {
-            return None;
-        }
-        self.desktop = !self.desktop;
-        self.pending_rel = (0.0, 0.0);
-        self.pending_abs = None;
-        Some(self.desktop)
+        let desktop = self.mouse.toggle()?;
+        self.drop_motion();
+        Some(desktop)
     }
 
     /// Host-driven flip: `relative_hint` grabbed/hid the pointer → relative;
-    /// hint clear → absolute. Same gating and pending-motion drop as
+    /// hint clear → absolute ([`MouseModel::hint`]). Pending motion is dropped as in
     /// [`toggle_desktop`](Self::toggle_desktop).
     pub fn set_desktop(&mut self, on: bool) -> bool {
-        if !self.abs_ok || self.desktop == on {
-            return false;
+        let flipped = self.mouse.hint(on);
+        if flipped {
+            self.drop_motion();
         }
-        self.desktop = on;
-        self.pending_rel = (0.0, 0.0);
-        self.pending_abs = None;
-        true
+        flipped
     }
 
     /// Re-engage on focus gain unless the user released via the chord.
@@ -340,7 +421,7 @@ impl Capture {
         for button in self.held_buttons.drain() {
             send(&self.connector, InputKind::MouseButtonUp, button, 0, 0, 0);
         }
-        for slot in self.touch_slots.drain().map(|(_, slot)| slot) {
+        for slot in self.touch.slots.drain().map(|(_, slot)| slot) {
             send(&self.connector, InputKind::TouchUp, slot, 0, 0, 0);
         }
     }
@@ -383,8 +464,7 @@ impl Capture {
         if !std::mem::replace(&mut self.captured, false) {
             return false;
         }
-        self.pending_rel = (0.0, 0.0); // never send motion gathered while captured
-        self.pending_abs = None;
+        self.drop_motion(); // never send motion gathered while captured
         self.flush_held();
         true
     }
@@ -422,7 +502,7 @@ impl Capture {
     /// Relative motion: capture's, or desktop's while the cursor model
     /// [takes deltas](crate::cursor_model::CursorModel::takes_deltas).
     pub fn on_motion(&mut self, xrel: f32, yrel: f32, deltas: bool) {
-        if self.captured && (!self.desktop || deltas) {
+        if self.captured && (!self.desktop() || deltas) {
             self.pending_rel.0 += xrel;
             self.pending_rel.1 += yrel;
         }
@@ -437,7 +517,7 @@ impl Capture {
     /// [`Self::on_motion_abs`] over screen `screen`'s picture. Only the first screen's moves
     /// are [`Self::last_abs`]: the cursor follow is that screen's.
     pub fn on_motion_abs_on(&mut self, screen: u8, abs: Abs) {
-        if self.captured && self.abs_ok {
+        if self.captured && !self.mouse.pinned() {
             if screen == 0 {
                 self.last_abs = Some((abs.x, abs.y));
             }
@@ -445,9 +525,10 @@ impl Capture {
         }
     }
 
-    /// The host takes `MouseMoveAbs`, so a warped pointer can be placed under capture.
-    pub fn abs_ok(&self) -> bool {
-        self.abs_ok
+    /// Game Mode keeps the mouse captured: no flip lands, and a warped pointer goes out as
+    /// deltas instead of being placed.
+    pub fn pinned(&self) -> bool {
+        self.mouse.pinned()
     }
 
     /// Where this client last put the host pointer, in frame pixels; `None` before any
@@ -562,16 +643,6 @@ impl Capture {
         send(&self.connector, ev.kind, ev.code, ev.x, ev.y, ev.flags);
     }
 
-    fn touch_slot(&mut self, finger_id: u64) -> u32 {
-        if let Some(&slot) = self.touch_slots.get(&finger_id) {
-            return slot;
-        }
-        let used: HashSet<u32> = self.touch_slots.values().copied().collect();
-        let slot = (0u32..).find(|s| !used.contains(s)).unwrap_or(0);
-        self.touch_slots.insert(finger_id, slot);
-        slot
-    }
-
     /// Pack client surface size so the host can rescale. Same layout as
     /// Android `nativeSendTouch`.
     fn touch_flags(w: u32, h: u32) -> u32 {
@@ -584,7 +655,7 @@ impl Capture {
         if !self.captured {
             return;
         }
-        let slot = self.touch_slot(finger_id);
+        let slot = self.touch.slot(finger_id);
         send(
             &self.connector,
             InputKind::TouchDown,
@@ -600,7 +671,7 @@ impl Capture {
         if !self.captured {
             return;
         }
-        if let Some(&slot) = self.touch_slots.get(&finger_id) {
+        if let Some(&slot) = self.touch.slots.get(&finger_id) {
             send(
                 &self.connector,
                 InputKind::TouchMove,
@@ -615,7 +686,7 @@ impl Capture {
     /// Always run, even uncaptured: `release()` may have flushed the slot, but
     /// a stray up must not leave a pressed contact on the host.
     pub fn on_touch_up(&mut self, finger_id: u64) {
-        if let Some(slot) = self.touch_slots.remove(&finger_id) {
+        if let Some(slot) = self.touch.slots.remove(&finger_id) {
             send(&self.connector, InputKind::TouchUp, slot, 0, 0, 0);
         }
     }
@@ -636,7 +707,7 @@ impl Capture {
     ) -> Vec<Act> {
         let (wx, wy) = (x * self.view_px.0 as f32, y * self.view_px.1 as f32);
         let t_ms = t_ns as f64 / 1_000_000.0;
-        match self.touch_mode {
+        match self.touch.runs {
             TouchMode::Touch => {
                 match phase {
                     FingerPhase::Down => self.on_touch_down(id, abs.x, abs.y, abs.w, abs.h),
@@ -677,17 +748,24 @@ impl Capture {
         }
     }
 
+    /// The touch model that runs.
     pub fn touch_mode(&self) -> TouchMode {
-        self.touch_mode
+        self.touch.runs
     }
 
-    /// Mid-stream model switch. Flush held buttons/touches first — a drag
+    /// The player picked Touch and Trackpad stands in, because the host takes none.
+    pub fn touch_fell_back(&self) -> bool {
+        self.touch.fell_back()
+    }
+
+    /// The player picks a touch model mid-stream. Flush held buttons/touches first — a drag
     /// must not survive — then restart the gesture engine and follow frame mode in or out.
     pub fn set_touch_mode(&mut self, mode: TouchMode) {
         self.release_contacts();
         self.reset_touch_gestures();
-        self.touch_mode = mode;
-        self.gestures = Gestures::new(mode != TouchMode::Pointer);
+        self.touch.picked = mode;
+        self.touch.follow(takes_touch(&self.connector));
+        self.gestures = Gestures::new(self.touch.runs != TouchMode::Pointer);
         self.follow_touch_mode();
     }
 
@@ -702,7 +780,7 @@ impl Capture {
     /// Long-press arm, once per run-loop tick. `t_ms` is SDL ticks.
     /// [`TouchMode::Touch`] has no timer.
     pub fn tick(&mut self, t_ms: f64) {
-        if !self.captured || self.touch_mode == TouchMode::Touch {
+        if !self.captured || self.touch.runs == TouchMode::Touch {
             return;
         }
         for act in self.gestures.tick(t_ms) {
@@ -720,7 +798,7 @@ impl Capture {
             Act::CycleStats | Act::Dial { .. } | Act::DialCommit | Act::DialCancel => {
                 return Some(act)
             }
-            _ if self.touch_mode == TouchMode::Off || !self.frames.sends(&act) => {}
+            _ if self.touch.runs == TouchMode::Off || !self.frames.sends(&act) => {}
             Act::Button { gs, down } => {
                 if down {
                     self.flush_motion(); // the press lands where the cursor now is
@@ -750,5 +828,39 @@ impl Capture {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touch_falls_back_and_returns_with_the_host() {
+        let mut t = TouchModel::new(TouchMode::Touch, false);
+        assert!(t.runs == TouchMode::Trackpad && t.fell_back());
+        for _ in 0..2 {
+            assert!(t.follow(true) && t.runs == TouchMode::Touch && !t.fell_back());
+            assert!(!t.follow(true), "unchanged");
+            assert!(t.follow(false) && t.runs == TouchMode::Trackpad && t.fell_back());
+        }
+        for other in [TouchMode::Trackpad, TouchMode::Pointer, TouchMode::Off] {
+            let mut t = TouchModel::new(other, true);
+            assert!(!t.follow(false) && t.runs == other && !t.fell_back());
+        }
+    }
+
+    /// Fingers down when touch goes away own no contact on the host any more: they neither
+    /// move nor lift one later, and a new finger starts at slot 0.
+    #[test]
+    fn contacts_are_forgotten_when_the_host_stops_taking_touch() {
+        let mut t = TouchModel::new(TouchMode::Touch, true);
+        assert_eq!((t.slot(40), t.slot(41), t.slot(40)), (0, 1, 0));
+        t.follow(true);
+        assert_eq!(t.slots.len(), 2, "a host that still takes touch keeps them");
+        t.follow(false);
+        t.follow(true);
+        assert!(t.slots.is_empty());
+        assert_eq!(t.slot(41), 0);
     }
 }

@@ -497,7 +497,7 @@ impl Shell {
     }
 
     /// Flip the mouse model. Applies at once while engaged; a released stream only changes
-    /// what the next engage does.
+    /// what the next engage does. In Game Mode nothing flips.
     pub(super) fn toggle_mouse_mode(&mut self, st: &mut StreamState) {
         let Some(cap) = st.capture.as_mut() else {
             return;
@@ -510,9 +510,9 @@ impl Shell {
                 st.cursor.manual_flip();
                 tracing::info!(desktop, "chord: mouse mode");
             }
-            None => tracing::info!(
-                "chord: mouse mode — host has no absolute pointer (gamescope), staying captured"
-            ),
+            None => {
+                tracing::info!("chord: mouse mode — Game Mode keeps the mouse captured")
+            }
         }
     }
 
@@ -546,7 +546,7 @@ impl Shell {
             return;
         };
         let deltas = st.cursor.takes_deltas(cap.desktop(), cap.buttons_held());
-        let warped = !cap.desktop() && cap.abs_ok() && warps_pointer(which);
+        let warped = !cap.desktop() && !cap.pinned() && warps_pointer(which);
         if (cap.desktop() && !deltas) || warped {
             // Window position through the placement. Relative mode freezes SDL's own
             // position, so a warp reads where the pointer really is. Before the first
@@ -792,7 +792,7 @@ impl Shell {
                 desktop: cap.desktop(),
                 buttons_held: cap.buttons_held(),
                 pointer: cap.grants() & punktfunk_core::quic::GRANT_POINTER != 0,
-                abs_ok: cap.abs_ok(),
+                pinned: cap.pinned(),
                 last_abs: cap.last_abs(),
             }),
             over_us: self.mouse.focused_window_id() == Some(self.window.id()),

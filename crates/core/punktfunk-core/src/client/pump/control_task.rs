@@ -15,8 +15,8 @@ pub(super) struct ControlTask {
     /// `None` = no connect-time skew handshake (old host); clock re-sync stays off.
     pub(super) clock_rtt_ns: Option<u64>,
     /// The cells this task writes as the host reports them, among them mode, probe, live
-    /// bitrate, clock offset, access, mute, pad slots, launch verdict. Access lands before
-    /// `access_tx` fires.
+    /// bitrate, clock offset, access, host caps, mute, pad slots, launch verdict. Access lands
+    /// before `access_tx` fires.
     pub(super) shared: Arc<ClientShared>,
     /// To the data pump: re-syncs, bitrate acks, pipeline gaps and mode switches.
     pub(super) events: PumpTx,
@@ -27,6 +27,11 @@ pub(super) struct ControlTask {
     /// Access updates → [`NativeClient::next_access_update`]. try_send: a
     /// lagging embedder misses the newest; the two live slots already hold truth.
     pub(super) access_tx: std::sync::mpsc::SyncSender<crate::quic::AccessUpdate>,
+    /// [`FEATURE_LIVE_CAPS`](crate::quic::v2::registry::FEATURE_LIVE_CAPS) is in force. Without
+    /// it a `SessionCaps` is ignored, because the embedder would not read the change.
+    pub(super) follows_caps: bool,
+    /// Wakes [`NativeClient::next_caps_update`] after `shared.host_caps` moved.
+    pub(super) caps_tx: std::sync::mpsc::SyncSender<()>,
     /// Feature reports for a pad ([`crate::quic::PadFeature`]) → the datagram plane's queue.
     pub(super) hidout_tx: std::sync::mpsc::SyncSender<crate::quic::HidOutput>,
 }
@@ -43,6 +48,8 @@ impl ControlTask {
             clip_event_tx,
             cursor_shape_tx,
             access_tx,
+            follows_caps,
+            caps_tx,
             hidout_tx,
         } = self;
         let ClientShared {
@@ -389,6 +396,21 @@ impl ControlTask {
                             Ordering::Relaxed,
                         );
                         let _ = access_tx.try_send(upd);
+                    } else if let Ok(caps) = decode::<crate::quic::SessionCaps>(ty, &body) {
+                        if !follows_caps {
+                            tracing::debug!("ignoring SessionCaps without the feature");
+                            continue;
+                        }
+                        // The values land before the wake, so its reader never sees the old ones.
+                        let seq = shared.update_host_caps(&caps);
+                        tracing::info!(
+                            seq,
+                            compositor = caps.compositor.as_str(),
+                            host_caps = caps.host_caps,
+                            host_caps2 = caps.host_caps2,
+                            "host updated what this session may do"
+                        );
+                        let _ = caps_tx.try_send(());
                     } else if let Ok(st) = decode::<crate::quic::AudioState>(ty, &body) {
                         // The operator muted this session from the console: the host stopped
                         // encoding, so the silence is not a broken link. Own bit — the

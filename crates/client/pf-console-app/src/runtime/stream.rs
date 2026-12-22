@@ -509,7 +509,7 @@ impl Dial {
         };
         match msg {
             KeyMsg::Type(ch)
-                if connected.client().host_caps & punktfunk_core::quic::HOST_CAP_TEXT_INPUT
+                if connected.client().host_caps() & punktfunk_core::quic::HOST_CAP_TEXT_INPUT
                     != 0 =>
             {
                 keys.send(&event(InputKind::TextInput, u32::from(ch)));
