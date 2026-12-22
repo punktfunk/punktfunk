@@ -329,7 +329,7 @@ pub(crate) fn launch_route(
 }
 
 /// The compositor of [`launch_route`], and the gamescope route the launch's capture reads there.
-/// Windows and macOS have one display backend each.
+/// Windows and macOS have one display backend each, which [`crate::vdisplay::to_probe`] names.
 fn launch_source(
     pin: Option<crate::vdisplay::Compositor>,
     launches: bool,
@@ -347,12 +347,7 @@ fn launch_source(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (pin, launches);
-        #[cfg(target_os = "windows")]
-        return Some((crate::vdisplay::Compositor::Windows, None));
-        #[cfg(target_os = "macos")]
-        return Some((crate::vdisplay::Compositor::MacOs, None));
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        None
+        Some((crate::vdisplay::to_probe().ok()?, None))
     }
 }
 
