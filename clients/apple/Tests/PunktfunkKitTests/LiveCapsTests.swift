@@ -128,10 +128,10 @@ final class LiveCapsTests: XCTestCase {
 
     // MARK: Window size
 
-    /// The follower asks once for a size and stays quiet when the mode moves back under it. A new
-    /// compositor makes it ask for the same size again.
+    /// The follower asks once for a size and stays quiet when the mode moves back under it.
+    /// Arriving in Game Mode asks nothing and shows no resize; the next desktop is asked again.
     @MainActor
-    func testANewCompositorIsAskedForTheWindowsSizeAgain() async throws {
+    func testOnlyADesktopIsAskedForTheWindowsSizeAgain() async throws {
         let host = try XCTUnwrap(DemoHost(titles: [:]))
         defer { host.stop() }
         let connection = try PunktfunkConnection(
@@ -146,6 +146,8 @@ final class LiveCapsTests: XCTestCase {
             return false
         }
         let follower = MatchWindowFollower(connection: connection, enabled: true)
+        var steered = 0
+        follower.onResizeTarget = { _, _, _ in steered += 1 }
         follower.noteSize(widthPx: 800, heightPx: 600)
         let first = try await settles(at: 800, within: 5)
         XCTAssertTrue(first)
@@ -155,8 +157,15 @@ final class LiveCapsTests: XCTestCase {
         follower.noteSize(widthPx: 800, heightPx: 600)
         let repeated = try await settles(at: 800, within: 2)
         XCTAssertFalse(repeated, "the same ask is not sent twice")
-        follower.askAgain()
-        let again = try await settles(at: 800, within: 5)
-        XCTAssertTrue(again)
+        steered = 0
+        follower.follow(.gamescope)
+        follower.noteSize(widthPx: 800, heightPx: 600) // the layout a new frame size causes
+        let inGameMode = try await settles(at: 800, within: 2)
+        XCTAssertFalse(inGameMode, "Game Mode takes no window's size")
+        XCTAssertEqual(steered, 0, "no resize shows for an ask that is not sent")
+        follower.follow(.kwin)
+        XCTAssertEqual(steered, 1)
+        let onDesktop = try await settles(at: 800, within: 5)
+        XCTAssertTrue(onDesktop)
     }
 }

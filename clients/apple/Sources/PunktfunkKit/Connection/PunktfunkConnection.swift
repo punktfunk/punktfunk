@@ -549,6 +549,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
         case umbriel = 8
         case mango = 9
 
+        /// The stream runs in Game Mode: gamescope sizes its output for the game, so it takes no
+        /// window's size, and the mouse stays in the capture model (`MouseModel`).
+        public var isGameMode: Bool { self == .gamescope }
+
         /// Loose name parsing for env/dev hooks: the same names as the host's
         /// `CompositorPref::from_name`.
         public init?(name: String) {

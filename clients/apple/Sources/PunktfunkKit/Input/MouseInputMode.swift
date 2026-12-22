@@ -16,19 +16,19 @@ public enum MouseInputMode: String, CaseIterable, Sendable {
 struct MouseModel: Equatable {
     /// The saved setting at session start, then what the player last toggled to.
     private(set) var choice: MouseInputMode
-    /// The stream runs on gamescope: the capture model holds.
+    /// The stream runs in Game Mode: the capture model holds.
     private(set) var pinned: Bool
 
     init(choice: MouseInputMode, on compositor: PunktfunkConnection.Compositor) {
         self.choice = choice
-        pinned = Self.pins(compositor)
+        pinned = compositor.isGameMode
     }
 
     var effective: MouseInputMode { pinned ? .capture : choice }
 
     /// The stream moved to `compositor`.
     mutating func follow(_ compositor: PunktfunkConnection.Compositor) {
-        pinned = Self.pins(compositor)
+        pinned = compositor.isGameMode
     }
 
     /// The player's flip between the two models. Refused while pinned, and the choice stands.
@@ -36,9 +36,5 @@ struct MouseModel: Equatable {
         guard !pinned else { return false }
         choice = choice == .desktop ? .capture : .desktop
         return true
-    }
-
-    private static func pins(_ compositor: PunktfunkConnection.Compositor) -> Bool {
-        compositor == .gamescope
     }
 }

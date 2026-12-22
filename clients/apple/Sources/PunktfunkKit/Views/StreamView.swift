@@ -939,7 +939,7 @@ public final class StreamLayerView: NSView {
 
     /// Takes the host's compositor and capabilities as they are now, at session start and after
     /// each change. The cursor channel goes first, so the mouse model's flip tells a host that
-    /// forwards again who draws. A new compositor may take a window size the last one refused.
+    /// forwards again who draws. The window's size is asked again of a desktop.
     private func followCaps(_ connection: PunktfunkConnection) {
         cursorChannel.follow(granted: connection.hostSupportsCursor)
         if cursorChannel.on, cursorPumped !== connection {
@@ -960,7 +960,7 @@ public final class StreamLayerView: NSView {
         window?.invalidateCursorRects(for: self)
         if compositor != seenCompositor {
             seenCompositor = compositor
-            matchFollower?.askAgain()
+            matchFollower?.follow(compositor)
         }
     }
 

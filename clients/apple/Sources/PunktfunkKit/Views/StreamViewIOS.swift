@@ -730,8 +730,8 @@ public final class StreamViewController: StreamViewControllerBase {
 
     /// Takes the host's capabilities as they are now, at session start and after each change: the
     /// Pencil on the stylus plane only while the host takes a pen (else it is a finger), fingers
-    /// as wire touches, typed text, and the host's touchpad. A new compositor may take a window
-    /// size the last one refused.
+    /// as wire touches, typed text, and the host's touchpad. The window's size is asked again of
+    /// a desktop.
     private func followCaps(_ connection: PunktfunkConnection) {
         streamView.penEnabled = connection.hostSupportsPen
         streamView.touchPassthroughEnabled = connection.hostSupportsTouch
@@ -742,7 +742,7 @@ public final class StreamViewController: StreamViewControllerBase {
         let compositor = connection.resolvedCompositor
         if compositor != seenCompositor {
             seenCompositor = compositor
-            matchFollower?.askAgain()
+            matchFollower?.follow(compositor)
         }
     }
 
