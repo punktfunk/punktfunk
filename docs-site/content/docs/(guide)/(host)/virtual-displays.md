@@ -46,7 +46,8 @@ built-in preset leaves Dedicated game sessions as it is.
 - **Keep for** a number of seconds, up to 24 hours. A device that reconnects within that time gets
   the same screen back.
 - **Keep until released**: the screen stays until you click **Release** on its row in **Screens**,
-  click **Release all kept screens** at the top of the page, or restart the host.
+  click **Release all kept screens** at the top of the page, or restart the host. On Windows it
+  also goes when its device connects to [stream a monitor](/docs/stream-a-monitor) it keeps off.
 
 When you stop the stream on the device, the host skips the **Keep for** time and removes the screen
 at once. When the connection drops instead, the host notices after the **Disconnect timeout**

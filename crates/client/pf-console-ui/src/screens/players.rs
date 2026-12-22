@@ -1381,7 +1381,11 @@ pub(super) fn streams_as(told: GamepadPref) -> &'static str {
         | GamepadPref::HoripadSteam
         | GamepadPref::JoyConPair
         | GamepadPref::Switch2Pro
-        | GamepadPref::Switch2GameCube) => pad_name(kind),
+        | GamepadPref::Switch2GameCube
+        | GamepadPref::RazerKishiV2
+        | GamepadPref::RazerKishiV3
+        | GamepadPref::RazerKishiV3Pro
+        | GamepadPref::RazerKishiUltra) => pad_name(kind),
     }
 }
 

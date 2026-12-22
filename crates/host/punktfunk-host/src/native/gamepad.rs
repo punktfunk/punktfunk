@@ -54,8 +54,8 @@ pub(super) fn resolve_pad_kind(kind: GamepadPref, steam_force: bool) -> GamepadP
 /// (UHID its fallback) and Windows DEVTYPE_TRITON; the SC2 Puck has a native Linux identity and
 /// folds onto the wired one on Windows. macOS builds only what GameController allows virtual:
 /// the Nintendo pads fold to the Switch Pro, every other kind to DualSense, and its Xbox 360 is
-/// the Xbox Wireless pad. Other wishes fold to Xbox 360 (never an error — a session without rich
-/// pads still streams).
+/// the Xbox Wireless pad. A Razer Kishi is an Xbox Elite on every host. Other wishes fold to
+/// Xbox 360 (never an error — a session without rich pads still streams).
 ///
 /// Compile-time OS flags only. The Windows XUSB backend un-varies Xbox identity at runtime;
 /// that fold is [`degrade_xbox_identity`], not this function.
@@ -72,6 +72,15 @@ pub(super) fn pick_gamepad(
             .unwrap_or(GamepadPref::Auto),
         explicit => explicit,
     };
+    // No host builds a Kishi. The Xbox Elite pad has its face layout and room for its buttons.
+    let kishi = matches!(
+        want,
+        GamepadPref::RazerKishiV2
+            | GamepadPref::RazerKishiV3
+            | GamepadPref::RazerKishiV3Pro
+            | GamepadPref::RazerKishiUltra
+    );
+    let want = if kishi { GamepadPref::XboxElite } else { want };
     match want {
         GamepadPref::DualSense if linux || windows => GamepadPref::DualSense,
         GamepadPref::DualShock4 if linux || windows => GamepadPref::DualShock4,
@@ -548,6 +557,19 @@ mod tests {
         );
         assert_eq!(pick_gamepad(XboxElite, None, true, false, false), XboxElite);
         assert_eq!(pick_gamepad(XboxElite, None, false, false, false), Xbox360);
+        // A Kishi is built as the Elite wherever the Elite is built.
+        for p in [RazerKishiV2, RazerKishiV3, RazerKishiV3Pro, RazerKishiUltra] {
+            for (linux, windows, macos) in [
+                (true, false, false),
+                (false, true, false),
+                (false, false, true),
+            ] {
+                assert_eq!(
+                    pick_gamepad(p, None, linux, windows, macos),
+                    pick_gamepad(XboxElite, None, linux, windows, macos)
+                );
+            }
+        }
 
         assert_eq!(pick_gamepad(SteamDeck, None, true, false, false), SteamDeck);
         assert_eq!(pick_gamepad(SteamDeck, None, false, true, false), SteamDeck);
@@ -637,7 +659,8 @@ mod tests {
     }
 
     /// macOS keeps the identities GameController allows virtual, puts the Nintendo pads on the
-    /// Switch Pro and every other kind on DualSense. Its Xbox 360 stays the default.
+    /// Switch Pro, a Kishi on the Elite and every other kind on DualSense. Its Xbox 360 stays
+    /// the default.
     #[test]
     fn macos_keeps_allowed_identities_and_folds_the_rest() {
         use GamepadPref::*;
@@ -654,6 +677,9 @@ mod tests {
         }
         for p in [JoyConPair, Switch2Pro, Switch2GameCube] {
             assert_eq!(mac(p, None), SwitchPro, "{p:?}");
+        }
+        for p in [RazerKishiV2, RazerKishiV3, RazerKishiV3Pro, RazerKishiUltra] {
+            assert_eq!(mac(p, None), XboxElite, "{p:?}");
         }
         for p in [
             SteamDeck,
@@ -700,6 +726,10 @@ mod tests {
             (JoyConPair,           JoyConPair,           JoyConPair,          SwitchPro),
             (Switch2Pro,           Switch2Pro,           SwitchPro,           SwitchPro),
             (Switch2GameCube,      Switch2GameCube,      SwitchPro,           SwitchPro),
+            (RazerKishiV2,         XboxElite,            XboxElite,           XboxElite),
+            (RazerKishiV3,         XboxElite,            XboxElite,           XboxElite),
+            (RazerKishiV3Pro,      XboxElite,            XboxElite,           XboxElite),
+            (RazerKishiUltra,      XboxElite,            XboxElite,           XboxElite),
         ];
         let kinds: Vec<_> = (0..=u8::MAX)
             .filter_map(|b| Some(GamepadPref::from_u8(b)).filter(|k| k.to_u8() == b))

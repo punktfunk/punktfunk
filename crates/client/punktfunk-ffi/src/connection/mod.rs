@@ -583,6 +583,14 @@ pub const PUNKTFUNK_GAMEPAD_JOYCON_PAIR: u32 = 16;
 pub const PUNKTFUNK_GAMEPAD_SWITCH2_PRO: u32 = 17;
 /// Switch 2 GameCube controller (`057E:2073`): analog triggers. Linux hosts only (usbip).
 pub const PUNKTFUNK_GAMEPAD_SWITCH2_GAMECUBE: u32 = 18;
+/// Razer Kishi V2 or V2 Pro. Every host builds its Xbox Elite pad.
+pub const PUNKTFUNK_GAMEPAD_RAZER_KISHI_V2: u32 = 19;
+/// Razer Kishi V3 (`1532:0721`): two back buttons. Every host builds its Xbox Elite pad.
+pub const PUNKTFUNK_GAMEPAD_RAZER_KISHI_V3: u32 = 20;
+/// Razer Kishi V3 Pro or V3 Pro XL (`1532:0724`). Every host builds its Xbox Elite pad.
+pub const PUNKTFUNK_GAMEPAD_RAZER_KISHI_V3_PRO: u32 = 21;
+/// Razer Kishi Ultra (`1532:071A`). Every host builds its Xbox Elite pad.
+pub const PUNKTFUNK_GAMEPAD_RAZER_KISHI_ULTRA: u32 = 22;
 
 /// [`punktfunk_connection_set_pad_audio_caps`] bit: the pad renders the HAPTICS stream
 /// (DualSense voice coils).
@@ -675,6 +683,10 @@ mod gamepad_constants {
                 GamepadPref::JoyConPair => PUNKTFUNK_GAMEPAD_JOYCON_PAIR,
                 GamepadPref::Switch2Pro => PUNKTFUNK_GAMEPAD_SWITCH2_PRO,
                 GamepadPref::Switch2GameCube => PUNKTFUNK_GAMEPAD_SWITCH2_GAMECUBE,
+                GamepadPref::RazerKishiV2 => PUNKTFUNK_GAMEPAD_RAZER_KISHI_V2,
+                GamepadPref::RazerKishiV3 => PUNKTFUNK_GAMEPAD_RAZER_KISHI_V3,
+                GamepadPref::RazerKishiV3Pro => PUNKTFUNK_GAMEPAD_RAZER_KISHI_V3_PRO,
+                GamepadPref::RazerKishiUltra => PUNKTFUNK_GAMEPAD_RAZER_KISHI_ULTRA,
             };
             assert_eq!(constant, u32::from(kind.to_u8()), "{kind:?}");
         }

@@ -43,6 +43,10 @@ extension PunktfunkConnection.GamepadType {
         case .joyConPair: return String(localized: L10n.padKindJoyconPair)
         case .switch2Pro: return "Switch 2 Pro"
         case .switch2GameCube: return "GameCube (Switch 2)"
+        case .razerKishiV2: return "Razer Kishi V2"
+        case .razerKishiV3: return "Razer Kishi V3"
+        case .razerKishiV3Pro: return "Razer Kishi V3 Pro"
+        case .razerKishiUltra: return "Razer Kishi Ultra"
         }
     }
 

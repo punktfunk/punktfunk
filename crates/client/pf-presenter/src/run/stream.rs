@@ -45,6 +45,7 @@ impl StreamState {
             cursor_chan: None,
             access: pf_client_core::access::SessionAccess::default(),
             session_notice: None,
+            limited_said: false,
             launch_told: None,
             ending_game: None,
             host_notice: None,
