@@ -3675,3 +3675,30 @@ fn a_vr_connect_aims_input_at_the_kept_game_mode_steam_runs_in() {
         leaves(client);
     }
 }
+
+/// On a seat's own host a VR connect takes the input backend of the seat's mode, its KWin desktop
+/// here, and reads nothing of the box: no hand-back is cancelled, no session stored, no socket
+/// named.
+#[test]
+fn a_vr_connect_on_a_seat_aims_input_at_the_seats_mode() {
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    const NAME: &str = "a_vr_connect_on_a_seat_aims_input_at_the_seats_mode";
+    let seat = |c: &mut std::process::Command, home: &std::path::Path| {
+        c.env("PUNKTFUNK_SEAT_SESSION", "1")
+            .env("PUNKTFUNK_SEAT_ID", "0".repeat(32));
+        game_mode(c, home, TAKEN)
+    };
+    if child_with(NAME, true, seat).is_some() {
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::Gaming);
+    let _host = host(20016, 0);
+    let _driver = driver(0, 0);
+    set_backend_id("libei");
+    let client = dial(20016, Some(headset()));
+    assert!(client.vr().is_some());
+    assert_eq!(default_backend(), Backend::KwinFakeInput);
+    assert_eq!(hand_back_planned(), Some(true), "the box's");
+    assert!(pf_host_config::session::get().is_none(), "session stored");
+    assert_eq!(ei_relay(), None);
+}

@@ -173,9 +173,18 @@ fn steam_in_managed_session() -> bool {
 /// a stream with a display. Blocking. Steam starts the game, so a Steam in the host's managed
 /// session outranks a live desktop beside it. A pin leaves the input backend to the operator.
 /// With no live session, input stays where it was. The socket goes first: a changed backend
-/// opens the one the file names.
+/// opens the one the file names. A seat's own host plays the seat's mode and never reads the
+/// box's sessions.
 #[cfg(target_os = "linux")]
 pub(crate) fn aim_vr_input() {
+    if crate::native::plays_seat_mode() {
+        let (live, _) = crate::seats::session_switch::connect_route();
+        tracing::info!(
+            compositor = live.id(),
+            "vr: input goes to the seat's session"
+        );
+        return;
+    }
     let (active, mut compositor) = follow_live_session(true);
     // Read after the call above, which ends that session on a box that left it for its desktop.
     if steam_in_managed_session() {
