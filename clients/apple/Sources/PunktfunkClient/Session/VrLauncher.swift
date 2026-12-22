@@ -21,6 +21,7 @@ enum VrLauncher {
         var facts = PunktfunkConnection.HudFacts()
         facts.preset = settings.presetName
         let dialed = DialedConnection()
+        VrStreamDriver.shared.holdAwake = { $0 ? screen.acquire() : screen.release() }
         VrStreamDriver.shared.start(
             hostID: host.id, hostName: host.displayName,
             tier: StatsVerbosity(rawValue: settings.statsVerbosity) ?? .normal,
@@ -46,6 +47,8 @@ enum VrLauncher {
                     onState: onState)
             })
     }
+
+    private static let screen = DisplaySleepGuard()
 }
 
 /// The newest connection a VR stream dialed, for the stats overlay. Weak: the session owns it.
