@@ -2890,3 +2890,75 @@ fn a_quit_while_only_the_reaper_runs_waits_for_steamvr() {
     assert_eq!(seen(&fake), (1, 0, vec![true]));
     assert_eq!(signalled(&fake), 0, "a process was signalled");
 }
+
+/// SteamVR Home crashes in a loop: the client is told. Once Home is quiet the client has nothing
+/// to show, and it is told again when Home crashes again. The stream goes on.
+#[test]
+fn a_crashing_steamvr_home_is_told_and_taken_back() {
+    if let Some(log) = child("a_crashing_steamvr_home_is_told_and_taken_back", true) {
+        for (line, times) in [
+            ("steamvr home keeps crashing", 2),
+            ("steamvr home no longer crashes", 1),
+            ("message_id=launch_vr_home_crashing", 2),
+            ("told the client how", 3),
+        ] {
+            assert_eq!(log.matches(line).count(), times, "{line}: {log}");
+        }
+        return;
+    }
+    let fake = owners_steamvr();
+    let host = host(19974, 1);
+    let (stop, driver) = driver(0, 0);
+    let client = dial(19974, Some(headset()));
+    let said = || {
+        client
+            .launch_outcome()
+            .is_some_and(|o| o.notice().is_some())
+    };
+    for (loops, id) in [
+        (true, "launch_vr_home_crashing"),
+        (false, ""),
+        (true, "launch_vr_home_crashing"),
+    ] {
+        fake.home_loops.store(loops, Ordering::SeqCst);
+        trailed(&client, |_| said() == loops);
+        let told = client.launch_outcome().expect("told");
+        assert_eq!(told.message_id, id);
+    }
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    driver.join().expect("the driver");
+    assert_eq!((seen(&fake), signalled(&fake)), ((0, 0, vec![]), 0));
+}
+
+/// Without a crashing Home a session is told nothing. Its look for Home ends with it, while the
+/// host serves on, and the next session has its own.
+#[test]
+fn a_session_without_a_crashing_home_is_told_nothing() {
+    if let Some(log) = child("a_session_without_a_crashing_home_is_told_nothing", true) {
+        for line in ["steamvr home keeps crashing", "told the client how"] {
+            assert!(!log.contains(line), "{log}");
+        }
+        return;
+    }
+    let fake = owners_steamvr();
+    let host = host(19975, 2);
+    let (stop, driver) = driver(0, 0);
+    let looks = || fake.home_looks.load(Ordering::SeqCst);
+    let client = dial(19975, Some(headset()));
+    trailed(&client, |_| looks() > 4);
+    assert!(client.launch_outcome().is_none());
+    leaves(client);
+    std::thread::sleep(Duration::from_secs(1));
+    let ended = looks();
+    std::thread::sleep(MARGIN);
+    assert_eq!(looks(), ended, "a look with no session");
+    let client = dial(19975, Some(headset()));
+    trailed(&client, |_| looks() > ended);
+    leaves(client);
+    host.join().unwrap().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    driver.join().expect("the driver");
+}

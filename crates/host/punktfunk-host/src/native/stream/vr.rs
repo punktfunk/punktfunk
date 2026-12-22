@@ -28,6 +28,8 @@ pub(in crate::native) use imp::*;
 pub(in crate::native) use none::*;
 
 #[cfg(target_os = "linux")]
+mod home;
+#[cfg(target_os = "linux")]
 mod output;
 #[cfg(target_os = "linux")]
 mod steamvr;
@@ -647,6 +649,11 @@ mod imp {
             &self.effects
         }
 
+        /// SteamVR Home's processes now ([`steamvr::Steamvr::homes`]). It reads all of `/proc`.
+        pub(super) fn homes(&self) -> Vec<(steamvr::ProcRef, Duration)> {
+            self.steamvr.homes()
+        }
+
         /// The driver's haptics since the last call and both hands' trigger effects, for the
         /// session whose stop flag is `stop` while it holds the slot ([`Self::while_held`]).
         pub(super) fn playing(
@@ -674,7 +681,11 @@ mod imp {
         /// `f` run under the slot's lock while the session whose stop flag is `stop` holds the
         /// slot; `None` once its drop or an eviction freed it. A session out of the slot reaches
         /// the driver no more: no source, no pose, no haptic.
-        fn while_held<T>(&self, stop: &Arc<AtomicBool>, f: impl FnOnce() -> T) -> Option<T> {
+        pub(super) fn while_held<T>(
+            &self,
+            stop: &Arc<AtomicBool>,
+            f: impl FnOnce() -> T,
+        ) -> Option<T> {
             let holder = self.holder.lock().unwrap_or_else(|e| e.into_inner());
             let held = holder.as_ref().is_some_and(|h| Arc::ptr_eq(&h.stop, stop));
             held.then(f)
@@ -1306,6 +1317,11 @@ mod imp {
     }
 
     impl VrSession {
+        /// Tell the client, through `told`, when SteamVR Home keeps crashing ([`home::watch`]).
+        pub(in crate::native) fn watch_home(&self, told: crate::gamelease::OutcomeTx) {
+            tokio::spawn(home::watch(self.host.clone(), self.stop.clone(), told));
+        }
+
         /// What the datagram reader writes this session's poses with.
         pub(in crate::native) fn poses(&self) -> VrPoses {
             VrPoses {
@@ -2542,6 +2558,95 @@ mod imp {
             }
         }
 
+        /// A crashing SteamVR Home is told to the session in the driver's slot. A session that
+        /// leaves the slot while the deciding look runs is told nothing. Both watches end.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_crashing_home_is_told_only_to_a_session_that_runs() {
+            for runs in [true, false] {
+                let fake = steamvr::fake::Fake::new(Default::default());
+                fake.home_loops.store(true, Ordering::SeqCst);
+                let (_dir, host, stop) = holding(fake.clone());
+                // Looks 1, 4 and 7 find a start each.
+                fake.home_held.store(7, Ordering::SeqCst);
+                let (told, mut said) = tokio::sync::mpsc::unbounded_channel();
+                let watch = tokio::spawn(home::watch(host.clone(), stop, told));
+                let looks = || fake.home_looks.load(Ordering::SeqCst);
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while looks() < 7 && Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let early = said.try_recv();
+                if !runs {
+                    host.evict(|_| true);
+                }
+                // A look still held would keep a failing test from ending.
+                fake.home_held.store(0, Ordering::SeqCst);
+                assert!(looks() >= 7, "no seventh look");
+                assert!(early.is_err(), "told before the look ended: {early:?}");
+                let first = said.recv().await.map(|o| o.message_id);
+                assert_eq!(first.as_deref(), runs.then_some("launch_vr_home_crashing"));
+                drop(said);
+                watch.await.expect("the watch");
+                assert_eq!(Arc::strong_count(&host), 1, "a watch still holds the host");
+            }
+        }
+
+        /// A Home that crashes is told once, taken back once no start is seen for ten seconds, and
+        /// told again when it crashes again.
+        #[tokio::test(start_paused = true)]
+        async fn a_home_that_stops_crashing_is_taken_back() {
+            let fake = steamvr::fake::Fake::new(Default::default());
+            let (_dir, host, stop) = holding(fake.clone());
+            let (told, mut said) = tokio::sync::mpsc::unbounded_channel();
+            let watch = tokio::spawn(home::watch(host.clone(), stop, told));
+            for _ in 0..2 {
+                fake.home_loops.store(true, Ordering::SeqCst);
+                let crashes = said.recv().await.expect("told");
+                assert_eq!(crashes.message_id, "launch_vr_home_crashing");
+                let more = tokio::time::timeout(Duration::from_secs(60), said.recv()).await;
+                assert!(more.is_err(), "told again while it crashes: {more:?}");
+                fake.home_loops.store(false, Ordering::SeqCst);
+                let quiet = tokio::time::Instant::now();
+                let back = said.recv().await.expect("taken back");
+                assert_eq!(back.notice(), None);
+                let after = quiet.elapsed().as_secs_f32();
+                assert!((9.0..11.0).contains(&after), "after {after} s");
+            }
+            drop(said);
+            watch.await.expect("the watch");
+        }
+
+        /// A watch that finds nothing ends when the session's control stream does.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_home_watch_ends_with_the_control_stream() {
+            let (_dir, host, stop) = holding(steamvr::fake::Fake::new(Default::default()));
+            let (told, said) = tokio::sync::mpsc::unbounded_channel();
+            let watch = tokio::spawn(home::watch(host.clone(), stop, told));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!watch.is_finished());
+            drop(said);
+            let ended = tokio::time::timeout(Duration::from_secs(30), watch).await;
+            ended.expect("the watch goes on").expect("the watch");
+            assert_eq!(Arc::strong_count(&host), 1);
+        }
+
+        /// A host with `steamvr` on a socket in its own directory, and a session in the driver's
+        /// slot: its stop flag.
+        fn holding(
+            steamvr: Arc<steamvr::fake::Fake>,
+        ) -> (tempfile::TempDir, Arc<VrHost>, Arc<AtomicBool>) {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let server = VrServer::bind(&dir.path().join("vr.sock")).expect("bind");
+            let (host, stop) = (VrHost::new(server, steamvr), Arc::<AtomicBool>::default());
+            *host.holder.lock().unwrap() = Some(VrHolder {
+                identity: None,
+                session: [0; 16],
+                stop: stop.clone(),
+                quit: Arc::default(),
+            });
+            (dir, Arc::new(host), stop)
+        }
+
         /// A stream turns HDR at an HDR game's first frame and SDR at the first frame five seconds
         /// after its last one; textures made anew within that move nothing.
         #[test]
@@ -3385,6 +3490,10 @@ mod none {
     }
 
     impl VrSession {
+        pub(in crate::native) fn watch_home(&self, _told: crate::gamelease::OutcomeTx) {
+            match *self {}
+        }
+
         pub(in crate::native) fn poses(&self) -> VrPoses {
             match *self {}
         }

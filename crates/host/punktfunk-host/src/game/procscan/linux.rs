@@ -131,6 +131,12 @@ impl Scanner {
             .filter(|p| p.start as f64 / self.ticks_per_sec <= until)
     }
 
+    /// How long `p` has run; `None` with the clock unread.
+    pub fn age(&self, p: ProcRef) -> Option<std::time::Duration> {
+        let ran = self.now_stamp()? - p.start as f64 / self.ticks_per_sec;
+        Some(std::time::Duration::from_secs_f64(ran.max(0.0)))
+    }
+
     /// Diagnostics only ([`super::names`]). Gone processes yield `?`.
     pub fn name_of(&self, p: ProcRef) -> String {
         std::fs::read_to_string(self.root.join(p.pid.to_string()).join("comm"))
