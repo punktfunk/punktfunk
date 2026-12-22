@@ -1873,6 +1873,11 @@ pub(crate) mod launch_rows {
     /// library, the settings and the launch records are process-wide, and a launch writes play
     /// time to the config dir.
     pub(crate) fn in_scratch_child(module: &str, test: &str) -> bool {
+        in_scratch_child_with(module, test, &[])
+    }
+
+    /// [`in_scratch_child`], with `vars` set in the child's environment.
+    pub(crate) fn in_scratch_child_with(module: &str, test: &str, vars: &[(&str, &str)]) -> bool {
         if std::env::var_os(CHILD).is_some() {
             return true;
         }
@@ -1892,6 +1897,7 @@ pub(crate) mod launch_rows {
         let status = child
             .env(CHILD, "1")
             .env("PUNKTFUNK_CONFIG_DIR", dir.path())
+            .envs(vars.iter().copied())
             .stdout(file.try_clone().expect("child log"))
             .stderr(file)
             .status()
