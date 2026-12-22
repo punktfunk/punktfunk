@@ -127,21 +127,15 @@ fn apply_shape(slot: &std::sync::atomic::AtomicU8, asked: u8) -> bool {
     shape == Shape::Wake
 }
 
-/// Report windows running with a frame lost that refute an unmeasured link.
-const DEAD_WINDOWS: u32 = 2;
-
 /// The report windows' evidence for [`crate::send_pacing::Refutation`]: an
-/// [`UnrecoveredRun`] of [`DEAD_WINDOWS`], unless this window's loss is the client's own head
-/// signature.
+/// [`UnrecoveredRun`], unless this window's loss is the client's own head signature.
 fn refute_on_dead_windows(
     refuted: &crate::send_pacing::Refutation,
     unrecovered_run: u32,
     fb: &Feedback,
 ) {
-    if unrecovered_run >= DEAD_WINDOWS
-        && !punktfunk_core::abr::shows_head_loss(fb.head, fb.mid, fb.tail, fb.sock_drops)
-    {
-        refuted.raise(crate::send_pacing::Evidence::DeadWindows);
+    if !punktfunk_core::abr::shows_head_loss(fb.head, fb.mid, fb.tail, fb.sock_drops) {
+        refuted.note_dead_windows(unrecovered_run);
     }
 }
 

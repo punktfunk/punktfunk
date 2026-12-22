@@ -222,7 +222,17 @@ impl Evidence {
     }
 }
 
+/// Report windows running with a frame lost that refute an unmeasured link.
+const DEAD_WINDOWS: u32 = 2;
+
 impl Refutation {
+    /// The latest report window ends a run of `run` that each lost a frame.
+    pub(crate) fn note_dead_windows(&self, run: u32) {
+        if run >= DEAD_WINDOWS {
+            self.raise(Evidence::DeadWindows);
+        }
+    }
+
     /// Keep `why`, unless earlier evidence is kept.
     pub(crate) fn raise(&self, why: Evidence) {
         let _ = self.0.set(why);
