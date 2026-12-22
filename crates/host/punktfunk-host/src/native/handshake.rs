@@ -1491,7 +1491,7 @@ fn game_override_terms(
     } else {
         fit(mode, punktfunk_core::Mode::default(), &down, codec_max)
     };
-    let caps = if o.hdr == Some(false) {
+    let caps = if crate::library::hdr_off(o) {
         caps & !punktfunk_core::quic::VIDEO_CAP_HDR
     } else {
         caps

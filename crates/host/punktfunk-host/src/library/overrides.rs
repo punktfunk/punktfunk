@@ -273,6 +273,11 @@ pub fn overrides_for(view: &View, id: &str) -> Option<GameOverrides> {
     Overrides::load(view).resolve(id)
 }
 
+/// Whether `o` switches HDR off for its game. HDR `true` is the client's to ask for.
+pub(crate) fn hdr_off(o: &GameOverrides) -> bool {
+    o.hdr == Some(false)
+}
+
 /// Load `view`'s layer, change and save it under one lock, then one `library.changed` per source
 /// `f` names. A bulk assign is many writes at once and must not lose one. No change, no save.
 /// `f` also gets the shared override ids a profile's entry may name in the box's file. A layer
