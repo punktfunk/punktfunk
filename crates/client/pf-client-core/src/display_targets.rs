@@ -504,7 +504,17 @@ pub fn host_screen_choices(
     out
 }
 
-/// `GET /api/v1/display/targets`. `None` on any miss, never an error — same contract as
+/// `GET /api/v1/display/targets` on the caller's agent. `Ok(None)` is a host that answers
+/// `null`: it offers no screens.
+#[cfg(fetch)]
+pub fn read(
+    api: &crate::library::HostApi,
+    https: &ureq::Agent,
+) -> Result<Option<Targets>, crate::library::LibraryError> {
+    api.get_json(https, "/api/v1/display/targets")
+}
+
+/// [`read`] as the desktop asks. `None` on any miss, never an error — same contract as
 /// [`crate::host_actions::fetch_actions`]: a host without the route has no Screen section.
 #[cfg(fetch)]
 pub fn fetch_targets(
@@ -514,15 +524,36 @@ pub fn fetch_targets(
     identity: &(String, String),
     pin: Option<[u8; 32]>,
 ) -> Option<Targets> {
-    let path = "/api/v1/display/targets";
-    crate::library::get_json::<Option<Targets>>(addr, mgmt_port, stream_port, identity, pin, path)
+    let api = crate::library::HostApi::new(addr, mgmt_port, stream_port, identity, pin);
+    read(&api, &api.agent().ok()?).ok()?
 }
 
-/// `PUT /api/v1/display/clients/{this device's fingerprint}` with a row's [`Pick`], then the
-/// host's rows read back into [`cached`] before this returns, so a shell redraws from them at
-/// once. `fp_hex` is the host's fingerprint: the pin and the cache key. `profile` names a split
-/// side's profile ([`crate::sides::seat_profile`]); the read-back names none, as [`cached`] is
-/// every side's. `Err` is a phrase each shell frames, like [`crate::library::LibraryError`]'s.
+/// `PUT /api/v1/display/clients/{device}` with a row's [`Pick`], on the caller's agent.
+/// `device` is the fingerprint of this device's P-256 certificate, which names its row on the
+/// host whichever certificate the call presents. `profile` names a split side's profile
+/// ([`crate::sides::seat_profile`]).
+#[cfg(fetch)]
+pub fn put_pick(
+    api: &crate::library::HostApi,
+    https: &ureq::Agent,
+    device: &[u8; 32],
+    pick: &Pick,
+    profile: Option<&str>,
+) -> Result<crate::library::Reply, crate::library::LibraryError> {
+    let path = format!(
+        "/api/v1/display/clients/{}",
+        punktfunk_core::fp::hex(device)
+    );
+    let path = crate::library::named(&path, profile);
+    let body = serde_json::json!(pick).to_string();
+    let json = Some(("application/json", body.as_bytes()));
+    api.call(https, "PUT", &path, json)
+}
+
+/// [`put_pick`], then the host's rows read back into [`cached`] before this returns, so a shell
+/// redraws from them at once. `fp_hex` is the host's fingerprint: the pin and the cache key.
+/// The read-back names no profile, as [`cached`] is every side's. `Err` is a phrase each shell
+/// frames, like [`crate::library::LibraryError`]'s.
 #[cfg(fetch)]
 pub fn set_pick(
     addr: &str,
@@ -538,18 +569,9 @@ pub fn set_pick(
     let write = || -> Result<(), String> {
         let device = punktfunk_core::quic::endpoint::fingerprint_of_pem(&identity.0)
             .map_err(|e| e.to_string())?;
-        let path = format!(
-            "/api/v1/display/clients/{}",
-            punktfunk_core::fp::hex(&device)
-        );
-        let path = crate::library::named(&path, profile);
-        let body = serde_json::json!(pick).to_string();
         let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
         let https = api.agent().map_err(|e| e.to_string())?;
-        let json = Some(("application/json", body.as_bytes()));
-        let reply = api
-            .call(&https, "PUT", &path, json)
-            .map_err(|e| e.to_string())?;
+        let reply = put_pick(&api, &https, &device, pick, profile).map_err(|e| e.to_string())?;
         let refused = || LibraryError::Http(reply.status).to_string();
         match reply.status {
             200..=299 => Ok(()),

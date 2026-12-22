@@ -449,14 +449,15 @@ pub fn walk_pages_with_seq<T: serde::de::DeserializeOwned, E>(
 const TUNNEL_WAIT: Duration = Duration::from_secs(3);
 
 /// A management answer: its status and body.
-pub(crate) struct Reply {
-    pub(crate) status: u16,
-    pub(crate) body: Vec<u8>,
+#[derive(Debug)]
+pub struct Reply {
+    pub status: u16,
+    pub body: Vec<u8>,
 }
 
 impl Reply {
     /// The body of a 2xx; 401/403 → [`LibraryError::NotPaired`], anything else `Http`.
-    pub(crate) fn ok(self) -> Result<Vec<u8>, LibraryError> {
+    pub fn ok(self) -> Result<Vec<u8>, LibraryError> {
         match self.status {
             200..=299 => Ok(self.body),
             401 | 403 => Err(LibraryError::NotPaired),
@@ -476,10 +477,13 @@ pub struct HostApi {
     pub stream_port: u16,
     pub identity: (String, String),
     pub pin: Option<[u8; 32]>,
+    /// The longest body an HTTPS answer may have, in decoded bytes. The stream port has its own.
+    pub body_cap: u64,
 }
 
 #[cfg(fetch)]
 impl HostApi {
+    /// This host with the desktop's [`body_cap`](Self::body_cap).
     pub fn new(
         addr: &str,
         mgmt_port: u16,
@@ -493,6 +497,7 @@ impl HostApi {
             stream_port,
             identity: identity.clone(),
             pin,
+            body_cap: ART_MAX_BYTES,
         }
     }
 
@@ -562,18 +567,20 @@ impl HostApi {
                 }
             }
         }
-        match (self.https(https, method, path, body), refused) {
+        match (self.https(https, method, path, body, &[]), refused) {
             (Err(e), Some(refused)) if e.unanswered() => Ok(refused),
             (answer, _) => answer,
         }
     }
 
+    /// [`Self::call`]'s HTTPS half. `decodes` is [`fetch_host_art`]'s.
     fn https(
         &self,
         https: &ureq::Agent,
         method: &str,
         path: &str,
         body: Option<(&str, &[u8])>,
+        decodes: &[&str],
     ) -> Result<Reply, LibraryError> {
         let unreachable = |e: &dyn std::fmt::Display| LibraryError::Unreachable(e.to_string());
         let mut req = ureq::http::Request::builder()
@@ -581,6 +588,9 @@ impl HostApi {
             .uri(format!("{}{path}", base_url(self.dial(), self.mgmt_port)));
         if let Some((content_type, _)) = body {
             req = req.header("Content-Type", content_type);
+        }
+        if !decodes.is_empty() {
+            req = req.header("Accept", format!("{},image/*;q=0.1", decodes.join(",")));
         }
         let req = req
             .body(body.map_or(&[][..], |b| b.1))
@@ -591,10 +601,34 @@ impl HostApi {
             .build();
         let mut resp = https.run(req).map_err(classify)?;
         let status = resp.status().as_u16();
-        let body = pf_update_check::body::read_capped(&mut resp, ART_MAX_BYTES)
+        if let Some(kind) = undecodable(&resp, decodes).filter(|_| (200..300).contains(&status)) {
+            let why = format!("undecodable art type {kind}");
+            return Err(LibraryError::BadReply(why));
+        }
+        let body = pf_update_check::body::read_capped(&mut resp, self.body_cap)
             .map_err(|e| LibraryError::BadReply(format!("read body: {e}")))?;
         Ok(Reply { status, body })
     }
+
+    /// `GET {path}` on the caller's agent, decoded.
+    pub(crate) fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        https: &ureq::Agent,
+        path: &str,
+    ) -> Result<T, LibraryError> {
+        let body = self.call(https, "GET", path, None)?.ok()?;
+        serde_json::from_slice(&body).map_err(|e| LibraryError::BadReply(format!("bad JSON: {e}")))
+    }
+}
+
+/// The image type `resp` names, when `decodes` names types and this is none of them. A body
+/// with no type, or not an image's, is read: its bytes will tell.
+#[cfg(fetch)]
+fn undecodable(resp: &ureq::http::Response<ureq::Body>, decodes: &[&str]) -> Option<String> {
+    let kind = resp.headers().get("content-type")?.to_str().ok()?;
+    let kind = kind.split(';').next()?.trim().to_ascii_lowercase();
+    let foreign = kind.starts_with("image/") && !decodes.contains(&kind.as_str());
+    (!decodes.is_empty() && foreign).then_some(kind)
 }
 
 /// `path` naming `profile` with the `as` query, as a person's or a side's call does; `None`
@@ -634,14 +668,22 @@ pub fn fetch_catalog(
 }
 
 /// A fetched catalog, the profile it was fetched as, and where a library watch starts.
-pub type Fetched<'p> = (Vec<GameEntry>, Option<&'p str>, Option<u64>);
+pub type Fetched<'p, T = GameEntry> = (Vec<T>, Option<&'p str>, Option<u64>);
 
 /// [`fetch_catalog`], with where a library watch starts: the first page's `event_seq` in the
 /// walk that stood. `None` from a host without the change route, or one that answered whole.
 pub fn fetch_catalog_with_seq(
     profile: Option<&str>,
-    mut get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
+    get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
 ) -> Result<Fetched<'_>, LibraryError> {
+    read_catalog(profile, get)
+}
+
+/// [`fetch_catalog_with_seq`], each title read as the caller's own `T`.
+fn read_catalog<T: serde::de::DeserializeOwned>(
+    profile: Option<&str>,
+    mut get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
+) -> Result<Fetched<'_, T>, LibraryError> {
     let gone = std::cell::Cell::new(false);
     let mut walk = |profile: Option<&str>| {
         let mut body = |path: String| {
@@ -703,9 +745,18 @@ impl HostApi {
         &self,
         profile: Option<&'p str>,
     ) -> Result<Fetched<'p>, LibraryError> {
-        let https = self.agent()?;
-        fetch_catalog_with_seq(profile, |path| {
-            let reply = self.call(&https, "GET", path, None)?;
+        self.fetch_catalog(&self.agent()?, profile)
+    }
+
+    /// [`Self::fetch_games_with_seq`] on the caller's agent, each title read as the caller's own
+    /// `T`: a row that `T` can't read fails the whole catalog.
+    pub fn fetch_catalog<'p, T: serde::de::DeserializeOwned>(
+        &self,
+        https: &ureq::Agent,
+        profile: Option<&'p str>,
+    ) -> Result<Fetched<'p, T>, LibraryError> {
+        read_catalog(profile, |path| {
+            let reply = self.call(https, "GET", path, None)?;
             Ok((reply.status, reply.body))
         })
     }
@@ -1398,13 +1449,8 @@ pub(crate) fn get_json<T: serde::de::DeserializeOwned + Default>(
     path: &str,
 ) -> T {
     let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
-    let Ok(https) = api.agent() else {
-        return T::default();
-    };
-    match api.call(&https, "GET", path, None).and_then(Reply::ok) {
-        Ok(body) => serde_json::from_slice(&body).unwrap_or_default(),
-        Err(_) => T::default(),
-    }
+    let answer = api.agent().and_then(|https| api.get_json(&https, path));
+    answer.unwrap_or_default()
 }
 
 /// `GET /api/v1/status` `games[]`. Best-effort: older host, unreachable, or
@@ -1832,7 +1878,7 @@ pub(crate) const ART_MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub fn fetch_art(api: &HostApi, pinned: &ureq::Agent, url: &str) -> Result<Vec<u8>, LibraryError> {
     let base = api.base();
     if let Some(path) = url.strip_prefix(&base).filter(|p| p.starts_with('/')) {
-        return api.call(pinned, "GET", path, None)?.ok();
+        return fetch_host_art(api, pinned, path, &[]);
     }
     // Default ureq agent uses the process rustls provider. Install it here;
     // several binaries link this crate and may not have done so.
@@ -1846,6 +1892,28 @@ pub fn fetch_art(api: &HostApi, pinned: &ureq::Agent, url: &str) -> Result<Vec<u
     // ureq 3 reads at most 10 MiB by default; `ART_MAX_BYTES` is this call's ceiling.
     pf_update_check::body::read_capped(&mut resp, ART_MAX_BYTES)
         .map_err(|e| LibraryError::BadReply(format!("read image: {e}")))
+}
+
+/// One picture at `path` on the host. `decodes` names the image types the caller can decode:
+/// the host is asked for those, and another image type is refused by its header, before its
+/// body is read. The stream port carries no such header, so that call goes over HTTPS alone.
+/// With no `decodes`, any type is read.
+#[cfg(fetch)]
+pub fn fetch_host_art(
+    api: &HostApi,
+    pinned: &ureq::Agent,
+    path: &str,
+    decodes: &[&str],
+) -> Result<Vec<u8>, LibraryError> {
+    // Appended to the host's base URL, where anything but a path names another host.
+    if !path.starts_with('/') {
+        let why = format!("art path {path:?} is not host-relative");
+        return Err(LibraryError::BadReply(why));
+    }
+    match decodes {
+        [] => api.call(pinned, "GET", path, None)?.ok(),
+        _ => api.https(pinned, "GET", path, None, decodes)?.ok(),
+    }
 }
 
 /// Three workers: enough for a LAN art proxy without a connection burst.
