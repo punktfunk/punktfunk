@@ -95,6 +95,9 @@ const _: () = assert!(UNIVERSE_ID > 1);
 const PLAY_AREA_M: f32 = 2.0;
 const BOUNDS_M: f32 = 100.0;
 const WALL_M: f32 = 2.5;
+/// How far the seated origin lies above the floor, in metres. OpenVR puts it at the resting head,
+/// and the client takes the eyes to be this high when the headset goes on.
+const SEATED_ORIGIN_M: f32 = 1.6;
 
 struct Driver {
     shared: Arc<Shared>,
@@ -433,12 +436,14 @@ fn display_of(s: &SessionStart) -> PfDisplay {
     }
 }
 
-/// The headset's chaperone, in the shape OpenVR's driver docs give it: one universe whose
-/// standing and seated origins are the raw origin, so a pose reaches an app as the driver
-/// reports it. The docs name the first key `json_id`, but SteamVR reads `jsonid`, as in its
-/// other JSON files, and refuses a chaperone without it. OpenVR has a calibration error for
-/// missing collision bounds (`ChaperoneCalibrationState_Error_CollisionBoundsInvalid`), so
-/// the universe has walls.
+/// The headset's chaperone, in the shape OpenVR's driver docs give it: one universe. The client
+/// sends heights above the floor, so the standing origin is the raw origin and the seated origin
+/// is [`SEATED_ORIGIN_M`] above it. SteamVR adds a `translation` to a raw position to get the
+/// position in that space, so an origin above the raw origin has a negative one.
+///
+/// The docs name the first key `json_id`, but SteamVR reads `jsonid`, as in its other JSON files,
+/// and refuses a chaperone without it. OpenVR has a calibration error for missing collision
+/// bounds (`ChaperoneCalibrationState_Error_CollisionBoundsInvalid`), so the universe has walls.
 /// The host does not know the player's room, so the walls stand out of anyone's reach.
 /// It never changes, so its time is fixed.
 fn chaperone() -> String {
@@ -450,9 +455,10 @@ fn chaperone() -> String {
             format!("[[{x0},0,{z0}],[{x0},{WALL_M},{z0}],[{x1},{WALL_M},{z1}],[{x1},0,{z1}]]")
         })
         .collect();
-    let origin = r#"{"translation":[0,0,0],"yaw":0}"#;
+    let origin = |y: f32| format!(r#"{{"translation":[0,{y},0],"yaw":0}}"#);
+    let (standing, seated) = (origin(0.0), origin(-SEATED_ORIGIN_M));
     format!(
-        r#"{{"jsonid":"chaperone_info","version":5,"time":"2026-12-18T00:00:00","universes":[{{"collision_bounds":[{}],"play_area":[{PLAY_AREA_M},{PLAY_AREA_M}],"seated":{origin},"standing":{origin},"universeID":{UNIVERSE_ID}}}]}}"#,
+        r#"{{"jsonid":"chaperone_info","version":5,"time":"2026-12-22T00:00:00","universes":[{{"collision_bounds":[{}],"play_area":[{PLAY_AREA_M},{PLAY_AREA_M}],"seated":{seated},"standing":{standing},"universeID":{UNIVERSE_ID}}}]}}"#,
         walls.join(",")
     )
 }
@@ -499,11 +505,11 @@ mod tests {
         assert!(other_headset([dev(CLASS_HMD, SERIAL), dev(CLASS_HMD, "")]));
     }
 
-    /// The chaperone is one universe, the headset's own, with both origins at the raw origin and
-    /// four walls 50 m from the origin. Each wall is an upright rectangle whose corners run
+    /// The chaperone is one universe, the headset's own, with the standing origin at the raw origin
+    /// and four walls 50 m from it. Each wall is an upright rectangle whose corners run
     /// bottom, top, top, bottom, so its outline does not cross itself.
     #[test]
-    fn the_chaperone_is_the_headsets_universe_at_the_raw_origin() {
+    fn the_chaperone_is_the_headsets_universe() {
         let json: serde_json::Value = serde_json::from_str(&chaperone()).expect("valid JSON");
         assert_eq!(json["jsonid"], "chaperone_info");
         assert_eq!(json["version"], 5);
@@ -515,8 +521,10 @@ mod tests {
             let all = v.as_array().expect("an array").iter();
             all.map(|n| n.as_f64().expect("a number")).collect()
         };
+        assert_eq!(numbers(&u["standing"]["translation"]), [0.0; 3]);
+        // Added to a head 1.6 m above the floor, this gives seated height 0.
+        assert_eq!(numbers(&u["seated"]["translation"]), [0.0, -1.6, 0.0]);
         for origin in [&u["standing"], &u["seated"]] {
-            assert_eq!(numbers(&origin["translation"]), [0.0; 3]);
             assert_eq!(origin["yaw"].as_f64(), Some(0.0));
         }
         let side = f64::from(PLAY_AREA_M);
