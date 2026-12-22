@@ -145,6 +145,20 @@ final class CommandChordTests: XCTestCase {
         }
     }
 
+    /// The key left of Z is OEM_102 and the one left of 1 is OEM_3 on an ISO layout; a layout
+    /// with its backtick on kVK_ANSI_Grave keeps the table. No other key asks for the layout.
+    func testTheISOKeyFollowsTheLayout() {
+        for iso in ["<", "\\"] {
+            XCTAssertEqual(InputCapture.vk(keyCode: 0x32, leftOfZ: { iso }), 0xE2)
+            XCTAssertEqual(InputCapture.vk(keyCode: 0x0A, leftOfZ: { iso }), 0xC0)
+        }
+        for other in ["`", "₩", nil] {
+            XCTAssertEqual(InputCapture.vk(keyCode: 0x32, leftOfZ: { other }), 0xC0)
+            XCTAssertEqual(InputCapture.vk(keyCode: 0x0A, leftOfZ: { other }), 0xE2)
+        }
+        XCTAssertEqual(InputCapture.vk(keyCode: 0, leftOfZ: { XCTFail("asked"); return nil }), 0x41)
+    }
+
     // Release ownership follows the forwarded physical key, not the current modifier chord
     func testTrackedReleasesIgnoreModifierChanges() throws {
         for flags: NSEvent.ModifierFlags in [.command, [], .control, [.control, .command]] {

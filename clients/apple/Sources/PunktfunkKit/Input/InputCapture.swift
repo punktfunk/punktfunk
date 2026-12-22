@@ -343,7 +343,7 @@ public final class InputCapture {
                 return event
             }
             if event.type == .keyUp {
-                if let vk = Self.keyCodeToVK[event.keyCode], self.shortcutTakes(vk, down: false) {
+                if let vk = Self.vk(keyCode: event.keyCode), self.shortcutTakes(vk, down: false) {
                     return nil
                 }
                 guard let vk = Self.takeRelease(
@@ -367,7 +367,7 @@ public final class InputCapture {
                 for vk in vks where self.shortcutKeys.contains(vk) { _ = self.shortcutTakes(vk, down: false) }
             }
             // Swallowed, so a fired shortcut never beeps; a held one swallows its repeats.
-            if let vk = Self.keyCodeToVK[event.keyCode],
+            if let vk = Self.vk(keyCode: event.keyCode),
                event.isARepeat ? self.firedVKs.contains(vk) : self.shortcutTakes(vk, down: true) {
                 return nil
             }
@@ -379,7 +379,7 @@ public final class InputCapture {
                 keyCode: event.keyCode, flags: flags, forwarding: self.forwarding,
                 inhibitShortcuts: self.connection.settings.inhibitShortcuts
             ) {
-                if let vk = Self.keyCodeToVK[event.keyCode] { self.sendCommandChordKey(vk) }
+                if let vk = Self.vk(keyCode: event.keyCode) { self.sendCommandChordKey(vk) }
                 return nil
             }
             // Captured with `inhibit_shortcuts` off, ⌃⌘F is the client's. The captured view swallows
@@ -755,7 +755,7 @@ public final class InputCapture {
     nonisolated static func takeRelease(
         _ event: NSEvent, forwarding: Bool, pressedVKs: Set<UInt32>, chordVKs: inout Set<UInt32>
     ) -> UInt32? {
-        guard forwarding, event.type == .keyUp, let vk = keyCodeToVK[event.keyCode]
+        guard forwarding, event.type == .keyUp, let vk = vk(keyCode: event.keyCode)
         else { return nil }
         if chordVKs.remove(vk) != nil { return vk }
         return chordFlags(event).contains(.command) && pressedVKs.contains(vk) ? vk : nil

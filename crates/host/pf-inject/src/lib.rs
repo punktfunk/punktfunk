@@ -1585,6 +1585,9 @@ mod cgevent_plan;
 #[cfg(any(target_os = "macos", test))]
 #[path = "inject/macos/hid_input.rs"]
 mod hid_input;
+#[cfg(target_os = "macos")]
+#[path = "inject/macos/layout.rs"]
+mod mac_layout;
 #[cfg(any(target_os = "macos", test))]
 #[path = "inject/macos/pen_plan.rs"]
 mod pen_plan;

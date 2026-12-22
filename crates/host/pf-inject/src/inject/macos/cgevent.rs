@@ -8,7 +8,7 @@
 //! say first.
 
 use crate::cgevent_plan::{
-    pick_bounds, ty, BoundsCache, Desk, Planner, Post, Rect, KVK_SPACE, SCREENS,
+    on_layout, pick_bounds, ty, BoundsCache, Desk, Planner, Post, Rect, KVK_SPACE, SCREENS,
 };
 use crate::hid_input::HidInput;
 use crate::pen_plan::{tablet, PenPlanner};
@@ -222,6 +222,7 @@ fn build(p: Post) -> Option<CFRetained<CGEvent>> {
             flags,
             repeat,
         } => {
+            let code = on_layout(code, crate::mac_layout::iso_left_of_z);
             let e = CGEvent::new_keyboard_event(None, code, ty != ty::KEY_UP)?;
             CGEvent::set_type(Some(&e), CGEventType(ty));
             set(&e, CGEventField::KeyboardEventAutorepeat, i64::from(repeat));

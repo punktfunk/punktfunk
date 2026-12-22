@@ -78,6 +78,10 @@ pub(crate) mod momentum {
 /// `kVK_Space`: the key a text event rides on.
 pub(crate) const KVK_SPACE: u16 = 0x31;
 const KVK_CAPS_LOCK: u16 = 0x39;
+/// `kVK_ANSI_Grave`: left of 1 on a US layout, left of Z on an ISO one.
+pub(crate) const KVK_GRAVE: u16 = 0x32;
+/// `kVK_ISO_Section`: left of 1 on an ISO layout.
+const KVK_ISO_SECTION: u16 = 0x0A;
 
 /// How far apart two presses land and still count up, in points: Windows' default
 /// double-click rectangle.
@@ -785,12 +789,12 @@ pub(crate) fn mac_key(vk: u8) -> Option<u16> {
         0xBD => 0x1B, // VK_OEM_MINUS  -> kVK_ANSI_Minus
         0xBE => 0x2F, // VK_OEM_PERIOD -> kVK_ANSI_Period
         0xBF => 0x2C, // VK_OEM_2      -> kVK_ANSI_Slash
-        0xC0 => 0x32, // VK_OEM_3      -> kVK_ANSI_Grave
+        0xC0 => 0x32, // VK_OEM_3      -> kVK_ANSI_Grave ([`on_layout`])
         0xDB => 0x21, // VK_OEM_4      -> kVK_ANSI_LeftBracket
         0xDC => 0x2A, // VK_OEM_5      -> kVK_ANSI_Backslash
         0xDD => 0x1E, // VK_OEM_6      -> kVK_ANSI_RightBracket
         0xDE => 0x27, // VK_OEM_7      -> kVK_ANSI_Quote
-        0xE2 => 0x0A, // VK_OEM_102    -> kVK_ISO_Section (ISO key left of Z)
+        0xE2 => 0x0A, // VK_OEM_102    -> kVK_ISO_Section ([`on_layout`])
 
         // The Korean toggles are a PC keyboard's LANG1/LANG2, which macOS reads as the JIS
         // kana and eisu keys.
@@ -803,6 +807,23 @@ pub(crate) fn mac_key(vk: u8) -> Option<u16> {
 
         _ => return None,
     })
+}
+
+/// `code` ([`mac_key`]) where the active layout has that key: ISO layouts put the key left of Z
+/// on [`KVK_GRAVE`] and the one left of 1 on [`KVK_ISO_SECTION`], the US table's reverse. `iso`
+/// ([`is_iso_key`]) is asked for those two keys alone.
+pub(crate) fn on_layout(code: u16, iso: impl Fn() -> bool) -> u16 {
+    match code {
+        KVK_GRAVE if iso() => KVK_ISO_SECTION,
+        KVK_ISO_SECTION if iso() => KVK_GRAVE,
+        _ => code,
+    }
+}
+
+/// Whether a layout that types `c` on [`KVK_GRAVE`] has the key left of Z there: `<` or `\\` is
+/// what that key types. A US, British or Korean layout types its key left of 1.
+pub(crate) fn is_iso_key(c: char) -> bool {
+    matches!(c, '<' | '\\')
 }
 
 #[cfg(test)]
@@ -899,6 +920,20 @@ mod tests {
         assert_eq!(mac_key(0x59), Some(0x10), "Y stays on the US Y position");
         assert_eq!(mac_key(0x5A), Some(0x06), "Z stays on the US Z position");
         assert_eq!(mac_key(0xBA), Some(0x29), ";: is the QWERTZ ö position");
+    }
+
+    /// The key left of Z and the one left of 1 trade codes on an ISO layout alone, and no other
+    /// key asks for the layout.
+    #[test]
+    fn the_iso_key_follows_the_active_layout() {
+        let code = |vk, left_of_z| on_layout(mac_key(vk).unwrap(), || is_iso_key(left_of_z));
+        for iso in ['<', '\\'] {
+            assert_eq!((code(0xE2, iso), code(0xC0, iso)), (0x32, 0x0A), "{iso}");
+        }
+        for ansi in ['`', '₩', 'ـ'] {
+            assert_eq!((code(0xE2, ansi), code(0xC0, ansi)), (0x0A, 0x32), "{ansi}");
+        }
+        assert_eq!(on_layout(0x00, || unreachable!()), 0x00);
     }
 
     /// Two VKs share a Mac key only where one names the other: a generic modifier and its left

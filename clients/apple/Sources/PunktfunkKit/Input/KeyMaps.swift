@@ -1,6 +1,9 @@
 // InputCapture's static keymap tables: HID usage → Windows VK (the GCKeyboard path off macOS,
 // and UIKit's shortcut recorder) and, on macOS, NSEvent.keyCode → Windows VK (the NSEvent path).
 
+#if os(macOS)
+import Carbon.HIToolbox
+#endif
 import PunktfunkShared
 
 extension InputCapture {
@@ -9,8 +12,39 @@ extension InputCapture {
     public nonisolated static func vk(hidUsage: Int) -> UInt32? { hidToVK[hidUsage] }
 
     #if os(macOS)
-    /// The Windows VK of an `NSEvent.keyCode`, for the Shortcuts page's recorder.
-    public nonisolated static func vk(keyCode: UInt16) -> UInt32? { keyCodeToVK[keyCode] }
+    /// The Windows VK of an `NSEvent.keyCode` under the active layout. Main thread only.
+    public nonisolated static func vk(keyCode: UInt16) -> UInt32? {
+        vk(keyCode: keyCode, leftOfZ: graveTypes)
+    }
+
+    /// ISO layouts put the key left of Z on kVK_ANSI_Grave and the one left of 1 on
+    /// kVK_ISO_Section, the reverse of `keyCodeToVK`. `leftOfZ` is what the layout types on
+    /// kVK_ANSI_Grave, asked for those two keys alone; `<` or `\` is the key left of Z. A US or
+    /// British layout types its backtick there. The macOS host applies the same rule.
+    nonisolated static func vk(keyCode: UInt16, leftOfZ: () -> String?) -> UInt32? {
+        let (grave, section) = (UInt16(kVK_ANSI_Grave), UInt16(kVK_ISO_Section))
+        guard keyCode == grave || keyCode == section, ["<", "\\"].contains(leftOfZ())
+        else { return keyCodeToVK[keyCode] }
+        return keyCodeToVK[keyCode == grave ? section : grave]
+    }
+
+    /// What the active layout types on kVK_ANSI_Grave with no modifier; nil without key data.
+    private nonisolated static func graveTypes() -> String? {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+        else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        var dead: UInt32 = 0
+        var length = 0
+        var units = [UniChar](repeating: 0, count: 4)
+        let status = data.withUnsafeBytes { bytes in
+            UCKeyTranslate(
+                bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress, UInt16(kVK_ANSI_Grave),
+                UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()),
+                OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, units.count, &length, &units)
+        }
+        return status == noErr ? String(utf16CodeUnits: units, count: length) : nil
+    }
     #endif
 
     /// Remap one modifier VK for the session's [`ModifierLayout`] just before it goes on the wire.
@@ -115,7 +149,7 @@ extension InputCapture {
         m[0x21] = 0xDB; m[0x1E] = 0xDD; m[0x2A] = 0xDC // [ ] backslash (OEM_4 6 5)
         m[0x29] = 0xBA; m[0x27] = 0xDE; m[0x32] = 0xC0 // ; ' ` (OEM_1 7 3)
         m[0x2B] = 0xBC; m[0x2F] = 0xBE; m[0x2C] = 0xBF // , . / (OEM_COMMA PERIOD 2)
-        m[0x0A] = 0xE2 // ISO 102nd key (<> next to left shift; OEM_102)
+        m[0x0A] = 0xE2 // kVK_ISO_Section (OEM_102); `vk(keyCode:)` trades it with ` on ISO layouts
         // JIS ¥ ろ keypad-comma かな 英数: the VKs `hidToVK` sends for HID 0x89 0x87 0x85 0x90 0x91.
         m[0x5D] = 0xE1; m[0x5E] = 0xC1; m[0x5F] = 0xC2; m[0x68] = 0x15; m[0x66] = 0x19
         // Function keys F1..F12 (scattered) → VK 0x70..0x7B. F13+ omitted (no host arm).
