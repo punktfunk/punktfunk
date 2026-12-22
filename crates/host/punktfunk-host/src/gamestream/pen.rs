@@ -55,12 +55,11 @@ pub struct GsPointer {
     /// One-shot: first SS_TOUCH is the breadcrumb if later stages stay silent.
     touch_seen: bool,
     /// The injector drops touch (wlroots), but the pen flag already told Moonlight not to
-    /// emulate a mouse: the first finger drives the pointer and left button instead. Decided at
-    /// the first touch, once the session's injector is known.
-    touch_as_mouse: Option<bool>,
-    /// gamescope reads no tablet, so there the pen is one more finger. Decided at the first
-    /// pen packet, once the session's injector is known.
-    pen_as_touch: Option<bool>,
+    /// emulate a mouse: the first finger drives the pointer and left button instead. Asked at
+    /// each touch: the injector follows the stream from one compositor to another.
+    touch_as_mouse: fn() -> bool,
+    /// gamescope reads no tablet, so there the pen is one more finger. Asked at each pen packet.
+    pen_as_touch: fn() -> bool,
 }
 
 impl GsPointer {
@@ -72,8 +71,8 @@ impl GsPointer {
             saw_hover: false,
             touch_ids: Vec::new(),
             touch_seen: false,
-            touch_as_mouse: None,
-            pen_as_touch: None,
+            touch_as_mouse: || !crate::inject::touch_supported(),
+            pen_as_touch: pen_misses_session,
         }
     }
 
@@ -84,12 +83,20 @@ impl GsPointer {
         self.touch_ids.clear();
     }
 
+    /// A pen packet goes to the tablet or to a contact, by the compositor that streams. The
+    /// other one lets go of the pen.
     pub fn apply(&mut self, p: &SsPointer, sink: impl FnMut(InputEvent)) {
         match p {
-            SsPointer::Pen(pen) if *self.pen_as_touch.get_or_insert_with(pen_misses_session) => {
+            SsPointer::Pen(pen) if (self.pen_as_touch)() => {
+                if self.pen.active() {
+                    self.pen.force_release();
+                }
                 self.apply_touch(&pen_contact(pen), sink)
             }
-            SsPointer::Pen(pen) => self.apply_pen(pen),
+            SsPointer::Pen(pen) => {
+                self.touch_ids.retain(|&id| id != PEN_CONTACT_ID);
+                self.apply_pen(pen)
+            }
             SsPointer::Touch(touch) => self.apply_touch(touch, sink),
         }
     }
@@ -196,10 +203,7 @@ impl GsPointer {
             y: (y.clamp(0.0, 1.0) * TOUCH_SURFACE as f32) as i32,
             flags: (TOUCH_SURFACE << 16) | TOUCH_SURFACE,
         };
-        if *self
-            .touch_as_mouse
-            .get_or_insert_with(|| !crate::inject::touch_supported())
-        {
+        if (self.touch_as_mouse)() {
             // Moonlight's left button is 1. `touch_ids` holds only the finger that owns the pointer.
             let owner = self.touch_ids.first() == Some(&t.pointer_id);
             let (x, y) = (t.x, t.y);
@@ -383,7 +387,7 @@ mod tests {
     #[test]
     fn touch_without_an_injector_drives_the_pointer_with_the_first_finger() {
         let mut g = GsPointer {
-            touch_as_mouse: Some(true),
+            touch_as_mouse: || true,
             ..GsPointer::new()
         };
         let mut got: Vec<InputEvent> = Vec::new();
@@ -415,7 +419,7 @@ mod tests {
     #[test]
     fn a_withdrawn_pointer_lifts_the_pen_and_frees_the_pointer() {
         let mut g = GsPointer {
-            touch_as_mouse: Some(true),
+            touch_as_mouse: || true,
             ..GsPointer::new()
         };
         let t = |pointer_id| SsTouch {
@@ -439,7 +443,7 @@ mod tests {
     #[test]
     fn touch_forwards_wire_touch_and_cancel_all_replays_ups() {
         let mut g = GsPointer {
-            touch_as_mouse: Some(false),
+            touch_as_mouse: || false,
             ..GsPointer::new()
         };
         let mut got: Vec<InputEvent> = Vec::new();
@@ -476,8 +480,8 @@ mod tests {
     #[test]
     fn pen_lands_as_touch_where_no_tablet_is_read() {
         let mut g = GsPointer {
-            touch_as_mouse: Some(false),
-            pen_as_touch: Some(true),
+            touch_as_mouse: || false,
+            pen_as_touch: || true,
             ..GsPointer::new()
         };
         let mut got: Vec<InputEvent> = Vec::new();
@@ -499,5 +503,28 @@ mod tests {
             ]
         );
         assert!(!g.pen.active(), "the tablet saw the pen");
+    }
+
+    /// A pen in range on a desktop lifts from the tablet once the stream is in gamescope, and
+    /// its contact there is let go of on the way back.
+    #[test]
+    fn a_pen_follows_the_stream_between_compositors() {
+        let mut g = GsPointer {
+            touch_as_mouse: || false,
+            pen_as_touch: || false,
+            ..GsPointer::new()
+        };
+        let mut got: Vec<InputKind> = Vec::new();
+        let down = SsPointer::Pen(pen(LI_TOUCH_EVENT_DOWN, 0.5, 0.5, 0.5));
+        g.apply(&down, |e| got.push(e.kind));
+        assert!(g.pen.active() && got.is_empty());
+        g.pen_as_touch = || true;
+        g.apply(&down, |e| got.push(e.kind));
+        assert!(!g.pen.active());
+        assert_eq!(got, [InputKind::TouchDown]);
+        g.pen_as_touch = || false;
+        g.apply(&down, |e| got.push(e.kind));
+        assert!(g.pen.active() && g.touch_ids.is_empty());
+        assert_eq!(got.len(), 1);
     }
 }
