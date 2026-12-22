@@ -11,18 +11,27 @@ fn put(b: &mut [u8], at: usize, bytes: &[u8]) {
     b[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
-/// Two motion samples, the newest at `time_us`.
+/// Two motion samples, the newest at `time_us`, from a headset that is worn.
 fn motion(time_us: u32) -> Vec<u8> {
     let mut b = vec![0; 32 + 2 * 24];
+    b[1] = 1;
+    for sample in [32, 56] {
+        put(&mut b, sample + 8, &8192i16.to_le_bytes());
+    }
     put(&mut b, 32, &(time_us - 500).to_le_bytes());
     put(&mut b, 56, &time_us.to_le_bytes());
     b
 }
 
+/// The head level, half a metre above where the tracker began.
 fn pose(time_us: u32) -> Vec<u8> {
     let mut b = vec![0; 512];
     put(&mut b, 0, b"SLP\x01");
     put(&mut b, 8, &time_us.to_le_bytes());
+    put(&mut b, 20, &0.5f32.to_le_bytes());
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    put(&mut b, 28, &half.to_le_bytes());
+    put(&mut b, 40, &(-half).to_le_bytes());
     b
 }
 

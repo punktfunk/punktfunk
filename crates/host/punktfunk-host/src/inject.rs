@@ -2,10 +2,13 @@
 //! (pen, touch, absolute mouse) at the head a session's capture attached to. The wire
 //! normalizes over the streamed frame, so the mapping covers that head, never the whole desktop.
 //!
-//! Both planes read the host's two pad answers here: which Xbox backend a Windows host builds
-//! (`windows_xbox_hid`) and whether this session's pads play ([`pads_play`]).
+//! Both planes read the host's pad answers here: which Xbox backend a Windows host builds
+//! (`windows_xbox_hid`), whether this session's pads play ([`pads_play`]) and whether a pad's
+//! state is a person acting ([`pad_moves`]).
 
 pub(crate) use pf_inject::*;
+
+use punktfunk_core::input::GamepadFrame;
 
 /// The head's mode as the pointer warp's extent ([`set_stream_extent`]), in pixels. A display
 /// mode never exceeds `u16`; anything that does is not one, so it publishes nothing.
@@ -93,9 +96,57 @@ pub(crate) fn pads_play() -> bool {
     !cfg!(target_os = "macos") || desk_is_ours()
 }
 
+/// The names of the threads that called [`raise_input_thread`], on every OS.
+#[cfg(test)]
+pub(crate) static RAISED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Raise the calling thread, which carries a client's input on its way to the game. Input is the
+/// first leg of input-to-photon: it runs above a game, as send does. Linux only: Windows raises
+/// the whole process for a session instead.
+pub(crate) fn raise_input_thread() {
+    #[cfg(test)]
+    RAISED
+        .lock()
+        .unwrap()
+        .extend(std::thread::current().name().map(String::from));
+    #[cfg(target_os = "linux")]
+    pf_frame::thread_qos::boost_thread_priority(false);
+}
+
+/// Whether pad state `now` is a person acting, for [`crate::sleep_inhibit::note_input`]: the
+/// pad's first state, or another one than `last`. A client repeats the state of a pad nobody
+/// touches. The attached mask names every pad, so a change there is not this pad's.
+pub(crate) fn pad_moves(last: Option<GamepadFrame>, now: GamepadFrame) -> bool {
+    last.is_none_or(|last| {
+        let active_mask = now.active_mask;
+        GamepadFrame {
+            active_mask,
+            ..last
+        } != now
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pad's first state and any other state count; a repeat does not, even when another pad
+    /// came or went.
+    #[test]
+    fn a_pad_that_repeats_its_state_does_not_move() {
+        let rest = GamepadFrame {
+            active_mask: 0b1,
+            ..Default::default()
+        };
+        assert!(pad_moves(None, rest));
+        assert!(!pad_moves(Some(rest), rest));
+        let joined = GamepadFrame {
+            active_mask: 0b11,
+            ..rest
+        };
+        assert!(!pad_moves(Some(rest), joined), "another pad's arrival");
+        assert!(pad_moves(Some(rest), GamepadFrame { ls_x: 1, ..rest }));
+    }
 
     /// The env override wins either way; otherwise HID only where `xinputhid` can promote it.
     #[test]

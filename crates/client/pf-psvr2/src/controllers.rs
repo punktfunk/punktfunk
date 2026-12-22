@@ -86,8 +86,8 @@ pub enum Power {
 /// Where a hand is at one moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HandPose {
-    /// Metres, tracking axes: where the cameras placed the controller's ring of lights, else an
-    /// assumed place beside the head.
+    /// Metres, tracking axes, above the floor: where the cameras placed the controller's ring of
+    /// lights, else an assumed place beside the head.
     pub position: Vec3,
     /// Turns the grip pose's axes into tracking axes.
     pub orientation: Quat,
@@ -566,22 +566,37 @@ impl Controllers {
         self.hands().each_ref().map(|h| h.inputs_at(at_ns))
     }
 
-    /// Both hands at `at_ns`, left first. `None` for one whose controller has not reported in the
-    /// last 500 ms, and for both while the headset has no pose.
+    /// Both hands at `at_ns`, left first, above the same floor as the presenter's head for that
+    /// moment ([`Headset::pose_at`]), so that one state can carry both. `None` for one whose
+    /// controller has not reported in the last 500 ms, and for both while the headset has no pose.
     pub fn poses_at(&self, at_ns: i64) -> [Option<HandPose>; 2] {
-        let Some(head) = self.headset.pose_beside(at_ns) else {
-            return [None, None];
-        };
-        let poses = self.hands().each_mut().map(|h| h.pose_at(at_ns, &head));
         #[cfg(feature = "hands")]
         if let Some(t) = self.tracking() {
-            let sides = [Side::Left, Side::Right];
-            return std::array::from_fn(|i| {
-                let place = poses[i].and_then(|_| t.place_at(sides[i], at_ns));
-                place.map_or(poses[i], |p| Some(placed_pose(&p)))
-            });
+            return self.poses_with(at_ns, |side| Some(placed_pose(&t.place_at(side, at_ns)?)));
         }
-        poses
+        self.poses_with(at_ns, |_| None)
+    }
+
+    /// [`Controllers::poses_at`], with `placed` giving a hand's place by the cameras. That place is
+    /// raw: the cameras' tracker works from the head's raw poses.
+    fn poses_with(
+        &self,
+        at_ns: i64,
+        placed: impl Fn(Side) -> Option<HandPose>,
+    ) -> [Option<HandPose>; 2] {
+        let Some((head, floor_raw_m)) = self.headset.pose_beside(at_ns) else {
+            return [None, None];
+        };
+        let assumed = self.hands().each_mut().map(|h| h.pose_at(at_ns, &head));
+        let sides = [Side::Left, Side::Right];
+        std::array::from_fn(|i| {
+            let beside_head = assumed[i]?;
+            let Some(mut hand) = placed(sides[i]) else {
+                return Some(beside_head);
+            };
+            hand.position[1] -= floor_raw_m;
+            Some(hand)
+        })
     }
 
     /// Takes what the host wants this hand's controller to play, from `now_ns` on. It holds while
@@ -751,8 +766,8 @@ fn drop_if_same(slot: &mut Option<Arc<crate::hands::Hands>>, t: &Arc<crate::hand
     }
 }
 
-/// A hand as the cameras place it: the grip pose turned from the motion sensor's axes as the
-/// assumed one is.
+/// A hand as the cameras place it, at its raw height: the grip pose turned from the motion
+/// sensor's axes as the assumed one is.
 #[cfg(feature = "hands")]
 fn placed_pose(p: &crate::hands::Place) -> HandPose {
     HandPose {
@@ -1477,6 +1492,57 @@ mod tests {
         // A copy of that pulse neither plays it again nor moves its end.
         rig.hand.play(&play, ns + MS);
         assert_eq!(rig.hand.vibration.unwrap().end_ns, ns + 5_000 * MS);
+    }
+
+    /// The cameras place a hand at a raw height. It keeps its distance to the head while the floor
+    /// moves under both, as an assumed hand does.
+    #[test]
+    fn a_placed_hand_moves_with_the_head_when_the_floor_moves() {
+        use crate::headset::tests::hold;
+        let headset = Arc::new(Headset::new());
+        let c = Controllers::new(headset.clone());
+        let mut rig = Rig::resting(Side::Right);
+        let mut ns = rig.ns;
+        hold(&headset, &mut ns, 1.0, 0.5);
+        // The head's height, then both kinds of hand against it. Without `present` the presenter
+        // has not asked again: the head is the one it had last.
+        let mut head = [0.0; 3];
+        let mut ask = |ns: i64, eyes_raw_m: f32, present: bool| {
+            rig.ns = ns - 15 * MS;
+            rig.press(GRIP_TOUCH);
+            std::mem::swap(&mut rig.hand, &mut c.hands()[1]);
+            if present {
+                head = headset.pose_at(ns).unwrap().position;
+            }
+            let assumed = c.poses_at(ns)[1].unwrap();
+            let placed = c.poses_with(ns, |side| {
+                (side == Side::Right).then_some(HandPose {
+                    position: [0.2, eyes_raw_m - 0.4, -0.5],
+                    placed: true,
+                    ..assumed
+                })
+            });
+            std::mem::swap(&mut rig.hand, &mut c.hands()[1]);
+            assert_eq!(placed[0], None);
+            let placed = placed[1].unwrap();
+            assert!(placed.placed && !assumed.placed);
+            assert!(near(
+                assumed.position,
+                [0.18, head[1] - 0.32, head[2] - 0.32]
+            ));
+            assert!(
+                near(placed.position, [0.2, head[1] - 0.4, -0.5]),
+                "{placed:?} {head:?}"
+            );
+            head[1]
+        };
+        assert!((ask(ns, 0.5, true) - 1.6).abs() < 0.01);
+        // Stood up: 0.44 m higher for a second, then the floor follows.
+        assert!(hold(&headset, &mut ns, 0.9, 0.94).is_empty());
+        assert!((ask(ns, 0.94, true) - 2.04).abs() < 0.01);
+        assert_eq!(hold(&headset, &mut ns, 0.5, 0.94).len(), 1);
+        assert!((ask(ns, 0.94, false) - 2.04).abs() < 0.01);
+        assert!((ask(ns, 0.94, true) - 1.6).abs() < 0.01);
     }
 
     /// The cameras' placing: a headset, both controllers and its light reports on one clock.
