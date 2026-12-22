@@ -123,6 +123,14 @@ final class VrReprojectionTests: XCTestCase {
         XCTAssertGreaterThan(outside.min()!, 10, "a 10° turn uncovers each eye's left edge")
     }
 
+    /// The shader's `Eye` lays its fields out like this.
+    func testTheEyeUniformIsLaidOutAsTheShadersIs() {
+        let fields: [PartialKeyPath<VrEyeUniform>] = [
+            \.head, \.toFrame, \.toCard, \.tangents, \.origin, \.frame, \.room, \.card]
+        XCTAssertEqual(fields.map { MemoryLayout<VrEyeUniform>.offset(of: $0) }, [0, 48, 96, 144, 160, 176, 192, 208])
+        XCTAssertEqual(MemoryLayout<VrEyeUniform>.stride, 224)
+    }
+
     /// A card whose red is its u and green its v, with the head turned and moved since it was placed:
     /// each panel pixel shows the point where that eye's ray meets the card's plane.
     func testTheShaderPlacesTheCardAsTheSumsDo() throws {

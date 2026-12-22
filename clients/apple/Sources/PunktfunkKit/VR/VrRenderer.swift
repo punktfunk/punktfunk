@@ -28,7 +28,7 @@ struct VrFrameDraw {
     let weight: Float
 }
 
-/// The lens shader's `Eye`, field for field: 208 bytes.
+/// The lens shader's `Eye`, field for field: 224 bytes.
 struct VrEyeUniform {
     var head: simd_float3x3
     var toFrame: simd_float3x3
