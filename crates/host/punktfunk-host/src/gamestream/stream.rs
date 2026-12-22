@@ -367,12 +367,12 @@ fn run(
 
     // Not pooled: a reconnect at a different resolution needs a freshly-sized output.
     if pf_host_config::config().video_source.as_deref() == Some("virtual") {
+        let ending = || session_over(running, stop);
         // `_held` outlives the source: prep is undone after the display is gone.
         let (launch, _held) =
-            prepare_gs_launch(&cfg, app, &client_label, controls, life, lifecycle);
+            prepare_gs_launch(&cfg, app, &client_label, controls, life, lifecycle, running);
         // Kept for the rebuild, which re-opens the source after the launch has started.
         let command = launch.command().map(str::to_owned);
-        let ending = || !running.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst);
         // Re-runnable: the encode loop calls it again on a mid-stream capture loss.
         let GsSource {
             mut capturer,
@@ -637,12 +637,19 @@ fn run(
     result
 }
 
+/// Whether a Moonlight session is over: `running` clears on `/cancel`, TEARDOWN, a steal and a
+/// lost client, and `stop` rises when the session's own row is ended.
+fn session_over(running: &AtomicBool, stop: &AtomicBool) -> bool {
+    !running.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst)
+}
+
 /// A Moonlight session's launch, before its source opens; blocking. What launches is the
 /// `/launch` entry resolved against the host's library, with the entry's own `apps.json` prep,
 /// then its library entry's when that entry is what launches: a hidden title's steps don't run.
 /// RTSP carries no device name, so the peer IP labels it. Moonlight has no resume, so a relaunch
-/// is what reprieves the leftover game. The title's audio rule stands until the second value
-/// drops, which also undoes prep.
+/// is what reprieves the leftover game. A wait for the title's download stops with the session,
+/// however it ends ([`session_over`]), and nothing starts. The title's audio rule stands until
+/// the second value drops, which also undoes prep.
 fn prepare_gs_launch(
     cfg: &StreamConfig,
     app: Option<&super::apps::AppEntry>,
@@ -650,6 +657,7 @@ fn prepare_gs_launch(
     controls: &crate::session_status::SessionControls,
     life: &GameLifetime,
     lifecycle: &crate::lifecycle::Lifecycle,
+    running: &AtomicBool,
 ) -> (crate::session_launch::SessionLaunch, impl Sized + use<>) {
     let target = resolve_gs_app(app);
     let mut prep = app.map(|a| a.prep.clone()).unwrap_or_default();
@@ -685,7 +693,7 @@ fn prepare_gs_launch(
         ask,
         controls,
         lifecycle,
-        &|| life.quit.load(Ordering::Relaxed),
+        &|| session_over(running, lifecycle.stop_flag()),
         // Skip keep-alive linger so the next `/launch` starts clean.
         life.on_game_exit.clone(),
     );
@@ -3044,6 +3052,7 @@ mod tests {
         /// and how often it asked the plane to quit at a game's exit.
         struct Session {
             life: GameLifetime,
+            running: AtomicBool,
             lifecycle: crate::lifecycle::Lifecycle,
             controls: crate::session_status::SessionControls,
             quits: Arc<AtomicUsize>,
@@ -3054,6 +3063,7 @@ mod tests {
             let quits = Arc::new(AtomicUsize::new(0));
             let counted = quits.clone();
             Session {
+                running: AtomicBool::new(true),
                 lifecycle: crate::lifecycle::Lifecycle::with_quit(quit.clone()),
                 life: GameLifetime {
                     quit,
@@ -3182,7 +3192,8 @@ mod tests {
             app: Option<&AppEntry>,
         ) -> (crate::session_launch::SessionLaunch, impl Sized + use<>) {
             let peer = launch_rows::PEER;
-            prepare_gs_launch(cfg, app, peer, &s.controls, &s.life, &s.lifecycle)
+            let (life, running) = (&s.life, &s.running);
+            prepare_gs_launch(cfg, app, peer, &s.controls, life, &s.lifecycle, running)
         }
 
         /// The stamp the launch's lease adopts against.
@@ -3219,6 +3230,40 @@ mod tests {
                 let got = launch_rows::answer(steps, guard, Vec::new());
                 assert_eq!(got, want, "row {:?}", case.row);
             }
+        }
+
+        /// The launch's download wait ends however the session does: a client that is gone, a
+        /// steal, TEARDOWN, `/cancel` or an operator's stop.
+        #[test]
+        fn a_moonlight_launch_stops_waiting_however_its_session_ends() {
+            const TEST: &str = "a_moonlight_launch_stops_waiting_however_its_session_ends";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            let gone = |end: &dyn Fn(&Session)| {
+                let s = session();
+                end(&s);
+                seen::take();
+                prepare(&s, &config(&launch_rows::plain()), None);
+                match seen::take().first() {
+                    Some(Step::Prepare { gone, .. }) => *gone,
+                    other => panic!("the launch began with {other:?}"),
+                }
+            };
+            assert!(!gone(&|_| {}), "a live session waits");
+            assert!(gone(&|s| s.lifecycle.end(SessionEndReason::Lost)), "lost");
+            assert!(
+                gone(&|s| s.lifecycle.end(SessionEndReason::Stolen)),
+                "stolen"
+            );
+            assert!(
+                gone(&|s| s.lifecycle.end(SessionEndReason::StoppedByOperator)),
+                "stopped"
+            );
+            assert!(
+                gone(&|s| s.running.store(false, Ordering::SeqCst)),
+                "TEARDOWN"
+            );
         }
 
         /// A Moonlight game's exit ends its session as `GameExited` and has the plane quit it,

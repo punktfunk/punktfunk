@@ -322,7 +322,7 @@ pub(in crate::game) fn prepare(
     gone: &dyn Fn() -> bool,
 ) -> Prepared {
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-    seen::prepare(target, owner);
+    seen::prepare(target, owner, gone);
     // Before prep and spawn: a later stamp would reject the process it is meant to find.
     let fresh_stamp = crate::gamelease::launch_clock();
     let fp = owner.fingerprint.as_deref();
@@ -1181,9 +1181,11 @@ pub(crate) mod seen {
     /// One call into the layer, in call order.
     #[derive(Clone, Debug, PartialEq)]
     pub(crate) enum Step {
+        /// `gone` is what the session's end check said as the launch began.
         Prepare {
             owner: Owner,
             title: Option<String>,
+            gone: bool,
         },
         /// `now` and `child` are what `spawn` returned.
         Spawn {
@@ -1194,9 +1196,7 @@ pub(crate) mod seen {
             child: bool,
         },
         /// [`super::end_on_game_exit`] built a rule; `box_session` says it took a mark.
-        ExitRule {
-            box_session: bool,
-        },
+        ExitRule { box_session: bool },
         Lease {
             nested: bool,
             scope_pid: Option<u32>,
@@ -1238,7 +1238,11 @@ pub(crate) mod seen {
         STEPS.with(|s| s.borrow_mut().push(step));
     }
 
-    pub(super) fn prepare(target: Option<&super::LaunchTarget>, owner: &super::LaunchOwner) {
+    pub(super) fn prepare(
+        target: Option<&super::LaunchTarget>,
+        owner: &super::LaunchOwner,
+        gone: &dyn Fn() -> bool,
+    ) {
         let (pad_kind, roster, pad_device) = match &owner.pads {
             super::Pads::Session {
                 kind,
@@ -1260,6 +1264,7 @@ pub(crate) mod seen {
                 screen: owner.screen.map(|s| (s.width, s.height)),
             },
             title: target.map(|t| t.game.title.clone()),
+            gone: gone(),
         });
     }
 
@@ -1513,7 +1518,7 @@ pub(crate) mod launch_rows {
     pub(crate) fn answer(steps: Vec<seen::Step>, guard: bool, told: Vec<Told>) -> Answer {
         use seen::Step;
         let mut steps = steps.into_iter();
-        let Some(Step::Prepare { owner, title }) = steps.next() else {
+        let Some(Step::Prepare { owner, title, .. }) = steps.next() else {
             panic!("the plane's first call is not `prepare`");
         };
         let Some(Step::Spawn {
