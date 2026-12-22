@@ -202,8 +202,10 @@ pub fn run(opts: Punktfunk1Options) -> Result<()> {
         tracing::warn!(error = %format!("{e:#}"), "owner profile not created");
     }
     profiles.share_light_seats();
+    let slots = crate::session_slots::pool(opts.max_concurrent);
+    let profiles = Arc::new(profiles);
     // No management API → advertise no `mgmt` port (0).
-    rt.block_on(serve(opts, 0, np, Arc::new(profiles), stats, ident, None))
+    rt.block_on(serve(opts, slots, 0, np, profiles, stats, ident, None))
 }
 
 /// [`run`] with an in-memory identity. Tests must not mint `native-cert.pem` in the real
@@ -222,7 +224,9 @@ fn run_ephemeral(opts: Punktfunk1Options) -> Result<()> {
     )?);
     let stats = StatsRecorder::new(crate::stats_recorder::default_dir());
     let ident = crate::identity::ephemeral()?;
-    rt.block_on(serve(opts, 0, np, test_profiles(), stats, ident, None))
+    let slots = crate::session_slots::pool(opts.max_concurrent);
+    let profiles = test_profiles();
+    rt.block_on(serve(opts, slots, 0, np, profiles, stats, ident, None))
 }
 
 /// A profile store in a scratch dir: tests never read or write the real `profiles.json`.
@@ -247,10 +251,6 @@ pub(crate) struct NativeServe {
     pub webtransport_bind: Option<std::net::SocketAddr>,
 }
 
-/// Default cap on concurrent streaming sessions, each with its own encoder. An admitted session
-/// past it waits for a slot (`slot_while_connected`).
-pub(crate) const DEFAULT_MAX_CONCURRENT: usize = 4;
-
 pub(crate) fn native_serve_opts(cfg: &NativeServe) -> Punktfunk1Options {
     let knobs = HostKnobs::get();
     Punktfunk1Options {
@@ -259,7 +259,7 @@ pub(crate) fn native_serve_opts(cfg: &NativeServe) -> Punktfunk1Options {
         seconds: 7 * 24 * 3600, // 7 days: a cap, not a cut of a live stream
         frames: 0,
         max_sessions: 0,
-        max_concurrent: DEFAULT_MAX_CONCURRENT,
+        max_concurrent: crate::session_slots::DEFAULT_MAX_CONCURRENT,
         require_pairing: cfg.require_pairing,
         allow_pairing: false,
         pairing_pin: None,
@@ -270,8 +270,11 @@ pub(crate) fn native_serve_opts(cfg: &NativeServe) -> Punktfunk1Options {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve(
     opts: Punktfunk1Options,
+    // The host's session limit. A session takes its slot once admitted (`slot_while_connected`).
+    sem: Arc<tokio::sync::Semaphore>,
     mgmt_port: u16,
     np: Arc<NativePairing>,
     profiles: Arc<crate::profiles::Profiles>,
@@ -413,14 +416,8 @@ pub(crate) async fn serve(
         spawn_box_watch(np.clone(), profiles.clone());
     }
 
-    // A session takes its permit once admitted (`slot_while_connected`). `0` = unlimited. Each
-    // arrival runs in a task of its own: its accept in the plane's turns, then the handshake and
-    // the pipeline, so a slow client never holds up the loop.
-    let permits = match opts.max_concurrent {
-        0 => tokio::sync::Semaphore::MAX_PERMITS,
-        n => n,
-    };
-    let sem = Arc::new(tokio::sync::Semaphore::new(permits));
+    // Each arrival runs in a task of its own: its accept in the plane's turns, then the handshake
+    // and the pipeline, so a slow client never holds up the loop.
     let host = || SessionHost {
         opts: Arc::clone(&opts),
         audio_cap: audio_cap.clone(),
