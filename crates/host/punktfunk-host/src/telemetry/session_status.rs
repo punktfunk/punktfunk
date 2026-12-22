@@ -127,7 +127,7 @@ pub struct SessionControls {
     /// The pairing's own mask. A live change is `requested & ceiling`: the console
     /// re-points within what this device is paired for, never above it.
     pub ceiling: Arc<AtomicU32>,
-    /// Audio egress drops this session's frames while set. Capturer and sink stay up.
+    /// This session hears nothing while set. Capturer and sink stay up.
     pub muted: Arc<AtomicBool>,
     /// Access deadline, unix seconds; 0 = permanent. The `remaining_secs` an
     /// `AccessUpdate` owes the client.
@@ -960,9 +960,9 @@ pub fn force_idr(id: u64) -> bool {
     with_session(id, |s| s.force_idr.store(true, Ordering::Relaxed)).is_some()
 }
 
-/// Whether this session is served by the plane whose per-session mute, access and player
-/// lanes exist. `None` = no such session. The compat plane registers (so it has an id, a
-/// stop and a keyframe) but carries none of those three.
+/// Whether this session is served by a plane whose per-session access and player lanes exist.
+/// `None` = no such session. The compat plane registers (so it has an id, a stop, a keyframe
+/// and a mute) but carries neither of those two.
 pub fn has_native_lanes(id: u64) -> Option<bool> {
     with_session(id, |s| s.plane != crate::events::Plane::Gamestream)
 }

@@ -165,6 +165,7 @@ pub fn start(
     counters: Arc<crate::session_status::SessionCounters>,
     life: GameLifetime,
 ) {
+    let audio = media.new_session_audio();
     match std::thread::Builder::new()
         .name("punktfunk-video".into())
         .spawn(move || {
@@ -220,6 +221,7 @@ pub fn start(
             // mask its input filter reads, with the owner's record as `ceiling` and deadline.
             let controls = crate::session_status::SessionControls {
                 fingerprint: life.fingerprint.clone(),
+                muted: audio.muted.clone(),
                 ..crate::session_status::SessionControls::open()
             };
             let live_session =
@@ -272,6 +274,7 @@ pub fn start(
                 &life,
                 &lifecycle,
                 &controls,
+                &audio.sink,
             );
             // Clean return is a stop; error is `error`. Compat has no typed close code.
             let reason = match &result {
@@ -324,6 +327,8 @@ fn run(
     life: &GameLifetime,
     lifecycle: &crate::lifecycle::Lifecycle,
     controls: &crate::session_status::SessionControls,
+    // The audio thread names its sink here, for a session that joins this display.
+    audio_sink: &Arc<std::sync::Mutex<Option<String>>>,
 ) -> Result<()> {
     pf_frame::session_tuning::on_hot_thread();
     // Every source below resolves the compositor, which cancels a pending Game Mode hand-back.
@@ -391,7 +396,7 @@ fn run(
                     compositor: Some(compositor),
                     route: gamescope_route.clone(),
                     isolation: None,
-                    audio_sink: Default::default(),
+                    audio_sink: audio_sink.clone(),
                     hdr: cfg.display_hdr(),
                     format: crate::vdisplay::admission::shares_capture(Some(compositor))
                         .then(|| sample_format(&cfg)),
@@ -636,7 +641,8 @@ fn run(
 /// `/launch` entry resolved against the host's library, with the entry's own `apps.json` prep,
 /// then its library entry's when that entry is what launches: a hidden title's steps don't run.
 /// RTSP carries no device name, so the peer IP labels it. Moonlight has no resume, so a relaunch
-/// is what reprieves the leftover game.
+/// is what reprieves the leftover game. The title's audio rule stands until the second value
+/// drops, which also undoes prep.
 fn prepare_gs_launch(
     cfg: &StreamConfig,
     app: Option<&super::apps::AppEntry>,
@@ -644,17 +650,14 @@ fn prepare_gs_launch(
     controls: &crate::session_status::SessionControls,
     life: &GameLifetime,
     lifecycle: &crate::lifecycle::Lifecycle,
-) -> (
-    crate::session_launch::SessionLaunch,
-    crate::session_launch::Held,
-) {
+) -> (crate::session_launch::SessionLaunch, impl Sized + use<>) {
     let target = resolve_gs_app(app);
     let mut prep = app.map(|a| a.prep.clone()).unwrap_or_default();
     let launched = target.as_ref().and_then(|t| t.game.id.as_deref());
-    if let Some(lib_id) = app
+    let title = app
         .and_then(|a| a.library_id.as_deref())
-        .filter(|id| launched == Some(*id))
-    {
+        .filter(|id| launched == Some(*id));
+    if let Some(lib_id) = title {
         prep.extend(crate::library::prep_for(lib_id));
     }
     // `PF_APP_TITLE` and the `PF_STREAM_*` names the native plane's prep env and the marker
@@ -686,11 +689,19 @@ fn prepare_gs_launch(
         // Skip keep-alive linger so the next `/launch` starts clean.
         life.on_game_exit.clone(),
     );
+    let titled = title.filter(|_| declined.is_none());
     // The title's files never arrived: Moonlight has no notice channel, so stream without it.
     if let Some(refusal) = declined {
         tracing::warn!(reason = %refusal.message, "streaming without the launched title");
     }
-    (launch, held)
+    // Named by its registry label, which the rule tells the launching session by.
+    let rule = titled
+        .and_then(crate::library::audio_sessions_for)
+        .map(|policy| {
+            let launcher = session_client_label(life.fingerprint.as_deref(), life.owner_ip);
+            crate::session_status::apply_audio_policy(policy, &launcher)
+        });
+    (launch, (rule, held))
 }
 
 /// Once capture is live: [`crate::session_launch::SessionLaunch::start`], with no head of its
@@ -3075,10 +3086,7 @@ mod tests {
             s: &Session,
             cfg: &StreamConfig,
             app: Option<&AppEntry>,
-        ) -> (
-            crate::session_launch::SessionLaunch,
-            crate::session_launch::Held,
-        ) {
+        ) -> (crate::session_launch::SessionLaunch, impl Sized + use<>) {
             let peer = launch_rows::PEER;
             prepare_gs_launch(cfg, app, peer, &s.controls, &s.life, &s.lifecycle)
         }
@@ -3197,6 +3205,45 @@ mod tests {
                 !launch_rows::reclaimable(FP, id.as_deref()),
                 "a quit opens no window"
             );
+        }
+
+        /// A Moonlight launch of a title with an audio rule applies it to every live session, its
+        /// own row found by the label the registry files it under, and lifts it with what the
+        /// launch holds.
+        #[test]
+        fn a_moonlight_launch_applies_its_titles_audio_rule() {
+            const TEST: &str = "a_moonlight_launch_applies_its_titles_audio_rule";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            launch_rows::settings(true);
+            let _registry = crate::session_status::tests::registry_lock();
+            let row = |client: &str, join| {
+                let controls = crate::session_status::SessionControls::open();
+                let guard = crate::session_status::register(crate::session_status::Registration {
+                    controls: controls.clone(),
+                    plane: crate::events::Plane::Gamestream,
+                    join,
+                    ..crate::session_status::Registration::fake(client)
+                });
+                (guard, controls.muted)
+            };
+            let (_own, own) = row(&FP[..12], false);
+            let (_joiner, joiner) = row("aabbccddeeff", true);
+            let muted = || [&own, &joiner].map(|m| m.load(Ordering::SeqCst));
+            let title = serde_json::json!({
+                "title": "Ruled", "audio": {"sessions": "launcher"},
+                "launch": {"kind": "command", "value": launch_rows::command()},
+            });
+            let title = crate::library::add_custom(serde_json::from_value(title).unwrap(), false);
+            let app = AppEntry {
+                library_id: Some(crate::library::GameEntry::from(title.unwrap()).id),
+                ..entry("Ruled", None)
+            };
+            let held = prepare(&session(), &config(&launch_rows::plain()), Some(&app));
+            assert_eq!(muted(), [false, true]);
+            drop(held);
+            assert_eq!(muted(), [false; 2]);
         }
 
         /// Prep runs before the source opens. At the end the published row drops first, then

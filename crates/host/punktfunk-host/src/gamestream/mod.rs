@@ -72,6 +72,10 @@ pub const AV_PING_LEN: usize = 8;
 #[cfg(feature = "gamestream")]
 const AV_PING_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// How often the wait for a ping asks whether its session ended.
+#[cfg(feature = "gamestream")]
+const AV_PING_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Hard wait for any owner datagram on a media port.
 #[cfg(feature = "gamestream")]
 const AV_PING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -125,6 +129,20 @@ pub fn learn_client_endpoint(
     owner_ip: Option<IpAddr>,
     expect: &[u8; AV_PING_LEN],
 ) -> Result<std::net::SocketAddr> {
+    learn_client_endpoint_until(sock, label, owner_ip, expect, || false)
+}
+
+/// [`learn_client_endpoint`] for a session that can end first: an `Err` within
+/// [`AV_PING_POLL`] of `stopped` answering true. `/resume` waits 2 s for the thread to go.
+#[cfg(feature = "gamestream")]
+pub fn learn_client_endpoint_until(
+    sock: &UdpSocket,
+    label: &str,
+    owner_ip: Option<IpAddr>,
+    expect: &[u8; AV_PING_LEN],
+    stopped: impl Fn() -> bool,
+) -> Result<std::net::SocketAddr> {
+    use std::io::ErrorKind::{TimedOut, WouldBlock};
     let start = std::time::Instant::now();
     let deadline = start + AV_PING_TIMEOUT;
     let mut probe = [0u8; 256];
@@ -132,15 +150,20 @@ pub fn learn_client_endpoint(
     let mut fallback: Option<(std::net::SocketAddr, Vec<u8>)> = None;
     let mut grace = deadline;
     loop {
+        anyhow::ensure!(
+            !stopped(),
+            "{label}: the session ended before its client's ping"
+        );
         let remaining = grace.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {
             break;
         }
-        sock.set_read_timeout(Some(remaining))?;
-        // Timeout here is the grace window, not a failure, once a fallback is in hand.
+        sock.set_read_timeout(Some(remaining.min(AV_PING_POLL)))?;
         let (n, src) = match sock.recv_from(&mut probe) {
             Ok(got) => got,
             Err(e) if is_dropped_datagram(&e) => continue,
+            // One poll ran out, not the wait.
+            Err(e) if matches!(e.kind(), WouldBlock | TimedOut) => continue,
             Err(_) => break,
         };
         if owner_ip.is_some_and(|ip| ip != src.ip()) {
@@ -362,16 +385,32 @@ pub struct LaunchSession {
     pub owner_fp: Option<[u8; 32]>,
 }
 
-/// The compat plane's media threads, by handle. PLAY tracks what it starts; a wait reaps the
-/// finished and says how many still run. A panic finishes a handle as a return does.
+/// The compat plane's media threads, by handle, and what one session's video and audio threads
+/// share. PLAY tracks what it starts; a wait reaps the finished and says how many still run. A
+/// panic finishes a handle as a return does.
 #[cfg(feature = "gamestream")]
 #[derive(Default)]
-pub struct MediaThreads(std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>);
+pub struct MediaThreads {
+    threads: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
+    audio: std::sync::Mutex<audio::SessionAudio>,
+}
 
 #[cfg(feature = "gamestream")]
 impl MediaThreads {
+    /// Fresh audio handles for the session whose video starts now. PLAY starts its audio next.
+    pub fn new_session_audio(&self) -> audio::SessionAudio {
+        let fresh = audio::SessionAudio::default();
+        *self.audio.lock().unwrap_or_else(|e| e.into_inner()) = fresh.clone();
+        fresh
+    }
+
+    /// The audio handles of the session whose video started last.
+    pub fn session_audio(&self) -> audio::SessionAudio {
+        self.audio.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub fn track(&self, thread: std::thread::JoinHandle<()>) {
-        self.0
+        self.threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(thread);
@@ -392,7 +431,7 @@ impl MediaThreads {
 
     /// Join the finished threads; the count left running.
     fn reap(&self) -> usize {
-        let mut threads = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
         let (done, live): (Vec<_>, Vec<_>) = std::mem::take(&mut *threads)
             .into_iter()
             .partition(|t| t.is_finished());
@@ -960,6 +999,25 @@ mod av_ping_tests {
         client.send_to(&P, to).unwrap();
         let learned = super::learn_client_endpoint(&sock, "t", Some(to.ip()), &P).unwrap();
         assert_eq!(learned, client.local_addr().unwrap());
+    }
+
+    /// An ended session's thread that still waits for its client's ping lets go of its port
+    /// inside the 2 s `/resume` gives it, so the next session's thread can bind it.
+    #[tokio::test]
+    async fn an_ended_session_frees_the_port_it_waits_on() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = sock.local_addr().unwrap();
+        let running = std::sync::Arc::new(AtomicBool::new(true));
+        let flag = running.clone();
+        let media = super::MediaThreads::default();
+        media.track(std::thread::spawn(move || {
+            let _ = super::learn_client_endpoint_until(&sock, "t", None, &P, || !flag.load(SeqCst));
+        }));
+        running.store(false, SeqCst);
+        let still_running = media.wait_idle(std::time::Duration::from_secs(2)).await;
+        assert_eq!(still_running, 0);
+        assert!(std::net::UdpSocket::bind(port).is_ok());
     }
 }
 

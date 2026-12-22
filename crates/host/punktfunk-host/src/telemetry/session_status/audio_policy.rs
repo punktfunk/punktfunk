@@ -52,15 +52,12 @@ struct AudioPolicy {
 static AUDIO_POLICY: Mutex<Option<AudioPolicy>> = Mutex::new(None);
 
 /// Apply a title's `audio.sessions` through the same mute the operator uses, so
-/// the client is told and the operator can unmute live. Drop unmutes what it muted.
+/// the client is told, where its protocol has a message for it, and the operator can unmute
+/// live. Drop unmutes what it muted.
 pub fn apply_audio_policy(sessions: AudioSessions, launcher: &str) -> AudioPolicyGuard {
     let mut muted = Vec::new();
     for s in registry().iter() {
-        // Compat sessions have no per-session mute, and marking one muted without muting it
-        // would put a Muted badge on a session the operator can still hear.
-        if s.plane != crate::events::Plane::Gamestream
-            && policy_mutes(sessions, launcher, &s.client, s.join)
-        {
+        if policy_mutes(sessions, launcher, &s.client, s.join) {
             s.controls.set_muted(true);
             muted.push(s.id);
         }
@@ -87,9 +84,7 @@ pub(super) fn apply_to_new(s: &LiveSession) {
         .unwrap_or_else(PoisonError::into_inner)
         .as_mut()
     {
-        if s.plane != crate::events::Plane::Gamestream
-            && policy_mutes(p.sessions, &p.launcher, &s.client, s.join)
-        {
+        if policy_mutes(p.sessions, &p.launcher, &s.client, s.join) {
             s.controls.set_muted(true);
             p.muted.push(s.id);
         }
@@ -166,6 +161,32 @@ mod tests {
             owner.muted.load(Ordering::SeqCst),
             "the operator's mute outlives the policy"
         );
+    }
+
+    /// A title's rule silences a Moonlight session by its role, one live as the title starts and
+    /// one that arrives later, and lifts at the title's end.
+    #[test]
+    fn a_policy_reaches_moonlight_sessions() {
+        use crate::session_status::{register, Registration, SessionControls};
+        let _registry = registry_lock();
+        let moonlight = |client: &str, join| {
+            let controls = SessionControls::open();
+            let row = register(Registration {
+                plane: crate::events::Plane::Gamestream,
+                controls: controls.clone(),
+                join,
+                ..Registration::fake(client)
+            });
+            (row, controls.muted)
+        };
+        let (_first, first) = moonlight("cccccccccccc", true);
+        let guard = apply_audio_policy(AudioSessions::Launcher, "dddddddddddd");
+        let (_launcher, launcher) = moonlight("dddddddddddd", false);
+        let (_late, late) = moonlight("eeeeeeeeeeee", true);
+        let heard = || [&first, &launcher, &late].map(|m| !m.load(Ordering::SeqCst));
+        assert_eq!(heard(), [false, true, false]);
+        drop(guard);
+        assert_eq!(heard(), [true; 3]);
     }
 
     /// A second lease replaces the first; the first to end lifts both, so nothing the
