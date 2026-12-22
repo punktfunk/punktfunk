@@ -71,7 +71,7 @@ pub const DELAYS_MS: Range<f64> = 0.0..17.0;
 /// A device's clock against the Mac's: the smallest `arrival - device time` of the last
 /// `window_ns`. The first estimate is kept until the window is full, and what it was off by stays
 /// in every later one, so that a delay found early does not move.
-struct Clock {
+pub(crate) struct Clock {
     window_ns: i64,
     /// Reports to wait for before the first estimate, and how many came.
     need: u32,
@@ -92,7 +92,7 @@ impl Default for Clock {
 }
 
 impl Clock {
-    fn new(window_ns: i64, need: u32) -> Clock {
+    pub(crate) fn new(window_ns: i64, need: u32) -> Clock {
         Clock {
             window_ns,
             need,
@@ -104,7 +104,7 @@ impl Clock {
         }
     }
 
-    fn take(&mut self, device_ns: i64, arrival_ns: i64) {
+    pub(crate) fn take(&mut self, device_ns: i64, arrival_ns: i64) {
         let way = arrival_ns - device_ns;
         let slot = arrival_ns / SLOT_NS;
         match self.slots.back_mut() {
@@ -131,6 +131,25 @@ impl Clock {
 
     fn least(&self) -> i64 {
         self.slots.iter().map(|s| s.1).min().unwrap_or(0)
+    }
+
+    /// The fastest `arrival - device time` of the window, robust against one odd report: the
+    /// second smallest of the quarter seconds' smallest, or the only one. `None` before any.
+    #[cfg(feature = "hands")]
+    pub(crate) fn fastest(&self) -> Option<i64> {
+        let mut least = [i64::MAX; 2];
+        for &(_, way) in &self.slots {
+            if way < least[0] {
+                least = [way, least[0]];
+            } else if way < least[1] {
+                least[1] = way;
+            }
+        }
+        match least {
+            [i64::MAX, _] => None,
+            [only, i64::MAX] => Some(only),
+            [_, second] => Some(second),
+        }
     }
 
     /// How much later than the fastest report in the window this estimate puts the device's clock.
@@ -230,7 +249,10 @@ impl Count {
 #[derive(Default)]
 struct Hand {
     clock: Clock,
-    /// The controller's clock in thirds of a microsecond, without its wraps.
+    /// The controller is connected: it was heard, and not said to be gone since. Only one that is
+    /// can take an "off".
+    here: bool,
+    /// The controller's clock in thirds of a microsecond, without its wraps. `None` while silent.
     ticks: Option<i64>,
     since_ns: i64,
     /// The delay it flashes at, by its own [`Clock`]. `None` until a search found it.
@@ -366,12 +388,19 @@ impl Timing {
                 i64::from(device_ticks)
             }
         };
-        hand.ticks = Some(ticks);
+        (hand.here, hand.ticks) = (true, Some(ticks));
         hand.clock.take(ticks * 1000 / 3, arrival_ns);
     }
 
-    /// The controller is off.
+    /// The controller is not connected any more. It gets no "off" until it is heard again.
     pub fn gone(&mut self, side: Side) {
+        self.silent(side);
+        self.hands[side as usize].here = false;
+    }
+
+    /// Nothing comes from the controller. Its clock, its delay and its search are dropped. It may
+    /// still take reports, so a lit one still gets its "off" at the end, which needs no clock.
+    pub fn silent(&mut self, side: Side) {
         let known = self.known(side);
         let hand = &mut self.hands[side as usize];
         (hand.known, hand.good) = (known, None);
@@ -402,6 +431,11 @@ impl Timing {
         self.hands[side as usize].delay.is_some()
     }
 
+    /// The delay `side` flashes at, or had last, in ms after an exposure.
+    pub fn delay_ms(&self, side: Side) -> Option<f64> {
+        self.known(side).map(|ns| ns as f64 / MS as f64)
+    }
+
     /// From now on [`Self::due`] gives only each controller's last command, "off".
     pub fn finish(&mut self) {
         for side in [Side::Left, Side::Right] {
@@ -419,13 +453,18 @@ impl Timing {
     pub fn finished(&self, now_ns: i64) -> bool {
         [Side::Left, Side::Right].into_iter().all(|side| {
             let hand = &self.hands[side as usize];
-            !hand.lit || hand.ticks.is_none() || hand.offs >= OFFS && self.may(side, now_ns)
+            !hand.lit || !hand.here || hand.offs >= OFFS && self.may(side, now_ns)
         })
     }
 
     /// Whether the controller may still be lit: a flash went out, and it took no "off".
     pub fn lit(&self, side: Side) -> bool {
         self.hands[side as usize].lit
+    }
+
+    /// [`Self::finish`] was called: no flash may go out any more.
+    pub fn finishing(&self) -> bool {
+        self.finishing
     }
 
     /// The commands to send now. Call it often: the second between two is kept here.
@@ -435,7 +474,7 @@ impl Timing {
         if self.finishing {
             for side in BOTH {
                 let hand = &self.hands[side as usize];
-                if hand.lit && hand.ticks.is_some() {
+                if hand.lit && hand.here {
                     let off = self.command(side, led_phase::ALL_OFF, 0, now_ns);
                     due.extend(off.map(|blink| (side, blink)));
                 }

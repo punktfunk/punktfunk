@@ -25,6 +25,8 @@
 mod cameras;
 mod controllers;
 mod gaze;
+#[cfg(feature = "hands")]
+pub mod hands;
 mod headset;
 pub mod light_timing;
 pub mod summary;

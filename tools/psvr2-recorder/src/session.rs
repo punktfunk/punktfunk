@@ -965,16 +965,22 @@ mod tests {
         );
     }
 
-    /// An error ends the recording too: everything is given back, then the Mac says so.
+    /// An error ends the recording too, also one of a single stream with the headset still there:
+    /// everything is given back, then the Mac says so. The recorder's own last line has the reason.
     #[test]
     fn an_error_ends_with_a_sentence() {
+        const WHY: &str = "start psvr2 lights reads: stalled";
         let mut rig = Fake {
             on: [true; 2],
-            then: Some((20_000, || Event::Ended("unplugged".into()))),
+            then: Some((20_000, || Event::Ended(WHY.into()))),
+            there: true,
             ..Default::default()
         };
-        assert!(go(&mut rig, Plan::Sitting(sitting())).is_err());
-        assert_eq!(rig.did.last().unwrap(), "released");
+        let error = go(&mut rig, Plan::Sitting(sitting())).unwrap_err();
+        assert_eq!(error.to_string(), WHY);
+        assert!(rig
+            .did
+            .ends_with(&["reopened", "cameras 0", "released"].map(String::from)));
         let after: Vec<_> = rig
             .said
             .iter()
