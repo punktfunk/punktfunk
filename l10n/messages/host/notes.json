@@ -154,7 +154,7 @@
 	"launch_download_stalled": "{title} is the game's title.",
 	"launch_nothing_to_run": "{title} is the game's title.",
 	"launch_shared_screen": "Toast when a device joins a screen another device opened (Play together) and the game it picked is not started.",
-	"launch_vr_home_crashing": "Shown while a VR stream runs: in the app's window on the client device, and in the headset below the headline while no picture of the game comes, never over the running game. SteamVR Home is the name of SteamVR's own home scene and of the switch in SteamVR's settings that turns it off: use the name SteamVR gives it.",
+	"launch_vr_home_crashing": "Shown while a VR stream runs: in the app's window on the client device, and in the headset, below the headline while no picture comes and on a card over the running game for 15 seconds. SteamVR Home is the name of SteamVR's own home scene and of the switch in SteamVR's settings that turns it off: use the name SteamVR gives it.",
 	"seatcheck_account_administrator": "Seat check about one seat. {account} is a Windows account name.",
 	"seatcheck_account_gone": "Seat check about one seat. {account} is a Windows account name.",
 	"seatcheck_account_group": "Seat check about one seat. {account} is a Windows account, {group} a local group name.",
