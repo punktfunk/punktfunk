@@ -12,6 +12,7 @@ use super::*;
 use crate::native::bitrate::{
     audio_reserved_kbps, resolve_bitrate_kbps_for, session_pyrowave_bpp, EncDerive,
 };
+use crate::native::caps::{pen_reaches, LiveCaps};
 use crate::native::geometry::{Intent, Tenure};
 use crate::vdisplay::policy::{DisplayTarget, Topology};
 use punktfunk_core::abr::budget::FEC_ADAPTIVE_START;
@@ -380,9 +381,9 @@ pub(super) fn resolve_audio_plane(
 
 /// Out-of-band cursor: client asked, capture can deliver metadata, `encoder` can blend.
 ///
-/// Welcome `HOST_CAP_CURSOR` is computed from this; session wiring reads that bit back.
-/// Denied, the host still composites wherever the backend can blend. `worker` is a joiner's
-/// or a mirror's session, whose picture a capture worker takes.
+/// The Welcome's `HOST_CAP_CURSOR` comes from this. Denied, the host still composites wherever
+/// the backend can blend.
+/// `worker` is a joiner's or a mirror's session, whose picture a capture worker takes.
 pub(super) fn cursor_forward(
     client_caps: u8,
     compositor: Option<crate::vdisplay::Compositor>,
@@ -425,37 +426,6 @@ pub(super) fn cursor_forward(
         let _ = (compositor, codec, bit_depth, hdr, worker, encoder);
         false
     }
-}
-
-/// Whether the session's compositor reads the uinput tablet pen batches land on: its row says.
-/// One that reads none (gamescope) has its clients send the pen as touch. No compositor yet
-/// counts as one that reads it.
-fn pen_reaches(compositor: Option<crate::vdisplay::Compositor>) -> bool {
-    compositor.is_none_or(|c| c.pen_reaches())
-}
-
-/// [`pen_reaches`], and the compositor has said it reads uinput devices: `negotiate_compositor`
-/// asked it. A headless one reads none, and a device made for it would swallow its input.
-fn uinput_reaches(compositor: Option<crate::vdisplay::Compositor>) -> bool {
-    pen_reaches(compositor) && crate::inject::uinput_reach_known()
-}
-
-/// The touchpad features a session on `compositor` gets: the pad where the injector has one
-/// and the pen reaches ([`pen_reaches`]: gamescope gets neither), taps only beside it.
-fn touchpad_offer(
-    compositor: Option<crate::vdisplay::Compositor>,
-    supported: bool,
-    taps: bool,
-) -> punktfunk_core::quic::v2::features::FeatureSet {
-    use punktfunk_core::quic::v2::registry::{FEATURE_TOUCHPAD, FEATURE_TOUCHPAD_TAPS};
-    let mut set = punktfunk_core::quic::v2::features::FeatureSet::default();
-    if supported && pen_reaches(compositor) {
-        set = set.with(FEATURE_TOUCHPAD);
-        if taps {
-            set = set.with(FEATURE_TOUCHPAD_TAPS);
-        }
-    }
-    set
 }
 
 /// [`Hello::preferred_codec`] for the negotiation line. `none` is auto; a byte this build
@@ -634,9 +604,9 @@ pub(in crate::native) struct SessionTerms {
     pub(in crate::native) shard_payload: usize,
     chacha: bool,
     audio_plane: AudioPlane,
-    /// The Welcome grants the cursor channel. Read back off it, so the prepared display and the
-    /// session wiring cannot disagree.
-    pub(in crate::native) cursor_forward: bool,
+    /// What the session's compositor lets it do. The Welcome states it, and the prepared display
+    /// and the first cursor plan read its `cursor_forward`.
+    pub(in crate::native) caps: LiveCaps,
     /// The audio reservation out of the wire budget, read off the Welcome.
     pub(in crate::native) audio_kbps: u32,
     /// What this session streams; `None` for a joiner, whose hello says `Shared`, or a synthetic
@@ -888,6 +858,18 @@ pub(super) async fn negotiate(
     let (audio_plane, audio_channels) =
         negotiate_audio_plane(&n, &hello, audio_channels, held_rate, bitrate_kbps).await?;
     let (display_mm, monitor_mm) = (n.first.display_mm, n.first.monitor_mm);
+    let caps = LiveCaps::on(
+        compositor,
+        cursor_forward(
+            hello.client_caps,
+            compositor,
+            codec,
+            bit_depth,
+            session_hdr,
+            tenure.shares_capture(),
+            &encoder,
+        ),
+    );
     let mut terms = SessionTerms {
         hello,
         codec,
@@ -909,8 +891,8 @@ pub(super) async fn negotiate(
         shard_payload,
         chacha,
         audio_plane,
-        // Both are read off the Welcome below.
-        cursor_forward: false,
+        caps,
+        // Read off the Welcome below.
         audio_kbps: 0,
         screen,
         wanted,
@@ -920,7 +902,6 @@ pub(super) async fn negotiate(
         monitor_mm,
     };
     let welcome = welcome(&n, &terms);
-    terms.cursor_forward = welcome.host_caps & punktfunk_core::quic::HOST_CAP_CURSOR != 0;
     terms.audio_kbps = audio_reserved_kbps(&welcome);
     let terms = Arc::new(terms);
     let (answer, vr) = vr.unzip();
@@ -1164,10 +1145,7 @@ fn welcome(n: &Negotiation<'_>, t: &SessionTerms) -> Welcome {
             | Punktfunk1Source::Software => 0,
         },
         // Auto for the synthetic source (no compositor).
-        compositor: t
-            .compositor
-            .map(|c| c.as_pref())
-            .unwrap_or(CompositorPref::Auto),
+        compositor: t.caps.pref(),
         gamepad: t.gamepad,
         bitrate_kbps: t.bitrate_kbps,
         bit_depth: t.verdict.bit_depth,
@@ -1206,7 +1184,7 @@ fn welcome(n: &Negotiation<'_>, t: &SessionTerms) -> Welcome {
         audio_frame_us: t.audio_plane.frame_us,
         // The coupling the encoder runs.
         audio_layout: t.audio_plane.layout.wire(),
-        host_caps2: welcome_host_caps2(n.source),
+        host_caps2: welcome_host_caps2(n.source, &t.caps),
     }
 }
 
@@ -1249,11 +1227,7 @@ fn server_hello(
         .with(punktfunk_core::quic::v2::registry::FEATURE_SCROLL_AXIS_UNITS)
         .with(punktfunk_core::quic::v2::registry::FEATURE_STUDIO_RANGE)
         .with(punktfunk_core::quic::v2::registry::FEATURE_STUDIO_RANGE_HDR)
-        .union(touchpad_offer(
-            t.compositor,
-            crate::inject::touchpad_supported() && uinput_reaches(t.compositor),
-            crate::inject::touchpad_taps(),
-        ));
+        .union(t.caps.features());
     // Further screens only where this session builds displays of its own. gamescope has one
     // output: there the screen set holds them back until the session moves to a desktop, so a
     // session that can never leave gamescope is not offered them.
@@ -1718,18 +1692,17 @@ async fn admit_mode(
     Ok((joined, reservation))
 }
 
-/// `Welcome::host_caps`: what this host does for this session, with the pen offer logged.
-/// `0x80` is the last bit; the next capability goes in [`welcome_host_caps2`].
+/// `Welcome::host_caps`: what this host does for this session, with the pen offer logged. Text,
+/// the cursor channel and the pen are the compositor's to decide ([`LiveCaps`]). `0x80` is the
+/// last bit; the next capability goes in [`welcome_host_caps2`].
 fn welcome_host_caps(n: &Negotiation<'_>, t: &SessionTerms) -> u8 {
     // `injector` is the `PUNKTFUNK_PEN` row and the platform's `pen_supported` check; a failed
     // Windows probe logs its own error.
-    let injector = crate::inject::pen_supported();
-    let reaches = uinput_reaches(t.compositor);
     tracing::info!(
-        offered = injector && reaches,
+        offered = t.caps.pen,
         row = pf_host_config::row_bool("PUNKTFUNK_PEN"),
-        injector,
-        compositor_reads = reaches,
+        injector = crate::inject::pen_supported(),
+        compositor_reads = pen_reaches(t.compositor) && crate::inject::uinput_reach_known(),
         "welcome pen offer"
     );
     // Sequence-gated gamepad snapshots; capable clients send those, not per-transition events.
@@ -1741,35 +1714,7 @@ fn welcome_host_caps(n: &Negotiation<'_>, t: &SessionTerms) -> u8 {
         } else {
             0
         }
-        // Text injection only where the backend can type (SendInput UNICODE; wlroots keymap;
-        // KWin keysyms; gamescope's input method). Clients without the bit keep VK synthesis.
-        | if crate::inject::text_input_supported() {
-            punktfunk_core::quic::HOST_CAP_TEXT_INPUT
-        } else {
-            0
-        }
-        // Client turns its local renderer on only when it sees this bit; `negotiate`
-        // reads the bit back into `cursor_forward` for the session's wiring.
-        | if cursor_forward(
-            t.hello.client_caps,
-            t.compositor,
-            t.codec,
-            t.verdict.bit_depth,
-            t.verdict.hdr,
-            t.tenure.shares_capture(),
-            &t.encoder,
-        ) {
-            punktfunk_core::quic::HOST_CAP_CURSOR
-        } else {
-            0
-        }
-        // Pen batches go to the session's tablet. Without the bit, clients fold pen into
-        // touch/pointer and `NativeClient::send_pen` refuses.
-        | if injector && reaches {
-            punktfunk_core::quic::HOST_CAP_PEN
-        } else {
-            0
-        }
+        | t.caps.host_caps()
         // `0xD2` only when offered, budgeted, and on Opus: it is undefined on `0xD3` and `0xD4`.
         // Stated here, not left to the audio thread.
         | if t.audio_plane.codec == punktfunk_core::quic::AUDIO_CODEC_OPUS
@@ -1798,8 +1743,8 @@ fn welcome_host_caps(n: &Negotiation<'_>, t: &SessionTerms) -> u8 {
         }
 }
 
-/// `Welcome::host_caps2`.
-fn welcome_host_caps2(source: Punktfunk1Source) -> u8 {
+/// `Welcome::host_caps2`. Touch is the compositor's to decide ([`LiveCaps`]).
+fn welcome_host_caps2(source: Punktfunk1Source, caps: &LiveCaps) -> u8 {
     // Idle-keepalive re-encodes are marked `USER_FLAG_REPEAT` so client ABR treats an
     // unflagged AU as new content.
     punktfunk_core::quic::HOST_CAP2_REPEAT_MARK
@@ -1808,11 +1753,7 @@ fn welcome_host_caps2(source: Punktfunk1Source) -> u8 {
         | punktfunk_core::quic::HOST_CAP2_INPUT_EDGES
         // Without the bit the client falls back to trackpad instead of sending contacts
         // the injector cannot land (wlroots) or cannot create a device for (Windows < 1809).
-        | if crate::inject::touch_supported() {
-            punktfunk_core::quic::HOST_CAP2_TOUCH
-        } else {
-            0
-        }
+        | caps.host_caps2()
         // Without the bit the client converts Scroll to MouseScroll before the wire.
         | if crate::inject::scroll_supported() {
             punktfunk_core::quic::HOST_CAP2_SCROLL
@@ -2718,7 +2659,7 @@ pub(crate) mod tests {
             shard_payload: 1200,
             chacha: false,
             audio_plane: AudioPlane::opus(),
-            cursor_forward: false,
+            caps: LiveCaps::default(),
             audio_kbps: 0,
             screen: None,
             wanted: None,
@@ -3189,38 +3130,6 @@ pub(crate) mod tests {
         assert_eq!(game_mode_pref(tile), Some(CompositorPref::Gamescope));
         assert_eq!(game_mode_pref(Some("steam:570")), None);
         assert_eq!(game_mode_pref(None), None);
-    }
-
-    /// gamescope reads no tablet, so its sessions withhold `HOST_CAP_PEN` and the pen
-    /// arrives as touch.
-    #[test]
-    fn pen_cap_skips_gamescope() {
-        use crate::vdisplay::Compositor;
-        assert!(!pen_reaches(Some(Compositor::Gamescope)));
-        for c in [Compositor::Kwin, Compositor::Mutter, Compositor::Windows] {
-            assert!(pen_reaches(Some(c)), "{c:?}");
-        }
-        assert!(pen_reaches(None));
-    }
-
-    /// The touchpad goes where the pen does, and taps never without the pad.
-    #[test]
-    fn touchpad_offer_follows_the_pen_and_the_backend() {
-        use crate::vdisplay::Compositor;
-        use punktfunk_core::quic::v2::registry::{FEATURE_TOUCHPAD, FEATURE_TOUCHPAD_TAPS};
-        let kwin = touchpad_offer(Some(Compositor::Kwin), true, true);
-        assert!(kwin.has(FEATURE_TOUCHPAD) && kwin.has(FEATURE_TOUCHPAD_TAPS));
-        let no_taps = touchpad_offer(None, true, false);
-        assert!(no_taps.has(FEATURE_TOUCHPAD) && !no_taps.has(FEATURE_TOUCHPAD_TAPS));
-        let empty = punktfunk_core::quic::v2::features::FeatureSet::default();
-        assert_eq!(
-            touchpad_offer(Some(Compositor::Gamescope), true, true),
-            empty
-        );
-        assert_eq!(
-            touchpad_offer(Some(Compositor::Windows), false, true),
-            empty
-        );
     }
 
     /// The negotiation line names the preference, and a preference that lost says which

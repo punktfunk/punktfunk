@@ -71,6 +71,8 @@ pub(crate) use handshake::{redirect, rollover};
 /// `PUNKTFUNK_WIRE_MTU`, the control-connection path-MTU watch, and the per-peer shard clamp.
 mod wire_mtu;
 
+/// What a session may do on the compositor its stream runs on ([`caps::LiveCaps`]).
+mod caps;
 mod control;
 mod cursor_fwd;
 /// How a session holds its display: [`geometry::Tenure`], [`geometry::Hold`].

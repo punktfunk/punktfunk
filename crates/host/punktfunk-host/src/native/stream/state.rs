@@ -1076,9 +1076,10 @@ fn display_request(
 ) -> (CursorPlan, crate::vdisplay::SessionParams) {
     let terms = &ctx.terms;
     let cursor_fwd = terms
+        .caps
         .cursor_forward
         .then(super::super::cursor_fwd::CursorForwarder::new);
-    if terms.cursor_forward {
+    if terms.caps.cursor_forward {
         tracing::info!("cursor channel negotiated — forwarding shape/state, encoder blend off");
     }
     let (gamescope_composite, metadata_composite) = composite_plan(
@@ -1107,7 +1108,7 @@ fn display_request(
         display_mm: terms.display_mm,
         monitor_mm: terms.monitor_mm,
         hdr: terms.verdict.display_hdr,
-        hw_cursor: terms.cursor_forward || metadata_composite,
+        hw_cursor: terms.caps.cursor_forward || metadata_composite,
         join_live: terms.tenure.join_live(),
         quit: ctx.common.life.quit_flag().clone(),
         launch: ctx.launch.command().map(str::to_owned),
