@@ -1,4 +1,5 @@
-// Keeps the local display awake for the duration of a streaming session.
+// Keeps the local display awake for the duration of a streaming session, and on a Mac for a short
+// time after it.
 //
 // A stream is not "user activity" to the OS: the pixels arrive over the network and the input that
 // drives them is often a game controller, and Apple requires a game driven by one to disable the
@@ -6,11 +7,11 @@
 // the user — the same reason the Android client holds FLAG_KEEP_SCREEN_ON while streaming
 // (StreamWindow.kt).
 //
-// Held by SessionModel from `beginStreaming` to `disconnect`, so it is scoped to the session and
-// never leaks past it (including a host-ended or timed-out background session, which both land in
-// `disconnect`). With "Keep screen awake" off, the session also drops it while the player's
-// input is quiet and takes it back on their next one. A VR stream holds its own, from
-// `VrLauncher`, as `VrStreamDriver.holdAwake` says.
+// Held by SessionModel from `beginStreaming` to `disconnect`, so it is scoped to the session
+// (including a host-ended or timed-out background session, which both land in `disconnect`). With
+// "Keep screen awake" off, the session also drops it while the player's input is quiet and takes
+// it back on their next one. A VR stream holds its own, from `VrLauncher`, as
+// `VrStreamDriver.holdAwake` says.
 
 import Foundation
 
@@ -21,7 +22,7 @@ import Foundation
 #endif
 
 @MainActor
-final class DisplaySleepGuard {
+public final class DisplaySleepGuard {
     #if os(macOS)
         /// The `beginActivity` token; non-nil exactly while held.
         private var activity: NSObjectProtocol?
@@ -30,18 +31,21 @@ final class DisplaySleepGuard {
         private var userActivityAssertion: IOPMAssertionID = IOPMAssertionID(0)
         private var heartbeat: Timer?
 
-        /// The power assertion defers DISPLAY SLEEP but not the screen saver — that runs off the
-        /// HID idle timer, which a controller-only session never touches. Declaring user activity
-        /// on an interval well under the shortest selectable screen-saver delay (1 minute) keeps
-        /// that timer from ever reaching it. Side effect, and the intended one: an idle-lock
-        /// configured to follow the screen saver is deferred too, for the session only.
+        /// The activity keeps the display on. Each declaration restarts the display's own sleep
+        /// timer, so that one starts anew when the stream ends. The interval is under the shortest
+        /// display sleep, a minute. It does not touch the idle time that the screen saver goes by.
         private static let heartbeatInterval: TimeInterval = 30
+
+        /// What powerd lists the guard's assertions as.
+        static let reason = "Punktfunk streaming session"
     #endif
 
-    private(set) var isHeld = false
+    public private(set) var isHeld = false
+
+    public init() {}
 
     /// Idempotent — a second acquire while held is a no-op.
-    func acquire() {
+    public func acquire() {
         guard !isHeld else { return }
         isHeld = true
         #if os(macOS)
@@ -50,7 +54,7 @@ final class DisplaySleepGuard {
             // for a session the user is watching in real time.
             activity = ProcessInfo.processInfo.beginActivity(
                 options: [.userInitiated, .idleDisplaySleepDisabled],
-                reason: "Punktfunk streaming session")
+                reason: Self.reason)
             declareUserActivity()
             let timer = Timer.scheduledTimer(withTimeInterval: Self.heartbeatInterval, repeats: true) {
                 [weak self] _ in
@@ -74,8 +78,25 @@ final class DisplaySleepGuard {
         private static var holders = 0
     #endif
 
+    /// `release` at the end of a stream. macOS starts the screen saver, and with it the lock, at
+    /// its next look at the idle time, unless an assertion keeps the display on. Only a keyboard,
+    /// mouse or trackpad resets that time, so after a stream played with controllers it can be
+    /// long over the player's limit. One more assertion gives them time to take a headset off or
+    /// put a controller down, and touch the Mac. macOS ends it after `seconds`, or with the app.
+    public func releaseAfterStream(_ seconds: TimeInterval = 120) {
+        #if os(macOS)
+            if isHeld {
+                var hold = IOPMAssertionID(0)
+                IOPMAssertionCreateWithDescription(
+                    kIOPMAssertPreventUserIdleDisplaySleep as CFString, Self.reason as CFString, nil, nil, nil,
+                    seconds, kIOPMAssertionTimeoutActionRelease as CFString, &hold)
+            }
+        #endif
+        release()
+    }
+
     /// Idempotent — safe to call when not held (`disconnect` runs on paths that never streamed).
-    func release() {
+    public func release() {
         guard isHeld else { return }
         isHeld = false
         #if os(macOS)
@@ -96,11 +117,11 @@ final class DisplaySleepGuard {
     }
 
     #if os(macOS)
-        /// Resets the HID idle timer (see `heartbeatInterval`). `kIOPMUserActiveLocal` = activity at
-        /// this Mac's own display, which is what a stream being watched here is.
+        /// See `heartbeatInterval`. `kIOPMUserActiveLocal` = activity at this Mac's own display,
+        /// which is what a stream being watched here is.
         private func declareUserActivity() {
             IOPMAssertionDeclareUserActivity(
-                "Punktfunk streaming session" as CFString,
+                Self.reason as CFString,
                 kIOPMUserActiveLocal,
                 &userActivityAssertion)
         }
