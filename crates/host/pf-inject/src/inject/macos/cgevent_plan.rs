@@ -405,6 +405,24 @@ impl Planner {
         }
     }
 
+    /// Whether Caps Lock is on for the events posted here.
+    pub fn caps(&self) -> bool {
+        self.caps
+    }
+
+    /// Caps Lock off, and the flags-changed event that says so. Nothing when it is off.
+    pub fn clear_caps(&mut self) -> Vec<Post> {
+        if !std::mem::take(&mut self.caps) {
+            return Vec::new();
+        }
+        vec![Post::Key {
+            ty: ty::FLAGS_CHANGED,
+            code: KVK_CAPS_LOCK,
+            flags: self.flags(),
+            repeat: false,
+        }]
+    }
+
     /// The HID keyboard is gone, and the keys it held with it.
     pub fn unshadow(&mut self) {
         self.shadow = HeldInput::default();
@@ -1014,6 +1032,28 @@ mod tests {
                 key(ty::FLAGS_CHANGED, KVK_CAPS_LOCK, 0, false),
             ]
         );
+    }
+
+    /// A cleared Caps Lock says so once, keeps a held Shift, and the next press switches it on.
+    #[test]
+    fn a_cleared_caps_lock_is_off_for_the_next_key() {
+        let mut p = planner();
+        assert!(p.clear_caps().is_empty());
+        run(&mut p, &[down(VK_CAPITAL), up(VK_CAPITAL), down(VK_SHIFT)]);
+        assert!(p.caps());
+        let shift = p.flags() & !flag::ALPHA_SHIFT;
+        assert_ne!(shift, 0);
+        assert_eq!(
+            p.clear_caps(),
+            [key(ty::FLAGS_CHANGED, KVK_CAPS_LOCK, shift, false)]
+        );
+        assert!(p.clear_caps().is_empty());
+        assert_eq!(
+            run(&mut p, &[up(VK_SHIFT), down(VK_A)])[1],
+            key(ty::KEY_DOWN, KVK_A, 0, false)
+        );
+        run(&mut p, &[down(VK_CAPITAL)]);
+        assert!(p.caps());
     }
 
     #[test]
