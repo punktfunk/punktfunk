@@ -11,7 +11,7 @@
 use super::pipeline::{build_pipeline_with_retry, BuildRequest, Pipeline};
 use super::send::{AuMeta, FrameMsg, SendMsg};
 use super::*;
-use crate::encode_recovery::EncoderWatchdog;
+use crate::encode_recovery::{keyframe_coalesce_window, EncoderWatchdog, KeyframeGate};
 use crate::native::bitrate::{EncDerive, SHARE_ALL};
 use crate::native::geometry::Picture;
 use crate::native::wiring::{ScreenTell, ScreenWire};
@@ -19,8 +19,6 @@ use crate::vdisplay::client_screens::{self, ScreenAsk};
 use punktfunk_core::quic::v2::msg::{Screen, StreamConfig, SCREENS_MAX};
 use std::sync::atomic::AtomicU16;
 
-/// A keyframe ask inside this long of the last keyframe is the same loss asked again.
-const KEY_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 /// Builds of further screens start this far apart and after the first screen's: a compositor
 /// that adds two outputs at once can fail both (Mutter's monitor rebuild).
 const BUILD_SPACING: std::time::Duration = std::time::Duration::from_millis(1500);
@@ -814,7 +812,8 @@ fn enc_of(base: &ScreenBase, run: &ScreenRun) -> EncDerive {
 
 /// One pipeline's frames, at its own cadence, until stopped or its capture is lost. An encoder
 /// that stops answering is reset in place ([`EncoderWatchdog::on_stall`]); one that cannot be
-/// takes a new pipeline. A screen the client moved is placed again on `vd`, with no rebuild.
+/// takes a new pipeline. The client's keyframe asks go through a [`KeyframeGate`]. A screen
+/// the client moved is placed again on `vd`, with no rebuild.
 fn stream_screen(
     base: &ScreenBase,
     run: &mut ScreenRun,
@@ -836,7 +835,9 @@ fn stream_screen(
     let mut inflight = std::collections::VecDeque::<u64>::new();
     let mut watchdog = EncoderWatchdog::new();
     let mut rate = (base.live_bitrate.load(Ordering::Relaxed), enc_of(base, run));
-    let mut last_key = std::time::Instant::now();
+    // The pipeline opened on a keyframe.
+    let mut keyframes = KeyframeGate::new(keyframe_coalesce_window(interval));
+    keyframes.emitted(std::time::Instant::now());
     let mut next = std::time::Instant::now();
     loop {
         if run.leaving(base) {
@@ -851,9 +852,9 @@ fn stream_screen(
             }
             tracing::info!(screen = run.index, x, y, "screen moved");
         }
-        if base.wire.take_keyframe(run.stream) && last_key.elapsed() >= KEY_EVERY {
+        let asked = base.wire.take_keyframe(run.stream);
+        if keyframes.due(asked, std::time::Instant::now()) {
             enc.request_keyframe();
-            last_key = std::time::Instant::now();
         }
         let now_rate = (base.live_bitrate.load(Ordering::Relaxed), enc_of(base, run));
         let key = |r: &(u32, EncDerive)| (r.0, r.1.share_permille(), r.1.fec_target());
@@ -908,7 +909,7 @@ fn stream_screen(
             watchdog.on_au();
             let cap = inflight.pop_front().unwrap_or(now);
             if au.keyframe {
-                last_key = std::time::Instant::now();
+                keyframes.emitted(std::time::Instant::now());
             }
             let msg = FrameMsg {
                 meta: AuMeta {
@@ -943,7 +944,7 @@ fn stream_screen(
         }
         let stalled = watchdog.on_stall(inflight.len(), interval, poll_err, &mut *enc, || {
             inflight.clear();
-            last_key = std::time::Instant::now();
+            keyframes.emitted(std::time::Instant::now());
         });
         match stalled {
             Ok(None) => {}
@@ -2034,5 +2035,54 @@ mod tests {
             "{most} frames owed at 250 fps, 2 s explain 500"
         );
         assert_eq!(asks.submits.last(), Some(&0), "a reset kept what it owed");
+    }
+
+    /// A still desktop: a source that delivers nothing, so each wait runs to its deadline.
+    /// `pokes` counts what its poke was fired.
+    #[derive(Default)]
+    struct StillSource {
+        pokes: Arc<AtomicU32>,
+    }
+
+    impl crate::capture::Capturer for StillSource {
+        fn next_frame(
+            &mut self,
+            _: pf_capture::FirstFrame,
+        ) -> Result<crate::capture::CapturedFrame> {
+            anyhow::bail!("a still desktop")
+        }
+        fn try_latest(&mut self) -> Result<Option<crate::capture::CapturedFrame>> {
+            Ok(None)
+        }
+        fn feed(&mut self) -> Option<&mut dyn pf_capture::Feed> {
+            Some(self)
+        }
+    }
+
+    impl pf_capture::Feed for StillSource {
+        fn wait_arrival(&mut self, deadline: std::time::Instant) {
+            std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
+        }
+        fn arrival_poke(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+            let pokes = self.pokes.clone();
+            Some(Arc::new(move || {
+                pokes.fetch_add(1, Ordering::SeqCst);
+            }))
+        }
+    }
+
+    /// A keyframe asked inside the window of the last one is served once the window passes,
+    /// with no second ask.
+    #[test]
+    fn a_further_screens_keyframe_ask_is_kept_until_its_window_opens() {
+        let begun = std::time::Instant::now();
+        let until = move |a: &EncAsks, wire: &ScreenWire| {
+            if a.submits.len() == 1 {
+                wire.ask_keyframe(punktfunk_core::packet::screen_stream(1));
+            }
+            a.keyframes > 0 || begun.elapsed() > std::time::Duration::from_millis(500)
+        };
+        let asks = streamed(StillSource::default(), true, until);
+        assert_eq!(asks.keyframes, 1, "the ask was dropped");
     }
 }

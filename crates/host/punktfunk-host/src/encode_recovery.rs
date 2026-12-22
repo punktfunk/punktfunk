@@ -1,8 +1,9 @@
-//! Encoder and capture recovery policy both encode loops share: the silent-wedge watch with
-//! its in-place reset budget, the submit-error and ladder-rung hooks around it, and the time a
-//! capture loss may spend rebuilding. [`rebuild_after_capture_loss`] and [`follow_source_mode`]
-//! spend those budgets for a loop that lost or outgrew its source. [`build_with_retry`] is how
-//! a session's source build retries a missed first frame.
+//! Encoder and capture recovery policy every encode loop shares: the silent-wedge watch with
+//! its in-place reset budget, the submit-error and ladder-rung hooks around it, the gate
+//! keyframe asks go through, and the time a capture loss may spend rebuilding.
+//! [`rebuild_after_capture_loss`] and [`follow_source_mode`] spend those budgets for a loop that
+//! lost or outgrew its source. [`build_with_retry`] is how a session's source build retries a
+//! missed first frame.
 
 use anyhow::{Context as _, Result};
 use std::time::{Duration, Instant};
@@ -177,22 +178,20 @@ pub(crate) fn on_submit_error(
 /// At most one IDR per this window. Floor is 100 ms: `frame_interval * 2` is 16.7 ms at
 /// 120 fps, while a client under loss re-asks after each loss — every request would pass and the
 /// IDR storm would feed the loss that prompts the next request.
-#[cfg(any(test, feature = "gamestream"))]
 pub(crate) fn keyframe_coalesce_window(frame_interval: Duration) -> Duration {
     (frame_interval * 2).max(Duration::from_millis(100))
 }
 
 /// Keyframe requests, one IDR per [`keyframe_coalesce_window`]. A request inside the window
-/// stays owed and fires once it passes: Moonlight re-asks only after its next loss, so a
-/// dropped re-ask for a lost IDR freezes the picture until the client's 120-frame drop limit.
-#[cfg(any(test, feature = "gamestream"))]
+/// stays owed and fires once it passes. Moonlight asks again only after its next loss, so a
+/// dropped re-ask for a lost IDR freezes the picture until the client's 120-frame drop limit. A
+/// Punktfunk client asks again for a further screen after 200 ms.
 pub(crate) struct KeyframeGate {
     window: Duration,
     pub(crate) last: Option<Instant>,
     pub(crate) owed: bool,
 }
 
-#[cfg(any(test, feature = "gamestream"))]
 impl KeyframeGate {
     pub(crate) fn new(window: Duration) -> Self {
         KeyframeGate {
@@ -203,6 +202,7 @@ impl KeyframeGate {
     }
 
     /// An IDR is needed but not asked for this tick (a dropped frame).
+    #[cfg(any(test, feature = "gamestream"))]
     pub(crate) fn owe(&mut self) {
         self.owed = true;
     }
