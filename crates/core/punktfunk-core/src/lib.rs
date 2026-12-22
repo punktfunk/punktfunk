@@ -55,6 +55,7 @@ pub mod input;
 /// cbindgen:ignore
 pub mod mgmt_routes;
 pub mod packet;
+mod packet_log;
 pub mod phase;
 /// cbindgen:ignore
 pub mod provenance;

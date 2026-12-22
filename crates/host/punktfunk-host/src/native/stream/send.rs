@@ -151,6 +151,8 @@ fn handle_chunk(
                 .map_err(|e| anyhow!("begin_streamed_frame: {e:?}"))?,
         );
         pacer.begin(0);
+        let (pace_kbps, bitrate_kbps) = pacer.rates_kbps();
+        session.note_rates(pace_kbps, bitrate_kbps);
         session.drain_plaintext(|_| {});
         ring.begin(m.frame_index);
     }
