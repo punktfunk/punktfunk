@@ -44,12 +44,40 @@ impl AppEntry {
         self.library_id.is_some() || self.launches() || !self.prep.is_empty()
     }
 
-    /// Whether `overrides`, those of the library this plane launches from, switch HDR off for
-    /// the entry's game.
+    /// What `overrides`, those of the library this plane launches from, set for the entry's game.
+    fn game_overrides(
+        &self,
+        overrides: &crate::library::Overrides,
+    ) -> Option<punktfunk_core::game_overrides::GameOverrides> {
+        overrides.resolve(self.library_id.as_deref()?)
+    }
+
+    /// Whether `overrides` switch HDR off for the entry's game.
     pub(super) fn hdr_off(&self, overrides: &crate::library::Overrides) -> bool {
-        let id = self.library_id.as_deref();
-        id.and_then(|id| overrides.resolve(id))
+        self.game_overrides(overrides)
             .is_some_and(|o| crate::library::hdr_off(&o))
+    }
+
+    /// The mode the entry's game leaves of `asked`, by the rule a native connect is held to
+    /// ([`crate::library::game_override_terms`]). `codec_max` is the longest side the codec takes.
+    pub(super) fn game_mode(
+        &self,
+        overrides: &crate::library::Overrides,
+        asked: (u32, u32, u32),
+        codec_max: u32,
+    ) -> (u32, u32, u32) {
+        let Some(o) = self.game_overrides(overrides) else {
+            return asked;
+        };
+        let mode = punktfunk_core::Mode {
+            width: asked.0,
+            height: asked.1,
+            refresh_hz: asked.2,
+            refresh_mhz: 0,
+        };
+        let terms = (mode, 0, Default::default());
+        let (held, ..) = crate::library::game_override_terms(terms, &o, codec_max);
+        (held.width, held.height, held.refresh_hz)
     }
 }
 
