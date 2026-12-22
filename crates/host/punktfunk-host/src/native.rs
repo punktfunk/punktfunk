@@ -1903,7 +1903,6 @@ async fn wire_session(
         clip_target(n.terms.compositor, &gamescope_xwayland),
     )
     .await;
-    let clip_available = clip.available;
     let to_control = ToControl {
         ctrl_send,
         ctrl_recv,
@@ -1931,12 +1930,6 @@ async fn wire_session(
         access_tx,
         &client_name,
     );
-    // No backend: decline fetches instead of hanging (coordinator owns `accept_bi` when live).
-    if !clip_available && pf_clipboard::enabled() {
-        if let Some(quic) = conn.as_quic() {
-            pf_clipboard::spawn_decline_loop(quic.clone());
-        }
-    }
     let wired = Wired {
         stream_ends,
         shared,
@@ -2892,9 +2885,9 @@ fn spawn_end_watch(scope: &SessionScope) {
 }
 
 /// The clipboard coordinator. Without CLIPBOARD at the start it never starts (a watcher that
-/// doesn't exist can't leak): an inert handle (`available: false`) keeps the control task's arms
-/// uniform — NOT_PERMITTED, and the decline loop still answers stray fetches. A running
-/// coordinator reads the live `grants` at each use. Fetch transfers are quinn streams, so a
+/// doesn't exist can't leak): an inert handle keeps the control task's arms uniform, and the
+/// decline loop answers stray fetches instead of leaving them open. A running coordinator reads
+/// the live `grants` at each use and owns every fetch. Fetch transfers are quinn streams, so a
 /// browser takes the inert arm until the control plane is carrier-agnostic.
 async fn start_clipboard(
     conn: &link::SessionLink,
@@ -2902,19 +2895,21 @@ async fn start_clipboard(
     enabled: Arc<AtomicBool>,
     target: pf_clipboard::ClipTarget,
 ) -> pf_clipboard::ClipCoord {
-    let quic = (grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0)
-        .then(|| conn.as_quic().cloned())
-        .flatten();
-    if let Some(quic) = quic {
-        return pf_clipboard::start(quic, enabled, grants, target).await;
+    #[cfg(test)]
+    if let Some(clip) = tests::scripted_clipboard() {
+        return clip;
     }
-    let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (_offer_tx, offer_rx) = tokio::sync::mpsc::unbounded_channel();
-    pf_clipboard::ClipCoord {
-        available: false,
-        cmd_tx,
-        offer_rx,
+    if let Some(quic) = conn.as_quic() {
+        if grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 {
+            if let Some(clip) = pf_clipboard::start(quic.clone(), enabled, grants, target).await {
+                return clip;
+            }
+        }
+        if pf_clipboard::enabled() {
+            pf_clipboard::spawn_decline_loop(quic.clone());
+        }
     }
+    pf_clipboard::ClipCoord::inert()
 }
 
 /// The clipboard a session on `compositor` shares. One that keeps its own (gamescope, on its

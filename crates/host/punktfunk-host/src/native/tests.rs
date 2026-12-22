@@ -820,39 +820,46 @@ fn a_synthetic_abr_session_registers_while_it_streams() {
 /// Set on the clipboard test's child only.
 const CLIPBOARD_CHILD: &str = "PF_CLIPBOARD_TEST_CHILD";
 
+/// Runs the test `name` of this module in a child of this test binary, with the clipboard on,
+/// and passes on its verdict. True in that child, which runs the body. The operator policy is
+/// process config, and no thread of this process may write the environment while others read it.
+fn in_clipboard_child(name: &str) -> bool {
+    if std::env::var_os(CLIPBOARD_CHILD).is_some() {
+        return true;
+    }
+    let module = module_path!().split_once("::").expect("crate::module").1;
+    let test = format!("{module}::{name}");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this test binary"));
+    child.args(["--exact", &test, "--nocapture"]);
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("PUNKTFUNK_") {
+            child.env_remove(key);
+        }
+    }
+    let out = child
+        .env(CLIPBOARD_CHILD, "1")
+        .env("PUNKTFUNK_CLIPBOARD", "1")
+        .output()
+        .expect("run the child");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "the child ran no test: {stdout}"
+    );
+    false
+}
+
 /// Clipboard over a synthetic session: host advertises the cap, acks enable with
 /// `BACKEND_UNAVAILABLE` (no compositor), declines a fetch. Live-backend paths are
-/// not covered here. `design/clipboard-and-file-transfer.md`. The operator policy is process
-/// config, so the body runs in a child of this test binary started with it on: no thread of
-/// this process writes the environment while others read it.
+/// not covered here. `design/clipboard-and-file-transfer.md`.
 #[test]
 fn clipboard_control_and_fetch_decline_over_session() {
-    if std::env::var_os(CLIPBOARD_CHILD).is_none() {
-        let module = module_path!().split_once("::").expect("crate::module").1;
-        let test = format!("{module}::clipboard_control_and_fetch_decline_over_session");
-        let mut child =
-            std::process::Command::new(std::env::current_exe().expect("this test binary"));
-        child.args(["--exact", &test, "--nocapture"]);
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("PUNKTFUNK_") {
-                child.env_remove(key);
-            }
-        }
-        let out = child
-            .env(CLIPBOARD_CHILD, "1")
-            .env("PUNKTFUNK_CLIPBOARD", "1")
-            .output()
-            .expect("run the child");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success(),
-            "{stdout}{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            stdout.contains("1 passed"),
-            "the child ran no test: {stdout}"
-        );
+    if !in_clipboard_child("clipboard_control_and_fetch_decline_over_session") {
         return;
     }
     let _registry = crate::session_status::tests::registry_lock();
@@ -1004,6 +1011,72 @@ fn wait_for(pred: impl Fn() -> bool) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     false
+}
+
+/// The clipboard the next session shares, when a test scripts one.
+static CLIPBOARD: std::sync::Mutex<Option<pf_clipboard::ClipCoord>> = std::sync::Mutex::new(None);
+
+pub(super) fn scripted_clipboard() -> Option<pf_clipboard::ClipCoord> {
+    CLIPBOARD.lock().unwrap_or_else(|p| p.into_inner()).take()
+}
+
+/// A clipboard that goes and comes while the client wants sync on: each time the client hears
+/// what its ask resolves to, without asking again. Once it asked for off, it hears nothing.
+#[test]
+fn a_clipboard_that_comes_back_answers_the_standing_ask() {
+    if !in_clipboard_child("a_clipboard_that_comes_back_answers_the_standing_ask") {
+        return;
+    }
+    use pf_clipboard::{ClipCoord, ClipCoordCmd};
+    use punktfunk_core::clipboard::ClipEventCore;
+    use punktfunk_core::quic::{CLIP_REASON_BACKEND_UNAVAILABLE, CLIP_REASON_OK};
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (available, available_rx) = tokio::sync::watch::channel(false);
+    let (cmd_tx, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+    let (_offers, offer_rx) = tokio::sync::mpsc::unbounded_channel();
+    *CLIPBOARD.lock().unwrap() = Some(ClipCoord {
+        available: available_rx,
+        cmd_tx,
+        offer_rx,
+    });
+    let (client, host) = synthetic_session(19798, Punktfunk1Source::Synthetic, |p| p);
+    let answer = |within| {
+        let until = std::time::Instant::now() + within;
+        while std::time::Instant::now() < until {
+            let ev = client.next_clip(std::time::Duration::from_millis(50));
+            if let Ok(ClipEventCore::State {
+                enabled, reason, ..
+            }) = ev
+            {
+                return Some((enabled, reason));
+            }
+        }
+        None
+    };
+    client.clip_control(true, 0).unwrap();
+    let none = Some((false, CLIP_REASON_BACKEND_UNAVAILABLE));
+    assert_eq!(answer(HANG), none);
+    available.send_replace(true);
+    assert_eq!(answer(HANG), Some((true, CLIP_REASON_OK)));
+    assert!(matches!(
+        cmds.try_recv(),
+        Ok(ClipCoordCmd::SetEnabled(true))
+    ));
+    available.send_replace(false);
+    assert_eq!(answer(HANG), none);
+    assert!(cmds.is_empty(), "the client's copy waits for the next one");
+
+    available.send_replace(true);
+    assert_eq!(answer(HANG), Some((true, CLIP_REASON_OK)));
+    client.clip_control(false, 0).unwrap();
+    assert_eq!(answer(HANG), Some((false, CLIP_REASON_OK)));
+    available.send_replace(false);
+    available.send_replace(true);
+    let quiet = std::time::Duration::from_millis(500);
+    assert_eq!(answer(quiet), None, "nothing was asked");
+    drop(client);
+    host.join().unwrap().unwrap();
 }
 
 /// The first `StreamConfig` carries the host's end of the path: the data socket's send

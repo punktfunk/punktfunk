@@ -320,26 +320,35 @@ impl ControlTask {
         Ok(())
     }
 
-    /// Clipboard sync on or off, under the operator policy, the live grant and the backend
-    /// ([`resolve_clip_control`]), answered with the state that resolved.
+    /// Clipboard sync on or off. An ask for on stands until the client asks for off.
     async fn on_clip_control(&mut self, ctl: ClipControl) -> Step {
+        self.clip_ask = ctl.enabled.then_some(ctl);
+        self.answer_clip(ctl).await
+    }
+
+    /// Resolve `ctl` under the operator policy, the live grant and the backend
+    /// ([`resolve_clip_control`]), and answer with the state that resolved.
+    pub(super) async fn answer_clip(&mut self, ctl: ClipControl) -> Step {
         let granted = self.task.session_grants.load(Ordering::Relaxed)
             & punktfunk_core::quic::GRANT_CLIPBOARD
             != 0;
         let (enabled, resolved_policy, reason) = resolve_clip_control(
             pf_clipboard::policy(),
             granted,
-            self.task.clip.available,
+            *self.task.clip.available.borrow(),
             ctl,
         );
         self.task.clip_enabled.store(enabled, Ordering::SeqCst);
-        // Enable re-announces the host clipboard; disable drops our selection. Inert handle:
-        // a dropped send is fine.
-        let _ = self
-            .task
-            .clip
-            .cmd_tx
-            .send(ClipCoordCmd::SetEnabled(enabled));
+        // Enable shares the newest copy; disable drops the client's. With no backend there is
+        // nothing to drop, and the next one still gets that copy. Inert handle: a dropped send
+        // is fine.
+        if reason != punktfunk_core::quic::CLIP_REASON_BACKEND_UNAVAILABLE {
+            let _ = self
+                .task
+                .clip
+                .cmd_tx
+                .send(ClipCoordCmd::SetEnabled(enabled));
+        }
         tracing::info!(
             enabled,
             files = enabled && resolved_policy & punktfunk_core::quic::CLIP_POLICY_FILES != 0,

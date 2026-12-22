@@ -409,6 +409,8 @@ struct Closed {
     access: bool,
     /// The clipboard coordinator is gone.
     clip_offer: bool,
+    /// The clipboard coordinator is gone, or never ran.
+    clip_available: bool,
     /// The stream and the display's Steam watch hold the senders; the watch may outlive the stream.
     start: bool,
 }
@@ -418,6 +420,9 @@ struct Closed {
 struct ControlTask {
     task: Task,
     closed: Closed,
+    /// The client's clipboard ask while it wants sync on. Answered again as a clipboard comes
+    /// and goes.
+    clip_ask: Option<ClipControl>,
     /// First-of-class `warn!` for grant drops: a revoked client spamming the gated messages
     /// must not flood the log.
     denied: crate::session_status::GrantDrops,
@@ -526,6 +531,9 @@ pub(super) async fn run(task: Task) {
             offer = c.task.clip.offer_rx.recv(), if !c.closed.clip_offer => {
                 c.on_host_clip_offer(offer).await
             }
+            moved = c.task.clip.available.changed(), if !c.closed.clip_available => {
+                c.on_clip_available(moved.is_ok()).await
+            }
             retarget = c.task.ends.retarget_rx.recv() => c.on_retarget(retarget).await,
             gap = c.task.ends.gap_rx.recv() => c.on_gap(gap).await,
             _ = c.link_tick.tick() => {
@@ -571,6 +579,7 @@ impl ControlTask {
         link_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ControlTask {
             closed: Closed::default(),
+            clip_ask: None,
             denied: crate::session_status::GrantDrops::new(task.plane),
             held: task.terms.intent,
             told_epoch: 0,
@@ -936,6 +945,15 @@ impl ControlTask {
             self.send(&offer).await?;
         }
         Ok(())
+    }
+
+    /// A clipboard backend opened or closed: the client's standing ask is answered again.
+    async fn on_clip_available(&mut self, running: bool) -> Step {
+        self.closed.clip_available = !running;
+        match self.clip_ask {
+            Some(ask) if running => self.answer_clip(ask).await,
+            _ => Ok(()),
+        }
     }
 
     /// The rate a pipeline rebuild settled on, as the `BitrateChanged` a `SetBitrate` gets: a
