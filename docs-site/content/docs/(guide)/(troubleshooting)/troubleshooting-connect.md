@@ -50,8 +50,9 @@ OS reinstalled, needs every device paired again.
 
 Over a VPN other than Tailscale or NetBird, the host can treat the device as one on the internet.
 Its row under **Waiting for approval** then has no **Approve**, and a PIN from **Pair a device**
-fails with "Pairing hasn't started on the host." Click **Pair with PIN** on the device's row
-instead. That PIN's access starts at **Controller only**, **Until they disconnect**, so raise it
+fails with "Over the internet, this host only takes a PIN made for this device." Request access from
+the device, then click **Pair with PIN** on its row
+([the steps](/docs/friends-over-the-internet#port-forwarding)). That PIN's access starts at **Controller only**, **Until they disconnect**, so raise it
 before you pair if the device is yours.
 
 ## After connecting

@@ -8,8 +8,6 @@
 	"apple_link_confirm_asks_library": "Ein Link möchte die Spielebibliothek von {host} öffnen.",
 	"apple_link_open_library": "Bibliothek öffnen",
 	"apple_link_unsaved_browse": "{host} ist auf diesem Gerät noch nicht gespeichert. Füge ihn mit der +-Schaltfläche hinzu, um seine Bibliothek zu durchsuchen.",
-	"apple_link_unsaved_connect": "{host} ist auf diesem Gerät noch nicht gespeichert. Füge ihn mit der +-Schaltfläche hinzu. Der Link zeigt auf {address}.",
-	"apple_link_unsaved_connect_fp": "{host} ist auf diesem Gerät noch nicht gespeichert. Füge ihn mit der +-Schaltfläche hinzu. Der Link zeigt auf {address} und enthält die Identität des Hosts.",
 	"apple_pair_keychain_failed": "Die Identität dieses Geräts ließ sich nicht im Schlüsselbund speichern, daher ginge die Kopplung beim Neustart der App verloren. Entsperre den Anmeldeschlüsselbund und versuch es erneut.",
 	"apple_trust_keychain_read_failed": "Die Identität dieses Geräts ließ sich nicht aus dem Schlüsselbund lesen. Versuch es erneut.",
 	"apple_trust_no_identity": "Dieses Gerät hat noch keine Identität. Verbinde dich einmal mit einem Host, um sie anzulegen.",

@@ -8,8 +8,6 @@
 	"apple_link_confirm_asks_library": "Um link pede para abrir a biblioteca de jogos de {host}.",
 	"apple_link_open_library": "Abrir biblioteca",
 	"apple_link_unsaved_browse": "O host {host} ainda não está salvo neste dispositivo. Adicione-o com o botão + para navegar pela biblioteca dele.",
-	"apple_link_unsaved_connect": "O host {host} ainda não está salvo neste dispositivo. Adicione-o com o botão +. O link aponta para {address}.",
-	"apple_link_unsaved_connect_fp": "O host {host} ainda não está salvo neste dispositivo. Adicione-o com o botão +. O link aponta para {address} e inclui a identidade do host.",
 	"apple_pair_keychain_failed": "Não foi possível salvar a identidade deste dispositivo no chaveiro, então o pareamento seria perdido ao reiniciar o app. Desbloqueie o chaveiro de login e tente novamente.",
 	"apple_trust_keychain_read_failed": "Não foi possível ler a identidade deste dispositivo no chaveiro. Tente novamente.",
 	"apple_trust_no_identity": "Este dispositivo ainda não tem uma identidade. Conecte-se a um host uma vez para criá-la.",

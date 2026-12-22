@@ -408,8 +408,8 @@ public struct DeepLink: Equatable, Sendable {
         /// `host=` recovery parameter. A link may not act on a guess, so this one waits for the
         /// user's confirmation; past that it is the `.known` path exactly.
         case confirm(StoredHost)
-        /// No record, but the link says where to dial. `DeepLinkRouter` turns it into a notice that
-        /// names the target, never a connect.
+        /// No record, but the link says where to dial. `DeepLinkRouter` offers its
+        /// pairing, never a connect.
         case unknown(address: String, port: UInt16, name: String?, fp: String?)
         /// The name matched more than one saved host — refuse with a notice, never guess.
         case ambiguous
@@ -421,14 +421,16 @@ public struct DeepLink: Equatable, Sendable {
 
     /// Could this reference be a network address (an IP literal or a host name) rather than a
     /// record id or a display name? Only then may an unmatched reference become "an unknown host
-    /// at this address". A stable id that no longer resolves is NOT an address: offering to dial a
-    /// UUID as a hostname would turn a wiped store into a dead end instead of `host=` recovery.
+    /// at this address". An id is NOT an address: offering to dial one as a hostname would be a
+    /// dead end instead of `host=` recovery. A record's id is a UUID; a host's own id is the same
+    /// 32 hex digits without dashes.
     static func looksLikeAddress(_ s: String) -> Bool {
         let chars = Array(s)
         let uuidShaped = chars.count == 36 && chars.enumerated().allSatisfy { i, c in
             [8, 13, 18, 23].contains(i) ? c == "-" : c.isHexDigit
         }
-        guard !uuidShaped, !s.isEmpty else { return false }
+        let hostIDShaped = chars.count == 32 && chars.allSatisfy(\.isHexDigit)
+        guard !uuidShaped, !hostIDShaped, !s.isEmpty else { return false }
         return s.allSatisfy { c in
             c.isASCII && (c.isLetter || c.isNumber || ".-_:[]".contains(c))
         }

@@ -84,6 +84,7 @@ struct SideView<Shell: View>: View {
                 }
                 Button(L10n.pairUsePin) {
                     DispatchQueue.main.async {
+                        store.keep(req.host)
                         side.pairThen = req.thenConnect
                         side.pairingTarget = req.host
                     }
@@ -91,7 +92,7 @@ struct SideView<Shell: View>: View {
                 Button(L10n.commonCancel, role: .cancel) {}
             } message: { req in
                 Text(
-                    L10n.pairRequiredBody(host: req.host.displayName) + "\n\n"
+                    req.said ?? L10n.pairRequiredBody(host: req.host.displayName) + "\n\n"
                         + String(
                             localized: req.advertisedFingerprint == nil
                                 ? L10n.pairIntroPinOnly : L10n.pairIntro))
@@ -332,7 +333,7 @@ struct SideView<Shell: View>: View {
         ConsoleHomeView(
             store: store, model: model, discovery: discovery, waker: waker,
             entry: $entry, notice: $notice, pairing: side.pairingBinding,
-            linkConfirm: $linkConfirm, runLink: runLink,
+            approval: $side.approvalChoice, linkConfirm: $linkConfirm, runLink: runLink,
             onFailed: { side.consoleFailed = true },
             onPaired: { side.handlePaired($0, $1, store: store) },
             connect: { flow.connect($0, preset: $1, profile: $2) },

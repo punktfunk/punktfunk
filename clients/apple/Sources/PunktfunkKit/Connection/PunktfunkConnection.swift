@@ -1575,12 +1575,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         } }
         guard let opened = dialed else {
             if let rejection = HostRejection(status: connectStatus) {
-                // The host's own words, read on this thread right after the refusal. The wire
-                // caps them at 853 bytes with the separators.
-                var said = [CChar](repeating: 0, count: 1024)
-                let ok = punktfunk_connect_refusal_message(&said, UInt(said.count)) == statusOK
-                let text = ok ? HostText.message(lines: String(cString: said)) : nil
-                throw PunktfunkClientError.rejected(rejection, said: text)
+                throw PunktfunkClientError.rejected(rejection, said: hostRefusalText())
             }
             throw PunktfunkClientError.connectFailed
         }

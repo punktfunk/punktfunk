@@ -452,8 +452,16 @@ internal class ConnectController(
                 }
                 // Cause-specific: an operator denial, an approval timeout, and a request that
                 // never reached the host are different problems with different fixes.
-                is HostServices.Paired.Failed ->
-                    status = context.getString(ConnectErrors.connectMessage(paired.token, requestAccess = true))
+                is HostServices.Paired.Failed -> {
+                    val why = paired.said.ifEmpty {
+                        context.getString(ConnectErrors.connectMessage(paired.token, requestAccess = true))
+                    }
+                    if (paired.needsPin) {
+                        pendingTrust = target.copy(kind = PendingTrust.Kind.PAIR, said = why)
+                    } else {
+                        status = why
+                    }
+                }
             }
         }
     }

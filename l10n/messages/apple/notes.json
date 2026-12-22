@@ -8,8 +8,6 @@
 	"apple_link_confirm_asks_library": "host: the saved host's name.",
 	"apple_link_open_library": "Answer to a link that opens a host's library.",
 	"apple_link_unsaved_browse": "A link opened the library of a host this device doesn't know. host: the name or address from the link.",
-	"apple_link_unsaved_connect": "host: the name or address from the link; address: host:port it points at.",
-	"apple_link_unsaved_connect_fp": "As link_unsaved_connect, for a link that also carries the host's fingerprint.",
 	"apple_trust_not_paired_with": "host: the host's name.",
 	"apple_unlock_biometry_reason": "The reason the system's Face ID / Touch ID sheet shows after the app's name, so it starts lowercase. name: the profile; host: the host's name.",
 	"apple_unlock_password_for": "Title of the TV text entry for the password. name: the profile's name.",

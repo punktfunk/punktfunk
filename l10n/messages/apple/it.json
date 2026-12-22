@@ -8,8 +8,6 @@
 	"apple_link_confirm_asks_library": "Un link chiede di aprire la libreria di giochi di {host}.",
 	"apple_link_open_library": "Apri libreria",
 	"apple_link_unsaved_browse": "{host} non è ancora salvato su questo dispositivo. Aggiungilo con il pulsante + per sfogliarne la libreria.",
-	"apple_link_unsaved_connect": "{host} non è ancora salvato su questo dispositivo. Aggiungilo con il pulsante +. Il link punta a {address}.",
-	"apple_link_unsaved_connect_fp": "{host} non è ancora salvato su questo dispositivo. Aggiungilo con il pulsante +. Il link punta a {address} e include l’identità dell’host.",
 	"apple_pair_keychain_failed": "Impossibile salvare l’identità di questo dispositivo nel portachiavi, quindi l’associazione andrebbe persa al riavvio dell’app. Sblocca il portachiavi di login e riprova.",
 	"apple_trust_keychain_read_failed": "Impossibile leggere l’identità di questo dispositivo dal portachiavi. Riprova.",
 	"apple_trust_no_identity": "Questo dispositivo non ha ancora un’identità. Connettiti a un host una volta per crearla.",

@@ -144,6 +144,17 @@ pub fn pin_dialog(
     identity: (String, String),
     req: ConnectRequest,
 ) {
+    pin_dialog_saying(window, sender, identity, req, client::pair_intro_pin_only());
+}
+
+/// [`pin_dialog`] with `body` over the fields.
+fn pin_dialog_saying(
+    window: &adw::ApplicationWindow,
+    sender: &ComponentSender<AppModel>,
+    identity: (String, String),
+    req: ConnectRequest,
+    body: &str,
+) {
     let entry = gtk::Entry::builder()
         .input_purpose(gtk::InputPurpose::Digits)
         .placeholder_text(client::pair_pin_placeholder())
@@ -167,10 +178,7 @@ pub fn pin_dialog(
     pin_caption.set_halign(gtk::Align::Start);
     fields.append(&pin_caption);
     fields.append(&entry);
-    let dialog = adw::AlertDialog::new(
-        Some(&client::pair_title(&req.host.name)),
-        Some(client::pair_intro_pin_only()),
-    );
+    let dialog = adw::AlertDialog::new(Some(&client::pair_title(&req.host.name)), Some(body));
     dialog.set_extra_child(Some(&fields));
     dialog.add_responses(&[
         ("cancel", common::common_cancel()),
@@ -203,26 +211,29 @@ pub fn pin_dialog(
         });
         glib::spawn_future_local(async move {
             match rx.recv().await {
-                Ok(Ok(paired)) => {
-                    let link = req.from_link;
-                    sender.input(AppMsg::Toast(match &paired.saved {
-                        Ok(()) if link => desktop::desktop_pair_paired_connecting().into(),
-                        Ok(()) => client::pair_paired(&req.host.name),
-                        Err(e) => client::pair_saved_failed(format!("{e:#}")),
-                    }));
-                    if link {
-                        sender.input(AppMsg::Paired {
-                            key: req.card_key(),
-                            fp_hex: paired.fp_hex,
-                        });
-                    }
-                }
+                Ok(Ok(paired)) => report_paired(&sender, &req, paired),
                 Ok(Err(msg)) => sender.input(AppMsg::Toast(msg)),
                 Err(_) => {}
             }
         });
     });
     dialog.present(Some(window));
+}
+
+/// Says that `req`'s host is paired. A link's request goes on into its connect.
+fn report_paired(sender: &ComponentSender<AppModel>, req: &ConnectRequest, paired: trust::Paired) {
+    let link = req.from_link;
+    sender.input(AppMsg::Toast(match &paired.saved {
+        Ok(()) if link => desktop::desktop_pair_paired_connecting().into(),
+        Ok(()) => client::pair_paired(&req.host.name),
+        Err(e) => client::pair_saved_failed(format!("{e:#}")),
+    }));
+    if link {
+        sender.input(AppMsg::Paired {
+            key: req.card_key(),
+            fp_hex: paired.fp_hex,
+        });
+    }
 }
 
 /// A fresh host that requires pairing: "Request access" (wait for the operator to click
@@ -318,7 +329,8 @@ pub(super) fn present_wait(
 
 /// The no-PIN "request access" flow: ask the host, which parks the request until the
 /// operator approves it in the console, under a cancelable "waiting" dialog. Approval
-/// saves the request's host as paired, with its MACs, and never starts a stream.
+/// saves the request's host as paired, with its MACs; only a link's goes on to stream. A host
+/// that takes a PIN only answers at once, and its words head the PIN dialog.
 ///
 /// The pin is the advertised fingerprint (defence against an impostor while we wait), so a
 /// host the route offers no request for (`offers`), a typed one among them, pairs with a PIN.
@@ -352,12 +364,13 @@ fn request_access(
     let (tx, rx) = async_channel::bounded(1);
     let host = req.host.clone();
     let asked = cancel.clone();
+    let pin_identity = identity.clone();
     std::thread::spawn(move || {
         let device = trust::device_name();
         let r = trust::request_access_and_save(&host, &identity, &device, Some(asked));
         let _ = tx.send_blocking(r);
     });
-    let sender = sender.clone();
+    let (sender, window) = (sender.clone(), window.clone());
     glib::spawn_future_local(async move {
         let Ok(result) = rx.recv().await else {
             return;
@@ -371,13 +384,16 @@ fn request_access(
         if cancel.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        let msg = match result {
-            Ok(paired) => match paired.saved {
-                Ok(()) => client::pair_paired(&req.host.name),
-                Err(e) => client::pair_saved_failed(format!("{e:#}")),
-            },
-            Err(e) => trust::access_error_message(&e),
-        };
-        sender.input(AppMsg::Toast(msg));
+        match result {
+            Ok(paired) => report_paired(&sender, &req, paired),
+            Err(e) => {
+                let said = trust::access_error_message(&e);
+                if trust::request_needs_pin(&e) {
+                    pin_dialog_saying(&window, &sender, pin_identity, req, &said);
+                } else {
+                    sender.input(AppMsg::Toast(said));
+                }
+            }
+        }
     });
 }
