@@ -3449,8 +3449,39 @@ fn game_mode(
     std::os::unix::net::UnixListener::bind(home.join(EI_SOCKET)).expect("a libei socket")
 }
 
+/// The [`game_mode`] whose `systemctl` holds a call that names `verb` until the test calls [`go`].
+/// The call itself leaves the file `held` in the home.
+fn slow_game_mode(
+    child: &mut std::process::Command,
+    home: &std::path::Path,
+    record: &str,
+    verb: &str,
+) -> std::os::unix::net::UnixListener {
+    let socket = game_mode(child, home, record);
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *{verb}*) : > \"$HOME/held\"\n\
+         while [ ! -e \"$HOME/go\" ]; do sleep 0.05; done;; esac\nexit 0\n"
+    );
+    std::fs::write(home.join("bin/systemctl"), script).expect("a systemctl");
+    socket
+}
+
+/// A file in the child's home.
+fn at_home(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(&std::env::var_os("HOME").expect("the child's home")).join(name)
+}
+
+/// Let the call [`slow_game_mode`] holds return.
+fn go() {
+    std::fs::write(at_home("go"), "").expect("the file");
+}
+
 /// A takeover whose hand-back is one `systemctl` call.
 const TAKEN: &str = r#"{"stopped_autologin":[],"steamos":false,"forced_screen_env":true}"#;
+
+/// A takeover of the box's Game Mode, from a host that masked it.
+const LEFT: &str =
+    r#"{"stopped_autologin":["gamescope-session-plus@steam.service"],"steamos":false}"#;
 
 /// The connects from here on find a session of `kind` live.
 fn goes_live(kind: crate::vdisplay::ActiveKind) {
@@ -3576,8 +3607,7 @@ fn a_pin_keeps_the_input_backend_of_a_vr_session() {
 #[test]
 fn a_vr_connect_on_a_desktop_releases_the_game_mode_left_behind() {
     const NAME: &str = "a_vr_connect_on_a_desktop_releases_the_game_mode_left_behind";
-    let left = r#"{"stopped_autologin":["gamescope-session-plus@steam.service"],"steamos":false}"#;
-    if child_with(NAME, true, |c, home| game_mode(c, home, left)).is_some() {
+    if child_with(NAME, true, |c, home| game_mode(c, home, LEFT)).is_some() {
         return;
     }
     goes_live(crate::vdisplay::ActiveKind::DesktopKde);
@@ -3586,4 +3616,32 @@ fn a_vr_connect_on_a_desktop_releases_the_game_mode_left_behind() {
     assert_eq!(hand_back_planned(), Some(true), "the last host's");
     server_hello(20013, vr_hello(true, true));
     assert_eq!(hand_back_planned(), None, "nothing is held");
+}
+
+/// An aim that takes longer than the handshake may last does not cost the connect: the client
+/// gets VR after the four seconds a connect waits for it, and its input once the aim is through.
+#[test]
+fn a_slow_aim_does_not_cost_the_vr_connect() {
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    const NAME: &str = "a_slow_aim_does_not_cost_the_vr_connect";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, LEFT, "unmask")
+    })
+    .is_some()
+    {
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    let _host = host(20014, 0);
+    let _driver = driver(0, 0);
+    set_backend_id("libei");
+    let from = Instant::now();
+    let client = dial(20014, Some(headset()));
+    let waited = from.elapsed();
+    assert!(client.vr().is_some());
+    assert!((4..7).contains(&waited.as_secs()), "{waited:?}");
+    assert_eq!(default_backend(), Backend::Libei, "the aim still runs");
+    trailed(&client, |n| n >= 10);
+    go();
+    assert!(wait_for(|| default_backend() == Backend::KwinFakeInput));
 }

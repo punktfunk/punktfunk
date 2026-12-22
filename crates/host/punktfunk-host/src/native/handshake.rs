@@ -704,10 +704,7 @@ pub(super) async fn negotiate(
             // No display, but the keys and the mouse need a session to go to. A miss costs them,
             // never the connect.
             #[cfg(target_os = "linux")]
-            if let Err(e) = tokio::task::spawn_blocking(crate::compositor_route::aim_vr_input).await
-            {
-                tracing::warn!(error = %e, "vr: input not aimed at the live session");
-            }
+            aim_vr_input().await;
             (None, None)
         }
         None => negotiate_compositor(&n, &hello).await?,
@@ -1806,6 +1803,27 @@ fn welcome_host_caps2(source: Punktfunk1Source, caps: &LiveCaps) -> u8 {
             }
             _ => 0,
         }
+}
+
+/// How long a VR connect waits for its input. The handshake and the Mac's connect each end after
+/// 10 s, so the other steps keep 6 s.
+#[cfg(target_os = "linux")]
+const VR_AIM_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// [`aim_vr_input`](crate::compositor_route::aim_vr_input) off the async thread, waited for at
+/// most [`VR_AIM_WITHIN`]: a running hand-back of Game Mode or a Steam that closes a game holds
+/// it for longer. It then finishes by itself, and input arrives once it has.
+#[cfg(target_os = "linux")]
+async fn aim_vr_input() {
+    let aim = tokio::task::spawn_blocking(crate::compositor_route::aim_vr_input);
+    match tokio::time::timeout(VR_AIM_WITHIN, aim).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "vr: input not aimed at the live session"),
+        Err(_) => tracing::warn!(
+            waited = ?VR_AIM_WITHIN,
+            "vr: input not aimed yet, the connect goes on without it"
+        ),
+    }
 }
 
 /// Compositor for Welcome plus the gamescope route as a value; synthetic has neither. A seat's
