@@ -235,6 +235,19 @@ impl SessionPads {
         }
     }
 
+    /// Whether `f`, not yet handled, is a person acting: it moves its pad
+    /// ([`crate::inject::pad_moves`]) or unplugs it.
+    fn moves(&self, f: &GamepadFrame) -> bool {
+        let Some(wire) = usize::try_from(f.index).ok().filter(|&w| w < MAX_PADS) else {
+            return false;
+        };
+        let last = self.last[wire];
+        if f.active_mask & (1 << wire) == 0 {
+            return last.is_some();
+        }
+        crate::inject::pad_moves(last, *f)
+    }
+
     /// Apply one decoded controller event (create/destroy by mask, then state) in OS-slot space.
     fn handle(&mut self, ev: &GamepadEvent) {
         let Some(ev) = self.in_slot_space(ev, std::time::Instant::now()) else {
@@ -1010,15 +1023,18 @@ impl ControlPeer {
 
     /// Inject one input plaintext under the grant mask, each class one mask test: gamepad to
     /// this session's pads, pen/touch through the pointer, keys and mouse to the injector.
-    /// Decodable input lifts the suspend veto whether or not it is granted; a keepalive is
-    /// not input and lifts nothing. While the pads rest off the console a pad packet only
-    /// removes pads: its mask goes through on a frame at rest. Keys and mouse carry this
-    /// peer's end flag.
+    /// Keys, mouse, touch, pen and a pad's arrival lift the suspend veto whether or not they are
+    /// granted. A pad's state lifts it only where it plays and moves the pad
+    /// ([`SessionPads::moves`]), since a client repeats the state of a pad nobody touches; a
+    /// keepalive lifts nothing. While the pads rest off the console a pad packet only removes
+    /// pads: its mask goes through on a frame at rest. Keys and mouse carry this peer's end flag.
     fn inject(&mut self, state: &GsState, pt: &[u8], inj_tx: &InputSender, grants: u32) {
         // Gate gamepad before the manager sees it: without GAMEPAD the creating event never
         // arrives, so no uinput node and no pad-audio streamer.
         if let Some(gp) = super::gamepad::decode(pt) {
-            crate::sleep_inhibit::note_input();
+            if matches!(gp, GamepadEvent::Arrival { .. }) {
+                crate::sleep_inhibit::note_input();
+            }
             if !self.desk {
                 if let GamepadEvent::State(f) = &gp {
                     if f.active_mask != self.pads_active && f.active_mask & !self.pads_active == 0 {
@@ -1035,6 +1051,9 @@ impl ControlPeer {
             if self.drops.permitted(grants, GrantClass::Gamepad) {
                 state.counters.input_rich.fetch_add(1, Ordering::Relaxed);
                 if let GamepadEvent::State(f) = &gp {
+                    if self.pads.moves(f) {
+                        crate::sleep_inhibit::note_input();
+                    }
                     self.pads_active = f.active_mask;
                 }
                 self.pads.handle(&gp);
@@ -2554,6 +2573,37 @@ mod tests {
         peer.follow_desk(true, &tx);
         send(&mut peer, 3, &gamepad_msg());
         assert_eq!((rich(), peer.pads_active), (2, 1));
+    }
+
+    /// A client repeats the state of a pad nobody touches, which must not lift the suspend veto:
+    /// only the pad's first state, a change and its removal do.
+    #[test]
+    fn a_resting_pad_does_not_lift_the_suspend_veto() {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        let state = launched_state();
+        let mut peer = super::ControlPeer::new();
+        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+        peer.pads = super::SessionPads::with_slots(PadSlotMap::with_pool(pool));
+        let (tx, _rx) = channel();
+        let held = gamepad_msg();
+        let mut released = held.clone();
+        released[20] = 0; // buttons, low half
+        let gone = gamepad_msg_with(0);
+        let mut seq = 0;
+        let mut lifts = |msg: &[u8], grants| {
+            let before = crate::sleep_inhibit::NOTED.get();
+            super::on_receive(&state, &client_seal(seq, msg), &mut peer, &tx, grants);
+            seq += 1;
+            crate::sleep_inhibit::NOTED.get() - before
+        };
+        assert_eq!(lifts(&held, GRANT_ALL), 1, "the first state");
+        assert_eq!(lifts(&held, GRANT_ALL), 0, "the same state again");
+        assert_eq!(lifts(&released, GRANT_ALL), 1, "a button came up");
+        assert_eq!(lifts(&released, GRANT_ALL), 0, "at rest");
+        assert_eq!(lifts(&held, GRANT_KEYBOARD), 0, "a pad that may not play");
+        assert_eq!(lifts(&gone, GRANT_ALL), 1, "unplugged");
+        assert_eq!(lifts(&gone, GRANT_ALL), 0, "its removal again");
+        assert_eq!(lifts(&key_msg(true, 30), 0), 1, "a key, granted or not");
     }
 
     /// A Moonlight pad takes a host-wide slot: alone, wire 0 is slot 0; beside a native

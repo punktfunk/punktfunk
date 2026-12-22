@@ -43,6 +43,8 @@ pub(crate) struct PaceFacts {
     pub(crate) anchored: bool,
     /// The refresh verdict pacing follows.
     pub(crate) verdict: Cadence,
+    /// The earliest instant a tearing present may go out; 0: not held.
+    pub(crate) held_until_ns: u64,
 }
 
 /// What one pass knows of a side.
@@ -108,7 +110,8 @@ impl PaceState {
     /// it a lead ahead of the slot, latency as early as the present before it allows. With
     /// several sides an anchored window aims a present at a slot a lead ahead of it, planned
     /// from the earliest front frame; an older front plans for the next latch it can still
-    /// make. Off the grid the present takes whatever the stores release. Each side's `take`
+    /// make. Off the grid the present takes whatever the stores release, not before
+    /// [`PaceFacts::held_until_ns`]. Each side's `take`
     /// runs once the present goes; `slot_after` is the latch clock's next slot.
     pub(crate) fn step<T>(
         &mut self,
@@ -147,6 +150,10 @@ impl PaceState {
             }
             any.then_some(())
         };
+        if !on_grid && f.now_ns < f.held_until_ns {
+            self.present_ns = front_due_ns.map_or(0, |due| due.max(f.held_until_ns));
+            return PaceAction::Wait;
+        }
         let taken = if on_grid {
             match slots.pick(
                 f.now_ns,
@@ -364,6 +371,7 @@ mod tests {
                 estimated,
                 anchored,
                 verdict,
+                held_until_ns: 0,
             };
             let side = SideFacts {
                 front_due_ns: front_due(&store),
@@ -698,6 +706,7 @@ mod tests {
             estimated: false,
             anchored: true,
             verdict: Cadence::Fixed,
+            held_until_ns: 0,
         };
         let side = |front_due_ns| SideFacts {
             front_due_ns,
@@ -782,6 +791,7 @@ mod tests {
                     estimated: false,
                     anchored: true,
                     verdict: Cadence::Fixed,
+                    held_until_ns: 0,
                 };
                 let [fa, fb] = stores.each_ref().map(|s| SideFacts {
                     front_due_ns: s.front().map(|f| f.1 as u64),

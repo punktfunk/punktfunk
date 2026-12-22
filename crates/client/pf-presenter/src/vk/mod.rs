@@ -1287,6 +1287,12 @@ impl Presenter {
         )
     }
 
+    /// Presents tear, and a vblank waiter reads how long each one waits for the next vblank:
+    /// what [`crate::ceiling_hold::CeilingHold`] goes by.
+    pub(crate) fn tears_beside_a_vblank_waiter(&self) -> bool {
+        self.present_mode == vk::PresentModeKHR::IMMEDIATE && self.glass_estimated()
+    }
+
     /// The glass clock's samples, then the native lane's, which the compositor stamped.
     pub(crate) fn take_presented_samples(&mut self) -> Vec<present_timing::PresentedSample> {
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]

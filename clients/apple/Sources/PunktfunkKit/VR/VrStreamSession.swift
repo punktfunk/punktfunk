@@ -63,6 +63,10 @@ public struct VrStreamStats: Equatable {
     /// Frames with a render pose but no tracking generation: held, not turned.
     public var framesHeldForGeneration = 0
     public var posesSent = 0
+    /// The spread of postures over the stream, once it has ended: the eyes' height at each refresh,
+    /// in metres, above the floor the core assumed. It tells nothing of the player's own height,
+    /// and counts a headset that nobody wears too.
+    public var eyeHeightM = VrSpread()
     public var present = VrPresentStats()
 }
 
@@ -79,11 +83,11 @@ private let sessionLog = ClientLog(category: "vr")
 /// main thread, the link's `onEnd` on its pump thread and frames on a decoder's callback thread.
 /// Each end, from any of them or `stop`, claims the one end under `shared`'s lock and queues the
 /// teardown; nothing waits on a callback, so `stop` and a callback ending the stream at once
-/// cannot deadlock. An end gives the controllers back at once. The teardown stops the poses,
-/// closes the connection, stops the presenter on the main thread, closes the USB session and
-/// waits for the controllers' last reports. The main thread may wait for those too, with
-/// `waitForControllers`, and for nothing else of an end. Every end the client decides tells the
-/// host the user quit. A session released without `stop` ends as stopped.
+/// cannot deadlock. An end gives the controllers back at once, or once their lights are off when
+/// the cameras placed the hands. The teardown stops the poses, closes the connection, stops the
+/// presenter on the main thread, closes the USB session and waits for the controllers' last
+/// reports, the main thread too with `waitForControllers`, and for nothing else of an end. Every
+/// end the client decides tells the host the user quit. One released without `stop` ends as stopped.
 ///
 /// `onRefresh` runs on the presenter's real-time thread: it stores the pose under a lock held for
 /// a few stores and signals the pose queue, which sends it, so no send ever waits on that thread.
@@ -108,6 +112,9 @@ public final class VrStreamSession: @unchecked Sendable {
     /// How long an end waits for the controllers: their last reports free the triggers, and a
     /// write to a controller that just died has no time limit.
     static let releaseWaitS = 0.3
+    /// How much longer when the cameras place the hands: the controllers' lights go off, then the
+    /// cameras. With it an end stays inside `VrStreamDriver.quitWaitS`.
+    static let handsWaitS = SenseControllers.handsEndS + SenseCameras.offS
 
     private let refreshHz: Int
     private let releaseWaitS: Double
@@ -135,6 +142,8 @@ public final class VrStreamSession: @unchecked Sendable {
 
     private struct Shared {
         var ended = false
+        /// The cameras were to place the hands, so the end takes `handsWaitS` longer.
+        var hands = false
         var stats = VrStreamStats()
         var presenter: VrPresenting?
         var link: VrStreamLink?
@@ -148,6 +157,8 @@ public final class VrStreamSession: @unchecked Sendable {
         var offsetNs: Int64 = 0
         var lead = VrLead()
         let leadLog = VrLeadLog()
+        /// In decimetres: the bins then lie 5 mm apart and reach 10 m.
+        let eyeHeightDm = VrTally.Histogram()
 
         /// A picture drawn for the first time by the refresh that lights at `ns`. Its light delay
         /// goes by the offset the stamps go by, so an error in the offset counts as delay.
@@ -216,13 +227,15 @@ public final class VrStreamSession: @unchecked Sendable {
             started = true
             guard publish(.openingHeadset) else { return }
             let optics: Psvr2Optics
+            let cameras = controllers?.startHands(setCameras: { [headset] in try headset.setCameras($0) })
             do {
-                optics = try headset.open(onGone: { [weak self] in self?.end(.headsetLeft) })
+                optics = try openHeadset(cameras)
             } catch {
                 sessionLog.warning("open vr headset: \(error)")
                 end(.headsetUnavailable)
                 return
             }
+            if !isEnded { cameras?.begin() }
             let takesLevels = levels.begin()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self.startPresenter(optics, takesLevels: takesLevels) }
@@ -230,12 +243,28 @@ public final class VrStreamSession: @unchecked Sendable {
         }
     }
 
+    /// The control queue. A headset that does not open with the streams for the hands is opened
+    /// without them, unless it is not there.
+    private func openHeadset(_ cameras: SenseCameras?) throws -> Psvr2Optics {
+        let gone = { @Sendable [weak self] in self?.end(.headsetLeft) ?? () }
+        guard let cameras else { return try headset.open(cameras: nil, onGone: gone) }
+        shared.withLockUnchecked { $0.hands = true }
+        do { return try headset.open(cameras: cameras, onGone: gone) } catch {
+            guard !isEnded, ![.notFound, .unplugged].contains(error as? Psvr2Error) else { throw error }
+            cameras.lost(error)
+            return try headset.open(cameras: nil, onGone: gone)
+        }
+    }
+
     /// Ends the stream. Any thread; a second end changes nothing.
     public func stop() { end(.stopped) }
 
-    /// After a `stop`, returns once the controllers had their last reports, or after
-    /// `releaseWaitS`. Any thread, the main thread too.
-    public func waitForControllers() { _ = released.wait(timeout: .now() + releaseWaitS) }
+    /// After a `stop`, returns once the controllers had their last reports and the cameras are off,
+    /// or after `releaseWaitS`, with `handsWaitS` more when the cameras placed the hands. Any thread,
+    /// the main thread too.
+    public func waitForControllers() {
+        _ = released.wait(timeout: .now() + releaseWaitS + (parts.placesHands ? Self.handsWaitS : 0))
+    }
 
     /// After the end, `present` holds the presenter's last numbers.
     public func stats() -> VrStreamStats {
@@ -265,6 +294,7 @@ public final class VrStreamSession: @unchecked Sendable {
                     if let pose { lastGeneration = pose.trackingGeneration }
                     shared.withLockUnchecked { s in
                         if changed, let pose { s.generations.note(pose.trackingGeneration, at: ns) }
+                        if let pose { s.eyeHeightDm.add(Double(pose.position.y) * 10) }
                         (s.refresh, s.refreshed) = ((pose, ns, nil), true)
                         if let drawn { s.firstDrawn(drawn, at: ns, head: pose) }
                     }
@@ -514,6 +544,8 @@ public final class VrStreamSession: @unchecked Sendable {
         let releaseWaitS: Double
         let onState: @MainActor (VrStreamState) -> Void
 
+        var placesHands: Bool { shared.withLockUnchecked { $0.hands } }
+
         /// Takes the link out of `shared`, so no state goes to it, and waits out a send under way.
         /// Nil when `link` is given and is not the live one.
         func detachLink(if link: VrStreamLink? = nil) -> VrStreamLink? {
@@ -534,7 +566,8 @@ public final class VrStreamSession: @unchecked Sendable {
             // Again: a link that landed as the stream ended opens them after the end's close. Before
             // the link's close, which waits for its threads, so a motor stops at once.
             controllers?.close(in: released)
-            let releaseEnd = DispatchTime.now() + releaseWaitS
+            let placesHands = placesHands
+            let releaseEnd = DispatchTime.now() + releaseWaitS + (placesHands ? VrStreamSession.handsWaitS : 0)
             link?.close(quit: true)
             // On the main thread, after a `startPresenter` already queued there has run.
             let shared = shared, submitLock = submitLock
@@ -549,21 +582,28 @@ public final class VrStreamSession: @unchecked Sendable {
                     guard let presenter else { return }
                     presenter.stop()
                     let last = presenter.stats()
-                    shared.withLockUnchecked { $0.stats.present = last }
+                    let eyes = shared.withLockUnchecked { s in
+                        s.stats.present = last
+                        s.stats.eyeHeightM = s.eyeHeightDm.spread.scaled(by: 0.1)
+                        return s.stats.eyeHeightM
+                    }
                     // Each as count, least/median/most.
                     sessionLog.info("""
                         vr present refreshes=\(last.refreshes) missed=\(last.missedRefreshes) \
                         prediction_ms=\(last.predictionMs.logged) present_lag_ms=\(last.presentLagMs.logged) \
-                        pose_age_ms=\(last.poseAgeMs.logged) cpu_ms=\(last.cpuMs.logged) gpu_ms=\(last.gpuMs.logged)
+                        pose_age_ms=\(last.poseAgeMs.logged) cpu_ms=\(last.cpuMs.logged) gpu_ms=\(last.gpuMs.logged) \
+                        eye_height_m=\(eyes.logged)
                         """)
                     sessionLog.info("vr lead \(shared.withLockUnchecked { $0.leadLog.line })")
                 }
             }
             levels.restore()
+            // The cameras are switched off through the USB session.
+            if placesHands { _ = released.wait(timeout: releaseEnd) }
             headset.close()
             // The app may exit once it hears of the end.
             if released.wait(timeout: releaseEnd) == .timedOut {
-                sessionLog.warning("vr controllers not released in time")
+                sessionLog.warning("vr controllers or cameras not given back in time")
             }
             shared.withLockUnchecked { $0.stats.state = .ended(reason) }
             let onState = onState
