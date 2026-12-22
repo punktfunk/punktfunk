@@ -49,6 +49,8 @@ struct Options {
     node: PathBuf,
     report: f64,
     poses: Poses,
+    /// Where the head stays, in metres; it turns at standing height without it.
+    head: Option<[f32; 3]>,
     /// Seconds before the first session opens.
     wait: f64,
     /// Seconds after the start at which the probe asks SteamVR to quit; never without it.
@@ -67,6 +69,7 @@ fn options(args: Vec<String>) -> Result<Options> {
         node: "/dev/dri/renderD128".into(),
         report: 10.0,
         poses: Poses::Fresh,
+        head: None,
         wait: 0.0,
         quit: None,
     };
@@ -99,6 +102,7 @@ fn options(args: Vec<String>) -> Result<Options> {
                     _ => bail!("--poses fresh|mixed"),
                 }
             }
+            "--head" => o.head = Some(place(&value).context("--head X,Y,Z")?),
             "--eye" => {
                 let (w, h) = value.split_once('x').context("--eye WxH")?;
                 o.eye = (w.parse()?, h.parse()?);
@@ -107,6 +111,12 @@ fn options(args: Vec<String>) -> Result<Options> {
         }
     }
     Ok(o)
+}
+
+/// Three numbers with commas between them.
+fn place(text: &str) -> Option<[f32; 3]> {
+    let all: Result<Vec<f32>, _> = text.split(',').map(str::parse).collect();
+    all.ok()?.try_into().ok()
 }
 
 /// Runs the sessions; an error when any session counted a failure, so a run that passes exits 0.
@@ -119,7 +129,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     let stop = AtomicBool::new(false);
     let begin = Instant::now();
     std::thread::scope(|s| {
-        s.spawn(|| write_poses(&server, &stop, o.poses, begin));
+        s.spawn(|| write_poses(&server, &stop, &o, begin));
         s.spawn(|| watch_driver(&server, &stop, begin));
         std::thread::sleep(Duration::from_secs_f64(o.wait));
         let out = if o.cycles == 0 {
@@ -225,29 +235,35 @@ fn cycles(server: &VrServer, reader: &mut Reader, o: &Options, begin: Instant) -
     Ok(())
 }
 
-/// A head at standing height that turns 30° either way every eight seconds.
-fn write_poses(server: &VrServer, stop: &AtomicBool, poses: Poses, begin: Instant) {
+/// The head at `t` seconds: still at `fixed`, facing forward, or at standing height and turning
+/// 30° either way every eight seconds.
+fn head_at(t: f32, fixed: Option<[f32; 3]>) -> BodyPose {
+    let w = std::f32::consts::TAU / 8.0;
+    let swing = if fixed.is_some() { 0.0 } else { 0.5 };
+    let yaw = swing * (w * t).sin();
+    BodyPose {
+        position: fixed.unwrap_or([0.0, 1.6, 0.0]),
+        orientation: [(yaw / 2.0).cos(), 0.0, (yaw / 2.0).sin(), 0.0],
+        linear_velocity: [0.0; 3],
+        angular_velocity: [0.0, swing * w * (w * t).cos(), 0.0],
+        tracking: tracking::TRACKED,
+    }
+}
+
+/// Writes the head's pose every 2 ms, at the times `--poses` asks for.
+fn write_poses(server: &VrServer, stop: &AtomicBool, o: &Options, begin: Instant) {
     while !stop.load(Ordering::Relaxed) {
         let t = begin.elapsed().as_secs_f32();
         let now = pf_vr::proto::monotonic_ns();
-        let pose_ns = match (poses, phase(t)) {
+        let pose_ns = match (o.poses, phase(t)) {
             (Poses::Mixed, 1) => now - 600_000_000,
             (Poses::Mixed, 2) => now + 300_000_000,
             _ => now,
         };
-        let w = std::f32::consts::TAU / 8.0;
-        let yaw = 0.5 * (w * t).sin();
-        let head = BodyPose {
-            position: [0.0, 1.6, 0.0],
-            orientation: [(yaw / 2.0).cos(), 0.0, (yaw / 2.0).sin(), 0.0],
-            linear_velocity: [0.0; 3],
-            angular_velocity: [0.0, 0.5 * w * (w * t).cos(), 0.0],
-            tracking: tracking::TRACKED,
-        };
         server.write_pose(&PoseSample {
             pose_ns,
             present: present::HEAD,
-            head,
+            head: head_at(t, o.head),
             ..PoseSample::default()
         });
         std::thread::sleep(Duration::from_millis(2));
@@ -594,6 +610,20 @@ fn buffer_of(frame: &pf_frame::CapturedFrame) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--head` holds the head still at its place; three numbers make a place.
+    #[test]
+    fn a_head_with_a_place_stays_there() {
+        let args = ["--head", "0.3,1.2,-0.5"].map(String::from).to_vec();
+        let head = options(args).expect("options").head;
+        assert_eq!(head, Some([0.3, 1.2, -0.5]));
+        assert_eq!(head_at(1.0, head), head_at(2.0, head));
+        assert_eq!(head_at(1.0, head).position, [0.3, 1.2, -0.5]);
+        assert_ne!(head_at(1.0, None), head_at(2.0, None));
+        for bad in ["1.2", "0,1.2", "0,1.2,0,0", "0,x,0"] {
+            assert!(options(vec!["--head".into(), bad.into()]).is_err(), "{bad}");
+        }
+    }
 
     fn count(markers: &[Marker]) -> Count {
         let mut c = Count::default();

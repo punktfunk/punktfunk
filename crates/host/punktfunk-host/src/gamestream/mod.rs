@@ -254,15 +254,7 @@ pub fn launch_hdr_capable(
     {
         let source_can_hdr = match pf_host_config::config().video_source.as_deref() {
             Some("portal") => true,
-            _ => launch_compositor(
-                pin,
-                pf_host_config::config().compositor.is_some(),
-                // Host policy only, as `stream::open_gs_virtual_source` asks it.
-                || crate::vdisplay::wants_dedicated_game_session(launches, None, false),
-                || crate::vdisplay::detect().ok(),
-            )
-            .is_some_and(|(c, dedicated)| {
-                let route = crate::vdisplay::resolve_gamescope_route(c, dedicated);
+            _ => launch_route(pin, launches).is_some_and(|(c, route)| {
                 let mirrors = crate::vdisplay::mirrors_pinned();
                 let captured = crate::vdisplay::GamescopeRoute::captured(route.as_ref(), mirrors);
                 crate::capture::capturer_supports_hdr_for(Some(c), captured.as_ref(), encoder)
@@ -287,6 +279,26 @@ pub fn launch_hdr_capable(
         let _ = (pin, launches, encoder);
         false
     }
+}
+
+/// The compositor and gamescope route a launch opens its display on, with `pin` and `launches`
+/// as [`launch_hdr_capable`] takes them.
+#[cfg(target_os = "linux")]
+pub(crate) fn launch_route(
+    pin: Option<crate::vdisplay::Compositor>,
+    launches: bool,
+) -> Option<(
+    crate::vdisplay::Compositor,
+    Option<crate::vdisplay::GamescopeRoute>,
+)> {
+    let (c, dedicated) = launch_compositor(
+        pin,
+        pf_host_config::config().compositor.is_some(),
+        // Host policy only, as `stream::open_gs_virtual_source` asks it.
+        || crate::vdisplay::wants_dedicated_game_session(launches, None, false),
+        || crate::vdisplay::detect().ok(),
+    )?;
+    Some((c, crate::vdisplay::resolve_gamescope_route(c, dedicated)))
 }
 
 /// The compositor a launch lands on, and whether gamescope runs it as a dedicated spawn:
@@ -1062,6 +1074,7 @@ mod session_tests {
                 chroma: crate::encode::ChromaFormat::Yuv420,
                 min_fec: 0,
                 hdr: false,
+                kept_hdr: None,
                 slices: 1, // no-request default; hardware decoders get single-slice AUs
                 encrypt_video: false,
                 studio_asked: crate::session_plan::StudioAsk::default(),

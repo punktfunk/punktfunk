@@ -1159,18 +1159,16 @@ impl WirePads {
         self.seq = [None; MAX_WIRE_PADS];
     }
 
-    /// Whether `snap` moves the pad: newer than the gate, and its first state or another one.
+    /// Whether `snap` moves the pad: newer than the gate, and [`crate::inject::pad_moves`].
     fn changes(&self, snap: &punktfunk_core::input::GamepadSnapshot) -> bool {
         let idx = snap.pad as usize;
-        idx < MAX_WIRE_PADS
-            && punktfunk_core::input::GamepadSnapshot::seq_newer(snap.seq, self.seq[idx])
-            && (self.mask & (1 << idx) == 0
-                || self.state[idx]
-                    != punktfunk_core::input::GamepadSnapshot {
-                        pad: 0,
-                        seq: 0,
-                        ..*snap
-                    })
+        if idx >= MAX_WIRE_PADS
+            || !punktfunk_core::input::GamepadSnapshot::seq_newer(snap.seq, self.seq[idx])
+        {
+            return false;
+        }
+        let last = (self.mask & (1 << idx) != 0).then(|| self.frame(idx));
+        crate::inject::pad_moves(last, snap.to_frame(snap.pad, self.mask))
     }
 
     /// A newer snapshot replaces the pad. An unchanged refresh (~100 ms) of a `built` pad
@@ -2042,10 +2040,7 @@ pub(super) fn input_thread(
     counters: Arc<crate::session_status::SessionCounters>,
     knobs: super::SessionKnobs,
 ) {
-    // Input is the first leg of input-to-photon: it runs above a game, as send does. Windows
-    // raises the whole process for a session instead.
-    #[cfg(target_os = "linux")]
-    pf_frame::thread_qos::boost_thread_priority(false);
+    crate::inject::raise_input_thread();
     let mut lp = InputLoop {
         pads: Pads::new(gamepad, pad_id, knobs.steam_force),
         pad_streams: PadAudioSlots::new(),

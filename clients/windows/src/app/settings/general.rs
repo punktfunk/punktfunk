@@ -115,9 +115,8 @@ pub(super) fn general_section(cx: &Cx) -> Vec<View> {
         .collect(),
         None,
     );
-    // Which interface this device opens: the device's, never a preset's, and only where the
-    // session ships its console.
-    if !preset_mode && crate::app::hosts::CONSOLE_UI_AVAILABLE {
+    // Which interface this device opens: the device's, never a preset's.
+    if !preset_mode {
         let ui = s.gamepad_ui();
         let on_toggle = setting_toggle(
             cx,

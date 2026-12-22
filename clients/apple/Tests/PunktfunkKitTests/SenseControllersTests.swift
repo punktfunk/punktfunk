@@ -637,7 +637,7 @@ final class SenseControllersTests: XCTestCase {
     }
 
     /// One half of a plausible calibration: 540°/s over 4420 counts, 1 g over 4080.
-    private static func calibration(part: UInt8) -> [UInt8] {
+    static func calibration(part: UInt8) -> [UInt8] {
         var data = [UInt8](repeating: 0, count: 116)
         func put(_ at: Int, _ v: Int16) {
             data[at] = UInt8(truncatingIfNeeded: v)
@@ -660,7 +660,7 @@ final class SenseControllersTests: XCTestCase {
 
 /// Connects and disconnects fakes as IOKit's callbacks do, on the queue it was given. `present`
 /// are connected already: `start` names them before it returns, as IOKit does.
-private final class FakeSenseBus: SenseBus {
+final class FakeSenseBus: SenseBus {
     private var queue: DispatchQueue?
     private var found: ((SenseDevice) -> Void)?
     private var left: ((SenseDevice) -> Void)?
@@ -712,7 +712,7 @@ private final class FakeSenseBus: SenseBus {
 }
 
 /// One controller lying still. It keeps `onReport` past its close, as a report under way does.
-private final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
+final class FakeSenseDevice: SenseDevice, @unchecked Sendable {
     struct Sent {
         let bytes: [UInt8]
         let ns: UInt64

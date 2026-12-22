@@ -72,6 +72,17 @@ pub trait InputInjector {
     fn motion_reports(&self) -> usize {
         1
     }
+
+    /// The locks (Caps Lock, Num Lock) that are on in state this injector keeps itself, one
+    /// bit each. 0 where the compositor or OS keeps them: those are the physical keyboard's too.
+    fn locks(&self) -> u32 {
+        0
+    }
+
+    /// Switch off those of `locks` that are on, by state and not by a key press.
+    fn clear_locks(&mut self, _locks: u32) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Preferred injection backend. Variants are per-OS so [`open`] cannot name a backend the

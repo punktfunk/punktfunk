@@ -261,7 +261,7 @@ public final class VrPresenter: @unchecked Sendable {
         if let pose {
             view = VrView(position: pose.position, orientation: pose.orientation)
             if room?.generation != pose.trackingGeneration {
-                room = (pose.position - SIMD3(0, VrRenderer.eyeHeightM, 0), pose.trackingGeneration)
+                room = (Self.roomCentre(under: pose.position), pose.trackingGeneration)
             }
         }
         guard let cb = renderer.queue.makeCommandBuffer() else { return }
@@ -278,6 +278,10 @@ public final class VrPresenter: @unchecked Sendable {
             predictionMs: Double(poseNs - nowNs) / 1e6, cpuMs: (CACurrentMediaTime() - now) * 1000)
         onRefresh?(pose, poseNs, Self.firstDrawing(drawn.frame, use: drawn.use, last: &lastDrawn))
     }
+
+    /// The floor point the waiting room is centred on for a head at `head`: height 0, the floor
+    /// that the poses sent to the host stand on.
+    static func roomCentre(under head: SIMD3<Float>) -> SIMD3<Float> { SIMD3(head.x, 0, head.z) }
 
     /// The render pose of frame `f` if this refresh, drawing as `use` says, shows it turned for
     /// the first time. Nil for a repeated drawing, and for a frame held or not shown: a held
@@ -438,9 +442,19 @@ enum VrDisplay {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var n: UInt32 = 0
         CGGetOnlineDisplayList(UInt32(ids.count), &ids, &n)
-        return ids.prefix(Int(n)).first {
-            CGDisplayVendorNumber($0) == vendor && CGDisplayModelNumber($0) == model
-        }
+        return headset(among: rows(ids.prefix(Int(n))))
+    }
+
+    /// A display's number, and the maker and model its EDID names.
+    typealias Row = (id: CGDirectDisplayID, maker: UInt32, model: UInt32)
+
+    /// The headset among `displays`; never another display, not even another of its maker's.
+    static func headset(among displays: [Row]) -> CGDirectDisplayID? {
+        displays.first { $0.maker == vendor && $0.model == model }?.id
+    }
+
+    private static func rows(_ ids: ArraySlice<CGDirectDisplayID>) -> [Row] {
+        ids.map { ($0, CGDisplayVendorNumber($0), CGDisplayModelNumber($0)) }
     }
 
     /// Where macOS has the headset's display.
@@ -462,6 +476,59 @@ enum VrDisplay {
         guard service != 0 else { return .nowhere }
         IOObjectRelease(service)
         return .offDesktop
+    }
+
+    /// What `askForDesktop` came to.
+    enum Asked: Equatable {
+        /// macOS took the change. It can still take the display off the desktop again.
+        case taken
+        case refused
+        /// This macOS or this build has no such call.
+        case unavailable
+    }
+
+    /// Asks macOS to put the headset's display on the desktop, until this process exits. These
+    /// are the two orders Control Center sends for Extended Display. The first is private, so it
+    /// is looked up by name, and the App Store build leaves this code out.
+    static func askForDesktop() -> Asked {
+        #if PUNKTFUNK_APP_STORE
+        return .unavailable
+        #else
+        typealias List = @convention(c) (UInt32, UnsafeMutablePointer<UInt32>?, UnsafeMutablePointer<UInt32>) -> Int32
+        typealias SetIndependent = @convention(c) (CGDisplayConfigRef, UInt32, Bool) -> Int32
+        guard let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW),
+              let list = dlsym(skyLight, "SLSGetDisplayList"),
+              let setIndependent = dlsym(skyLight, "SLSConfigureDisplayIndependentOutput")
+        else {
+            presenterLog.warning("vr display not asked onto the desktop: this macOS has no such call")
+            return .unavailable
+        }
+        func refused(_ step: String, _ code: Int32) -> Asked {
+            presenterLog.warning("vr display not brought onto the desktop: \(step) refused (CGError \(code))")
+            return .refused
+        }
+        // The public list leaves out a display that is off the desktop.
+        var ids = [UInt32](repeating: 0, count: 32), n: UInt32 = 0
+        let listed = unsafeBitCast(list, to: List.self)(UInt32(ids.count), &ids, &n)
+        guard listed == 0 else { return refused("display list", listed) }
+        guard find() == nil, let id = headset(among: rows(ids.prefix(Int(n)))) else {
+            presenterLog.warning("vr display not asked onto the desktop: none is kept off it")
+            return .refused
+        }
+        var config: CGDisplayConfigRef?
+        let begun = CGBeginDisplayConfiguration(&config)
+        guard begun == .success, let config else { return refused("display change", begun.rawValue) }
+        var set = unsafeBitCast(setIndependent, to: SetIndependent.self)(config, id, false)
+        if set == 0 { set = CGConfigureDisplayMirrorOfDisplay(config, id, kCGNullDirectDisplay).rawValue }
+        guard set == 0 else {
+            CGCancelDisplayConfiguration(config)
+            return refused("desktop order", set)
+        }
+        let done = CGCompleteDisplayConfiguration(config, .forAppOnly)
+        guard done == .success else { return refused("display change", done.rawValue) }
+        presenterLog.info("vr display asked onto the desktop")
+        return .taken
+        #endif
     }
 
     static func take(refreshHz hz: Int) throws -> Taken {
@@ -544,6 +611,10 @@ public struct VrSpread: Sendable, Equatable {
     public var min = 0.0
     public var median = 0.0
     public var max = 0.0
+
+    func scaled(by k: Double) -> VrSpread {
+        VrSpread(count: count, min: min * k, median: median * k, max: max * k)
+    }
 
     /// "count least/median/most", for a log line.
     var logged: String { "\(count) " + [min, median, max].map { String(format: "%.2f", $0) }.joined(separator: "/") }

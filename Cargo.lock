@@ -4146,7 +4146,10 @@ dependencies = [
 name = "pf-psvr2"
 version = "0.49.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

@@ -21,11 +21,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use windows_reactor::*;
 
-/// Whether the console (gamepad) UI is available in this build: the session binary ships
-/// its Skia `ui` feature on x64 only (the arm64 build is `--no-default-features`) — the entry
-/// points compile everywhere but only show where `--browse` can actually run.
-pub(crate) const CONSOLE_UI_AVAILABLE: bool = cfg!(target_arch = "x86_64");
-
 /// The narrowest a card gets before the grid drops a column, and the gap between cards.
 const CARD_MIN_WIDTH: f64 = 280.0;
 const CARD_GAP: f64 = 12.0;

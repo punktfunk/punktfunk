@@ -43,7 +43,8 @@ metal = ["skia-safe/metal", "skia-safe/ganesh"]
 
 # Same Linux+Windows gating as the rest of the client stack.
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
-pf-presenter = { path = "../pf-presenter", optional = true }
+# No default features on it either: its `pyrowave` compiles the same C++.
+pf-presenter = { path = "../pf-presenter", default-features = false, optional = true }
 # MenuEvent/MenuPulse (the gamepad service's menu mode drives the library).
 # `default-features = false` like every other consumer (pf-presenter, cli, session, clients/windows):
 # pf-client-core's default is `pyrowave`, which compiles the vendored PyroWave C++ — fatal on
@@ -54,7 +55,7 @@ pf-client-core = { path = "../pf-client-core", default-features = false }
 # Skia on the presenter's VkDevice (`vulkan`, which needs `ganesh`); `textlayout` = skparagraph
 # for the console's typography. rust-skia 0.158.0 (skia hash 92f4495fa0fd94959e3b) prebuilds
 #   skia-binaries-92f4495fa0fd94959e3b-<target>-ganesh-jpegd-jpege-pdf-textlayout-vulkan.tar.gz
-# for x86_64/aarch64 linux and x86_64 windows. A missing asset does not fail the build.
+# for x86_64/aarch64 linux and windows. A missing asset does not fail the build.
 # 🛑 Check the log for `DOWNLOAD AND INSTALL SUCCEEDED` on every bump: the fallback is a
 # from-source Skia build that turns a 2-minute CI leg into hours.
 #
