@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 pub use calibration::{Calibration, CalibrationError};
 
 use crate::headset::{lock, Headset};
-use crate::light_timing::{Clock, Timing};
+use crate::light_timing::{Burst, Clock, Timing};
 use crate::math::{scale, Quat, Vec3};
 use crate::sense::{self, Controller, InputReport, LedBlink, REPORT_ID_BLUETOOTH};
 use crate::tracking::clock::VtsUnwrapper;
@@ -256,6 +256,7 @@ struct HandState {
     sense: Controller,
     calibration: sense::Calibration,
     clock: Clock,
+    burst: Burst,
     /// The motion sensor's clock, without its wraps.
     ticks: Option<i64>,
     heard_ns: Option<i64>,
@@ -274,6 +275,7 @@ impl HandState {
             sense,
             calibration,
             clock: Clock::new(CLOCK_WINDOW_NS, 1),
+            burst: Burst::default(),
             ticks: None,
             heard_ns: None,
             odd: Odd::default(),
@@ -430,7 +432,11 @@ impl State {
         let hand = &mut self.hands[i];
         let device_ns = ticks * 1000 / 3;
         (hand.ticks, hand.odd) = (Some(ticks), Odd::default());
-        hand.clock.take(device_ns, arrival_ns);
+        // By the motion sensor's clock a connection's burst is up to 10 ms faster than any later
+        // report. It would put every reading of the first 30 s that much too early.
+        if hand.burst.has(device_ns, arrival_ns) == Some(false) {
+            hand.clock.take(device_ns, arrival_ns);
+        }
         hand.heard_ns = Some(arrival_ns);
         if hand.sense.ingest_at(report, arrival_ns).is_err() || !hand.sense.is_settled() {
             return;
@@ -1249,6 +1255,31 @@ pub(crate) mod tests {
             .any(|&s| lock(&h.timing).timing.found(s)));
         h.finish();
         assert_eq!(lock(&h.timing).timing.news(), Vec::<String>::new());
+    }
+
+    /// The burst lies in two quarter seconds of the clock, so its second fastest is of it as well.
+    #[test]
+    fn a_connections_burst_does_not_set_the_readings_clock() {
+        let h = hands();
+        let mut t = T0 + 200 * MS;
+        for n in 0..70 {
+            let device = (t / 1000 * 3) as u32;
+            h.motion(Side::Left, &sense_report(n, device, device), t);
+            t += MS;
+        }
+        assert_eq!(lock(&h.state).hands[0].given_ns, None);
+        for n in 70..700 {
+            let device = (t / 1000 * 3) as u32;
+            h.motion(Side::Left, &sense_report(n, device, device), t + 9 * MS);
+            t += 15 * MS;
+        }
+        let fastest = lock(&h.state).hands[0].clock.fastest().unwrap();
+        let way = 9 * MS + T0 - i64::from((T0 / 1000 * 3) as u32) * 1000 / 3;
+        assert!(
+            (fastest - way).abs() < MS / 100,
+            "{} us",
+            (fastest - way) / 1000
+        );
     }
 
     #[test]

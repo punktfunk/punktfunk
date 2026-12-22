@@ -165,6 +165,26 @@ impl Clock {
     }
 }
 
+/// Tells a new connection's burst from its later reports, by either of the controller's clocks.
+#[derive(Default)]
+pub(crate) struct Burst {
+    /// When the connection's first report arrived, and the newest report's device time.
+    heard_ns: Option<(i64, i64)>,
+    on: bool,
+}
+
+impl Burst {
+    /// Whether this report is of the burst. `None` for a connection's first one, as nothing tells
+    /// yet: a [`Clock`] starts with the next.
+    pub(crate) fn has(&mut self, device_ns: i64, arrival_ns: i64) -> Option<bool> {
+        let since = self.heard_ns.map_or(arrival_ns, |(since, _)| since);
+        let (_, last) = self.heard_ns.replace((since, device_ns))?;
+        let close = device_ns - last < BURST_GAP_NS;
+        self.on = arrival_ns - since < BURST_NS && (self.on || close);
+        Some(self.on)
+    }
+}
+
 /// The exposures, from the light reports, on the headset's clock, from the motion packets.
 struct Exposures {
     clock: Clock,
@@ -262,8 +282,7 @@ struct Hand {
     /// The controller's clock in thirds of a microsecond, without its wraps. `None` while silent.
     ticks: Option<i64>,
     since_ns: i64,
-    /// Its reports are those of a new connection's burst.
-    burst: bool,
+    burst: Burst,
     /// The delay it flashes at, by its own [`Clock`]. `None` until a search found it.
     delay: Option<i64>,
     /// Where its last flash was beside an exposure, by the two devices' own clocks.
@@ -421,18 +440,19 @@ impl Timing {
             (hand.ticks, hand.clock) = (None, Clock::default());
         }
         hand.here = true;
-        let Some(last) = hand.ticks else {
-            // Nothing tells yet whether this one is of a burst: the clock starts with the next.
-            (hand.ticks, hand.since_ns, hand.burst) =
-                (Some(i64::from(device_ticks)), arrival_ns, false);
-            return;
+        let ticks = match hand.ticks {
+            Some(last) => last + i64::from(device_ticks.wrapping_sub(last as u32) as i32),
+            None => {
+                (hand.since_ns, hand.burst) = (arrival_ns, Burst::default());
+                i64::from(device_ticks)
+            }
         };
-        let ticks = last + i64::from(device_ticks.wrapping_sub(last as u32) as i32);
         hand.ticks = Some(ticks);
-        let close = (ticks - last) * 1000 / 3 < BURST_GAP_NS;
-        hand.burst = arrival_ns - hand.since_ns < BURST_NS && (hand.burst || close);
-        let slower = if hand.burst { BURST_FASTER_NS } else { 0 };
-        hand.clock.take(ticks * 1000 / 3, arrival_ns + slower);
+        let device_ns = ticks * 1000 / 3;
+        if let Some(burst) = hand.burst.has(device_ns, arrival_ns) {
+            let slower = if burst { BURST_FASTER_NS } else { 0 };
+            hand.clock.take(device_ns, arrival_ns + slower);
+        }
     }
 
     /// The controller is not connected any more. It gets no "off" until it is heard again.
