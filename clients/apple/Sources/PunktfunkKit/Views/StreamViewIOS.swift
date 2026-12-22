@@ -215,6 +215,8 @@ public final class StreamViewController: StreamViewControllerBase {
     /// rotation, a fold or the upright half of a half-open one renegotiates the host mode 1:1.
     /// tvOS drives display modes through AVDisplayManager instead.
     private var matchFollower: MatchWindowFollower?
+    /// The compositor `followCaps` last saw.
+    private var seenCompositor = PunktfunkConnection.Compositor.auto
     /// The view the last surface ask sent beside its mode; nil before one, when the connect's
     /// stands.
     private var surfaceView: (width: UInt32, height: UInt32)??
@@ -663,11 +665,6 @@ public final class StreamViewController: StreamViewControllerBase {
             guard self?.captureEnabled == true else { return }
             connection?.send(event)
         }
-        // Apple Pencil → the stylus plane, only against a pen-capable host (elsewhere the
-        // Pencil stays a finger). Same trust gate as touch.
-        streamView.penEnabled = connection.hostSupportsPen
-        streamView.touchPassthroughEnabled = connection.hostSupportsTouch
-        streamView.textInputEnabled = connection.hostSupportsText
         // The two-finger twist → the quick-action ring, same trust gate as touch.
         streamView.onDial = { [weak self] event in
             guard let self, self.captureEnabled else { return }
@@ -726,8 +723,27 @@ public final class StreamViewController: StreamViewControllerBase {
             return connection?.sendTouchpadPinch(phase: phase, scale: scale, rotation: rotation)
                 ?? false
         }
+        #endif
+        seenCompositor = connection.resolvedCompositor
+        followCaps(connection)
+    }
+
+    /// Takes the host's capabilities as they are now, at session start and after each change: the
+    /// Pencil on the stylus plane only while the host takes a pen (else it is a finger), fingers
+    /// as wire touches, typed text, and the host's touchpad. A new compositor may take a window
+    /// size the last one refused.
+    private func followCaps(_ connection: PunktfunkConnection) {
+        streamView.penEnabled = connection.hostSupportsPen
+        streamView.touchPassthroughEnabled = connection.hostSupportsTouch
+        streamView.textInputEnabled = connection.hostSupportsText
+        #if os(iOS)
         streamView.refreshTouchpad()
         #endif
+        let compositor = connection.resolvedCompositor
+        if compositor != seenCompositor {
+            seenCompositor = compositor
+            matchFollower?.askAgain()
+        }
     }
 
     /// The app, scene, pointer-lock, ring and keyboard notifications a session follows.
@@ -843,6 +859,14 @@ public final class StreamViewController: StreamViewControllerBase {
             }
             #endif
             self.streamView.setSoftKeyboardVisible(show ?? !self.streamView.softKeyboardUp)
+        })
+        // The host changed what the session may do, as when the box switched between Game Mode
+        // and a desktop.
+        observers.append(NotificationCenter.default.addObserver(
+            forName: .punktfunkCapsChanged, object: connection, queue: .main
+        ) { [weak self, weak connection] _ in
+            guard let self, let connection else { return }
+            self.followCaps(connection)
         })
         #if os(iOS)
         // The scroll inversion changed, and with it whether core takes touchpad contacts.
@@ -1597,12 +1621,29 @@ final class StreamLayerUIView: UIView {
     /// Apple Pencil → state-full pen sample batches (the stylus plane). Active only while
     /// `penEnabled`; without it the Pencil stays on the finger path.
     var onPenBatch: (([PunktfunkPenSample]) -> Void)?
-    /// The host advertised `HOST_CAP_PEN`, so Pencil input splits out of the finger path onto
+    /// The host offers `HOST_CAP_PEN`, so Pencil input splits out of the finger path onto
     /// the pen plane — independent of the touch-input mode (drawing must not depend on it).
-    var penEnabled = false
+    /// Turned off, the Pencil leaves range, and its next contact is a finger's.
+    var penEnabled: Bool {
+        get { pencilRoute.on }
+        set {
+            guard pencilRoute.on != newValue else { return }
+            pencilRoute.on = newValue
+            if !newValue { pencil.reset() }
+        }
+    }
+    private var pencilRoute = PencilRoute()
     /// The host injects wire touch contacts (`HOST_CAP2_TOUCH`). Off, the `touch` model's
-    /// fingers drive the trackpad engine instead of vanishing on the host.
-    var touchPassthroughEnabled = true
+    /// fingers drive the trackpad engine instead of vanishing on the host. Turned off, contacts
+    /// under way are forgotten: the host lifts them as it moves its input.
+    var touchPassthroughEnabled = true {
+        didSet {
+            guard !touchPassthroughEnabled, oldValue, fingerRoute == .touch else { return }
+            touchIDs.removeAll()
+            edgeTracks.removeAll()
+            fingerRoute = nil
+        }
+    }
     /// The host types committed text (`HOST_CAP_TEXT_INPUT`), so the soft keyboard sends
     /// characters instead of US key positions.
     var textInputEnabled = false
@@ -1923,7 +1964,8 @@ final class StreamLayerUIView: UIView {
     /// the host cursor as an absolute mouse; a Pencil goes to the pen plane when the host
     /// supports it; everything else (direct finger — and the Pencil toward a pen-less host)
     /// is a host touch. Mixed batches are possible, so partition rather than branch on the
-    /// first touch. The session's first Pencil contact is logged with its route.
+    /// first touch. A Pencil contact keeps the route it began on (`PencilRoute`). The session's
+    /// first Pencil contact is logged with its route.
     private func route(_ touches: Set<UITouch>, event: UIEvent?, kind: TouchKind) {
         if kind == .down, touches.contains(where: { $0.type == .pencil }) {
             notePencil(contact: true)
@@ -1933,7 +1975,8 @@ final class StreamLayerUIView: UIView {
         for touch in touches {
             if touch.type == .indirectPointer {
                 handleIndirectPointer(touch, event: event, kind: kind)
-            } else if penEnabled, touch.type == .pencil {
+            } else if touch.type == .pencil, pencilRoute.isPen(
+                ObjectIdentifier(touch), began: kind == .down, ended: kind == .up || kind == .cancel) {
                 pencilTouches.insert(touch)
             } else {
                 fingers.insert(touch)
@@ -1998,8 +2041,9 @@ final class StreamLayerUIView: UIView {
     }
 
     #if os(iOS)
-    /// Reads the host's touchpad again (session start, each change of the scroll inversion) and
-    /// follows it. Gone, a pinch under way is forgotten: core lifted what was down.
+    /// Reads the host's touchpad again (session start, each change of the scroll inversion or of
+    /// the host's capabilities) and follows it. Gone, a pinch under way is forgotten: core lifted
+    /// what was down.
     func refreshTouchpad() {
         let host = touchpadHost?() ?? (presents: false, taps: false)
         frames.refresh(presents: host.presents, taps: host.taps)

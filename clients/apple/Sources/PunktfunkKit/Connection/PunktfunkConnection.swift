@@ -1481,6 +1481,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         opts.audio_bits = wantsHiRes ? audioBits : 0
         // The drain reopens playback when `withNextAudioPcm` reports a new audio format.
         opts.reformat |= UInt8(PUNKTFUNK_REFORMAT_AUDIO)
+        // The stream views read the compositor and the caps again on `.punktfunkCapsChanged`.
+        opts.reformat |= UInt8(PUNKTFUNK_REFORMAT_CAPS)
         opts.video_codecs = videoCodecs
         opts.preferred_codec = preferredCodec
         opts.client_caps = clientCaps

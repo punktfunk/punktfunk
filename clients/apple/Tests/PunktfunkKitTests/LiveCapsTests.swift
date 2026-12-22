@@ -88,6 +88,27 @@ final class LiveCapsTests: XCTestCase {
         XCTAssertNil(channel.shape())
     }
 
+    // MARK: Pencil
+
+    private final class Touch {}
+
+    func testAPencilContactKeepsTheRouteItBeganOn() {
+        var route = PencilRoute()
+        let (finger, pen, next) = (Touch(), Touch(), Touch())
+        func isPen(_ t: Touch, began: Bool = false, ended: Bool = false) -> Bool {
+            route.isPen(ObjectIdentifier(t), began: began, ended: ended)
+        }
+        XCTAssertFalse(isPen(finger, began: true))
+        route.on = true
+        XCTAssertFalse(isPen(finger), "a finger's contact under way stays one, so its lift arrives")
+        XCTAssertFalse(isPen(finger, ended: true))
+        XCTAssertTrue(isPen(pen, began: true))
+        XCTAssertTrue(isPen(pen))
+        route.on = false
+        XCTAssertFalse(isPen(pen), "the pen's stroke ended with the host's pen")
+        XCTAssertFalse(isPen(next, began: true))
+    }
+
     // MARK: Clipboard
 
     func testAnUnaskedRefusalKeepsTheWish() {
