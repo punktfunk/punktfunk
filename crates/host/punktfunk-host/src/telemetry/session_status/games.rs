@@ -1,5 +1,5 @@
-//! Launched games as `/status` lists them: live sessions' leases, the compat plane's
-//! one slot, the desk's own launches, and launches still waiting for their session.
+//! Launched games as `/status` lists them: live sessions' leases, the desk's own launches,
+//! and launches still waiting for their session.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -31,39 +31,40 @@ pub struct GameSnapshot {
     pub outcome: Option<punktfunk_core::quic::LaunchOutcome>,
 }
 
-/// Compat plane's launched game, while it has one.
-///
-/// The compat plane's registry entry carries no lease (`game: None`), so this
-/// slot is what keeps a Moonlight game on `/status`. One `GsState.launch`
-/// means one slot.
-fn gs_game() -> &'static Mutex<Option<Arc<crate::gamelease::LeaseShared>>> {
-    static SLOT: OnceLock<Mutex<Option<Arc<crate::gamelease::LeaseShared>>>> = OnceLock::new();
-    SLOT.get_or_init(|| Mutex::new(None))
+/// Name `shared` as the game that live session `session` streams. GameStream lists its session
+/// before the game starts, so it names the game here and not at [`super::register`]. The guard
+/// takes the name back on any stream-loop exit, ahead of the reconnect row.
+#[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
+pub fn publish_gamestream_game(
+    session: u64,
+    shared: Arc<crate::gamelease::LeaseShared>,
+) -> GamestreamGameGuard {
+    set_game(session, Some(shared));
+    GamestreamGameGuard(session)
 }
 
-/// Publish the compat plane's game. The guard retracts it on any stream-loop
-/// exit ([`super::LiveSessionGuard`]'s counterpart).
+/// Live session `session` streams `game` from now on.
 #[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
-pub fn publish_gamestream_game(shared: Arc<crate::gamelease::LeaseShared>) -> GamestreamGameGuard {
-    *gs_game().lock().unwrap_or_else(|e| e.into_inner()) = Some(shared);
-    GamestreamGameGuard
-}
-
-/// Retracts the compat plane's published game on drop.
-#[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
-pub struct GamestreamGameGuard;
-
-impl Drop for GamestreamGameGuard {
-    fn drop(&mut self) {
-        *gs_game().lock().unwrap_or_else(|e| e.into_inner()) = None;
+fn set_game(session: u64, game: Option<Arc<crate::gamelease::LeaseShared>>) {
+    if let Some(s) = registry().iter_mut().find(|s| s.id == session) {
+        s.game = game;
     }
 }
 
-/// Every launched game the host currently knows: live sessions first, then
-/// the compat plane, then games waiting out a reconnect window, then launches
-/// still running with no session ([`crate::launchreg::detached`]), then the
-/// desk's own ([`crate::desk::snapshot`]), then launches still waiting for their
-/// session ([`waiting_launch`]).
+/// Takes the game's name off its session on drop.
+#[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
+pub struct GamestreamGameGuard(u64);
+
+impl Drop for GamestreamGameGuard {
+    fn drop(&mut self) {
+        set_game(self.0, None);
+    }
+}
+
+/// Every launched game the host currently knows: live sessions first, then games waiting out
+/// a reconnect window, then launches still running with no session
+/// ([`crate::launchreg::detached`]), then the desk's own ([`crate::desk::snapshot`]), then
+/// launches still waiting for their session ([`waiting_launch`]).
 ///
 /// Sources stay separate — a grace-pending, detached or desk game has no session
 /// to hang off, and omitting it would hide a game the player can still end.
@@ -87,27 +88,6 @@ pub fn games() -> Vec<GameSnapshot> {
             })
         })
         .collect();
-    out.extend(
-        gs_game()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|g| GameSnapshot {
-                // The slot holds no session id. State is never `grace` while
-                // streaming, so the console tells this from a grace row by state.
-                session_id: None,
-                client: g.client.clone(),
-                app_id: g.game.id.clone(),
-                title: g.game.title.clone(),
-                store: g.game.store.clone(),
-                plane: g.plane,
-                state: g.state().as_str(),
-                awaiting_window: g.awaits_window(),
-                grace_remaining_s: None,
-                launched_by: g.fingerprint.clone(),
-                outcome: None,
-            }),
-    );
     out.extend(
         crate::gamelease::pending_snapshot()
             .into_iter()
@@ -195,20 +175,11 @@ pub fn waiting_launch(row: GameSnapshot) -> WaitingRow {
 pub fn live_games(app_id: Option<&str>) -> Vec<Arc<crate::gamelease::LeaseShared>> {
     let mine =
         |g: &Arc<crate::gamelease::LeaseShared>| app_id.is_none() || g.game.id.as_deref() == app_id;
-    let mut out: Vec<Arc<crate::gamelease::LeaseShared>> = registry()
+    registry()
         .iter()
         .filter_map(|s| s.game.clone())
-        .filter(&mine)
-        .collect();
-    out.extend(
-        gs_game()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter(|g| mine(g))
-            .cloned(),
-    );
-    out
+        .filter(mine)
+        .collect()
 }
 
 #[cfg(test)]
@@ -216,11 +187,12 @@ mod tests {
     use super::*;
     use crate::session_status::tests::registry_lock;
 
-    /// A Moonlight game has no live-session entry, so it is only on `/status`
-    /// while [`publish_gamestream_game`]'s guard is alive.
+    /// A Moonlight session is listed before its game starts, so the game is on `/status`, under
+    /// that session's id, only while [`publish_gamestream_game`]'s guard is alive.
     #[test]
     fn a_gamestream_game_is_visible_only_while_its_stream_runs() {
         let _registry = registry_lock();
+        let (session, _life) = crate::session_status::tests::fake_compat();
         let id = "steam:1701";
         let mine = || {
             games()
@@ -261,11 +233,12 @@ mod tests {
         assert!(mine().is_none(), "not published yet");
 
         {
-            let _pub = publish_gamestream_game(lease.shared());
+            let _pub = publish_gamestream_game(session.id, lease.shared());
             let row = mine().expect("the compat plane's game is reported");
             assert_eq!(
-                row.session_id, None,
-                "no live-session entry to attribute it to"
+                row.session_id,
+                Some(session.id),
+                "the session that streams it"
             );
             assert_eq!(row.plane, crate::events::Plane::Gamestream);
             assert_eq!(row.client, "192.0.2.7");

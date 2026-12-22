@@ -322,7 +322,7 @@ pub(in crate::game) fn prepare(
     gone: &dyn Fn() -> bool,
 ) -> Prepared {
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-    seen::prepare(target, owner);
+    seen::prepare(target, owner, gone);
     // Before prep and spawn: a later stamp would reject the process it is meant to find.
     let fresh_stamp = crate::gamelease::launch_clock();
     let fp = owner.fingerprint.as_deref();
@@ -789,7 +789,8 @@ pub(in crate::game) fn spawn(
     out
 }
 
-/// What a plane with a head of its own and a control channel adds to its session's lease.
+/// What a plane switches on for its session's lease. `head` and `outcome` need a streamed head
+/// and a control channel of the plane's own.
 #[derive(Default)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux scopes"))]
 pub(crate) struct LeaseExtras {
@@ -1181,9 +1182,11 @@ pub(crate) mod seen {
     /// One call into the layer, in call order.
     #[derive(Clone, Debug, PartialEq)]
     pub(crate) enum Step {
+        /// `gone` is what the session's end check said as the launch began.
         Prepare {
             owner: Owner,
             title: Option<String>,
+            gone: bool,
         },
         /// `now` and `child` are what `spawn` returned.
         Spawn {
@@ -1194,9 +1197,7 @@ pub(crate) mod seen {
             child: bool,
         },
         /// [`super::end_on_game_exit`] built a rule; `box_session` says it took a mark.
-        ExitRule {
-            box_session: bool,
-        },
+        ExitRule { box_session: bool },
         Lease {
             nested: bool,
             scope_pid: Option<u32>,
@@ -1238,7 +1239,11 @@ pub(crate) mod seen {
         STEPS.with(|s| s.borrow_mut().push(step));
     }
 
-    pub(super) fn prepare(target: Option<&super::LaunchTarget>, owner: &super::LaunchOwner) {
+    pub(super) fn prepare(
+        target: Option<&super::LaunchTarget>,
+        owner: &super::LaunchOwner,
+        gone: &dyn Fn() -> bool,
+    ) {
         let (pad_kind, roster, pad_device) = match &owner.pads {
             super::Pads::Session {
                 kind,
@@ -1260,6 +1265,7 @@ pub(crate) mod seen {
                 screen: owner.screen.map(|s| (s.width, s.height)),
             },
             title: target.map(|t| t.game.title.clone()),
+            gone: gone(),
         });
     }
 
@@ -1513,7 +1519,7 @@ pub(crate) mod launch_rows {
     pub(crate) fn answer(steps: Vec<seen::Step>, guard: bool, told: Vec<Told>) -> Answer {
         use seen::Step;
         let mut steps = steps.into_iter();
-        let Some(Step::Prepare { owner, title }) = steps.next() else {
+        let Some(Step::Prepare { owner, title, .. }) = steps.next() else {
             panic!("the plane's first call is not `prepare`");
         };
         let Some(Step::Spawn {
@@ -1591,11 +1597,11 @@ pub(crate) mod launch_rows {
         use crate::vdisplay::Compositor::{Gamescope, Kwin};
         let gs = owner(Plane::Gamestream, gs_fp);
         let native = owner(Plane::Native, native_fp);
-        // GameStream's lease: no window, no outcome channel, no scope.
-        let gs_lease = |nested, stamp_is_original| Lease {
+        // GameStream's lease: the window the compositor lists, no outcome channel, no scope.
+        let gs_lease = |nested, window, stamp_is_original| Lease {
             nested,
             scope_pid: None,
-            window: None,
+            window,
             outcome: false,
             stamp_is_original,
         };
@@ -1645,7 +1651,7 @@ pub(crate) mod launch_rows {
             Case {
                 row: Row::Spawns,
                 setup: Setup { ..plain },
-                gamestream: spawns(&gs, gs_lease(false, false), vec![]),
+                gamestream: spawns(&gs, gs_lease(false, toplevels, false), vec![]),
                 native: spawns(
                     &native,
                     native_lease(false, toplevels, false),
@@ -1661,7 +1667,7 @@ pub(crate) mod launch_rows {
                 gamestream: Answer {
                     started: false,
                     child: false,
-                    ..spawns(&gs, gs_lease(false, true), vec![])
+                    ..spawns(&gs, gs_lease(false, toplevels, true), vec![])
                 },
                 native: Answer {
                     started: false,
@@ -1684,7 +1690,7 @@ pub(crate) mod launch_rows {
                     child: false,
                     at: at(Gamescope, true),
                     exit_rule: Some(false),
-                    ..spawns(&gs, gs_lease(true, false), vec![])
+                    ..spawns(&gs, gs_lease(true, None, false), vec![])
                 },
                 native: Answer {
                     child: false,
@@ -1707,7 +1713,7 @@ pub(crate) mod launch_rows {
                 gamestream: Answer {
                     at: at(Gamescope, false),
                     exit_rule: Some(false),
-                    ..spawns(&gs, gs_lease(true, false), vec![])
+                    ..spawns(&gs, gs_lease(true, None, false), vec![])
                 },
                 native: Answer {
                     at: at(Gamescope, false),
@@ -1748,7 +1754,7 @@ pub(crate) mod launch_rows {
                     mirrored: true,
                     ..plain
                 },
-                gamestream: spawns(&gs, gs_lease(false, false), vec![]),
+                gamestream: spawns(&gs, gs_lease(false, toplevels, false), vec![]),
                 native: spawns(
                     &native,
                     native_lease(false, toplevels, false),
