@@ -61,8 +61,11 @@ cargo build --release -p punktfunk-probe --bin punktfunk-probe
 shape() {
   local ns=$1 dev=$2 kbit=$3 verb=${4:-add}
   local queue_pkts=$(( kbit * BUFFER_MS / 8 / 1500 + kbit * DELAY_MS / 8 / 1500 + 16 ))
+  # PF_RIG_NETEM_EXTRA adds netem words: `slot 1ms 4ms` delivers in aggregates, as Wi-Fi does.
+  # shellcheck disable=SC2086
   ip netns exec "$ns" tc qdisc "$verb" dev "$dev" root netem \
-    rate "${kbit}kbit" delay "${DELAY_MS}ms" limit "$queue_pkts" loss "${LOSS_PCT}%"
+    rate "${kbit}kbit" delay "${DELAY_MS}ms" limit "$queue_pkts" loss "${LOSS_PCT}%" \
+    ${PF_RIG_NETEM_EXTRA:-}
 }
 
 # A wall that answers with loss instead of delay: netem carries the delay only, and an
@@ -101,6 +104,18 @@ else
   shape c vc "$RATE_KBIT"
 fi
 
+# One idle-priority busy loop per CPU: an idle VM wakes late for a timer, which clumps the
+# shaped link's packets. Disowned so the probes' `wait` never waits on them.
+if [ "${PF_RIG_KEEP_AWAKE:-0}" = 1 ]; then
+  say "keep awake: $(nproc) idle-priority busy loops"
+  for _ in $(seq "$(nproc)"); do
+    chrt -i 0 bash -c 'while :; do :; done' &
+    SPIN_PIDS="${SPIN_PIDS:-} $!"
+    disown
+  done
+fi
+say "applied: mode $MODE, $(nproc) CPUs; $(ip netns exec h tc qdisc show dev vh)"
+
 # ---- prove the link before streaming over it --------------------------------
 # A profile that did not take is hours of misread trajectory. Two commands.
 say "checking the shaped link"
@@ -114,16 +129,6 @@ ip netns exec c iperf3 -c $HOST_IP -u -b "${OFFER_KBIT}k" -t 3 -f k 2>&1 | tail 
 wait %2 2>/dev/null || true
 
 # ---- the session ------------------------------------------------------------
-# One idle-priority busy loop per CPU: an idle VM wakes late for a timer, which clumps the
-# shaped link's packets. Disowned so the probes' `wait` never waits on them.
-if [ "${PF_RIG_KEEP_AWAKE:-0}" = 1 ]; then
-  say "keep awake: $(nproc) idle-priority busy loops"
-  for _ in $(seq "$(nproc)"); do
-    chrt -i 0 bash -c 'while :; do :; done' &
-    SPIN_PIDS="${SPIN_PIDS:-} $!"
-    disown
-  done
-fi
 NO_RAMP_ARG=""
 if [ "$NO_RAMP" = 1 ]; then NO_RAMP_ARG="--no-ramp"; fi
 # A PIN pairs one device, so a run with more than one probe trusts on first use instead
