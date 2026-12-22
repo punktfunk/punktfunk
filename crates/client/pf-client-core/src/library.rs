@@ -2083,6 +2083,124 @@ mod tests {
         ));
     }
 
+    /// Each failure's phrase on the desktop. The cause a host is unreachable for is part of it.
+    #[test]
+    fn each_failure_has_its_phrase() {
+        use pf_l10n::client as m;
+        let why = "no route to host";
+        let phrases = [
+            (LibraryError::NotPaired, m::error_mgmt_not_paired().into()),
+            (
+                LibraryError::PinMismatch,
+                m::error_mgmt_pin_mismatch().into(),
+            ),
+            (LibraryError::Http(503), m::error_mgmt_refused(503)),
+            (
+                LibraryError::Unreachable(why.into()),
+                m::error_mgmt_unreachable(why),
+            ),
+        ];
+        for (error, phrase) in phrases {
+            assert_eq!(error.to_string(), phrase, "{error:?}");
+        }
+    }
+
+    /// The phrase the desktop shows for each failure ureq hands back: a refusal and a changed
+    /// certificate have their own, and any other is an unreachable host with ureq's cause.
+    #[cfg(fetch)]
+    #[test]
+    fn each_transport_failure_has_its_phrase() {
+        use pf_l10n::client as m;
+        use ureq::{Error, Timeout};
+        for code in [401, 403] {
+            let refused = classify(Error::StatusCode(code)).to_string();
+            assert_eq!(refused, m::error_mgmt_not_paired());
+        }
+        for code in [404, 409, 500] {
+            let refused = classify(Error::StatusCode(code)).to_string();
+            assert_eq!(refused, m::error_mgmt_refused(code));
+        }
+        let handshake =
+            |e: rustls::Error| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e));
+        let changed = rustls::Error::InvalidCertificate(
+            rustls::CertificateError::ApplicationVerificationFailure,
+        );
+        let changed = classify(handshake(changed)).to_string();
+        assert_eq!(changed, m::error_mgmt_pin_mismatch());
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        let others = [
+            Error::Io(refused),
+            Error::Timeout(Timeout::Connect),
+            Error::Timeout(Timeout::Global),
+            Error::Timeout(Timeout::RecvBody),
+            Error::Tls("no server name"),
+            Error::Rustls(rustls::Error::DecryptError),
+            handshake(rustls::Error::DecryptError),
+            Error::HostNotFound,
+            Error::ConnectionFailed,
+            Error::TooManyRedirects,
+            Error::BodyExceedsLimit(1),
+        ];
+        for error in others {
+            let phrase = m::error_mgmt_unreachable(&error);
+            assert_eq!(classify(error).to_string(), phrase);
+        }
+    }
+
+    /// A catalog the desktop can't read is an unreachable host with the parser's cause, from
+    /// the paged route and from the whole one.
+    #[test]
+    fn an_unreadable_catalog_has_its_phrase() {
+        let phrase = |cause: serde_json::Error| {
+            pf_l10n::client::error_mgmt_unreachable(format!("bad JSON: {cause}"))
+        };
+        let paged = fetch_catalog(None, |_| Ok((200, b"{".to_vec()))).unwrap_err();
+        let cause = serde_json::from_str::<LibraryPage<GameEntry>>("{");
+        assert_eq!(paged.to_string(), phrase(cause.err().unwrap()));
+        let whole = fetch_catalog(None, |path| match path.contains("/page") {
+            true => Ok((404, Vec::new())),
+            false => Ok((200, b"[".to_vec())),
+        });
+        let cause = serde_json::from_str::<Vec<GameEntry>>("[").unwrap_err();
+        assert_eq!(whole.unwrap_err().to_string(), phrase(cause));
+    }
+
+    /// A cover is read whole up to 16 MiB. One byte more is refused, never cut short.
+    #[cfg(fetch)]
+    #[test]
+    fn a_cover_is_read_up_to_its_cap() {
+        const COVER_CAP: usize = 16 * 1024 * 1024;
+        assert_eq!(ART_MAX_BYTES, COVER_CAP as u64);
+        let read = |len: usize| {
+            use std::io::{Read as _, Write as _};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/cover", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let (mut tcp, _) = listener.accept().unwrap();
+                let mut head = Vec::new();
+                let mut chunk = [0; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = tcp.read(&mut chunk).unwrap();
+                    head.extend_from_slice(&chunk[..n]);
+                }
+                let _ = write!(tcp, "HTTP/1.1 200 OK\r\ncontent-length: {len}\r\n\r\n");
+                let _ = tcp.write_all(&vec![b'x'; len]);
+            });
+            // Only a public cover: this host is never called, so its agent has no identity.
+            let me = (String::new(), String::new());
+            let api = HostApi::new("192.0.2.7", DEFAULT_MGMT_PORT, 0, &me, None);
+            fetch_art(&api, &ureq::Agent::new_with_defaults(), &url)
+        };
+        assert_eq!(
+            read(COVER_CAP).expect("a cover at the cap").len(),
+            COVER_CAP
+        );
+        let past = read(COVER_CAP + 1).unwrap_err().to_string();
+        let cause = ureq::Error::BodyExceedsLimit(ART_MAX_BYTES);
+        let cause = format!("read image: {cause}");
+        assert_eq!(past, pf_l10n::client::error_mgmt_unreachable(cause));
+    }
+
     fn row(json: &str) -> RunningGame {
         serde_json::from_str(json).unwrap()
     }
