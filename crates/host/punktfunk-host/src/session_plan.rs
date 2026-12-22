@@ -567,7 +567,7 @@ pub(crate) struct ColourFacts {
     /// This host switches HDR off for the launched game ([`crate::library::hdr_off`]).
     pub game_hdr_off: bool,
     /// Whether the operator opts in to widening an 8-bit desktop to 10-bit SDR. `None` for a
-    /// plane that streams SDR in 8 bits only.
+    /// client that gets its SDR in 8 bits only.
     pub sdr10_widen: Option<bool>,
     /// How a display this session streams but does not light is lit: `Some(true)` in HDR. `None`
     /// for a display the session lights itself.
@@ -763,12 +763,17 @@ pub(crate) fn colour_with(
     let hdr_wanted = hdr_asked(facts.hdr_asked && !facts.game_hdr_off, facts.lit);
     let ten_bit_open = host_ten_bit && facts.ten_bit_client;
     let hdr_open = hdr_wanted && ten_bit_open;
-    let source = (facts.sdr10_widen.is_some() || hdr_open).then(source);
+    // An advert names no codec, so it promises no SDR depth.
+    let sdr10_widen = facts.sdr10_widen.filter(|_| codec.is_some());
+    let source = (sdr10_widen.is_some() || hdr_open).then(source);
     let source_hdr = source
         .as_ref()
         .is_some_and(|s| s.kind != SourceKind::Display || probes.display_hdr(s));
-    let sdr10 = match (&source, facts.sdr10_widen, codec) {
-        (Some(s), Some(widen), Some(codec)) => probes.sdr10(s, facts.joins, widen, codec),
+    let sdr10 = match (&source, sdr10_widen, codec) {
+        // The portal hands out SDR in 8 bits, and its capture takes no ask for more.
+        (Some(s), Some(widen), Some(codec)) if s.kind != SourceKind::Portal => {
+            probes.sdr10(s, facts.joins, widen, codec)
+        }
         _ => Sdr10 {
             source: false,
             chain_ok: false,
