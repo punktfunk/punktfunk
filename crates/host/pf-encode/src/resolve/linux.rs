@@ -231,6 +231,7 @@ pub(crate) fn open(
                 bit_depth,
                 hdr,
                 full_range,
+                p.slices,
                 knobs,
             ) {
                 Ok(e) => {

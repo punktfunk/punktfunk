@@ -292,6 +292,52 @@ const SMOKE_ANCHOR: usize = 6;
 
 /// Full `open` → IDR → P-frames → RFI-recovery. [`SMOKE_LOST`] is dropped; one P still
 /// references it; [`SMOKE_ANCHOR`] re-anchors on pre-loss frame 3 (no IDR).
+/// How many slices each ask gives, from the caps a driver reports.
+#[test]
+fn h265_slice_cut_follows_the_driver_caps() {
+    use super::h265_slice_cut as cut;
+    use ash::vk::VideoEncodeH265CapabilityFlagsKHR as Cap;
+    let several = Cap::MULTIPLE_SLICE_SEGMENTS_PER_TILE;
+    let any = several | Cap::ROW_UNALIGNED_SLICE_SEGMENT;
+    for flags in [Cap::empty(), Cap::ROW_UNALIGNED_SLICE_SEGMENT, several, any] {
+        assert_eq!(cut(0, 128, flags, 30, 17), [0]);
+        assert_eq!(cut(1, 128, flags, 30, 17), [0]);
+        assert_eq!(cut(8, 1, flags, 30, 17), [0]);
+        assert_eq!(cut(8, 0, flags, 30, 17), [0]);
+        if !flags.contains(several) {
+            assert_eq!(cut(8, 128, flags, 30, 17), [0]);
+        }
+    }
+
+    // RADV: 64×64 CTBs, both flags, 128 slices. 720p has 240 CTBs and 32 slices do not divide
+    // them: 8 CTBs each make 30.
+    for ((cols, rows), counts) in [
+        ((20, 12), [4, 8, 16, 30]),
+        ((30, 17), [4, 8, 16, 32]),
+        ((40, 23), [4, 8, 16, 32]),
+        ((60, 34), [4, 8, 16, 32]),
+    ] {
+        for (asked, count) in [4, 8, 16, 32].into_iter().zip(counts) {
+            let c = cut(asked, 128, any, cols, rows);
+            assert_eq!(c.len(), count, "{cols}x{rows} asked {asked}");
+            // The size a driver works out from the entry count alone.
+            let size = (cols * rows).div_ceil(c.len() as u32);
+            assert!(c.iter().enumerate().all(|(i, &a)| a == i as u32 * size));
+        }
+    }
+    assert_eq!(cut(32, 8, any, 60, 34).len(), 8);
+
+    // Whole rows: at most one slice a row, none empty, none starting inside one.
+    assert_eq!(cut(4, 128, several, 30, 17), [0, 120, 240, 360]);
+    let c = cut(32, 128, several, 30, 17);
+    assert_eq!(c, (0..17).map(|r| r * 30).collect::<Vec<_>>());
+}
+
+/// `PF_SMOKE_SLICES=N` runs the hardware tests at N slices a picture, 1 without it.
+pub(super) fn smoke_slices() -> u32 {
+    std::env::var("PF_SMOKE_SLICES").map_or(1, |n| n.parse().unwrap())
+}
+
 fn run_smoke(codec: Codec) -> Vec<crate::EncodedFrame> {
     run_smoke_opts(codec, false).expect("smoke")
 }
@@ -427,6 +473,52 @@ fn vulkan_planned_restart() {
 #[ignore = "needs a real VK_KHR_video_encode_h265 device (run on the RADV host, not the build box)"]
 fn vulkan_smoke() {
     dump_smoke(&run_smoke(Codec::H265), "h265");
+}
+
+/// Every picture carries the slices the session recorded, for each ask at 1080p and 4K. Writes
+/// `$HOME/vkenc-slices-<W>x<H>-<asked>.h265`, which must decode without an error.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h265 device"]
+fn vulkan_slice_count_table() {
+    for (w, h) in [(1920, 1080), (3840, 2160)] {
+        for asked in [1, 4, 8, 16, 32] {
+            let mut enc = VulkanVideoEncoder::open(
+                &crate::vk_util::box_node(),
+                Codec::H265,
+                PixelFormat::Bgrx,
+                w,
+                h,
+                60,
+                50_000_000,
+                true,
+                8,
+                false,
+                false,
+                asked,
+                &Knobs::from_env(),
+            )
+            .expect("open");
+            let mut stream = Vec::new();
+            let mut counts = Vec::new();
+            for i in 0..12 {
+                let frame = cpu_frame_scroll(w, h, u64::from(i) * 16_666_667, i);
+                enc.submit_indexed(&frame, i).expect("submit");
+                if i == 11 {
+                    enc.flush().expect("flush");
+                }
+                while let Some(au) = enc.poll().expect("poll") {
+                    counts.push(crate::parameter_sets::slice_count(Codec::H265, &au.data));
+                    stream.extend_from_slice(&au.data);
+                }
+            }
+            eprintln!("{w}x{h} asked {asked}: {counts:?}");
+            assert_eq!(counts, [enc.h265_slices.len() as u32; 12]);
+            if let Ok(home) = std::env::var("HOME") {
+                let p = format!("{home}/vkenc-slices-{w}x{h}-{asked}.h265");
+                std::fs::write(p, &stream).expect("write the stream");
+            }
+        }
+    }
 }
 
 /// AV1 smoke. Dumps `.obu` (TD + seq-header prefixes ahead of each frame OBU).
@@ -818,6 +910,7 @@ fn vulkan_encode_cursor_switch_follows_the_cursor() {
         8,
         false,
         true,
+        1,
         &Knobs::from_env(),
     )
     .expect("open");
@@ -1155,6 +1248,7 @@ fn vulkan_white_lands_at_the_session_range() {
             8,
             false,
             full_range,
+            smoke_slices(),
             &Knobs::from_env(),
         )
         .expect("open");
