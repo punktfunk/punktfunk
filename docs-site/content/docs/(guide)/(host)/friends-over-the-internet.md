@@ -81,21 +81,30 @@ internet, and this doesn't.
 Forward UDP `9777` to the host, and the seats' ports above with seats on. **Never forward `47990`, `47992`
 or `9778`**: the management API, the web console and browser streaming.
 
-Send your friend a [link](/docs/presets-and-links), not a bare address, so their first connect
-checks the host's identity. A device that only has the address can't ask for access. Copy the
-**Deep link** from **Host** and put your public address in place of the local one:
+Over the internet, a PIN from **Pair a device** doesn't work. The host only takes a PIN made for one
+device, and it has to see that device first. Do this together, over voice chat:
 
-```
-punktfunk://connect/<id>?host=203.0.113.5&fp=<64 hex>
-```
+1. You copy the **Deep link** from **Host**, put your public address in place of the local one, and
+   send it. A bare address isn't enough: without `fp`, a device can't request access.
 
-Once the port is open, strangers will try to connect. An unpaired device gets nothing. A request
-from the internet shows **From the internet** and has no **Approve**, because the device chose the
-name it shows. Click **Pair with PIN** on that row: the PIN works only for that device, and its
-access starts at Controller only, until they disconnect. Read the PIN out over voice chat.
+   ```
+   punktfunk://connect/<id>?host=203.0.113.5&fp=<64 hex>
+   ```
 
-If pairing keeps failing, a stranger is usually using up the same attempt limit. Wait a moment and
-try again.
+2. Your friend opens the link on the device they stream from and picks **Request access**. The app
+   then asks for a PIN.
+3. You open **Devices**. Their device is under **Waiting for approval**, marked **From the
+   internet**. Click **Pair with PIN** on that row and read the PIN out. There is no **Approve**,
+   because the device chose the name it shows.
+4. Your friend types the PIN before it runs out. Their access starts at **Controller only**, **Until
+   they disconnect**.
+
+The row goes away after ten minutes. If it's gone, or the app closed, your friend opens the link
+and requests access again.
+
+Once the port is open, strangers will try to connect too. An unpaired device gets nothing. If
+pairing keeps failing, a stranger is usually using up the same attempt limit. Wait a moment and try
+again.
 
 ## Voice chat while they play
 
