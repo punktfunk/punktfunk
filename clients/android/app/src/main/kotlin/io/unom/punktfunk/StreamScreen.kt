@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
@@ -155,6 +156,8 @@ fun StreamScreen(
             readTouchpad = { HostTouchpad.read(handle) },
             initialMicMuted = MicMuteMemory.muted(context),
             keepMicMuted = { MicMuteMemory.keep(context, it) },
+            readCapsSeq = { NativeBridge.nativeCapsSeq(handle) },
+            readCaps = { HostCaps.read(handle) },
         ).also {
             it.seed()
             // Host only: the host plays, and the stream's mute control can bring this device in.
@@ -184,17 +187,12 @@ fun StreamScreen(
     }
     // The start-of-stream banner: what this session's shortcuts ARE, said once.
     val banner = rememberStartBanner(handle)
-    // Passthrough needs a host that injects touch; without the bit every contact would vanish, so
-    // the session runs the trackpad model instead and `touchHint` below says so, once.
-    val touchUnsupported = remember(handle) {
-        initialSettings.touchMode == TouchMode.TOUCH && !NativeBridge.nativeHostSupportsTouch(handle)
-    }
-    // Live: the ring's Touch mode slot cycles it mid-stream (the gesture layer is keyed on it,
-    // so a change applies from the next gesture — trap 2 in the design: never mid-gesture).
-    var touchMode by remember(handle) {
-        mutableStateOf(if (touchUnsupported) TouchMode.TRACKPAD else initialSettings.touchMode)
-    }
-    val hostAcceptsTouch = remember(handle) { NativeBridge.nativeHostSupportsTouch(handle) }
+    // Live: the ring's Touch mode slot cycles the pick mid-stream (the gesture layer is keyed on
+    // the mode, so a change applies from the next gesture — trap 2 in the design: never
+    // mid-gesture). The pick survives a host that drops contacts for a while.
+    var touchPick by remember(handle) { mutableStateOf(initialSettings.touchMode) }
+    val touchMode by remember(handle) { derivedStateOf { effectiveTouchMode(touchPick, ui.caps.touch) } }
+    val touchUnsupported = touchPick == TouchMode.TOUCH && !ui.caps.touch
     // The quick-action ring (design/touch-client-overlay.md §2), declared ahead of the pad
     // router that opens and drives it.
     val ring = remember(handle) { RingState() }
@@ -215,7 +213,7 @@ fun StreamScreen(
     // How the picture fills the container, and the frame it places: the SurfaceView, the touch and
     // pen lanes and the mouse all map through this one placement (kit `VideoFit`).
     val videoFit = remember(handle) { VideoFit.fromName(initialSettings.videoFit) }
-    val decodedSize by rememberDecodedSize(handle)
+    val decodedSize by rememberDecodedSize(handle, ui::followCaps)
     val startLine by rememberStartLine(handle)
     fun videoFrame() = decodedSize?.let { VideoFrame(videoFit, it[0], it[1]) }
         ?: VideoFrame(videoFit, requestedMode.getOrElse(0) { 0 }, requestedMode.getOrElse(1) { 0 })
@@ -256,8 +254,9 @@ fun StreamScreen(
     // The virtual controller (design §4), shown from the ring's `pad` slot, per session.
     var padShown by remember(handle) { mutableStateOf(false) }
     val virtualPad by rememberVirtualPad(handle, padShown, initialSettings, activity)
-    var touchHint by remember { mutableStateOf(touchUnsupported) }
-    LaunchedEffect(touchHint) {
+    var touchHint by remember { mutableStateOf(false) }
+    LaunchedEffect(touchUnsupported) {
+        touchHint = touchUnsupported
         if (touchHint) {
             delay(6000)
             touchHint = false
@@ -518,6 +517,15 @@ fun StreamScreen(
     LaunchedEffect(handle, screenKey) {
         if (screenKey != null && layout != CompanionMemory.layout(context, screenKey)) askModeFor(layout)
     }
+    // The host changed what the session may do: the cursor channel follows, and a mode it
+    // refused before is asked again ([askModeFor] asks nothing while the live mode matches).
+    val seededCaps = remember(handle) { ui.capsSeq }
+    LaunchedEffect(ui.capsSeq) {
+        if (ui.capsSeq != seededCaps) {
+            peripherals.followCursor()
+            askModeFor(layout)
+        }
+    }
     // Which picture layers show: the second window's alone with the picture below on a second
     // display, both when it spans, else the activity's.
     LaunchedEffect(handle, layout, companionDisplay?.displayId) {
@@ -537,12 +545,12 @@ fun StreamScreen(
         touchMode = { touchMode },
         cycleTouchMode = {
             // Passthrough is skipped toward a host that drops contacts (§5.4).
-            val order = if (hostAcceptsTouch) TouchMode.entries else TouchMode.entries - TouchMode.TOUCH
-            touchMode = order[(order.indexOf(touchMode) + 1) % order.size]
+            val order = if (ui.caps.touch) TouchMode.entries else TouchMode.entries - TouchMode.TOUCH
+            touchPick = order[(order.indexOf(touchMode) + 1) % order.size]
         },
         keyboardGranted = { ui.accessGrants and SessionAccess.KEYBOARD != 0 },
         keyboard = { keyCapture?.setImeVisible(true) },
-        textSupported = NativeBridge.nativeTextInputSupported(handle),
+        textSupported = ui.caps.text,
         sendText = { NativeBridge.nativeSendText(handle, it) },
         stats = { ui.statsVerbosity },
         cycleStats = { ui.statsVerbosity = ui.statsVerbosity.next() },
@@ -741,8 +749,8 @@ fun StreamScreen(
     // One pen lane per session, whichever box the pen is over (design/pen-tablet-input.md §7),
     // against a HOST_CAP_PEN host with the POINTER grant. Its heartbeat keeps a still stroke
     // alive; cancelling it lifts the pen.
-    val stylus = remember(handle, pointerOk) {
-        if (pointerOk && NativeBridge.nativeHostSupportsPen(handle)) {
+    val stylus = remember(handle, pointerOk, ui.caps.pen) {
+        if (pointerOk && ui.caps.pen) {
             StylusStream { s, n -> NativeBridge.nativeSendPen(handle, s, n) }
         } else {
             null
@@ -876,7 +884,8 @@ fun StreamScreen(
                 Box(
                     Modifier.fillMaxSize().then(
                         if (stylus != null) Modifier.pointerInput(stylus) { streamStylus(stylus, liveFrame) } else Modifier,
-                    ).pointerInput(handle, touchMode, pointerOk) {
+                    // Keyed on the pen too: without one a stylus is a finger here.
+                    ).pointerInput(handle, touchMode, pointerOk, stylus) {
                         when {
                             !pointerOk -> {} // no capture — the Access chip is what says why
                             touchMode == TouchMode.TOUCH ->
@@ -961,9 +970,6 @@ fun StreamScreen(
             factory = { ctx ->
                 KeyCaptureView(ctx).also { v ->
                     keyCapture = v
-                    // Real IME text path when the host types committed text (see KeyCaptureView).
-                    v.textHandle =
-                        if (NativeBridge.nativeTextInputSupported(handle)) handle else 0L
                     v.keyLatch = peripherals.keyLatch
                     v.setOnCapturedPointerListener { _, ev ->
                         (ctx as? MainActivity)?.mouseForwarder?.onCapturedPointer(ev) ?: false
@@ -971,6 +977,8 @@ fun StreamScreen(
                     v.preIme = { ev -> (ctx as? MainActivity)?.streamKey(ev) == true }
                 }
             },
+            // Real IME text path while the host types committed text (see KeyCaptureView).
+            update = { it.textHandle = if (ui.caps.text) handle else 0L },
         )
         Column(Modifier.fillMaxSize()) {
             val upper = Modifier.fillMaxWidth().then(
@@ -1365,8 +1373,18 @@ internal class KeyCaptureView(context: Context) : View(context) {
         super.onDetachedFromWindow()
     }
 
-    /** The session handle when the host types committed text; `0` = VK-only fallback. */
+    /**
+     * The session handle while the host types committed text; `0` = VK-only fallback. A change
+     * restarts a summoned keyboard on the other connection.
+     */
     var textHandle: Long = 0L
+        set(value) {
+            if (field == value) return
+            field = value
+            if (imeShown) {
+                (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.restartInput(this)
+            }
+        }
 
     /** The session's latched modifiers, which typing on the text path goes under ([HostTextConnection]). */
     var keyLatch: KeyLatch? = null
