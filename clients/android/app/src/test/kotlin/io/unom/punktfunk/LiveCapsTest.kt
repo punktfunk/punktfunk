@@ -68,4 +68,14 @@ class LiveCapsTest {
             assertEquals(mode, effectiveTouchMode(mode, hostTouch = false))
         }
     }
+
+    @Test
+    fun theClipboardIsAnnouncedAgainOnlyWhenSharingComesBack() {
+        val sharing = ClipSharing()
+        val states = listOf(true, true, false, false, true, true, false, true)
+        assertEquals(
+            listOf(false, false, false, false, true, false, false, true),
+            states.map(sharing::backOn),
+        )
+    }
 }
