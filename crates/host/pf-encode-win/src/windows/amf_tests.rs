@@ -1515,6 +1515,7 @@ fn amf_bgra_output_range_probe_live() {
             PixelFormat::RgbaF16,
             true,
             true,
+            1,
         );
         write_stream(&dir, "hdr.h265", hdr);
         match crate::amf_range::measure(Some(*luid)) {
@@ -1569,7 +1570,8 @@ fn fp16_bars(device: &ID3D11Device, w: u32, h: u32) -> ID3D11Texture2D {
     tex.expect("FP16 texture")
 }
 
-/// Six frames of `texs` through `codec` at `full_range`; `None` logs why nothing came out.
+/// Six frames of `texs` through `codec` at `full_range`, asking for `slices` per frame; `None`
+/// logs why nothing came out.
 fn encode_bars(
     device: &ID3D11Device,
     texs: &[ID3D11Texture2D],
@@ -1577,6 +1579,7 @@ fn encode_bars(
     format: PixelFormat,
     hdr: bool,
     full_range: bool,
+    slices: u32,
 ) -> Option<Vec<EncodedFrame>> {
     let (w, h, fps) = (640u32, 480u32, 60u32);
     let encode = || -> Result<Vec<EncodedFrame>> {
@@ -1594,6 +1597,7 @@ fn encode_bars(
             None,
         )?;
         enc.set_full_range(full_range);
+        enc.set_slices(slices);
         enc.set_input_ring_depth(2);
         let mut aus = Vec::new();
         for i in 0..6usize {
@@ -1632,6 +1636,36 @@ fn encode_bars(
     }
 }
 
+/// Every H.264 and HEVC access unit has several slices when several are asked for, else one.
+/// Prints the counts for 1, 4 and 8; the open's log line above each holds the driver's answer.
+#[test]
+#[ignore = "needs an AMD GPU with AMF"]
+fn amf_cuts_the_slices_asked_live() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let Some(device) = amd_d3d11_device() else {
+        eprintln!("skipping: no AMD adapter on this box");
+        return;
+    };
+    let grey = vec![128u8; 640 * 480 * 3 / 2];
+    let texs = [(); 3].map(|()| nv12_texture(&device, 640, 480, Some(&grey), BIND_SR));
+    let mut wrong = Vec::new();
+    for codec in [Codec::H264, Codec::H265] {
+        for asked in [1, 4, 8] {
+            let aus = encode_bars(&device, &texs, codec, PixelFormat::Nv12, false, true, asked);
+            let counted: Vec<_> = aus
+                .iter()
+                .flatten()
+                .map(|a| crate::parameter_sets::slice_count(codec, &a.data))
+                .collect();
+            eprintln!("SLICES {codec:?} asked {asked}: slice NALs per AU {counted:?}");
+            if counted.is_empty() || counted.iter().any(|&n| (n > 1) != (asked > 1)) {
+                wrong.push((codec, asked));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "not sliced as asked: {wrong:?}");
+}
+
 /// `aus` as `dir/name`, logged.
 fn write_stream(dir: &std::path::Path, name: &str, aus: Option<Vec<EncodedFrame>>) {
     use std::io::Write;
@@ -1664,7 +1698,7 @@ fn probe_range_streams(
             eprintln!("skipping Av1: this AMD GPU's native probe declined it");
             continue;
         }
-        let Some(aus) = encode_bars(device, texs, codec, PixelFormat::Bgra, false, full_range)
+        let Some(aus) = encode_bars(device, texs, codec, PixelFormat::Bgra, false, full_range, 1)
         else {
             continue;
         };
