@@ -3388,13 +3388,45 @@ fn a_crashing_steamvr_home_is_told_and_taken_back() {
     assert_eq!((seen(&fake), signalled(&fake)), ((0, 0, vec![]), 0));
 }
 
+/// A home whose native Steam has SteamVR, and that SteamVR's folder.
+fn home_with_steamvr() -> (tempfile::TempDir, std::path::PathBuf) {
+    let home = tempfile::tempdir().expect("a home");
+    let steamapps = home.path().join(".local/share/Steam/steamapps");
+    let steamvr = steamapps.join("common/SteamVR");
+    crate::native::stream::vr::steamvr_in(&steamvr);
+    std::fs::write(steamapps.join("appmanifest_250820.acf"), "").unwrap();
+    (home, steamvr)
+}
+
+/// The OpenXR runtime is set before the host starts SteamVR, which reads it as it starts.
+#[test]
+fn the_openxr_runtime_is_set_before_steamvr_starts() {
+    if child("the_openxr_runtime_is_set_before_steamvr_starts", true).is_some() {
+        return;
+    }
+    let (home, steamvr) = home_with_steamvr();
+    let fake = fake_steamvr(SteamvrSetup {
+        home: Some(home.path().to_owned()),
+        ..Default::default()
+    });
+    let host = host(20001, 1);
+    let client = dial(20001, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 1);
+    let at_launch = fake.state.lock().unwrap().openxr.clone();
+    assert_eq!(at_launch, Some(steamvr.join("steamxr_linux64.json")));
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
 /// With no OpenXR runtime set, the host sets SteamVR's and tells nothing. A session that finds
 /// another one, or can't set SteamVR's, is told once, streams on, and leaves the files alone.
 #[test]
 fn openxr_games_find_steamvr_or_the_client_is_told() {
     if let Some(log) = child("openxr_games_find_steamvr_or_the_client_is_told", true) {
         for (line, times) in [
-            ("no openxr runtime was set: set steamvr's", 1),
+            ("steamvr set as the account's openxr runtime", 1),
             ("openxr games may not use steamvr", 2),
             ("message_id=launch_vr_openxr_not_steamvr", 2),
             ("told the client how", 2),
@@ -3403,11 +3435,7 @@ fn openxr_games_find_steamvr_or_the_client_is_told() {
         }
         return;
     }
-    let home = tempfile::tempdir().expect("a home");
-    let steamapps = home.path().join(".local/share/Steam/steamapps");
-    let steamvr = steamapps.join("common/SteamVR");
-    crate::native::stream::vr::steamvr_in(&steamvr);
-    std::fs::write(steamapps.join("appmanifest_250820.acf"), "").unwrap();
+    let (home, steamvr) = home_with_steamvr();
     let fake = fake_steamvr(SteamvrSetup {
         owners: true,
         home: Some(home.path().to_owned()),

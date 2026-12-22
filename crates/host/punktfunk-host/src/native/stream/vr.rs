@@ -2773,6 +2773,27 @@ mod imp {
             }
         }
 
+        /// The notice about OpenXR games reaches the session in the driver's slot, and none that
+        /// was evicted.
+        #[tokio::test]
+        async fn an_evicted_session_is_not_told_about_openxr_games() {
+            for holds in [true, false] {
+                let dir = tempfile::tempdir().expect("a runtime dir");
+                let mut session = session(dir.path());
+                session.openxr = false;
+                *session.host.holder.lock().unwrap() = holds.then(|| VrHolder {
+                    identity: None,
+                    session: [0; 16],
+                    stop: session.stop.clone(),
+                    quit: Arc::default(),
+                });
+                let (told, mut said) = tokio::sync::mpsc::unbounded_channel();
+                session.tell_of_games(told);
+                let first = said.try_recv().ok().map(|o| o.message_id);
+                assert_eq!(first.is_some(), holds, "{first:?}");
+            }
+        }
+
         /// A Home that crashes is told once, taken back once no start is seen for ten seconds, and
         /// told again when it crashes again.
         #[tokio::test(start_paused = true)]

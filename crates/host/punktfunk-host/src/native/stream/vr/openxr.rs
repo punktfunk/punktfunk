@@ -5,10 +5,10 @@
 //! ones. With none of them a game finds no runtime and runs flat or not at all.
 //!
 //! A VR session sets SteamVR's where none is set, with the links that SteamVR's own setting
-//! makes, and leaves them there. It never changes a runtime that is set, a broken one included:
+//! makes, and leaves them there. It never changes another runtime that is set, nor a broken file:
 //! the client is told instead.
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -37,19 +37,14 @@ pub(super) struct Places {
 
 impl Places {
     /// The places a Steam with the environment `var` looks in; `config` is its configuration
-    /// folder when the environment names none. A `sandboxed` Steam sees none of the host's
-    /// system-wide folders.
-    pub(super) fn new(
-        var: impl Fn(&str) -> Option<OsString>,
-        config: PathBuf,
-        sandboxed: bool,
-    ) -> Places {
+    /// folder when the environment names none.
+    pub(super) fn new(var: impl Fn(&str) -> Option<OsString>, config: PathBuf) -> Places {
         let var = |key| var(key).filter(|v| !v.is_empty());
         let own = var("XDG_CONFIG_HOME").map(PathBuf::from);
         let dirs = var("XDG_CONFIG_DIRS").unwrap_or_else(|| "/etc/xdg".into());
         let mut system: Vec<PathBuf> = std::env::split_paths(&dirs).collect();
         system.push("/etc".into());
-        system.retain(|dir| dir.is_absolute() && !sandboxed);
+        system.retain(|dir| dir.is_absolute());
         Places {
             named: var("XR_RUNTIME_JSON").map(PathBuf::from),
             own: own.filter(|dir| dir.is_absolute()).unwrap_or(config),
@@ -71,38 +66,84 @@ impl Places {
             .or_else(|| files.find(|file| !missing(file)))
     }
 
-    /// Make the first of `installs`, SteamVR's folders, the runtime when none is set. An error
-    /// says why OpenXR games may not use SteamVR: another runtime is set, or this one can't be.
+    /// Make SteamVR the account's runtime unless one is set; `installs` are the native Steam's
+    /// SteamVRs, the first the one a session starts. Two more cases get the account's links:
+    /// SteamVR set system-wide, which Steam's container hides from Proton games, and a link to a
+    /// SteamVR that has moved. An error says why OpenXR games may not use SteamVR.
     pub(super) fn set_steamvr(&self, installs: &[PathBuf]) -> Result<()> {
-        if let Some(file) = self.active() {
-            return names_steamvr(&file, installs);
+        let first = installs.first().context("find steamvr's folder")?;
+        let link = self.own.join(ACTIVE[1]);
+        let Some(file) = self.active() else {
+            return self.link_steamvr(&link, first, installs);
+        };
+        let own = self.named.is_none() && file.starts_with(&self.own);
+        if own && moved(&file, MANIFEST) {
+            return self.link_steamvr(&file, first, installs);
         }
-        let steamvr = installs.first().context("find steamvr's folder")?;
-        let manifest = steamvr.join(MANIFEST);
+        let steamvr = names_steamvr(&file, installs)?;
+        if self.named.is_none() && !own {
+            return self.link_steamvr(&link, steamvr, installs);
+        }
+        let link_32 = self.own.join(ACTIVE_32);
+        if moved(&link_32, MANIFEST_32) {
+            set_link(&link_32, &steamvr.join(MANIFEST_32))?;
+        }
+        Ok(())
+    }
+
+    /// Link `active`, a file of the account's, to `steamvr`'s manifest, and the 32-bit file to
+    /// its 32-bit one, as SteamVR's setting does. A file somebody else made since the look stays,
+    /// and decides whether this is an error.
+    fn link_steamvr(&self, active: &Path, steamvr: &Path, installs: &[PathBuf]) -> Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        let (manifest, manifest_32) = (steamvr.join(MANIFEST), steamvr.join(MANIFEST_32));
         names_steamvr(&manifest, installs)?;
         let folder = self.own.join("openxr/1");
-        std::fs::create_dir_all(&folder).with_context(|| format!("create {}", folder.display()))?;
+        // The mode the XDG specification asks for.
+        let mut builder = std::fs::DirBuilder::new();
+        let made = builder.recursive(true).mode(0o700).create(&folder);
+        made.with_context(|| format!("create {}", folder.display()))?;
         // The 64-bit link is last: with it in place no later session adds the other one.
-        let (manifest_32, active_32) = (steamvr.join(MANIFEST_32), self.own.join(ACTIVE_32));
-        if manifest_32.is_file() && active_32.symlink_metadata().is_err() {
-            link(&manifest_32, &active_32)?;
+        if manifest_32.is_file() {
+            set_link(&self.own.join(ACTIVE_32), &manifest_32)?;
         }
-        let active = self.own.join(ACTIVE[1]);
-        link(&manifest, &active)?;
-        tracing::info!(file = %active.display(), runtime = %manifest.display(),
-            "no openxr runtime was set: set steamvr's");
-        Ok(())
+        if set_link(active, &manifest)? {
+            tracing::info!(file = %active.display(), runtime = %manifest.display(),
+                "steamvr set as the account's openxr runtime");
+        }
+        let now = self.active().context("find the runtime just set")?;
+        names_steamvr(&now, installs).map(drop)
     }
 }
 
-fn link(to: &Path, at: &Path) -> Result<()> {
-    std::os::unix::fs::symlink(to, at).with_context(|| format!("link {}", at.display()))
+/// Whether the link `at` leads nowhere and once led to a SteamVR's `manifest`: Steam moved
+/// SteamVR to another library, and the runtime somebody set is still SteamVR.
+fn moved(at: &Path, manifest: &str) -> bool {
+    let to = std::fs::read_link(at).unwrap_or_default();
+    let gone = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    to.ends_with(manifest) && at.metadata().is_err_and(gone)
 }
 
-/// An error unless the runtime manifest `file` names the library of one of `installs`. The
-/// loader resolves a relative `library_path` from where the manifest itself is, not from a link
-/// to it.
-fn names_steamvr(file: &Path, installs: &[PathBuf]) -> Result<()> {
+/// Link `at` to `manifest`, and say whether this call did: anything there but a link to a SteamVR
+/// that has [`moved`] stays.
+fn set_link(at: &Path, manifest: &Path) -> Result<bool> {
+    let name = manifest.file_name().and_then(|name| name.to_str());
+    let set = || {
+        if name.is_some_and(|name| moved(at, name)) {
+            std::fs::remove_file(at)?;
+        }
+        std::os::unix::fs::symlink(manifest, at)
+    };
+    match set() {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        set => (set.map(|()| true)).with_context(|| format!("link {}", at.display())),
+    }
+}
+
+/// The one of `installs` whose library the runtime manifest `file` names; an error when it is
+/// none of them. The loader resolves a relative `library_path` from where the manifest itself is,
+/// not from a link to it.
+fn names_steamvr<'a>(file: &Path, installs: &'a [PathBuf]) -> Result<&'a PathBuf> {
     let read = || -> Result<PathBuf> {
         let manifest = file.canonicalize()?;
         let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest)?)?;
@@ -111,14 +152,15 @@ fn names_steamvr(file: &Path, installs: &[PathBuf]) -> Result<()> {
         Ok(manifest.with_file_name(library).canonicalize()?)
     };
     let library = read().with_context(|| format!("read openxr runtime {}", file.display()))?;
-    let own = |dir: &PathBuf| dir.join(LIBRARY).canonicalize().ok();
-    ensure!(
-        installs.iter().filter_map(own).any(|own| own == library),
-        "{} sets the openxr runtime {}",
-        file.display(),
-        library.display()
-    );
-    Ok(())
+    let own = |dir: &&PathBuf| {
+        let own = dir.join(LIBRARY).canonicalize();
+        own.is_ok_and(|own| own == library)
+    };
+    let steamvr = installs.iter().find(own);
+    steamvr.with_context(|| {
+        let (file, library) = (file.display(), library.display());
+        format!("{file} sets the openxr runtime {library}")
+    })
 }
 
 /// What the client is told when OpenXR games may not use SteamVR. A client that shows launch
@@ -160,6 +202,20 @@ mod tests {
         dir: tempfile::TempDir,
         places: Places,
         steamvr: Vec<PathBuf>,
+    }
+
+    const MANIFEST_32_LINK: &str = "active_runtime.i686.json";
+
+    /// The account's folder with both links to `steamvr`.
+    fn links(steamvr: &Path) -> [(String, String); 2] {
+        let link = |name: &str, to: &str| {
+            let to = steamvr.join(to).to_str().unwrap().to_owned();
+            (name.to_owned(), to)
+        };
+        [
+            link(MANIFEST_32_LINK, MANIFEST_32),
+            link("active_runtime.json", MANIFEST),
+        ]
     }
 
     impl Desk {
@@ -219,21 +275,89 @@ mod tests {
     }
 
     /// With no runtime set, both links are made as SteamVR's own setting makes them, and they
-    /// stay.
+    /// stay. Only the account reads the folders made for them.
     #[test]
     fn steamvr_is_set_where_no_runtime_is() {
+        use std::os::unix::fs::MetadataExt;
         let desk = Desk::new();
         desk.set().unwrap();
-        let link = |name: &str, to: &str| {
-            let to = desk.steamvr[0].join(to);
-            (name.to_owned(), to.to_str().unwrap().to_owned())
-        };
-        let links = [
-            link("active_runtime.i686.json", "steamxr_linux32.json"),
-            link("active_runtime.json", "steamxr_linux64.json"),
-        ];
-        assert_eq!(desk.held(), links);
+        assert_eq!(desk.held(), links(&desk.steamvr[0]));
+        for folder in ["", "openxr", "openxr/1"] {
+            let mode = desk.places.own.join(folder).metadata().unwrap().mode();
+            assert_eq!(mode & 0o777, 0o700, "{folder}");
+        }
         desk.stays(true, "set by the host");
+    }
+
+    /// A SteamVR that is set system-wide is set for the account too, and the same one of two.
+    #[test]
+    fn a_steamvr_set_for_the_system_is_linked_for_the_account() {
+        for file in ACTIVE {
+            let mut desk = Desk::new();
+            let second = desk.dir.path().join("second");
+            steamvr_in(&second);
+            let system = desk.at("system").join(file);
+            std::fs::create_dir_all(system.parent().unwrap()).unwrap();
+            symlink(second.join(MANIFEST), &system).unwrap();
+            assert!(desk.set().is_err() && desk.held().is_empty(), "not known");
+            desk.steamvr.push(second.clone());
+            desk.set().unwrap();
+            assert_eq!(desk.held(), links(&second));
+            assert_eq!(system.read_link().unwrap(), second.join(MANIFEST));
+            desk.stays(true, "both");
+        }
+    }
+
+    /// A link to a SteamVR that is gone leads to the installed one afterwards, for each of the
+    /// account's files by its own manifest. No other dangling link does.
+    #[test]
+    fn a_link_to_a_steamvr_that_moved_follows_it() {
+        let [decorated, active] = ACTIVE.map(|file| file.rsplit('/').next().unwrap());
+        for file in [decorated, active] {
+            let desk = Desk::new();
+            let own = |name: &str| desk.at(&format!("own/openxr/1/{name}"));
+            symlink("/gone/SteamVR/steamxr_linux64.json", own(file)).unwrap();
+            symlink("/gone/SteamVR/steamxr_linux32.json", own(MANIFEST_32_LINK)).unwrap();
+            desk.set().unwrap();
+            let mut both = links(&desk.steamvr[0]);
+            both[1].0 = file.to_owned();
+            assert_eq!(desk.held(), both);
+            desk.stays(true, "moved");
+        }
+        let desk = Desk::new();
+        let own = |name: &str| desk.at(&format!("own/openxr/1/{name}"));
+        desk.set().unwrap();
+        std::fs::remove_file(own(MANIFEST_32_LINK)).unwrap();
+        symlink("/gone/SteamVR/steamxr_linux32.json", own(MANIFEST_32_LINK)).unwrap();
+        desk.set().unwrap();
+        assert_eq!(desk.held(), links(&desk.steamvr[0]), "the 32-bit one alone");
+
+        let mut desk = Desk::new();
+        let lost = "/gone/SteamVR/steamxr_linux64.json";
+        symlink(lost, desk.at("system/openxr/1/active_runtime.json")).unwrap();
+        desk.stays(false, "the system's is not the account's");
+        let desk_2 = Desk::new();
+        let own = desk_2.at("own/openxr/1/active_runtime.json");
+        symlink("/gone/SteamVR/steamxr_linux32.json", &own).unwrap();
+        desk_2.stays(false, "the other manifest");
+        desk.places.named = Some(desk.at("own/named.json"));
+        symlink(lost, desk.at("own/named.json")).unwrap();
+        desk.stays(false, "a link the environment names");
+    }
+
+    /// A file that appears between the look and the link stays, and is judged as it is.
+    #[test]
+    fn a_runtime_set_meanwhile_stays_and_is_judged() {
+        for (steamvrs, name) in [(true, MANIFEST), (false, "monado.json")] {
+            let desk = Desk::new();
+            let steamvr = &desk.steamvr[0];
+            let to = steamvr.join(name);
+            let active = desk.at("own/openxr/1/active_runtime.json");
+            symlink(&to, &active).unwrap();
+            let set = desk.places.link_steamvr(&active, steamvr, &desk.steamvr);
+            assert_eq!(set.is_ok(), steamvrs, "{set:?}");
+            assert_eq!(active.read_link().unwrap(), to);
+        }
     }
 
     /// A 32-bit runtime that is set stays, and one that SteamVR has not is not linked.
@@ -252,15 +376,13 @@ mod tests {
         assert_eq!(desk.held().len(), 1);
     }
 
-    /// SteamVR's runtime counts wherever the loader finds it: a link to its manifest, or a copy
+    /// SteamVR's runtime in the account's folder counts as a link to its manifest, and as a copy
     /// that names its library.
     #[test]
     fn a_steamvr_that_is_set_stays() {
         for file in [
             "own/openxr/1/active_runtime.x86_64.json",
             "own/openxr/1/active_runtime.json",
-            "system/openxr/1/active_runtime.x86_64.json",
-            "system/openxr/1/active_runtime.json",
         ] {
             let desk = Desk::new();
             symlink(desk.steamvr[0].join(MANIFEST), desk.at(file)).unwrap();
@@ -287,7 +409,7 @@ mod tests {
             desk.stays(false, "another runtime");
 
             let desk = Desk::new();
-            symlink("/gone/SteamVR/steamxr_linux64.json", desk.at(file)).unwrap();
+            symlink("/gone/monado/openxr_monado.json", desk.at(file)).unwrap();
             desk.stays(false, "a dangling link");
 
             for text in ["", "{", "[]", r#"{"runtime":{}}"#] {
@@ -350,12 +472,12 @@ mod tests {
     }
 
     /// A Steam's environment names the places, with the loader's defaults for what it leaves
-    /// out. A sandboxed Steam sees no system-wide folder of the host's.
+    /// out.
     #[test]
     fn a_steams_environment_names_the_places() {
-        let places = |env: &[(&str, &str)], sandboxed| {
+        let places = |env: &[(&str, &str)]| {
             let var = |key: &str| Some(env.iter().find(|(k, _)| *k == key)?.1.into());
-            let places = Places::new(var, "/home/a/.config".into(), sandboxed);
+            let places = Places::new(var, "/home/a/.config".into());
             let system: Vec<_> = (places.system.iter())
                 .map(|dir| dir.to_str().unwrap().to_owned())
                 .collect();
@@ -363,24 +485,23 @@ mod tests {
         };
         let own = PathBuf::from("/home/a/.config");
         let defaults = (None, own.clone(), "/etc/xdg /etc".to_owned());
-        assert_eq!(places(&[], false), defaults);
+        assert_eq!(places(&[]), defaults);
         let empty = [
             ("XR_RUNTIME_JSON", ""),
             ("XDG_CONFIG_HOME", ""),
             ("XDG_CONFIG_DIRS", ""),
         ];
-        assert_eq!(places(&empty, false), defaults);
+        assert_eq!(places(&empty), defaults);
         let relative = [("XDG_CONFIG_HOME", "config"), ("XDG_CONFIG_DIRS", "xdg")];
-        assert_eq!(places(&relative, false), (None, own, "/etc".to_owned()));
+        assert_eq!(places(&relative), (None, own, "/etc".to_owned()));
         let all = [
             ("XR_RUNTIME_JSON", "/opt/a.json"),
             ("XDG_CONFIG_HOME", "/conf"),
             ("XDG_CONFIG_DIRS", "/one:/two"),
         ];
         let named = Some(PathBuf::from("/opt/a.json"));
-        let seen = |system: &str| (named.clone(), PathBuf::from("/conf"), system.to_owned());
-        assert_eq!(places(&all, false), seen("/one /two /etc"));
-        assert_eq!(places(&all, true), seen(""));
+        let system = "/one /two /etc".to_owned();
+        assert_eq!(places(&all), (named, PathBuf::from("/conf"), system));
     }
 
     /// The words fit the wire whole, and their kind is one a client shows.

@@ -216,6 +216,13 @@ fn listed<'a>(vrpaths: &'a serde_json::Value, key: &str) -> impl Iterator<Item =
         .filter_map(|v| v.as_str())
 }
 
+/// Whether `dir` is in the Flatpak's or the Snap's Steam.
+fn boxed(dir: &Path) -> bool {
+    let real = std::fs::canonicalize(dir).unwrap_or_default();
+    let real = real.to_string_lossy();
+    real.contains("/com.valvesoftware.Steam/") || real.contains("/snap/steam/")
+}
+
 /// Whether `dir` holds a SteamVR install's server.
 fn holds_steamvr(dir: &Path) -> bool {
     dir.join("bin/linux64/vrserver").is_file()
@@ -245,23 +252,22 @@ impl Steamvr for Real {
             || crate::vdisplay::home_steam_pid(&self.home.join(FLATPAK_HOME)).is_some()
     }
 
+    /// VR does not work with a Steam in the Flatpak or the Snap: the driver can't reach the host
+    /// from there. Such a SteamVR is no runtime to set, and with only that one nothing is said.
     fn openxr(&self) -> Result<()> {
-        let flatpak = self.home.join(FLATPAK_HOME);
         let mut installs = self.installs();
-        let native = crate::vdisplay::home_steam_pid(&self.home);
-        let steam = native.or_else(|| crate::vdisplay::home_steam_pid(&flatpak));
-        // With no Steam up, the SteamVR that is installed says which Steam a launch starts.
-        let sandboxed = native.is_none()
-            && (steam.is_some() || (installs.first()).is_some_and(|dir| dir.starts_with(&flatpak)));
-        installs.sort_by_key(|dir| dir.starts_with(&flatpak) != sandboxed);
+        installs.retain(|dir| !boxed(dir));
+        if installs.is_empty() {
+            return Ok(());
+        }
+        let steam = crate::vdisplay::home_steam_pid(&self.home);
         let environ = steam.and_then(|pid| std::fs::read(format!("/proc/{pid}/environ")).ok());
         let var = |key: &str| match &environ {
             Some(environ) => value_of(environ, key),
-            // The host runs as the same user, so its environment stands in for a native Steam's.
-            None => std::env::var_os(key).filter(|_| !sandboxed),
+            // The host runs as the same user, so its environment stands in for Steam's.
+            None => std::env::var_os(key),
         };
-        let home = if sandboxed { &flatpak } else { &self.home };
-        super::openxr::Places::new(var, home.join(".config"), sandboxed).set_steamvr(&installs)
+        super::openxr::Places::new(var, self.home.join(".config")).set_steamvr(&installs)
     }
 
     fn processes(&self) -> Vec<ProcRef> {
@@ -408,7 +414,7 @@ mod tests {
         home
     }
 
-    /// `home`'s native Steam, or the one of the Flatpak below it, with SteamVR in its library.
+    /// The Steam in `home`, with SteamVR in its library.
     fn steam_with_steamvr(home: &Path) -> PathBuf {
         let steamapps = home.join(".local/share/Steam/steamapps");
         let steamvr = steamapps.join("common/SteamVR");
@@ -417,47 +423,48 @@ mod tests {
         steamvr
     }
 
-    /// The OpenXR runtime is set for the Steam that runs, in the folder its environment names.
-    /// With both Steams installed it is the running one's SteamVR, and with none running the one
-    /// that has SteamVR. A Flatpak's Steam reads the Flatpak's own folder.
+    /// The native Steam's SteamVR is set in the folder that Steam's environment names, though the
+    /// Flatpak's is listed first. With the Flatpak's or the Snap's alone nothing is set or wrong.
     #[test]
-    fn the_openxr_runtime_is_set_for_the_steam_that_runs() {
-        let set_in = |config: &Path| config.join("openxr/1/active_runtime.json").read_link().ok();
-        let home = tempfile::tempdir().unwrap();
-        let real = Real {
-            home: home.path().to_owned(),
+    fn the_openxr_runtime_is_set_for_the_native_steam() {
+        let (home, real) = {
+            let home = tempfile::tempdir().unwrap();
+            let real = home.path().to_owned();
+            (home, Real { home: real })
         };
-        let flatpak = home.path().join(FLATPAK_HOME);
-        let own = home.path().join(".config");
-        let sandboxed = steam_with_steamvr(&flatpak).join("steamxr_linux64.json");
+        let flatpaks = steam_with_steamvr(&home.path().join(FLATPAK_HOME));
+        let snaps = home.path().join("snap/steam/common");
+        steam_with_steamvr(&snaps);
+        assert!(real.installed());
         real.openxr().unwrap();
-        assert_eq!(set_in(&flatpak.join(".config")), Some(sandboxed.clone()));
-        assert!(!own.exists());
+        assert!(!home.path().join(".config").exists());
 
-        let native = steam_with_steamvr(home.path()).join("steamxr_linux64.json");
-        let named = tempfile::tempdir().unwrap();
-        for (steams_home, steamvr) in [(home.path(), native), (&flatpak, sandboxed)] {
-            // A process with Steam's name and an environment of its own.
-            let steam = steams_home.join("steam");
-            std::os::unix::fs::symlink("/bin/sh", &steam).unwrap();
-            let config = named.path().join(steamvr.strip_prefix("/").unwrap());
-            let mut child = std::process::Command::new(&steam)
-                .args(["-c", "read _"])
-                .env_clear()
-                .env("XDG_CONFIG_HOME", &config)
-                .env("XDG_CONFIG_DIRS", named.path().join("none"))
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .expect("a steam");
-            std::fs::create_dir_all(steams_home.join(".steam")).unwrap();
-            let pid = steams_home.join(".steam/steam.pid");
-            std::fs::write(&pid, child.id().to_string()).unwrap();
-            let set = real.openxr();
-            let _ = (child.kill(), child.wait());
-            set.unwrap();
-            assert_eq!(set_in(&config), Some(steamvr));
-        }
-        assert!(!own.exists());
+        let config = home.path().join(".config/openvr");
+        std::fs::create_dir_all(&config).unwrap();
+        let vrpaths = serde_json::json!({ "runtime": [flatpaks] });
+        std::fs::write(config.join("openvrpaths.vrpath"), vrpaths.to_string()).unwrap();
+        let native = steam_with_steamvr(home.path());
+        // A process with Steam's name and an environment of its own.
+        let steam = home.path().join("steam");
+        std::os::unix::fs::symlink("/bin/sh", &steam).unwrap();
+        let config = home.path().join("named");
+        let mut child = std::process::Command::new(&steam)
+            .args(["-c", "read _"])
+            .env_clear()
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_CONFIG_DIRS", home.path().join("none"))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("a steam");
+        std::fs::create_dir_all(home.path().join(".steam")).unwrap();
+        let pid = home.path().join(".steam/steam.pid");
+        std::fs::write(pid, child.id().to_string()).unwrap();
+        let set = real.openxr();
+        let _ = (child.kill(), child.wait());
+        set.unwrap();
+        let link = config.join("openxr/1/active_runtime.json").read_link();
+        assert_eq!(link.unwrap(), native.join("steamxr_linux64.json"));
+        assert!(!home.path().join(".config/openxr").exists());
     }
 
     /// A variable is found by its whole name, and one with no value is an empty one.
@@ -823,6 +830,8 @@ pub(crate) mod fake {
         /// `SIGTERM`s and `SIGKILL`s sent.
         pub(crate) terms: u32,
         pub(crate) kills: u32,
+        /// Where the account's OpenXR runtime led at the newest launch.
+        pub(crate) openxr: Option<PathBuf>,
         /// Every process a signal named, in order.
         pub(crate) signalled: Vec<Signal>,
         /// The reports of the drivers that ended.
@@ -1369,6 +1378,9 @@ pub(crate) mod fake {
         fn launch(&self, _compositor: Option<crate::vdisplay::Compositor>) -> Result<()> {
             let mut st = self.state();
             st.launches += 1;
+            let home = self.setup.home.as_ref();
+            let active = home.map(|home| home.join(".config/openxr/1/active_runtime.json"));
+            st.openxr = active.and_then(|active| active.read_link().ok());
             st.current();
             // Steam counts the app as running while a reaper of it lives.
             let reaper = st.runs.iter().any(|r| r.first(Role::Reaper).is_some());
