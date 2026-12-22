@@ -101,8 +101,7 @@ pub struct SessionPlan {
     pub bit_depth: u8,
     /// Handshake HDR verdict, handed to the capturer (not derived from depth).
     /// Windows IDD-push enables advanced colour; Linux offers 10-bit PQ/BT.2020.
-    /// Set only where the source can deliver it: `capture::capturer_supports_hdr_for` on the
-    /// native plane, `gamestream::launch_hdr_capable` on GameStream.
+    /// Set only where the source can deliver it ([`colour`]).
     pub hdr: bool,
     /// 4:2:0, or 4:4:4 when client, host, and GPU all support it. `Yuv420` on every backend that declined.
     pub chroma: crate::encode::ChromaFormat,
@@ -557,6 +556,136 @@ fn codec_carries_sdr10(codec: crate::encode::Codec, real_source: bool) -> bool {
     ) || (codec == crate::encode::Codec::PyroWave && (cfg!(target_os = "linux") || real_source))
 }
 
+/// What the client, its session and the display it shares say about its colour. Each plane names
+/// every fact, so a new one asks both planes for its value.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ColourFacts {
+    /// The client asks for HDR (BT.2020 PQ).
+    pub hdr_asked: bool,
+    /// The client decodes 10 bits.
+    pub ten_bit_client: bool,
+    /// The operator opts in to widening an 8-bit desktop to 10-bit SDR.
+    pub sdr10_widen: bool,
+    /// How a display this session streams but does not light is lit: `Some(true)` in HDR. `None`
+    /// for a display the session lights itself.
+    pub lit: Option<bool>,
+    /// The session joins another session's display.
+    pub joins: bool,
+    /// The format of the capture a joiner shares, the ceiling of its own.
+    pub shared: Option<crate::vdisplay::admission::SampleFormat>,
+    /// Whether the source shows HDR content now, where it says. `Some(false)` streams SDR off a
+    /// display lit in HDR.
+    pub content_hdr: Option<bool>,
+}
+
+/// What a session captures, as far as its colour depends on it.
+#[derive(Clone, Debug)]
+pub(crate) struct ColourSource {
+    /// The VR driver, which draws SDR or PQ as the buffers it is lent say.
+    pub vr: bool,
+    pub compositor: Option<crate::vdisplay::Compositor>,
+    /// The route of the gamescope the capture reads ([`pf_vdisplay::GamescopeRoute::captured`]).
+    pub gamescope_route: Option<pf_vdisplay::GamescopeRoute>,
+    /// The connector of the monitor the session mirrors.
+    pub mirrored: Option<String>,
+}
+
+/// The colour a session streams, and the gates that decided it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Colour {
+    /// 8 or 10. 10 without `hdr` is 10-bit SDR.
+    pub bit_depth: u8,
+    /// The stream is BT.2020 PQ.
+    pub hdr: bool,
+    /// The display is lit in HDR, which holds while its content is SDR.
+    pub display_hdr: bool,
+    pub sdr10: Sdr10,
+    /// The host's switch and a shared capture leave room for 10 bits.
+    pub host_ten_bit: bool,
+    /// HDR is asked, and no display lit in SDR refuses it.
+    pub hdr_wanted: bool,
+    /// The source delivers HDR.
+    pub source_hdr: bool,
+}
+
+/// The colour of a `codec` session of `encoder` off `source`: HDR or SDR, in 8 or 10 bits, each
+/// gated by host, client, codec, source and GPU. The colour label and the capturer read `hdr`,
+/// never the depth: 10 bits without HDR are SDR in BT.709. Blocks on its probes; the GPU's may
+/// open a tiny encoder, so it runs last.
+pub(crate) fn colour(
+    facts: &ColourFacts,
+    source: &ColourSource,
+    codec: crate::encode::Codec,
+    encoder: &crate::encode::Resolved,
+) -> Colour {
+    let route = source.gamescope_route.as_ref();
+    let host_ten_bit =
+        pf_host_config::config().ten_bit && facts.shared.is_none_or(|f| f.bit_depth == 10);
+    let hdr_wanted = hdr_asked(facts.hdr_asked, facts.lit);
+    // Gamescope and direct capture count an earlier failed HDR capture in their answer.
+    let source_hdr = source.vr
+        || crate::capture::capturer_supports_hdr_for(source.compositor, route, encoder)
+            && crate::vdisplay::mirror_has_hdr(source.mirrored.as_deref());
+    let sdr10 = sdr10_for(
+        source.compositor,
+        route,
+        facts.joins,
+        facts.sdr10_widen,
+        codec,
+        encoder,
+    );
+    // The display can be lit in HDR; the stream is HDR while its content is.
+    let lit_hdr = hdr_wanted && source_hdr;
+    let streams_hdr = stream_hdr(lit_hdr, facts.content_hdr, facts.shared);
+    let ten_bit_asked =
+        host_ten_bit && facts.ten_bit_client && crate::encode::supports_10bit(codec);
+    let (ten_bit, display_hdr) = ten_bit_gates(
+        ten_bit_asked,
+        streams_hdr || sdr10.chain_ok,
+        lit_hdr,
+        || encoder.can_encode_10bit(codec),
+    );
+    Colour {
+        bit_depth: if ten_bit { 10 } else { 8 },
+        hdr: ten_bit && streams_hdr,
+        // A request lit otherwise finds no display to join, and ends the kept one.
+        display_hdr: facts.lit.unwrap_or(display_hdr),
+        sdr10,
+        host_ten_bit,
+        hdr_wanted,
+        source_hdr,
+    }
+}
+
+/// HDR the session asks for: its client's ask, except on a display already `lit` in SDR that this
+/// session does not light.
+pub(crate) fn hdr_asked(asked: bool, lit: Option<bool>) -> bool {
+    asked && lit != Some(false)
+}
+
+/// Whether the stream off a display that can be lit in HDR (`lit_hdr`) is HDR: not while its
+/// content is SDR, nor for a joiner of a `shared` capture that hands out SDR.
+fn stream_hdr(
+    lit_hdr: bool,
+    content_hdr: Option<bool>,
+    shared: Option<crate::vdisplay::admission::SampleFormat>,
+) -> bool {
+    lit_hdr && content_hdr != Some(false) && shared.is_none_or(|f| f.hdr)
+}
+
+/// The GPU's 10-bit verdict for the stream (`depth_reachable`) and for the lit display
+/// (`lit_hdr`), from one ask: two could answer differently while a probe is unanswered. The ask
+/// runs only when a gate that needs it is open.
+fn ten_bit_gates(
+    ten_bit_asked: bool,
+    depth_reachable: bool,
+    lit_hdr: bool,
+    gpu_can_10bit: impl FnOnce() -> bool,
+) -> (bool, bool) {
+    let can = ten_bit_asked && (depth_reachable || lit_hdr) && gpu_can_10bit();
+    (depth_reachable && can, lit_hdr && can)
+}
+
 #[cfg(target_os = "windows")]
 fn resolve_encoder(encoder: &crate::encode::Resolved) -> EncoderBackend {
     match encoder.backend() {
@@ -868,6 +997,48 @@ pub(crate) mod tests {
             cfg!(target_os = "linux")
         );
         assert!(codec_carries_sdr10(Codec::PyroWave, true));
+    }
+
+    /// A display lit in HDR streams SDR while its content is SDR, to its owner and to a joiner
+    /// of its capture alike. A display that is not lit streams SDR whatever it shows.
+    #[test]
+    fn a_lit_display_streams_the_range_of_its_content() {
+        use crate::vdisplay::admission::SampleFormat;
+        let shared = |hdr| {
+            Some(SampleFormat {
+                bit_depth: 10,
+                chroma_444: false,
+                full_range: true,
+                hdr,
+            })
+        };
+        assert!(stream_hdr(true, None, None), "no content named: as lit");
+        assert!(stream_hdr(true, Some(true), None));
+        assert!(!stream_hdr(true, Some(false), None), "SDR content");
+        assert!(stream_hdr(true, None, shared(true)), "a joiner of PQ");
+        assert!(!stream_hdr(true, None, shared(false)), "a joiner of SDR");
+        assert!(!stream_hdr(false, Some(true), shared(true)), "not lit");
+    }
+
+    /// The 10-bit verdict is asked once for both gates, and only when a gate that needs it is
+    /// open.
+    #[test]
+    fn the_10_bit_verdict_is_asked_once() {
+        let asks = std::cell::Cell::new(0u32);
+        let gate = |asked, depth, lit, answer| {
+            asks.set(0);
+            let gates = ten_bit_gates(asked, depth, lit, || {
+                asks.set(asks.get() + 1);
+                answer
+            });
+            (gates, asks.get())
+        };
+        assert_eq!(gate(true, true, true, true), ((true, true), 1));
+        assert_eq!(gate(true, true, true, false), ((false, false), 1));
+        assert_eq!(gate(true, true, false, true), ((true, false), 1));
+        assert_eq!(gate(true, false, true, true), ((false, true), 1));
+        assert_eq!(gate(true, false, false, true), ((false, false), 0));
+        assert_eq!(gate(false, true, true, true), ((false, false), 0));
     }
 
     /// The multi-slice bit gates the ask; no ask or an impossible one takes the default.

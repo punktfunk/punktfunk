@@ -2043,82 +2043,57 @@ impl FormatFacts {
     }
 
     /// Bit depth, HDR verdict, and chroma for `codec` at `mode`, each gated by host, client,
-    /// codec, source, and `encoder`, the session's resolution. A joiner asks HDR only of an HDR
-    /// display, streams the range of a capture it shares, and lights nothing: its display is
-    /// lit as its owner lit it. So does a session back on a kept display a game runs on, whose
-    /// capture takes either range off a display lit in HDR. A source showing SDR content
-    /// streams SDR and keeps its display lit in HDR. `mode` is the one the pipeline opens at:
-    /// the Hello's at the handshake, the live one later. Blocks on its probes.
+    /// codec, source, and `encoder`, the session's resolution. [`crate::session_plan::colour`]
+    /// decides depth and HDR. A joiner asks HDR only of an HDR display, streams the range of a
+    /// capture it shares, and lights nothing: its display is lit as its owner lit it. So does a
+    /// session back on a kept display a game runs on, whose capture takes either range off a
+    /// display lit in HDR. A source showing SDR content streams SDR and keeps its display lit in
+    /// HDR. `mode` is the one the pipeline opens at: the Hello's at the handshake, the live one
+    /// later. Blocks on its probes.
     pub(super) fn resolve(
         &self,
         codec: crate::encode::Codec,
         encoder: &crate::encode::Resolved,
         mode: punktfunk_core::Mode,
     ) -> Verdict {
+        use punktfunk_core::quic::{VIDEO_CAP_10BIT, VIDEO_CAP_HDR};
+        // Resolved before the Welcome, so its colour matches the stream.
         let route = self.gamescope_route.as_ref();
-        let captured = crate::vdisplay::GamescopeRoute::captured(route, self.mirrored.is_some());
-        let (compositor, gamescope_route) = (self.compositor, captured.as_ref());
-        // 10-bit only when host, client, codec, capture, and GPU all allow it. Resolved before
-        // Welcome so `color` matches the stream (a can't-10-bit GPU yields 8-bit SDR). A shared
-        // capture's depth and chroma are a joiner's ceiling: no session converts its samples.
         let shared = self.owner_format;
-        let host_wants_10bit =
-            pf_host_config::config().ten_bit && shared.is_none_or(|f| f.bit_depth == 10);
-        let client_supports_10bit = self.video_caps & punktfunk_core::quic::VIDEO_CAP_10BIT != 0;
-        // `VIDEO_CAP_HDR` is BT.2020 PQ. `VIDEO_CAP_10BIT` alone is 10-bit SDR (Main10, display
-        // untouched).
-        let lit = self.owner_hdr.or(self.kept_hdr);
-        let client_wants_hdr = hdr_asked(self.video_caps, lit);
-        // Source-aware: Linux HDR depends on the compositor just resolved. Gamescope and direct
-        // capture fold in `hdr_capture_failed(VirtualOutput)`; GameStream's rtsp.rs check has no
-        // twin here: that latch is per-source and this gate already used this session's source.
-        let capture_supports_hdr = self.vr
-            || crate::capture::capturer_supports_hdr_for(compositor, gamescope_route, encoder)
-                && crate::vdisplay::mirror_has_hdr(self.mirrored.as_deref());
-        // Only our gamescope gives Linux H.26x 4:4:4 SDR 10 bits.
-        let sdr10_widen = self.sdr10_widen;
-        let crate::session_plan::Sdr10 {
-            source: sdr10_source,
-            chain_ok: sdr10_chain_ok,
-        } = crate::session_plan::sdr10_for(
-            compositor,
-            gamescope_route,
-            self.owner_hdr.is_some(),
-            sdr10_widen,
-            codec,
-            encoder,
-        );
-        // The display can be lit in HDR; the stream is HDR while its content is.
-        let lit_hdr = client_wants_hdr && capture_supports_hdr;
-        let source_hdr = stream_hdr(lit_hdr, self.content_hdr, shared);
-        let depth_reachable = source_hdr || sdr10_chain_ok;
-        // Probe may open a tiny encoder: short-circuited behind the cheap gates.
-        let ten_bit_asked =
-            host_wants_10bit && client_supports_10bit && crate::encode::supports_10bit(codec);
-        let (gpu_can_10bit, display_hdr) =
-            ten_bit_gates(ten_bit_asked, depth_reachable, lit_hdr, || {
-                encoder.can_encode_10bit(codec)
-            });
-        // A request lit otherwise finds no display to join, and ends the kept one.
-        let display_hdr = lit.unwrap_or(display_hdr);
-        let bit_depth: u8 = if gpu_can_10bit { 10 } else { 8 };
-        // The colour label and the capturer mandate read this, never `bit_depth >= 10` (10-bit
-        // without it is SDR: BT.709 VUI).
-        let session_hdr = gpu_can_10bit && source_hdr;
+        let facts = crate::session_plan::ColourFacts {
+            hdr_asked: self.video_caps & VIDEO_CAP_HDR != 0,
+            ten_bit_client: self.video_caps & VIDEO_CAP_10BIT != 0,
+            sdr10_widen: self.sdr10_widen,
+            lit: self.owner_hdr.or(self.kept_hdr),
+            joins: self.owner_hdr.is_some(),
+            shared,
+            content_hdr: self.content_hdr,
+        };
+        let source = crate::session_plan::ColourSource {
+            vr: self.vr,
+            compositor: self.compositor,
+            gamescope_route: crate::vdisplay::GamescopeRoute::captured(
+                route,
+                self.mirrored.is_some(),
+            ),
+            mirrored: self.mirrored.clone(),
+        };
+        let colour = crate::session_plan::colour(&facts, &source, codec, encoder);
+        let (bit_depth, session_hdr) = (colour.bit_depth, colour.hdr);
         tracing::info!(
             bit_depth,
             session_hdr,
-            display_hdr,
+            display_hdr = colour.display_hdr,
             content_hdr = ?self.content_hdr,
-            host_wants_10bit,
-            client_supports_10bit,
-            client_wants_hdr,
-            capture_supports_hdr,
-            sdr10_widen,
-            sdr10_source,
-            sdr10_chain_ok,
+            host_wants_10bit = colour.host_ten_bit,
+            client_supports_10bit = facts.ten_bit_client,
+            client_wants_hdr = colour.hdr_wanted,
+            capture_supports_hdr = colour.source_hdr,
+            sdr10_widen = self.sdr10_widen,
+            sdr10_source = colour.sdr10.source,
+            sdr10_chain_ok = colour.sdr10.chain_ok,
             codec = ?codec,
-            gpu_can_10bit,
+            gpu_can_10bit = bit_depth == 10,
             client_video_caps = self.video_caps,
             full_range = crate::session_plan::full_range_for(
                 encoder,
@@ -2201,7 +2176,8 @@ impl FormatFacts {
         );
 
         #[cfg(target_os = "linux")]
-        let bit_depth = linux_depth_under_444(bit_depth, chroma, session_hdr, sdr10_source, codec);
+        let bit_depth =
+            linux_depth_under_444(bit_depth, chroma, session_hdr, colour.sdr10.source, codec);
         // Follows the depth clamp: an 8-bit stream is never labelled HDR.
         let session_hdr = session_hdr && bit_depth == 10;
 
@@ -2209,7 +2185,7 @@ impl FormatFacts {
             bit_depth,
             hdr: session_hdr,
             chroma,
-            display_hdr,
+            display_hdr: colour.display_hdr,
         }
     }
 }
@@ -2237,35 +2213,6 @@ pub(super) fn follows_source(
 ) -> bool {
     features.has(punktfunk_core::quic::v2::registry::FEATURE_FORMAT_EPOCH)
         && !tenure.shares_capture()
-}
-
-/// HDR the client asks for: `VIDEO_CAP_HDR`, except on a display already `lit` in SDR that this
-/// session does not light.
-fn hdr_asked(video_caps: u8, lit: Option<bool>) -> bool {
-    video_caps & punktfunk_core::quic::VIDEO_CAP_HDR != 0 && lit != Some(false)
-}
-
-/// Whether the stream off a display that can be lit in HDR (`lit_hdr`) is HDR: not while its
-/// content is SDR, nor for a joiner of a `shared` capture that hands out SDR.
-fn stream_hdr(
-    lit_hdr: bool,
-    content_hdr: Option<bool>,
-    shared: Option<crate::vdisplay::admission::SampleFormat>,
-) -> bool {
-    lit_hdr && content_hdr != Some(false) && shared.is_none_or(|f| f.hdr)
-}
-
-/// The GPU's 10-bit verdict for the stream (`depth_reachable`) and for the lit display
-/// (`lit_hdr`), from one ask: two could answer differently while a probe is unanswered. The ask
-/// runs only when a gate that needs it is open.
-fn ten_bit_gates(
-    ten_bit_asked: bool,
-    depth_reachable: bool,
-    lit_hdr: bool,
-    gpu_can_10bit: impl FnOnce() -> bool,
-) -> (bool, bool) {
-    let can = ten_bit_asked && (depth_reachable || lit_hdr) && gpu_can_10bit();
-    (depth_reachable && can, lit_hdr && can)
 }
 
 /// [`FormatFacts::resolve`] off the runtime: its probes may open a tiny encoder. A source that
@@ -2905,6 +2852,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// Whether a client with `video_caps` asks HDR of a display `lit` as given.
+    fn hdr_asked(video_caps: u8, lit: Option<bool>) -> bool {
+        let asked = video_caps & punktfunk_core::quic::VIDEO_CAP_HDR != 0;
+        crate::session_plan::hdr_asked(asked, lit)
+    }
+
     /// A joiner's colour is the owner display's: an SDR display asks no HDR of an HDR client,
     /// an HDR one keeps an HDR client's ask, and a client that can't ask HDR of it is refused.
     /// The verdict stands in for a GPU and capture that allow whatever is asked.
@@ -3092,27 +3045,6 @@ pub(crate) mod tests {
         assert!(hdr_asked(hdr, Some(true)));
     }
 
-    /// A display lit in HDR streams SDR while its content is SDR, to its owner and to a joiner
-    /// of its capture alike. A display that is not lit streams SDR whatever it shows.
-    #[test]
-    fn a_lit_display_streams_the_range_of_its_content() {
-        use crate::vdisplay::admission::SampleFormat;
-        let shared = |hdr| {
-            Some(SampleFormat {
-                bit_depth: 10,
-                chroma_444: false,
-                full_range: true,
-                hdr,
-            })
-        };
-        assert!(stream_hdr(true, None, None), "no content named: as lit");
-        assert!(stream_hdr(true, Some(true), None));
-        assert!(!stream_hdr(true, Some(false), None), "SDR content");
-        assert!(stream_hdr(true, None, shared(true)), "a joiner of PQ");
-        assert!(!stream_hdr(true, None, shared(false)), "a joiner of SDR");
-        assert!(!stream_hdr(false, Some(true), shared(true)), "not lit");
-    }
-
     /// A joiner of a limited-range capture streams limited range; a full-range one leaves its
     /// ask alone, and a session with no shared capture keeps its own.
     #[test]
@@ -3236,27 +3168,6 @@ pub(crate) mod tests {
             (0, 1, AUDIO_CODEC_OPUS, 48_000, 6, 700)
         );
         assert_eq!(cfg.layout, AudioLayout::Standard.wire());
-    }
-
-    /// The 10-bit verdict is asked once for both gates, and only when a gate that needs it is
-    /// open.
-    #[test]
-    fn the_10_bit_verdict_is_asked_once() {
-        let asks = std::cell::Cell::new(0u32);
-        let gate = |asked, depth, lit, answer| {
-            asks.set(0);
-            let gates = ten_bit_gates(asked, depth, lit, || {
-                asks.set(asks.get() + 1);
-                answer
-            });
-            (gates, asks.get())
-        };
-        assert_eq!(gate(true, true, true, true), ((true, true), 1));
-        assert_eq!(gate(true, true, true, false), ((false, false), 1));
-        assert_eq!(gate(true, true, false, true), ((true, false), 1));
-        assert_eq!(gate(true, false, true, true), ((false, true), 1));
-        assert_eq!(gate(true, false, false, true), ((false, false), 0));
-        assert_eq!(gate(false, true, true, true), ((false, false), 0));
     }
 
     /// A 10-bit source keeps 10-bit at 4:4:4 on Linux, HDR or our gamescope's SDR. Only an H.26x
