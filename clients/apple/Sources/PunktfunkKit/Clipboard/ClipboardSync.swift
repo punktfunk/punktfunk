@@ -19,6 +19,32 @@
 import Foundation
 import os
 
+/// The player's clipboard switch against the host's last answer. The host answers unasked too, as
+/// when the box switches between Game Mode and a desktop, so a refusal never ends the wish.
+public struct ClipboardWish {
+    /// What a press of the switch does.
+    public enum Press { case start, ask, stop }
+
+    /// The host refused, or withdrew its clipboard, and has not shared since.
+    private var refused = false
+
+    init() {}
+
+    /// Takes the host's answer. True when it shares again after a refusal: it dropped every offer
+    /// in between, so what is on the pasteboard must be announced again.
+    mutating func answered(enabled: Bool) -> Bool {
+        defer { refused = !enabled }
+        return enabled && refused
+    }
+
+    /// `wished`: the session keeps a sync running. `shares`: the host said yes to it. A press
+    /// while the host refuses reads "share", so it asks again and keeps the wish.
+    public static func press(wished: Bool, shares: Bool) -> Press {
+        guard wished else { return .start }
+        return shares ? .stop : .ask
+    }
+}
+
 /// One live session's clipboard bridge. Created by the session model when streaming begins on a
 /// host that advertises `HOST_CAP_CLIPBOARD` and whose per-host toggle is on; `stop()` before the
 /// connection closes. All wire traffic runs on one dedicated drain thread, plus the OS-owned
@@ -46,6 +72,8 @@ public final class ClipboardSync: NSObject {
 
     private let connection: PunktfunkConnection
     private let pasteboard: any ClipboardPasteboard
+    /// The host's last answer. Drain thread only.
+    private var wish = ClipboardWish()
 
     /// Host `.state` updates, delivered on the main queue — drives the toggle/footnote UI.
     public var onState: ((_ enabled: Bool, _ policy: UInt8, _ reason: UInt8) -> Void)?
@@ -145,6 +173,9 @@ public final class ClipboardSync: NSObject {
         thread.qualityOfService = .utility
         thread.start()
     }
+
+    /// Ask a host that refused to share once more. Its answer arrives as a `.state` event.
+    public func ask() { connection.clipControl(enabled: true) }
 
     /// Hold the clipboard (`true`) or share it again (`false`), without telling the host.
     public func hold(_ on: Bool) {
@@ -247,6 +278,11 @@ public final class ClipboardSync: NSObject {
     private func handle(_ ev: PunktfunkConnection.ClipEvent) {
         switch ev {
         case let .state(enabled, policy, reason):
+            if wish.answered(enabled: enabled) {
+                stateLock.lock()
+                lastSeenChangeCount = -1
+                stateLock.unlock()
+            }
             if let onState {
                 DispatchQueue.main.async { onState(enabled, policy, reason) }
             }
