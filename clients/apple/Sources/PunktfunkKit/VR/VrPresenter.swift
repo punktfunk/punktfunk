@@ -37,8 +37,10 @@ public final class VrPresenter: @unchecked Sendable {
     private let tracker: Psvr2Tracker
     let renderer: VrRenderer
     let layer = CAMetalLayer()
-    private let tally: VrTally
-    private var display: VrDisplay.Taken?
+    let tally: VrTally
+    var display: VrDisplay.Taken?
+    /// Sets the display's mode again at the first picture (`firstShown`). A test puts its own here.
+    var renew: (CGDirectDisplayID) throws -> Void = VrDisplay.renew
     private var window: NSWindow?
     /// The link thread's stop flag, and its signal once it has let go of the link. Kept until the
     /// thread signals, so a slow stop never lets a second thread start.
@@ -100,10 +102,12 @@ public final class VrPresenter: @unchecked Sendable {
         self.tracker = tracker
         self.renderer = renderer
         self.tally = tally
-        presented = { tally.presented($0.drawableID, at: $0.presentedTime) }
-        blackPresented = {
+        presented = { [watch] in
+            if tally.presented($0.drawableID, at: $0.presentedTime) { watch.shown() }
+        }
+        blackPresented = { [watch] in
             let time = $0.presentedTime
-            tally.presented($0.drawableID, at: time)
+            if tally.presented($0.drawableID, at: time) { watch.shown() }
             lights.withLock { $0.blackShown(at: time) }
         }
         completed = { tally.gpu(ms: ($0.gpuEndTime - $0.gpuStartTime) * 1000) }
@@ -244,6 +248,19 @@ public final class VrPresenter: @unchecked Sendable {
         onEnd?(.displayGone)
     }
 
+    /// The first drawable of this start is on the panel. A start that changed the mode needs no
+    /// renewal: the change itself has the link timed by the headset.
+    @MainActor
+    fileprivate func firstShown() {
+        guard let display, display.restore == nil else { return }
+        do {
+            try renew(display.id)
+            presenterLog.info("vr display mode renewed at the first picture")
+        } catch {
+            presenterLog.warning("vr display mode not renewed, refreshes may be left out: \(error)")
+        }
+    }
+
     /// Hands the presenter a decoded frame, both eyes side by side, with the head pose it was drawn
     /// for and that pose's tracking generation. Without both, the frame is shown fixed to the
     /// head, and only briefly. Call from one thread at a time; returns once the frame is queued on the GPU.
@@ -290,7 +307,7 @@ public final class VrPresenter: @unchecked Sendable {
         cb.commit()
         let nowNs = Int64(now * 1e9)
         tally.refreshed(
-            at: now, target: target, drawable: drawable.drawableID, use: drawn.use,
+            at: now, deadline: update.targetTimestamp, target: target, drawable: drawable.drawableID, use: drawn.use,
             poseAgeMs: pose.map { Double($0.poseAgeNs) / 1e6 },
             predictionMs: Double(poseNs - nowNs) / 1e6, cpuMs: (CACurrentMediaTime() - now) * 1000)
         onRefresh?(pose, poseNs, Self.firstDrawing(drawn.frame, use: drawn.use, last: &lastDrawn))
@@ -390,10 +407,15 @@ public final class VrPresenter: @unchecked Sendable {
         }
     }
 
-    /// The display reconfiguration callback's context. It lives as long as the presenter, whose
-    /// `deinit` and `stop` unregister the callback.
+    /// Reaches the presenter from the display reconfiguration callback and from Metal's threads.
+    /// The presenter's `deinit` and `stop` unregister the callback. Metal's handlers and a block on
+    /// the main queue hold this object too, so it can outlive the presenter, which is then nil.
     private final class DisplayWatch: @unchecked Sendable {
         weak var presenter: VrPresenter?
+
+        func shown() {
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.presenter?.firstShown() } }
+        }
 
         static let callback: CGDisplayReconfigurationCallBack = { id, flags, info in
             guard let info, flags.contains(.removeFlag) || flags.contains(.disabledFlag) else { return }
@@ -428,10 +450,10 @@ enum VrDisplay {
     static let model: UInt32 = 0xC207
     static let panelWidth = 4000
     static let panelHeight = 2040
-    /// The panel's true rate in each of its modes, by the mode's whole hertz. At 120 it runs at
-    /// 120/1.001, counted by its own refresh counter: a stream at 120.000 has one picture in a
-    /// thousand too many, a hitch every 8 s. The rate at 90 is not measured.
-    static let milliHz: [Int: UInt32] = [90: 90_000, 120: 119_880]
+    /// The panel's true rate in each of its modes, by the mode's whole hertz: the whole one over
+    /// 1.001, measured on the headset. A stream at the whole rate has one picture in a thousand
+    /// too many, a hitch every 8 s at 120 and every 11 s at 90.
+    static let milliHz: [Int: UInt32] = [90: 89_910, 120: 119_880]
 
     /// A display taken for presenting, with the mode to restore; nil when the mode was right.
     struct Taken {
@@ -459,6 +481,26 @@ enum VrDisplay {
         return fits.first { modes[$0].current }
             ?? fits.first { modes[$0].width == modes[$0].pixelWidth }
             ?? fits.first
+    }
+
+    /// The mode a session runs in, by its whole hertz: 90, or 120 on a display without 90.
+    /// A session keeps it, as another mode turns the panel black for a moment. `asked` is
+    /// `PUNKTFUNK_VR_HZ`, a diagnostic switch to compare the two; it picks an offered mode only.
+    static func rate(_ modes: [ModeFacts], asked: String? = nil) -> Int {
+        let offered = { (hz: Int) in milliHz[hz] != nil && pick(modes, hz: hz) != nil }
+        if let asked {
+            if let hz = Int(asked), offered(hz) { return hz }
+            presenterLog.warning("PUNKTFUNK_VR_HZ=\(asked) names no rate the headset's display offers")
+        }
+        // Beside 90, 120 runs only on request: it misses more refreshes than
+        // `VrPresenterHardwareTests` allows.
+        return offered(90) || !offered(120) ? 90 : 120
+    }
+
+    /// `rate` for the headset's display as it is now. Without one it is 90, and `take` refuses.
+    static func refreshHz() -> Int {
+        rate(find().map { modes(of: $0).facts } ?? [],
+             asked: ProcessInfo.processInfo.environment["PUNKTFUNK_VR_HZ"])
     }
 
     /// The headset's display among the online ones, by its EDID.
@@ -560,21 +602,38 @@ enum VrDisplay {
         guard CGDisplayIsInMirrorSet(id) == 0 else {
             throw VrPresenterError.mirrored
         }
-        let options = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
-        let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] ?? []
-        let current = CGDisplayCopyDisplayMode(id)
-        let facts = modes.map {
-            ModeFacts(pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight, width: $0.width,
-                      hz: $0.refreshRate, current: $0.ioDisplayModeID == current?.ioDisplayModeID)
-        }
+        let (modes, facts, current) = modes(of: id)
         guard let i = pick(facts, hz: hz) else { throw VrPresenterError.noMode(hz: hz) }
         if facts[i].current { return Taken(id: id, restore: nil) }
         try configure(id, modes[i])
         return Taken(id: id, restore: current)
     }
 
+    /// Every mode macOS has for the display, what `pick` needs of each, and the one it runs in.
+    private static func modes(
+        of id: CGDirectDisplayID
+    ) -> (all: [CGDisplayMode], facts: [ModeFacts], current: CGDisplayMode?) {
+        let options = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
+        let all = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] ?? []
+        let current = CGDisplayCopyDisplayMode(id)
+        return (all, all.map {
+            ModeFacts(pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight, width: $0.width,
+                      hz: $0.refreshRate, current: $0.ioDisplayModeID == current?.ioDisplayModeID)
+        }, current)
+    }
+
     static func give(_ taken: Taken) {
         if let mode = taken.restore { try? configure(taken.id, mode) }
+    }
+
+    /// Sets the mode the display already runs in. After a start that changed no mode, the display
+    /// link is not timed by the headset: it wakes up to 4 ms late and leaves refreshes out. While
+    /// the window server is busy, the link follows the clock of a 240 Hz main display. This call
+    /// cured the link once a picture of ours had been shown, and did nothing before our first
+    /// window. What it needs exactly is not known. All of this is measured, on macOS 27.3.
+    static func renew(_ id: CGDirectDisplayID) throws {
+        guard let mode = CGDisplayCopyDisplayMode(id) else { throw VrPresenterError.noDisplay }
+        try configure(id, mode)
     }
 
     /// The display's frame in AppKit's coordinates, from CoreGraphics, which knows a new mode's
@@ -644,6 +703,42 @@ public struct VrSpread: Sendable, Equatable {
     var logged: String { "\(count) " + [min, median, max].map { String(format: "%.2f", $0) }.joined(separator: "/") }
 }
 
+/// One line a refresh, for the hardware test, in storage allocated once.
+final class VrTrace {
+    struct Row: Equatable {
+        /// The callback's time, the link's own deadline for it, and the time its picture is due.
+        var at: CFTimeInterval
+        var deadline: CFTimeInterval
+        var target: CFTimeInterval
+        /// When the picture was on the panel; 0 if it never was.
+        var shown: CFTimeInterval = 0
+    }
+
+    private let rows: UnsafeMutableBufferPointer<Row>
+    fileprivate(set) var count = 0
+
+    init(capacity: Int) {
+        rows = .allocate(capacity: capacity)
+        rows.initialize(repeating: Row(at: 0, deadline: 0, target: 0))
+    }
+
+    deinit { rows.deallocate() }
+
+    /// The new row's index; past the end it is dropped.
+    func add(_ row: Row) -> Int {
+        if count < rows.count { rows[count] = row }
+        count += 1
+        return count - 1
+    }
+
+    func shown(_ row: Int, at time: CFTimeInterval) {
+        if row < rows.count { rows[row].shown = time }
+    }
+
+    /// `VrTally.traced` reads it under the lock its writers hold.
+    var all: [Row] { Array(rows.prefix(count)) }
+}
+
 /// The presenter's counters, written from the link thread and Metal's callback threads. Its
 /// storage is allocated once, so a write never allocates.
 final class VrTally: @unchecked Sendable {
@@ -654,10 +749,12 @@ final class VrTally: @unchecked Sendable {
     private var firstPresent: CFTimeInterval = 0
     private var lastPresent: CFTimeInterval = 0
     /// The last few drawables' target times, by drawable id.
-    private var targets = [(id: Int, target: CFTimeInterval)](repeating: (-1, 0), count: 8)
+    private var targets = [(id: Int, target: CFTimeInterval, row: Int)](repeating: (-1, 0, 0), count: 8)
     private var nextTarget = 0
     private let misses = UnsafeMutableBufferPointer<Double>.allocate(capacity: 4096)
     private var missCount = 0
+    /// Every refresh, for the hardware test. Set before `start`.
+    var trace: VrTrace?
     private let poseAge = Histogram(), prediction = Histogram(), presentLag = Histogram()
     private let cpu = Histogram(), gpuTime = Histogram()
 
@@ -671,12 +768,14 @@ final class VrTally: @unchecked Sendable {
             firstPresent = 0
             lastPresent = 0
             missCount = 0
+            targets = targets.map { _ in (-1, 0, 0) }
+            trace?.count = 0
             [poseAge, prediction, presentLag, cpu, gpuTime].forEach { $0.reset() }
         }
     }
 
-    func refreshed(at now: CFTimeInterval, target: CFTimeInterval, drawable: Int, use: VrFrameRule.Use = .room,
-                   poseAgeMs: Double?, predictionMs: Double, cpuMs: Double) {
+    func refreshed(at now: CFTimeInterval, deadline: CFTimeInterval = 0, target: CFTimeInterval, drawable: Int,
+                   use: VrFrameRule.Use = .room, poseAgeMs: Double?, predictionMs: Double, cpuMs: Double) {
         lock.withLockUnchecked {
             s.refreshes += 1
             switch use {
@@ -686,7 +785,8 @@ final class VrTally: @unchecked Sendable {
             }
             if lastCallback > 0, now - lastCallback > period * 1.5 { s.lateCallbacks += 1 }
             lastCallback = now
-            targets[nextTarget] = (drawable, target)
+            let row = trace?.add(.init(at: now, deadline: deadline, target: target)) ?? 0
+            targets[nextTarget] = (drawable, target, row)
             nextTarget = (nextTarget + 1) % targets.count
             if let poseAgeMs { poseAge.add(poseAgeMs) } else { s.noPose += 1 }
             prediction.add(predictionMs)
@@ -694,16 +794,19 @@ final class VrTally: @unchecked Sendable {
         }
     }
 
-    func presented(_ drawable: Int, at time: CFTimeInterval) {
+    /// True for the first drawable shown since `reset`. A drawable that is not among the last
+    /// eight refreshed since then is not counted: a handler can come after the next start.
+    @discardableResult
+    func presented(_ drawable: Int, at time: CFTimeInterval) -> Bool {
         lock.withLockUnchecked {
+            guard let t = targets.first(where: { $0.id == drawable }) else { return false }
             guard time > 0 else {
                 s.dropped += 1
-                return
+                return false
             }
             s.presented += 1
-            if let t = targets.first(where: { $0.id == drawable }) {
-                presentLag.add((time - t.target) * 1000)
-            }
+            presentLag.add((time - t.target) * 1000)
+            trace?.shown(t.row, at: time)
             if lastPresent > 0 {
                 let missed = Int(((time - lastPresent) / period).rounded()) - 1
                 if missed > 0 {
@@ -717,8 +820,12 @@ final class VrTally: @unchecked Sendable {
                 firstPresent = time
             }
             lastPresent = time
+            return s.presented == 1
         }
     }
+
+    /// The refreshes traced so far. Metal's handlers may still write after `stop`.
+    func traced() -> [VrTrace.Row] { lock.withLockUnchecked { trace?.all ?? [] } }
 
     func submitted() { lock.withLockUnchecked { s.frames += 1 } }
 

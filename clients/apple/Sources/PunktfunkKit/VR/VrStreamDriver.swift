@@ -86,7 +86,9 @@ public final class VrStreamDriver: ObservableObject {
     private let now: @MainActor () -> TimeInterval
     private let quitWaitS: Double
     private var watch: VrHeadsetWatch?
-    private var session: VrStreamControl?
+    private var session: VrStreamControl? { didSet { holdScreen() } }
+    /// Told whether to hold this Mac's screen awake, repeatedly; the app holds it.
+    public var holdAwake: (Bool) -> Void = { _ in }
     /// Builds a session; nil once the stream may open the headset no more.
     private var make: Make?
     /// Counts sessions, so a state from an earlier one changes nothing.
@@ -258,9 +260,18 @@ public final class VrStreamDriver: ObservableObject {
         stop()
     }
 
+    /// Holds the Mac awake while a session has the headset, its waiting room and the end it shows
+    /// included: the lock screen covers the headset's display too. With "Keep screen awake" off,
+    /// only while the headset is worn. A wait for the headset has no end, so it holds nothing.
+    private func holdScreen() {
+        let keepAwake = defaults.object(forKey: DefaultsKey.keepAwake) as? Bool ?? SettingDefault.keepAwake
+        holdAwake(session.map { keepAwake || $0.worn } ?? false)
+    }
+
     /// Once a second while a stream runs or waits.
     func tick() {
         guard let session else { return advance() }
+        holdScreen()
         guard !isEnding else { return }
         let stats = session.stats()
         let next = tier == .off ? [] : coreLines(tier) + VrStatsLines.lines(stats, tier: tier)

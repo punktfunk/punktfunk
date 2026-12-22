@@ -192,9 +192,10 @@ public final class VrStreamSession: @unchecked Sendable {
         }
     }
 
-    /// Nil when the core cannot make a head tracker.
+    /// Runs at the rate `VrDisplay.rate` picks from the headset's display as it is now, so make it
+    /// with the display online. Nil when the core cannot make a head tracker.
     public convenience init?(
-        refreshHz: Int, dial: @escaping Dial,
+        dial: @escaping Dial,
         onState: @escaping @MainActor (VrStreamState) -> Void
     ) {
         guard let headset = Psvr2Headset(),
@@ -202,7 +203,7 @@ public final class VrStreamSession: @unchecked Sendable {
         else { return nil }
         let (w, h) = (UInt32(VrDisplay.panelWidth), UInt32(VrDisplay.panelHeight))
         self.init(
-            refreshHz: refreshHz, headset: headset, controllers: controllers,
+            refreshHz: VrDisplay.refreshHz(), headset: headset, controllers: controllers,
             makePresenter: { VrPresenter(tracker: headset.tracker, optics: $0) },
             dial: { VrConnectionLink(try dial($0, w, h, $0.refreshMilliHz[0])) },
             redial: RedialBudget(), onState: onState)

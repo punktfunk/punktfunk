@@ -112,7 +112,7 @@ Store build.
 The same app runs on phones, tablets and Android TV.
 
 On a Fire TV or Fire tablet,
-**[get Punktfunk from the Amazon Appstore](https://www.amazon.com/dp/B0HVK5DJX7)**. Amazon signs
+**[get Punktfunk from the Amazon Appstore](https://punktfunk.unom.io/dl/android-amazon)**. Amazon signs
 its copy with its own key, so it can't install over a sideloaded APK. Uninstall the APK first; this
 forgets your paired hosts.
 

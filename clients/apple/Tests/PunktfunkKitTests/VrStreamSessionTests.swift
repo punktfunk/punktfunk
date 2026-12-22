@@ -27,7 +27,7 @@ final class VrStreamSessionTests: XCTestCase {
     /// One rate reaches the presenter, the host and the poses: the mode's whole hertz picks the
     /// display mode, and the host and the poses get what the panel runs at in it.
     func testTheSessionRunsAtThePanelsOwnRate() throws {
-        for (hz, milliHz, photonUs) in [(90, 90_000, 5_152), (120, 119_880, 3_868)] as [(Int, UInt32, UInt32)] {
+        for (hz, milliHz, photonUs) in [(90, 89_910, 5_157), (120, 119_880, 3_868)] as [(Int, UInt32, UInt32)] {
             let link = FakeVrLink()
             let rig = VrRig([.success(link)], refreshHz: hz)
             rig.session.start()
@@ -538,7 +538,7 @@ final class VrStreamSessionTests: XCTestCase {
         let state = try XCTUnwrap(link.sent.last)
         XCTAssertEqual(Int32(state.present), PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_HEAD)
         XCTAssertEqual(
-            state.photon_latency_us, UInt32((VrPresenter.photonDelayRefreshes / 90 * 1e6).rounded()))
+            state.photon_latency_us, UInt32((VrPresenter.photonDelayRefreshes / 89.91 * 1e6).rounded()))
         XCTAssertEqual(state.lens_distance_m, 0.063, accuracy: 1e-6)
         XCTAssertEqual(rig.session.stats().posesSent, 10)
         rig.session.stop()
