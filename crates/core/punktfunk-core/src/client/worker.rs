@@ -14,7 +14,8 @@ use crate::input::InputEvent;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64, AtomicU8};
 use std::sync::{Arc, Mutex};
 
-/// What the host says the session may do, seeded from its answer to the connect.
+/// What the host says the session may do: its answer to the connect, then each
+/// [`SessionCaps`](crate::quic::SessionCaps).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct HostCaps {
     pub(crate) compositor: crate::config::CompositorPref,
@@ -22,6 +23,8 @@ pub(crate) struct HostCaps {
     pub(crate) host_caps2: u8,
     /// The native features in force (`ServerHello::features`).
     pub(crate) features: crate::quic::v2::features::FeatureSet,
+    /// How many `SessionCaps` it took.
+    pub(crate) seq: u32,
 }
 
 /// Cells [`NativeClient`] and the worker's tasks share, one `Arc` per dial.
@@ -246,6 +249,16 @@ impl ClientShared {
     /// What the host says the session may do, as it stands now.
     pub(crate) fn host_caps(&self) -> HostCaps {
         *self.host_caps.lock().unwrap()
+    }
+
+    /// Take what `new` may move, and return the count of updates so far.
+    pub(crate) fn update_host_caps(&self, new: &crate::quic::SessionCaps) -> u32 {
+        let mut now = self.host_caps.lock().unwrap();
+        let old = (now.host_caps, now.host_caps2, now.features);
+        (now.host_caps, now.host_caps2, now.features) = crate::quic::apply_live(old, new);
+        now.compositor = new.compositor;
+        now.seq = now.seq.wrapping_add(1);
+        now.seq
     }
 
     /// A diagnostic session: the dial asked for probes only, so no video ever comes.

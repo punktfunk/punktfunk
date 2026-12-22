@@ -245,13 +245,19 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         Ordering::Relaxed,
     );
     // Before `ready_tx`, so the embedder never reads the empty default. The pump and its tasks
-    // read the Welcome's own bits once instead: the compositor decides none of the ones they use.
+    // read the Welcome's own bits once instead: none of the ones they use is in `LIVE_HOST_CAPS`
+    // or `LIVE_HOST_CAPS2`, so no `SessionCaps` moves them.
     *shared.host_caps.lock().unwrap() = HostCaps {
         compositor: welcome.compositor,
         host_caps: welcome.host_caps,
         host_caps2: welcome.host_caps2,
         features: negotiated.features,
+        seq: 0,
     };
+    let follows_caps = params.follows_caps
+        && negotiated
+            .features
+            .has(crate::quic::v2::registry::FEATURE_LIVE_CAPS);
     // Normalized scroll only toward HOST_CAP2_SCROLL; an older host gets each
     // event converted once at the outbound seam instead.
     let normalized_scroll = welcome.host_caps2 & crate::quic::HOST_CAP2_SCROLL != 0;
@@ -343,6 +349,8 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
             clip_event_tx: planes.clip_event.clone(),
             cursor_shape_tx: planes.cursor_shape,
             access_tx: planes.access,
+            follows_caps,
+            caps_tx: planes.caps,
             hidout_tx: planes.datagram.hidout.clone(),
         }
         .run(),

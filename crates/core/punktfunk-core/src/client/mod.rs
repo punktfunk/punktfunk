@@ -645,6 +645,12 @@ pub struct ConnectParams {
     /// [`AudioPacket::new_format`] is `Some`. Only then may the host change the audio format
     /// mid-stream ([`crate::quic::v2::registry::FEATURE_AUDIO_EPOCH`]).
     pub reopens_audio: bool,
+    /// This embedder reads [`NativeClient::resolved_compositor`], [`NativeClient::host_caps`],
+    /// [`NativeClient::host_caps2`], [`NativeClient::host_presents_touchpad`] and
+    /// [`NativeClient::host_taps_click`] again whenever [`NativeClient::caps_seq`] moves. Only
+    /// then may the host change them mid-stream
+    /// ([`crate::quic::v2::registry::FEATURE_LIVE_CAPS`]).
+    pub follows_caps: bool,
     /// Store-qualified library id to launch (`steam:570`).
     pub launch: Option<String>,
     /// [`crate::quic::Hello::name`], usually [`device_name`]. `None` knocks as "device abcd1234".
@@ -769,6 +775,7 @@ impl ConnectParams {
             frame_parts: false,
             rebuilds_decoder: false,
             reopens_audio: false,
+            follows_caps: false,
             launch: None,
             name: None,
             pin: None,
@@ -2188,27 +2195,51 @@ impl NativeClient {
     }
 
     /// The host's session offer as it arrived. Connect-time values: [`mode`](Self::mode),
-    /// [`access_grants`](Self::access_grants) and the live bitrate move on during the session.
+    /// [`access_grants`](Self::access_grants), [`host_caps`](Self::host_caps),
+    /// [`resolved_compositor`](Self::resolved_compositor) and the live bitrate move on during the
+    /// session.
     pub fn welcome(&self) -> &crate::quic::Welcome {
         &self.welcome
     }
 
-    /// The `HOST_CAP_*` bits.
+    /// The `HOST_CAP_*` bits as they stand now. The ones in
+    /// [`LIVE_HOST_CAPS`](crate::quic::LIVE_HOST_CAPS) follow the host's compositor when this
+    /// client set [`ConnectParams::follows_caps`]: load per use, or again when
+    /// [`caps_seq`](Self::caps_seq) moves.
     pub fn host_caps(&self) -> u8 {
         self.shared.host_caps().host_caps
     }
 
-    /// The `HOST_CAP2_*` bits. `0` from an older host.
+    /// The `HOST_CAP2_*` bits, live like [`host_caps`](Self::host_caps) in
+    /// [`LIVE_HOST_CAPS2`](crate::quic::LIVE_HOST_CAPS2). `0` from an older host.
     pub fn host_caps2(&self) -> u8 {
         self.shared.host_caps().host_caps2
     }
 
-    /// The compositor the host resolved. `Auto` from an older host.
+    /// The compositor the stream runs on, live like [`host_caps`](Self::host_caps). `Auto` from
+    /// an older host.
     pub fn resolved_compositor(&self) -> CompositorPref {
         self.shared.host_caps().compositor
     }
 
-    /// The native features in force (`ServerHello::features`).
+    /// How often the host changed what this session may do: `0` until the first change, one more
+    /// after each. Read it before the values it covers, which are [`host_caps`](Self::host_caps),
+    /// [`host_caps2`](Self::host_caps2), [`resolved_compositor`](Self::resolved_compositor),
+    /// [`host_presents_touchpad`](Self::host_presents_touchpad) and
+    /// [`host_taps_click`](Self::host_taps_click): a change in between then moves it again.
+    pub fn caps_seq(&self) -> u32 {
+        self.shared.host_caps().seq
+    }
+
+    /// Wait for [`caps_seq`](Self::caps_seq) to move, and return it. One wake-up may stand for
+    /// several changes; the getters already hold the newest. Without
+    /// [`ConnectParams::follows_caps`], or toward a host that sends no changes, it never moves.
+    pub fn next_caps_update(&self, timeout: Duration) -> Result<u32> {
+        pull(&self.planes.caps, timeout)?;
+        Ok(self.caps_seq())
+    }
+
+    /// The native features in force, the touchpad's live.
     fn features(&self) -> crate::quic::v2::features::FeatureSet {
         self.shared.host_caps().features
     }
@@ -2469,8 +2500,9 @@ impl NativeClient {
     ///
     /// Heartbeat: while in range or touching, repeat the last sample every ~100 ms even when
     /// still — capture is silent for a stationary pen, and the host force-releases after
-    /// [`crate::quic::PEN_TOUCH_TIMEOUT_MS`]. Without [`crate::quic::HOST_CAP_PEN`] this
-    /// returns `Unsupported` so embedders keep pen-as-touch instead of spraying 240 Hz unread.
+    /// [`crate::quic::PEN_TOUCH_TIMEOUT_MS`]. While [`Self::host_caps`] lacks
+    /// [`crate::quic::HOST_CAP_PEN`] this returns `Unsupported` so embedders keep pen-as-touch
+    /// instead of spraying 240 Hz unread.
     pub fn send_pen(&self, samples: &[crate::quic::PenSample]) -> Result<()> {
         if self.host_caps() & crate::quic::HOST_CAP_PEN == 0 {
             return Err(PunktfunkError::Unsupported(
