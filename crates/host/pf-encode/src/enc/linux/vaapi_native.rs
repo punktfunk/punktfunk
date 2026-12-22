@@ -98,6 +98,7 @@ pub struct NativeVaapiEncoder {
 impl NativeVaapiEncoder {
     /// A session at `full_range` (`false` is studio): the VPP writes it and the VUI states it.
     /// A producer's NV12 or P010 encoded as imported arrives at it from capture's pod.
+    /// `slices` is the client's ask per picture, cut as far as the driver takes it.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         node: &std::path::Path,
@@ -111,6 +112,7 @@ impl NativeVaapiEncoder {
         // BT.2020 PQ vs BT.709. Independent of depth: 10-bit SDR is Main10 under BT.709.
         hdr: bool,
         full_range: bool,
+        slices: u32,
         knobs: &Knobs,
     ) -> Result<Self> {
         ensure!(!chroma.is_444(), "the native VAAPI encoder is 4:2:0 only");
@@ -142,7 +144,7 @@ impl NativeVaapiEncoder {
             initial_qp: 26,
             vbv_frames: super::vbv_frames_env() as f32,
             full_range,
-            slices: 1,
+            slices: slices.clamp(1, 32),
         };
         params.slots = SLOTS.min(match codec {
             CodecParams::H264 => params.h264_max_slots(),
@@ -186,6 +188,7 @@ impl NativeVaapiEncoder {
             fps,
             bitrate_bps,
             slots = params.slots,
+            slices = this.session.as_ref().map(Session::slice_count),
             reopens_on_a_count = this.rate_unspent.is_some(),
             reopen_due_bits = this.rate_unspent.map(|u| u.due_bits()),
             "native VAAPI encode session open"
@@ -344,6 +347,7 @@ fn probe_capture_modifier(node: &std::path::Path, fourcc: u32, modifier: u64) ->
         ChromaFormat::Yuv420,
         false,
         true,
+        1,
         &Knobs::from_env(),
     ) else {
         return false;
@@ -689,6 +693,7 @@ fn probe_session(
         ChromaFormat::Yuv420,
         false,
         true,
+        1,
         &Knobs::from_env(),
     )
 }
@@ -1235,6 +1240,15 @@ mod tests {
 
     use super::super::vk_util::box_node;
 
+    /// Slices the hardware tests ask for: `PF_WAVE_SLICES`, else 8, so every recovery test
+    /// runs with a cut picture.
+    fn test_slices() -> u32 {
+        std::env::var("PF_WAVE_SLICES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(8)
+    }
+
     /// A probe read back as painted passes; one cell off its level by more than the slack
     /// names that cell.
     #[test]
@@ -1386,6 +1400,7 @@ mod tests {
             ChromaFormat::Yuv420,
             false,
             true,
+            test_slices(),
             &Knobs::from_env(),
         )
         .expect("open");
@@ -1456,6 +1471,7 @@ mod tests {
             ChromaFormat::Yuv420,
             false,
             true,
+            test_slices(),
             &Knobs::from_env(),
         )
         .expect("open");
@@ -1520,6 +1536,7 @@ mod tests {
             ChromaFormat::Yuv420,
             false,
             true,
+            test_slices(),
             &Knobs::from_env(),
         )
         .expect("open");
@@ -1651,6 +1668,7 @@ mod tests {
             ChromaFormat::Yuv420,
             false,
             true,
+            test_slices(),
             &knobs,
         )
         .expect("open");
@@ -1717,6 +1735,7 @@ mod tests {
             ChromaFormat::Yuv420,
             false,
             true,
+            test_slices(),
             &Knobs::from_env(),
         )
         .expect("open");
@@ -1821,6 +1840,7 @@ mod tests {
             ChromaFormat::Yuv420,
             false,
             false,
+            test_slices(),
             &Knobs::from_env(),
         )
         .expect("open");
