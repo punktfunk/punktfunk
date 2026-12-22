@@ -2898,7 +2898,10 @@ pub(crate) mod tests {
         use crate::vdisplay::admission::SampleFormat;
         use punktfunk_core::quic::{VIDEO_CAP_10BIT, VIDEO_CAP_HDR};
         let encoder = crate::encode::resolve();
-        let own = cfg!(target_os = "macos").then_some(crate::vdisplay::Compositor::MacOs);
+        #[cfg(target_os = "macos")]
+        let own = Some(crate::vdisplay::Compositor::MacOs);
+        #[cfg(not(target_os = "macos"))]
+        let own = None;
         if !crate::capture::capturer_supports_hdr_for(own, None, &encoder)
             || !encoder.can_encode_10bit(H265)
         {
