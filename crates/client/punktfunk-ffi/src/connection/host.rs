@@ -61,8 +61,9 @@ pub unsafe extern "C" fn punktfunk_connection_mgmt_port(
     conn_out!(c, port => c.inner.mgmt_port())
 }
 
-/// Host capability bitfield from `Welcome` (`PUNKTFUNK_HOST_CAP_*`). Test
+/// Host capability bitfield (`PUNKTFUNK_HOST_CAP_*`) as it stands now. Test
 /// `CLIPBOARD` before offering the toggle, `PEN` before sending stylus batches.
+/// `CURSOR`, `PEN` and `TEXT_INPUT` move with [`punktfunk_connection_caps_seq`].
 /// Safe any time after connect.
 ///
 /// # Safety
@@ -76,8 +77,9 @@ pub unsafe extern "C" fn punktfunk_connection_host_caps(
     conn_out!(c, caps => c.inner.host_caps())
 }
 
-/// Second host capability byte from `Welcome` (`PUNKTFUNK_HOST_CAP2_*`).
-/// `0` toward a host that never sends the byte. Safe any time after connect.
+/// Second host capability byte (`PUNKTFUNK_HOST_CAP2_*`) as it stands now. `TOUCH` moves
+/// with [`punktfunk_connection_caps_seq`]. `0` toward a host that never sends the byte.
+/// Safe any time after connect.
 ///
 /// # Safety
 /// `c` is a valid connection handle; `caps` is writable (NULL is skipped).
@@ -90,10 +92,28 @@ pub unsafe extern "C" fn punktfunk_connection_host_caps2(
     conn_out!(c, caps => c.inner.host_caps2())
 }
 
+/// How often the host changed what this session may do: `0` until the first change, one more
+/// after each, as when the stream moves to another compositor. Stays `0` without
+/// `PUNKTFUNK_REFORMAT_CAPS`. When it moved, read [`punktfunk_connection_compositor`],
+/// [`punktfunk_connection_host_caps`], [`punktfunk_connection_host_caps2`],
+/// [`punktfunk_connection_host_touchpad`] and [`punktfunk_connection_host_touchpad_taps`]
+/// again, after this. Cheap enough to poll. Safe any time after connect.
+///
+/// # Safety
+/// `c` is a valid connection handle; `seq` is writable (NULL is skipped).
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_caps_seq(
+    c: *const PunktfunkConnection,
+    seq: *mut u32,
+) -> PunktfunkStatus {
+    conn_out!(c, seq => c.inner.caps_seq())
+}
+
 /// `true` when the host presents touchpad frames as a touchpad of its own: test it before
 /// [`punktfunk_connection_send_touchpad`]. With the player's Invert scroll direction on, the
 /// client keeps its own scroll path, so the host's touchpad is not used: read this again after
-/// [`punktfunk_connection_set_invert_scroll`].
+/// [`punktfunk_connection_set_invert_scroll`], and when [`punktfunk_connection_caps_seq`] moves.
 ///
 /// # Safety
 /// `c` is a valid connection handle; `presents` is writable (NULL is skipped).
