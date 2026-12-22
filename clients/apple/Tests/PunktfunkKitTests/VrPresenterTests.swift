@@ -9,6 +9,19 @@ import XCTest
 @testable import PunktfunkKit
 
 final class VrPresenterTests: XCTestCase {
+    /// The call that puts the headset on the desktop acts on this choice: another display must
+    /// never come out of it.
+    func testOnlyTheHeadsetIsChosenAmongTheDisplays() {
+        let desk: VrDisplay.Row = (1, 0x10AC, 0xA0C4)
+        let sonyTv: VrDisplay.Row = (2, VrDisplay.vendor, 0x0504)
+        let sameModel: VrDisplay.Row = (3, 0x10AC, VrDisplay.model)
+        let headset: VrDisplay.Row = (4, VrDisplay.vendor, VrDisplay.model)
+        XCTAssertNil(VrDisplay.headset(among: []))
+        XCTAssertNil(VrDisplay.headset(among: [desk, sonyTv, sameModel]))
+        XCTAssertEqual(VrDisplay.headset(among: [desk, sonyTv, sameModel, headset]), 4)
+        XCTAssertEqual(VrDisplay.headset(among: [headset, desk]), 4)
+    }
+
     private func mode(_ w: Int, _ h: Int, points: Int, _ hz: Double, current: Bool = false) -> VrDisplay.ModeFacts {
         VrDisplay.ModeFacts(pixelWidth: w, pixelHeight: h, width: points, hz: hz, current: current)
     }
