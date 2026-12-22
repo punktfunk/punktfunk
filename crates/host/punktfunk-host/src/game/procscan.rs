@@ -189,7 +189,7 @@ fn under_tree(procs: &[ProcRef], tree: &[u32]) -> Vec<ProcRef> {
 }
 
 /// `roots` first, then each descendant once, from `(pid, parent)` rows.
-fn descend(roots: &[u32], parents: &[(u32, u32)]) -> Vec<u32> {
+pub(crate) fn descend(roots: &[u32], parents: &[(u32, u32)]) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
     for &r in roots {
         if !out.contains(&r) {

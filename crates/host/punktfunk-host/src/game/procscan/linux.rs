@@ -14,7 +14,7 @@ const MAX_PROC_BLOB: u64 = 512 * 1024;
 /// `/proc` reader. Root, uid, and clock are parameters so tests can feed a fixture tree.
 pub struct Scanner {
     root: PathBuf,
-    /// Own-uid filter. `None` is tests-only and considers every process.
+    /// Own-uid filter. `None` considers every process ([`Self::any_user`]).
     uid: Option<u32>,
     ticks_per_sec: f64,
 }
@@ -31,6 +31,15 @@ impl Scanner {
             uid: Some(uid),
             // Non-positive sysconf would poison every start-time comparison; 100 is the usual Linux CLK_TCK.
             ticks_per_sec: if ticks > 0 { ticks as f64 } else { 100.0 },
+        }
+    }
+
+    /// [`Self::system`] with no filter by account: for what runs as another user below a process
+    /// of this one's.
+    pub fn any_user() -> Self {
+        Self {
+            uid: None,
+            ..Self::system()
         }
     }
 
@@ -164,7 +173,7 @@ impl Scanner {
             .collect()
     }
 
-    /// `(pid, parent)` for every own process, from `stat`.
+    /// `(pid, parent)` for every process of the account the scanner reads, from `stat`.
     pub fn parents(&self) -> Vec<(u32, u32)> {
         let Ok(entries) = std::fs::read_dir(&self.root) else {
             return Vec::new();

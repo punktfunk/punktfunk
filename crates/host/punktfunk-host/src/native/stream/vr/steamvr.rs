@@ -26,6 +26,11 @@ const PROGRAMS: &[&str] = &[
     "vrurlhandler",
 ];
 
+/// The setup script SteamVR's start runs before its server. It runs as this account, in part
+/// below Steam's launcher service and outside the app's reaper. It starts itself again through
+/// Steam's runtime, so it is known by its command line and not by its process name.
+const SETUP_SCRIPT: &[u8] = b"vrsetup.sh";
+
 /// The script SteamVR starts Home with. Each process of a start names it on its command line.
 const HOME_SCRIPT: &[u8] = b"steamtours.sh";
 
@@ -45,6 +50,16 @@ pub(crate) trait Steamvr: Send + Sync {
     fn steam_running(&self) -> bool;
     /// This account's SteamVR processes, each pinned to its start time.
     fn processes(&self) -> Vec<ProcRef>;
+    /// This account's SteamVR servers.
+    fn servers(&self) -> Vec<ProcRef>;
+    /// What still runs of the setup of the run of `procs`, launched at `stamp`: the setup script's
+    /// processes that descend from the run or started from `stamp` to `within` after it, and every
+    /// user's processes below them.
+    fn setup(&self, procs: &[ProcRef], stamp: Option<f64>, within: std::time::Duration)
+        -> SetupNow;
+    /// Whether SteamVR's compositor launcher has the `CAP_SYS_NICE` file capability; `None` with
+    /// no such file. SteamVR's setup asks for it when it is missing. Only the log says it.
+    fn sys_nice(&self) -> Option<bool>;
     /// This account's processes that start SteamVR Home, the host's SteamVR or the owner's, each
     /// with its age.
     fn homes(&self) -> Vec<(ProcRef, std::time::Duration)>;
@@ -73,6 +88,23 @@ pub(crate) trait Steamvr: Send + Sync {
 }
 
 pub(crate) use crate::procscan::ProcRef;
+
+/// What runs of SteamVR's setup.
+#[derive(Default)]
+pub(crate) struct SetupNow {
+    /// The processes by name. A command line stays out of it: the log prints this.
+    pub(crate) names: Vec<String>,
+    /// One of them waits for the user ([`waits_for_user`]).
+    pub(crate) question: bool,
+}
+
+/// Whether the process `name` with this command line waits for the user when it runs below
+/// SteamVR's setup: the password question of `pkexec`, which runs as root, or a `zenity` dialog.
+/// `zenity --progress` waits for none: Steam's runtime shows it while it sets itself up.
+fn waits_for_user(name: &str, cmdline: &[u8]) -> bool {
+    let progress = || cmdline.split(|b| *b == 0).any(|arg| arg == b"--progress");
+    name == "pkexec" || (name == "zenity" && !progress())
+}
 
 /// SteamVR as this account's home and `/proc` show it.
 pub(crate) struct Real {
@@ -113,6 +145,20 @@ impl Real {
         out
     }
 
+    /// The SteamVR installs that hold a server: OpenVR's runtime paths, then the Steam libraries
+    /// with SteamVR's manifest.
+    fn installs(&self) -> Vec<PathBuf> {
+        let vrpaths = self.vrpaths();
+        let runtimes = vrpaths.iter().flat_map(|v| listed(v, "runtime"));
+        let mut out: Vec<PathBuf> = runtimes.map(PathBuf::from).collect();
+        let manifest = format!("steamapps/appmanifest_{APP_ID}.acf");
+        let mut libraries = self.libraries();
+        libraries.retain(|lib| lib.join(&manifest).is_file());
+        out.extend((libraries.iter()).map(|lib| lib.join("steamapps/common/SteamVR")));
+        out.retain(|dir| holds_steamvr(dir));
+        out
+    }
+
     /// This account's processes named one of `names` whose command line names SteamVR.
     fn scan(&self, names: &[&str]) -> Vec<ProcRef> {
         self.own(|path| {
@@ -143,6 +189,13 @@ fn names_in_command_line(path: &Path, text: &[u8]) -> bool {
     cmdline.windows(text.len()).any(|w| w == text)
 }
 
+/// Whether the `security.capability` attribute `caps` permits `CAP_SYS_NICE`, number 23. After
+/// a word of version and flags it holds the first 32 permitted capabilities, little-endian.
+fn grants_sys_nice(caps: &[u8]) -> bool {
+    let permitted = caps.get(4..8).and_then(|b| b.try_into().ok());
+    permitted.is_some_and(|b| u32::from_le_bytes(b) & (1 << 23) != 0)
+}
+
 /// The strings `key` lists in an `openvrpaths.vrpath`.
 fn listed<'a>(vrpaths: &'a serde_json::Value, key: &str) -> impl Iterator<Item = &'a str> {
     vrpaths[key]
@@ -159,16 +212,7 @@ fn holds_steamvr(dir: &Path) -> bool {
 
 impl Steamvr for Real {
     fn installed(&self) -> bool {
-        let runtime = self
-            .vrpaths()
-            .iter()
-            .any(|v| listed(v, "runtime").any(|dir| holds_steamvr(Path::new(dir))));
-        runtime
-            || self.libraries().iter().any(|lib| {
-                lib.join(format!("steamapps/appmanifest_{APP_ID}.acf"))
-                    .is_file()
-                    && holds_steamvr(&lib.join("steamapps/common/SteamVR"))
-            })
+        !self.installs().is_empty()
     }
 
     fn driver_registered(&self) -> bool {
@@ -192,6 +236,48 @@ impl Steamvr for Real {
 
     fn processes(&self) -> Vec<ProcRef> {
         self.scan(PROGRAMS)
+    }
+
+    fn servers(&self) -> Vec<ProcRef> {
+        self.scan(&["vrserver"])
+    }
+
+    fn setup(
+        &self,
+        procs: &[ProcRef],
+        stamp: Option<f64>,
+        within: std::time::Duration,
+    ) -> SetupNow {
+        let scanner = crate::procscan::Scanner::any_user();
+        let tree = crate::procscan::tree(procs);
+        let in_window = |p: &ProcRef| {
+            stamp.is_some_and(|stamp| {
+                let until = stamp + within.as_secs_f64();
+                scanner.launched_between(p.pid, stamp, until) == Some(*p)
+            })
+        };
+        let scripts = self.own(|path| names_in_command_line(path, SETUP_SCRIPT));
+        let ours = scripts.iter().filter(|p| tree.contains(p) || in_window(p));
+        let roots: Vec<u32> = ours.map(|p| p.pid).collect();
+        let below = crate::procscan::descend(&roots, &scanner.parents()).into_iter();
+        let mut now = SetupNow::default();
+        for p in below.filter_map(|pid| scanner.resolve(pid)) {
+            let name = scanner.name_of(p);
+            let cmdline = std::fs::read(format!("/proc/{}/cmdline", p.pid)).unwrap_or_default();
+            now.question |= waits_for_user(&name, &cmdline);
+            now.names.push(name);
+        }
+        now
+    }
+
+    fn sys_nice(&self) -> Option<bool> {
+        let launchers = self.installs().into_iter();
+        let mut launchers = launchers.map(|dir| dir.join("bin/linux64/vrcompositor-launcher"));
+        launchers.find(|path| path.is_file()).map(|path| {
+            let mut caps = [0u8; 64];
+            let read = rustix::fs::getxattr(&path, "security.capability", &mut caps[..]);
+            read.is_ok_and(|len| grants_sys_nice(&caps[..len]))
+        })
     }
 
     fn homes(&self) -> Vec<(ProcRef, std::time::Duration)> {
@@ -385,6 +471,86 @@ mod tests {
         assert!(!below.contains(&me), "the process itself");
     }
 
+    /// What runs below the setup script of the host's run is found by the script's command line,
+    /// a question that runs as another user and has a process of its own included, and not what
+    /// runs elsewhere. A test runs `pkexec`'s stand-in as another user only where it is root, as
+    /// in the CI container.
+    #[test]
+    fn a_question_of_another_user_below_the_setup_is_found() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("a directory");
+        let open = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(dir.path(), open).unwrap();
+        let ask = dir.path().join("pkexec");
+        std::os::unix::fs::symlink("/bin/sh", &ask).unwrap();
+        let root = rustix::process::getuid().is_root();
+        let user = if root {
+            "setpriv --reuid=65534 --clear-groups"
+        } else {
+            ""
+        };
+        let script = format!("{user} {} -c 'cat; :'; :", ask.display());
+        let spawn = |name: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", &script, name])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("a child")
+        };
+        let real = Real {
+            home: PathBuf::new(),
+        };
+        let stamp = real.stamp().expect("the clock");
+        let mut setup = spawn("SteamVR/bin/vrsetup.sh");
+        let mut other = spawn("elsewhere.sh");
+        let run = [setup.id(), other.id()].map(|pid| real.resolve(pid).expect("a process"));
+        let within = std::time::Duration::from_secs(60);
+        let found = (0..500).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let now = real.setup(&run[..1], None, within);
+            now.names.iter().any(|n| n == "cat").then_some(now)
+        });
+        let elsewhere = real.setup(&run[1..], None, within);
+        let in_window = real.setup(&[], Some(stamp), within);
+        let before = real.setup(&[], Some(stamp + 60.0), within);
+        // Their standard inputs close, which ends what reads them.
+        drop((setup.stdin.take(), other.stdin.take()));
+        let _ = (setup.wait(), other.wait());
+        let found = found.expect("the setup's processes");
+        assert_eq!(found.names, ["sh", "pkexec", "cat"]);
+        assert!(found.question);
+        assert!(elsewhere.names.is_empty(), "{:?}", elsewhere.names);
+        assert!(in_window.question, "{:?}", in_window.names);
+        assert!(before.names.is_empty(), "{:?}", before.names);
+    }
+
+    /// A dialog and a password question wait for the user, a progress window does not, also when
+    /// its text is a dialog's. Programs count by their whole name.
+    #[test]
+    fn a_progress_window_is_no_question() {
+        let waits = |line: &str| {
+            let name = line.split(' ').next().expect("a name");
+            waits_for_user(name, line.replace(' ', "\0").as_bytes())
+        };
+        assert!(waits("zenity --question --text=SteamVR") && waits("zenity --error"));
+        assert!(waits("pkexec setcap CAP_SYS_NICE=eip launcher"));
+        assert!(waits("zenity --question --text=--progress"));
+        assert!(!waits("zenity --progress --pulsate --text=--question"));
+        assert!(!waits("setup.sh zenity") && !waits("pkexec-helper"));
+    }
+
+    /// The capability is read from the attribute the kernel stores: a version, then the permitted
+    /// and the inheritable capabilities.
+    #[test]
+    fn the_file_capability_is_read_from_its_attribute() {
+        let caps = |permitted: u32| {
+            let words = [0x0200_0001, permitted, 0, 0, 0u32];
+            words.map(u32::to_le_bytes).concat()
+        };
+        assert!(grants_sys_nice(&caps(1 << 23)));
+        assert!(!grants_sys_nice(&caps(1 << 22)) && !grants_sys_nice(&[]));
+    }
+
     /// A process counts as SteamVR Home's by its command line, with its age, and no longer once
     /// it has ended.
     #[test]
@@ -459,6 +625,9 @@ pub(crate) mod fake {
         pub(crate) reaper_first: bool,
         /// A launch starts no server: [`Fake::server_starts`] does, with the driver.
         pub(crate) server_waits: bool,
+        /// The launches, counted from 1, that start no server, as [`Setup::server_waits`] makes
+        /// all do.
+        pub(crate) stalls: std::ops::Range<u32>,
         /// The owner starts SteamVR right after the first scan for reapers of SteamVR's app.
         pub(crate) owner_at_scan: bool,
         /// Room setup that never ends starts SteamVR's monitor again once the server has gone
@@ -491,6 +660,7 @@ pub(crate) mod fake {
                 slow: Duration::ZERO,
                 reaper_first: false,
                 server_waits: false,
+                stalls: 0..0,
                 owner_at_scan: false,
                 monitor_restarts: false,
                 term_relaunches: false,
@@ -707,7 +877,7 @@ pub(crate) mod fake {
         /// The fake's process-start clock starts here.
         clock: Instant,
         /// [`Setup::owner_at_scan`], until the scan.
-        owner_at_scan: AtomicBool,
+        pub(crate) owner_at_scan: AtomicBool,
         /// Looks by the ownership rule: each reads the launch's window once.
         pub(crate) looks: AtomicU32,
         /// While set, a `SIGKILL` waits until it is cleared before it acts.
@@ -717,6 +887,9 @@ pub(crate) mod fake {
         /// SteamVR Home crashes in a loop: every third look for it finds a new process, any
         /// other look none.
         pub(crate) home_loops: AtomicBool,
+        /// The command line of the window that the setup of a launched SteamVR has open on the
+        /// host's screen while the run is up; its first word is the program's name.
+        pub(crate) window: Mutex<Option<&'static str>>,
         /// Looks for SteamVR Home that have begun.
         pub(crate) home_looks: AtomicU32,
         /// The number of the look for SteamVR Home that waits until this is another; 0 is none.
@@ -741,6 +914,7 @@ pub(crate) mod fake {
                 kill_held: AtomicBool::new(false),
                 stamped: AtomicBool::new(false),
                 home_loops: AtomicBool::new(false),
+                window: Mutex::new(None),
                 home_looks: AtomicU32::new(0),
                 home_held: AtomicU32::new(0),
             });
@@ -807,8 +981,8 @@ pub(crate) mod fake {
         }
 
         /// The owner starts SteamVR now, and its processes read as started a second into the
-        /// newest launch's window: as an owner's start inside a 90 s window does after a stop
-        /// that outlived it. A test's window closes before such a stop ends.
+        /// newest launch's window: as an owner's start inside a launch's window does after a stop
+        /// that outlived it, however late the test gets there.
         pub(crate) fn owner_starts_inside_the_window(&self) {
             let mut st = self.state();
             let start = st.launched + 1_000_000;
@@ -988,6 +1162,28 @@ pub(crate) mod fake {
             self.state().some(Role::steamvr)
         }
 
+        fn servers(&self) -> Vec<ProcRef> {
+            self.state().some(|r| r == Role::Server)
+        }
+
+        fn setup(&self, procs: &[ProcRef], _: Option<f64>, _: Duration) -> SetupNow {
+            let startup = self.state().some(|r| r == Role::Startup);
+            let mut now = SetupNow::default();
+            if startup.iter().any(|p| procs.contains(p)) {
+                now.names.push("vrsetup.sh".into());
+                if let Some(line) = *self.window.lock().unwrap() {
+                    let name = line.split(' ').next().unwrap_or_default();
+                    now.names.push(name.into());
+                    now.question = waits_for_user(name, line.replace(' ', "\0").as_bytes());
+                }
+            }
+            now
+        }
+
+        fn sys_nice(&self) -> Option<bool> {
+            Some(false)
+        }
+
         fn homes(&self) -> Vec<(ProcRef, Duration)> {
             let look = self.home_looks.fetch_add(1, Ordering::SeqCst) + 1;
             while self.home_held.load(Ordering::SeqCst) == look {
@@ -1085,7 +1281,7 @@ pub(crate) mod fake {
                 return Ok(());
             }
             let slow = self.setup.slow;
-            let server = !self.setup.server_waits;
+            let server = !self.setup.server_waits && !self.setup.stalls.contains(&st.launches);
             st.launched = self.micros(Duration::ZERO);
             let mut procs = st.run(self.micros(slow), Instant::now() + slow, server);
             if self.setup.reaper_first {
