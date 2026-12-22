@@ -6,8 +6,8 @@
 # Re-exports with the upload's manual signing, one App Store profile per bundle, then strips our
 # signature: the device refuses an App Store profile outside the store, and a re-signer that keeps
 # our entitlements fails. The sideload tool signs the result with the player's Apple ID.
-# Declares the ExternalAccessory protocol of the GameSir G8+ MFi's motors, which App Review
-# refuses (see GameSirRumble.swift).
+# Declares the ExternalAccessory protocols of the GameSir G8+ MFi's and the Razer Kishi's motors,
+# which App Review refuses (see AccessoryRumble.swift).
 # Warns and exits 0 when ARCHIVE is absent. Reads TEAM_ID, XCODE_DEV_DIR and RUNNER_TEMP.
 set -euo pipefail
 shopt -s nullglob
@@ -56,7 +56,9 @@ for b in "$WORK"/side/Payload/*.app/PlugIns/*.appex "$WORK"/side/Payload/*.app; 
 done
 for app in "$WORK"/side/Payload/*.app; do
   /usr/libexec/PlistBuddy -c "Add :UISupportedExternalAccessoryProtocols array" \
-    -c "Add :UISupportedExternalAccessoryProtocols:0 string com.xiaoji.M2boot" "$app/Info.plist"
+    -c "Add :UISupportedExternalAccessoryProtocols:0 string com.xiaoji.M2boot" \
+    -c "Add :UISupportedExternalAccessoryProtocols:1 string com.razer.kishicontrollerv2" \
+    "$app/Info.plist"
 done
 (cd "$WORK/side" && zip -qry "$OUT" Payload)
 echo "exported $OUT"

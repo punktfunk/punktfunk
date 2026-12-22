@@ -40,9 +40,10 @@ use crate::lifecycle::{self, Acquire, Release};
 use pf_win_display::scale::Arrival;
 use pf_win_display::topology_churn::{self, Finished, Outcome};
 use pf_win_display::win_display::{
-    count_other_active, force_extend_topology, resolve_gdi_name, restore_displays_ccd,
-    session_path_count, set_active_mode, set_virtual_primary_ccd, wait_mode_settled,
-    wait_target_departed, CcdTargetKey, IsolateOutcome, SavedConfig,
+    config_lights, count_other_active, force_extend_topology, resolve_gdi_name,
+    restore_displays_ccd, session_path_count, set_active_mode, set_virtual_primary_ccd,
+    wait_mode_settled, wait_target_departed, CcdTargetKey, IsolateOutcome, SavedConfig,
+    TargetInventory,
 };
 
 #[path = "manager/ccd.rs"]
@@ -3095,6 +3096,41 @@ impl VirtualDisplayManager {
             slot.is_none_or(|g| g == s.mon.generation) && s.life.force_release()
         })
     }
+
+    /// [`crate::registry::relight`]: the whole group leaves in the transition that checked it,
+    /// so no session takes a display in between. The monitors it turned off are the lit ones of
+    /// the layout saved before its isolate. A console display the group woke stays lit: the
+    /// session about to start streams the monitor.
+    fn relight(&self, connector: &str, device: Option<[u8; 32]>) -> bool {
+        let snap = self.ccd.snapshot_or_query();
+        let named = |t: &&TargetInventory| t.gdi_name.eq_ignore_ascii_case(connector);
+        let Some(key) = snap.targets.iter().find(named).map(|t| t.key) else {
+            return false;
+        };
+        let hex = |fp| crate::identity::device_of(crate::policy::fp_hex(fp));
+        let dev = self.device_handle();
+        let mut inner = self.transition();
+        let saved = inner.group.ccd_saved.as_ref();
+        let turned_off = inner.group.ccd_exclusive && saved.is_some_and(|s| config_lights(s, key));
+        let members: Vec<_> = (inner.slots.values())
+            .map(|s| (s.life, hex(s.mon.client_fp)))
+            .collect();
+        if !lifecycle::frees_monitor(turned_off, &members, hex(device).as_deref()) {
+            return false;
+        }
+        tracing::info!(
+            connector,
+            displays = members.len(),
+            "virtual-display: releasing the kept displays that keep the device's monitor off"
+        );
+        if std::mem::take(&mut inner.group.console_was_dark) {
+            pf_win_display::console_display::mark_was_dark(false);
+        }
+        let slots = std::mem::take(&mut inner.slots);
+        let mons = slots.into_values().map(|s| s.mon).collect();
+        self.teardown_removed(dev.as_deref(), &mut inner, mons);
+        true
+    }
 }
 
 /// Arrange the process manager's group again, through its transition: a client moved a screen,
@@ -3117,6 +3153,11 @@ pub(crate) fn snapshot() -> Vec<ManagedInfo> {
 /// Force-release kept monitors (`slot` = generation stamp, `None` = all).
 pub(crate) fn force_release(slot: Option<u64>) -> usize {
     VDM.get().map(|m| m.force_release(slot)).unwrap_or(0)
+}
+
+/// [`VirtualDisplayManager::relight`] on the process manager.
+pub(crate) fn relight(connector: &str, device: Option<[u8; 32]>) -> bool {
+    VDM.get().is_some_and(|m| m.relight(connector, device))
 }
 
 /// Another session holds the monitor of `generation`, as the last commit left it.
@@ -3537,6 +3578,38 @@ mod tests {
             failures,
             targets: Arc::from(targets),
         })
+    }
+
+    /// The monitor stays off and the virtual display stays in place while a session uses that
+    /// display, while it is kept for another device, and where the layout saved before the
+    /// isolate had the monitor off already.
+    #[test]
+    fn a_monitor_is_not_lit_again_over_a_session_or_the_operator() {
+        const NAME: &str = r"\\.\DISPLAY1";
+        let me = Some([1u8; 32]);
+        let active = lifecycle::State::Active { refs: 1 };
+        let pinned = lifecycle::State::Pinned;
+        let rows = [(7, active, me), (7, pinned, None), (9, pinned, me)];
+        for (lit_before, life, owner) in rows {
+            let ccd = FakeCcd::new();
+            let mut off = target(key(7), false);
+            off.gdi_name = NAME.into();
+            ccd.script(|s| s.snapshot = snapshot(1, 0, vec![off]));
+            let mgr = fake_manager(&ccd);
+            {
+                let mut t = mgr.transition();
+                *t = exclusive_group(&[1]);
+                let slot = t.slots.get_mut(&1).unwrap();
+                (slot.life, slot.mon.client_fp) = (life, owner);
+                let mut saved: super::SavedConfig = (vec![Default::default()], Vec::new());
+                saved.0[0].targetInfo.adapterId.LowPart = 1;
+                saved.0[0].targetInfo.id = lit_before;
+                assert_eq!(super::config_lights(&saved, key(7)), lit_before == 7);
+                t.group.ccd_saved = Some(saved);
+            }
+            assert!(!mgr.relight(NAME, me), "{life:?} {owner:?}");
+            assert_eq!(mgr.snapshot().len(), 1, "{life:?} {owner:?}");
+        }
     }
 
     /// Only a path the verification read saw switch off moves the generation. A first read

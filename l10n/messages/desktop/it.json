@@ -139,6 +139,7 @@
 	"desktop_licenses_rust_crates": "Crate Rust",
 	"desktop_licenses_section_bundled": "Inclusi",
 	"desktop_licenses_section_open_source": "Open source",
+	"desktop_notice_deck_controls_limited": "Tasti posteriori, trackpad e giroscopio non arrivano all’host. Riavvia lo streaming per riprovare.",
 	"desktop_notice_steam_touch_mouse": "Steam Input sta trasformando il tocco in movimenti del mouse. Per usare il touchscreen, scegli il layout del controller di Punktfunk.",
 	"desktop_capture_release": "{keys} rilascia l’input",
 	"desktop_capture_mouse_mode": "{keys} modalità mouse",

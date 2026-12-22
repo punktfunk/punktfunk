@@ -51,4 +51,5 @@ Drawn here. Proportions were measured from these; no image or model data ships.
 | `joyconpair` | Commons "Nintendo Switch Joy-Con Controllers.png" |
 | `8bitdoultimate2`, `8bitdopro2`, `8bitdopro3` | 8BitDo's product renders |
 | `horipadsteam` | HORI's product renders and manual (HPC-055) |
+| `razerkishiv2`, `razerkishiv3`, `razerkishiv3pro`, `razerkishiultra` | Razer's front views: shells traced from their outlines, controls measured, the two halves pushed together |
 | `steamdeck`, `steamcontroller`, `steamcontroller2` | Valve's published CAD drawings (CC BY-NC-SA 4.0) |
