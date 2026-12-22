@@ -97,6 +97,44 @@ final class VrPresenterTests: XCTestCase {
         XCTAssertEqual(VrDisplay.pick(m, hz: 90), 5, "a current mode of another size is changed")
     }
 
+    /// The presenter renews the display's mode then, once a start.
+    func testOnlyTheFirstDrawableShownIsTheFirst() {
+        let tally = VrTally()
+        for _ in 0..<2 {
+            tally.reset(period: 0.01)
+            XCTAssertFalse(tally.presented(1, at: 0), "never shown")
+            XCTAssertTrue(tally.presented(2, at: 1))
+            XCTAssertFalse(tally.presented(3, at: 1.01))
+        }
+    }
+
+    func testATraceTellsMissesRateAndAStrangeClock() {
+        let tally = VrTally(), trace = VrTrace(capacity: 7300)
+        tally.trace = trace
+        tally.refreshed(at: 1, target: 1.02, drawable: 0, poseAgeMs: nil, predictionMs: 20, cpuMs: 0) // an earlier start's
+        tally.reset(period: 0.01)
+        // 70 s at 100 Hz: refresh 100 is left out, 6500 to 6502 are too, and 6600 is never shown.
+        for i in 0..<7000 where i != 100 && !(6500...6502).contains(i) {
+            let t = 5 + Double(i) * 0.01, early = i % 10 == 0 ? 0.003 : 0
+            tally.refreshed(at: t - 0.02 - early, deadline: t - 0.01, target: t, drawable: i, poseAgeMs: nil, predictionMs: 20, cpuMs: 0)
+            tally.presented(i, at: i == 6600 ? 0 : t)
+        }
+        let run = VrTraceSummary(trace.all, period: 0.01)
+        XCTAssertEqual(run.hz, 100, accuracy: 1e-6)
+        XCTAssertEqual(run.perMinute, [1, 4])
+        XCTAssertEqual(run.longest, 3)
+        XCTAssertEqual(run.missedShare, 5.0 / 7000, accuracy: 1e-12)
+        XCTAssertEqual(run.offClock, 0.1, accuracy: 0.001)
+        XCTAssertEqual(trace.all[0].deadline, 4.99, accuracy: 1e-9)
+        XCTAssertTrue(VrTraceSummary([], period: 0.01).perMinute.isEmpty)
+    }
+
+    func testAFullTraceDropsTheRest() {
+        let trace = VrTrace(capacity: 1)
+        for i in 0..<3 { trace.shown(trace.add(.init(at: 1, deadline: 2, target: 3)), at: 10 + Double(i)) }
+        XCTAssertEqual(trace.all, [.init(at: 1, deadline: 2, target: 3, shown: 10)])
+    }
+
     func testAPresentGapOfNRefreshesMissesNMinusOne() {
         let tally = VrTally()
         tally.reset(period: 0.01)

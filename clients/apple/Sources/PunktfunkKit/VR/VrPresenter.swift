@@ -37,7 +37,7 @@ public final class VrPresenter: @unchecked Sendable {
     private let tracker: Psvr2Tracker
     let renderer: VrRenderer
     let layer = CAMetalLayer()
-    private let tally: VrTally
+    let tally: VrTally
     private var display: VrDisplay.Taken?
     private var window: NSWindow?
     /// The link thread's stop flag, and its signal once it has let go of the link. Kept until the
@@ -100,10 +100,12 @@ public final class VrPresenter: @unchecked Sendable {
         self.tracker = tracker
         self.renderer = renderer
         self.tally = tally
-        presented = { tally.presented($0.drawableID, at: $0.presentedTime) }
-        blackPresented = {
+        presented = { [watch] in
+            if tally.presented($0.drawableID, at: $0.presentedTime) { watch.shown() }
+        }
+        blackPresented = { [watch] in
             let time = $0.presentedTime
-            tally.presented($0.drawableID, at: time)
+            if tally.presented($0.drawableID, at: time) { watch.shown() }
             lights.withLock { $0.blackShown(at: time) }
         }
         completed = { tally.gpu(ms: ($0.gpuEndTime - $0.gpuStartTime) * 1000) }
@@ -244,6 +246,15 @@ public final class VrPresenter: @unchecked Sendable {
         onEnd?(.displayGone)
     }
 
+    /// The first drawable of this start is on the panel, so the window server knows the window.
+    @MainActor
+    fileprivate func firstShown() {
+        guard let display else { return }
+        do { try VrDisplay.renew(display.id) } catch {
+            presenterLog.warning("vr display link not moved to the headset's clock: \(error)")
+        }
+    }
+
     /// Hands the presenter a decoded frame, both eyes side by side, with the head pose it was drawn
     /// for and that pose's tracking generation. Without both, the frame is shown fixed to the
     /// head, and only briefly. Call from one thread at a time; returns once the frame is queued on the GPU.
@@ -290,7 +301,7 @@ public final class VrPresenter: @unchecked Sendable {
         cb.commit()
         let nowNs = Int64(now * 1e9)
         tally.refreshed(
-            at: now, target: target, drawable: drawable.drawableID, use: drawn.use,
+            at: now, deadline: update.targetTimestamp, target: target, drawable: drawable.drawableID, use: drawn.use,
             poseAgeMs: pose.map { Double($0.poseAgeNs) / 1e6 },
             predictionMs: Double(poseNs - nowNs) / 1e6, cpuMs: (CACurrentMediaTime() - now) * 1000)
         onRefresh?(pose, poseNs, Self.firstDrawing(drawn.frame, use: drawn.use, last: &lastDrawn))
@@ -389,10 +400,14 @@ public final class VrPresenter: @unchecked Sendable {
         }
     }
 
-    /// The display reconfiguration callback's context. It lives as long as the presenter, whose
-    /// `deinit` and `stop` unregister the callback.
+    /// Reaches the presenter from the display reconfiguration callback and from Metal's threads.
+    /// It lives as long as the presenter, whose `deinit` and `stop` unregister the callback.
     private final class DisplayWatch: @unchecked Sendable {
         weak var presenter: VrPresenter?
+
+        func shown() {
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.presenter?.firstShown() } }
+        }
 
         static let callback: CGDisplayReconfigurationCallBack = { id, flags, info in
             guard let info, flags.contains(.removeFlag) || flags.contains(.disabledFlag) else { return }
@@ -601,6 +616,16 @@ enum VrDisplay {
         if let mode = taken.restore { try? configure(taken.id, mode) }
     }
 
+    /// Sets the mode the display already runs in. The panel does not notice, but macOS then times
+    /// this process's display link by this display. Without it, whenever `take` found the right
+    /// mode, the link wakes up to 4 ms late, beside a busy 240 Hz main display on that one's clock,
+    /// and leaves refreshes out. It works only once a window of ours is on screen. Measured on
+    /// macOS 27.3.
+    static func renew(_ id: CGDirectDisplayID) throws {
+        guard let mode = CGDisplayCopyDisplayMode(id) else { throw VrPresenterError.noDisplay }
+        try configure(id, mode)
+    }
+
     /// The display's frame in AppKit's coordinates, from CoreGraphics, which knows a new mode's
     /// size at once.
     static func frame(of id: CGDirectDisplayID) -> NSRect {
@@ -668,6 +693,42 @@ public struct VrSpread: Sendable, Equatable {
     var logged: String { "\(count) " + [min, median, max].map { String(format: "%.2f", $0) }.joined(separator: "/") }
 }
 
+/// One line a refresh, for the hardware test, in storage allocated once.
+final class VrTrace {
+    struct Row: Equatable {
+        /// The callback's time, the link's own deadline for it, and the time its picture is due.
+        var at: CFTimeInterval
+        var deadline: CFTimeInterval
+        var target: CFTimeInterval
+        /// When the picture was on the panel; 0 if it never was.
+        var shown: CFTimeInterval = 0
+    }
+
+    private let rows: UnsafeMutableBufferPointer<Row>
+    fileprivate(set) var count = 0
+
+    init(capacity: Int) {
+        rows = .allocate(capacity: capacity)
+        rows.initialize(repeating: Row(at: 0, deadline: 0, target: 0))
+    }
+
+    deinit { rows.deallocate() }
+
+    /// The new row's index; past the end it is dropped.
+    func add(_ row: Row) -> Int {
+        if count < rows.count { rows[count] = row }
+        count += 1
+        return count - 1
+    }
+
+    func shown(_ row: Int, at time: CFTimeInterval) {
+        if row < rows.count { rows[row].shown = time }
+    }
+
+    /// Read it once the link thread has ended.
+    var all: [Row] { Array(rows.prefix(count)) }
+}
+
 /// The presenter's counters, written from the link thread and Metal's callback threads. Its
 /// storage is allocated once, so a write never allocates.
 final class VrTally: @unchecked Sendable {
@@ -678,10 +739,12 @@ final class VrTally: @unchecked Sendable {
     private var firstPresent: CFTimeInterval = 0
     private var lastPresent: CFTimeInterval = 0
     /// The last few drawables' target times, by drawable id.
-    private var targets = [(id: Int, target: CFTimeInterval)](repeating: (-1, 0), count: 8)
+    private var targets = [(id: Int, target: CFTimeInterval, row: Int)](repeating: (-1, 0, 0), count: 8)
     private var nextTarget = 0
     private let misses = UnsafeMutableBufferPointer<Double>.allocate(capacity: 4096)
     private var missCount = 0
+    /// Every refresh, for the hardware test. Set before `start`.
+    var trace: VrTrace?
     private let poseAge = Histogram(), prediction = Histogram(), presentLag = Histogram()
     private let cpu = Histogram(), gpuTime = Histogram()
 
@@ -695,12 +758,13 @@ final class VrTally: @unchecked Sendable {
             firstPresent = 0
             lastPresent = 0
             missCount = 0
+            trace?.count = 0
             [poseAge, prediction, presentLag, cpu, gpuTime].forEach { $0.reset() }
         }
     }
 
-    func refreshed(at now: CFTimeInterval, target: CFTimeInterval, drawable: Int, use: VrFrameRule.Use = .room,
-                   poseAgeMs: Double?, predictionMs: Double, cpuMs: Double) {
+    func refreshed(at now: CFTimeInterval, deadline: CFTimeInterval = 0, target: CFTimeInterval, drawable: Int,
+                   use: VrFrameRule.Use = .room, poseAgeMs: Double?, predictionMs: Double, cpuMs: Double) {
         lock.withLockUnchecked {
             s.refreshes += 1
             switch use {
@@ -710,7 +774,8 @@ final class VrTally: @unchecked Sendable {
             }
             if lastCallback > 0, now - lastCallback > period * 1.5 { s.lateCallbacks += 1 }
             lastCallback = now
-            targets[nextTarget] = (drawable, target)
+            let row = trace?.add(.init(at: now, deadline: deadline, target: target)) ?? 0
+            targets[nextTarget] = (drawable, target, row)
             nextTarget = (nextTarget + 1) % targets.count
             if let poseAgeMs { poseAge.add(poseAgeMs) } else { s.noPose += 1 }
             prediction.add(predictionMs)
@@ -718,15 +783,18 @@ final class VrTally: @unchecked Sendable {
         }
     }
 
-    func presented(_ drawable: Int, at time: CFTimeInterval) {
+    /// True for the first drawable shown since `reset`.
+    @discardableResult
+    func presented(_ drawable: Int, at time: CFTimeInterval) -> Bool {
         lock.withLockUnchecked {
             guard time > 0 else {
                 s.dropped += 1
-                return
+                return false
             }
             s.presented += 1
             if let t = targets.first(where: { $0.id == drawable }) {
                 presentLag.add((time - t.target) * 1000)
+                trace?.shown(t.row, at: time)
             }
             if lastPresent > 0 {
                 let missed = Int(((time - lastPresent) / period).rounded()) - 1
@@ -741,6 +809,7 @@ final class VrTally: @unchecked Sendable {
                 firstPresent = time
             }
             lastPresent = time
+            return s.presented == 1
         }
     }
 
