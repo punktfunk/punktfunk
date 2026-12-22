@@ -142,6 +142,7 @@ impl NativeVaapiEncoder {
             initial_qp: 26,
             vbv_frames: super::vbv_frames_env() as f32,
             full_range,
+            slices: 1,
         };
         params.slots = SLOTS.min(match codec {
             CodecParams::H264 => params.h264_max_slots(),
