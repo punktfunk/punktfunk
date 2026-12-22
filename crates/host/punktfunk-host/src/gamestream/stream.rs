@@ -179,6 +179,7 @@ pub fn start(
     life: GameLifetime,
 ) {
     let audio = media.new_session_audio();
+    let threads = media.clone();
     match std::thread::Builder::new()
         .name("punktfunk-video".into())
         .spawn(move || {
@@ -289,6 +290,7 @@ pub fn start(
                 &controls,
                 &audio.sink,
                 live_session.id,
+                &threads,
             );
             // Clean return is a stop; error is `error`. Compat has no typed close code.
             let reason = match &result {
@@ -345,6 +347,8 @@ fn run(
     audio_sink: &Arc<std::sync::Mutex<Option<String>>>,
     // This session's row in the registry, which names the game.
     session: u64,
+    // The send threads are tracked here, beside this thread.
+    media: &super::MediaThreads,
 ) -> Result<()> {
     pf_frame::session_tuning::on_hot_thread();
     // Every source below resolves the compositor, which cancels a pending Game Mode hand-back.
@@ -526,6 +530,7 @@ fn run(
             &client_label,
             on_lost,
             live,
+            media,
         );
     }
 
@@ -635,6 +640,7 @@ fn run(
             &client_label,
             on_lost,
             live,
+            media,
         )
     });
     if let Some(feed) = capturer.feed() {
@@ -1305,8 +1311,9 @@ fn spawn_packetizer(
     // Applied between frames, never mid-AU (block geometry + wire percent stay in step).
     fec_pct_live: Arc<std::sync::atomic::AtomicU8>,
     goodput: Arc<std::sync::atomic::AtomicU64>,
+    media: &super::MediaThreads,
 ) -> Result<()> {
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("punktfunk-pkt".into())
         .spawn(move || {
             pf_frame::thread_qos::boost_thread_priority(false);
@@ -1341,6 +1348,7 @@ fn spawn_packetizer(
             }
         })
         .context("spawn packetizer thread")?;
+    media.track(thread);
     Ok(())
 }
 
@@ -1361,8 +1369,9 @@ fn spawn_sender(
     spread_us: Arc<std::sync::Mutex<Vec<u32>>>,
     running: Arc<AtomicBool>,
     on_lost: super::OnSessionLost,
+    media: &super::MediaThreads,
 ) -> Result<()> {
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("punktfunk-send".into())
         .spawn(move || {
             crate::send_pacing::raise_send_thread(frame_interval);
@@ -1414,6 +1423,7 @@ fn spawn_sender(
             tracing::debug!(sent, dropped, "video sender exiting");
         })
         .context("spawn send thread")?;
+    media.track(thread);
     Ok(())
 }
 
@@ -1575,6 +1585,8 @@ fn stream_body(
     client_label: &str,
     on_lost: &super::OnSessionLost,
     live: &LiveTelemetry,
+    // The send threads are tracked here: they outlive this loop by what is queued.
+    media: &super::MediaThreads,
 ) -> Result<()> {
     // A mirror and a joined display are sized by `open_encoder_fitted`. A virtual display was
     // created at the negotiated size, so a mismatch is a backend fault — not fatal, the encoder
@@ -1638,6 +1650,7 @@ fn stream_body(
         spread_us.clone(),
         running.clone(),
         on_lost.clone(),
+        media,
     )?;
     let (raw_tx, raw_rx) = std::sync::mpsc::sync_channel::<RawFrame>(2);
     spawn_packetizer(
@@ -1647,6 +1660,7 @@ fn stream_body(
         pk,
         fec_pct_live.clone(),
         goodput.clone(),
+        media,
     )?;
 
     let now = Instant::now();
@@ -2585,6 +2599,7 @@ mod tests {
             spread.clone(),
             running.clone(),
             Arc::new(|| {}),
+            &Default::default(),
         )
         .unwrap();
 
@@ -2627,6 +2642,45 @@ mod tests {
         assert_eq!(spread.lock().unwrap().len(), 3, "per-frame spread recorded");
     }
 
+    /// Both threads that send for a session count as its media threads until they are gone, so a
+    /// resume waits for the video port the send thread still holds.
+    #[tokio::test]
+    async fn a_resume_waits_for_the_threads_that_send() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = sock.local_addr().unwrap();
+        let media = crate::gamestream::MediaThreads::default();
+        let (batch_tx, batch_rx) = std::sync::mpsc::sync_channel::<PacketBatch>(2);
+        let (pool_tx, pool_rx) = std::sync::mpsc::sync_channel::<PacketBatch>(4);
+        spawn_sender(
+            sock,
+            batch_rx,
+            Duration::from_millis(16),
+            Arc::new(std::sync::atomic::AtomicU64::new(20_000_000)),
+            pool_tx,
+            Arc::default(),
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(|| {}),
+            &media,
+        )
+        .unwrap();
+        let (raw_tx, raw_rx) = std::sync::mpsc::sync_channel::<RawFrame>(2);
+        spawn_packetizer(
+            raw_rx,
+            batch_tx,
+            pool_rx,
+            VideoPacketizer::new(1392, 20, 0),
+            Arc::new(std::sync::atomic::AtomicU8::new(20)),
+            Arc::default(),
+            &media,
+        )
+        .unwrap();
+        assert_eq!(media.wait_idle(Duration::ZERO).await, 2, "both still run");
+        assert!(UdpSocket::bind(port).is_err(), "the port is held");
+        drop(raw_tx);
+        assert_eq!(media.wait_idle(Duration::from_secs(10)).await, 0);
+        assert!(UdpSocket::bind(port).is_ok());
+    }
+
     /// The send thread asks for its class at the stream's own rate before it takes a frame, by
     /// the call the native send thread makes.
     #[test]
@@ -2644,6 +2698,7 @@ mod tests {
             Arc::default(),
             Arc::new(AtomicBool::new(true)),
             Arc::new(|| {}),
+            &Default::default(),
         )
         .unwrap();
         drop(tx);
