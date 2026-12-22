@@ -39,7 +39,7 @@ public final class VrPresenter: @unchecked Sendable {
     let layer = CAMetalLayer()
     let tally: VrTally
     var display: VrDisplay.Taken?
-    /// A test hears of the call here.
+    /// Sets the display's mode again at the first picture (`firstShown`). A test puts its own here.
     var renew: (CGDirectDisplayID) throws -> Void = VrDisplay.renew
     private var window: NSWindow?
     /// The link thread's stop flag, and its signal once it has let go of the link. Kept until the
@@ -483,7 +483,7 @@ enum VrDisplay {
             ?? fits.first
     }
 
-    /// The mode a session runs in, by its whole hertz: 90, or the offered mode `asked` names.
+    /// The mode a session runs in, by its whole hertz: 90, or 120 on a display without 90.
     /// A session keeps it, as another mode turns the panel black for a moment. `asked` is
     /// `PUNKTFUNK_VR_HZ`, a diagnostic switch to compare the two; it picks an offered mode only.
     static func rate(_ modes: [ModeFacts], asked: String? = nil) -> Int {
@@ -492,9 +492,9 @@ enum VrDisplay {
             if let hz = Int(asked), offered(hz) { return hz }
             presenterLog.warning("PUNKTFUNK_VR_HZ=\(asked) names no rate the headset's display offers")
         }
-        // 120 where offered becomes the automatic choice once the headset shows it without missed
-        // refreshes: `VrPresenterHardwareTests` sets the limit, and 120 does not keep to it.
-        return 90
+        // Beside 90, 120 runs only on request: it misses more refreshes than
+        // `VrPresenterHardwareTests` allows.
+        return offered(90) || !offered(120) ? 90 : 120
     }
 
     /// `rate` for the headset's display as it is now. Without one it is 90, and `take` refuses.
@@ -794,8 +794,8 @@ final class VrTally: @unchecked Sendable {
         }
     }
 
-    /// True for the first drawable shown since `reset`. A drawable that was refreshed before the
-    /// `reset` is ignored: its handler can come after the next start.
+    /// True for the first drawable shown since `reset`. A drawable that is not among the last
+    /// eight refreshed since then is not counted: a handler can come after the next start.
     @discardableResult
     func presented(_ drawable: Int, at time: CFTimeInterval) -> Bool {
         lock.withLockUnchecked {

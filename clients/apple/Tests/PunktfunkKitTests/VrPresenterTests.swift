@@ -48,8 +48,8 @@ final class VrPresenterTests: XCTestCase {
         XCTAssertNil(VrDisplay.pick(modes.filter { $0.pixelWidth != 4000 }, hz: 90))
     }
 
-    /// 90 by itself. 120 only when asked for, where the display has the panel's own size at that
-    /// rate, whole or 120/1.001.
+    /// 90 where offered. 120 when asked for or without a 90, where the display has the panel's own
+    /// size at that rate, whole or 120/1.001.
     func testASessionRunsAt90UnlessAskedForAnOffered120() {
         XCTAssertEqual(VrDisplay.rate(modes), 90)
         let measured = [mode(4000, 2040, points: 4000, 119.88), mode(4000, 2040, points: 4000, 89.91)]
@@ -59,18 +59,20 @@ final class VrPresenterTests: XCTestCase {
         let otherSize = modes.filter { $0.hz == 90 || $0.pixelWidth != 4000 }
         XCTAssertEqual(VrDisplay.rate(otherSize, asked: "120"), 90, "120 in another size is no mode for the panel")
         XCTAssertEqual(VrDisplay.rate([mode(4000, 2040, points: 4000, 119)], asked: "120"), 90)
+        XCTAssertEqual(VrDisplay.rate(modes.filter { $0.hz == 120 }), 120, "the only rate it can run")
         XCTAssertEqual(VrDisplay.rate([]), 90)
         var now120 = modes
         now120[4].current = true
         XCTAssertEqual(VrDisplay.rate(now120), 90, "the rate it runs at now decides nothing")
     }
 
-    /// `PUNKTFUNK_VR_HZ` picks one of the offered rates; anything else leaves 90.
+    /// `PUNKTFUNK_VR_HZ` picks one of the offered rates; anything else leaves the choice as it is.
     func testTheDiagnosticSwitchPicksAnOfferedRateOnly() {
         XCTAssertEqual(VrDisplay.rate(modes, asked: "90"), 90)
         XCTAssertEqual(VrDisplay.rate(modes, asked: "120"), 120)
         let only90 = modes.filter { $0.hz == 90 }
         XCTAssertEqual(VrDisplay.rate(only90, asked: "120"), 90)
+        XCTAssertEqual(VrDisplay.rate(modes.filter { $0.hz == 120 }, asked: "90"), 120)
         for no in ["", "fast", "0", "-90", "119.88", "60"] {
             XCTAssertEqual(VrDisplay.rate(modes + [mode(4000, 2040, points: 4000, 60)], asked: no), 90, no)
             XCTAssertEqual(VrDisplay.rate(only90, asked: no), 90, no)
@@ -116,6 +118,7 @@ final class VrPresenterTests: XCTestCase {
         let r = try XCTUnwrap(VrRenderer(optics: Self.optics, meshes: Self.plainMeshes), "no Metal device")
         // Any display's mode will do, and no display has the number: nothing here is set.
         let modes = [nil, CGDisplayCopyDisplayMode(CGMainDisplayID())]
+        if modes[1] == nil { print("vr renewal after a changed mode not tested: no main display") }
         let none: CGDirectDisplayID = 0xFFFF_FFF1
         for (i, restore) in modes.enumerated() where i == 0 || restore != nil {
             let presenter = VrPresenter(tracker: try XCTUnwrap(Psvr2Tracker()), renderer: r, hdr: .psvr2)

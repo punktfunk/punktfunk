@@ -288,7 +288,8 @@ final class VrLightTests: XCTestCase {
     }
 
     /// The level goes out once the display says that the black was shown. The present of the picture
-    /// before it, however late, says nothing of the kind.
+    /// before it, however late, says nothing of the kind. A black that is the first picture shown
+    /// renews the display's mode as any other does.
     func testTheLevelWaitsForTheDisplayToShowBlack() throws {
         // Past the start's settling, and soon enough that no frame is too old to draw.
         let d = try Drawn(levels: true), start = CACurrentMediaTime() + 0.12
@@ -304,9 +305,15 @@ final class VrLightTests: XCTestCase {
         _ = try refresh(2)
         _ = try refresh(3)
         XCTAssertTrue(d.asked.isEmpty)
+        d.presenter.display = VrDisplay.Taken(id: 0xFFFF_FFF1, restore: nil)
+        defer { d.presenter.display = nil }
+        let renewed = expectation(description: "the mode is renewed")
+        d.presenter.renew = { _ in renewed.fulfill() }
+        d.presenter.tally.refreshed(at: start, target: start, drawable: 0, poseAgeMs: nil, predictionMs: 10, cpuMs: 0)
         black(shown(2.9))
         _ = try refresh(4)
         XCTAssertEqual(d.asked, [.hdr])
+        wait(for: [renewed], timeout: 10)
     }
 
     /// The last frame before a refused level is in the refused light's codes. Once it is too old to
