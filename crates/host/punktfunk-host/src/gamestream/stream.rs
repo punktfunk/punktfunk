@@ -1354,17 +1354,18 @@ fn spawn_packetizer(
 
 /// Paced send thread: every frame on one [`Pacer`](crate::send_pacing::Pacer) at the link
 /// rate, bounded to ~2 frame intervals. Moonlight says nothing about its link, so `L` is
-/// this host's port, else [`FLOOR_KBPS`](crate::send_pacing::FLOOR_KBPS), and
-/// `PUNKTFUNK_DELIVERY` the only other way to shape it. One [`SendScratch`] serves every
-/// group. Send failure ends the whole session via `on_lost` — audio would otherwise keep
-/// streaming at the dead endpoint.
+/// this host's port, else [`FLOOR_KBPS`](crate::send_pacing::FLOOR_KBPS), until `refuted`
+/// caps it. `PUNKTFUNK_DELIVERY` is the only other way to shape it. One [`SendScratch`]
+/// serves every group. Send failure ends the whole session via `on_lost` — audio would
+/// otherwise keep streaming at the dead endpoint.
 #[allow(clippy::too_many_arguments)]
 fn spawn_sender(
     sock: UdpSocket,
     rx: std::sync::mpsc::Receiver<PacketBatch>,
     frame_interval: Duration,
-    // The derived encoder rate, live.
-    stream_bps: Arc<std::sync::atomic::AtomicU64>,
+    // The live wire budget, which parity and framing fit inside.
+    budget_kbps: Arc<std::sync::atomic::AtomicU32>,
+    refuted: Arc<crate::send_pacing::Refutation>,
     pool_tx: std::sync::mpsc::SyncSender<PacketBatch>,
     spread_us: Arc<std::sync::Mutex<Vec<u32>>>,
     running: Arc<AtomicBool>,
@@ -1393,8 +1394,18 @@ fn spawn_sender(
                     continue;
                 }
                 let wire_bytes: usize = batch.iter().map(|p| p.len()).sum();
-                let stream_kbps = (stream_bps.load(Ordering::Relaxed) / 1_000) as u32;
-                pacer.update(stream_kbps, 0, None, sp::Shape::Auto, frame_interval * 2);
+                let budget_kbps = budget_kbps.load(Ordering::Relaxed);
+                let was_refuted = pacer.link().refuted;
+                if refuted.evidence().is_some() {
+                    pacer.refute();
+                }
+                pacer.update(budget_kbps, 0, None, sp::Shape::Auto, frame_interval * 2);
+                if pacer.link().refuted && !was_refuted {
+                    tracing::info!(
+                        budget_kbps,
+                        "video: the link lost frames two seconds running — pacing at 1.5× the bitrate"
+                    );
+                }
                 pacer.begin(wire_bytes);
                 let r = pacer.send(&batch, |chunk| {
                     sendmmsg_all(&sock, chunk, &mut scratch)?;
@@ -1639,13 +1650,15 @@ fn stream_body(
     // always finds a slot.
     let (pool_tx, pool_rx) = std::sync::mpsc::sync_channel::<PacketBatch>(4);
     let spread_us = Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
-    let stream_bps = Arc::new(std::sync::atomic::AtomicU64::new(enc_bps));
+    let budget_kbps = Arc::new(std::sync::atomic::AtomicU32::new(cfg.bitrate_kbps));
+    let refuted = Arc::new(crate::send_pacing::Refutation::default());
     let fec_pct_live = Arc::new(std::sync::atomic::AtomicU8::new(fec_pct));
     spawn_sender(
         sock.try_clone().context("clone video socket")?,
         batch_rx,
         frame_interval,
-        stream_bps.clone(),
+        budget_kbps.clone(),
+        refuted.clone(),
         pool_tx,
         spread_us.clone(),
         running.clone(),
@@ -1700,7 +1713,8 @@ fn stream_body(
         adapt_supported: true,
         fec_pct_live,
         parity_waits: None,
-        stream_bps,
+        budget_kbps,
+        refuted,
         goodput,
         spread_us,
         perf: pf_host_config::config().perf,
@@ -1783,7 +1797,10 @@ struct GsLoop<'a> {
     fec_pct_live: Arc<std::sync::atomic::AtomicU8>,
     /// The rate asked of an encoder that takes it late; `adapt`'s parity waits for it.
     parity_waits: Option<u64>,
-    stream_bps: Arc<std::sync::atomic::AtomicU64>,
+    /// The pacer's copy of `adapt.budget_kbps`.
+    budget_kbps: Arc<std::sync::atomic::AtomicU32>,
+    /// Raised by the loss windows, read by the pacer.
+    refuted: Arc<crate::send_pacing::Refutation>,
 
     goodput: Arc<std::sync::atomic::AtomicU64>,
     spread_us: Arc<std::sync::Mutex<Vec<u32>>>,
@@ -2338,15 +2355,17 @@ impl GsLoop<'_> {
         self.stats.push_sample(session_id, sample);
     }
 
-    /// Step [`GsAdapt`] on the window's client-reported loss. The wire never exceeds the live
-    /// budget, so a refused in-place retarget turns adaptation off for the session: raising
-    /// FEC with a frozen encoder rate would overshoot. An encoder that takes the rate late makes
-    /// parity wait for it ([`Self::settle_parity`]).
+    /// Close the window's client-reported loss. A run of lossy windows refutes the link the
+    /// pacer guessed ([`crate::send_pacing::Refutation`]), then [`GsAdapt`] steps. The wire
+    /// never exceeds the live budget, so a refused in-place retarget turns adaptation off for
+    /// the session: raising FEC with a frozen encoder rate would overshoot. An encoder that
+    /// takes the rate late makes parity wait for it ([`Self::settle_parity`]).
     fn adapt_to_loss(&mut self) {
+        let lost_delta = self.losses.close(self.loss);
+        self.refuted.note_dead_windows(self.losses.run);
         if !(self.adapt_supported && gs_adapt_enabled()) {
             return;
         }
-        let lost_delta = self.losses.close(self.loss);
         if !self.adapt.step(lost_delta) {
             return;
         }
@@ -2397,7 +2416,8 @@ impl GsLoop<'_> {
         self.parity_waits = None;
         self.fec_pct_live
             .store(self.adapt.fec_pct, Ordering::Relaxed);
-        self.stream_bps.store(self.enc_bps, Ordering::Relaxed);
+        self.budget_kbps
+            .store(self.adapt.budget_kbps, Ordering::Relaxed);
         tracing::info!(
             lost = self.losses.lost,
             fec_pct = self.adapt.fec_pct,
@@ -2440,6 +2460,8 @@ struct LossWindows {
     seen: u64,
     /// The latest window's loss, in data packets.
     lost: u64,
+    /// The latest windows in a row that each lost a frame past FEC.
+    run: u32,
 }
 
 impl LossWindows {
@@ -2447,6 +2469,7 @@ impl LossWindows {
         LossWindows {
             seen: loss.lost.load(Ordering::Relaxed),
             lost: 0,
+            run: 0,
         }
     }
 
@@ -2454,6 +2477,7 @@ impl LossWindows {
     fn close(&mut self, loss: &super::GsLossStats) -> u64 {
         let total = loss.lost.load(Ordering::Relaxed);
         self.lost = total.saturating_sub(std::mem::replace(&mut self.seen, total));
+        self.run = if self.lost > 0 { self.run + 1 } else { 0 };
         self.lost
     }
 }
@@ -2594,7 +2618,8 @@ mod tests {
             tx_sock,
             rx,
             Duration::from_millis(8),
-            Arc::new(std::sync::atomic::AtomicU64::new(3 * 20_000_000)),
+            Arc::new(std::sync::atomic::AtomicU32::new(3 * 20_000)),
+            Arc::default(),
             pool_tx,
             spread.clone(),
             running.clone(),
@@ -2655,7 +2680,8 @@ mod tests {
             sock,
             batch_rx,
             Duration::from_millis(16),
-            Arc::new(std::sync::atomic::AtomicU64::new(20_000_000)),
+            Arc::new(std::sync::atomic::AtomicU32::new(20_000)),
+            Arc::default(),
             pool_tx,
             Arc::default(),
             Arc::new(AtomicBool::new(true)),
@@ -2693,7 +2719,8 @@ mod tests {
             UdpSocket::bind("127.0.0.1:0").unwrap(),
             rx,
             frame,
-            Arc::new(std::sync::atomic::AtomicU64::new(20_000_000)),
+            Arc::new(std::sync::atomic::AtomicU32::new(20_000)),
+            Arc::default(),
             pool_tx,
             Arc::default(),
             Arc::new(AtomicBool::new(true)),
@@ -2706,6 +2733,37 @@ mod tests {
         assert!(pool_rx.recv_timeout(Duration::from_secs(10)).is_err());
         let raised = crate::send_pacing::RAISED.lock().unwrap();
         assert!(raised.contains(&frame), "raised at: {raised:?}");
+    }
+
+    /// A refuted link is capped at 1.5 times the budget: 100 KiB of a 20 Mbit/s stream leaves
+    /// over about 27 ms, where the unmeasured link's 720 Mbit/s takes one.
+    #[test]
+    fn a_refuted_link_paces_moonlight_at_the_cap() {
+        let rx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let tx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        tx_sock.connect(rx_sock.local_addr().unwrap()).unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<PacketBatch>(2);
+        let (pool_tx, pool_rx) = std::sync::mpsc::sync_channel::<PacketBatch>(4);
+        let spread = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let refuted = Arc::new(crate::send_pacing::Refutation::default());
+        refuted.raise(crate::send_pacing::Evidence::DeadWindows);
+        spawn_sender(
+            tx_sock,
+            rx,
+            Duration::from_millis(16),
+            Arc::new(std::sync::atomic::AtomicU32::new(20_000)),
+            refuted,
+            pool_tx,
+            spread.clone(),
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(|| {}),
+            &Default::default(),
+        )
+        .unwrap();
+        tx.send(vec![vec![0u8; 1024]; 100]).unwrap();
+        pool_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let took = spread.lock().unwrap()[0];
+        assert!(took >= 20_000, "the frame left in {took} us");
     }
 
     fn cfg(slices: u32, hdr: bool) -> StreamConfig {
@@ -2995,7 +3053,8 @@ mod tests {
                     adapt_supported: true,
                     fec_pct_live: Arc::new(std::sync::atomic::AtomicU8::new(20)),
                     parity_waits: None,
-                    stream_bps: Arc::new(std::sync::atomic::AtomicU64::new(20_000_000)),
+                    budget_kbps: Arc::new(std::sync::atomic::AtomicU32::new(20_000)),
+                    refuted: Arc::default(),
                     goodput: Arc::default(),
                     spread_us: Arc::default(),
                     perf: false,
@@ -3006,6 +3065,26 @@ mod tests {
                     last_driver_dropped: 0,
                     last_dropped_batches: 0,
                 }
+            }
+        }
+
+        /// Two once-a-second windows running that each lost a frame past FEC refute the link the
+        /// pacer guessed, on an encoder that can't adapt too. One window is a blip.
+        #[test]
+        fn two_lossy_windows_refute_moonlights_link() {
+            use crate::send_pacing::Evidence::DeadWindows;
+            for (windows, evidence) in [
+                (&[3, 3][..], Some(DeadWindows)),
+                (&[3][..], None),
+                (&[3, 0, 3][..], None),
+            ] {
+                let mut rig = Rig::new();
+                let mut lp = rig.gs_loop(true, 0);
+                for lost in windows {
+                    lp.loss.lost.fetch_add(*lost, Ordering::Relaxed);
+                    lp.adapt_to_loss();
+                }
+                assert_eq!(lp.refuted.evidence(), evidence, "{windows:?}");
             }
         }
 
