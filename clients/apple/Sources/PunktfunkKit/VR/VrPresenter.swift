@@ -158,8 +158,8 @@ public final class VrPresenter: @unchecked Sendable {
     /// stays as it is, and a PQ picture's highlights are cut at SDR white. `onEnd` is called on the
     /// main thread if the presenter stops itself, with why.
     ///
-    /// Once in a presenter's life: macOS shows next to no picture of a layer whose first window has
-    /// closed. The next stream makes a presenter of its own.
+    /// Once in a presenter's life: after a stop, macOS 27.3 shows next to none of its pictures. Why
+    /// is not known. The next stream makes a presenter of its own.
     @MainActor
     public func start(refreshHz: Int, setLight: SetLight? = nil,
                       onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)? = nil,
