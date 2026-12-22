@@ -963,7 +963,7 @@ impl Shell {
         st.screens = screens;
         (st.lone_size, st.split_sized) = (lone, split);
         if alone {
-            self.clock = WindowClock::new(self.native.refresh_hz);
+            self.clock = WindowClock::new(self.native.millihz());
         }
         st
     }
