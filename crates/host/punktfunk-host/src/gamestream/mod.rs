@@ -294,6 +294,9 @@ fn colour_facts(hdr_asked: bool, game_hdr_off: bool) -> crate::session_plan::Col
         // The client chooses its codec from serverinfo, before the launch picks a GPU.
         advertised: true,
         gpu_picked: false,
+        // Only a PyroWave client asks for 4:4:4, and PyroWave keeps its depth under it.
+        asks_444: false,
+        size: None,
     }
 }
 
@@ -1119,6 +1122,10 @@ mod colour_tests {
         backs_advert: true,
         encodes_10bit: (true, true),
         monitor: None,
+        chroma_444: true,
+        ingests_444: true,
+        encodes_444: (true, true),
+        pyrowave_fits_444: true,
     };
 
     fn source(kind: SourceKind) -> ColourSource {

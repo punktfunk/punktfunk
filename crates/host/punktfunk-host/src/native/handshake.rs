@@ -2009,7 +2009,7 @@ impl FormatFacts {
 
     /// Bit depth, HDR verdict, and chroma for `codec` at `mode`, each gated by host, client,
     /// codec, source, and `encoder`, the session's resolution. [`crate::session_plan::colour`]
-    /// decides depth and HDR. A joiner asks HDR only of an HDR display, streams the range of a
+    /// decides all three. A joiner asks HDR only of an HDR display, streams the range of a
     /// capture it shares, and lights nothing: its display is lit as its owner lit it. So does a
     /// session back on a kept display a game runs on, whose capture takes either range off a
     /// display lit in HDR. A source showing SDR content streams SDR and keeps its display lit in
@@ -2021,7 +2021,8 @@ impl FormatFacts {
         encoder: &crate::encode::Resolved,
         mode: punktfunk_core::Mode,
     ) -> Verdict {
-        use punktfunk_core::quic::{VIDEO_CAP_10BIT, VIDEO_CAP_HDR};
+        use crate::session_plan::No444;
+        use punktfunk_core::quic::{VIDEO_CAP_10BIT, VIDEO_CAP_444, VIDEO_CAP_HDR};
         // Resolved before the Welcome, so its colour matches the stream.
         let route = self.gamescope_route.as_ref();
         let shared = self.owner_format;
@@ -2038,6 +2039,8 @@ impl FormatFacts {
             // The Welcome names HDR and the codec together, on the session's own GPU.
             advertised: false,
             gpu_picked: true,
+            asks_444: self.video_caps & VIDEO_CAP_444 != 0,
+            size: Some((mode.width, mode.height)),
         };
         let source = || crate::session_plan::ColourSource {
             kind: if self.vr {
@@ -2067,7 +2070,7 @@ impl FormatFacts {
             sdr10_source = colour.sdr10.source,
             sdr10_chain_ok = colour.sdr10.chain_ok,
             codec = ?codec,
-            gpu_can_10bit = bit_depth == 10,
+            gpu_can_10bit = bit_depth == 10 || colour.sdr10_held,
             client_video_caps = self.video_caps,
             full_range = crate::session_plan::full_range_for(
                 encoder,
@@ -2079,86 +2082,48 @@ impl FormatFacts {
             "encode bit depth"
         );
 
-        // 4:4:4 only when host, client, ingest chain, and GPU all allow it. Resolved before
-        // Welcome so the client sizes its decoder from what we will actually emit.
-        let host_wants_444 =
-            pf_host_config::config().four_four_four && shared.is_none_or(|f| f.chroma_444);
-        let client_supports_444 = self.video_caps & punktfunk_core::quic::VIDEO_CAP_444 != 0;
-        // Ingest chain, not capturer: Windows 4:4:4 needs direct-NVENC RGB ingest (AMF cannot;
-        // QSV/ffmpeg has no RGB 4:4:4 wiring). PyroWave does its own RGB→YCbCr; its gate is
-        // `can_encode_444`. HDR does not cost chroma (HEVC Main 4:4:4 10).
-        let ingest_chain_supports_444 = codec == crate::encode::Codec::PyroWave
-            || crate::capture::capturer_supports_444(encoder.ingests_rgb_444());
-        let mac_sdr_10 = mac_sdr_10_stays_420(cfg!(target_os = "macos"), bit_depth, session_hdr);
-        let ingest_chain_supports_444 = ingest_chain_supports_444 && !mac_sdr_10;
-        // Probe opens a tiny encoder, short-circuited. A negative latches until
-        // restart — a GPU either supports HEVC 4:4:4 or it does not.
-        let gpu_supports_444 = if matches!(
-            codec,
-            crate::encode::Codec::H265 | crate::encode::Codec::PyroWave
-        ) && host_wants_444
-            && client_supports_444
-            && ingest_chain_supports_444
-        {
-            encoder.can_encode_444_at_depth(codec, bit_depth)
-        } else {
-            false
-        };
-        // Client asked (VIDEO_CAP_444) but we still resolve 4:2:0: name the losing gate.
-        if host_wants_444 && client_supports_444 && !gpu_supports_444 {
-            let reason = if !matches!(
-                codec,
-                crate::encode::Codec::H265 | crate::encode::Codec::PyroWave
-            ) {
-                "the negotiated codec only carries 4:2:0 — 4:4:4 needs HEVC or PyroWave"
-            } else if mac_sdr_10 {
-                "10-bit SDR on macOS stays 4:2:0"
-            } else if !ingest_chain_supports_444 {
+        if colour.sdr10_held && !session_hdr {
+            tracing::info!(
+                bit_depth = 8,
+                "4:4:4 SDR from an 8-bit desktop held at 8 bits"
+            );
+        }
+        // The client learns the chroma from the Welcome, so it sizes its decoder for 4:2:0 where
+        // its 4:4:4 ask is turned down.
+        let reason = match colour.no_444 {
+            None | Some(No444::Host) => None,
+            Some(No444::Codec) => {
+                Some("the negotiated codec only carries 4:2:0 — 4:4:4 needs HEVC or PyroWave")
+            }
+            Some(No444::MacSdr10) => Some("10-bit SDR on macOS stays 4:2:0"),
+            Some(No444::Ingest) => Some(
                 "this host's encoder backend can't ingest full chroma — 4:4:4 needs direct \
-                 NVENC (NVIDIA) or the PyroWave codec"
-            } else {
-                "the GPU declined the 4:4:4 encode profile probe"
-            };
+                 NVENC (NVIDIA) or the PyroWave codec",
+            ),
+            Some(No444::Gpu) => Some("the GPU declined the 4:4:4 encode profile probe"),
+            Some(No444::Size) => {
+                tracing::warn!(
+                    mode = %format_args!("{}x{}", mode.width, mode.height),
+                    "PyroWave 4:4:4 at this mode exceeds the rate controller's block-index range — \
+                     negotiating 4:2:0"
+                );
+                None
+            }
+        };
+        if let Some(reason) = reason {
             tracing::info!(reason, "4:4:4 requested but the session negotiates 4:2:0");
         }
-        let chroma = if gpu_supports_444 {
-            crate::encode::ChromaFormat::Yuv444
-        } else {
-            crate::encode::ChromaFormat::Yuv420
-        };
-        // PyroWave RDO packs the block index in 16 bits; ~8K 4:4:4 overflows. Downgrade to 4:2:0
-        // before Welcome.
-        let chroma = if codec == crate::encode::Codec::PyroWave
-            && chroma.is_444()
-            && !crate::encode::pyrowave_mode_fits_rdo(mode.width, mode.height, true)
-        {
-            tracing::warn!(
-                mode = %format_args!("{}x{}", mode.width, mode.height),
-                "PyroWave 4:4:4 at this mode exceeds the rate controller's block-index range — \
-                 negotiating 4:2:0"
-            );
-            crate::encode::ChromaFormat::Yuv420
-        } else {
-            chroma
-        };
         tracing::info!(
-            chroma = ?chroma,
-            host_wants_444,
-            client_supports_444,
-            ingest_chain_supports_444,
+            chroma = ?colour.chroma,
+            client_supports_444 = facts.asks_444,
+            no_444 = ?colour.no_444,
             "encode chroma"
         );
-
-        #[cfg(target_os = "linux")]
-        let bit_depth =
-            linux_depth_under_444(bit_depth, chroma, session_hdr, colour.sdr10.source, codec);
-        // Follows the depth clamp: an 8-bit stream is never labelled HDR.
-        let session_hdr = session_hdr && bit_depth == 10;
 
         Verdict {
             bit_depth,
             hdr: session_hdr,
-            chroma,
+            chroma: colour.chroma,
             display_hdr: colour.display_hdr,
         }
     }
@@ -2205,39 +2170,6 @@ async fn negotiate_video_format(
     })
     .await
     .context("video format probe task")
-}
-
-/// Linux depth under 4:4:4. A source that composites 10 bits keeps 10: HDR (`session_hdr`), or
-/// our gamescope's SDR (`sdr10_source`). So does PyroWave, whose own CSC writes 10-bit 4:4:4. An
-/// H.26x session that would widen an 8-bit desktop stays 8-bit. That is this host's choice, not
-/// an encoder limit: NVENC would widen the packed RGB, but the widen adds no source detail.
-#[cfg(target_os = "linux")]
-fn linux_depth_under_444(
-    bit_depth: u8,
-    chroma: crate::encode::ChromaFormat,
-    session_hdr: bool,
-    sdr10_source: bool,
-    codec: crate::encode::Codec,
-) -> u8 {
-    if !chroma.is_444()
-        || bit_depth != 10
-        || session_hdr
-        || sdr10_source
-        || codec == crate::encode::Codec::PyroWave
-    {
-        return bit_depth;
-    }
-    tracing::info!(
-        bit_depth = 8,
-        "4:4:4 SDR from an 8-bit desktop held at 8 bits"
-    );
-    8
-}
-
-/// Whether a macOS session stays 4:2:0: macOS capture has no full-chroma buffer for 10-bit
-/// SDR. HDR 4:4:4 arrives as the white lift's P410.
-fn mac_sdr_10_stays_420(mac: bool, bit_depth: u8, session_hdr: bool) -> bool {
-    mac && bit_depth == 10 && !session_hdr
 }
 
 /// Whether Hello carried a format at all. Decode maps an absent one to 48 kHz/16-bit, so
@@ -3289,36 +3221,6 @@ pub(crate) mod tests {
             (0, 1, AUDIO_CODEC_OPUS, 48_000, 6, 700)
         );
         assert_eq!(cfg.layout, AudioLayout::Standard.wire());
-    }
-
-    /// A 10-bit source keeps 10-bit at 4:4:4 on Linux, HDR or our gamescope's SDR. Only an H.26x
-    /// session that widens an 8-bit desktop drops to 8.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_ten_bit_source_keeps_its_depth_at_444_on_linux() {
-        use crate::encode::ChromaFormat::{Yuv420, Yuv444};
-        use crate::encode::Codec::{PyroWave, H265};
-        // (bit depth, chroma, HDR, our gamescope's 10-bit SDR, codec) → depth
-        assert_eq!(linux_depth_under_444(10, Yuv444, true, false, H265), 10);
-        assert_eq!(linux_depth_under_444(10, Yuv444, false, true, H265), 10);
-        assert_eq!(linux_depth_under_444(10, Yuv444, false, false, H265), 8);
-        assert_eq!(linux_depth_under_444(10, Yuv420, false, false, H265), 10);
-        assert_eq!(
-            linux_depth_under_444(10, Yuv444, false, false, PyroWave),
-            10
-        );
-        assert_eq!(linux_depth_under_444(8, Yuv444, false, true, H265), 8);
-        assert_eq!(linux_depth_under_444(8, Yuv444, false, false, H265), 8);
-    }
-
-    /// On macOS only 10-bit SDR stays 4:2:0. HDR may take 4:4:4.
-    #[test]
-    fn only_mac_10_bit_sdr_stays_420() {
-        // (macOS, bit depth, HDR) → stays 4:2:0
-        assert!(!mac_sdr_10_stays_420(true, 10, true));
-        assert!(mac_sdr_10_stays_420(true, 10, false));
-        assert!(!mac_sdr_10_stays_420(true, 8, false));
-        assert!(!mac_sdr_10_stays_420(false, 10, false));
     }
 
     /// The Game Mode tile asks for gamescope whatever the device prefers; no other launch does.
