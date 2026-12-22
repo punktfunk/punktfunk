@@ -378,6 +378,8 @@ struct EncodeConfig {
     hdr_meta: Option<pf_frame::HdrMeta>,
     /// VDEnc, the fixed-function encoder. Gen9 has it for AVC only.
     low_power: bool,
+    /// `NumSlice` on H.264 and HEVC; 0 and 1 leave it to the runtime.
+    slices: u16,
 }
 
 fn codec_id(codec: Codec) -> u32 {
@@ -430,6 +432,9 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
             vpl::MFX_RATECONTROL_CBR
         } as u16;
         e.NumRefFrame = NUM_REF_FRAMES;
+        if cfg.slices > 1 && matches!(cfg.codec, Codec::H264 | Codec::H265) {
+            e.NumSlice = cfg.slices;
+        }
         set_target_kbps(e, kbps);
         set_max_kbps(e, kbps);
     }
@@ -575,6 +580,27 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
     };
     set.seal();
     set
+}
+
+/// The slice count to Init `cfg` with: Query corrects one that is out of range. 0, the runtime's
+/// choice, when none was asked for or Query refuses the parameters.
+fn query_slices(session: vpl::mfxSession, cfg: &EncodeConfig) -> u16 {
+    if cfg.slices <= 1 {
+        return 0;
+    }
+    let (mut q_in, mut q_out) = (build_params(cfg), build_params(cfg));
+    // SAFETY: `session` is live; both param blocks and their ext chains outlive the call.
+    let sts = unsafe { vpl::MFXVideoENCODE_Query(session, &mut q_in.par, &mut q_out.par) };
+    taken_slices(sts, enc_of(mfx_of(&mut q_out.par)).NumSlice)
+}
+
+/// A refusal's output field may still hold the ask, so only a success is read.
+fn taken_slices(sts: vpl::mfxStatus, out: u16) -> u16 {
+    if sts < vpl::MFX_ERR_NONE {
+        0
+    } else {
+        out
+    }
 }
 
 /// Whether `codec` runs VBR under a per-frame cap. AV1 is unmeasured, so it keeps CBR.
@@ -996,6 +1022,10 @@ pub struct QsvEncoder {
     stall: Stall,
     /// Ask for VDEnc; cleared once Init refuses it and opens without.
     low_power: bool,
+    /// Slices per frame the client asked for ([`Self::set_slices`]).
+    slices: u16,
+    /// `NumSlice` of the live session: a bitrate Reset must repeat it.
+    num_slice: u16,
 }
 
 // SAFETY: raw VPL handles are not auto-`Send`, and none is thread-affine. Every call on this
@@ -1073,6 +1103,8 @@ impl QsvEncoder {
             fail_submit_at: None,
             stall: Stall::Clear,
             low_power: true,
+            slices: 1,
+            num_slice: 0,
         })
     }
 
@@ -1080,6 +1112,12 @@ impl QsvEncoder {
     /// studio for a session advertised that way. A re-init keeps it.
     pub fn set_full_range(&mut self, full: bool) {
         self.full_range = full;
+    }
+
+    /// Ask for `slices` per H.264 or HEVC frame, before the first frame. The runtime may take
+    /// fewer; it never fails the open.
+    pub fn set_slices(&mut self, slices: u32) {
+        self.slices = slices.clamp(1, 32) as u16;
     }
 
     fn ltr_wanted(&self) -> bool {
@@ -1109,6 +1147,7 @@ impl QsvEncoder {
             intra_refresh: intra_refresh_requested(),
             hdr_meta: self.hdr_meta,
             low_power: self.low_power,
+            slices: self.num_slice,
         }
     }
 
@@ -1120,7 +1159,10 @@ impl QsvEncoder {
         &mut self,
         session: vpl::mfxSession,
     ) -> Result<(bool, bool, usize, vpl::mfxFrameInfo)> {
-        let cfg = self.encode_config();
+        let mut cfg = self.encode_config();
+        // Settled before the LTR gate below, whose Query would refuse LTR over a bad count.
+        cfg.slices = self.slices;
+        cfg.slices = query_slices(session, &cfg);
         let mut set = build_params(&cfg);
         // Query-gate mfxExtRefListCtrl: AVC/HEVC are spec'd; AV1 is runtime-only and
         // spec-silent. Query mutates nothing on the live encoder.
@@ -1152,7 +1194,18 @@ impl QsvEncoder {
         };
         // Warnings (corrected params, partial acceleration) are logged but accepted.
         // SAFETY: `session` is live; `set` (params + ext chain) outlives the synchronous call.
-        let sts = unsafe { vpl::MFXVideoENCODE_Init(session, &mut set.par) };
+        let mut sts = unsafe { vpl::MFXVideoENCODE_Init(session, &mut set.par) };
+        if sts < vpl::MFX_ERR_NONE && cfg.slices > 1 {
+            tracing::warn!(
+                slices = cfg.slices,
+                status = sts_name(sts),
+                "QSV Init refused several slices per frame — retrying with the runtime's choice"
+            );
+            cfg.slices = 0;
+            enc_of(mfx_of(&mut set.par)).NumSlice = 0;
+            // SAFETY: as the call above; a refused Init leaves the session without an encoder.
+            sts = unsafe { vpl::MFXVideoENCODE_Init(session, &mut set.par) };
+        }
         if sts == vpl::MFX_ERR_UNSUPPORTED && self.low_power {
             self.low_power = false;
             let full = self.init_encode(session);
@@ -1170,17 +1223,18 @@ impl QsvEncoder {
         if sts > vpl::MFX_ERR_NONE {
             tracing::debug!(status = sts_name(sts), "QSV Init returned a warning");
         }
+        self.num_slice = cfg.slices;
         // Asked-for, not installed — confirmed by GetVideoParam below.
         let ir_requested = cfg.intra_refresh && set.co2.is_some();
         // SAFETY: `session` is live; `got` and its (empty) ext chain outlive the call.
-        let (rate, info) = unsafe {
+        let (rate, info, slices) = unsafe {
             let mut got = vpl::mfxVideoParam::default();
             vpl_ok(
                 vpl::MFXVideoENCODE_GetVideoParam(session, &mut got),
                 "MFXVideoENCODE_GetVideoParam",
             )?;
             let m = &mut got.__bindgen_anon_1.mfx;
-            (RateReadback::of(m), m.FrameInfo)
+            (RateReadback::of(m), m.FrameInfo, enc_of(m).NumSlice)
         };
         let bs_bytes = rate.pool_bytes();
         // The runtime's own buffer bound next to one frame at the target rate.
@@ -1192,6 +1246,11 @@ impl QsvEncoder {
             max_kbps = rate.max_kbps,
             frame_kb = %format_args!("{:.1}", rate.frame_kb(cfg.fps)),
             "QSV rate-control buffer read back"
+        );
+        tracing::info!(
+            slices_asked = self.slices,
+            slices_accepted = slices,
+            "QSV slices per frame"
         );
         // Query/Init can warn INCOMPATIBLE_VIDEO_PARAM and still drop the wave
         // (`IntRefType=0`). `ir_active` feeds `EncoderCaps::intra_refresh`; a false
@@ -2173,6 +2232,7 @@ fn probe_query(codec: Codec, ten_bit: bool, adapter_luid: Option<LUID>) -> bool 
             intra_refresh: false,
             hdr_meta: None,
             low_power,
+            slices: 0,
         };
         let mut q_in = build_params(&cfg);
         let mut q_out = build_params(&cfg);
@@ -2230,6 +2290,7 @@ mod tests {
                     intra_refresh: false,
                     hdr_meta: None,
                     low_power: true,
+                    slices: 0,
                 });
                 let vsi = set.vsi.expect("signal info");
                 assert_eq!(vsi.VideoFullRange, u16::from(full_range), "{codec:?}");
@@ -2254,6 +2315,7 @@ mod tests {
                 intra_refresh: false,
                 hdr_meta: None,
                 low_power: true,
+                slices: 0,
             });
             let rc = enc_of(mfx_of(&mut set.par)).RateControlMethod as u32;
             let cap = set.co2.as_ref().map(|b| (b.MaxFrameSize, b.IntRefType));
@@ -2264,6 +2326,46 @@ mod tests {
                 assert_eq!(cap, Some((62_500, 0)), "{codec:?}");
             }
         }
+    }
+
+    /// Several slices set `NumSlice` on H.264 and HEVC; none and one leave the runtime's choice,
+    /// and AV1 has no slices.
+    #[test]
+    fn several_slices_set_the_slice_count() {
+        for (codec, asked, want) in [
+            (Codec::H264, 0, 0),
+            (Codec::H264, 1, 0),
+            (Codec::H264, 8, 8),
+            (Codec::H265, 1, 0),
+            (Codec::H265, 8, 8),
+            (Codec::Av1, 8, 0),
+        ] {
+            let mut set = build_params(&EncodeConfig {
+                codec,
+                input: PixelFormat::Nv12,
+                width: 1920,
+                height: 1080,
+                fps: 60,
+                bitrate_bps: 30_000_000,
+                ten_bit: false,
+                hdr: false,
+                full_range: false,
+                intra_refresh: false,
+                hdr_meta: None,
+                low_power: true,
+                slices: asked,
+            });
+            let got = enc_of(mfx_of(&mut set.par)).NumSlice;
+            assert_eq!(got, want, "{codec:?} asked {asked}");
+        }
+    }
+
+    /// A corrected count is taken; a refusal opens with the runtime's choice.
+    #[test]
+    fn a_refused_query_takes_no_slice_count() {
+        assert_eq!(taken_slices(vpl::MFX_ERR_NONE, 8), 8);
+        assert_eq!(taken_slices(vpl::MFX_WRN_INCOMPATIBLE_VIDEO_PARAM, 4), 4);
+        assert_eq!(taken_slices(vpl::MFX_ERR_UNSUPPORTED, 8), 0);
     }
 
     /// LTR on, no session: the LTR decision is pure over the mirror.
