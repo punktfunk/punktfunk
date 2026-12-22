@@ -1321,6 +1321,47 @@ mod colour_tests {
         }
     }
 
+    /// The ANNOUNCE is refused by the answer for a 4:4:4 ask without HDR, and its stream may be
+    /// 10-bit HDR or SDR. Where this host offers PyroWave, its encoder gives them one answer.
+    #[test]
+    fn a_pyrowave_444_ask_has_one_answer_at_every_depth() {
+        use crate::encode::Codec::PyroWave;
+        if crate::encode::offer_caps() & punktfunk_core::quic::CODEC_PYROWAVE == 0 {
+            return;
+        }
+        let encoder = crate::encode::resolve();
+        let encodes = |depth| encoder.can_encode_444_at_depth(PyroWave, depth);
+        for (display_hdr, pyrowave_fits_444) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let host = FakeHost {
+                display_hdr,
+                pyrowave_fits_444,
+                encodes_444: (encodes(8), encodes(10)),
+                ..HOST
+            };
+            let ask = |hdr_asked, game_hdr_off| {
+                let facts = crate::session_plan::ColourFacts {
+                    asks_444: true,
+                    size: Some((1920, 1080)),
+                    ..super::colour_facts(hdr_asked, game_hdr_off)
+                };
+                colour_with(
+                    &facts,
+                    || source(SourceKind::Display),
+                    Some(PyroWave),
+                    &host,
+                )
+            };
+            let refused = ask(false, false).no_444;
+            for game_hdr_off in [false, true] {
+                let c = ask(true, game_hdr_off);
+                let row = format!("HDR display {display_hdr}, HDR off {game_hdr_off}");
+                assert_eq!((c.bit_depth(), c.no_444), (10, refused), "{row}");
+            }
+        }
+    }
+
     /// A launch that shares an SDR display has the depth of its source under the format of a
     /// capture they share, and 8 bits for a client that asked no HDR.
     #[test]

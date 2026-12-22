@@ -721,8 +721,8 @@ fn stream_config(
         _ => Codec::H264,
     };
     // Stock Moonlight cannot decode 4:4:4; only PyroWave clients ask for it here. The stream
-    // takes the ask as it is: `pyrowave_refusal` turned away one the colour rule answers with
-    // 4:2:0.
+    // keeps the ask and leaves `colour.chroma` unread: on a host that offers PyroWave neither HDR
+    // nor depth closes 4:4:4, so `pyrowave_refusal` turned away every ask that answer would.
     let chroma =
         if codec == Codec::PyroWave && parse_u("x-ss-video[0].chromaSamplingType") == Some(1) {
             crate::encode::ChromaFormat::Yuv444
