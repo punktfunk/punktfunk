@@ -18,7 +18,8 @@ public protocol VrStreamControl: AnyObject {
     func stop()
     /// After a `stop`, returns soon: once nothing is left on in a controller, or too late for it.
     func waitForControllers()
-    /// Shows `words` in the headset while no picture covers them; nil for none.
+    var worn: Bool { get }
+    /// Shows `words` in the headset, nil for none.
     @MainActor func say(_ words: VrWords?)
     func stats() -> VrStreamStats
 }
@@ -34,7 +35,7 @@ public final class VrStreamStatus: ObservableObject {
     @Published public internal(set) var lines: [PunktfunkConnection.HudLine] = []
     /// What the host last told this stream's player, at any statistics tier; nil when nothing.
     @Published public internal(set) var notice: String?
-    /// What the headset says while no picture comes; nil when it says nothing.
+    /// What the headset says; nil when it says nothing.
     @Published public internal(set) var words: VrWords?
     /// Why the last stream ended, or did not start; nil when the player ended it.
     @Published public internal(set) var endMessage: String?
@@ -58,6 +59,9 @@ public final class VrStreamDriver: ObservableObject {
     /// How long a quit waits for a live stream to end, as `SessionModel.quitAll` waits for its
     /// connections to close.
     nonisolated static let quitWaitS = 3.0
+    /// How long a notice of the host covers the game, in seconds of wearing the headset: time to
+    /// find it and to read four lines.
+    static let noticeS = 15.0
 
     public struct Live: Equatable {
         public let hostID: UUID
@@ -93,6 +97,9 @@ public final class VrStreamDriver: ObservableObject {
     private var pictures = VrPictures.awaited
     /// The pictures the session had received when they were last looked at.
     private var counted = 0
+    /// How long the host's notice may still cover the game, and when `tick` last looked.
+    private var noticeLeftS = 0.0
+    private var tickedAt: TimeInterval = 0
     private var coreLines: (StatsVerbosity) -> [PunktfunkConnection.HudLine] = { _ in [] }
     private var hostNotice: () -> String? = { nil }
     private var quitReplies: [(Bool) -> Void] = []
@@ -258,8 +265,14 @@ public final class VrStreamDriver: ObservableObject {
         let stats = session.stats()
         let next = tier == .off ? [] : coreLines(tier) + VrStatsLines.lines(stats, tier: tier)
         if next != status.lines { status.lines = next }
+        let time = now()
+        if status.words?.overGame == true, session.worn { noticeLeftS -= time - tickedAt }
+        tickedAt = time
         let notice = hostNotice()
-        if notice != status.notice { status.notice = notice }
+        if notice != status.notice {
+            status.notice = notice
+            noticeLeftS = Self.noticeS
+        }
         if stats.framesReceived > counted {
             pictures = .arriving
         } else if pictures == .arriving {
@@ -272,23 +285,27 @@ public final class VrStreamDriver: ObservableObject {
     /// Hands the headset its words when they changed: each change is drawn once.
     private func updateWords() {
         let words = live.flatMap {
-            Self.words(status.state, pictures: pictures, notice: status.notice, host: $0.hostName)
+            Self.words(status.state, pictures: pictures, notice: status.notice, overGame: noticeLeftS > 0,
+                       host: $0.hostName)
         }
         guard words != status.words else { return }
         status.words = words
         session?.say(words)
     }
 
-    /// What the headset says; nil while pictures arrive, and while no session holds the headset.
-    /// The host's notice stands below, where it can't cover a picture. An end beats everything.
-    static func words(_ state: VrStreamState, pictures: VrPictures, notice: String?, host: String) -> VrWords? {
+    /// What the headset says; nil while no session holds it. Only the host's notice may cover pictures
+    /// that arrive, while `overGame` allows it; without pictures it stands below the headline. An end
+    /// beats everything.
+    static func words(_ state: VrStreamState, pictures: VrPictures, notice: String?, overGame: Bool,
+                      host: String) -> VrWords? {
         switch (state, pictures) {
         case (.openingHeadset, _), (.connecting, _): return VrWords(headline: L10n.dialConnectingTo(host: host))
         case (.streaming, .awaited): return VrWords(headline: String(localized: L10n.appleVrStarting), body: notice)
         case (.streaming, .stopped): return VrWords(headline: L10n.appleVrWaitingPicture(host: host), body: notice)
         case (.reconnecting, _): return VrWords(headline: String(localized: L10n.noticeReconnecting))
         case (.ending(let end), _): return VrWords(body: end.message(host: host))
-        case (.streaming, .arriving), (.waiting, _), (.ended, _): return nil
+        case (.streaming, .arriving): return overGame ? notice.map { VrWords(body: $0, overGame: true) } : nil
+        case (.waiting, _), (.ended, _): return nil
         }
     }
 
