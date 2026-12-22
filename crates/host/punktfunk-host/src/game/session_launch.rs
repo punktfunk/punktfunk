@@ -789,7 +789,8 @@ pub(in crate::game) fn spawn(
     out
 }
 
-/// What a plane with a head of its own and a control channel adds to its session's lease.
+/// What a plane switches on for its session's lease. `head` and `outcome` need a streamed head
+/// and a control channel of the plane's own.
 #[derive(Default)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux scopes"))]
 pub(crate) struct LeaseExtras {
@@ -1596,11 +1597,11 @@ pub(crate) mod launch_rows {
         use crate::vdisplay::Compositor::{Gamescope, Kwin};
         let gs = owner(Plane::Gamestream, gs_fp);
         let native = owner(Plane::Native, native_fp);
-        // GameStream's lease: no window, no outcome channel, no scope.
-        let gs_lease = |nested, stamp_is_original| Lease {
+        // GameStream's lease: the window the compositor lists, no outcome channel, no scope.
+        let gs_lease = |nested, window, stamp_is_original| Lease {
             nested,
             scope_pid: None,
-            window: None,
+            window,
             outcome: false,
             stamp_is_original,
         };
@@ -1650,7 +1651,7 @@ pub(crate) mod launch_rows {
             Case {
                 row: Row::Spawns,
                 setup: Setup { ..plain },
-                gamestream: spawns(&gs, gs_lease(false, false), vec![]),
+                gamestream: spawns(&gs, gs_lease(false, toplevels, false), vec![]),
                 native: spawns(
                     &native,
                     native_lease(false, toplevels, false),
@@ -1666,7 +1667,7 @@ pub(crate) mod launch_rows {
                 gamestream: Answer {
                     started: false,
                     child: false,
-                    ..spawns(&gs, gs_lease(false, true), vec![])
+                    ..spawns(&gs, gs_lease(false, toplevels, true), vec![])
                 },
                 native: Answer {
                     started: false,
@@ -1689,7 +1690,7 @@ pub(crate) mod launch_rows {
                     child: false,
                     at: at(Gamescope, true),
                     exit_rule: Some(false),
-                    ..spawns(&gs, gs_lease(true, false), vec![])
+                    ..spawns(&gs, gs_lease(true, None, false), vec![])
                 },
                 native: Answer {
                     child: false,
@@ -1712,7 +1713,7 @@ pub(crate) mod launch_rows {
                 gamestream: Answer {
                     at: at(Gamescope, false),
                     exit_rule: Some(false),
-                    ..spawns(&gs, gs_lease(true, false), vec![])
+                    ..spawns(&gs, gs_lease(true, None, false), vec![])
                 },
                 native: Answer {
                     at: at(Gamescope, false),
@@ -1753,7 +1754,7 @@ pub(crate) mod launch_rows {
                     mirrored: true,
                     ..plain
                 },
-                gamestream: spawns(&gs, gs_lease(false, false), vec![]),
+                gamestream: spawns(&gs, gs_lease(false, toplevels, false), vec![]),
                 native: spawns(
                     &native,
                     native_lease(false, toplevels, false),

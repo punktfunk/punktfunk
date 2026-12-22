@@ -716,10 +716,11 @@ fn prepare_gs_launch(
 }
 
 /// Once capture is live: [`crate::session_launch::SessionLaunch::start`], with no head of its
-/// own and no control channel, so a Moonlight launch keeps the `running` stage, never isolates,
-/// and its findings stay in the log. A Steam title in this session's own gamescope ends on
-/// gamescope's atoms, as native's does. Then the row of `session` names the game. The pair
-/// drops in order: the row first, so the console never shows it beside the reconnect row.
+/// own and no control channel: Linux finds the game's window and leaves it where it opened, and
+/// the lease's findings stay in the log. As on native, Windows raises that window, and a Steam
+/// title in this session's own gamescope ends on gamescope's atoms. Then the row of `session`
+/// names the game. The pair drops in order: the row first, so the console never shows it beside
+/// the reconnect row.
 fn start_gs_launch(
     launch: crate::session_launch::SessionLaunch,
     at: &crate::session_launch::Landed,
@@ -729,6 +730,7 @@ fn start_gs_launch(
     Option<crate::gamelease::SessionGuard>,
 ) {
     let extras = crate::session_launch::LeaseExtras {
+        window: true,
         steam_exit: true,
         ..Default::default()
     };
