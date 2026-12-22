@@ -236,14 +236,16 @@ object DeepLinks {
     /**
      * Could this reference be a network address (an IP literal or a host name) rather than a record
      * id or a display name? Only then may an unmatched reference become "an unknown host at this
-     * address". A stale record id is NOT an address: offering to dial a UUID as a hostname would
-     * turn a wiped store into a confusing dead end instead of the `host=`-driven recovery.
+     * address". An id is NOT an address: offering to dial one as a hostname would be a dead end
+     * instead of the `host=`-driven recovery. A record's id is a UUID; a host's own id is the same
+     * 32 hex digits without dashes.
      */
     private fun looksLikeAddress(s: String): Boolean {
         val uuidShaped = s.length == 36 && s.withIndex().all { (i, c) ->
             if (i in setOf(8, 13, 18, 23)) c == '-' else isHex(c)
         }
-        return !uuidShaped && s.isNotEmpty() &&
+        val hostIdShaped = s.length == 32 && s.all(::isHex)
+        return !uuidShaped && !hostIdShaped && s.isNotEmpty() &&
             s.all { it.isLetterOrDigit() && it.code < 128 || it in ".-_:[]" }
     }
 

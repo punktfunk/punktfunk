@@ -413,6 +413,12 @@ final class SharedFoundationTests: XCTestCase {
         // But a stale record id is not a hostname: without `host=` there is nothing to dial.
         XCTAssertEqual(
             try resolve("punktfunk://connect/00000000-0000-4000-8000-000000000000"), .unresolvable)
+        // Neither is the host's own id: 32 hex digits, no dashes.
+        let hostID = "0123456789abcdef0123456789abcdef"
+        XCTAssertEqual(
+            try resolve("punktfunk://connect/\(hostID)?host=203.0.113.5"),
+            .unknown(address: "203.0.113.5", port: 9777, name: nil, fp: nil))
+        XCTAssertEqual(try resolve("punktfunk://connect/\(hostID)"), .unresolvable)
         XCTAssertEqual(try resolve("punktfunk://connect/Basement%20PC"), .unresolvable)
 
         // A pin that contradicts the stored one is the link lying — the caller hard-refuses.

@@ -14,13 +14,12 @@ import { m } from "@/paraglide/messages";
 
 /**
  * The `punktfunk://connect/` link that opens a client straight onto this host. It carries the
- * certificate fingerprint, so the device verifies what it reached. No port: clients default to
- * 9777, the same as typing the address by hand.
+ * certificate fingerprint, so the device verifies what it reached. The address names the host:
+ * an app up to 0.49 takes the host's id for a hostname. No port: clients default to 9777.
  */
 export const connectLink = (h: HostInfo): string => {
-	const params = new URLSearchParams({ host: h.local_ip });
-	if (h.fingerprint) params.set("fp", h.fingerprint);
-	return `punktfunk://connect/${h.uniqueid}?${params}`;
+	const fp = h.fingerprint ? `?fp=${h.fingerprint}` : "";
+	return `punktfunk://connect/${h.local_ip}${fp}`;
 };
 
 /** `value` as a QR code: dark on light in either theme, because that is how scanners read. */

@@ -88,7 +88,7 @@ device, and it has to see that device first. Do this together, over voice chat:
    send it. A bare address isn't enough: without `fp`, a device can't request access.
 
    ```
-   punktfunk://connect/<id>?host=203.0.113.5&fp=<64 hex>
+   punktfunk://connect/203.0.113.5?fp=<64 hex>
    ```
 
 2. Your friend opens the link on the device they stream from and picks **Request access**. The app

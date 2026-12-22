@@ -426,14 +426,18 @@ pub fn resolve_host(link: &DeepLink, known: &KnownHosts) -> HostResolution {
     }
 }
 
-/// A stale record id is not an address: offering to dial a UUID would skip `host=` recovery.
+/// An id is not an address: offering to dial one would skip `host=` recovery. A record's id is a
+/// UUID; a host's own id is the same 32 hex digits without dashes.
 fn looks_like_address(s: &str) -> bool {
-    let uuid_shaped = s.len() == 36
-        && s.char_indices().all(|(i, c)| match i {
+    let id_shaped = match s.len() {
+        32 => s.chars().all(|c| c.is_ascii_hexdigit()),
+        36 => s.char_indices().all(|(i, c)| match i {
             8 | 13 | 18 | 23 => c == '-',
             _ => c.is_ascii_hexdigit(),
-        });
-    !uuid_shaped
+        }),
+        _ => false,
+    };
+    !id_shaped
         && !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'))
@@ -813,6 +817,27 @@ mod tests {
                  ?host=192.168.1.50&fp={linux}"
             )),
             HostResolution::Confirm(1)
+        );
+    }
+
+    /// The host's own id is 32 hex digits with no dashes, and its console puts it in links.
+    #[test]
+    fn a_hosts_own_id_is_never_dialled_as_a_name() {
+        let known = KnownHosts::default();
+        let id = "0123456789abcdef0123456789abcdef";
+        let r = |url: String| resolve_host(&parse(&url).unwrap(), &known);
+        assert_eq!(
+            r(format!("punktfunk://connect/{id}?host=203.0.113.5")),
+            HostResolution::Unknown {
+                addr: "203.0.113.5".into(),
+                port: DEFAULT_PORT,
+                name: None,
+                fp: None,
+            }
+        );
+        assert_eq!(
+            r(format!("punktfunk://connect/{id}")),
+            HostResolution::Unresolvable
         );
     }
 

@@ -165,6 +165,13 @@ class DeepLinkResolutionTest {
         // …but a stale id is NOT a hostname: dialing "00000000-…" would be a confusing dead end
         // rather than the recovery the grammar specifies.
         assertEquals(HostResolution.Unresolvable, resolve("punktfunk://connect/$stale"))
+        // Neither is the host's own id: 32 hex digits, no dashes.
+        val hostId = "0123456789abcdef0123456789abcdef"
+        assertEquals(
+            HostResolution.Unknown("203.0.113.5", DeepLinks.DEFAULT_PORT, null, null),
+            resolve("punktfunk://connect/$hostId?host=203.0.113.5"),
+        )
+        assertEquals(HostResolution.Unresolvable, resolve("punktfunk://connect/$hostId"))
         // Neither is a display name that can't be an address.
         assertEquals(HostResolution.Unresolvable, resolve("punktfunk://connect/Basement%20PC"))
     }
