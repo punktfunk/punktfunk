@@ -15,11 +15,12 @@
 //! they count as lost, not broken. Just after tracking returns SteamVR may show an older game
 //! frame again: such a step back counts as regained, not out of order.
 //!
-//! It prints each change of the driver's link and other-headset word. Only `--quit S` asks SteamVR
-//! to quit; a SteamVR process still running 20 s later fails the run.
+//! `--head X,Y,Z` holds the head still there, in metres; `hdr-app` prints where a game finds it.
+//! Only `--quit S` asks SteamVR to quit; a SteamVR process still running 20 s later fails the run.
+//! It prints each change of the driver's link and other-headset word.
 //!
 //! usage: vr-probe-host [--seconds N] [--cycles K --on S --off S] [--xb24] [--eye WxH] [--hz N]
-//!        [--node PATH] [--report S] [--poses fresh|mixed] [--wait S] [--quit S]
+//!   [--node PATH] [--report S] [--poses fresh|mixed] [--head X,Y,Z] [--wait S] [--quit S]
 
 #[cfg(target_os = "linux")]
 mod probe;

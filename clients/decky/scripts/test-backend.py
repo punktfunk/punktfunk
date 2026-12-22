@@ -596,7 +596,19 @@ with _tf.TemporaryDirectory() as _root:
     _real_root, _real_src = steam_input._steam_root, steam_input._controller_template_src
     steam_input._steam_root = lambda: Path(_root)
     steam_input._controller_template_src = lambda: _PLUGIN / "controller_config" / "punktfunk.vdf"
+    _tdir = Path(_root) / "controller_base" / "templates"
+    steam_input.refresh_templates()
+    check("templates: none written before the first launch", not _tdir.exists())
     _got = asyncio.run(steam_input.apply_controller_config("Hollow Knight"))
+    _set = _acct / "configset_controller_neptune.vdf"
+    _picked = _set.read_text().replace('"template"\t\t"punktfunk.vdf"', '"autosave"\t\t"1"')
+    _kept = _set.read_text()
+    _set.write_text(_picked)
+    (_tdir / "punktfunk.vdf").write_text("old")
+    steam_input.refresh_templates()
+    check("templates: an older one is brought up to date", "Set up a game's controls" in (_tdir / "punktfunk.vdf").read_text())
+    check("templates: a layout the user picked is kept", _picked != _kept and _set.read_text() == _picked)
+    _set.write_text(_kept)
     steam_input._steam_root, steam_input._controller_template_src = _real_root, _real_src
     check("layouts: applied for the account", _got["ok"] and "configset:1" in _got["applied"])
     for _ctype, _template in steam_input.LAYOUTS.items():
@@ -606,6 +618,8 @@ with _tf.TemporaryDirectory() as _root:
     _triton = (Path(_root) / "controller_base" / "templates" / steam_input.TRITON_TEMPLATE).read_text()
     check("layouts: the triton copy is typed triton", '"controller_type"\t\t"controller_triton"' in _triton)
     check("layouts: no neptune type left in it", '"controller_neptune"' not in _triton)
+    check("layouts: only the Deck's copy sends the reader to the host's Steam",
+          "Set up a game's controls" not in _triton and steam_input.OTHER_DESCRIPTION in _triton)
     # A handheld's touchpad reaches the host only as Steam's mouse: one group changes, nothing else.
     _deck = (Path(_root) / "controller_base" / "templates" / steam_input.CONTROLLER_TEMPLATE).read_text()
     _go = (Path(_root) / "controller_base" / "templates" / "punktfunk_legion_go.vdf").read_text()

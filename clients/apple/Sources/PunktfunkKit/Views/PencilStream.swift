@@ -149,6 +149,23 @@ struct PencilState {
     }
 }
 
+/// Which Pencil contacts go to the pen plane. A contact keeps the route it began on: the host may
+/// offer or withdraw its pen while the Pencil is down.
+struct PencilRoute {
+    /// The host takes pen input. Turning it off ends the pen's part of a contact under way, and
+    /// the next contact is a finger.
+    var on = false {
+        didSet { if !on { contacts.removeAll() } }
+    }
+    private var contacts: Set<ObjectIdentifier> = []
+
+    /// Whether `touch` is a pen contact. `began` decides it, `ended` forgets it.
+    mutating func isPen(_ touch: ObjectIdentifier, began: Bool, ended: Bool) -> Bool {
+        if began, on { contacts.insert(touch) }
+        return ended ? contacts.remove(touch) != nil : contacts.contains(touch)
+    }
+}
+
 #if os(iOS) || os(visionOS)
 import UIKit
 

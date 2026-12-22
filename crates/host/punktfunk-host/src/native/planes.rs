@@ -134,8 +134,7 @@ impl SessionPlanes {
 /// client's feedback, and that writes a VR session's `poses` to the pose plane. Grants, pad slots
 /// and the pad feed come from the session's `controls`; the pointer route, seat devices and mic
 /// from the scope's planes; the rumble lease and the Steam pad fold from its `knobs`. The
-/// touchpad and pen it builds are the ones offered: `touchpad_on` is the session's
-/// `FEATURE_TOUCHPAD`, the pen the Welcome's `HOST_CAP_PEN`. The scope joins the thread.
+/// touchpad and pen it builds are the ones in `sinks`. The scope joins the thread.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_input_plane(
     scope: &mut SessionScope,
@@ -150,7 +149,7 @@ pub(super) fn spawn_input_plane(
     pad_id: crate::inject::pad_pool::PadIdentity,
     pad_tx: tokio::sync::mpsc::UnboundedSender<input::PadToClient>,
     pad_writes: bool,
-    touchpad_on: bool,
+    sinks: super::caps::SinkOffers,
     feedback_tx: tokio::sync::mpsc::Sender<punktfunk_core::quic::v2::dgram::Feedback>,
     knobs: SessionKnobs,
     poses: Option<super::stream::vr::VrPoses>,
@@ -163,7 +162,6 @@ pub(super) fn spawn_input_plane(
         let gamepad = welcome.gamepad;
         // Read HOST_CAP_PAD_AUDIO back off Welcome so the input thread cannot disagree.
         let pad_audio_on = welcome.host_caps & punktfunk_core::quic::HOST_CAP_PAD_AUDIO != 0;
-        let pen_on = welcome.host_caps & punktfunk_core::quic::HOST_CAP_PEN != 0;
         let grants = controls.grants.clone();
         let pad_slots = controls.pad_slots.clone();
         let shared = controls.shared_pad_slot.clone();
@@ -184,8 +182,7 @@ pub(super) fn spawn_input_plane(
                     shared,
                     Some(pad_tx),
                     pad_writes,
-                    touchpad_on,
-                    pen_on,
+                    sinks,
                     grants,
                     frame_map,
                     pad_feed,
@@ -332,8 +329,7 @@ pub(super) fn spawn_planes(
         pad_id,
         pad_tx,
         pad_writes,
-        n.features
-            .has(punktfunk_core::quic::v2::registry::FEATURE_TOUCHPAD),
+        wired.shared.sinks.clone(),
         feedback_tx,
         who.knobs,
         n.vr.as_ref()
@@ -377,8 +373,10 @@ pub(super) fn spawn_planes(
     );
     // Also for a stream that starts SDR on a display lit in HDR: a decoder rebuilt when its
     // content turns HDR is configured before the capture's own metadata arrives. A joiner's
-    // stream never turns, so only its own range counts.
-    let turns_hdr = n.terms.verdict.display_hdr && !n.terms.tenure.join_live();
+    // stream never turns, nor does one to a client that takes no HDR.
+    let turns_hdr = n.terms.verdict.display_hdr
+        && hello.video_caps & punktfunk_core::quic::VIDEO_CAP_HDR != 0
+        && !n.terms.tenure.join_live();
     if n.terms.verdict.hdr || turns_hdr {
         send_hdr_baseline(&conn, hello.display_hdr);
     }

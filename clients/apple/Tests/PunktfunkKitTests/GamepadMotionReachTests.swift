@@ -48,12 +48,16 @@ final class GamepadMotionReachTests: XCTestCase {
             (.joyConPair, PUNKTFUNK_GAMEPAD_JOYCON_PAIR),
             (.switch2Pro, PUNKTFUNK_GAMEPAD_SWITCH2_PRO),
             (.switch2GameCube, PUNKTFUNK_GAMEPAD_SWITCH2_GAMECUBE),
+            (.razerKishiV2, PUNKTFUNK_GAMEPAD_RAZER_KISHI_V2),
+            (.razerKishiV3, PUNKTFUNK_GAMEPAD_RAZER_KISHI_V3),
+            (.razerKishiV3Pro, PUNKTFUNK_GAMEPAD_RAZER_KISHI_V3_PRO),
+            (.razerKishiUltra, PUNKTFUNK_GAMEPAD_RAZER_KISHI_ULTRA),
         ]
         for (pad, value) in header {
             XCTAssertEqual(pad.rawValue, UInt32(value), "\(pad)")
         }
         XCTAssertEqual(
-            Pad.allCases.map(\.rawValue), Array(0...UInt32(PUNKTFUNK_GAMEPAD_SWITCH2_GAMECUBE)))
+            Pad.allCases.map(\.rawValue), Array(0...UInt32(PUNKTFUNK_GAMEPAD_RAZER_KISHI_ULTRA)))
     }
 
     func testEveryKindAnswersWhatCoreAnswers() throws {

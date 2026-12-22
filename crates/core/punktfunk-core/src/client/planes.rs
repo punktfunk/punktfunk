@@ -33,6 +33,8 @@ pub(crate) struct PlaneTx {
     /// Pushed by the control task only AFTER it has folded the update into
     /// `shared.access_grants` / `shared.access_deadline_unix`.
     pub(crate) access: SyncSender<AccessUpdate>,
+    /// Pushed by the control task only AFTER `shared.host_caps` holds the update.
+    pub(crate) caps: SyncSender<()>,
 }
 
 /// The embedder's halves. A mutex per plane keeps [`NativeClient`](super::NativeClient) `Sync`:
@@ -63,6 +65,8 @@ pub(crate) struct PlaneRx {
     /// Wake-up plane for `next_access_update`. Truth is `access_grants` /
     /// `access_deadline_unix`; a dropped event loses news, never accuracy.
     pub(crate) access: Mutex<Receiver<AccessUpdate>>,
+    /// Wake-up plane for `next_caps_update`. Truth is `host_caps`.
+    pub(crate) caps: Mutex<Receiver<()>>,
 }
 
 /// Every side plane, each at its depth below.
@@ -83,6 +87,7 @@ pub(crate) fn channels() -> (PlaneTx, PlaneRx) {
     let (clip_event, clip_rx) = plane(CLIP_EVENT_QUEUE);
     let (cursor_shape, cursor_shape_rx) = shape_queue();
     let (access, access_rx) = plane(ACCESS_QUEUE);
+    let (caps, caps_rx) = plane(CAPS_QUEUE);
     let tx = PlaneTx {
         datagram: DatagramTx {
             audio,
@@ -98,6 +103,7 @@ pub(crate) fn channels() -> (PlaneTx, PlaneRx) {
         clip_event,
         cursor_shape,
         access,
+        caps,
     };
     let rx = PlaneRx {
         audio: audio_rx,
@@ -112,6 +118,7 @@ pub(crate) fn channels() -> (PlaneTx, PlaneRx) {
         clip: clip_rx,
         cursor_shape: cursor_shape_rx,
         access: access_rx,
+        caps: caps_rx,
     };
     (tx, rx)
 }
@@ -231,6 +238,10 @@ const CURSOR_STATE_QUEUE: usize = 8;
 /// Console edits and expiry warnings — a handful per session. Live grants/deadline
 /// slots hold the truth, so a full queue drops news the embedder would re-derive.
 const ACCESS_QUEUE: usize = 8;
+
+/// One wake-up stands for every change since the last read: the reader takes the values from the
+/// getters after it.
+const CAPS_QUEUE: usize = 1;
 
 /// One packet from the host audio datagram: Opus off `0xC9`/`0xD2`
 /// (48 kHz, 5 ms), lossless PCM off `0xD3` (or rejoined from `0xD5` parts)

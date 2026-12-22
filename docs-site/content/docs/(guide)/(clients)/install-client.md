@@ -64,7 +64,6 @@ for scripts.
    `%LOCALAPPDATA%\Programs\Punktfunk`, registers `punktfunk://` links, puts `punktfunk` on your
    PATH and downloads the Windows App Runtime if it's missing.
 3. Open **Punktfunk** from the Start menu, or **Punktfunk Console** for the controller interface.
-   The Arm64 build has no controller interface yet.
 
 **winget.** Add Punktfunk's source once, from an **elevated** PowerShell, then install. The install
 needs no administrator rights, and on an Arm device winget picks the Arm64 build:

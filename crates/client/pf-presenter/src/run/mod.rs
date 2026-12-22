@@ -40,7 +40,7 @@ use pf_client_core::trust::{MouseMode, PresentPriority, StatsVerbosity, TouchMod
 use pf_client_core::video::VulkanDecodeDevice;
 use pf_client_core::video::{DecodeHealth, DecodedFrame, DecodedImage};
 use punktfunk_core::client::{NativeClient, Redial};
-use punktfunk_core::config::{CompositorPref, Mode};
+use punktfunk_core::config::Mode;
 use punktfunk_core::hud::{self, HudLine, StatsSnapshot};
 use punktfunk_core::quic::HdrMeta;
 use punktfunk_core::video_fit::{self, VideoFit};
@@ -83,7 +83,7 @@ pub struct SessionOpts {
     /// Per stream. A mouse-only client leaves the default and never sees a finger.
     pub touch_mode: TouchMode,
     /// `Capture` (pointer lock + relative) or `Desktop` (uncaptured absolute). A shortcut flips
-    /// it live; hosts without absolute injection (gamescope) stay captured.
+    /// it live; while the host is in Game Mode the mouse stays captured.
     pub mouse_mode: MouseMode,
     pub invert_scroll: bool,
     /// The `shortcuts` blob, resolved; empty is the desktop's defaults. Each side starts with
@@ -475,6 +475,9 @@ struct StreamState {
     frames: stream::FrameQueue,
     connector: Option<Arc<NativeClient>>,
     capture: Option<Capture>,
+    /// What the capture and the cursor channel took from the host ([`Shell::caps_tick`]);
+    /// `None` until connected.
+    caps: Option<crate::live_caps::CapsSeen>,
     force_software: Arc<AtomicBool>,
     /// User canceled this connect: skip capture/attach on a late `Connected` and
     /// route its end back silently.
@@ -540,7 +543,8 @@ struct StreamState {
     /// outstanding.
     resize_sent_at: Option<Instant>,
     /// Last size and view actually requested. Each distinct ask at most once: a rejected
-    /// one is not re-asked until it changes, and a host-side rollback cannot loop forever.
+    /// one is not re-asked until it changes, and a host-side rollback cannot loop forever. A
+    /// new compositor on the host forgets it ([`stream::ask_again`]).
     resize_requested: Option<stream::SizeAsk>,
     /// Its first picture is SDR and waits while another side still shows HDR.
     waits_sdr: bool,
@@ -566,7 +570,7 @@ struct StreamState {
     /// Last presented frame's video dimensions. Touch passthrough maps a finger into
     /// this letterboxed rect; `None` until the first frame, and touches before then drop.
     last_video: Option<(u32, u32)>,
-    /// Created with the connector; inert when the host did not negotiate the channel.
+    /// Created with the connector; inert while the host grants no channel.
     cursor_chan: Option<crate::cursor::CursorChannel>,
     /// Who draws the pointer, the host hint's settle, and the follow-warp's echo.
     cursor: crate::cursor_model::CursorModel,
@@ -577,6 +581,8 @@ struct StreamState {
     /// it went up — cleared after [`ACCESS_NOTICE_S`](shell::ACCESS_NOTICE_S). An access
     /// change outranks "click to capture" for a few seconds.
     session_notice: Option<(String, Instant)>,
+    /// The notice that a Deck's grips, trackpads and gyro do not reach the host is up or was.
+    limited_said: bool,
     /// The last launch verdict handed to the overlay: each one is told once.
     launch_told: Option<punktfunk_core::quic::LaunchOutcome>,
     /// The ring's End game in flight: the title, and the host's answer once it lands.
@@ -693,6 +699,9 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                 if let Some(cap) = side.capture_mut() {
                     cap.flush_motion();
                 }
+            }
+            for side in sides.iter_mut() {
+                sh.caps_tick(side);
             }
             // The window has one local pointer: the keyboard's side drives it.
             let side = &mut sides[kb];

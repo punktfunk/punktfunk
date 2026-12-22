@@ -38,6 +38,7 @@ class ClipboardSync(
     private var pendingFetch = -1
     private var thread: Thread? = null
 
+    private val sharing = ClipSharing()
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { offerLocal() }
 
     fun start() {
@@ -110,8 +111,25 @@ class ClipboardSync(
                 runCatching { cm.setPrimaryClip(ClipData.newPlainText("Punktfunk", text)) }
                     .onFailure { Log.w("ClipboardSync", "setPrimaryClip refused", it) }
             }
-            // "state"/"cancel"/"error": nothing to drive in the text-only v1.
+            // The host drops an offer while sharing is off, so the clipboard is announced anew.
+            "state" -> if (sharing.backOn(parts.getOrNull(1) == "1")) {
+                lastOffered = null
+                offerLocal()
+            }
+            // "cancel"/"error": nothing to drive in the text-only v1.
         }
+    }
+}
+
+/** The host's `state:` lines, as far as one asks for anything. */
+internal class ClipSharing {
+    private var off = false
+
+    /** True for an [enabled] state that follows a refused or withdrawn one. */
+    fun backOn(enabled: Boolean): Boolean {
+        val back = enabled && off
+        off = !enabled
+        return back
     }
 }
 

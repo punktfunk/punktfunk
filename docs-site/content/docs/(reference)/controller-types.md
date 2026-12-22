@@ -40,6 +40,7 @@ listed, asks for Xbox 360.
 | Switch 2 Pro, Switch 2 GameCube | itself | Xbox 360 | itself |
 | 8BitDo Ultimate 2, Pro 2, Pro 3, not in X-input mode | itself | Xbox 360 | Xbox 360 |
 | HORIPAD for Steam | itself | Xbox 360 | Xbox 360 |
+| Razer Kishi V2, V2 Pro, V3, V3 Pro, V3 Pro XL, Ultra | Xbox 360 | itself | itself |
 | Steam Deck's own controls | Steam Deck | — | Steam Deck |
 | Steam Controller, Steam Controller 2 | itself | itself with **Steam Controller 2 passthrough** on | itself |
 | The on-screen controller | — | Xbox 360 | Xbox 360, or DualSense with **Gyro from this device** on |
@@ -71,6 +72,7 @@ offer Automatic, Xbox One, DualSense and DualShock 4. The other types come only 
 | Switch 2 GameCube | ✅ | Switch Pro | Switch Pro |
 | 8BitDo Ultimate 2, Pro 2, Pro 3 | ✅ | ✅ | DualSense |
 | HORIPAD Steam | ✅ | ✅ | DualSense |
+| Razer Kishi | Xbox Elite | Xbox Elite | Xbox Elite |
 
 1. On Windows Server, or with `PUNKTFUNK_XBOX_BACKEND=xusb`, Xbox One and Xbox Elite arrive as
    Xbox 360, a pad Steam and DirectInput games don't see. See

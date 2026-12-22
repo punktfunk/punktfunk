@@ -260,7 +260,8 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                 tracing::warn!(why, "RTSP ANNOUNCE — refused PyroWave");
                 return response_status("400 Bad Request", &req.cseq, &[], None);
             }
-            match stream_config(&map, super::apps::by_id(ls.appid).as_ref()) {
+            let app = super::apps::by_id(ls.appid);
+            match stream_config(&map, app.as_ref()) {
                 Some(mut cfg) => {
                     let owner = (state.joined.lock().unwrap_or_else(|e| e.into_inner()))
                         .as_ref()
@@ -271,6 +272,11 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                              can't be"
                         );
                         return response_status("406 Not Acceptable", &req.cseq, &[], None);
+                    }
+                    #[cfg(target_os = "linux")]
+                    if owner.is_none() {
+                        let kept = kept_range(&cfg, app.as_ref(), ls.owner_fp);
+                        follow_kept_range(&mut cfg, kept);
                     }
                     // A Moonlight client decodes what it asked for, so it matches a shared
                     // capture's format or is refused.
@@ -824,6 +830,7 @@ fn stream_config(
         chroma,
         min_fec,
         hdr,
+        kept_hdr: None,
         slices,
         encrypt_video,
         studio_asked,
@@ -856,6 +863,54 @@ fn follow_joined_hdr(
         }
         None => false,
     }
+}
+
+/// [`crate::session_launch::kept_range`] for the display PLAY opens for `app`, which `device`
+/// starts on it. `None` where the stream shows a monitor of `device`'s choice.
+#[cfg(target_os = "linux")]
+fn kept_range(
+    cfg: &StreamConfig,
+    app: Option<&super::apps::AppEntry>,
+    device: Option<[u8; 32]>,
+) -> Option<bool> {
+    let shown = crate::vdisplay::resolve_screen(device, None, None).target;
+    if pf_host_config::config().video_source.as_deref() != Some("virtual")
+        || crate::vdisplay::mirrors(&shown)
+    {
+        return None;
+    }
+    let (compositor, route) = super::launch_route(
+        app.and_then(|a| a.compositor),
+        app.is_some_and(super::apps::AppEntry::launches),
+    )?;
+    let mode = punktfunk_core::Mode {
+        width: cfg.width,
+        height: cfg.height,
+        refresh_hz: cfg.fps,
+        refresh_mhz: 0,
+    };
+    crate::session_launch::kept_range(
+        compositor,
+        route.as_ref(),
+        None,
+        mode,
+        device.map(hex::encode).as_deref(),
+        || stream::resolve_gs_app(app),
+    )
+}
+
+/// A stream back on a kept display a game runs on takes the display as it is lit: SDR off one
+/// lit in SDR, whatever the client asked.
+#[cfg(target_os = "linux")]
+fn follow_kept_range(cfg: &mut StreamConfig, kept: Option<bool>) {
+    if cfg.hdr && kept == Some(false) {
+        tracing::info!(
+            "client requested HDR but a game runs on the kept display, which is lit in SDR — \
+             streaming SDR until it closes"
+        );
+        cfg.hdr = false;
+    }
+    cfg.kept_hdr = kept;
 }
 
 /// Why a PyroWave ANNOUNCE (`bitStreamFormat=3`) cannot be served, or `None`. The driver
@@ -1157,6 +1212,31 @@ mod tests {
         let before = own.hdr;
         assert!(follow_joined_hdr(&mut own, &asked, None));
         assert_eq!(own.hdr, before, "not a join: its own verdict");
+    }
+
+    /// A stream back on a kept display a game runs on never promises HDR off one lit in SDR, and
+    /// asks for the display as it is lit, so it is the one it gets. With none it asks its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_kept_display_with_a_game_sets_the_range() {
+        let map = announce(&[("x-nv-vqos[0].bitStreamFormat", "1")]);
+        for (asked, kept, streams, lit) in [
+            (true, Some(false), false, false),
+            (true, Some(true), true, true),
+            (false, Some(true), false, true),
+            (false, Some(false), false, false),
+            (true, None, true, true),
+            (false, None, false, false),
+        ] {
+            let mut cfg = stream_config(&map, None).unwrap();
+            cfg.hdr = asked;
+            follow_kept_range(&mut cfg, kept);
+            assert_eq!(
+                (cfg.hdr, cfg.display_hdr()),
+                (streams, lit),
+                "asked {asked}, kept {kept:?}"
+            );
+        }
     }
 
     /// HDR asked of a stream that can't carry it streams 8-bit SDR, and the ANNOUNCE stands.

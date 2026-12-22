@@ -50,11 +50,11 @@ import sys
 if "--pad" in sys.argv:
     VARIANT = (r"(?:Xbox360|XboxOne|XboxElite2?|DualSense|DualSenseEdge|DualShock4|SteamController2?|"
                r"SteamController2Puck|SteamDeck|SwitchPro|EightBitDo\w+|HoripadSteam|JoyConPair|JoyConLeft|"
-               r"JoyConRight|Switch2Pro|Switch2GameCube)")
+               r"JoyConRight|Switch2Pro|Switch2GameCube|RazerKishi\w+)")
     CONST = re.compile(r"\b(?:PUNKTFUNK_GAMEPAD_(?!BTN_)[A-Z0-9_]+|DEVTYPE_[A-Z0-9_]+|PREF_[A-Z0-9_]+)\b")
     NAME = re.compile(r'"(?:xbox360|xboxone|xboxelite|dualsense|dualsenseedge|dualshock4|steamdeck|'
                       r'steamcontroller2?|steamcontroller2puck|switchpro|joyconpair|switch2pro|'
-                      r'switch2gamecube|8bitdo\w+|horipadsteam)"')
+                      r'switch2gamecube|8bitdo\w+|horipadsteam|razerkishi\w+)"')
     # `K` and `P` are the local names files give `GamepadPref`.
     TAG_ENUMS = {"GamepadPref", "K", "P", "GamepadType", "PadKind", "UsbKind"}
     WHAT = ("`GamepadPref`", "a pad kind number", " --pad")

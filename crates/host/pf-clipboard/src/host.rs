@@ -30,6 +30,8 @@ mod windows;
 #[cfg(any(target_os = "windows", test))]
 mod winfmt;
 
+#[cfg(test)]
+pub(crate) mod fake;
 pub mod session;
 
 #[cfg(target_os = "linux")]
@@ -168,6 +170,8 @@ pub enum HostClipboard {
     Windows(windows::WindowsClipboard),
     #[cfg(target_os = "macos")]
     MacOs(macos::MacClipboard),
+    #[cfg(test)]
+    Fake(fake::FakeClipboard),
 }
 
 impl HostClipboard {
@@ -178,6 +182,11 @@ impl HostClipboard {
         HostClipboard,
         tokio::sync::mpsc::UnboundedReceiver<ClipEvent>,
     )> {
+        #[cfg(test)]
+        if let crate::ClipTarget::Fake(board) = target {
+            let (f, rx) = fake::FakeClipboard::open(board)?;
+            return Ok((HostClipboard::Fake(f), rx));
+        }
         #[cfg(target_os = "linux")]
         {
             if let crate::ClipTarget::Gamescope(xwayland) = target {
@@ -227,6 +236,8 @@ impl HostClipboard {
             HostClipboard::Windows(w) => w.current_wire_mimes(),
             #[cfg(target_os = "macos")]
             HostClipboard::MacOs(m) => m.current_wire_mimes(),
+            #[cfg(test)]
+            HostClipboard::Fake(f) => f.current_wire_mimes(),
         }
     }
 
@@ -251,6 +262,8 @@ impl HostClipboard {
                 m.set_offer(wire_mimes);
                 Ok(())
             }
+            #[cfg(test)]
+            HostClipboard::Fake(f) => f.set_offer(wire_mimes),
         }
     }
 
@@ -275,6 +288,8 @@ impl HostClipboard {
                 m.clear_offer();
                 Ok(())
             }
+            #[cfg(test)]
+            HostClipboard::Fake(f) => f.clear_offer(),
         }
     }
 
@@ -301,6 +316,8 @@ impl HostClipboard {
             HostClipboard::Windows(w) => w.read_current(wire_mime).await,
             #[cfg(target_os = "macos")]
             HostClipboard::MacOs(m) => m.read_current(wire_mime).await,
+            #[cfg(test)]
+            HostClipboard::Fake(f) => f.read_current(),
         }
     }
 }

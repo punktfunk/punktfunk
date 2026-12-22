@@ -295,6 +295,21 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeTextInputSu
     })
 }
 
+/// `NativeBridge.nativeCapsSeq(handle)` — moves each time the host changes what this session may
+/// do, so Kotlin reads the host's offer again. `0` until the first change, and on a `0` handle.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeCapsSeq(
+    _env: EnvUnowned,
+    _this: JObject,
+    handle: jlong,
+) -> jint {
+    jni_guard(0, || {
+        SESSIONS
+            .get(handle)
+            .map_or(0, |h| h.client.caps_seq() as jint)
+    })
+}
+
 /// `NativeBridge.nativeHostSupportsPen(handle)` — the host advertised `HOST_CAP_PEN`, so the
 /// Kotlin side splits stylus pointers out of the touch path onto the pen plane
 /// (design/pen-tablet-input.md §7). `0` handle → false.

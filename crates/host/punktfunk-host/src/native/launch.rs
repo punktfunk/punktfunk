@@ -79,6 +79,19 @@ async fn resolve_launch(
     Ok(found.ok())
 }
 
+/// The title [`launch_title`] starts for the asked `launch`, looked up ahead of it with no
+/// refusal told. Blocking: reads the library.
+#[cfg(target_os = "linux")]
+pub(super) fn title_to_start(
+    launch: Option<&str>,
+    profile: &crate::profiles::Resolved,
+) -> Option<crate::library::LaunchTarget> {
+    let view = crate::library::View::session(profile);
+    launch
+        .and_then(|id| crate::library::resolve_launch(&view, id))
+        .or_else(|| home_launch(launch, profile))
+}
+
 /// The verdict for a game a joiner asked for: the shared screen plays its first device's game.
 fn shared_screen_refusal() -> punktfunk_core::quic::LaunchOutcome {
     punktfunk_core::quic::LaunchOutcome::new(

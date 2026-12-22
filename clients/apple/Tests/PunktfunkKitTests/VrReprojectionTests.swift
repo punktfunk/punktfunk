@@ -92,15 +92,14 @@ final class VrReprojectionTests: XCTestCase {
                                   "no Metal device")
         let planes = try VrPresenterTests.frame(plain.device, eye: 256) { eye, u, v in SIMD3(u, v, Float(eye)) }
         let texture = try XCTUnwrap(plain.convert(.planar(planes)))
-        let view = VrView(position: .zero, orientation: yaw(10))
+        let view = VrView(position: VrView.standing.position, orientation: yaw(10))
         let m = VrReprojection.toFrame(render: still, now: view.orientation)
-        let room = SIMD3<Float>(0, -VrRenderer.eyeHeightM, 0)
         let size = (512, 256)
-        let turned = try VrPresenterTests.draw(plain, view: view, room: room, size: size) { cb, target in
-            plain.encode(cb, into: target, view: view, room: room,
+        let turned = try VrPresenterTests.draw(plain, view: view, room: .zero, size: size) { cb, target in
+            plain.encode(cb, into: target, view: view, room: .zero,
                          frame: VrFrameDraw(texture: texture, toFrame: m, weight: 1))
         }
-        let bare = try VrPresenterTests.draw(plain, view: view, room: room, size: size)
+        let bare = try VrPresenterTests.draw(plain, view: view, room: .zero, size: size)
         var inside = [0, 0], outside = [0, 0]
         for y in stride(from: 8, to: 256, by: 16) {
             for x in stride(from: 4, to: 512, by: 8) {
@@ -131,10 +130,9 @@ final class VrReprojectionTests: XCTestCase {
         let lens = try XCTUnwrap(VrRenderer(optics: VrPresenterTests.optics), "no Metal device")
         let planes = try VrPresenterTests.frame(lens.device, eye: 512) { _, u, v in SIMD3(u, v, 0) }
         let texture = try XCTUnwrap(lens.convert(.planar(planes)))
-        let room = SIMD3<Float>(0, -VrRenderer.eyeHeightM, 0)
         let size = (1000, 510)
-        let px = try VrPresenterTests.draw(lens, view: .origin, room: room, size: size) { cb, target in
-            lens.encode(cb, into: target, view: .origin, room: room,
+        let px = try VrPresenterTests.draw(lens, view: .standing, room: .zero, size: size) { cb, target in
+            lens.encode(cb, into: target, view: .standing, room: .zero,
                         frame: VrFrameDraw(texture: texture, toFrame: matrix_identity_float3x3, weight: 1))
         }
         var checked = 0
@@ -162,9 +160,9 @@ final class VrReprojectionTests: XCTestCase {
     func testTheRoomMovesAgainstTheHeadsTurn() throws {
         let plain = try XCTUnwrap(VrRenderer(optics: VrPresenterTests.optics, meshes: VrPresenterTests.plainMeshes),
                                   "no Metal device")
-        let room = SIMD3<Float>(0, -VrRenderer.eyeHeightM, -3)
+        let room = SIMD3<Float>(0, 0, -3)
         func centroid(_ deg: Float) throws -> Float {
-            let view = VrView(position: .zero, orientation: yaw(deg))
+            let view = VrView(position: VrView.standing.position, orientation: yaw(deg))
             let px = try VrPresenterTests.draw(plain, view: view, room: room, size: (512, 256))
             var sum: Float = 0, weighted: Float = 0
             for y in 170..<256 {

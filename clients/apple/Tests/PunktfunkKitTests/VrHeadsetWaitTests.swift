@@ -8,6 +8,7 @@ import XCTest
 final class VrHeadsetWaitTests: XCTestCase {
     private let up = VrHeadsetFacts(usb: true, display: .desktop)
     private let off = VrHeadsetFacts()
+    private let kept = VrHeadsetFacts(usb: true, display: .offDesktop)
     private let settled = VrHeadsetWait.settleS
 
     func testWhatIsMissingFollowsTheFacts() {
@@ -47,9 +48,107 @@ final class VrHeadsetWaitTests: XCTestCase {
         var wait = VrHeadsetWait()
         wait.begin()
         wait.note(up, at: 10)
-        wait.note(VrHeadsetFacts(usb: true, display: .offDesktop), at: 10.4)
+        wait.note(kept, at: 10.4)
         XCTAssertEqual(wait.step(at: 10 + settled), .wait(nil))
-        XCTAssertEqual(wait.step(at: 10.4 + settled), .wait(.desktop))
+        XCTAssertEqual(wait.step(at: 10.4 + settled), .ask)
+    }
+
+    /// One step, with an ask that macOS takes at once.
+    private func step(_ wait: inout VrHeadsetWait, at now: TimeInterval) -> VrHeadsetWait.Step {
+        let step = wait.step(at: now)
+        if step == .ask { wait.askReturned(.taken, at: now) }
+        return step
+    }
+
+    /// Steps once a second from `start`; the number of asks, and the last step.
+    private func run(_ wait: inout VrHeadsetWait, from start: TimeInterval) -> (asks: Int, last: VrHeadsetWait.Step) {
+        let steps = (0..<30).map { step(&wait, at: start + Double($0)) }
+        return (steps.filter { $0 == .ask }.count, steps.last!)
+    }
+
+    /// The first ask brings the display for half a second, the second for good.
+    func testADisplayOffTheDesktopIsAskedForUntilItStays() {
+        var wait = VrHeadsetWait()
+        wait.begin()
+        wait.note(kept, at: 10)
+        XCTAssertEqual(step(&wait, at: 9.9 + settled), .wait(nil))
+        XCTAssertEqual(step(&wait, at: 10 + settled), .ask)
+        wait.note(up, at: 12.1)
+        wait.note(kept, at: 12.6)
+        XCTAssertEqual(step(&wait, at: 14), .wait(nil), "its time off the desktop starts over")
+        XCTAssertEqual(step(&wait, at: 12.6 + settled), .ask)
+        wait.note(up, at: 15)
+        XCTAssertEqual(step(&wait, at: 14.9 + settled), .wait(nil))
+        XCTAssertEqual(step(&wait, at: 15 + settled), .open)
+    }
+
+    /// After the last ask the player is told, and nothing asks again until an unplug or a new start.
+    func testTheAsksAreCounted() {
+        var wait = VrHeadsetWait()
+        wait.begin()
+        wait.note(kept, at: 0)
+        for n in 0..<VrHeadsetWait.asks {
+            XCTAssertEqual(step(&wait, at: settled * Double(n + 1)), .ask)
+            XCTAssertEqual(step(&wait, at: settled * Double(n + 1) + 1), .wait(nil), "no sooner than 2 s apart")
+        }
+        XCTAssertEqual(step(&wait, at: settled * Double(VrHeadsetWait.asks + 1)), .wait(.desktop))
+        XCTAssertEqual(run(&wait, from: 100).asks, 0)
+
+        wait.note(off, at: 200)
+        XCTAssertEqual(step(&wait, at: 200 + settled), .wait(.headset))
+        wait.note(kept, at: 210)
+        XCTAssertEqual(run(&wait, from: 210).asks, VrHeadsetWait.asks, "after a USB unplug")
+
+        wait.note(VrHeadsetFacts(usb: true), at: 300)
+        XCTAssertEqual(step(&wait, at: 300 + settled), .wait(.display))
+        wait.note(kept, at: 310)
+        XCTAssertEqual(run(&wait, from: 310).asks, VrHeadsetWait.asks, "after a display unplug")
+
+        wait.begin()
+        let again = run(&wait, from: 400)
+        XCTAssertEqual(again.asks, VrHeadsetWait.asks, "after a new start")
+        XCTAssertEqual(again.last, .wait(.desktop))
+    }
+
+    /// An ask takes back the advice of an earlier missing part.
+    func testAnAskClearsTheText() {
+        var wait = VrHeadsetWait()
+        wait.begin()
+        wait.note(VrHeadsetFacts(usb: true), at: 0)
+        XCTAssertEqual(step(&wait, at: settled), .wait(.display))
+        wait.note(kept, at: 10)
+        XCTAssertEqual(step(&wait, at: 10 + settled), .ask)
+        XCTAssertEqual(step(&wait, at: 11 + settled), .wait(nil))
+    }
+
+    /// A display that every ask drops for a moment, or a loose cable that drops the USB, is not
+    /// an unplug: the asks still end, and the player is told.
+    func testAShortLossKeepsTheCount() {
+        for lost in [VrHeadsetFacts(usb: true), VrHeadsetFacts(display: .offDesktop), off] {
+            var wait = VrHeadsetWait()
+            wait.begin()
+            var steps: [VrHeadsetWait.Step] = []
+            for n in 0..<20 {
+                let now = Double(n) * 10
+                wait.note(kept, at: now)
+                steps.append(step(&wait, at: now + settled))
+                wait.note(lost, at: now + 3)
+                XCTAssertNotEqual(step(&wait, at: now + 4), .ask)
+                wait.note(kept, at: now + 4.5)
+            }
+            XCTAssertEqual(steps.filter { $0 == .ask }.count, VrHeadsetWait.asks, "\(lost)")
+            XCTAssertEqual(steps.last, .wait(.desktop), "\(lost)")
+        }
+    }
+
+    /// Without USB the headset may be off, and a display on the desktop needs no ask.
+    func testOnlyADisplayOffTheDesktopWithUsbIsAskedFor() {
+        for facts in [off, VrHeadsetFacts(display: .offDesktop), VrHeadsetFacts(display: .desktop), VrHeadsetFacts(usb: true), up] {
+            var wait = VrHeadsetWait()
+            wait.note(facts, at: 0)
+            wait.begin()
+            XCTAssertEqual(run(&wait, from: 0).asks, 0, "\(facts)")
+        }
     }
 
     /// The same facts told again do not start the settling over.

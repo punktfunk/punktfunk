@@ -15,6 +15,8 @@
 //! A new `*_CAP_*` or `CODEC_*` constant goes in the matching table in `tests::CAP_TABLES`;
 //! `every_cap_constant_is_tabled` fails until it does.
 
+use super::v2::features::{FeatureSet, LIVE_FEATURES};
+
 /// [`Hello::video_caps`]: client can decode Main10. Without [`VIDEO_CAP_HDR`] this is
 /// 10-bit SDR — Main10 under a BT.709 SDR VUI; neither display's colour state is touched.
 pub const VIDEO_CAP_10BIT: u8 = 0x01;
@@ -176,6 +178,30 @@ pub const HOST_CAP2_DELIVERY: u8 = 0x20;
 /// there, where QUIC resends what the network drops and keeps text behind the Backspaces
 /// before it. Motion, scroll and pads stay datagrams. Without the bit every event is a datagram.
 pub const HOST_CAP2_INPUT_EDGES: u8 = 0x40;
+
+/// The [`Welcome::host_caps`](crate::quic::Welcome::host_caps) bits a
+/// [`SessionCaps`](crate::quic::SessionCaps) may move, because the compositor decides them. Every
+/// other bit stays as the Welcome said.
+/// cbindgen:ignore
+pub const LIVE_HOST_CAPS: u8 = HOST_CAP_TEXT_INPUT | HOST_CAP_CURSOR | HOST_CAP_PEN;
+/// [`LIVE_HOST_CAPS`] for [`Welcome::host_caps2`](crate::quic::Welcome::host_caps2).
+/// cbindgen:ignore
+pub const LIVE_HOST_CAPS2: u8 = HOST_CAP2_TOUCH;
+
+/// `(host_caps, host_caps2, features)` after the host sent `new`: the bits of
+/// [`LIVE_HOST_CAPS`], [`LIVE_HOST_CAPS2`] and
+/// [`LIVE_FEATURES`](crate::quic::v2::features::LIVE_FEATURES) as `new` has them, the rest as in
+/// `old`.
+pub fn apply_live(
+    old: (u8, u8, FeatureSet),
+    new: &crate::quic::SessionCaps,
+) -> (u8, u8, FeatureSet) {
+    (
+        old.0 & !LIVE_HOST_CAPS | new.host_caps & LIVE_HOST_CAPS,
+        old.1 & !LIVE_HOST_CAPS2 | new.host_caps2 & LIVE_HOST_CAPS2,
+        old.2.moved(LIVE_FEATURES, new.features),
+    )
+}
 
 pub use pf_video_codec::Codec;
 
@@ -466,6 +492,26 @@ mod tests {
     use crate::quic::v2::hello::ServerHello;
     use crate::quic::v2::msg::V2Message;
     use crate::quic::*;
+
+    /// A `SessionCaps` moves the live bits both ways and no other bit, whatever it carries.
+    #[test]
+    fn a_live_update_moves_only_the_live_bits() {
+        use crate::quic::v2::{features::FeatureSet, registry::*};
+        let none = FeatureSet::default();
+        let fixed = none.with(FEATURE_VR_OFFER).with(FEATURE_LIVE_CAPS);
+        let welcome = (HOST_CAP_CLIPBOARD, HOST_CAP2_SCROLL, fixed);
+        let all = SessionCaps {
+            compositor: CompositorPref::Kwin,
+            host_caps: 0xFF,
+            host_caps2: 0xFF,
+            features: FeatureSet::decode(&[0xFF; 16]),
+        };
+        let on = apply_live(welcome, &all);
+        assert_eq!(on.0, HOST_CAP_CLIPBOARD | 0x04 | 0x08 | 0x10);
+        assert_eq!(on.1, HOST_CAP2_SCROLL | 0x02);
+        assert_eq!(on.2, fixed.with(45).with(46));
+        assert_eq!(apply_live(on, &SessionCaps::default()), welcome);
+    }
 
     /// Every capability constant, grouped by the wire byte it is a bit of. Two features on
     /// one bit is a host advertising one and being read as the other, which no peer can

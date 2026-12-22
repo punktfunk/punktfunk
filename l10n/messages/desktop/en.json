@@ -146,6 +146,7 @@
 	"desktop_licenses_rust_crates": "Rust crates",
 	"desktop_licenses_section_bundled": "Bundled",
 	"desktop_licenses_section_open_source": "Open source",
+	"desktop_notice_deck_controls_limited": "Grips, trackpads and gyro aren't reaching the host. Restart the stream to try again.",
 	"desktop_notice_steam_touch_mouse": "Steam Input is turning touch into mouse movement. Choose the Punktfunk controller layout to use touch.",
 	"desktop_capture_release": "{keys} releases input",
 	"desktop_capture_mouse_mode": "{keys} mouse mode",

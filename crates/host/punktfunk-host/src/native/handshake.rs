@@ -12,6 +12,7 @@ use super::*;
 use crate::native::bitrate::{
     audio_reserved_kbps, resolve_bitrate_kbps_for, session_pyrowave_bpp, EncDerive,
 };
+use crate::native::caps::{pen_reaches, LiveCaps};
 use crate::native::geometry::{Intent, Tenure};
 use crate::vdisplay::policy::{DisplayTarget, Topology};
 use punktfunk_core::abr::budget::FEC_ADAPTIVE_START;
@@ -380,9 +381,9 @@ pub(super) fn resolve_audio_plane(
 
 /// Out-of-band cursor: client asked, capture can deliver metadata, `encoder` can blend.
 ///
-/// Welcome `HOST_CAP_CURSOR` is computed from this; session wiring reads that bit back.
-/// Denied, the host still composites wherever the backend can blend. `worker` is a joiner's
-/// or a mirror's session, whose picture a capture worker takes.
+/// The Welcome's `HOST_CAP_CURSOR` comes from this, and so does a rebuild's cursor plan on the
+/// compositor it moves to. Denied, the host still composites wherever the backend can blend.
+/// `worker` is a joiner's or a mirror's session, whose picture a capture worker takes.
 pub(super) fn cursor_forward(
     client_caps: u8,
     compositor: Option<crate::vdisplay::Compositor>,
@@ -425,37 +426,6 @@ pub(super) fn cursor_forward(
         let _ = (compositor, codec, bit_depth, hdr, worker, encoder);
         false
     }
-}
-
-/// Whether the session's compositor reads the uinput tablet pen batches land on: its row says.
-/// One that reads none (gamescope) has its clients send the pen as touch. No compositor yet
-/// counts as one that reads it.
-fn pen_reaches(compositor: Option<crate::vdisplay::Compositor>) -> bool {
-    compositor.is_none_or(|c| c.pen_reaches())
-}
-
-/// [`pen_reaches`], and the compositor has said it reads uinput devices: `negotiate_compositor`
-/// asked it. A headless one reads none, and a device made for it would swallow its input.
-fn uinput_reaches(compositor: Option<crate::vdisplay::Compositor>) -> bool {
-    pen_reaches(compositor) && crate::inject::uinput_reach_known()
-}
-
-/// The touchpad features a session on `compositor` gets: the pad where the injector has one
-/// and the pen reaches ([`pen_reaches`]: gamescope gets neither), taps only beside it.
-fn touchpad_offer(
-    compositor: Option<crate::vdisplay::Compositor>,
-    supported: bool,
-    taps: bool,
-) -> punktfunk_core::quic::v2::features::FeatureSet {
-    use punktfunk_core::quic::v2::registry::{FEATURE_TOUCHPAD, FEATURE_TOUCHPAD_TAPS};
-    let mut set = punktfunk_core::quic::v2::features::FeatureSet::default();
-    if supported && pen_reaches(compositor) {
-        set = set.with(FEATURE_TOUCHPAD);
-        if taps {
-            set = set.with(FEATURE_TOUCHPAD_TAPS);
-        }
-    }
-    set
 }
 
 /// [`Hello::preferred_codec`] for the negotiation line. `none` is auto; a byte this build
@@ -619,6 +589,8 @@ pub(in crate::native) struct SessionTerms {
     /// lit in HDR; the Welcome's colour is the stream's, which is SDR while the content on that
     /// display is.
     pub(in crate::native) verdict: Verdict,
+    /// [`FormatFacts::kept_hdr`], for the facts the stream keeps.
+    pub(in crate::native) kept_hdr: Option<bool>,
     /// The colours the client asked to get at studio range.
     pub(in crate::native) studio_asked: crate::session_plan::StudioAsk,
     /// PyroWave's bits per pixel for this session: the client's quality, else the host's.
@@ -632,9 +604,12 @@ pub(in crate::native) struct SessionTerms {
     pub(in crate::native) shard_payload: usize,
     chacha: bool,
     audio_plane: AudioPlane,
-    /// The Welcome grants the cursor channel. Read back off it, so the prepared display and the
-    /// session wiring cannot disagree.
-    pub(in crate::native) cursor_forward: bool,
+    /// What the session's compositor lets it do. The Welcome states it, and the prepared display
+    /// and the first cursor plan read its `cursor_forward`.
+    pub(in crate::native) caps: LiveCaps,
+    /// The client follows updates to [`Self::caps`] (`FEATURE_LIVE_CAPS`), so its session's
+    /// cursor plan may turn forwarding on and off with the compositor.
+    pub(in crate::native) follows_caps: bool,
     /// The audio reservation out of the wire budget, read off the Welcome.
     pub(in crate::native) audio_kbps: u32,
     /// What this session streams; `None` for a joiner, whose hello says `Shared`, or a synthetic
@@ -761,11 +736,8 @@ pub(super) async fn negotiate(
         matches!(screen, Some(ScreenEcho::Monitor(_))),
     );
     let joined = joined.map(|(display, _)| display);
-    hello.mode = deliverable_rate(
-        hello.mode,
-        runs_exact_rate(compositor, tenure.shares_capture()),
-    );
-    let intent = Intent::at_hello(hello.mode, asked.view(), &tenure, codec);
+    let exact = runs_exact_rate(compositor, tenure.shares_capture());
+    let intent = settle_intent(&mut hello.mode, asked.view(), &tenure, codec, exact);
 
     // Library launch is resolved after Welcome into `SessionContext.launch`. Do not write
     // `PUNKTFUNK_GAMESCOPE_APP`: process env races concurrent sessions and only gamescope's bare spawn reads it.
@@ -803,6 +775,30 @@ pub(super) async fn negotiate(
     if vr.is_some() {
         facts = facts.of_vr();
     }
+    #[cfg(target_os = "linux")]
+    if joined.is_none() && !tenure.mirrors() {
+        if let Some(c) = compositor {
+            let route = gamescope_route.clone();
+            let isolation = isolation.as_ref().map(|claim| claim.0.clone());
+            let mode = intent.mode();
+            let fingerprint = n.conn.peer_fingerprint().map(hex::encode);
+            let (launch, profile) = (hello.launch.clone(), n.resolved.clone());
+            facts.kept_hdr = tokio::task::spawn_blocking(move || {
+                let starts = || super::launch::title_to_start(launch.as_deref(), &profile);
+                crate::session_launch::kept_range(
+                    c,
+                    route.as_ref(),
+                    isolation,
+                    mode,
+                    fingerprint.as_deref(),
+                    starts,
+                )
+            })
+            .await
+            .context("kept display task")?;
+        }
+    }
+    let kept_hdr = facts.kept_hdr;
     let studio_asked = facts.studio_asked;
     // The range a joiner must stream: a shared capture's own, on a display lit either way.
     let owner_stream = joined.as_ref().map(|d| d.stream_hdr());
@@ -862,6 +858,18 @@ pub(super) async fn negotiate(
     let (audio_plane, audio_channels) =
         negotiate_audio_plane(&n, &hello, audio_channels, held_rate, bitrate_kbps).await?;
     let (display_mm, monitor_mm) = (n.first.display_mm, n.first.monitor_mm);
+    let caps = LiveCaps::on(
+        compositor,
+        cursor_forward(
+            hello.client_caps,
+            compositor,
+            codec,
+            bit_depth,
+            session_hdr,
+            tenure.shares_capture(),
+            &encoder,
+        ),
+    );
     let mut terms = SessionTerms {
         hello,
         codec,
@@ -874,6 +882,7 @@ pub(super) async fn negotiate(
         gamepad,
         audio_channels,
         verdict,
+        kept_hdr,
         studio_asked,
         pyrowave_bpp,
         pyrowave_max_kbps: n.knobs.pyrowave_max_kbps,
@@ -882,8 +891,12 @@ pub(super) async fn negotiate(
         shard_payload,
         chacha,
         audio_plane,
-        // Both are read off the Welcome below.
-        cursor_forward: false,
+        caps,
+        follows_caps: n
+            .first
+            .features
+            .has(punktfunk_core::quic::v2::registry::FEATURE_LIVE_CAPS),
+        // Read off the Welcome below.
         audio_kbps: 0,
         screen,
         wanted,
@@ -893,7 +906,6 @@ pub(super) async fn negotiate(
         monitor_mm,
     };
     let welcome = welcome(&n, &terms);
-    terms.cursor_forward = welcome.host_caps & punktfunk_core::quic::HOST_CAP_CURSOR != 0;
     terms.audio_kbps = audio_reserved_kbps(&welcome);
     let terms = Arc::new(terms);
     let (answer, vr) = vr.unzip();
@@ -1004,7 +1016,7 @@ fn settle_screen(
             ..SessionScreen::default()
         };
     }
-    let pick = crate::vdisplay::resolve_screen(client, Some(wanted.clone()));
+    let pick = crate::vdisplay::resolve_screen(client, Some(wanted.clone()), client);
     let mirrored = crate::vdisplay::mirrors(&pick.target);
     let echo = match pick.target.into_monitor() {
         Some(c) if mirrored => ScreenEcho::Monitor(c),
@@ -1137,10 +1149,7 @@ fn welcome(n: &Negotiation<'_>, t: &SessionTerms) -> Welcome {
             | Punktfunk1Source::Software => 0,
         },
         // Auto for the synthetic source (no compositor).
-        compositor: t
-            .compositor
-            .map(|c| c.as_pref())
-            .unwrap_or(CompositorPref::Auto),
+        compositor: t.caps.pref(),
         gamepad: t.gamepad,
         bitrate_kbps: t.bitrate_kbps,
         bit_depth: t.verdict.bit_depth,
@@ -1179,7 +1188,7 @@ fn welcome(n: &Negotiation<'_>, t: &SessionTerms) -> Welcome {
         audio_frame_us: t.audio_plane.frame_us,
         // The coupling the encoder runs.
         audio_layout: t.audio_plane.layout.wire(),
-        host_caps2: welcome_host_caps2(n.source),
+        host_caps2: welcome_host_caps2(n.source, &t.caps),
     }
 }
 
@@ -1222,11 +1231,8 @@ fn server_hello(
         .with(punktfunk_core::quic::v2::registry::FEATURE_SCROLL_AXIS_UNITS)
         .with(punktfunk_core::quic::v2::registry::FEATURE_STUDIO_RANGE)
         .with(punktfunk_core::quic::v2::registry::FEATURE_STUDIO_RANGE_HDR)
-        .union(touchpad_offer(
-            t.compositor,
-            crate::inject::touchpad_supported() && uinput_reaches(t.compositor),
-            crate::inject::touchpad_taps(),
-        ));
+        .with(punktfunk_core::quic::v2::registry::FEATURE_LIVE_CAPS)
+        .union(t.caps.features());
     // Further screens only where this session builds displays of its own. gamescope has one
     // output: there the screen set holds them back until the session moves to a desktop, so a
     // session that can never leave gamescope is not offered them.
@@ -1404,6 +1410,25 @@ pub(crate) fn deliverable_rate(mode: punktfunk_core::Mode, exact: bool) -> punkt
     } else {
         stated.at_millihz(stated.refresh_hz.saturating_mul(1000))
     }
+}
+
+/// The Hello's intent at `mode`, put at a rate its display delivers. A display of the session's
+/// own keeps the rate the client stated in mind, for a compositor that runs it; a joiner and a
+/// mirror run the display's.
+fn settle_intent(
+    mode: &mut punktfunk_core::Mode,
+    view: Option<(u32, u32)>,
+    tenure: &Tenure,
+    codec: crate::encode::Codec,
+    exact: bool,
+) -> Intent {
+    let stated_mhz = mode.refresh_mhz;
+    *mode = deliverable_rate(*mode, exact);
+    let intent = Intent::at_hello(*mode, view, tenure, codec);
+    if tenure.shares_capture() {
+        return intent;
+    }
+    intent.stating(stated_mhz)
 }
 
 /// The operator's cap for this device, then the launched game's overrides in the session
@@ -1691,18 +1716,17 @@ async fn admit_mode(
     Ok((joined, reservation))
 }
 
-/// `Welcome::host_caps`: what this host does for this session, with the pen offer logged.
-/// `0x80` is the last bit; the next capability goes in [`welcome_host_caps2`].
+/// `Welcome::host_caps`: what this host does for this session, with the pen offer logged. Text,
+/// the cursor channel and the pen are the compositor's to decide ([`LiveCaps`]). `0x80` is the
+/// last bit; the next capability goes in [`welcome_host_caps2`].
 fn welcome_host_caps(n: &Negotiation<'_>, t: &SessionTerms) -> u8 {
     // `injector` is the `PUNKTFUNK_PEN` row and the platform's `pen_supported` check; a failed
     // Windows probe logs its own error.
-    let injector = crate::inject::pen_supported();
-    let reaches = uinput_reaches(t.compositor);
     tracing::info!(
-        offered = injector && reaches,
+        offered = t.caps.pen,
         row = pf_host_config::row_bool("PUNKTFUNK_PEN"),
-        injector,
-        compositor_reads = reaches,
+        injector = crate::inject::pen_supported(),
+        compositor_reads = pen_reaches(t.compositor) && crate::inject::uinput_reach_known(),
         "welcome pen offer"
     );
     // Sequence-gated gamepad snapshots; capable clients send those, not per-transition events.
@@ -1714,35 +1738,7 @@ fn welcome_host_caps(n: &Negotiation<'_>, t: &SessionTerms) -> u8 {
         } else {
             0
         }
-        // Text injection only where the backend can type (SendInput UNICODE; wlroots keymap;
-        // KWin keysyms; gamescope's input method). Clients without the bit keep VK synthesis.
-        | if crate::inject::text_input_supported() {
-            punktfunk_core::quic::HOST_CAP_TEXT_INPUT
-        } else {
-            0
-        }
-        // Client turns its local renderer on only when it sees this bit; `negotiate`
-        // reads the bit back into `cursor_forward` for the session's wiring.
-        | if cursor_forward(
-            t.hello.client_caps,
-            t.compositor,
-            t.codec,
-            t.verdict.bit_depth,
-            t.verdict.hdr,
-            t.tenure.shares_capture(),
-            &t.encoder,
-        ) {
-            punktfunk_core::quic::HOST_CAP_CURSOR
-        } else {
-            0
-        }
-        // Pen batches go to the session's tablet. Without the bit, clients fold pen into
-        // touch/pointer and `NativeClient::send_pen` refuses.
-        | if injector && reaches {
-            punktfunk_core::quic::HOST_CAP_PEN
-        } else {
-            0
-        }
+        | t.caps.host_caps()
         // `0xD2` only when offered, budgeted, and on Opus: it is undefined on `0xD3` and `0xD4`.
         // Stated here, not left to the audio thread.
         | if t.audio_plane.codec == punktfunk_core::quic::AUDIO_CODEC_OPUS
@@ -1771,8 +1767,8 @@ fn welcome_host_caps(n: &Negotiation<'_>, t: &SessionTerms) -> u8 {
         }
 }
 
-/// `Welcome::host_caps2`.
-fn welcome_host_caps2(source: Punktfunk1Source) -> u8 {
+/// `Welcome::host_caps2`. Touch is the compositor's to decide ([`LiveCaps`]).
+fn welcome_host_caps2(source: Punktfunk1Source, caps: &LiveCaps) -> u8 {
     // Idle-keepalive re-encodes are marked `USER_FLAG_REPEAT` so client ABR treats an
     // unflagged AU as new content.
     punktfunk_core::quic::HOST_CAP2_REPEAT_MARK
@@ -1781,11 +1777,7 @@ fn welcome_host_caps2(source: Punktfunk1Source) -> u8 {
         | punktfunk_core::quic::HOST_CAP2_INPUT_EDGES
         // Without the bit the client falls back to trackpad instead of sending contacts
         // the injector cannot land (wlroots) or cannot create a device for (Windows < 1809).
-        | if crate::inject::touch_supported() {
-            punktfunk_core::quic::HOST_CAP2_TOUCH
-        } else {
-            0
-        }
+        | caps.host_caps2()
         // Without the bit the client converts Scroll to MouseScroll before the wire.
         | if crate::inject::scroll_supported() {
             punktfunk_core::quic::HOST_CAP2_SCROLL
@@ -1907,6 +1899,9 @@ pub(super) struct FormatFacts {
     pub(super) studio_asked: crate::session_plan::StudioAsk,
     /// A joiner's: whether the owner's display shows HDR.
     pub(super) owner_hdr: Option<bool>,
+    /// Whether the kept display this session goes back to is lit in HDR, while a game runs on it
+    /// ([`crate::session_launch::kept_range`]). The session lights nothing then, as a joiner.
+    pub(super) kept_hdr: Option<bool>,
     /// A joiner's: the format of the capture it shares, the ceiling of its own.
     pub(super) owner_format: Option<crate::vdisplay::admission::SampleFormat>,
     /// The monitor the session mirrors, by connector. Its own HDR state bounds the stream's
@@ -1955,6 +1950,7 @@ impl FormatFacts {
             sdr10_widen: knobs.sdr10_widen,
             studio_asked: asked_under(owner_format, studio_asked),
             owner_hdr: owner.map(|d| d.hdr),
+            kept_hdr: None,
             owner_format,
             mirrored: mirrored.map(str::to_owned),
             follows,
@@ -1996,8 +1992,9 @@ impl FormatFacts {
         self.follows && self.compositor.is_some_and(|c| c.hdr().follows_content())
     }
 
-    /// The facts of a session that moved to `compositor` on `route`. `content_hdr` is what the
-    /// new source shows; a gamescope that just started shows SDR.
+    /// The facts of a session that moved to `compositor` on `route`, off any display it went
+    /// back to. `content_hdr` is what the new source shows; a gamescope that just started shows
+    /// SDR.
     pub(super) fn moved_to(
         &self,
         compositor: crate::vdisplay::Compositor,
@@ -2006,6 +2003,7 @@ impl FormatFacts {
         let mut moved = FormatFacts {
             compositor: Some(compositor),
             gamescope_route: route.cloned(),
+            kept_hdr: None,
             ..self.clone()
         };
         moved.content_hdr = moved.follows_content().then_some(false);
@@ -2028,9 +2026,10 @@ impl FormatFacts {
     /// Bit depth, HDR verdict, and chroma for `codec` at `mode`, each gated by host, client,
     /// codec, source, and `encoder`, the session's resolution. A joiner asks HDR only of an HDR
     /// display, streams the range of a capture it shares, and lights nothing: its display is
-    /// lit as its owner lit it. A source showing SDR content streams SDR and keeps its display
-    /// lit in HDR. `mode` is the one the pipeline opens at: the Hello's at the handshake, the
-    /// live one later. Blocks on its probes.
+    /// lit as its owner lit it. So does a session back on a kept display a game runs on, whose
+    /// capture takes either range off a display lit in HDR. A source showing SDR content
+    /// streams SDR and keeps its display lit in HDR. `mode` is the one the pipeline opens at:
+    /// the Hello's at the handshake, the live one later. Blocks on its probes.
     pub(super) fn resolve(
         &self,
         codec: crate::encode::Codec,
@@ -2049,7 +2048,8 @@ impl FormatFacts {
         let client_supports_10bit = self.video_caps & punktfunk_core::quic::VIDEO_CAP_10BIT != 0;
         // `VIDEO_CAP_HDR` is BT.2020 PQ. `VIDEO_CAP_10BIT` alone is 10-bit SDR (Main10, display
         // untouched).
-        let client_wants_hdr = hdr_asked(self.video_caps, self.owner_hdr);
+        let lit = self.owner_hdr.or(self.kept_hdr);
+        let client_wants_hdr = hdr_asked(self.video_caps, lit);
         // Source-aware: Linux HDR depends on the compositor just resolved. Gamescope and direct
         // capture fold in `hdr_capture_failed(VirtualOutput)`; GameStream's rtsp.rs check has no
         // twin here: that latch is per-source and this gate already used this session's source.
@@ -2078,8 +2078,8 @@ impl FormatFacts {
             ten_bit_gates(ten_bit_asked, depth_reachable, lit_hdr, || {
                 encoder.can_encode_10bit(codec)
             });
-        // A request lit otherwise finds no display to join.
-        let display_hdr = self.owner_hdr.unwrap_or(display_hdr);
+        // A request lit otherwise finds no display to join, and ends the kept one.
+        let display_hdr = lit.unwrap_or(display_hdr);
         let bit_depth: u8 = if gpu_can_10bit { 10 } else { 8 };
         // The colour label and the capturer mandate read this, never `bit_depth >= 10` (10-bit
         // without it is SDR: BT.709 VUI).
@@ -2218,9 +2218,10 @@ pub(super) fn follows_source(
         && !tenure.shares_capture()
 }
 
-/// HDR the client asks for: `VIDEO_CAP_HDR`, except a joiner of an SDR display (`owner_hdr`).
-fn hdr_asked(video_caps: u8, owner_hdr: Option<bool>) -> bool {
-    video_caps & punktfunk_core::quic::VIDEO_CAP_HDR != 0 && owner_hdr != Some(false)
+/// HDR the client asks for: `VIDEO_CAP_HDR`, except on a display already `lit` in SDR that this
+/// session does not light.
+fn hdr_asked(video_caps: u8, lit: Option<bool>) -> bool {
+    video_caps & punktfunk_core::quic::VIDEO_CAP_HDR != 0 && lit != Some(false)
 }
 
 /// Whether the stream off a display that can be lit in HDR (`lit_hdr`) is HDR: not while its
@@ -2556,6 +2557,32 @@ pub(crate) mod tests {
         assert!(runs_exact_rate(None, false));
     }
 
+    /// The Welcome on a whole-hertz compositor says whole hertz, and the session still knows the
+    /// fraction its client stated. A session on another's display, and one whose cap moved the
+    /// whole rate, know none.
+    #[test]
+    fn a_session_keeps_the_rate_its_client_stated() {
+        use punktfunk_core::{video_fit::VideoFit, Mode};
+        let settle = |mut mode: Mode, tenure: Tenure, exact| {
+            let codec = crate::encode::Codec::H265;
+            let intent = settle_intent(&mut mode, None, &tenure, codec, exact);
+            assert_eq!(intent.mode(), mode, "the Welcome's mode runs");
+            (mode, intent.moved_to(true).mode())
+        };
+        let own = || Tenure::of(None, false);
+        let ntsc = Mode::exact(1920, 1080, 59_940);
+        let whole = Mode::exact(1920, 1080, 60_000);
+        assert_eq!(settle(ntsc, own(), false), (whole, ntsc));
+        assert_eq!(settle(ntsc, own(), true), (ntsc, ntsc));
+        assert_eq!(settle(whole, own(), false), (whole, whole));
+        let mut capped = Mode::exact(1920, 1080, 119_880);
+        capped.refresh_hz = 60;
+        assert_eq!(settle(capped, own(), false), (whole, whole));
+        let joiner = Tenure::of(Some((VideoFit::Fit, (1280, 720))), false);
+        assert_eq!(settle(ntsc, joiner, false), (whole, whole));
+        assert_eq!(settle(ntsc, Tenure::of(None, true), false), (whole, whole));
+    }
+
     /// A Mac forwards the pointer to a client that asked, a mirror or a joiner too, and only
     /// while the system hands out the pointer's image.
     #[cfg(target_os = "macos")]
@@ -2673,6 +2700,7 @@ pub(crate) mod tests {
                 chroma: crate::encode::ChromaFormat::Yuv420,
                 display_hdr: false,
             },
+            kept_hdr: None,
             studio_asked: Default::default(),
             pyrowave_bpp: 1.6,
             pyrowave_max_kbps: None,
@@ -2681,7 +2709,8 @@ pub(crate) mod tests {
             shard_payload: 1200,
             chacha: false,
             audio_plane: AudioPlane::opus(),
-            cursor_forward: false,
+            caps: LiveCaps::default(),
+            follows_caps: false,
             audio_kbps: 0,
             screen: None,
             wanted: None,
@@ -2788,8 +2817,7 @@ pub(crate) mod tests {
             Some(crate::vdisplay::Compositor::Mutter),
             tenure.shares_capture(),
         );
-        let mode = deliverable_rate(mode, exact);
-        let intent = Intent::at_hello(mode, asked.view(), &tenure, codec);
+        let intent = settle_intent(&mut mode, asked.view(), &tenure, codec, exact);
         let kbps = resolve_bitrate_kbps_for(
             codec,
             kbps,
@@ -2913,6 +2941,39 @@ pub(crate) mod tests {
         );
         assert_eq!(join(VIDEO_CAP_10BIT, true), None, "HDR display, SDR client");
         assert!(hdr_asked(hdr_client, None), "not a joiner: its own ask");
+    }
+
+    /// A session back on a kept display a game runs on asks for that display as it is lit, so the
+    /// acquire takes it: an HDR client is told SDR off one lit in SDR, and an SDR client gets SDR
+    /// off one lit in HDR. Moved to another compositor, or with no such display, it asks its own.
+    #[test]
+    fn a_kept_display_with_a_game_stays_as_it_is_lit() {
+        use punktfunk_core::quic::{VIDEO_CAP_10BIT, VIDEO_CAP_HDR};
+        let encoder = crate::encode::resolve();
+        let (sdr, hdr) = (0, VIDEO_CAP_10BIT | VIDEO_CAP_HDR);
+        for (caps, kept) in [(hdr, false), (sdr, true), (sdr, false)] {
+            let mut hello = hello_at(mode(1920, 1080, 60));
+            hello.video_caps = caps;
+            let mut facts = FormatFacts::of(
+                &hello,
+                Default::default(),
+                Some(crate::vdisplay::Compositor::Gamescope),
+                None,
+                &SessionKnobs::read(),
+                None,
+                true,
+                None,
+            );
+            let own = facts.resolve(crate::encode::Codec::H265, &encoder, hello.mode);
+            facts.kept_hdr = Some(kept);
+            let v = facts.resolve(crate::encode::Codec::H265, &encoder, hello.mode);
+            assert_eq!((v.hdr, v.display_hdr), (false, kept), "caps {caps}");
+            let moved = facts.moved_to(crate::vdisplay::Compositor::Gamescope, None);
+            let v = moved.resolve(crate::encode::Codec::H265, &encoder, hello.mode);
+            assert_eq!(v.display_hdr, own.display_hdr, "caps {caps}: its own ask");
+        }
+        assert!(!hdr_asked(hdr, Some(false)), "SDR, whatever the GPU can");
+        assert!(hdr_asked(hdr, Some(true)));
     }
 
     /// A display lit in HDR streams SDR while its content is SDR, to its owner and to a joiner
@@ -3119,38 +3180,6 @@ pub(crate) mod tests {
         assert_eq!(game_mode_pref(tile), Some(CompositorPref::Gamescope));
         assert_eq!(game_mode_pref(Some("steam:570")), None);
         assert_eq!(game_mode_pref(None), None);
-    }
-
-    /// gamescope reads no tablet, so its sessions withhold `HOST_CAP_PEN` and the pen
-    /// arrives as touch.
-    #[test]
-    fn pen_cap_skips_gamescope() {
-        use crate::vdisplay::Compositor;
-        assert!(!pen_reaches(Some(Compositor::Gamescope)));
-        for c in [Compositor::Kwin, Compositor::Mutter, Compositor::Windows] {
-            assert!(pen_reaches(Some(c)), "{c:?}");
-        }
-        assert!(pen_reaches(None));
-    }
-
-    /// The touchpad goes where the pen does, and taps never without the pad.
-    #[test]
-    fn touchpad_offer_follows_the_pen_and_the_backend() {
-        use crate::vdisplay::Compositor;
-        use punktfunk_core::quic::v2::registry::{FEATURE_TOUCHPAD, FEATURE_TOUCHPAD_TAPS};
-        let kwin = touchpad_offer(Some(Compositor::Kwin), true, true);
-        assert!(kwin.has(FEATURE_TOUCHPAD) && kwin.has(FEATURE_TOUCHPAD_TAPS));
-        let no_taps = touchpad_offer(None, true, false);
-        assert!(no_taps.has(FEATURE_TOUCHPAD) && !no_taps.has(FEATURE_TOUCHPAD_TAPS));
-        let empty = punktfunk_core::quic::v2::features::FeatureSet::default();
-        assert_eq!(
-            touchpad_offer(Some(Compositor::Gamescope), true, true),
-            empty
-        );
-        assert_eq!(
-            touchpad_offer(Some(Compositor::Windows), false, true),
-            empty
-        );
     }
 
     /// The negotiation line names the preference, and a preference that lost says which

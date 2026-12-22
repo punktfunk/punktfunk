@@ -641,6 +641,16 @@ pub trait VirtualDisplay: Send {
     fn first_frame_wait(&self) -> Option<std::time::Duration> {
         None
     }
+    /// The compositor the last [`create`](Self::create) started runs an app other than Steam and
+    /// ends with it: while it lives, so does the app. Default `false`.
+    fn ends_with_app(&self) -> bool {
+        false
+    }
+    /// Whether the managed session this request reuses at `mode` is lit in HDR. `None` (the
+    /// default) where the host manages no session, or `mode` starts it again.
+    fn managed_range(&self, _mode: Mode) -> Option<bool> {
+        None
+    }
     /// At most one live display of this backend may share an isolation identity. Registry retires
     /// an incompatible kept one rather than letting a second exist. Gamescope spawn: `true` — a
     /// second compositor loses the `gamescope-N` lock, and Steam's single instance then hands the

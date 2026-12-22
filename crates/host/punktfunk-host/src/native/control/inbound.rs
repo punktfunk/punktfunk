@@ -154,13 +154,13 @@ impl ControlTask {
         let too_soon = self
             .last_accepted_switch
             .is_some_and(|t| now.duration_since(t) < MIN_SWITCH_INTERVAL);
-        let exact = self.task.exact_rate_ok;
+        let (resizes, exact) = self.task.gates.on(self.compositor);
         let req = Reconfigure {
             mode: crate::native::handshake::deliverable_rate(req.mode, exact),
             ..req
         };
         let t = &self.task;
-        let live = t.live_reconfig_ok && !t.held();
+        let live = resizes && !t.held();
         let accepted = match reconfigure_ask(&req, &self.held, t.codec, live, too_soon) {
             Ask::Codec(exclude) => return self.on_codec_ask(exclude).await,
             Ask::Hdr(hdr) => return self.on_hdr_ask(hdr).await,
@@ -307,8 +307,18 @@ impl ControlTask {
     }
 
     /// The data plane edge-detects it per tick (forward and exclude, or composite). Inert
-    /// without the cursor cap.
+    /// without the cursor cap. One sent before the client heard that the host draws the pointer
+    /// is not for this compositor ([`ToldCaps::takes_cursor_mode`]).
+    ///
+    /// [`ToldCaps::takes_cursor_mode`]: crate::native::caps::ToldCaps::takes_cursor_mode
     fn on_cursor_mode(&mut self, m: punktfunk_core::quic::CursorRenderMode) -> Step {
+        if !self.task.told.takes_cursor_mode() {
+            tracing::debug!(
+                client_draws = m.client_draws,
+                "cursor render mode ignored, the host draws the pointer here"
+            );
+            return Ok(());
+        }
         self.task
             .shared
             .cursor_client_draws
@@ -320,26 +330,35 @@ impl ControlTask {
         Ok(())
     }
 
-    /// Clipboard sync on or off, under the operator policy, the live grant and the backend
-    /// ([`resolve_clip_control`]), answered with the state that resolved.
+    /// Clipboard sync on or off. An ask for on stands until the client asks for off.
     async fn on_clip_control(&mut self, ctl: ClipControl) -> Step {
+        self.clip_ask = ctl.enabled.then_some(ctl);
+        self.answer_clip(ctl).await
+    }
+
+    /// Resolve `ctl` under the operator policy, the live grant and the backend
+    /// ([`resolve_clip_control`]), and answer with the state that resolved.
+    pub(super) async fn answer_clip(&mut self, ctl: ClipControl) -> Step {
         let granted = self.task.session_grants.load(Ordering::Relaxed)
             & punktfunk_core::quic::GRANT_CLIPBOARD
             != 0;
         let (enabled, resolved_policy, reason) = resolve_clip_control(
             pf_clipboard::policy(),
             granted,
-            self.task.clip.available,
+            *self.task.clip.available.borrow(),
             ctl,
         );
         self.task.clip_enabled.store(enabled, Ordering::SeqCst);
-        // Enable re-announces the host clipboard; disable drops our selection. Inert handle:
-        // a dropped send is fine.
-        let _ = self
-            .task
-            .clip
-            .cmd_tx
-            .send(ClipCoordCmd::SetEnabled(enabled));
+        // Enable shares the newest copy; disable drops the client's. With no backend there is
+        // nothing to drop, and the next one still gets that copy. Inert handle: a dropped send
+        // is fine.
+        if reason != punktfunk_core::quic::CLIP_REASON_BACKEND_UNAVAILABLE {
+            let _ = self
+                .task
+                .clip
+                .cmd_tx
+                .send(ClipCoordCmd::SetEnabled(enabled));
+        }
         tracing::info!(
             enabled,
             files = enabled && resolved_policy & punktfunk_core::quic::CLIP_POLICY_FILES != 0,

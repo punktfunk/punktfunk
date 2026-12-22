@@ -201,6 +201,18 @@
 // Switch 2 GameCube controller (`057E:2073`): analog triggers. Linux hosts only (usbip).
 #define PUNKTFUNK_GAMEPAD_SWITCH2_GAMECUBE 18
 
+// Razer Kishi V2 or V2 Pro. Every host builds its Xbox Elite pad.
+#define PUNKTFUNK_GAMEPAD_RAZER_KISHI_V2 19
+
+// Razer Kishi V3 (`1532:0721`): two back buttons. Every host builds its Xbox Elite pad.
+#define PUNKTFUNK_GAMEPAD_RAZER_KISHI_V3 20
+
+// Razer Kishi V3 Pro or V3 Pro XL (`1532:0724`). Every host builds its Xbox Elite pad.
+#define PUNKTFUNK_GAMEPAD_RAZER_KISHI_V3_PRO 21
+
+// Razer Kishi Ultra (`1532:071A`). Every host builds its Xbox Elite pad.
+#define PUNKTFUNK_GAMEPAD_RAZER_KISHI_ULTRA 22
+
 // [`punktfunk_connection_set_pad_audio_caps`] bit: the pad renders the HAPTICS stream
 // (DualSense voice coils).
 #define PUNKTFUNK_PAD_AUDIO_CAP_HAPTICS 1
@@ -250,6 +262,13 @@
 // [`PunktfunkConnectOpts::reformat`]: this caller reopens its audio player when
 // `punktfunk_connection_next_audio_pcm` returns `PUNKTFUNK_STATUS_AUDIO_FORMAT`.
 #define PUNKTFUNK_REFORMAT_AUDIO 2
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`PunktfunkConnectOpts::reformat`]: this caller reads the compositor, the host capability
+// bytes and the two host touchpad getters again whenever [`punktfunk_connection_caps_seq`]
+// moves.
+#define PUNKTFUNK_REFORMAT_CAPS 4
 #endif
 
 // Controller mouse is off: the pad plays. Equals `PadMouseMode::Off`.
@@ -627,7 +646,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 98
+#define PUNKTFUNK_ABI_VERSION 100
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -2166,8 +2185,9 @@ typedef struct {
     // ([`punktfunk_pyrowave_kbps`]). `0`, which a shorter prefix defaults to, leaves the
     // host's own.
     uint16_t pyrowave_bpp_x100;
-    // `PUNKTFUNK_REFORMAT_*` bits: what this caller rebuilds when the host changes the stream's
-    // format mid-session. `0`, which a shorter prefix defaults to, keeps the format fixed.
+    // `PUNKTFUNK_REFORMAT_*` bits: what this caller follows when the host changes it
+    // mid-session, by rebuilding or by reading it again. `0`, which a shorter prefix defaults
+    // to, keeps all of it as it was at connect.
     uint8_t reformat;
     // Always `0`. Fills what would otherwise be padding.
     uint8_t reserved4[5];
@@ -2885,15 +2905,17 @@ typedef struct {
 } PunktfunkPsvr2Status;
 
 // The head at one moment, in OpenVR's tracking space: metres, right-handed, +x right, +y up,
-// −z forward. The origin is where the headset's own tracker put it. The library writes it
-// whole; growing it is an ABI bump.
+// −z forward. Height 0 is the floor, assumed 1.6 m under the eyes of a player who puts the
+// headset on; sideways the origin is where the headset's own tracker put it. The library writes
+// it whole; growing it is an ABI bump.
 typedef struct {
     // Changes when the tracker jumps (a gap, a large correction): a picture drawn for another
     // generation must not be turned to this one.
     uint64_t tracking_generation;
     // How far the asked moment lies past the pose report the answer starts from.
     int64_t pose_age_ns;
-    // The centre between the eyes.
+    // The centre between the eyes. Its height jumps when the headset first goes on and when a
+    // player who put it on sitting has stood up; `tracking_generation` stays.
     float position[3];
     // `w, x, y, z`, turning head axes into tracking axes.
     float orientation[4];
@@ -4574,8 +4596,9 @@ PunktfunkStatus punktfunk_connection_mgmt_port(const PunktfunkConnection *c, uin
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Host capability bitfield from `Welcome` (`PUNKTFUNK_HOST_CAP_*`). Test
+// Host capability bitfield (`PUNKTFUNK_HOST_CAP_*`) as it stands now. Test
 // `CLIPBOARD` before offering the toggle, `PEN` before sending stylus batches.
+// `CURSOR`, `PEN` and `TEXT_INPUT` move with [`punktfunk_connection_caps_seq`].
 // Safe any time after connect.
 //
 // # Safety
@@ -4584,8 +4607,9 @@ PunktfunkStatus punktfunk_connection_host_caps(const PunktfunkConnection *c, uin
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Second host capability byte from `Welcome` (`PUNKTFUNK_HOST_CAP2_*`).
-// `0` toward a host that never sends the byte. Safe any time after connect.
+// Second host capability byte (`PUNKTFUNK_HOST_CAP2_*`) as it stands now. `TOUCH` moves
+// with [`punktfunk_connection_caps_seq`]. `0` toward a host that never sends the byte.
+// Safe any time after connect.
 //
 // # Safety
 // `c` is a valid connection handle; `caps` is writable (NULL is skipped).
@@ -4593,10 +4617,23 @@ PunktfunkStatus punktfunk_connection_host_caps2(const PunktfunkConnection *c, ui
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// How often the host changed what this session may do: `0` until the first change, one more
+// after each, as when the stream moves to another compositor. Stays `0` without
+// `PUNKTFUNK_REFORMAT_CAPS`. When it moved, read [`punktfunk_connection_compositor`],
+// [`punktfunk_connection_host_caps`], [`punktfunk_connection_host_caps2`],
+// [`punktfunk_connection_host_touchpad`] and [`punktfunk_connection_host_touchpad_taps`]
+// again, after this. Cheap enough to poll. Safe any time after connect.
+//
+// # Safety
+// `c` is a valid connection handle; `seq` is writable (NULL is skipped).
+PunktfunkStatus punktfunk_connection_caps_seq(const PunktfunkConnection *c, uint32_t *seq);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // `true` when the host presents touchpad frames as a touchpad of its own: test it before
 // [`punktfunk_connection_send_touchpad`]. With the player's Invert scroll direction on, the
 // client keeps its own scroll path, so the host's touchpad is not used: read this again after
-// [`punktfunk_connection_set_invert_scroll`].
+// [`punktfunk_connection_set_invert_scroll`], and when [`punktfunk_connection_caps_seq`] moves.
 //
 // # Safety
 // `c` is a valid connection handle; `presents` is writable (NULL is skipped).
@@ -4841,8 +4878,8 @@ PunktfunkStatus punktfunk_connection_next_clipboard(PunktfunkConnection *c,
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Compositor the host resolved (`PUNKTFUNK_COMPOSITOR_*`; Welcome echo of
-// [`punktfunk_connect_ex`]). `AUTO` = a host that didn't say. Stock gamescope's
+// Compositor the stream runs on (`PUNKTFUNK_COMPOSITOR_*`) as it stands now: it moves with
+// [`punktfunk_connection_caps_seq`]. `AUTO` = a host that didn't say. Stock gamescope's
 // PipeWire node carries no cursor, so the host composites one in.
 //
 // # Safety
@@ -5600,7 +5637,8 @@ void punktfunk_psvr2_headset_free(PunktfunkPsvr2Headset *h);
 // Feed one pose report (interface 3, bulk `0x83`, 512 bytes) that arrived at `arrival_ns`.
 // `BadPacket` when refused, with the reason in `refused` (`PUNKTFUNK_PSVR2_TAKEN` when taken;
 // null skips it). `refused` is untouched on `NullPointer` and `InvalidArg`. Open the motion
-// stream first: a stale pose is then refused.
+// stream first: a stale pose is then refused. A move of the floor is logged here, so not for a
+// real-time thread.
 //
 // # Safety
 // `h` is a live handle; `report` is readable for `len` bytes; `refused` is null or writable.

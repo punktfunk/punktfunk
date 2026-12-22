@@ -1302,6 +1302,8 @@ mod tests {
                 clip_event_tx: planes.clip_event,
                 cursor_shape_tx: planes.cursor_shape,
                 access_tx: planes.access,
+                follows_caps: false,
+                caps_tx: planes.caps,
                 hidout_tx: planes.datagram.hidout,
             }
             .run(),
