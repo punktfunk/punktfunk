@@ -869,7 +869,7 @@ impl Shell {
         // gamescope's EIS grants only a relative pointer — absolute would be
         // dropped, so desktop mode is pinned off. Auto (a host that never
         // said) stays allowed.
-        let abs_ok = c.resolved_compositor != CompositorPref::Gamescope;
+        let abs_ok = c.resolved_compositor() != CompositorPref::Gamescope;
         if st.chosen.mouse_mode == MouseMode::Desktop && !abs_ok {
             tracing::info!(
                 "desktop mouse mode unavailable on a gamescope host \

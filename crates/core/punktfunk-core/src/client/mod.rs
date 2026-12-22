@@ -87,7 +87,7 @@ use self::recovery::{
     FrameOrder, RecentRfis, RecoveryAsk, RecoveryDriver, RecoveryEvent, ShortFrames,
 };
 pub use self::sc2::{Sc2Gate, SC2_GATE_CHORDS, SC2_GATE_MASKED, SC2_GATE_SYSTEM_LOCAL};
-use self::worker::{ClientShared, WorkerArgs};
+use self::worker::{ClientShared, HostCaps, WorkerArgs};
 
 /// What this client calls itself in the host's `handshake complete` line: build plus the shell
 /// and path that dialled. Process-wide because it describes the embedder, not one session; set it
@@ -289,10 +289,6 @@ pub struct NativeClient {
     pen_seq: AtomicU16,
     /// The host's offer. The pub fields below are copies of it, read by embedders.
     welcome: crate::quic::Welcome,
-    /// The native features in force (`ServerHello::features`).
-    features: crate::quic::v2::features::FeatureSet,
-    pub host_caps: u8,
-    pub host_caps2: u8,
     /// `0` when the host did not advertise a management port.
     pub mgmt_port: u16,
     /// The profile the host resolved this session to; `None` from a host without profiles.
@@ -322,9 +318,6 @@ pub struct NativeClient {
     /// What this connect changed of the host's ML-DSA-87 pin ([`ConnectParams::pq`]), for the
     /// embedder to keep. `None`: nothing.
     pub pq_pin: Option<PqPin>,
-    /// Host-resolved compositor. `Auto` = older host. Clients pin the capture mouse mode on a
-    /// Gamescope host.
-    pub resolved_compositor: CompositorPref,
     /// Host-resolved virtual pad. `Auto` = older host (assume Xbox 360, no DualSense feedback).
     pub resolved_gamepad: GamepadPref,
     /// Hello ask, kept beside the host's answer. `resolved` matches a pad only when that pad
@@ -937,9 +930,6 @@ impl NativeClient {
             next_xfer_id: AtomicU32::new(1),
             pen_seq: AtomicU16::new(0),
             welcome,
-            features: negotiated.features,
-            host_caps: welcome.host_caps,
-            host_caps2: welcome.host_caps2,
             mgmt_port: welcome.mgmt_port,
             profile: negotiated.profile,
             screen: negotiated.screen,
@@ -961,7 +951,6 @@ impl NativeClient {
             asked_444,
             host_fingerprint: negotiated.host_fingerprint,
             pq_pin: negotiated.pq_pin,
-            resolved_compositor: welcome.compositor,
             resolved_gamepad: welcome.gamepad,
             requested_gamepad,
             resolved_bitrate_kbps: welcome.bitrate_kbps,
@@ -1135,7 +1124,7 @@ impl NativeClient {
     /// The host turns the running stream to SDR and back when asked
     /// ([`FEATURE_HDR_ASK`](crate::quic::v2::registry::FEATURE_HDR_ASK)).
     pub fn takes_hdr_asks(&self) -> bool {
-        self.features
+        self.features()
             .has(crate::quic::v2::registry::FEATURE_HDR_ASK)
     }
 
@@ -2204,14 +2193,24 @@ impl NativeClient {
         &self.welcome
     }
 
-    /// Welcome [`crate::quic::HOST_CAP_GAMEPAD_STATE`] / [`crate::quic::HOST_CAP_CLIPBOARD`].
+    /// The `HOST_CAP_*` bits.
     pub fn host_caps(&self) -> u8 {
-        self.host_caps
+        self.shared.host_caps().host_caps
     }
 
-    /// [`crate::quic::HOST_CAP2_TOUCH`] and kin. `0` from an older host.
+    /// The `HOST_CAP2_*` bits. `0` from an older host.
     pub fn host_caps2(&self) -> u8 {
-        self.host_caps2
+        self.shared.host_caps().host_caps2
+    }
+
+    /// The compositor the host resolved. `Auto` from an older host.
+    pub fn resolved_compositor(&self) -> CompositorPref {
+        self.shared.host_caps().compositor
+    }
+
+    /// The native features in force (`ServerHello::features`).
+    fn features(&self) -> crate::quic::v2::features::FeatureSet {
+        self.shared.host_caps().features
     }
 
     /// Host management-API port from Welcome. `0` if unadvertised — keep the caller's default
@@ -2473,7 +2472,7 @@ impl NativeClient {
     /// [`crate::quic::PEN_TOUCH_TIMEOUT_MS`]. Without [`crate::quic::HOST_CAP_PEN`] this
     /// returns `Unsupported` so embedders keep pen-as-touch instead of spraying 240 Hz unread.
     pub fn send_pen(&self, samples: &[crate::quic::PenSample]) -> Result<()> {
-        if self.host_caps & crate::quic::HOST_CAP_PEN == 0 {
+        if self.host_caps() & crate::quic::HOST_CAP_PEN == 0 {
             return Err(PunktfunkError::Unsupported(
                 "host did not advertise HOST_CAP_PEN",
             ));
@@ -2497,19 +2496,19 @@ impl NativeClient {
     /// live. With the player's Invert scroll direction on, the client keeps its own scroll path,
     /// so the host's touchpad is not used.
     pub fn host_presents_touchpad(&self) -> bool {
-        touchpad_use(self.features, self.invert_scroll()).0
+        touchpad_use(self.features(), self.invert_scroll()).0
     }
 
     /// The host OS turns a tap on that touchpad into a click (`FEATURE_TOUCHPAD_TAPS`), read
     /// live and never without [`Self::host_presents_touchpad`]. A source with no button of its
     /// own then sends no clicks; otherwise it makes them and retracts its taps.
     pub fn host_taps_click(&self) -> bool {
-        touchpad_use(self.features, self.invert_scroll()).1
+        touchpad_use(self.features(), self.invert_scroll()).1
     }
 
     /// The host serves VR (`FEATURE_VR_OFFER`): a headset may ask it for a VR session.
     pub fn host_offers_vr(&self) -> bool {
-        self.features
+        self.features()
             .has(crate::quic::v2::registry::FEATURE_VR_OFFER)
     }
 

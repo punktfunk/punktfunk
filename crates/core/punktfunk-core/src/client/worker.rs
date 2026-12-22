@@ -14,6 +14,16 @@ use crate::input::InputEvent;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64, AtomicU8};
 use std::sync::{Arc, Mutex};
 
+/// What the host says the session may do, seeded from its answer to the connect.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HostCaps {
+    pub(crate) compositor: crate::config::CompositorPref,
+    pub(crate) host_caps: u8,
+    pub(crate) host_caps2: u8,
+    /// The native features in force (`ServerHello::features`).
+    pub(crate) features: crate::quic::v2::features::FeatureSet,
+}
+
 /// Cells [`NativeClient`] and the worker's tasks share, one `Arc` per dial.
 ///
 /// `clock_offset` stays an `Arc`: the HUD and embedders hold that cell on their own
@@ -144,6 +154,8 @@ pub(crate) struct ClientShared {
     pub(crate) access_grants: AtomicU32,
     /// Client-wall unix seconds; `0` = permanent. Re-anchored by every `AccessUpdate`.
     pub(crate) access_deadline_unix: AtomicU64,
+    /// One lock over all of it, so a reader never sees half of a change.
+    pub(crate) host_caps: Mutex<HostCaps>,
     /// Mid-session [`crate::reject::RejectReason`] close code; `0` = none.
     pub(crate) end_reject_code: AtomicU32,
     /// What the host said with that close. Set once, only when it said something.
@@ -221,6 +233,7 @@ impl ClientShared {
             start_status: Mutex::default(),
             access_grants: AtomicU32::new(crate::quic::GRANT_ALL),
             access_deadline_unix: AtomicU64::new(0),
+            host_caps: Mutex::default(),
             end_reject_code: AtomicU32::new(0),
             end_reject_said: std::sync::OnceLock::new(),
             streamed: AtomicBool::new(false),
@@ -228,6 +241,11 @@ impl ClientShared {
             screens: Default::default(),
             vr: std::sync::OnceLock::new(),
         }
+    }
+
+    /// What the host says the session may do, as it stands now.
+    pub(crate) fn host_caps(&self) -> HostCaps {
+        *self.host_caps.lock().unwrap()
     }
 
     /// A diagnostic session: the dial asked for probes only, so no video ever comes.

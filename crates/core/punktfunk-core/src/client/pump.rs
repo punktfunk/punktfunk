@@ -244,6 +244,14 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         access_deadline_from(wall_clock_ns(), welcome.expires_in_secs),
         Ordering::Relaxed,
     );
+    // Before `ready_tx`, so the embedder never reads the empty default. The pump and its tasks
+    // read the Welcome's own bits once instead: the compositor decides none of the ones they use.
+    *shared.host_caps.lock().unwrap() = HostCaps {
+        compositor: welcome.compositor,
+        host_caps: welcome.host_caps,
+        host_caps2: welcome.host_caps2,
+        features: negotiated.features,
+    };
     // Normalized scroll only toward HOST_CAP2_SCROLL; an older host gets each
     // event converted once at the outbound seam instead.
     let normalized_scroll = welcome.host_caps2 & crate::quic::HOST_CAP2_SCROLL != 0;

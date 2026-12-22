@@ -17,7 +17,7 @@ pub unsafe extern "C" fn punktfunk_connection_compositor(
     c: *const PunktfunkConnection,
     compositor: *mut u32,
 ) -> PunktfunkStatus {
-    conn_out!(c, compositor => c.inner.resolved_compositor.to_u8() as u32)
+    conn_out!(c, compositor => c.inner.resolved_compositor().to_u8() as u32)
 }
 
 /// Video encoder bitrate (kbps) the host configured — the [`punktfunk_connect_ex3`]
