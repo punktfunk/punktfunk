@@ -241,30 +241,50 @@ impl CapsLane {
         let _ = self.tx.send(caps);
     }
 
-    /// Send `after` in place of `sent`, unless a newer value has gone out since.
+    /// Send `after` in place of `sent`, unless it is the same or a newer value has gone out since.
     #[cfg(any(target_os = "linux", test))]
     fn amend(&self, sent: &LiveCaps, after: LiveCaps) {
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        if *last == *sent {
+        if *last == *sent && after != *sent {
             *last = after;
             let _ = self.tx.send(after);
         }
     }
 
-    /// Ask a compositor whose row takes the pen whether it reads uinput devices, when it has not
-    /// said, and amend `sent` once it says yes. The ask blocks up to two seconds, so it runs on
-    /// a thread of its own.
+    /// Amend `sent` once a compositor whose row takes the pen has said it reads uinput devices.
     #[cfg(target_os = "linux")]
     pub(crate) fn ask_uinput(&self, sent: LiveCaps) {
-        if !pen_reaches(sent.compositor) || crate::inject::uinput_reach_known() {
+        self.amend_once_read(
+            sent,
+            crate::inject::uinput_reach_known,
+            crate::inject::uinput_reaches,
+            |c| LiveCaps::on(c.compositor, c.cursor_forward),
+        );
+    }
+
+    /// [`Self::ask_uinput`] over what is `known` without asking, the `ask`, and the value `now`.
+    /// Another probe can have had the answer since `sent` was made, so a known yes amends at
+    /// once. The ask blocks up to two seconds and runs on a thread of its own.
+    #[cfg(any(target_os = "linux", test))]
+    fn amend_once_read(
+        &self,
+        sent: LiveCaps,
+        known: fn() -> bool,
+        ask: fn() -> bool,
+        now: fn(&LiveCaps) -> LiveCaps,
+    ) {
+        if !pen_reaches(sent.compositor) {
             return;
+        }
+        if known() {
+            return self.amend(&sent, now(&sent));
         }
         let lane = self.clone();
         let asked = std::thread::Builder::new()
             .name("punktfunk1-uinput-ask".into())
             .spawn(move || {
-                if crate::inject::uinput_reaches() {
-                    lane.amend(&sent, LiveCaps::on(sent.compositor, sent.cursor_forward));
+                if ask() {
+                    lane.amend(&sent, now(&sent));
                 }
             });
         if let Err(error) = asked {
@@ -421,6 +441,39 @@ pub(crate) mod tests {
             for c in [Some(Gamescope), Some(Kwin), None] {
                 assert!(!held.on(c).0, "{c:?}");
             }
+        }
+    }
+
+    /// The compositor's yes reaches the client whether this session's ask heard it or another
+    /// probe did after the value was made. A no and a compositor without the pen amend nothing.
+    #[test]
+    fn a_yes_heard_by_another_probe_amends_what_was_sent() {
+        fn read(c: &LiveCaps) -> LiveCaps {
+            on(c.compositor.expect("a compositor"), c.cursor_forward)
+        }
+        let unread = |c| {
+            let i = Injector {
+                reads_uinput: false,
+                ..ALL
+            };
+            caps(Some(c), i)
+        };
+        let yes: fn() -> bool = || true;
+        let no: fn() -> bool = || false;
+        for (compositor, known, ask, amends) in [
+            (Kwin, yes, no, true),
+            (Kwin, no, yes, true),
+            (Kwin, no, no, false),
+            (Gamescope, yes, yes, false),
+        ] {
+            let (lane, mut rx) = CapsLane::new();
+            let sent = unread(compositor);
+            lane.send(sent);
+            lane.amend_once_read(sent, known, ask, read);
+            drop(lane);
+            let heard: Vec<_> = std::iter::from_fn(|| rx.blocking_recv()).collect();
+            let want = [sent, on(compositor, false)];
+            assert_eq!(heard, want[..1 + usize::from(amends)], "{compositor:?}");
         }
     }
 
