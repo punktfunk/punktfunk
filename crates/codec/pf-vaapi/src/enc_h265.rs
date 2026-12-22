@@ -51,12 +51,31 @@ pub struct HevcFeatures {
     /// Generalised P/B: a P picture is coded as a B slice whose L1 repeats L0.
     /// Intel says so (`BI_NOT_EMPTY`) on both entrypoints; AMD takes P slices.
     pub gpb: bool,
-    /// The driver codes the size the SPS states, reading every coded row from the surface:
-    /// Intel's. radeonsi codes its own 16-row grid and crops with our conformance window.
+    /// The driver codes the size the SPS states, down to the minimum block, reading every
+    /// coded row from the surface: Intel's from Gen11. radeonsi and Gen9 iHD code on a
+    /// 16-row grid and crop with our conformance window.
     pub exact_size: bool,
 }
 
 impl HevcFeatures {
+    /// What the session codes with, from the driver's three attribute values. iHD reports
+    /// block sizes from Gen11 on. A silent driver gets [`Self::guessed`] and the 16-row grid,
+    /// which Gen9's encoder requires: Intel's Media SDK aligns its coded size to 16 there.
+    pub fn for_driver(features: u32, block_sizes: u32, direction: u32, intel: bool) -> Self {
+        let silent = features == VA_ATTRIB_NOT_SUPPORTED || block_sizes == VA_ATTRIB_NOT_SUPPORTED;
+        let base = if silent {
+            Self::guessed()
+        } else {
+            Self::from_attributes(features, block_sizes)
+        };
+        Self {
+            gpb: direction != VA_ATTRIB_NOT_SUPPORTED
+                && direction & VA_PREDICTION_DIRECTION_BI_NOT_EMPTY != 0,
+            exact_size: intel && !silent,
+            ..base
+        }
+    }
+
     /// Decode the two attribute values. Bit layouts are libva's
     /// `VAConfigAttribValEncHEVCFeatures` and `...BlockSizes`, two bits a field.
     pub fn from_attributes(features: u32, block_sizes: u32) -> Self {
