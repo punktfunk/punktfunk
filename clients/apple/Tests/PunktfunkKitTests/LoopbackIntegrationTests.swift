@@ -15,7 +15,7 @@ final class LoopbackIntegrationTests: XCTestCase {
         guard let port = ProcessInfo.processInfo.environment["PUNKTFUNK_LOOPBACK_PORT"].flatMap(UInt16.init) else {
             throw XCTSkip("needs a running punktfunk1-host — use clients/apple/test-loopback.sh")
         }
-        for (milliHz, hz) in [(119_880, 120), (90_000, 90)] as [(UInt32, UInt32)] {
+        for (milliHz, hz) in [(119_880, 120), (89_910, 90)] as [(UInt32, UInt32)] {
             let conn = try VrDial.connect(
                 host: StoredHost(name: "Loopback", address: "127.0.0.1", port: port),
                 settings: EffectiveSettings(),

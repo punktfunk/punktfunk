@@ -449,10 +449,10 @@ enum VrDisplay {
     static let model: UInt32 = 0xC207
     static let panelWidth = 4000
     static let panelHeight = 2040
-    /// The panel's true rate in each of its modes, by the mode's whole hertz. At 120 it runs at
-    /// 120/1.001, counted by its own refresh counter: a stream at 120.000 has one picture in a
-    /// thousand too many, a hitch every 8 s. The rate at 90 is not measured.
-    static let milliHz: [Int: UInt32] = [90: 90_000, 120: 119_880]
+    /// The panel's true rate in each of its modes, by the mode's whole hertz: the whole one over
+    /// 1.001, measured on the headset. A stream at the whole rate has one picture in a thousand
+    /// too many, a hitch every 8 s at 120 and every 11 s at 90.
+    static let milliHz: [Int: UInt32] = [90: 89_910, 120: 119_880]
 
     /// A display taken for presenting, with the mode to restore; nil when the mode was right.
     struct Taken {
