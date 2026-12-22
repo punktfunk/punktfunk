@@ -8,6 +8,11 @@ import simd
 import XCTest
 @testable import PunktfunkKit
 
+extension VrView {
+    /// The head level at a standing player's eye height, as the tracker answers it.
+    static let standing = VrView(position: SIMD3(0, 1.6, 0), orientation: origin.orientation)
+}
+
 final class VrPresenterTests: XCTestCase {
     private func mode(_ w: Int, _ h: Int, points: Int, _ hz: Double, current: Bool = false) -> VrDisplay.ModeFacts {
         VrDisplay.ModeFacts(pixelWidth: w, pixelHeight: h, width: points, hz: hz, current: current)
@@ -62,7 +67,7 @@ final class VrPresenterTests: XCTestCase {
     /// dim, has a horizon brighter than the sky above it, and is dark outside the lenses.
     func testTheWaitingRoomIsDimAndHasAHorizon() throws {
         let r = try XCTUnwrap(VrRenderer(optics: Self.optics), "no Metal device")
-        let px = try Self.draw(r, view: .origin, room: SIMD3(0, -VrRenderer.eyeHeightM, 0))
+        let px = try Self.draw(r, view: .standing, room: .zero)
         func at(_ x: Int, _ y: Int) -> SIMD3<Float> { px[y * VrDisplay.panelWidth + x] }
         let brightest = px.map { max($0.x, $0.y, $0.z) }.max() ?? 1
         XCTAssertLessThan(brightest, 0.25, "a dim room, not a bright field")
@@ -74,18 +79,33 @@ final class VrPresenterTests: XCTestCase {
         XCTAssertGreaterThan(column[horizon], column[300] + 0.02, "the horizon outshines the sky")
     }
 
+    /// The room's floor and the pose the host gets share height 0: the captured headset, which
+    /// lies on a desk, answers with the eyes 1.6 m above both.
+    func testTheRoomsFloorIsTheSentPosesFloor() throws {
+        let tracker = try XCTUnwrap(Psvr2Tracker())
+        var last: Int64 = 0
+        for (stream, ns, data) in try VrWrapperTests.still() where stream == 1 || stream == 2 {
+            if stream == 1 { try tracker.feedMotion(data, arrivalNs: ns) } else { try tracker.feedPose(data, arrivalNs: ns) }
+            last = ns
+        }
+        let pose = try XCTUnwrap(tracker.pose(at: last))
+        let sent = VrStreamSession.state(pose, hostNs: 1, photonLatencyUs: 0, ipdMM: 63).c.head.position
+        let floor = VrPresenter.roomCentre(under: pose.position)
+        XCTAssertEqual(floor, SIMD3(sent.0, 0, sent.2))
+        XCTAssertEqual(sent.1, 1.6, accuracy: 0.01)
+    }
+
     /// `PUNKTFUNK_VR_PNG_DIR=<dir>` writes what the headset would show, for a person to look at:
     /// the left eye's waiting room before the lens correction, both eyes after it, and a test
     /// pattern drawn for a head 10° to the right of where it is now, before and after the lens.
     func testWritesWhatTheHeadsetShowsAsPNGs() throws {
         let dir = try Self.pngDir()
-        let room = SIMD3<Float>(0, -VrRenderer.eyeHeightM, 0)
         let plain = try XCTUnwrap(VrRenderer(optics: Self.optics, meshes: Self.plainMeshes))
         let panel = (VrDisplay.panelWidth, VrDisplay.panelHeight)
-        try Self.png(Self.leftHalf(Self.draw(plain, view: .origin, room: room)), size: (panel.0 / 2, panel.1),
+        try Self.png(Self.leftHalf(Self.draw(plain, view: .standing, room: .zero)), size: (panel.0 / 2, panel.1),
                      to: dir.appendingPathComponent("a-room-left-eye-before-lens.png"))
         let lens = try XCTUnwrap(VrRenderer(optics: Self.optics))
-        try Self.png(Self.draw(lens, view: .origin, room: room), size: panel,
+        try Self.png(Self.draw(lens, view: .standing, room: .zero), size: panel,
                      to: dir.appendingPathComponent("b-room-both-eyes-after-lens.png"))
 
         let planes = try Self.frame(lens.device, eye: 1024, Self.pattern)
@@ -95,8 +115,8 @@ final class VrPresenterTests: XCTestCase {
             let draw = VrFrameDraw(
                 texture: texture, toFrame: VrReprojection.toFrame(render: render, now: VrView.origin.orientation),
                 weight: 1)
-            try Self.png(Self.draw(r, view: .origin, room: room) { cb, target in
-                r.encode(cb, into: target, view: .origin, room: room, frame: draw)
+            try Self.png(Self.draw(r, view: .standing, room: .zero) { cb, target in
+                r.encode(cb, into: target, view: .standing, room: .zero, frame: draw)
             }, size: panel, to: dir.appendingPathComponent(name))
         }
     }

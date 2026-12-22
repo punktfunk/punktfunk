@@ -526,6 +526,10 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(rig.session.stats().posesSent, 10)
         rig.session.stop()
         try rig.waitForEnd()
+        let eyes = rig.session.stats().eyeHeightM
+        XCTAssertEqual(eyes.count, 11, "one refresh before the link, ten after it")
+        XCTAssertEqual(eyes.median, 1.6, accuracy: 0.005)
+        XCTAssertTrue(eyes.logged.hasSuffix("/1.60"), eyes.logged)
         for _ in 0..<5 { presenter.refresh(generation: 1, at: Int64(Psvr2Device.now())) }
         Thread.sleep(forTimeInterval: 0.05)
         XCTAssertEqual(link.sent.count, 10)

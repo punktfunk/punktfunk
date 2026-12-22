@@ -261,7 +261,7 @@ public final class VrPresenter: @unchecked Sendable {
         if let pose {
             view = VrView(position: pose.position, orientation: pose.orientation)
             if room?.generation != pose.trackingGeneration {
-                room = (pose.position - SIMD3(0, VrRenderer.eyeHeightM, 0), pose.trackingGeneration)
+                room = (Self.roomCentre(under: pose.position), pose.trackingGeneration)
             }
         }
         guard let cb = renderer.queue.makeCommandBuffer() else { return }
@@ -278,6 +278,10 @@ public final class VrPresenter: @unchecked Sendable {
             predictionMs: Double(poseNs - nowNs) / 1e6, cpuMs: (CACurrentMediaTime() - now) * 1000)
         onRefresh?(pose, poseNs, Self.firstDrawing(drawn.frame, use: drawn.use, last: &lastDrawn))
     }
+
+    /// The floor point the waiting room is centred on for a head at `head`: height 0, the floor
+    /// that the poses sent to the host stand on.
+    static func roomCentre(under head: SIMD3<Float>) -> SIMD3<Float> { SIMD3(head.x, 0, head.z) }
 
     /// The render pose of frame `f` if this refresh, drawing as `use` says, shows it turned for
     /// the first time. Nil for a repeated drawing, and for a frame held or not shown: a held
@@ -544,6 +548,10 @@ public struct VrSpread: Sendable, Equatable {
     public var min = 0.0
     public var median = 0.0
     public var max = 0.0
+
+    func scaled(by k: Double) -> VrSpread {
+        VrSpread(count: count, min: min * k, median: median * k, max: max * k)
+    }
 
     /// "count least/median/most", for a log line.
     var logged: String { "\(count) " + [min, median, max].map { String(format: "%.2f", $0) }.joined(separator: "/") }

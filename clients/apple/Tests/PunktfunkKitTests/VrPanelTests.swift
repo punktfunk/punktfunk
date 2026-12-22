@@ -184,10 +184,10 @@ final class VrPanelTests: XCTestCase {
 
     /// The room is the same picture on any panel: its colours go out as they stand.
     func testTheWaitingRoomKeepsItsCodesOnAnyPanel() throws {
-        let r = try renderer(), size = (512, 256), room = SIMD3<Float>(0, -VrRenderer.eyeHeightM, 0)
-        let before = try VrPresenterTests.draw(r, view: .origin, room: room, size: size)
+        let r = try renderer(), size = (512, 256)
+        let before = try VrPresenterTests.draw(r, view: .standing, room: .zero, size: size)
         r.panel = try XCTUnwrap(VrPanel(display: Self.profile(Self.headsetPrimaries, curve: Self.srgbCurve)))
-        XCTAssertEqual(try VrPresenterTests.draw(r, view: .origin, room: room, size: size), before)
+        XCTAssertEqual(try VrPresenterTests.draw(r, view: .standing, room: .zero, size: size), before)
         XCTAssertEqual(try overhead(r, weight: 0), SIMD3(51, 56, 72), "0.05, 0.055 and 0.07 of 1,023")
     }
 
