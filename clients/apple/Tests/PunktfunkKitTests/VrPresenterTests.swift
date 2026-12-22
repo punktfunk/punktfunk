@@ -48,33 +48,31 @@ final class VrPresenterTests: XCTestCase {
         XCTAssertNil(VrDisplay.pick(modes.filter { $0.pixelWidth != 4000 }, hz: 90))
     }
 
-    /// 120 where the display has the panel's own size at that rate, whole or 120/1.001, else 90.
-    func testASessionRunsAt120WhereTheDisplayOffersIt() {
-        XCTAssertEqual(VrDisplay.rate(modes), 120)
+    /// 90 by itself. 120 only when asked for, where the display has the panel's own size at that
+    /// rate, whole or 120/1.001.
+    func testASessionRunsAt90UnlessAskedForAnOffered120() {
+        XCTAssertEqual(VrDisplay.rate(modes), 90)
         let measured = [mode(4000, 2040, points: 4000, 119.88), mode(4000, 2040, points: 4000, 89.91)]
-        XCTAssertEqual(VrDisplay.rate(measured), 120)
-        XCTAssertEqual(VrDisplay.rate(measured, asked: "90"), 90)
-        XCTAssertEqual(VrDisplay.rate(Array(measured.reversed())), 120, "whatever the order")
-        XCTAssertEqual(VrDisplay.rate(modes.filter { $0.hz == 90 }), 90)
+        XCTAssertEqual(VrDisplay.rate(measured), 90)
+        XCTAssertEqual(VrDisplay.rate(measured, asked: "120"), 120)
+        XCTAssertEqual(VrDisplay.rate(Array(measured.reversed()), asked: "120"), 120, "whatever the order")
         let otherSize = modes.filter { $0.hz == 90 || $0.pixelWidth != 4000 }
-        XCTAssertEqual(VrDisplay.rate(otherSize), 90, "120 in another size is no mode for the panel")
-        XCTAssertEqual(VrDisplay.rate([mode(4000, 2040, points: 4000, 119)]), 90)
+        XCTAssertEqual(VrDisplay.rate(otherSize, asked: "120"), 90, "120 in another size is no mode for the panel")
+        XCTAssertEqual(VrDisplay.rate([mode(4000, 2040, points: 4000, 119)], asked: "120"), 90)
         XCTAssertEqual(VrDisplay.rate([]), 90)
-        var now90 = modes
-        now90[5].current = true
-        XCTAssertEqual(VrDisplay.rate(now90), 120, "the rate it runs at now decides nothing")
+        var now120 = modes
+        now120[4].current = true
+        XCTAssertEqual(VrDisplay.rate(now120), 90, "the rate it runs at now decides nothing")
     }
 
-    /// `PUNKTFUNK_VR_HZ` picks one of the offered rates; anything else leaves the display's own.
+    /// `PUNKTFUNK_VR_HZ` picks one of the offered rates; anything else leaves 90.
     func testTheDiagnosticSwitchPicksAnOfferedRateOnly() {
         XCTAssertEqual(VrDisplay.rate(modes, asked: "90"), 90)
         XCTAssertEqual(VrDisplay.rate(modes, asked: "120"), 120)
         let only90 = modes.filter { $0.hz == 90 }
         XCTAssertEqual(VrDisplay.rate(only90, asked: "120"), 90)
-        let only120 = modes.filter { $0.hz == 120 }
-        XCTAssertEqual(VrDisplay.rate(only120, asked: "90"), 120)
         for no in ["", "fast", "0", "-90", "119.88", "60"] {
-            XCTAssertEqual(VrDisplay.rate(modes + [mode(4000, 2040, points: 4000, 60)], asked: no), 120, no)
+            XCTAssertEqual(VrDisplay.rate(modes + [mode(4000, 2040, points: 4000, 60)], asked: no), 90, no)
             XCTAssertEqual(VrDisplay.rate(only90, asked: no), 90, no)
         }
     }
