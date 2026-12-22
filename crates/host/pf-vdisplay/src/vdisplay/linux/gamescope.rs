@@ -1312,6 +1312,16 @@ pub(crate) fn point_injector_at_game_mode() {
     point_injector_at_eis(Scope::Box);
 }
 
+/// [`point_injector_at_eis`] for the gamescope of the host's managed session.
+pub(crate) fn point_injector_at_managed_session() {
+    point_injector_at_eis(Scope::Unit(SESSION_UNIT));
+}
+
+/// Whether the account's Steam runs in the host's managed session.
+pub(crate) fn steam_in_managed_session() -> bool {
+    steam_pid_in_unit(SESSION_UNIT).is_some()
+}
+
 /// Attach to the session's existing PipeWire node. Nothing is stopped or re-moded — Managed would
 /// rebuild headless, which is wrong for a panel pin. `hw_cursor` is spawn-flag, not per-cast.
 pub(crate) fn stream_existing_output(

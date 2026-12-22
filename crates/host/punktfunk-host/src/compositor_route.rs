@@ -158,14 +158,30 @@ fn live_session() -> crate::vdisplay::ActiveSession {
     active
 }
 
+/// Whether Steam runs in the host's managed Game Mode session. A test sets
+/// `tests::STEAM_IN_MANAGED`.
+#[cfg(target_os = "linux")]
+fn steam_in_managed_session() -> bool {
+    #[cfg(test)]
+    if tests::STEAM_IN_MANAGED.load(Ordering::SeqCst) {
+        return true;
+    }
+    crate::vdisplay::steam_in_managed_session()
+}
+
 /// Aims mouse and keyboard at the session a VR game runs in, as [`resolve_compositor`] does for
-/// a stream with a display. Blocking. A pin leaves the input backend to the operator. With no
-/// live session, input stays where it was. The socket goes first: a changed backend opens the
-/// one the file names.
+/// a stream with a display. Blocking. Steam starts the game, so a Steam in the host's managed
+/// session outranks a live desktop beside it. A pin leaves the input backend to the operator.
+/// With no live session, input stays where it was. The socket goes first: a changed backend
+/// opens the one the file names.
 #[cfg(target_os = "linux")]
 pub(crate) fn aim_vr_input() {
-    let (active, compositor) = follow_live_session(true);
-    if active.kind == crate::vdisplay::ActiveKind::Gaming {
+    let (active, mut compositor) = follow_live_session(true);
+    // Read after the call above, which ends that session on a box that left it for its desktop.
+    if steam_in_managed_session() {
+        crate::vdisplay::point_injector_at_managed_session();
+        compositor = crate::vdisplay::compositor_for_kind(crate::vdisplay::ActiveKind::Gaming);
+    } else if active.kind == crate::vdisplay::ActiveKind::Gaming {
         crate::vdisplay::point_injector_at_game_mode();
     }
     if pf_host_config::config().compositor.is_some() {
@@ -174,7 +190,10 @@ pub(crate) fn aim_vr_input() {
     match compositor {
         Some(live) => {
             crate::inject::set_backend_id(crate::vdisplay::input_backend_id(live));
-            tracing::info!(compositor = live.id(), "vr: input goes to the live session");
+            tracing::info!(
+                compositor = live.id(),
+                "vr: input goes to the game's session"
+            );
         }
         None => tracing::warn!("vr: no live graphical session, input not aimed"),
     }
@@ -355,6 +374,11 @@ pub(crate) mod tests {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     pub(crate) static LIVE: std::sync::Mutex<Option<crate::vdisplay::ActiveKind>> =
         std::sync::Mutex::new(None);
+
+    /// Steam runs in the host's managed session, in a test that runs in a process of its own.
+    #[cfg(target_os = "linux")]
+    pub(crate) static STEAM_IN_MANAGED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
 
     #[cfg(not(target_os = "windows"))]
     #[test]

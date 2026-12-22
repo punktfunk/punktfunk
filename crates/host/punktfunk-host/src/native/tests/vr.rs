@@ -3645,3 +3645,33 @@ fn a_slow_aim_does_not_cost_the_vr_connect() {
     go();
     assert!(wait_for(|| default_backend() == Backend::KwinFakeInput));
 }
+
+/// A Game Mode session kept beside a live desktop holds the Steam that starts the VR game, so
+/// input goes to its gamescope and to no other one's socket. With Steam elsewhere it goes to the
+/// desktop. The test's gamescope runs outside that session: the host names no socket.
+#[test]
+fn a_vr_connect_aims_input_at_the_kept_game_mode_steam_runs_in() {
+    use crate::compositor_route::tests::STEAM_IN_MANAGED;
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    const NAME: &str = "a_vr_connect_aims_input_at_the_kept_game_mode_steam_runs_in";
+    if let Some(said) = child_with(NAME, true, |c, home| game_mode(c, home, TAKEN)) {
+        let looked = "no connectable gamescope EIS socket found";
+        assert_eq!(said.matches(looked).count(), 1, "{said}");
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    let _host = host(20015, 0);
+    let _driver = driver(0, 0);
+    for (kept, want) in [
+        (true, Backend::GamescopeEi),
+        (false, Backend::KwinFakeInput),
+    ] {
+        STEAM_IN_MANAGED.store(kept, Ordering::SeqCst);
+        set_backend_id("libei");
+        let client = dial(20015, Some(headset()));
+        assert!(client.vr().is_some());
+        assert_eq!(default_backend(), want, "kept: {kept}");
+        assert_eq!(ei_relay(), None, "kept: {kept}");
+        leaves(client);
+    }
+}

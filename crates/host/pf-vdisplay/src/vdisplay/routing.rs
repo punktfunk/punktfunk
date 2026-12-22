@@ -652,6 +652,19 @@ pub fn point_injector_at_game_mode() {
     gamescope::point_injector_at_game_mode();
 }
 
+/// Point the shared injector at the host's managed Game Mode session, and at no other gamescope.
+#[cfg(target_os = "linux")]
+pub fn point_injector_at_managed_session() {
+    gamescope::point_injector_at_managed_session();
+}
+
+/// Whether the account's Steam runs in the host's managed Game Mode session: what Steam starts
+/// then runs there, also while a desktop is the live session.
+#[cfg(target_os = "linux")]
+pub fn steam_in_managed_session() -> bool {
+    gamescope::steam_in_managed_session()
+}
+
 /// Whether a seat's gamescope shows HDR content now.
 #[cfg(target_os = "linux")]
 pub use gamescope::HdrContent as GamescopeHdrContent;
