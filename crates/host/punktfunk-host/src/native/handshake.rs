@@ -700,7 +700,16 @@ pub(super) async fn negotiate(
     crate::encode::validate_refresh(hello.mode.refresh_hz).context("client-requested mode")?;
 
     let (mut compositor, mut gamescope_route) = match vr {
-        Some(_) => (None, None),
+        Some(_) => {
+            // No display, but the keys and the mouse need a session to go to. A miss costs them,
+            // never the connect.
+            #[cfg(target_os = "linux")]
+            if let Err(e) = tokio::task::spawn_blocking(crate::compositor_route::aim_vr_input).await
+            {
+                tracing::warn!(error = %e, "vr: input not aimed at the live session");
+            }
+            (None, None)
+        }
         None => negotiate_compositor(&n, &hello).await?,
     };
     // A joiner streams the owner's display, so it runs on the owner's compositor and route.

@@ -35,6 +35,16 @@ const MODE: punktfunk_core::Mode = punktfunk_core::Mode {
 /// Run `test` in a child with the gate `on`, and return what it printed and logged. `None` in
 /// the child, which runs the body and logs to its standard error.
 fn child(test: &str, on: bool) -> Option<String> {
+    child_with(test, on, |_, _| ())
+}
+
+/// [`child`], with `set_up` run on its command and its home before it starts. What `set_up`
+/// returns lives until the child has exited.
+fn child_with<T>(
+    test: &str,
+    on: bool,
+    set_up: impl FnOnce(&mut std::process::Command, &std::path::Path) -> T,
+) -> Option<String> {
     if std::env::var_os(CHILD).is_some() {
         let _ = tracing_subscriber::fmt()
             .with_env_filter("info")
@@ -61,6 +71,7 @@ fn child(test: &str, on: bool) -> Option<String> {
     if on {
         child.env("PUNKTFUNK_VR", "1");
     }
+    let _held = set_up(&mut child, runtime.path());
     let out = bounded(child, test);
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -3413,4 +3424,166 @@ fn a_session_without_a_crashing_home_is_told_nothing() {
     host.join().unwrap().unwrap();
     stop.store(true, Ordering::Relaxed);
     driver.join().expect("the driver");
+}
+
+/// The libei socket of the gamescope [`game_mode`] stands in for.
+const EI_SOCKET: &str = "gamescope-7-ei";
+
+/// A box in Game Mode: its gamescope's libei socket listens, outside the child's process tree,
+/// and an earlier host left the takeover `record`. `systemctl` does nothing and succeeds.
+fn game_mode(
+    child: &mut std::process::Command,
+    home: &std::path::Path,
+    record: &str,
+) -> std::os::unix::net::UnixListener {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(home.join("punktfunk-session-takeover.json"), record).expect("the record");
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin).expect("a bin dir");
+    std::fs::write(bin.join("systemctl"), "#!/bin/sh\nexit 0\n").expect("a systemctl");
+    std::fs::set_permissions(bin.join("systemctl"), PermissionsExt::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    child
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .env("PUNKTFUNK_SESSION_LAYOUT", "0");
+    std::os::unix::net::UnixListener::bind(home.join(EI_SOCKET)).expect("a libei socket")
+}
+
+/// A takeover whose hand-back is one `systemctl` call.
+const TAKEN: &str = r#"{"stopped_autologin":[],"steamos":false,"forced_screen_env":true}"#;
+
+/// The connects from here on find a session of `kind` live.
+fn goes_live(kind: crate::vdisplay::ActiveKind) {
+    *crate::compositor_route::tests::LIVE.lock().unwrap() = Some(kind);
+}
+
+/// The takeover the host holds, and whether its hand-back is planned.
+fn hand_back_planned() -> Option<bool> {
+    crate::vdisplay::held_managed_session().map(|held| held.restore_in.is_some())
+}
+
+/// The socket the libei injector is pointed at.
+fn ei_relay() -> Option<String> {
+    let home = std::env::var("XDG_RUNTIME_DIR").expect("the child's runtime dir");
+    let relay = std::fs::read_to_string(pf_paths::gamescope_ei_socket_file(Some(&home))).ok()?;
+    relay.lines().next().map(str::to_owned)
+}
+
+/// A VR connect sends keys and mouse to the session that is live, by the backend a stream with a
+/// display takes there. Only Game Mode's names a socket. With no session live the client still
+/// gets VR, and input stays where it was.
+#[test]
+fn a_vr_connect_aims_input_at_the_live_session() {
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    use crate::vdisplay::ActiveKind::{self, *};
+    const NAME: &str = "a_vr_connect_aims_input_at_the_live_session";
+    if child_with(NAME, true, |c, home| game_mode(c, home, TAKEN)).is_some() {
+        return;
+    }
+    let _host = host(20010, 0);
+    let _driver = driver(0, 0);
+    let flat = || {
+        let auto = punktfunk_core::config::CompositorPref::Auto;
+        crate::compositor_route::resolve_compositor(auto, false, false, true)
+    };
+    for (kind, want) in [
+        (Gaming, Backend::GamescopeEi),
+        (DesktopKde, Backend::KwinFakeInput),
+        (DesktopGnome, Backend::Libei),
+        (DesktopHyprland, Backend::WlrVirtual),
+        (DesktopWlroots, Backend::WlrVirtual),
+        (DesktopNiri, Backend::WlrVirtual),
+        (DesktopMango, Backend::WlrVirtual),
+        (DesktopUmbriel, Backend::WlrLayout),
+        (ActiveKind::None, Backend::Libei),
+    ] {
+        goes_live(kind);
+        let elsewhere = if kind == DesktopGnome {
+            "kwin"
+        } else {
+            "libei"
+        };
+        set_backend_id(elsewhere);
+        let epoch = crate::vdisplay::session_epoch();
+        let client = dial(20010, Some(headset()));
+        assert!(client.vr().is_some(), "{kind:?} answers vr");
+        // Each desktop is another instance than the session before it.
+        let desktop = !matches!(kind, Gaming | ActiveKind::None);
+        let bumped = crate::vdisplay::session_epoch() != epoch;
+        assert_eq!(bumped, desktop, "{kind:?}");
+        assert!(pf_host_config::session::get().is_some(), "{kind:?} stored");
+        assert_eq!(default_backend(), want, "{kind:?}");
+        let relay = (kind == Gaming).then(|| EI_SOCKET.to_owned());
+        assert_eq!(ei_relay(), relay, "{kind:?}");
+        let _ = std::fs::remove_file(pf_paths::gamescope_ei_socket_file(
+            std::env::var("XDG_RUNTIME_DIR").ok().as_deref(),
+        ));
+        leaves(client);
+        set_backend_id(elsewhere);
+        assert_eq!(flat().is_ok(), kind != ActiveKind::None, "{kind:?}");
+        assert_eq!(default_backend(), want, "{kind:?} with a display");
+    }
+}
+
+/// A VR session keeps the Game Mode takeover it connects into: its connect cancels the planned
+/// hand-back, and its end plans it again.
+#[test]
+fn a_vr_session_keeps_game_mode_until_it_ends() {
+    const NAME: &str = "a_vr_session_keeps_game_mode_until_it_ends";
+    if child_with(NAME, true, |c, home| game_mode(c, home, TAKEN)).is_some() {
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::Gaming);
+    let _host = host(20011, 0);
+    let _driver = driver(0, 0);
+    assert_eq!(hand_back_planned(), Some(true), "the last host's");
+    let client = dial(20011, Some(headset()));
+    assert!(client.vr().is_some());
+    assert_eq!(hand_back_planned(), Some(false), "while vr runs");
+    trailed(&client, |n| n >= 10);
+    client.disconnect_quit();
+    drop(client);
+    assert!(wait_for(|| hand_back_planned() == Some(true)));
+}
+
+/// Under a `PUNKTFUNK_COMPOSITOR` pin a VR connect leaves the input backend and the host's
+/// session to the operator. It still keeps Game Mode and names its socket.
+#[test]
+fn a_pin_keeps_the_input_backend_of_a_vr_session() {
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    const NAME: &str = "a_pin_keeps_the_input_backend_of_a_vr_session";
+    let pinned = |c: &mut std::process::Command, home: &std::path::Path| {
+        c.env("PUNKTFUNK_COMPOSITOR", "kwin");
+        game_mode(c, home, TAKEN)
+    };
+    if child_with(NAME, true, pinned).is_some() {
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::Gaming);
+    let _host = host(20012, 0);
+    let _driver = driver(0, 0);
+    set_backend_id("libei");
+    let client = dial(20012, Some(headset()));
+    assert!(client.vr().is_some());
+    assert_eq!(default_backend(), Backend::Libei);
+    assert!(pf_host_config::session::get().is_none(), "session stored");
+    assert_eq!(ei_relay().as_deref(), Some(EI_SOCKET));
+    assert_eq!(hand_back_planned(), Some(false));
+}
+
+/// A box that left the takeover for its desktop gets it back at a VR connect, whose cancelled
+/// hand-back would have given it: the host's Steam would hold SteamVR away from the desktop.
+#[test]
+fn a_vr_connect_on_a_desktop_releases_the_game_mode_left_behind() {
+    const NAME: &str = "a_vr_connect_on_a_desktop_releases_the_game_mode_left_behind";
+    let left = r#"{"stopped_autologin":["gamescope-session-plus@steam.service"],"steamos":false}"#;
+    if child_with(NAME, true, |c, home| game_mode(c, home, left)).is_some() {
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    let _host = host(20013, 0);
+    let _driver = driver(0, 0);
+    assert_eq!(hand_back_planned(), Some(true), "the last host's");
+    server_hello(20013, vr_hello(true, true));
+    assert_eq!(hand_back_planned(), None, "nothing is held");
 }

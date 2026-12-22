@@ -645,6 +645,13 @@ pub fn gamescope_captured_pointer(node_id: u32) -> gamescope::CapturedPointer {
     gamescope::captured_pointer(node_id)
 }
 
+/// Point the shared injector at Game Mode's gamescope, for a session that opens no display on
+/// it: the host's managed one and the box's own alike, the newest that answers.
+#[cfg(target_os = "linux")]
+pub fn point_injector_at_game_mode() {
+    gamescope::point_injector_at_game_mode();
+}
+
 /// Whether a seat's gamescope shows HDR content now.
 #[cfg(target_os = "linux")]
 pub use gamescope::HdrContent as GamescopeHdrContent;

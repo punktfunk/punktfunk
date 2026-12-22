@@ -1275,7 +1275,7 @@ fn quit_steam_in(unit: &str, wait: Duration) {
 
 /// Point the libei injector at the EIS socket of the gamescope in `scope` (it reads the relay
 /// file [`ei_socket_file`]). Best-effort — video still works without it (input just won't reach
-/// the session). Shared by the attach and host-managed-session paths.
+/// the session). Shared by the attach, host-managed-session and VR paths.
 fn point_injector_at_eis(scope: Scope<'_>) {
     match find_gamescope_eis_socket(scope) {
         Some(sock) => {
@@ -1305,6 +1305,11 @@ fn point_injector_at_eis(scope: Scope<'_>) {
         ),
     }
     layout_sync::sync_session_keyboard_layout();
+}
+
+/// [`point_injector_at_eis`] for the gamescope Game Mode runs in.
+pub(crate) fn point_injector_at_game_mode() {
+    point_injector_at_eis(Scope::Box);
 }
 
 /// Attach to the session's existing PipeWire node. Nothing is stopped or re-moded — Managed would
