@@ -4,9 +4,10 @@
 //! `CREATE_NO_WINDOW` — a normal GUI/MSIX launch has NO console, so without a file every log
 //! line (the shell's and the session's whole receive/decode/present trail) would be lost.
 //!
-//! Mirrors the host's convention (`%ProgramData%\punktfunk\logs`, size-capped): a file over
-//! 10 MB is rotated to `.old` at the next client start, one generation kept. Everything is
-//! best-effort — a missing/locked directory degrades to plain stderr, never a startup failure.
+//! Mirrors the host's convention (`%ProgramData%\punktfunk\logs`, size-capped): the line that
+//! finds the file at 10 MB rotates it to `.old`, one generation kept, so a long stream stays
+//! capped too. Everything is best-effort — a missing/locked directory degrades to plain stderr,
+//! never a startup failure.
 //!
 //! Two paths, deliberately: [`log_dir`] is what we open files through, [`real_dir`] is where
 //! they actually land. Under MSIX those differ, and only the second one is fit to show a user
@@ -14,13 +15,56 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
-/// Rotate at the next start once the file exceeds this (the host's cap).
+/// Rotate before the write that finds the file this large (the host's cap).
 const ROTATE_BYTES: u64 = 10 * 1024 * 1024;
 
-static SINK: OnceLock<Option<Arc<Mutex<File>>>> = OnceLock::new();
+static SINK: OnceLock<Option<Mutex<Rotating>>> = OnceLock::new();
+
+/// `client.log`, capped. The shell and `punktfunk-console` may both hold it open, so its size
+/// is read from the file and never counted here.
+struct Rotating {
+    path: PathBuf,
+    file: File,
+    cap: u64,
+}
+
+impl Rotating {
+    fn open(path: PathBuf, cap: u64) -> io::Result<Self> {
+        let file = append(&path)?;
+        Ok(Self { path, file, cap })
+    }
+
+    /// Append `buf`, rotating first when the file is full. A rotation Windows refuses, because
+    /// another program holds the file, costs no line: the write goes to the file still open.
+    fn write(&mut self, buf: &[u8]) -> io::Result<()> {
+        if self.full() {
+            let _ = self.rotate();
+        }
+        self.file.write_all(buf)
+    }
+
+    fn full(&self) -> bool {
+        self.file.metadata().is_ok_and(|m| m.len() >= self.cap)
+    }
+
+    /// The other process may have rotated already, which leaves this handle on `.old`. Reopen
+    /// the path first, or a second rename would replace `.old` with a nearly empty file.
+    fn rotate(&mut self) -> io::Result<()> {
+        self.file = append(&self.path)?;
+        if self.full() {
+            std::fs::rename(&self.path, self.path.with_extension("log.old"))?;
+            self.file = append(&self.path)?;
+        }
+        Ok(())
+    }
+}
+
+fn append(path: &Path) -> io::Result<File> {
+    OpenOptions::new().create(true).append(true).open(path)
+}
 
 /// The log directory we WRITE through: `%LOCALAPPDATA%\punktfunk\logs`.
 ///
@@ -90,25 +134,14 @@ pub(crate) fn path() -> Option<PathBuf> {
     Some(real_dir()?.join("client.log"))
 }
 
-/// Open (rotating first) and cache the sink. Called once at startup, before the tracing
-/// subscriber installs; every later [`tee`] shares the handle.
+/// Open and cache the sink. Called once at startup, before the tracing subscriber installs;
+/// every later [`tee`] shares the handle.
 pub(crate) fn init() {
     SINK.get_or_init(|| {
         let dir = log_dir()?;
         std::fs::create_dir_all(&dir).ok()?;
-        let path = dir.join("client.log");
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() > ROTATE_BYTES) {
-            let old = dir.join("client.log.old");
-            // Windows `rename` refuses an existing destination — drop the old generation first.
-            let _ = std::fs::remove_file(&old);
-            let _ = std::fs::rename(&path, &old);
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .ok()?;
-        Some(Arc::new(Mutex::new(file)))
+        let log = Rotating::open(dir.join("client.log"), ROTATE_BYTES).ok()?;
+        Some(Mutex::new(log))
     });
 }
 
@@ -126,7 +159,7 @@ impl Write for Tee {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let _ = io::stderr().write_all(buf);
         if let Some(Some(f)) = SINK.get() {
-            let _ = f.lock().unwrap().write_all(buf);
+            let _ = f.lock().unwrap().write(buf);
         }
         Ok(buf.len())
     }
@@ -134,7 +167,7 @@ impl Write for Tee {
     fn flush(&mut self) -> io::Result<()> {
         let _ = io::stderr().flush();
         if let Some(Some(f)) = SINK.get() {
-            let _ = f.lock().unwrap().flush();
+            let _ = f.lock().unwrap().file.flush();
         }
         Ok(())
     }
@@ -143,6 +176,31 @@ impl Write for Tee {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two processes on one file, as the shell and `punktfunk-console` are: the cap holds while
+    /// both write, and the one that finds the file rotated leaves `.old` alone.
+    #[test]
+    fn a_running_log_rotates_at_the_cap_and_only_once() {
+        let dir = std::env::temp_dir().join(format!("pf-client-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, old) = (dir.join("client.log"), dir.join("client.log.old"));
+        std::fs::write(&old, "an older run").unwrap();
+        let mut shell = Rotating::open(path.clone(), 8).unwrap();
+        let mut console = Rotating::open(path.clone(), 8).unwrap();
+
+        shell.write(b"shell 1\n").unwrap();
+        shell.write(b"shell 2\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "shell 1\n");
+        std::fs::write(&path, "new\n").unwrap();
+        console.write(b"console\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "shell 1\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\nconsole\n");
+
+        console.write(b"next\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "new\nconsole\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "next\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The shape `canonicalize` actually returns for a local profile. Explorer treats a `\\?\`
     /// path as unresolvable and opens Documents instead, so the prefix has to come off.
