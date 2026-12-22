@@ -7,7 +7,8 @@
 //! override that is gone, or values that fail validation, override nothing. A profile's layer
 //! holds a file of the same shape; its entry for a game or its source wins over the box's.
 //! [`GameEntry::overrides`] carries what each title resolves to; the handshake holds a client to
-//! the downward half. Pin `library-overrides.json` in the tests below.
+//! the downward half, and a Moonlight launch to HDR off ([`hdr_off`]). Pin
+//! `library-overrides.json` in the tests below.
 
 use super::hidden::store_of;
 use super::*;

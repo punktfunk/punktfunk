@@ -43,22 +43,33 @@ impl AppEntry {
     pub(super) fn starts_something(&self) -> bool {
         self.library_id.is_some() || self.launches() || !self.prep.is_empty()
     }
+
+    /// Whether `overrides`, those of the library this plane launches from, switch HDR off for
+    /// the entry's game.
+    pub(super) fn hdr_off(&self, overrides: &crate::library::Overrides) -> bool {
+        let id = self.library_id.as_deref();
+        id.and_then(|id| overrides.resolve(id))
+            .is_some_and(|o| crate::library::hdr_off(&o))
+    }
 }
 
 /// [`crate::gamestream::launch_hdr_capable`] for each of `apps`, one route resolution per
-/// distinct compositor pin and launch bit. The catalog lists a library id only with a recipe,
-/// so it counts as launching unscanned; the RTSP honor rechecks it.
+/// distinct compositor pin, launch bit and HDR-off bit. The catalog lists a library id only with
+/// a recipe, so it counts as launching unscanned; the RTSP honor rechecks it.
 pub(super) fn hdr_by_entry<'a>(
     apps: &'a [AppEntry],
     encoder: &'a crate::encode::Resolved,
 ) -> impl Iterator<Item = bool> + 'a {
-    let mut seen: Vec<((Option<crate::vdisplay::Compositor>, bool), bool)> = Vec::new();
+    type Key = (Option<crate::vdisplay::Compositor>, bool, bool);
+    let mut seen: Vec<(Key, bool)> = Vec::new();
+    let overrides = crate::library::Overrides::load(&crate::library::View::here());
     apps.iter().map(move |a| {
-        let key = (a.compositor, a.library_id.is_some() || a.launches());
+        let launches = a.library_id.is_some() || a.launches();
+        let key = (a.compositor, launches, a.hdr_off(&overrides));
         if let Some(&(_, hdr)) = seen.iter().find(|(k, _)| *k == key) {
             return hdr;
         }
-        let hdr = crate::gamestream::launch_hdr_capable(key.0, key.1, encoder);
+        let hdr = crate::gamestream::launch_hdr_capable(key.0, key.1, key.2, encoder);
         seen.push((key, hdr));
         hdr
     })
@@ -253,7 +264,7 @@ fn tile_png(icon: &str) -> Option<&'static [u8]> {
 /// GameStream `/applist` XML. Compact — no whitespace between elements.
 /// Moonlight-Android `getAppListByReader` calls `appList.getLast()` on every
 /// text node before the first `<App>`; a pretty-print newline then throws
-/// `NoSuchElementException`. `IsHdrSupported` is each entry's own route ([`hdr_by_entry`]).
+/// `NoSuchElementException`. `IsHdrSupported` is each entry's own answer ([`hdr_by_entry`]).
 pub fn applist_xml() -> String {
     let apps = recent_catalog();
     let encoder = crate::encode::resolve();

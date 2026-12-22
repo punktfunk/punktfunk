@@ -228,8 +228,9 @@ const HDR_ADVERT_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether a GameStream launch can deliver HDR (10-bit BT.2020 PQ). `pin` is the entry's
 /// own compositor; `launches` is whether it runs a command, which the game-session policy
-/// routes on. Gates the entry's `IsHdrSupported` and, with the live capture checks at
-/// RTSP, honoring `dynamicRangeMode`. Behind `PUNKTFUNK_10BIT` (default on).
+/// routes on; `hdr_off` is whether this host switches HDR off for its game
+/// ([`apps::AppEntry::hdr_off`]). Gates the entry's `IsHdrSupported` and, with the live capture
+/// checks at RTSP, honoring `dynamicRangeMode`. Behind `PUNKTFUNK_10BIT` (default on).
 ///
 /// Windows: always true once the policy is on — the IDD capturer can enable PQ on the
 /// virtual display. Linux: portal sessions claim yes (HDR is a live monitor fact, rechecked
@@ -240,9 +241,10 @@ const HDR_ADVERT_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 pub fn launch_hdr_capable(
     pin: Option<crate::vdisplay::Compositor>,
     launches: bool,
+    hdr_off: bool,
     encoder: &crate::encode::Resolved,
 ) -> bool {
-    if !pf_host_config::config().ten_bit {
+    if hdr_off || !pf_host_config::config().ten_bit {
         return false;
     }
     #[cfg(target_os = "windows")]
