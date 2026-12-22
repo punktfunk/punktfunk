@@ -673,7 +673,8 @@ fn describe_sdp(codecs: u32) -> String {
 
 /// ANNOUNCE keys → [`StreamConfig`], carrying the encode resolution its HDR verdict read.
 /// `app` is the `/launch` entry and `device` the certificate that launched it: the route, the game
-/// and the device's screen decide HDR. Resolution and packetSize are required.
+/// and the device's screen decide HDR, and the device's cap the mode. Resolution and packetSize
+/// are required.
 fn stream_config(
     map: &HashMap<String, String>,
     app: Option<&super::apps::AppEntry>,
@@ -698,6 +699,11 @@ fn stream_config(
     let fps = parse_u("x-nv-video[0].maxFPS")
         .filter(|&f| f > 0)
         .unwrap_or(60);
+    // The device's cap, as `/launch` applied it: the picture is smaller than the client's own
+    // size, which no reply can tell it, so the client scales it.
+    let fp = crate::vdisplay::policy::fp_hex(device);
+    let (width, height, fps) =
+        crate::vdisplay::policy::prefs().cap_mode(fp.as_deref(), (width, height, fps));
     // Moonlight floors legacy `x-nv-vqos[0].bw.*` at 100 Mbps (old GFE) and
     // puts the real bitrate in `x-ml-video.configuredBitrateKbps`. Prefer
     // that; fall back to legacy, then 20 Mbps; clamp — ANNOUNCE is pre-auth.
@@ -1512,6 +1518,34 @@ mod tests {
             assert!(answer.starts_with(&status), "{fps}: {answer}");
             let stream = st.stream.lock().unwrap().as_ref().map(|c| c.fps);
             assert_eq!(stream, streams, "{fps}");
+        }
+    }
+
+    /// The stream runs at the mode the cap of the device that launched it leaves of the ask.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_announce_obeys_its_devices_mode_cap() {
+        use crate::vdisplay::policy::{fp_hex, prefs, ClientOverlay};
+        const TEST: &str = "an_announce_obeys_its_devices_mode_cap";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let device = [7; 32];
+        let mut row = ClientOverlay::default();
+        row.max_mode = Some("1280x720@60".into());
+        let stored = prefs().update(|p| {
+            p.clients.insert(fp_hex(Some(device)).unwrap(), row.clone());
+            true
+        });
+        stored.expect("the console's write");
+        let asked = (1920, 1080, 120);
+        for (device, granted) in [
+            (Some(device), (1280, 720, 60)),
+            (Some([8; 32]), asked),
+            (None, asked),
+        ] {
+            let cfg = super::stream_config(&announce(&[]), None, device).unwrap();
+            assert_eq!((cfg.width, cfg.height, cfg.fps), granted);
         }
     }
 

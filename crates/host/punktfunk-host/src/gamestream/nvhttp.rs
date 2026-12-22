@@ -330,7 +330,7 @@ async fn launch_under(
         }
     }
 
-    match launch(&st, &q) {
+    match launch(&q, req_fp) {
         Ok(mut session) => {
             let mode = (session.width, session.height, session.fps);
             // Before admission ends anybody's session. Held across the steal below, so a native
@@ -363,7 +363,6 @@ async fn launch_under(
             }
             // Bind unauthenticated RTSP/UDP to this paired client's source IP.
             session.peer_ip = addr.map(|Extension(PeerAddr(a))| a.ip());
-            session.owner_fp = req_fp;
             // New session: last quit reason does not apply (`GsState::quit`).
             st.quit.store(false, std::sync::atomic::Ordering::SeqCst);
             // Mint ping before RTSP SETUP. Media planes use it to tell this client's first
@@ -684,12 +683,22 @@ mod rikey_tests {
     }
 }
 
-fn launch(_st: &GsState, q: &HashMap<String, String>) -> Result<LaunchSession> {
+/// The session `/launch` asks for, at the mode the cap of its `device` leaves of the asked one.
+fn launch(q: &HashMap<String, String>, device: Option<[u8; 32]>) -> Result<LaunchSession> {
     let (gcm_key, rikeyid) = parse_rikey(q)?;
-    let (width, height, fps) = q
+    let asked = q
         .get("mode")
         .and_then(|m| parse_mode(m))
         .unwrap_or((1920, 1080, 60));
+    let fp = crate::vdisplay::policy::fp_hex(device);
+    let (width, height, fps) = crate::vdisplay::policy::prefs().cap_mode(fp.as_deref(), asked);
+    if (width, height, fps) != asked {
+        tracing::info!(
+            requested = %format_args!("{}x{}@{}", asked.0, asked.1, asked.2),
+            granted = %format_args!("{width}x{height}@{fps}"),
+            "per-device mode cap applied"
+        );
+    }
     let appid = asked_app(q);
     // A stale shortcut or cached tile must not quietly open the desktop instead.
     anyhow::ensure!(
@@ -705,8 +714,8 @@ fn launch(_st: &GsState, q: &HashMap<String, String>) -> Result<LaunchSession> {
         fps,
         appid,
         host_audio: host_audio(q).unwrap_or(false),
-        peer_ip: None,  // `h_launch` fills from the verified HTTPS peer
-        owner_fp: None, // `h_launch` fills from the client cert
+        peer_ip: None, // `h_launch` fills from the verified HTTPS peer
+        owner_fp: device,
     })
 }
 
@@ -1076,19 +1085,17 @@ mod tests {
 
     #[test]
     fn launch_reads_play_audio_on_host() {
-        let st = test_state();
         let mut q = HashMap::from([("rikey".to_string(), "11".repeat(16))]);
-        assert!(!launch(&st, &q).unwrap().host_audio, "absent means off");
+        assert!(!launch(&q, None).unwrap().host_audio, "absent means off");
         q.insert("localAudioPlayMode".into(), "1".into());
-        assert!(launch(&st, &q).unwrap().host_audio);
+        assert!(launch(&q, None).unwrap().host_audio);
     }
 
     #[test]
     fn launch_refuses_an_app_the_catalog_lacks() {
-        let st = test_state();
         let mut q = HashMap::from([("rikey".to_string(), "11".repeat(16))]);
         q.insert("appid".into(), "987654321".into());
-        assert!(launch(&st, &q).is_err());
+        assert!(launch(&q, None).is_err());
     }
 
     #[tokio::test]
@@ -1595,6 +1602,40 @@ mod tests {
         assert_eq!(launch(&polite).await, busy, "a native session streams");
         let (_, body) = launch(&plain).await;
         assert!(body.contains("<gamesession>1</gamesession>"), "{body}");
+    }
+
+    /// A capped device launches at the mode its cap leaves of what it asked, as a native connect
+    /// does; a device with no cap launches as it asked.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_launch_obeys_its_devices_mode_cap() {
+        use crate::vdisplay::policy::{prefs, ClientOverlay};
+        const TEST: &str = "a_launch_obeys_its_devices_mode_cap";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let (capped, plain) = (b"capped-client".to_vec(), b"plain-client".to_vec());
+        let mut row = ClientOverlay::default();
+        row.max_mode = Some("1920x1080@60".into());
+        let stored = prefs().update(|p| {
+            p.clients.insert(fp_of(&capped), row.clone());
+            true
+        });
+        stored.expect("the console's write");
+        let st = test_state();
+        for (der, granted) in [(capped, (1920, 1080, 60)), (plain, (3840, 2160, 120))] {
+            st.paired.lock().unwrap().push(der.clone());
+            let rikey = "22".repeat(16);
+            let path = format!("/launch?appid=1&mode=3840x2160x120&rikey={rikey}");
+            let (_, body) = drive(&st, &path, Some(PeerCertFingerprint(Some(fp_of(&der))))).await;
+            assert!(body.contains("<gamesession>1</gamesession>"), "{body}");
+            let mode = st
+                .launch
+                .lock()
+                .unwrap()
+                .map(|s| (s.width, s.height, s.fps));
+            assert_eq!(mode, Some(granted));
+        }
     }
 
     /// A mode this host can't make is refused before the launch ends the live Moonlight session
