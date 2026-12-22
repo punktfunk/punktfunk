@@ -443,6 +443,10 @@ pub struct GsState {
     /// native trust store. Set once by `serve`; if unset, every paired peer is ungoverned.
     #[cfg(feature = "gamestream")]
     pub access: std::sync::OnceLock<Arc<crate::native_pairing::NativePairing>>,
+    /// The host's session limit, the pool the native plane takes its slots from. Set once by
+    /// `serve`; if unset, nothing limits this plane.
+    #[cfg(feature = "gamestream")]
+    pub slots: std::sync::OnceLock<Arc<tokio::sync::Semaphore>>,
     /// The people on this box, the `Arc` the management API holds. Set once by `serve`.
     #[cfg(feature = "gamestream")]
     pub profiles: std::sync::OnceLock<Arc<crate::profiles::Profiles>>,
@@ -488,7 +492,15 @@ pub struct GsState {
     /// This launch's row in the display table, from `/launch` until PLAY hands it to the
     /// stream: a native connect in between conflicts with it. The session's end drops it.
     pub hold: std::sync::Mutex<Option<crate::vdisplay::admission::Reservation>>,
+    /// This session's slot of the host's limit, set with `launch`. The session's end drops it,
+    /// and so does a launch or resume that streams nothing.
+    #[cfg(feature = "gamestream")]
+    pub slot: std::sync::Mutex<Option<SessionSlot>>,
 }
+
+/// One slot of the host's session limit, free again once its last clone drops.
+#[cfg(feature = "gamestream")]
+pub type SessionSlot = Arc<tokio::sync::OwnedSemaphorePermit>;
 
 /// `mode_conflict: join` onto a native session: the owner's mode and display.
 #[cfg(feature = "gamestream")]
@@ -522,6 +534,8 @@ impl GsState {
             #[cfg(feature = "gamestream")]
             access: std::sync::OnceLock::new(),
             #[cfg(feature = "gamestream")]
+            slots: std::sync::OnceLock::new(),
+            #[cfg(feature = "gamestream")]
             profiles: std::sync::OnceLock::new(),
             #[cfg(feature = "gamestream")]
             identity,
@@ -546,11 +560,13 @@ impl GsState {
             #[cfg(feature = "gamestream")]
             joined: std::sync::Mutex::new(None),
             hold: std::sync::Mutex::new(None),
+            #[cfg(feature = "gamestream")]
+            slot: std::sync::Mutex::new(None),
         }
     }
 
-    /// Stop both media threads and clear the launch, its hold on the display and the negotiated
-    /// stream config. Idempotent.
+    /// Stop both media threads and clear the launch, its hold on the display, its session slot
+    /// and the negotiated stream config. Idempotent.
     ///
     /// Anything less leaves a stale session: a lingering `launch` 503-blocks another
     /// client's `/launch` under `mode_conflict = reject`, and `streaming = true` makes a
@@ -569,6 +585,8 @@ impl GsState {
         #[cfg(feature = "gamestream")]
         self.stream.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.hold.lock().unwrap_or_else(|e| e.into_inner()).take();
+        #[cfg(feature = "gamestream")]
+        self.slot.lock().unwrap_or_else(|e| e.into_inner()).take();
         if was_streaming || was_audio || had_launch {
             tracing::info!(
                 reason,
@@ -579,6 +597,15 @@ impl GsState {
             );
         }
         was_streaming
+    }
+
+    /// The slot a launch or resume streams on: the live session's, else a free one. `None` on a
+    /// full host. A request can't wait for one as a native dial does.
+    #[cfg(feature = "gamestream")]
+    pub(crate) fn session_slot(&self) -> Option<SessionSlot> {
+        let held = self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let slots = self.slots.get_or_init(|| crate::session_slots::pool(0));
+        held.or_else(|| slots.clone().try_acquire_owned().ok().map(Arc::new))
     }
 
     /// Mark the end deliberate, then tear down. Used by `/cancel`, management stop, and

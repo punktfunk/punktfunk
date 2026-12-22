@@ -322,6 +322,12 @@ async fn launch_under(
     match launch(&st, &q) {
         Ok(mut session) => {
             let mode = (session.width, session.height, session.fps);
+            // Before admission ends anybody's session. Held across the steal below, so a native
+            // dial that waits for a slot does not take this one.
+            let Some(slot) = st.session_slot() else {
+                tracing::warn!("GameStream launch rejected — every session slot is taken");
+                return (StatusCode::SERVICE_UNAVAILABLE, xml(error_xml(BUSY))).into_response();
+            };
             let (reservation, joined) = match admit_native(&st, conflict, mode, hdr_asked(&q)).await
             {
                 Ok(admitted) => admitted,
@@ -353,9 +359,14 @@ async fn launch_under(
             // datagram from others at the same address.
             st.mint_av_ping();
             *st.joined.lock().unwrap_or_else(|e| e.into_inner()) = joined;
-            let_go_unplayed(&st, reservation.id(), PLAY_WAIT);
+            let_go_unplayed(&st, Some(reservation.id()), PLAY_WAIT);
             *st.hold.lock().unwrap_or_else(|e| e.into_inner()) = Some(reservation);
-            *st.launch.lock().unwrap_or_else(|e| e.into_inner()) = Some(session);
+            {
+                // Under `launch`, which a session's end clears first.
+                let mut live = st.launch.lock().unwrap_or_else(|e| e.into_inner());
+                *st.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(slot);
+                *live = Some(session);
+            }
             tracing::info!(
                 w = session.width,
                 h = session.height,
@@ -376,16 +387,32 @@ async fn launch_under(
 /// One RTSP request's whole deadline: a client with no PLAY by then has stopped connecting.
 const PLAY_WAIT: std::time::Duration = super::rtsp::RTSP_REQUEST_DEADLINE;
 
-/// After `wait`, the launch's hold `id` on the display goes if no PLAY took it. The launch
-/// itself stays, to resume or cancel. A later launch's hold is not this one's.
-fn let_go_unplayed(st: &Arc<GsState>, id: u64, wait: std::time::Duration) {
-    let st = st.clone();
+/// After `wait`, the launch's hold `id` on the display goes if no PLAY took it. The session slot
+/// goes once nothing streams, asked every `wait` until a later launch or resume mints its own
+/// ping. The launch itself stays, to resume or cancel.
+fn let_go_unplayed(st: &Arc<GsState>, id: Option<u64>, wait: std::time::Duration) {
+    let (st, ping) = (st.clone(), st.av_ping_payload());
     tokio::spawn(async move {
         tokio::time::sleep(wait).await;
-        let mut hold = st.hold.lock().unwrap_or_else(|e| e.into_inner());
-        if hold.as_ref().is_some_and(|r| r.id() == id) {
-            tracing::info!("launch display hold released — no PLAY came");
-            hold.take();
+        {
+            let mut hold = st.hold.lock().unwrap_or_else(|e| e.into_inner());
+            if id.is_some() && hold.as_ref().map(|r| r.id()) == id {
+                tracing::info!("launch display hold released — no PLAY came");
+                hold.take();
+            }
+        }
+        loop {
+            {
+                let mut slot = st.slot.lock().unwrap_or_else(|e| e.into_inner());
+                if st.av_ping_payload() != ping {
+                    return;
+                }
+                if !st.streaming.load(std::sync::atomic::Ordering::SeqCst) {
+                    slot.take();
+                    return;
+                }
+            }
+            tokio::time::sleep(wait).await;
         }
     });
 }
@@ -484,6 +511,11 @@ async fn h_resume(
         tracing::warn!("resume rejected — caller does not own the session");
         return xml(error_xml(NOT_OWNER));
     }
+    // The session's own slot, or a free one if it streamed nothing and gave its slot back.
+    let Some(slot) = st.session_slot() else {
+        tracing::warn!("resume rejected — every session slot is taken");
+        return xml(error_xml(BUSY));
+    };
     // PLAY skips if `streaming` is still true, so clear the flags and wait for exit.
     st.streaming
         .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -530,10 +562,12 @@ async fn h_resume(
         if let Some(on) = host_audio(&q) {
             session.host_audio = on;
         }
+        // New ping: RTSP is plaintext until `SS_ENC_CONTROL_V2`, so the previous payload may
+        // already be on the wire. Before the slot, whose wait tells sessions apart by ping.
+        st.mint_av_ping();
+        *st.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(slot);
     }
-    // New ping: RTSP is plaintext until `SS_ENC_CONTROL_V2`, so the previous payload may
-    // already be on the wire.
-    st.mint_av_ping();
+    let_go_unplayed(&st, None, PLAY_WAIT);
     xml(session_url_xml(&st, "resume"))
 }
 
@@ -1624,16 +1658,96 @@ mod tests {
         let held = || st.hold.lock().unwrap().as_ref().map(|r| r.id());
         let short = std::time::Duration::from_millis(50);
         assert_eq!(launch().await.status(), StatusCode::OK);
-        let_go_unplayed(&st, held().unwrap(), short);
+        let_go_unplayed(&st, held(), short);
         assert_eq!(launch().await.status(), StatusCode::OK);
         let later = held();
         tokio::time::sleep(short * 4).await;
         assert_eq!(held(), later, "an earlier launch's wait took a later hold");
-        let_go_unplayed(&st, later.unwrap(), short);
+        let_go_unplayed(&st, later, short);
         tokio::time::sleep(short * 4).await;
         let plane = std::slice::from_ref(&st.preempted);
         assert!(all_gone(plane), "the hold outlives its wait");
         assert!(st.launch.lock().unwrap().is_some(), "the launch stays");
+    }
+
+    fn query() -> HashMap<String, String> {
+        HashMap::from([
+            ("rikey".to_string(), "22".repeat(16)),
+            ("rikeyid".to_string(), "9".to_string()),
+        ])
+    }
+
+    /// `/launch` from `der` where a second Moonlight device takes the session over.
+    async fn launch_from(st: &Arc<GsState>, der: &[u8]) -> StatusCode {
+        use crate::vdisplay::policy::ModeConflict;
+        let peer = Some(Extension(PeerCertFingerprint(Some(fp_of(der)))));
+        let resp = launch_under(st.clone(), peer, None, query(), ModeConflict::Separate).await;
+        resp.status()
+    }
+
+    /// Both planes take from one limit. A full host refuses a launch, while a native dial waits.
+    /// A Moonlight session holds one slot through a relaunch, a resume and a takeover, and its
+    /// end frees it.
+    #[tokio::test]
+    async fn a_moonlight_session_holds_one_of_the_hosts_slots() {
+        let _registry = crate::session_status::tests::REGISTRY.lock().await;
+        let st = test_state();
+        let slots = crate::session_slots::pool(2);
+        st.slots.set(slots.clone()).unwrap();
+        let native = || slots.clone().try_acquire_owned();
+        let (first, second) = (native().unwrap(), native().unwrap());
+        let full = launch_from(&st, b"slot-owner").await;
+        assert_eq!(full, StatusCode::SERVICE_UNAVAILABLE, "the host is full");
+        assert!(st.launch.lock().unwrap().is_none(), "no session");
+
+        drop(second);
+        assert_eq!(launch_from(&st, b"slot-owner").await, StatusCode::OK);
+        assert!(native().is_err(), "one native session fewer");
+        // A native dial that waits takes a slot the moment one is free, so none may be.
+        let mut dial = tokio::spawn(slots.clone().acquire_owned());
+        tokio::task::yield_now().await;
+        assert_eq!(launch_from(&st, b"slot-owner").await, StatusCode::OK);
+        assert!(resumes(&st, b"slot-owner").await);
+        assert_eq!(launch_from(&st, b"slot-thief").await, StatusCode::OK);
+        let short = std::time::Duration::from_millis(50);
+        let waited = tokio::time::timeout(short, &mut dial).await;
+        assert!(waited.is_err(), "the dial waits while both slots are held");
+
+        st.quit_session("test");
+        let wait = std::time::Duration::from_secs(5);
+        let dialed = tokio::time::timeout(wait, dial).await;
+        let dialed = dialed.expect("the session's end frees its slot");
+        drop((first, dialed));
+        assert_eq!(slots.available_permits(), 2);
+    }
+
+    /// A launch or a resume that streams nothing gives its slot back after the wait, and the
+    /// next resume takes one again. A stream keeps its slot past the wait and frees it when it
+    /// stops on its own.
+    #[tokio::test]
+    async fn a_session_that_streams_nothing_gives_its_slot_back() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let _registry = crate::session_status::tests::REGISTRY.lock().await;
+        let st = test_state();
+        let slots = crate::session_slots::pool(1);
+        st.slots.set(slots.clone()).unwrap();
+        let short = std::time::Duration::from_millis(50);
+        assert_eq!(launch_from(&st, b"slot-idle").await, StatusCode::OK);
+        let_go_unplayed(&st, None, short);
+        tokio::time::sleep(short * 4).await;
+        let native = slots.clone().try_acquire_owned();
+        assert!(native.is_ok(), "the slot outlives its wait");
+        assert!(!resumes(&st, b"slot-idle").await, "the host is full");
+        drop(native);
+
+        assert!(resumes(&st, b"slot-idle").await);
+        st.streaming.store(true, SeqCst);
+        let_go_unplayed(&st, None, short);
+        tokio::time::sleep(short * 4).await;
+        assert_eq!(slots.available_permits(), 0, "a stream keeps its slot");
+        st.streaming.store(false, SeqCst);
+        tokio::time::sleep(short * 4).await;
+        assert_eq!(slots.available_permits(), 1);
     }
 
     /// Under `join` a launch shares a native session's display: it is served, that session

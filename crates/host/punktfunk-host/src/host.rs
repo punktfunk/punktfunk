@@ -175,6 +175,8 @@ pub fn serve(
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let native_opts = crate::native::native_serve_opts(&native);
         let slots = crate::session_slots::pool(native_opts.max_concurrent);
+        #[cfg(feature = "gamestream")]
+        let _ = state.gs.slots.set(slots.clone());
         // Hook runner consumes the live event tail for the host's lifetime. Spawned
         // before `host.started` so operator hooks observe the full lifecycle. A door runs
         // none: its events reach the owner's host, whose hooks run in the owner's session,
