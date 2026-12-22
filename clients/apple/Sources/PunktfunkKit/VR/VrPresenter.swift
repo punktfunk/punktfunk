@@ -42,12 +42,12 @@ public final class VrPresenter: @unchecked Sendable {
     /// Sets the display's mode again at the first picture (`firstShown`). A test puts its own here.
     var renew: (CGDirectDisplayID) throws -> Void = VrDisplay.renew
     private var window: NSWindow?
-    /// The link thread's stop flag, and its signal once it has let go of the link. Kept until the
-    /// thread signals, so a slow stop never lets a second thread start.
+    /// The link thread's stop flag, and its signal once it has let go of the link.
     private var thread: (stop: OSAllocatedUnfairLock<Bool>, gone: DispatchSemaphore)?
     /// Holds the presenter weakly for the display reconfiguration callback.
     private let watch = DisplayWatch()
     private var onEnd: ((VrPresenterError) -> Void)?
+    private var stopped = false
     /// Built once. Adding a handler still costs about two small heap blocks inside Metal's call,
     /// measured alike for a Swift closure and a block.
     private let presented: MTLDrawablePresentedHandler
@@ -157,16 +157,15 @@ public final class VrPresenter: @unchecked Sendable {
     /// `setLight` is called there when pictures of the other light come; without it the panel
     /// stays as it is, and a PQ picture's highlights are cut at SDR white. `onEnd` is called on the
     /// main thread if the presenter stops itself, with why.
+    ///
+    /// Once in a presenter's life: after a stop, macOS 27.3 shows next to none of its pictures. Why
+    /// is not known. The next stream makes a presenter of its own.
     @MainActor
     public func start(refreshHz: Int, setLight: SetLight? = nil,
                       onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)? = nil,
                       onEnd: ((VrPresenterError) -> Void)? = nil) throws {
         let period = try Self.period(refreshHz: refreshHz)
-        if let thread {
-            guard thread.gone.wait(timeout: .now()) == .success else { throw VrPresenterError.running }
-            self.thread = nil
-        }
-        guard display == nil else { throw VrPresenterError.running }
+        guard display == nil, !stopped else { throw VrPresenterError.startedBefore }
         let taken = try VrDisplay.take(refreshHz: refreshHz)
         display = taken
         self.onEnd = onEnd
@@ -222,9 +221,11 @@ public final class VrPresenter: @unchecked Sendable {
         lights.withLock { $0 = VrLightSwitch(settleS: hdr.settleS, taken: taken) }
     }
 
-    /// Stops drawing, closes the window and restores the display's mode. Safe when not started.
+    /// Stops drawing for good, closes the window and restores the display's mode. Safe when not
+    /// started.
     @MainActor
     public func stop() {
+        stopped = true
         CGDisplayRemoveReconfigurationCallback(DisplayWatch.callback, Unmanaged.passUnretained(watch).toOpaque())
         if let thread {
             thread.stop.withLock { $0 = true }
@@ -428,7 +429,7 @@ public final class VrPresenter: @unchecked Sendable {
 public enum VrPresenterError: Error, Equatable, CustomStringConvertible {
     case noDisplay, mirrored, noMode(hz: Int)
     case modeRefused(Int32)
-    case badRate(Int), running, displayGone
+    case badRate(Int), startedBefore, displayGone
 
     public var description: String {
         switch self {
@@ -437,7 +438,7 @@ public enum VrPresenterError: Error, Equatable, CustomStringConvertible {
         case .noMode(let hz): "pick psvr2 display mode: no 4000x2040 mode at \(hz) hz"
         case .modeRefused(let e): "set psvr2 display mode: refused (CGError \(e))"
         case .badRate(let hz): "start vr presenter: \(hz) hz is neither 90 nor 120"
-        case .running: "start vr presenter: already running"
+        case .startedBefore: "start vr presenter: started before"
         case .displayGone: "present on psvr2: its display went away"
         }
     }

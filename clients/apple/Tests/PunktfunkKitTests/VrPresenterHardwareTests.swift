@@ -5,7 +5,8 @@
 // pose that many milliseconds old, turned to the newest pose like a game's frame.
 // `PUNKTFUNK_VR_TRACE=<file>` writes one CSV line a refresh there once the run is over.
 // `PUNKTFUNK_VR_RENEW=0` leaves the renewal of a kept mode out, to compare with.
-// `PUNKTFUNK_VR_RESTART=1` starts, draws for 3 s and stops before the run that is measured.
+// `PUNKTFUNK_VR_RESTART=1` has another presenter draw for 3 s and stop before the run that is
+// measured, as a stream before this one does.
 //
 // It draws only while the Punktfunk app is closed or idle, and stops at once if the app turns busy:
 // a busy app may be showing a stream. It never signals the app.
@@ -63,6 +64,12 @@ final class VrPresenterHardwareTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
         let before = try XCTUnwrap(feed.lock.withLock { feed.status }, "no motion status")
         let optics = Psvr2Optics(distortion: distortion, ipdMM: before.ipdMM)
+        if env["PUNKTFUNK_VR_RESTART"] == "1" {
+            let first = try XCTUnwrap(VrPresenter(tracker: tracker, optics: optics))
+            defer { MainActor.assumeIsolated { first.stop() } }
+            try MainActor.assumeIsolated { try first.start(refreshHz: hz) }
+            RunLoop.main.run(until: Date() + 3)
+        }
         let presenter = try XCTUnwrap(VrPresenter(tracker: tracker, optics: optics))
         presenter.tally.trace = VrTrace(capacity: Int((seconds + 5) * Double(hz)))
         let renews = env["PUNKTFUNK_VR_RENEW"] != "0"
@@ -78,23 +85,13 @@ final class VrPresenterHardwareTests: XCTestCase {
         let displaysBefore = Self.displays()
         let load0 = Self.loadAverage()
         let ended = OSAllocatedUnfairLock<VrPresenterError?>(initialState: nil)
-        func start() throws {
-            try MainActor.assumeIsolated {
-                try presenter.start(
-                    refreshHz: hz, onRefresh: source.map { s in { pose, ns, _ in if let pose { s.remember(pose, at: ns) } } },
-                    onEnd: { why in ended.withLock { $0 = why } })
-            }
-        }
         defer { MainActor.assumeIsolated { presenter.stop() } }
-        if env["PUNKTFUNK_VR_RESTART"] == "1" {
-            try start()
-            RunLoop.main.run(until: Date() + 3)
-            MainActor.assumeIsolated { presenter.stop() }
-            print("vr: started and stopped once, mode renewed \(renewed) times")
-            renewed = 0
-        }
         let cpu0 = Self.cpu(), wall0 = Date()
-        try start()
+        try MainActor.assumeIsolated {
+            try presenter.start(
+                refreshHz: hz, onRefresh: source.map { s in { pose, ns, _ in if let pose { s.remember(pose, at: ns) } } },
+                onEnd: { why in ended.withLock { $0 = why } })
+        }
         let kept = presenter.display?.restore == nil
         print("vr: the headset's mode was " + (kept ? "right and is kept" : "changed for the run"))
         let stopSource = OSAllocatedUnfairLock(initialState: false)
