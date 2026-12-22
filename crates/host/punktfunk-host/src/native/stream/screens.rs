@@ -8,10 +8,15 @@
 //! of the session's budget. [`ScreenSet`] follows the client's `Screens` and tells it what was
 //! built.
 
+#[cfg(target_os = "linux")]
+use super::pipeline::reattach_pipeline;
 use super::pipeline::{build_pipeline_with_retry, BuildRequest, Pipeline};
 use super::send::{AuMeta, FrameMsg, SendMsg};
 use super::*;
-use crate::encode_recovery::{keyframe_coalesce_window, EncoderWatchdog, KeyframeGate};
+use crate::encode_recovery::{
+    count_capture_loss, grab_frame, keyframe_coalesce_window, rebuild_after_capture_loss,
+    run_parked_stage, CaptureLossRebuild, EncoderWatchdog, KeyframeGate, RebuildBudget, SourceAsks,
+};
 use crate::native::bitrate::{EncDerive, SHARE_ALL};
 use crate::native::geometry::Picture;
 use crate::native::wiring::{ScreenTell, ScreenWire};
@@ -22,8 +27,6 @@ use std::sync::atomic::AtomicU16;
 /// Builds of further screens start this far apart and after the first screen's: a compositor
 /// that adds two outputs at once can fail both (Mutter's monitor rebuild).
 const BUILD_SPACING: std::time::Duration = std::time::Duration::from_millis(1500);
-/// Lost captures in a row before a screen gives up and leaves the layout.
-const MAX_REBUILDS: u32 = 4;
 
 /// Place the display of a client's screen from the screens the client last named
 /// ([`client_screens::note`]): the create arranged a new display, so only a screen the client
@@ -61,6 +64,8 @@ pub(super) struct ScreenBase {
     /// `PUNKTFUNK_PYROWAVE_MAX_MBPS` cap.
     pub(super) terms: Arc<super::super::handshake::SessionTerms>,
     pub(super) compositor: crate::vdisplay::Compositor,
+    /// The session's plane, as its log lines name it.
+    pub(super) plane: crate::events::Plane,
     /// The first screen's display request; each screen swaps in its own identity.
     pub(super) params: crate::vdisplay::SessionParams,
     pub(super) plan: crate::session_plan::SessionPlan,
@@ -559,7 +564,8 @@ impl ScreenRun {
 /// How one pipeline's loop ended.
 enum Ended {
     Stop,
-    Rebuild,
+    /// Its capture was lost, or its encoder failed past an in-place reset.
+    Lost(anyhow::Error),
 }
 
 /// A further screen from first build to stop: build framed for its view, stream, rebuild on a
@@ -618,7 +624,7 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
         return;
     }
     let au_seq = run.seq.au_seq.load(Ordering::Relaxed);
-    let pipe = match display.build(&base, &run, au_seq) {
+    let pipe = match display.build(&base, &run, au_seq, 1..=4) {
         Ok(p) => p,
         Err(e) => {
             tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen did not build");
@@ -640,15 +646,10 @@ struct ScreenDisplay {
 }
 
 impl ScreenDisplay {
-    /// A pipeline whose first access unit is numbered `au_seq`, at the rate and share now.
-    fn build(&mut self, base: &ScreenBase, run: &ScreenRun, au_seq: u32) -> Result<Pipeline> {
-        let _idd_setup = crate::windows::idd::setup_guard(
-            self.plan.capture,
-            self.who,
-            (run.mode.width, run.mode.height),
-            &run.stop,
-        )?;
-        let req = BuildRequest {
+    /// What a build asks for: a pipeline whose first access unit is numbered `au_seq`, at the
+    /// rate and share now.
+    fn request(&self, base: &ScreenBase, run: &ScreenRun, au_seq: u32) -> BuildRequest {
+        BuildRequest {
             terms: base.terms.clone(),
             intent: self.intent,
             bitrate_kbps: base.live_bitrate.load(Ordering::Relaxed),
@@ -660,22 +661,91 @@ impl ScreenDisplay {
             screen: run.index,
             who: self.who,
             glass: self.glass,
-        };
+        }
+    }
+
+    /// Build [`Self::request`] over `attempts`, on a display of this screen's own.
+    fn build(
+        &mut self,
+        base: &ScreenBase,
+        run: &ScreenRun,
+        au_seq: u32,
+        attempts: std::ops::RangeInclusive<u32>,
+    ) -> Result<Pipeline> {
+        let _idd_setup = crate::windows::idd::setup_guard(
+            self.plan.capture,
+            self.who,
+            (run.mode.width, run.mode.height),
+            &run.stop,
+        )?;
+        let req = self.request(base, run, au_seq);
         let quit = base.life.quit_flag();
-        build_pipeline_with_retry(&mut self.vd, &req, quit, &run.stop, None, 1..=4, None)
+        build_pipeline_with_retry(&mut self.vd, &req, quit, &run.stop, None, attempts, None)
     }
 }
 
-/// Tell the client what `pipe` delivers under `epoch` and stream it, then the pipeline built
-/// after each loss, until the screen stops or a build fails. The slot's next loop continues
-/// the epoch and the frame index.
+/// A further screen's side of [`rebuild_after_capture_loss`]. The first screen follows the live
+/// session to another compositor, and then restarts this screen on it ([`ScreenSet::rebase`]).
+struct ScreenLoss<'a> {
+    base: &'a ScreenBase,
+    run: &'a ScreenRun,
+    display: &'a mut ScreenDisplay,
+    au_seq: u32,
+    #[cfg(target_os = "linux")]
+    lease: Option<crate::capture::OutputLease>,
+}
+
+impl CaptureLossRebuild for ScreenLoss<'_> {
+    type Built = Pipeline;
+
+    fn plane(&self) -> crate::events::Plane {
+        self.base.plane
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reattach(&mut self, keepalive: Box<dyn Send>) -> Option<Pipeline> {
+        let lease = self.lease.take()?;
+        let req = self.display.request(self.base, self.run, self.au_seq);
+        reattach_pipeline(&mut self.display.vd, lease, keepalive, &req)
+            .inspect_err(|e| {
+                tracing::warn!(screen = self.run.index, error = %format!("{e:#}"),
+                    "screen's live output not captured again — creating another")
+            })
+            .ok()
+    }
+
+    /// Only a Linux capturer hands back a keepalive.
+    #[cfg(not(target_os = "linux"))]
+    fn reattach(&mut self, _keepalive: Box<dyn Send>) -> Option<Pipeline> {
+        None
+    }
+
+    fn build(&mut self, first: bool) -> Result<Pipeline> {
+        // Attempt 1 takes the short first-frame wait, attempt 2 the capturer's own.
+        let attempts = if first { 1..=1 } else { 2..=2 };
+        self.display
+            .build(self.base, self.run, self.au_seq, attempts)
+    }
+
+    fn ending(&self) -> bool {
+        self.run.leaving(self.base)
+    }
+
+    fn budget_compositor(&self) -> Option<crate::vdisplay::Compositor> {
+        Some(self.base.compositor)
+    }
+}
+
+/// Tell the client what `pipe` delivers under its epoch and stream it, then the pipeline built
+/// after each loss ([`rebuild_after_capture_loss`]), until the screen stops or the rebuilds are
+/// spent. The slot's next loop continues the epoch and the frame index.
 fn run_pipelines(
     base: &ScreenBase,
     run: &mut ScreenRun,
     display: &mut ScreenDisplay,
     mut pipe: Pipeline,
 ) {
-    let (mut epoch, mut au_seq, mut lost) = (
+    let (mut epoch, mut au_seq, mut rebuilds) = (
         run.seq.epoch.load(Ordering::Relaxed),
         run.seq.au_seq.load(Ordering::Relaxed),
         0u32,
@@ -717,29 +787,35 @@ fn run_pipelines(
             let _ = base.tell.send(ScreenTell::Config(cfg));
         }
         tracing::info!(screen = run.index, ?delivered, x, y, "screen built");
-        let sent_before = au_seq;
-        match stream_screen(base, run, &mut *display.vd, pipe, epoch, &mut au_seq) {
+        let vd = &mut *display.vd;
+        let lost = match stream_screen(base, run, vd, &mut pipe, epoch, &mut au_seq, &mut rebuilds)
+        {
             Ended::Stop => break,
-            Ended::Rebuild => {
-                lost = losses_in_a_row(lost, au_seq != sent_before);
-                epoch = epoch.wrapping_add(1);
-            }
-        }
+            Ended::Lost(e) => e,
+        };
+        epoch = epoch.wrapping_add(1);
         if run.leaving(base) {
             break;
         }
-        if lost > MAX_REBUILDS {
-            tracing::warn!(
-                screen = run.index,
-                lost,
-                "screen's capture was lost again after each rebuild — the screen is left out"
-            );
-            break;
-        }
-        pipe = match display.build(base, run, au_seq) {
+        let budget = RebuildBudget::start();
+        let rebuilt = count_capture_loss(base.plane, &mut rebuilds, lost, &mut *pipe.capturer)
+            .and_then(|keepalive| {
+                let mut loss = ScreenLoss {
+                    base,
+                    run,
+                    display,
+                    au_seq,
+                    #[cfg(target_os = "linux")]
+                    lease: pipe.lease.take(),
+                };
+                // The lost capture and its encoder close before the next ones open.
+                drop(pipe);
+                rebuild_after_capture_loss(&mut loss, keepalive, &budget)
+            });
+        pipe = match rebuilt {
             Ok(p) => p,
             Err(e) => {
-                tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen did not build");
+                tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen is left out");
                 break;
             }
         };
@@ -758,16 +834,6 @@ fn screen_fits(s: &Screen, codec: crate::encode::Codec) -> bool {
         && usize::from(s.index) < SCREENS_MAX
         && crate::encode::validate_dimensions(codec, s.mode.width, s.mode.height).is_ok()
         && crate::encode::validate_refresh(s.mode.refresh_hz).is_ok()
-}
-
-/// The loss count after a capture loss: a pipeline that `delivered` a frame was a recovery,
-/// so this loss starts a new row.
-fn losses_in_a_row(lost: u32, delivered: bool) -> u32 {
-    if delivered {
-        1
-    } else {
-        lost + 1
-    }
 }
 
 /// Over the host's `max_displays` with this screen of `device`, by [`held_against`].
@@ -812,20 +878,22 @@ fn enc_of(base: &ScreenBase, run: &ScreenRun) -> EncDerive {
 
 /// One pipeline's frames, at its own cadence, until stopped or its capture is lost. An encoder
 /// that stops answering is reset in place ([`EncoderWatchdog::on_stall`]); one that cannot be
-/// takes a new pipeline. The client's keyframe asks go through a [`KeyframeGate`]. A screen
-/// the client moved is placed again on `vd`, with no rebuild.
+/// takes a new pipeline. The keyframe asks of the client and of the source go through a
+/// [`KeyframeGate`]. A frame delivered and encoded clears `rebuilds`. A screen the client moved
+/// is placed again on `vd`, with no rebuild.
 fn stream_screen(
     base: &ScreenBase,
     run: &mut ScreenRun,
     vd: &mut dyn crate::vdisplay::VirtualDisplay,
-    pipe: Pipeline,
+    pipe: &mut Pipeline,
     epoch: u8,
     au_seq: &mut u32,
+    rebuilds: &mut u32,
 ) -> Ended {
     let Pipeline {
-        mut capturer,
-        mut enc,
-        mut frame,
+        capturer,
+        enc,
+        frame,
         geometry,
         display_gen,
         ..
@@ -834,6 +902,9 @@ fn stream_screen(
     // Capture times of the frames handed to the encoder and not yet polled.
     let mut inflight = std::collections::VecDeque::<u64>::new();
     let mut watchdog = EncoderWatchdog::new();
+    let mut asks = SourceAsks::default();
+    // The source delivered past the frame this pipeline was built on.
+    let mut delivered = false;
     let mut rate = (base.live_bitrate.load(Ordering::Relaxed), enc_of(base, run));
     // The pipeline opened on a keyframe.
     let mut keyframes = KeyframeGate::new(keyframe_coalesce_window(interval));
@@ -846,15 +917,11 @@ fn stream_screen(
         let moved = run.moved.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(ask) = moved {
             run.ask = ask;
-            let (x, y) = place(vd, display_gen, true);
+            let (x, y) = place(vd, *display_gen, true);
             if let Some(b) = run.built.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 (b.x, b.y) = (x, y);
             }
             tracing::info!(screen = run.index, x, y, "screen moved");
-        }
-        let asked = base.wire.take_keyframe(run.stream);
-        if keyframes.due(asked, std::time::Instant::now()) {
-            enc.request_keyframe();
         }
         let now_rate = (base.live_bitrate.load(Ordering::Relaxed), enc_of(base, run));
         let key = |r: &(u32, EncDerive)| (r.0, r.1.share_permille(), r.1.fec_target());
@@ -867,17 +934,33 @@ fn stream_screen(
         } else if let Some(wait) = next.checked_duration_since(std::time::Instant::now()) {
             std::thread::sleep(wait);
         }
-        let fresh = match capturer.try_latest() {
+        let grabbed = grab_frame(&mut **capturer, &mut asks, enc.telemetry());
+        run_parked_stage(
+            &mut **capturer,
+            &mut asks,
+            &mut **enc,
+            &mut watchdog,
+            || {
+                inflight.clear();
+                keyframes.emitted(std::time::Instant::now());
+            },
+        );
+        let fresh = match grabbed {
             Ok(Some(f)) => {
-                frame = f;
+                delivered |= f.provenance.origin == pf_frame::FrameOrigin::Source;
+                *frame = f;
                 true
             }
             Ok(None) => false,
-            Err(e) => {
-                tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen capture lost — rebuilding");
-                return Ended::Rebuild;
-            }
+            Err(e) => return Ended::Lost(e),
         };
+        // A torn reference and a closed outage each cost the picture until a keyframe.
+        let asked = base.wire.take_keyframe(run.stream)
+            | std::mem::take(&mut asks.idr)
+            | asks.outage.take().is_some();
+        if keyframes.due(asked, std::time::Instant::now()) {
+            enc.request_keyframe();
+        }
         let now = now_ns();
         let capture_ns = if fresh && frame.pts_ns > 0 && frame.pts_ns <= now {
             frame.pts_ns
@@ -885,12 +968,12 @@ fn stream_screen(
             now
         };
         let owed =
-            crate::send_pacing::owed_aus(&frame, &mut *enc, std::time::Instant::now() + interval);
+            crate::send_pacing::owed_aus(frame, &mut **enc, std::time::Instant::now() + interval);
         if owed.is_none() {
             let wire_index = au_seq.wrapping_add(inflight.len() as u32);
-            if let Err(e) = enc.submit_indexed(&frame, wire_index) {
+            if let Err(e) = enc.submit_indexed(frame, wire_index) {
                 tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen encode failed — rebuilding");
-                return Ended::Rebuild;
+                return Ended::Lost(e);
             }
         }
         for _ in 0..owed.unwrap_or(1) {
@@ -907,6 +990,9 @@ fn stream_screen(
                 }
             };
             watchdog.on_au();
+            if delivered {
+                *rebuilds = 0;
+            }
             let cap = inflight.pop_front().unwrap_or(now);
             if au.keyframe {
                 keyframes.emitted(std::time::Instant::now());
@@ -942,7 +1028,7 @@ fn stream_screen(
             }
             *au_seq = au_seq.wrapping_add(1);
         }
-        let stalled = watchdog.on_stall(inflight.len(), interval, poll_err, &mut *enc, || {
+        let stalled = watchdog.on_stall(inflight.len(), interval, poll_err, &mut **enc, || {
             inflight.clear();
             keyframes.emitted(std::time::Instant::now());
         });
@@ -955,7 +1041,7 @@ fn stream_screen(
             }
             Err(e) => {
                 tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen encoder failed — rebuilding");
-                return Ended::Rebuild;
+                return Ended::Lost(e);
             }
         }
         next += interval;
@@ -1049,21 +1135,6 @@ mod tests {
         assert!(!screen_fits(&screen(1, 1920, 1080, 0), hevc));
     }
 
-    /// A screen that streamed between its losses keeps healing; only losses with no frame
-    /// between them run out the count.
-    #[test]
-    fn a_screen_gives_up_only_on_losses_in_a_row() {
-        let mut lost = 0;
-        for _ in 0..3 * MAX_REBUILDS {
-            lost = losses_in_a_row(lost, true);
-        }
-        assert_eq!(lost, 1, "recovered losses were counted against the screen");
-        for _ in 0..MAX_REBUILDS {
-            lost = losses_in_a_row(lost, false);
-        }
-        assert!(lost > MAX_REBUILDS);
-    }
-
     fn mode(width: u32, height: u32, refresh_hz: u32) -> punktfunk_core::Mode {
         punktfunk_core::Mode {
             width,
@@ -1104,6 +1175,7 @@ mod tests {
         let base = ScreenBase {
             terms: Arc::new(terms),
             compositor: crate::vdisplay::Compositor::Kwin,
+            plane: crate::events::Plane::Native,
             params: crate::vdisplay::SessionParams {
                 screen: None,
                 topology: None,
@@ -1980,6 +2052,16 @@ mod tests {
         encodes: bool,
         until: impl Fn(&EncAsks, &ScreenWire) -> bool + Send + 'static,
     ) -> EncAsks {
+        streamed_after(&mut 0, capturer, encodes, until)
+    }
+
+    /// [`streamed`] on the pipeline built after `rebuilds` losses.
+    fn streamed_after(
+        rebuilds: &mut u32,
+        capturer: impl crate::capture::Capturer + 'static,
+        encodes: bool,
+        until: impl Fn(&EncAsks, &ScreenWire) -> bool + Send + 'static,
+    ) -> EncAsks {
         let (mut base, _frames, _told, wire) = kwin_base();
         let (send, _sent) = std::sync::mpsc::sync_channel(4096);
         base.send = Arc::new(send);
@@ -1993,9 +2075,9 @@ mod tests {
             wire,
             stop: run.stop.clone(),
         };
-        let pipe = pipeline(capturer, enc);
+        let mut pipe = pipeline(capturer, enc);
         let mut vd = DownDisplay::default();
-        stream_screen(&base, &mut run, &mut vd, pipe, 0, &mut 0);
+        stream_screen(&base, &mut run, &mut vd, &mut pipe, 0, &mut 0, rebuilds);
         std::mem::take(&mut *asks.lock().unwrap())
     }
 
@@ -2084,5 +2166,68 @@ mod tests {
         };
         let asks = streamed(StillSource::default(), true, until);
         assert_eq!(asks.keyframes, 1, "the ask was dropped");
+    }
+
+    /// A capture lost while its compositor is down is rebuilt until the compositor is back: the
+    /// screen outlasts the four tries of one build.
+    #[test]
+    fn a_further_screen_outlasts_a_capture_outage() {
+        let (base, _frames, _told, _wire) = kwin_base();
+        let mut run = screen_run();
+        let creates = Arc::new(AtomicU32::new(0));
+        let vd = DownDisplay {
+            creates: creates.clone(),
+            last: 5,
+            stop: run.stop.clone(),
+        };
+        let mut display = ScreenDisplay {
+            vd: Box::new(vd),
+            plan: base.plan,
+            intent: screen_intent(&run.ask, base.plan.codec),
+            who: Some([4; 32]),
+            glass: Default::default(),
+        };
+        let lost = pf_capture::FakeCapturer {
+            frames: [Err(anyhow::anyhow!("the output went away"))].into(),
+            ..Default::default()
+        };
+        let pipe = pipeline(lost, super::super::swap::tests::NullEnc);
+        run_pipelines(&base, &mut run, &mut display, pipe);
+        assert_eq!(creates.load(Ordering::SeqCst), 5, "displays asked for");
+    }
+
+    /// A rung the source's recovery ladder leaves to the loop runs: here the encoder reset.
+    #[test]
+    fn a_further_screen_runs_its_sources_recovery_rung() {
+        let source = pf_capture::FakeCapturer {
+            events: [vec![pf_capture::SourceEvent::RunStage(
+                pf_frame::recovery::Stage::EncoderReset,
+            )]]
+            .into(),
+            supervised: Some(Default::default()),
+            ..quick_source()
+        };
+        let asks = streamed(source, true, |a, _| a.submits.len() == 5);
+        assert_eq!(
+            asks.resets,
+            [0],
+            "the rung waited for a loop that never ran it"
+        );
+    }
+
+    /// Only a frame the source delivered after the rebuild, and the encoder took, clears the
+    /// loss count: a capture that dies again on its first frame runs the count out.
+    #[test]
+    fn a_further_screens_loss_count_clears_on_a_delivered_frame() {
+        use super::super::swap::tests::{frame, SMALL};
+        for (first, left) in [(Some(frame(SMALL)), 0), (None, 3)] {
+            let mut rebuilds = 3;
+            let source = pf_capture::FakeCapturer {
+                frames: [Ok(first), Err(anyhow::anyhow!("the output went away"))].into(),
+                ..quick_source()
+            };
+            streamed_after(&mut rebuilds, source, true, |_, _| false);
+            assert_eq!(rebuilds, left);
+        }
     }
 }
