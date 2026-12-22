@@ -91,6 +91,11 @@ impl InjectorService {
 /// 2 s between reopen attempts after open/worker death, so a dead portal is not hit once per event.
 const INJECTOR_REOPEN_BACKOFF: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// How often an idle service checks whether the session that switched a lock on has ended.
+/// Local typing can carry the lock for that long. With no such lock on, the service never
+/// wakes for it.
+const LOCK_CHECK: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// The service thread's injector and its reopen policy.
 #[derive(Default)]
 struct InjectorSlot {
@@ -99,13 +104,17 @@ struct InjectorSlot {
     open_backend: Option<Backend>,
     /// Last open or inject failure. The next open waits [`INJECTOR_REOPEN_BACKOFF`] from it.
     last_failed: Option<std::time::Instant>,
+    /// Every lock ([`InputInjector::locks`]) a session switched on and nobody switched off
+    /// since, with that session's end flag.
+    locks: Vec<(u32, Arc<AtomicBool>)>,
 }
 
 impl InjectorSlot {
     /// Block for the next event, running the injector's `on_deadline` whenever its deadline
-    /// passes first, then drain the backlog behind it into `batch`, which keeps its capacity
-    /// from wake to wake. Events [`Queued::admitted`] refuses leave the batch here, before
-    /// [`coalesce`] and the warp see them. `false` once every sender has dropped.
+    /// passes first and clearing an ended session's locks within [`LOCK_CHECK`]. Then drain the
+    /// backlog behind it into `batch`, which keeps its capacity from wake to wake. Events
+    /// [`Queued::admitted`] refuses leave the batch here, before [`coalesce`] and the warp see
+    /// them. `false` once every sender has dropped.
     fn next_batch(
         &mut self,
         rx: &std::sync::mpsc::Receiver<Queued>,
@@ -113,7 +122,9 @@ impl InjectorSlot {
     ) -> bool {
         use std::sync::mpsc::RecvTimeoutError;
         let first = loop {
-            let Some(due) = self.injector.as_ref().and_then(|i| i.deadline()) else {
+            let due = self.injector.as_ref().and_then(|i| i.deadline());
+            let check = (!self.locks.is_empty()).then(|| std::time::Instant::now() + LOCK_CHECK);
+            let Some(due) = due.into_iter().chain(check).min() else {
                 match rx.recv() {
                     Ok(ev) => break ev,
                     Err(_) => return false,
@@ -125,6 +136,7 @@ impl InjectorSlot {
                     if let Some(Err(e)) = self.injector.as_mut().map(|i| i.on_deadline()) {
                         self.fail(&e);
                     }
+                    self.clear_ended_locks();
                 }
                 Err(RecvTimeoutError::Disconnected) => return false,
             }
@@ -184,17 +196,51 @@ impl InjectorSlot {
         }
     }
 
+    /// Clear the locks that ended sessions switched on. A lock another session switched on, and
+    /// one that was on before, stay.
+    fn clear_ended_locks(&mut self) {
+        let mut over = 0;
+        self.locks.retain(|(locks, ended)| {
+            let live = !ended.load(Ordering::SeqCst);
+            if !live {
+                over |= locks;
+            }
+            live
+        });
+        if over == 0 {
+            return;
+        }
+        if let Some(Err(e)) = self.injector.as_mut().map(|i| i.clear_locks(over)) {
+            self.fail(&e);
+        }
+    }
+
     /// Inject in order, each event tested again right before it goes, so a session that ends
-    /// mid-batch stops typing there. A failure drops the injector and the rest of the batch,
-    /// which is stale by the time a later event reopens it.
+    /// mid-batch stops typing there. An ended session's locks go first, so a session that
+    /// follows it types without them; a lock an event switches on is noted for its session. A
+    /// failure drops the injector and the rest of the batch, which is stale by the time a later
+    /// event reopens it.
     fn inject_batch(&mut self, batch: &[Queued]) {
+        self.clear_ended_locks();
         let Some(inj) = self.injector.as_mut() else {
             return;
         };
         for q in batch.iter().filter(|q| q.admitted()) {
+            let before = inj.locks();
             if let Err(e) = inj.inject_queued(q) {
                 self.fail(&e);
                 return;
+            }
+            let after = inj.locks();
+            if after == before {
+                continue;
+            }
+            self.locks.retain_mut(|(locks, _)| {
+                *locks &= before & after;
+                *locks != 0
+            });
+            if let (Some(ended), on @ 1..) = (&q.ended, after & !before) {
+                self.locks.push((on, ended.clone()));
             }
         }
     }
@@ -359,7 +405,7 @@ fn coalesce(events: &[Queued], motion_reports: usize, out: &mut Vec<Queued>) {
 mod tests {
     use super::*;
     use punktfunk_core::input::{InputEvent, InputKind, SCROLL_FLAG_PRECISE};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     fn coalesced(events: Vec<InputEvent>, motion_reports: usize) -> Vec<InputEvent> {
@@ -533,6 +579,15 @@ mod tests {
         log: Rc<RefCell<Vec<u32>>>,
         fail_on: Option<u32>,
         ends: Option<Arc<AtomicBool>>,
+        /// Flipped by each key-down of [`CAPS`] or [`NUM`], as a keyboard's own state is.
+        locks: Rc<Cell<u32>>,
+    }
+
+    const CAPS: u32 = 0x14;
+    const NUM: u32 = 0x90;
+
+    fn lock_bit(code: u32) -> u32 {
+        u32::from(code == CAPS) | u32::from(code == NUM) << 1
     }
 
     impl InputInjector for Fake {
@@ -544,6 +599,18 @@ mod tests {
             if self.fail_on == Some(ev.code) {
                 anyhow::bail!("worker died");
             }
+            if ev.kind == InputKind::KeyDown {
+                self.locks.set(self.locks.get() ^ lock_bit(ev.code));
+            }
+            Ok(())
+        }
+
+        fn locks(&self) -> u32 {
+            self.locks.get()
+        }
+
+        fn clear_locks(&mut self, locks: u32) -> Result<()> {
+            self.locks.set(self.locks.get() & !locks);
             Ok(())
         }
     }
@@ -553,7 +620,95 @@ mod tests {
             log: log.clone(),
             fail_on,
             ends: None,
+            locks: Rc::default(),
         }))
+    }
+
+    /// A slot over a [`Fake`] whose locks the test reads, and two sessions' end flags.
+    fn locking() -> (InjectorSlot, Rc<Cell<u32>>, [Arc<AtomicBool>; 2]) {
+        let locks: Rc<Cell<u32>> = Rc::default();
+        let mut slot = InjectorSlot::default();
+        slot.ensure_open(None, || {
+            Ok(Box::new(Fake {
+                log: Rc::default(),
+                fail_on: None,
+                ends: None,
+                locks: locks.clone(),
+            }))
+        });
+        (slot, locks, Default::default())
+    }
+
+    fn press(slot: &mut InjectorSlot, session: &Arc<AtomicBool>, code: u32) {
+        let ev = mk(InputKind::KeyDown, code, 0, 0);
+        slot.inject_batch(&[Queued::of_session(ev, session)]);
+    }
+
+    /// Of two sessions on one injector, the one that ends takes only the locks it switched on
+    /// last. What another session or no session switched on stays.
+    #[test]
+    fn an_ended_session_takes_only_its_own_locks() {
+        // (who presses which key, what stays on once the first session has ended)
+        type Presses = &'static [(Option<usize>, u32)];
+        let rows: [(&str, Presses, u32); 6] = [
+            ("its own", &[(Some(0), CAPS), (Some(0), NUM)], 0),
+            ("the other's", &[(Some(1), CAPS), (Some(0), NUM)], CAPS),
+            ("on before", &[(None, CAPS), (Some(0), NUM)], CAPS),
+            (
+                "switched off and on again by the other",
+                &[(Some(0), CAPS), (Some(1), CAPS), (Some(1), CAPS)],
+                CAPS,
+            ),
+            ("off again", &[(Some(0), CAPS), (Some(0), CAPS)], 0),
+            (
+                "on before, off and on again",
+                &[(None, CAPS), (Some(0), CAPS), (Some(0), CAPS)],
+                0,
+            ),
+        ];
+        for (name, presses, stays) in rows {
+            let (mut slot, locks, sessions) = locking();
+            for &(who, code) in presses {
+                match who {
+                    Some(i) => press(&mut slot, &sessions[i], code),
+                    None => slot.inject_batch(&keys(&[code])),
+                }
+            }
+            sessions[0].store(true, Ordering::SeqCst);
+            slot.clear_ended_locks();
+            assert_eq!(locks.get(), lock_bit(stays), "{name}");
+        }
+    }
+
+    /// A client that reconnects at once and presses Caps Lock switches it on: the ended
+    /// session's lock goes before the press.
+    #[test]
+    fn a_reconnect_starts_without_the_last_sessions_locks() {
+        let (mut slot, locks, [first, next]) = locking();
+        press(&mut slot, &first, CAPS);
+        first.store(true, Ordering::SeqCst);
+        press(&mut slot, &next, CAPS);
+        assert_eq!(locks.get(), lock_bit(CAPS));
+        next.store(true, Ordering::SeqCst);
+        slot.clear_ended_locks();
+        assert_eq!(locks.get(), 0);
+    }
+
+    /// The injector is idle once its session ended, and no event says so: the wait itself
+    /// clears the lock.
+    #[test]
+    fn an_idle_service_clears_an_ended_sessions_lock() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut slot, locks, [session, _]) = locking();
+        press(&mut slot, &session, CAPS);
+        session.store(true, Ordering::SeqCst);
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(LOCK_CHECK * 3);
+            tx.send(keys(&[1]).remove(0)).unwrap();
+        });
+        assert!(slot.next_batch(&rx, &mut Vec::new()));
+        assert_eq!(locks.get(), 0);
+        late.join().unwrap();
     }
 
     fn keys(codes: &[u32]) -> Vec<Queued> {
@@ -616,6 +771,7 @@ mod tests {
                 log: Rc::clone(&log),
                 fail_on: None,
                 ends,
+                locks: Rc::default(),
             }))
         });
         let batch = [

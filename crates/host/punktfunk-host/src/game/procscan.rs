@@ -164,6 +164,22 @@ pub fn under(procs: &[ProcRef], root: u32) -> Vec<ProcRef> {
     under_tree(procs, &with_descendants(&[root]))
 }
 
+/// Whether a game Steam started runs below `root`, whoever launched it. With no `root`, one that
+/// runs outside this host's own process tree: in the box's session. A game with a process in
+/// `ends` is on its way out and does not count.
+#[cfg(target_os = "linux")]
+pub fn steam_game_runs(root: Option<u32>, ends: &[ProcRef]) -> bool {
+    let mut games = Scanner::system().steam_games();
+    games.retain(|reaper| ends.is_empty() || under(ends, reaper.pid).is_empty());
+    if games.is_empty() {
+        return false;
+    }
+    match root {
+        Some(root) => !under(&games, root).is_empty(),
+        None => under(&games, std::process::id()).len() < games.len(),
+    }
+}
+
 fn under_tree(procs: &[ProcRef], tree: &[u32]) -> Vec<ProcRef> {
     procs
         .iter()

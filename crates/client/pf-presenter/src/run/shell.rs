@@ -197,7 +197,7 @@ impl Shell {
             osd_scale_pref,
             game_mode: game_mode(),
             pacing_active: !arrival_override,
-            clock: WindowClock::new(native.refresh_hz),
+            clock: WindowClock::new(native.millihz()),
             knobs,
             backend,
             present_priority,

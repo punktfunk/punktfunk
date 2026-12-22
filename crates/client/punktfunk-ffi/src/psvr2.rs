@@ -533,9 +533,12 @@ pub unsafe extern "C" fn punktfunk_psvr2_camera_mode_request(
 }
 
 /// Both Sense controllers of one headset, from [`punktfunk_psvr2_controllers_new`]. Any thread but
-/// a real-time one may call: a camera feed takes as long as its tracker needs, every other call
-/// holds a lock for a few microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one
-/// monotonic clock, the one the headset's reports are fed with: `CLOCK_UPTIME_RAW` on a Mac.
+/// a real-time one may call. While [`punktfunk_psvr2_controllers_hands`] places the hands, a light
+/// report solves, and a controller's report now and then does too: at most 15 ms of work, longer
+/// when the thread waits for a core (134 ms measured on a loaded Mac). The states, the output reports and the controllers' reports never wait for
+/// another call's solve; the calibrations and the hands status do. Everything else takes
+/// microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one monotonic clock, the one
+/// the headset's reports are fed with: `CLOCK_UPTIME_RAW` on a Mac.
 pub struct PunktfunkPsvr2Controllers {
     inner: pf_psvr2::Controllers,
 }
@@ -547,6 +550,12 @@ pub const PUNKTFUNK_PSVR2_SOURCE_RIGHT: u8 = 1;
 /// [`punktfunk_psvr2_controllers_feed`]: a picture of the headset's tracking cameras, as their
 /// bulk endpoint gave it. `Unsupported`: this library has no camera tracker.
 pub const PUNKTFUNK_PSVR2_SOURCE_CAMERA: u8 = 2;
+/// [`punktfunk_psvr2_controllers_feed`]: a light report of the tracking cameras (interface 8,
+/// bulk `0x89`, 36,944 bytes), for [`punktfunk_psvr2_controllers_hands`].
+pub const PUNKTFUNK_PSVR2_SOURCE_LIGHTS: u8 = 3;
+/// [`punktfunk_psvr2_controllers_feed`]: one transfer from the camera calibration endpoint
+/// (interface 10, bulk `0x8B`), for [`punktfunk_psvr2_controllers_hands`].
+pub const PUNKTFUNK_PSVR2_SOURCE_CAMERA_CALIBRATION: u8 = 4;
 
 /// Bytes of the longest report for a controller.
 pub const PUNKTFUNK_PSVR2_REPORT_MAX: usize = 78;
@@ -639,6 +648,14 @@ unsafe fn one_controller<'a>(
 /// 64 on a cable. `BadPacket` for anything else or a wrong checksum, which changes nothing.
 /// `Unsupported` for the camera, `InvalidArg` for an unknown source.
 ///
+/// Light reports and camera calibration transfers go in as their endpoints give them, while
+/// [`punktfunk_psvr2_controllers_hands`] runs; without it they change nothing and answer `Ok`. A
+/// light report that is cut short, older than the one before or out of step with its arrival is
+/// `BadPacket`. A hand is placed only once the headset's camera calibration is the file's; one of
+/// another headset stops the placing and turns the lights off, and
+/// [`punktfunk_psvr2_controllers_hands_status`] says so until the app ends it. `Unsupported` for
+/// both in a library built without the hands.
+///
 /// `changed` (null skips it) gets 1 when a button or a touch changed, and 0 otherwise. A state
 /// leaves after each report that is taken, with [`punktfunk_connection_send_vr_state`].
 ///
@@ -657,6 +674,14 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_feed(
         if source == PUNKTFUNK_PSVR2_SOURCE_CAMERA {
             return Err(PunktfunkStatus::Unsupported);
         }
+        if source == PUNKTFUNK_PSVR2_SOURCE_LIGHTS
+            || source == PUNKTFUNK_PSVR2_SOURCE_CAMERA_CALIBRATION
+        {
+            // SAFETY: null or writable for one value (contract).
+            unsafe { put(changed, 0) };
+            // SAFETY: this function's contract covers `c`, `bytes` and `len`.
+            return unsafe { feed_cameras(c, source, bytes, len, arrival_ns) };
+        }
         // SAFETY: null or a live handle (contract).
         let (c, side) = unsafe { one_controller(c, source) }?;
         // SAFETY: null or readable for `len` bytes (contract).
@@ -665,6 +690,203 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_feed(
         // SAFETY: null or writable for one value (contract).
         unsafe { put(changed, u8::from(fed == Ok(true))) };
         fed.map(|_| ()).map_err(|_| PunktfunkStatus::BadPacket)
+    })
+}
+
+/// A light report or a camera calibration transfer for the hands.
+///
+/// # Safety
+/// `c` is null or a live handle; `bytes` is null or readable for `len` bytes.
+#[cfg(feature = "hands")]
+unsafe fn feed_cameras(
+    c: *const PunktfunkPsvr2Controllers,
+    source: u8,
+    bytes: *const u8,
+    len: usize,
+    arrival_ns: i64,
+) -> Result<(), PunktfunkStatus> {
+    // SAFETY: null or a live handle (contract).
+    let c = &unsafe { live(c) }?.inner;
+    // SAFETY: null or readable for `len` bytes (contract).
+    let bytes = unsafe { in_bytes(bytes, len) }?;
+    if source == PUNKTFUNK_PSVR2_SOURCE_LIGHTS {
+        return match c.feed_lights(bytes, arrival_ns) {
+            Some(Err(_)) => Err(PunktfunkStatus::BadPacket),
+            _ => Ok(()),
+        };
+    }
+    c.feed_camera_calibration(bytes);
+    Ok(())
+}
+
+/// Without the hands, no camera report is taken.
+///
+/// # Safety
+/// `c` is null or a live handle.
+#[cfg(not(feature = "hands"))]
+unsafe fn feed_cameras(
+    c: *const PunktfunkPsvr2Controllers,
+    _: u8,
+    _: *const u8,
+    _: usize,
+    _: i64,
+) -> Result<(), PunktfunkStatus> {
+    // SAFETY: null or a live handle (contract).
+    unsafe { live(c) }?;
+    Err(PunktfunkStatus::Unsupported)
+}
+
+/// Place both controllers by the headset's cameras, with the hand calibration file at `path`
+/// (UTF-8, NUL-terminated): one headset's cameras, lenses and controllers. Until the cameras saw
+/// a hand, and without a file, a hand stays at its assumed place beside the head.
+///
+/// After `Ok`: send [`punktfunk_psvr2_camera_mode_request`] with
+/// `PUNKTFUNK_PSVR2_CAMERAS_CONTROLLERS`, that one SET and no GET; feed every light report and
+/// the camera calibration transfer, without which no hand is placed, with
+/// `PUNKTFUNK_PSVR2_SOURCE_LIGHTS` and `_CAMERA_CALIBRATION`; send each report
+/// [`punktfunk_psvr2_controllers_next_output`] gives, with the light timing in it, and ask it
+/// again at its `due_ns`.
+///
+/// A null `path` ends the placing, at the end of a stream and on every other way out: no flash
+/// is handed out after it, and each lit controller's "off" is, by that hand's first `next_output`
+/// 1 s after this call at the latest. A silent controller gets it too, a detached one does not.
+/// Keep asking `next_output` for both hands until [`punktfunk_psvr2_controllers_hands_status`]
+/// answers `NoFrame`, then send the camera mode request with `PUNKTFUNK_PSVR2_CAMERAS_OFF`.
+///
+/// `Io` when the file cannot be read, `InvalidArg` when it is not a hand calibration or while a
+/// placing has not ended, `Unsupported` in a library built without the hands.
+///
+/// # Safety
+/// `c` is a live handle; `path` is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_psvr2_controllers_hands(
+    c: *const PunktfunkPsvr2Controllers,
+    path: *const std::os::raw::c_char,
+) -> PunktfunkStatus {
+    answer(|| {
+        // SAFETY: null or a live handle (contract).
+        let c = &unsafe { live(c) }?.inner;
+        #[cfg(feature = "hands")]
+        {
+            // SAFETY: null or NUL-terminated, and read during this call only (contract).
+            let path = unsafe { opt_cstr(path) }.map_err(|_| PunktfunkStatus::InvalidArg)?;
+            let Some(path) = path else {
+                c.end_hands();
+                return Ok(());
+            };
+            let calibration = pf_psvr2::hands::Calibration::read(path.as_ref()).map_err(|e| {
+                tracing::warn!(error = %e, "hand calibration refused");
+                match e {
+                    pf_psvr2::hands::CalibrationError::Read(_) => PunktfunkStatus::Io,
+                    _ => PunktfunkStatus::InvalidArg,
+                }
+            })?;
+            match c.start_hands(calibration) {
+                true => Ok(()),
+                false => Err(PunktfunkStatus::InvalidArg),
+            }
+        }
+        #[cfg(not(feature = "hands"))]
+        {
+            let _ = (c, path);
+            Err(PunktfunkStatus::Unsupported)
+        }
+    })
+}
+
+/// [`PunktfunkPsvr2Hands::headset`]: no camera calibration came yet; nothing is placed.
+pub const PUNKTFUNK_PSVR2_HEADSET_UNKNOWN: u8 = 0;
+/// [`PunktfunkPsvr2Hands::headset`]: the headset is the calibration file's.
+pub const PUNKTFUNK_PSVR2_HEADSET_SAME: u8 = 1;
+/// [`PunktfunkPsvr2Hands::headset`]: another headset; nothing is placed and the lights are off.
+pub const PUNKTFUNK_PSVR2_HEADSET_FOREIGN: u8 = 2;
+
+/// One hand in [`PunktfunkPsvr2Hands`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PunktfunkPsvr2HandStatus {
+    /// Light reports in which the cameras placed this hand.
+    pub seen: u64,
+    /// When the controller's lights flash after an exposure, µs; −1 while not known.
+    pub light_delay_us: i32,
+    /// Times the controller started over after a silence or a clock that jumped.
+    pub restarts: u32,
+    /// Non-zero while the cameras place the hand at the asked moment.
+    pub placed: u8,
+    /// Zero.
+    pub reserved: [u8; 7],
+}
+
+/// How the placing by the cameras goes, for a log line. The library writes it whole; growing it
+/// is an ABI bump.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PunktfunkPsvr2Hands {
+    /// Light reports solved.
+    pub exposures: u64,
+    pub left: PunktfunkPsvr2HandStatus,
+    pub right: PunktfunkPsvr2HandStatus,
+    /// `PUNKTFUNK_PSVR2_HEADSET_*`: whether the headset is the calibration file's.
+    pub headset: u8,
+    /// Zero.
+    pub reserved: [u8; 7],
+}
+
+const _: () = assert!(
+    core::mem::size_of::<PunktfunkPsvr2HandStatus>() == 24
+        && core::mem::size_of::<PunktfunkPsvr2Hands>() == 64
+);
+
+/// How the placing goes at `now_ns`, into `out`. `NoFrame`, with `out` untouched, while no
+/// placing runs: before [`punktfunk_psvr2_controllers_hands`] and once the last "off" after its
+/// end went. A placing for another headset runs, placing nothing, until the app ends it.
+/// `Unsupported` in a library built without the hands.
+///
+/// # Safety
+/// `c` is a live handle; `out` is writable for one [`PunktfunkPsvr2Hands`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_psvr2_controllers_hands_status(
+    c: *const PunktfunkPsvr2Controllers,
+    now_ns: i64,
+    out: *mut PunktfunkPsvr2Hands,
+) -> PunktfunkStatus {
+    answer(|| {
+        // SAFETY: null or a live handle (contract).
+        let c = &unsafe { live(c) }?.inner;
+        if out.is_null() {
+            return Err(PunktfunkStatus::NullPointer);
+        }
+        #[cfg(feature = "hands")]
+        {
+            let s = c.hands_status().ok_or(PunktfunkStatus::NoFrame)?;
+            let placed = c.hands_placed(now_ns);
+            let hand = |i: usize| PunktfunkPsvr2HandStatus {
+                seen: s.hands[i].seen,
+                light_delay_us: s.hands[i].light_delay_ms.map_or(-1, |ms| (ms * 1e3) as i32),
+                restarts: s.hands[i].restarts,
+                placed: u8::from(placed[i]),
+                reserved: [0; 7],
+            };
+            let status = PunktfunkPsvr2Hands {
+                exposures: s.exposures,
+                left: hand(0),
+                right: hand(1),
+                headset: match s.headset {
+                    pf_psvr2::hands::Match::Unknown => PUNKTFUNK_PSVR2_HEADSET_UNKNOWN,
+                    pf_psvr2::hands::Match::Same => PUNKTFUNK_PSVR2_HEADSET_SAME,
+                    pf_psvr2::hands::Match::Foreign => PUNKTFUNK_PSVR2_HEADSET_FOREIGN,
+                },
+                reserved: [0; 7],
+            };
+            // SAFETY: `out` is non-null and writable for one struct (contract).
+            unsafe { put(out, status) };
+            Ok(())
+        }
+        #[cfg(not(feature = "hands"))]
+        {
+            let _ = (c, now_ns);
+            Err(PunktfunkStatus::Unsupported)
+        }
     })
 }
 
@@ -749,7 +971,10 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_output(
 /// `NoFrame` when none is due: `out` then holds only `due_ns`. Ask again at `due_ns`, after each
 /// [`punktfunk_psvr2_controllers_output`], after a controller's first report and after each camera
 /// feed. Send the reports in the order they come, one sender per controller: each carries a
-/// running number.
+/// running number. While [`punktfunk_psvr2_controllers_hands`] places the hands, every report
+/// carries the controller's light command, a new one at most once a second, and `due_ns` is at
+/// most 100 ms away. A command counts as taken once its report is handed out here: send a
+/// refused report again until the system takes it.
 ///
 /// # Safety
 /// `c` is a live handle; `out` is writable for one [`PunktfunkPsvr2Report`].
@@ -791,12 +1016,12 @@ fn hand_body(p: &pf_psvr2::HandPose) -> PunktfunkVrBody {
     PunktfunkVrBody {
         position: p.position,
         orientation: [q.w, q.x, q.y, q.z],
-        linear_velocity: [0.0; 3],
+        linear_velocity: p.linear_velocity,
         angular_velocity: p.angular_velocity,
-        tracking: if p.oriented {
-            PUNKTFUNK_VR_TRACKING_ROTATION_ONLY
-        } else {
-            PUNKTFUNK_VR_TRACKING_LOST
+        tracking: match (p.placed, p.oriented) {
+            (true, _) => PUNKTFUNK_VR_TRACKING_TRACKED,
+            (false, true) => PUNKTFUNK_VR_TRACKING_ROTATION_ONLY,
+            (false, false) => PUNKTFUNK_VR_TRACKING_LOST,
         },
         reserved: [0; 3],
     }
@@ -1214,7 +1439,7 @@ mod tests {
                 feed(PUNKTFUNK_PSVR2_SOURCE_CAMERA, 78).0,
                 PunktfunkStatus::Unsupported
             );
-            assert_eq!(feed(3, 78).0, PunktfunkStatus::InvalidArg);
+            assert_eq!(feed(5, 78).0, PunktfunkStatus::InvalidArg);
             assert_eq!(feed(left_hand, 78).0, PunktfunkStatus::Ok);
 
             let hands = PUNKTFUNK_VR_STATE_LEFT_HAND | PUNKTFUNK_VR_STATE_RIGHT_HAND;
@@ -1375,6 +1600,78 @@ mod tests {
             assert_eq!(s, PunktfunkStatus::NullPointer);
             punktfunk_psvr2_controllers_free(c);
             punktfunk_psvr2_controllers_free(ptr::null_mut());
+        }
+    }
+
+    /// Without a placing, or in a library without the hands, the camera reports change nothing
+    /// and the status has nothing to say.
+    #[test]
+    fn the_hands_calls_without_a_calibration() {
+        let h = punktfunk_psvr2_headset_new();
+        let lights = vec![0u8; pf_psvr2::LIGHT_REPORT_SIZE];
+        let missing = c"/no/such/hands.json";
+        let mut status = PunktfunkPsvr2Hands::default();
+        // SAFETY: `h` and `c` are live until freed here; every buffer is a local of the length
+        // passed; null arguments are documented cases.
+        unsafe {
+            let c = punktfunk_psvr2_controllers_new(h);
+            let skip = ptr::null_mut();
+            let feed = |source| {
+                punktfunk_psvr2_controllers_feed(c, source, lights.as_ptr(), lights.len(), 0, skip)
+            };
+            let on = cfg!(feature = "hands");
+            let ok_or_unsupported = if on {
+                PunktfunkStatus::Ok
+            } else {
+                PunktfunkStatus::Unsupported
+            };
+            assert_eq!(feed(PUNKTFUNK_PSVR2_SOURCE_LIGHTS), ok_or_unsupported);
+            assert_eq!(
+                feed(PUNKTFUNK_PSVR2_SOURCE_CAMERA_CALIBRATION),
+                ok_or_unsupported
+            );
+            let none = if on {
+                PunktfunkStatus::NoFrame
+            } else {
+                PunktfunkStatus::Unsupported
+            };
+            assert_eq!(
+                punktfunk_psvr2_controllers_hands_status(c, 0, &mut status),
+                none
+            );
+            assert_eq!(status, PunktfunkPsvr2Hands::default());
+            let io = if on {
+                PunktfunkStatus::Io
+            } else {
+                PunktfunkStatus::Unsupported
+            };
+            assert_eq!(punktfunk_psvr2_controllers_hands(c, missing.as_ptr()), io);
+            assert_eq!(
+                punktfunk_psvr2_controllers_hands(c, ptr::null()),
+                ok_or_unsupported
+            );
+            assert_eq!(
+                punktfunk_psvr2_controllers_hands(ptr::null(), ptr::null()),
+                PunktfunkStatus::NullPointer
+            );
+            #[cfg(feature = "hands")]
+            {
+                let bad =
+                    std::env::temp_dir().join(format!("pf-hands-bad-{}.json", std::process::id()));
+                std::fs::write(
+                    &bad,
+                    b"{\"format\": \"punktfunk-psvr2-hands\", \"version\": 1}",
+                )
+                .unwrap();
+                let path = std::ffi::CString::new(bad.to_str().unwrap()).unwrap();
+                assert_eq!(
+                    punktfunk_psvr2_controllers_hands(c, path.as_ptr()),
+                    PunktfunkStatus::InvalidArg
+                );
+                std::fs::remove_file(bad).unwrap();
+            }
+            punktfunk_psvr2_controllers_free(c);
+            punktfunk_psvr2_headset_free(h);
         }
     }
 }

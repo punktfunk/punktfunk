@@ -14,7 +14,10 @@ cd "$(dirname "$0")/.."
 TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 
 # The macOS library is universal: Apple silicon and Intel. Simulators stay arm64-only.
-TARGETS_MAC=(aarch64-apple-darwin x86_64-apple-darwin)
+# MAC_TARGETS=aarch64-apple-darwin builds a library for Apple silicon alone.
+read -ra TARGETS_MAC <<< "${MAC_TARGETS:-aarch64-apple-darwin x86_64-apple-darwin}"
+# Extra cargo features for the macOS slices alone. `hands` also needs PF_HANDS_LIB_DIR.
+MAC_FEATURES="${MAC_FEATURES:-}"
 BUILD_IOS="${BUILD_IOS:-0}" # BUILD_IOS=1 adds iOS device + simulator slices (rustup targets aarch64-apple-ios{,-sim})
 BUILD_TVOS="${BUILD_TVOS:-0}" # BUILD_TVOS=1 adds tvOS slices, std built from rust-src with $NIGHTLY
 BUILD_VISIONOS="${BUILD_VISIONOS:-0}" # BUILD_VISIONOS=1 adds visionOS slices, same $NIGHTLY
@@ -127,7 +130,8 @@ fi
 # "object file was built for newer macOS version" warnings.
 skia_fetch "${TARGETS_MAC[@]}"
 for t in "${TARGETS_MAC[@]}"; do
-    MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p punktfunk-client-apple --target "$t"
+    MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p punktfunk-client-apple --target "$t" \
+        ${MAC_FEATURES:+--features "$MAC_FEATURES"}
 done
 if [[ "$BUILD_IOS" == "1" ]]; then
     skia_fetch aarch64-apple-ios aarch64-apple-ios-sim
@@ -153,9 +157,9 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p "$STAGE/macos"
-lipo -create \
-    "$TARGET_DIR"/aarch64-apple-darwin/release/libpunktfunk_apple.a \
-    "$TARGET_DIR"/x86_64-apple-darwin/release/libpunktfunk_apple.a \
+MAC_LIBS=()
+for t in "${TARGETS_MAC[@]}"; do MAC_LIBS+=("$TARGET_DIR/$t/release/libpunktfunk_apple.a"); done
+lipo -create "${MAC_LIBS[@]}" \
     -output "$STAGE/macos/libpunktfunk_apple.a"
 
 # Headers dir: the generated C headers (core's with the quic API force-enabled) + a modulemap

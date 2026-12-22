@@ -380,8 +380,10 @@ pub(super) fn spawn_planes(
     );
     // Also for a stream that starts SDR on a display lit in HDR: a decoder rebuilt when its
     // content turns HDR is configured before the capture's own metadata arrives. A joiner's
-    // stream never turns, so only its own range counts.
-    let turns_hdr = n.terms.verdict.display_hdr && !n.terms.tenure.join_live();
+    // stream never turns, nor does one to a client that takes no HDR.
+    let turns_hdr = n.terms.verdict.display_hdr
+        && hello.video_caps & punktfunk_core::quic::VIDEO_CAP_HDR != 0
+        && !n.terms.tenure.join_live();
     if n.terms.verdict.hdr || turns_hdr {
         send_hdr_baseline(&conn, hello.display_hdr);
     }
