@@ -71,6 +71,8 @@ pub(crate) use handshake::{redirect, rollover};
 /// `PUNKTFUNK_WIRE_MTU`, the control-connection path-MTU watch, and the per-peer shard clamp.
 mod wire_mtu;
 
+/// What a session may do on the compositor its stream runs on ([`caps::LiveCaps`]).
+mod caps;
 mod control;
 mod cursor_fwd;
 /// How a session holds its display: [`geometry::Tenure`], [`geometry::Hold`].
@@ -80,8 +82,8 @@ mod stream;
 #[cfg(target_os = "linux")]
 pub(crate) use stream::vr::running as running_vr;
 use stream::{
-    reconfig_allowed, software_stream, synthetic_abr_stream, synthetic_stream, virtual_stream,
-    SessionContext, StreamCommon, SynthAbrContext,
+    software_stream, synthetic_abr_stream, synthetic_stream, virtual_stream, SessionContext,
+    StreamCommon, SynthAbrContext,
 };
 mod wiring;
 pub use stream::{Content, KeyframeAnswer, SynthAbrShape, DEFAULT_IDR_PCT};
@@ -202,8 +204,10 @@ pub fn run(opts: Punktfunk1Options) -> Result<()> {
         tracing::warn!(error = %format!("{e:#}"), "owner profile not created");
     }
     profiles.share_light_seats();
+    let slots = crate::session_slots::pool(opts.max_concurrent);
+    let profiles = Arc::new(profiles);
     // No management API → advertise no `mgmt` port (0).
-    rt.block_on(serve(opts, 0, np, Arc::new(profiles), stats, ident, None))
+    rt.block_on(serve(opts, slots, 0, np, profiles, stats, ident, None))
 }
 
 /// [`run`] with an in-memory identity. Tests must not mint `native-cert.pem` in the real
@@ -222,7 +226,9 @@ fn run_ephemeral(opts: Punktfunk1Options) -> Result<()> {
     )?);
     let stats = StatsRecorder::new(crate::stats_recorder::default_dir());
     let ident = crate::identity::ephemeral()?;
-    rt.block_on(serve(opts, 0, np, test_profiles(), stats, ident, None))
+    let slots = crate::session_slots::pool(opts.max_concurrent);
+    let profiles = test_profiles();
+    rt.block_on(serve(opts, slots, 0, np, profiles, stats, ident, None))
 }
 
 /// A profile store in a scratch dir: tests never read or write the real `profiles.json`.
@@ -247,10 +253,6 @@ pub(crate) struct NativeServe {
     pub webtransport_bind: Option<std::net::SocketAddr>,
 }
 
-/// Default cap on concurrent streaming sessions, each with its own encoder. An admitted session
-/// past it waits for a slot (`slot_while_connected`).
-pub(crate) const DEFAULT_MAX_CONCURRENT: usize = 4;
-
 pub(crate) fn native_serve_opts(cfg: &NativeServe) -> Punktfunk1Options {
     let knobs = HostKnobs::get();
     Punktfunk1Options {
@@ -259,7 +261,7 @@ pub(crate) fn native_serve_opts(cfg: &NativeServe) -> Punktfunk1Options {
         seconds: 7 * 24 * 3600, // 7 days: a cap, not a cut of a live stream
         frames: 0,
         max_sessions: 0,
-        max_concurrent: DEFAULT_MAX_CONCURRENT,
+        max_concurrent: crate::session_slots::DEFAULT_MAX_CONCURRENT,
         require_pairing: cfg.require_pairing,
         allow_pairing: false,
         pairing_pin: None,
@@ -270,8 +272,11 @@ pub(crate) fn native_serve_opts(cfg: &NativeServe) -> Punktfunk1Options {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve(
     opts: Punktfunk1Options,
+    // The host's session limit. A session takes its slot once admitted (`slot_while_connected`).
+    sem: Arc<tokio::sync::Semaphore>,
     mgmt_port: u16,
     np: Arc<NativePairing>,
     profiles: Arc<crate::profiles::Profiles>,
@@ -413,14 +418,8 @@ pub(crate) async fn serve(
         spawn_box_watch(np.clone(), profiles.clone());
     }
 
-    // A session takes its permit once admitted (`slot_while_connected`). `0` = unlimited. Each
-    // arrival runs in a task of its own: its accept in the plane's turns, then the handshake and
-    // the pipeline, so a slow client never holds up the loop.
-    let permits = match opts.max_concurrent {
-        0 => tokio::sync::Semaphore::MAX_PERMITS,
-        n => n,
-    };
-    let sem = Arc::new(tokio::sync::Semaphore::new(permits));
+    // Each arrival runs in a task of its own: its accept in the plane's turns, then the handshake
+    // and the pipeline, so a slow client never holds up the loop.
     let host = || SessionHost {
         opts: Arc::clone(&opts),
         audio_cap: audio_cap.clone(),
@@ -1708,8 +1707,8 @@ struct Agreed {
     n: handshake::Negotiated,
     /// `Copy` so the control task's `async move` and SessionContext both keep it.
     codec: crate::encode::Codec,
-    live_reconfig_ok: bool,
-    exact_rate_ok: bool,
+    gates: caps::ModeGates,
+    told: caps::ToldCaps,
     format_change_ok: bool,
     /// The further screens the client asked for, when it speaks them.
     screens: Option<Vec<v2msg::Screen>>,
@@ -1767,30 +1766,28 @@ async fn negotiate_session(
         host_mbps = n.host_link.link_mbps,
         "link facts of both ends"
     );
-    // Live reconfigure is off for gamescope (resize must not relaunch the title), this device's
-    // `identity: per-client-mode` (resize would resolve a different slot) and a monitor
-    // mirror (physical head ignores the requested mode). The tenure is the handshake's: a
-    // console change mid-session must not change this session's answer. A `join` session is
-    // asked at each switch, by its display's hold.
+    // Read here and kept: a console change mid-session must not change this session's answer. A
+    // `join` session is asked at each switch, by its display's hold.
     let tenure = n.terms.tenure;
-    let live_reconfig_ok = {
-        let per_client_mode_identity = slot_follows_the_mode(
+    let gates = caps::ModeGates {
+        per_client_mode: slot_follows_the_mode(
             crate::vdisplay::policy::prefs(),
             scope.conn().peer_fingerprint(),
-        );
-        reconfig_allowed(
-            n.terms.compositor,
-            per_client_mode_identity,
-            tenure.mirrors(),
-        )
+        ),
+        mirrors: tenure.mirrors(),
+        vr: n.vr.is_some(),
     };
-    let exact_rate_ok = handshake::runs_exact_rate(n.terms.compositor, tenure.mirrors());
-    let format_change_ok = tenure.may_change_format();
-    // A VR session's size and format are the driver's pool: every ask to change them is refused.
-    let (live_reconfig_ok, format_change_ok) = match n.vr {
-        Some(_) => (false, false),
-        None => (live_reconfig_ok, format_change_ok),
-    };
+    // A VR session's format is the driver's pool: every ask to change it is refused.
+    let format_change_ok = tenure.may_change_format() && n.vr.is_none();
+    let told = caps::ToldCaps::new(
+        punktfunk_core::quic::SessionCaps {
+            compositor: n.welcome.compositor,
+            host_caps: n.welcome.host_caps,
+            host_caps2: n.welcome.host_caps2,
+            features: n.features,
+        },
+        first.features,
+    );
     let codec = n.terms.codec;
     tracing::info!(
         peer = %scope.conn().remote_address(),
@@ -1809,8 +1806,8 @@ async fn negotiate_session(
     Ok(Agreed {
         n,
         codec,
-        live_reconfig_ok,
-        exact_rate_ok,
+        gates,
+        told,
         format_change_ok,
         screens,
     })
@@ -1854,6 +1851,7 @@ async fn wire_session(
         shared,
     } = SessionWiring::new(
         &n.welcome,
+        agreed.told.sinks(),
         &n.terms.tenure,
         host.opts.source,
         crate::send_pacing::Ports::of(
@@ -1861,6 +1859,8 @@ async fn wire_session(
             (n.client_link.kind, n.client_link.mbps),
         ),
     );
+    #[cfg(test)]
+    tests::wired(&stream_ends.caps, &shared);
     // Shard renegotiation only if `Hello::max_shard_payload` and not PyroWave (PyroWave pins
     // the Welcome value for the session; a mid-stream re-key would desync). Not for a browser
     // either: the driver's targets are UDP-over-IP maths, and a WebTransport datagram also
@@ -1901,7 +1901,6 @@ async fn wire_session(
         clip_target(n.terms.compositor, &gamescope_xwayland),
     )
     .await;
-    let clip_available = clip.available;
     let to_control = ToControl {
         ctrl_send,
         ctrl_recv,
@@ -1912,6 +1911,7 @@ async fn wire_session(
         feedback_tx: planes.feedback_tx.downgrade(),
         clip_enabled: clip_enabled.clone(),
         clip,
+        gamescope_xwayland: gamescope_xwayland.clone(),
         session_grants: controls.grants.clone(),
         access_rx,
         audio_rx,
@@ -1929,12 +1929,6 @@ async fn wire_session(
         access_tx,
         &client_name,
     );
-    // No backend: decline fetches instead of hanging (coordinator owns `accept_bi` when live).
-    if !clip_available && pf_clipboard::enabled() {
-        if let Some(quic) = conn.as_quic() {
-            pf_clipboard::spawn_decline_loop(quic.clone());
-        }
-    }
     let wired = Wired {
         stream_ends,
         shared,
@@ -2063,6 +2057,7 @@ struct ToControl {
     feedback_tx: tokio::sync::mpsc::WeakSender<punktfunk_core::quic::v2::dgram::Feedback>,
     clip_enabled: Arc<AtomicBool>,
     clip: pf_clipboard::ClipCoord,
+    gamescope_xwayland: pf_clipboard::GamescopeXwayland,
     session_grants: Arc<AtomicU32>,
     access_rx: tokio::sync::mpsc::UnboundedReceiver<AccessUpdate>,
     audio_rx: tokio::sync::mpsc::UnboundedReceiver<punktfunk_core::quic::AudioState>,
@@ -2094,6 +2089,7 @@ fn spawn_control(
         feedback_tx,
         clip_enabled,
         clip,
+        gamescope_xwayland,
         session_grants,
         access_rx,
         audio_rx,
@@ -2133,8 +2129,8 @@ fn spawn_control(
         },
         anchored: features.has(punktfunk_core::quic::v2::registry::FEATURE_STREAM_CONFIG),
         codec,
-        live_reconfig_ok: agreed.live_reconfig_ok,
-        exact_rate_ok: agreed.exact_rate_ok,
+        gates: agreed.gates,
+        told: agreed.told,
         client_codecs: punktfunk_core::quic::advertised(hello.video_codecs),
         preferred_codec: hello.preferred_codec,
         // The synthetic source encodes test frames under any codec it is told; the others switch
@@ -2160,6 +2156,7 @@ fn spawn_control(
         shared,
         clip_enabled,
         clip,
+        gamescope_xwayland,
         session_grants,
         access_rx,
         audio_rx,
@@ -2890,9 +2887,9 @@ fn spawn_end_watch(scope: &SessionScope) {
 }
 
 /// The clipboard coordinator. Without CLIPBOARD at the start it never starts (a watcher that
-/// doesn't exist can't leak): an inert handle (`available: false`) keeps the control task's arms
-/// uniform — NOT_PERMITTED, and the decline loop still answers stray fetches. A running
-/// coordinator reads the live `grants` at each use. Fetch transfers are quinn streams, so a
+/// doesn't exist can't leak): an inert handle keeps the control task's arms uniform, and the
+/// decline loop answers stray fetches instead of leaving them open. A running coordinator reads
+/// the live `grants` at each use and owns every fetch. Fetch transfers are quinn streams, so a
 /// browser takes the inert arm until the control plane is carrier-agnostic.
 async fn start_clipboard(
     conn: &link::SessionLink,
@@ -2900,19 +2897,21 @@ async fn start_clipboard(
     enabled: Arc<AtomicBool>,
     target: pf_clipboard::ClipTarget,
 ) -> pf_clipboard::ClipCoord {
-    let quic = (grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0)
-        .then(|| conn.as_quic().cloned())
-        .flatten();
-    if let Some(quic) = quic {
-        return pf_clipboard::start(quic, enabled, grants, target).await;
+    #[cfg(test)]
+    if let Some(clip) = tests::scripted_clipboard() {
+        return clip;
     }
-    let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (_offer_tx, offer_rx) = tokio::sync::mpsc::unbounded_channel();
-    pf_clipboard::ClipCoord {
-        available: false,
-        cmd_tx,
-        offer_rx,
+    if let Some(quic) = conn.as_quic() {
+        if grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 {
+            if let Some(clip) = pf_clipboard::start(quic.clone(), enabled, grants, target).await {
+                return clip;
+            }
+        }
+        if pf_clipboard::enabled() {
+            pf_clipboard::spawn_decline_loop(quic.clone());
+        }
     }
+    pf_clipboard::ClipCoord::inert()
 }
 
 /// The clipboard a session on `compositor` shares. One that keeps its own (gamescope, on its

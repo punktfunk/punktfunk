@@ -28,8 +28,8 @@ pub(crate) struct CaptureFacts {
     pub(crate) buttons_held: bool,
     /// The session holds the pointer grant.
     pub(crate) pointer: bool,
-    /// The host takes absolute input, so a flip to desktop can land.
-    pub(crate) abs_ok: bool,
+    /// Game Mode keeps the mouse captured, so no flip to desktop lands.
+    pub(crate) pinned: bool,
     /// Where the client last put the host's pointer, in frame pixels.
     pub(crate) last_abs: Option<(i32, i32)>,
 }
@@ -61,8 +61,7 @@ pub(crate) struct Actions {
     /// Tell the host whether the client draws the pointer.
     pub(crate) client_draws: Option<bool>,
     /// The settled hint asks for the other mouse model (`true` = desktop). The capture
-    /// applies it where the host takes absolute input; a flip to desktop warps the pointer
-    /// to the host's.
+    /// applies it unless Game Mode pins it; a flip to desktop warps the pointer to the host's.
     pub(crate) want_desktop: Option<bool>,
 }
 
@@ -103,6 +102,22 @@ impl CursorModel {
         }
     }
 
+    /// The host changed what this session may do. A host that starts to forward its pointer
+    /// draws it itself until it hears who draws, so that is said again. On a new compositor
+    /// (`picked`: the player's model there, `true` = desktop) the old hint is gone too: no app
+    /// holds the pointer until a state says so, and a player who picked Capture stays there
+    /// until then, as after a chord.
+    pub(crate) fn host_changed(&mut self, picked: Option<bool>, now: Instant) {
+        self.sent_client_draws = None;
+        if let Some(desktop) = picked {
+            *self = CursorModel {
+                last_hint: Some(false),
+                hint_override: !desktop,
+                ..CursorModel::new(now)
+            };
+        }
+    }
+
     /// Desktop motion goes out as deltas while a host app hides the pointer under a held
     /// button and the settle has not flipped the model yet: positions would spin a camera
     /// that recentres the pointer each frame. Once started they last until the pointer
@@ -137,7 +152,7 @@ impl CursorModel {
         // stale spot. Without the pointer grant the host draws.
         let client_draws = i.capture.is_none_or(|c| {
             let hint_relative =
-                !self.hint_override && self.last_hint.is_some_and(|h| h || c.abs_ok);
+                !self.hint_override && self.last_hint.is_some_and(|h| h || !c.pinned);
             (!c.captured || c.desktop || hint_relative) && c.pointer
         });
         if i.negotiated && self.sent_client_draws != Some(client_draws) {
@@ -208,7 +223,7 @@ mod tests {
             desktop,
             buttons_held: false,
             pointer: true,
-            abs_ok: true,
+            pinned: false,
             last_abs: Some(HOST_AT),
         }
     }
@@ -326,8 +341,8 @@ mod tests {
             pointer: false,
             ..captured(true)
         };
-        let no_abs = CaptureFacts {
-            abs_ok: false,
+        let pinned = CaptureFacts {
+            pinned: true,
             ..captured(false)
         };
         let table: Vec<(&str, Vec<Op>)> = vec![
@@ -431,12 +446,12 @@ mod tests {
                 ],
             ),
             (
-                "a host without absolute input composites once the hint clears",
+                "a pinned stream's host composites once the hint clears",
                 vec![
-                    tick(0, inputs(no_abs, true), act(Some(false), None), false),
-                    tick(10, inputs(no_abs, true), act(Some(true), None), false),
-                    tick(20, inputs(no_abs, false), act(None, None), false),
-                    tick(30, inputs(no_abs, false), act(Some(false), None), false),
+                    tick(0, inputs(pinned, true), act(Some(false), None), false),
+                    tick(10, inputs(pinned, true), act(Some(true), None), false),
+                    tick(20, inputs(pinned, false), act(None, None), false),
+                    tick(30, inputs(pinned, false), act(Some(false), None), false),
                 ],
             ),
             (
@@ -509,5 +524,45 @@ mod tests {
         m.decide(&inputs(captured(true), false), at(600));
         let a = m.decide(&inputs(captured(false), false), at(850));
         assert_eq!(a.want_desktop, Some(true));
+    }
+
+    /// Off, on, and on across a switch this client saw only the end of: each time the host
+    /// composites until it hears who draws.
+    #[test]
+    fn who_draws_is_said_again_after_the_host_changed() {
+        let t0 = Instant::now();
+        let mut m = CursorModel::new(t0);
+        let on = inputs(captured(true), false);
+        let off = Inputs {
+            negotiated: false,
+            host: None,
+            ..on
+        };
+        assert_eq!(m.decide(&off, t0).client_draws, None, "no channel");
+        m.host_changed(Some(true), t0);
+        assert_eq!(m.decide(&on, t0).client_draws, Some(true));
+        assert_eq!(m.decide(&on, t0).client_draws, None, "said once");
+        m.host_changed(None, t0);
+        assert_eq!(m.decide(&on, t0).client_draws, Some(true));
+    }
+
+    /// The new desktop's first state says no app holds the pointer. That is no change of the
+    /// host's intent, so a player who toggled to Capture is not flipped back.
+    #[test]
+    fn a_picked_capture_holds_on_the_next_desktop() {
+        for (picked, want) in [(false, None), (true, Some(true))] {
+            let t0 = Instant::now();
+            let at = |ms| t0 + Duration::from_millis(ms);
+            let mut m = CursorModel::new(t0);
+            m.decide(&inputs(captured(true), true), at(0));
+            m.host_changed(Some(picked), at(100));
+            let relative = inputs(captured(false), false);
+            m.decide(&relative, at(110));
+            assert_eq!(m.decide(&relative, at(900)).want_desktop, want);
+            // An app takes the pointer and gives it back: the host's intent drives again.
+            m.decide(&inputs(captured(false), true), at(1000));
+            m.decide(&relative, at(1300));
+            assert_eq!(m.decide(&relative, at(1600)).want_desktop, Some(true));
+        }
     }
 }

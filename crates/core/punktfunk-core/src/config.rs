@@ -198,6 +198,11 @@ macro_rules! compositor_names {
                 }
             }
 
+            /// The host streams Steam's Game Mode or a game's own gamescope, not a desktop.
+            pub fn is_game_mode(self) -> bool {
+                matches!(self, Self::Gamescope)
+            }
+
             /// The spellings that name this row besides its name.
             #[cfg(test)]
             fn aliases(self) -> &'static [&'static str] {

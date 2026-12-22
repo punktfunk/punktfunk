@@ -55,12 +55,14 @@ pub struct GsPointer {
     /// One-shot: first SS_TOUCH is the breadcrumb if later stages stay silent.
     touch_seen: bool,
     /// The injector drops touch (wlroots), but the pen flag already told Moonlight not to
-    /// emulate a mouse: the first finger drives the pointer and left button instead. Decided at
-    /// the first touch, once the session's injector is known.
-    touch_as_mouse: Option<bool>,
-    /// gamescope reads no tablet, so there the pen is one more finger. Decided at the first
-    /// pen packet, once the session's injector is known.
-    pen_as_touch: Option<bool>,
+    /// emulate a mouse: the first finger drives the pointer and left button instead. The stream
+    /// moves between compositors, so it is asked as the first finger lands.
+    touch_as_mouse: fn() -> bool,
+    /// What [`Self::touch_as_mouse`] said for the fingers that are down.
+    fingers_drive_mouse: bool,
+    /// gamescope reads no tablet, so there the pen is one more finger. Asked at each packet of a
+    /// pen that does not touch.
+    pen_as_touch: fn() -> bool,
 }
 
 impl GsPointer {
@@ -72,8 +74,9 @@ impl GsPointer {
             saw_hover: false,
             touch_ids: Vec::new(),
             touch_seen: false,
-            touch_as_mouse: None,
-            pen_as_touch: None,
+            touch_as_mouse: || !crate::inject::touch_supported(),
+            fingers_drive_mouse: false,
+            pen_as_touch: pen_misses_session,
         }
     }
 
@@ -84,14 +87,25 @@ impl GsPointer {
         self.touch_ids.clear();
     }
 
+    /// A pen packet goes to the tablet or to a contact. A hovering pen leaves the tablet once
+    /// the stream is where nothing reads one.
     pub fn apply(&mut self, p: &SsPointer, sink: impl FnMut(InputEvent)) {
         match p {
-            SsPointer::Pen(pen) if *self.pen_as_touch.get_or_insert_with(pen_misses_session) => {
+            SsPointer::Pen(pen) if self.pen_goes_to_touch() => {
+                if self.pen.active() {
+                    self.pen.force_release();
+                }
                 self.apply_touch(&pen_contact(pen), sink)
             }
             SsPointer::Pen(pen) => self.apply_pen(pen),
             SsPointer::Touch(touch) => self.apply_touch(touch, sink),
         }
+    }
+
+    /// A stroke ends where it began. Between strokes the compositor that streams decides.
+    fn pen_goes_to_touch(&self) -> bool {
+        let inks = self.pen.active() && self.last.state & PEN_TOUCHING != 0;
+        !inks && (self.touch_ids.contains(&PEN_CONTACT_ID) || (self.pen_as_touch)())
     }
 
     fn apply_pen(&mut self, p: &SsPen) {
@@ -196,10 +210,11 @@ impl GsPointer {
             y: (y.clamp(0.0, 1.0) * TOUCH_SURFACE as f32) as i32,
             flags: (TOUCH_SURFACE << 16) | TOUCH_SURFACE,
         };
-        if *self
-            .touch_as_mouse
-            .get_or_insert_with(|| !crate::inject::touch_supported())
-        {
+        // A finger that is down lifts the way it landed, whatever the stream moved to since.
+        if t.event_type == LI_TOUCH_EVENT_DOWN && self.touch_ids.is_empty() {
+            self.fingers_drive_mouse = (self.touch_as_mouse)();
+        }
+        if self.fingers_drive_mouse {
             // Moonlight's left button is 1. `touch_ids` holds only the finger that owns the pointer.
             let owner = self.touch_ids.first() == Some(&t.pointer_id);
             let (x, y) = (t.x, t.y);
@@ -383,7 +398,7 @@ mod tests {
     #[test]
     fn touch_without_an_injector_drives_the_pointer_with_the_first_finger() {
         let mut g = GsPointer {
-            touch_as_mouse: Some(true),
+            touch_as_mouse: || true,
             ..GsPointer::new()
         };
         let mut got: Vec<InputEvent> = Vec::new();
@@ -415,7 +430,7 @@ mod tests {
     #[test]
     fn a_withdrawn_pointer_lifts_the_pen_and_frees_the_pointer() {
         let mut g = GsPointer {
-            touch_as_mouse: Some(true),
+            touch_as_mouse: || true,
             ..GsPointer::new()
         };
         let t = |pointer_id| SsTouch {
@@ -439,7 +454,7 @@ mod tests {
     #[test]
     fn touch_forwards_wire_touch_and_cancel_all_replays_ups() {
         let mut g = GsPointer {
-            touch_as_mouse: Some(false),
+            touch_as_mouse: || false,
             ..GsPointer::new()
         };
         let mut got: Vec<InputEvent> = Vec::new();
@@ -476,8 +491,8 @@ mod tests {
     #[test]
     fn pen_lands_as_touch_where_no_tablet_is_read() {
         let mut g = GsPointer {
-            touch_as_mouse: Some(false),
-            pen_as_touch: Some(true),
+            touch_as_mouse: || false,
+            pen_as_touch: || true,
             ..GsPointer::new()
         };
         let mut got: Vec<InputEvent> = Vec::new();
@@ -499,5 +514,79 @@ mod tests {
             ]
         );
         assert!(!g.pen.active(), "the tablet saw the pen");
+    }
+
+    /// A stroke under way as the stream changes compositor ends where it began, and the next
+    /// one goes where the new compositor reads it. A hovering pen moves at once.
+    #[test]
+    fn a_pen_follows_the_stream_between_compositors() {
+        let mut g = GsPointer {
+            touch_as_mouse: || false,
+            pen_as_touch: || false,
+            ..GsPointer::new()
+        };
+        let send = |g: &mut GsPointer, event_type| {
+            let mut got: Vec<InputKind> = Vec::new();
+            let packet = SsPointer::Pen(pen(event_type, 0.5, 0.5, 0.5));
+            g.apply(&packet, |e| got.push(e.kind));
+            got
+        };
+        let (down, moved, up) = (LI_TOUCH_EVENT_DOWN, LI_TOUCH_EVENT_MOVE, LI_TOUCH_EVENT_UP);
+        assert_eq!(send(&mut g, down), []);
+        g.pen_as_touch = || true;
+        assert_eq!(send(&mut g, moved), [], "the stroke stays on the tablet");
+        assert!(g.pen.active());
+        assert_eq!(send(&mut g, up), []);
+        assert!(!g.pen.active(), "and lifts there");
+
+        assert_eq!(send(&mut g, down), [InputKind::TouchDown]);
+        g.pen_as_touch = || false;
+        assert_eq!(send(&mut g, moved), [InputKind::TouchMove]);
+        assert_eq!(send(&mut g, up), [InputKind::TouchUp]);
+        assert!(!g.pen.active(), "the tablet saw none of it");
+
+        assert_eq!(send(&mut g, LI_TOUCH_EVENT_HOVER), []);
+        assert!(g.pen.active());
+        g.pen_as_touch = || true;
+        assert_eq!(send(&mut g, down), [InputKind::TouchDown]);
+        assert!(!g.pen.active(), "the tablet let go of the hovering pen");
+    }
+
+    /// Fingers down as the stream changes compositor lift the way they landed: the button the
+    /// first one pressed comes up, and one that landed as touch lifts as touch.
+    #[test]
+    fn a_finger_lifts_the_way_it_landed() {
+        let mut g = GsPointer {
+            touch_as_mouse: || true,
+            ..GsPointer::new()
+        };
+        let send = |g: &mut GsPointer, event_type, pointer_id| {
+            let mut got: Vec<InputKind> = Vec::new();
+            let touch = SsTouch {
+                event_type,
+                rotation: 0,
+                pointer_id,
+                x: 0.5,
+                y: 0.5,
+                pressure_or_distance: 0.5,
+            };
+            g.apply(&SsPointer::Touch(touch), |e| got.push(e.kind));
+            got
+        };
+        let (down, moved, up) = (LI_TOUCH_EVENT_DOWN, LI_TOUCH_EVENT_MOVE, LI_TOUCH_EVENT_UP);
+        let pressed = [InputKind::MouseMoveAbs, InputKind::MouseButtonDown];
+        assert_eq!(send(&mut g, down, 7), pressed);
+        assert_eq!(send(&mut g, down, 9), [], "one finger owns the pointer");
+        g.touch_as_mouse = || false;
+        assert_eq!(send(&mut g, moved, 7), [InputKind::MouseMoveAbs]);
+        assert_eq!(send(&mut g, up, 7), [InputKind::MouseButtonUp]);
+        assert_eq!(send(&mut g, moved, 9), [], "it never landed as touch");
+        assert_eq!(send(&mut g, up, 9), []);
+
+        assert_eq!(send(&mut g, down, 7), [InputKind::TouchDown]);
+        g.touch_as_mouse = || true;
+        assert_eq!(send(&mut g, moved, 7), [InputKind::TouchMove]);
+        assert_eq!(send(&mut g, up, 7), [InputKind::TouchUp]);
+        assert_eq!(send(&mut g, down, 7), pressed);
     }
 }

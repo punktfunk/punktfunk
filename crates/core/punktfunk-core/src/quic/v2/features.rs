@@ -7,8 +7,14 @@
 //! does not have.
 
 use super::registry::{
-    FEATURE_V1_CLIENT_CAPS, FEATURE_V1_HOST_CAPS, FEATURE_V1_HOST_CAPS2, FEATURE_V1_VIDEO_CAPS,
+    FEATURE_TOUCHPAD, FEATURE_TOUCHPAD_TAPS, FEATURE_V1_CLIENT_CAPS, FEATURE_V1_HOST_CAPS,
+    FEATURE_V1_HOST_CAPS2, FEATURE_V1_VIDEO_CAPS,
 };
+
+/// The features a [`SessionCaps`](crate::quic::SessionCaps) may move, because the compositor
+/// decides them. Every other feature stays as the handshake left it.
+pub const LIVE_FEATURES: FeatureSet =
+    FeatureSet(1 << FEATURE_TOUCHPAD | 1 << FEATURE_TOUCHPAD_TAPS);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FeatureSet(u128);
@@ -29,6 +35,11 @@ impl FeatureSet {
 
     pub fn union(self, other: FeatureSet) -> FeatureSet {
         FeatureSet(self.0 | other.0)
+    }
+
+    /// This set, with the bits of `mask` as `now` has them.
+    pub fn moved(self, mask: FeatureSet, now: FeatureSet) -> FeatureSet {
+        FeatureSet(self.0 & !mask.0 | now.0 & mask.0)
     }
 
     /// The bits from 32 up: what only this wire can say.

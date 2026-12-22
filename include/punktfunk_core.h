@@ -264,6 +264,13 @@
 #define PUNKTFUNK_REFORMAT_AUDIO 2
 #endif
 
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`PunktfunkConnectOpts::reformat`]: this caller reads the compositor, the host capability
+// bytes and the two host touchpad getters again whenever [`punktfunk_connection_caps_seq`]
+// moves.
+#define PUNKTFUNK_REFORMAT_CAPS 4
+#endif
+
 // Controller mouse is off: the pad plays. Equals `PadMouseMode::Off`.
 #define PUNKTFUNK_PAD_MOUSE_OFF 0
 
@@ -639,7 +646,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 99
+#define PUNKTFUNK_ABI_VERSION 100
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -2178,8 +2185,9 @@ typedef struct {
     // ([`punktfunk_pyrowave_kbps`]). `0`, which a shorter prefix defaults to, leaves the
     // host's own.
     uint16_t pyrowave_bpp_x100;
-    // `PUNKTFUNK_REFORMAT_*` bits: what this caller rebuilds when the host changes the stream's
-    // format mid-session. `0`, which a shorter prefix defaults to, keeps the format fixed.
+    // `PUNKTFUNK_REFORMAT_*` bits: what this caller follows when the host changes it
+    // mid-session, by rebuilding or by reading it again. `0`, which a shorter prefix defaults
+    // to, keeps all of it as it was at connect.
     uint8_t reformat;
     // Always `0`. Fills what would otherwise be padding.
     uint8_t reserved4[5];
@@ -4588,8 +4596,9 @@ PunktfunkStatus punktfunk_connection_mgmt_port(const PunktfunkConnection *c, uin
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Host capability bitfield from `Welcome` (`PUNKTFUNK_HOST_CAP_*`). Test
+// Host capability bitfield (`PUNKTFUNK_HOST_CAP_*`) as it stands now. Test
 // `CLIPBOARD` before offering the toggle, `PEN` before sending stylus batches.
+// `CURSOR`, `PEN` and `TEXT_INPUT` move with [`punktfunk_connection_caps_seq`].
 // Safe any time after connect.
 //
 // # Safety
@@ -4598,8 +4607,9 @@ PunktfunkStatus punktfunk_connection_host_caps(const PunktfunkConnection *c, uin
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Second host capability byte from `Welcome` (`PUNKTFUNK_HOST_CAP2_*`).
-// `0` toward a host that never sends the byte. Safe any time after connect.
+// Second host capability byte (`PUNKTFUNK_HOST_CAP2_*`) as it stands now. `TOUCH` moves
+// with [`punktfunk_connection_caps_seq`]. `0` toward a host that never sends the byte.
+// Safe any time after connect.
 //
 // # Safety
 // `c` is a valid connection handle; `caps` is writable (NULL is skipped).
@@ -4607,10 +4617,23 @@ PunktfunkStatus punktfunk_connection_host_caps2(const PunktfunkConnection *c, ui
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// How often the host changed what this session may do: `0` until the first change, one more
+// after each, as when the stream moves to another compositor. Stays `0` without
+// `PUNKTFUNK_REFORMAT_CAPS`. When it moved, read [`punktfunk_connection_compositor`],
+// [`punktfunk_connection_host_caps`], [`punktfunk_connection_host_caps2`],
+// [`punktfunk_connection_host_touchpad`] and [`punktfunk_connection_host_touchpad_taps`]
+// again, after this. Cheap enough to poll. Safe any time after connect.
+//
+// # Safety
+// `c` is a valid connection handle; `seq` is writable (NULL is skipped).
+PunktfunkStatus punktfunk_connection_caps_seq(const PunktfunkConnection *c, uint32_t *seq);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // `true` when the host presents touchpad frames as a touchpad of its own: test it before
 // [`punktfunk_connection_send_touchpad`]. With the player's Invert scroll direction on, the
 // client keeps its own scroll path, so the host's touchpad is not used: read this again after
-// [`punktfunk_connection_set_invert_scroll`].
+// [`punktfunk_connection_set_invert_scroll`], and when [`punktfunk_connection_caps_seq`] moves.
 //
 // # Safety
 // `c` is a valid connection handle; `presents` is writable (NULL is skipped).
@@ -4855,8 +4878,8 @@ PunktfunkStatus punktfunk_connection_next_clipboard(PunktfunkConnection *c,
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Compositor the host resolved (`PUNKTFUNK_COMPOSITOR_*`; Welcome echo of
-// [`punktfunk_connect_ex`]). `AUTO` = a host that didn't say. Stock gamescope's
+// Compositor the stream runs on (`PUNKTFUNK_COMPOSITOR_*`) as it stands now: it moves with
+// [`punktfunk_connection_caps_seq`]. `AUTO` = a host that didn't say. Stock gamescope's
 // PipeWire node carries no cursor, so the host composites one in.
 //
 // # Safety

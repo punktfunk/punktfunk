@@ -773,8 +773,9 @@ pub struct PunktfunkConnectOpts {
     /// ([`punktfunk_pyrowave_kbps`]). `0`, which a shorter prefix defaults to, leaves the
     /// host's own.
     pub pyrowave_bpp_x100: u16,
-    /// `PUNKTFUNK_REFORMAT_*` bits: what this caller rebuilds when the host changes the stream's
-    /// format mid-session. `0`, which a shorter prefix defaults to, keeps the format fixed.
+    /// `PUNKTFUNK_REFORMAT_*` bits: what this caller follows when the host changes it
+    /// mid-session, by rebuilding or by reading it again. `0`, which a shorter prefix defaults
+    /// to, keeps all of it as it was at connect.
     pub reformat: u8,
     /// Always `0`. Fills what would otherwise be padding.
     pub reserved4: [u8; 5],
@@ -1053,6 +1054,12 @@ pub const PUNKTFUNK_REFORMAT_VIDEO: u8 = 1;
 /// `punktfunk_connection_next_audio_pcm` returns `PUNKTFUNK_STATUS_AUDIO_FORMAT`.
 #[cfg(feature = "quic")]
 pub const PUNKTFUNK_REFORMAT_AUDIO: u8 = 2;
+
+/// [`PunktfunkConnectOpts::reformat`]: this caller reads the compositor, the host capability
+/// bytes and the two host touchpad getters again whenever [`punktfunk_connection_caps_seq`]
+/// moves.
+#[cfg(feature = "quic")]
+pub const PUNKTFUNK_REFORMAT_CAPS: u8 = 4;
 
 // No tail padding (append contract). On grow: freeze `CONNECT_OPTS_MIN_SIZE`, update these sizes.
 // `video_fit` sits in the byte v35–v40 callers zeroed as `reserved0`, `display_*_mm` in the
@@ -1555,6 +1562,7 @@ unsafe fn connect_params(
         probe_only: o.delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PROBE_ONLY != 0,
         rebuilds_decoder: o.reformat & PUNKTFUNK_REFORMAT_VIDEO != 0,
         reopens_audio: o.reformat & PUNKTFUNK_REFORMAT_AUDIO != 0,
+        follows_caps: o.reformat & PUNKTFUNK_REFORMAT_CAPS != 0,
         screens,
         shows_screens: o.shows_screens != 0,
         on_pending: o.on_pending.map(|f| {
