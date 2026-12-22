@@ -426,7 +426,17 @@ pub(super) fn resize_decision(
 
 /// The host runs on another compositor, which may take the size the last one refused: forget
 /// the last ask and restamp the debounce. [`resize_decision`] still skips a size that streams.
-fn ask_again(pending: &mut Option<Instant>, requested: &mut Option<SizeAsk>, now: Instant) {
+/// Game Mode (`pinned`) never takes a window's size, so arriving there asks nothing and shows
+/// no scrim; leaving it asks.
+fn ask_again(
+    pinned: bool,
+    pending: &mut Option<Instant>,
+    requested: &mut Option<SizeAsk>,
+    now: Instant,
+) {
+    if pinned {
+        return;
+    }
     *requested = None;
     *pending = Some(now);
 }
@@ -837,7 +847,8 @@ impl Shell {
         }
         // The streams a new window size restamps, and the one still on its way out of a split.
         if switched && (split || st.params.match_window || st.split_sized) {
-            ask_again(&mut st.resize_pending, &mut st.resize_requested, now);
+            let (pending, requested) = (&mut st.resize_pending, &mut st.resize_requested);
+            ask_again(cap.pinned(), pending, requested, now);
         }
         tracing::info!(
             compositor = c.resolved_compositor().as_str(),
@@ -1709,7 +1720,10 @@ mod tests {
         let at = t0 + ms(2000);
         let refused = ask(&mut pending, requested, at);
         assert_eq!(refused, ResizeAction::Settled(None), "asked already");
-        ask_again(&mut pending, &mut requested, at);
+        ask_again(true, &mut pending, &mut requested, at);
+        let arrived = ask(&mut pending, requested, at + ms(400));
+        assert_eq!(arrived, ResizeAction::Wait, "Game Mode is not asked");
+        ask_again(false, &mut pending, &mut requested, at);
         let again = ask(&mut pending, requested, at + ms(400));
         assert_eq!(again, ResizeAction::Settled(Some(window)));
         let next = ask(&mut pending, Some(window), at + ms(4000));
