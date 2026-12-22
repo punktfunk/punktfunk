@@ -1,9 +1,9 @@
 //! Client-side OS cursor: the host forwards SHAPE (reliable, cached by serial)
 //! and per-frame STATE (lossy `0xD0` — position/visibility). We draw it locally
-//! so pointer feel does not pay the video round-trip. Active only when
-//! `HOST_CAP_CURSOR` was in Welcome (host stopped compositing) and the DESKTOP
-//! mouse model is engaged — under capture the pointer is relative-locked and
-//! games draw their own cursor in-frame.
+//! so pointer feel does not pay the video round-trip. Active only while the host grants
+//! `HOST_CAP_CURSOR`, which follows its compositor, and the DESKTOP mouse model is
+//! engaged — under capture the pointer is relative-locked and games draw their own
+//! cursor in-frame.
 //!
 //! Host bitmaps are host-framebuffer pixels (they track host DPI). Scale by the video
 //! placement factor over the scale the backend applies to a cursor surface itself
@@ -11,7 +11,7 @@
 //! shapes are cached RAW and resampled per install — rebuild when serial or scale changes.
 
 use punktfunk_core::client::NativeClient;
-use punktfunk_core::quic::{CursorState, HOST_CAP_CURSOR};
+use punktfunk_core::quic::CursorState;
 use sdl3::mouse::{Cursor, MouseUtil, SystemCursor};
 use sdl3::pixels::PixelFormat;
 use sdl3::surface::Surface;
@@ -31,8 +31,9 @@ struct RawShape {
     hot_y: u32,
 }
 
+#[derive(Default)]
 pub struct CursorChannel {
-    /// Welcome carried `HOST_CAP_CURSOR`: host forwards instead of compositing.
+    /// The host forwards its pointer to this client instead of compositing it.
     negotiated: bool,
     shapes: HashMap<u32, RawShape>,
     /// Serial and fit-scale the installed OS cursor was built at. `None` is the
@@ -45,17 +46,48 @@ pub struct CursorChannel {
 }
 
 impl CursorChannel {
-    pub fn new(connector: &NativeClient) -> CursorChannel {
-        let negotiated = connector.host_caps() & HOST_CAP_CURSOR != 0;
+    /// The grant at connect. The host forwards from its first frame, so nothing queued is
+    /// dropped here.
+    pub fn new(negotiated: bool) -> CursorChannel {
         if negotiated {
             tracing::info!("cursor channel negotiated — host cursor renders locally");
         }
         CursorChannel {
             negotiated,
-            shapes: HashMap::new(),
-            installed: None,
-            installed_cursor: None,
-            state: None,
+            ..CursorChannel::default()
+        }
+    }
+
+    /// The host changed its grant. An edge forgets the shapes and the state, which belong to
+    /// the compositor it left. Queued shapes go with a withdrawn grant only: the host sends
+    /// each shape once, and after a new grant it sends none until it hears that the client
+    /// draws. `true` on an edge: the caller applies the capture again, which owns the
+    /// pointer's visibility.
+    pub fn follow(&mut self, connector: &NativeClient, negotiated: bool) -> bool {
+        if self.negotiated == negotiated {
+            return false;
+        }
+        while !negotiated && connector.next_cursor_shape(Duration::ZERO).is_ok() {}
+        while connector.next_cursor_state(Duration::ZERO).is_ok() {}
+        self.wear_default();
+        self.turn(negotiated);
+        tracing::info!(negotiated, "cursor channel follows the host");
+        true
+    }
+
+    fn turn(&mut self, negotiated: bool) {
+        self.negotiated = negotiated;
+        self.shapes.clear();
+        self.state = None;
+    }
+
+    /// Take a host shape off the local pointer.
+    fn wear_default(&mut self) {
+        if self.installed.take().is_some() {
+            if let Ok(c) = Cursor::from_system(SystemCursor::Arrow) {
+                c.set();
+                self.installed_cursor = Some(c); // keep it alive past set()
+            }
         }
     }
 
@@ -123,12 +155,7 @@ impl CursorChannel {
         if !desktop_active {
             // Capture or released: restore the system default so the pointer over
             // the window is not the host's shape.
-            if self.installed.take().is_some() {
-                if let Ok(c) = Cursor::from_system(SystemCursor::Arrow) {
-                    c.set();
-                    self.installed_cursor = Some(c); // keep it alive past set()
-                }
-            }
+            self.wear_default();
             return;
         }
         let Some(st) = self.state else { return };
@@ -222,4 +249,33 @@ fn resample_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A shape cached before the host turned the channel off is not worn once it is back.
+    #[test]
+    fn an_edge_forgets_the_hosts_shapes_and_state() {
+        let mut chan = CursorChannel::new(true);
+        let shape = RawShape {
+            rgba: vec![0; 4],
+            w: 1,
+            h: 1,
+            hot_x: 0,
+            hot_y: 0,
+        };
+        chan.shapes.insert(7, shape);
+        chan.state = Some(CursorState {
+            serial: 7,
+            flags: 0,
+            x: 0,
+            y: 0,
+        });
+        chan.turn(false);
+        assert!(!chan.negotiated() && chan.state().is_none());
+        chan.turn(true);
+        assert!(chan.negotiated() && chan.shapes.is_empty());
+    }
 }

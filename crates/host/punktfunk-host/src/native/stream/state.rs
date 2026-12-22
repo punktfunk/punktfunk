@@ -819,6 +819,7 @@ impl StreamState {
                 reconfig_result_tx: c.ends.reconfig_result_tx,
                 retarget_tx: c.ends.retarget_tx,
                 gap_tx: c.ends.gap_tx,
+                caps: c.ends.caps,
                 format_rx: c.ends.format_rx,
                 format_result_tx: c.ends.format_result_tx,
             },
@@ -1076,9 +1077,10 @@ fn display_request(
 ) -> (CursorPlan, crate::vdisplay::SessionParams) {
     let terms = &ctx.terms;
     let cursor_fwd = terms
+        .caps
         .cursor_forward
         .then(super::super::cursor_fwd::CursorForwarder::new);
-    if terms.cursor_forward {
+    if terms.caps.cursor_forward {
         tracing::info!("cursor channel negotiated — forwarding shape/state, encoder blend off");
     }
     let (gamescope_composite, metadata_composite) = composite_plan(
@@ -1107,7 +1109,7 @@ fn display_request(
         display_mm: terms.display_mm,
         monitor_mm: terms.monitor_mm,
         hdr: terms.verdict.display_hdr,
-        hw_cursor: terms.cursor_forward || metadata_composite,
+        hw_cursor: terms.caps.cursor_forward || metadata_composite,
         join_live: terms.tenure.join_live(),
         quit: ctx.common.life.quit_flag().clone(),
         launch: ctx.launch.command().map(str::to_owned),
@@ -1790,6 +1792,7 @@ mod tests {
             tenure: Arc::new(crate::native::geometry::TenureCell::new(
                 &crate::native::geometry::Tenure::of(None, false),
             )),
+            sinks: Arc::default(),
         };
         let common = StreamCommon {
             session,
@@ -1811,6 +1814,7 @@ mod tests {
                 reconfig_result_tx: unbounded_channel().0,
                 retarget_tx: unbounded_channel().0,
                 gap_tx: unbounded_channel().0,
+                caps: crate::native::caps::CapsLane::new().0,
                 start_tx: unbounded_channel().0,
                 cursor_shape_tx: tokio::sync::watch::channel(None).0,
                 screens_rx: channel().1,
@@ -2501,8 +2505,12 @@ mod tests {
                     vr: None,
                 },
                 codec: crate::encode::Codec::H265,
-                live_reconfig_ok: false,
-                exact_rate_ok: false,
+                gates: crate::native::caps::ModeGates {
+                    per_client_mode: true,
+                    mirrors: false,
+                    vr: false,
+                },
+                told: crate::native::caps::ToldCaps::new(Default::default(), Default::default()),
                 format_change_ok: false,
                 screens: None,
             }

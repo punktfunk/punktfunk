@@ -65,6 +65,10 @@ pub mod keymap_sdl;
 // The env knobs, read once per open: built on every platform, used by `run` and `vk`.
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 mod knobs;
+// Pure rules for a host that changes compositor: built (and tested) on every platform, used by
+// `input` and `run`.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+mod live_caps;
 #[cfg(any(target_os = "linux", windows))]
 pub mod overlay;
 #[cfg(any(target_os = "linux", windows))]

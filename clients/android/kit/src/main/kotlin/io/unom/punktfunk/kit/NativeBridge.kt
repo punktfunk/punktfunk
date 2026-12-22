@@ -900,6 +900,12 @@ object NativeBridge {
     const val TAP_RELEASE = 0x4000_0000
 
     /**
+     * Moves each time the host changes what the session may do; then read the pen, touch, text,
+     * cursor and touchpad getters again. Read it before them. `0` until the first change.
+     */
+    external fun nativeCapsSeq(handle: Long): Int
+
+    /**
      * Whether the host advertised full-fidelity stylus injection (`HOST_CAP_PEN`) — the gate
      * for splitting stylus pointers out of the touch path onto the pen plane. False on `0`.
      */

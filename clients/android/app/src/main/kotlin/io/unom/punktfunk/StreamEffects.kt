@@ -75,15 +75,17 @@ internal fun rememberStartBanner(handle: Long): StartBanner {
 /**
  * The decoder's picture size once known: a host framing the picture for this device (a join, a
  * mirrored head) sends a size other than the mode, and the placement follows the frames.
+ * [onPoll] runs on each 500 ms poll, for what else the stream re-reads at that pace.
  */
 @Composable
-internal fun rememberDecodedSize(handle: Long): State<IntArray?> {
+internal fun rememberDecodedSize(handle: Long, onPoll: () -> Unit): State<IntArray?> {
     val size = remember(handle) { mutableStateOf<IntArray?>(null) }
     LaunchedEffect(handle) {
         while (true) {
             NativeBridge.nativeVideoDecodedSize(handle)
                 ?.takeIf { it.size >= 2 && it[0] > 0 && it[1] > 0 && !it.contentEquals(size.value) }
                 ?.let { size.value = it }
+            onPoll()
             delay(500)
         }
     }

@@ -25,8 +25,8 @@ Switch modes during a stream with **Ctrl+Alt+Shift+M** (**⌃⌥⇧M** on a Mac)
 mode switch: **Ctrl+Alt+Shift+Q** captures or releases the mouse instead. On an iPad, **Capture
 pointer for games** locks a mouse for mouse-look; it needs the stream fullscreen and in front.
 
-- **gamescope hosts only take relative motion**, so Desktop mode stays captured there (see
-  [gamescope](/docs/gamescope)).
+- **On a gamescope host the mouse stays captured**, whichever mode you picked. When the box
+  switches to its desktop, your mode applies (see [gamescope](/docs/gamescope)).
 - **Hosts that send their cursor separately:** the Linux and Windows clients switch to relative
   motion while a host app grabs or hides the pointer, and back when it lets go. The mouse-mode
   shortcut overrides this until the host app next grabs or lets go of the pointer.

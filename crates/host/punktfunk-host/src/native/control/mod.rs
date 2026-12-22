@@ -23,6 +23,7 @@ mod rate;
 
 use super::*;
 use crate::native::bitrate::{fec_pct, pyrowave_bounds_kbps, UnrecoveredRun, FEC_WHOLE_FRAME};
+use crate::native::caps::{LiveCaps, ModeGates, ToldCaps};
 use crate::native::geometry::Picture;
 use pf_clipboard::ClipCoordCmd;
 use punktfunk_core::abr::governor::{ShareWindow, NO_SHARE_KBPS};
@@ -235,11 +236,10 @@ pub(super) struct Task {
     /// corrected with a second `Reconfigured`.
     pub(super) anchored: bool,
     pub(super) codec: crate::encode::Codec,
-    pub(super) live_reconfig_ok: bool,
-    /// The session's display runs a rate that is not whole hertz
-    /// ([`runs_exact_rate`](crate::native::handshake::runs_exact_rate)): a mode switch keeps its
-    /// fraction.
-    pub(super) exact_rate_ok: bool,
+    /// Whether a mode switch is taken, and whether its rate keeps a fraction, by compositor.
+    pub(super) gates: ModeGates,
+    /// What the client holds of the session's capabilities. Its Welcome's at first.
+    pub(super) told: ToldCaps,
     /// The client's decodable codecs, its preference and what this source encodes: what a
     /// codec ask picks among.
     pub(super) client_codecs: u8,
@@ -275,6 +275,8 @@ pub(super) struct Task {
     pub(super) shared: super::wiring::SessionShared,
     pub(super) clip_enabled: Arc<AtomicBool>,
     pub(super) clip: pf_clipboard::ClipCoord,
+    /// A gamescope session's Xwayland, for a clipboard that moves there.
+    pub(super) gamescope_xwayland: pf_clipboard::GamescopeXwayland,
     /// LIVE grant mask, same atomic the datagram filter reads. Deadline/watch
     /// folds console edits in, so a later `ClipControl`/`ClipOffer` sees them.
     pub(super) session_grants: Arc<AtomicU32>,
@@ -409,6 +411,10 @@ struct Closed {
     access: bool,
     /// The clipboard coordinator is gone.
     clip_offer: bool,
+    /// The clipboard coordinator is gone, or never ran.
+    clip_available: bool,
+    /// The stream thread holds the sender and ends first.
+    caps: bool,
     /// The stream and the display's Steam watch hold the senders; the watch may outlive the stream.
     start: bool,
 }
@@ -418,6 +424,11 @@ struct Closed {
 struct ControlTask {
     task: Task,
     closed: Closed,
+    /// The compositor the stream runs on: the handshake's, then each [`LiveCaps`]'s.
+    compositor: Option<crate::vdisplay::Compositor>,
+    /// The client's clipboard ask while it wants sync on. Answered again as a clipboard comes
+    /// and goes.
+    clip_ask: Option<ClipControl>,
     /// First-of-class `warn!` for grant drops: a revoked client spamming the gated messages
     /// must not flood the log.
     denied: crate::session_status::GrantDrops,
@@ -526,6 +537,10 @@ pub(super) async fn run(task: Task) {
             offer = c.task.clip.offer_rx.recv(), if !c.closed.clip_offer => {
                 c.on_host_clip_offer(offer).await
             }
+            moved = c.task.clip.available.changed(), if !c.closed.clip_available => {
+                c.on_clip_available(moved.is_ok()).await
+            }
+            caps = c.task.ends.caps_rx.recv(), if !c.closed.caps => c.on_caps(caps).await,
             retarget = c.task.ends.retarget_rx.recv() => c.on_retarget(retarget).await,
             gap = c.task.ends.gap_rx.recv() => c.on_gap(gap).await,
             _ = c.link_tick.tick() => {
@@ -571,6 +586,8 @@ impl ControlTask {
         link_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ControlTask {
             closed: Closed::default(),
+            compositor: task.terms.compositor,
+            clip_ask: None,
             denied: crate::session_status::GrantDrops::new(task.plane),
             held: task.terms.intent,
             told_epoch: 0,
@@ -937,6 +954,40 @@ impl ControlTask {
             self.send(&offer).await?;
         }
         Ok(())
+    }
+
+    /// A clipboard backend opened or closed: the client's standing ask is answered again.
+    async fn on_clip_available(&mut self, running: bool) -> Step {
+        self.closed.clip_available = !running;
+        match self.clip_ask {
+            Some(ask) if running => self.answer_clip(ask).await,
+            _ => Ok(()),
+        }
+    }
+
+    /// What the session may do on the compositor its stream moved to: mode asks, the clipboard,
+    /// the pen and the touchpad follow it, then the client hears of it.
+    async fn on_caps(&mut self, caps: Option<LiveCaps>) -> Step {
+        let Some(caps) = caps else {
+            self.closed.caps = true;
+            return Ok(());
+        };
+        if caps.compositor != self.compositor {
+            self.compositor = caps.compositor;
+            let target = clip_target(caps.compositor, &self.task.gamescope_xwayland);
+            let _ = self.task.clip.cmd_tx.send(ClipCoordCmd::Retarget(target));
+        }
+        let Some(update) = self.task.told.update(&caps) else {
+            return Ok(());
+        };
+        let sinks = self.task.told.sinks();
+        self.task.shared.sinks.store(sinks, Ordering::Relaxed);
+        tracing::info!(
+            compositor = update.compositor.as_str(),
+            caps = ?caps,
+            "told the client what the session may do on its new compositor"
+        );
+        self.send(&update).await
     }
 
     /// The rate a pipeline rebuild settled on, as the `BitrateChanged` a `SetBitrate` gets: a
