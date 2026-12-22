@@ -29,6 +29,7 @@ enum VrLauncher {
                 connection.hudDrain()
                 return connection.hudLines(tier: tier, advanced: advanced, facts: facts)
             },
+            hostNotice: { dialed.connection?.launchNotice },
             make: { onState in
                 VrStreamSession(
                     refreshHz: refreshHz,
