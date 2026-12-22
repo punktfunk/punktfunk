@@ -628,6 +628,167 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertNil(d.live)
     }
 
+    // MARK: Mouse and keyboard
+
+    /// Two links to a demo host, as a VR stream dials them one after the other.
+    private func links() throws -> [PunktfunkConnection] {
+        let host = try XCTUnwrap(DemoHost(titles: [:]))
+        var settings = EffectiveSettings()
+        settings.mouseMode = MouseInputMode.desktop.rawValue
+        let links = try (0..<2).map { _ in
+            try PunktfunkConnection(
+                host: "127.0.0.1", port: host.port, width: 640, height: 480, refreshHz: 30,
+                pinSHA256: host.fingerprint, videoCodecs: PunktfunkConnection.codecH264, settings: settings)
+        }
+        addTeardownBlock {
+            links.forEach { $0.close() }
+            host.stop()
+        }
+        return links
+    }
+
+    /// A stream whose newest connection is `link`, with the headset on the desk. No window is key
+    /// here, so capture is asked for and never taken.
+    @MainActor
+    private final class Playing {
+        let driver: VrStreamDriver, fake = FakeVrControl()
+        var link: PunktfunkConnection
+
+        init(_ driver: VrStreamDriver, host: UUID, link: PunktfunkConnection) {
+            (self.driver, self.link) = (driver, link)
+            fake.worn = false
+            driver.start(hostID: host, hostName: "Desk", tier: .off, coreLines: { _ in [] },
+                         connection: { [unowned self] in self.link }) { [fake] in
+                fake.onState = $0
+                return fake
+            }
+        }
+
+        func wear(_ on: Bool) {
+            fake.worn = on
+            driver.tick()
+        }
+
+        /// The connection that gets the mouse and keyboard, once the window is in front.
+        var captures: PunktfunkConnection? {
+            driver.input.captureEnabled && driver.input.wantsCapture ? driver.input.connection : nil
+        }
+    }
+
+    func testOnlyAWornHeadsetOnARunningStreamCaptures() throws {
+        let link = try links()[0]
+        for state in [VrStreamState.openingHeadset, .connecting, .streaming, .reconnecting, .ending(.hostEnded)] {
+            for worn in [false, true] {
+                let p = Playing(driver(), host: host, link: link)
+                p.fake.onState?(state)
+                p.wear(worn)
+                XCTAssertEqual(p.captures === link, state == .streaming && worn, "\(state) \(worn)")
+                p.wear(false)
+                XCTAssertNil(p.captures, "\(state)")
+                p.driver.stop()
+            }
+        }
+    }
+
+    /// The saved mouse model is the desktop one, which needs a picture to point at.
+    func testTheMouseIsRelativeWhateverTheSetting() throws {
+        let p = Playing(driver(), host: host, link: try links()[0])
+        p.fake.onState?(.streaming)
+        XCTAssertNotNil(p.driver.input.connection)
+        XCTAssertFalse(p.driver.input.desktopMouse)
+        p.driver.stop()
+    }
+
+    func testANewConnectionAfterALostLinkCaptures() throws {
+        let links = try links()
+        let p = Playing(driver(), host: host, link: links[0])
+        p.fake.onState?(.streaming)
+        p.wear(true)
+        XCTAssertTrue(p.captures === links[0])
+        p.fake.onState?(.reconnecting)
+        XCTAssertNil(p.driver.input.connection)
+        p.link = links[1]
+        p.driver.tick()
+        XCTAssertNil(p.driver.input.connection, "not streaming yet")
+        p.fake.onState?(.streaming)
+        XCTAssertTrue(p.captures === links[1])
+        p.driver.stop()
+    }
+
+    /// The player's own release outlives a lost link, and ends with the headset off and on.
+    func testAReleasedCaptureStaysReleasedUntilTheHeadsetWasOff() throws {
+        let links = try links()
+        let p = Playing(driver(), host: host, link: links[0])
+        p.fake.onState?(.streaming)
+        p.wear(true)
+        NotificationCenter.default.post(name: .punktfunkReleaseCapture, object: links[0])
+        for _ in 0..<3 { p.driver.tick() }
+        XCTAssertNil(p.captures)
+        p.fake.onState?(.reconnecting)
+        p.link = links[1]
+        p.fake.onState?(.streaming)
+        p.driver.tick()
+        XCTAssertNil(p.captures)
+        p.wear(false)
+        XCTAssertNil(p.captures)
+        p.wear(true)
+        XCTAssertTrue(p.captures === links[1])
+        p.driver.stop()
+    }
+
+    /// The Mac has its mouse and keyboard back before the session is told to stop, and no later
+    /// tick gives them to a session that still ends.
+    func testEveryEndStopsTheCapture() throws {
+        let link = try links()[0]
+        let center = NotificationCenter()
+        let ends: [(String, @MainActor (Playing) -> Void)] = [
+            ("disconnect", { $0.driver.stop() }),
+            ("end stream", { $0.driver.input.onShortcut?(.slot(.endStream), .once) }),
+            ("close", { $0.driver.windowClosed() }),
+            ("quit", { _ = $0.driver.terminate { _ in } }),
+            ("sleep", { _ in center.post(name: NSWorkspace.willSleepNotification, object: nil) }),
+            ("shown", { $0.fake.onState?(.ending(.hostEnded)) }),
+            ("host", { $0.fake.onState?(.ended(.hostEnded)) }),
+            ("headset", { $0.fake.onState?(.ended(.headsetLeft)) }),
+        ]
+        for (name, end) in ends {
+            let p = Playing(driver(center: center), host: host, link: link)
+            p.fake.onState?(.streaming)
+            p.wear(true)
+            var connected = false
+            p.fake.onStop = { connected = p.driver.input.connection != nil }
+            end(p)
+            XCTAssertFalse(connected, name)
+            for _ in 0..<2 { p.driver.tick() }
+            XCTAssertNil(p.driver.input.connection, name)
+            XCTAssertFalse(p.driver.input.captureEnabled, name)
+        }
+    }
+
+    func testOfTheShortcutsOnlyEndStreamStops() throws {
+        let p = Playing(driver(), host: host, link: try links()[0])
+        p.fake.onState?(.streaming)
+        for action in [Shortcuts.Action.ring, .slot(.stats), .slot(.releaseInput), .slot(.disconnectLinger)] {
+            p.driver.input.onShortcut?(action, .once)
+        }
+        XCTAssertEqual(p.fake.stops, 0)
+        p.driver.input.onShortcut?(.slot(.endStream), .once)
+        XCTAssertEqual(p.fake.stops, 1)
+    }
+
+    /// The capture view fills the stream's window, and moving into it loses no capture.
+    func testTheCaptureViewFillsTheWindow() throws {
+        let p = Playing(driver(), host: host, link: try links()[0])
+        p.fake.onState?(.streaming)
+        p.wear(true)
+        let window = VrStreamWindow(driver: p.driver)
+        let input = p.driver.input
+        try spin { input.bounds.width >= 380 && input.window?.contentView?.bounds.size == input.bounds.size }
+        XCTAssertNotNil(p.captures)
+        window.close()
+        XCTAssertNil(p.driver.input.connection)
+    }
+
     // MARK: Ends
 
     /// Each end reads as the matching normal-session end, or in words of its own for the headset.
@@ -1100,6 +1261,7 @@ final class FakeVrControl: VrStreamControl {
     var statsValue = VrStreamStats()
     private(set) var starts = 0
     private(set) var stops = 0
+    var onStop: (() -> Void)?
     /// The stops it had when asked to wait for the controllers; nil when never asked.
     private(set) var stopsBeforeWait: Int?
     /// Each card of text it was handed, in order.
@@ -1107,7 +1269,10 @@ final class FakeVrControl: VrStreamControl {
     var worn = true
 
     func start() { starts += 1 }
-    func stop() { stops += 1 }
+    func stop() {
+        stops += 1
+        onStop?()
+    }
     func waitForControllers() { stopsBeforeWait = stops }
     func say(_ words: VrWords?) { said.append(words) }
     func stats() -> VrStreamStats { statsValue }

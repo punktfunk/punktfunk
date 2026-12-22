@@ -1,6 +1,9 @@
 // The Mac app's VR stream: whether one can start, the wait for its headset, the one that runs,
 // its window on the Mac with the stats overlay and a Disconnect button, and how it ends.
 //
+// The Mac's mouse and keyboard are the game's while the stream runs and the headset is worn, with
+// no click: `input` captures them in the stream's window, as a flat stream's view does.
+//
 // A start without the headset opens the window and waits, with no session and no dial, until
 // `VrHeadsetWait` says the headset can be opened. Every way out ends the wait or reaches the
 // session's `stop`: the button, closing the window, sleep and quit. An unplugged headset ends the
@@ -94,6 +97,14 @@ public final class VrStreamDriver: ObservableObject {
     /// Counts sessions, so a state from an earlier one changes nothing.
     private var generation = 0
     private(set) var window: VrStreamWindow?
+    /// Takes the Mac's mouse and keyboard for the game. It lies over the window's content.
+    private(set) lazy var input: StreamLayerView = {
+        let view = StreamLayerView(inputOnly: true)
+        view.onShortcut = { [weak self] action, _ in self?.run(action) }
+        return view
+    }()
+    /// The newest connection the session dialed, nil while there is none.
+    private var connection: () -> PunktfunkConnection? = { nil }
     private var timer: Timer?
     private var tier = StatsVerbosity.normal
     private var pictures = VrPictures.awaited
@@ -156,11 +167,13 @@ public final class VrStreamDriver: ObservableObject {
     /// handed, once for each time the headset is opened; when it can't, the window says the
     /// headset is unreachable. `coreLines` gives the connection's own overlay lines at a tier, and
     /// `hostNotice` what the host told the player on it; `tier` is the player's statistics tier.
+    /// `connection` gives the newest connection dialed, which gets the Mac's input.
     @discardableResult
     public func start(
         hostID: UUID, hostName: String, tier: StatsVerbosity,
         coreLines: @escaping (StatsVerbosity) -> [PunktfunkConnection.HudLine],
-        hostNotice: @escaping () -> String? = { nil }, make: @escaping Make
+        hostNotice: @escaping () -> String? = { nil },
+        connection: @escaping () -> PunktfunkConnection? = { nil }, make: @escaping Make
     ) -> Bool {
         guard canStart else { return false }
         // The last stream's window may still say how it ended.
@@ -170,6 +183,7 @@ public final class VrStreamDriver: ObservableObject {
         self.tier = tier
         self.coreLines = coreLines
         self.hostNotice = hostNotice
+        self.connection = connection
         self.make = make
         live = Live(hostID: hostID, hostName: hostName)
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -216,9 +230,10 @@ public final class VrStreamDriver: ObservableObject {
     }
 
     /// Ends the stream, or the wait for its headset; the window closes once it has ended. Returns
-    /// at once.
+    /// at once. What is held down is let go on the host first, while its connection is open.
     public func stop() {
         make = nil
+        followInput()
         if let session { session.stop() } else if live != nil { finish(nil) }
     }
 
@@ -268,10 +283,37 @@ public final class VrStreamDriver: ObservableObject {
         holdAwake(session.map { keepAwake || $0.worn } ?? false)
     }
 
+    /// Gives the host's game the Mac's mouse and keyboard while the stream runs and the headset is
+    /// worn. A lost link takes them, and the next connection gets them. Once the player let them go
+    /// they stay the Mac's until ⌘⎋, or until the headset was off and is on again.
+    private func followInput() {
+        let connection = make != nil && status.state == .streaming ? connection() : nil
+        if input.connection !== connection {
+            if let connection { input.start(connection: connection) } else { input.stop() }
+        }
+        let worn = make != nil && !isEnding && session?.worn == true
+        if worn, !input.captureEnabled { window?.comeToFront() }
+        input.captureEnabled = worn
+    }
+
+    /// A shortcut of the player's in the stream's window. The others act on a flat stream's picture
+    /// or its dial, and do nothing here.
+    private func run(_ action: Shortcuts.Action) {
+        switch action {
+        case .slot(.endStream): stop()
+        case .slot(.releaseInput):
+            NotificationCenter.default.post(
+                name: .punktfunkStreamSlot, object: input.connection,
+                userInfo: ["slot": SlotId.releaseInput.id])
+        default: break
+        }
+    }
+
     /// Once a second while a stream runs or waits.
     func tick() {
         guard let session else { return advance() }
         holdScreen()
+        followInput()
         guard !isEnding else { return }
         let stats = session.stats()
         let next = tier == .off ? [] : coreLines(tier) + VrStatsLines.lines(stats, tier: tier)
@@ -324,6 +366,7 @@ public final class VrStreamDriver: ObservableObject {
     /// stopped it meanwhile.
     private func changed(_ state: VrStreamState, generation: Int) {
         guard generation == self.generation, let live else { return }
+        defer { followInput() }
         if case .ending(let end) = state {
             status.state = state
             (status.lines, status.notice) = ([], nil)
@@ -398,12 +441,28 @@ final class VrStreamWindow: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
+    /// Takes the keyboard from an app the player can't see with the headset on. macOS may refuse;
+    /// then capture waits until the window is in front.
+    func comeToFront() {
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+
     func close() { window.close() }
 
     func windowWillClose(_ notification: Notification) {
         window.delegate = nil
         driver?.windowClosed()
     }
+}
+
+/// The driver's capture view, over everything in the window: SwiftUI's own text views would take a
+/// captured scroll otherwise.
+private struct VrInput: NSViewRepresentable {
+    let view: StreamLayerView
+
+    func makeNSView(context: Context) -> StreamLayerView { view }
+    func updateNSView(_ view: StreamLayerView, context: Context) {}
 }
 
 struct VrStreamView: View {
@@ -441,6 +500,7 @@ struct VrStreamView: View {
         }
         .padding(20)
         .frame(minWidth: 380, alignment: .leading)
+        .overlay { VrInput(view: driver.input) }
         .font(.geist(13, relativeTo: .body))
         .tint(.brand)
         .alert(L10n.appleDialFailedTitle, isPresented: Binding(
