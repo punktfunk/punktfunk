@@ -227,9 +227,9 @@ pub const PYROWAVE_BITSTREAM_ID: &str = "c0b997f8";
 #[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
 pub const SERVER_CODEC_MODE_SUPPORT: u32 = SCM_H264 | SCM_HEVC | SCM_AV1_MAIN8;
 
-/// Whether some catalog entry's launch can be HDR: the 10-bit codec bits in serverinfo,
-/// which Moonlight needs before it asks for HDR at all. Each launch's own answer is
-/// [`launch_hdr_capable`], rechecked at RTSP.
+/// Whether some catalog entry's launch can be HDR on a device with its own screen: the 10-bit
+/// codec bits in serverinfo, which Moonlight needs before it asks for HDR at all. Each launch's
+/// own answer is [`launch_hdr_capable`], rechecked at RTSP.
 ///
 /// Moonlight polls serverinfo every few seconds, and an answer resolves the gamescope
 /// route, which logs and may run `gamescope`. An answer is reused for [`HDR_ADVERT_TTL`].
@@ -240,9 +240,24 @@ pub fn host_hdr_capable(encoder: &crate::encode::Resolved) -> bool {
     if let Some((_, hdr)) = last.filter(|(at, _)| at.elapsed() < HDR_ADVERT_TTL) {
         return hdr;
     }
-    let hdr = apps::hdr_by_entry(&apps::catalog(), encoder).any(|hdr| hdr);
+    let hdr = apps::hdr_by_entry(&apps::catalog(), None, encoder).any(|hdr| hdr);
     *last = Some((std::time::Instant::now(), hdr));
     hdr
+}
+
+/// The connector of the monitor a launch by `device` mirrors, for [`launch_hdr_capable`]. Asked on
+/// macOS alone: elsewhere the capture answers for a mirrored monitor.
+#[cfg(feature = "gamestream")]
+fn mirrored_by(device: Option<[u8; 32]>) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return crate::vdisplay::resolve_screen(device, None, None)
+        .target
+        .into_monitor();
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = device;
+        None
+    }
 }
 
 /// 30 s: one route check per half minute of polling; a policy change shows within that.
@@ -251,56 +266,68 @@ const HDR_ADVERT_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether a GameStream launch can deliver HDR (10-bit BT.2020 PQ). `pin` is the entry's
 /// own compositor; `launches` is whether it runs a command, which the game-session policy
-/// routes on. Gates the entry's `IsHdrSupported` and, with the live capture checks at
-/// RTSP, honoring `dynamicRangeMode`. Behind `PUNKTFUNK_10BIT` (default on).
+/// routes on; `hdr_off` is whether this host switches HDR off for its game
+/// ([`apps::AppEntry::hdr_off`]); `mirrored` is the connector of the monitor it streams, `None`
+/// for a screen of its own. Gates the entry's `IsHdrSupported`. The ANNOUNCE asks the same rule
+/// ([`crate::session_plan::colour`]) again, for the codec the client chose.
 ///
-/// Windows: always true once the policy is on — the IDD capturer can enable PQ on the
-/// virtual display. Linux: portal sessions claim yes (HDR is a live monitor fact, rechecked
-/// at RTSP via [`pf_capture::gnome_hdr_monitor_active`]); a virtual output asks
-/// [`crate::capture::capturer_supports_hdr_for`] about the compositor and gamescope route
-/// this launch opens. Both Linux arms also need `encoder` to encode 10-bit, as macOS, whose
-/// launches all capture through one backend, does.
+/// Windows: the IDD capturer can enable PQ on the virtual display. Linux: a virtual output asks
+/// about the compositor and gamescope route this launch opens; a portal session claims yes,
+/// because its live monitor is asked at ANNOUNCE. macOS: a launch that mirrors a monitor also
+/// needs that monitor in HDR.
 pub fn launch_hdr_capable(
     pin: Option<crate::vdisplay::Compositor>,
     launches: bool,
+    hdr_off: bool,
+    mirrored: Option<&str>,
     encoder: &crate::encode::Resolved,
 ) -> bool {
-    if !pf_host_config::config().ten_bit {
-        return false;
+    let source = || colour_source(pin, launches, mirrored.map(str::to_owned));
+    crate::session_plan::colour(&colour_facts(true, hdr_off), source, None, encoder).hdr
+}
+
+/// What a Moonlight client says about its colour, with `hdr_asked` its `dynamicRangeMode` and
+/// `game_hdr_off` as [`launch_hdr_capable`] takes it.
+fn colour_facts(hdr_asked: bool, game_hdr_off: bool) -> crate::session_plan::ColourFacts {
+    crate::session_plan::ColourFacts {
+        hdr_asked,
+        // The protocol names no depth. A client that asks for HDR decodes 10 bits.
+        ten_bit_client: hdr_asked,
+        game_hdr_off,
+        // An SDR stream of this plane is 8-bit.
+        sdr10_widen: None,
+        // The ANNOUNCE fits the stream to a display it shares or goes back to, or refuses it.
+        lit: None,
+        joins: false,
+        shared: None,
+        // Moonlight never rebuilds its decoder, so the stream keeps its display's range.
+        content_hdr: None,
+        // The client chooses its codec from serverinfo, before the launch picks a GPU.
+        advertised: true,
+        gpu_picked: false,
     }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = (pin, launches, encoder);
-        true
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let source_can_hdr = match pf_host_config::config().video_source.as_deref() {
-            Some("portal") => true,
-            _ => launch_route(pin, launches).is_some_and(|(c, route)| {
-                let mirrors = crate::vdisplay::mirrors_pinned();
-                let captured = crate::vdisplay::GamescopeRoute::captured(route.as_ref(), mirrors);
-                crate::capture::capturer_supports_hdr_for(Some(c), captured.as_ref(), encoder)
-            }),
-        };
-        // Which bits get advertised is `serverinfo::apply_hdr`; whether this session's codec
-        // can carry it is the RTSP honor.
-        source_can_hdr
-            && (encoder.can_encode_10bit(crate::encode::Codec::H265)
-                || encoder.can_encode_10bit(crate::encode::Codec::Av1))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (pin, launches);
-        let macos = Some(crate::vdisplay::Compositor::MacOs);
-        crate::capture::capturer_supports_hdr_for(macos, None, encoder)
-            && (encoder.can_encode_10bit(crate::encode::Codec::H265)
-                || encoder.can_encode_10bit(crate::encode::Codec::Av1))
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (pin, launches, encoder);
-        false
+}
+
+/// What a launch captures, with `pin` and `launches` as [`launch_hdr_capable`] takes them.
+fn colour_source(
+    pin: Option<crate::vdisplay::Compositor>,
+    launches: bool,
+    mirrored: Option<String>,
+) -> crate::session_plan::ColourSource {
+    use crate::session_plan::SourceKind;
+    let portal = cfg!(target_os = "linux")
+        && pf_host_config::config().video_source.as_deref() == Some("portal");
+    let (kind, display) = if portal {
+        (SourceKind::Portal, None)
+    } else {
+        (SourceKind::Display, launch_source(pin, launches))
+    };
+    let (compositor, gamescope_route) = display.unzip();
+    crate::session_plan::ColourSource {
+        kind,
+        compositor,
+        gamescope_route: gamescope_route.flatten(),
+        mirrored,
     }
 }
 
@@ -322,6 +349,29 @@ pub(crate) fn launch_route(
         || crate::vdisplay::detect().ok(),
     )?;
     Some((c, crate::vdisplay::resolve_gamescope_route(c, dedicated)))
+}
+
+/// The compositor of [`launch_route`], and the gamescope route the launch's capture reads there.
+/// Windows and macOS have one display backend each, which [`crate::vdisplay::to_probe`] names.
+fn launch_source(
+    pin: Option<crate::vdisplay::Compositor>,
+    launches: bool,
+) -> Option<(
+    crate::vdisplay::Compositor,
+    Option<crate::vdisplay::GamescopeRoute>,
+)> {
+    #[cfg(target_os = "linux")]
+    {
+        let (c, route) = launch_route(pin, launches)?;
+        let mirrors = crate::vdisplay::mirrors_pinned();
+        let captured = crate::vdisplay::GamescopeRoute::captured(route.as_ref(), mirrors);
+        Some((c, captured))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pin, launches);
+        Some((crate::vdisplay::to_probe().ok()?, None))
+    }
 }
 
 /// The compositor a launch lands on, and whether gamescope runs it as a dedicated spawn:
@@ -1022,6 +1072,157 @@ mod av_ping_tests {
 }
 
 #[cfg(test)]
+mod colour_tests {
+    use crate::encode::Codec::{self, Av1, H264, H265};
+    use crate::session_plan::tests::FakeHost;
+    use crate::session_plan::{colour_with, ColourSource, NoHdr, Sdr10, SourceKind};
+
+    /// A host that can do everything, 10-bit SDR included.
+    const HOST: FakeHost = FakeHost {
+        ten_bit: true,
+        display_hdr: true,
+        sdr10: Sdr10 {
+            source: true,
+            chain_ok: true,
+        },
+        backs_advert: true,
+        encodes_10bit: (true, true),
+        monitor: None,
+    };
+
+    fn source(kind: SourceKind) -> ColourSource {
+        ColourSource {
+            kind,
+            compositor: None,
+            gamescope_route: None,
+            mirrored: None,
+        }
+    }
+
+    /// The host and source of a Moonlight HDR ask, what its launch is advertised, and the gate
+    /// that turns each codec into SDR. The portal's live monitor is asked for a 10-bit codec
+    /// alone: an advert and an H.264 stream answer without it.
+    #[test]
+    fn a_moonlight_hdr_ask_ends_at_the_first_closed_gate() {
+        use NoHdr::{Launch, Monitor, MonitorLatched};
+        use SourceKind::{Display, Portal};
+        let codec = Some(NoHdr::Codec);
+        let portal = |hdr, latched| FakeHost {
+            // A portal session never asks the compositor's display.
+            display_hdr: false,
+            monitor: Some((hdr, latched)),
+            ..HOST
+        };
+        let rows = [
+            ("HDR display", HOST, Display, true, None),
+            (
+                "SDR display (KWin, Mutter)",
+                FakeHost {
+                    display_hdr: false,
+                    ..HOST
+                },
+                Display,
+                false,
+                Some(Launch),
+            ),
+            (
+                "host switch off",
+                FakeHost {
+                    ten_bit: false,
+                    ..HOST
+                },
+                Display,
+                false,
+                Some(Launch),
+            ),
+            (
+                "8-bit encoder",
+                FakeHost {
+                    backs_advert: false,
+                    encodes_10bit: (false, false),
+                    ..HOST
+                },
+                Display,
+                false,
+                Some(Launch),
+            ),
+            (
+                "Windows, 8-bit encoder",
+                FakeHost {
+                    encodes_10bit: (false, false),
+                    ..HOST
+                },
+                Display,
+                true,
+                codec,
+            ),
+            (
+                "one GPU of two is 8-bit",
+                FakeHost {
+                    encodes_10bit: (true, false),
+                    ..HOST
+                },
+                Display,
+                true,
+                codec,
+            ),
+            ("HDR monitor", portal(true, false), Portal, true, None),
+            (
+                "SDR monitor",
+                portal(false, true),
+                Portal,
+                true,
+                Some(Monitor),
+            ),
+            (
+                "monitor whose HDR capture failed",
+                portal(true, true),
+                Portal,
+                true,
+                Some(MonitorLatched),
+            ),
+        ];
+        for (name, host, kind, advertised, refused) in rows {
+            let unasked = FakeHost {
+                monitor: None,
+                ..host
+            };
+            let ask = |codec: Option<Codec>, host: &FakeHost| {
+                let facts = super::colour_facts(true, false);
+                colour_with(&facts, || source(kind), codec, host)
+            };
+            assert_eq!(ask(None, &unasked).hdr, advertised, "{name}: advert");
+            for (codec, refused) in [
+                (H264, if advertised { codec } else { refused }),
+                (H265, refused),
+                (Av1, refused),
+            ] {
+                let host = if codec == H264 { &unasked } else { &host };
+                let c = ask(Some(codec), host);
+                let hdr = refused.is_none();
+                assert_eq!((c.hdr, c.no_hdr), (hdr, refused), "{name}: {codec:?}");
+                assert_eq!(c.bit_depth(), if hdr { 10 } else { 8 }, "{name}: {codec:?}");
+            }
+        }
+    }
+
+    /// A client that asks no HDR, and a game with HDR off, stream 8-bit SDR and never resolve
+    /// the launch's source.
+    #[test]
+    fn no_hdr_ask_reads_no_source() {
+        for (hdr_asked, game_hdr_off, refused) in [
+            (false, false, None),
+            (false, true, None),
+            (true, true, Some(NoHdr::Launch)),
+        ] {
+            let facts = super::colour_facts(hdr_asked, game_hdr_off);
+            let c = colour_with(&facts, || panic!("no source"), Some(H265), &HOST);
+            assert_eq!((c.hdr, c.bit_depth(), c.no_hdr), (false, 8, refused));
+        }
+    }
+}
+
+#[cfg(test)]
 mod route_tests {
     use super::launch_compositor;
     use crate::vdisplay::Compositor::{Gamescope, Hyprland, Kwin};
@@ -1055,6 +1256,31 @@ mod route_tests {
             Some((Hyprland, false))
         );
         assert_eq!(launch_compositor(None, false, || false, || None), None);
+    }
+
+    /// A host set to stream a monitor captures the gamescope that lights it, so a launch's HDR is
+    /// judged by that one and not by the gamescope the launch would start.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_on_a_mirrored_gamescope_is_judged_by_the_gamescope_that_runs() {
+        use super::{launch_route, launch_source};
+        use crate::vdisplay::{policy, GamescopeRoute};
+        const TEST: &str = "a_launch_on_a_mirrored_gamescope_is_judged_by_the_gamescope_that_runs";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let of_its_own = launch_route(Some(Gamescope), true);
+        assert_eq!(launch_source(Some(Gamescope), true), of_its_own);
+        let displays = policy::DisplayPolicy {
+            screen: Some(policy::DisplayTarget::Monitor("DP-1".into())),
+            ..Default::default()
+        };
+        policy::prefs().set(displays).unwrap();
+        let runs = GamescopeRoute::Attach {
+            node: "auto".into(),
+        };
+        let judged = launch_source(Some(Gamescope), true);
+        assert_eq!(judged, Some((Gamescope, Some(runs))));
     }
 }
 
@@ -1132,6 +1358,7 @@ mod session_tests {
                 chroma: crate::encode::ChromaFormat::Yuv420,
                 min_fec: 0,
                 hdr: false,
+                sdr_bit_depth: 8,
                 kept_hdr: None,
                 slices: 1, // no-request default; hardware decoders get single-slice AUs
                 encrypt_video: false,

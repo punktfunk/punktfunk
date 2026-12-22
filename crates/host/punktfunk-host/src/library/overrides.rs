@@ -7,7 +7,8 @@
 //! override that is gone, or values that fail validation, override nothing. A profile's layer
 //! holds a file of the same shape; its entry for a game or its source wins over the box's.
 //! [`GameEntry::overrides`] carries what each title resolves to; the handshake holds a client to
-//! the downward half. Pin `library-overrides.json` in the tests below.
+//! the downward half, and a Moonlight launch to HDR off ([`hdr_off`]). Pin
+//! `library-overrides.json` in the tests below.
 
 use super::hidden::store_of;
 use super::*;
@@ -271,6 +272,11 @@ pub fn load_overrides(view: &View) -> OverridesDoc {
 /// What the launch of library id `id` in `view` is held to.
 pub fn overrides_for(view: &View, id: &str) -> Option<GameOverrides> {
     Overrides::load(view).resolve(id)
+}
+
+/// Whether `o` switches HDR off for its game. HDR `true` is the client's to ask for.
+pub(crate) fn hdr_off(o: &GameOverrides) -> bool {
+    o.hdr == Some(false)
 }
 
 /// Load `view`'s layer, change and save it under one lock, then one `library.changed` per source

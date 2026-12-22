@@ -22,6 +22,7 @@ use super::stream::{self, StreamConfig};
 use super::GsState;
 use super::{LaunchSession, AUDIO_PORT, CONTROL_PORT, RTSP_PORT, VIDEO_PORT};
 use crate::encode::Codec;
+use crate::session_plan::NoHdr;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -261,7 +262,7 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                 return response_status("400 Bad Request", &req.cseq, &[], None);
             }
             let app = super::apps::by_id(ls.appid);
-            match stream_config(&map, app.as_ref()) {
+            match stream_config(&map, app.as_ref(), ls.owner_fp) {
                 Some(mut cfg) => {
                     let owner = (state.joined.lock().unwrap_or_else(|e| e.into_inner()))
                         .as_ref()
@@ -666,10 +667,12 @@ fn describe_sdp(codecs: u32) -> String {
 }
 
 /// ANNOUNCE keys → [`StreamConfig`], carrying the encode resolution its HDR verdict read.
-/// `app` is the `/launch` entry, whose route decides HDR. Resolution and packetSize are required.
+/// `app` is the `/launch` entry and `device` the certificate that launched it: the route, the game
+/// and the device's screen decide HDR. Resolution and packetSize are required.
 fn stream_config(
     map: &HashMap<String, String>,
     app: Option<&super::apps::AppEntry>,
+    device: Option<[u8; 32]>,
 ) -> Option<StreamConfig> {
     let parse_u = |k: &str| map.get(k).and_then(|s| s.trim().parse::<u32>().ok());
     let width = parse_u("x-nv-video[0].clientViewportWd")?;
@@ -714,64 +717,47 @@ fn stream_config(
         } else {
             crate::encode::ChromaFormat::Yuv420
         };
-    // Moonlight sets `dynamicRangeMode != 0` when it saw Main10 and the user
-    // enabled HDR. Honor only if this launch's route can carry it; otherwise 8-bit SDR.
+    // Moonlight sets `dynamicRangeMode != 0` when it saw Main10 and the user enabled HDR.
     let hdr_requested = parse_u("x-nv-video[0].dynamicRangeMode").unwrap_or(0) != 0;
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let encoder = crate::encode::resolve();
-    let mut hdr = hdr_requested
-        && crate::gamestream::launch_hdr_capable(
-            app.and_then(|a| a.compositor),
-            app.is_some_and(super::apps::AppEntry::launches),
-            &encoder,
-        );
-    if hdr_requested && !hdr {
-        tracing::warn!(
-            "client requested HDR (dynamicRangeMode != 0) but this launch's display can't be HDR — streaming 8-bit SDR"
-        );
-    }
-    // `launch_hdr_capable` asks for any 10-bit codec; this session's must be 10-bit too, on
-    // every GPU it may land on. Else a PQ label over an 8-bit stream. H.264 always degrades.
-    if hdr && !crate::encode::offer_10bit(codec) {
-        tracing::warn!(
+    let overrides = crate::library::Overrides::load(&crate::library::View::here());
+    let game_hdr_off = app.is_some_and(|a| a.hdr_off(&overrides));
+    let colour = crate::session_plan::colour(
+        &super::colour_facts(hdr_requested, game_hdr_off),
+        || {
+            super::colour_source(
+                app.and_then(|a| a.compositor),
+                app.is_some_and(super::apps::AppEntry::launches),
+                super::mirrored_by(device),
+            )
+        },
+        Some(codec),
+        &encoder,
+    );
+    match colour.no_hdr {
+        None => {}
+        Some(NoHdr::Launch) => tracing::warn!(
+            game_hdr_off,
+            "client requested HDR (dynamicRangeMode != 0) but this launch can't be HDR — \
+             streaming 8-bit SDR"
+        ),
+        Some(NoHdr::Codec) => tracing::warn!(
             ?codec,
             "client requested HDR but this host cannot encode 10-bit with the codec it \
              negotiated — streaming 8-bit SDR (pick the other codec client-side for HDR)"
-        );
-        hdr = false;
-    }
-    // Colour-mode probe is portal-monitor only: HDR needs a monitor in
-    // BT.2100 now. Gamescope has no monitor; `launch_hdr_capable` already
-    // settled it. Probing would refuse every headless gamescope HDR session.
-    #[cfg(target_os = "linux")]
-    let portal_source = pf_host_config::config().video_source.as_deref() == Some("portal");
-    #[cfg(target_os = "linux")]
-    if hdr && portal_source && !pf_capture::gnome_hdr_monitor_active() {
-        tracing::warn!(
+        ),
+        Some(NoHdr::Monitor) => tracing::warn!(
             "client requested HDR but no monitor is in BT.2100 (HDR) colour mode — enable HDR in \
              GNOME Settings → Displays (GNOME 50+) to stream it; streaming 8-bit SDR"
-        );
-        hdr = false;
-    }
-    // HDR-capture latch, per source: after a failed `want_hdr` negotiation the
-    // capturer offers SDR (portal: until restart, gamescope: until its display
-    // is torn down). Without this we'd label PQ while encoding SDR.
-    #[cfg(target_os = "linux")]
-    let hdr_source = if portal_source {
-        pf_capture::HdrSource::PortalMonitor
-    } else {
-        pf_capture::HdrSource::VirtualOutput
-    };
-    #[cfg(target_os = "linux")]
-    if hdr && pf_capture::hdr_capture_failed(hdr_source) {
-        tracing::warn!(
-            ?hdr_source,
+        ),
+        Some(NoHdr::MonitorLatched) => tracing::warn!(
+            hdr_source = %"PortalMonitor",
             "client requested HDR and the host is HDR-capable, but an earlier HDR capture \
              negotiation on this source failed — streaming 8-bit SDR (the portal retries after a \
              host restart, gamescope once its failed display is torn down)"
-        );
-        hdr = false;
+        ),
     }
+    let hdr = colour.hdr;
     // `encoderCscMode = (colorspace << 1) | fullRange` (0=Rec601, 1=Rec709, 2=Rec2020). The
     // range is the client's, SDR and HDR alike; an absent mode asks full. The colour space is
     // HDR's: SDR is Rec709 and HDR10 BT.2020 PQ, and the VUI says which.
@@ -830,6 +816,7 @@ fn stream_config(
         chroma,
         min_fec,
         hdr,
+        sdr_bit_depth: colour.sdr_bit_depth,
         kept_hdr: None,
         slices,
         encrypt_video,
@@ -1012,6 +999,14 @@ fn response_status(
 mod tests {
     use super::*;
     use crate::gamestream::rtsp_wire::header_value;
+
+    /// [`super::stream_config`] for a device this host knows nothing of.
+    fn stream_config(
+        map: &HashMap<String, String>,
+        app: Option<&super::super::apps::AppEntry>,
+    ) -> Option<StreamConfig> {
+        super::stream_config(map, app, None)
+    }
 
     fn announce(extra: &[(&str, &str)]) -> HashMap<String, String> {
         let mut body = String::from(
@@ -1252,6 +1247,173 @@ mod tests {
         assert!(follow_joined_hdr(&mut cfg, &asked, None), "not refused");
         let format = super::super::stream::sample_format(&cfg);
         assert_eq!((format.bit_depth, format.hdr), (8, false));
+    }
+
+    /// Each ANNOUNCE streams what its launch was advertised: HDR exactly when asked, where the
+    /// entry's `IsHdrSupported` and the codec's 10-bit bit both say yes; 10 bits only with HDR;
+    /// 4:4:4 only for a PyroWave ask. A game this host switches HDR off for is advertised none,
+    /// nor is any launch of a device that mirrors a Mac's SDR monitor. The portal source has more
+    /// gates and is not run here.
+    #[test]
+    fn each_announce_streams_the_format_its_launch_was_advertised() {
+        use crate::encode::ChromaFormat::{Yuv420, Yuv444};
+        use crate::vdisplay::Compositor;
+        let app = |compositor, cmd: Option<&str>| super::super::apps::AppEntry {
+            id: 1,
+            title: "t".into(),
+            compositor,
+            cmd: cmd.map(str::to_owned),
+            library_id: None,
+            icon: None,
+            prep: Vec::new(),
+        };
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut launches = vec![
+            (None, None),
+            (Some(app(None, None)), None),
+            (Some(app(Some(Compositor::Gamescope), Some("game"))), None),
+            (Some(app(Some(Compositor::Kwin), None)), None),
+        ];
+        // The overrides and the device's screen are the config dir's, so the rows run in a child
+        // with one of its own.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            const TEST: &str = "each_announce_streams_the_format_its_launch_was_advertised";
+            if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            let off = serde_json::from_value(serde_json::json!({"hdr": false})).unwrap();
+            let view = crate::library::View::here();
+            crate::library::set_game_overrides(&view, "steam:570", off).unwrap();
+            let game = super::super::apps::AppEntry {
+                library_id: Some("steam:570".into()),
+                ..app(None, None)
+            };
+            launches.push((Some(game), None));
+        }
+        // The test's main thread runs no loop, so `display_hdr` reads every monitor as SDR.
+        #[cfg(target_os = "macos")]
+        {
+            use crate::vdisplay::{monitors, policy};
+            let device = [7; 32];
+            let mut row = policy::ClientOverlay::default();
+            row.screen = Some(policy::DisplayTarget::Monitor(monitors::main_display()));
+            let mut displays = policy::DisplayPolicy::default();
+            displays
+                .clients
+                .insert(policy::fp_hex(Some(device)).unwrap(), row);
+            policy::prefs().set(displays).unwrap();
+            launches.push((Some(app(None, None)), Some(device)));
+        }
+        let codecs = [
+            ("0", Codec::H264),
+            ("1", Codec::H265),
+            ("2", Codec::Av1),
+            ("3", Codec::PyroWave),
+        ];
+        let encoder = crate::encode::resolve();
+        for ((launch, device), (format, codec)) in launches
+            .iter()
+            .flat_map(|l| codecs.iter().map(move |c| (l, *c)))
+        {
+            let entry = launch.clone().unwrap_or_else(|| app(None, None));
+            let mirrored = crate::gamestream::mirrored_by(*device);
+            let listed = super::super::apps::hdr_by_entry(
+                std::slice::from_ref(&entry),
+                mirrored.as_deref(),
+                &encoder,
+            )
+            .next()
+            .unwrap();
+            let refused = entry.library_id.is_some() || mirrored.is_some();
+            assert!(
+                !(listed && refused),
+                "{entry:?} mirroring {mirrored:?} is listed as HDR"
+            );
+            let advertised = codec != Codec::H264 && listed && crate::encode::offer_10bit(codec);
+            for (hdr_asked, chroma_asked) in [("0", "0"), ("0", "1"), ("1", "0"), ("1", "1")] {
+                let map = announce(&[
+                    ("x-nv-vqos[0].bitStreamFormat", format),
+                    ("x-nv-video[0].dynamicRangeMode", hdr_asked),
+                    ("x-ss-video[0].chromaSamplingType", chroma_asked),
+                ]);
+                let cfg = super::stream_config(&map, launch.as_ref(), *device).unwrap();
+                let samples = super::super::stream::sample_format(&cfg);
+                let row =
+                    format!("{codec:?} hdr {hdr_asked} 444 {chroma_asked} {entry:?} {mirrored:?}");
+                let hdr = hdr_asked == "1" && advertised;
+                assert_eq!((cfg.hdr, samples.hdr), (hdr, hdr), "{row}");
+                assert_eq!(samples.bit_depth, if hdr { 10 } else { 8 }, "{row}");
+                let full_chroma = codec == Codec::PyroWave && chroma_asked == "1";
+                let chroma = if full_chroma { Yuv444 } else { Yuv420 };
+                assert_eq!(cfg.chroma, chroma, "{row}");
+            }
+        }
+    }
+
+    /// An HDR ask that streams SDR logs one advice, the one for its gate: the launch's before the
+    /// codec's. That SDR is 8-bit, also where the host opts in to widening a desktop to 10 bits.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_hdr_ask_that_streams_sdr_names_the_gate() {
+        const TEST: &str = "an_hdr_ask_that_streams_sdr_names_the_gate";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        const LAUNCH: &str = "client requested HDR (dynamicRangeMode != 0) but this launch can't \
+             be HDR — streaming 8-bit SDR";
+        const CODEC: &str = "client requested HDR but this host cannot encode 10-bit with the \
+             codec it negotiated — streaming 8-bit SDR (pick the other codec client-side for HDR)";
+        let widen = serde_json::json!({"sdr10_widen": true});
+        pf_host_config::save(widen.as_object().unwrap()).unwrap();
+        let view = crate::library::View::here();
+        let off = serde_json::from_value(serde_json::json!({"hdr": false})).unwrap();
+        crate::library::set_game_overrides(&view, "steam:570", off).unwrap();
+        let encoder = crate::encode::resolve();
+        for library_id in [None, Some("steam:570".to_owned())] {
+            let app = super::super::apps::AppEntry {
+                id: 1,
+                title: "t".into(),
+                compositor: None,
+                cmd: None,
+                library_id,
+                icon: None,
+                prep: Vec::new(),
+            };
+            let apps = std::slice::from_ref(&app);
+            let listed = super::super::apps::hdr_by_entry(apps, None, &encoder).any(|hdr| hdr);
+            for (format, codec) in [("0", Codec::H264), ("1", Codec::H265), ("2", Codec::Av1)] {
+                let row = format!("{codec:?} {:?} listed {listed}", app.library_id);
+                let advice = match (listed, crate::encode::offer_10bit(codec)) {
+                    (false, _) => Some(LAUNCH),
+                    (true, false) => Some(CODEC),
+                    (true, true) => None,
+                };
+                let map = announce(&[
+                    ("x-nv-vqos[0].bitStreamFormat", format),
+                    ("x-nv-video[0].dynamicRangeMode", "1"),
+                ]);
+                let mut cfg = None;
+                let log = crate::encode_recovery::tests::logged(|| {
+                    cfg = stream_config(&map, Some(&app));
+                });
+                let said: Vec<_> = (log.lines())
+                    .filter(|l| l.contains("client requested HDR"))
+                    .collect();
+                assert_eq!(said.len(), usize::from(advice.is_some()), "{row}: {said:?}");
+                assert!(
+                    advice.is_none_or(|a| said[0].contains(a)),
+                    "{row}: {said:?}"
+                );
+                let samples = super::super::stream::sample_format(&cfg.unwrap());
+                let want = if advice.is_some() {
+                    (false, 8)
+                } else {
+                    (true, 10)
+                };
+                assert_eq!((samples.hdr, samples.bit_depth), want, "{row}");
+            }
+        }
     }
 
     #[test]

@@ -42,6 +42,8 @@ pub struct StreamConfig {
     /// Client asked for HDR (`dynamicRangeMode != 0`) and the host can deliver it.
     /// Encoder picks Main10 from the captured (P010) format. Always `false` on SDR hosts.
     pub hdr: bool,
+    /// The depth of the stream while it is SDR. [`Self::bit_depth`] is the stream's.
+    pub sdr_bit_depth: u8,
     /// Whether the kept display this stream goes back to is lit in HDR, while a game runs on it
     /// ([`crate::session_launch::kept_range`]).
     pub kept_hdr: Option<bool>,
@@ -65,6 +67,15 @@ pub struct StreamConfig {
 }
 
 impl StreamConfig {
+    /// Bits per sample. A stream that leaves HDR for its display drops to its SDR depth.
+    pub(super) fn bit_depth(&self) -> u8 {
+        if self.hdr {
+            10
+        } else {
+            self.sdr_bit_depth
+        }
+    }
+
     /// Whether the stream's own display is lit in HDR: as a kept one is, else in the stream's
     /// range. An SDR stream can come off a display lit in HDR.
     pub(super) fn display_hdr(&self) -> bool {
@@ -247,7 +258,7 @@ pub fn start(
                     capture_health: live.capture_health.clone(),
                     join: cfg.joined.is_some(),
                     controls: controls.clone(),
-                    bit_depth: if cfg.hdr { 10 } else { 8 },
+                    bit_depth: cfg.bit_depth(),
                     chroma: cfg.chroma,
                     counters: counters.clone(),
                     // The launch owner's address: what the console pairs with a native
@@ -837,7 +848,7 @@ fn host_composites_metadata_cursor(
 }
 
 /// [`cursor_blend_for`](crate::session_plan::cursor_blend_for) at this plane's shape: no
-/// cursor channel, depth 10 only with HDR.
+/// cursor channel, the depth [`StreamConfig::bit_depth`].
 fn gs_cursor_blend(
     compositor: crate::vdisplay::Compositor,
     route: Option<&crate::vdisplay::GamescopeRoute>,
@@ -847,7 +858,7 @@ fn gs_cursor_blend(
         false,
         compositor,
         cfg.codec,
-        if cfg.hdr { 10 } else { 8 },
+        cfg.bit_depth(),
         cfg.hdr,
         route,
         &cfg.encoder,
@@ -857,12 +868,7 @@ fn gs_cursor_blend(
 /// Cursor-as-metadata where this session's encode backend composites `frame.cursor`: the
 /// answer when no compositor is known.
 fn blend_capable_metadata_cursor(cfg: &StreamConfig) -> bool {
-    crate::session_plan::encoder_blends_cursor(
-        cfg.codec,
-        if cfg.hdr { 10 } else { 8 },
-        cfg.hdr,
-        &cfg.encoder,
-    )
+    crate::session_plan::encoder_blends_cursor(cfg.codec, cfg.bit_depth(), cfg.hdr, &cfg.encoder)
 }
 
 /// An opened virtual source.
@@ -1089,20 +1095,19 @@ fn gs_capture_output(
 /// The samples `cfg` streams: what a capture it shares must deliver, and what its own hands
 /// a joiner.
 pub(super) fn sample_format(cfg: &StreamConfig) -> crate::vdisplay::admission::SampleFormat {
-    let bit_depth = if cfg.hdr { 10 } else { 8 };
-    let format = (bit_depth, cfg.hdr, cfg.chroma);
+    let format = (cfg.bit_depth(), cfg.hdr, cfg.chroma);
     crate::session_plan::sample_format(&cfg.encoder, cfg.studio_asked, cfg.codec, format)
 }
 
 /// Shared [`SessionPlan`](crate::session_plan::SessionPlan) at this plane's shape: 4:2:0 unless
-/// PyroWave negotiated 4:4:4 (stock Moonlight cannot decode it), depth 10 only with HDR, no
-/// cursor-forward (GameStream has no client cursor channel), exactly the slices the client asked
-/// for (a TV decoder wedges on more), and the device's screen ([`StreamConfig::mirrored`]). A
-/// joined display is fitted into the client's size: Moonlight cannot be told another mode.
+/// PyroWave negotiated 4:4:4 (stock Moonlight cannot decode it), no cursor-forward (GameStream
+/// has no client cursor channel), exactly the slices the client asked for (a TV decoder wedges on
+/// more), and the device's screen ([`StreamConfig::mirrored`]). A joined display is fitted into
+/// the client's size: Moonlight cannot be told another mode.
 fn gs_session_plan(cfg: &StreamConfig, cursor_blend: bool) -> crate::session_plan::SessionPlan {
     let mut plan = crate::session_plan::SessionPlan::resolve(
         &cfg.encoder,
-        if cfg.hdr { 10 } else { 8 },
+        cfg.bit_depth(),
         cfg.hdr,
         cfg.chroma,
         cfg.codec,
@@ -2552,6 +2557,7 @@ mod tests {
             chroma: encode::ChromaFormat::Yuv420,
             min_fec: 0,
             hdr,
+            sdr_bit_depth: 8,
             kept_hdr: None,
             slices,
             encrypt_video: false,

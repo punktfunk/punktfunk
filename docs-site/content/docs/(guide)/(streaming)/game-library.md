@@ -172,8 +172,8 @@ Deck plays the three at 1280×800 and 60 Hz. Moving them to 1440p later is one e
 
 They apply when a device connects to launch the game, from a Punktfunk library, a link or
 `punktfunk launch`. A game started inside a running stream, on its desktop, in Steam or from the
-library, keeps that stream's settings until the next such connect. Moonlight doesn't use them, and
-neither does a game played on the PC that runs the host, which has no stream.
+library, keeps that stream's settings until the next such connect. Moonlight takes only HDR
+**Off**. A game played on the PC that runs the host has no stream and uses none of them.
 
 Each app says what the host set: see [Presets and links](/docs/presets-and-links#using-a-preset).
 An app that doesn't read them (an older version, or one that hasn't loaded the library yet) still
