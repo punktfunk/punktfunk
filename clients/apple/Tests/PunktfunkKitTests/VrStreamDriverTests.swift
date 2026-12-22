@@ -789,6 +789,74 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertNil(p.driver.input.connection)
     }
 
+    // MARK: Gamepads
+
+    /// The gamepads' capture and feedback run on `p`'s side.
+    private func padsRun(_ p: Playing) -> Bool {
+        let (capture, feedback) = (p.driver.pads.part(GamepadCapture.self), p.driver.pads.part(GamepadFeedback.self))
+        XCTAssertEqual(capture == nil, feedback == nil)
+        XCTAssertEqual(capture != nil, GamepadManager.shared.sides.streams.contains(p.driver.side))
+        return capture != nil
+    }
+
+    /// For as long as a connection lives, with the headset on the desk or worn.
+    func testThePadsFollowTheConnection() throws {
+        let links = try links()
+        let p = Playing(driver(), host: host, link: links[0])
+        p.driver.tick()
+        XCTAssertFalse(padsRun(p))
+        p.fake.onState?(.streaming)
+        XCTAssertTrue(padsRun(p), "on the desk")
+        let first = p.driver.pads.part(GamepadCapture.self)
+        for worn in [true, false] {
+            p.wear(worn)
+            XCTAssertTrue(p.driver.pads.part(GamepadCapture.self) === first, "\(worn)")
+        }
+        p.fake.onState?(.reconnecting)
+        XCTAssertFalse(padsRun(p))
+        p.link = links[1]
+        p.fake.onState?(.streaming)
+        XCTAssertTrue(padsRun(p))
+        XCTAssertFalse(p.driver.pads.part(GamepadCapture.self) === first)
+        p.driver.stop()
+        XCTAssertFalse(padsRun(p))
+        p.driver.windowClosed()
+    }
+
+    func testThePadsEndStreamShortcutStops() throws {
+        let p = Playing(driver(), host: host, link: try links()[0])
+        p.fake.onState?(.streaming)
+        p.driver.pads.part(GamepadCapture.self)?.onDisconnectRequest?()
+        XCTAssertEqual(p.fake.stops, 1)
+        XCTAssertFalse(padsRun(p))
+        p.driver.windowClosed()
+    }
+
+    /// In front the stream's window has the pads. Another window in front parks them, and a closed
+    /// one leaves nothing behind.
+    func testTheWindowInFrontHasThePads() throws {
+        let manager = GamepadManager.shared
+        let p = Playing(driver(), host: host, link: try links()[0])
+        let window = VrStreamWindow(driver: p.driver)
+        let other = UUID()
+        manager.place(window: other, .one(other))
+        defer { manager.forget(window: other) }
+        manager.bringToFront(side: other)
+        let key = Notification(name: NSWindow.didBecomeKeyNotification)
+        window.windowDidBecomeKey(key)
+        XCTAssertEqual(manager.sides.front, p.driver.side, "before the stream runs, too")
+        p.fake.onState?(.streaming)
+        XCTAssertFalse(manager.sides.parked(p.driver.side))
+        manager.bringToFront(side: other)
+        XCTAssertTrue(manager.sides.parked(p.driver.side))
+        window.windowDidBecomeKey(key)
+        XCTAssertFalse(manager.sides.parked(p.driver.side))
+        window.close()
+        XCTAssertNil(manager.sides.windows[p.driver.side])
+        XCTAssertNil(manager.sides.front)
+        XCTAssertFalse(padsRun(p))
+    }
+
     // MARK: Ends
 
     /// Each end reads as the matching normal-session end, or in words of its own for the headset.

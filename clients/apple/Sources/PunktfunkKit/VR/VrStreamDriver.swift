@@ -2,7 +2,8 @@
 // its window on the Mac with the stats overlay and a Disconnect button, and how it ends.
 //
 // The Mac's mouse and keyboard are the game's while the stream runs and the headset is worn, with
-// no click: `input` captures them in the stream's window, as a flat stream's view does.
+// no click: `input` captures them in the stream's window, as a flat stream's view does. Gamepads
+// are the game's for as long as a connection lives, worn or not: a pad can't click this Mac.
 //
 // A start without the headset opens the window and waits, with no session and no dial, until
 // `VrHeadsetWait` says the headset can be opened. Every way out ends the wait or reaches the
@@ -103,6 +104,10 @@ public final class VrStreamDriver: ObservableObject {
         view.onShortcut = { [weak self] action, _ in self?.run(action) }
         return view
     }()
+    /// The gamepads of the connection `input` has, as a flat session runs them.
+    let pads = SessionResources()
+    /// The stream's side of its window (CONTEXT.md, *Side*), and that window's id: it has one side.
+    let side = UUID()
     /// The newest connection the session dialed, nil while there is none.
     private var connection: () -> PunktfunkConnection? = { nil }
     private var timer: Timer?
@@ -186,6 +191,7 @@ public final class VrStreamDriver: ObservableObject {
         self.connection = connection
         self.make = make
         live = Live(hostID: hostID, hostName: hostName)
+        GamepadManager.shared.place(window: side, .one(side))
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -273,6 +279,7 @@ public final class VrStreamDriver: ObservableObject {
         window = nil
         status.endMessage = nil
         stop()
+        GamepadManager.shared.forget(window: side)
     }
 
     /// Holds the Mac awake while a session has the headset, its waiting room and the end it shows
@@ -283,17 +290,42 @@ public final class VrStreamDriver: ObservableObject {
         holdAwake(session.map { keepAwake || $0.worn } ?? false)
     }
 
-    /// Gives the host's game the Mac's mouse and keyboard while the stream runs and the headset is
-    /// worn. A lost link takes them, and the next connection gets them. Once the player let them go
-    /// they stay the Mac's until ⌘⎋, or until the headset was off and is on again.
+    /// Gives the host's game the Mac's gamepads while the stream runs, and the mouse and keyboard
+    /// while the headset is worn too. A lost link takes them all, and the next connection gets them.
+    /// Once the player let mouse and keyboard go they stay the Mac's until ⌘⎋, or until the headset
+    /// was off and is on again.
     private func followInput() {
         let connection = make != nil && status.state == .streaming ? connection() : nil
         if input.connection !== connection {
-            if let connection { input.start(connection: connection) } else { input.stop() }
+            pads.stop(then: {})
+            if let connection {
+                input.start(connection: connection)
+                startPads(connection)
+            } else {
+                input.stop()
+            }
         }
         let worn = make != nil && !isEnding && session?.worn == true
         if worn, !input.captureEnabled { window?.comeToFront() }
         input.captureEnabled = worn
+    }
+
+    /// Every gamepad on the connection, with the player's settings, and the host's rumble, lights and
+    /// triggers back on it. The pad's End stream shortcut ends the stream; its shortcut for the dial
+    /// stays with the game. The VR controllers have no gamepad profile and go another way.
+    private func startPads(_ connection: PunktfunkConnection) {
+        let settings = connection.settings
+        let feedback = GamepadFeedback(connection: connection, manager: .shared, side: side)
+        feedback.start()
+        pads.add(feedback, join: { feedback.stop() })
+        let capture = GamepadCapture(
+            connection: connection, manager: .shared, side: side,
+            padType: PunktfunkConnection.GamepadType(rawValue: UInt32(clamping: settings.gamepadType)) ?? .auto,
+            forwarding: settings.gamepadForwarding, systemForward: settings.systemButtonsForward)
+        capture.onDisconnectRequest = { [weak self] in self?.stop() }
+        capture.start()
+        capture.onOwnershipChange = { [weak feedback] owned in feedback?.setSilenced(!owned) }
+        pads.add(capture, stop: capture.stop)
     }
 
     /// A shortcut of the player's in the stream's window. The others act on a flat stream's picture
@@ -449,6 +481,12 @@ final class VrStreamWindow: NSObject, NSWindowDelegate {
     }
 
     func close() { window.close() }
+
+    /// The controllers follow the window in front.
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let driver else { return }
+        GamepadManager.shared.bringToFront(side: driver.side)
+    }
 
     func windowWillClose(_ notification: Notification) {
         window.delegate = nil
