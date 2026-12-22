@@ -544,14 +544,20 @@ fn control_host<S: rusty_enet::Socket>(socket: S) -> Result<Host<S>> {
 
 fn spawn(state: Arc<GsState>) -> Result<Running> {
     let socket = UdpSocket::bind(("0.0.0.0", CONTROL_PORT)).context("bind control UDP")?;
-    let mut host = control_host(OwnerFilteredSocket::new(socket, state.clone(), IDLE_TICK))?;
+    let running = serve_on(socket, state)?;
     tracing::info!(port = CONTROL_PORT, "ENet control listening");
+    Ok(running)
+}
 
+/// The control thread on `socket`, until its [`Running::stop`].
+fn serve_on(socket: UdpSocket, state: Arc<GsState>) -> Result<Running> {
+    let mut host = control_host(OwnerFilteredSocket::new(socket, state.clone(), IDLE_TICK))?;
     let stop = Arc::new(AtomicBool::new(false));
     let stop_seen = stop.clone();
     let thread = std::thread::Builder::new()
         .name("punktfunk-control".into())
         .spawn(move || {
+            crate::inject::raise_input_thread();
             // Keyboard/mouse goes to a host-lifetime injector thread, never inline: a slow
             // Wayland/libei/SendInput must not head-block ENet keepalive. The `inj_tx` clone
             // keeps `InjectorService` (non-Send compositor state) alive for this thread.
@@ -2604,6 +2610,21 @@ mod tests {
         assert_eq!(lifts(&gone, GRANT_ALL), 1, "unplugged");
         assert_eq!(lifts(&gone, GRANT_ALL), 0, "its removal again");
         assert_eq!(lifts(&key_msg(true, 30), 0), 1, "a key, granted or not");
+    }
+
+    /// Every Moonlight input crosses the control thread, so it is raised as it starts, by the
+    /// call the native input thread makes.
+    #[test]
+    fn the_control_thread_is_raised_as_it_starts() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let running = super::serve_on(socket, launched_state()).unwrap();
+        running.stop.store(true, Ordering::SeqCst);
+        running.thread.join().unwrap();
+        let raised = crate::inject::RAISED.lock().unwrap();
+        assert!(
+            raised.iter().any(|name| name == "punktfunk-control"),
+            "raised: {raised:?}"
+        );
     }
 
     /// A Moonlight pad takes a host-wide slot: alone, wire 0 is slot 0; beside a native
