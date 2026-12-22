@@ -696,6 +696,7 @@ fn launch(_st: &GsState, q: &HashMap<String, String>) -> Result<LaunchSession> {
         super::apps::by_id(appid).is_some(),
         "appid {appid} is not in the catalog"
     );
+    makeable((width, height, fps)).context("client-requested mode")?;
     Ok(LaunchSession {
         gcm_key,
         rikeyid,
@@ -707,6 +708,25 @@ fn launch(_st: &GsState, q: &HashMap<String, String>) -> Result<LaunchSession> {
         peer_ip: None,  // `h_launch` fills from the verified HTTPS peer
         owner_fp: None, // `h_launch` fills from the client cert
     })
+}
+
+/// The host's checks of a client's mode, asked before admission ends anybody's session. The
+/// size passes if any codec the host offers takes it: the client names its codec at ANNOUNCE.
+fn makeable((width, height, fps): (u32, u32, u32)) -> Result<()> {
+    use super::{SCM_AV1_MAIN8, SCM_H264, SCM_HEVC, SCM_PYROWAVE};
+    use crate::encode::{validate_dimensions, validate_refresh, Codec};
+    validate_refresh(fps)?;
+    let offered = serverinfo::codec_mode_support();
+    let taken = [
+        (SCM_H264, Codec::H264),
+        (SCM_HEVC, Codec::H265),
+        (SCM_AV1_MAIN8, Codec::Av1),
+        (SCM_PYROWAVE, Codec::PyroWave),
+    ]
+    .iter()
+    .any(|&(bit, codec)| offered & bit != 0 && validate_dimensions(codec, width, height).is_ok());
+    anyhow::ensure!(taken, "no codec of this host takes {width}x{height}");
+    Ok(())
 }
 
 /// `/launch`'s `appid`; Desktop when it names none.
@@ -728,13 +748,13 @@ fn hdr_asked(q: &HashMap<String, String>) -> bool {
         .is_some_and(|v| v != 0)
 }
 
-/// GameStream `mode`: `"WxHxFPS"`.
+/// GameStream `mode`: `"WxHxFPS"`. A rate of 0 names none and is read as ANNOUNCE reads it.
 fn parse_mode(mode: &str) -> Option<(u32, u32, u32)> {
     let mut it = mode.split('x');
     let w = it.next()?.parse().ok()?;
     let h = it.next()?.parse().ok()?;
     let fps = it.next()?.parse().ok()?;
-    Some((w, h, fps))
+    Some((w, h, if fps == 0 { 60 } else { fps }))
 }
 
 /// `(owner_fp, mode)` snapshot for [`gamestream_admission`].
@@ -903,6 +923,13 @@ mod tests {
 
     fn fp_of(der: &[u8]) -> String {
         hex::encode(punktfunk_core::quic::endpoint::cert_fingerprint(der))
+    }
+
+    async fn body_of(resp: Response) -> String {
+        let b = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        String::from_utf8(b.to_vec()).unwrap()
     }
 
     /// One request through the router as the TLS layer would deliver it.
@@ -1243,13 +1270,6 @@ mod tests {
         use crate::native_pairing::Access;
         use punktfunk_core::quic::GRANT_GAMEPAD;
 
-        async fn body_of(resp: Response) -> String {
-            let b = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-                .await
-                .unwrap();
-            String::from_utf8(b.to_vec()).unwrap()
-        }
-
         let _registry = crate::session_status::tests::REGISTRY.lock().await;
         let (_row, life) = crate::session_status::tests::fake_compat();
         let st = test_state();
@@ -1382,12 +1402,6 @@ mod tests {
 
     #[tokio::test]
     async fn resume_rekeys_the_session() {
-        async fn body_of(resp: Response) -> String {
-            let b = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-                .await
-                .unwrap();
-            String::from_utf8(b.to_vec()).unwrap()
-        }
         let st = test_state();
         let der = b"resume-rekey-client".to_vec();
         let fp_hex = fp_of(&der);
@@ -1581,6 +1595,47 @@ mod tests {
         assert_eq!(launch(&polite).await, busy, "a native session streams");
         let (_, body) = launch(&plain).await;
         assert!(body.contains("<gamesession>1</gamesession>"), "{body}");
+    }
+
+    /// A mode this host can't make is refused before the launch ends the live Moonlight session
+    /// or a native one. A rate of 0 names none, as in ANNOUNCE.
+    #[tokio::test]
+    async fn a_launch_of_an_impossible_mode_ends_nobodys_session() {
+        use crate::vdisplay::admission::{register, LiveDisplay};
+        use crate::vdisplay::policy::ModeConflict;
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let _registry = crate::session_status::tests::REGISTRY.lock().await;
+        let st = test_state();
+        let owner = owned_session(b"mode-owner");
+        *st.launch.lock().unwrap() = Some(owner);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mode, display) = ((2560, 1440, 120), LiveDisplay::default());
+        let _native = register(
+            Some([0x4e; 32]),
+            mode,
+            stop.clone(),
+            "n".into(),
+            display,
+            None,
+        );
+        let launch = |mode: &str| {
+            let q = HashMap::from([
+                ("rikey".to_string(), "22".repeat(16)),
+                ("mode".to_string(), mode.to_string()),
+            ]);
+            let peer = Some(Extension(PeerCertFingerprint(Some(fp_of(b"mode-asker")))));
+            launch_under(st.clone(), peer, None, q, ModeConflict::Steal)
+        };
+        for mode in ["1920x1080x2000", "1921x1080x60", "0x0x60", "16384x8192x60"] {
+            let body = body_of(launch(mode).await).await;
+            assert_eq!(body, error_xml(LAUNCH_FAILED), "{mode}");
+            assert!(!stop.load(SeqCst), "{mode}: the native session streams on");
+            let live = st.launch.lock().unwrap().map(|s| s.owner_fp);
+            assert_eq!(live, Some(owner.owner_fp), "{mode}: the live session stays");
+        }
+        let body = body_of(launch("1920x1080x0").await).await;
+        assert!(body.contains("<gamesession>1</gamesession>"), "{body}");
+        assert_eq!(st.launch.lock().unwrap().map(|s| s.fps), Some(60));
     }
 
     /// Native sessions share the display table: under `reject`, a launch while one streams is

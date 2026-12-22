@@ -264,6 +264,10 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
             let app = super::apps::by_id(ls.appid);
             match stream_config(&map, app.as_ref(), ls.owner_fp) {
                 Some(mut cfg) => {
+                    if let Err(e) = crate::encode::validate_refresh(cfg.fps) {
+                        tracing::warn!(error = %format!("{e:#}"), "RTSP ANNOUNCE — refused maxFPS");
+                        return response_status("400 Bad Request", &req.cseq, &[], None);
+                    }
                     let owner = (state.joined.lock().unwrap_or_else(|e| e.into_inner()))
                         .as_ref()
                         .map(|(_, d)| (d.stream_hdr(), d.format));
@@ -1470,6 +1474,44 @@ mod tests {
                 };
                 assert_eq!((samples.hdr, samples.bit_depth), want, "{row}");
             }
+        }
+    }
+
+    /// `maxFPS` answers to the rate check the launch's mode passed: an ANNOUNCE past it is
+    /// refused and leaves no stream to play.
+    #[test]
+    fn an_announce_past_the_refresh_limit_is_refused() {
+        let st = super::super::test_state();
+        *st.launch.lock().unwrap() = Some(LaunchSession {
+            gcm_key: [0; 16],
+            rikeyid: 0,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            appid: 1,
+            host_audio: false,
+            peer_ip: None,
+            owner_fp: None,
+        });
+        for (fps, status, streams) in [("2000", "400", None), ("240", "200", Some(240))] {
+            let body = format!(
+                "a=x-nv-video[0].clientViewportWd:1920\r\n\
+                 a=x-nv-video[0].clientViewportHt:1080\r\n\
+                 a=x-nv-video[0].packetSize:1392\r\n\
+                 a=x-nv-video[0].maxFPS:{fps}\r\n"
+            );
+            let announce = Request {
+                method: "ANNOUNCE".into(),
+                uri: "streamid=control/13/0".into(),
+                cseq: "6".into(),
+                head: String::new(),
+                body,
+            };
+            let answer = handle_request(&announce, &st, None);
+            let status = format!("RTSP/1.0 {status}");
+            assert!(answer.starts_with(&status), "{fps}: {answer}");
+            let stream = st.stream.lock().unwrap().as_ref().map(|c| c.fps);
+            assert_eq!(stream, streams, "{fps}");
         }
     }
 
