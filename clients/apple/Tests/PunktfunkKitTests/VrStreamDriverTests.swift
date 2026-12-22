@@ -664,9 +664,10 @@ final class VrStreamDriverTests: XCTestCase {
             }
         }
 
+        /// The headset goes on or off, and stays so for as long as a capture needs.
         func wear(_ on: Bool) {
             fake.worn = on
-            driver.tick()
+            for _ in 0..<VrStreamDriver.wornTicksToCapture { driver.tick() }
         }
 
         /// The connection that gets the mouse and keyboard, once the window is in front.
@@ -688,6 +689,43 @@ final class VrStreamDriverTests: XCTestCase {
                 p.driver.stop()
             }
         }
+    }
+
+    /// A hand on the sensor is worn for one tick: it takes nothing and shows no window. A headset
+    /// that goes on brings the window to the front once, whatever happens while it stays on.
+    func testATouchOfTheSensorTakesNothing() throws {
+        let link = try links()[0]
+        let p = Playing(driver(), host: host, link: link)
+        var fronts = 0
+        p.driver.comeToFront = { fronts += 1 }
+        p.fake.onState?(.streaming)
+        for _ in 0..<3 {
+            for worn in [false, true, false] {
+                p.fake.worn = worn
+                p.driver.tick()
+                p.fake.onState?(.streaming) // no tick: it must not count as one
+                XCTAssertNil(p.captures)
+            }
+        }
+        XCTAssertEqual(fronts, 0)
+        for turn in 1...2 {
+            p.fake.worn = true
+            p.driver.tick()
+            XCTAssertNil(p.captures)
+            p.driver.tick()
+            XCTAssertTrue(p.captures === link)
+            XCTAssertEqual(fronts, turn)
+            NotificationCenter.default.post(name: .punktfunkReleaseCapture, object: link)
+            for state in [VrStreamState.reconnecting, .streaming] {
+                p.fake.onState?(state)
+                p.driver.tick()
+            }
+            XCTAssertEqual(fronts, turn, "once each time it goes on")
+            p.fake.worn = false
+            p.driver.tick()
+            XCTAssertFalse(p.driver.input.captureEnabled, "off at once")
+        }
+        p.driver.stop()
     }
 
     /// The saved mouse model is the desktop one, which needs a picture to point at.

@@ -108,6 +108,12 @@ public final class VrStreamDriver: ObservableObject {
     let pads = SessionResources()
     /// The stream's side of its window (CONTEXT.md, *Side*), and that window's id: it has one side.
     let side = UUID()
+    /// How many ticks in a row the headset must be worn before it takes the mouse and keyboard. A
+    /// hand that passes its sensor counts as worn for a second.
+    static let wornTicksToCapture = 2
+    private var wornTicks = 0
+    /// Brings the stream's window in front of other apps.
+    lazy var comeToFront: () -> Void = { [weak self] in self?.window?.comeToFront() }
     /// The newest connection the session dialed, nil while there is none.
     private var connection: () -> PunktfunkConnection? = { nil }
     private var timer: Timer?
@@ -223,7 +229,7 @@ public final class VrStreamDriver: ObservableObject {
             status.state = .openingHeadset
             session = make { [weak self] in self?.changed($0, generation: mine) }
             guard let session else { return finish(String(localized: L10n.appleVrHeadsetUnavailable)) }
-            (pictures, counted) = (.awaited, 0)
+            (pictures, counted, wornTicks) = (.awaited, 0, 0)
             updateWords()
             session.start()
         }
@@ -291,9 +297,9 @@ public final class VrStreamDriver: ObservableObject {
     }
 
     /// Gives the host's game the Mac's gamepads while the stream runs, and the mouse and keyboard
-    /// while the headset is worn too. A lost link takes them all, and the next connection gets them.
-    /// Once the player let mouse and keyboard go they stay the Mac's until ⌘⎋, or until the headset
-    /// was off and is on again.
+    /// while the headset is worn too, for `wornTicksToCapture` ticks by then. A lost link takes them
+    /// all, and the next connection gets them. Once the player let mouse and keyboard go, or the host
+    /// took the right to both, they stay the Mac's until ⌘⎋ or until the headset was off and on again.
     private func followInput() {
         let connection = make != nil && status.state == .streaming ? connection() : nil
         if input.connection !== connection {
@@ -305,13 +311,17 @@ public final class VrStreamDriver: ObservableObject {
                 input.stop()
             }
         }
-        let worn = make != nil && !isEnding && session?.worn == true
-        if worn, !input.captureEnabled { window?.comeToFront() }
+        let worn = make != nil && !isEnding && session?.worn == true && wornTicks >= Self.wornTicksToCapture
+        if worn, !input.captureEnabled { comeToFront() }
         input.captureEnabled = worn
+        if let connection, AccessWarning.releasesCapture(captured: input.captured, grants: connection.accessGrants) {
+            NotificationCenter.default.post(name: .punktfunkReleaseCapture, object: connection)
+        }
     }
 
     /// Every gamepad on the connection, with the player's settings, and the host's rumble, lights and
-    /// triggers back on it. The pad's End stream shortcut ends the stream; its shortcut for the dial
+    /// triggers back on it. A Steam Controller 2 goes as an ordinary gamepad, whatever its passthrough
+    /// setting says. The pad's End stream shortcut ends the stream; its shortcut for the dial
     /// stays with the game. The VR controllers have no gamepad profile and go another way.
     private func startPads(_ connection: PunktfunkConnection) {
         let settings = connection.settings
@@ -345,6 +355,7 @@ public final class VrStreamDriver: ObservableObject {
     func tick() {
         guard let session else { return advance() }
         holdScreen()
+        wornTicks = session.worn ? wornTicks + 1 : 0
         followInput()
         guard !isEnding else { return }
         let stats = session.stats()
