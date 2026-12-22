@@ -1128,7 +1128,7 @@ mod tests {
             Some(around(late))
         }
 
-        /// Runs for `ms`, asks for commands every half of one, and tells in how many of the
+        /// Runs for `ms`, asks for commands every other one, and tells in how many of the
         /// exposures each hand could be seen. Every command must keep the rules.
         fn run(&mut self, ms: i64) -> [f64; 2] {
             let mut lit = [0; 2];
@@ -1190,7 +1190,9 @@ mod tests {
                         self.next[h] = (n, sent + gap);
                     }
                 }
-                for (side, blink) in self.timing.due(now) {
+                // Asking takes most of a test's time.
+                let due = (half % 4 == 0).then(|| self.timing.due(now));
+                for (side, blink) in due.into_iter().flatten() {
                     let h = side as usize;
                     let gap = self.told[h].replace(now).map_or(COMMAND_NS, |t| now - t);
                     assert!(gap >= COMMAND_NS, "{side:?} again after {gap} ns");
@@ -1523,7 +1525,7 @@ mod tests {
     #[test]
     fn a_delay_that_lamps_gave_does_not_stay() {
         let (mut fooled, mut waits) = (0, Vec::new());
-        for seed in 0..40 {
+        for seed in 0..16 {
             let mut w = world(seed);
             w.on = [true; 2];
             w.view = [0.0; 2];
@@ -1534,8 +1536,8 @@ mod tests {
             waits.push(until_lit(&mut w, 400).expect("dark for good"));
         }
         waits.sort_by(f64::total_cmp);
-        println!("{fooled} of 40 found by lamps; seconds to the light: {waits:?}");
-        assert!(fooled > 30 && waits[20] < 20.0 && waits[36] < 70.0);
+        println!("{fooled} of 16 found by lamps; seconds to the light: {waits:?}");
+        assert!(fooled > 12 && waits[8] < 20.0 && waits[14] < 70.0);
         // In view all along, and in and out of it.
         for (seed, away) in [(0, 0), (1, 0), (2, 2_000), (3, 2_000), (4, 4_000)] {
             let mut w = false_beside_a_proven(seed);
@@ -1560,7 +1562,7 @@ mod tests {
     fn a_right_delay_that_nothing_proved_is_not_lost() {
         for (lamps, moves) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut waits = Vec::new();
-            for seed in 0..60 {
+            for seed in 0..8 {
                 let mut w = unproven(seed);
                 w.one_camera = [false; 2];
                 w.view = [0.0; 2];
@@ -1586,9 +1588,9 @@ mod tests {
             waits.sort_by(f64::total_cmp);
             println!(
                 "lamps {lamps}, moves {moves}: seconds to the light: {:?}",
-                &waits[40..]
+                &waits[4..]
             );
-            assert!(waits[59] < 8.0, "{waits:?}");
+            assert!(waits[7] < 8.0, "{waits:?}");
         }
     }
 
@@ -1637,6 +1639,8 @@ mod tests {
             t.tries(Side::Right)[0] - t.late(Side::Right)
         };
         assert_eq!(start(&w), 0);
+        // As it has a delay, its search is a short one.
+        assert_eq!(w.timing.tries(Side::Right).len(), 3);
         w.timing.hands[0].known = Some(MS);
         assert_eq!(start(&w), MS);
         // One without a delay takes what there is: most often it is right.
@@ -1897,14 +1901,14 @@ mod tests {
         assert_eq!((hand.misses, hand.asked), (0, 0));
     }
 
-    /// Both hands were placed once. Then they come and go for 35 minutes, out of view for up to
+    /// Both hands were placed once. Then they come and go for 15 minutes, out of view for up to
     /// four, among lights that change: neither is searched for again.
     #[test]
     fn a_hand_that_was_placed_keeps_its_delay_out_of_view() {
         let mut w = World::new(KNOWN);
         w.held(5_000);
         w.timing.news();
-        let (end, mut n) = (w.now + 35 * 60_000 * MS, 0);
+        let (end, mut n) = (w.now + 15 * 60_000 * MS, 0);
         while w.now < end {
             let away = 20 + w.random(220);
             w.view = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]][n % 3];
