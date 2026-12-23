@@ -298,7 +298,7 @@ impl Plate {
                 self.goal[1] + self.goal[3] - from[1] - from[3],
             );
             if dx.hypot(dy) > 1.0 {
-                self.axis = (dx / dx.hypot(dy), dy / dx.hypot(dy));
+                self.turn((dx / dx.hypot(dy), dy / dx.hypot(dy)));
             }
             if reduced {
                 self.shown = 0.0;
@@ -331,6 +331,28 @@ impl Plate {
             self.rest_on(self.goal);
         }
         self.travel(dt, live);
+    }
+
+    /// Has the plate stretch along `axis` from here on. The axis says which edge a stretched plate
+    /// keeps its length from, so both edges move by what keeps it where it is drawn, and as fast.
+    fn turn(&mut self, axis: (f64, f64)) {
+        let was = std::mem::replace(&mut self.axis, axis);
+        let Some(e) = self.edges.as_mut() else {
+            return;
+        };
+        for (i, (was, now)) in [(was.0, axis.0), (was.1, axis.1)].into_iter().enumerate() {
+            let (lo, hi, size) = (e[i], e[i + 2], self.size[i]);
+            let off = |t: f64| {
+                let [lo, hi, size] = [lo, hi, size].map(|s| s.pos + s.vel * t);
+                shape(lo, hi, size, leader(was)).0 - shape(lo, hi, size, leader(now)).0
+            };
+            const SOON: f64 = 1e-4;
+            let (by, vel) = (off(0.0), (off(SOON) - off(0.0)) / SOON);
+            for edge in [i, i + 2] {
+                e[edge].pos += by;
+                e[edge].vel += vel;
+            }
+        }
     }
 
     /// At rest on `at` (left, top, right, bottom, corner), at its own size and look.

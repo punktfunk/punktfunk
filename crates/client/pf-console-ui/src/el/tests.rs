@@ -376,6 +376,33 @@ fn the_plate_travels_lands_and_settles() {
     assert!(tree.plate_busy(), "and fades in");
 }
 
+/// A plate sent back while it is still stretched turns round where it is drawn: over the turn no
+/// side of it jumps, or changes its speed by more than a spring can.
+#[test]
+fn a_plate_turns_round_where_it_is_drawn() {
+    const DT: f64 = 0.001;
+    let ui = Ui::default();
+    let mut plate = Plate::default();
+    let mut to = |i: usize, frames: usize| -> Vec<[f32; 4]> {
+        let mut step = |_| {
+            plate.step(Id::new("card", i), card(i), 14.0, DT, None, (0.0, 0.0), &ui);
+            let r = plate.rect().expect("a plate").0;
+            [r.left, r.top, r.right, r.bottom]
+        };
+        (0..frames).map(&mut step).collect()
+    };
+    to(0, 2);
+    let mut sides = to(2, 60);
+    sides.extend(to(0, 60));
+    // 240 px at the stiffest edge's 1200 per second squared is 0.3 px a frame for each frame.
+    for s in sides.windows(3) {
+        for (a, (b, c)) in s[0].iter().zip(s[1].iter().zip(s[2])) {
+            let jolt = ((c - b) - (b - a)).abs();
+            assert!(jolt < 1.0, "{jolt} px in {s:?}");
+        }
+    }
+}
+
 /// Two tiles 5 px apart take their focus flush: the plate lies on the focused tile's edge and
 /// never over its neighbour. A plain target after them takes the outset plate again.
 #[test]
