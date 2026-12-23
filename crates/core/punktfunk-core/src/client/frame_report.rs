@@ -1,6 +1,7 @@
 //! The client's side of the frame report: what goes in each datagram, and when it leaves.
 
 use crate::quic::v2::report::{encode, Entry, REPEATS};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// Longest an entry waits for the next frame's datagram to carry it: past one frame interval at
@@ -9,6 +10,30 @@ const RIDE: Duration = Duration::from_millis(20);
 
 /// Sends one report datagram.
 pub(crate) type FrameReportTx = Box<dyn Fn(Vec<u8>) + Send + Sync>;
+
+/// Frames [`PtsIndex`] remembers: what a decoder and the queue in front of it hold at once.
+const PTS_KEPT: usize = 64;
+
+/// The indices of the last frames handed to the decoder, by capture time, for a decoder that
+/// gives back only the capture time with a picture. Times match to the microsecond, which is
+/// what the wire and a hardware codec's timestamp carry.
+#[derive(Default)]
+pub(crate) struct PtsIndex(VecDeque<(u64, u32)>);
+
+impl PtsIndex {
+    pub(crate) fn insert(&mut self, pts_ns: u64, index: u32) {
+        if self.0.len() == PTS_KEPT {
+            self.0.pop_front();
+        }
+        self.0.push_back((pts_ns / 1_000, index));
+    }
+
+    /// The newest frame with this capture time, once.
+    pub(crate) fn take(&mut self, pts_ns: u64) -> Option<u32> {
+        let at = self.0.iter().rposition(|&(us, _)| us == pts_ns / 1_000)?;
+        self.0.remove(at).map(|(_, index)| index)
+    }
+}
 
 /// The newest [`REPEATS`] entries of each kind, all of which every datagram carries.
 #[derive(Default)]
@@ -60,6 +85,24 @@ mod tests {
             Some(Dgram::FrameReport(p)) => decode(p).unwrap(),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_capture_time_finds_its_newest_frame_once() {
+        let mut t = PtsIndex::default();
+        t.insert(5_000, 1);
+        t.insert(5_000, 2);
+        assert_eq!(t.take(5_999), Some(2), "matched to the microsecond");
+        assert_eq!(t.take(5_000), Some(1));
+        assert_eq!(t.take(5_000), None);
+        assert_eq!(t.take(7_000), None, "never handed out");
+
+        for i in 0..=PTS_KEPT as u32 {
+            t.insert(u64::from(i) * 1_000, i);
+        }
+        assert_eq!(t.0.len(), PTS_KEPT);
+        assert_eq!(t.take(0), None, "the oldest left");
+        assert_eq!(t.take(1_000), Some(1));
     }
 
     #[test]
