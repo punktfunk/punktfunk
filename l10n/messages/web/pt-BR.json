@@ -1330,6 +1330,8 @@
 	"setting_gamestream_hint": "Permite que o Moonlight pareie e transmita. Ative apenas em redes confiáveis.",
 	"setting_webtransport": "Streaming no navegador",
 	"setting_webtransport_hint": "Permite que dispositivos recebam a transmissão deste host em um navegador.",
+	"setting_host_abr": "Nova taxa de bits automática",
+	"setting_host_abr_hint": "A partir da próxima transmissão, o host escolhe a taxa de bits pelo que o app mede. Quando desativado, vale a automática anterior.",
 	"setting_clipboard_hint": "Cada dispositivo também precisa ativar o compartilhamento da área de transferência para este host.",
 	"setting_clipboard_text": "Texto",
 	"setting_clipboard_files": "Texto e arquivos",

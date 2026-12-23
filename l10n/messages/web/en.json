@@ -1470,6 +1470,8 @@
 	"setting_gamestream_hint": "Lets Moonlight pair and stream. Turn it on for trusted networks only.",
 	"setting_webtransport": "Browser streaming",
 	"setting_webtransport_hint": "Lets devices stream from this host in a web browser.",
+	"setting_host_abr": "New Automatic bitrate",
+	"setting_host_abr_hint": "From the next stream, the host sets the bitrate from what the app measures. Off uses the previous Automatic.",
 	"setting_clipboard_hint": "Each device also has to turn on clipboard sharing for this host.",
 	"setting_clipboard_text": "Text",
 	"setting_clipboard_files": "Text and files",

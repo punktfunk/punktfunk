@@ -1330,6 +1330,8 @@
 	"setting_gamestream_hint": "Consente a Moonlight di associarsi e trasmettere. Attivalo solo su reti attendibili.",
 	"setting_webtransport": "Streaming nel browser",
 	"setting_webtransport_hint": "Consente ai dispositivi di ricevere lo streaming da questo host in un browser web.",
+	"setting_host_abr": "Nuovo bitrate automatico",
+	"setting_host_abr_hint": "Dal prossimo streaming l’host sceglie il bitrate in base alle misure dell’app. Se disattivato, si usa l’automatico precedente.",
 	"setting_clipboard_hint": "Anche su ogni dispositivo va attivata la condivisione degli appunti per questo host.",
 	"setting_clipboard_text": "Testo",
 	"setting_clipboard_files": "Testo e file",

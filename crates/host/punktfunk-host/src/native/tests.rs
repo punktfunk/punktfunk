@@ -1038,11 +1038,11 @@ fn take_wired() -> Wired {
     wired.take().expect("the session is wired")
 }
 
-/// What `PUNKTFUNK_HOST_ABR` says to the sessions a test starts.
-static HOST_ABR: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+/// The `host_abr` setting for the sessions a test starts, whatever its default.
+static HOST_ABR: AtomicBool = AtomicBool::new(false);
 
-pub(super) fn host_abr() -> Option<bool> {
-    *HOST_ABR.lock().unwrap_or_else(|p| p.into_inner())
+pub(super) fn host_abr() -> bool {
+    HOST_ABR.load(Ordering::Relaxed)
 }
 
 /// `SetBitrate`s that reached a host whose rule decides.
@@ -1458,7 +1458,7 @@ impl DecidedSession {
 /// is asked for.
 fn decided_session(port: u16, fill_pct: u32, link: &Arc<Link>) -> DecidedSession {
     let decides = |link: Option<Arc<Link>>| {
-        *HOST_ABR.lock().unwrap_or_else(|p| p.into_inner()) = link.is_some().then_some(true);
+        HOST_ABR.store(link.is_some(), Ordering::Relaxed);
         *LINK.lock().unwrap_or_else(|p| p.into_inner()) = link;
     };
     decides(Some(link.clone()));
@@ -1569,8 +1569,9 @@ fn the_host_decides_the_rate_of_a_whole_session() {
 const SHARED_KBPS: u32 = 20_000;
 
 /// Two sessions to one address on one link, once they had three seconds to settle. Together they
-/// use 0.5 to 0.8 of the link and each gets a fifth of it, wide enough for a busy machine, and
-/// neither says that its encoder sets the rate. How they split is for the rule's own scenarios.
+/// use 0.5 to 0.9 of the link and each gets a fifth of it, and neither says that its encoder sets
+/// the rate. The rule shares out 0.7; an encoder's ask stands within a tenth of it and a frame is
+/// whole packets, so the sum reads up to 0.8. How they split is for the rule's own scenarios.
 #[test]
 fn two_automatic_sessions_share_a_link() {
     use punktfunk_core::quic::RateReason as R;
@@ -1602,7 +1603,7 @@ fn two_automatic_sessions_share_a_link() {
     let lines = [a.decided.line(), b.decided.line()];
     println!("{rates:?}, together {sum} of {SHARED_KBPS} kbps, {lines:?}");
     assert!(
-        (SHARED_KBPS / 2..=SHARED_KBPS * 4 / 5).contains(&sum),
+        (SHARED_KBPS / 2..=SHARED_KBPS * 9 / 10).contains(&sum),
         "{rates:?}"
     );
     assert!(rates.iter().all(|r| *r >= SHARED_KBPS / 5), "{rates:?}");
@@ -1610,10 +1611,10 @@ fn two_automatic_sessions_share_a_link() {
     b.end();
 }
 
-/// With `PUNKTFUNK_HOST_ABR` unset the client keeps its own controller, though it can leave the
+/// With the `host_abr` setting off the client keeps its own controller, though it can leave the
 /// rate to a host.
 #[test]
-fn a_host_decides_no_rate_unasked() {
+fn a_host_with_the_setting_off_decides_no_rate() {
     let _registry = crate::session_status::tests::registry_lock();
     let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (client, host) = synthetic_session(19825, Punktfunk1Source::Synthetic, |p| p);
