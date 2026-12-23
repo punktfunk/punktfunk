@@ -568,10 +568,11 @@ const LOG_TAIL_BYTES: u64 = 1800;
 static LIVE_LOGS: std::sync::Mutex<Vec<(u32, std::path::PathBuf)>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Whether `pid` runs inside a gamescope this host spawned that still lives.
-pub(super) fn runs_in_live_spawn(pid: u32) -> bool {
+/// The gamescope this host spawned, still live, that `pid` runs inside.
+pub(super) fn live_spawn_of(pid: u32) -> Option<u32> {
     let logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
-    logs.iter().any(|(spawn, _)| descends_from(pid, *spawn))
+    let mut spawns = logs.iter().map(|(spawn, _)| *spawn);
+    spawns.find(|&spawn| descends_from(pid, spawn))
 }
 
 /// Put the end of the log of the spawn `pid` into the host log, then what its processes do. The

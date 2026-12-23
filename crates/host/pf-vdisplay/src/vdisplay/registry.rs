@@ -342,6 +342,23 @@ pub(crate) fn retire_kept_compositor(ends: impl Fn(u32) -> bool) {
     linux::retire_kept_compositor(ends);
 }
 
+/// A hold on the display of `generation` beside its owner's, for a second picture of it, and the
+/// name its compositor has for it. Creates nothing: `None` once that display is not in use. The
+/// display ends at once when the last hold is this one.
+#[cfg(target_os = "linux")]
+pub(crate) fn hold(generation: u64) -> Option<(crate::VirtualOutput, String)> {
+    linux::hold(generation)
+}
+
+/// `out` with a cast of its own in place of the owner's.
+#[cfg(target_os = "linux")]
+pub(crate) fn with_cast(
+    out: crate::VirtualOutput,
+    cast: crate::backend::SessionCast,
+) -> crate::VirtualOutput {
+    linux::with_cast(out, cast)
+}
+
 /// Another session holds the display of `generation` ([`crate::VirtualOutput::pool_gen`]): a
 /// `join` session shares it, or it shares its owner's. Read under the pool lock on Linux and off
 /// the manager's last commit on Windows. `false` for a generation neither tracks, and elsewhere.
@@ -2609,6 +2626,33 @@ mod linux {
         }
     }
 
+    /// One more hold on `e`, as the output its lease gives back.
+    fn hold_entry(e: &mut Entry, quit: Arc<AtomicBool>) -> VirtualOutput {
+        e.life.acquire();
+        output_for(
+            e.node_id,
+            (e.preferred_mode, Some(e.rate_mhz())),
+            (e.output_name.clone(), e.input_output.clone()),
+            (e.seat.clone(), e.pid, e.gpu.clone()),
+            e.generation,
+            quit,
+            true,
+        )
+    }
+
+    /// [`super::hold`].
+    pub(super) fn hold(generation: u64) -> Option<(VirtualOutput, String)> {
+        let mut es = reg().entries.lock().unwrap();
+        let active = |e: &&mut Entry| {
+            e.generation == generation && matches!(e.life, lifecycle::State::Active { .. })
+        };
+        let e = es.iter_mut().find(active)?;
+        let joined = e.join_name.as_ref().and_then(|n| n.get()).cloned();
+        let name = joined.or_else(|| e.output_name.clone())?;
+        // Raised from the start: this hold never keeps the display past its owner's.
+        Some((hold_entry(e, Arc::new(AtomicBool::new(true))), name))
+    }
+
     /// `mode_conflict: join`: take a hold on the [`join_target`] and give this session its
     /// own cast of it (`VirtualDisplay::join_cast`). The generation is not re-stamped, so the
     /// owner's lease still releases it. `None` means nothing to join or no cast, and the
@@ -2626,23 +2670,13 @@ mod linux {
             let idx = join_target(&es, backend, mode, isolation, vd.hdr(), cur_epoch)?;
             let e = &mut es[idx];
             let name = e.join_name.as_ref()?.get()?.clone();
-            e.life.acquire();
             tracing::info!(
                 backend,
                 output = %name,
                 node_id = e.node_id,
                 "mode-conflict: JOIN — sharing the live display"
             );
-            let out = output_for(
-                e.node_id,
-                (e.preferred_mode, Some(e.rate_mhz())),
-                (e.output_name.clone(), e.input_output.clone()),
-                (e.seat.clone(), e.pid, e.gpu.clone()),
-                e.generation,
-                quit.clone(),
-                true,
-            );
-            (out, name, e.node_id)
+            (hold_entry(e, quit.clone()), name, e.node_id)
         };
         match vd.join_cast(&name, node_id) {
             Ok(Some(cast)) => Some(with_cast(out, cast)),
@@ -2676,7 +2710,10 @@ mod linux {
 
     /// Put a session cast on `out`. A live one brings its node and fd, and a keepalive that
     /// closes the cast before the lease drops; a deferred one waits for the capture.
-    fn with_cast(mut out: VirtualOutput, cast: crate::backend::SessionCast) -> VirtualOutput {
+    pub(super) fn with_cast(
+        mut out: VirtualOutput,
+        cast: crate::backend::SessionCast,
+    ) -> VirtualOutput {
         let (node_id, fd, cast) = match cast {
             crate::backend::SessionCast::Live(parts) => parts,
             crate::backend::SessionCast::Deferred(start) => {

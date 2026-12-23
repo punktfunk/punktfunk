@@ -1332,7 +1332,7 @@ fn steamos_session_stops(state: impl Fn(&str) -> Option<String>) -> bool {
 /// Whether the account's Steam runs in a gamescope this host spawned. One the host started on a
 /// desktop is below the host too, outside every gamescope.
 pub(crate) fn steam_in_spawned_gamescope() -> bool {
-    spawned_steam_pid().is_some_and(runs_in_live_spawn)
+    spawned_steam_pid().and_then(live_spawn_of).is_some()
 }
 
 /// [`point_injector_at_eis`] for the gamescope Game Mode runs in.
@@ -1348,6 +1348,41 @@ pub(crate) fn point_injector_at_managed_session() {
 /// Whether the account's Steam runs in the host's managed session.
 pub(crate) fn steam_in_managed_session() -> bool {
     steam_pid_in_unit(SESSION_UNIT).is_some()
+}
+
+/// A running gamescope that the account's Steam starts its games in.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SteamSession(Scope<'static>);
+
+/// The running gamescope a game that Steam starts now draws in: the host's managed session, one
+/// this host spawned, or the box's own Game Mode. `None` when Steam starts its games on a desktop.
+pub(crate) fn steam_session() -> Option<SteamSession> {
+    if steam_in_managed_session() {
+        return Some(SteamSession(Scope::Unit(SESSION_UNIT)));
+    }
+    if let Some(pid) = spawned_steam_pid().and_then(live_spawn_of) {
+        return Some(SteamSession(Scope::Spawned(pid)));
+    }
+    let kind = crate::detect_active_session().kind;
+    (kind == crate::ActiveKind::Gaming).then_some(SteamSession(Scope::Box))
+}
+
+impl SteamSession {
+    /// This gamescope's node as an output: attach only. It keeps its mode, and input stays where
+    /// it points. `asked` stands for a size or rate that the running gamescope does not name.
+    pub(crate) fn output(self, asked: Mode) -> Result<VirtualOutput> {
+        let node_id = find_gamescope_node(self.0)
+            .context("find the pipewire node of the running gamescope")?;
+        let head = matches!(self.0, Scope::Box).then(heads::own_mode).flatten();
+        let mode = head.unwrap_or_else(|| {
+            let size = current_gamescope_output_size(self.0);
+            let (w, h) = size.unwrap_or((asked.width, asked.height));
+            (w, h, asked.refresh_hz)
+        });
+        let mut out = VirtualOutput::owned(node_id, Some(mode), Box::new(()));
+        out.ownership = DisplayOwnership::External;
+        Ok(out)
+    }
 }
 
 /// Attach to the session's existing PipeWire node. Nothing is stopped or re-moded — Managed would
