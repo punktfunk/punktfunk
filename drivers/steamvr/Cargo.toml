@@ -3,7 +3,7 @@
 # runs inside Steam's runtime container, in another vendor's process, so it links pf-vr-proto
 # and nothing else of the host. Linux-only; elsewhere this crate is an empty library and the
 # C++ shim is not compiled. The library is libdriver_punktfunk.so; SteamVR wants it as
-# bin/linux64/driver_punktfunk.so beside driver.vrdrivermanifest.
+# bin/linux64/driver_punktfunk.so beside driver.vrdrivermanifest and the resources folder.
 [package]
 name = "punktfunk-vr-driver"
 version.workspace = true
@@ -29,7 +29,7 @@ rustix = { version = "1", features = ["event", "fs", "net", "process"] }
 pf-vr = { path = "../../crates/host/pf-vr" }
 pf-capture = { path = "../../crates/host/pf-capture" }
 pf-frame = { path = "../../crates/host/pf-frame" }
-# Parses the chaperone the headset hands SteamVR.
+# Parses the chaperone the headset hands SteamVR, and the resources folder.
 serde_json = "1"
 
 [build-dependencies]

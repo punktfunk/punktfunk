@@ -1,0 +1,95 @@
+{
+  "jsonid": "input_profile",
+  "controller_type": "playstation_vr2_sense",
+  "device_class": "TrackedDeviceClass_Controller",
+  "remapping": "{punktfunk}/input/playstation_vr2_sense_remapping.json",
+  "input_bindingui_mode": "controller_handed",
+  "input_bindingui_left": { "image": "{punktfunk}/icons/playstation_vr2_sense_left.svg" },
+  "input_bindingui_right": { "image": "{punktfunk}/icons/playstation_vr2_sense_right.svg" },
+  "input_source": {
+    "/input/trigger_sensor": {
+      "type": "trigger",
+      "value": true,
+      "click": true,
+      "touch": true,
+      "binding_image_point": [75, 14],
+      "order": 1
+    },
+    "/input/joystick": {
+      "type": "joystick",
+      "click": true,
+      "touch": true,
+      "binding_image_point": [75, 50],
+      "order": 2
+    },
+    "/input/grip_sensor": {
+      "type": "trigger",
+      "value": true,
+      "click": true,
+      "touch": true,
+      "binding_image_point": [75, 118],
+      "order": 3
+    },
+    "/input/square": {
+      "type": "button",
+      "side": "left",
+      "click": true,
+      "touch": true,
+      "binding_image_point": [95, 78],
+      "order": 4
+    },
+    "/input/triangle": {
+      "type": "button",
+      "side": "left",
+      "click": true,
+      "touch": true,
+      "binding_image_point": [104, 60],
+      "order": 5
+    },
+    "/input/cross": {
+      "type": "button",
+      "side": "right",
+      "click": true,
+      "touch": true,
+      "binding_image_point": [55, 78],
+      "order": 4
+    },
+    "/input/circle": {
+      "type": "button",
+      "side": "right",
+      "click": true,
+      "touch": true,
+      "binding_image_point": [46, 60],
+      "order": 5
+    },
+    "/input/create": {
+      "type": "button",
+      "side": "left",
+      "click": true,
+      "binding_image_point": [51, 36],
+      "order": 6
+    },
+    "/input/options": {
+      "type": "button",
+      "side": "right",
+      "click": true,
+      "binding_image_point": [99, 36],
+      "order": 6
+    },
+    "/input/ps": { "type": "button", "click": true, "binding_image_point": [75, 88], "order": 7 },
+    "/input/system": {
+      "type": "button",
+      "click": true,
+      "binding_image_point": [75, 88],
+      "order": 8
+    },
+    "/output/haptic": { "type": "vibration", "binding_image_point": [75, 135] },
+    "/pose/raw": { "type": "pose", "binding_image_point": [75, 14] },
+    "/pose/tip": { "type": "pose", "binding_image_point": [75, 14] },
+    "/pose/openxr_aim": { "type": "pose", "binding_image_point": [75, 14] },
+    "/pose/base": { "type": "pose", "binding_image_point": [75, 146] },
+    "/pose/grip": { "type": "pose", "binding_image_point": [75, 118] },
+    "/pose/handgrip": { "type": "pose", "binding_image_point": [75, 118] },
+    "/pose/openxr_grip": { "type": "pose", "binding_image_point": [75, 118] }
+  }
+}

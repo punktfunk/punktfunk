@@ -1117,7 +1117,8 @@ mod tests {
         }
         let moved = next_event(&host_conn, &[(0, 0)]).await;
         assert_eq!(moved.kind, InputKind::MouseMove);
-        assert!((539..=540).contains(&moved.x), "{}", moved.x);
+        // Half a stream height, and a quarter more: two contacts sent at once are a fast finger.
+        assert!((674..=675).contains(&moved.x), "{}", moved.x);
 
         tx.send(button(gamepad::BTN_A, 1)).unwrap();
         let other = next_event(&host_conn, &[(0, 0)]).await;

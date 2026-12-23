@@ -41,6 +41,8 @@ public struct PadSides: Equatable, Sendable {
     /// The window the controllers follow: the window brought to the front last (on a Mac, the
     /// key window) or whose stream started last, whichever came later. Nil before either.
     public private(set) var front: UUID?
+    /// The window brought to the front last. A stream that starts in another moves only `front`.
+    private var key: UUID?
     /// The sides whose stream runs.
     public private(set) var streams: Set<UUID> = []
 
@@ -52,15 +54,18 @@ public struct PadSides: Equatable, Sendable {
         let others = windows.filter { $0.key != window && !Set($0.value.sides).isDisjoint(with: placed.sides) }
         for key in others.keys { windows[key] = nil }
         if let front, others[front] != nil { self.front = window }
+        if let key, others[key] != nil { self.key = window }
         windows[window] = placed
     }
 
-    public mutating func bringToFront(_ window: UUID) { front = window }
+    public mutating func bringToFront(_ window: UUID) { (front, key) = (window, window) }
 
-    /// `window` closed: its sides go, and the front with them.
+    /// `window` closed: its sides go, and the front with them. It goes back to a window that stayed
+    /// key while a stream started in this one, since nothing brings that window to the front again.
     public mutating func remove(_ window: UUID) {
         windows[window] = nil
-        if front == window { front = nil }
+        if key == window { key = nil }
+        if front == window { front = key }
     }
 
     /// A stream starts on `side`, and its window comes to the front. A side no window placed is a

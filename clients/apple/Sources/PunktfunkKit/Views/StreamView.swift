@@ -203,6 +203,10 @@ private struct FollowedScreen {
 }
 
 public final class StreamLayerView: NSView {
+    /// Capture alone, for a stream shown elsewhere: no picture, always the capture mouse model, and
+    /// clicks reach what lies below while released. Capture starts disabled, comes back in a window
+    /// as in fullscreen, and a next connection has it only if the last one had.
+    private let inputOnly: Bool
     private let displayLayer = AVSampleBufferDisplayLayer()
     /// Capture→on-glass for the A/V sync loop while the stage-2 presenter runs. Read at start().
     var endToEndMeter: LatencyMeter?
@@ -268,7 +272,7 @@ public final class StreamLayerView: NSView {
     /// forwards ABSOLUTE positions through the letterbox, and the local cursor is hidden only
     /// while over this view (cursor rects). False: the captured, disassociated, relative path.
     /// Main-thread only.
-    private var desktopMouse = false
+    private(set) var desktopMouse = false
     /// Wire buttons whose press reached the host; only their releases follow. Main-thread only.
     private var pressedButtons = Set<UInt32>()
     /// The view's touch types before the trackpad's fingers became the host touchpad's contacts
@@ -354,29 +358,24 @@ public final class StreamLayerView: NSView {
     public var captureEnabled = true {
         didSet {
             guard captureEnabled != oldValue else { return }
-            if captureEnabled {
-                if keyboardHere, let window, !Self.inFront(window) {
-                    // The launch cover can lift while the player is in another app or Space.
-                    // Capture is then owed on return, as after a focus loss.
-                    pendingAutoCapture = false
-                    captureOwedOnReturn = true
-                } else {
-                    requestAutoCapture()
-                }
-            } else {
-                releaseCapture()
-            }
+            if captureEnabled { captureOnceInFront() } else { releaseCapture() }
         }
     }
 
-    public override init(frame: NSRect) {
+    public override convenience init(frame: NSRect) { self.init(frame: frame, inputOnly: false) }
+
+    init(frame: NSRect = .zero, inputOnly: Bool) {
+        self.inputOnly = inputOnly
         super.init(frame: frame)
-        displayLayer.videoGravity = .resizeAspect
-        layer = displayLayer // layer-hosting: assign before wantsLayer
-        wantsLayer = true
+        captureEnabled = !inputOnly
+        if !inputOnly {
+            displayLayer.videoGravity = .resizeAspect
+            layer = displayLayer // layer-hosting: assign before wantsLayer
+            wantsLayer = true
+        }
         // Focus loss releases capture. A fullscreen window takes it back on return
-        // (`resumeCaptureOnReturn`). A windowed one waits for a click into the video or ⌘⎋:
-        // the click that activates it may be a title-bar drag or a resize.
+        // (`resumeCaptureOnReturn`), and so does an input-only view. A windowed one waits for a
+        // click into the video or ⌘⎋: the click that activates it may be a title-bar drag or a resize.
         appObservers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -573,6 +572,11 @@ public final class StreamLayerView: NSView {
 
     // MARK: - Capture state machine
 
+    /// Captured, scroll and trackpad touches land here. Released, an input-only view is not there.
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        inputOnly && !captured ? nil : super.hitTest(point)
+    }
+
     /// Clicking into the video engages capture; that click is local (engagement), so
     /// InputCapture suppresses its press/release toward the host. A free press in the hidden
     /// title bar's band drags the window instead. Clicks while captured are the host's (GC
@@ -719,6 +723,17 @@ public final class StreamLayerView: NSView {
         return super.performKeyEquivalent(with: event)
     }
 
+    /// Captures now, or on return. The launch cover can lift, or a VR headset go on, while the
+    /// player is in another app or Space: capture is then owed as after a focus loss.
+    private func captureOnceInFront() {
+        if keyboardHere, let window, !Self.inFront(window) {
+            pendingAutoCapture = false
+            captureOwedOnReturn = true
+        } else {
+            requestAutoCapture()
+        }
+    }
+
     private func requestAutoCapture() {
         pendingAutoCapture = true
         attemptPendingCapture()
@@ -735,17 +750,22 @@ public final class StreamLayerView: NSView {
         if captured { pendingAutoCapture = false }
     }
 
-    /// What a fullscreen window back in front does about the capture it is owed.
+    /// Captured, or due to be once the window is in front.
+    var wantsCapture: Bool { captured || captureOwedOnReturn || pendingAutoCapture }
+
+    /// What a window back in front does about the capture it is owed.
     enum ReturnCaptureStep: Equatable { case engage, wait, drop }
 
     /// `drop` leaves capture to the user: a windowed stream, or the dial holding the pointer
-    /// free. `wait` covers a window not yet in front, and a modifier or mouse button still down,
-    /// whose release would reach the host without its press. A click into the video captures
-    /// through `mouseDown`; the poll takes over only if that grab was refused.
+    /// free. An input-only view has no video to click, so its window counts as fullscreen. `wait`
+    /// covers a window not yet in front, and a modifier or mouse button still down, whose release
+    /// would reach the host without its press. A click into the video captures through
+    /// `mouseDown`; the poll takes over only if that grab was refused.
     nonisolated static func returnCaptureStep(
-        fullscreen: Bool, buttonDown: Bool, dialOpen: Bool, inFront: Bool, modifierDown: Bool
+        inputOnly: Bool = false, fullscreen: Bool, buttonDown: Bool, dialOpen: Bool, inFront: Bool,
+        modifierDown: Bool
     ) -> ReturnCaptureStep {
-        if !fullscreen || dialOpen { return .drop }
+        if !(fullscreen || inputOnly) || dialOpen { return .drop }
         return inFront && !modifierDown && !buttonDown ? .engage : .wait
     }
 
@@ -767,8 +787,10 @@ public final class StreamLayerView: NSView {
         releaseCapture()
     }
 
+    /// Nothing is owed any more. A video view keeps the capture its start asked for.
     private func dropReturnCapture() {
         captureOwedOnReturn = false
+        if inputOnly { pendingAutoCapture = false }
         returnCaptureWork?.cancel()
         returnCaptureWork = nil
     }
@@ -807,6 +829,7 @@ public final class StreamLayerView: NSView {
         }
         let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
         let step = Self.returnCaptureStep(
+            inputOnly: inputOnly,
             fullscreen: Self.isFullscreen(window),
             buttonDown: NSEvent.pressedMouseButtons != 0,
             dialOpen: ringOpen,
@@ -1105,7 +1128,8 @@ public final class StreamLayerView: NSView {
     /// frozen mid-view every such event belongs here. All four motion types are covered, so
     /// motion keeps flowing through a button-held drag. Relative motion is the mouse's own
     /// counts, see `rawMotion(of:)`, held back while the trackpad's contacts reach the host's
-    /// touchpad. Events are returned: the cursor is frozen, so they are inert locally.
+    /// touchpad. Events are returned: the cursor is frozen, so they are inert locally. An
+    /// input-only view lies over other controls, so it keeps the clicks it sent from them.
     ///
     /// Coalescing is off while installed. AppKit otherwise merges the moves that queue behind
     /// a busy main thread, and the host gets fewer, larger steps than the mouse reported.
@@ -1154,11 +1178,13 @@ public final class StreamLayerView: NSView {
                 let button = Self.wireButton(for: event)
                 self.pressedButtons.insert(button)
                 ic.sendMouseButton(button, pressed: true)
+                if self.inputOnly { return nil }
             case .leftMouseUp, .rightMouseUp, .otherMouseUp:
                 // Only the release of a press the host saw.
                 let button = Self.wireButton(for: event)
                 if self.pressedButtons.remove(button) != nil {
                     ic.sendMouseButton(button, pressed: false)
+                    if self.inputOnly { return nil }
                 }
             default: break
             }
@@ -1357,7 +1383,8 @@ public final class StreamLayerView: NSView {
     // MARK: - Session start/stop
 
     /// Wire up input capture and start the presenter (see SessionPresenter for the
-    /// stage-2/stage-1 choice). `onFrame` fires per AU at receipt; `onSessionEnd` on close.
+    /// stage-2/stage-1 choice). `onFrame` fires per AU at receipt; `onSessionEnd` on close. An
+    /// input-only view starts no presenter and calls neither.
     public func start(
         connection: PunktfunkConnection,
         onFrame: (@Sendable (AccessUnit) -> Void)? = nil,
@@ -1399,9 +1426,14 @@ public final class StreamLayerView: NSView {
         // compositor and capabilities. `.punktfunkCapsChanged` runs the same step again.
         seenCompositor = connection.resolvedCompositor
         mouseModel = MouseModel(
-            choice: MouseInputMode(rawValue: connection.settings.mouseMode) ?? .capture,
+            choice: inputOnly
+                ? .capture : MouseInputMode(rawValue: connection.settings.mouseMode) ?? .capture,
             on: seenCompositor)
         followCaps(connection)
+        if inputOnly {
+            if pendingAutoCapture { captureOnceInFront() }
+            return
+        }
 
         // Presenter choice + lifecycle live in SessionPresenter (shared with iOS/tvOS); its link
         // comes from NSView.displayLink, so it tracks this view's display. The coded-dims callback
@@ -1639,9 +1671,12 @@ public final class StreamLayerView: NSView {
     }
 
     /// Stop pumping (≤ one poll timeout). Does not close the connection — that stays with
-    /// whoever owns it (PunktfunkConnection.close() is safe alongside a draining pump).
+    /// whoever owns it (PunktfunkConnection.close() is safe alongside a draining pump). An
+    /// input-only view keeps for its next connection whether this one had capture.
     public func stop() {
+        let again = inputOnly && wantsCapture
         dropReturnCapture()
+        if again { pendingAutoCapture = true }
         releaseCapture()
         removeMouseMonitor() // belt-and-suspenders: releaseCapture no-ops if not captured
         inputCapture?.stop()
