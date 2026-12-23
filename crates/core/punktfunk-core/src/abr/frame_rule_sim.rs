@@ -1009,6 +1009,25 @@ fn t9_grouped_release_carries_1080p() {
     assert!(settled(rows) > 0.9 * P1080, "{}", settled(rows));
 }
 
+/// A frame that leaves in four runs carries what one that leaves whole does.
+fn h2(whole: &'static str, sliced: &'static str, upper: f64) {
+    let rate = settled(&run(&t9(whole, upper))[0]);
+    let mut sc = t9(sliced, upper);
+    sc.runs = (4, 3.3e3);
+    let in_runs = settled(&run(&sc)[0]);
+    assert!(near(in_runs, rate, 0.1), "{rate} whole, {in_runs} sliced");
+}
+
+#[test]
+fn h2_grouped_release_of_a_sliced_1080p_frame() {
+    h2("H2-1080-whole", "H2-1080-sliced", P1080);
+}
+
+#[test]
+fn h2_grouped_release_of_a_sliced_2160p_frame() {
+    h2("H2-2160-whole", "H2-2160-sliced", P2160);
+}
+
 #[test]
 #[ignore = "a stretch shorter than one release period stays unseen"]
 fn t9_grouped_release_settles() {

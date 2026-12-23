@@ -820,14 +820,19 @@ impl Session {
         let first_read = f64::from(r.packets) * sent.packet() - r.after_first;
         let (fed_us, span_us) = sent.hand_off(first_read);
         let excess = recv_us - span_us;
-        // An access point that releases packets in groups moves the last read by up to one gap.
-        let (last_run, gap_us) = match sent.runs.as_slice() {
-            [_] => (r.after_first, r.gap_us),
-            runs => (runs.last().map_or(bytes, |run| run.bytes), 0.0),
+        // An access point that releases packets in groups moves the last read by up to one gap, and
+        // its groups cross the runs. A gap no longer than the host's own pauses is theirs, and then
+        // the last run alone waited.
+        let pauses = sent.runs.windows(2).map(|w| w[1].start_us - w[0].end_us());
+        let pause_us = pauses.fold(0.0, f64::max) + self.cfg.stamp_error_us;
+        let grouped = r.gap_us > pause_us;
+        let (late, gap_us) = match sent.runs.last() {
+            Some(run) if !grouped && sent.runs.len() > 1 => (run.bytes, 0.0),
+            _ => (r.after_first, r.gap_us),
         };
         let stretched = r.after_first >= TIMED_PACKETS * sent.packet()
             && excess > self.cfg.stamp_error_us.max(gap_us);
-        let queued = if stretched { excess / last_run } else { 0.0 };
+        let queued = if stretched { excess / late } else { 0.0 };
         (fed_us / r.after_first + queued, stretched)
     }
 
