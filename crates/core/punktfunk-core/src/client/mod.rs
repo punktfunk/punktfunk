@@ -1600,6 +1600,16 @@ impl NativeClient {
         }));
     }
 
+    /// [`report_picture_out`](Self::report_picture_out) for a decoder that gives back only the
+    /// picture's capture time. A time no recent [`next_frame`](Self::next_frame) frame had, or
+    /// one already reported, reports nothing.
+    pub fn report_picture_out_by_pts(&self, pts_ns: u64, decoded_ns: u64) {
+        let index = self.shared.pts_index.lock().unwrap().take(pts_ns);
+        if let Some(index) = index {
+            self.report_picture_out(index, decoded_ns);
+        }
+    }
+
     /// Whether the decoder declares at least half again the pixel rate it is being fed: its
     /// own capability figures over the stream's size and rate. Automatic ABR then reads a
     /// decode latency near the frame period as the decoder's pipeline, not its load. Say it
@@ -1809,6 +1819,11 @@ impl NativeClient {
                 self.shared
                     .decoder_took(f.frame_index, f.flags, completes_au && f.complete);
                 if completes_au {
+                    self.shared
+                        .pts_index
+                        .lock()
+                        .unwrap()
+                        .insert(f.pts_ns, f.frame_index);
                     self.shared.report(Entry::HandedToDecoder(FrameTime {
                         index: f.frame_index,
                         at_us: Some(crate::stats::now_monotonic_ns() / 1_000),

@@ -78,6 +78,8 @@ pub(crate) struct ClientShared {
     /// Where frame reports leave. Set only when both ends set
     /// [`FEATURE_FRAME_REPORT`](crate::quic::v2::registry::FEATURE_FRAME_REPORT).
     pub(crate) frame_report_tx: std::sync::OnceLock<super::frame_report::FrameReportTx>,
+    /// Capture time to frame index, for [`super::NativeClient::report_picture_out_by_pts`].
+    pub(crate) pts_index: Mutex<super::frame_report::PtsIndex>,
     /// Re-picks the source address of the socket the session runs on after the device's path
     /// changed. Every dial replaces it: a redirect dials twice and keeps the second.
     pub(crate) reconnect: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
@@ -206,6 +208,7 @@ impl ClientShared {
             feedback_tx: std::sync::OnceLock::new(),
             frame_report: Mutex::default(),
             frame_report_tx: std::sync::OnceLock::new(),
+            pts_index: Mutex::default(),
             reconnect: Mutex::new(None),
             pump_wake: Mutex::new(None),
             pending: AtomicBool::new(false),
