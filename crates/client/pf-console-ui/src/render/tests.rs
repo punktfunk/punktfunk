@@ -878,6 +878,21 @@ fn a_card_rests_before_the_last_of_its_glide() {
     }
 }
 
+/// A card that comes in before the row's own one moves the row along, also from the row below.
+#[test]
+fn a_carousel_keeps_its_card_when_one_comes_before_it() {
+    let (mut tree, [row, _], cards) = page(12, Follow::Start);
+    rest_after(&mut tree, &[MenuDir::Right, MenuDir::Down]);
+    let was = tree.scrolled(row).unwrap().scroll.offset;
+    let new = block(&mut tree, 80.0);
+    tree.set(new, Attr::Width(Some(100.0)));
+    tree.insert(cards[0], new, false);
+    rest_after(&mut tree, &[]);
+    let now = tree.scrolled(row).unwrap().scroll.offset;
+    assert_eq!(tree.current(row), Some(cards[1]));
+    assert_eq!(now, 2.0 * was);
+}
+
 /// Focus that went elsewhere by name leaves nothing for the next one that is gone.
 #[test]
 fn a_heir_lasts_no_longer_than_the_focus_it_is_for() {

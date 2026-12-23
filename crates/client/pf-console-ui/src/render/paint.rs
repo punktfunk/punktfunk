@@ -62,7 +62,8 @@ impl Tree {
 
     /// Takes the scroll around the focused node to where that node rests, and each that is centred
     /// on focus back to its start once focus is elsewhere. A scroll around that scroll stays.
-    /// `carousels` are the ones that keep the focused node at their start, and else all others.
+    /// `carousels` are the ones that keep their current target ([`Self::current`]) at their
+    /// start, wherever focus is, and else all others.
     fn follow(&mut self, ui: &Frame, k: f64, carousels: bool) {
         let around = self.focus.and_then(|f| self.node(f).scroll);
         for i in 0..self.listed().scrolls.len() {
@@ -74,10 +75,15 @@ impl Tree {
                 continue;
             }
             let to = match (around == Some(scroll), s.to, s.axis) {
+                (_, Some(Follow::Start), axis) => {
+                    self.beside(self.current(scroll), scroll, Follow::Start, axis)
+                }
                 (true, None, Axis::Vertical) => self.rest(scroll, k),
-                (true, to, axis) => self.beside(scroll, to.unwrap_or(Follow::Centre), axis),
+                (true, to, axis) => {
+                    self.beside(self.focus, scroll, to.unwrap_or(Follow::Centre), axis)
+                }
                 (false, Some(Follow::Centre), _) | (false, None, Axis::Horizontal) => 0.0,
-                (false, ..) => continue,
+                (false, None, Axis::Vertical) => continue,
             };
             let fresh = self.fresh;
             let s = self.scrolled(scroll).expect("a scroll");
@@ -100,12 +106,12 @@ impl Tree {
         centre.map_or(0.0, |y| y - view.center_y())
     }
 
-    /// The offset at which the focused node stands `to` in `scroll`, along `axis`.
-    fn beside(&self, scroll: NodeId, to: Follow, axis: Axis) -> f32 {
+    /// The offset at which `node` stands `to` in `scroll`, along `axis`.
+    fn beside(&self, node: Option<NodeId>, scroll: NodeId, to: Follow, axis: Axis) -> f32 {
         let within =
             |n: NodeId| Some(self.node(n).rect).filter(|_| self.node(n).scroll == Some(scroll));
         let first = self.targets().iter().find_map(|t| within(*t));
-        let (Some(on), Some(first)) = (self.focus.and_then(within), first) else {
+        let (Some(on), Some(first)) = (node.and_then(within), first) else {
             return 0.0;
         };
         let by = match to {
