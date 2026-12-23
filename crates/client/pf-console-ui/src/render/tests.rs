@@ -715,6 +715,55 @@ fn a_node_meets_the_pointer_in_its_own_rectangle() {
     assert_eq!(tree.focus, Some(blocks[0]));
 }
 
+/// From the platform's pointer to what acts: a mouse acts on its press. A finger acts at its lift
+/// and only where it stayed, and one that goes off takes the list along.
+#[test]
+fn a_click_acts_on_its_press_and_a_tap_at_its_lift() {
+    use pf_client_core::console::{PointerButton::Primary, PointerInput};
+    let (mut tree, scroll, _) = list(20);
+    frame(&mut tree);
+    let mut finger = crate::pointer::Touch::default();
+    let mut feed = |tree: &mut Tree, input| {
+        let mut acted = Vec::new();
+        finger.feed(input, 1.0, 0.0, |p| match p.kind {
+            PointerKind::PanStart { .. } | PointerKind::Pan { .. } | PointerKind::Fling { .. } => {
+                tree.pan(p)
+            }
+            _ => tree.pointer(p, &mut |name, _| {
+                acted.push(name);
+                true
+            }),
+        });
+        acted
+    };
+    let down = |y, touch| PointerInput::Down {
+        x: 100.0,
+        y,
+        button: Primary,
+        touch,
+    };
+    let up = |y| PointerInput::Up {
+        x: 100.0,
+        y,
+        button: Primary,
+    };
+    let to = |y| PointerInput::Move { x: 100.0, y };
+    let none: [usize; 0] = [];
+    assert_eq!(feed(&mut tree, down(75.0, false)), [1], "a mouse at once");
+    assert_eq!(feed(&mut tree, up(75.0)), none);
+
+    assert_eq!(feed(&mut tree, down(125.0, true)), none);
+    assert_eq!(feed(&mut tree, up(130.0)), [2], "a finger at its lift");
+    frame(&mut tree);
+
+    assert_eq!(feed(&mut tree, down(225.0, true)), none);
+    assert_eq!(feed(&mut tree, to(150.0)), none);
+    assert_eq!(feed(&mut tree, to(120.0)), none);
+    assert_eq!(feed(&mut tree, up(120.0)), none, "it went off");
+    assert!(tree.scrolled(scroll).unwrap().scroll.offset > 0.0);
+    assert_eq!(tree.focus, Some(tree.targets()[2]));
+}
+
 #[test]
 fn a_box_keeps_its_padding_at_every_side() {
     let mut tree = Tree::default();
