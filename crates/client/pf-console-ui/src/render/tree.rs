@@ -4,8 +4,10 @@
 //! one store and one handle. A node is made loose, then placed; placing one that already
 //! stands somewhere moves it. Removing a node removes what is under it.
 //!
-//! Taffy lays out in design units. Each node's rectangle is kept in pixels, in the content of
-//! the scroll around it, so scrolling moves no rectangle and needs no layout.
+//! A node keeps its lengths in design units, and [`Tree::layout`] hands taffy pixels: scaling
+//! what taffy answers instead would land an edge a rounding error off its pixel, which shows. Each
+//! node's rectangle lies in the content of the scroll around it, so scrolling moves no
+//! rectangle and needs no layout.
 
 use super::Painted;
 use crate::anim::{Entrance, Spring};
@@ -13,7 +15,7 @@ use crate::el::places::Places;
 use crate::el::scroll::Scroll;
 use crate::el::{Axis, Id, Plate};
 use crate::theme::{Fonts, Frame, Tone, Type};
-use crate::widgets::SOFT_EDGE;
+use crate::widgets::{PLATE_AIR, SOFT_EDGE};
 use skia_safe::Rect;
 use taffy::{
     AlignItems, AvailableSpace, Dimension, Display, FlexDirection, LengthPercentage,
@@ -107,7 +109,7 @@ pub(super) struct Node {
     pub(super) listens: Vec<&'static str>,
     pub(super) focusable: Option<f32>,
     pub(super) label: Option<String>,
-    edge: bool,
+    lengths: Lengths,
     /// As laid out, px, from the root's corner, in the content of `scroll`.
     pub(super) rect: Rect,
     /// The scroll it stands in.
@@ -116,7 +118,40 @@ pub(super) struct Node {
     pub(super) lit: f64,
 }
 
-/// What a layout was made for: the size in design units, the scale, the shared margin, and the
+/// The lengths an owner has set, design units.
+#[derive(Default)]
+struct Lengths {
+    width: Option<f32>,
+    max_width: Option<f32>,
+    height: Option<f32>,
+    gap: Option<f32>,
+    /// [`Attr::Fill`]
+    fill: bool,
+    /// [`Attr::Edge`]
+    edge: bool,
+}
+
+impl Lengths {
+    /// Puts them in `style`, pixels. `edge` is the shared margin.
+    fn apply(&self, style: &mut Style, k: f64, edge: f32) {
+        let px = |v: f32| (f64::from(v) * k) as f32;
+        let length = |v: Option<f32>| v.map_or(Dimension::auto(), |v| Dimension::length(px(v)));
+        style.size.width = match self.fill {
+            true if self.width.is_none() => Dimension::percent(1.0),
+            _ => length(self.width),
+        };
+        style.size.height = length(self.height);
+        style.max_size.width = (self.max_width).map_or(LengthPercentageAuto::auto(), |v| {
+            LengthPercentageAuto::length(px(v))
+        });
+        let gap = LengthPercentage::length(self.gap.map_or(0.0, px));
+        (style.gap.width, style.gap.height) = (gap, gap);
+        let margin = LengthPercentage::length(if self.edge { edge } else { 0.0 });
+        (style.padding.left, style.padding.right) = (margin, margin);
+    }
+}
+
+/// What a layout was made for: the size and the shared margin in pixels, the scale, and the
 /// language, which picks the shapes of Han characters.
 #[derive(Clone, Copy, PartialEq)]
 struct Room {
@@ -207,7 +242,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         listens: Vec::new(),
         focusable: None,
         label: None,
-        edge: false,
+        lengths: Lengths::default(),
         rect: Rect::new_empty(),
         scroll: None,
         lit: 0.0,
@@ -298,32 +333,18 @@ impl Tree {
 
     pub(crate) fn set(&mut self, node: NodeId, attr: Attr) {
         self.work.edits += 1;
-        let length = |v: Option<f32>| v.map_or(Dimension::auto(), Dimension::length);
         match attr {
-            Attr::Width(v) => self.restyle(node, |s| s.size.width = length(v)),
-            Attr::MaxWidth(v) => self.restyle(node, |s| {
-                s.max_size.width =
-                    v.map_or(LengthPercentageAuto::auto(), LengthPercentageAuto::length)
-            }),
-            Attr::Height(v) => self.restyle(node, |s| s.size.height = length(v)),
-            Attr::Fill(on) => self.restyle(node, |s| {
-                s.size.width = match on {
-                    true => Dimension::percent(1.0),
-                    false => Dimension::auto(),
-                }
-            }),
+            Attr::Width(v) => self.measured(node, |l| l.width = v),
+            Attr::MaxWidth(v) => self.measured(node, |l| l.max_width = v),
+            Attr::Height(v) => self.measured(node, |l| l.height = v),
+            Attr::Fill(on) => self.measured(node, |l| l.fill = on),
+            Attr::Gap(v) => self.measured(node, |l| l.gap = v),
+            Attr::Edge(on) => self.measured(node, |l| l.edge = on),
             Attr::Grow(on) => self.restyle(node, |s| {
                 (s.flex_grow, s.flex_shrink, s.flex_basis) = match on {
                     true => (1.0, 1.0, Dimension::length(0.0)),
                     false => (0.0, 0.0, Dimension::auto()),
                 }
-            }),
-            Attr::Gap(v) => self.restyle(node, |s| {
-                let gap = LengthPercentage::length(v.unwrap_or_default());
-                s.gap = Size {
-                    width: gap,
-                    height: gap,
-                };
             }),
             Attr::Center(on) => {
                 self.restyle(node, |s| {
@@ -332,10 +353,6 @@ impl Tree {
                         false => AlignItems::NORMAL,
                     }
                 });
-            }
-            Attr::Edge(on) => {
-                self.node_mut(node).edge = on;
-                self.dirty = true;
             }
             Attr::Focusable(corner) => {
                 self.node_mut(node).focusable = corner;
@@ -392,6 +409,12 @@ impl Tree {
         self.nodes.get_node_context_mut(node).expect("a live node")
     }
 
+    /// Changes a length. The next layout gives it to taffy.
+    fn measured(&mut self, node: NodeId, change: impl FnOnce(&mut Lengths)) {
+        change(&mut self.node_mut(node).lengths);
+        self.dirty = true;
+    }
+
     fn restyle(&mut self, node: NodeId, change: impl FnOnce(&mut Style)) {
         let mut style = self.nodes.style(node).expect("a live node").clone();
         change(&mut style);
@@ -414,17 +437,17 @@ impl Tree {
     /// Lays the nodes out to fill `size` pixels, when an edit or the room asks for it.
     pub(super) fn layout(&mut self, ui: &Frame, fonts: &Fonts, size: (f32, f32), k: f64) {
         let room = Room {
-            size: (size.0 / k as f32, size.1 / k as f32),
+            size,
             k,
-            edge: (ui.edge(k) / k) as f32,
+            edge: ui.edge(k) as f32,
             language: pf_l10n::language(),
         };
         if !self.dirty && self.room == Some(room) {
             return;
         }
         let rescaled = (self.room).is_none_or(|r| r.k != k || r.language != room.language);
-        self.fit(self.root, room.edge, rescaled);
-        let (width, height) = room.size;
+        self.fit(self.root, &room, rescaled);
+        let (width, height) = size;
         self.restyle(self.root, |s| {
             s.size = Size {
                 width: Dimension::length(width),
@@ -453,23 +476,23 @@ impl Tree {
                 )
             })
             .expect("lay the tree out");
-        self.settle(self.root, (0.0, 0.0), None, k as f32);
+        self.settle(self.root, (0.0, 0.0), None, k);
         self.room = Some(room);
         self.dirty = false;
         self.work.layouts += 1;
     }
 
-    /// Gives every node that keeps the shared margin its width, and has every node measured
+    /// Gives `node` and all it holds their lengths in pixels, and has every one of them measured
     /// again when `all`.
-    fn fit(&mut self, node: NodeId, edge: f32, all: bool) {
+    fn fit(&mut self, node: NodeId, room: &Room, all: bool) {
         for i in 0..self.nodes.child_count(node) {
-            self.fit(self.child(node, i), edge, all);
+            self.fit(self.child(node, i), room, all);
         }
-        let margin = LengthPercentage::length(if self.node(node).edge { edge } else { 0.0 });
-        if self.nodes.style(node).expect("a live node").padding.left != margin {
-            self.restyle(node, |s| {
-                (s.padding.left, s.padding.right) = (margin, margin);
-            });
+        let was = self.nodes.style(node).expect("a live node");
+        let mut style = was.clone();
+        (self.node(node).lengths).apply(&mut style, room.k, room.edge);
+        if style != *was {
+            self.nodes.set_style(node, style).expect("a live node");
         }
         if all {
             self.resized(node);
@@ -477,22 +500,28 @@ impl Tree {
     }
 
     /// Reads `node` and all it holds back from taffy, its parent standing at `at`.
-    fn settle(&mut self, node: NodeId, at: (f32, f32), scroll: Option<NodeId>, k: f32) {
+    fn settle(&mut self, node: NodeId, at: (f32, f32), scroll: Option<NodeId>, k: f64) {
         let l = *self.nodes.layout(node).expect("a laid-out node");
+        // A scroll's viewport holds the plate's air at its left. Places are summed from the
+        // viewport's corner, as `MenuList` sums them, so that both round to the same float.
+        let air = match scroll.is_some() && self.nodes.parent(node) == scroll {
+            true => (PLATE_AIR * k) as f32,
+            false => 0.0,
+        };
         let rect = Rect::from_xywh(
-            at.0 + l.location.x * k,
-            at.1 + l.location.y * k,
-            l.size.width * k,
-            l.size.height * k,
+            (at.0 - air) + (air + l.location.x),
+            at.1 + l.location.y,
+            l.size.width,
+            l.size.height,
         );
         let n = self.node_mut(node);
         (n.rect, n.scroll) = (rect, scroll);
         let mut inner = scroll;
         if let Kind::Scroll(s) = &mut n.kind {
-            let past = (l.scrollable_overflow_rect.bottom() - l.size.height) * k;
+            let past = l.scrollable_overflow_rect.bottom() - l.size.height;
             s.scroll
                 .lay_out(Axis::Vertical, rect.height(), past.max(0.0));
-            s.soft = SOFT_EDGE as f32 * k;
+            s.soft = (SOFT_EDGE * k) as f32;
             inner = Some(node);
         }
         for i in 0..self.nodes.child_count(node) {
@@ -529,17 +558,21 @@ impl Tree {
     }
 }
 
-/// The size a node without children wants, design units, at most `width` wide.
+/// The size a node without children wants, px, at most `width` wide.
 fn measure(kind: &Kind, ui: &Frame, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
     match kind {
-        Kind::Paint(Some(p)) => p.painter.measure(fonts, k, width),
+        Kind::Paint(Some(p)) => {
+            let width = width.map(|w| (f64::from(w) / k) as f32);
+            let (w, h) = p.painter.measure(fonts, k, width);
+            ((f64::from(w) * k) as f32, (f64::from(h) * k) as f32)
+        }
         Kind::Str(words, style, tone) => {
             let font = fonts.at(*style, k);
             // A pixel over the advance, so that rounding never wraps a line that fits.
-            let whole = (font.measure(words).ceil() + 1.0) / k as f32;
+            let whole = font.measure(words).ceil() + 1.0;
             let w = width.map_or(whole, |w| w.min(whole));
-            let h = font.leading_height(words, ui.ink(*tone), f64::from(w) * k);
-            (w, (h / k) as f32)
+            let h = font.leading_height(words, ui.ink(*tone), f64::from(w));
+            (w, h as f32)
         }
         _ => (0.0, 0.0),
     }

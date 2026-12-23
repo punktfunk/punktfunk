@@ -446,8 +446,12 @@ mod tests {
             .collect()
     }
 
-    /// Every frame of a script of inputs, as this screen draws it and as [`MenuList`] draws
-    /// the same rows.
+    /// Every frame of a script of inputs, as this screen draws it and as [`MenuList`] draws the
+    /// same rows. At rest they are the same bytes, and at a whole scale so is every frame. At
+    /// 1.35 a moving frame may be a rounding error apart: both step the same springs at the same
+    /// instant, but a [`MenuList`] pads its viewport while it stands at an end and lays its rows
+    /// out from there. The first frame differs too, as a [`MenuList`] cuts its foot by the reach
+    /// of the frame before.
     #[test]
     fn the_rows_look_and_move_as_a_menu_list_has_them() {
         use crate::theme::Frame;
@@ -457,7 +461,6 @@ mod tests {
         let fonts = crate::theme::test_fonts(&[]);
         let (w, h) = (900, 600);
         let rect = Rect::from_wh(w as f32, h as f32);
-        let mut worst = 0;
         for (k, count, reduce) in [(1.0, 3, false), (1.35, 14, false), (1.0, 14, true)] {
             let mut settings = Settings::default();
             let library = crate::library::LibraryShared::default();
@@ -472,7 +475,11 @@ mod tests {
                 inputs.extend([None; 5]);
                 inputs.push(Some(MenuEvent::Move(dir)));
             }
-            inputs.extend([Some(MenuEvent::Confirm), None, None, None]);
+            inputs.extend([Some(MenuEvent::Confirm)]);
+            inputs.extend([None; 80]);
+            inputs.extend([Some(MenuEvent::Move(Down)); 6]);
+            inputs.extend([None; 80]);
+            let mut rested = 0;
             for (n, ev) in inputs.into_iter().enumerate() {
                 let mut shots = [Vec::new(), Vec::new()];
                 let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
@@ -508,18 +515,22 @@ mod tests {
                 }
                 let [new, old] = &shots;
                 assert_eq!(new.last(), old.last(), "the pulse of input {n} at {k}");
-                let off = new.iter().zip(old).map(|(a, b)| a.abs_diff(*b)).max();
-                worst = worst.max(off.unwrap_or(0));
-                assert!(worst <= 3, "frame {n} at {k} is {worst} off");
+                if new != old {
+                    let off = new.iter().zip(old).map(|(a, b)| a.abs_diff(*b)).max();
+                    let off = off.unwrap_or(0);
+                    assert!(k != 1.0 && list.animating(), "frame {n} at {k}: {off} off");
+                    assert!(off <= 5, "frame {n} at {k}: {off} off");
+                }
+                rested += usize::from(!list.animating());
                 uis = uis.map(|ui| ui.next(ink, reduce, false, 0.0));
             }
+            assert!(rested > 10, "the script comes to rest at {k}");
             assert_eq!(
                 s.announcement(&Ctx::test(&mut settings, &library))
                     .as_deref(),
                 list.spoken()
             );
         }
-        println!("the furthest a channel is off: {worst} of 255");
     }
 
     /// The host's binding moves from one preset to another: the two rows change, the rest are
