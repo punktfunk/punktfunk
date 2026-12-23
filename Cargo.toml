@@ -16,6 +16,7 @@ members = [
     "crates/codec/pf-libva",
     "crates/codec/pf-v4l2",
     "crates/codec/pf-v4l2dec",
+    "crates/codec/pf-amcodec",
     "crates/codec/pf-dxvadec",
     "crates/codec/pyrowave-sys",
     "crates/codec/libvpl-sys",
