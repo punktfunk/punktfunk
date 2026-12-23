@@ -229,12 +229,14 @@ fn a_verb_goes_up_from_the_focused_node() {
     tree.listen(scroll, "secondary", true);
     tree.listen(blocks[1], "secondary", true);
     tree.listen(scroll, "tertiary", true);
+    tree.listen(scroll, "menu", true);
     tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
     let mut heard = Vec::new();
     for (ev, taker) in [
         (MenuEvent::Secondary, 1),
         (MenuEvent::Secondary, 9),
         (MenuEvent::Tertiary, 9),
+        (MenuEvent::Menu, 9),
     ] {
         let pulse = tree.menu(ev, &mut |name, ev| {
             heard.push((name, ev));
@@ -242,8 +244,10 @@ fn a_verb_goes_up_from_the_focused_node() {
         });
         assert!(pulse.is_none(), "the listener's owner answers");
     }
-    let [second, third] = [Event::Secondary, Event::Tertiary];
-    assert_eq!(heard, [(1, second), (1, second), (9, second), (9, third)]);
+    let second = Event::Secondary;
+    let above = [(9, second), (9, Event::Tertiary), (9, Event::Menu)];
+    assert_eq!(heard[..2], [(1, second), (1, second)]);
+    assert_eq!(heard[2..], above);
 }
 
 #[test]

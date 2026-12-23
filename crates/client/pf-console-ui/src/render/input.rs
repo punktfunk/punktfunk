@@ -42,8 +42,9 @@ impl Tree {
             MenuEvent::JumpForward => self.jump(1, fire),
             MenuEvent::Secondary => self.told(Event::Secondary, fire),
             MenuEvent::Tertiary => self.told(Event::Tertiary, fire),
+            MenuEvent::Menu => self.told(Event::Menu, fire),
             MenuEvent::Back => self.told(Event::Back, fire),
-            _ => None,
+            MenuEvent::Sector(_) => None,
         }
     }
 

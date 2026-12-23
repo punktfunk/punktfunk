@@ -55,6 +55,8 @@ pub(crate) enum Event {
     Secondary,
     /// The pad's third verb, on what has focus.
     Tertiary,
+    /// ☰, on what has focus.
+    Menu,
     Back,
 }
 
@@ -70,6 +72,7 @@ impl Event {
             Event::Range(_) => "range",
             Event::Secondary => "secondary",
             Event::Tertiary => "tertiary",
+            Event::Menu => "menu",
             Event::Back => "back",
         }
     }

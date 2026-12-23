@@ -123,6 +123,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 | Did::Rest
                 | Did::Secondary
                 | Did::Tertiary
+                | Did::Menu
                 | Did::Back => Rc::new(()),
             };
             // The tree has chosen the node; the virtual DOM asks no other.
@@ -545,6 +546,7 @@ pub(crate) mod dioxus_elements {
         onrange: Span
         onsecondary: ()
         ontertiary: ()
+        onmenu: ()
         onback: ()
     }
 }
