@@ -43,30 +43,42 @@ impl FlatGame {
         let since_vr = self.vr_at.map(|at| now.duration_since(at));
         let shows = shows(self.runs.load(Ordering::Relaxed), since_vr);
         if std::mem::replace(&mut self.shows, shows) != shows {
-            tracing::info!(shows, "flat game beside the vr stream");
+            tracing::info!(shows, "room screen for a flat game");
         }
     }
 }
 
+/// Whether a game runs after a look that `found` one or not. `ran` is the answer before it, and
+/// `missed` whether the last look found none. One look can miss a game whose process it could not
+/// read, and a stop costs the client its picture: two in a row say that the game ended.
+fn still_runs(ran: bool, found: bool, missed: &mut bool) -> bool {
+    let missed_before = std::mem::replace(missed, !found);
+    found || (ran && !missed_before)
+}
+
 /// Look for a game Steam runs, each second while the client asks for a room screen, and keep the
-/// answer in `runs`. Ends with the session's control stream, whose sender is `told`.
+/// answer in `runs` ([`still_runs`]). Ends with the session's control stream, whose sender is
+/// `told`.
 pub(super) async fn watch(
     host: Arc<VrHost>,
     wanted: Arc<AtomicBool>,
     runs: Arc<AtomicBool>,
     told: OutcomeTx,
 ) {
+    let mut missed = false;
     loop {
-        let found = if wanted.load(Ordering::Relaxed) {
+        let run = if wanted.load(Ordering::Relaxed) {
             let look = host.clone();
             match tokio::task::spawn_blocking(move || look.game_runs()).await {
-                Ok(found) => found,
+                Ok(found) => still_runs(runs.load(Ordering::Relaxed), found, &mut missed),
                 Err(_) => return,
             }
         } else {
             false
         };
-        runs.store(found, Ordering::Relaxed);
+        if runs.swap(run, Ordering::Relaxed) != run {
+            tracing::info!(runs = run, "game that steam runs beside the vr stream");
+        }
         tokio::select! {
             biased;
             () = told.closed() => return,
@@ -93,6 +105,20 @@ mod tests {
         ] {
             assert_eq!(shows(game_runs, since_vr), want, "{game_runs} {since_vr:?}");
         }
+    }
+
+    /// One look that finds no game changes nothing, two in a row end it, and one look finds the
+    /// next.
+    #[test]
+    fn a_game_ends_after_two_looks_that_find_none() {
+        let (mut ran, mut missed) = (false, false);
+        let looks = [false, true, false, true, false, false, false, true, false];
+        let runs = looks.map(|found| {
+            ran = still_runs(ran, found, &mut missed);
+            ran
+        });
+        let want = [false, true, true, true, true, false, false, true, true];
+        assert_eq!(runs, want);
     }
 
     /// One frame of a VR game hides the screen at once. A pause in its drawing shorter than three

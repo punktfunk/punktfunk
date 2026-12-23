@@ -97,7 +97,8 @@ pub(crate) trait Steamvr: Send + Sync {
     /// This account's reapers of SteamVR's app: Steam's process above the app's tree, which
     /// lives while any process of the app does.
     fn reapers(&self) -> Vec<ProcRef>;
-    /// Whether Steam runs a game of this account now, flat or VR. SteamVR is none.
+    /// Whether Steam runs a game of this account now, flat or VR. SteamVR is none. One read of
+    /// all of `/proc`.
     fn game_runs(&self) -> bool;
     /// Now, on the process-start clock ([`crate::procscan::launch_stamp`]).
     fn stamp(&self) -> Option<f64>;
@@ -641,9 +642,8 @@ impl Steamvr for Real {
     }
 
     fn game_runs(&self) -> bool {
-        let steamvr = self.reapers();
-        let games = crate::procscan::Scanner::system().steam_games();
-        games.iter().any(|game| !steamvr.contains(game))
+        let games = crate::procscan::Scanner::system().steam_games(Some(APP_ID));
+        !games.is_empty()
     }
 
     fn stamp(&self) -> Option<f64> {
@@ -1988,6 +1988,8 @@ pub(crate) mod fake {
         pub(crate) game: AtomicBool,
         /// Looks for a game that Steam runs.
         pub(crate) game_looks: AtomicU32,
+        /// How many of the next looks miss the game.
+        pub(crate) game_misses: AtomicU32,
     }
 
     impl Fake {
@@ -2013,6 +2015,7 @@ pub(crate) mod fake {
                 home_held: AtomicU32::new(0),
                 game: AtomicBool::new(false),
                 game_looks: AtomicU32::new(0),
+                game_misses: AtomicU32::new(0),
             });
             if fake.setup.owners {
                 fake.owner_starts();
@@ -2331,7 +2334,10 @@ pub(crate) mod fake {
 
         fn game_runs(&self) -> bool {
             self.game_looks.fetch_add(1, Ordering::SeqCst);
-            self.game.load(Ordering::SeqCst)
+            let missed = (self.game_misses)
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            !missed && self.game.load(Ordering::SeqCst)
         }
 
         fn stamp(&self) -> Option<f64> {
