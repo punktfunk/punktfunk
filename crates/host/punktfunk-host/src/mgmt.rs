@@ -70,7 +70,7 @@ mod stats;
 mod steam;
 mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod theme;
 mod update;
 #[cfg(target_os = "linux")]
