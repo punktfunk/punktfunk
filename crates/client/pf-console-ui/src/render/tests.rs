@@ -118,8 +118,12 @@ fn frame_with(tree: &mut Tree, size: (f32, f32), k: f64, ui: &Frame, fire: Fire)
     let mut surface =
         skia_safe::surfaces::raster_n32_premul((size.0 as i32, size.1 as i32)).unwrap();
     let rect = Rect::from_wh(size.0, size.1);
-    let fonts = test_fonts(&[]);
-    tree.frame(surface.canvas(), ui, &fonts, rect, k, 1.0 / 60.0, fire);
+    FONTS.with(|fonts| tree.frame(surface.canvas(), ui, fonts, rect, k, 1.0 / 60.0, fire));
+}
+
+thread_local! {
+    /// Reading the faces takes longer than a frame does.
+    static FONTS: Fonts = test_fonts(&[]);
 }
 
 fn at(x: f64, y: f64, kind: PointerKind) -> Pointer {
