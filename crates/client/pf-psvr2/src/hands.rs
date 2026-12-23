@@ -23,6 +23,7 @@
 
 mod calibration;
 mod light_log;
+mod light_table;
 mod sys;
 
 use std::collections::VecDeque;
