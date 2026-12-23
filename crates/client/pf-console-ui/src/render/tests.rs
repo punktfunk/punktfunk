@@ -1,4 +1,5 @@
 use super::*;
+use crate::el::Axis;
 use crate::pointer::{Pointer, PointerKind};
 use crate::theme::{test_fonts, Tone, Type};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
@@ -53,6 +54,7 @@ fn list(count: usize) -> (Tree, NodeId, Vec<NodeId>) {
     let mut tree = Tree::default();
     let scroll = tree.create(Kind::Scroll(Default::default()));
     tree.set(scroll, Attr::Grow(true));
+    tree.set(scroll, Attr::Recoil(Some(Recoil::Each(Axis::Vertical))));
     tree.append(tree.root(), scroll);
     let blocks: Vec<_> = (0..count)
         .map(|i| {
@@ -522,4 +524,62 @@ fn a_node_under_reduce_motion_only_fades_in() {
     let moved = tree.node(blocks[1]).moved;
     assert_eq!((moved.by, moved.scale), ((0.0, 0.0), 1.0));
     assert!(moved.opacity > 0.0 && moved.opacity < 1.0);
+}
+
+/// Two columns side by side in a row that recoils sideways as one. The second also recoils
+/// downwards, each target for itself.
+#[test]
+fn a_refused_move_recoils_in_its_container() {
+    let mut tree = Tree::default();
+    let row = tree.create(Kind::Row);
+    tree.set(row, Attr::Recoil(Some(Recoil::Whole(Axis::Horizontal))));
+    tree.append(tree.root(), row);
+    let mut seen = Vec::new();
+    let columns = [(); 2].map(|()| {
+        let column = tree.create(Kind::Column);
+        tree.set(column, Attr::Width(Some(100.0)));
+        for _ in 0..2 {
+            let look = Seen::default();
+            let node = tree.create(Kind::Paint(Some(Painted::new(look.clone()))));
+            tree.set(node, Attr::Focusable(Some(0.0)));
+            tree.append(column, node);
+            seen.push(look);
+        }
+        tree.append(row, column);
+        column
+    });
+    tree.set(columns[1], Attr::Recoil(Some(Recoil::Each(Axis::Vertical))));
+    frame(&mut tree);
+    let recoil = |i: usize| seen[i].0.get().unwrap().recoil;
+    let go = |t: &mut Tree, dir| {
+        let pulse = t.menu(MenuEvent::Move(dir), &mut |_, _| false);
+        frame(t);
+        matches!(pulse, Some(MenuPulse::Move))
+    };
+    assert!(!go(&mut tree, MenuDir::Up));
+    assert_eq!(tree.bump.pos, 0.0, "nothing around it recoils that way");
+
+    assert!(!go(&mut tree, MenuDir::Left));
+    let left = |t: &Tree, i: usize| t.target_rect(i).unwrap().left;
+    assert!(left(&tree, 0) > 0.0, "pushed back to the right");
+    assert_eq!(left(&tree, 2) - left(&tree, 0), 100.0, "the row as one");
+    assert_eq!(recoil(0), 0.0);
+
+    assert!(go(&mut tree, MenuDir::Right) && go(&mut tree, MenuDir::Down));
+    assert!(!go(&mut tree, MenuDir::Down));
+    assert!(
+        recoil(3) < recoil(2) && recoil(2) < 0.0,
+        "the focused one most"
+    );
+    assert_eq!((recoil(0), recoil(1)), (0.0, 0.0), "in its container only");
+    assert_eq!(left(&tree, 0), 0.0, "one container recoils at a time");
+    assert_eq!(tree.done, tree::Work::default());
+    for _ in 0..120 {
+        frame(&mut tree);
+    }
+    assert_eq!((recoil(3), tree.bump.vel), (0.0, 0.0));
+
+    tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+    frame_reduced(&mut tree);
+    assert_eq!(recoil(3), 0.0, "Reduce Motion keeps it still");
 }

@@ -18,7 +18,7 @@ mod tests;
 mod tree;
 
 #[allow(unused_imports)] // A component names what it needs.
-pub(crate) use motion::{Enter, Moves, To};
+pub(crate) use motion::{Enter, Moves, Recoil, To};
 #[cfg(test)]
 pub(crate) use tree::Work;
 pub(crate) use tree::{Attr, Kind, Tree};
@@ -66,7 +66,8 @@ pub(crate) struct Look {
     pub(crate) focus: f64,
     /// How far it, or a node around it, has arrived ([`Enter::Row`]).
     pub(crate) arrived: EntranceAt,
-    /// How far down the recoil of a refused move has it, px.
+    /// How far the recoil of a refused move has it along the axis of the move, px
+    /// ([`Recoil::Each`]).
     pub(crate) recoil: f64,
     /// The number it was given a goal for, on its way: where a knob or a cursor stands.
     pub(crate) number: Option<f64>,

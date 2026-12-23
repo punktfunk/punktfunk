@@ -9,7 +9,7 @@
 //! node's rectangle lies in the content of the scroll around it, so scrolling moves no
 //! rectangle and needs no layout.
 
-use super::motion::{Enter, Motion, Moved, Moves, To};
+use super::motion::{Enter, Motion, Moved, Moves, Recoil, To};
 use super::Painted;
 use crate::anim::{Entrance, Spring};
 use crate::el::places::Places;
@@ -104,6 +104,7 @@ pub(crate) enum Attr {
     /// Gives a value a goal. The tree moves it there from where it is.
     Send(Moves, Option<To>),
     Enter(Option<Enter>),
+    Recoil(Option<Recoil>),
 }
 
 pub(super) struct Node {
@@ -199,8 +200,9 @@ pub(crate) struct Tree {
     pub(super) plate: Plate,
     /// The scroll a finger is dragging.
     pub(super) dragging: Option<NodeId>,
-    /// The recoil of a refused move, design units.
+    /// The recoil of a refused move, design units, and the container it runs in ([`Recoil`]).
     pub(super) bump: Spring,
+    pub(super) recoiling: Option<NodeId>,
     pub(super) age: f64,
     /// The rows and the cards arriving ([`Enter`]), until the last of them has.
     pub(super) entrance: Option<[Entrance; 2]>,
@@ -244,6 +246,7 @@ impl Default for Tree {
             plate: Plate::default(),
             dragging: None,
             bump: Spring::rest(0.0),
+            recoiling: None,
             age: 0.0,
             entrance: None,
             came: false,
@@ -387,6 +390,7 @@ impl Tree {
             }
             Attr::Send(moves, to) => self.motion(node).send(moves, to),
             Attr::Enter(enter) => self.motion(node).enter = enter,
+            Attr::Recoil(recoil) => self.motion(node).recoil = recoil,
             Attr::Style(style) => self.reword(node, |s, _| *s = style),
             Attr::Tone(tone) => self.reword(node, |_, t| *t = tone),
         }

@@ -1,6 +1,6 @@
 //! What moves a node by itself: its place, its size, its strength, and a number its painter
 //! draws from. An owner names a goal ([`To`]) and the tree gets there. A node can also arrive
-//! ([`Enter`]).
+//! ([`Enter`]), and recoil from a refused move ([`Recoil`]).
 //!
 //! Motion changes how a node is drawn and never how it is laid out, so a frame in which only
 //! motion runs edits nothing and lays nothing out. Each frame [`Tree::step`] leaves what came of
@@ -8,7 +8,9 @@
 //! read that.
 
 use super::tree::{Kind, Node, Tree};
-use crate::anim::{entrances, Entrance, EntranceAt, Spring, ENTER_RISE, ENTER_SCALE};
+use crate::anim::{entrances, Entrance, EntranceAt, Spring, BUMP_V, ENTER_RISE, ENTER_SCALE};
+use crate::el::Axis;
+use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Matrix, Point, Rect};
 use taffy::{NodeId, TaffyTree};
 
@@ -28,6 +30,28 @@ pub(crate) enum Enter {
     Row(usize),
     /// As a card ([`entrances::CARDS`]). The tree raises it to its size and place, and fades it in.
     Card(usize),
+}
+
+/// How a container takes a move along its axis that finds nothing: what it holds is pushed back
+/// and springs home. The innermost one around the focused node takes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // A component names what it needs.
+pub(crate) enum Recoil {
+    /// Each focus target takes its share, the focused one the most, and its painter draws it from
+    /// [`super::Look::recoil`]. The plate stays.
+    Each(Axis),
+    /// All it holds goes as one, the plate with it.
+    Whole(Axis),
+}
+
+/// The axis a direction runs along, and which way: down and right count up.
+pub(super) fn along(dir: MenuDir) -> (Axis, i32) {
+    match dir {
+        MenuDir::Up => (Axis::Vertical, -1),
+        MenuDir::Down => (Axis::Vertical, 1),
+        MenuDir::Left => (Axis::Horizontal, -1),
+        MenuDir::Right => (Axis::Horizontal, 1),
+    }
 }
 
 /// The values of a node that go to a goal.
@@ -73,6 +97,7 @@ pub(super) struct Motion {
     /// By [`Moves`].
     tracks: [Option<Track>; 5],
     pub(super) enter: Option<Enter>,
+    pub(super) recoil: Option<Recoil>,
 }
 
 impl Motion {
@@ -156,15 +181,29 @@ impl Tree {
         };
         if !self.came && self.moving().iter().any(|n| place(self.node(*n)).is_some()) {
             self.came = true;
-            let mut at = self.focus;
-            while at.is_some_and(|n| place(self.node(n)).is_none()) {
-                at = at.and_then(|n| self.nodes.parent(n));
-            }
-            let from = at.and_then(|n| place(self.node(n))).unwrap_or(0);
+            let mut up = std::iter::successors(self.focus, |n| self.nodes.parent(*n));
+            let from = up.find_map(|n| place(self.node(n))).unwrap_or(0);
             let new = |spec| Entrance::new(spec, from, self.age, reduced);
             self.entrance = Some([new(entrances::ROWS), new(entrances::CARDS)]);
         }
         self.entrance = (self.entrance).filter(|both| both.iter().any(|e| !e.done(self.age)));
+    }
+
+    /// A move `dir` from `from` was refused: the container that takes it is kicked back.
+    pub(super) fn kick(&mut self, from: NodeId, dir: MenuDir) {
+        let (axis, step) = along(dir);
+        let takes = |n: NodeId| {
+            let motion = self.node(n).motion.as_ref()?;
+            matches!(motion.recoil?, Recoil::Each(a) | Recoil::Whole(a) if a == axis).then_some(n)
+        };
+        let mut up = std::iter::successors(Some(from), |n| self.nodes.parent(*n));
+        let Some(container) = up.find_map(takes) else {
+            return;
+        };
+        if self.recoiling.replace(container) != Some(container) {
+            self.bump = Spring::rest(0.0);
+        }
+        self.bump.vel = -BUMP_V * f64::from(step);
     }
 
     /// Steps what moves by itself and leaves in each such node how it is drawn. `snap` lands
@@ -172,6 +211,10 @@ impl Tree {
     pub(super) fn run(&mut self, k: f64, dt: f64, snap: bool) {
         for i in 0..self.moving().len() {
             let node = self.moving()[i];
+            let bump = match self.recoiling == Some(node) {
+                true => self.bump.pos,
+                false => 0.0,
+            };
             let entrance = self.entrance;
             let age = self.age;
             let n = self.node_mut(node);
@@ -194,6 +237,11 @@ impl Tree {
                     Enter::Card(i) => card = cards.at(i, age),
                 }
             }
+            let (right, down) = match motion.recoil {
+                Some(Recoil::Whole(Axis::Horizontal)) => (bump, 0.0),
+                Some(Recoil::Whole(Axis::Vertical)) => (0.0, bump),
+                _ => (0.0, 0.0),
+            };
             let px = |moves, more| ((motion.now(moves).unwrap_or(0.0) + more) * k) as f32;
             let rise = (1.0 - card.travel) * ENTER_RISE;
             let grown = ENTER_SCALE + (1.0 - ENTER_SCALE) * card.travel;
@@ -201,7 +249,7 @@ impl Tree {
             let scale = (motion.now(Moves::Scale).unwrap_or(1.0) * grown).max(0.001);
             let opacity = motion.now(Moves::Opacity).unwrap_or(1.0) * card.fade;
             n.moved = Moved {
-                by: (px(Moves::X, 0.0), px(Moves::Y, rise)),
+                by: (px(Moves::X, right), px(Moves::Y, rise + down)),
                 scale: scale as f32,
                 opacity: opacity.clamp(0.0, 1.0) as f32,
                 number: motion.now(Moves::Number),

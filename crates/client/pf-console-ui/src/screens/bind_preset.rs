@@ -107,7 +107,11 @@ impl BindPreset {
 fn View(state: Rc<BindPreset>, bound: Option<String>) -> Element {
     rsx! {
         scroll { grow: true, center: true, edge: true,
-            column { fill: true, max_width: ROW_MAX_W, gap: space::ROW_GAP,
+            column {
+                fill: true,
+                max_width: ROW_MAX_W,
+                gap: space::ROW_GAP,
+                recoil: Recoil::Each(Axis::Vertical),
                 for (i, row) in state.rows(bound.as_deref()).into_iter().enumerate() {
                     paint {
                         key: "{i}",

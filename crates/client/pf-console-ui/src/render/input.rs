@@ -1,8 +1,8 @@
 //! What an input does to the tree: which node it is for, and where focus goes.
 //!
 //! An event goes to a listener first. What nobody takes, the tree answers: a direction moves
-//! focus to the next target that way, by where the targets were last painted, and a list whose
-//! end it hits recoils. Before the first frame nothing has a place, and up and down step
+//! focus to the next target that way, by where the targets were last painted, and a container
+//! that has none recoils. Before the first frame nothing has a place, and up and down step
 //! through the targets in tree order.
 //!
 //! Everything acts on a press, never on a release: the focused node scrolls toward the middle,
@@ -11,7 +11,6 @@
 use super::motion::stands;
 use super::tree::{id, Kind, Scrolled, Tree};
 use super::{Event, Fire};
-use crate::anim::BUMP_V;
 use crate::el::places::nearest;
 use crate::el::Axis;
 use crate::pointer::{Pointer, PointerKind};
@@ -137,8 +136,8 @@ impl Tree {
         }
     }
 
-    /// One step `dir` from the focused target. Up and down take the list with them: it follows
-    /// focus again after a drag, and it recoils when there is nothing that way.
+    /// One step `dir` from the focused target, or a recoil when there is nothing that way. Up and
+    /// down take the list with them: it follows focus again after a drag.
     fn travel(&mut self, dir: MenuDir, fire: Fire) -> MenuPulse {
         let Some(from) = self.focus else {
             return MenuPulse::Boundary;
@@ -162,9 +161,7 @@ impl Tree {
                 MenuPulse::Move
             }
             None => {
-                if step != 0 {
-                    self.bump.vel = -BUMP_V * f64::from(step);
-                }
+                self.kick(from, dir);
                 MenuPulse::Boundary
             }
         }

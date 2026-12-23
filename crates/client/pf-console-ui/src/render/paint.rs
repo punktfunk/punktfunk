@@ -5,7 +5,7 @@
 //! edges. The focus plate goes under everything in the focused node's scroll, so it covers no
 //! neighbour. What lies wholly outside its scroll is not drawn.
 
-use super::motion::stands;
+use super::motion::{stands, Recoil};
 use super::tree::{id, Kind, Node, Scrolled, Tree};
 use super::{Fire, Look};
 use crate::anim::{approach, EntranceAt, Spring, BUMP_C, BUMP_K};
@@ -44,8 +44,8 @@ impl Tree {
         self.reseat(fire);
         self.follow(ui, k);
         self.arrive(dt, ui.reduce_motion);
-        self.run(k, dt, self.fresh || ui.reduce_motion);
         let at = self.step(ui, dt);
+        self.run(k, dt, self.fresh || ui.reduce_motion);
         self.paint(canvas, ui, fonts, k, dt, at);
         self.fresh = false;
         self.done = std::mem::take(&mut self.work);
@@ -112,6 +112,8 @@ impl Tree {
             plate: &mut self.plate,
             focus: self.focus.zip(at),
             recoil: self.bump.pos,
+            recoiling: self.recoiling,
+            pushed: false,
             targets: 0,
             canvas,
             ui,
@@ -188,6 +190,9 @@ struct Walk<'a> {
     /// The focused node, and its place among the targets.
     focus: Option<(NodeId, usize)>,
     recoil: f64,
+    /// The container that recoils, and whether the walk is in it.
+    recoiling: Option<NodeId>,
+    pushed: bool,
     /// Targets walked so far.
     targets: usize,
     canvas: &'a Canvas,
@@ -232,6 +237,10 @@ impl<'a> Walk<'a> {
     /// Draws `node` at `rect`, where `view` has it.
     fn still(&mut self, node: NodeId, rect: Rect, view: &View, mut look: Look) {
         let n = self.get(node);
+        let recoil = n.motion.as_ref().and_then(|m| m.recoil);
+        let pushes = self.recoiling == Some(node) && matches!(recoil, Some(Recoil::Each(_)));
+        let was = self.pushed;
+        self.pushed |= pushes;
         let mut visible = rect;
         let shown = view.clip.is_none_or(|c| visible.intersect(c));
         if let Some(corner) = n.focusable {
@@ -277,6 +286,7 @@ impl<'a> Walk<'a> {
         if dip < 1.0 {
             self.canvas.restore();
         }
+        self.pushed = was;
     }
 
     fn children(&mut self, node: NodeId, view: &View, look: Look) {
@@ -360,7 +370,10 @@ impl<'a> Walk<'a> {
         Look {
             focus: n.lit,
             arrived: around.arrived,
-            recoil: (self.focus).map_or(0.0, |(_, on)| self.recoil * self.k * whip(i.abs_diff(on))),
+            recoil: match self.focus.filter(|_| self.pushed) {
+                Some((_, on)) => self.recoil * self.k * whip(i.abs_diff(on)),
+                None => 0.0,
+            },
             number: None,
         }
     }
