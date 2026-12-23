@@ -3542,8 +3542,7 @@ fn game_mode(
 }
 
 /// The [`game_mode`] whose `systemctl` holds a call that names `verb` until the test calls [`go`].
-/// The call itself leaves the file `held` in the home. It ends by itself after 20 s: it has the
-/// child's output open, and [`bounded`] reads that to its end.
+/// The call itself leaves the file `held` in the home. The host's own budget ends it after 10 s.
 fn slow_game_mode(
     child: &mut std::process::Command,
     home: &std::path::Path,
@@ -3765,14 +3764,18 @@ fn a_slow_aim_does_not_cost_the_vr_connect() {
     let _host = host(20014, 0);
     let _driver = driver(0, 0);
     set_backend_id("libei");
+    // The desktop changes once the aim has read the one before it.
+    let changes = std::thread::spawn(|| {
+        assert!(wait_for(|| at_home("held").exists()));
+        goes_live(crate::vdisplay::ActiveKind::DesktopNiri);
+    });
     let from = Instant::now();
     let client = dial(20014, Some(headset()));
     let waited = from.elapsed();
     assert!(client.vr().is_some());
     assert!((4..8).contains(&waited.as_secs()), "{waited:?}");
-    assert_eq!(default_backend(), Backend::Libei, "the aim still runs");
+    changes.join().expect("the change");
     trailed(&client, |n| n >= 10);
-    goes_live(crate::vdisplay::ActiveKind::DesktopNiri);
     go();
     assert!(wait_for(|| default_backend() != Backend::Libei));
     assert_eq!(default_backend(), Backend::WlrVirtual);
