@@ -18,6 +18,7 @@ impl Tree {
             Kind::Column => "column",
             Kind::Row => "row",
             Kind::Scroll(_) => "scroll",
+            Kind::Window(_) => "window",
             Kind::Paint(_) => "paint",
             Kind::Text(..) => "text",
         };
@@ -1258,4 +1259,161 @@ fn a_hover_lights_a_node_and_a_press_dips_it() {
         frame(&mut tree);
     }
     assert_eq!(picture(&mut tree), rest);
+}
+
+/// A window of `count` items 50 high and 10 apart in a scroll that fills the tree, and the items
+/// it holds. An item listens for focus and has its place as its name.
+struct Long {
+    tree: Tree,
+    window: NodeId,
+    count: usize,
+    held: std::collections::BTreeMap<usize, NodeId>,
+    span: Span,
+    on: usize,
+    /// How often the owner brought the window up to date.
+    runs: usize,
+}
+
+/// The name of a [`Long`]'s window.
+const WINDOW: usize = usize::MAX;
+
+impl Long {
+    fn new(count: usize) -> Long {
+        let mut tree = Tree::default();
+        let scroll = tree.create(Kind::Scroll(Default::default()));
+        tree.set(scroll, Attr::Grow(true));
+        tree.set(scroll, Attr::Recoil(Some(Recoil::Each(Axis::Vertical))));
+        tree.append(tree.root(), scroll);
+        let window = tree.create(Kind::Window(Default::default()));
+        tree.name(window, WINDOW);
+        tree.listen(window, "range", true);
+        tree.set(window, Attr::Count(count));
+        tree.set(window, Attr::Extent(Some(50.0)));
+        tree.set(window, Attr::Gap(Some(10.0)));
+        tree.append(scroll, window);
+        let mut long = Long {
+            tree,
+            window,
+            count,
+            held: Default::default(),
+            span: Span::default(),
+            on: 0,
+            runs: 0,
+        };
+        long.hold();
+        long
+    }
+
+    /// Puts the items in the window that it asked for, and takes the others out.
+    fn hold(&mut self) {
+        let want: Vec<_> = self.span.with(self.on, self.count).collect();
+        if want.iter().eq(self.held.keys()) {
+            return;
+        }
+        self.runs += 1;
+        let gone: Vec<_> = (self.held.keys().copied())
+            .filter(|i| !want.contains(i))
+            .collect();
+        for i in gone {
+            self.tree.remove(self.held.remove(&i).unwrap());
+        }
+        for i in want {
+            if self.held.contains_key(&i) {
+                continue;
+            }
+            let item = block(&mut self.tree, 10.0);
+            self.tree.set(item, Attr::At(Some(i)));
+            self.tree.set(item, Attr::Id(Some(i.to_string())));
+            self.tree.listen(item, "focus", true);
+            self.tree.name(item, i);
+            match self.held.range(i..).next() {
+                Some((_, after)) => self.tree.insert(*after, item, false),
+                None => self.tree.append(self.window, item),
+            }
+            self.held.insert(i, item);
+        }
+    }
+
+    /// Does `act` with the tree, and what came of it.
+    fn act<T>(&mut self, act: impl FnOnce(&mut Tree, Fire) -> T) -> T {
+        let (mut span, mut on) = (self.span, self.on);
+        let did = act(&mut self.tree, &mut |name, ev| {
+            match ev {
+                Event::Range(to) => span = to,
+                Event::Focus => on = name,
+                _ => return false,
+            }
+            true
+        });
+        (self.span, self.on) = (span, on);
+        self.hold();
+        did
+    }
+
+    fn frames(&mut self, n: usize) -> tree::Work {
+        let mut all = tree::Work::default();
+        for _ in 0..n {
+            self.act(|tree, fire| frame_heard(tree, (400.0, 300.0), 1.0, fire));
+            all.edits += self.tree.done.edits;
+            all.layouts += self.tree.done.layouts;
+        }
+        all
+    }
+
+    fn offset(&mut self) -> f32 {
+        let scroll = self.tree.scrolls()[0];
+        self.tree.scrolled(scroll).unwrap().scroll.offset
+    }
+
+    fn top(&self, item: usize) -> f32 {
+        self.tree.rect(&item.to_string()).unwrap().top
+    }
+}
+
+/// A view 300 high shows five items and a part of one, and holds half a view more each way.
+#[test]
+fn a_window_holds_the_items_in_view() {
+    let mut long = Long::new(2_000);
+    long.frames(3);
+    assert_eq!(long.span, Span { from: 0, to: 8 });
+    let scroll = long.tree.scrolls()[0];
+    let max = long.tree.scrolled(scroll).unwrap().scroll.max;
+    assert_eq!(max, 2_000.0 * 60.0 - 10.0 - 300.0, "as long as all of them");
+    assert_eq!((long.top(0), long.top(7)), (0.0, 420.0));
+
+    let runs = long.runs;
+    drag(&mut long.tree, -150.0);
+    let done = long.frames(1);
+    assert_eq!((done, long.top(3)), (Default::default(), 30.0));
+    drag(&mut long.tree, -40.0);
+    long.frames(2);
+    assert_eq!((long.runs, long.span), (runs + 1, Span { from: 0, to: 11 }));
+    assert_eq!(long.top(3), -10.0, "an item that stays does not move");
+    assert_eq!(long.frames(30), Default::default());
+}
+
+#[test]
+fn a_fling_runs_through_a_window() {
+    let mut long = Long::new(2_000);
+    long.frames(3);
+    let runs = long.runs;
+    for kind in [
+        PointerKind::PanStart { horizontal: false },
+        PointerKind::Fling {
+            vx: 0.0,
+            vy: -6_000.0,
+        },
+    ] {
+        assert!(long.tree.pan(at(100.0, 200.0, kind)));
+    }
+    let mut most = 0;
+    for _ in 0..240 {
+        long.frames(1);
+        most = most.max(long.held.len());
+    }
+    let crossed = long.offset() / 60.0;
+    println!("{crossed} items, {} runs, {most} held", long.runs - runs);
+    assert!(crossed > 30.0 && most <= 14);
+    assert!(((long.runs - runs) as f32) < crossed, "not one an item");
+    assert_eq!(long.frames(30), Default::default(), "it rests");
 }

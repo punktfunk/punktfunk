@@ -295,6 +295,10 @@ tree takes it there, and no component runs on the way.
 to go. What is left of the glide then is too small to wait for. Home asks for a host's games then,
 not for every host it passes.
 
+**Window**: a list that knows how many items it has and how long each is, and holds only those in
+view and half a view more each way. A grid's items are its rows. It asks its owner for others as
+they come near.
+
 **Hang**: a row hangs from the row before it when it belongs to that row's current node and stands
 under it, as a host's buttons stand under its card.
 

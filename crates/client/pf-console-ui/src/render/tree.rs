@@ -10,6 +10,7 @@
 //! rectangle and needs no layout.
 
 use super::motion::{Enter, Motion, Moved, Moves, Recoil, To};
+use super::window::Windowed;
 use super::Painted;
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K};
 use crate::el::places::Places;
@@ -20,7 +21,7 @@ use crate::widgets::{PLATE_AIR, SOFT_EDGE};
 use skia_safe::Rect;
 use taffy::{
     AlignItems, AvailableSpace, Dimension, Display, FlexDirection, LengthPercentage,
-    LengthPercentageAuto, NodeId, Overflow, Size, Style, TaffyTree, TraversePartialTree,
+    LengthPercentageAuto, NodeId, Overflow, Position, Size, Style, TaffyTree, TraversePartialTree,
 };
 
 /// What a node is.
@@ -30,6 +31,8 @@ pub(crate) enum Kind {
     /// A box that scrolls its children, down or [`Attr::Sideways`]. That way it takes its size from
     /// its parent.
     Scroll(Scrolled),
+    /// Stands for more items than it holds, one under the other ([`super::window`]).
+    Window(Windowed),
     /// Draws itself. `None` until its painter is set.
     Paint(Option<Painted>),
     /// A paragraph. What it says is its child [`Kind::Str`].
@@ -54,7 +57,7 @@ impl Kind {
             // A paragraph wraps where its parent ends.
             Kind::Text(..) | Kind::Str(..) => s.flex_shrink = 1.0,
             Kind::Gap => s.display = Display::None,
-            Kind::Column | Kind::Paint(_) => {}
+            Kind::Column | Kind::Window(_) | Kind::Paint(_) => {}
         }
         s
     }
@@ -178,6 +181,12 @@ pub(crate) enum Attr {
     Hangs(bool),
     /// Reaches this far past its parent's left side, for what hangs over that side to show.
     Bleed(Option<f32>),
+    /// How many items a window stands for.
+    Count(usize),
+    /// How long each item of a window is.
+    Extent(Option<f32>),
+    /// Which item of the window around it it is. It is as long as the window's items are.
+    At(Option<usize>),
 }
 
 pub(super) struct Node {
@@ -213,6 +222,8 @@ struct Lengths {
     height: Option<f32>,
     gap: Option<f32>,
     bleed: Option<f32>,
+    /// [`Attr::At`]
+    at: Option<usize>,
     /// [`Attr::Fill`]
     fill: bool,
     /// [`Attr::Edge`]
@@ -220,8 +231,9 @@ struct Lengths {
 }
 
 impl Lengths {
-    /// Puts them in `style`, pixels. `edge` is the shared margin.
-    fn apply(&self, style: &mut Style, k: f64, edge: f32) {
+    /// Puts them in `style`, pixels. `edge` is the shared margin, and `window` is how long an item
+    /// of the window around it is, and how far it is to the next one.
+    fn apply(&self, style: &mut Style, k: f64, edge: f32, window: Option<(f32, f32)>) {
         let px = |v: f32| (f64::from(v) * k) as f32;
         let length = |v: Option<f32>| v.map_or(Dimension::auto(), |v| Dimension::length(px(v)));
         style.size.width = match self.fill {
@@ -239,6 +251,13 @@ impl Lengths {
         style.margin.left = LengthPercentageAuto::length(-self.bleed.map_or(0.0, px));
         let margin = LengthPercentage::length(if self.edge { edge } else { 0.0 });
         (style.padding.left, style.padding.right) = (margin, margin);
+        if let (Some(at), Some((extent, pitch))) = (self.at, window) {
+            let none = LengthPercentageAuto::length(0.0);
+            style.position = Position::Absolute;
+            style.size.height = Dimension::length(extent);
+            (style.inset.left, style.inset.right) = (none, none);
+            style.inset.top = LengthPercentageAuto::length(at as f32 * pitch);
+        }
     }
 }
 
@@ -306,6 +325,7 @@ pub(crate) struct Tree {
 pub(super) struct Order {
     pub(super) targets: Vec<NodeId>,
     pub(super) scrolls: Vec<NodeId>,
+    pub(super) windows: Vec<NodeId>,
     /// Those that move by themselves.
     pub(super) moving: Vec<NodeId>,
 }
@@ -459,6 +479,9 @@ impl Tree {
             Attr::Gap(v) => self.measured(node, |l| l.gap = v),
             Attr::Edge(on) => self.measured(node, |l| l.edge = on),
             Attr::Bleed(v) => self.measured(node, |l| l.bleed = v),
+            Attr::At(v) => self.measured(node, |l| l.at = v),
+            Attr::Count(n) => self.windowed(node, |w| w.count = n),
+            Attr::Extent(v) => self.windowed(node, |w| w.extent = v.unwrap_or(0.0)),
             Attr::Hangs(on) => self.scrolling(node, |s| s.hangs = on),
             Attr::Grow(on) => self.restyle(node, |s| {
                 (s.flex_grow, s.flex_shrink, s.flex_basis) = match on {
@@ -558,6 +581,11 @@ impl Tree {
         Some(Rect::from_ltrb(at.left, at.top, right, bottom))
     }
 
+    /// The size of the last layout, px.
+    pub(super) fn room_size(&self) -> Option<(f32, f32)> {
+        self.room.map(|r| r.size)
+    }
+
     pub(super) fn node(&self, node: NodeId) -> &Node {
         self.nodes.get_node_context(node).expect("a live node")
     }
@@ -577,6 +605,13 @@ impl Tree {
     fn scrolling(&mut self, node: NodeId, change: impl FnOnce(&mut Scrolled)) {
         if let Some(s) = self.scrolled(node) {
             change(s);
+        }
+    }
+
+    fn windowed(&mut self, node: NodeId, change: impl FnOnce(&mut Windowed)) {
+        if let Kind::Window(w) = &mut self.node_mut(node).kind {
+            change(w);
+            self.dirty = true;
         }
     }
 
@@ -618,7 +653,7 @@ impl Tree {
             return;
         }
         let anew = !(self.room).is_some_and(|was| room.measures_as(&was));
-        self.fit(self.root, &room, anew);
+        self.fit(self.root, &room, anew, None);
         let (width, height) = size;
         self.restyle(self.root, |s| {
             s.size = Size {
@@ -655,20 +690,41 @@ impl Tree {
     }
 
     /// Gives `node` and all it holds their lengths in pixels, and has every one of them measured
-    /// again when `all`.
-    fn fit(&mut self, node: NodeId, room: &Room, all: bool) {
+    /// again when `all`. `window` is the item length and the pitch of the window it stands in.
+    fn fit(&mut self, node: NodeId, room: &Room, all: bool, window: Option<(f32, f32)>) {
+        let (own, length) = match self.items(node, room.k) {
+            Some((extent, pitch, length)) => (Some((extent, pitch)), Some(length)),
+            None => (None, None),
+        };
         for i in 0..self.nodes.child_count(node) {
-            self.fit(self.child(node, i), room, all);
+            self.fit(self.child(node, i), room, all, own);
         }
         let was = self.nodes.style(node).expect("a live node");
         let mut style = was.clone();
-        (self.node(node).lengths).apply(&mut style, room.k, room.edge);
+        (self.node(node).lengths).apply(&mut style, room.k, room.edge, window);
+        if let Some(length) = length {
+            style.size.height = Dimension::length(length);
+        }
         if style != *was {
             self.nodes.set_style(node, style).expect("a live node");
         }
         if all {
             self.resized(node);
         }
+    }
+
+    /// How long an item of the window `node` is, how far it is to the next one, and how long they
+    /// are together, px. `None` for any other node.
+    fn items(&mut self, node: NodeId, k: f64) -> Option<(f32, f32, f32)> {
+        let px = |v: f32| (f64::from(v) * k) as f32;
+        let n = self.node_mut(node);
+        let gap = px(n.lengths.gap.unwrap_or(0.0));
+        let Kind::Window(w) = &mut n.kind else {
+            return None;
+        };
+        let extent = px(w.extent);
+        w.pitch = extent + gap;
+        Some((extent, w.pitch, (w.count as f32 * w.pitch - gap).max(0.0)))
     }
 
     /// Reads `node` and all it holds back from taffy, its parent standing at `at`.
@@ -768,6 +824,9 @@ impl Tree {
         }
         if let Kind::Scroll(_) = n.kind {
             order.scrolls.push(node);
+        }
+        if let Kind::Window(_) = n.kind {
+            order.windows.push(node);
         }
         if n.motion.is_some() {
             order.moving.push(node);

@@ -1,0 +1,93 @@
+//! A window: a long run of items, all of one length, that holds nodes for a few of them.
+//!
+//! It is told how many items there are and how long each is, so it is as long as all of them, and
+//! what scrolls it scrolls as far as they go. Its owner puts items in it, each at its own place
+//! ([`super::Attr::At`]). A column of a grid's rows is a window too: an item is then one row, and
+//! the row says how many columns it has.
+//!
+//! Each frame the tree looks which items show. Once one of them is not held, the window asks its
+//! owner for a [`Span`] ([`super::Event::Range`]) that reaches half a view further each way, so
+//! scrolling edits nothing and lays nothing out until it leaves what is held. The item with focus
+//! stays held wherever it is ([`Span::with`]).
+
+use super::motion::stands;
+use super::tree::{Kind, Tree};
+use super::{Event, Fire};
+use skia_safe::Rect;
+use taffy::NodeId;
+
+/// What a window knows of its items.
+#[derive(Default)]
+pub(crate) struct Windowed {
+    pub(super) count: usize,
+    /// How long an item is, design units.
+    pub(super) extent: f32,
+    /// From one item to the next, px, as last laid out.
+    pub(super) pitch: f32,
+    /// What it last asked for.
+    asked: Option<Span>,
+}
+
+/// The items `from..to` of a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Span {
+    pub(crate) from: usize,
+    pub(crate) to: usize,
+}
+
+impl Span {
+    /// The items to hold in a window of `count` while the one with focus is `on`: these, that one,
+    /// and the one at each side of it for a step to reach. In order, each once.
+    #[allow(dead_code)] // A component names what it needs.
+    pub(crate) fn with(self, on: usize, count: usize) -> impl Iterator<Item = usize> {
+        let (from, to) = (on.saturating_sub(1), on + 2);
+        let own = self.from..self.to;
+        let before = from..to.min(own.start);
+        let after = from.max(own.end)..to;
+        (before.chain(own).chain(after)).filter(move |i| *i < count)
+    }
+}
+
+impl Tree {
+    /// Has each window ask for the items it needs, where the scrolls stand now.
+    pub(super) fn ask(&mut self, fire: Fire) {
+        for i in 0..self.listed().windows.len() {
+            let window = self.listed().windows[i];
+            let Some(span) = self.wanted(window) else {
+                continue;
+            };
+            if let Kind::Window(w) = &mut self.node_mut(window).kind {
+                w.asked = Some(span);
+            }
+            self.fire(window, Event::Range(span), fire);
+        }
+    }
+
+    /// What `window` has to hold, where that is not what it asked for last.
+    fn wanted(&self, window: NodeId) -> Option<Span> {
+        let Kind::Window(w) = &self.node(window).kind else {
+            return None;
+        };
+        let mut view = Rect::from_size(self.room_size()?);
+        let mut around = self.node(window).scroll;
+        while let Some(scroll) = around {
+            if !view.intersect(stands(&self.nodes, scroll, None).0) {
+                return None;
+            }
+            around = self.node(scroll).scroll;
+        }
+        let (at, scale) = stands(&self.nodes, window, None);
+        let pitch = w.pitch * scale;
+        let item = |y: f32| ((y - at.top) / pitch).max(0.0);
+        let span = |more: f32| Span {
+            from: (item(view.top - more).floor() as usize).min(w.count),
+            to: (item(view.bottom + more).ceil() as usize).min(w.count),
+        };
+        let shown = span(0.0);
+        let held = |s: Span| s.from <= shown.from && shown.to <= s.to;
+        if shown.from >= shown.to || w.asked.is_some_and(held) {
+            return None;
+        }
+        Some(span(view.height() / 2.0))
+    }
+}
