@@ -355,12 +355,8 @@ pub(crate) async fn serve(
     let door = pf_paths::seat::role().is_door();
     // VR, for as long as the host serves. A door hands every stream on.
     let vr = stream::vr::VrHost::start(HostKnobs::get().vr && !door);
-    // Held for the host lifetime: dropping `_advert` unregisters. A door runs no session: it says
-    // whether a seat's host offers VR.
-    let offers_vr = match door {
-        true => Arc::clone(&crate::seats::VR_OFFER),
-        false => vr.as_ref().map(|v| v.offer()).unwrap_or_default(),
-    };
+    // Held for the host lifetime: dropping `_advert` unregisters.
+    let offers_vr = advert_offer(door, vr.as_ref());
     let _advert = advertise(&opts, mgmt_port, [&fingerprint, &pq_fingerprint], offers_vr);
 
     // A sinkless capturer handed session to session (`AudioCapSlot`, `park_audio_capture`).
@@ -531,6 +527,15 @@ fn crossed_public_internet(incoming: &quinn::Incoming) -> bool {
     );
     tracing::debug!(%peer, ?local, "public IPv6 peer ignored");
     true
+}
+
+/// The offer of VR that the advert follows: on a door the seats' ([`crate::seats::VR_OFFER`]), on
+/// any other host that of its own `vr`.
+fn advert_offer(door: bool, vr: Option<&Arc<stream::vr::VrHost>>) -> Arc<AtomicBool> {
+    match door {
+        true => Arc::clone(&crate::seats::VR_OFFER),
+        false => vr.map(|v| v.offer()).unwrap_or_default(),
+    }
 }
 
 /// The `_punktfunk._udp` advert, with `vr=2` while the host `offers_vr`. None on a seat host,

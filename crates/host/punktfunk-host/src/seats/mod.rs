@@ -153,15 +153,26 @@ pub(crate) fn profile_on(
         .map(|p| p.id.to_string())
 }
 
-/// Whether the door advertises VR, as [`offers_vr`] last answered.
+/// Whether the door advertises VR, as [`keep_vr_offer`] last left it.
 pub(crate) static VR_OFFER: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
 
-/// Whether the host of any running seat offers VR. A VR connect lands on the seat of the profile
-/// its card picked, and one advert speaks for every card: where that seat has no VR, its own host
-/// answers the connect. A host from before the field leaves it out, which is a no.
+/// Keeps the door's `offer` of VR: yes while the host of any running seat offers VR. A VR connect
+/// lands on the seat of the profile its card picked, and one advert speaks for every card: where
+/// that seat has no VR, its own host answers the connect. A status without `vr` is a no.
+///
+/// It turns to no only once every running seat answered. A seat host that misses its time, as under
+/// load or in a restart, and a supervisor that doesn't answer leave it as it is.
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn offers_vr(snap: &Snapshot) -> bool {
-    snap.statuses.values().any(|status| status["vr"] == true)
+pub(crate) fn keep_vr_offer(snap: &Snapshot, offer: &AtomicBool) {
+    let yes = snap.statuses.values().any(|status| status["vr"] == true);
+    let all_answered = snap
+        .seats
+        .iter()
+        .filter(|s| s.runtime.state == pf_seats::RuntimeState::Running)
+        .all(|s| snap.statuses.contains_key(s.id.as_str()));
+    if snap.on && (yes || all_answered) {
+        offer.store(yes, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// The seat supervisor didn't list the seats: which rows exist is unknown.
@@ -701,36 +712,57 @@ mod tests {
     use super::{seen_on, Occupant};
     use std::collections::BTreeMap;
 
-    /// The door offers VR while the host of any seat does, the owner's or another. A seat that is
-    /// down has no status, and a host from before the field leaves it out.
+    /// A yes from any seat's host, the owner's or another, is the door's at once. A no needs an
+    /// answer of every running seat: one that is silent, and seats that are off, change nothing.
     #[test]
     fn the_door_offers_vr_while_a_seat_does() {
-        let [owner, kid] = ["a", "b"].map(|id| id.repeat(32));
-        let yes = serde_json::json!({ "vr": true, "sessions": [] });
+        use super::AtomicBool;
+        let vr = |vr: serde_json::Value| serde_json::json!({ "vr": vr, "sessions": [] });
+        let [yes, no, text] = [true.into(), false.into(), "2".into()].map(vr);
         let old = serde_json::json!({ "sessions": [] });
-        let offers = |statuses: &[(&String, &serde_json::Value)]| {
-            let seats = [(&owner, true), (&kid, false)].map(|(id, owner)| {
-                serde_json::from_value(serde_json::json!({
-                    "id": id, "name": id, "account": "a", "display_slot": 12, "native_port": 9778,
-                    "mgmt_port": 47992, "owner": owner, "runtime": { "state": "running" },
-                }))
-                .unwrap()
-            });
-            super::offers_vr(&super::Snapshot {
-                on: true,
-                seats: seats.into(),
-                statuses: statuses
-                    .iter()
-                    .map(|(id, status)| (id.to_string(), (*status).clone()))
-                    .collect(),
+        // The offer after a look at the owner's seat and the child's, from yes and from no. A seat
+        // is `None` when it is down, `Some(None)` when it runs and its host is silent.
+        let look = |on: bool, seats: [Option<Option<&serde_json::Value>>; 2]| {
+            let mut snap = super::Snapshot {
+                on,
                 ..Default::default()
+            };
+            for (id, status) in ["a".repeat(32), "b".repeat(32)].into_iter().zip(seats) {
+                let state = if status.is_some() {
+                    "running"
+                } else {
+                    "stopped"
+                };
+                let row = serde_json::json!({
+                    "id": id, "name": id, "account": "a", "display_slot": 12, "native_port": 9778,
+                    "mgmt_port": 47992, "owner": id.starts_with('a'), "runtime": { "state": state },
+                });
+                snap.seats.push(serde_json::from_value(row).unwrap());
+                snap.statuses
+                    .extend(status.flatten().map(|s| (id, s.clone())));
+            }
+            [true, false].map(|before| {
+                let offer = AtomicBool::new(before);
+                super::keep_vr_offer(&snap, &offer);
+                offer.into_inner()
             })
         };
-        assert!(offers(&[(&owner, &old), (&kid, &yes)]));
-        assert!(offers(&[(&owner, &yes), (&kid, &old)]));
-        assert!(offers(&[(&kid, &yes)]), "the owner's seat is down");
-        assert!(!offers(&[(&owner, &old), (&kid, &old)]));
-        assert!(!offers(&[]), "every seat is down");
+        let (set, cleared, left) = ([true; 2], [false; 2], [true, false]);
+        for seats in [
+            [Some(Some(&old)), Some(Some(&yes))],
+            [Some(Some(&yes)), Some(Some(&old))],
+            [Some(None), Some(Some(&yes))],
+            [None, Some(Some(&yes))],
+        ] {
+            assert_eq!(look(true, seats), set, "{seats:?}");
+        }
+        for answer in [&old, &no, &text] {
+            assert_eq!(look(true, [Some(Some(&no)), Some(Some(answer))]), cleared);
+            assert_eq!(look(true, [Some(Some(answer)), None]), cleared, "one down");
+            assert_eq!(look(true, [Some(Some(answer)), Some(None)]), left);
+        }
+        assert_eq!(look(true, [None, None]), cleared);
+        assert_eq!(look(false, [None, None]), left);
     }
 
     /// Callers that find the snapshot stale at once share one read of the seats.

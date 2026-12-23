@@ -224,15 +224,16 @@ fn played(snap: &super::Snapshot, at_desk: impl Fn(&Seat) -> bool) -> bool {
         .any(|s| !(s.kind.is_owner() && at_desk(s)))
 }
 
-/// Follows what the seats' hosts say: holds the box awake while anyone plays on a seat
-/// ([`crate::sleep_inhibit`]), and keeps [`super::VR_OFFER`]. A supervisor that doesn't answer,
-/// as in an update, says nothing about the seats, so both stand.
+/// Follows what the seats' hosts say: keeps the door's offer of VR ([`super::keep_vr_offer`]), and
+/// holds the box awake while anyone plays on a seat ([`crate::sleep_inhibit`]). A supervisor that
+/// doesn't answer, as in an update, says nothing about who plays, so the hold stands.
 #[cfg(target_os = "linux")]
 fn watch_seats() {
     let mut hold = None;
     loop {
         std::thread::sleep(SEATS_CHECK);
         let snap = super::snapshot();
+        super::keep_vr_offer(&snap, &super::VR_OFFER);
         if !snap.on {
             continue;
         }
@@ -240,7 +241,6 @@ fn watch_seats() {
         if played != hold.is_some() {
             hold = played.then(crate::sleep_inhibit::hold);
         }
-        super::VR_OFFER.store(super::offers_vr(&snap), Ordering::Relaxed);
     }
 }
 

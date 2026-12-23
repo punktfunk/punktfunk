@@ -1728,6 +1728,14 @@ fn the_start_waits_for_a_disk_that_answers() {
     disk.join().unwrap();
 }
 
+/// A door's advert follows the seats' offer itself, and a host without VR follows no seat's.
+#[test]
+fn a_doors_advert_follows_the_seats_offer() {
+    let seats = &crate::seats::VR_OFFER;
+    assert!(Arc::ptr_eq(&advert_offer(true, None), seats));
+    assert!(!Arc::ptr_eq(&advert_offer(false, None), seats));
+}
+
 /// `/status` says VR once the host's read of the disk has found it, and leaves it out before. It
 /// reads no disk itself: the door asks for it every 10 s.
 #[test]
@@ -1739,6 +1747,9 @@ fn the_status_says_what_the_host_offers() {
     fake.disk_hangs.store(true, Ordering::SeqCst);
     let _host = host(20034, 0);
     assert!(wait_for(|| started_host().is_some()), "no vr host");
+    let vr = started_host().unwrap();
+    assert!(Arc::ptr_eq(&advert_offer(false, Some(&vr)), &vr.offer()));
+    drop(vr);
     let status = || {
         tokio::runtime::Runtime::new()
             .unwrap()
