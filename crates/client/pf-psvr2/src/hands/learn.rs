@@ -6,7 +6,6 @@ use std::ptr::NonNull;
 use super::sys::{self, Camera, Controller, Learned, Light};
 
 /// What a rig must pass, one bit each: the header's `PF_LEARN_*`.
-#[cfg_attr(not(test), expect(dead_code, reason = "no caller of the learner yet"))]
 pub(crate) mod check {
     pub(crate) const POSES: u32 = 1;
     pub(crate) const HALVES: u32 = 2;
@@ -15,6 +14,24 @@ pub(crate) mod check {
     pub(crate) const EXPLAINED: u32 = 16;
     pub(crate) const RANGE: u32 = 32;
     pub(crate) const CAMERAS: u32 = 64;
+
+    /// The checks in this mask, for the log.
+    pub(crate) fn names(mask: u32) -> String {
+        let all = [
+            (POSES, "poses"),
+            (HALVES, "halves"),
+            (UNSEEN, "unseen"),
+            (LIGHTS, "lights"),
+            (EXPLAINED, "explained"),
+            (RANGE, "range"),
+            (CAMERAS, "cameras"),
+        ];
+        let failed: Vec<&str> = (all.iter().filter(|(bit, _)| mask & bit != 0))
+            .map(|(_, name)| *name)
+            .collect();
+        failed.join(" ")
+    }
+
     /// No check. Given to [`super::Learner::ignore`], the next piece of work finds no memory.
     #[cfg(test)]
     pub(crate) const NO_MEMORY: u32 = 1 << 30;
@@ -28,7 +45,6 @@ pub(crate) struct Learner(NonNull<sys::LearnOpaque>);
 // `Learner` is not `Sync`, and the calls that change it take `&mut self`.
 unsafe impl Send for Learner {}
 
-#[cfg_attr(not(test), expect(dead_code, reason = "no caller of the learner yet"))]
 impl Learner {
     /// Starts from the factory's cameras; `known` is a rig learned before. `None` when the library
     /// refuses a number.

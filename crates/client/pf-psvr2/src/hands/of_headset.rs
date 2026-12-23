@@ -9,8 +9,10 @@
 //! Axes are OpenXR's, as in the calibration file: x right, y up, z backwards. Quaternions are
 //! x, y, z, w.
 
+use std::sync::Arc;
+
 use super::calibration::{Calibration, CalibrationError, Camera, Controller, Place};
-use super::{conj, from_rotvec, light_table, qmul, rotate, rotvec, Rigid};
+use super::{conj, from_rotvec, light_table, qmul, rotate, rotvec, Rig, Rigid};
 use crate::psvr2::protocol::SlamRecord;
 use crate::tracking::head::SLAM_TO_HEAD;
 use crate::{CameraCalibration, CameraLens, CameraLink, Side, CAMERAS};
@@ -140,6 +142,29 @@ pub(super) fn not_read(cause: &str) {
         cause,
         "vr camera places not read from the headset, assumed ones used"
     );
+}
+
+/// One headset's cameras by its factory numbers alone, before anything is learned. The learner
+/// starts from it. The tracker never gets it: it finds few hands with it.
+pub(super) struct FactoryRig {
+    /// No camera of it is learned, and camera 0 sits at [`CAMERA0`].
+    pub rig: Arc<Rig>,
+    /// Every camera in camera 0's frame.
+    pub beside: [Rigid; CAMERAS],
+}
+
+impl FactoryRig {
+    pub(super) fn new(cameras: &CameraCalibration) -> Result<FactoryRig, CalibrationError> {
+        let beside = beside(cameras)?;
+        let calibration = Calibration::around(cameras, &beside, CAMERA0)?;
+        Ok(FactoryRig {
+            rig: Arc::new(Rig {
+                learned: 0,
+                ..Rig::new(calibration)
+            }),
+            beside,
+        })
+    }
 }
 
 /// What every controller of the model shares.
