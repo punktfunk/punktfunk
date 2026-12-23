@@ -87,8 +87,9 @@ pub enum Power {
 /// Where a hand is at one moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HandPose {
-    /// Metres, tracking axes, above the floor: where the cameras placed the controller's ring of
-    /// lights, else an assumed place beside the head.
+    /// Metres, tracking axes, above the floor. Where the cameras placed the controller, or last did
+    /// when they lost it; for 100 ms after they found it again, between the two. Without any of
+    /// these, an assumed place beside the head.
     pub position: Vec3,
     /// Turns the grip pose's axes into tracking axes.
     pub orientation: Quat,
@@ -822,7 +823,8 @@ impl Controllers {
         Some(t.status())
     }
 
-    /// Whether the cameras place each hand at `at_ns`, without touching what is asked of them.
+    /// Whether the cameras place each hand at `at_ns`. It counts as a question for a pose at that
+    /// moment: the answer is kept, and carried on while the solver is busy.
     pub fn hands_placed(&self, at_ns: i64) -> [bool; 2] {
         let t = self.tracking();
         [Side::Left, Side::Right].map(|side| {

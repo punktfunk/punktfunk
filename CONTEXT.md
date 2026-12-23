@@ -237,6 +237,9 @@ buffers make the driver write HDR, eight-bit ones SDR.
 **Pose plane**: shared memory the host writes the newest VR state into and the VR driver reads
 without a system call. A read returns one whole sample or none.
 
+**Glide**: the way a VR hand is shown to take, within 100 ms, from where it stood while no camera
+of the headset saw it to where the cameras found it again.
+
 **Tracking generation**: a number the client's head tracker raises each time it starts over, as
 after reports that arrive out of step. Poses of two generations are measured from different
 origins, so a frame drawn for one is never turned by a pose of the other. It stays off the wire.
