@@ -293,6 +293,32 @@ fn a_text_wraps_where_its_parent_ends() {
     assert!(tree.node(after).rect.top > 1.5 * line, "a larger style");
 }
 
+/// A host hands over a face for a script that Geist lacks while the console runs.
+#[test]
+fn a_face_added_later_measures_the_words_again() {
+    let mut tree = Tree::default();
+    let text = tree.create(Kind::Text(Type::BODY, Tone::TEXT));
+    let words = tree.create(Kind::Str("\u{e145}".into(), Type::BODY, Tone::TEXT));
+    tree.append(text, words);
+    let line = tree.create(Kind::Row);
+    tree.append(line, text);
+    tree.append(tree.root(), line);
+    let mut fonts = test_fonts(&[]);
+    let frame = |tree: &mut Tree, fonts: &Fonts| {
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+        let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
+        let canvas = surface.canvas();
+        tree.frame(canvas, &ui, fonts, rect, 1.0, 0.0, &mut |_, _| false);
+        (tree.done.layouts, tree.node(words).rect.width())
+    };
+    let (_, without) = frame(&mut tree, &fonts);
+    assert_eq!(frame(&mut tree, &fonts).0, 0);
+    fonts.add_fallback(&[crate::theme::TEST_FALLBACK]).unwrap();
+    let (layouts, with) = frame(&mut tree, &fonts);
+    assert_eq!(layouts, 1);
+    assert_ne!(without, with, "the glyph has another advance");
+}
+
 #[test]
 #[should_panic(expected = "words outside a text")]
 #[cfg(debug_assertions)]

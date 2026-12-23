@@ -151,14 +151,22 @@ impl Lengths {
     }
 }
 
-/// What a layout was made for: the size and the shared margin in pixels, the scale, and the
-/// language, which picks the shapes of Han characters.
+/// What a layout was made for: the size and the shared margin in pixels, the scale, the
+/// language, which picks the shapes of Han characters, and how many faces the fonts held.
 #[derive(Clone, Copy, PartialEq)]
 struct Room {
     size: (f32, f32),
     k: f64,
     edge: f32,
     language: &'static str,
+    faces: usize,
+}
+
+impl Room {
+    /// What measured one size for `other` may measure another one here.
+    fn measures_as(&self, other: &Room) -> bool {
+        (self.k, self.language, self.faces) == (other.k, other.language, other.faces)
+    }
 }
 
 /// What a frame did, or what has been done toward the next one.
@@ -441,12 +449,13 @@ impl Tree {
             k,
             edge: ui.edge(k) as f32,
             language: pf_l10n::language(),
+            faces: fonts.faces(),
         };
         if !self.dirty && self.room == Some(room) {
             return;
         }
-        let rescaled = (self.room).is_none_or(|r| r.k != k || r.language != room.language);
-        self.fit(self.root, &room, rescaled);
+        let anew = !(self.room).is_some_and(|was| room.measures_as(&was));
+        self.fit(self.root, &room, anew);
         let (width, height) = size;
         self.restyle(self.root, |s| {
             s.size = Size {

@@ -275,6 +275,11 @@ impl Fonts {
         }
     }
 
+    /// How many of the host's own faces it holds. Text may measure another size once it grows.
+    pub(crate) fn faces(&self) -> usize {
+        self.extra.len()
+    }
+
     /// Register `faces` after the fallback faces already held; each blob is one face, made by
     /// the manager that made Geist. What was found or shaped without them is dropped, so the
     /// next draw uses them. On an error none is added.
