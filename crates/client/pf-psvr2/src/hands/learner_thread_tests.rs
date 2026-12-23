@@ -13,7 +13,7 @@ use super::learn_tests::{eyes, spoiled, turned, Play, USUAL};
 use super::of_headset::tests::{headset, record};
 use super::of_headset::CAMERA0;
 use super::solver_tests::{reading_of, rig};
-use super::tests::{moving_report, T0};
+use super::tests::{moving_report, status_report, T0};
 use super::*;
 
 const EXPOSURE_NS: i64 = 16_683_000;
@@ -1588,4 +1588,334 @@ fn the_thread_gives_way() {
         assert_eq!(got, 0);
         assert!(matches!(class, libc::qos_class_t::QOS_CLASS_UTILITY));
     }
+}
+
+/// The app's refreshes, and how far ahead of one it asks for the hands.
+const REFRESH_NS: i64 = 8_333_333;
+const AHEAD_NS: i64 = 35 * MS;
+const SIDES: [Side; 2] = [Side::Left, Side::Right];
+
+/// A session asked as the app asks: at each refresh for both hands.
+struct App {
+    s: Session,
+    now: i64,
+}
+
+/// What the app was told of one hand at a refresh, for `at_ns` on the exposures' clock, and what the
+/// solver has for that moment.
+#[derive(Clone, Copy)]
+struct Told {
+    at_ns: i64,
+    place: Place,
+    solved: Place,
+}
+
+/// Hands that swing at up to 1.6 m/s and 4.5 rad/s.
+fn swing(side: usize, s: f64) -> Rigid {
+    let out = [-1.0, 1.0][side];
+    let wave = |hz: f64, late: f64| (std::f64::consts::TAU * (hz * s + late)).sin();
+    Rigid {
+        p: [
+            out * 0.12 + 0.2 * wave(1.2, 0.1 * out),
+            -0.2 + 0.12 * wave(0.9, 0.2 * out),
+            -0.45 + 0.05 * wave(0.7, 0.3),
+        ],
+        q: from_rotvec([0.5 * wave(1.1, 0.2), 0.0, 0.2 * wave(0.8, 0.1 * out)]),
+    }
+}
+
+fn apart(a: Place, b: Place) -> f32 {
+    crate::math::length(crate::math::sub(a.position, b.position))
+}
+
+fn turn_apart(a: Place, b: Place) -> f32 {
+    a.orientation.angle_to(b.orientation)
+}
+
+/// Every number of a place, bit for bit.
+fn bits(p: Place) -> Vec<u32> {
+    let (o, s) = (p.orientation, p.sensor_orientation);
+    let turns = [o.w, o.x, o.y, o.z, s.w, s.x, s.y, s.z];
+    let numbers = [
+        &p.position[..],
+        &turns,
+        &p.linear_velocity,
+        &p.angular_velocity,
+    ]
+    .concat();
+    let numbers = numbers.iter().map(|v| v.to_bits());
+    numbers.chain([u32::from(p.tracked)]).collect()
+}
+
+impl App {
+    /// The cameras place both hands, which swing. Nothing more is learned.
+    fn new() -> App {
+        let mut s = learned(made(0), None);
+        s.hands.learner().stop();
+        s.made.play.hands = swing;
+        s.reported = s.t;
+        let mut app = App { now: s.t, s };
+        (0..120).for_each(|_| app.arrive());
+        app
+    }
+
+    /// Takes in all that arrives until the next refresh.
+    fn arrive(&mut self) {
+        let s = &mut self.s;
+        self.now += REFRESH_NS;
+        loop {
+            let (report, lights) = (s.reported + REPORT_WAY_NS, s.t + LIGHTS_WAY_NS);
+            if report.min(lights) > self.now {
+                return;
+            }
+            if report < lights {
+                (0..2).for_each(|side| s.report(side, s.reported));
+                s.reported += REPORT_NS;
+            } else {
+                let motion = status_report((s.t / 1000) as u32);
+                s.headset.feed_motion(&motion, s.t).unwrap();
+                s.expose();
+                s.t += EXPOSURE_NS;
+            }
+        }
+    }
+
+    /// The app's question at this refresh, or at one `later`.
+    fn ask(&self, side: usize, later: i64) -> Place {
+        let shown_at = self.now + later * REFRESH_NS + AHEAD_NS;
+        self.s.hands.place_at(SIDES[side], shown_at).unwrap()
+    }
+
+    fn told(&self, side: usize) -> Told {
+        let place = self.ask(side, 0);
+        let shown_at = self.now + AHEAD_NS;
+        let at_ns = self.s.hands.exposure_clock(shown_at).unwrap();
+        let st = lock(&self.s.hands.state);
+        Told {
+            at_ns,
+            place,
+            solved: st.unglided(side, at_ns, Some(shown_at)).unwrap().place,
+        }
+    }
+
+    /// The next refresh, with both hands in view or neither.
+    fn refresh(&mut self, seen: bool) -> [Told; 2] {
+        self.s.made.play.held = [seen; 2];
+        self.arrive();
+        [0, 1].map(|side| self.told(side))
+    }
+
+    /// Runs with both hands hidden, then seen until `side` is found. What was told of it last before
+    /// that, and then.
+    fn find(&mut self, side: usize, hidden: usize) -> Vec<Told> {
+        let mut before = self.refresh(false)[side];
+        for _ in 1..hidden {
+            before = self.refresh(false)[side];
+        }
+        assert!(!before.place.tracked);
+        loop {
+            let now = self.refresh(true)[side];
+            if now.place.tracked {
+                return vec![before, now];
+            }
+            before = now;
+        }
+    }
+}
+
+/// A glide that starts at the first of `told`. No step is longer than an eighth of the way from there
+/// to where the solver has the hand by then, and the solver's own step, by the part of the time that
+/// is over. Its turn takes a sixth at most, and turns on with the hand. Returns the way, metres.
+#[track_caller]
+fn small_steps(told: &[Told]) -> f32 {
+    let from = told[0];
+    let far = |f: fn(Place, Place) -> f32| {
+        let all = told.iter().map(|t| f(t.solved, from.place));
+        all.fold(0.0, f32::max)
+    };
+    let (way, turn) = (far(apart), far(turn_apart));
+    for w in told.windows(2) {
+        let after = (w[1].at_ns - from.at_ns) as f32 / GLIDE_NS as f32;
+        // 1.125: the way done is at most this much more than the time is.
+        let over = (1.125 * after).min(1.0);
+        let step =
+            |f: fn(Place, Place) -> f32| (f(w[0].place, w[1].place), f(w[0].solved, w[1].solved));
+        let ((shown, own), (shown_turn, own_turn)) = (step(apart), step(turn_apart));
+        assert!(
+            shown < way / 8.0 + own * over + 1e-3,
+            "{after:.2}: {:.1} cm of {:.1}, the solver's own {:.1}",
+            shown * 100.0,
+            way * 100.0,
+            own * 100.0
+        );
+        assert!(
+            shown_turn < turn / 6.0 + own_turn * over + 0.04,
+            "{after:.2}: turned {shown_turn:.3} of {turn:.3}, the solver's own {own_turn:.3}"
+        );
+    }
+    way
+}
+
+/// Hands lost for different times in a fast swing. Each stands still, then goes to where the solver
+/// has it in small steps, and is there after 100 ms, bit for bit. Its speeds are the solver's.
+#[test]
+fn a_found_hand_glides_to_its_place() {
+    let mut app = App::new();
+    let mut ways = Vec::new();
+    for turn in 0..10 {
+        let side = turn % 2;
+        let mut told = app.find(side, 40 + 5 * turn);
+        told.extend((0..20).map(|_| app.refresh(true)[side]));
+        let way = small_steps(&told);
+        assert!(apart(told[0].place, told[1].place) < way * 0.02 + 1e-3);
+        for t in &told {
+            assert_eq!(t.place.linear_velocity, t.solved.linear_velocity);
+            assert_eq!(t.place.angular_velocity, t.solved.angular_velocity);
+            if t.at_ns >= told[0].at_ns + GLIDE_NS {
+                assert_eq!(bits(t.place), bits(t.solved));
+            }
+        }
+        ways.push(way * 100.0);
+    }
+    println!("ways, cm: {ways:.0?}");
+    assert!(ways.iter().filter(|way| **way > 20.0).count() > 4);
+}
+
+/// Each answer about a hand that stays in view is the solver's own, bit for bit, and so is the one
+/// carried on while the solver is busy.
+#[test]
+fn a_hand_that_is_never_lost_does_not_glide() {
+    let mut app = App::new();
+    for _ in 0..600 {
+        for (side, told) in app.refresh(true).into_iter().enumerate() {
+            assert!(told.place.tracked);
+            assert_eq!(bits(told.place), bits(told.solved));
+            let (hands, side) = (&app.s.hands, SIDES[side]);
+            for ms in [0, 8, 60] {
+                let busy = hands.place_while_solving(side, told.at_ns + ms * MS);
+                assert_eq!(bits(busy.unwrap()), bits(carried(told.solved, ms * MS)));
+            }
+            let waited = hands.place(side, told.at_ns).unwrap();
+            assert_eq!(bits(waited), bits(told.solved));
+        }
+    }
+    let st = lock(&app.s.hands.state);
+    assert!(st.hands.iter().all(|hand| hand.glide.is_none()));
+}
+
+/// What arrives is solved only after two more questions, before the find and in the glide. The
+/// carried answers go on as the solver's do, and the glide starts at the newest of them.
+#[test]
+fn a_glide_goes_on_while_the_solver_is_busy() {
+    let mut app = App::new();
+    let mut before = app.refresh(false);
+    (0..60).for_each(|_| before = app.refresh(false));
+    app.s.made.play.held = [true; 2];
+    let mut found = 0;
+    for _ in 0..40 {
+        let busy = {
+            let _solving = lock(&app.s.hands.state);
+            [0, 1].map(|side| [1, 2].map(|later| app.ask(side, later)))
+        };
+        app.arrive();
+        app.now += REFRESH_NS;
+        for side in 0..2 {
+            let now = app.told(side);
+            let (off, turn) = (
+                apart(busy[side][1], now.place),
+                turn_apart(busy[side][1], now.place),
+            );
+            assert!(off < 0.02 && turn < 0.1, "hand {side}: {off} m, {turn}");
+            if !before[side].place.tracked && now.place.tracked {
+                let glide = lock(&app.s.hands.state).hands[side].glide.unwrap();
+                assert_eq!(glide.from_ns, now.at_ns);
+                found += 1;
+            }
+            before[side] = now;
+        }
+    }
+    assert_eq!(found, 2);
+}
+
+/// A place somebody waited for was shown too: a glide starts at its moment when that is the newest.
+#[test]
+fn a_glide_starts_after_a_place_waited_for() {
+    let mut app = App::new();
+    let mut asked = 0;
+    for refresh in 0..100 {
+        app.s.made.play.held = [refresh > 50; 2];
+        app.arrive();
+        if let Some(glide) = lock(&app.s.hands.state).hands[0].glide {
+            assert_eq!(glide.from_ns, asked);
+            return;
+        }
+        asked = app.told(0).at_ns + 20 * MS;
+        app.s.hands.place(Side::Left, asked);
+    }
+    panic!("the hand is not found");
+}
+
+/// Another tracker is put in while a hand glides, so the hand is lost and found again on its way. It
+/// is held where the solver had it, not where it was shown. The way there goes on in small steps, and
+/// the second glide starts from what was shown last.
+#[test]
+fn a_hand_lost_in_a_glide_glides_on() {
+    let mut app = App::new();
+    let mut told = app.find(0, 60);
+    told.extend((0..3).map(|_| app.refresh(true)[0]));
+    let last = told[told.len() - 1];
+    hand_out_again(&app.s.hands);
+    let new = app.s.hands.learner().take_rig();
+    {
+        let st = &mut *lock(&app.s.hands.state);
+        st.learning.as_mut().unwrap().swapped_ns = None;
+        st.renew(new, None, app.now);
+        let put_in = st.renew(None, None, app.now + SWAP_WITHIN_NS).put_in;
+        assert!(put_in.is_some());
+    }
+    let lost = app.refresh(true)[0];
+    assert!(!lost.place.tracked);
+    assert!(apart(lost.solved, last.solved) < apart(lost.solved, last.place) / 2.0);
+    told.push(lost);
+    while !told[told.len() - 1].place.tracked {
+        told.push(app.refresh(true)[0]);
+    }
+    let again = told.len() - 2;
+    let glide = lock(&app.s.hands.state).hands[0].glide.unwrap();
+    assert_eq!(glide.from_ns, told[again].at_ns);
+    assert!(
+        glide.from_ns < told[0].at_ns + GLIDE_NS,
+        "the first is over"
+    );
+    assert!(apart(told[again].place, told[again].solved) > 0.02);
+    told.extend((0..14).map(|_| app.refresh(true)[0]));
+    small_steps(&told[..=again]);
+    small_steps(&told[again..]);
+    let end = told[told.len() - 1];
+    assert_eq!(bits(end.place), bits(end.solved));
+}
+
+/// The app asks for one moment again after each controller report. The place stays the same when
+/// nothing came between, and also when the hand was found between.
+#[test]
+fn a_moment_asked_again_keeps_its_place() {
+    let mut app = App::new();
+    for _ in 0..60 {
+        app.refresh(false);
+    }
+    app.s.made.play.held = [true; 2];
+    let mut found = 0;
+    for _ in 0..60 {
+        let was = [0, 1].map(|side| app.ask(side, 0));
+        assert_eq!(was.map(bits), [0, 1].map(|side| bits(app.ask(side, 0))));
+        app.arrive();
+        for (side, was) in was.into_iter().enumerate() {
+            let again = app.ask(side, -1);
+            if !was.tracked && again.tracked {
+                found += 1;
+                assert!(apart(was, again) < 1e-5 && turn_apart(was, again) < 1e-3);
+            }
+        }
+    }
+    assert_eq!(found, 2);
 }
