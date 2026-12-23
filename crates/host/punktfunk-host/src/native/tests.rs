@@ -1038,6 +1038,73 @@ fn take_wired() -> Wired {
     wired.take().expect("the session is wired")
 }
 
+/// What `PUNKTFUNK_HOST_ABR` says to the sessions a test starts.
+static HOST_ABR: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+pub(super) fn host_abr() -> Option<bool> {
+    *HOST_ABR.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// `SetBitrate`s that reached a host whose rule decides.
+pub(super) static RATE_ASKS: AtomicU32 = AtomicU32::new(0);
+
+/// What a test's link carries, kbps; `0` for all it is given.
+static LINK_KBPS: AtomicU32 = AtomicU32::new(0);
+
+type Media = Box<dyn punktfunk_core::transport::Transport>;
+
+/// A link that carries `kbps` and queues 100 ms, on its own thread. What finds the queue full is
+/// lost on the way.
+struct SlowLink {
+    kbps: u32,
+    free_at: std::sync::Mutex<std::time::Instant>,
+    queue: std::sync::mpsc::Sender<(std::time::Instant, Vec<u8>)>,
+}
+
+impl punktfunk_core::transport::Transport for SlowLink {
+    fn send(&self, packet: &[u8]) -> std::io::Result<bool> {
+        let now = std::time::Instant::now();
+        let mut free_at = self.free_at.lock().unwrap();
+        let from = now.max(*free_at);
+        if from - now < std::time::Duration::from_millis(100) {
+            let us = packet.len() as u64 * 8_000 / u64::from(self.kbps);
+            *free_at = from + std::time::Duration::from_micros(us);
+            let _ = self.queue.send((*free_at, packet.to_vec()));
+        }
+        Ok(true)
+    }
+
+    fn recv(&self) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+}
+
+/// The session's media over the test's link.
+pub(super) fn over_the_link(media: Media) -> Media {
+    let kbps = LINK_KBPS.load(Ordering::Relaxed);
+    if kbps == 0 {
+        return media;
+    }
+    let (queue, packets) = std::sync::mpsc::channel::<(std::time::Instant, Vec<u8>)>();
+    std::thread::spawn(move || {
+        for (due, packet) in packets {
+            // Spun to the end: a late wake-up lets packets out faster than the link's rate.
+            let ahead = due.saturating_duration_since(std::time::Instant::now());
+            std::thread::sleep(ahead.saturating_sub(std::time::Duration::from_millis(2)));
+            while std::time::Instant::now() < due {
+                std::hint::spin_loop();
+            }
+            let _ = media.send(&packet);
+        }
+    });
+    let free_at = std::time::Instant::now().into();
+    Box::new(SlowLink {
+        kbps,
+        free_at,
+        queue,
+    })
+}
+
 /// The clipboard the next session shares, when a test scripts one.
 static CLIPBOARD: std::sync::Mutex<Option<pf_clipboard::ClipCoord>> = std::sync::Mutex::new(None);
 
@@ -1328,6 +1395,86 @@ fn a_keyframe_ask_rides_the_feedback_datagram() {
         answered,
         "no IDR followed the ask (ordinary frame {ordinary} B)"
     );
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
+/// A host that decides the rate, over a link of 12 Mbit/s: the rate settles under what the link
+/// carries without one ask of the client's, and the client shows it. The user's own rate then
+/// stands until the user chooses Automatic again.
+#[test]
+fn the_host_decides_the_rate_of_a_whole_session() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    const LINK: u32 = 12_000;
+    let decides = |on: bool| {
+        *HOST_ABR.lock().unwrap_or_else(|p| p.into_inner()) = on.then_some(true);
+        LINK_KBPS.store(if on { LINK } else { 0 }, Ordering::Relaxed);
+    };
+    decides(true);
+    RATE_ASKS.store(0, Ordering::Relaxed);
+    let source = Punktfunk1Source::SyntheticAbr(SynthAbrShape {
+        content: Content::Steady { fill_pct: 100 },
+        recovery: std::time::Duration::ZERO,
+        answer: KeyframeAnswer::Idr,
+        idr_pct: 200,
+        bringup: std::time::Duration::ZERO,
+        serve_ramp: false,
+    });
+    let (client, host) = synthetic_session(19824, source, |p| p);
+    decides(false);
+    let (_, shared) = take_wired();
+    let decided = shared.decided.expect("the host decides");
+    let target = || decided.target_kbps().unwrap_or(0);
+    // The rates the host ran while the client took frames for `secs`.
+    let rates = |secs: u64| {
+        let start = std::time::Instant::now();
+        let mut rates = Vec::new();
+        while start.elapsed() < std::time::Duration::from_secs(secs) {
+            let _ = client.next_frame(std::time::Duration::from_millis(100));
+            rates.push(target());
+        }
+        rates.sort_unstable();
+        rates
+    };
+    rates(3);
+    let settled = rates(3);
+    let settled = settled[settled.len() / 2];
+    println!("settled at {settled} of {LINK} kbps");
+    // Seven tenths of the link, and a twentieth for how evenly this machine lets packets through.
+    assert!(settled * 20 <= LINK * 15, "{settled}");
+    assert!(settled * 20 > LINK * 7, "{settled}");
+    assert_eq!(RATE_ASKS.load(Ordering::Relaxed), 0);
+    // The line follows a rate that may just have moved.
+    assert!(wait_for(|| {
+        let _ = client.next_frame(std::time::Duration::from_millis(20));
+        client.current_bitrate_kbps() == target()
+    }));
+
+    client.set_bitrate(3_000).unwrap();
+    assert!(wait_for(|| target() == 3_000));
+    let fixed = rates(1);
+    assert_eq!((fixed[0], fixed[fixed.len() - 1]), (3_000, 3_000));
+    assert_eq!(shared.live_bitrate.load(Ordering::Relaxed), 3_000);
+    client.set_bitrate(0).unwrap();
+    assert!(wait_for(|| {
+        let _ = client.next_frame(std::time::Duration::from_millis(20));
+        target() > 3_300
+    }));
+    assert_eq!(RATE_ASKS.load(Ordering::Relaxed), 2);
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
+/// With `PUNKTFUNK_HOST_ABR` unset the client keeps its own controller, though it can leave the
+/// rate to a host.
+#[test]
+fn a_host_decides_no_rate_unasked() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (client, host) = synthetic_session(19825, Punktfunk1Source::Synthetic, |p| p);
+    assert!(take_wired().1.decided.is_none());
+    assert!(client.set_bitrate(3_000).is_err());
     drop(client);
     host.join().unwrap().unwrap();
 }

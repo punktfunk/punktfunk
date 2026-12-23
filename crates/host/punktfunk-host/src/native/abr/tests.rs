@@ -1,6 +1,6 @@
 use super::files::Limits;
 use super::*;
-use punktfunk_core::abr::record::{read, Record};
+use punktfunk_core::abr::record::{read, replay, timeline, Record};
 use punktfunk_core::quic::v2::report::{Arrival, FrameTime};
 use std::path::{Path, PathBuf};
 
@@ -51,7 +51,7 @@ fn begin(device: &str, queue: usize) -> (Recorder, Receiver<Fact>) {
         refresh_mhz: 60_000,
         ..Config::default()
     };
-    let recorder = Recorder::on(tx, (device, HOME), config, (20_000, AskedBy::Host)).unwrap();
+    let recorder = Recorder::on(tx, (device, HOME), config, (20_000, AskedBy::Host), None).unwrap();
     (recorder, facts)
 }
 
@@ -92,9 +92,9 @@ fn a_session_leaves_its_facts_in_order() {
     let (recorder, facts) = begin("abc", 64);
     let mode = punktfunk_core::Mode::exact(2560, 1440, 59_940);
     let format = VideoFormat::default();
-    recorder.streams(mode, format, "nvenc");
+    recorder.streams(mode, format, "nvenc", None);
     // Told again after a rebuild that changed neither.
-    recorder.streams(mode, format, "nvenc");
+    recorder.streams(mode, format, "nvenc", None);
     send(&recorder, 7);
     recorder.report(vec![arrival(7), report::Entry::HandedToDecoder(time(7))]);
     recorder.report(vec![arrival(7), report::Entry::PictureOut(time(7))]);
@@ -129,7 +129,14 @@ fn two_sessions_share_the_queue() {
     let (queue, facts) = sync_channel(64);
     let begin = |device| {
         let config = Config::default();
-        Recorder::on(queue.clone(), (device, HOME), config, (1, AskedBy::Fixed)).unwrap()
+        Recorder::on(
+            queue.clone(),
+            (device, HOME),
+            config,
+            (1, AskedBy::Fixed),
+            None,
+        )
+        .unwrap()
     };
     let (a, b) = (begin("a"), begin("b"));
     send(&a, 1);
@@ -159,9 +166,11 @@ fn a_report_is_taken_once_and_only_for_a_frame_that_was_sent() {
     assert!(!takes(&mut frames, handed(5)) && !takes(&mut frames, picture(5)));
     assert!(!takes(&mut frames, arrival(6)), "never sent");
     assert!(!takes(&mut frames, arrival(5 + SENT_KEPT as u32)));
-    let train = report::Entry::Train(Arrival::default());
+    let train = || report::Entry::Train(Arrival::default());
     frames.sent(0);
-    assert!(!takes(&mut frames, train));
+    assert!(!takes(&mut frames, train()), "no train left");
+    frames.train_out = true;
+    assert!(takes(&mut frames, train()) && !takes(&mut frames, train()));
 
     // The table keeps the newest 4096 across the wrap of the index.
     let mut frames = SentFrames::default();
@@ -297,7 +306,7 @@ fn sessions_to_one_address_share_a_path_number() {
     let begin = |address: &str| {
         let device = ("abc", address.parse().unwrap());
         let opening = (1, AskedBy::Fixed);
-        Recorder::on(queue.clone(), device, Config::default(), opening).unwrap()
+        Recorder::on(queue.clone(), device, Config::default(), opening, None).unwrap()
     };
     let sessions = ["10.0.0.1", "10.0.0.2", "::ffff:10.0.0.1"].map(begin);
     let mut host = Host::new(None);
@@ -322,7 +331,14 @@ fn a_busy_session_does_not_hold_up_the_sweep() {
     let (queue, facts) = sync_channel(4);
     let begin = |device| {
         let config = Config::default();
-        Recorder::on(queue.clone(), (device, HOME), config, (1, AskedBy::Fixed)).unwrap()
+        Recorder::on(
+            queue.clone(),
+            (device, HOME),
+            config,
+            (1, AskedBy::Fixed),
+            None,
+        )
+        .unwrap()
     };
     let (busy, gone) = (begin("busy"), begin("gone"));
     // Four facts fill the queue, so this end is lost.
@@ -481,4 +497,202 @@ fn a_stage_nobody_measured_has_no_time() {
     assert_eq!(encode_times((4, 9, false), split(Some(9))).1, Some(9));
     let lump = Some(DriverSample::Lump(Some(9)));
     assert_eq!(encode_times((9, 0, false), lump), (None, None));
+}
+
+/// A session whose rate the rule decides, over a link of 20 Mbit/s that the test's own clock runs.
+struct Ruling {
+    recorder: Recorder,
+    host: Host,
+    decided: Arc<Decided>,
+    at_us: u64,
+    next: u32,
+}
+
+impl Ruling {
+    fn begin(writer: Option<SyncSender<ToFile>>) -> Ruling {
+        let (queue, facts) = sync_channel(64);
+        let config = Config {
+            width: 1920,
+            height: 1080,
+            refresh_mhz: 60_000,
+            stamp_error_us: Some(50),
+            control: Control::HostDecides,
+            upper_kbps: Some(100_000),
+            opening_kbps: Some(30_000),
+            ..Config::default()
+        };
+        let decided = Arc::new(Decided::default());
+        let opening = (30_000, AskedBy::Host);
+        let cell = Some(decided.clone());
+        let recorder = Recorder::on(queue, ("abc", HOME), config, opening, cell).unwrap();
+        let mut host = Host::new(writer);
+        while let Ok(fact) = facts.try_recv() {
+            host.take(fact);
+        }
+        Ruling {
+            recorder,
+            host,
+            decided,
+            at_us: 0,
+            next: 0,
+        }
+    }
+
+    fn tell(&mut self, at_us: u64, what: What) {
+        self.recorder
+            .0
+            .shared
+            .pushed
+            .fetch_add(1, Ordering::Relaxed);
+        let session = self.recorder.0.session;
+        self.host.take(Fact {
+            session,
+            at_us,
+            what,
+        });
+    }
+
+    /// `bytes` leave at `pace_kbps` in packets of 1,440, and what the link made of them comes
+    /// back 5 ms after the last.
+    fn over_the_link(&mut self, bytes: u32, pace_kbps: u32) -> (Sent, Arrival) {
+        let packets = bytes.div_ceil(1_440);
+        let us = |kbps: u32| (u64::from(bytes) * 8_000 / u64::from(kbps)) as u32;
+        let mut sent = Sent {
+            index: self.next,
+            packets,
+            ..Sent::default()
+        };
+        sent.runs.add(false, (0, us(pace_kbps)), bytes, 0);
+        let arrival = Arrival {
+            index: self.next,
+            first_read_us: Some(self.at_us + 2_000),
+            span_us: Some(us(pace_kbps.min(20_000))),
+            later_bytes: Some(bytes.saturating_sub(1_440)),
+            longest_gap_us: Some(600),
+            packets: Some(packets as u16),
+            last_quarter: Some((packets - packets * 3 / 4) as u16),
+        };
+        (sent, arrival)
+    }
+
+    fn train(&mut self) {
+        let (sent, arrival) = self.over_the_link(46_080, 1_000_000);
+        self.tell(self.at_us + 368, What::Train(sent));
+        assert!(!self.decided.opened(), "the video waits for the report");
+        let report = vec![report::Entry::Train(arrival)];
+        self.tell(self.at_us + 25_000, What::Report(report));
+        self.at_us += 26_000;
+    }
+
+    /// `n` frames as the cell says: its target's bytes, at its pace.
+    fn frames(&mut self, n: u32) {
+        for _ in 0..n {
+            let bytes = self.decided.target_kbps().unwrap() * 125 / 60;
+            let pace = self.decided.pace_kbps().unwrap();
+            let (sent, arrival) = self.over_the_link(bytes, pace);
+            let left = self.at_us + u64::from(sent.runs.end_us());
+            let came = left.max(self.at_us + 2_000 + u64::from(arrival.span_us.unwrap())) + 1_000;
+            self.tell(left, What::Sent(sent));
+            self.tell(came, What::Report(vec![report::Entry::Frame(arrival)]));
+            self.at_us += 16_667;
+            self.next += 1;
+        }
+    }
+}
+
+/// The train opens the session at what the link carries, and the rate settles there. The record
+/// holds what was decided, so that a replay prints the same session.
+#[test]
+fn a_decided_session_acts_on_its_facts_and_replays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (writer, entries) = sync_channel(QUEUE);
+    let mut s = Ruling::begin(Some(writer));
+    assert_eq!(s.decided.target_kbps(), Some(30_000), "the opening rate");
+    s.train();
+    assert!(s.decided.opened());
+    let opened = s.decided.target_kbps().unwrap();
+    assert!((13_000..=15_000).contains(&opened), "{opened}");
+    s.frames(300);
+    let settled = s.decided.target_kbps().unwrap();
+    assert!((10_000..=14_100).contains(&settled), "{settled}");
+
+    let Ruling {
+        recorder, mut host, ..
+    } = s;
+    drop(recorder);
+    host.sweep();
+    assert!(host.sessions.is_empty());
+    drop(host);
+    let store = store(tmp.path(), ROOMY);
+    Writer::new(store.clone()).run(&entries);
+    let record = records(&store, "abc").remove(0);
+    let decisions = record.entries.iter();
+    let decisions = decisions.filter(|(_, e)| matches!(e, Entry::Decision(_)));
+    assert!(decisions.count() >= 2, "held, then opened");
+    let replayed = replay(&record);
+    let (_, replayed) = replayed.split_once('\n').unwrap();
+    assert_eq!(replayed, timeline(&record));
+}
+
+/// The user's own rate stands whatever the link does, and Automatic takes over where it left off.
+#[test]
+fn a_fixed_rate_is_never_lowered() {
+    let mut s = Ruling::begin(None);
+    s.train();
+    s.frames(60);
+    s.tell(s.at_us, What::Chosen(Some(40_000)));
+    for _ in 0..120 {
+        s.frames(1);
+        assert_eq!(s.decided.target_kbps(), Some(40_000));
+    }
+    let line = s.decided.line().unwrap();
+    assert_eq!(line.code, punktfunk_core::quic::RateReason::FixedLink as u8);
+    assert_eq!(line.bitrate_kbps, 40_000);
+    let config = |s: &Ruling| s.host.sessions.values().next().unwrap().config.clone();
+    assert_eq!(config(&s).control, Control::Fixed);
+    // A rebuild names the control the session began with. The user's choice stays.
+    let rebuilt = Config {
+        refresh_mhz: 120_000,
+        ..s.recorder.0.config.clone()
+    };
+    s.tell(s.at_us, What::Config(rebuilt));
+    let now = config(&s);
+    assert_eq!((now.control, now.refresh_mhz), (Control::Fixed, 120_000));
+    s.tell(s.at_us, What::Chosen(None));
+    assert_eq!(config(&s).control, Control::HostDecides);
+    s.frames(120);
+    assert!(s.decided.target_kbps().unwrap() < 20_000);
+}
+
+/// A rate the link carries is held by every stage: the line shows it alone.
+#[test]
+fn a_fixed_rate_that_fits_names_no_stage() {
+    let mut s = Ruling::begin(None);
+    s.train();
+    s.tell(s.at_us, What::Chosen(Some(8_000)));
+    s.frames(60);
+    let line = s.decided.line().unwrap();
+    assert_eq!((line.code, line.bitrate_kbps), (0, 8_000));
+}
+
+/// The writer stands still, and the rule decides on.
+#[test]
+fn a_stuck_writer_delays_no_decision() {
+    let (writer, _entries) = sync_channel(4);
+    let mut s = Ruling::begin(Some(writer));
+    s.train();
+    s.frames(300);
+    assert!((10_000..=14_100).contains(&s.decided.target_kbps().unwrap()));
+}
+
+/// A session that ended is no longer part of the rule, and the next one brings its port's speed.
+#[test]
+fn an_ended_session_leaves_the_rule() {
+    let mut s = Ruling::begin(None);
+    s.train();
+    let id = s.recorder.0.session as u32;
+    assert!(s.host.rule.one_path(id, id));
+    let _ = s.recorder.0.shared.ended.set(s.at_us);
+    s.host.sweep();
+    assert!(s.host.sessions.is_empty() && !s.host.rule.one_path(id, id));
 }

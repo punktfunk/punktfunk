@@ -267,6 +267,7 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
                         link_kbps,
                         refuted,
                         record,
+                        decided,
                         ..
                     },
                 bitrate_kbps,
@@ -316,7 +317,9 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
     while !life.stopping() && std::time::Instant::now() < build_until {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let (session, probe_rx) = ramp.finish()?;
+    let (mut session, probe_rx) = ramp.finish()?;
+    let (stop, facts) = (life.stop_flag(), record.as_ref());
+    train::open(&mut session, facts, decided.as_deref(), stop);
     tracing::info!(
         bringup_ms = bringup_delay.as_millis() as u64,
         "synthetic-abr bring-up done — the ramp window is closed"
@@ -347,6 +350,7 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
         keyframe_left: Default::default(),
         counters: counters.clone(),
         record: record.clone(),
+        decided: decided.clone(),
     };
     let send_thread = std::thread::Builder::new()
         .name("punktfunk-send".into())
@@ -381,14 +385,16 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
             bit_depth: 8,
             ..Default::default()
         };
-        record.streams(mode, format, "synthetic");
+        record.streams(mode, format, "synthetic", None);
     }
     // The session's exact rate: 59.94 frames a second where the client asked for that.
     let interval = mode.frame_interval();
     let started = std::time::Instant::now();
     // The ramp's opening `SetBitrate` lands while the pipeline is still
-    // building, so the first frame must already be sized by it.
-    let mut opening = None;
+    // building, so the first frame must already be sized by it. The host's own opening is what
+    // the train found.
+    let target = || decided.as_ref().and_then(|d| d.target_kbps());
+    let mut opening = target();
     while let Ok(k) = bitrate_rx.try_recv() {
         opening = Some(k);
     }
@@ -396,7 +402,7 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
         tracing::info!(
             from_kbps = budget_kbps,
             to_kbps = k,
-            "encoder opened at the bring-up ramp's rate"
+            "encoder opened at the rate the bring-up measured"
         );
         counters.note_bitrate(k);
         budget_kbps = k;
@@ -442,7 +448,7 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
             break;
         }
         // Latest ask wins: the client re-targets faster than a frame only while it is probing.
-        let mut want = None;
+        let mut want = target();
         while let Ok(k) = bitrate_rx.try_recv() {
             want = Some(k);
         }

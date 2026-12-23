@@ -324,6 +324,8 @@ pub(super) struct SendStats {
     pub(super) counters: Arc<crate::session_status::SessionCounters>,
     /// Gets the first screen's frames: how each left and what it waited for.
     pub(super) record: Option<crate::native::abr::Recorder>,
+    /// The pace the host's rule decided, where it decides.
+    pub(super) decided: Option<Arc<crate::native::abr::Decided>>,
 }
 
 /// Whether this session may accept a mid-stream `Reconfigure`.
@@ -633,13 +635,19 @@ impl SendLoop {
 
     /// `R` for the next AU from the live bitrate, the client's link report, a pinned wall and
     /// the session's refutation, logged when `L` moves and once, with its evidence, when the
-    /// refutation caps it.
+    /// refutation caps it. Where the host's rule decides, its pace is `R` and the rest says
+    /// nothing.
     fn pace_next(&mut self) {
         use crate::send_pacing as sp;
         let stats = &self.stats;
         let bitrate_kbps = stats.bitrate_kbps.load(Ordering::Relaxed);
         let reported = stats.link_kbps.load(Ordering::Relaxed);
         let shape = sp::Shape::from_u8(stats.shape.load(Ordering::Relaxed));
+        if let Some(decided) = &stats.decided {
+            let wake = shape == sp::Shape::Wake;
+            self.pacer.decide(bitrate_kbps, decided.pace_kbps(), wake);
+            return;
+        }
         let wall = sp::pinned_wall(stats.link_paced, reported, bitrate_kbps);
         // Bound one frame's spread to ~2 intervals so a big IDR cannot back the channel
         // up into the encode loop. hz 0 = not yet known → the absolute ceiling alone.
@@ -1101,15 +1109,16 @@ mod tests {
         shape: crate::send_pacing::Shape,
         refuted: bool,
     ) -> Spawned {
-        spawn_recorded(transport, shape, refuted, None)
+        spawn_recorded(transport, shape, refuted, None, None)
     }
 
-    /// [`spawn_loop`] with a record to write to.
+    /// [`spawn_loop`] with a record to write to and the rule's decisions to act on.
     fn spawn_recorded(
         transport: Box<dyn Transport>,
         shape: crate::send_pacing::Shape,
         refuted: bool,
         record: Option<crate::native::abr::Recorder>,
+        decided: Option<Arc<crate::native::abr::Decided>>,
     ) -> Spawned {
         use punktfunk_core::config::{Config, FecConfig, FecScheme, Role};
         let cfg = Config {
@@ -1164,6 +1173,7 @@ mod tests {
             keyframe_left: Default::default(),
             counters: counters.clone(),
             record,
+            decided,
         };
         let thread = std::thread::spawn({
             let stop = stop.clone();
@@ -1295,7 +1305,7 @@ mod tests {
         let (record, sent) = crate::native::abr::for_test();
         let shape = crate::send_pacing::Shape::Auto;
         let (frame_tx, _, stop, _, thread) =
-            spawn_recorded(Box::new(host_tp), shape, true, Some(record));
+            spawn_recorded(Box::new(host_tp), shape, true, Some(record), None);
         let meta = |index, stream, flags| match frame(index) {
             SendMsg::Frame(f) => AuMeta {
                 stream,

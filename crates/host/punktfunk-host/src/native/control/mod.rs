@@ -29,7 +29,7 @@ use pf_clipboard::ClipCoordCmd;
 use punktfunk_core::abr::governor::{ShareWindow, NO_SHARE_KBPS};
 use punktfunk_core::abr::record::AskedBy;
 use punktfunk_core::quic::v2::{dgram::Feedback, io as v2io, msg as v2msg};
-use punktfunk_core::quic::{AckReason, ClipControl, ClipOffer, ClipState};
+use punktfunk_core::quic::{AckReason, ClipControl, ClipOffer, ClipState, RateLine};
 
 /// The ack this client can read. The reason byte goes only to a client that
 /// asked for it (`EXT_ABR_ACK_REASON`); every other client gets the rate alone,
@@ -39,6 +39,24 @@ fn bitrate_ack(kbps: u32, why: AckReason, client_reads_reason: bool) -> BitrateC
         bitrate_kbps: kbps,
         reason: client_reads_reason.then_some(why),
     }
+}
+
+/// Least time between two `RateLine`s. What sets the rate may change with every frame.
+const LINE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The next line the host's rule has for the client, no sooner than `at`. Never, for a session
+/// with no `lines`.
+async fn next_line(
+    lines: &mut Option<tokio::sync::watch::Receiver<Option<RateLine>>>,
+    at: tokio::time::Instant,
+) -> Option<RateLine> {
+    if let Some(lines) = lines {
+        tokio::time::sleep_until(at).await;
+        if lines.changed().await.is_ok() {
+            return *lines.borrow_and_update();
+        }
+    }
+    std::future::pending().await
 }
 
 /// When each of the governor's up-moves may next go out.
@@ -467,6 +485,9 @@ struct ControlTask {
     /// must be able to tell a clean minute from a host that stopped logging.
     link: crate::link_health::LinkWindow,
     link_tick: tokio::time::Interval,
+    /// What the host's rule has to say to the client, and when the next of it may leave.
+    lines: Option<tokio::sync::watch::Receiver<Option<RateLine>>>,
+    line_at: tokio::time::Instant,
     /// Feedback numbers acted on so far; a repeat or a reordered older copy is skipped.
     last_window: u32,
     last_ask: u32,
@@ -544,6 +565,7 @@ pub(super) async fn run(task: Task) {
             caps = c.task.ends.caps_rx.recv(), if !c.closed.caps => c.on_caps(caps).await,
             retarget = c.task.ends.retarget_rx.recv() => c.on_retarget(retarget).await,
             gap = c.task.ends.gap_rx.recv() => c.on_gap(gap).await,
+            line = next_line(&mut c.lines, c.line_at) => c.on_line(line).await,
             _ = c.link_tick.tick() => {
                 c.emit_link();
                 Ok(())
@@ -608,6 +630,8 @@ impl ControlTask {
             share_clocks: ShareClocks::new(now),
             link: crate::link_health::LinkWindow::new(&task.counters.link),
             link_tick,
+            lines: task.shared.decided.as_ref().map(|d| d.lines()),
+            line_at: tokio::time::Instant::now(),
             last_window: 0,
             last_ask: 0,
             retired: Default::default(),
@@ -750,8 +774,8 @@ impl ControlTask {
             &mut self.window,
             &mut self.share_clocks,
             // Automatic, so negotiable: the shared-path governor may move it. A client-set
-            // rate is never touched.
-            self.task.terms.bitrate_auto(),
+            // rate is never touched, and the host's rule moves its own.
+            self.task.terms.bitrate_auto() && !self.task.terms.host_decides,
             self.task.wire_bytes,
         );
         match share {
@@ -1020,6 +1044,15 @@ impl ControlTask {
         self.send(&ack).await
     }
 
+    /// The rate the host's rule decided and what sets it.
+    async fn on_line(&mut self, line: Option<RateLine>) -> Step {
+        let Some(line) = line else {
+            return Ok(());
+        };
+        self.line_at = tokio::time::Instant::now() + LINE_EVERY;
+        self.send(&line).await
+    }
+
     /// A rebuild's measured gap, after the fact: the client's bitrate controller drops the
     /// straddling report window rather than read the stall as congestion.
     async fn on_gap(&mut self, gap: Option<u32>) -> Step {
@@ -1042,7 +1075,8 @@ impl ControlTask {
             fec_pct(task.shared.fec_target.load(Ordering::Relaxed)),
             task.shared.live_bitrate.load(Ordering::Relaxed),
         );
-        crate::link_health::emit(&m, task.peer);
+        let line = task.shared.decided.as_ref().and_then(|d| d.line());
+        crate::link_health::emit(&m, task.peer, line);
         if task.stats.is_armed() {
             task.stats.push_link(m);
         }

@@ -163,6 +163,13 @@ frame report of it, and each bitrate it was given. `abr-record` prints one.
 a run. An encoder that delivers a frame in slices parts it into several, and so does a host that
 stalls.
 
+**Rule**: the host's own Automatic. After each frame that leaves and each frame report it decides the
+bitrate and the pace of the next frame. `PUNKTFUNK_HOST_ABR` turns it on. A session it runs for is
+one whose rate the host decides.
+
+**Opening train**: 32 packets the host sends back to back before the first frame of a session whose
+rate it decides. How they arrive says what the link carries.
+
 ## VR
 
 **VR session**: a session where both ends set the VR feature bit. The client has a headset; the

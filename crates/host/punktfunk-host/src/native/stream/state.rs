@@ -152,12 +152,14 @@ pub(super) struct Pipelining {
 }
 
 /// Whether the loop may step this session's rate itself: an Automatic rate, on an encoder
-/// that takes one at once. PyroWave's rate is its picture quality, and the pin holds it.
+/// that takes one at once. PyroWave's rate is its picture quality, and the pin holds it. Where
+/// the host's rule decides, it alone moves the rate.
 pub(super) fn steps_rate(
     terms: &crate::native::handshake::SessionTerms,
     enc: &dyn crate::encode::Encoder,
 ) -> bool {
     terms.bitrate_auto()
+        && !terms.host_decides
         && terms.codec != crate::encode::Codec::PyroWave
         && enc.bitrate_retarget_is_synchronous()
 }
@@ -375,6 +377,8 @@ pub(super) struct StreamState {
     /// The loop stepped the rate itself since it last applied a client's ask. That ask's ack
     /// and the step's may have crossed, so the next ask applied is acked again.
     pub(super) stepped: bool,
+    /// The rate the host's rule decided that the loop last acted on, and the epoch it did in.
+    pub(super) asked: Option<(u32, u8)>,
     pub(super) fec: FecState,
     /// EMA of real-frame arrivals. Negotiated refresh is the wrong deadline when the game is slower.
     pub(super) src_period_ns: Option<u64>,
@@ -662,7 +666,9 @@ impl StreamState {
         let encoder = pf_gpu::active().map_or("", |(gpu, _)| gpu.backend);
         let mode = self.live.geometry.delivered();
         let format = format_of(&self.plan, &*self.live.capturer, self.bit_depth);
-        record.streams(mode, format, encoder);
+        let picture = self.live.geometry.picture();
+        let pin_kbps = self.facts.terms.pyrowave_pin_kbps(&picture, format);
+        record.streams(mode, format, encoder, pin_kbps);
     }
 
     /// Epoch 0 is told when bring-up adopted an ask, or when the first build delivers or
@@ -860,6 +866,7 @@ impl StreamState {
             headroom,
             au_done_ns: 0,
             stepped: false,
+            asked: None,
             fec,
             src_period_ns: None,
             encode_chain_ns: 0,
@@ -1263,6 +1270,7 @@ fn shared_handles(ctx: &SessionContext) -> (Shared, FecState) {
         cursor_client_draws: s.cursor_client_draws.clone(),
         tenure: s.tenure.clone(),
         record: s.record.clone(),
+        decided: s.decided.clone(),
     };
     let fec = FecState {
         requested: s.fec_requested.clone(),
@@ -1456,7 +1464,7 @@ fn first_live(
 
 /// Start the send thread on the data plane the ramp hands back, and the hook that queues the
 /// control task's NACKs ahead of its frames. A ramp step in flight finishes first, within
-/// `RAMP_STEP_MAX_MS`.
+/// `RAMP_STEP_MAX_MS`, and then the opening train where there is one ([`super::train`]).
 /// Depth 3: encode blocks if send falls behind, rather than drop a frame (infinite GOP freeze).
 /// Returns the thread and a sender for the further screens.
 #[allow(clippy::too_many_arguments)]
@@ -1500,9 +1508,12 @@ fn start_send(
         keyframe_left: shared.keyframe_left.clone(),
         counters: facts.counters.clone(),
         record: shared.record.clone(),
+        decided: shared.decided.clone(),
     };
-    let (session, probe_rx) = ramp.finish()?;
+    let (mut session, probe_rx) = ramp.finish()?;
     let stop = facts.life.stop_flag().clone();
+    let (record, decided) = (shared.record.as_ref(), shared.decided.as_deref());
+    super::train::open(&mut session, record, decided, &stop);
     let perf = facts.perf;
     let send_spread_us = shared.send_spread_us.clone();
     let wire_rekeys = shared.wire_rekeys.clone();
@@ -1809,6 +1820,7 @@ mod tests {
             )),
             sinks: Arc::default(),
             record: None,
+            decided: None,
         };
         let common = StreamCommon {
             session,

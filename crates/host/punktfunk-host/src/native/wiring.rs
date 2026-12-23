@@ -160,6 +160,8 @@ pub(crate) struct SessionShared {
     pub(crate) sinks: SinkOffers,
     /// The session's record; `None` for a session that leaves none.
     pub(crate) record: Option<crate::native::abr::Recorder>,
+    /// What the host's rule decided; `None` where the client's controller asks for the rate.
+    pub(crate) decided: Option<Arc<crate::native::abr::Decided>>,
 }
 
 /// [`SessionShared::acked`] before the client confirmed a frame.
@@ -389,6 +391,7 @@ impl SessionWiring {
                 tenure: Arc::new(TenureCell::new(tenure)),
                 sinks: Arc::new(AtomicU8::new(sinks)),
                 record: None,
+                decided: None,
             },
         }
     }

@@ -122,11 +122,12 @@ impl StreamState {
         }
     }
 
-    /// The client's latest bitrate ask: reconfigure in place when the encoder can, else rebuild
-    /// it at the new rate ([`RebuildAsk::Bitrate`]), and tell the ceiling what the encoder made
-    /// of it.
+    /// The rate to move to: reconfigure in place when the encoder can, else rebuild it at the new
+    /// rate ([`RebuildAsk::Bitrate`]), and tell the ceiling what the encoder made of it. It is the
+    /// client's latest ask, or what the host's rule decided. A decided rate is tried once an epoch:
+    /// an encoder that applied less of it, or whose rebuild failed, would do so every tick.
     ///
-    /// The ask arrives already resolved against the ceiling — the control task spends it there so
+    /// A client's ask arrives already resolved against the ceiling — the control task spends it there so
     /// the ack and the encoder never disagree. Clamping again here would make an ack the client
     /// already holds a promise the encoder was never given.
     ///
@@ -138,6 +139,10 @@ impl StreamState {
             return;
         }
         let mut want_kbps = None;
+        if let Some(decided) = &self.shared.decided {
+            let target = decided.target_kbps();
+            want_kbps = target.filter(|&k| self.asked != Some((k, self.live.epoch)));
+        }
         while let Ok(k) = self.ends.bitrate_rx.try_recv() {
             want_kbps = Some(k);
         }
@@ -163,6 +168,7 @@ impl StreamState {
                 Ok(Rebuilt::Unchanged) => {}
             }
         }
+        self.asked = Some((new_kbps, self.live.epoch));
         // The ask was acked before it got here, and this loop's own step since may have been
         // acked after it: the client is told the rate again, now that the encoder runs it.
         if std::mem::take(&mut self.stepped) {
@@ -1336,6 +1342,32 @@ mod tests {
         f.st.live.frame.format = f.st.live.enc_src.0;
         f.st.on_bitrate_request();
         assert_eq!(asked.lock().unwrap().len(), 1, "the ask was lost");
+    }
+
+    /// The loop takes the rate the host's rule decided once, and again on another encoder. The
+    /// client is told nothing: the rule's own line names the rate.
+    #[test]
+    fn a_decided_rate_is_asked_once_an_epoch() {
+        let mut f = super::super::swap::tests::fake();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        f.st.live.enc = Box::new(Retargets(asked.clone()));
+        let decided = std::sync::Arc::new(crate::native::abr::Decided::default());
+        f.st.shared.decided = Some(decided.clone());
+        let opening = f.st.live.bitrate_kbps;
+        let asks = |st: &mut super::StreamState| {
+            st.on_bitrate_request();
+            asked.lock().unwrap().len()
+        };
+        assert_eq!(asks(&mut f.st), 0, "nothing decided yet");
+        decided.set(opening / 2, 40_000);
+        assert_eq!((asks(&mut f.st), asks(&mut f.st)), (1, 1));
+        assert_eq!(f.st.live.bitrate_kbps, opening / 2);
+        // The encoder settles lower, and is not asked the same again.
+        f.st.live.bitrate_kbps = opening / 3;
+        assert_eq!(asks(&mut f.st), 1);
+        f.st.live.epoch += 1;
+        assert_eq!(asks(&mut f.st), 2);
+        assert_eq!(f.st.live.bitrate_kbps, opening / 2);
     }
 
     /// A climb whose full frames miss the frame interval is stepped back in place, and the

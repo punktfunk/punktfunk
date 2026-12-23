@@ -1,0 +1,185 @@
+//! What the rule decided for a session, for the threads that act on it.
+//!
+//! The thread that steps the rule writes it. The stream and send threads read it without a lock,
+//! and nobody waits for a newer one, so a rule that stands still leaves the session at the last
+//! decision.
+
+use punktfunk_core::abr::frame_rule::{Decision, Stage, Why};
+use punktfunk_core::quic::{RateLine, RateReason};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tokio::sync::watch;
+
+/// Present for a session whose rate the host decides, and for no other.
+pub(crate) struct Decided {
+    /// `target << 32 | pace`, both kbps. Zero for one that is not known yet.
+    rates: AtomicU64,
+    /// Video may leave: the rule knows the link, or its wait for the opening train is over.
+    opened: AtomicBool,
+    line: watch::Sender<Option<RateLine>>,
+}
+
+impl Default for Decided {
+    fn default() -> Decided {
+        Decided {
+            rates: AtomicU64::new(0),
+            opened: AtomicBool::new(false),
+            line: watch::channel(None).0,
+        }
+    }
+}
+
+impl Decided {
+    /// The rate the encoder is to be asked for, as a whole wire budget. `None` before the first
+    /// decision.
+    pub(crate) fn target_kbps(&self) -> Option<u32> {
+        let target = (self.rates.load(Ordering::Relaxed) >> 32) as u32;
+        (target > 0).then_some(target)
+    }
+
+    /// The pace of the next frame. `None` while the rule knows no link.
+    pub(crate) fn pace_kbps(&self) -> Option<u32> {
+        let pace = self.rates.load(Ordering::Relaxed) as u32;
+        (pace > 0).then_some(pace)
+    }
+
+    pub(crate) fn opened(&self) -> bool {
+        self.opened.load(Ordering::Acquire)
+    }
+
+    /// The rate in force and what sets it, each time either changes.
+    pub(crate) fn lines(&self) -> watch::Receiver<Option<RateLine>> {
+        let mut lines = self.line.subscribe();
+        lines.mark_changed();
+        lines
+    }
+
+    /// The newest of [`Self::lines`].
+    pub(crate) fn line(&self) -> Option<RateLine> {
+        *self.line.borrow()
+    }
+
+    /// Takes in a decision of a session with a rate the user `fixed`, or with none. One from before
+    /// the opening `train_left` opens nothing.
+    pub(super) fn decide(&self, d: &Decision, train_left: bool, fixed: bool) {
+        let kbps = |bits_per_s: f64| (bits_per_s / 1e3).round() as u32;
+        let target = kbps(d.rate_bps * d.target / d.budget);
+        let pace = d.pace.map_or(0, |bytes_per_us| kbps(bytes_per_us * 8e6));
+        let rates = u64::from(target) << 32 | u64::from(pace);
+        self.rates.store(rates, Ordering::Relaxed);
+        if d.hold_video || !train_left {
+            return;
+        }
+        // After the rates: the stream thread reads the target once it sees this.
+        self.opened.store(true, Ordering::Release);
+        let line = RateLine {
+            code: code(d, fixed),
+            bitrate_kbps: target,
+            loss_ppm: (d.loss * 1e6).round() as u32,
+        };
+        self.line.send_if_modified(|told| {
+            let news = told.is_none_or(|t| (t.code, t.bitrate_kbps) != (line.code, target));
+            if news {
+                *told = Some(line);
+            }
+            news
+        });
+    }
+}
+
+#[cfg(test)]
+impl Decided {
+    /// A decision at these rates, the opening over.
+    pub(crate) fn set(&self, target_kbps: u32, pace_kbps: u32) {
+        let rates = u64::from(target_kbps) << 32 | u64::from(pace_kbps);
+        self.rates.store(rates, Ordering::Relaxed);
+        self.opened.store(true, Ordering::Release);
+    }
+}
+
+/// The [`RateReason`] of a decision, `0` for a fixed rate that every stage carries. A stage that
+/// can't hold a fixed rate is named before what else is wrong with it, but a client that sends no
+/// reports is named first: nothing the rule says of a stage is known then.
+fn code(d: &Decision, fixed: bool) -> u8 {
+    use RateReason as R;
+    let reason = match (d.why, d.stage) {
+        (Why::NoReports, _) => R::NoReports,
+        (_, Stage::Link) if fixed => R::FixedLink,
+        (_, Stage::Encoder) if fixed => R::FixedEncoder,
+        (_, Stage::Decoder) if fixed => R::FixedDecoder,
+        (Why::LinkTooSlow, _) => R::LinkBelowMode,
+        (Why::HostLate, _) => R::HostLate,
+        (Why::LinkBehind, _) => R::LinkBehind,
+        (Why::LinkLoss, _) => R::LinkLoses,
+        (Why::EncoderSlow, _) => R::EncoderSlow,
+        (Why::DecoderSlow, _) => R::DecoderSlow,
+        (Why::PictureNeedsNoMore, _) => R::PictureFull,
+        (Why::Bound, Stage::Link) => R::Link,
+        (Why::Bound, Stage::Encoder) => R::Encoder,
+        (Why::Bound, Stage::Decoder) => R::Decoder,
+        (Why::Bound, Stage::Mode) => R::Mode,
+        (Why::Bound, Stage::Fixed) => return 0,
+    };
+    reason as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 20 Mbit/s at 60 Hz, as the encoder is asked for it.
+    fn decision(why: Why, stage: Stage) -> Decision {
+        Decision {
+            budget: 41_667.0,
+            target: 41_667.0,
+            rate_bps: 20e6,
+            pace: Some(4.0),
+            factor: 1.0,
+            cost: Some(0.25),
+            stage,
+            why,
+            hold_video: false,
+            sample: None,
+            trouble: false,
+            loss: 0.0125,
+        }
+    }
+
+    #[test]
+    fn a_line_names_the_first_thing_wrong_then_the_stage() {
+        let auto = |why, stage| code(&decision(why, stage), false);
+        let fixed = |why, stage| code(&decision(why, stage), true);
+        assert_eq!(auto(Why::Bound, Stage::Link), RateReason::Link as u8);
+        assert_eq!(auto(Why::Bound, Stage::Mode), RateReason::Mode as u8);
+        let lossy = auto(Why::LinkLoss, Stage::Decoder);
+        assert_eq!(lossy, RateReason::LinkLoses as u8);
+        assert_eq!(fixed(Why::Bound, Stage::Fixed), 0, "every stage holds it");
+        let too_much = fixed(Why::LinkBehind, Stage::Link);
+        assert_eq!(too_much, RateReason::FixedLink as u8);
+        let slow = fixed(Why::DecoderSlow, Stage::Decoder);
+        assert_eq!(slow, RateReason::FixedDecoder as u8);
+        let silent = fixed(Why::NoReports, Stage::Link);
+        assert_eq!(silent, RateReason::NoReports as u8);
+    }
+
+    /// Nothing opens before the train left, and a line comes only with another code or rate.
+    #[test]
+    fn the_threads_read_the_last_decision() {
+        let cell = Decided::default();
+        assert_eq!((cell.target_kbps(), cell.pace_kbps()), (None, None));
+        let mut lines = cell.lines();
+        cell.decide(&decision(Why::Bound, Stage::Link), false, false);
+        assert!(!cell.opened() && cell.line().is_none());
+        cell.decide(&decision(Why::Bound, Stage::Link), true, false);
+        assert!(cell.opened());
+        assert_eq!(cell.target_kbps(), Some(20_000));
+        assert_eq!(cell.pace_kbps(), Some(32_000));
+        let told = lines.borrow_and_update().unwrap();
+        assert_eq!((told.bitrate_kbps, told.loss_ppm), (20_000, 12_500));
+        let mut same = decision(Why::Bound, Stage::Link);
+        same.loss = 0.0;
+        cell.decide(&same, true, false);
+        assert!(!lines.has_changed().unwrap());
+        cell.decide(&decision(Why::HostLate, Stage::Link), true, false);
+        assert!(lines.has_changed().unwrap());
+    }
+}
