@@ -32,6 +32,8 @@ pub struct VrFrameMeta {
     pub range: u32,
     /// An HDR game runs ([`pf_vr_proto::msg::FrameReady::hdr_game`]).
     pub hdr_game: bool,
+    /// A VR game draws ([`pf_vr_proto::msg::FrameReady::vr_game`]).
+    pub vr_game: bool,
     pub generation: u32,
 }
 

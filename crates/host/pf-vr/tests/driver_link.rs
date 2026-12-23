@@ -294,18 +294,19 @@ impl Raw {
     }
 
     fn ready(&self, generation: u32, index: u32, frame: u64, range: u32) {
-        self.ready_scene(generation, index, frame, range, 0);
+        self.ready_scene(generation, index, frame, range, [0, 0]);
     }
 
-    fn ready_scene(&self, generation: u32, index: u32, frame: u64, range: u32, hdr_game: u32) {
+    /// `games`: whether an HDR game runs, and whether a VR game draws.
+    fn ready_scene(&self, generation: u32, index: u32, frame: u64, range: u32, games: [u32; 2]) {
         self.send(&Msg::FrameReady(FrameReady {
             frame,
             target_ns: monotonic_ns(),
             generation,
             index,
             range,
-            hdr_game,
-            reserved: 0,
+            hdr_game: games[0],
+            vr_game: games[1],
             pose: fake_pose(frame),
         }));
     }
@@ -381,7 +382,7 @@ fn another_version_is_refused_with_its_reason() {
     let path = sock_path();
     let server = VrServer::bind(&path).unwrap();
     let r = dial_as(&path, 99);
-    assert_eq!((r.reason, r.host_version), (refuse::VERSION, 3));
+    assert_eq!((r.reason, r.host_version), (refuse::VERSION, 4));
     assert!(r.to_string().contains("install matching versions"), "{r}");
     still_serves(&server, &path);
 }
@@ -703,21 +704,23 @@ fn a_first_pool_that_cannot_be_lent_ends_the_session() {
 }
 
 /// The host learns from each frame whether an HDR game runs, also while the driver writes
-/// SDR. A value the protocol does not name ends the link.
+/// SDR, and apart from it whether a VR game draws. A value the protocol does not name ends the
+/// link.
 #[test]
-fn a_frame_says_whether_an_hdr_game_runs() {
+fn a_frame_says_which_games_run() {
     let path = sock_path();
     let server = VrServer::bind(&path).unwrap();
     let mut cap = server.open(spec(3)).unwrap();
     let control = cap.control();
     let mut raw = Raw::welcomed(&path);
     let g = raw.session();
-    for (n, hdr_game) in [(1, 0), (2, 1)] {
-        raw.ready_scene(g, n, n.into(), msg::range::SDR, hdr_game);
+    for (n, games) in [(1, [0, 0]), (2, [1, 0]), (1, [0, 1])] {
+        raw.ready_scene(g, n, n.into(), msg::range::SDR, games);
         let frame = cap.next_frame(within(5000)).unwrap();
-        assert_eq!(control.frame(frame.pts_ns).unwrap().hdr_game, hdr_game == 1);
+        let meta = control.frame(frame.pts_ns).unwrap();
+        assert_eq!([meta.hdr_game, meta.vr_game], games.map(|g| g == 1));
     }
-    raw.ready_scene(g, 0, 3, msg::range::SDR, 2);
+    raw.ready_scene(g, 0, 3, msg::range::SDR, [0, 2]);
     while !matches!(raw.recv().unwrap().0, Msg::Refuse(r) if r.reason == refuse::PROTOCOL) {}
     assert!(cap.next_frame(within(1000)).is_err());
 }

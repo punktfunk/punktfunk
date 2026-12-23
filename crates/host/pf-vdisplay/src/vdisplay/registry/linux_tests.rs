@@ -2098,3 +2098,65 @@ fn a_resized_kept_display_and_its_rate() {
         assert_eq!(out.refresh_mhz, Some(59_940));
     });
 }
+
+/// A hold beside the owner's creates nothing and keeps the display up while it lasts, then ends
+/// it at once whatever the linger. A display that no session uses, or that is gone, is not held.
+#[test]
+fn a_hold_beside_the_owners_creates_nothing_and_keeps_nothing() {
+    let name = "a_hold_beside_the_owners_creates_nothing_and_keeps_nothing";
+    in_child(name, KEPT, || {
+        let fake = FakeDisplay::new("kwin");
+        fake.script(|s| s.output_name = Some("Virtual-1"));
+        let owner = acquire(&fake, QHD, false);
+        let generation = owner.pool_gen.expect("pooled");
+        fake.take_calls();
+
+        let (held, output) = registry::hold(generation).expect("in use");
+        assert_eq!(output, "Virtual-1");
+        assert_eq!(held.preferred_mode, Some((2560, 1440, 60)));
+        assert_eq!(fake.take_calls(), [], "a hold asks the backend nothing");
+        drop(held);
+        assert!(matches!(pool()[..], [(_, lifecycle::State::Active { .. })]));
+
+        let (held, _) = registry::hold(generation).expect("in use");
+        drop(owner);
+        assert!(matches!(pool()[..], [(_, lifecycle::State::Active { .. })]));
+        drop(held);
+        assert!(pool().is_empty(), "it ended with its last hold");
+        assert!(registry::hold(generation).is_none(), "gone");
+
+        let idle = acquire(&fake, QHD, false);
+        let generation = idle.pool_gen.expect("pooled");
+        drop(idle);
+        assert_eq!(pool().len(), 1, "kept for its device");
+        assert!(registry::hold(generation).is_none(), "in no use");
+    });
+}
+
+/// At the display limit an output that is no display of the host's own takes no room: another
+/// device's kept display stays, and the output comes. One the host creates takes its place.
+#[test]
+fn an_external_output_evicts_no_kept_display() {
+    let name = "an_external_output_evicts_no_kept_display";
+    in_child(name, &[], || {
+        std::fs::write(
+            pf_paths::config_dir().join("display-settings.json"),
+            br#"{"keep_alive":{"mode":"duration","seconds":60},"max_displays":1}"#,
+        )
+        .unwrap();
+        let kept = acquire(&FakeDisplay::new("kwin"), QHD, false).pool_gen;
+        assert!(
+            kept.is_some_and(|g| registry::hold(g).is_none()),
+            "kept, in no use"
+        );
+        let external = FakeDisplay::new("gamescope");
+        external.script(|s| s.ownership = crate::DisplayOwnership::External);
+        let out = acquire(&external, UHD, false);
+        assert_eq!(out.pool_gen, None);
+        assert_eq!(modes(), [QHD], "the kept display stays");
+        drop(out);
+        assert_eq!(modes(), [QHD]);
+        let _own = acquire(&FakeDisplay::new("gamescope"), UHD, false);
+        assert_eq!(modes(), [UHD], "one of the host's own evicts it");
+    });
+}

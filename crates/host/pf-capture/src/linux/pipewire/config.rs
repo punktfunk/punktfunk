@@ -21,6 +21,8 @@ pub(super) struct StreamConfig {
     pub(super) policy: ZeroCopyPolicy,
     /// The zero-copy negotiation.
     pub(super) plan: NegotiationPlan,
+    /// [`crate::VirtualOutputOpts::gives_way`].
+    pub(super) gives_way: bool,
 }
 
 impl StreamConfig {

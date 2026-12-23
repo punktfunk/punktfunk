@@ -314,6 +314,10 @@ pub struct VirtualOutputOpts {
     /// Sessions may share this node's screen: an open takes its frames from the stream
     /// already on the node, since a reliable producer feeds one PipeWire link only.
     pub share: bool,
+    /// This capture gives way: it opens on no node that another capture of this host is on. An
+    /// open there that does not give way ends it first, and it reports [`CaptureTaken`]. Never
+    /// with `share`.
+    pub gives_way: bool,
     /// Capture this output directly first. Skipped without zero-copy (it delivers dmabufs
     /// only) or under `PUNKTFUNK_DIRECT_CAPTURE=0`.
     pub direct: Option<DirectOutput>,
@@ -360,6 +364,19 @@ impl std::fmt::Display for SharedCaptureTaken {
         f.write_str("shared capture is taken in another format")
     }
 }
+
+/// Another capture of this host is on the node of one that gives way
+/// ([`VirtualOutputOpts::gives_way`]).
+#[derive(Debug)]
+pub struct CaptureTaken;
+
+impl std::fmt::Display for CaptureTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another session captures this screen")
+    }
+}
+
+impl std::error::Error for CaptureTaken {}
 
 /// Linux capturer for an existing virtual output, which `keepalive` owns. Direct capture goes
 /// first where it may run: the portal's re-request timer halves the rate above ~140 Hz. It

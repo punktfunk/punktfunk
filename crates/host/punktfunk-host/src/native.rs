@@ -81,6 +81,8 @@ mod cursor_fwd;
 mod geometry;
 
 mod stream;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use stream::fake_desk;
 #[cfg(target_os = "linux")]
 pub(crate) use stream::vr::running as running_vr;
 use stream::{
