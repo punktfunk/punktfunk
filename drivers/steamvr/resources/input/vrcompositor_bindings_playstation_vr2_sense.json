@@ -1,0 +1,120 @@
+{
+  "name": "PlayStation VR2 Sense: SteamVR's dashboard",
+  "description": "",
+  "app_key": "openvr.component.vrcompositor",
+  "controller_type": "playstation_vr2_sense",
+  "bindings": {
+    "/actions/system": {
+      "sources": [
+        {
+          "path": "/user/hand/left/input/system",
+          "mode": "button",
+          "parameters": { "sub_mode": "complex" },
+          "inputs": { "single": { "output": "/actions/system/in/toggledashboard" } }
+        },
+        {
+          "path": "/user/hand/right/input/system",
+          "mode": "button",
+          "parameters": { "sub_mode": "complex" },
+          "inputs": { "single": { "output": "/actions/system/in/toggledashboard" } }
+        }
+      ]
+    },
+    "/actions/lasermouse": {
+      "poses": [
+        { "path": "/user/hand/left/pose/tip", "output": "/actions/lasermouse/in/pointer" },
+        { "path": "/user/hand/right/pose/tip", "output": "/actions/lasermouse/in/pointer" }
+      ],
+      "haptics": [
+        { "path": "/user/hand/left/output/haptic", "output": "/actions/lasermouse/out/haptic" },
+        { "path": "/user/hand/right/output/haptic", "output": "/actions/lasermouse/out/haptic" }
+      ],
+      "sources": [
+        {
+          "path": "/user/hand/left/input/trigger_sensor",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/lasermouse/in/leftclick" } }
+        },
+        {
+          "path": "/user/hand/left/input/square",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/lasermouse/in/leftclick" } }
+        },
+        {
+          "path": "/user/hand/left/input/triangle",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/lasermouse/in/back" } }
+        },
+        {
+          "path": "/user/hand/left/input/joystick",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/lasermouse/in/rightclick" } }
+        },
+        {
+          "path": "/user/hand/right/input/trigger_sensor",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/lasermouse/in/leftclick" } }
+        },
+        {
+          "path": "/user/hand/right/input/cross",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/lasermouse/in/leftclick" } }
+        },
+        {
+          "path": "/user/hand/right/input/circle",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/lasermouse/in/back" } }
+        },
+        {
+          "path": "/user/hand/right/input/joystick",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/lasermouse/in/rightclick" } }
+        }
+      ]
+    },
+    "/actions/lasermouse_secondary": {
+      "sources": [
+        {
+          "path": "/user/hand/left/input/trigger_sensor",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/lasermouse_secondary/in/switchlaserhand" } }
+        },
+        {
+          "path": "/user/hand/right/input/trigger_sensor",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/lasermouse_secondary/in/switchlaserhand" } }
+        }
+      ]
+    },
+    "/actions/scroll_discrete": {
+      "sources": [
+        {
+          "path": "/user/hand/left/input/joystick",
+          "mode": "scroll",
+          "parameters": { "scroll_mode": "discrete" },
+          "inputs": { "scroll": { "output": "/actions/scroll_discrete/in/scroll" } }
+        },
+        {
+          "path": "/user/hand/right/input/joystick",
+          "mode": "scroll",
+          "parameters": { "scroll_mode": "discrete" },
+          "inputs": { "scroll": { "output": "/actions/scroll_discrete/in/scroll" } }
+        }
+      ]
+    },
+    "/actions/scroll_smooth": {
+      "sources": [
+        {
+          "path": "/user/hand/left/input/joystick",
+          "mode": "scroll",
+          "inputs": { "scroll": { "output": "/actions/scroll_smooth/in/scroll" } }
+        },
+        {
+          "path": "/user/hand/right/input/joystick",
+          "mode": "scroll",
+          "inputs": { "scroll": { "output": "/actions/scroll_smooth/in/scroll" } }
+        }
+      ]
+    }
+  }
+}

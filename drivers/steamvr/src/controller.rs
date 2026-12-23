@@ -12,7 +12,7 @@
 //! A [`Kind`] is what SteamVR takes the controllers for: their type, by which it picks a game's
 //! bindings, the profile that names their inputs, and their render models. No game can bind an
 //! input its profile does not name. The client's model number picks the kind ([`kind`]): a
-//! PlayStation VR2 Sense is drawn as one and has the inputs of an Oculus Touch.
+//! PlayStation VR2 Sense, or an Oculus Touch for any other.
 
 use crate::driver::prop;
 use crate::ffi::{self, Component, PfPose};
@@ -27,7 +27,7 @@ use std::time::Duration;
 const NAMES: [&str; 2] = ["left", "right"];
 /// The driver's controller devices: both hands of each of [`KINDS`]. The shim and [`Hands`] number
 /// them 2 × kind + hand.
-pub const DEVICES: usize = 6;
+pub const DEVICES: usize = 4;
 
 const HAPTIC: &str = "/output/haptic";
 /// The wire's buttons by their [`button`] number, as the input log names them.
@@ -201,8 +201,8 @@ static TOUCH: Kind = Kind {
 /// The PlayStation VR2 Sense, by the profile and the render models in this driver's own `resources`
 /// folder. SteamVR's Steam Link driver has another profile for the same type. A game without a Sense
 /// binding gets its Touch binding, by the remapping file the profile names, and is told of a Touch.
-/// The profile has no binding for SteamVR's dashboard and none for games on SteamVR's older input,
-/// so only a developer picks this kind ([`forced`]). PS, Create and Options have no touch sensor.
+/// The profile also names the bindings for SteamVR's dashboard and for games on its older input. PS,
+/// Create and Options have no touch sensor.
 static SENSE: Kind = Kind {
     controller_type: "playstation_vr2_sense",
     profile: "{punktfunk}/input/playstation_vr2_sense_profile.json",
@@ -246,25 +246,13 @@ static SENSE: Kind = Kind {
     ],
 };
 
-/// A Sense that SteamVR draws as one and binds as a [`TOUCH`]: games and the dashboard get the
-/// Touch's own bindings.
-static SENSE_AS_TOUCH: Kind = Kind {
-    serials: [
-        "punktfunk-sense-as-touch-left",
-        "punktfunk-sense-as-touch-right",
-    ],
-    render_models: SENSE.render_models,
-    ..TOUCH
-};
-
-static KINDS: [&Kind; DEVICES / 2] = [&TOUCH, &SENSE_AS_TOUCH, &SENSE];
+static KINDS: [&Kind; DEVICES / 2] = [&TOUCH, &SENSE];
 
 /// The kind a controller of the client's [`model`] number `model` is, unless `forced` names one. A
-/// Sense has a Touch's inputs, which most games bind. So has a model the driver does not know,
-/// and SteamVR draws that one as a Touch too.
+/// model the driver does not know is a Touch, which most games bind.
 fn kind(model: u16, forced: Option<&'static Kind>) -> &'static Kind {
     forced.unwrap_or(match model {
-        model::PSVR2_SENSE => &SENSE_AS_TOUCH,
+        model::PSVR2_SENSE => &SENSE,
         _ => &TOUCH,
     })
 }
@@ -1373,19 +1361,19 @@ pub(crate) mod tests {
         }
     }
 
-    /// A Sense is drawn as one with a Touch's inputs, and every other number is a Touch. A
-    /// developer's name for a kind goes before the model, and a word that names none changes nothing.
+    /// A Sense is one, and every other number is a Touch. A developer's name for a kind goes before
+    /// the model, and a word that names none changes nothing.
     #[test]
     fn the_model_picks_the_kind() {
         for (name, model, want) in [
-            ("", model::PSVR2_SENSE, &SENSE_AS_TOUCH),
+            ("", model::PSVR2_SENSE, &SENSE),
             ("", 0, &TOUCH),
             ("", 9, &TOUCH),
             ("touch", model::PSVR2_SENSE, &TOUCH),
             ("sense", model::PSVR2_SENSE, &SENSE),
             ("sense", 0, &SENSE),
             ("Sense", 0, &TOUCH),
-            ("1", model::PSVR2_SENSE, &SENSE_AS_TOUCH),
+            ("1", model::PSVR2_SENSE, &SENSE),
         ] {
             let added = offered(name, [model, model]);
             assert_eq!(added, want.serials, "{name:?}, model {model}");
@@ -1395,36 +1383,11 @@ pub(crate) mod tests {
     /// The hands may hold different controllers, and each gets its own kind.
     #[test]
     fn each_hand_gets_the_kind_it_holds() {
-        let (sense, touch) = (SENSE_AS_TOUCH.serials, TOUCH.serials);
+        let (sense, touch) = (SENSE.serials, TOUCH.serials);
         let added = offered("", [model::PSVR2_SENSE, 9]);
         assert_eq!(added, [touch[RIGHT], sense[LEFT]]);
         let added = offered("", [9, model::PSVR2_SENSE]);
         assert_eq!(added, [touch[LEFT], sense[RIGHT]]);
-    }
-
-    /// SteamVR binds a Sense by all that it binds a Touch by, and draws it as a Sense.
-    #[test]
-    fn a_sense_is_a_touch_but_for_its_picture() {
-        let Kind {
-            controller_type,
-            profile,
-            tracking_system,
-            manufacturer,
-            serials,
-            models,
-            render_models,
-            both,
-            own,
-        } = SENSE_AS_TOUCH;
-        assert_eq!(controller_type, TOUCH.controller_type);
-        assert_eq!(profile, TOUCH.profile);
-        assert_eq!(tracking_system, TOUCH.tracking_system);
-        assert_eq!(manufacturer, TOUCH.manufacturer);
-        assert_eq!(models, TOUCH.models);
-        assert_eq!((both, own), (TOUCH.both, TOUCH.own));
-        assert_ne!(serials, TOUCH.serials);
-        assert_ne!(render_models, TOUCH.render_models);
-        assert_eq!(render_models, SENSE.render_models);
     }
 
     /// A client that sends no controllers gets none, whatever kind is forced.
@@ -1486,9 +1449,9 @@ pub(crate) mod tests {
                 })
         };
         let (here, gone) = (Some(true), Some(false));
-        assert_eq!(look(1, 1, NOW), [None, None, here, here, None, None]);
+        assert_eq!(look(1, 1, NOW), [None, None, here, here]);
         let next = look(0, 2, NOW + MS);
-        assert_eq!(next, [here, here, gone, gone, None, None]);
+        assert_eq!(next, [here, here, gone, gone]);
         let motor = |n: usize| hands.state().hands[n].device.as_ref().unwrap().haptic;
         let plays = |n| {
             hands
@@ -1497,7 +1460,7 @@ pub(crate) mod tests {
         };
         assert_eq!([0, 1, 2, 3].map(plays), [Some(0), Some(1), None, None]);
         let back = look(1, 3, NOW + 2 * MS);
-        assert_eq!(back, [gone, gone, here, here, None, None]);
+        assert_eq!(back, [gone, gone, here, here]);
         assert_eq!([0, 1, 2, 3].map(plays), [None, None, Some(0), Some(1)]);
     }
 
@@ -1516,7 +1479,7 @@ pub(crate) mod tests {
                 .map(|step| matches!(step, Step::Update(u) if u.missed_ns.is_some()))
                 .to_vec();
         }
-        assert_eq!(missed, [false, false, true, true, false, false]);
+        assert_eq!(missed, [false, false, true, true]);
     }
 
     /// vrserver refuses a serial number it has already.

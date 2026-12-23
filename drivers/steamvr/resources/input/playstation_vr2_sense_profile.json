@@ -3,6 +3,13 @@
   "controller_type": "playstation_vr2_sense",
   "device_class": "TrackedDeviceClass_Controller",
   "remapping": "{punktfunk}/input/playstation_vr2_sense_remapping.json",
+  "legacy_binding": "{punktfunk}/input/legacy_bindings_playstation_vr2_sense.json",
+  "default_bindings": [
+    {
+      "app_key": "openvr.component.vrcompositor",
+      "binding_url": "vrcompositor_bindings_playstation_vr2_sense.json"
+    }
+  ],
   "input_bindingui_mode": "controller_handed",
   "input_bindingui_left": { "image": "{punktfunk}/icons/playstation_vr2_sense_left.svg" },
   "input_bindingui_right": { "image": "{punktfunk}/icons/playstation_vr2_sense_right.svg" },

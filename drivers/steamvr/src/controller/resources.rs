@@ -1,7 +1,7 @@
 //! The driver's `resources` folder against [`SENSE`] and [`TOUCH`]: the input profile names what the
 //! driver creates, the remapping file turns each input into the one in its place and leaves no Touch
-//! name behind, each render model is one SteamVR can load and holds the profile's poses, and every
-//! path leads somewhere.
+//! name behind, the bindings give older games and the dashboard every action, each render model is
+//! one SteamVR can load and holds the profile's poses, and every path leads somewhere.
 //! `scripts/ci/check-steamvr-driver.sh` checks that a built driver folder holds these files.
 
 use super::tests::activated;
@@ -108,6 +108,49 @@ const LAYOUTS: [(&str, bool, Becomes); 5] = [
     ),
 ];
 
+/// What a game on OpenVR's older input calls each input of a Touch, `left_` or `right_` before it.
+/// [`super::set_props`] tells such a game of the same buttons and axes. The system button is not
+/// here: SteamVR keeps it.
+const OLDER: [(&str, &[&str]); 17] = [
+    ("@/joystick/position", &["axis0_value"]),
+    ("@/joystick/click", &["axis0_press"]),
+    ("@/joystick/touch", &["axis0_touch"]),
+    ("@/trigger/pull", &["axis1_value"]),
+    ("@/trigger/click", &["axis1_press"]),
+    ("@/trigger/touch", &["axis1_touch"]),
+    ("@/grip/pull", &["axis2_value1"]),
+    ("@/grip/click", &["axis2_press", "grip_press"]),
+    ("@/grip/touch", &["axis2_touch", "grip_touch"]),
+    ("left/x/click", &["a_press"]),
+    ("left/x/touch", &["a_touch"]),
+    ("left/y/click", &["applicationmenu_press"]),
+    ("left/y/touch", &["applicationmenu_touch"]),
+    ("right/a/click", &["a_press"]),
+    ("right/a/touch", &["a_touch"]),
+    ("right/b/click", &["applicationmenu_press"]),
+    ("right/b/touch", &["applicationmenu_touch"]),
+];
+
+/// What each input of the Sense does in SteamVR's dashboard. The hand without the pointer has the
+/// set `lasermouse_secondary`.
+const DASHBOARD: [(&str, &str); 12] = [
+    ("@/system/single", "system/in/toggledashboard"),
+    ("@/pose/tip", "lasermouse/in/pointer"),
+    ("@/output/haptic", "lasermouse/out/haptic"),
+    ("@/trigger_sensor/click", "lasermouse/in/leftclick"),
+    ("left/square/click", "lasermouse/in/leftclick"),
+    ("right/cross/click", "lasermouse/in/leftclick"),
+    ("left/triangle/click", "lasermouse/in/back"),
+    ("right/circle/click", "lasermouse/in/back"),
+    ("@/joystick/click", "lasermouse/in/rightclick"),
+    (
+        "@/trigger_sensor/click",
+        "lasermouse_secondary/in/switchlaserhand",
+    ),
+    ("@/joystick/scroll", "scroll_discrete/in/scroll"),
+    ("@/joystick/scroll", "scroll_smooth/in/scroll"),
+];
+
 /// The status icons of each hand, each `Prop_NamedIconPathDevice…_String`, and the file of SteamVR's
 /// Steam Link driver it shows. This driver ships none.
 const ICONS: [(&str, &str); 9] = [
@@ -197,6 +240,21 @@ fn strings<'a>(v: &'a Value, f: &mut impl FnMut(&'a str)) {
 #[test]
 fn the_profile_names_what_the_driver_creates() {
     let profile = profile();
+    only(
+        &profile,
+        &[
+            "jsonid",
+            "controller_type",
+            "device_class",
+            "remapping",
+            "legacy_binding",
+            "default_bindings",
+            "input_bindingui_mode",
+            "input_bindingui_left",
+            "input_bindingui_right",
+            "input_source",
+        ],
+    );
     assert_eq!(profile["jsonid"], "input_profile");
     assert_eq!(profile["controller_type"], SENSE.controller_type);
     for hand in [0, 1] {
@@ -362,6 +420,190 @@ fn no_touch_name_is_left_behind() {
     }
 }
 
+/// The profile's binding for SteamVR's dashboard: its path, and the file.
+fn dashboard() -> (PathBuf, Value) {
+    let profile = profile();
+    let all = profile["default_bindings"].as_array().expect("bindings");
+    let [named] = all.as_slice() else {
+        panic!("one binding: {all:?}");
+    };
+    only(named, &["app_key", "binding_url"]);
+    assert_eq!(named["app_key"], "openvr.component.vrcompositor");
+    // The name is relative to the profile.
+    let url = named["binding_url"].as_str().expect("a name");
+    let path = ours(SENSE.profile).with_file_name(url);
+    let binding = json(&path);
+    assert_eq!(binding["app_key"], named["app_key"]);
+    (path, binding)
+}
+
+/// What `binding` ties together: each input as `hand/name/input`, and the action without
+/// `/actions/`. SteamVR passes over an input it does not find, so each is one the profile names,
+/// with the components the driver creates for it.
+fn bound(binding: &Value) -> BTreeSet<(String, String)> {
+    assert_eq!(binding["controller_type"], SENSE.controller_type);
+    let profile = profile();
+    let mut all = BTreeSet::new();
+    let mut add = |set: &str, path: &Value, input: &str, parts: &[&str], action: &Value| {
+        let path = path.as_str().and_then(|p| p.strip_prefix("/user/hand/"));
+        let (side, name) = path.and_then(|p| p.split_once('/')).expect("a hand");
+        let hand = HANDS.iter().position(|h| *h == side).expect("a hand");
+        assert!(has(&profile, hand, &format!("/{name}")), "{side} {name}");
+        let created = activated(&SENSE, hand, 0).1;
+        for part in parts {
+            let part = format!("/{name}/{part}");
+            assert!(created.contains(&part), "{side} {part}");
+        }
+        let action = action
+            .as_str()
+            .and_then(|a| a.strip_prefix(set)?.strip_prefix('/'));
+        let action = format!(
+            "{}/{}",
+            &set["/actions/".len()..],
+            action.expect("its set's")
+        );
+        let name = name.strip_prefix("input/").unwrap_or(name);
+        let input = format!("{side}/{name}{input}");
+        assert!(all.insert((input.clone(), action)), "{input} twice");
+    };
+    for (set, held) in binding["bindings"].as_object().expect("the sets") {
+        only(held, &["poses", "haptics", "sources"]);
+        let list = |what: &str| held[what].as_array().into_iter().flatten();
+        for one in list("poses").chain(list("haptics")) {
+            only(one, &["path", "output"]);
+            add(set, &one["path"], "", &[], &one["output"]);
+        }
+        for source in list("sources") {
+            only(source, &["path", "mode", "inputs", "parameters"]);
+            let mode = source["mode"].as_str().expect("a mode");
+            for (input, action) in source["inputs"].as_object().expect("inputs") {
+                only(action, &["output"]);
+                let (parts, parameters): (&[&str], _) = match (mode, input.as_str()) {
+                    ("joystick", "position") => (&["x", "y"], Value::Null),
+                    ("trigger", "pull") => (&["value"], Value::Null),
+                    ("button", "click") => (&["click"], Value::Null),
+                    ("button", "touch") => (&["touch"], Value::Null),
+                    ("button", "single") => {
+                        (&["click"], serde_json::json!({"sub_mode": "complex"}))
+                    }
+                    ("scroll", "scroll") if set == "/actions/scroll_discrete" => {
+                        (&["x", "y"], serde_json::json!({"scroll_mode": "discrete"}))
+                    }
+                    ("scroll", "scroll") => (&["x", "y"], Value::Null),
+                    odd => panic!("{odd:?}"),
+                };
+                assert_eq!(source["parameters"], parameters, "{source}");
+                add(
+                    set,
+                    &source["path"],
+                    &format!("/{input}"),
+                    parts,
+                    &action["output"],
+                );
+            }
+        }
+    }
+    all
+}
+
+/// Each row of a table for each hand it is about, `@` written out.
+fn by_hand(row: &str) -> impl Iterator<Item = (usize, String)> + '_ {
+    let hands = [0, 1].into_iter();
+    let of = hands.filter(move |h| row.starts_with('@') || row.starts_with(HANDS[*h]));
+    of.map(move |h| (h, row.replace('@', HANDS[h])))
+}
+
+/// A game on OpenVR's older input is told of a Touch, and each action a Touch serves is on the Sense
+/// input a newer game's Touch binding moves to. Create and Options are a second menu button.
+#[test]
+fn an_older_game_finds_every_input_of_a_touch() {
+    let file = profile()["legacy_binding"].clone();
+    let binding = json(&ours(file.as_str().expect("a path")));
+    let keys = [
+        "name",
+        "description",
+        "controller_type",
+        "options",
+        "bindings",
+    ];
+    only(&binding, &keys);
+    let (told, true, becomes) = LAYOUTS[0] else {
+        panic!("a game with a Touch binding is told of a Touch");
+    };
+    let options = serde_json::json!({
+        "simulated_controller_type": told, "simulate_rendermodel": true, "simulate_hmd": true,
+    });
+    assert_eq!(binding["options"], options);
+
+    let mut want = BTreeSet::new();
+    for (row, actions) in OLDER {
+        for (hand, input) in by_hand(row) {
+            let (of_touch, part) = input.rsplit_once('/').expect("an input");
+            let rule = becomes.iter().find_map(|(from, to)| {
+                let to = by_hand(to).find(|(h, _)| *h == hand)?.1;
+                by_hand(from)
+                    .any(|(_, from)| from == of_touch)
+                    .then_some(to)
+            });
+            let input = format!("{}/{part}", rule.as_deref().unwrap_or(of_touch));
+            for action in actions {
+                want.insert((input.clone(), format!("legacy/in/{}_{action}", HANDS[hand])));
+            }
+        }
+    }
+    for (hand, menu) in ["left/create", "right/options"].into_iter().enumerate() {
+        let side = HANDS[hand];
+        let mut add = |input, action| want.insert((input, format!("legacy/{action}")));
+        add(
+            format!("{menu}/click"),
+            format!("in/{side}_applicationmenu_press"),
+        );
+        add(format!("{side}/pose/raw"), format!("in/{side}_pose"));
+        add(
+            format!("{side}/output/haptic"),
+            format!("out/{side}_haptic"),
+        );
+        // The table leaves out no input of a Touch, and none of its actions.
+        for (path, _) in TOUCH.both.iter().chain(TOUCH.own[hand]) {
+            let (name, part) = path["/input/".len()..]
+                .split_once('/')
+                .expect("a component");
+            let part = match part {
+                "x" | "y" => "position",
+                "value" => "pull",
+                part => part,
+            };
+            let row = format!("{side}/{name}/{part}");
+            let known = OLDER.iter().any(|(r, _)| by_hand(r).any(|(_, r)| r == row));
+            assert_eq!(known, name != "system", "{row}");
+        }
+        for name in ["a", "applicationmenu", "grip", "axis0", "axis1", "axis2"] {
+            for how in ["press", "touch"] {
+                let action = format!("legacy/in/{side}_{name}_{how}");
+                assert!(want.iter().any(|(_, a)| *a == action), "{action}");
+            }
+        }
+    }
+    assert_eq!(bound(&binding), want);
+}
+
+/// Either hand can open the dashboard, point, click and scroll in it, and take the pointer over.
+#[test]
+fn the_dashboard_works_from_either_hand() {
+    let (_, binding) = dashboard();
+    let keys = [
+        "name",
+        "description",
+        "app_key",
+        "controller_type",
+        "bindings",
+    ];
+    only(&binding, &keys);
+    let rows = DASHBOARD.iter();
+    let want = rows.flat_map(|(row, action)| by_hand(row).map(|(_, i)| (i, action.to_string())));
+    assert_eq!(bound(&binding), want.collect());
+}
+
 /// The three numbers under `what` of the component `pose` of a render model.
 fn placed(model: &Value, pose: &str, what: &str) -> [f64; 3] {
     let at = &model["components"][pose]["component_local"][what];
@@ -493,6 +735,8 @@ fn every_path_leads_somewhere() {
         .map(|d| folder().join(d))
         .to_vec();
     named.insert(folder().join("rendermodels/PROVENANCE.md"));
+    named.insert(folder().join("input/PROVENANCE.md"));
+    named.insert(dashboard().0);
     for hand in [0, 1] {
         let (at, model) = model(hand);
         named.insert(at.join(format!("{}.json", at.file_name().unwrap().display())));
