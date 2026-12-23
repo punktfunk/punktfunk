@@ -79,8 +79,8 @@ const CARRY_NS: i64 = 50 * MS;
 /// A held hand's turn is carried by its rate this far past its newest report, as the assumed
 /// pose in `controllers.rs` is.
 const TURN_CARRY_NS: i64 = 80 * MS;
-/// A glide takes this long: twelve refreshes at 120 Hz, none of which takes more than an eighth of
-/// the way, so 5 cm of a 40 cm one.
+/// A glide takes this long. At 120 Hz its first step is 2 % of the way and its longest 12.5 %, so 5 cm
+/// of a 40 cm one; at 90 Hz they are 3.4 % and 16.6 %.
 const GLIDE_NS: i64 = 100 * MS;
 /// Controller reports waiting for the solver; more are dropped, oldest first.
 const QUEUED: usize = 64;
@@ -347,7 +347,7 @@ impl Unglided {
             return place;
         }
         let done = (since as f32 / GLIDE_NS as f32).max(0.0);
-        // Slow at both ends: at 120 Hz the first step is 2 % of the way, the longest 12.5 %.
+        // Slow at both ends; the steps are at GLIDE_NS.
         let left = 1.0 - done * done * (3.0 - 2.0 * done);
         let mix = |found, held| add(scale(found, 1.0 - left), scale(held, left));
         Place {
