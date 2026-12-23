@@ -301,7 +301,7 @@ fn a_bare_node_has_no_plate_and_shows_a_press() {
     assert!(tree.plate_rect().is_none() && looks[1].get().unwrap().on);
     for draw in [frame, frame_reduced] {
         assert!(!tree.animating());
-        tree.press();
+        tree.menu(MenuEvent::Confirm, &mut |_, _| true);
         draw(&mut tree);
         let pressed = looks[1].get().unwrap().pressed;
         assert!(pressed > 0.5 && tree.animating(), "{pressed}");

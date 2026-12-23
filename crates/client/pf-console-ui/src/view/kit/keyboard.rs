@@ -128,7 +128,7 @@ pub(super) fn Tray(
     rsx! {
         row { fill: true, height, least, gap: TRAY_SIDE,
             column {}
-            column { grow: true, center: true,
+            column { grow: true, least: 0.0, center: true,
                 column {
                     modal: true,
                     fill: true,

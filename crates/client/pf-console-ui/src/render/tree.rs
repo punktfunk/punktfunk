@@ -234,7 +234,8 @@ pub(crate) enum Attr {
     /// Takes the room its siblings leave, and no more.
     Grow(bool),
     /// Where its parent is too short for all it holds, this one gives way along it, down to this
-    /// length. Several give way evenly. For one that does not [`Attr::Grow`].
+    /// length. Several give way evenly. One that [`Attr::Grow`]s is at least this long, whatever it
+    /// holds.
     Least(Option<f32>),
     /// Between two children.
     Gap(Option<f32>),

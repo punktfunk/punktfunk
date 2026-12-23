@@ -737,6 +737,15 @@ impl KeyTray {
         (self.row, self.col) = at.unwrap_or((0, 0));
     }
 
+    /// The key with focus: its name, and where it was drawn.
+    #[cfg(test)]
+    pub(crate) fn on(&self) -> (&'static str, Rect) {
+        (
+            self.grid[self.row][self.col].0,
+            self.keys[self.row][self.col],
+        )
+    }
+
     /// Design units, the padding included.
     pub(crate) fn height(&self) -> f64 {
         let rows = self.grid.len() as f64;

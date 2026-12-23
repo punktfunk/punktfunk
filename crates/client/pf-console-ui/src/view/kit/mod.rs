@@ -6,6 +6,8 @@
 
 #[cfg_attr(not(test), allow(dead_code))]
 // No screen with a text field is drawn from a component yet.
+mod key_tray;
+#[cfg_attr(not(test), allow(dead_code))] // As above.
 mod keyboard;
 mod list;
 mod row;
@@ -15,6 +17,8 @@ mod tests;
 #[cfg_attr(not(test), allow(dead_code))] // As above.
 mod typing;
 
+#[allow(unused_imports)] // As above.
+pub(crate) use key_tray::{named, KeyTray, Named};
 #[allow(unused_imports)] // As above.
 pub(crate) use keyboard::Keyboard;
 pub(crate) use list::{Foot, List};

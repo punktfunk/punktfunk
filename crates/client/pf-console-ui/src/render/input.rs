@@ -369,8 +369,8 @@ impl Tree {
         }
     }
 
-    /// OK went down on what has focus, and has not come up yet: it dips, and [`super::Look::pressed`]
-    /// tells its painter.
+    /// OK went down on what has focus, or acts on it: it dips, and [`super::Look::pressed`] tells its
+    /// painter.
     pub(crate) fn press(&mut self) {
         self.flash = 1.0;
         self.plate.press();
@@ -615,7 +615,7 @@ impl Tree {
     }
 
     fn activate(&mut self, on: NodeId, fire: Fire) {
-        self.plate.press();
+        self.press();
         self.stepped(Some(on), 1);
         self.fire(on, Event::Activate, fire);
     }
