@@ -2188,19 +2188,7 @@ fn spawn_wake(
 
 fn save_preset(id: String, name: String, overrides: serde_json::Value) {
     let mut file = pf_client_core::presets::PresetsFile::load();
-    let overrides = serde_json::from_value(overrides).unwrap_or_default();
-    match file.presets.iter_mut().find(|p| p.id == id) {
-        Some(p) => {
-            p.name = name;
-            p.overrides = overrides;
-        }
-        None => {
-            let mut p = pf_client_core::presets::StreamPreset::new(name);
-            p.id = id;
-            p.overrides = overrides;
-            file.presets.push(p);
-        }
-    }
+    pf_client_core::presets::put(&mut file.presets, id, name, overrides);
     if let Err(e) = file.save() {
         tracing::warn!(error = %e, "preset did not save");
     }
