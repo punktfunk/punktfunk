@@ -182,8 +182,8 @@ impl VideoPump {
         } else {
             frame
         };
-        if let Some(hz) = step.repace {
-            self.stage.set_stream_hz(hz, self.audio_rides_plane);
+        if step.repace {
+            self.stage.set_mode(live, self.audio_rides_plane);
         }
         self.on_frame(&frame);
         true
@@ -484,15 +484,15 @@ struct ModeStep {
     /// A new decoder from this frame on: the format moved, or the picture's size did, which a
     /// decoder is opened for.
     reopen: bool,
-    /// The host now delivers this rate: the open decoder is re-paced, since a refresh keeps the
-    /// format.
-    repace: Option<u32>,
+    /// The host now delivers another exact rate: the open decoder is re-paced, since a refresh
+    /// keeps the format.
+    repace: bool,
 }
 
 fn mode_step(open: Mode, live: Mode, new_format: bool) -> ModeStep {
     ModeStep {
         reopen: new_format || (live.width, live.height) != (open.width, open.height),
-        repace: (live.refresh_hz != open.refresh_hz).then_some(live.refresh_hz),
+        repace: live.millihz() != open.millihz(),
     }
 }
 
@@ -643,14 +643,27 @@ mod tests {
             step,
             ModeStep {
                 reopen: false,
-                repace: Some(30)
+                repace: true
             }
         );
         assert_eq!(
             mode_step(SIXTY, SIXTY, false),
             ModeStep {
                 reopen: false,
-                repace: None
+                repace: false
+            }
+        );
+    }
+
+    /// Two rates that round to the same whole hertz are still two rates.
+    #[test]
+    fn a_fraction_of_the_same_rate_repaces_the_open_decoder() {
+        let step = mode_step(SIXTY, SIXTY.at_millihz(59_940), false);
+        assert_eq!(
+            step,
+            ModeStep {
+                reopen: false,
+                repace: true
             }
         );
     }
@@ -668,7 +681,7 @@ mod tests {
             step,
             ModeStep {
                 reopen: true,
-                repace: None
+                repace: false
             }
         );
         let smaller_at_thirty = Mode {
@@ -679,7 +692,7 @@ mod tests {
             mode_step(SIXTY, smaller_at_thirty, false),
             ModeStep {
                 reopen: true,
-                repace: Some(30)
+                repace: true
             }
         );
         assert!(mode_step(SIXTY, SIXTY, true).reopen, "a new format");
