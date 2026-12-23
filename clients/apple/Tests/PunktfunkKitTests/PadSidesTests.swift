@@ -216,6 +216,26 @@ final class PadSidesTests: XCTestCase {
         XCTAssertFalse(s.parked(b))
     }
 
+    /// A stream that starts in window 2 takes the controllers from window 1, which stays key. Once
+    /// window 2 closes they are window 1's again, unless that has closed too.
+    func testAClosedWindowGivesTheControllersBackToTheKeyWindow() {
+        let (a, b, w1, w2) = (UUID(), UUID(), UUID(), UUID())
+        var s = PadSides()
+        s.place(w1, .one(a))
+        s.place(w2, .one(b))
+        s.streamStarts(a)
+        s.bringToFront(w1)
+        s.streamStarts(b)
+        XCTAssertTrue(s.parked(a))
+        var both = s
+        s.streamEnds(b)
+        s.remove(w2)
+        XCTAssertFalse(s.parked(a))
+        both.remove(w1)
+        both.remove(w2)
+        XCTAssertNil(both.front)
+    }
+
     /// Only the front window offers the compact map, and never for a controller another
     /// window placed on a side.
     func testOnlyTheFrontWindowOffersTheCompactMap() {
