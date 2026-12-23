@@ -453,6 +453,8 @@ fn is_management_cli(args: &[String]) -> bool {
         | Some("voice-route")
         // Prints the monitor list itself; skip host startup.
         | Some("list-monitors")
+        // Reads a file; skip host startup.
+        | Some("abr-record")
         | Some("-h")
         | Some("--help")
         | Some("help")
@@ -604,6 +606,7 @@ fn real_main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&library::all_games())?);
             Ok(())
         }
+        Some("abr-record") => native::abr::print_record(&args[1..]),
         Some("input-test") => devtest::input_test(),
         #[cfg(target_os = "linux")]
         Some("pen-test") => devtest::pen_test(),
@@ -812,6 +815,8 @@ USAGE:
     punktfunk-host probe-compositor           exit 0 iff the compositor is up + ready (bringup gate)
     punktfunk-host list-monitors              list the host's physical monitors (Linux, macOS) — the
                                               connector names PUNKTFUNK_CAPTURE_MONITOR takes
+    punktfunk-host abr-record [--csv] <FILE>  print the record a session left: a line per second,
+                                              or with `--csv` a row per video frame
     punktfunk-host spike [OPTIONS]            capture→encode→file pipeline spike (dev tool)
 
 SERVE OPTIONS:

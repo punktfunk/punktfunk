@@ -13,7 +13,7 @@ mod files;
 use crate::send_pacing::HandOff;
 use crate::stats_recorder::DriverSample;
 use files::{RecordFile, Store};
-use punktfunk_core::abr::record::{AskedBy, Config, Entry, Sent};
+use punktfunk_core::abr::record::{self, AskedBy, Config, Entry, Sent};
 use punktfunk_core::quic::v2::report;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -209,6 +209,27 @@ fn start_host() -> Option<SyncSender<Fact>> {
             None
         }
     }
+}
+
+/// `abr-record [--csv] <file>`: a session's record as a timeline, or one row per frame.
+pub(crate) fn print_record(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let (options, files): (Vec<_>, Vec<_>) = args.iter().partition(|a| a.starts_with("--"));
+    let csv = options.iter().any(|a| *a == "--csv");
+    let ([file], true) = (&files[..], options.len() == usize::from(csv)) else {
+        anyhow::bail!(
+            "usage: punktfunk-host abr-record [--csv] <file> (records are in {})",
+            files::dir().display()
+        );
+    };
+    let bytes = std::fs::read(file).with_context(|| format!("read {file}"))?;
+    let record = record::read(&bytes).with_context(|| format!("read {file}"))?;
+    let text = if csv {
+        record::csv(&record)
+    } else {
+        record::timeline(&record)
+    };
+    std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes()).context("print the record")
 }
 
 /// Every session's state.
