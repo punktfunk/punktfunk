@@ -6,8 +6,9 @@
 //! So the host puts a **copy** of its package's driver folder in the home, and names that folder
 //! in the **paths file**, `openvrpaths.vrpath`, where SteamVR looks up the drivers that are not
 //! its own. The first VR ask does both. Once a host run a copy that is there is brought up to the
-//! package. SteamVR reads the paths file once, as its server starts. The host never writes
-//! SteamVR's settings, so a driver that SteamVR or the user turned off there stays off.
+//! package, and where that fails the next ask tries again. SteamVR reads the paths file once, as
+//! its server starts. The host never writes SteamVR's settings, so a driver that SteamVR or the
+//! user turned off there stays off.
 
 use super::VrRefusal;
 use anyhow::{ensure, Context, Result};
@@ -67,8 +68,9 @@ pub(crate) trait Steamvr: Send + Sync {
     fn installed(&self) -> bool;
     /// Whether SteamVR has the Punktfunk driver, or the package has one to give it.
     fn driver_available(&self) -> bool;
-    /// Bring the copy up to the package's driver, where SteamVR lists the copy.
-    fn renew_driver(&self);
+    /// Bring the copy up to the package's driver, where SteamVR lists the copy. `false`, and
+    /// logged, when that failed.
+    fn renew_driver(&self) -> bool;
     /// Whether the native SteamVR lists a Punktfunk driver that it can load.
     fn driver_registered(&self) -> bool;
     /// Give SteamVR the Punktfunk driver unless it has one, and say whether this call did.
@@ -241,8 +243,9 @@ impl Real {
     ///
     /// What is no regular file goes first, and so does what stands where a file or a folder of
     /// the package's goes. Then the files are written in the order of `package`, each whole: a
-    /// new library is never beside older resources, and a SteamVR that runs keeps the library it
-    /// has open. The files the package dropped go last. The next renewal takes up one that was
+    /// host that dies between two leaves no new library beside older resources, and a SteamVR
+    /// that runs keeps the library it has open. After a power cut the order may differ: no folder
+    /// is synced. The files the package dropped go last. The next renewal takes up one that was
     /// cut short.
     ///
     /// The folder is the host's alone. When it or the folder above it is a link, it is somebody
@@ -291,6 +294,36 @@ impl Real {
         Ok(differed)
     }
 
+    /// Make the copy hold the package's driver where SteamVR lists the copy, and say whether it
+    /// differed.
+    fn renew_copy(&self) -> Result<bool> {
+        // The user deleted a copy that is gone: only an ask makes it again.
+        if !self.copy().is_dir() {
+            return Ok(false);
+        }
+        let paths = self.read_paths()?.1.unwrap_or_default();
+        if !listed(&paths, DRIVERS).any(|dir| self.is_copy(dir)) {
+            return Ok(false);
+        }
+        self.copy_driver(&self.package_files()?)
+    }
+
+    /// The end of the links from the native Steam's paths file, and what the file there holds:
+    /// `None` when there is none. One that can't be read, or that holds half a text, is an error.
+    fn read_paths(&self) -> Result<(PathBuf, Option<Value>)> {
+        let path = self.paths_file();
+        let at = || path.display().to_string();
+        let target = pf_paths::link_target(&path).with_context(|| format!("follow {}", at()))?;
+        let paths = match std::fs::read_to_string(&target) {
+            Ok(text) => {
+                Some(serde_json::from_str(&text).with_context(|| format!("parse {}", at()))?)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e).with_context(|| format!("read {}", at())),
+        };
+        Ok((target, paths))
+    }
+
     /// Make the copy from `package` and list it in the native Steam's paths file. A file the host
     /// can't edit is known before anything is written. It is read again after the copy: an entry
     /// another program adds between that read and the rename is lost.
@@ -310,14 +343,13 @@ impl Real {
     /// read-only or another account's: its owner keeps it that way, and a rename would not ask.
     fn with_copy(&self) -> Result<Option<(PathBuf, Vec<u8>)>> {
         use std::os::unix::fs::MetadataExt;
-        let path = self.paths_file();
-        let at = || path.display().to_string();
-        let target = pf_paths::link_target(&path).with_context(|| format!("follow {}", at()))?;
+        let at = || self.paths_file().display().to_string();
+        let (target, paths) = self.read_paths()?;
         let copy = self.copy();
         let copy = copy.to_str().context("home folder is not utf-8")?;
-        let mut paths = match std::fs::read_to_string(&target) {
-            Ok(text) => serde_json::from_str(&text).with_context(|| format!("parse {}", at()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        let mut paths = match paths {
+            Some(paths) => paths,
+            None => {
                 let native = self.native_steam();
                 let (steam, steamvr) = native.context("no steam folder with steamvr")?;
                 serde_json::json!({
@@ -329,7 +361,6 @@ impl Real {
                     "version": 1,
                 })
             }
-            Err(e) => return Err(e).with_context(|| format!("read {}", at())),
         };
         let keys = paths.as_object_mut();
         let keys = keys.with_context(|| format!("{} holds no object", at()))?;
@@ -473,6 +504,14 @@ fn holds_steamvr(dir: &Path) -> bool {
     dir.join("bin/linux64/vrserver").is_file()
 }
 
+/// Whether the folder `package` has a driver to give: [`Real::package_files`] would find the
+/// library and the manifest, which it does not through a link in there.
+fn gives_driver(package: &Path) -> bool {
+    let found = walk(package).unwrap_or_default();
+    let regular = |file: &&str| found.contains(&(file.into(), true));
+    DRIVER_FILES.iter().all(regular) && holds_driver(package)
+}
+
 /// Whether `dir` holds a driver named as ours, with its library.
 fn holds_driver(dir: &Path) -> bool {
     let [library, manifest] = DRIVER_FILES.map(|file| dir.join(file));
@@ -486,25 +525,19 @@ impl Steamvr for Real {
         !self.installs().is_empty()
     }
 
-    /// Read at every connect: the package's two needed files and no other.
+    /// A connect has this read: of the package only its list of files and the manifest.
     fn driver_available(&self) -> bool {
-        self.package.as_deref().is_some_and(holds_driver) || self.driver_registered()
+        self.package.as_deref().is_some_and(gives_driver) || self.driver_registered()
     }
 
-    fn renew_driver(&self) {
-        let paths = read_json(&self.paths_file()).unwrap_or_default();
-        // The user deleted a copy that is gone: only an ask makes it again.
-        if !self.copy().is_dir() || !listed(&paths, DRIVERS).any(|dir| self.is_copy(dir)) {
-            return;
-        }
-        let renewed = self
-            .package_files()
-            .and_then(|package| self.copy_driver(&package));
-        match renewed {
+    fn renew_driver(&self) -> bool {
+        let renewed = self.renew_copy();
+        match &renewed {
             Ok(true) => tracing::info!("steamvr driver copy renewed"),
             Ok(false) => {}
             Err(e) => tracing::warn!(error = %format!("{e:#}"), "steamvr driver copy not renewed"),
         }
+        renewed.is_ok()
     }
 
     fn driver_registered(&self) -> bool {
@@ -1033,7 +1066,7 @@ mod tests {
 
     /// The package's folder arrives whole, at any depth, also where it is a link, as Nix has it.
     /// A link in it is neither copied nor followed, nor is what is no file, and a library or a
-    /// manifest that is a link is none.
+    /// manifest that is a link, or behind one, is none: no such package is offered.
     #[test]
     fn the_packages_whole_folder_is_copied() {
         use std::os::unix::fs::symlink;
@@ -1049,6 +1082,7 @@ mod tests {
                 symlink(&package, &link).unwrap();
                 host.package = Some(link);
             }
+            assert!(host.driver_available(), "a linked folder: {linked}");
             assert_eq!(host.register_driver(), Ok(true));
             assert!(copied(&host));
             let mut held = walk(&host.copy()).unwrap();
@@ -1061,7 +1095,7 @@ mod tests {
             host.renew_driver();
             assert_eq!(listing(home.path()), before, "a whole copy was renewed");
         }
-        for file in DRIVER_FILES {
+        for file in [DRIVER_FILES[0], DRIVER_FILES[1], "bin"] {
             let (_home, host) = with_steamvr();
             let file = host.package.as_ref().unwrap().join(file);
             let aside = file.with_extension("aside");
@@ -1069,6 +1103,7 @@ mod tests {
             symlink(&aside, &file).unwrap();
             let refused = Err(VrRefusal::DriverNotRegistered);
             assert_eq!(host.register_driver(), refused, "{file:?}");
+            assert!(!host.driver_available(), "offered, then refused: {file:?}");
         }
     }
 
@@ -1235,16 +1270,16 @@ mod tests {
         }
     }
 
-    /// A package that can't be read leaves the copy as it is, and the log says why.
+    /// A paths file or a package that can't be read leaves the copy as it is, and the log says why.
     #[test]
-    fn an_unreadable_package_is_said_at_the_hosts_start() {
+    fn a_renewal_that_fails_says_why() {
         let (home, host) = with_steamvr();
         assert_eq!(host.register_driver(), Ok(true));
         let package = host.package.clone().unwrap();
         std::fs::remove_file(package.join(DRIVER_FILES[0])).unwrap();
         let said = |cause: &str| {
             let before = listing(home.path());
-            let log = crate::encode_recovery::tests::logged(|| host.renew_driver());
+            let log = crate::encode_recovery::tests::logged(|| assert!(!host.renew_driver()));
             assert_eq!(listing(home.path()), before);
             assert_eq!(
                 log.matches("steamvr driver copy not renewed").count(),
@@ -1254,6 +1289,10 @@ mod tests {
             assert!(log.contains(cause), "{log}");
         };
         said("no bin/linux64/driver_punktfunk.so in");
+        let whole = std::fs::read(host.paths_file()).unwrap();
+        paths(&host, &whole[..whole.len() / 2]);
+        said("openvrpaths.vrpath: ");
+        paths(&host, &whole);
         std::fs::remove_dir_all(&package).unwrap();
         said("No such file or directory");
     }
@@ -1976,6 +2015,11 @@ pub(crate) mod fake {
         pub(crate) home_looks: AtomicU32,
         /// The number of the look for SteamVR Home that waits until this is another; 0 is none.
         pub(crate) home_held: AtomicU32,
+        /// Reads of Steam's folders that have begun: whether SteamVR is installed, and its
+        /// launcher's capability.
+        pub(crate) disk_reads: AtomicU32,
+        /// SteamVR's disk hangs: each of those reads waits until this is cleared.
+        pub(crate) disk_hangs: AtomicBool,
     }
 
     impl Fake {
@@ -1999,6 +2043,8 @@ pub(crate) mod fake {
                 window: Mutex::new(None),
                 home_looks: AtomicU32::new(0),
                 home_held: AtomicU32::new(0),
+                disk_reads: AtomicU32::new(0),
+                disk_hangs: AtomicBool::new(false),
             });
             if fake.setup.owners {
                 fake.owner_starts();
@@ -2008,6 +2054,16 @@ pub(crate) mod fake {
 
         fn state(&self) -> std::sync::MutexGuard<'_, State> {
             self.state.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// Read Steam's folders, for as long as they hang.
+        fn read_disk(&self) {
+            self.disk_reads.fetch_add(1, Ordering::SeqCst);
+            let by = Instant::now() + Duration::from_secs(60);
+            while self.disk_hangs.load(Ordering::SeqCst) {
+                assert!(Instant::now() < by, "a caller waits for a disk that hangs");
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
 
         /// Microseconds into the fake's clock, `after` from now.
@@ -2225,6 +2281,7 @@ pub(crate) mod fake {
 
     impl Steamvr for Fake {
         fn installed(&self) -> bool {
+            self.read_disk();
             let files = self.setup.files.as_ref();
             self.setup.installed && files.is_none_or(|files| files.installed())
         }
@@ -2234,10 +2291,9 @@ pub(crate) mod fake {
             files.is_none_or(|files| files.driver_available())
         }
 
-        fn renew_driver(&self) {
-            if let Some(files) = &self.setup.files {
-                files.renew_driver();
-            }
+        fn renew_driver(&self) -> bool {
+            let files = self.setup.files.as_ref();
+            files.is_none_or(|files| files.renew_driver())
         }
 
         fn driver_registered(&self) -> bool {
@@ -2292,6 +2348,7 @@ pub(crate) mod fake {
         }
 
         fn sys_nice(&self) -> Option<bool> {
+            self.read_disk();
             Some(false)
         }
 
