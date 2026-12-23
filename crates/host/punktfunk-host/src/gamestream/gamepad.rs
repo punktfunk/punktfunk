@@ -18,6 +18,7 @@ const MAGIC_CONTROLLER_ARRIVAL: u32 = 0x5500_0004;
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::gamepad::{BTN_PADDLE1, BTN_PADDLE2, BTN_PADDLE3, BTN_PADDLE4};
 use punktfunk_core::input::{GamepadEvent, GamepadFrame};
+use punktfunk_core::quic::HidOutput;
 
 /// `LI_CTYPE_*`: the family an arrival puts its controller in (moonlight-common-c
 /// `Limelight.h`). 0 is unknown.
@@ -28,6 +29,7 @@ const CTYPE_STEAM: u8 = 4;
 
 /// `LI_CCAP_*` bits of an arrival's capabilities.
 pub(super) const CCAP_TRIGGER_RUMBLE: u16 = 0x04;
+const CCAP_RGB_LED: u16 = 0x80;
 const CCAP_TOUCHPAD: u16 = 0x08;
 const CCAP_GYRO: u16 = 0x20;
 
@@ -153,6 +155,18 @@ pub fn trigger_rumble_plaintext(index: u16, left: u16, right: u16) -> Vec<u8> {
         pt.extend_from_slice(&u16::to_le_bytes(v));
     }
     pt
+}
+
+/// A pad's HID output as a message to `to`, the client's controller there. `None` where that
+/// controller has no part for it, or GameStream no message.
+pub fn feedback(to: &Declared, out: &HidOutput) -> Option<Vec<u8>> {
+    match *out {
+        // Light colour (`0x5502`).
+        HidOutput::Led { pad, r, g, b } if to.has(CCAP_RGB_LED) => {
+            Some(vec![0x02, 0x55, 5, 0, pad, 0, r, g, b])
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

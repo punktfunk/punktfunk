@@ -368,11 +368,13 @@ impl SessionPads {
     /// handshakes are still answered, and the client is owed nothing ([`PadRouter::pump`]).
     fn pump(&mut self, forward: bool) -> Vec<Vec<u8>> {
         self.follow_buddies();
-        let mut owed = Vec::new();
+        // Both callbacks add to it, in the order the games wrote.
+        let owed = std::cell::RefCell::new(Vec::new());
         let (declared, played) = (&self.declared, &mut self.trigger_levels);
         self.router.pump(
             forward,
             |pad, low, high, lt, rt| {
+                let mut owed = owed.borrow_mut();
                 owed.push(gamepad::rumble_plaintext(pad, low, high));
                 let wire = usize::from(pad);
                 let has_motors = declared[wire].has(gamepad::CCAP_TRIGGER_RUMBLE);
@@ -381,10 +383,13 @@ impl SessionPads {
                     owed.push(gamepad::trigger_rumble_plaintext(pad, lt, rt));
                 }
             },
-            |_| {},
+            |out| {
+                let to = &declared[usize::from(out.pad())];
+                owed.borrow_mut().extend(gamepad::feedback(to, &out));
+            },
         );
         self.router.heartbeat();
-        owed
+        owed.into_inner()
     }
 
     /// The messages that still wire pad `pad`'s motors on the client.
@@ -1363,6 +1368,7 @@ mod tests {
     use super::super::control_wire::tests::{fec, loss, msg, rfi};
     use super::super::control_wire::{seal_control, Aad, NonceKind};
     use crate::inject::fake_pads::Buzzing;
+    use punktfunk_core::quic::HidOutput;
 
     fn launched(peer_ip: Option<std::net::IpAddr>) -> Option<super::LaunchSession> {
         Some(super::LaunchSession {
@@ -3095,7 +3101,7 @@ mod tests {
     }
 
     /// A game's rumble reaches the client as one sealed rumble message on its wire pad. The
-    /// light bar the game sets with it goes nowhere.
+    /// light bar colour set with it stays here: this client sent no arrival.
     #[test]
     fn a_games_rumble_reaches_the_client_in_these_bytes() {
         let state = launched_state();
@@ -3152,6 +3158,28 @@ mod tests {
             assert_eq!(client.hears(), Vec::<Vec<u8>>::new(), "{case}, held");
             client.peer.follow_desk(false, &client.inj_tx);
             assert_eq!(client.hears(), of(handles(0, 0), &still), "{case}, at rest");
+        }
+    }
+
+    /// The colour a game sets on its pad's light bar goes to the client's controller in these
+    /// bytes, once. A controller with no such light hears of none.
+    #[test]
+    fn a_games_light_bar_colour_reaches_a_controller_with_a_light() {
+        let light = vec![0x02, 0x55, 5, 0, 0, 0, 0x11, 0x22, 0x33]; // type, length, pad, r, g, b
+        for (caps, want) in [(0x0082, vec![light]), (0x0002, vec![])] {
+            let set = HidOutput::Led {
+                pad: 0,
+                r: 0x11,
+                g: 0x22,
+                b: 0x33,
+            };
+            let game = Buzzing {
+                levels: (0, 0, 0, 0),
+                hidout: vec![set],
+            };
+            let mut client = Playing::new(2, caps, game);
+            assert_eq!(client.hears(), want, "capabilities {caps:#06x}");
+            assert_eq!(client.hears(), Vec::<Vec<u8>>::new(), "the same colour");
         }
     }
 
