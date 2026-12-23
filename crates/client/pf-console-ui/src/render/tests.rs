@@ -1481,3 +1481,31 @@ fn an_item_that_goes_hands_focus_to_the_one_in_its_place() {
     assert_eq!(long.top(38), 300.0 - 50.0, "the end closes up");
     assert!(matches!(long.go(MenuDir::Down), Some(MenuPulse::Boundary)));
 }
+
+/// A tree drawn in what another one scrolls: the plate stays on its node as the tree's corner
+/// moves.
+#[test]
+fn the_plate_goes_where_the_tree_goes() {
+    let mut tree = Tree::default();
+    let on = block(&mut tree, 50.0);
+    tree.append(tree.root(), on);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    for n in 0..60 {
+        let rect = Rect::from_xywh(20.0, 200.0 - 3.0 * n as f32, 300.0, 100.0);
+        let (ui, fonts) = (Frame::default(), test_fonts(&[]));
+        tree.frame(
+            surface.canvas(),
+            &ui,
+            &fonts,
+            rect,
+            1.0,
+            1.0 / 60.0,
+            &mut |_, _| false,
+        );
+        let node = tree.target_rect(0).unwrap();
+        assert_eq!((node.left, node.top), (rect.left, rect.top));
+        if n > 1 {
+            assert_eq!(tree.plate_rect().unwrap().0, node, "frame {n}");
+        }
+    }
+}
