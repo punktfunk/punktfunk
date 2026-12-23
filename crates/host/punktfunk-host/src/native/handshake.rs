@@ -9,6 +9,7 @@
 //! Evidence: `design/hi-res-audio.md`, `design/remote-desktop-sweep.md`.
 
 use super::*;
+use crate::library::game_override_terms;
 use crate::native::bitrate::{
     audio_reserved_kbps, resolve_bitrate_kbps_for, session_pyrowave_bpp, EncDerive,
 };
@@ -1469,32 +1470,6 @@ fn cap_mode(n: &Negotiation<'_>, hello: &mut Hello, codec: crate::encode::Codec)
         );
         (hello.mode, hello.video_caps, hello.gamepad) = held;
     }
-}
-
-/// The half of a game override the host holds a client to: a lower mode, the width keeping
-/// the request's aspect; HDR off; the pad it names. It never raises: no panel is known here.
-fn game_override_terms(
-    (mode, caps, pad): (punktfunk_core::Mode, u8, GamepadPref),
-    o: &punktfunk_core::game_overrides::GameOverrides,
-    codec_max: u32,
-) -> (punktfunk_core::Mode, u8, GamepadPref) {
-    use punktfunk_core::game_overrides::{fit, GameOverrides};
-    let down = GameOverrides {
-        lines: o.lines.filter(|&l| l < mode.height),
-        hz: o.hz.filter(|&z| z < mode.refresh_hz),
-        ..GameOverrides::default()
-    };
-    let mode = if down.is_empty() {
-        mode
-    } else {
-        fit(mode, punktfunk_core::Mode::default(), &down, codec_max)
-    };
-    let caps = if crate::library::hdr_off(o) {
-        caps & !punktfunk_core::quic::VIDEO_CAP_HDR
-    } else {
-        caps
-    };
-    (mode, caps, o.gamepad_pref().unwrap_or(pad))
 }
 
 /// Stop this client's own earlier sessions, which skip their drain: its prior one (QUIC idle has

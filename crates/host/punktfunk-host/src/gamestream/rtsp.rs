@@ -673,8 +673,8 @@ fn describe_sdp(codecs: u32) -> String {
 
 /// ANNOUNCE keys → [`StreamConfig`], carrying the encode resolution its HDR verdict read.
 /// `app` is the `/launch` entry and `device` the certificate that launched it: the route, the game
-/// and the device's screen decide HDR, and the device's cap the mode. Resolution and packetSize
-/// are required.
+/// and the device's screen decide HDR; the device's cap and the game decide the mode. Resolution
+/// and packetSize are required.
 fn stream_config(
     map: &HashMap<String, String>,
     app: Option<&super::apps::AppEntry>,
@@ -734,6 +734,11 @@ fn stream_config(
     let encoder = crate::encode::resolve();
     let overrides = crate::library::Overrides::load(&crate::library::View::here());
     let game_hdr_off = app.is_some_and(|a| a.hdr_off(&overrides));
+    // The game's lines and rate under the device's cap, as `/launch` applied them.
+    let capped = (width, height, fps);
+    let (width, height, fps) = app.map_or(capped, |a| {
+        a.game_mode(&overrides, capped, codec.max_dimension())
+    });
     let facts = crate::session_plan::ColourFacts {
         asks_444: chroma.is_444(),
         size: Some((width, height)),
@@ -1603,6 +1608,40 @@ mod tests {
             (None, asked),
         ] {
             let cfg = super::stream_config(&announce(&[]), None, device).unwrap();
+            assert_eq!((cfg.width, cfg.height, cfg.fps), granted);
+        }
+    }
+
+    /// The stream runs at the mode the launched game leaves of the ask, never a larger one.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_announce_obeys_its_games_mode() {
+        const TEST: &str = "an_announce_obeys_its_games_mode";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let set = serde_json::from_value(serde_json::json!({"lines": 1080, "hz": 60})).unwrap();
+        crate::library::set_game_overrides(&crate::library::View::here(), "steam:570", set)
+            .unwrap();
+        let game = super::super::apps::AppEntry {
+            id: 1,
+            title: "t".into(),
+            compositor: None,
+            cmd: None,
+            library_id: Some("steam:570".into()),
+            icon: None,
+            prep: Vec::new(),
+        };
+        for (asked, granted) in [
+            (["3840", "2160", "120"], (1920, 1080, 60)),
+            (["1280", "720", "30"], (1280, 720, 30)),
+        ] {
+            let ask = announce(&[
+                ("x-nv-video[0].clientViewportWd", asked[0]),
+                ("x-nv-video[0].clientViewportHt", asked[1]),
+                ("x-nv-video[0].maxFPS", asked[2]),
+            ]);
+            let cfg = stream_config(&ask, Some(&game)).unwrap();
             assert_eq!((cfg.width, cfg.height, cfg.fps), granted);
         }
     }
