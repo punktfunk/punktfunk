@@ -1283,12 +1283,13 @@ fn server_hello(
         .union(t.caps.features());
     // Further screens only where this session builds displays of its own. gamescope has one
     // output: there the screen set holds them back until the session moves to a desktop, so a
-    // session that can never leave gamescope is not offered them.
-    if matches!(n.source, Punktfunk1Source::Virtual)
+    // session that can never leave gamescope is not offered them. A VR session's further screen
+    // is the room screen, which needs no display of its own.
+    let own_displays = matches!(n.source, Punktfunk1Source::Virtual)
         && t.compositor
             .is_some_and(|c| !c.output().is_the_game() || can_leave_gamescope())
-        && t.tenure.offers_screens()
-    {
+        && t.tenure.offers_screens();
+    if vr.is_some() || own_displays {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_SCREENS);
     }
     if t.host_decides {

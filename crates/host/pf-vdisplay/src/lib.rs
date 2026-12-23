@@ -450,6 +450,13 @@ impl DisplayAsleep {
 #[path = "vdisplay/mirror.rs"]
 mod mirror;
 
+/// The picture of the desktop session a flat game runs in, beside a VR session.
+#[cfg(target_os = "linux")]
+#[path = "vdisplay/desk.rs"]
+mod desk;
+#[cfg(target_os = "linux")]
+pub use desk::open_desk;
+
 // The displays a macOS host lists, mirrors and makes.
 #[cfg(target_os = "macos")]
 #[path = "vdisplay/macos.rs"]

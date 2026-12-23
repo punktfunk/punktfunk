@@ -874,6 +874,7 @@ fn on_ready(st: &mut State, conn: &Arc<Conn>, ready: &FrameReady) -> Result<(), 
         target_ns: ready.target_ns,
         range: ready.range,
         hdr_game: ready.hdr_game == 1,
+        vr_game: ready.vr_game == 1,
         generation: ready.generation,
     });
     let waiting = s.mailbox.replace(CapturedFrame {

@@ -198,8 +198,8 @@ pub fn open_portal_monitor(
 /// session's screen the output shows, `0` the first: absolute input for it aims at this head.
 /// `gamescope_cursor` reads the pointer from the output's nested Xwaylands (Linux; ignored
 /// elsewhere). `mirrored` is a session that streams a host monitor, whose capture worker
-/// encodes for it (Windows). `framing` is the encoder's: a macOS mirror's stream scales the
-/// head to its fitted size.
+/// encodes for it (Windows). `gives_way` is [`Self::giving_way`]'s. `framing` is the encoder's: a
+/// macOS mirror's stream scales the head to its fitted size.
 pub(crate) struct VirtualCaptureRequest {
     output: OutputFormat,
     codec: Option<crate::encode::Codec>,
@@ -211,11 +211,23 @@ pub(crate) struct VirtualCaptureRequest {
     screen: u8,
     gamescope_cursor: bool,
     mirrored: bool,
+    #[cfg(target_os = "linux")]
+    gives_way: bool,
     #[cfg(target_os = "macos")]
     framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
 }
 
 impl VirtualCaptureRequest {
+    /// This request for a display that is another's when `yes`
+    /// ([`VirtualDisplay::gives_way`](crate::vdisplay::VirtualDisplay::gives_way)).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn giving_way(self, yes: bool) -> Self {
+        VirtualCaptureRequest {
+            gives_way: yes,
+            ..self
+        }
+    }
+
     /// The request of a session's display of kind `shown`: the format, codec, capture, pointer
     /// source and mirroring `plan` names, on `encoder`, the session's resolution, at the wire
     /// rate `stream_hz`, for the session's screen `screen`, framed as `framing`.
@@ -242,6 +254,8 @@ impl VirtualCaptureRequest {
             screen,
             gamescope_cursor: plan.gamescope_cursor,
             mirrored: plan.mirrored,
+            #[cfg(target_os = "linux")]
+            gives_way: false,
             #[cfg(target_os = "macos")]
             framing,
         }
@@ -272,6 +286,8 @@ impl VirtualCaptureRequest {
             screen: 0,
             gamescope_cursor: false,
             mirrored,
+            #[cfg(target_os = "linux")]
+            gives_way: false,
             #[cfg(target_os = "macos")]
             framing: None,
         }
@@ -388,6 +404,10 @@ pub fn capture_virtual_output(
     if asked::kept(&request) {
         anyhow::bail!("a test keeps the request");
     }
+    #[cfg(test)]
+    if let Some(desk) = crate::native::fake_desk::capture(&vout, request.gives_way)? {
+        return Ok(desk);
+    }
     let VirtualCaptureRequest {
         output: want,
         codec,
@@ -399,18 +419,22 @@ pub fn capture_virtual_output(
         gamescope_cursor,
         // The portal path has no capture worker.
         mirrored: _mirrored,
+        gives_way,
     } = request;
     // Frames stay on one GPU: a producer elsewhere, or one that did not say where, is copied.
     let cpu_copy = crate::session_gpu::cpu_copy_reason(vout.gpu.as_deref(), &encoder).is_some();
     // `want.hdr` was resolved by [`capturer_supports_hdr_for`] before the Welcome.
     // Aim absolute input at THIS head: EXTEND backends sit beside the operator's
     // screens. `None` (Mutter/gamescope) CLEARS a stale name, e.g. after a Game-Mode
-    // switch Hyprland → gamescope has removed `PF-…`.
-    crate::inject::aim_at_head(
-        screen,
-        vout.output_name.clone().or(vout.input_output.clone()),
-        vout.preferred_mode,
-    );
+    // switch Hyprland → gamescope has removed `PF-…`. The aim is the whole host's: a picture
+    // that is another's leaves it to the session whose display it is.
+    if !gives_way {
+        crate::inject::aim_at_head(
+            screen,
+            vout.output_name.clone().or(vout.input_output.clone()),
+            vout.preferred_mode,
+        );
+    }
     // The encoder modifier probe keys on bit depth: HDR and 10-bit SDR both ride
     // the packed 10-bit fourccs.
     let bit_depth = if want.hdr || want.ten_bit_sdr { 10 } else { 8 };
@@ -503,7 +527,8 @@ pub fn capture_virtual_output(
             on_silence,
             deferred_cast: vout.deferred_cast,
             // gamescope has one stream for every session on its screen.
-            share: gamescope && crate::vdisplay::policy::prefs().get().any_join(),
+            share: gamescope && !gives_way && crate::vdisplay::policy::prefs().get().any_join(),
+            gives_way,
             ..Default::default()
         },
         // No route here. A wrong "foreign" only keeps the LINEAR offer.
