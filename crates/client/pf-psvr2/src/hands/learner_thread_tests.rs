@@ -1628,8 +1628,10 @@ fn apart(a: Place, b: Place) -> f32 {
     crate::math::length(crate::math::sub(a.position, b.position))
 }
 
+/// The larger of the two turns' angles.
 fn turn_apart(a: Place, b: Place) -> f32 {
-    a.orientation.angle_to(b.orientation)
+    let sensors = a.sensor_orientation.angle_to(b.sensor_orientation);
+    a.orientation.angle_to(b.orientation).max(sensors)
 }
 
 /// Every number of a place, bit for bit.
@@ -1713,47 +1715,47 @@ impl App {
             before = self.refresh(false)[side];
         }
         assert!(!before.place.tracked);
-        loop {
+        for _ in 0..60 {
             let now = self.refresh(true)[side];
             if now.place.tracked {
                 return vec![before, now];
             }
             before = now;
         }
+        panic!("the hand is not found");
     }
 }
 
-/// A glide that starts at the first of `told`. No step is longer than an eighth of the way from there
-/// to where the solver has the hand by then, and the solver's own step, by the part of the time that
-/// is over. Its turn takes a sixth at most, and turns on with the hand. Returns the way, metres.
+/// Checks the steps of a glide from the first of `told`, the last place shown before it. The first one
+/// takes 2 % of the way from there to where the solver has the hand, a later one an eighth at most.
+/// What the solver moves the hand by is in a step by the part of the time that is over, and a turn
+/// goes on with the hand's own. Returns the way at the find, metres.
 #[track_caller]
 fn small_steps(told: &[Told]) -> f32 {
     let from = told[0];
-    let far = |f: fn(Place, Place) -> f32| {
-        let all = told.iter().map(|t| f(t.solved, from.place));
-        all.fold(0.0, f32::max)
-    };
-    let (way, turn) = (far(apart), far(turn_apart));
-    for w in told.windows(2) {
+    for (k, w) in told.windows(2).enumerate() {
         let after = (w[1].at_ns - from.at_ns) as f32 / GLIDE_NS as f32;
         // 1.125: the way done is at most this much more than the time is.
         let over = (1.125 * after).min(1.0);
-        let step =
-            |f: fn(Place, Place) -> f32| (f(w[0].place, w[1].place), f(w[0].solved, w[1].solved));
-        let ((shown, own), (shown_turn, own_turn)) = (step(apart), step(turn_apart));
+        let step = |f: fn(Place, Place) -> f32| {
+            let shown = f(w[0].place, w[1].place);
+            match k {
+                0 => (shown, 0.02 * f(w[1].solved, from.place)),
+                _ => {
+                    let own = f(w[0].solved, w[1].solved);
+                    (shown, 0.125 * f(w[0].solved, from.place) + own * over)
+                }
+            }
+        };
+        let ((shown, most), (turn, turn_most)) = (step(apart), step(turn_apart));
+        // 1 mm: the grip swings about the ring. 0.04 rad: the hand's own turn in a refresh.
+        assert!(shown < most + 1e-3, "{after:.2}: {shown} m, {most}");
         assert!(
-            shown < way / 8.0 + own * over + 1e-3,
-            "{after:.2}: {:.1} cm of {:.1}, the solver's own {:.1}",
-            shown * 100.0,
-            way * 100.0,
-            own * 100.0
-        );
-        assert!(
-            shown_turn < turn / 6.0 + own_turn * over + 0.04,
-            "{after:.2}: turned {shown_turn:.3} of {turn:.3}, the solver's own {own_turn:.3}"
+            turn < turn_most + 0.04,
+            "{after:.2}: {turn} rad, {turn_most}"
         );
     }
-    way
+    apart(told[1].solved, from.place)
 }
 
 /// Hands lost for different times in a fast swing. Each stands still, then goes to where the solver
@@ -1764,10 +1766,17 @@ fn a_found_hand_glides_to_its_place() {
     let mut ways = Vec::new();
     for turn in 0..10 {
         let side = turn % 2;
-        let mut told = app.find(side, 40 + 5 * turn);
+        (0..38 + 5 * turn).for_each(|_| _ = app.refresh(false));
+        // Six of the finds start from a turn that is 0.5 rad off.
+        if turn % 4 < 2 {
+            let missed = Quat::from_axis_angle([0.0, 1.0, 0.0], 0.5);
+            let held = lock(&app.s.hands.state).hands[side].held.unwrap();
+            let align = missed * held.align;
+            lock(&app.s.hands.state).hands[side].held = Some(Held { align, ..held });
+        }
+        let mut told = app.find(side, 2);
         told.extend((0..20).map(|_| app.refresh(true)[side]));
         let way = small_steps(&told);
-        assert!(apart(told[0].place, told[1].place) < way * 0.02 + 1e-3);
         for t in &told {
             assert_eq!(t.place.linear_velocity, t.solved.linear_velocity);
             assert_eq!(t.place.angular_velocity, t.solved.angular_velocity);
@@ -1907,9 +1916,13 @@ fn a_hand_lost_in_a_glide_glides_on() {
     assert!(!lost.place.tracked);
     assert!(apart(lost.solved, last.solved) < apart(lost.solved, last.place) / 2.0);
     told.push(lost);
-    while !told[told.len() - 1].place.tracked {
+    for _ in 0..60 {
+        if told[told.len() - 1].place.tracked {
+            break;
+        }
         told.push(app.refresh(true)[0]);
     }
+    assert!(told[told.len() - 1].place.tracked, "the hand is not found");
     let again = told.len() - 2;
     let glide = lock(&app.s.hands.state).hands[0].glide.unwrap();
     assert_eq!(glide.from_ns, told[again].at_ns);
