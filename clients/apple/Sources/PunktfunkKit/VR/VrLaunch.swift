@@ -115,6 +115,12 @@ struct VrHeadsetWait {
     private var opened = 0
     private var asked = 0
     private var shown: VrHeadsetMissing?
+    private var brought = false
+    private var advised = false
+
+    /// An ask of this start put the display on the desktop, so the app may take it off again. Not
+    /// once the player was told to choose Extended Display: then that choice may keep it there.
+    var broughtDisplay: Bool { brought && !advised }
 
     mutating func note(_ facts: VrHeadsetFacts, at now: TimeInterval) {
         guard facts != self.facts else { return }
@@ -126,12 +132,14 @@ struct VrHeadsetWait {
     /// A new stream was asked for.
     mutating func begin() {
         (waited, opened, asked, shown) = (false, 0, 0, nil)
+        (brought, advised) = (false, false)
     }
 
     /// An ask came back at `now`, which can be a while after the step: the next one waits from
     /// here. Without a way to ask, the player is told next.
     mutating func askReturned(_ answer: VrDisplay.Asked, at now: TimeInterval) {
         since = now
+        if answer == .taken { brought = true }
         if answer == .unavailable { asked = Self.asks }
     }
 
@@ -145,12 +153,15 @@ struct VrHeadsetWait {
         // Only a settled loss counts as an unplug: an ask may drop the display for a moment, and a
         // loose cable the USB. Counting those would ask without end.
         if settled, !facts.usb || facts.missing == .display { asked = 0 }
+        // A display plugged in again stands where macOS puts it.
+        if settled, facts.display == .nowhere { brought = false }
         if settled, facts.missing == .desktop, asked < Self.asks {
             asked += 1
             shown = nil
             return .ask
         }
         if facts.complete { shown = nil } else if settled { shown = facts.missing }
+        if shown == .desktop { advised = true }
         return .wait(shown)
     }
 

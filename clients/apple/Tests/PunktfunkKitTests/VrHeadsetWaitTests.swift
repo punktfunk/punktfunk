@@ -160,6 +160,49 @@ final class VrHeadsetWaitTests: XCTestCase {
         XCTAssertEqual(again.last, .wait(.desktop))
     }
 
+    /// Only a taken ask of this start counts, and neither an unplug nor the advice before the end.
+    func testWhetherTheAppBroughtTheDisplay() {
+        func asked(_ answer: VrDisplay.Asked = .taken) -> VrHeadsetWait {
+            var wait = VrHeadsetWait()
+            wait.begin()
+            wait.note(kept, at: 0)
+            XCTAssertFalse(wait.broughtDisplay)
+            XCTAssertEqual(wait.step(at: settled), .ask)
+            wait.askReturned(answer, at: settled)
+            wait.note(answer == .taken ? up : kept, at: 3)
+            return wait
+        }
+        XCTAssertTrue(asked().broughtDisplay)
+        XCTAssertFalse(asked(.refused).broughtDisplay)
+        XCTAssertFalse(asked(.unavailable).broughtDisplay)
+
+        var wait = asked()
+        wait.note(VrHeadsetFacts(display: .desktop), at: 10)
+        XCTAssertEqual(wait.step(at: 10 + settled), .wait(.usb))
+        XCTAssertTrue(wait.broughtDisplay, "only its USB is gone")
+        wait.note(off, at: 20)
+        XCTAssertEqual(wait.step(at: 21), .wait(.usb))
+        XCTAssertTrue(wait.broughtDisplay, "a short loss")
+        XCTAssertEqual(wait.step(at: 20 + settled), .wait(.headset))
+        wait.note(up, at: 30)
+        XCTAssertEqual(wait.step(at: 30 + settled), .open)
+        XCTAssertFalse(wait.broughtDisplay, "macOS put it there at the next plug-in")
+
+        wait = asked()
+        wait.note(kept, at: 10)
+        XCTAssertEqual(run(&wait, from: 10).last, .wait(.desktop))
+        XCTAssertFalse(wait.broughtDisplay, "the player was told")
+        wait.note(off, at: 100)
+        _ = run(&wait, from: 100)
+        wait.note(kept, at: 200)
+        XCTAssertGreaterThan(run(&wait, from: 200).asks, 0)
+        XCTAssertFalse(wait.broughtDisplay, "told once in this start")
+
+        wait = asked()
+        wait.begin()
+        XCTAssertFalse(wait.broughtDisplay, "a new start")
+    }
+
     /// An ask takes back the advice of an earlier missing part.
     func testAnAskClearsTheText() {
         var wait = VrHeadsetWait()
