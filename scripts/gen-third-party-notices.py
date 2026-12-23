@@ -70,7 +70,8 @@ LICENSE_OVERRIDES = {
 
 # Third-party source trees VENDORED inside first-party workspace crates — the
 # workspace-member skip in main() hides them from `cargo metadata`, so they are listed
-# here explicitly: (label, license file relative to the repo root, source URL).
+# here explicitly: (label, license file relative to the repo root, source URL). A fourth field names
+# the workspace crate that holds the tree: a `--packages` file lists it only if it links that crate.
 VENDORED_TREES = [
     ("Lucide 0.462.0 (icon path data, crates/client/pf-console-ui)",
      "crates/client/pf-console-ui/LUCIDE-LICENSE",
@@ -105,20 +106,24 @@ VENDORED_TREES = [
     # The hand solver, C++ compiled into the macOS client.
     ("Monado's Mac port, constellation tracker (vendored, crates/client/pf-psvr2)",
      "crates/client/pf-psvr2/vendor/monado/LICENSES/BSL-1.0.txt",
-     "https://github.com/NikNakk/monado"),
+     "https://github.com/NikNakk/monado", "pf-psvr2"),
     ("PS VR2 Sense light table, data read out of Sony's PC driver "
      "(through Monado's Mac port, crates/client/pf-psvr2)",
      "crates/client/pf-psvr2/vendor/monado/LICENSES/BSL-1.0.txt",
-     "https://github.com/NikNakk/monado"),
+     "https://github.com/NikNakk/monado", "pf-psvr2"),
     ("Eigen 3.4.0 headers (vendored, crates/client/pf-psvr2)",
      "crates/client/pf-psvr2/vendor/eigen/COPYING.MPL2",
-     "https://gitlab.com/libeigen/eigen/-/tree/3.4.0"),
+     "https://gitlab.com/libeigen/eigen/-/tree/3.4.0", "pf-psvr2"),
     ("Eigen 3.4.0, BFloat16.h (vendored, crates/client/pf-psvr2)",
      "crates/client/pf-psvr2/vendor/eigen/COPYING.APACHE",
-     "https://gitlab.com/libeigen/eigen/-/tree/3.4.0"),
+     "https://gitlab.com/libeigen/eigen/-/tree/3.4.0", "pf-psvr2"),
+    ("Eigen 3.4.0, Intel's BLAS, LAPACKE and MKL bridges (vendored, none of their code is compiled: it needs "
+     "EIGEN_USE_BLAS, EIGEN_USE_LAPACKE or EIGEN_USE_MKL, crates/client/pf-psvr2)",
+     "crates/client/pf-psvr2/vendor/eigen/COPYING.BSD",
+     "https://gitlab.com/libeigen/eigen/-/tree/3.4.0", "pf-psvr2"),
     ("Eigen 3.4.0, notices inside three headers (vendored, crates/client/pf-psvr2)",
      "crates/client/pf-psvr2/vendor/eigen/NOTICES-IN-HEADERS.txt",
-     "https://gitlab.com/libeigen/eigen/-/tree/3.4.0"),
+     "https://gitlab.com/libeigen/eigen/-/tree/3.4.0", "pf-psvr2"),
     # The PS VR2 lens model and its table, ported to Swift for the Mac client's VR presenter.
     ("Halliday lens model (Swift port, clients/apple/Sources/PunktfunkKit/VR/vendor)",
      "clients/apple/Sources/PunktfunkKit/VR/vendor/LICENSE-HALLIDAY",
@@ -227,7 +232,10 @@ def main():
 
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     vendored = []
-    for label, lic_path, url in VENDORED_TREES:
+    linked = None if keep is None else {by_id[i]["name"] for i in keep}
+    for label, lic_path, url, *owner in VENDORED_TREES:
+        if owner and linked is not None and owner[0] not in linked:
+            continue
         full = os.path.join(repo_root, lic_path)
         try:
             with open(full, encoding="utf-8", errors="replace") as f:
