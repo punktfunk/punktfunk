@@ -607,6 +607,7 @@ impl Hands {
     }
 
     /// Tells vrserver [`Self::steps`], and `waits` how long each new report can have waited for it.
+    /// Disconnected controllers go first: a hand whose kind changes never has two connected.
     /// No lock is held while vrserver is called: it may call [`Self::activate`] from inside an add.
     pub fn follow(
         &self,
@@ -617,7 +618,9 @@ impl Hands {
         waits: &Times,
     ) {
         let steps = self.steps(read, session, headset, now_ns);
-        for (n, step) in steps.into_iter().enumerate() {
+        let mut steps: Vec<_> = steps.into_iter().enumerate().collect();
+        steps.sort_by_key(|(_, step)| !matches!(step, Step::Update(u) if u.pose.connected == 0));
+        for (n, step) in steps {
             let (kind, hand) = (KINDS[n / 2], n % 2);
             match step {
                 Step::Nothing => {}
@@ -1384,13 +1387,19 @@ pub(crate) mod tests {
             ("Sense", 0, &TOUCH),
             ("1", model::PSVR2_SENSE, &SENSE_AS_TOUCH),
         ] {
-            let mut s = both(NOW);
-            (s.left.model, s.right.model) = (model, model);
-            let steps = Hands::new(forced(name), false).steps(Some(s), SESSION, true, NOW);
-            let added = (0..DEVICES).filter(|n| steps[*n] == Step::Add);
-            let added: Vec<_> = added.map(|n| KINDS[n / 2].serials[n % 2]).collect();
+            let added = offered(name, [model, model]);
             assert_eq!(added, want.serials, "{name:?}, model {model}");
         }
+    }
+
+    /// The hands may hold different controllers, and each gets its own kind.
+    #[test]
+    fn each_hand_gets_the_kind_it_holds() {
+        let (sense, touch) = (SENSE_AS_TOUCH.serials, TOUCH.serials);
+        let added = offered("", [model::PSVR2_SENSE, 9]);
+        assert_eq!(added, [touch[RIGHT], sense[LEFT]]);
+        let added = offered("", [9, model::PSVR2_SENSE]);
+        assert_eq!(added, [touch[LEFT], sense[RIGHT]]);
     }
 
     /// SteamVR binds a Sense by all that it binds a Touch by, and draws it as a Sense.
@@ -1427,6 +1436,16 @@ pub(crate) mod tests {
             let steps = Hands::new(forced(name), false).steps(Some(s), SESSION, true, NOW);
             assert_eq!(steps, [const { Step::Nothing }; DEVICES]);
         }
+    }
+
+    /// The serial numbers added, by device number, for the models in the left and the right hand
+    /// while `name` is the developer's name for a kind.
+    fn offered(name: &str, models: [u16; 2]) -> Vec<&'static str> {
+        let mut s = both(NOW);
+        [s.left.model, s.right.model] = models;
+        let steps = Hands::new(forced(name), false).steps(Some(s), SESSION, true, NOW);
+        let added = (0..DEVICES).filter(|n| steps[*n] == Step::Add);
+        added.map(|n| KINDS[n / 2].serials[n % 2]).collect()
     }
 
     /// Plays vrserver: it activates every device a step adds.

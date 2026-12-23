@@ -23,12 +23,20 @@ Each `.json` places the controller's poses in the device's raw pose. `openxr_gri
 in `drivers/steamvr/src/pose.rs`. The other poses follow Monado's PlayStation VR2 Sense driver
 (`pssense_driver.c`, BSL-1.0), and `base` is the measured end of the handle.
 
+Monado has `tip` at +37.4 and the hand model at +39.4 degrees, in a block it does not compile. Ours
+are negative, like the aim Monado does use: -39.4 by the same function, and by our client, whose aim
+is 60 degrees below the grip's +20.6. A `tip` of +37.4 would point 77 degrees above that aim.
+
+Each `_thumbnail.png` is our own render of the model beside it, cut to a square and scaled to 256
+pixels.
+
 ## Regenerating the files
 
 The scan and the master are not in this repository. The maintainer keeps the master: a Blender file
 and the scripts that build it from the scan. Its `make.sh` fits the body to the prepared scan, builds
 the parts and writes the files of this folder, the same bytes each time. Change the master, never an
-`.obj` by hand.
+`.obj` by hand. It writes neither the `_thumbnail.png` files nor the `thumbnail` line of each `.json`:
+put both back after a run.
 
 The model's place in the hand is one transform, `LIGHTS_IN_RAW` in the master's `finish.py`: a turn
 of -39 degrees about x, then (±14.32, 7.713, 103.99) mm, x positive for the right hand.

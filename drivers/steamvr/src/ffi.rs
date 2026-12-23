@@ -389,6 +389,8 @@ mod tests {
         refuses: bool,
         /// Each add's serial number and class, refused ones too.
         offers: Vec<(String, i32)>,
+        /// The device of each pose, in the order told.
+        poses: Vec<u32>,
         /// The properties by container and number.
         props: BTreeMap<(u64, u32), Vec<u8>>,
     }
@@ -396,6 +398,7 @@ mod tests {
     static SEEN: Mutex<Seen> = Mutex::new(Seen {
         refuses: true,
         offers: Vec::new(),
+        poses: Vec::new(),
         props: BTreeMap::new(),
     });
 
@@ -410,7 +413,10 @@ mod tests {
     /// The interfaces the fake has: the host, the properties, and one that does nothing.
     static FAKES: LazyLock<[usize; 3]> = LazyLock::new(|| {
         [
-            object(&[(0, device_added as *const c_void)]),
+            object(&[
+                (0, device_added as *const c_void),
+                (1, pose_told as *const c_void),
+            ]),
             object(&[
                 (1, write_props as *const c_void),
                 (3, container_of as *const c_void),
@@ -471,6 +477,11 @@ mod tests {
         unsafe { (**device)(device.cast(), id) == 0 }
     }
 
+    /// `TrackedDevicePoseUpdated`.
+    extern "C" fn pose_told(_: usize, id: u32, _: *const c_void, _: u32) {
+        seen().poses.push(id);
+    }
+
     extern "C" fn container_of(_: usize, id: u32) -> u64 {
         1000 + u64::from(id)
     }
@@ -512,7 +523,8 @@ mod tests {
     /// Through the shim, each hand's device of each kind is its own: the serial number it is added
     /// under leads to that kind's type and model, and to that hand's role and charge. A refused add is
     /// tried again after a while, and an added device never. A client whose controllers have no
-    /// known model comes second here and gets a Touch. The Sense's own type comes last.
+    /// known model comes second here and gets a Touch. When both hands change their kind, vrserver
+    /// hears of the disconnected devices first. The Sense's own type comes last.
     #[test]
     fn vrserver_gets_each_device_as_itself() {
         let calls: &'static Calls = Box::leak(Box::new(Calls {
@@ -549,6 +561,11 @@ mod tests {
         assert_eq!(waits.take().len(), 2, "each hand's one update");
         assert_eq!(follow(driver, 2, 0, 180 * second), 6, "another kind");
         assert_eq!(follow(driver, 2, 0, 240 * second), 6, "added");
+        for (model, at, order) in [(1, 250, [5, 6, 3, 4]), (0, 260, [3, 4, 5, 6])] {
+            follow(driver, 2, model, at * second);
+            let poses = &seen().poses;
+            assert!(poses.ends_with(&order), "model {model}: {poses:?}");
+        }
         assert_eq!(follow(sense, 1, 1, 300 * second), 8, "the Sense's type");
         assert_eq!(follow(sense, 1, 1, 360 * second), 8, "added");
 

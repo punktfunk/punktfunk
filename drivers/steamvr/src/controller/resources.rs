@@ -362,9 +362,15 @@ fn no_touch_name_is_left_behind() {
     }
 }
 
-/// SteamVR takes a pose from the render model's component of its name, and one without a component
-/// is the raw pose: a game would aim about 40 degrees off. The model goes with this driver's profile
-/// and with Touch's own.
+/// The three numbers under `what` of the component `pose` of a render model.
+fn placed(model: &Value, pose: &str, what: &str) -> [f64; 3] {
+    let at = &model["components"][pose]["component_local"][what];
+    [0, 1, 2].map(|i| at[i].as_f64().expect("a number"))
+}
+
+/// SteamVR takes a pose from the render model's component of its name. Valve documents `/pose/tip` as
+/// the raw pose of a model without a `tip`: a game that aims by it would point 37 degrees too high.
+/// The model goes with this driver's profile and with Touch's own.
 #[test]
 fn each_model_holds_the_poses() {
     let profile = profile();
@@ -394,6 +400,28 @@ fn each_model_holds_the_poses() {
         let grip = &model["components"]["openxr_grip"]["component_local"];
         assert_eq!(grip["origin"], serde_json::json!([x, y, z]));
         assert_eq!(grip["rotate_xyz"], serde_json::json!([turn, 0.0, 0.0]));
+        // The client's aim is 60 degrees below its grip: `AIM_TO_GRIP_DEG` in `pf-psvr2`.
+        for (pose, within) in [
+            ("openxr_aim", 0.01),
+            ("tip", 5.0),
+            ("openxr_handmodel", 5.0),
+        ] {
+            let turned = placed(&model, pose, "rotate_xyz");
+            let off = [turned[0] - (turn - 60.0), turned[1], turned[2]];
+            assert!(off.iter().all(|d| d.abs() < within), "{pose}: {turned:?}");
+        }
+    }
+    // Mirrored, x and the turns about y and z change their sign. The turn about x keeps it.
+    let [left, right] = [0, 1].map(|hand| model(hand).1);
+    for (name, part) in left["components"].as_object().expect("components") {
+        if part["component_local"].is_null() {
+            continue;
+        }
+        let [l, r] = [&left, &right].map(|m| placed(m, name, "origin"));
+        assert_eq!(l, [-r[0], r[1], r[2]], "{name}");
+        let [l, r] = [&left, &right].map(|m| placed(m, name, "rotate_xyz"));
+        let odd = [l[0] - r[0], (l[1] + r[1]) % 360.0, (l[2] + r[2]) % 360.0];
+        assert_eq!(odd, [0.0; 3], "{name}: {l:?}, {r:?}");
     }
 }
 
@@ -468,6 +496,7 @@ fn every_path_leads_somewhere() {
     for hand in [0, 1] {
         let (at, model) = model(hand);
         named.insert(at.join(format!("{}.json", at.file_name().unwrap().display())));
+        named.insert(at.join(model["thumbnail"].as_str().expect("a thumbnail")));
         for part in model["components"]
             .as_object()
             .expect("components")
