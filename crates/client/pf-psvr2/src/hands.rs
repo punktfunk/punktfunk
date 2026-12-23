@@ -1135,6 +1135,8 @@ fn from_rotvec(v: [f64; 3]) -> [f64; 4] {
 }
 
 #[cfg(test)]
+mod learn_tests;
+#[cfg(test)]
 mod solver_tests;
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ const NAN: f32 = f32::NAN;
 /// Each controller tells its turn in a world of its own: this far about y from the head's.
 const OWN_WORLD: f64 = 1.2;
 
-fn rig() -> Rig {
+pub(super) fn rig() -> Rig {
     let bytes = file(|v| {
         without_a_table(v);
         // Two cameras above and two below, turned outwards and down as x, y degrees.
@@ -79,15 +79,36 @@ fn reading(rig: &Rig, side: usize, t: i64) -> ([f32; 3], [f32; 3], [f32; 4]) {
     (gyro, accel, own.map(|v| v as f32))
 }
 
-/// The lights of the hands in `seen` that face each camera, each up to 0.15 px off its place.
-fn pictures(rig: &Rig, seen: [bool; 2], t: i64) -> [Vec<sys::Light>; 4] {
-    let mut noise = t as u64;
-    let mut off = || {
-        noise = noise
+/// Offsets of up to `most` either way, the same ones for the same `t`.
+pub(super) fn noise(t: i64, most: f64) -> impl FnMut() -> f64 {
+    let mut state = t as u64;
+    move || {
+        state = state
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1);
-        ((noise >> 40) as f64 / (1u64 << 24) as f64 - 0.5) * 0.3
-    };
+        ((state >> 40) as f64 / (1u64 << 24) as f64 - 0.5) * 2.0 * most
+    }
+}
+
+/// Where a camera with this lens sees a light of the controller held at `held` in the camera's
+/// frame. `None` when the light does not face it.
+pub(super) fn seen_at(
+    lens: &[f64; 8],
+    held: Rigid,
+    [x, y, z, nx, ny, nz]: [f64; 6],
+) -> Option<[f64; 2]> {
+    let p = rotate(held.q, [x, y, z]);
+    let p: [f64; 3] = std::array::from_fn(|k| p[k] + held.p[k]);
+    let n = rotate(held.q, [nx, ny, nz]);
+    let far = p.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let facing = -(0..3).map(|k| p[k] * n[k]).sum::<f64>() / far;
+    // The lens looks along +z with y down.
+    (facing > SHOWS && p[2] < -0.05).then(|| kb4(lens, [p[0], -p[1], -p[2]]))
+}
+
+/// The lights of the hands in `seen` that face each camera, each up to 0.15 px off its place.
+fn pictures(rig: &Rig, seen: [bool; 2], t: i64) -> [Vec<sys::Light>; 4] {
+    let mut off = noise(t, 0.15);
     std::array::from_fn(|c| {
         let cam = &rig.calibration.cameras[c];
         let from_world = Rigid {
@@ -98,20 +119,14 @@ fn pictures(rig: &Rig, seen: [bool; 2], t: i64) -> [Vec<sys::Light>; 4] {
         let mut out = Vec::new();
         for side in (0..2).filter(|&side| seen[side]) {
             let held = from_world.compose(truth(side, t));
-            for [x, y, z, nx, ny, nz] in rig.calibration.controllers[side].lights {
-                let p = rotate(held.q, [x, y, z]);
-                let p: [f64; 3] = std::array::from_fn(|k| p[k] + held.p[k]);
-                let n = rotate(held.q, [nx, ny, nz]);
-                let far = p.iter().map(|v| v * v).sum::<f64>().sqrt();
-                let facing = -(0..3).map(|k| p[k] * n[k]).sum::<f64>() / far;
-                // The lens looks along +z with y down.
-                let [u, v] = kb4(&cam.lens, [p[0], -p[1], -p[2]]);
+            for light in rig.calibration.controllers[side].lights {
                 let inside = |v: f64| (0.0..508.0).contains(&v);
-                if facing > SHOWS && p[2] < -0.05 && inside(u) && inside(v) {
-                    out.push(sys::Light {
+                match seen_at(&cam.lens, held, light) {
+                    Some([u, v]) if inside(u) && inside(v) => out.push(sys::Light {
                         x: (u + off()) as f32,
                         y: (v + off()) as f32,
-                    });
+                    }),
+                    _ => {}
                 }
             }
         }
