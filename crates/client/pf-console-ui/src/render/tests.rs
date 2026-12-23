@@ -1568,3 +1568,61 @@ impl Painter for Where {
         self.0.set((m.translate_x(), m.translate_y(), top));
     }
 }
+
+/// Says what it was drawn by.
+struct Looked(Seeing);
+
+impl PartialEq for Looked {
+    fn eq(&self, other: &Looked) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Painter for Looked {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (100.0, 50.0)
+    }
+
+    fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, look: &Look) {
+        self.0.set(Some(*look));
+    }
+}
+
+type Seeing = Rc<Cell<Option<Look>>>;
+
+/// Two cells, the second four steps after the first.
+fn cells() -> (Tree, [NodeId; 2], [Seeing; 2]) {
+    let mut tree = Tree::default();
+    let looks = [Seeing::default(), Seeing::default()];
+    let nodes = [0, 1].map(|i| {
+        let painter = Painted::new(Looked(looks[i].clone()));
+        let cell = tree.create(Kind::Paint(Some(painter)));
+        tree.set(cell, Attr::Focusable(Some(4.0)));
+        tree.set(cell, Attr::Aims(true));
+        tree.listen(cell, "activate", true);
+        tree.append(tree.root(), cell);
+        cell
+    });
+    (tree, nodes, looks)
+}
+
+#[test]
+fn the_cells_of_a_grid_arrive_a_step_after_each_other() {
+    let (mut tree, nodes, looks) = cells();
+    let travel = |i: usize| looks[i].get().unwrap().arrived.travel;
+    frame(&mut tree);
+    assert_eq!(travel(1), 1.0, "nothing says that it arrives");
+    for (i, n) in nodes.into_iter().enumerate() {
+        tree.set(n, Attr::Enter(Some(Enter::Cell(4 * i))));
+    }
+    frame(&mut tree);
+    assert!(travel(0) < 1e-9 && travel(1) < 1e-9);
+    for _ in 0..8 {
+        frame(&mut tree);
+    }
+    assert!(travel(0) > travel(1), "{} {}", travel(0), travel(1));
+    for _ in 0..90 {
+        frame(&mut tree);
+    }
+    assert_eq!((travel(0), travel(1)), (1.0, 1.0));
+}

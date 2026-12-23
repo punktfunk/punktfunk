@@ -311,8 +311,8 @@ pub(crate) struct Tree {
     pub(super) recoiling: Option<NodeId>,
     pub(super) bump_axis: Axis,
     pub(super) age: f64,
-    /// The rows and the cards arriving ([`Enter`]), until the last of them has.
-    pub(super) entrance: Option<[Entrance; 2]>,
+    /// The rows, the cards and the cells arriving ([`Enter`]), until the last of them has.
+    pub(super) entrance: Option<[Entrance; 3]>,
     /// The nodes have started to arrive.
     pub(super) came: bool,
     /// Nothing has been drawn yet: the first frame lands every motion at once.
