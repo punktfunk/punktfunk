@@ -33,12 +33,11 @@ pub fn open_desk(kept: Option<(Compositor, u64)>) -> Option<Box<dyn VirtualDispl
 }
 
 impl VirtualDisplay for DeskDisplay {
-    /// The running gamescope as a session attaches to it: a mirrored gamescope head is captured
-    /// under no gamescope rule, and its reliable node needs them.
+    /// Each source says under whose rules its picture is captured.
     fn kind(&self) -> DisplayKind {
         match self.source {
-            Source::Gamescope(_) => DisplayKind::Own(Compositor::Gamescope),
-            Source::Kept(compositor, _) => DisplayKind::Mirror(compositor),
+            Source::Gamescope(session) => session.kind(),
+            Source::Kept(compositor, _) => mirror::kind(compositor),
         }
     }
 

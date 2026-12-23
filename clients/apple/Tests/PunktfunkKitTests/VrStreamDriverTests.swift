@@ -1623,7 +1623,9 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(o.audioChannels, 6)
         XCTAssertEqual(o.audioRateHz, 96_000)
         XCTAssertEqual(o.audioBits, 24)
-        XCTAssertEqual(o.clientCaps, PunktfunkConnection.clientCapKeepHostAudio)
+        XCTAssertEqual(
+            o.clientCaps,
+            PunktfunkConnection.clientCapKeepHostAudio | PunktfunkConnection.clientCapPadAudio)
         XCTAssertEqual(o.videoCaps, PunktfunkConnection.videoCap444)
         XCTAssertEqual(dialOffer(s, hw444: false).videoCaps, 0, "no real-time 4:4:4 decoder")
         s.codec = "pyrowave"
