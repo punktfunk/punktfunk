@@ -308,16 +308,16 @@ fn a_public_cover_never_sees_this_consoles_certificate() {
 }
 
 /// A power action is an empty `POST` named by its id. Taken or refused, the player reads one
-/// notice, with the lane's sentence for a refusal.
+/// sentence, with the cause of a refusal as its tail.
 #[test]
 fn a_power_action_is_an_empty_post() {
     let sent = client::hostcard_action_sent_body("Desk", "Sleep host");
     let failed = |why: &str| client::hostcard_action_failed("Sleep host", why);
     let answers = [
         (202, sent),
-        (401, failed(console::console_lib_not_paired())),
-        (403, failed(console::console_lib_not_paired())),
-        (409, failed(&console::console_lib_http(409))),
+        (401, failed(&phrase(console::console_lib_not_paired()))),
+        (403, failed(&phrase(console::console_lib_not_paired()))),
+        (409, failed(&phrase(&console::console_lib_http(409)))),
     ];
     for (status, notice) in answers {
         let mut desk = Paired::with(TestHost::start(move |_| json(status, "{}")));
@@ -575,7 +575,7 @@ fn an_answer_that_fails_reads_as_its_kind() {
     let answers = [
         ("401", json(401, "{}"), not_paired, false),
         ("403", json(403, "{}"), not_paired, false),
-        ("500", json(500, "{}"), http.as_str(), false),
+        ("500", json(500, "{}"), http.as_str(), true),
         ("a cut body", cut, bad_reply, true),
         ("no HTTP", not_http, bad_reply, true),
         ("no JSON", json(200, "<html>"), bad_reply, true),

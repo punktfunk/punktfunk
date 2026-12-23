@@ -28,7 +28,7 @@ use pf_client_core::display_targets::{Pick, Targets};
 use pf_client_core::host_list::same_host;
 use pf_client_core::library::GameOverrides;
 use pf_client_core::trust::{self, Answered, HostEdit};
-use pf_console_ui::{ConsoleCmd, ConsoleHandles, RequestKey};
+use pf_console_ui::{ConsoleCmd, ConsoleHandles, RequestKey, WakeStatus};
 use punktfunk_core::client::{NativeClient, PqPin};
 use punktfunk_core::PunktfunkError;
 
@@ -39,7 +39,8 @@ use crate::services::power::PowerRights;
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{self, shared};
 
-use workers::{ArtReceiver, PairOutcome, Swept};
+pub use workers::Pairings;
+use workers::{ArtReceiver, Swept};
 
 /// How often every row is re-probed for its presence pip. Ten seconds is the desktop's
 /// cadence; a console probes sequentially on one thread rather than in parallel, so the sweep
@@ -128,11 +129,19 @@ pub struct Service {
     overrides: (String, HashMap<String, GameOverrides>),
     /// Covers as they arrive, encoded — see [`workers::spawn_art`].
     art: Option<ArtReceiver>,
-    pair: Option<Receiver<PairOutcome>>,
+    /// The pairings this service saves; see [`Pairings`].
+    pub pairings: Pairings,
     /// The waiting `RequestAccess` and the flag a `CancelPair` under its key sets.
     pair_cancel: Option<(RequestKey, Arc<AtomicBool>)>,
     /// Set for the wake worker to see; taking it is how a cancel or a second wake stops it.
     wake_cancel: Option<Arc<AtomicBool>>,
+    /// The host being woken, and where its worker hears of the addresses it advertises from.
+    waking: Option<(trust::KnownHost, Sender<(String, u16)>)>,
+    /// A woken host as it was saved, where it answered and its online status, from the worker.
+    woken_tx: Sender<(trust::KnownHost, Answered, WakeStatus)>,
+    woken: Receiver<(trust::KnownHost, Answered, WakeStatus)>,
+    /// A woken host's online status, until the rows with the address it answered at are out.
+    woke: Option<WakeStatus>,
     /// The console's input test is up: the menu loop feeds it the pads instead of menu moves.
     pad_test: bool,
 }
@@ -151,6 +160,7 @@ impl Service {
         let (picked_tx, picked) = std::sync::mpsc::channel();
         let (pq_kept_tx, pq_kept) = std::sync::mpsc::channel();
         let (typed_tx, typed) = std::sync::mpsc::channel();
+        let (woken_tx, woken) = std::sync::mpsc::channel();
         Self {
             handles,
             store,
@@ -175,9 +185,13 @@ impl Service {
             games: None,
             overrides: (String::new(), HashMap::new()),
             art: None,
-            pair: None,
+            pairings: Pairings::default(),
             pair_cancel: None,
             wake_cancel: None,
+            waking: None,
+            woken_tx,
+            woken,
+            woke: None,
             pad_test: false,
         }
     }
@@ -202,17 +216,22 @@ impl Service {
             self.service();
         }
         self.publish_rows();
+        if let Some(status) = self.woke.take() {
+            self.handles.console.set_wake(Some(status));
+        }
     }
 
-    /// The background's answers, on the service cadence: adverts, sweeps, games, art, pairing,
-    /// the rows a screen pick read back, and the ML-DSA-87 pins a speed test's dial changed.
+    /// The background's answers, on the service cadence: adverts, sweeps, games, art, pairing, a
+    /// woken host, the rows a screen pick read back, and the ML-DSA-87 pins a speed test's dial
+    /// changed.
     fn service(&mut self) {
         self.hear_adverts();
         self.drain_sweep();
         self.drain_typed();
         self.drain_games();
         self.drain_art();
-        self.drain_pair();
+        self.drain_pairings();
+        self.drain_woken();
         for (key, rows) in self.picked.try_iter() {
             self.screens.insert(key, (Instant::now(), Some(rows)));
             self.rows_dirty = true;
@@ -223,13 +242,18 @@ impl Service {
         }
     }
 
-    /// Folds what the browse heard into the live adverts, and teaches each advert's saved host
-    /// what it carries.
+    /// Folds what the browse heard into the live adverts, teaches each advert's saved host what it
+    /// carries, and tells a wake where its host advertises from.
     fn hear_adverts(&mut self) {
         let Some(browse) = self.client.browse.as_mut() else {
             return;
         };
         let arrived = browse.poll();
+        if let Some((waking, heard)) = &self.waking {
+            for d in arrived.iter().filter(|d| same_host(waking, d)) {
+                let _ = heard.send((d.addr.clone(), d.port));
+            }
+        }
         for host in &arrived {
             self.store.edit(|state| {
                 let mut changed = false;
@@ -259,6 +283,7 @@ impl Service {
         if let Some(cancel) = self.wake_cancel.take() {
             cancel.store(true, Ordering::SeqCst);
         }
+        self.waking = None;
         self.keep_pq_pins();
     }
 
@@ -277,19 +302,21 @@ impl Service {
                 pin,
                 device_name,
                 req,
-            } => self.start_pair(addr, port, req, move |addr, port, id| {
-                // Gated on somebody walking to their PC, so the long host budget.
-                NativeClient::pair(
-                    addr,
-                    port,
-                    (&id.0, &id.1),
-                    store::pq_offer(),
-                    &pin,
-                    &device_name,
-                    budget::HOST_WAIT,
-                )
-                .map_err(|e| crate::core::errors::pair_message(&e))
-            }),
+            } => {
+                let wording = trust::pair_error_message;
+                self.start_pair(addr, port, req, wording, move |addr, port, id| {
+                    // Gated on somebody walking to their PC, so the long host budget.
+                    NativeClient::pair(
+                        addr,
+                        port,
+                        (&id.0, &id.1),
+                        store::pq_offer(),
+                        &pin,
+                        &device_name,
+                        budget::HOST_WAIT,
+                    )
+                });
+            }
             // The host parks this console until its operator approves it or a `CancelPair` under
             // `req` withdraws it, held to the advertised fingerprint. Never streams. The console
             // offers a request only for a row with one.
@@ -303,11 +330,9 @@ impl Service {
                 let pin = shared::parse_fp(&fp_hex);
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.pair_cancel = Some((req.clone(), cancel.clone()));
-                self.start_pair(addr, port, req, move |addr, port, id| {
-                    let Some(pin) = pin else {
-                        let e = PunktfunkError::InvalidArg("fingerprint");
-                        return Err(crate::core::errors::access_message(&e));
-                    };
+                let wording = trust::access_error_message;
+                self.start_pair(addr, port, req, wording, move |addr, port, id| {
+                    let pin = pin.ok_or(PunktfunkError::InvalidArg("fingerprint"))?;
                     NativeClient::request_access(
                         addr,
                         port,
@@ -318,7 +343,6 @@ impl Service {
                         budget::HOST_WAIT,
                         Some(cancel),
                     )
-                    .map_err(|e| crate::core::errors::access_message(&e))
                 });
             }
             // The Pair screen closed as it sent this, so the failure the withdrawal ends in
