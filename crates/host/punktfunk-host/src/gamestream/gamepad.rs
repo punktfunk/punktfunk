@@ -168,7 +168,7 @@ pub struct PadTouch {
     /// From the touchpad's top left corner, `u16::MAX` over its width and over its height.
     pub x: u16,
     pub y: u16,
-    /// 32768 at full pressure.
+    /// The touchpad's raw force reading, as a Steam Deck reports it.
     pub pressure: u16,
 }
 
@@ -212,7 +212,8 @@ pub fn decode_touch(plaintext: &[u8]) -> Option<PadTouch> {
         finger: u32::from_le_bytes(word(4)),
         x: along(x),
         y: along(y),
-        // A client with no pressure to report sends NaN, which reads as none.
+        // SDL's Steam drivers give a client the raw reading over 32768. A client with no pressure
+        // to report sends NaN, which reads as none.
         pressure: (pressure.clamp(0.0, 1.0) * 32768.0) as u16,
     })
 }
