@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result};
 use pf_client_core::library::GameOverrides;
+use pf_client_core::settings::StreamSurface;
 use punktfunk_core::client::PqPin;
 use punktfunk_core::config::{CompositorPref, Mode};
 use punktfunk_core::quic::v2::hello::ScreenWish;
@@ -80,50 +81,20 @@ pub(super) struct ConnectOutcome {
     pub settings: store::Settings,
 }
 
-/// Whether the document's size says "Native" (`0`): the stream then follows the console's output.
+/// Whether the stream takes the size of the console's output, and so follows it into a dock.
 pub(super) fn follows_output(settings: &store::Settings) -> bool {
-    settings.match_window || settings.width == 0 || settings.height == 0
+    settings.follows_output()
 }
 
-/// The mode to ask for: the document's explicit pick, or the console's own output where it
-/// says "Native" (`0`). A Native rate is the output's exact one, 119.88 Hz say; a picked rate
-/// is whole hertz. The host refuses a 0×0 request.
-pub(super) fn stream_mode(settings: &store::Settings, native: Mode) -> Mode {
-    let explicit = !follows_output(settings);
-    let native_rate = settings.refresh_hz == 0;
-    let whole = Mode {
-        width: if explicit {
-            settings.width
-        } else {
-            native.width
-        },
-        height: if explicit {
-            settings.height
-        } else {
-            native.height
-        },
-        refresh_hz: if native_rate {
-            native.refresh_hz
-        } else {
-            settings.refresh_hz
-        },
-        refresh_mhz: 0,
-    };
-    if native_rate {
-        whole.stating(native.refresh_mhz)
-    } else {
-        whole
-    }
-}
-
-/// [`stream_mode`] with what the host set for the launched game fitted to this console's output:
-/// its lines and rate never go above the panel, and the size never above the codec's wall.
+/// The mode to ask for on this console's output ([`store::Settings::stream_mode`]), with what the
+/// host set for the launched game fitted to that output: its lines and rate never go above the
+/// panel, and the size never above the codec's wall.
 pub(super) fn launch_mode(
     settings: &store::Settings,
     native: Mode,
     overrides: Option<&GameOverrides>,
 ) -> Mode {
-    let mode = stream_mode(settings, native);
+    let mode = settings.stream_mode(native, StreamSurface::Output);
     let Some(overrides) = overrides else {
         return mode;
     };
@@ -496,16 +467,16 @@ mod tests {
     fn a_native_rate_is_the_outputs_exact_one() {
         let output = Mode::exact(3840, 2160, 119_880);
         let mut s = store::Settings::default();
-        assert_eq!(stream_mode(&s, output).millihz(), 119_880);
+        assert_eq!(launch_mode(&s, output, None).millihz(), 119_880);
         s.width = 1920;
         s.height = 1080;
-        let sized = stream_mode(&s, output);
+        let sized = launch_mode(&s, output, None);
         assert_eq!(
             (sized.width, sized.refresh_hz, sized.millihz()),
             (1920, 120, 119_880)
         );
         s.refresh_hz = 60;
-        assert_eq!(stream_mode(&s, output).millihz(), 60_000);
+        assert_eq!(launch_mode(&s, output, None).millihz(), 60_000);
     }
 
     /// "Native" (0) dials the console's output; an explicit pick dials itself.
@@ -519,12 +490,12 @@ mod tests {
                 refresh_mhz: 0,
             };
             let mut s = store::Settings::default();
-            assert_eq!(stream_mode(&s, output), output);
+            assert_eq!(launch_mode(&s, output, None), output);
             s.width = 1920;
             s.height = 1080;
             s.refresh_hz = 60;
             assert_eq!(
-                stream_mode(&s, output),
+                launch_mode(&s, output, None),
                 Mode {
                     width: 1920,
                     height: 1080,
