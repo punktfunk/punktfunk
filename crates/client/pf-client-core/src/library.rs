@@ -270,7 +270,9 @@ impl GameEntry {
     }
 }
 
-/// Classified so the UI can tell "not paired" from "wrong pin" from "down".
+/// Why a management call failed. Only [`Unreachable`](Self::Unreachable) leaves open whether
+/// the host is up: behind every other kind is a host that answered, or a call that never went
+/// out. A `String` is the cause, in the operator's words.
 #[derive(Clone, Debug)]
 pub enum LibraryError {
     /// Host rejected the client cert — this device is not on the paired list.
@@ -278,7 +280,33 @@ pub enum LibraryError {
     /// Host cert did not hash to the pinned fingerprint (impostor or rotated).
     PinMismatch,
     Http(u16),
+    /// Nothing answered: a refused connection, no route, or the connect limit spent.
     Unreachable(String),
+    /// Connected, then the request ran past its limit.
+    Timeout(String),
+    /// An answer this build can't read: a cut body, malformed HTTP or JSON, or a body past
+    /// its cap.
+    BadReply(String),
+    /// The TLS handshake failed for another reason than the pin.
+    Tls(String),
+    /// This device's own certificate or key does not load.
+    Identity(String),
+}
+
+impl LibraryError {
+    /// Whether the call ended without the host's verdict. `false` is a refusal, which stays
+    /// one however often it is asked.
+    #[cfg(any(fetch, test))]
+    fn unanswered(&self) -> bool {
+        match self {
+            Self::NotPaired | Self::PinMismatch | Self::Http(_) => false,
+            Self::Unreachable(_)
+            | Self::Timeout(_)
+            | Self::BadReply(_)
+            | Self::Tls(_)
+            | Self::Identity(_) => true,
+        }
+    }
 }
 
 impl std::fmt::Display for LibraryError {
@@ -292,7 +320,11 @@ impl std::fmt::Display for LibraryError {
             LibraryError::NotPaired => f.write_str(m::error_mgmt_not_paired()),
             LibraryError::PinMismatch => f.write_str(m::error_mgmt_pin_mismatch()),
             LibraryError::Http(code) => f.write_str(&m::error_mgmt_refused(code)),
-            LibraryError::Unreachable(why) => f.write_str(&m::error_mgmt_unreachable(why)),
+            LibraryError::Unreachable(why)
+            | LibraryError::Timeout(why)
+            | LibraryError::BadReply(why)
+            | LibraryError::Tls(why)
+            | LibraryError::Identity(why) => f.write_str(&m::error_mgmt_unreachable(why)),
         }
     }
 }
@@ -305,26 +337,53 @@ pub fn base_url(addr: &str, mgmt_port: u16) -> String {
     }
 }
 
-/// mTLS agent: client cert from `identity`, server checked by `pin`, the host's name. A host
-/// whose ML-DSA-87 pin a connect confirmed is called on that pin with this client's ML-DSA-87
-/// identity ([`crate::trust::mgmt_certs`]). A host with no pin has no certificate to be checked
-/// against, so no call goes out to it: it fails as not paired.
+/// The time limits of one management request.
 #[cfg(fetch)]
-pub fn agent(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    /// Until the host takes the TCP connection.
+    pub connect: Duration,
+    /// Until the answer is read, the connect included.
+    pub whole: Duration,
+}
+
+#[cfg(fetch)]
+impl Budget {
+    /// Every request of a desktop client.
+    pub const DESKTOP: Budget = Budget {
+        connect: Duration::from_secs(5),
+        whole: Duration::from_secs(10),
+    };
+}
+
+/// [`agent_within`] the desktop's limits, for the host named `pin`. A host whose ML-DSA-87 pin
+/// a connect confirmed is called on that pin with this client's ML-DSA-87 identity, both from
+/// the known-hosts store ([`crate::trust::mgmt_certs`]).
+#[cfg(fetch)]
+pub fn agent(identity: &(String, String), pin: [u8; 32]) -> Result<ureq::Agent, LibraryError> {
+    let (identity, pin) = crate::trust::mgmt_certs(identity, pin);
+    agent_within(identity, pin, Budget::DESKTOP)
+}
+
+/// mTLS agent: client cert from `identity`, server checked by `pin`, each request within
+/// `budget`. Both certificates are used as given, for a caller that keeps its hosts in a store
+/// of its own and picks them with [`crate::trust::mgmt_certs_of`].
+#[cfg(fetch)]
+pub fn agent_within(
     identity: &(String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
+    budget: Budget,
 ) -> Result<ureq::Agent, LibraryError> {
-    let (identity, pin) = crate::trust::mgmt_certs(identity, pin.ok_or(LibraryError::NotPaired)?);
     let verify = punktfunk_core::tls::PinVerify::new(Some(pin));
     let cfg = punktfunk_core::tls::client_auth_config(verify, (&identity.0, &identity.1))
-        .map_err(|e| LibraryError::Unreachable(format!("client auth: {e}")))?;
+        .map_err(|e| LibraryError::Identity(format!("client auth: {e}")))?;
     // ureq's `TlsConfig` has no custom-verifier hook; wrap this `ClientConfig`
     // via `tls::ureq_agent`.
     Ok(punktfunk_core::tls::ureq_agent::agent(
         Arc::new(cfg),
         ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(Duration::from_secs(10)))
+            .timeout_connect(Some(budget.connect))
+            .timeout_global(Some(budget.whole))
             .build(),
     ))
 }
@@ -390,14 +449,15 @@ pub fn walk_pages_with_seq<T: serde::de::DeserializeOwned, E>(
 const TUNNEL_WAIT: Duration = Duration::from_secs(3);
 
 /// A management answer: its status and body.
-pub(crate) struct Reply {
-    pub(crate) status: u16,
-    pub(crate) body: Vec<u8>,
+#[derive(Debug)]
+pub struct Reply {
+    pub status: u16,
+    pub body: Vec<u8>,
 }
 
 impl Reply {
     /// The body of a 2xx; 401/403 → [`LibraryError::NotPaired`], anything else `Http`.
-    pub(crate) fn ok(self) -> Result<Vec<u8>, LibraryError> {
+    pub fn ok(self) -> Result<Vec<u8>, LibraryError> {
         match self.status {
             200..=299 => Ok(self.body),
             401 | 403 => Err(LibraryError::NotPaired),
@@ -417,10 +477,13 @@ pub struct HostApi {
     pub stream_port: u16,
     pub identity: (String, String),
     pub pin: Option<[u8; 32]>,
+    /// The longest body an HTTPS answer may have, in decoded bytes. The stream port has its own.
+    pub body_cap: u64,
 }
 
 #[cfg(fetch)]
 impl HostApi {
+    /// This host with the desktop's [`body_cap`](Self::body_cap).
     pub fn new(
         addr: &str,
         mgmt_port: u16,
@@ -434,7 +497,14 @@ impl HostApi {
             stream_port,
             identity: identity.clone(),
             pin,
+            body_cap: ART_MAX_BYTES,
         }
+    }
+
+    /// [`agent`] for this host. A host with no pin has no certificate to be checked against, so
+    /// no call goes out to it: it fails as not paired.
+    pub fn agent(&self) -> Result<ureq::Agent, LibraryError> {
+        agent(&self.identity, self.pin.ok_or(LibraryError::NotPaired)?)
     }
 
     /// `https://addr:mgmt_port`, the origin host-relative art resolves against.
@@ -497,18 +567,20 @@ impl HostApi {
                 }
             }
         }
-        match (self.https(https, method, path, body), refused) {
-            (Err(LibraryError::Unreachable(_)), Some(refused)) => Ok(refused),
+        match (self.https(https, method, path, body, &[]), refused) {
+            (Err(e), Some(refused)) if e.unanswered() => Ok(refused),
             (answer, _) => answer,
         }
     }
 
+    /// [`Self::call`]'s HTTPS half. `decodes` is [`fetch_host_art`]'s.
     fn https(
         &self,
         https: &ureq::Agent,
         method: &str,
         path: &str,
         body: Option<(&str, &[u8])>,
+        decodes: &[&str],
     ) -> Result<Reply, LibraryError> {
         let unreachable = |e: &dyn std::fmt::Display| LibraryError::Unreachable(e.to_string());
         let mut req = ureq::http::Request::builder()
@@ -516,6 +588,9 @@ impl HostApi {
             .uri(format!("{}{path}", base_url(self.dial(), self.mgmt_port)));
         if let Some((content_type, _)) = body {
             req = req.header("Content-Type", content_type);
+        }
+        if !decodes.is_empty() {
+            req = req.header("Accept", format!("{},image/*;q=0.1", decodes.join(",")));
         }
         let req = req
             .body(body.map_or(&[][..], |b| b.1))
@@ -526,10 +601,34 @@ impl HostApi {
             .build();
         let mut resp = https.run(req).map_err(classify)?;
         let status = resp.status().as_u16();
-        let body = pf_update_check::body::read_capped(&mut resp, ART_MAX_BYTES)
-            .map_err(|e| LibraryError::Unreachable(format!("read body: {e}")))?;
+        if let Some(kind) = undecodable(&resp, decodes).filter(|_| (200..300).contains(&status)) {
+            let why = format!("undecodable art type {kind}");
+            return Err(LibraryError::BadReply(why));
+        }
+        let body = pf_update_check::body::read_capped(&mut resp, self.body_cap)
+            .map_err(|e| LibraryError::BadReply(format!("read body: {e}")))?;
         Ok(Reply { status, body })
     }
+
+    /// `GET {path}` on the caller's agent, decoded.
+    pub(crate) fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        https: &ureq::Agent,
+        path: &str,
+    ) -> Result<T, LibraryError> {
+        let body = self.call(https, "GET", path, None)?.ok()?;
+        serde_json::from_slice(&body).map_err(|e| LibraryError::BadReply(format!("bad JSON: {e}")))
+    }
+}
+
+/// The image type `resp` names, when `decodes` names types and this is none of them. A body
+/// with no type, or not an image's, is read: its bytes will tell.
+#[cfg(fetch)]
+fn undecodable(resp: &ureq::http::Response<ureq::Body>, decodes: &[&str]) -> Option<String> {
+    let kind = resp.headers().get("content-type")?.to_str().ok()?;
+    let kind = kind.split(';').next()?.trim().to_ascii_lowercase();
+    let foreign = kind.starts_with("image/") && !decodes.contains(&kind.as_str());
+    (!decodes.is_empty() && foreign).then_some(kind)
 }
 
 /// `path` naming `profile` with the `as` query, as a person's or a side's call does; `None`
@@ -569,14 +668,22 @@ pub fn fetch_catalog(
 }
 
 /// A fetched catalog, the profile it was fetched as, and where a library watch starts.
-pub type Fetched<'p> = (Vec<GameEntry>, Option<&'p str>, Option<u64>);
+pub type Fetched<'p, T = GameEntry> = (Vec<T>, Option<&'p str>, Option<u64>);
 
 /// [`fetch_catalog`], with where a library watch starts: the first page's `event_seq` in the
 /// walk that stood. `None` from a host without the change route, or one that answered whole.
 pub fn fetch_catalog_with_seq(
     profile: Option<&str>,
-    mut get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
+    get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
 ) -> Result<Fetched<'_>, LibraryError> {
+    read_catalog(profile, get)
+}
+
+/// [`fetch_catalog_with_seq`], each title read as the caller's own `T`.
+fn read_catalog<T: serde::de::DeserializeOwned>(
+    profile: Option<&str>,
+    mut get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
+) -> Result<Fetched<'_, T>, LibraryError> {
     let gone = std::cell::Cell::new(false);
     let mut walk = |profile: Option<&str>| {
         let mut body = |path: String| {
@@ -597,13 +704,13 @@ pub fn fetch_catalog_with_seq(
                 }
                 body(path)
             },
-            LibraryError::Unreachable,
+            LibraryError::BadReply,
         );
         match paged {
             Err(LibraryError::NotPaired | LibraryError::Http(404)) if !gone.get() => {
                 let all = body("/api/v1/library".into())?;
                 let whole = serde_json::from_str(&all);
-                let whole = whole.map_err(|e| LibraryError::Unreachable(format!("bad JSON: {e}")));
+                let whole = whole.map_err(|e| LibraryError::BadReply(format!("bad JSON: {e}")));
                 whole.map(|games| (games, None))
             }
             walked => walked,
@@ -638,9 +745,18 @@ impl HostApi {
         &self,
         profile: Option<&'p str>,
     ) -> Result<Fetched<'p>, LibraryError> {
-        let https = agent(&self.identity, self.pin)?;
-        fetch_catalog_with_seq(profile, |path| {
-            let reply = self.call(&https, "GET", path, None)?;
+        self.fetch_catalog(&self.agent()?, profile)
+    }
+
+    /// [`Self::fetch_games_with_seq`] on the caller's agent, each title read as the caller's own
+    /// `T`: a row that `T` can't read fails the whole catalog.
+    pub fn fetch_catalog<'p, T: serde::de::DeserializeOwned>(
+        &self,
+        https: &ureq::Agent,
+        profile: Option<&'p str>,
+    ) -> Result<Fetched<'p, T>, LibraryError> {
+        read_catalog(profile, |path| {
+            let reply = self.call(https, "GET", path, None)?;
             Ok((reply.status, reply.body))
         })
     }
@@ -800,12 +916,12 @@ pub fn launch_local(
     pin: [u8; 32],
     app_id: &str,
 ) -> LocalLaunch {
-    let https = match agent(identity, Some(pin)) {
+    let lo = crate::trust::local::LOOPBACK;
+    let api = HostApi::new(lo, mgmt_port, stream_port, identity, Some(pin));
+    let https = match api.agent() {
         Ok(a) => a,
         Err(e) => return LocalLaunch::Failed(e.to_string()),
     };
-    let lo = crate::trust::local::LOOPBACK;
-    let api = HostApi::new(lo, mgmt_port, stream_port, identity, Some(pin));
     let body = serde_json::json!({ "app_id": app_id }).to_string();
     // The host's game is not this process's child: Windows lets it take the foreground only
     // when the window in front says so first.
@@ -1076,11 +1192,11 @@ pub fn change_install(
     app_id: &str,
     action: InstallAction,
 ) -> InstallOutcome {
-    let https = match agent(identity, pin) {
+    let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
+    let https = match api.agent() {
         Ok(a) => a,
         Err(e) => return InstallOutcome::Failed(e.to_string()),
     };
-    let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
     let path = format!("/api/v1/library/install/{}", path_segment(app_id));
     let reply = match action {
         InstallAction::Install | InstallAction::Resume => api.call(&https, "POST", &path, None),
@@ -1292,11 +1408,11 @@ pub fn end_game(
     app_id: &str,
     profile: Option<&str>,
 ) -> GameEnd {
-    let https = match agent(identity, pin) {
+    let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
+    let https = match api.agent() {
         Ok(a) => a,
         Err(e) => return GameEnd::Failed(e.to_string()),
     };
-    let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
     let body = serde_json::json!({ "app_id": app_id, "streaming": true }).to_string();
     let json = Some(("application/json", body.as_bytes()));
     match api.call(&https, "POST", &named("/api/v1/game/end", profile), json) {
@@ -1332,14 +1448,9 @@ pub(crate) fn get_json<T: serde::de::DeserializeOwned + Default>(
     pin: Option<[u8; 32]>,
     path: &str,
 ) -> T {
-    let Ok(https) = agent(identity, pin) else {
-        return T::default();
-    };
     let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
-    match api.call(&https, "GET", path, None).and_then(Reply::ok) {
-        Ok(body) => serde_json::from_slice(&body).unwrap_or_default(),
-        Err(_) => T::default(),
-    }
+    let answer = api.agent().and_then(|https| api.get_json(&https, path));
+    answer.unwrap_or_default()
 }
 
 /// `GET /api/v1/status` `games[]`. Best-effort: older host, unreachable, or
@@ -1431,9 +1542,8 @@ fn open_on(
             Ok(games) => break Ok(games),
             Err(e) => e,
         };
-        // A refusal stays a refusal however long it is asked: only silence is waited out.
-        let silent = matches!(e, LibraryError::Unreachable(_));
-        if !waking || !silent || (io.elapsed)() >= Duration::from_secs(WAKE_TIMEOUT_SECS) {
+        // A refusal is not waited out.
+        if !waking || !e.unanswered() || (io.elapsed)() >= Duration::from_secs(WAKE_TIMEOUT_SECS) {
             break Err(e);
         }
         if !each(ShelfStep::Waking) {
@@ -1768,7 +1878,7 @@ pub(crate) const ART_MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub fn fetch_art(api: &HostApi, pinned: &ureq::Agent, url: &str) -> Result<Vec<u8>, LibraryError> {
     let base = api.base();
     if let Some(path) = url.strip_prefix(&base).filter(|p| p.starts_with('/')) {
-        return api.call(pinned, "GET", path, None)?.ok();
+        return fetch_host_art(api, pinned, path, &[]);
     }
     // Default ureq agent uses the process rustls provider. Install it here;
     // several binaries link this crate and may not have done so.
@@ -1781,7 +1891,29 @@ pub fn fetch_art(api: &HostApi, pinned: &ureq::Agent, url: &str) -> Result<Vec<u
         .map_err(classify)?;
     // ureq 3 reads at most 10 MiB by default; `ART_MAX_BYTES` is this call's ceiling.
     pf_update_check::body::read_capped(&mut resp, ART_MAX_BYTES)
-        .map_err(|e| LibraryError::Unreachable(format!("read image: {e}")))
+        .map_err(|e| LibraryError::BadReply(format!("read image: {e}")))
+}
+
+/// One picture at `path` on the host. `decodes` names the image types the caller can decode:
+/// the host is asked for those, and another image type is refused by its header, before its
+/// body is read. The stream port carries no such header, so that call goes over HTTPS alone.
+/// With no `decodes`, any type is read.
+#[cfg(fetch)]
+pub fn fetch_host_art(
+    api: &HostApi,
+    pinned: &ureq::Agent,
+    path: &str,
+    decodes: &[&str],
+) -> Result<Vec<u8>, LibraryError> {
+    // Appended to the host's base URL, where anything but a path names another host.
+    if !path.starts_with('/') {
+        let why = format!("art path {path:?} is not host-relative");
+        return Err(LibraryError::BadReply(why));
+    }
+    match decodes {
+        [] => api.call(pinned, "GET", path, None)?.ok(),
+        _ => api.https(pinned, "GET", path, None, decodes)?.ok(),
+    }
 }
 
 /// Three workers: enough for a LAN art proxy without a connection burst.
@@ -1806,7 +1938,7 @@ pub fn spawn_art_fetch(
         std::thread::Builder::new()
             .name("punktfunk-lib-art".into())
             .spawn(move || {
-                let Ok(agent) = agent(&api.identity, api.pin) else {
+                let Ok(agent) = api.agent() else {
                     return;
                 };
                 loop {
@@ -1928,7 +2060,7 @@ impl<H: Send + 'static> ArtPool<H> {
             let spawned = std::thread::Builder::new()
                 .name("punktfunk-lib-art".into())
                 .spawn(move || {
-                    let Ok(agent) = agent(&api.identity, api.pin) else {
+                    let Ok(agent) = api.agent() else {
                         return;
                     };
                     let gone = || tx.is_closed() || shared.0.lock().unwrap().closed;
@@ -1976,31 +2108,31 @@ impl<H> Drop for ArtPool<H> {
     }
 }
 
+/// The kind of a failure ureq hands back, with ureq's words as its cause.
 #[cfg(fetch)]
-pub(crate) fn classify(e: ureq::Error) -> LibraryError {
-    // `PinVerify`'s fingerprint-mismatch error, and only that: a broader cert arm would also
-    // catch unrelated TLS failures. The pinned connector hands it back inside an io error.
-    let pin_failure = |r: &rustls::Error| {
-        matches!(
-            r,
-            rustls::Error::InvalidCertificate(
-                rustls::CertificateError::ApplicationVerificationFailure
-            )
-        )
+pub fn classify(e: ureq::Error) -> LibraryError {
+    use rustls::{CertificateError::ApplicationVerificationFailure, Error::InvalidCertificate};
+    use ureq::{Error, Timeout};
+    let why = e.to_string();
+    // The pinned connector shakes hands inside its first write or read, so its rustls error
+    // arrives inside an io error.
+    let tls = match &e {
+        Error::Rustls(tls) => Some(tls),
+        Error::Io(io) => io.get_ref().and_then(|inner| inner.downcast_ref()),
+        _ => None,
     };
-    match e {
-        ureq::Error::StatusCode(401 | 403) => LibraryError::NotPaired,
-        ureq::Error::StatusCode(code) => LibraryError::Http(code),
-        ureq::Error::Rustls(ref r) if pin_failure(r) => LibraryError::PinMismatch,
-        ureq::Error::Io(ref io)
-            if io
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-                .is_some_and(pin_failure) =>
-        {
-            LibraryError::PinMismatch
-        }
-        other => LibraryError::Unreachable(other.to_string()),
+    match (tls, &e) {
+        // What `PinVerify` raises for another fingerprint, and nothing else does.
+        (Some(InvalidCertificate(ApplicationVerificationFailure)), _) => LibraryError::PinMismatch,
+        (Some(_), _) | (_, Error::Tls(_)) => LibraryError::Tls(why),
+        (_, Error::StatusCode(401 | 403)) => LibraryError::NotPaired,
+        (_, Error::StatusCode(code)) => LibraryError::Http(*code),
+        // The connect has a limit of its own. Any later timeout is on an open connection.
+        (_, Error::Timeout(Timeout::Connect | Timeout::Resolve)) => LibraryError::Unreachable(why),
+        (_, Error::Timeout(_)) => LibraryError::Timeout(why),
+        // Malformed HTTP is still a reply.
+        (_, Error::Protocol(_)) => LibraryError::BadReply(why),
+        _ => LibraryError::Unreachable(why),
     }
 }
 
@@ -2045,10 +2177,25 @@ mod tests {
     #[test]
     fn a_management_call_needs_the_hosts_pin() {
         let identity = (String::new(), String::new());
-        assert!(matches!(
-            agent(&identity, None),
-            Err(LibraryError::NotPaired)
-        ));
+        let api = HostApi::new("192.0.2.7", DEFAULT_MGMT_PORT, 0, &identity, None);
+        assert!(matches!(api.agent(), Err(LibraryError::NotPaired)));
+    }
+
+    /// The desktop's limits, then a console's: 9 s for a request, 3 s of it to connect, and
+    /// 200 ms in all for the action it sends as it quits.
+    #[cfg(fetch)]
+    #[test]
+    fn a_request_has_the_callers_limits() {
+        punktfunk_core::tls::install_default_provider();
+        let me = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+        let (s, ms) = (Duration::from_secs, Duration::from_millis);
+        let desktop = (Budget::DESKTOP.connect, Budget::DESKTOP.whole);
+        assert_eq!(desktop, (s(5), s(10)));
+        for (connect, whole) in [desktop, (s(3), s(9)), (ms(200), ms(200))] {
+            let agent = agent_within(&me, [7; 32], Budget { connect, whole }).unwrap();
+            let set = agent.config().timeouts();
+            assert_eq!((set.connect, set.global), (Some(connect), Some(whole)));
+        }
     }
 
     /// A changed host certificate is a pin mismatch however ureq wraps it, never a host that
@@ -2079,8 +2226,86 @@ mod tests {
         let wrapped = std::io::Error::new(std::io::ErrorKind::InvalidData, expired);
         assert!(matches!(
             classify(ureq::Error::Io(wrapped)),
-            LibraryError::Unreachable(_)
+            LibraryError::Tls(_)
         ));
+    }
+
+    /// Every kind of failure ureq hands back, and its kind here.
+    #[cfg(fetch)]
+    #[test]
+    fn each_transport_failure_has_its_kind() {
+        use rustls::{CertificateError, Error as Rustls};
+        use std::io::{Error as Io, ErrorKind};
+        use ureq::{Error, Timeout};
+        let io = |kind: ErrorKind| Error::Io(Io::from(kind));
+        let handshake = |e: Rustls| Error::Io(Io::new(ErrorKind::InvalidData, e));
+        let changed =
+            || Rustls::InvalidCertificate(CertificateError::ApplicationVerificationFailure);
+        let expired = Rustls::InvalidCertificate(CertificateError::Expired);
+        let no_scheme = ureq::http::Uri::builder()
+            .path_and_query("/x")
+            .scheme("https");
+        let table = [
+            (Error::StatusCode(401), "NotPaired"),
+            (Error::StatusCode(403), "NotPaired"),
+            (Error::StatusCode(404), "Http(404)"),
+            (Error::StatusCode(500), "Http(500)"),
+            (Error::Rustls(changed()), "PinMismatch"),
+            (handshake(changed()), "PinMismatch"),
+            (Error::Rustls(Rustls::DecryptError), "Tls"),
+            (handshake(Rustls::DecryptError), "Tls"),
+            (handshake(expired), "Tls"),
+            (Error::Tls("no server name"), "Tls"),
+            (io(ErrorKind::ConnectionRefused), "Unreachable"),
+            (io(ErrorKind::ConnectionReset), "Unreachable"),
+            (io(ErrorKind::UnexpectedEof), "Unreachable"),
+            (Error::Timeout(Timeout::Resolve), "Unreachable"),
+            (Error::Timeout(Timeout::Connect), "Unreachable"),
+            (Error::Timeout(Timeout::Global), "Timeout"),
+            (Error::Timeout(Timeout::PerCall), "Timeout"),
+            (Error::Timeout(Timeout::SendRequest), "Timeout"),
+            (Error::Timeout(Timeout::SendBody), "Timeout"),
+            (Error::Timeout(Timeout::RecvResponse), "Timeout"),
+            (Error::Timeout(Timeout::RecvBody), "Timeout"),
+            (Error::Http(no_scheme.build().unwrap_err()), "Unreachable"),
+            (Error::HostNotFound, "Unreachable"),
+            (Error::ConnectionFailed, "Unreachable"),
+            (Error::BadUri("x".into()), "Unreachable"),
+            (Error::RedirectFailed, "Unreachable"),
+            (Error::TooManyRedirects, "Unreachable"),
+            (Error::BodyExceedsLimit(1), "Unreachable"),
+            (Error::LargeResponseHeader(2, 1), "Unreachable"),
+            (Error::TlsRequired, "Unreachable"),
+        ];
+        for (error, want) in table {
+            let (said, cause) = (format!("{error:?}"), error.to_string());
+            let kind = format!("{:?}", classify(error));
+            match want {
+                "NotPaired" | "PinMismatch" | "Http(404)" | "Http(500)" => {
+                    assert_eq!(kind, want, "{said}");
+                }
+                _ => assert_eq!(kind, format!("{want}({cause:?})"), "{said}"),
+            }
+        }
+    }
+
+    /// The kinds that say more than "unreachable" read as it does on the desktop, and a waking
+    /// host is asked again after each of them.
+    #[test]
+    fn a_finer_kind_changes_nothing_on_the_desktop() {
+        let kinds: [fn(String) -> LibraryError; 4] = [
+            LibraryError::Timeout,
+            LibraryError::BadReply,
+            LibraryError::Tls,
+            LibraryError::Identity,
+        ];
+        for kind in kinds {
+            let e = kind("the cause".into());
+            let phrase = pf_l10n::client::error_mgmt_unreachable("the cause");
+            assert_eq!(e.to_string(), phrase, "{e:?}");
+            let (_, asks, _) = open_script(None, (true, true), vec![Err(e), Ok(1)], None);
+            assert_eq!(asks, 2);
+        }
     }
 
     /// Each failure's phrase on the desktop. The cause a host is unreachable for is part of it.
