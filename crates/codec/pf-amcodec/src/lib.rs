@@ -15,4 +15,4 @@ mod decoder;
 pub use profile::{parse_profile, Caps};
 
 #[cfg(target_os = "linux")]
-pub use decoder::{caps, Config, Decoder, Rect};
+pub use decoder::{caps, place, Config, Decoder, Rect};

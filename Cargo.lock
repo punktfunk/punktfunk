@@ -4666,6 +4666,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "punktfunk-client-kodi"
+version = "0.49.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "miniz_oxide 0.8.9",
+ "pf-amcodec",
+ "pf-client-core",
+ "pf-console-app",
+ "pf-console-ui",
+ "punktfunk-core",
+ "sdl3",
+ "skia-safe",
+ "tracing",
+]
+
+[[package]]
 name = "punktfunk-client-linux"
 version = "0.49.0"
 dependencies = [

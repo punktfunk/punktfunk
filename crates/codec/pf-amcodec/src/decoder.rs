@@ -169,11 +169,11 @@ impl Decoder {
         self.port = Some(open_port(&self.config)?);
         Ok(())
     }
+}
 
-    /// Moves the picture on the output.
-    pub fn place(&self, place: Rect) -> Result<()> {
-        std::fs::write("/sys/class/video/axis", axis(place))
-    }
+/// Moves the picture on the output.
+pub fn place(at: Rect) -> Result<()> {
+    std::fs::write("/sys/class/video/axis", axis(at))
 }
 
 impl Drop for Decoder {

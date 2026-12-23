@@ -64,6 +64,7 @@ if [ "$OUT" = "THIRD-PARTY-NOTICES.txt" ]; then
     done <<'CLIENTS'
 clients/apple/Sources/PunktfunkKit/Resources/THIRD-PARTY-NOTICES.txt punktfunk-ffi
 clients/android/app/src/main/assets/THIRD-PARTY-NOTICES.txt punktfunk-client-android
+clients/kodi/THIRD-PARTY-NOTICES.txt punktfunk-client-kodi
 clients/linux/THIRD-PARTY-NOTICES.txt punktfunk-client-linux,punktfunk-client-session,punktfunk-cli,pf-update
 clients/windows/THIRD-PARTY-NOTICES.txt punktfunk-client-windows,punktfunk-client-session,punktfunk-cli
 CLIENTS

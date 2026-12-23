@@ -68,6 +68,7 @@ members = [
     "crates/install/pf-update",
     "clients/probe",
     "clients/cli",
+    "clients/kodi",
     "clients/linux",
     "clients/session",
     "clients/windows",
