@@ -3,7 +3,7 @@
 //! ([`Enter`]), and recoil from a refused move ([`Recoil`]).
 //!
 //! Motion changes how a node is drawn and never how it is laid out, so a frame in which only
-//! motion runs edits nothing and lays nothing out. Each frame [`Tree::step`] leaves what came of
+//! motion runs edits nothing and lays nothing out. Each frame [`Tree::run`] leaves what came of
 //! it in the node ([`Moved`]). The drawing, the rectangles a pointer hits and the focus plate all
 //! read that.
 
