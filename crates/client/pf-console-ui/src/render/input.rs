@@ -164,7 +164,8 @@ impl Tree {
     }
 
     /// Focus rests on a target that stands, where there is one: the first, or once the focused
-    /// one is gone, the one nearest to where it was. A new one hears of it.
+    /// one is gone, the one that took its place in its scroll, or else the nearest to where it
+    /// was. A new one hears of it.
     pub(crate) fn reseat(&mut self, fire: Fire) {
         if self.away {
             return;
@@ -181,7 +182,8 @@ impl Tree {
             nearest(was, places.filter(|(_, r)| !r.is_empty()))
         });
         self.focus = None;
-        if let Some(to) = near.map(|i| NodeId::from(i.0)).or(first) {
+        let near = near.map(|i| NodeId::from(i.0));
+        if let Some(to) = self.heir.take().or(near).or(first) {
             self.give(to, fire);
         }
     }

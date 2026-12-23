@@ -228,6 +228,16 @@ fn a_removed_focus_goes_to_its_nearest_neighbour() {
     assert_eq!(tree.focus, Some(blocks[1]), "without a frame between");
 }
 
+/// The next card took its place, though before a layout the one before it is as near.
+#[test]
+fn a_removed_card_hands_focus_to_the_one_that_took_its_place() {
+    let (mut tree, _, cards) = page(5, Follow::Start);
+    rest_after(&mut tree, &[MenuDir::Right, MenuDir::Right]);
+    tree.remove(cards[2]);
+    tree.menu(MenuEvent::Confirm, &mut |_, _| true);
+    assert_eq!(tree.focus, Some(cards[3]));
+}
+
 #[test]
 fn a_node_hears_that_focus_landed_on_it() {
     let (mut tree, _, blocks) = list(3);

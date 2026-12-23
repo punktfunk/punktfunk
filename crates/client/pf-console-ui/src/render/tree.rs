@@ -250,6 +250,8 @@ pub(crate) struct Tree {
     /// The root's corner in the last frame, px.
     pub(super) origin: (f32, f32),
     pub(super) focus: Option<NodeId>,
+    /// What took the place of a focused node that is gone, in its scroll.
+    pub(super) heir: Option<NodeId>,
     /// Focus is outside the tree ([`Tree::leave`]).
     pub(super) away: bool,
     pub(super) plate: Plate,
@@ -298,6 +300,7 @@ impl Default for Tree {
             places: Places::default(),
             origin: (0.0, 0.0),
             focus: None,
+            heir: None,
             away: false,
             plate: Plate::default(),
             dragging: None,
@@ -699,6 +702,9 @@ impl Tree {
                     .last()
                     .map(|(at, t)| (t, at)),
             };
+            if self.focus == Some(on) {
+                self.heir = current.map(|c| c.0).filter(|c| *c != on);
+            }
             let s = self.scrolled(scroll).expect("a scroll");
             s.rested &= current.is_some_and(|c| c.0 == on);
             s.current = current;
