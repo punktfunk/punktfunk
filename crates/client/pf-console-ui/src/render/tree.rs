@@ -821,6 +821,10 @@ impl Tree {
                 height: Dimension::length(height),
             }
         });
+        // Between two sides that go to the nearest pixel, only a whole size keeps all of its room.
+        // A label a fraction short of it is cut.
+        let whole = self.whole;
+        let room_for = |v: f32| if whole { v.ceil() } else { v };
         let space = Size {
             width: AvailableSpace::Definite(width),
             height: AvailableSpace::Definite(height),
@@ -836,8 +840,8 @@ impl Tree {
                         let (w, h) =
                             node.map_or((0.0, 0.0), |n| measure(&n.kind, ui, fonts, k, width));
                         Size {
-                            width: known.width.unwrap_or(w),
-                            height: known.height.unwrap_or(h),
+                            width: known.width.unwrap_or(room_for(w)),
+                            height: known.height.unwrap_or(room_for(h)),
                         }
                     },
                 )

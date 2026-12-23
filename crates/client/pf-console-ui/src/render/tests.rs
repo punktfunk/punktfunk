@@ -2164,6 +2164,41 @@ fn what_rests_stands_on_whole_pixels() {
     }
 }
 
+/// On whole pixels each node still has all the room it measured, wherever in a row it stands: a
+/// label with less is cut.
+#[test]
+fn whole_pixels_leave_a_node_the_room_it_measured() {
+    #[derive(PartialEq)]
+    struct Label;
+    impl Painter for Label {
+        fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+            (33.4, 20.3)
+        }
+        fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, _: &Look) {}
+    }
+    for k in [0.75, 0.9, 1.0, 1.35] {
+        let mut tree = Tree::default();
+        tree.rest_whole();
+        let row = tree.create(Kind::Row);
+        tree.set(row, Attr::Gap(Some(7.3)));
+        tree.append(tree.root(), row);
+        let labels: Vec<_> = (0..6)
+            .map(|_| {
+                let label = tree.create(Kind::Paint(None));
+                tree.set(label, Attr::Painter(Some(Painted::new(Label))));
+                tree.append(row, label);
+                label
+            })
+            .collect();
+        frame_at(&mut tree, (400.0, 300.0), k);
+        for label in labels {
+            let at = tree.on_screen(label);
+            let (w, h) = ((33.4 * k) as f32, (20.3 * k) as f32);
+            assert!(at.width() >= w && at.height() >= h, "{at:?} at {k}");
+        }
+    }
+}
+
 /// A plate that loses its target fades out in the row it was in: nothing puts it somewhere else.
 #[test]
 fn a_lost_plate_fades_out_where_it_was() {
