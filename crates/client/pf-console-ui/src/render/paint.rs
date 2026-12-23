@@ -249,6 +249,7 @@ impl Tree {
             scroll: None,
             group: None,
             moved: Matrix::new_identity(),
+            strength: 1.0,
         };
         walk.plate(&view);
         let still = Look {
@@ -278,6 +279,8 @@ struct View {
     group: Option<usize>,
     /// From here to where it is on screen.
     moved: Matrix,
+    /// The opacity of the nodes around it. Each painter fades by it, and so does the focus plate.
+    strength: f32,
 }
 
 impl View {
@@ -291,6 +294,7 @@ impl View {
             scroll: self.scroll,
             group: self.group,
             moved: self.moved * *by,
+            strength: self.strength,
         }
     }
 
@@ -359,7 +363,8 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Draws `node` and all it holds, moved and faded as its own motion has it.
+    /// Draws `node` and all it holds, moved and faded as its own motion has it. What it holds fades
+    /// painter by painter: one that lies on another shows it through.
     fn node(&mut self, node: NodeId, view: &View, look: Look) {
         let moved = self.get(node).moved;
         let rect = self.get(node).rect.with_offset(view.at);
@@ -368,16 +373,22 @@ impl<'a> Walk<'a> {
             self.canvas.save();
             self.canvas.concat(m);
         }
-        let faded = moved.opacity < 0.999;
+        let mut inner = match &place {
+            Some(m) => view.inside(m),
+            None => View { ..*view },
+        };
+        inner.strength *= moved.opacity;
+        let faded = inner.strength < 0.999 && self.leaf(node);
         if faded {
-            // The layer holds a focus plate's shadow past the node.
+            // A painter's shadow falls past its node.
             let reach = PLATE_SHADOW_REACH * self.k as f32;
-            save_layer_alpha(self.canvas, rect.with_outset((reach, reach)), moved.opacity);
+            save_layer_alpha(
+                self.canvas,
+                rect.with_outset((reach, reach)),
+                inner.strength,
+            );
         }
-        match &place {
-            Some(m) => self.still(node, rect, &view.inside(m), look),
-            None => self.still(node, rect, view, look),
-        }
+        self.still(node, rect, &inner, look);
         if faded {
             self.canvas.restore();
         }
@@ -463,7 +474,6 @@ impl<'a> Walk<'a> {
                 // Each scroll and painter in it cuts itself: a plate's shadow falls past the cut.
                 let inner = View {
                     clip: Some(view.within(self.across(rect, view))),
-                    moved: view.moved,
                     ..*view
                 };
                 self.children(node, &inner, look);
@@ -562,6 +572,7 @@ impl<'a> Walk<'a> {
             scroll: Some(node),
             group,
             moved: view.moved,
+            strength: view.strength,
         };
         if s.axis == Axis::Vertical && max > 0.0 {
             self.drew(clip);
@@ -592,6 +603,7 @@ impl<'a> Walk<'a> {
             return;
         }
         let was = self.plate.live();
+        let mut strength = view.strength;
         match on {
             Some(on) => {
                 let content = (view.at.0 + view.shift.0, view.at.1 + view.shift.1);
@@ -601,6 +613,9 @@ impl<'a> Walk<'a> {
                     at.with_offset(content),
                     self.get(on).focusable.unwrap_or(0.0) * k * scale,
                 );
+                let up = std::iter::successors(Some(on), |n| self.nodes.parent(*n));
+                let within = up.take_while(|n| Some(*n) != view.scroll);
+                strength *= within.map(|n| self.get(n).moved.opacity).product::<f32>();
                 self.plate.ride(id(on), to, corner);
                 take_over(self.plate, canvas, space, view.shift, ui);
                 (self.plate).step(id(on), to, corner, self.dt, space, view.shift, ui);
@@ -611,8 +626,12 @@ impl<'a> Walk<'a> {
             }
         }
         hand_off(self.plate, canvas, was, ui);
-        // A plate still coming in from outside its viewport would be cut at its edge.
-        let clip = view.clip.filter(|_| !self.plate.arriving());
+        // A plate still coming in from outside its viewport would be cut at its edge, and one that
+        // was whole elsewhere stays whole.
+        let (clip, ui) = match self.plate.arriving() {
+            true => (None, ui),
+            false => (view.clip, &ui.dim(strength)),
+        };
         self.plate.draw(canvas, clip, k, ui.reduced_ui, ui);
         self.drew_plate();
     }

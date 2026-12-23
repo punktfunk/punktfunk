@@ -1861,6 +1861,45 @@ fn a_node_takes_its_plate_along() {
     assert!(now > 0.0 && now < was, "from {was} to go to {now}");
 }
 
+/// A plate comes in with the node it is on, and one that was whole somewhere else stays whole on
+/// its way to a node that is still coming in.
+#[test]
+fn a_plate_fades_with_its_node_unless_it_comes_from_elsewhere() {
+    let shown = |tree: &mut Tree| {
+        crate::el::frame_begins();
+        frame(tree);
+        crate::el::drawn().first().map_or(0.0, |p| p.shown)
+    };
+    let mut tree = Tree::default();
+    let row = tree.create(Kind::Scroll(Default::default()));
+    tree.set(row, Attr::Sideways(true));
+    tree.set(row, Attr::Height(Some(50.0)));
+    tree.append(tree.root(), row);
+    let (outer, inner) = (block(&mut tree, 50.0), block(&mut tree, 50.0));
+    tree.append(tree.root(), outer);
+    tree.append(row, inner);
+    tree.set(inner, Attr::Enter(Some(Enter::Card(0))));
+    let mut was = 0.0;
+    for _ in 0..60 {
+        let now = shown(&mut tree);
+        assert!((now - was).abs() < 0.3, "from {was} to {now}");
+        was = now;
+    }
+    assert_eq!(was, 1.0);
+    tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+    tree.set(
+        row,
+        Attr::Send(Moves::Opacity, Some(To(0.0, (200.0, 24.0)))),
+    );
+    rest_after(&mut tree, &[]);
+    tree.set(
+        row,
+        Attr::Send(Moves::Opacity, Some(To(1.0, (200.0, 24.0)))),
+    );
+    tree.menu(MenuEvent::Move(MenuDir::Up), &mut |_, _| false);
+    assert!((0..60).all(|_| shown(&mut tree) == 1.0));
+}
+
 /// A plate that loses its target fades out in the row it was in: nothing puts it somewhere else.
 #[test]
 fn a_lost_plate_fades_out_where_it_was() {
