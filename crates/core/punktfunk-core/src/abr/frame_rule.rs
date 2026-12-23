@@ -519,9 +519,11 @@ struct Session {
     used: VecDeque<(f64, f64)>,
     encoder: Work,
     decoder: Work,
-    /// The client reports when a picture is out. Until the first one a hand-in ends the decoder's
-    /// work.
+    /// The client reports when a picture is out.
     pictures: bool,
+    /// Hand-ins before the first picture. Past a window of them no picture is to come, and a
+    /// hand-in ends the decoder's work.
+    handed: usize,
     last_out_us: f64,
     budget: f64,
     target: f64,
@@ -801,7 +803,8 @@ impl Session {
             self.decoder
                 .waited(&c, h.index, bytes, h.hand_in_us - complete_us);
         }
-        if !self.pictures {
+        self.handed += usize::from(!self.pictures);
+        if !self.pictures && self.handed > 2 * c.half {
             self.decoder.finished(&c, bytes, None);
         }
     }
@@ -879,6 +882,7 @@ impl Host {
             encoder: Work::new(opening),
             decoder: Work::new(opening),
             pictures: false,
+            handed: 0,
             last_out_us: f64::NEG_INFINITY,
             budget: target,
             target,
@@ -1116,7 +1120,7 @@ pub fn step(mut host: Host, id: u32, now_us: f64, fact: Fact<'_>) -> (Host, Opti
 
 #[cfg(test)]
 mod tests {
-    use super::super::frame_rule_sim::Rng;
+    use super::super::frame_rule_sim::{run_with, t10, Rng, Row, Steps, P2160};
     use super::*;
 
     const T: f64 = 1e6 / 60.0;
@@ -1275,6 +1279,39 @@ mod tests {
         assert!(host.sessions[0].pictures);
         assert_eq!(with.stage, Stage::Decoder);
         assert!(near(with.budget, 0.3 * T / 0.02), "{with:?}");
+    }
+
+    /// The rule, with a session known to report its pictures before the first one comes.
+    struct Told(Host);
+
+    impl Steps for Told {
+        fn join(&mut self, id: u32, cfg: Config, now_us: f64) {
+            Steps::join(&mut self.0, id, cfg, now_us);
+            self.0.sessions.last_mut().unwrap().pictures = true;
+        }
+
+        fn step(&mut self, id: u32, now_us: f64, fact: Fact<'_>) -> Option<Decision> {
+            Steps::step(&mut self.0, id, now_us, fact)
+        }
+
+        fn leave(&mut self, id: u32) {
+            Steps::leave(&mut self.0, id);
+        }
+
+        fn one_path(&self, a: u32, b: u32) -> bool {
+            Host::one_path(&self.0, a, b)
+        }
+    }
+
+    /// The hand-ins before a decoder's first picture move no decision.
+    #[test]
+    fn pictures_from_the_first_frame_need_no_telling() {
+        let sc = t10("told", 60.0, P2160);
+        let found = run_with(&sc, &mut Host::new(None)).remove(0);
+        let told = run_with(&sc, &mut Told(Host::new(None))).remove(0);
+        assert!(found.len() > 1_000);
+        let same = |(a, b): (&Row, &Row)| a.decision == b.decision;
+        assert!(found.iter().zip(&told).all(same));
     }
 
     /// Values a caller could pass by mistake among ones that could be true.

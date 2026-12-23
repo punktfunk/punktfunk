@@ -802,7 +802,7 @@ const P720: f64 = 41.5;
 const P1080: f64 = 93.3;
 const P1440_240: f64 = 663.6;
 const P1440W_175: f64 = 650.2;
-const P2160: f64 = 373.0;
+pub(super) const P2160: f64 = 373.0;
 const P2160_120: f64 = 746.0;
 const FOREVER: f64 = f64::INFINITY;
 /// Rate at which the default decoder's growth fills its share: 0.3 of a second at 10 us per KB.
@@ -866,7 +866,7 @@ fn t2_fast_start_settles_within_a_second() {
     assert!(after < 1.0, "{after}");
 }
 
-fn t10(id: &'static str, fps: f64, upper: f64) -> Scenario {
+pub(super) fn t10(id: &'static str, fps: f64, upper: f64) -> Scenario {
     let mut sc = scenario(id, fps, upper, 1000.0);
     sc.decode_floor_us = 4e3;
     sc.decode_us_per_kb = 30.0;
