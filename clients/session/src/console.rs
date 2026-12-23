@@ -24,7 +24,7 @@ use pf_client_core::gamepad::{is_steam_deck, GamepadService, PadReading};
 use pf_client_core::library::ShelfStep;
 use pf_client_core::orchestrate::{self, emit, exit, SessionLine, WakeOutcome};
 use pf_client_core::sides::SideId;
-use pf_client_core::{discovery, hide, host_list, library, profiles, start, trust};
+use pf_client_core::{discovery, hide, host_list, library, presets, profiles, start, trust};
 use pf_console_ui::{
     ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, ConsoleShared, HiddenAnswer,
     HideAnswer, HostRow, LibraryGame, LibraryPhase, LibraryShared, PadTestState, PairPhase,
@@ -1111,13 +1111,9 @@ impl ServiceState {
                 id,
                 name,
                 overrides,
-            } => save_preset(id, name, overrides),
+            } => self.edit_presets(to, |list| presets::put(list, id, name, overrides)),
             ConsoleCmd::DeletePreset { id } => {
-                let mut file = pf_client_core::presets::PresetsFile::load();
-                file.presets.retain(|p| p.id != id);
-                if let Err(e) = file.save() {
-                    tracing::warn!(error = %e, "preset did not delete");
-                }
+                self.edit_presets(to, |list| list.retain(|p| p.id != id));
             }
             // The notices this build ships beside it, compiled in: an installed session has
             // no reliable path to the file.
@@ -1978,11 +1974,18 @@ impl ServiceState {
         found
     }
 
-    /// SAY so when a host-store write fails. The console is the only surface the user has
-    /// here — a warning in the log reaches nobody on a TV — and a dropped write means the
-    /// change they just made is not on disk.
+    /// Apply `f` to the preset catalog and save it. A catalog that can't be read is left as it
+    /// is ([`presets::PresetsFile::update`]), and an edit that did not save says so.
+    fn edit_presets(&self, to: &ConsoleHandles, f: impl FnOnce(&mut Vec<presets::StreamPreset>)) {
+        if let Err(e) = presets::PresetsFile::update(|catalog| f(&mut catalog.presets)) {
+            self.save_failed(to, &e);
+        }
+    }
+
+    /// Say so when an edit of a saved host or a preset is not on disk. The console is the only
+    /// surface the user has here: a warning in the log reaches nobody on a TV.
     fn save_failed(&self, to: &ConsoleHandles, e: &impl std::fmt::Display) {
-        tracing::warn!(error = %format!("{e:#}"), "saving known hosts");
+        tracing::warn!(error = %format!("{e:#}"), "console edit not saved");
         to.console
             .set_notice(pf_l10n::client::error_save_failed(format!("{e:#}")));
     }
@@ -2176,14 +2179,6 @@ fn spawn_wake(
             }
         })
         .ok();
-}
-
-fn save_preset(id: String, name: String, overrides: serde_json::Value) {
-    let mut file = pf_client_core::presets::PresetsFile::load();
-    pf_client_core::presets::put(&mut file.presets, id, name, overrides);
-    if let Err(e) = file.save() {
-        tracing::warn!(error = %e, "preset did not save");
-    }
 }
 
 /// The stream port of the saved host `fp_hex` pins, where its management API answers without

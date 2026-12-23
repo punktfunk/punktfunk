@@ -3,6 +3,10 @@ use pf_client_core::presets::{PresetsFile, StreamPreset};
 use pf_console_ui::model::pinned_key;
 use std::net::TcpListener;
 
+#[cfg(unix)]
+#[path = "../../../../crates/client/pf-client-core/tests/common/mod.rs"]
+mod common;
+
 /// A fingerprint of one repeated digit: readable, and distinct per digit.
 fn fp(c: char) -> String {
     std::iter::repeat_n(c, 64).collect()
@@ -668,6 +672,40 @@ fn a_library_fetch_a_newer_fetch_outlived_writes_nothing() {
             a.clone(),
         )
     });
+}
+
+/// A preset catalog this device can't read stays as it is: a save and a delete are refused, and
+/// the console says so.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_catalog_refuses_a_preset_edit() {
+    let test = "console::tests::an_unreadable_catalog_refuses_a_preset_edit";
+    common::in_scratch_home(test, "PF_SESSION_PRESETS_TEST_HOME", |home| {
+        let catalog = home.join("config/client-presets.json");
+        // A link to itself can't be read by any user, root included.
+        std::os::unix::fs::symlink(&catalog, &catalog).unwrap();
+        let mut svc = service(&LibraryShared::default());
+        let save = ConsoleCmd::SavePreset {
+            id: "p1".into(),
+            name: "Couch".into(),
+            overrides: serde_json::json!({}),
+        };
+        for edit in [save, ConsoleCmd::DeletePreset { id: "p1".into() }] {
+            svc.handle(0, edit);
+            assert_eq!(std::fs::read_link(&catalog).ok(), Some(catalog.clone()));
+            let why = PresetsFile::update(|_| ()).unwrap_err();
+            let said = pf_l10n::client::error_save_failed(format!("{why:#}"));
+            assert_eq!(notice(&svc.consoles[0].handles), serde_json::json!(said));
+        }
+    });
+}
+
+/// The notice the console shows next; reading it takes it.
+#[cfg(unix)]
+fn notice(handles: &ConsoleHandles) -> serde_json::Value {
+    let model = pf_console_ui::SnapshotStore::new(Default::default(), Vec::new());
+    let slots = pf_console_ui::bridge::slots_for_test(handles, &model, "", "");
+    serde_json::from_str(&slots["notice"]).unwrap()
 }
 
 /// A `CancelPair` sets the withdraw flag of the pairing sent under its key, and no other's.
