@@ -5,7 +5,7 @@
 //! growth can limit the size. The link has one estimate, the cost of a byte. A late report says
 //! nothing. Nothing in here reads a clock: a time is a caller's stamp in microseconds, a size is
 //! bytes on the wire, a cost is microseconds per byte. The client's stamps and the host's need no
-//! common zero.
+//! common zero. No fact makes it panic: one that cannot be true changes nothing.
 //!
 //! A session joins, sends an opening train as frame [`TRAIN_INDEX`], and holds its video while
 //! [`Decision::hold_video`] says so.
@@ -71,6 +71,18 @@ pub const PACKET: f64 = 1200.0;
 const LEAST_BUDGET: f64 = 3.0 * PACKET;
 /// Frame index of the opening train. Video counts from 1.
 pub const TRAIN_INDEX: u64 = 0;
+/// Rates an encoder is asked for, bytes per microsecond: 0.5 Mbit/s to 8 Gbit/s.
+const RATE_LEAST: f64 = 0.0625;
+const RATE_MOST: f64 = 1000.0;
+/// Interval of the fastest and the slowest refresh.
+const INTERVALS_US: [f64; 2] = [1e3, 1e6];
+/// More packets than any frame has.
+const PACKETS_MOST: u32 = 1 << 20;
+
+/// Whether a stamp, a size or a pace can be true: 1e15 microseconds are 30 years.
+fn plausible(x: f64) -> bool {
+    x.abs() < 1e15
+}
 
 /// What a session states once, when it joins.
 #[derive(Clone, Debug)]
@@ -87,8 +99,26 @@ pub struct Config {
     pub fixed: Option<f64>,
     /// The slower known wired port on the way, bytes per microsecond.
     pub port: Option<f64>,
-    /// The client reports when a picture is out. Without that a hand-in ends the decoder's work.
-    pub pictures: bool,
+}
+
+impl Config {
+    /// The nearest configuration the rule can run. `f64::max` also takes the bound for a NaN.
+    fn bounded(mut self) -> Self {
+        let [least, most] = INTERVALS_US;
+        self.interval_us = self.interval_us.max(least).min(most);
+        self.upper = self.in_range(self.upper);
+        self.opening = self.in_range(self.opening);
+        self.fixed = self.fixed.map(|fixed| self.in_range(fixed));
+        self.stamp_error_us = self.stamp_error_us.max(0.0);
+        self.port = self.port.filter(|port| *port >= RATE_LEAST);
+        self
+    }
+
+    /// Bytes per frame inside the rates an encoder is asked for.
+    fn in_range(&self, bytes: f64) -> f64 {
+        let t = self.interval_us;
+        bytes.max(RATE_LEAST * t).min(RATE_MOST * t)
+    }
 }
 
 /// Bytes handed to the socket without a pause.
@@ -111,15 +141,26 @@ impl Run {
 pub struct Sent {
     pub index: u64,
     pub runs: Vec<Run>,
+    pub packets: u32,
     /// The frame was ready and waited behind an earlier one.
     pub queued: bool,
-    pub encode_wait_us: f64,
+    /// `None` when nothing measured it, as for the time after it.
+    pub encode_wait_us: Option<f64>,
     pub encode_us: Option<f64>,
 }
 
 impl Sent {
     pub fn bytes(&self) -> f64 {
         self.runs.iter().map(|r| r.bytes).sum()
+    }
+
+    /// Bytes of one packet.
+    fn packet(&self) -> f64 {
+        self.bytes() / f64::from(self.packets)
+    }
+
+    fn start_us(&self) -> f64 {
+        self.runs.first().map_or(0.0, |run| run.start_us)
     }
 
     fn end_us(&self) -> f64 {
@@ -147,21 +188,23 @@ impl Sent {
 #[derive(Clone, Debug)]
 pub struct Report {
     pub index: u64,
-    /// `None` when no packet of the frame arrived.
+    /// `None` when no packet of the frame arrived, or none has a time.
     pub first_us: Option<f64>,
     pub last_us: f64,
     pub after_first: f64,
     /// The longest time between two reads of the frame.
     pub gap_us: f64,
     pub packets: u32,
-    pub last_quarter: u32,
+    /// Of the packets in the frame's last quarter. `None` when the client cannot place them.
+    pub last_quarter: Option<u32>,
 }
 
 /// A complete frame goes into the decoder. The client's clock.
 #[derive(Clone, Debug)]
 pub struct HandIn {
     pub index: u64,
-    pub complete_us: f64,
+    /// `None` when the client did not say.
+    pub complete_us: Option<f64>,
     pub hand_in_us: f64,
 }
 
@@ -182,6 +225,37 @@ pub enum Fact<'a> {
     Picture(&'a Picture),
 }
 
+impl Fact<'_> {
+    fn is_plausible(&self) -> bool {
+        let time = |t: Option<f64>| t.is_none_or(plausible);
+        let span = |t: Option<f64>| t.is_none_or(|t| t >= 0.0 && plausible(t));
+        match self {
+            Fact::Next => true,
+            Fact::Sent(s) => {
+                let run = |r: &Run| {
+                    let speed = r.pace >= 1e-6 && plausible(r.pace);
+                    speed && plausible(r.start_us) && r.bytes >= 1.0 && plausible(r.bytes)
+                };
+                !s.runs.is_empty()
+                    && s.runs.iter().all(run)
+                    && (1..=PACKETS_MOST).contains(&s.packets)
+                    && span(s.encode_wait_us)
+                    && span(s.encode_us)
+            }
+            Fact::Report(r) => {
+                time(r.first_us)
+                    && plausible(r.last_us)
+                    && span(Some(r.after_first))
+                    && span(Some(r.gap_us))
+                    && r.packets <= PACKETS_MOST
+            }
+            Fact::HandIn(h) => time(h.complete_us) && plausible(h.hand_in_us),
+            Fact::Picture(p) => plausible(p.out_us),
+        }
+    }
+}
+
+/// A session's record names one by its place here: a new one goes to the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Link,
@@ -192,7 +266,8 @@ pub enum Stage {
     Fixed,
 }
 
-/// The fact the visible line shows.
+/// The fact the visible line shows. A session's record names one by its place here: a new one
+/// goes to the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
     NoReports,
@@ -208,7 +283,7 @@ pub enum Why {
     PictureNeedsNoMore,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Decision {
     /// Bytes per frame the smallest stage passes.
     pub budget: f64,
@@ -249,7 +324,7 @@ struct Behind {
 impl Behind {
     fn push(&mut self, half: usize, index: u64, delay_us: f64) {
         self.delays.push_back(delay_us);
-        if self.delays.len() > 2 * half {
+        while self.delays.len() > 2 * half {
             self.delays.pop_front();
         }
         if let Some((_, before, seen)) = &mut self.cut {
@@ -346,11 +421,12 @@ impl Work {
         }
         let growth = self.line.map_or(STAGE_OPENING, |_| STAGE_RAISE);
         let grown = self.limit * growth.powf(0.5 / c.half as f64);
-        self.limit = match self.line {
+        let limit = match self.line {
             _ if self.slow => f64::INFINITY,
             Some(line) => grown.min(line),
             None => grown,
         };
+        self.limit = limit.max(LEAST_BUDGET);
     }
 
     /// A frame waited this long for the stage.
@@ -362,7 +438,7 @@ impl Work {
         let size = percentile(self.recent.iter().map(|f| f.1), 0.5).unwrap_or(bytes);
         let time = percentile(self.recent.iter().filter_map(|f| f.2), 0.5);
         let part = time.map_or(STAGE_BLIND_CUT, |time| STAGE_SHARE * c.interval_us / time);
-        self.limit = self.limit.min(size * part);
+        self.limit = self.limit.min(size * part).max(LEAST_BUDGET);
         self.waits.cut = Some((level, c.last_sent, 0));
     }
 }
@@ -443,6 +519,9 @@ struct Session {
     used: VecDeque<(f64, f64)>,
     encoder: Work,
     decoder: Work,
+    /// The client reports when a picture is out. Until the first one a hand-in ends the decoder's
+    /// work.
+    pictures: bool,
     last_out_us: f64,
     budget: f64,
     target: f64,
@@ -484,6 +563,11 @@ impl Session {
         LINK_SHARE * self.cfg.interval_us / LEAST_BUDGET
     }
 
+    /// `cost` between the largest rate's and [`Self::most_cost`].
+    fn bounded(&self, cost: f64) -> f64 {
+        cost.max(LINK_SHARE / RATE_MOST).min(self.most_cost())
+    }
+
     fn factor(&self, now_us: f64) -> f64 {
         if self.opening {
             OPENING
@@ -516,6 +600,7 @@ impl Session {
 
     /// Fills the window with one cost, so that the next change takes a window's evidence.
     fn start_at(&mut self, now_us: f64, cost: f64) {
+        let cost = self.bounded(cost);
         self.cost = Some(cost);
         let seen = Seen {
             at_us: now_us,
@@ -535,7 +620,7 @@ impl Session {
         let half_us = c.half as f64 * c.interval_us;
         let factor = (LINK_SHARE * half_us / (half_us + rise_us)).max(CUT_LEAST);
         let cost = self.cost.unwrap_or(0.0).max(left_under / factor);
-        let cost = cost.min(self.most_cost());
+        let cost = self.bounded(cost);
         self.cost = Some(cost);
         for s in &mut self.seen {
             s.cost = cost;
@@ -574,10 +659,10 @@ impl Session {
     fn sample(&self, sent: &Sent, r: &Report) -> (f64, bool) {
         let bytes = sent.bytes();
         let recv_us = r.last_us - r.first_us.unwrap_or(r.last_us);
-        if r.after_first <= 0.0 {
+        if r.after_first < 1.0 {
             return (sent.hand_off(0.0).0 / bytes, false);
         }
-        let first_read = f64::from(r.packets) * PACKET - r.after_first;
+        let first_read = f64::from(r.packets) * sent.packet() - r.after_first;
         let (fed_us, span_us) = sent.hand_off(first_read);
         let excess = recv_us - span_us;
         // An access point that releases packets in groups moves the last read by up to one gap.
@@ -585,8 +670,8 @@ impl Session {
             [_] => (r.after_first, r.gap_us),
             runs => (runs.last().map_or(bytes, |run| run.bytes), 0.0),
         };
-        let stretched =
-            r.after_first >= TIMED_PACKETS * PACKET && excess > self.cfg.stamp_error_us.max(gap_us);
+        let stretched = r.after_first >= TIMED_PACKETS * sent.packet()
+            && excess > self.cfg.stamp_error_us.max(gap_us);
         let queued = if stretched { excess / last_run } else { 0.0 };
         (fed_us / r.after_first + queued, stretched)
     }
@@ -610,7 +695,7 @@ impl Session {
         self.last_report_us = Some(now_us);
         self.silences = 0;
         self.report_delays.push_back(now_us - f.sent.end_us());
-        if self.report_delays.len() > 2 * c.half {
+        while self.report_delays.len() > 2 * c.half {
             self.report_delays.pop_front();
         }
 
@@ -618,34 +703,36 @@ impl Session {
             if self.cost.is_none() {
                 let opening = LINK_SHARE * c.interval_us / self.cfg.opening;
                 let cost = if stretched { sample } else { opening };
-                self.start_at(now_us, cost.min(self.most_cost()));
+                self.start_at(now_us, cost);
             }
             return Some((sample, false, false));
         }
 
-        let packets = (f.sent.bytes() / PACKET).ceil() as u32;
+        let packets = f.sent.packets;
         let quarter = packets - packets * 3 / 4;
-        let back = quarter.saturating_sub(r.last_quarter);
+        let back = r.last_quarter.map_or(0, |got| quarter.saturating_sub(got));
         let back_loss =
             back >= BACK_LOSS_PACKETS && f64::from(back) >= BACK_LOSS_PART * f64::from(quarter);
         if back_loss {
-            let arrived = f64::from(r.packets) * PACKET;
+            let arrived = f64::from(r.packets.max(1)) * f.sent.packet();
             sample = sample.max(LINK_SHARE * c.interval_us / (BACK_LOSS_KEEP * arrived));
         }
         let measured = sample;
-        if f.raises_only {
+        // Packets without a time are no evidence of speed.
+        if f.raises_only || (r.first_us.is_none() && r.packets > 0) {
             sample = sample.max(self.cost.unwrap_or(sample));
         }
         self.seen.push_back(Seen {
             at_us: now_us,
-            cost: sample.min(self.most_cost()),
+            cost: self.bounded(sample),
             measured,
             packets,
             lost: packets - r.packets.min(packets),
             back_loss,
         });
         c.trim(&mut self.seen, |s| s.at_us);
-        self.cost = percentile(self.seen.iter().map(|s| s.cost), COST_PERCENTILE);
+        self.cost = percentile(self.seen.iter().map(|s| s.cost), COST_PERCENTILE)
+            .map(|cost| self.bounded(cost));
 
         let overran = back_loss && self.seen.iter().filter(|s| s.back_loss).count() >= 2;
         if overran {
@@ -656,7 +743,7 @@ impl Session {
 
         let mut late = None;
         if let Some(first_us) = r.first_us {
-            let transit = first_us - f.sent.runs[0].start_us;
+            let transit = first_us - f.sent.start_us();
             self.lateness.push(c.half, r.index, transit - f.backlog_us);
             late = self.lateness.rise(&c);
         }
@@ -667,16 +754,22 @@ impl Session {
     }
 
     /// `busy_until_us` is when the link has carried what every session of the path sent before.
+    /// Frames leave in the order of their indices: one told late or twice is dropped.
     fn on_sent(&mut self, now_us: f64, sent: &Sent, busy_until_us: f64) {
+        let last = self.flight.back();
+        if last.is_some_and(|f| f.sent.index >= sent.index) {
+            return;
+        }
         let bytes = sent.bytes();
-        let start_us = sent.runs[0].start_us;
+        let start_us = sent.start_us();
         let cost = self.cost.unwrap_or(0.0);
         let at_least_half = bytes >= 0.5 * self.budget;
         if sent.index != TRAIN_INDEX {
             let c = self.clock(now_us);
             self.encoder.finished(&c, bytes, sent.encode_us);
-            self.encoder
-                .waited(&c, sent.index, bytes, sent.encode_wait_us);
+            if let Some(wait_us) = sent.encode_wait_us {
+                self.encoder.waited(&c, sent.index, bytes, wait_us);
+            }
             self.used.push_back((now_us, bytes));
             if sent.queued {
                 self.queued_us = now_us;
@@ -704,9 +797,11 @@ impl Session {
         let c = self.clock(now_us);
         self.flight[at].hand_in_us.get_or_insert(h.hand_in_us);
         let bytes = self.flight[at].sent.bytes();
-        self.decoder
-            .waited(&c, h.index, bytes, h.hand_in_us - h.complete_us);
-        if !self.cfg.pictures {
+        if let Some(complete_us) = h.complete_us {
+            self.decoder
+                .waited(&c, h.index, bytes, h.hand_in_us - complete_us);
+        }
+        if !self.pictures {
             self.decoder.finished(&c, bytes, None);
         }
     }
@@ -716,8 +811,9 @@ impl Session {
         let Some(at) = self.in_flight(p.index) else {
             return;
         };
+        self.pictures = true;
         let f = &self.flight[at];
-        let time = f.hand_in_us.map(|h| p.out_us - h.max(free_us));
+        let time = f.hand_in_us.map(|h| (p.out_us - h.max(free_us)).max(0.0));
         self.decoder
             .finished(&self.clock(now_us), f.sent.bytes(), time);
     }
@@ -744,17 +840,23 @@ impl Host {
     /// A host whose own port carries `port` bytes per microsecond, if that is known.
     pub fn new(port: Option<f64>) -> Self {
         Self {
-            port,
+            port: port.filter(|port| *port >= RATE_LEAST),
             sessions: Vec::new(),
             together: Vec::new(),
         }
     }
 
-    pub fn join(mut self, id: u32, cfg: Config, now_us: f64) -> Self {
+    /// A session starts. One that has the id already ends.
+    pub fn join(self, id: u32, cfg: Config, now_us: f64) -> Self {
+        if !plausible(now_us) {
+            return self;
+        }
+        let mut host = self.leave(id);
+        let cfg = cfg.bounded();
         let window_us = WINDOW_US.max(WINDOW_FRAMES as f64 * cfg.interval_us);
         let target = cfg.fixed.unwrap_or(cfg.opening);
         let opening = cfg.opening;
-        self.sessions.push(Session {
+        host.sessions.push(Session {
             id,
             cfg,
             joined_us: now_us,
@@ -776,10 +878,65 @@ impl Host {
             used: VecDeque::new(),
             encoder: Work::new(opening),
             decoder: Work::new(opening),
+            pictures: false,
             last_out_us: f64::NEG_INFINITY,
             budget: target,
             target,
         });
+        host
+    }
+
+    /// The refresh or the mode's upper bound changed. The rate stays, so every size in bytes per
+    /// frame follows the interval; the cost of a byte is the path's and stays too.
+    pub fn refresh(mut self, id: u32, interval_us: f64, upper: f64) -> Self {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
+            return self;
+        };
+        let before_us = s.cfg.interval_us;
+        let mut cfg = s.cfg.clone();
+        cfg.interval_us = interval_us;
+        let part = cfg.bounded().interval_us / before_us;
+        s.cfg = Config {
+            interval_us: part * before_us,
+            upper,
+            opening: part * s.cfg.opening,
+            fixed: s.cfg.fixed.map(|fixed| part * fixed),
+            ..s.cfg.clone()
+        }
+        .bounded();
+        s.budget *= part;
+        s.target *= part;
+        for work in [&mut s.encoder, &mut s.decoder] {
+            work.small.clear();
+            work.limit *= part;
+            work.line = work.line.map(|line| part * line);
+        }
+        s.cost = s.cost.map(|cost| s.bounded(cost));
+        s.wait_us = s.wait_us.max(s.window_us());
+        self
+    }
+
+    /// The mode or the codec changed, so sizes seen before say nothing of the smallest frames now.
+    /// The stages keep their lines until newer ones replace them, and the rate stays. A new codec
+    /// is another encoder and another decoder: both start as at the session's start.
+    pub fn reformat(mut self, id: u32, new_codec: bool) -> Self {
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            for work in [&mut s.encoder, &mut s.decoder] {
+                match new_codec {
+                    true => *work = Work::new(s.cfg.opening),
+                    false => work.small.clear(),
+                }
+            }
+        }
+        self
+    }
+
+    /// The user fixed the rate at these bytes per frame, or chose Automatic with `None`. What was
+    /// measured stays.
+    pub fn fix(mut self, id: u32, fixed: Option<f64>) -> Self {
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            s.cfg.fixed = fixed.map(|fixed| s.cfg.in_range(fixed));
+        }
         self
     }
 
@@ -870,7 +1027,7 @@ impl Host {
                 (stage, budget) = (other, bytes);
             }
         }
-        budget = budget.max(LEAST_BUDGET);
+        budget = s.cfg.in_range(budget.max(LEAST_BUDGET));
         if let Some(fixed) = s.cfg.fixed {
             if budget >= fixed {
                 stage = Stage::Fixed;
@@ -891,8 +1048,8 @@ impl Host {
         let factor = s.factor(now_us);
         let pace = s.cost.map(|c| (factor / c).max(least_pace).min(most_pace));
 
-        let lost: u32 = s.seen.iter().map(|x| x.lost).sum();
-        let packets: u32 = s.seen.iter().map(|x| x.packets).sum();
+        let lost: f64 = s.seen.iter().map(|x| f64::from(x.lost)).sum();
+        let packets: f64 = s.seen.iter().map(|x| f64::from(x.packets)).sum();
         let window_us = s.window_us();
         let recent = |at_us: f64| now_us - at_us < window_us;
         let why = [
@@ -900,10 +1057,7 @@ impl Host {
             (s.too_slow(s.clock(now_us).half), Why::LinkTooSlow),
             (recent(s.queued_us), Why::HostLate),
             (recent(s.behind_us), Why::LinkBehind),
-            (
-                f64::from(lost) > LOSS_SHOWN * f64::from(packets),
-                Why::LinkLoss,
-            ),
+            (lost > LOSS_SHOWN * packets, Why::LinkLoss),
             (s.encoder.slow, Why::EncoderSlow),
             (s.decoder.slow, Why::DecoderSlow),
             (
@@ -929,16 +1083,21 @@ impl Host {
 
 /// One session's new fact in, the host's new state and that session's decision out. A caller
 /// steps when a frame leaves, when a report arrives, and before it asks the encoder for a frame.
+/// A fact that cannot be true counts as [`Fact::Next`], and a stamp that cannot be is not stepped.
 pub fn step(mut host: Host, id: u32, now_us: f64, fact: Fact<'_>) -> (Host, Option<Decision>) {
     let Some(at) = host.sessions.iter().position(|s| s.id == id) else {
         return (host, None);
     };
+    if !plausible(now_us) {
+        return (host, None);
+    }
     let path = host.sessions.iter().filter(|s| host.one_path(s.id, id));
     let busy_until_us = path.map(|s| s.busy_until_us).fold(f64::MIN, f64::max);
     let s = &mut host.sessions[at];
     s.pass_time(now_us);
     let mut joined = None;
     match fact {
+        fact if !fact.is_plausible() => {}
         Fact::Next => {}
         Fact::Sent(sent) => s.on_sent(now_us, sent, busy_until_us),
         Fact::Report(r) => joined = s.on_report(now_us, r),
@@ -953,4 +1112,324 @@ pub fn step(mut host: Host, id: u32, now_us: f64, fact: Fact<'_>) -> (Host, Opti
     let mut decision = host.decide(at, now_us, trouble, cut);
     decision.sample = joined.map(|j| j.0);
     (host, Some(decision))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::frame_rule_sim::Rng;
+    use super::*;
+
+    const T: f64 = 1e6 / 60.0;
+    const ID: u32 = 7;
+
+    fn config() -> Config {
+        Config {
+            address: 1,
+            interval_us: T,
+            upper: 40.0 * T,
+            opening: 2.5 * T,
+            stamp_error_us: 50.0,
+            fixed: None,
+            port: None,
+        }
+    }
+
+    /// Frames `from..to`, big and small in turn, over a link that takes `cost` per byte, through a
+    /// decoder that takes 3 ms and 0.02 us a byte. The client says when a picture is out from
+    /// frame `pictures` on.
+    fn drive(mut host: Host, frames: std::ops::Range<u64>, cost: f64, pictures: u64) -> Host {
+        for index in frames {
+            let interval_us = host.sessions[0].cfg.interval_us;
+            let now_us = host.sessions[0].quiet_us.max(index as f64 * T) + interval_us;
+            let size = host.sessions[0].target * if index % 4 == 0 { 0.4 } else { 1.0 };
+            let packets = (size / PACKET).ceil();
+            let bytes = packets * PACKET;
+            let run = Run {
+                start_us: now_us,
+                bytes,
+                pace: 2.0 / cost,
+            };
+            let sent = Sent {
+                index,
+                runs: vec![run],
+                packets: packets as u32,
+                queued: false,
+                encode_wait_us: Some(0.0),
+                encode_us: Some(2e3),
+            };
+            let last_us = now_us + 5e3 + bytes * cost;
+            let report = Report {
+                index,
+                first_us: Some(now_us + 5e3),
+                last_us,
+                after_first: bytes - PACKET,
+                gap_us: 0.0,
+                packets: packets as u32,
+                last_quarter: Some(packets as u32),
+            };
+            let hand_in = HandIn {
+                index,
+                complete_us: Some(last_us),
+                hand_in_us: last_us,
+            };
+            let out_us = last_us + 3e3 + 0.02 * bytes;
+            let picture = Picture { index, out_us };
+            host = step(host, ID, now_us, Fact::Sent(&sent)).0;
+            host = step(host, ID, last_us, Fact::Report(&report)).0;
+            host = step(host, ID, last_us, Fact::HandIn(&hand_in)).0;
+            if index >= pictures {
+                host = step(host, ID, out_us, Fact::Picture(&picture)).0;
+            }
+        }
+        host
+    }
+
+    fn now(host: Host) -> (Host, Decision) {
+        let at_us = host.sessions[0].flight.back().unwrap().sent.end_us();
+        let (host, decision) = step(host, ID, at_us, Fact::Next);
+        (host, decision.unwrap())
+    }
+
+    fn near(a: f64, b: f64) -> bool {
+        (a / b - 1.0).abs() < 0.02
+    }
+
+    /// A session settled on 100 Mbit/s, or where the decoder's line lies.
+    fn settled(cost: f64) -> (Host, Decision) {
+        let host = Host::new(None).join(ID, config(), 0.0);
+        now(drive(host, 1..240, cost, 0))
+    }
+
+    #[test]
+    fn a_refresh_change_keeps_the_rate() {
+        for cost in [0.08, 0.004] {
+            let (host, before) = settled(cost);
+            let (host, after) = now(host.refresh(ID, T / 2.0, 20.0 * T));
+            assert!(
+                near(after.rate_bps, before.rate_bps),
+                "{before:?} {after:?}"
+            );
+            assert!(near(after.budget, before.budget / 2.0));
+            assert!(near(after.target, before.target / 2.0));
+            assert_eq!(after.cost, before.cost);
+            // Its own bound holds a rate the new mode cannot use.
+            let (_, bound) = now(host.refresh(ID, T, 1.0 * T));
+            assert_eq!((bound.stage, bound.budget), (Stage::Mode, 1.0 * T));
+        }
+    }
+
+    #[test]
+    fn a_new_codec_starts_the_stages_anew() {
+        let (host, before) = settled(0.004);
+        assert_eq!(before.stage, Stage::Decoder);
+        assert!(before.budget > 2.0 * config().opening, "{before:?}");
+        let (host, after) = now(host.reformat(ID, true));
+        assert_eq!(after.budget, config().opening);
+        assert!(near(after.cost.unwrap(), before.cost.unwrap()));
+        let work = &host.sessions[0].decoder;
+        assert!(work.line.is_none() && work.small.is_empty());
+        let (_, again) = now(drive(host, 240..480, 0.004, 0));
+        assert!(near(again.budget, before.budget), "{before:?} {again:?}");
+    }
+
+    /// The rate never dips, though the small frames of the new mode are still to come.
+    #[test]
+    fn a_new_mode_keeps_the_stages_lines() {
+        let (host, before) = settled(0.004);
+        assert_eq!(before.stage, Stage::Decoder);
+        let (mut host, after) = now(host.reformat(ID, false));
+        assert_eq!((after.stage, after.budget), (before.stage, before.budget));
+        let work = &host.sessions[0].decoder;
+        assert!(work.line.is_some() && work.small.is_empty());
+        for from in 240..300 {
+            let (next, later) = now(drive(host, from..from + 1, 0.004, 0));
+            host = next;
+            assert!(near(later.budget, before.budget), "{before:?} {later:?}");
+        }
+        assert_eq!(host.sessions[0].decoder.small.len(), SMALL_FRAMES);
+    }
+
+    #[test]
+    fn a_fixed_rate_comes_and_goes() {
+        let (host, before) = settled(0.08);
+        let (host, fixed) = now(host.fix(ID, Some(3.0 * T)));
+        assert_eq!((fixed.stage, fixed.budget), (Stage::Fixed, 3.0 * T));
+        assert_eq!(fixed.target, 3.0 * T);
+        let (host, higher) = now(host.fix(ID, Some(30.0 * T)));
+        // The link does not carry it. It is named and the rate stays the user's.
+        assert_eq!((higher.stage, higher.budget), (Stage::Link, 30.0 * T));
+        let (_, after) = now(host.fix(ID, None));
+        assert_eq!(after.budget, before.budget);
+        assert_eq!(after.stage, before.stage);
+    }
+
+    /// Without picture times each hand-in finishes a frame, so the decoder's limit rises with no
+    /// line. The first picture turns the times on, and they bind.
+    #[test]
+    fn picture_times_begin_with_the_first_picture() {
+        let host = Host::new(None).join(ID, config(), 0.0);
+        let (host, without) = now(drive(host, 1..240, 0.004, u64::MAX));
+        assert!(!host.sessions[0].pictures);
+        assert_eq!(without.stage, Stage::Mode);
+        let (host, with) = now(drive(host, 240..480, 0.004, 300));
+        assert!(host.sessions[0].pictures);
+        assert_eq!(with.stage, Stage::Decoder);
+        assert!(near(with.budget, 0.3 * T / 0.02), "{with:?}");
+    }
+
+    /// Values a caller could pass by mistake among ones that could be true.
+    fn number(rng: &mut Rng, usual: f64) -> f64 {
+        const ODD: [f64; 12] = [
+            0.0,
+            -1.0,
+            1e-300,
+            1.0,
+            1e9,
+            9e14,
+            1e15,
+            1e300,
+            f64::MAX,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        match (rng.unit() * 60.0) as usize {
+            odd if odd < ODD.len() => ODD[odd],
+            _ => usual * (0.5 + rng.unit()),
+        }
+    }
+
+    fn count(rng: &mut Rng, usual: u32) -> u32 {
+        match (rng.unit() * 20.0) as u32 {
+            0 => 0,
+            1 => 1,
+            2 => u32::MAX,
+            _ => (f64::from(usual) * rng.unit()) as u32,
+        }
+    }
+
+    fn maybe<T>(rng: &mut Rng, value: T) -> Option<T> {
+        (rng.unit() > 0.1).then_some(value)
+    }
+
+    fn check(d: &Decision, interval_us: f64) {
+        let rates = 0.499_999e6..=8.000_001e9;
+        for bytes in [d.budget, d.target] {
+            let rate = bytes * 8e6 / interval_us;
+            assert!(rates.contains(&rate), "{d:?}");
+        }
+        assert!(rates.contains(&d.rate_bps), "{d:?}");
+        assert!(d.pace.is_none_or(|p| p > 0.0 && p.is_finite()), "{d:?}");
+        assert!(d.cost.is_none_or(|c| c > 0.0 && c.is_finite()), "{d:?}");
+        assert!(d.sample.is_none_or(f64::is_finite), "{d:?}");
+        assert!(d.factor.is_finite());
+    }
+
+    /// Facts in any order, with gaps, repeats and values that cannot be, for sessions that joined
+    /// and one that never did.
+    #[test]
+    fn no_fact_panics_and_every_decision_is_in_range() {
+        for seed in 0..60 {
+            let rng = &mut Rng(seed);
+            let mut host = Host::new(maybe(rng, 0.0).map(|_| number(rng, 125.0)));
+            let (mut now_us, mut newest) = (0.0, 0u64);
+            for _ in 0..4_000 {
+                let id = (rng.unit() * 4.0) as u32;
+                now_us += 4e3 * rng.unit();
+                let index = match (rng.unit() * 40.0) as u32 {
+                    0 => 0,
+                    1 => u64::MAX,
+                    2 => newest + 100,
+                    n => newest.saturating_sub(u64::from(n % 8)),
+                };
+                let at_us = match (rng.unit() * 50.0) as u32 {
+                    0 => number(rng, now_us),
+                    _ => now_us,
+                };
+                let choice = (rng.unit() * 100.0) as u32;
+                let fact = match choice {
+                    0 if id < 3 => {
+                        let cfg = Config {
+                            address: count(rng, 3),
+                            interval_us: number(rng, T),
+                            upper: number(rng, 40.0 * T),
+                            opening: number(rng, 2.5 * T),
+                            stamp_error_us: number(rng, 100.0),
+                            fixed: (rng.unit() < 0.3).then(|| number(rng, 5.0 * T)),
+                            port: maybe(rng, 0.0).map(|_| number(rng, 125.0)),
+                        };
+                        host = host.join(id, cfg, at_us);
+                        continue;
+                    }
+                    1 => {
+                        host = match (rng.unit() * 8.0) as u32 {
+                            0 => host.leave(id),
+                            1 | 2 => host.reformat(id, rng.unit() < 0.5),
+                            3 | 4 => host.fix(id, maybe(rng, 5.0 * T)),
+                            5 => host.fix(id, Some(number(rng, 5.0 * T))),
+                            _ => host.refresh(id, number(rng, T), number(rng, 40.0 * T)),
+                        };
+                        continue;
+                    }
+                    2..=9 => None,
+                    n => Some(n % 5),
+                };
+                let first_us = number(rng, now_us);
+                let (sent, report, hand_in, picture);
+                let fact = match fact {
+                    None => Fact::Next,
+                    Some(0 | 1) => {
+                        newest += 1;
+                        let runs = (rng.unit() * 4.0) as u32;
+                        let run = |rng: &mut Rng| Run {
+                            start_us: number(rng, now_us),
+                            bytes: number(rng, 40e3),
+                            pace: number(rng, 200.0),
+                        };
+                        sent = Sent {
+                            index: if rng.unit() < 0.9 { newest } else { index },
+                            runs: (0..runs).map(|_| run(rng)).collect(),
+                            packets: count(rng, 100),
+                            queued: rng.unit() < 0.1,
+                            encode_wait_us: maybe(rng, 0.0).map(|_| number(rng, 100.0)),
+                            encode_us: maybe(rng, 0.0).map(|_| number(rng, 4e3)),
+                        };
+                        Fact::Sent(&sent)
+                    }
+                    Some(2) => {
+                        let last_quarter = count(rng, 25);
+                        report = Report {
+                            index,
+                            first_us: maybe(rng, first_us),
+                            last_us: first_us + number(rng, 4e3),
+                            after_first: number(rng, 40e3),
+                            gap_us: number(rng, 100.0),
+                            packets: count(rng, 100),
+                            last_quarter: maybe(rng, last_quarter),
+                        };
+                        Fact::Report(&report)
+                    }
+                    Some(3) => {
+                        hand_in = HandIn {
+                            index,
+                            complete_us: maybe(rng, first_us),
+                            hand_in_us: number(rng, now_us),
+                        };
+                        Fact::HandIn(&hand_in)
+                    }
+                    Some(_) => {
+                        let out_us = number(rng, now_us);
+                        picture = Picture { index, out_us };
+                        Fact::Picture(&picture)
+                    }
+                };
+                let (next, decision) = step(host, id, at_us, fact);
+                host = next;
+                if let Some(decision) = decision {
+                    let session = host.sessions.iter().find(|s| s.id == id);
+                    check(&decision, session.unwrap().cfg.interval_us);
+                }
+            }
+        }
+    }
 }
