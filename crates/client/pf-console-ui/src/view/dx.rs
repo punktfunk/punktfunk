@@ -404,6 +404,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
     match name {
         "width" => Attr::Width(length()),
         "max_width" => Attr::MaxWidth(length()),
+        "max_share" => Attr::MaxShare(length()),
         "height" => Attr::Height(length()),
         "fill" => Attr::Fill(on()),
         "grow" => Attr::Grow(on()),
@@ -474,7 +475,7 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width height fill grow gap center edge cut focusable label id
+            width max_width max_share height fill grow gap center edge cut focusable label id
             shift_x shift_y scale opacity enter recoil
         }
         row {

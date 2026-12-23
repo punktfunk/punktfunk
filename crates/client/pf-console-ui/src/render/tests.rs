@@ -998,6 +998,22 @@ fn a_cut_node_hides_what_slides_out_of_it() {
     assert_eq!((shows.top, shows.bottom), (0.0, 20.0));
 }
 
+/// A card takes the width it wants, and on a narrow screen the share of the row that lets the
+/// next one show.
+#[test]
+fn a_card_keeps_to_its_share_of_the_row() {
+    let (mut tree, _, cards) = page(3, Follow::Start);
+    let row = 400.0 - 2.0 * Frame::default().edge(1.0) as f32;
+    for card in &cards {
+        tree.set(*card, Attr::MaxShare(Some(0.5)));
+    }
+    for (wants, gets) in [(100.0, 100.0), (900.0, row / 2.0)] {
+        tree.set(cards[0], Attr::Width(Some(wants)));
+        frame(&mut tree);
+        assert_eq!(tree.target_rect(0).unwrap().width(), gets);
+    }
+}
+
 /// A jump passes five cards, or as many as there are, and recoils where there is none.
 #[test]
 fn a_jump_goes_along_the_row() {

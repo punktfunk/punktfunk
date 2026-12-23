@@ -139,6 +139,8 @@ impl Scrolled {
 pub(crate) enum Attr {
     Width(Option<f32>),
     MaxWidth(Option<f32>),
+    /// At most this share of its parent's width.
+    MaxShare(Option<f32>),
     Height(Option<f32>),
     /// As wide as its parent.
     Fill(bool),
@@ -207,6 +209,7 @@ pub(super) struct Node {
 struct Lengths {
     width: Option<f32>,
     max_width: Option<f32>,
+    max_share: Option<f32>,
     height: Option<f32>,
     gap: Option<f32>,
     bleed: Option<f32>,
@@ -226,9 +229,11 @@ impl Lengths {
             _ => length(self.width),
         };
         style.size.height = length(self.height);
-        style.max_size.width = (self.max_width).map_or(LengthPercentageAuto::auto(), |v| {
-            LengthPercentageAuto::length(px(v))
-        });
+        style.max_size.width = match (self.max_share, self.max_width) {
+            (Some(share), _) => LengthPercentageAuto::percent(share),
+            (None, Some(v)) => LengthPercentageAuto::length(px(v)),
+            (None, None) => LengthPercentageAuto::auto(),
+        };
         let gap = LengthPercentage::length(self.gap.map_or(0.0, px));
         (style.gap.width, style.gap.height) = (gap, gap);
         style.margin.left = LengthPercentageAuto::length(-self.bleed.map_or(0.0, px));
@@ -448,6 +453,7 @@ impl Tree {
         match attr {
             Attr::Width(v) => self.measured(node, |l| l.width = v),
             Attr::MaxWidth(v) => self.measured(node, |l| l.max_width = v),
+            Attr::MaxShare(v) => self.measured(node, |l| l.max_share = v),
             Attr::Height(v) => self.measured(node, |l| l.height = v),
             Attr::Fill(on) => self.measured(node, |l| l.fill = on),
             Attr::Gap(v) => self.measured(node, |l| l.gap = v),
