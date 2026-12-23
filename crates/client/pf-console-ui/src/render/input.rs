@@ -8,9 +8,10 @@
 //! Everything acts on a press, never on a release: the focused node scrolls toward the middle,
 //! so by its release a finger is over another one.
 
-use super::motion::{along, stands};
+use super::motion::{along, stands, LEFT};
 use super::tree::{id, Kind, Scrolled, Tree};
-use super::{Event, Fire};
+use super::{Event, Fire, Follow};
+use crate::anim::{SPRING_C, SPRING_K};
 use crate::el::places::nearest;
 use crate::el::Axis;
 use crate::pointer::{Pointer, PointerKind};
@@ -74,7 +75,11 @@ impl Tree {
                 if self.focus != Some(on) {
                     self.give(on, fire);
                 }
-                if current || !self.node(on).aims {
+                // A tap on a row that still flies catches it.
+                let flies =
+                    |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.thrown());
+                let caught = self.around(on).is_some_and(flies);
+                if current && !caught || !self.node(on).aims {
                     self.activate(on, fire);
                 }
                 true
@@ -100,7 +105,8 @@ impl Tree {
     }
 
     /// A finger's drag: the scroll it started on along its axis follows it, and flies on at its
-    /// lift. `false` when it started on none.
+    /// lift. A row that hangs from another and has nothing to scroll takes that one along. `false`
+    /// when it started on none.
     pub(crate) fn pan(&mut self, p: Pointer) -> bool {
         match p.kind {
             PointerKind::PanStart { horizontal } => {
@@ -109,21 +115,76 @@ impl Tree {
                     false => Axis::Vertical,
                 };
                 let under = (self.places).scroll_at(p.x as f32, p.y as f32, axis);
-                self.dragging =
-                    (self.listed().scrolls.iter().copied()).find(|s| Some(id(*s)) == under);
+                let on = (self.listed().scrolls.iter().copied()).find(|s| Some(id(*s)) == under);
+                let whole = |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.max == 0.0);
+                self.dragging = on.map(|s| {
+                    let from = self.hangs_from(s).filter(|_| whole(s));
+                    from.unwrap_or(s)
+                });
                 self.dragged(|s| {
                     s.scroll.pan(0.0);
-                    s.follow = false;
+                    (s.follow, s.let_go) = (false, false);
                 })
             }
             PointerKind::Pan { dx, dy } => self.dragged(|s| s.scroll.pan(-s.along(dx, dy))),
             PointerKind::Fling { vx, vy } => {
-                let taken = self.dragged(|s| s.scroll.release(-s.along(vx, vy)));
+                let taken = self.dragged(|s| {
+                    s.scroll.release(-s.along(vx, vy));
+                    s.let_go = true;
+                });
                 self.dragging = None;
                 taken
             }
             _ => false,
         }
+    }
+
+    /// Lands each carousel that a finger let go of: the card it lands on gets focus, and the row
+    /// follows that. Where it is the row's current card already, focus stays where it is.
+    pub(super) fn land(&mut self, fire: Fire) {
+        for i in 0..self.listed().scrolls.len() {
+            let scroll = self.listed().scrolls[i];
+            let s = self.scrolled(scroll).expect("a scroll");
+            if !std::mem::take(&mut s.let_go) || s.to != Some(Follow::Start) {
+                continue;
+            }
+            let to = self.landing(scroll);
+            self.scrolled(scroll).expect("a scroll").scroll.land();
+            let Some(to) = to else {
+                continue;
+            };
+            if self.current(scroll) != Some(to) {
+                self.give(to, fire);
+            }
+            self.follow_again(to, None);
+        }
+    }
+
+    /// The target of `scroll` nearest to where it would come to rest on its own: its spring
+    /// takes a speed over [`SPRING_C`] / [`SPRING_K`] seconds and never adds to it. A flick goes to
+    /// one ahead, however short its way. Of those that an end keeps at one place it is the
+    /// current one, or else the first.
+    fn landing(&self, scroll: NodeId) -> Option<NodeId> {
+        let Kind::Scroll(s) = &self.node(scroll).kind else {
+            return None;
+        };
+        let (from, max) = (s.scroll.offset, s.scroll.max);
+        let by = s.scroll.speed() * (SPRING_C / SPRING_K) as f32;
+        let end = (from + by).clamp(0.0, max);
+        let held = || (self.targets().iter().copied()).filter(|t| self.around(*t) == Some(scroll));
+        let stop = |t| {
+            self.beside(Some(t), scroll, Follow::Start, s.axis)
+                .clamp(0.0, max)
+        };
+        let pitch = self.pitch(scroll, s.current.map_or(0, |c| c.1));
+        let flick = f64::from(by.abs()) > LEFT * pitch;
+        let ahead = |t: &NodeId| flick && (stop(*t) - from) * by > 0.0;
+        let nearest = |a: &NodeId, b: &NodeId| {
+            let off = |t: &NodeId| (stop(*t) - end).abs();
+            let other = |t: &NodeId| s.current.map(|c| c.0) != Some(*t);
+            (off(a).total_cmp(&off(b))).then(other(a).cmp(&other(b)))
+        };
+        (held().filter(ahead).min_by(nearest)).or_else(|| held().min_by(nearest))
     }
 
     fn dragged(&mut self, act: impl FnOnce(&mut Scrolled)) -> bool {

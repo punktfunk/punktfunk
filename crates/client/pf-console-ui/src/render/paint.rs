@@ -88,6 +88,7 @@ impl Tree {
         self.origin = (rect.left, rect.top);
         self.layout(ui, fonts, (rect.width(), rect.height()), k);
         self.reseat(fire);
+        self.land(fire);
         // A carousel hears of a step before it moves, so that it starts in the step's own frame,
         // with the lift of the card. A list starts in the next, as `MenuList` does.
         self.follow(ui, k, true);
@@ -157,7 +158,13 @@ impl Tree {
     }
 
     /// The offset at which `node` stands `to` in `scroll`, along `axis`.
-    fn beside(&self, node: Option<NodeId>, scroll: NodeId, to: Follow, axis: Axis) -> f32 {
+    pub(super) fn beside(
+        &self,
+        node: Option<NodeId>,
+        scroll: NodeId,
+        to: Follow,
+        axis: Axis,
+    ) -> f32 {
         let within =
             |n: NodeId| Some(self.node(n).rect).filter(|_| self.node(n).scroll == Some(scroll));
         let first = self.targets().iter().find_map(|t| within(*t));

@@ -71,7 +71,8 @@ pub(crate) enum Follow {
     /// Where its first focus target rests, so that the others pass through that place. It glides
     /// on the cursor's spring ([`SPRING_K`]), and what it holds with it, under Reduce Motion too:
     /// a jump would throw the whole row across the screen. Where something comes or goes in it, its
-    /// current target stays where it is on screen, and the others glide to their new places.
+    /// current target stays where it is on screen, and the others glide to their new places. A finger
+    /// that lets go of it leaves it on a target, which gets focus.
     Start,
     /// In the middle. It goes back to its start once focus is elsewhere.
     Centre,
@@ -124,6 +125,8 @@ pub(crate) struct Scrolled {
     pub(super) reach: f32,
     /// `current` has heard that it came to rest ([`super::Event::Rest`]).
     pub(super) rested: bool,
+    /// A finger let go of it since the last frame.
+    pub(super) let_go: bool,
 }
 
 impl Default for Scrolled {
@@ -139,6 +142,7 @@ impl Default for Scrolled {
             lead: 0.0,
             reach: 0.0,
             rested: false,
+            let_go: false,
         }
     }
 }

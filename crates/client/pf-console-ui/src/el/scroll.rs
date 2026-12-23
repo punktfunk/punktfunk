@@ -35,6 +35,8 @@ pub(crate) struct Scroll {
     /// it left it until a different target arrives.
     asked: Option<f32>,
     parked: bool,
+    /// The follow took over from a finger ([`Scroll::land`]), until it lands.
+    thrown: bool,
     /// The stiffness and damping a follow glides on; the focus spring where nobody sets it.
     pub(crate) glide: Option<(f64, f64)>,
     /// Furthest in-range offset and the viewport's length, as of the last layout.
@@ -79,6 +81,7 @@ impl Scroll {
         self.goal = None;
         self.asked = None;
         self.parked = false;
+        self.thrown = false;
     }
 
     /// Glide to `target` on [`Scroll::glide`]; call it every frame. A finger, a fling or a
@@ -132,6 +135,7 @@ impl Scroll {
         self.bounce = None;
         self.goal = None;
         self.parked = true;
+        self.thrown = false;
         let excess = self.excess();
         self.offset += if excess * delta > 0.0 {
             delta * RUBBER / (1.0 + excess.abs() / (RUBBER_SPAN * self.view.max(1.0)))
@@ -144,6 +148,25 @@ impl Scroll {
     pub(crate) fn release(&mut self, vel: f32) {
         self.held = false;
         self.vel = vel;
+    }
+
+    /// How fast the finger that let go had it, px/s, until something else moves it.
+    pub(crate) fn speed(&self) -> f32 {
+        self.vel
+    }
+
+    /// The next [`Scroll::follow`] takes over the fling at its speed. Past an end the bounce comes
+    /// first.
+    pub(crate) fn land(&mut self) {
+        if self.excess() == 0.0 {
+            self.goal = Some((self.offset, std::mem::take(&mut self.vel)));
+            self.thrown = true;
+        }
+    }
+
+    /// It glides to where a finger threw it.
+    pub(crate) fn thrown(&self) -> bool {
+        self.thrown && self.goal.is_some()
     }
 
     /// Advance a fling, a bounce or a follow by `dt` seconds; a finger holds it still.
@@ -185,6 +208,12 @@ impl Scroll {
             sp.settle(f64::from(goal), 0.5, 5.0);
             self.offset = sp.pos as f32;
             self.goal = (self.offset != goal || sp.vel != 0.0).then_some((goal, sp.vel as f32));
+            self.thrown &= self.goal.is_some();
+            if self.thrown && self.excess() != 0.0 {
+                // Thrown into an end: it runs over that and springs back, as any fling does.
+                self.vel = sp.vel as f32;
+                self.goal = None;
+            }
         }
     }
 

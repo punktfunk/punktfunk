@@ -1040,14 +1040,100 @@ fn a_wheel_and_a_finger_run_along_a_sideways_scroll() {
             dx: -300.0,
             dy: 9.0,
         },
-        PointerKind::Fling { vx: 0.0, vy: 0.0 },
     ] {
         assert!(tree.pan(at(x, y, kind)), "{kind:?}");
     }
     rest_after(&mut tree, &[]);
-    assert_eq!(tree.scrolled(row).unwrap().scroll.offset, 300.0, "parked");
+    let offset = |tree: &mut Tree| tree.scrolled(row).unwrap().scroll.offset;
+    assert_eq!(offset(&mut tree), 300.0, "where the finger holds it");
+    tree.pan(at(x, y, PointerKind::Fling { vx: 0.0, vy: 0.0 }));
+    rest_after(&mut tree, &[]);
     rest_after(&mut tree, &[MenuDir::Right]);
-    assert_eq!(tree.scrolled(row).unwrap().scroll.offset, 240.0);
+    assert_eq!(offset(&mut tree), 360.0);
+}
+
+/// A carousel that a finger lets go of lands with a card at its start, which has focus from the lift
+/// on: the nearest after a drag, and one ahead after a flick. It goes on at the finger's speed,
+/// and into its end it runs over that and back.
+#[test]
+fn a_carousel_let_go_lands_on_a_card() {
+    let (mut tree, [row, verbs], cards) = page(12, Follow::Start);
+    tree.set(verbs, Attr::Hangs(true));
+    rest_after(&mut tree, &[]);
+    let offset = |tree: &mut Tree| tree.scrolled(row).unwrap().scroll.offset;
+    // From the start of the row, by `dx` with the finger lifted at `vx`. How far the row went in
+    // each frame after that.
+    let drag = |tree: &mut Tree, y: f64, dx: f64, vx: f64| -> Vec<f32> {
+        for kind in [
+            PointerKind::PanStart { horizontal: true },
+            PointerKind::Pan { dx, dy: 0.0 },
+            PointerKind::Fling { vx, vy: 0.0 },
+        ] {
+            assert!(tree.pan(at(60.0, y, kind)));
+        }
+        let mut was = offset(tree);
+        let mut step = |_| {
+            frame(tree);
+            offset(tree) - std::mem::replace(&mut was, offset(tree))
+        };
+        (0..90).map(&mut step).collect()
+    };
+    drag(&mut tree, 25.0, -200.0, 0.0);
+    assert_eq!((tree.focus, offset(&mut tree)), (Some(cards[2]), 240.0));
+
+    let steps = drag(&mut tree, 25.0, -10.0, -900.0);
+    assert_eq!((tree.focus, offset(&mut tree)), (Some(cards[3]), 360.0));
+    assert!((steps[0] - 900.0 / 60.0).abs() < 2.0, "{steps:?}");
+
+    // On the verbs, which have no way to go of their own: the card stays the same, and so does
+    // what has focus.
+    tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+    let verb = tree.focus;
+    drag(&mut tree, 75.0, 30.0, 0.0);
+    assert_eq!((tree.focus, offset(&mut tree)), (verb, 360.0));
+
+    let max = tree.scrolled(row).unwrap().scroll.max;
+    drag(&mut tree, 25.0, 0.0, -6000.0);
+    let over = drag(&mut tree, 25.0, 0.0, -6000.0);
+    assert_eq!(offset(&mut tree), max);
+    assert!(
+        over.iter().any(|s| *s < 0.0),
+        "it comes back from past the end"
+    );
+}
+
+/// A tap on a row that still flies only catches it.
+#[test]
+fn a_tap_on_a_flying_carousel_acts_on_nothing() {
+    let (mut tree, _, cards) = page(12, Follow::Start);
+    for card in &cards {
+        tree.set(*card, Attr::Aims(true));
+    }
+    rest_after(&mut tree, &[]);
+    for kind in [
+        PointerKind::PanStart { horizontal: true },
+        PointerKind::Pan { dx: -40.0, dy: 0.0 },
+        PointerKind::Fling {
+            vx: -900.0,
+            vy: 0.0,
+        },
+    ] {
+        tree.pan(at(60.0, 25.0, kind));
+    }
+    frame(&mut tree);
+    let tap = |tree: &mut Tree| {
+        let on = tree.on_screen(tree.focus.unwrap()).center();
+        let mut acted = false;
+        let p = at(f64::from(on.x), f64::from(on.y), PointerKind::Press);
+        tree.pointer(p, &mut |_, ev| {
+            acted |= ev == Event::Activate;
+            true
+        });
+        acted
+    };
+    assert!(!tap(&mut tree));
+    rest_after(&mut tree, &[]);
+    assert!(tap(&mut tree));
 }
 
 /// Three steps between two frames: the way back up leads to the card focus went down from.

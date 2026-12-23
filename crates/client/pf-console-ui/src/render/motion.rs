@@ -315,7 +315,7 @@ impl Tree {
 
     /// How far the `at`th target of `scroll` is from the one beside it, px, or how long it is when
     /// it is alone.
-    fn pitch(&self, scroll: NodeId, at: usize) -> f64 {
+    pub(super) fn pitch(&self, scroll: NodeId, at: usize) -> f64 {
         let along = |t: &NodeId| match self.axis(scroll) {
             Axis::Vertical => (self.node(*t).rect.top, self.node(*t).rect.height()),
             Axis::Horizontal => (self.node(*t).rect.left, self.node(*t).rect.width()),
