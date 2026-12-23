@@ -249,7 +249,7 @@ fn open_port(config: &Config) -> Result<File> {
     set(fd, ioc::SET_FRAME_BASE_PATH, PATH_RELAY_TO_PLANE)?;
     let low_delay = match config.codec {
         Codec::H264 => SHOW_IN_DECODE_ORDER,
-        _ => 0,
+        Codec::H265 | Codec::Av1 | Codec::PyroWave => 0,
     };
     let mut sysinfo = Sysinfo {
         format,

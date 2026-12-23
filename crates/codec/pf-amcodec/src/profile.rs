@@ -23,7 +23,7 @@ impl Caps {
             Codec::H264 => self.h264,
             Codec::H265 => self.hevc,
             Codec::Av1 => self.av1,
-            _ => None,
+            Codec::PyroWave => None,
         }
     }
 }
