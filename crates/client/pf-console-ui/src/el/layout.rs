@@ -1,8 +1,9 @@
 //! Layout, paint and hit-test for an [`El`] tree.
 
-use super::focus::{score, Group, Plate};
+use super::focus::Plate;
+use super::places::{nearest, GroupBox, Placed, Places};
+use super::scroll::Scroll;
 use super::{Axis, El, Id, Kind, Painter, Virtual};
-use crate::anim::{springs, Spring};
 use crate::pointer::{Pointer, PointerKind};
 use crate::theme::Frame as Ui;
 use pf_client_core::menu_nav::MenuDir;
@@ -10,93 +11,25 @@ use skia_safe::{Canvas, Rect};
 use std::collections::HashMap;
 use taffy::{AvailableSpace, Dimension, NodeId, Size, TaffyTree};
 
-/// A released fling's speed falls to 1/e every this many seconds.
-const FLING_TAU: f32 = 0.4;
-/// Slower than this, px/s, a fling has stopped.
-const FLING_STOP: f32 = 20.0;
-/// Past an end, a pan moves the content at most this fraction of the finger...
-const RUBBER: f32 = 0.5;
-/// ...halving again once the stretch reaches this fraction of the viewport.
-const RUBBER_SPAN: f32 = 0.25;
-/// A focus target answers a pointer on at least this many dp on each axis, a finger's width.
-const HIT_MIN: f32 = 44.0;
-
 /// What outlives a frame: scroll state, focus and the rects last painted, keyed by [`Id`].
 pub struct Tree {
     taffy: TaffyTree,
     /// Virtual items, each laid out as its own root at its item size.
     items: TaffyTree,
     scrolls: HashMap<Id, Scroll>,
-    placed: Vec<Placed>,
-    /// Focus containers as last painted; [`Placed::group`] indexes here.
-    groups: Vec<GroupBox>,
+    places: Places,
     focus: Option<Id>,
     /// [`Tree::set_focus`] named `focus` since the last paint: the caller holds it, so a
     /// paint that lacks it fades the plate instead of reseating.
     held: bool,
-    /// Per group id, the child that last had focus.
-    memory: HashMap<Id, Id>,
     plate: Plate,
     /// The scroll whose `PanStart` was taken: its steps and lift go there alone.
     dragging: Option<Id>,
-    /// Pixels per dp at the last [`Tree::paint_focus`]: what [`Tree::hit`] measures in.
-    k: f32,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Scroll {
-    offset: f32,
-    /// px/s: a fling, or a bounce back from past an end.
-    vel: f32,
-    /// A finger is panning it.
-    held: bool,
-    /// The end it is springing back to, until the spring settles there.
-    bounce: Option<f32>,
-    /// Where a [`Tree::follow`] is taking the offset, and its speed, until it lands.
-    goal: Option<(f32, f32)>,
-    /// The last target [`Tree::follow`] was asked for. A finger parks the scroll where
-    /// it left it until a different target arrives.
-    asked: Option<f32>,
-    parked: bool,
-    /// Furthest in-range offset and the viewport's length, as of the last layout.
-    max: f32,
-    view: f32,
-    /// Set at layout; a drag is taken only along it.
-    axis: Option<Axis>,
-}
-
-impl Scroll {
-    /// Signed distance past the nearest end; zero in range.
-    fn excess(&self) -> f32 {
-        self.offset - self.offset.clamp(0.0, self.max)
-    }
-}
-
-struct Placed {
-    id: Id,
-    rect: Rect,
-    /// `rect` inside every scroll viewport around it: what shows.
-    visible: Rect,
-    /// Every scroll viewport around the node, intersected; `None` outside any scroll.
-    clip: Option<Rect>,
-    /// Set on a scroll viewport.
-    axis: Option<Axis>,
-    /// Plate corner, px; set on a focus target.
-    focus: Option<f32>,
-    /// Innermost focus container around the node.
-    group: Option<usize>,
-}
-
-#[derive(Clone, Copy)]
-struct GroupBox {
-    id: Option<Id>,
-    kind: Group,
-    parent: Option<usize>,
 }
 
 /// A plate that stopped being live this paint leaves its rect for another tree's plate;
 /// one whose rect was taken hides.
-fn hand_off(plate: &mut super::Plate, canvas: &Canvas, was: bool, ui: &Ui) {
+pub(crate) fn hand_off(plate: &mut super::Plate, canvas: &Canvas, was: bool, ui: &Ui) {
     let id = plate.id();
     if was && !plate.live() {
         let m = canvas.local_to_device_as_3x3();
@@ -110,7 +43,7 @@ fn hand_off(plate: &mut super::Plate, canvas: &Canvas, was: bool, ui: &Ui) {
 }
 
 /// A plate waiting for focus to arrive from another tree starts where that tree's left.
-fn take_over(
+pub(crate) fn take_over(
     plate: &mut super::Plate,
     canvas: &Canvas,
     space: Option<Id>,
@@ -178,14 +111,11 @@ impl Tree {
             taffy,
             items,
             scrolls: HashMap::new(),
-            placed: Vec::new(),
-            groups: Vec::new(),
+            places: Places::default(),
             focus: None,
             held: false,
-            memory: HashMap::new(),
             plate: Plate::default(),
             dragging: None,
-            k: 1.0,
         }
     }
 
@@ -241,12 +171,12 @@ impl Tree {
         plate: Option<(f32, f64, bool)>,
     ) {
         if let Some((k, ..)) = plate {
-            self.k = k;
+            self.places.k = k;
         }
         let last = self.focus.and_then(|f| self.rect(f));
         let anchor = last.or_else(|| self.plate.rect().map(|p| p.0));
-        self.placed.clear();
-        self.groups = frame.groups;
+        self.places.placed.clear();
+        self.places.groups = frame.groups;
         // Per scroll: the summed offset of it and its ancestors, and its on-screen clip.
         let mut shift: Vec<(f32, f32)> = Vec::with_capacity(frame.scrolls.len());
         let mut clip: Vec<Rect> = Vec::with_capacity(frame.scrolls.len());
@@ -319,7 +249,7 @@ impl Tree {
                 visible = Rect::new_empty();
             }
             if let Some(id) = n.id {
-                self.placed.push(Placed {
+                self.places.placed.push(Placed {
                     id,
                     rect,
                     visible,
@@ -347,9 +277,8 @@ impl Tree {
             p(canvas, rect);
             canvas.restore();
         }
-        ui.el
-            .claim(self.placed.iter().filter(|p| p.focus.is_some()).count());
-        self.remember();
+        ui.el.claim(self.places.targets().count());
+        self.places.remember(self.focus);
     }
 
     /// Move a focus this frame's `nodes` lack to the target nearest `anchor`, on screen.
@@ -362,14 +291,14 @@ impl Tree {
         if targets.clone().any(|n| n.id == Some(f)) {
             return;
         }
-        let far = |n: &Node<'_>| {
+        let at = |n: &Node<'_>| {
             let r = n
                 .scroll
                 .map_or(n.rect, |i| n.rect.with_offset((-shift[i].0, -shift[i].1)));
-            (r.center_x() - a.center_x()).hypot(r.center_y() - a.center_y())
+            Some((n.id?, r))
         };
-        if let Some(n) = targets.min_by(|x, y| far(x).total_cmp(&far(y))) {
-            self.focus = n.id;
+        if let Some(id) = nearest(a, targets.filter_map(at)) {
+            self.focus = Some(id);
         }
     }
 
@@ -393,7 +322,7 @@ impl Tree {
     pub fn set_focus(&mut self, id: Option<Id>) {
         self.focus = id;
         self.held = true;
-        self.remember();
+        self.places.remember(self.focus);
     }
 
     /// The plate is still moving: keep drawing frames.
@@ -410,166 +339,30 @@ impl Tree {
     /// Move focus from the focused target one step `dir`, by last frame's rects. `None`
     /// leaves focus alone: nothing is that way, or nothing was painted focused.
     pub fn move_focus(&mut self, dir: MenuDir) -> Option<Id> {
-        let from = self
-            .placed
-            .iter()
-            .find(|p| Some(p.id) == self.focus && p.focus.is_some())?;
-        let targets = || {
-            self.placed
-                .iter()
-                .filter(move |p| p.focus.is_some() && p.id != from.id)
-        };
-        let nearest = |cands: &mut dyn Iterator<Item = &Placed>| {
-            cands
-                .filter_map(|p| score(from.rect, p.rect, dir).map(|s| (s, p.id)))
-                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
-                .map(|(_, id)| id)
-        };
-        let mut best = None;
-        let mut g = from.group;
-        while let Some(gi) = g {
-            if self.groups[gi].kind.holds(dir) {
-                best = nearest(&mut targets().filter(|p| self.inside(p.group, gi)));
-                if best.is_some() {
-                    break;
-                }
-            }
-            g = self.groups[gi].parent;
-        }
-        let to = best.or_else(|| nearest(&mut targets()))?;
-        let to = self.recall(from.group, to);
+        let to = self.places.step(self.focus?, dir)?;
         self.set_focus(Some(to));
         Some(to)
     }
 
-    /// Entering groups from outside lands on the child the outermost of them last had.
-    fn recall(&self, from: Option<usize>, to: Id) -> Id {
-        let Some(target) = self.placed.iter().find(|p| p.id == to) else {
-            return to;
-        };
-        let mut out = to;
-        let mut g = target.group;
-        while let Some(gi) = g {
-            if !self.inside(from, gi) {
-                let back = self.groups[gi]
-                    .id
-                    .and_then(|gid| self.memory.get(&gid))
-                    .filter(|m| self.placed.iter().any(|p| p.id == **m && p.focus.is_some()));
-                if let Some(back) = back {
-                    out = *back;
-                }
-            }
-            g = self.groups[gi].parent;
-        }
-        out
-    }
-
-    /// `group` is `outer` or nested in it.
-    fn inside(&self, mut group: Option<usize>, outer: usize) -> bool {
-        while let Some(g) = group {
-            if g == outer {
-                return true;
-            }
-            group = self.groups[g].parent;
-        }
-        false
-    }
-
-    fn remember(&mut self) {
-        let Some(p) = self.placed.iter().find(|p| Some(p.id) == self.focus) else {
-            return;
-        };
-        let (id, mut g) = (p.id, p.group);
-        while let Some(gi) = g {
-            if let Some(gid) = self.groups[gi].id {
-                self.memory.insert(gid, id);
-            }
-            g = self.groups[gi].parent;
-        }
-    }
-
-    /// The topmost node painted last frame under `(x, y)`. Half-open, like `Pointer::hits`.
-    /// A scroll's viewport is a clip, not a surface: it answers only where no other node
-    /// does, so a sibling scroll laid over a row cannot hide the row's cards. A point no
-    /// focus target covers goes to the topmost target whose [`Self::reach`] holds it.
+    /// The topmost node painted last frame under `(x, y)`: see [`Places::hit`].
     pub fn hit(&self, x: f32, y: f32) -> Option<Id> {
-        let on = |r: Rect| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-        let under = || self.placed.iter().rev().filter(move |p| on(p.visible));
-        let node = under()
-            .find(|p| p.axis.is_none())
-            .or_else(|| under().next());
-        if under().any(|p| p.focus.is_some()) {
-            return node.map(|p| p.id);
-        }
-        let mut targets = self.placed.iter().rev().filter(|p| p.focus.is_some());
-        targets.find(|t| on(self.reach(t))).or(node).map(|p| p.id)
-    }
-
-    /// Where target `t` answers a pointer: its rect grown to [`HIT_MIN`] dp on each axis,
-    /// cut halfway across the gap to each other shown target, along the axis they are
-    /// further apart on, and kept inside the scroll viewports around `t`. Two targets that
-    /// do not overlap never reach one point. Empty when none of `t` shows.
-    fn reach(&self, t: &Placed) -> Rect {
-        let (r, v) = (t.rect, t.visible);
-        if v.is_empty() {
-            return v;
-        }
-        let min = HIT_MIN * self.k;
-        let grow = |len: f32| ((min - len) / 2.0).max(0.0);
-        let mut a = r.with_outset((grow(r.width()), grow(r.height())));
-        let others = self.placed.iter().filter(|n| n.focus.is_some());
-        for w in others.filter(|n| !std::ptr::eq(*n, t)).map(|n| n.visible) {
-            if w.is_empty() {
-                continue;
-            }
-            // Positive where the two stand apart on that axis, negative where they overlap.
-            let gx = (w.left - v.right).max(v.left - w.right);
-            let gy = (w.top - v.bottom).max(v.top - w.bottom);
-            if gx >= 0.0 && gx >= gy {
-                if w.left >= v.right {
-                    a.right = a.right.min((v.right + w.left) / 2.0);
-                } else {
-                    a.left = a.left.max((w.right + v.left) / 2.0);
-                }
-            } else if gy >= 0.0 {
-                if w.top >= v.bottom {
-                    a.bottom = a.bottom.min((v.bottom + w.top) / 2.0);
-                } else {
-                    a.top = a.top.max((w.bottom + v.top) / 2.0);
-                }
-            }
-        }
-        if let Some(c) = t.clip {
-            if !a.intersect(c) {
-                return Rect::new_empty();
-            }
-        }
-        a
+        self.places.hit(x, y)
     }
 
     /// Where `id` was painted last frame, scroll offsets applied.
     pub fn rect(&self, id: Id) -> Option<Rect> {
-        self.placed.iter().find(|p| p.id == id).map(|p| p.rect)
+        self.places.rect(id)
     }
 
     /// Where `id` shows: its rect last frame inside every scroll viewport around it. `None`
     /// where none of it shows.
     pub fn visible(&self, id: Id) -> Option<Rect> {
-        let p = self.placed.iter().find(|p| p.id == id)?;
-        (!p.visible.is_empty()).then_some(p.visible)
+        self.places.visible(id)
     }
 
     /// The innermost scroll on `axis` painted under `(x, y)` last frame.
     pub fn scroll_at(&self, x: f32, y: f32, axis: Axis) -> Option<Id> {
-        self.placed
-            .iter()
-            .rev()
-            .filter(|p| p.axis == Some(axis))
-            .find(|p| {
-                let v = p.visible;
-                x >= v.left && x < v.right && y >= v.top && y < v.bottom
-            })
-            .map(|p| p.id)
+        self.places.scroll_at(x, y, axis)
     }
 
     pub fn offset(&self, scroll: Id) -> f32 {
@@ -579,42 +372,13 @@ impl Tree {
     /// Jump there and stop; clamped to the content on the next [`Self::layout`]. Ends a
     /// follow and a finger's park.
     pub fn set_offset(&mut self, scroll: Id, offset: f32) {
-        let s = self.scrolls.entry(scroll).or_default();
-        s.offset = offset;
-        s.vel = 0.0;
-        s.bounce = None;
-        s.goal = None;
-        s.asked = None;
-        s.parked = false;
+        self.scrolls.entry(scroll).or_default().jump(offset);
     }
 
     /// Take `scroll` to `target` on the focus spring — the move a focus change asks for;
-    /// call it every frame. A finger, a fling or a bounce holds it off, and a scroll a
-    /// finger parked waits for a target other than the one it left. `snap` lands at once:
-    /// a caller under reduced motion passes it. Clamped to the content of the last
-    /// [`Self::layout`], once there is one.
+    /// call it every frame ([`Scroll::follow`]). A caller under reduced motion passes `snap`.
     pub fn follow(&mut self, scroll: Id, target: f32, snap: bool) {
-        let s = self.scrolls.entry(scroll).or_default();
-        if s.parked && s.asked == Some(target) {
-            return;
-        }
-        s.parked = false;
-        s.asked = Some(target);
-        if s.held || s.vel != 0.0 || s.bounce.is_some() {
-            return;
-        }
-        if snap || s.offset == target {
-            // Past the end, the next tick would take it for a stretch and bounce it back.
-            let laid_out = s.view > 0.0;
-            s.offset = if laid_out {
-                target.clamp(0.0, s.max)
-            } else {
-                target
-            };
-            s.goal = None;
-        } else {
-            s.goal = Some((target, s.goal.map_or(0.0, |(_, v)| v)));
-        }
+        self.scrolls.entry(scroll).or_default().follow(target, snap);
     }
 
     /// [`Self::follow`] on a sideways `row`: take it to centre `item` in its viewport, as far
@@ -627,34 +391,20 @@ impl Tree {
 
     /// A follow is still gliding: keep drawing frames.
     pub fn following(&self, scroll: Id) -> bool {
-        self.scrolls.get(&scroll).is_some_and(|s| s.goal.is_some())
+        self.scrolls.get(&scroll).is_some_and(Scroll::following)
     }
 
     /// Where `scroll` comes to rest: a gliding follow's goal, else its offset. A reveal that
     /// starts from here keeps a glide's target; one that starts from the moving offset aims
     /// at a past frame's position and never rests.
     pub fn destination(&self, scroll: Id) -> f32 {
-        self.scrolls
-            .get(&scroll)
-            .map_or(0.0, |s| s.goal.map_or(s.offset, |(goal, _)| goal))
+        self.scrolls.get(&scroll).map_or(0.0, Scroll::destination)
     }
 
-    /// A finger moved the offset by `delta`. Past an end the content lags the finger,
-    /// more the further it is stretched. The scroll stays parked where the finger leaves
-    /// it until focus asks for somewhere new.
+    /// A finger moved the offset by `delta` ([`Scroll::pan`]). The scroll stays parked where
+    /// the finger leaves it until focus asks for somewhere new.
     pub fn pan(&mut self, scroll: Id, delta: f32) {
-        let s = self.scrolls.entry(scroll).or_default();
-        s.held = true;
-        s.vel = 0.0;
-        s.bounce = None;
-        s.goal = None;
-        s.parked = true;
-        let excess = s.excess();
-        s.offset += if excess * delta > 0.0 {
-            delta * RUBBER / (1.0 + excess.abs() / (RUBBER_SPAN * s.view.max(1.0)))
-        } else {
-            delta
-        };
+        self.scrolls.entry(scroll).or_default().pan(delta);
     }
 
     /// A finger drag on `scroll`: taken at `PanStart` when its anchor is on it along the
@@ -699,56 +449,19 @@ impl Tree {
 
     /// The finger lifted with the offset moving at `vel` px/s.
     pub fn release(&mut self, scroll: Id, vel: f32) {
-        let s = self.scrolls.entry(scroll).or_default();
-        s.held = false;
-        s.vel = vel;
+        self.scrolls.entry(scroll).or_default().release(vel);
     }
 
     /// Advance flings, bounces and follows by `dt` seconds.
     pub fn tick(&mut self, dt: f32) {
-        for s in self.scrolls.values_mut().filter(|s| !s.held) {
-            // Past an end: spring back to it, the fling's speed carried into the bounce.
-            // The spring owns the offset until it settles, swings into range included.
-            if s.bounce.is_none() && s.excess() != 0.0 {
-                s.bounce = Some(s.offset - s.excess());
-            }
-            if let Some(end) = s.bounce {
-                let mut sp = Spring {
-                    pos: f64::from(s.offset - end),
-                    vel: f64::from(s.vel),
-                };
-                sp.step_spec(0.0, springs::FOCUS, f64::from(dt));
-                sp.settle(0.0, 0.5, 5.0);
-                s.offset = end + sp.pos as f32;
-                s.vel = sp.vel as f32;
-                if sp.pos == 0.0 && sp.vel == 0.0 {
-                    s.bounce = None;
-                }
-            } else if s.vel != 0.0 {
-                s.offset += s.vel * dt;
-                s.vel *= (-dt / FLING_TAU).exp();
-                if s.vel.abs() < FLING_STOP {
-                    s.vel = 0.0;
-                }
-            } else if let Some((goal, v)) = s.goal {
-                let goal = goal.clamp(0.0, s.max);
-                let mut sp = Spring {
-                    pos: f64::from(s.offset),
-                    vel: f64::from(v),
-                };
-                sp.step_spec(f64::from(goal), springs::FOCUS, f64::from(dt));
-                sp.settle(f64::from(goal), 0.5, 5.0);
-                s.offset = sp.pos as f32;
-                s.goal = (s.offset != goal || sp.vel != 0.0).then_some((goal, sp.vel as f32));
-            }
+        for s in self.scrolls.values_mut() {
+            s.tick(dt);
         }
     }
 
     /// Held, flinging or bouncing: not the moment for a widget to move it.
     pub fn moving(&self, scroll: Id) -> bool {
-        self.scrolls
-            .get(&scroll)
-            .is_some_and(|s| s.held || s.vel != 0.0 || s.bounce.is_some() || s.excess() != 0.0)
+        self.scrolls.get(&scroll).is_some_and(Scroll::moving)
     }
 }
 
@@ -837,19 +550,12 @@ impl<'a> Walk<'_, 'a> {
                     Axis::Horizontal => o.right() - l.size.width,
                 }
                 .max(0.0);
-                let s = self.scrolls.entry(id).or_default();
-                s.max = max;
-                s.view = match axis {
+                let view = match axis {
                     Axis::Vertical => l.size.height,
                     Axis::Horizontal => l.size.width,
                 };
-                s.axis = Some(axis);
-                if let Some((goal, _)) = s.goal.as_mut() {
-                    *goal = goal.clamp(0.0, max);
-                }
-                if !s.held && s.vel == 0.0 && s.bounce.is_none() {
-                    s.offset = s.offset.clamp(0.0, max);
-                }
+                let s = self.scrolls.entry(id).or_default();
+                s.lay_out(axis, view, max);
                 scroll_axis = Some(axis);
                 self.frame.scrolls.push(ScrollBox {
                     id,

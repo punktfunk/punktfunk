@@ -1,0 +1,179 @@
+//! One scroll's offset and what moves it: a finger, a fling, a bounce back from past an end,
+//! and the glide that follows focus. It knows no node and no rectangle; the tree that owns it
+//! says how far its content reaches ([`Scroll::lay_out`]) and steps it once a frame
+//! ([`Scroll::tick`]).
+//!
+//! A finger wins over a follow: a scroll it panned stays parked where the finger left it until
+//! focus asks for somewhere new. Pinned by `el::tests`.
+
+use super::Axis;
+use crate::anim::{springs, Spring};
+
+/// A released fling's speed falls to 1/e every this many seconds.
+const FLING_TAU: f32 = 0.4;
+/// Slower than this, px/s, a fling has stopped.
+const FLING_STOP: f32 = 20.0;
+/// Past an end, a pan moves the content at most this fraction of the finger...
+const RUBBER: f32 = 0.5;
+/// ...halving again once the stretch reaches this fraction of the viewport.
+const RUBBER_SPAN: f32 = 0.25;
+
+/// A scroll's offset, and the one motion that has it now.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Scroll {
+    pub(crate) offset: f32,
+    /// px/s: a fling, or a bounce back from past an end.
+    vel: f32,
+    /// A finger is panning it.
+    held: bool,
+    /// The end it is springing back to, until the spring settles there.
+    bounce: Option<f32>,
+    /// Where a [`Scroll::follow`] is taking the offset, and its speed, until it lands.
+    goal: Option<(f32, f32)>,
+    /// The last target [`Scroll::follow`] was asked for. A finger parks the scroll where
+    /// it left it until a different target arrives.
+    asked: Option<f32>,
+    parked: bool,
+    /// Furthest in-range offset and the viewport's length, as of the last layout.
+    pub(crate) max: f32,
+    pub(crate) view: f32,
+    /// Set at layout; a drag is taken only along it.
+    pub(crate) axis: Option<Axis>,
+}
+
+impl Scroll {
+    /// Signed distance past the nearest end; zero in range.
+    fn excess(&self) -> f32 {
+        self.offset - self.offset.clamp(0.0, self.max)
+    }
+
+    /// The axis it runs on, its viewport's length and its furthest offset, as just laid out. A
+    /// resting offset clamps to the content; one in motion springs back on its own.
+    pub(crate) fn lay_out(&mut self, axis: Axis, view: f32, max: f32) {
+        self.max = max;
+        self.view = view;
+        self.axis = Some(axis);
+        if let Some((goal, _)) = self.goal.as_mut() {
+            *goal = goal.clamp(0.0, max);
+        }
+        if !self.held && self.vel == 0.0 && self.bounce.is_none() {
+            self.offset = self.offset.clamp(0.0, max);
+        }
+    }
+
+    /// Jump there and stop; clamped to the content on the next layout. Ends a follow and a
+    /// finger's park.
+    pub(crate) fn jump(&mut self, offset: f32) {
+        self.offset = offset;
+        self.vel = 0.0;
+        self.bounce = None;
+        self.goal = None;
+        self.asked = None;
+        self.parked = false;
+    }
+
+    /// Glide to `target` on the focus spring; call it every frame. A finger, a fling or a
+    /// bounce holds it off, and a scroll a finger parked waits for a target other than the one
+    /// it left. `snap` lands at once. Clamped to the content of the last layout, once there is
+    /// one.
+    pub(crate) fn follow(&mut self, target: f32, snap: bool) {
+        if self.parked && self.asked == Some(target) {
+            return;
+        }
+        self.parked = false;
+        self.asked = Some(target);
+        if self.held || self.vel != 0.0 || self.bounce.is_some() {
+            return;
+        }
+        if snap || self.offset == target {
+            // Past the end, the next tick would take it for a stretch and bounce it back.
+            let laid_out = self.view > 0.0;
+            self.offset = if laid_out {
+                target.clamp(0.0, self.max)
+            } else {
+                target
+            };
+            self.goal = None;
+        } else {
+            self.goal = Some((target, self.goal.map_or(0.0, |(_, v)| v)));
+        }
+    }
+
+    /// A follow is still gliding: keep drawing frames.
+    pub(crate) fn following(&self) -> bool {
+        self.goal.is_some()
+    }
+
+    /// Where it comes to rest: a gliding follow's goal, else its offset.
+    pub(crate) fn destination(&self) -> f32 {
+        self.goal.map_or(self.offset, |(goal, _)| goal)
+    }
+
+    /// A finger moved the offset by `delta`. Past an end the content lags the finger, more the
+    /// further it is stretched.
+    pub(crate) fn pan(&mut self, delta: f32) {
+        self.held = true;
+        self.vel = 0.0;
+        self.bounce = None;
+        self.goal = None;
+        self.parked = true;
+        let excess = self.excess();
+        self.offset += if excess * delta > 0.0 {
+            delta * RUBBER / (1.0 + excess.abs() / (RUBBER_SPAN * self.view.max(1.0)))
+        } else {
+            delta
+        };
+    }
+
+    /// The finger lifted with the offset moving at `vel` px/s.
+    pub(crate) fn release(&mut self, vel: f32) {
+        self.held = false;
+        self.vel = vel;
+    }
+
+    /// Advance a fling, a bounce or a follow by `dt` seconds; a finger holds it still.
+    pub(crate) fn tick(&mut self, dt: f32) {
+        if self.held {
+            return;
+        }
+        // Past an end: spring back to it, the fling's speed carried into the bounce.
+        // The spring owns the offset until it settles, swings into range included.
+        if self.bounce.is_none() && self.excess() != 0.0 {
+            self.bounce = Some(self.offset - self.excess());
+        }
+        if let Some(end) = self.bounce {
+            let mut sp = Spring {
+                pos: f64::from(self.offset - end),
+                vel: f64::from(self.vel),
+            };
+            sp.step_spec(0.0, springs::FOCUS, f64::from(dt));
+            sp.settle(0.0, 0.5, 5.0);
+            self.offset = end + sp.pos as f32;
+            self.vel = sp.vel as f32;
+            if sp.pos == 0.0 && sp.vel == 0.0 {
+                self.bounce = None;
+            }
+        } else if self.vel != 0.0 {
+            self.offset += self.vel * dt;
+            self.vel *= (-dt / FLING_TAU).exp();
+            if self.vel.abs() < FLING_STOP {
+                self.vel = 0.0;
+            }
+        } else if let Some((goal, v)) = self.goal {
+            let goal = goal.clamp(0.0, self.max);
+            let mut sp = Spring {
+                pos: f64::from(self.offset),
+                vel: f64::from(v),
+            };
+            sp.step_spec(f64::from(goal), springs::FOCUS, f64::from(dt));
+            sp.settle(f64::from(goal), 0.5, 5.0);
+            self.offset = sp.pos as f32;
+            self.goal = (self.offset != goal || sp.vel != 0.0).then_some((goal, sp.vel as f32));
+        }
+    }
+
+    /// Held, flinging or bouncing: not the moment for a widget to move it.
+    pub(crate) fn moving(&self) -> bool {
+        self.held || self.vel != 0.0 || self.bounce.is_some() || self.excess() != 0.0
+    }
+}

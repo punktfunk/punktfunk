@@ -18,7 +18,9 @@
 //! rides the frame's [`crate::theme::Frame`].
 
 mod focus;
-mod layout;
+pub(crate) mod layout;
+pub(crate) mod places;
+pub(crate) mod scroll;
 
 #[cfg(test)]
 pub(crate) use focus::{cut_plates, drawn, frame_begins};
@@ -32,7 +34,7 @@ use taffy::{Dimension, FlexDirection, LengthPercentage, Overflow, Point, Size};
 
 /// A node's identity across frames: a name and an index, hashed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Id(u64);
+pub struct Id(pub(crate) u64);
 
 impl Id {
     pub fn new(name: &str, index: usize) -> Id {
