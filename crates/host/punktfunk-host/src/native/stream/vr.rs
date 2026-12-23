@@ -219,6 +219,13 @@ mod imp {
     const RETURN_WITHIN: Duration = Duration::from_secs(20);
     #[cfg(test)]
     pub(in crate::native) const RETURN_WITHIN: Duration = Duration::from_secs(3);
+    /// How long a launch waits for an input aim that still runs. A hand-back of Game Mode under
+    /// way can take 30 s more: Steam gets 20 s to end its game, the restart 10 s. The box's own
+    /// session then has 25 s to come up, and the last 5 s are spare.
+    #[cfg(not(test))]
+    const AIM_WITHIN: Duration = Duration::from_secs(60);
+    #[cfg(test)]
+    pub(in crate::native) const AIM_WITHIN: Duration = Duration::from_secs(8);
 
     #[cfg(not(test))]
     use crate::encode::open_video;
@@ -1528,9 +1535,9 @@ mod imp {
         /// one-second slices that check `stopping`: up to [`RETURN_WITHIN`], or [`Owned::by`] of
         /// a run of the host's, this session's or one under way. A slice starts SteamVR once when
         /// none of its processes runs: at bring-up, and once more after the session's first
-        /// frame. A launch waits for the input aim ([`Self::aimed`]) up to [`RETURN_WITHIN`],
-        /// then goes ahead while that aim still runs. A launch whose setup stalls is ended and
-        /// followed by one more ([`VrHost::setup_stalled`]). Each slice applies the ownership
+        /// frame. While the input aim still runs ([`Self::aimed`]) the wait is [`AIM_WITHIN`], and
+        /// a launch goes ahead without that aim at its end. A launch whose setup stalls is ended
+        /// and followed by one more ([`VrHost::setup_stalled`]). Each slice applies the ownership
         /// rule. A dead source was dropped first, which ended its session on the driver. A new
         /// one draws in the range the request's plan streams. A source that does not start ends
         /// the session with its cause.
@@ -1544,7 +1551,12 @@ mod imp {
             }
             let may = !self.streamed || !self.relaunched;
             let mut launched = false;
-            let mut deadline = Instant::now() + RETURN_WITHIN;
+            let within = if self.aimed() {
+                RETURN_WITHIN
+            } else {
+                AIM_WITHIN
+            };
+            let mut deadline = Instant::now() + within;
             loop {
                 let mut source = match self.source.take() {
                     Some(source) => source,

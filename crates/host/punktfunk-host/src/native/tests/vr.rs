@@ -8,8 +8,8 @@
 use super::*;
 use crate::native::stream::vr::{
     driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, Fails,
-    SteamvrSetup, AGAIN_WITHIN, AU_LEN, END_WITHIN, HANDED_OVER, HDR_OPENS, KEEP_FOR, KILL_WITHIN,
-    LEFT_WITHIN, QUIT_WITHIN, RETURN_WITHIN, SETUP_WITHIN, START_WITHIN, TERM_WITHIN,
+    SteamvrSetup, AGAIN_WITHIN, AIM_WITHIN, AU_LEN, END_WITHIN, HANDED_OVER, HDR_OPENS, KEEP_FOR,
+    KILL_WITHIN, LEFT_WITHIN, QUIT_WITHIN, RETURN_WITHIN, SETUP_WITHIN, START_WITHIN, TERM_WITHIN,
 };
 use pf_vr::proto::VERSION;
 use punktfunk_core::client::{ConnectParams, NativeClient};
@@ -969,7 +969,7 @@ fn a_vr_session_keeps_the_headsets_exact_rate() {
 
 /// A driver that connects and never draws leaves bring-up waiting for the first frame no
 /// longer than the return window, and the session ends. The limit tells that window's 3 s from
-/// the 30 s a source waits for a first frame by itself.
+/// the [`AIM_WITHIN`] of a start whose aim still runs.
 #[test]
 fn a_vr_session_whose_driver_draws_nothing_ends() {
     if child("a_vr_session_whose_driver_draws_nothing_ends", true).is_some() {
@@ -987,7 +987,7 @@ fn a_vr_session_whose_driver_draws_nothing_ends() {
     assert!(client.vr().is_some());
     while client.next_frame(HANG).is_ok() {}
     let took = answered.elapsed();
-    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    assert!(took < AIM_WITHIN, "{took:?}");
     assert_eq!(seen(&fake).0, 0, "a launch beside the owner's steamvr");
     drop(client);
     host.join().unwrap().unwrap();
@@ -3942,7 +3942,6 @@ fn a_slow_aim_delays_the_steamvr_start() {
 /// the wait's end, and starts no SteamVR.
 #[test]
 fn a_stop_ends_the_wait_for_a_slow_aim() {
-    use crate::inject::{default_backend, Backend};
     const NAME: &str = "a_stop_ends_the_wait_for_a_slow_aim";
     if child_with(NAME, true, |c, home| {
         slow_game_mode(c, home, LEFT, "unmask")
@@ -3952,35 +3951,13 @@ fn a_stop_ends_the_wait_for_a_slow_aim() {
         return;
     }
     let (client, fake) = held_aim(20019);
-    let before_the_end = Instant::now() + RETURN_WITHIN - Duration::from_millis(500);
+    let well_before_the_end = Instant::now() + AIM_WITHIN / 2;
     client.disconnect_quit();
     let ended = || started_host().is_some_and(|h| h.held().is_none());
-    assert!(by(before_the_end, ended));
-    assert_eq!(default_backend(), Backend::Libei, "the aim still runs");
-    std::thread::sleep(RETURN_WITHIN);
+    assert!(by(well_before_the_end, ended));
+    go();
+    std::thread::sleep(AIM_WITHIN);
     assert_eq!(seen(&fake).0, 0);
-    go();
-}
-
-/// A start waits [`RETURN_WITHIN`] for the aim, then starts SteamVR without it.
-#[test]
-fn a_start_goes_on_without_an_aim_that_takes_too_long() {
-    use crate::inject::{default_backend, Backend};
-    const NAME: &str = "a_start_goes_on_without_an_aim_that_takes_too_long";
-    if child_with(NAME, true, |c, home| {
-        slow_game_mode(c, home, LEFT, "unmask")
-    })
-    .is_some()
-    {
-        return;
-    }
-    let (client, fake) = held_aim(20020);
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(seen(&fake).0, 0, "launches at once");
-    trailed(&client, |n| n >= 1);
-    assert_eq!(seen(&fake).0, 1);
-    assert_eq!(default_backend(), Backend::Libei, "the aim still runs");
-    go();
 }
 
 /// An aim that is through only after its session ended leaves the next session alone: its input
@@ -4070,8 +4047,8 @@ fn after_hand_back(
     (client, fake, from)
 }
 
-/// Nothing is started and no input is aimed over the next second, a third of the time a start
-/// waits.
+/// Nothing is started and no input is aimed over the next second, an eighth of the time a start
+/// waits for the aim.
 fn still_waits(fake: &crate::native::stream::vr::FakeSteamvr) {
     use crate::inject::{default_backend, Backend};
     std::thread::sleep(Duration::from_secs(1));
@@ -4089,6 +4066,46 @@ fn desktop_after_hand_back(port: u16, late: bool) {
     aims_at(crate::inject::Backend::KwinFakeInput, from);
     trailed(&client, |n| n >= 10);
     assert_eq!(seen(&fake).0, 1);
+}
+
+/// A connect during a hand-back whose session comes up later than a start waits for a driver,
+/// but while it still waits for the aim: SteamVR starts there, not before.
+#[test]
+fn a_start_waits_for_an_aim_longer_than_for_a_driver() {
+    const NAME: &str = "a_start_waits_for_an_aim_longer_than_for_a_driver";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_some()
+    {
+        return;
+    }
+    let (client, fake, from) = after_hand_back(20027, true);
+    std::thread::sleep(RETURN_WITHIN);
+    still_waits(&fake);
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    aims_at(crate::inject::Backend::KwinFakeInput, from);
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 1);
+}
+
+/// A start waits [`AIM_WITHIN`] for the aim, then starts SteamVR without it: here no session
+/// comes up after a hand-back, so the aim runs for [`SESSION_WITHIN`].
+#[test]
+fn a_start_goes_on_without_an_aim_that_takes_too_long() {
+    const NAME: &str = "a_start_goes_on_without_an_aim_that_takes_too_long";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_some()
+    {
+        return;
+    }
+    let (client, fake, from) = after_hand_back(20020, true);
+    still_waits(&fake);
+    trailed(&client, |n| n >= 1);
+    assert_eq!(seen(&fake).0, 1);
+    assert!(from.elapsed() < SESSION_WITHIN, "{:?}", from.elapsed());
 }
 
 #[test]
