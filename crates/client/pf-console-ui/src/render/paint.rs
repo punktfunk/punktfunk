@@ -167,8 +167,8 @@ impl Tree {
     }
 
     /// Takes each scroll around the focused node to where that node rests in it, and each that is
-    /// centred on focus back to its start once focus is elsewhere. In the outer one of two, what
-    /// rests is the inner one ([`Self::stop`]). `carousels` are the ones that keep their current
+    /// centred on focus back to its start once focus is elsewhere. One that comes stands there at
+    /// once. In the outer one of two, what rests is the inner one ([`Self::stop`]). `carousels` are the ones that keep their current
     /// target ([`Self::current`]) at their start, wherever focus is, and else all others.
     fn follow(&mut self, k: f64, carousels: bool) {
         for i in 0..self.listed().scrolls.len() {
@@ -191,7 +191,8 @@ impl Tree {
                 (None, Some(Follow::Centre), _) | (None, None, Axis::Horizontal) => 0.0,
                 (None, None, Axis::Vertical) => continue,
             };
-            let (fresh, reduced, to) = (self.fresh, self.reduced, self.sharp(to));
+            let fresh = self.fresh || self.node(scroll).born == Some(self.age);
+            let (reduced, to) = (self.reduced, self.sharp(to));
             let s = self.scrolled(scroll).expect("a scroll");
             let snap = fresh || (reduced && s.to != Some(Follow::Start));
             if s.follow {

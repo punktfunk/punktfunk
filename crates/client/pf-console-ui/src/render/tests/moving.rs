@@ -911,3 +911,35 @@ fn a_heading_is_pushed_with_the_row_under_it() {
     assert!(row > 0.0 && heading == row, "{heading} and {row}");
     assert_eq!(outside, 0.0);
 }
+
+/// Another list takes the place of the first, as behind the next tab, and focus goes to its tenth
+/// row: the list stands there from its first frame on, and nothing of it arrives again.
+#[test]
+fn a_list_that_comes_stands_where_its_row_rests() {
+    let (mut tree, scroll, blocks) = list(20);
+    for (i, row) in blocks.into_iter().enumerate() {
+        tree.set(row, Attr::Enter(Some(Enter::Row(i))));
+    }
+    for _ in 0..60 {
+        frame(&mut tree);
+    }
+    tree.remove(scroll);
+    let scroll = tree.create(Kind::Scroll(Default::default()));
+    tree.set(scroll, Attr::Grow(true));
+    tree.append(tree.root(), scroll);
+    let seen = Seen::default();
+    for i in 0..20 {
+        let painter = Painted::new(seen.clone());
+        let row = tree.create(Kind::Paint(Some(painter)));
+        tree.set(row, Attr::Focusable(Some(4.0)));
+        tree.set(row, Attr::Autofocus(i == 9));
+        tree.set(row, Attr::Enter(Some(Enter::Row(i))));
+        tree.append(scroll, row);
+    }
+    frame(&mut tree);
+    let s = tree.scrolled(scroll).unwrap().scroll;
+    assert!(s.offset > 0.0 && !s.following(), "{}", s.offset);
+    assert_eq!(seen.0.get().unwrap().arrived.travel, 1.0);
+    let row = tree.target_rect(9).unwrap();
+    assert_eq!(row.center_y(), 150.0, "in the middle");
+}
