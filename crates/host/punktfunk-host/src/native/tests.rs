@@ -1544,10 +1544,11 @@ fn the_host_decides_the_rate_of_a_whole_session() {
     // A twentieth more, for how evenly this machine lets packets through.
     fills_the_link(settled[settled.len() / 2], 75);
     assert_eq!(RATE_ASKS.load(Ordering::Relaxed), 0);
-    // The line follows a rate that may just have moved.
+    // The client shows the rule's rate, which may just have moved. The encoder can be asked for less.
     assert!(wait_for(|| {
         let _ = client.next_frame(std::time::Duration::from_millis(20));
-        client.current_bitrate_kbps() == target()
+        let line = s.decided.line().map(|l| l.bitrate_kbps);
+        Some(client.current_bitrate_kbps()) == line
     }));
 
     client.set_bitrate(3_000).unwrap();
