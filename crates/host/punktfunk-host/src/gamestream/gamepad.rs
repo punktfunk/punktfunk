@@ -1,9 +1,11 @@
 //! Decode GameStream controller packets on the encrypted control stream ([`super::input`])
-//! into [`GamepadEvent`]s and the types a pad's touchpad takes, and encode what a game sends back.
+//! into [`GamepadEvent`]s and the types a pad's touchpad and motion sensors take, and encode what
+//! goes back to its controller.
 //!
 //! Layouts match moonlight-common-c `Input.h` (`#pragma pack(1)`; `size` is big-endian, the
-//! rest little-endian). Only Gen5+ `MULTI_CONTROLLER` (`0x0C`), Sunshine `CONTROLLER_ARRIVAL`
-//! (`0x55000004`) and `CONTROLLER_TOUCH` (`0x55000005`) arrive here. A negative 4th `appversion` component
+//! rest little-endian). Only Gen5+ `MULTI_CONTROLLER` (`0x0C`) and Sunshine's
+//! `CONTROLLER_ARRIVAL`, `CONTROLLER_TOUCH` and `CONTROLLER_MOTION` (`0x55000004` to
+//! `0x55000006`) arrive here. A negative 4th `appversion` component
 //! (Sunshine-class) makes clients append `buttonFlags2` (paddles / Share / touchpad click)
 //! inside the MC body. Spec: `design/research/gamestream-protocol-research.json`.
 
@@ -16,9 +18,12 @@ const MAGIC_MULTI_CONTROLLER: u32 = 0x0C;
 const MAGIC_CONTROLLER_ARRIVAL: u32 = 0x5500_0004;
 /// Sunshine extension: a finger on a controller's own touchpad.
 const MAGIC_CONTROLLER_TOUCH: u32 = 0x5500_0005;
+/// Sunshine extension: what one of a controller's motion sensors reads.
+const MAGIC_CONTROLLER_MOTION: u32 = 0x5500_0006;
 
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::gamepad::{BTN_PADDLE1, BTN_PADDLE2, BTN_PADDLE3, BTN_PADDLE4};
+use punktfunk_core::input::gamepad::{MOTION_ACCEL_LSB_PER_G, MOTION_GYRO_LSB_PER_DEG_S};
 use punktfunk_core::input::{GamepadEvent, GamepadFrame};
 use punktfunk_core::quic::{HidOutput, RichInput};
 
@@ -33,7 +38,8 @@ const CTYPE_STEAM: u8 = 4;
 pub(super) const CCAP_TRIGGER_RUMBLE: u16 = 0x04;
 const CCAP_RGB_LED: u16 = 0x80;
 const CCAP_TOUCHPAD: u16 = 0x08;
-const CCAP_GYRO: u16 = 0x20;
+pub(super) const CCAP_ACCEL: u16 = 0x10;
+pub(super) const CCAP_GYRO: u16 = 0x20;
 pub(super) const CCAP_DUAL_TOUCHPAD: u16 = 0x100;
 
 /// An input packet's magic, and the body after it.
@@ -231,6 +237,56 @@ impl PadTouch {
             pressure: self.pressure,
         }
     }
+}
+
+/// A controller's motion sensors (`LI_MOTION_TYPE_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionSensor {
+    Accel = 1,
+    Gyro = 2,
+}
+
+/// What one sensor of a controller reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadMotion {
+    /// The wire pad.
+    pub pad: usize,
+    pub sensor: MotionSensor,
+    /// X, Y and Z in the units and on the axes of [`RichInput::Motion`].
+    pub axes: [i16; 3],
+}
+
+/// What a controller's sensor reads. `None` for any other packet and for a reading that is no
+/// number. The wire has m/s² with gravity in it and degrees a second, on the axes SDL gives a
+/// controller, which are the pad's own.
+pub fn decode_motion(plaintext: &[u8]) -> Option<PadMotion> {
+    const G: f32 = 9.80665;
+    let (MAGIC_CONTROLLER_MOTION, b) = body(plaintext)? else {
+        return None;
+    };
+    let b: &[u8; 16] = b.first_chunk()?;
+    let (sensor, one, lsb) = match b[1] {
+        1 => (MotionSensor::Accel, G, MOTION_ACCEL_LSB_PER_G),
+        2 => (MotionSensor::Gyro, 1.0, MOTION_GYRO_LSB_PER_DEG_S),
+        _ => return None,
+    };
+    let axes = [4, 8, 12].map(|o| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]));
+    axes.iter().all(|v| v.is_finite()).then(|| PadMotion {
+        pad: usize::from(b[0]),
+        sensor,
+        // `as` ends a reading past the range at its end.
+        axes: axes.map(|v| (v / one * lsb as f32).round() as i16),
+    })
+}
+
+/// Host→client: report `sensor` this many times a second, or stop at 0 (`0x5501`).
+pub fn motion_request_plaintext(index: u16, sensor: MotionSensor, hz: u16) -> Vec<u8> {
+    let mut pt = Vec::with_capacity(9);
+    for v in [0x5501, 5, index, hz] {
+        pt.extend_from_slice(&u16::to_le_bytes(v));
+    }
+    pt.push(sensor as u8);
+    pt
 }
 
 /// Host→client rumble (`0x010B`). Caller GCM-seals on the control peer.

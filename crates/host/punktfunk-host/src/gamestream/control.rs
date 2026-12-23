@@ -17,7 +17,7 @@
 //! one is removed. Pairing itself is HTTPS on nvhttp, never this port.
 
 use super::control_wire::{decrypt_control, encrypt_control, ControlMsg, Scheme};
-use super::gamepad::{self, Declared, PadTouch, TouchPhase};
+use super::gamepad::{self, Declared, MotionSensor, PadMotion, PadTouch, TouchPhase};
 use super::GsState;
 use super::{LaunchSession, SessionKind, CONTROL_PORT};
 use crate::events::Plane;
@@ -30,9 +30,10 @@ use crate::session_status::GrantDrops;
 use anyhow::{anyhow, Context, Result};
 use pf_frame::HdrMeta;
 use punktfunk_core::config::GamepadPref;
+use punktfunk_core::input::gamepad::MOTION_NEUTRAL_ACCEL;
 use punktfunk_core::input::{GamepadEvent, GamepadFrame, MAX_PADS};
 use punktfunk_core::quic::{
-    classify, GrantClass, GRANT_ALL, GRANT_GAMEPAD, GRANT_KEYBOARD, GRANT_POINTER,
+    classify, GrantClass, RichInput, GRANT_ALL, GRANT_GAMEPAD, GRANT_KEYBOARD, GRANT_POINTER,
 };
 use rusty_enet::{Event, Host, HostSettings, Packet, PeerID};
 use std::net::{IpAddr, UdpSocket};
@@ -186,6 +187,13 @@ impl SessionAccess {
     }
 }
 
+/// How often a client is asked to report a motion sensor, in Hz: as often as a DualSense on USB
+/// reports its own.
+const MOTION_HZ: u16 = 250;
+
+/// Gyro, then accelerometer, of a controller lying still.
+const LYING_STILL: ([i16; 3], [i16; 3]) = ([0; 3], MOTION_NEUTRAL_ACCEL);
+
 /// This session's pads, each the kind its client's controller is, on the router both planes
 /// share ([`PadRouter`]). A native session beside this one holds OS slots too, so the wire index
 /// is never the device's.
@@ -200,6 +208,11 @@ struct SessionPads {
     trigger_levels: [(u16, u16); MAX_PADS],
     /// The fingers on each wire pad's touchpads: by touchpad and contact, the client's number.
     fingers: [[[Option<u32>; 2]; 2]; MAX_PADS],
+    /// What each wire pad's gyro and accelerometer read last. A client sends them apart, and a
+    /// device takes both at once.
+    motion: [([i16; 3], [i16; 3]); MAX_PADS],
+    /// The sensors each client controller reports at this host's asking, by capability bit.
+    asked: [u16; MAX_PADS],
     /// Each present wire pad's last frame, written again when a buddy moves and when a pad's
     /// device is made anew ([`Self::follow_pointer`]).
     last: [Option<GamepadFrame>; MAX_PADS],
@@ -226,6 +239,8 @@ impl SessionPads {
             declared: [Declared::default(); MAX_PADS],
             trigger_levels: [(0, 0); MAX_PADS],
             fingers: Default::default(),
+            motion: [LYING_STILL; MAX_PADS],
+            asked: [0; MAX_PADS],
             last: [None; MAX_PADS],
             posts_seen: [0; MAX_PADS],
             feed: None,
@@ -308,8 +323,9 @@ impl SessionPads {
 
     /// Apply one decoded controller event: create or destroy by mask, then state. A slot may
     /// still hold the identity of a Steam Controller streamed on it before, which a new device
-    /// would answer as. Moonlight sends none, so it is cleared first. The pad is on the roster
-    /// before its device is up, since a driver can take longer than a launch waits for a pad.
+    /// would answer as. Moonlight sends none, so it is cleared first. The controller behind a new
+    /// device was asked for no motion yet. The pad is on the roster before its device is up,
+    /// since a driver can take longer than a launch waits for a pad.
     fn handle(&mut self, ev: &GamepadEvent) {
         let Some((wire, _)) = subject(ev) else {
             return;
@@ -321,12 +337,13 @@ impl SessionPads {
         self.note(wire);
         if !had_device {
             crate::inject::triton_proto::stage_identity(placed.slot, None);
+            self.asked[wire] = 0;
         }
         self.router.deliver(&placed);
     }
 
     /// [`PadRouter::place`], keeping the pad's last frame for [`Self::follow_buddies`]. A
-    /// controller that unplugs takes the levels it plays and the fingers on it along.
+    /// controller that unplugs takes the levels it plays, the fingers on it and its motion along.
     fn place(&mut self, ev: &GamepadEvent, now: std::time::Instant) -> Option<Placed> {
         let (wire, present) = subject(ev)?;
         let placed = self.router.place(ev, now)?;
@@ -336,8 +353,49 @@ impl SessionPads {
         if !present {
             self.trigger_levels[wire] = (0, 0);
             self.fingers[wire] = Default::default();
+            self.motion[wire] = LYING_STILL;
         }
         Some(placed)
+    }
+
+    /// A reading of a client controller's sensor, for the device of its pad.
+    fn motion(&mut self, m: &PadMotion) {
+        let Some((gyro, accel)) = self.motion.get_mut(m.pad) else {
+            return;
+        };
+        match m.sensor {
+            MotionSensor::Gyro => *gyro = m.axes,
+            MotionSensor::Accel => *accel = m.axes,
+        }
+        self.router.apply_rich(RichInput::Motion {
+            pad: m.pad as u8,
+            gyro: *gyro,
+            accel: *accel,
+        });
+    }
+
+    /// The messages that ask the client for motion or stop it, where that changes. A controller
+    /// reports each sensor it declared while its pad's device is a kind with motion and, as
+    /// `playing` has it, may play: sensors cost a controller its battery.
+    fn ask_motion(&mut self, playing: bool) -> Vec<Vec<u8>> {
+        let mut owed = Vec::new();
+        for wire in 0..MAX_PADS {
+            let device = self.router.owner[wire].filter(|_| playing);
+            let has_motion = device.is_some_and(GamepadPref::has_motion);
+            let was = std::mem::take(&mut self.asked[wire]);
+            for (cap, sensor) in [
+                (gamepad::CCAP_ACCEL, MotionSensor::Accel),
+                (gamepad::CCAP_GYRO, MotionSensor::Gyro),
+            ] {
+                let on = has_motion && self.declared[wire].has(cap);
+                self.asked[wire] |= if on { cap } else { 0 };
+                if on != (was & cap != 0) {
+                    let hz = if on { MOTION_HZ } else { 0 };
+                    owed.push(gamepad::motion_request_plaintext(wire as u16, sensor, hz));
+                }
+            }
+        }
+        owed
     }
 
     /// A finger on a client's controller, for the device of its pad. It keeps one of its
@@ -395,6 +453,7 @@ impl SessionPads {
     /// caller's.
     fn rest(&mut self) {
         self.fingers = Default::default();
+        self.motion = [LYING_STILL; MAX_PADS];
         for wire in 0..MAX_PADS {
             let slot = self.router.slots.slot_of(wire);
             if let (Some(slot), Some(kind)) = (slot, self.router.device_kind(wire)) {
@@ -797,7 +856,7 @@ fn serve_on(socket: UdpSocket, state: Arc<GsState>) -> Result<Running> {
                     tracing::info!("control: the session ended — telling the client");
                     peer.reset(&inj_tx);
                 }
-                peer.pump_outbound(&mut host, &state);
+                peer.pump_outbound(&mut host, &state, filter_mask(&access));
                 peer.pump_repeat(&inj_tx, filter_mask(&access));
                 // ENet handshake/keepalive/retransmit pacing is the receive pass's idle wait
                 // above. Do not sleep on top of it.
@@ -1079,10 +1138,16 @@ impl ControlPeer {
 
     /// Pump force-feedback every tick (games block in EVIOCSFF until answered) and send the
     /// HDR-mode cue ahead of rumble, then any rumble stops owed since the pads came to rest
-    /// ([`Self::follow_desk`]). Legacy GCM nonces have no direction byte, so `host_seq`
+    /// ([`Self::follow_desk`]) and what `grants` changes about the motion it is asked for
+    /// ([`SessionPads::ask_motion`]). Legacy GCM nonces have no direction byte, so `host_seq`
     /// and the client's seq share (key, nonce) space; V2 separates them with `iv[10..12]`.
     /// Do not invent a per-type counter to "fix" it.
-    fn pump_outbound<S: rusty_enet::Socket>(&mut self, host: &mut Host<S>, state: &GsState) {
+    fn pump_outbound<S: rusty_enet::Socket>(
+        &mut self,
+        host: &mut Host<S>,
+        state: &GsState,
+        grants: u32,
+    ) {
         let (Some(pid), Some(scheme)) = (self.id, self.scheme) else {
             // No client/scheme yet: still answer FF uploads so games do not block.
             self.pads.pump(false);
@@ -1117,6 +1182,8 @@ impl ControlPeer {
         for index in (0..MAX_PADS as u16).filter(|i| stop & (1 << i) != 0) {
             owed.extend(self.pads.still(index));
         }
+        let playing = self.desk && grants & GRANT_GAMEPAD != 0;
+        owed.extend(self.pads.ask_motion(playing));
         for pt in owed {
             let wire = encrypt_control(&key, &scheme, self.next_seq(), &pt);
             if let Err(e) = host.peer_mut(pid).send(0, &Packet::reliable(&wire[..])) {
@@ -1162,7 +1229,7 @@ impl ControlPeer {
     /// Keys, mouse, touch, pen and a pad's arrival lift the suspend veto whether or not they are
     /// granted. A pad's state lifts it only where it plays and moves the pad
     /// ([`SessionPads::moves`]), since a client repeats the state of a pad nobody touches; a
-    /// finger on its touchpad lifts it where the pad plays; a keepalive lifts nothing. While the pads rest off the console a pad packet only removes
+    /// finger on its touchpad lifts it where the pad plays; motion and a keepalive lift nothing. While the pads rest off the console a pad packet only removes
     /// pads: its mask goes through on a frame at rest. What an arrival says its pad is holds
     /// whether or not the pad may play yet. Keys and mouse carry this peer's end flag.
     fn inject(&mut self, state: &GsState, pt: &[u8], inj_tx: &InputSender, grants: u32) {
@@ -1205,6 +1272,13 @@ impl ControlPeer {
                 crate::sleep_inhibit::note_input();
                 state.counters.input_rich.fetch_add(1, Ordering::Relaxed);
                 self.pads.touch(&touch);
+            }
+            return;
+        }
+        if let Some(motion) = gamepad::decode_motion(pt) {
+            if self.desk && self.drops.permitted(grants, GrantClass::Gamepad) {
+                state.counters.input_rich.fetch_add(1, Ordering::Relaxed);
+                self.pads.motion(&motion);
             }
             return;
         }
@@ -2175,6 +2249,7 @@ mod tests {
         peer: super::ControlPeer,
         state: std::sync::Arc<crate::gamestream::GsState>,
         inj_tx: super::InputSender,
+        grants: u32,
     }
 
     impl Playing {
@@ -2189,6 +2264,7 @@ mod tests {
                 peer,
                 state: launched_state(),
                 inj_tx: channel().0,
+                grants: GRANT_ALL,
             };
             playing.send(0, &arrival_with(kind, caps));
             playing.send(1, &gamepad_msg());
@@ -2202,13 +2278,13 @@ mod tests {
                 &sealed,
                 &mut self.peer,
                 &self.inj_tx,
-                GRANT_ALL,
+                self.grants,
             );
         }
 
         /// What one pass of the control loop sends the client, opened.
         fn hears(&mut self) -> Vec<Vec<u8>> {
-            self.peer.pump_outbound(&mut self.pair.host, &self.state);
+            (self.peer).pump_outbound(&mut self.pair.host, &self.state, self.grants);
             let sealed_by_host = super::Scheme {
                 nonce: NonceKind::V2 {
                     seq_be: false,
@@ -2932,6 +3008,8 @@ mod tests {
         let touch = touch_msg(1, 0, 0, 0.5, 0.5);
         assert_eq!(lifts(&touch, GRANT_ALL), 1, "a finger on its touchpad");
         assert_eq!(lifts(&touch, GRANT_KEYBOARD), 0, "one that may not play");
+        let turn = motion_msg(2, [1.0, 0.0, 0.0]);
+        assert_eq!(lifts(&turn, GRANT_ALL), 0, "a gyro never lies still");
         assert_eq!(lifts(&gone, GRANT_ALL), 1, "unplugged");
         assert_eq!(lifts(&gone, GRANT_ALL), 0, "its removal again");
         assert_eq!(lifts(&key_msg(true, 30), 0), 1, "a key, granted or not");
@@ -3118,7 +3196,6 @@ mod tests {
     /// the client can no longer send any of the three.
     #[test]
     fn a_withdrawn_pad_lets_go_of_touch_motion_and_triggers() {
-        use punktfunk_core::quic::RichInput;
         let state = launched_state();
         let (tx, _rx) = channel();
         let mut peer = super::ControlPeer::new();
@@ -3128,13 +3205,13 @@ mod tests {
         squeezed[22..24].fill(0xff);
         let sealed = client_seal(0, &squeezed);
         super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
-        let sealed = client_seal(1, &touch_msg(1, 0, 0, 0.5, 0.5));
-        super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
-        peer.pads.router.apply_rich(RichInput::Motion {
-            pad: 0,
-            gyro: [500, 0, 0],
-            accel: [0, 0, 10_000],
-        });
+        for (seq, msg) in [
+            (1, touch_msg(1, 0, 0, 0.5, 0.5)),
+            (2, motion_msg(2, [25.0, 0.0, 0.0])),
+        ] {
+            let sealed = client_seal(seq, &msg);
+            super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+        }
         let held = |r: &crate::inject::dualsense_proto::DsState| {
             (r.touch[0].active, r.gyro[0], r.l2, r.r2)
         };
@@ -3146,9 +3223,13 @@ mod tests {
             Some((false, 0, 0, 0)),
             "the pad at rest"
         );
-        let sealed = client_seal(2, &touch_msg(3, 0, 0, 0.5, 0.5));
+        let sealed = client_seal(3, &touch_msg(3, 0, 0, 0.5, 0.5));
         super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
         assert_eq!(written.take().len(), 0, "that finger is no longer down");
+        let sealed = client_seal(4, &motion_msg(1, [0.0, 9.80665, 0.0]));
+        super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+        let level = written.take().last().map(|r| (r.gyro, r.accel));
+        assert_eq!(level, Some(([0; 3], [0, 10_000, 0])), "nor does it turn");
     }
 
     /// A game's rumble reaches the client as one sealed rumble message on its wire pad. The
@@ -3163,7 +3244,7 @@ mod tests {
         let (tx, _rx) = channel();
         let sealed = client_seal(0, &gamepad_msg());
         super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
-        peer.pump_outbound(&mut pair.host, &state);
+        peer.pump_outbound(&mut pair.host, &state, GRANT_ALL);
         #[rustfmt::skip]
         let rumble = [
             0x0b, 0x01, 10, 0, 0xee, 0xff, 0xc0, 0x00, // type, length, filler
@@ -3267,7 +3348,8 @@ mod tests {
                     effect(0, [0x26, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
                 ],
             };
-            let mut client = Playing::new(kind, 0x01ff, game);
+            // Every capability but the sensors, which the client would be asked for.
+            let mut client = Playing::new(kind, 0x01cf, game);
             let mut want = vec![right.clone(), left.clone()];
             let mut rest = vec![still.clone(), let_go(0x08), let_go(0x04)];
             if !takes {
@@ -3340,6 +3422,102 @@ mod tests {
         assert_eq!(after(&lost), Some([two[0], None]), "one cancelled");
         assert_eq!(after(&touch_msg(1, 0, 90, 0.0, 1.0)), Some(two));
         assert_eq!(after(&touch_msg(7, 0, 0, 0.0, 0.0)), Some([None, None]));
+    }
+
+    /// What pad 0's motion `sensor` reads on its three axes.
+    fn motion_msg(sensor: u8, axes: [f32; 3]) -> Vec<u8> {
+        let mut b = 20u32.to_be_bytes().to_vec();
+        b.extend_from_slice(&0x5500_0006u32.to_le_bytes());
+        b.extend_from_slice(&[0, sensor, 0, 0]);
+        for v in axes {
+            b.extend_from_slice(&f32::to_le_bytes(v));
+        }
+        msg(0x0206, &b)
+    }
+
+    /// A client's gyro, in degrees a second, and its accelerometer, in m/s², are the pad's in the
+    /// units its device takes, on the same axes. Each comes in a packet of its own and leaves the
+    /// other as it was. A value past the range reads as its end; one that is no number, and a
+    /// sensor of another kind, move nothing.
+    #[test]
+    fn a_clients_motion_reaches_the_pad() {
+        let state = launched_state();
+        let (tx, _rx) = channel();
+        let mut peer = super::ControlPeer::new();
+        let (pads, written) = recording_pads(&[GamepadPref::DualSense]);
+        peer.pads = pads;
+        let mut seq = 0;
+        let mut after = |msg: &[u8]| {
+            super::on_receive(&state, &client_seal(seq, msg), &mut peer, &tx, GRANT_ALL);
+            seq += 1;
+            written.take().last().map(|st| (st.gyro, st.accel))
+        };
+        #[rustfmt::skip]
+        let turn = [
+            0x06, 0x02, 24, 0, // input, its length
+            0, 0, 0, 20, 0x06, 0x00, 0x00, 0x55, // size, big-endian, then the motion packet's magic
+            0, 2, 0, 0, // pad, gyro, zero
+            0, 0, 0x80, 0x3f, 0, 0, 0x20, 0xc0, 0, 0, 0xfa, 0x43, // 1.0, -2.5, 500.0
+        ];
+        assert_eq!(
+            turn[..],
+            motion_msg(2, [1.0, -2.5, 500.0]),
+            "the packet in full"
+        );
+        after(&gamepad_msg());
+        let (turning, upright) = ([20, -50, 10_000], [0, 10_000, 0]);
+        assert_eq!(after(&turn), Some((turning, upright)));
+        let tilt = motion_msg(1, [-9.80665, 0.0, 4.903325]);
+        assert_eq!(after(&tilt), Some((turning, [-10_000, 0, 5_000])));
+        let fast = motion_msg(2, [2000.0, -2000.0, 0.0]);
+        let ends = [i16::MAX, i16::MIN, 0];
+        assert_eq!(after(&fast), Some((ends, [-10_000, 0, 5_000])));
+        assert_eq!(after(&motion_msg(2, [0.0, f32::NAN, 0.0])), None);
+        assert_eq!(after(&motion_msg(3, [1.0, 1.0, 1.0])), None);
+    }
+
+    /// A client is asked for the motion its controller declared, in these bytes, while its pad
+    /// is a kind that has it and may play: once as that begins, and told to stop as it ends. A
+    /// controller plugged in again is asked again.
+    #[test]
+    fn a_client_is_asked_for_motion_while_its_pad_can_use_it() {
+        let quiet = || Buzzing {
+            levels: (0, 0, 0, 0),
+            hidout: vec![],
+        };
+        // Type, length, pad, rate, sensor.
+        let ask = |sensor: u8, hz: u8| vec![0x01, 0x55, 5, 0, 0, 0, hz, 0, sensor];
+        let (start, stop) = ([ask(1, 250), ask(2, 250)], [ask(1, 0), ask(2, 0)]);
+        let mut client = Playing::new(3, 0x0032, quiet());
+        assert_eq!(client.hears(), start);
+        assert_eq!(client.hears(), Vec::<Vec<u8>>::new(), "once");
+        client.peer.follow_desk(false, &client.inj_tx);
+        let mut rest = vec![super::gamepad::rumble_plaintext(0, 0, 0)];
+        rest.extend(stop.clone());
+        assert_eq!(client.hears(), rest, "off the console");
+        client.peer.follow_desk(true, &client.inj_tx);
+        assert_eq!(client.hears(), start, "back on it");
+        client.grants = GRANT_ALL & !GRANT_GAMEPAD;
+        assert_eq!(client.hears(), stop, "its grant withdrawn");
+        client.grants = GRANT_ALL;
+        assert_eq!(client.hears(), start, "granted again");
+        client.send(2, &gamepad_msg_with(0));
+        assert_eq!(client.hears(), stop, "unplugged");
+        client.send(3, &gamepad_msg());
+        assert_eq!(client.hears(), start, "plugged in again");
+        client.send(4, &gamepad_msg_with(0));
+        client.send(5, &gamepad_msg());
+        assert_eq!(client.hears(), start, "both between two passes");
+        client.peer.pads.router.owner[0] = Some(GamepadPref::XboxOne);
+        assert_eq!(client.hears(), stop, "a pad with no motion");
+        for (caps, want) in [
+            (0x0010, vec![ask(1, 250)]),
+            (0x0020, vec![ask(2, 250)]),
+            (0x0002, vec![]),
+        ] {
+            let mut client = Playing::new(3, caps, quiet());
+            assert_eq!(client.hears(), want, "capabilities {caps:#06x}");
+        }
     }
 
     /// Two touchpads on the client's controller are the left and the right one: on a DualSense,

@@ -67,8 +67,8 @@ type that has them:
 | Any other | The host's **Default controller**, or Xbox 360 where it is unset |
 
 Rumble, the light bar's color and adaptive triggers go back to a Moonlight controller, where your
-Moonlight app plays them. From a Windows or macOS host its triggers rumble too. Its touchpad
-reaches the game, where your Moonlight app sends it. Motion and player lights need a
+Moonlight app plays them. From a Windows or macOS host its triggers rumble too. Its motion and its
+touchpad reach the game, where your Moonlight app sends them. Player lights need a
 [Punktfunk app](/docs/clients).
 
 ## Types by host

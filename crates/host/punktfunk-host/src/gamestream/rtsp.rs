@@ -432,7 +432,8 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
 const SS_FF_PEN_TOUCH_EVENTS: u32 = 0x01;
 
 /// moonlight-common-c `LI_FF_CONTROLLER_TOUCH_EVENTS`. Set: clients send what a finger does on
-/// a controller's own touchpad, instead of moving the pointer with it.
+/// a controller's own touchpad, instead of moving the pointer with it, and the motion the host
+/// asks for.
 const SS_FF_CONTROLLER_TOUCH_EVENTS: u32 = 0x02;
 
 /// Moonlight V+'s mic port (Foundation Sunshine's base + 12). V+ ends the session unless
