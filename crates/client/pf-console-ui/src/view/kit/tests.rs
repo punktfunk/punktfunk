@@ -9,7 +9,7 @@ use crate::testbed::Testbed;
 use crate::textprobe::Run;
 use crate::theme::{space, Frame};
 use crate::view::{prelude::*, Drawn, Hosted};
-use crate::widgets::{Control, RowSpec, PLATE_AIR, ROW_H, ROW_MAX_W, SOFT_EDGE};
+use crate::widgets::{Control, RowSpec, HEADER_H, PLATE_AIR, ROW_H, ROW_MAX_W, SOFT_EDGE};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Color4f, Point, Rect};
 use MenuDir::{Down, Left, Right, Up};
@@ -725,4 +725,46 @@ fn a_change_of_one_row_edits_that_row() {
     let work = bed.screen.tree().last();
     // Its painter, its value and what a screen reader says.
     assert_eq!((work.edits, work.layouts), (3, 0));
+}
+
+/// Each side of a row rests on the whole pixel nearest to where the lengths before it put it. Nothing
+/// adds up along the list, so that is true of the last of sixty rows too, which ends where the list does.
+#[test]
+fn no_row_rests_further_than_half_a_pixel_off() {
+    for k in [0.9, 1.25, 1.5] {
+        let mut rows = values(&["Native"; 60]);
+        for row in rows.iter_mut().skip(3).step_by(7) {
+            row.header = Some("Picture");
+        }
+        let heads: Vec<bool> = rows.iter().map(|r| r.header.is_some()).collect();
+        let mut bed = bed(rows);
+        (bed.k, bed.rect) = (k, Rect::from_wh(1200.0, 500.0));
+        let mut far = 0.0f64;
+        for steps in [0, 30, 29] {
+            (0..steps).for_each(|_| _ = bed.go(Down));
+            bed.settle();
+            let r = bed.screen.tree().plate_rect().expect("a plate").0;
+            let sides = [r.left, r.top, r.right, r.bottom];
+            assert!(sides.iter().all(|v| v.fract() == 0.0), "{r:?} at {k}");
+            let mut top = f64::from(bed.place("row 0").top);
+            for (i, head) in heads.iter().enumerate() {
+                top += if *head { HEADER_H * k } else { 0.0 };
+                let r = bed.place(&format!("row {i}"));
+                let half = ROW_MAX_W * k / 2.0;
+                for (side, exact) in [
+                    (r.left, 600.0 - half),
+                    (r.right, 600.0 + half),
+                    (r.top, top),
+                    (r.bottom, top + ROW_H * k),
+                ] {
+                    assert_eq!(side.fract(), 0.0, "row {i} at {k}: {r:?}");
+                    far = far.max((f64::from(side) - exact).abs());
+                }
+                top += (ROW_H + space::ROW_GAP) * k;
+            }
+        }
+        println!("{far:.2} px at {k}");
+        assert_eq!(bed.place("row 59").bottom, bed.rect.bottom, "at {k}");
+        assert!(far <= 0.501, "{far} px at {k}");
+    }
 }

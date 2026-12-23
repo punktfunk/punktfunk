@@ -140,6 +140,9 @@ impl Painter for Capsule {
             }
         };
         let now = (look.number.unwrap_or(0.0), look.t);
-        self.now(&face, now, |pill| pill.paint(canvas, ui, fonts, rect, k));
+        self.now(&face, now, |pill| {
+            pill.capsule(canvas, ui, rect, k);
+            pill.content(canvas, ui, fonts, look.room, k);
+        });
     }
 }

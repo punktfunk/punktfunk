@@ -440,10 +440,8 @@ fn a_pill_is_pressed_and_its_switch_glides() {
     let on = bed.place("remember");
     let old = crate::widgets::Pill::new(Size::Own(44.0), Look::Quiet, "Remember")
         .trail(crate::widgets::Trail::Switch(0.0));
-    assert_eq!(
-        on.width(),
-        old.measure(&crate::theme::test_fonts(&[]), 1.0).ceil() as f32
-    );
+    let wide = old.measure(&crate::theme::test_fonts(&[]), 1.0) as f32;
+    assert!((on.width() - wide).abs() < 1.0, "{on:?} for {wide}");
     assert_eq!(on.height(), 44.0);
     let plate = bed.screen.tree().plate_rect().unwrap();
     assert_eq!((plate.0, plate.1), (on, 22.0));

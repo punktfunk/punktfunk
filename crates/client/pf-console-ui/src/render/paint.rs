@@ -223,15 +223,21 @@ impl Tree {
         up.find(|n| self.node(*n).scroll == Some(scroll))
     }
 
+    /// Where `node` is laid out, each side in its unrounded place.
+    fn exact(&self, node: NodeId) -> Rect {
+        let n = self.node(node);
+        n.exact(n.rect)
+    }
+
     /// The offset at which the list `scroll` rests around its stop `on` ([`rest`]). Its edges are
     /// as deep there as that leaves them.
     fn rest(&mut self, on: NodeId, scroll: NodeId, k: f64) -> f32 {
-        let view = self.node(scroll).rect;
+        let view = self.exact(scroll);
         let mut stops: Vec<_> = (self.targets().iter())
             .filter_map(|t| self.stop(*t, scroll))
             .collect();
         stops.dedup();
-        let row = |i: usize| stops.get(i).map(|n| self.node(*n).rect);
+        let row = |i: usize| stops.get(i).map(|n| self.exact(*n));
         let on = stops.iter().position(|n| *n == on).unwrap_or(0);
         let (centre, soft) = rest(row, on, stops.len(), view, k);
         self.scrolled(scroll).expect("a scroll").soft = soft;
@@ -246,18 +252,22 @@ impl Tree {
         to: Follow,
         axis: Axis,
     ) -> f32 {
-        let stop = |n: NodeId| self.stop(n, scroll).map(|n| self.node(n).rect);
+        let stop = |n: NodeId| self.stop(n, scroll);
         let first = self.targets().iter().find_map(|t| stop(*t));
         let (Some(on), Some(first)) = (node.and_then(stop), first) else {
             return 0.0;
         };
         let by = match to {
-            Follow::Start => (on.left - first.left, on.top - first.top),
+            // It takes the place where the first one is drawn.
+            Follow::Start => {
+                let (on, first) = (self.node(on).rect, self.node(first).rect);
+                (on.left - first.left, on.top - first.top)
+            }
             Follow::Centre | Follow::Current => {
                 let Kind::Scroll(s) = &self.node(scroll).kind else {
                     return 0.0;
                 };
-                let by = on.center() - self.node(scroll).rect.center();
+                let by = self.exact(on).center() - self.exact(scroll).center();
                 (by.x + s.lead, by.y)
             }
         };
@@ -600,6 +610,8 @@ impl<'a> Walk<'a> {
         if lifts.is_some() {
             look.focus = own.lit;
         }
+        let exact = n.exact(rect);
+        look.room = Rect::from_ltrb(exact.left, rect.top, exact.right, rect.bottom);
         look.number = n.moved.number;
         let setting = n.motion.as_ref().and_then(|m| m.setting.as_ref());
         look.swap = setting.and_then(|s| s.swap());
@@ -652,7 +664,7 @@ impl<'a> Walk<'a> {
             Kind::Str(words, style, tone) if shown => {
                 let (font, ink) = (self.fonts.at(*style, self.k), self.ui.ink(*tone));
                 let (x, y) = (f64::from(rect.left), f64::from(rect.top));
-                font.leading(self.canvas, words, ink, x, y, f64::from(rect.width()));
+                font.leading(self.canvas, words, ink, x, y, look.room.width().into());
             }
             Kind::Scroll(s) => self.scroll(node, s, rect, view, look),
             _ if n.cut => {

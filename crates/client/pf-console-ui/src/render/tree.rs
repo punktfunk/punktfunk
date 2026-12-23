@@ -382,8 +382,11 @@ pub(super) struct Node {
     pub(super) lengths: Lengths,
     /// What it measured at each width taffy asked about, px, since it was last [`Tree::resized`].
     asked: Vec<(Option<f32>, (f32, f32))>,
-    /// As laid out, px, from the root's corner, in the content of `scroll`.
+    /// As laid out, px, from the root's corner, in the content of `scroll`. Each side is on the whole
+    /// pixel nearest to its place.
     pub(super) rect: Rect,
+    /// How far from there the place of each side is, px.
+    off: Rect,
     /// The scroll it stands in.
     pub(super) scroll: Option<NodeId>,
     /// How far it has gone to its focused look, 0–1.
@@ -398,6 +401,17 @@ pub(super) struct Node {
 }
 
 impl Node {
+    /// `rect`, which is where the node is laid out or drawn, with each side in its unrounded place.
+    pub(super) fn exact(&self, rect: Rect) -> Rect {
+        let off = self.off;
+        Rect::from_ltrb(
+            rect.left + off.left,
+            rect.top + off.top,
+            rect.right + off.right,
+            rect.bottom + off.bottom,
+        )
+    }
+
     /// It is on its way out or has left, and with it all it holds.
     pub(super) fn leaves(&self) -> bool {
         self.removed || self.motion.as_ref().is_some_and(|m| m.leaves)
@@ -707,6 +721,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         lengths: Lengths::default(),
         asked: Vec::new(),
         rect: Rect::new_empty(),
+        off: Rect::new_empty(),
         scroll: None,
         lit: 0.0,
         motion: None,
@@ -1233,7 +1248,7 @@ impl Tree {
         tight.iter().for_each(|(n, _)| self.share(*n, 1.0));
         self.arrange(ui, fonts, &room, anew);
         self.tighten(ui, fonts, &room, tight);
-        self.settle(self.root, (0.0, 0.0), None, k, glides);
+        self.settle(self.root, Rect::from_size(size), None, k, glides);
         self.turn_back();
         self.room = Some(room);
         self.dirty = false;
@@ -1306,11 +1321,10 @@ impl Tree {
                             }
                             size
                         });
-                        // Between two sides that go to the nearest pixel, only a whole size keeps
-                        // all of its room. A label a fraction short of it is cut.
+                        // Not made whole here: along a list that would add up.
                         Size {
-                            width: known.width.unwrap_or(w.ceil()),
-                            height: known.height.unwrap_or(h.ceil()),
+                            width: known.width.unwrap_or(w),
+                            height: known.height.unwrap_or(h),
                         }
                     },
                 )
@@ -1379,17 +1393,11 @@ impl Tree {
         Some((extent, w.pitch, (w.count as f32 * w.pitch - gap).max(0.0)))
     }
 
-    /// Reads `node` and all it holds back from taffy, its parent standing at `at`. `glides`: what a
-    /// carousel holds goes to a new place from where it was, and not at once. A removed node goes
-    /// where the one it stood in goes.
-    fn settle(
-        &mut self,
-        node: NodeId,
-        at: (f32, f32),
-        scroll: Option<NodeId>,
-        k: f64,
-        glides: bool,
-    ) {
+    /// Reads `node` and all it holds back from taffy, its parent standing at `at`, unrounded: each
+    /// side is rounded once, from its own place, so that nothing adds up. `glides`: what a carousel
+    /// holds goes to a new place from where it was, and not at once. A removed node goes where the one
+    /// it stood in goes.
+    fn settle(&mut self, node: NodeId, at: Rect, scroll: Option<NodeId>, k: f64, glides: bool) {
         let held = self.held(node).filter(|_| glides);
         let l = *self.nodes.layout(node).expect("a laid-out node");
         // A scroll's viewport holds the plate's air at its left. Places are summed from the
@@ -1400,18 +1408,17 @@ impl Tree {
         };
         let (w, h) = (l.size.width, l.size.height);
         let mut rect = Rect::from_xywh(
-            (at.0 - air) + (air + l.location.x),
-            at.1 + l.location.y,
+            (at.left - air) + (air + l.location.x),
+            at.top + l.location.y,
             w,
             h,
         );
-        if let (Some(pin), Some(parent)) = (self.node(node).lengths.pin, self.nodes.parent(node)) {
-            let (room, air) = (self.node(parent).rect, (f64::from(pin.air) * k) as f32);
-            let (left, right) = pin.x.place(room.left, room.right, w, air);
-            let (top, bottom) = pin.y.place(room.top, room.bottom, h, air);
+        if let Some(pin) = self.node(node).lengths.pin {
+            let air = (f64::from(pin.air) * k) as f32;
+            let (left, right) = pin.x.place(at.left, at.right, w, air);
+            let (top, bottom) = pin.y.place(at.top, at.bottom, h, air);
             rect = Rect::from_ltrb(left, top, right, bottom);
         }
-        // Each side from its exact place, so that two that touch still do.
         let whole = Rect::from_ltrb(
             rect.left.round(),
             rect.top.round(),
@@ -1419,13 +1426,22 @@ impl Tree {
             rect.bottom.round(),
         );
         let reach = l.scrollable_overflow_rect;
-        let reach = (reach.right().round(), reach.bottom().round());
+        let reach = (
+            (rect.left + reach.right()).round() - whole.left,
+            (rect.top + reach.bottom()).round() - whole.top,
+        );
         let age = self.age;
         let moves = glides && !self.reduced && self.node(node).born.is_some();
         let n = self.node_mut(node);
         let by = (whole.left - n.rect.left, whole.top - n.rect.top);
         let shorter = n.rect.bottom - whole.bottom;
         (n.rect, n.scroll) = (whole, scroll);
+        n.off = Rect::from_ltrb(
+            rect.left - whole.left,
+            rect.top - whole.top,
+            rect.right - whole.right,
+            rect.bottom - whole.bottom,
+        );
         n.born.get_or_insert(age);
         if let Some(motion) = n.motion.as_mut().filter(|_| n.lengths.yields) {
             let whole = f64::from(u8::from(reach.1 <= whole.height()));
@@ -1454,7 +1470,7 @@ impl Tree {
                 self.shift(child, by);
                 continue;
             }
-            self.settle(child, (rect.left, rect.top), inner, k, glides);
+            self.settle(child, rect, inner, k, glides);
             if let Some(gap) = self.node(child).lengths.clear {
                 self.clear(child, node, i, ((f64::from(gap) * k) as f32).round());
             }

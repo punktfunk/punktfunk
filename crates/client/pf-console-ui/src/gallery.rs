@@ -74,7 +74,8 @@ fn dump_kit() {
 
 /// Each piece is the same picture from its component as from its painter, on both inks. A notice's
 /// painter stands it between two pixels, where a component rests on whole ones: its words are the
-/// same and less than a pixel away. Prints how far apart they are at most, piece by piece.
+/// same and less than a pixel away. So is every piece, and a sheet's card, at a scale that is not
+/// whole. Prints how far apart they are at most, piece by piece.
 #[test]
 fn the_components_draw_what_the_painters_do() {
     type By = fn(&mut Way, &Canvas, &Frame, &Fonts, f64) -> (f64, f64);
@@ -83,7 +84,7 @@ fn the_components_draw_what_the_painters_do() {
     let mut cards = 0.0f32;
     for (by, k, id) in [pills_by as By, over_by, sheets_by]
         .into_iter()
-        .flat_map(|by| [(by, 1.0), (by, 2.0)])
+        .flat_map(|by| [0.9, 1.0, 2.0].map(|k| (by, k)))
         .flat_map(|(by, k)| ["violet", "paper"].map(|id| (by, k, id)))
     {
         let ui = Frame::new(Ink::of(crate::palette::palette(id)), false, false, 0.0);
@@ -114,8 +115,8 @@ fn the_components_draw_what_the_painters_do() {
                 let by = by.iter().fold(0.0f32, |far, by| far.max(by.abs()));
                 cards = cards.max(by);
                 assert!(
-                    by < 0.01 || (by < 1.0 && BETWEEN.contains(&&*name)),
-                    "{name}: {card:?} {is:?}"
+                    by < 0.01 || (by < 1.0 && (k < 1.0 || BETWEEN.contains(&&*name))),
+                    "{name} at {k}: {card:?} {is:?}"
                 );
             }
             assert_eq!(said.len(), says.len(), "{name}");
@@ -134,8 +135,10 @@ fn the_components_draw_what_the_painters_do() {
                 }
             }
             assert!(lit > 40, "{name} is there");
-            let most = most.entry(name).or_insert(0);
-            *most = off.max(*most);
+            if k >= 1.0 {
+                let most = most.entry(name).or_insert(0);
+                *most = off.max(*most);
+            }
         }
     }
     println!(
@@ -185,7 +188,7 @@ impl Way {
         (component, props): (fn(P) -> Element, P),
     ) {
         let at = (r.left.round(), r.top.round());
-        let r = Rect::from_xywh(at.0, at.1, r.width().ceil(), r.height().ceil());
+        let r = Rect::from_xywh(at.0, at.1, r.width().round(), r.height().round());
         let mut host = Host::new(component);
         host.tree().clock(SPUN);
         let mut frame = |c: &Canvas| {

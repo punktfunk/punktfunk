@@ -18,7 +18,7 @@ use crate::widgets::{RowSpec, Tag};
 use pf_client_core::overlay_actions::CatalogueGroup;
 use skia_safe::{Canvas, Rect};
 
-/// A layout's sides are on whole pixels, so a card may be this much narrower than its words want, px.
+/// A card as wide as its title may come out of the layout's sums a hair narrower than that, px.
 const HAIR: f64 = 0.5;
 
 /// The sheet, last in its screen. `height` is its content's. Where the screen is too low for that,
@@ -195,9 +195,10 @@ impl Painter for Head {
         (0.0, sheet::top(self.shape, lines.len()) as f32)
     }
 
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let lines = self.lines(fonts, f64::from(rect.width()), k);
-        let at = ((rect.left, rect.top), f64::from(rect.width()) + HAIR);
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let wide = f64::from(look.room.width());
+        let lines = self.lines(fonts, wide, k);
+        let at = ((rect.left, rect.top), wide + HAIR);
         sheet::draw_title(canvas, ui, fonts, &lines, self.tag, self.shape, at, k);
     }
 }
@@ -218,8 +219,8 @@ impl Painter for Keys {
         (0.0, (sheet::foot(self.shape, hints, k) / k) as f32)
     }
 
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let wide = f64::from(rect.width()) + HAIR;
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let wide = f64::from(look.room.width()) + HAIR;
         let rows = sheet::hint_rows(fonts, self.glyphs, &self.hints, self.shape, wide, k);
         sheet::draw_hints(canvas, ui, fonts, self.glyphs, &rows, self.shape, rect, k);
     }

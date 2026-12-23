@@ -94,7 +94,7 @@ impl Painter for Copy {
     /// Where a spinner has too little room for its words, it stands alone.
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
         let whole = self.notice();
-        let wide = f64::from(rect.width());
+        let wide = f64::from(look.room.width());
         let high = notice::height(fonts, ui, &whole, Stand::Region, wide, k);
         let cut = high > f64::from(rect.height()) + 1.0;
         let n = match self.lone && cut && self.reads_clock(false) {
@@ -105,6 +105,6 @@ impl Painter for Copy {
             },
             false => whole,
         };
-        notice::draw(canvas, ui, fonts, &n, Stand::Region, rect, k, look.t);
+        notice::draw(canvas, ui, fonts, &n, Stand::Region, look.room, k, look.t);
     }
 }

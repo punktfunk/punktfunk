@@ -95,6 +95,7 @@ impl Painter for Name {
             pressed,
             self.chosen,
             rect,
+            look.room.width().into(),
             k,
         );
     }

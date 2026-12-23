@@ -471,10 +471,11 @@ impl Painter for Chip {
         fonts: &Fonts,
         rect: Rect,
         k: f64,
-        _: &render::Look,
+        look: &render::Look,
     ) {
-        let ui = ui.dim(self.alpha);
-        self.pill().paint(canvas, &ui, fonts, rect, self.k(k));
+        let (ui, k) = (ui.dim(self.alpha), self.k(k));
+        self.pill().capsule(canvas, &ui, rect, k);
+        self.pill().content(canvas, &ui, fonts, look.room, k);
     }
 }
 

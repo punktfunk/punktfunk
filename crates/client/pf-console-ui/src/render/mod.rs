@@ -11,8 +11,8 @@
 //!
 //! What it draws comes from [`Painter`]s, which hold data and no state. Sizes and places in an
 //! [`Attr`] are design units; the tree turns them into pixels. What stands still stands on whole
-//! ones, so that its edges are sharp: each side of a node, each scroll, and each node that its own
-//! motion took somewhere.
+//! ones, so that its edges are sharp: each side of a node on the one nearest to its place, each
+//! scroll, and each node that its own motion took somewhere.
 
 #[allow(dead_code)] // The console asks a screen that has a text field.
 mod field;
@@ -137,6 +137,10 @@ pub(crate) struct Swap<'a> {
 /// How a node stands this frame: what its painter draws it by, beside its own data.
 #[derive(Clone, Copy)]
 pub(crate) struct Look<'a> {
+    /// The node's rectangle with its left and right side where the layout has them, which may be
+    /// between two pixels. Words are fitted to this: `rect` may be up to a pixel narrower than they
+    /// measured.
+    pub(crate) room: Rect,
     /// How far it has gone to its focused look, 0–1.
     pub(crate) focus: f64,
     /// It has focus: what changes at once and not by [`Self::focus`].
@@ -160,6 +164,12 @@ pub(crate) struct Look<'a> {
 impl Look<'_> {
     /// Without focus, and at rest.
     const STILL: Look<'static> = Look {
+        room: Rect {
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        },
         focus: 0.0,
         on: false,
         pressed: 0.0,

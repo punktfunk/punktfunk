@@ -1136,6 +1136,7 @@ impl Look<'_> {
     /// The look without its swap, whose words are the tree's own.
     fn kept(&self) -> Look<'static> {
         Look {
+            room: self.room,
             focus: self.focus,
             on: self.on,
             pressed: self.pressed,
@@ -3101,18 +3102,22 @@ fn what_rests_stands_on_whole_pixels() {
     }
 }
 
-/// On whole pixels each node still has all the room it measured, wherever in a row it stands: a
-/// label with less is cut.
+/// A node's sides are the whole pixels nearest to its place, which may make it narrower than it
+/// measured. Its painter is told the width it measured, wherever in a row it stands: words with less
+/// room are cut.
 #[test]
-fn whole_pixels_leave_a_node_the_room_it_measured() {
+fn whole_pixels_leave_words_the_room_they_measured() {
     #[derive(PartialEq)]
-    struct Label;
+    struct Label(Rc<Cell<(Rect, Rect)>>);
     impl Painter for Label {
         fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
             (33.4, 20.3)
         }
-        fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, _: &Look) {}
+        fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, r: Rect, _: f64, look: &Look) {
+            self.0.set((r, look.room));
+        }
     }
+    let mut short = 0;
     for k in [0.75, 0.9, 1.0, 1.35] {
         let mut tree = Tree::default();
         let row = tree.create(Kind::Row);
@@ -3120,19 +3125,28 @@ fn whole_pixels_leave_a_node_the_room_it_measured() {
         tree.append(tree.root(), row);
         let labels: Vec<_> = (0..6)
             .map(|_| {
-                let label = tree.create(Kind::Paint(None));
-                tree.set(label, Attr::Painter(Some(Painted::new(Label))));
+                let seen = Rc::new(Cell::default());
+                let label = tree.create(Kind::Paint(Some(Painted::new(Label(seen.clone())))));
                 tree.append(row, label);
-                label
+                seen
             })
             .collect();
         frame_at(&mut tree, (400.0, 300.0), k);
-        for label in labels {
-            let at = tree.on_screen(label);
-            let (w, h) = ((33.4 * k) as f32, (20.3 * k) as f32);
-            assert!(at.width() >= w && at.height() >= h, "{at:?} at {k}");
+        for (i, label) in labels.iter().enumerate() {
+            let (r, room) = label.get();
+            let left = (i as f64 * (33.4 + 7.3) * k) as f32;
+            let exact = [left, left + (33.4 * k) as f32];
+            for ((side, room), exact) in [(r.left, room.left), (r.right, room.right)]
+                .into_iter()
+                .zip(exact)
+            {
+                assert!((room - exact).abs() < 0.001, "{room} for {exact} at {k}");
+                assert_eq!(side, exact.round(), "at {k}");
+            }
+            short += usize::from(r.width() < room.width());
         }
     }
+    assert!(short > 0);
 }
 
 /// A plate that loses its target fades out in the row it was in: nothing puts it somewhere else.

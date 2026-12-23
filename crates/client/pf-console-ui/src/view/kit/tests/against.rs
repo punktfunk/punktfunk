@@ -244,15 +244,18 @@ fn frame(old: &mut Testbed<Old>, new: &mut Bed, seen: &mut Seen, after: &str) ->
         }
     }
     let off = is.off(&was, band);
+    // How far one list is scrolled further than the other, and then how far each row is off in it.
+    let slid = new_place(&mut new.screen, 0).top - old_place(&mut old.screen, 0).top;
     let far = (0..new.screen.rows.len()).map(|i| {
         let (a, b) = (new_place(&mut new.screen, i), old_place(&mut old.screen, i));
-        let sides = [a.left - b.left, a.top - b.top, a.right - b.right];
+        let (top, bottom) = (a.top - b.top - slid, a.bottom - b.bottom - slid);
+        let sides = [a.left - b.left, top, a.right - b.right, bottom];
         sides.map(f32::abs).into_iter().fold(0.0, f32::max)
     });
-    let far = far.fold(0.0, f32::max);
+    let far = far.fold(slid.abs(), f32::max);
     if rests {
         assert!(was.brightest(old.rect) > 200, "nothing is drawn, {after}");
-        // Where it is not a whole scale, a `MenuList` may rest between two pixels.
+        // Where it is not a whole scale, a `MenuList` and its rows may rest between two pixels.
         let whole = far < 0.02;
         assert!(
             whole || (old.k.fract() != 0.0 && far <= 0.51),
@@ -274,7 +277,12 @@ fn frame(old: &mut Testbed<Old>, new: &mut Bed, seen: &mut Seen, after: &str) ->
 #[test]
 fn it_does_what_a_menu_list_does() {
     let (mut seen, mut events) = (Seen::default(), 0);
-    for (k, h, reduced) in [(1.0, 620.0, false), (1.5, 500.0, false), (1.0, 620.0, true)] {
+    for (k, h, reduced) in [
+        (1.0, 620.0, false),
+        (1.25, 620.0, false),
+        (1.5, 500.0, false),
+        (1.0, 620.0, true),
+    ] {
         let (mut old, mut new) = both(kinds(), k, h);
         old.ui.reduce_motion = reduced;
         new.ui.reduce_motion = reduced;

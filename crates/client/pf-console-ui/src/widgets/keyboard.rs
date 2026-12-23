@@ -849,7 +849,8 @@ impl KeyTray {
                 let focused = r == self.row && c == self.col;
                 let is_chosen = chosen.contains(key);
                 let pressed = focused.then_some(self.flash);
-                draw_name(canvas, ui, fonts, legend, pressed, is_chosen, kr, k);
+                let wide = f64::from(kr.width());
+                draw_name(canvas, ui, fonts, legend, pressed, is_chosen, kr, wide, k);
                 x += kw + gap * fit;
             }
         }
@@ -862,7 +863,8 @@ pub(crate) fn name_w(fonts: &Fonts, legend: &str, k: f64) -> f64 {
 }
 
 /// The key named `legend` in `r`: `pressed` is how much is left of a press on it, for the one with
-/// focus. On a key narrower than [`name_w`] the name is as much smaller.
+/// focus. The name has `wide` px, `r`'s width before its sides went to whole pixels. Where that is
+/// less than [`name_w`] it is as much smaller.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_name(
     canvas: &Canvas,
@@ -872,6 +874,7 @@ pub(crate) fn draw_name(
     pressed: Option<f64>,
     chosen: bool,
     r: Rect,
+    wide: f64,
     k: f64,
 ) {
     let face = match pressed {
@@ -895,7 +898,7 @@ pub(crate) fn draw_name(
         Some(_) => ui.on_accent(),
         None => ui.ink(Tone::FULL),
     };
-    let fit = (f64::from(r.width()) / (name_w(fonts, legend, k) * k)).min(1.0);
+    let fit = (wide / (name_w(fonts, legend, k) * k)).min(1.0);
     let (cx, cy) = (f64::from(r.center_x()), f64::from(r.center_y()));
     let name = fonts.at(Type::NOTE, k * fit);
     name.mid_centered(canvas, legend, cx, cy, ink);

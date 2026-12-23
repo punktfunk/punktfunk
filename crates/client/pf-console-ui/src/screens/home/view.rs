@@ -276,8 +276,9 @@ impl Painter for Button {
         )
     }
 
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        self.pill().paint(canvas, ui, fonts, rect, k);
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        self.pill().capsule(canvas, ui, rect, k);
+        self.pill().content(canvas, ui, fonts, look.room, k);
     }
 }
 
