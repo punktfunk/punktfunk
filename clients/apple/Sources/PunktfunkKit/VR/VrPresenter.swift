@@ -574,8 +574,8 @@ enum VrDisplay {
             ?? fits.first
     }
 
-    /// The mode a session runs in, by its whole hertz: 120 where the display offers it, else 90.
-    /// A session keeps it, as another mode turns the panel black for a moment. `asked` is
+    /// The mode a session starts in, by its whole hertz: 120 where the display offers it, else 90.
+    /// Only a host's lower rate moves it, as a change turns the panel black for a moment. `asked` is
     /// `PUNKTFUNK_VR_HZ`, a diagnostic switch to compare the two; it picks an offered mode only.
     static func rate(_ modes: [ModeFacts], asked: String? = nil) -> Int {
         let offered = { (hz: Int) in milliHz[hz] != nil && pick(modes, hz: hz) != nil }
