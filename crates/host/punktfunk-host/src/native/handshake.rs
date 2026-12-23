@@ -651,12 +651,13 @@ impl SessionTerms {
         self.hello.bitrate_kbps == 0
     }
 
-    /// The most a PyroWave stream of `picture` in `format` uses; `None` for another codec.
-    pub(in crate::native) fn pyrowave_pin_kbps(
+    /// The least and the most a PyroWave stream of `picture` in `format` uses; `None` for another
+    /// codec.
+    pub(in crate::native) fn pyrowave_bounds_kbps(
         &self,
         picture: &super::geometry::Picture,
         format: punktfunk_core::quic::VideoFormat,
-    ) -> Option<u32> {
+    ) -> Option<(u32, u32)> {
         let chroma = if format.chroma_format == punktfunk_core::quic::CHROMA_IDC_444 {
             crate::encode::ChromaFormat::Yuv444
         } else {
@@ -664,7 +665,7 @@ impl SessionTerms {
         };
         let (bpp, most) = (self.pyrowave_bpp, self.pyrowave_max_kbps);
         (format.codec == crate::encode::Codec::PyroWave).then(|| {
-            super::bitrate::pyrowave_bounds_kbps(picture, chroma, format.bit_depth, bpp, most).1
+            super::bitrate::pyrowave_bounds_kbps(picture, chroma, format.bit_depth, bpp, most)
         })
     }
 

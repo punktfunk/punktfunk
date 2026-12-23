@@ -362,6 +362,8 @@ pub(super) struct StreamState {
     pub(super) au_done_ns: u64,
     /// The rate the host's rule decided that the loop last acted on, and the epoch it did in.
     pub(super) asked: Option<(u32, u8)>,
+    /// When the encoder was rebuilt for its last rate. `None`: it took that rate in place.
+    pub(super) rate_rebuilt: Option<std::time::Instant>,
     pub(super) fec: FecState,
     /// EMA of real-frame arrivals. Negotiated refresh is the wrong deadline when the game is slower.
     pub(super) src_period_ns: Option<u64>,
@@ -649,8 +651,8 @@ impl StreamState {
         let mode = self.live.geometry.delivered();
         let format = format_of(&self.plan, &*self.live.capturer, self.bit_depth);
         let picture = self.live.geometry.picture();
-        let pin_kbps = self.facts.terms.pyrowave_pin_kbps(&picture, format);
-        record.streams(mode, format, encoder, pin_kbps);
+        let bounds_kbps = self.facts.terms.pyrowave_bounds_kbps(&picture, format);
+        record.streams(mode, format, encoder, bounds_kbps);
     }
 
     /// Epoch 0 is told when bring-up adopted an ask, or when the first build delivers or
@@ -847,6 +849,7 @@ impl StreamState {
             headroom,
             au_done_ns: 0,
             asked: None,
+            rate_rebuilt: None,
             fec,
             src_period_ns: None,
             encode_chain_ns: 0,
