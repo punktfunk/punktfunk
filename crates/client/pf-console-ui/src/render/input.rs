@@ -218,9 +218,17 @@ impl Tree {
         }
     }
 
-    /// Goes `by` targets along the focused one's row, as far as the row has them.
+    /// Goes `by` targets along the focused one's row, as far as the row has them. From a row that
+    /// hangs from another it goes along that one, and at its end back to it.
     fn skip(&mut self, by: isize, fire: Fire) -> MenuPulse {
-        let Some((row, from)) = (self.focus).and_then(|f| Some((self.row(f)?, f))) else {
+        let own = |f| {
+            let row = self.row(f)?;
+            let Some(row) = self.hangs_from(row) else {
+                return Some((row, f));
+            };
+            Some((row, self.current(row)?))
+        };
+        let Some((row, from)) = self.focus.and_then(own) else {
             return MenuPulse::Boundary;
         };
         let held = || (self.targets().iter().copied()).filter(|t| self.around(*t) == Some(row));
@@ -234,14 +242,15 @@ impl Tree {
                 MenuPulse::Move
             }
             None => {
-                self.kick(
-                    from,
-                    if by < 0 {
-                        MenuDir::Left
-                    } else {
-                        MenuDir::Right
-                    },
-                );
+                if self.focus != Some(from) {
+                    self.give(from, fire);
+                }
+                let dir = if by < 0 {
+                    MenuDir::Left
+                } else {
+                    MenuDir::Right
+                };
+                self.kick(from, dir);
                 MenuPulse::Boundary
             }
         }
@@ -274,6 +283,14 @@ impl Tree {
     fn row(&self, node: NodeId) -> Option<NodeId> {
         self.around(node)
             .filter(|s| self.axis(*s) == Axis::Horizontal)
+    }
+
+    /// The row that the sideways scroll `row` hangs from ([`super::Attr::Hangs`]).
+    pub(super) fn hangs_from(&self, row: NodeId) -> Option<NodeId> {
+        let hangs = |n: NodeId| matches!(&self.node(n).kind, Kind::Scroll(s) if s.hangs);
+        let before = self.scrolls().iter().copied().take_while(|s| *s != row);
+        let own = |s: &NodeId| !hangs(*s) && self.axis(*s) == Axis::Horizontal;
+        hangs(row).then(|| before.filter(own).last())?
     }
 
     /// The scroll `node` stands in, laid out or not.

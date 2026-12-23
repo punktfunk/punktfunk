@@ -926,6 +926,54 @@ fn a_quick_step_down_still_remembers_its_card() {
     assert_eq!(tree.focus, Some(cards[1]));
 }
 
+/// The verbs start under the row's card, wherever it stands, and scroll once they reach past the
+/// side. The wheel and a jump go along the cards.
+#[test]
+fn a_row_hangs_from_the_card_it_belongs_to() {
+    use MenuDir::{Down, Left, Right};
+    let (mut tree, [_, verbs], cards) = page(8, Follow::Start);
+    for (attr, value) in [(Attr::Hangs as fn(bool) -> Attr, true), (Attr::Edge, false)] {
+        tree.set(verbs, attr(value));
+    }
+    tree.set(verbs, Attr::Bleed(Some(32.0)));
+    rest_after(&mut tree, &[]);
+    let edge = Frame::default().edge(1.0) as f32;
+    assert_eq!(tree.node(verbs).rect.left, -32.0);
+    let under = |tree: &Tree, card: usize| {
+        let at = lefts(tree, 0..12);
+        assert!((at[8] - at[card]).abs() < 0.001, "in every frame");
+        at[card]
+    };
+    assert_eq!(under(&tree, 0), edge);
+    for i in 1..8 {
+        tree.menu(MenuEvent::Move(Right), &mut |_, _| false);
+        for _ in 0..5 {
+            frame(&mut tree);
+            under(&tree, i);
+        }
+    }
+    rest_after(&mut tree, &[]);
+    tree.menu(MenuEvent::Move(Right), &mut |_, _| false);
+    frame(&mut tree);
+    assert!(under(&tree, 7) < 300.0 - edge, "it recoils with the row");
+    rest_after(&mut tree, &[]);
+    assert_eq!(under(&tree, 7), 300.0 - edge, "it stands at the row's end");
+
+    rest_after(&mut tree, &[Down, Right, Right, Right]);
+    let last = tree.target_rect(11).unwrap();
+    assert_eq!(last.right, 400.0, "the last verb ends at the side");
+    rest_after(&mut tree, &[Left]);
+    let mid = (400.0 - 32.0) / 2.0;
+    assert_eq!(tree.target_rect(10).unwrap().center_x(), mid);
+
+    let wheel = |up| at(200.0, 25.0, PointerKind::Scroll { up });
+    tree.pointer(wheel(false), &mut |_, _| false);
+    assert_eq!(tree.focus, Some(cards[7]), "at the end back to the card");
+    rest_after(&mut tree, &[Down]);
+    tree.menu(MenuEvent::JumpBack, &mut |_, _| false);
+    assert_eq!(tree.focus, Some(cards[2]));
+}
+
 /// A jump passes five cards, or as many as there are, and recoils where there is none.
 #[test]
 fn a_jump_goes_along_the_row() {

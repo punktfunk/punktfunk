@@ -53,6 +53,7 @@ impl Tree {
         self.arrive(dt, ui.reduce_motion);
         let at = self.step(ui, dt);
         self.run(k, dt, self.fresh || ui.reduce_motion);
+        self.hang();
         self.paint(canvas, ui, fonts, k, dt, at);
         self.rest_current(fire);
         self.fresh = false;
@@ -110,8 +111,11 @@ impl Tree {
         let by = match to {
             Follow::Start => (on.left - first.left, on.top - first.top),
             Follow::Centre => {
+                let Kind::Scroll(s) = &self.node(scroll).kind else {
+                    return 0.0;
+                };
                 let by = on.center() - self.node(scroll).rect.center();
-                (by.x, by.y)
+                (by.x + s.lead, by.y)
             }
         };
         match axis {

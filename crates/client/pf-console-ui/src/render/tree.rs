@@ -84,6 +84,12 @@ pub(crate) struct Scrolled {
     pub(super) soft: f32,
     /// The target in it that has focus, or had it last, and its place among the scroll's targets.
     pub(super) current: Option<(NodeId, usize)>,
+    /// [`Attr::Hangs`]
+    pub(super) hangs: bool,
+    /// Where its content starts, px from its left: under the node it hangs from.
+    pub(super) lead: f32,
+    /// How far its content reaches from there, px.
+    pub(super) reach: f32,
     /// `current` has heard that it came to rest ([`super::Event::Rest`]).
     pub(super) rested: bool,
 }
@@ -97,6 +103,9 @@ impl Default for Scrolled {
             axis: Axis::Vertical,
             soft: 0.0,
             current: None,
+            hangs: false,
+            lead: 0.0,
+            reach: 0.0,
             rested: false,
         }
     }
@@ -107,8 +116,13 @@ impl Scrolled {
     pub(super) fn offset(&self) -> (f32, f32) {
         match self.axis {
             Axis::Vertical => (0.0, self.scroll.offset),
-            Axis::Horizontal => (self.scroll.offset, 0.0),
+            Axis::Horizontal => (self.scroll.offset - self.lead, 0.0),
         }
+    }
+
+    /// The furthest its content scrolls in a viewport `view` long, px.
+    pub(super) fn furthest(&self, view: f32) -> f32 {
+        (self.lead + self.reach - view).max(0.0)
     }
 
     /// The part of a finger's way that this scroll takes.
@@ -155,6 +169,11 @@ pub(crate) enum Attr {
     /// A scroll runs to the right.
     Sideways(bool),
     Follow(Option<Follow>),
+    /// A sideways scroll belongs to the current node of the one before it: it starts under that
+    /// node and goes where that one goes. A wheel and a jump in it go along the row before it.
+    Hangs(bool),
+    /// Reaches this far past its parent's left side, for what hangs over that side to show.
+    Bleed(Option<f32>),
 }
 
 pub(super) struct Node {
@@ -186,6 +205,7 @@ struct Lengths {
     max_width: Option<f32>,
     height: Option<f32>,
     gap: Option<f32>,
+    bleed: Option<f32>,
     /// [`Attr::Fill`]
     fill: bool,
     /// [`Attr::Edge`]
@@ -207,6 +227,7 @@ impl Lengths {
         });
         let gap = LengthPercentage::length(self.gap.map_or(0.0, px));
         (style.gap.width, style.gap.height) = (gap, gap);
+        style.margin.left = LengthPercentageAuto::length(-self.bleed.map_or(0.0, px));
         let margin = LengthPercentage::length(if self.edge { edge } else { 0.0 });
         (style.padding.left, style.padding.right) = (margin, margin);
     }
@@ -426,6 +447,8 @@ impl Tree {
             Attr::Fill(on) => self.measured(node, |l| l.fill = on),
             Attr::Gap(v) => self.measured(node, |l| l.gap = v),
             Attr::Edge(on) => self.measured(node, |l| l.edge = on),
+            Attr::Bleed(v) => self.measured(node, |l| l.bleed = v),
+            Attr::Hangs(on) => self.scrolling(node, |s| s.hangs = on),
             Attr::Grow(on) => self.restyle(node, |s| {
                 (s.flex_grow, s.flex_shrink, s.flex_basis) = match on {
                     true => (1.0, 1.0, Dimension::length(0.0)),
@@ -660,7 +683,8 @@ impl Tree {
                 Axis::Vertical => (rect.height(), l.scrollable_overflow_rect.bottom()),
                 Axis::Horizontal => (rect.width(), l.scrollable_overflow_rect.right()),
             };
-            s.scroll.lay_out(s.axis, view, (reach - view).max(0.0));
+            s.reach = reach;
+            s.scroll.lay_out(s.axis, view, s.furthest(view));
             s.soft = (SOFT_EDGE * k) as f32;
             inner = Some(node);
         }

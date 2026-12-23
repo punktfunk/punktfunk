@@ -294,6 +294,9 @@ tree takes it there, and no component runs on the way.
 **Rest**: a list or a row has come to rest once its current node stands and nothing moves it any
 more. Home asks for a host's games then, not for every host it passes.
 
+**Hang**: a row hangs from the row before it when it belongs to that row's current node and stands
+under it, as a host's buttons stand under its card.
+
 **Recoil**: how a list or a row gives way and springs back when a move finds nothing that way.
 
 **Component**: a function that says what a screen, or a part of one, holds, from the screen's

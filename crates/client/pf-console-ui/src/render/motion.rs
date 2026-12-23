@@ -214,6 +214,25 @@ impl Tree {
                 .any(|n| !self.node(*n).motion.as_ref().is_some_and(|m| m.still()))
     }
 
+    /// Puts each row that hangs from another under the node that one goes by, where this frame
+    /// draws it. The lift of that node is about its middle and moves nothing under it.
+    pub(super) fn hang(&mut self) {
+        for i in 0..self.scrolls().len() {
+            let scroll = self.scrolls()[i];
+            let Some(row) = self.hangs_from(scroll) else {
+                continue;
+            };
+            let (Some(on), Kind::Scroll(s)) = (self.current(row), &self.node(row).kind) else {
+                continue;
+            };
+            let from = self.node(on).rect.left - s.offset().0 + self.node(row).moved.by.0;
+            let rect = self.node(scroll).rect;
+            let s = self.scrolled(scroll).expect("a scroll");
+            s.lead = from - rect.left;
+            s.scroll.max = s.furthest(rect.width());
+        }
+    }
+
     /// Tells each scroll's current target that it has come to rest, once it has.
     pub(super) fn rest_current(&mut self, fire: Fire) {
         for i in 0..self.scrolls().len() {

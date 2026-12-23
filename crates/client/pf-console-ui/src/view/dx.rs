@@ -425,6 +425,8 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "recoil" => Attr::Recoil(own(name, value)),
         "sideways" => Attr::Sideways(on()),
         "follow" => Attr::Follow(own(name, value)),
+        "hangs" => Attr::Hangs(on()),
+        "bleed" => Attr::Bleed(length()),
         "number" => Attr::Send(Moves::Number, own(name, value)),
         _ => unreachable!("an attribute without a meaning: {name}"),
     }
@@ -479,7 +481,7 @@ pub(crate) mod dioxus_elements {
             shift_x shift_y scale opacity enter recoil
         }
         scroll {
-            width height grow gap center edge sideways follow
+            width height grow gap center edge sideways follow hangs bleed
             shift_x shift_y scale opacity recoil
         }
         paint {
