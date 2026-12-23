@@ -338,6 +338,188 @@ fn a_verb_goes_up_from_the_focused_node() {
     assert_eq!(heard[2..], [(9, Secondary), (9, Tertiary), (9, Menu)]);
 }
 
+/// What a list is made of: rows a gap apart, a band above some of them, each row as wide as it may
+/// be and in the middle.
+#[test]
+fn a_list_lays_out_its_rhythm() {
+    let (mut tree, scroll, _) = list(0);
+    tree.set(scroll, Attr::Gap(Some(6.0)));
+    tree.set(scroll, Attr::Center(true));
+    let rows = [false, false, true, false, true].map(|headed| {
+        let row = block(&mut tree, 50.0);
+        tree.set(row, Attr::Width(Some(300.0)));
+        let around = tree.create(Kind::Column);
+        if headed {
+            let band = tree.create(Kind::Column);
+            tree.set(band, Attr::Height(Some(34.0)));
+            tree.append(around, band);
+        }
+        tree.append(around, row);
+        tree.append(scroll, around);
+        row
+    });
+    frame_at(&mut tree, (400.0, 600.0), 1.0);
+    let rects = rows.map(|r| tree.node(r).rect);
+    assert_eq!(rects.map(|r| r.top), [0.0, 56.0, 146.0, 202.0, 292.0]);
+    assert_eq!(rects.map(|r| (r.left, r.width())), [(50.0, 300.0); 5]);
+    assert_eq!(tree.scrolled(scroll).unwrap().scroll.max, 0.0, "it fits");
+}
+
+/// The node a pointer at `(x, y)` is for.
+fn hit(tree: &Tree, x: f32, y: f32) -> Option<NodeId> {
+    tree.places.hit(x, y).map(|i| NodeId::from(i.0))
+}
+
+#[test]
+fn a_scroll_answers_for_what_shows_of_it() {
+    let (mut tree, scroll, blocks) = list(20);
+    let above = tree.create(Kind::Column);
+    tree.set(above, Attr::Height(Some(100.0)));
+    tree.insert(scroll, above, false);
+    frame(&mut tree);
+    drag(&mut tree, -125.0);
+    frame(&mut tree);
+    assert_eq!(tree.places.rect(tree::id(blocks[2])).unwrap().top, 75.0);
+    assert_eq!(hit(&tree, 10.0, 110.0), Some(blocks[2]));
+    assert_eq!(hit(&tree, 10.0, 90.0), None, "half of it is cut off");
+
+    // Its content gets shorter than where it stands.
+    for b in &blocks[8..] {
+        tree.remove(*b);
+    }
+    frame(&mut tree);
+    assert_eq!(tree.scrolled(scroll).unwrap().scroll.offset, 125.0);
+    for b in &blocks[5..8] {
+        tree.remove(*b);
+    }
+    frame(&mut tree);
+    assert_eq!(tree.scrolled(scroll).unwrap().scroll.offset, 50.0);
+}
+
+#[test]
+fn a_list_lags_past_its_end_and_springs_back() {
+    let (mut tree, scroll, _) = list(20);
+    frame(&mut tree);
+    let offset = |t: &mut Tree| t.scrolled(scroll).unwrap().scroll.offset;
+    let finger = |tree: &mut Tree, kind| assert!(tree.pan(at(100.0, 200.0, kind)));
+    finger(&mut tree, PointerKind::PanStart { horizontal: false });
+    for past in [-50.0..-49.0, -70.0..-55.0] {
+        finger(&mut tree, PointerKind::Pan { dx: 0.0, dy: 50.0 });
+        let at = offset(&mut tree);
+        assert!(past.contains(&at), "{at}");
+    }
+    let lags = offset(&mut tree);
+    frame(&mut tree);
+    assert_eq!(offset(&mut tree), lags, "held there");
+    finger(&mut tree, PointerKind::Fling { vx: 0.0, vy: 0.0 });
+    rest_after(&mut tree, &[]);
+    assert_eq!((offset(&mut tree), tree.animating()), (0.0, false));
+
+    drag(&mut tree, -600.0);
+    finger(&mut tree, PointerKind::PanStart { horizontal: false });
+    finger(
+        &mut tree,
+        PointerKind::Fling {
+            vx: 0.0,
+            vy: -3_000.0,
+        },
+    );
+    let mut furthest = 0.0_f32;
+    for _ in 0..180 {
+        frame(&mut tree);
+        furthest = furthest.max(offset(&mut tree));
+    }
+    assert!((701.0..850.0).contains(&furthest), "{furthest}");
+    assert_eq!((offset(&mut tree), tree.animating()), (700.0, false));
+}
+
+/// The nearer one stands to the side.
+#[test]
+fn a_step_goes_first_to_what_shares_its_columns() {
+    let mut tree = Tree::default();
+    let root = tree.root();
+    let upper = cell(&mut tree, root);
+    let aside = tree.create(Kind::Row);
+    tree.append(root, aside);
+    let gap = tree.create(Kind::Column);
+    tree.set(gap, Attr::Width(Some(120.0)));
+    tree.append(aside, gap);
+    let near = cell(&mut tree, aside);
+    let far = cell(&mut tree, root);
+    frame(&mut tree);
+    let mut go = |dir| {
+        tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+        tree.focus.unwrap()
+    };
+    assert_eq!(go(MenuDir::Down), far);
+    assert_eq!(go(MenuDir::Up), upper);
+    assert_eq!(go(MenuDir::Right), near);
+}
+
+#[test]
+fn focus_waits_while_nothing_can_have_it() {
+    let (mut tree, scroll, blocks) = list(4);
+    frame(&mut tree);
+    rest_after(&mut tree, &[MenuDir::Down; 2]);
+    for b in blocks {
+        tree.remove(b);
+    }
+    rest_after(&mut tree, &[]);
+    assert_eq!((tree.focus, tree.plate_rect()), (None, None));
+    let come = [0; 4].map(|_| {
+        let b = block(&mut tree, 50.0);
+        tree.append(scroll, b);
+        b
+    });
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(come[2]), "the nearest to where it was");
+}
+
+/// A target grows to 44 dp each way where nothing else is near, and halfway to the next one where
+/// something is. Nothing grows out of the scroll it stands in.
+#[test]
+fn a_small_target_answers_on_44_dp() {
+    for k in [0.75, 3.0] {
+        let size = ((400.0 * k) as f32, (300.0 * k) as f32);
+        let chips = |tree: &mut Tree, around, gap, side| {
+            tree.set(around, Attr::Gap(Some(gap)));
+            [0; 2].map(|_| {
+                let chip = block(tree, side);
+                tree.set(chip, Attr::Width(Some(side)));
+                tree.append(around, chip);
+                chip
+            })
+        };
+        let dp = |tree: &Tree, x: f64, y: f64| hit(tree, (x * k) as f32, (y * k) as f32);
+
+        let mut tree = Tree::default();
+        let row = tree.create(Kind::Row);
+        tree.set(row, Attr::Padding(Some(40.0)));
+        tree.append(tree.root(), row);
+        let [a, b] = chips(&mut tree, row, 6.0, 32.0);
+        frame_at(&mut tree, size, k);
+        assert_eq!(dp(&tree, 74.9, 56.0), Some(a), "short of the middle, {k}");
+        assert_eq!(dp(&tree, 75.1, 56.0), Some(b), "past the middle, {k}");
+        assert_eq!(dp(&tree, 56.0, 34.5), Some(a), "6 dp above, {k}");
+        assert_eq!(dp(&tree, 56.0, 33.5), None, "past 44 dp, {k}");
+        assert_eq!(dp(&tree, 115.5, 56.0), Some(b), "the free side, {k}");
+
+        let mut tree = Tree::default();
+        let around = tree.create(Kind::Column);
+        tree.set(around, Attr::Padding(Some(100.0)));
+        let row = tree.create(Kind::Scroll(Default::default()));
+        tree.set(row, Attr::Sideways(true));
+        tree.append(around, row);
+        tree.append(tree.root(), around);
+        let [chip, _] = chips(&mut tree, row, 60.0, 24.0);
+        frame_at(&mut tree, size, k);
+        let view = tree.places.rect(tree::id(row)).unwrap();
+        assert_eq!(dp(&tree, 133.0, 112.0), Some(chip), "into the row, {k}");
+        assert_eq!(hit(&tree, view.left - 1.0, view.center_y()), None, "{k}");
+        assert_eq!(hit(&tree, view.left + 1.0, view.top - 1.0), None, "{k}");
+    }
+}
+
 #[test]
 fn a_removed_focus_goes_to_its_nearest_neighbour() {
     let (mut tree, _, blocks) = list(4);
