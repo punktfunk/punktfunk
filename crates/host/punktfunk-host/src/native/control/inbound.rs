@@ -272,11 +272,10 @@ impl ControlTask {
         if req.by_user == Some(true) {
             let fixed = (req.bitrate_kbps > 0).then(|| {
                 let asked = crate::native::bitrate::resolve_bitrate_kbps(req.bitrate_kbps);
-                match self.task.codec {
-                    crate::encode::Codec::PyroWave => {
-                        asked.min(self.task.pyrowave_bounds(&self.held.picture()).1)
-                    }
-                    _ => asked,
+                if self.task.codec == crate::encode::Codec::PyroWave {
+                    asked.min(self.task.pyrowave_bounds(&self.held.picture()).1)
+                } else {
+                    asked
                 }
             });
             if let Some(record) = &self.task.shared.record {
