@@ -170,6 +170,9 @@ one whose rate the host decides.
 **Opening train**: 32 packets the host sends back to back before the first frame of a session whose
 rate it decides. How they arrive says what the link carries.
 
+**Overshoot**: bytes an encoder's frames put on the wire per byte it was asked for, over a second.
+Where the host decides the rate, an encoder over one is asked for less by as much.
+
 ## VR
 
 **VR session**: a session where both ends set the VR feature bit. The client has a headset; the

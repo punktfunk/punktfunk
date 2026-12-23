@@ -5,7 +5,9 @@
 //! decision.
 
 use punktfunk_core::abr::frame_rule::{Decision, Stage, Why};
+use punktfunk_core::abr::record::Sent;
 use punktfunk_core::quic::{RateLine, RateReason};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -13,7 +15,7 @@ use tokio::sync::watch;
 
 /// Present for a session whose rate the host decides, and for no other.
 pub(crate) struct Decided {
-    /// `target << 32 | pace`, both kbps. Zero for one that is not known yet.
+    /// `ask << 32 | pace`, both kbps. Zero for one that is not known yet.
     rates: AtomicU64,
     /// When the opening train left.
     train: OnceLock<Instant>,
@@ -37,11 +39,11 @@ impl Default for Decided {
 }
 
 impl Decided {
-    /// The rate the encoder is to be asked for, as a whole wire budget. `None` before the first
-    /// decision.
-    pub(crate) fn target_kbps(&self) -> Option<u32> {
-        let target = (self.rates.load(Ordering::Relaxed) >> 32) as u32;
-        (target > 0).then_some(target)
+    /// The rate the encoder is to be asked for, as a whole wire budget: the rule's, or less for an
+    /// encoder that overshoots ([`Ask`]). `None` before the first decision.
+    pub(crate) fn ask_kbps(&self) -> Option<u32> {
+        let ask = (self.rates.load(Ordering::Relaxed) >> 32) as u32;
+        (ask > 0).then_some(ask)
     }
 
     /// The pace of the next frame. `None` while the rule knows no link.
@@ -90,13 +92,13 @@ impl Decided {
         self.packets.store(packets, Ordering::Relaxed);
     }
 
-    /// Takes in a decision of a session with a rate the user `fixed`, or with none. One from before
-    /// the opening train or a frame left, before the session `began`, opens nothing.
-    pub(super) fn decide(&self, d: &Decision, began: bool, fixed: bool) {
-        let kbps = |bits_per_s: f64| (bits_per_s / 1e3).round() as u32;
-        let target = kbps(d.rate_bps * d.target / d.budget);
+    /// Takes in a decision of a session with a rate the user `fixed`, or with none, and the rate to
+    /// `ask` the encoder for. The line names the rule's own. A decision from before the opening
+    /// train or a frame left, before the session `began`, opens nothing.
+    pub(super) fn decide(&self, d: &Decision, ask: u32, began: bool, fixed: bool) {
+        let target = target_kbps(d);
         let pace = d.pace.map_or(0, |bytes_per_us| kbps(bytes_per_us * 8e6));
-        let rates = u64::from(target) << 32 | u64::from(pace);
+        let rates = u64::from(ask) << 32 | u64::from(pace);
         self.rates.store(rates, Ordering::Relaxed);
         if d.hold_video || !began {
             return;
@@ -118,11 +120,78 @@ impl Decided {
     }
 }
 
+fn kbps(bits_per_s: f64) -> u32 {
+    (bits_per_s / 1e3).round() as u32
+}
+
+/// The rate the rule wants on the wire.
+pub(super) fn target_kbps(d: &Decision) -> u32 {
+    kbps(d.rate_bps * d.target / d.budget)
+}
+
+/// How far back an encoder's overshoot counts.
+const OVERSHOOT_US: u64 = 1_000_000;
+
+/// The rate an encoder is asked for so that the wire carries the rule's target. An encoder that
+/// overshoots is asked for less by as much.
+#[derive(Default)]
+pub(super) struct Ask {
+    /// When each frame of the last second left, its bytes on the wire, and the bytes asked for.
+    frames: VecDeque<(u64, f64, f64)>,
+    /// The session is a second old, so one correction is the whole of it.
+    whole: bool,
+    /// The rule's target at the last ask, and that ask, both kbps.
+    last: Option<(u32, u32)>,
+}
+
+impl Ask {
+    /// A frame of a stream at `refresh_mhz` left at `at_us`. It was asked for at the rate its
+    /// encoder ran at then.
+    pub(super) fn sent(&mut self, at_us: u64, sent: &Sent, refresh_mhz: u32) {
+        let asked = f64::from(sent.target_kbps) * 125e3 / f64::from(refresh_mhz.max(1));
+        self.frames.push_back((at_us, sent.bytes() as f64, asked));
+        while let Some(&(oldest_us, ..)) = self.frames.front() {
+            if at_us.saturating_sub(oldest_us) < OVERSHOOT_US {
+                break;
+            }
+            self.frames.pop_front();
+            self.whole = true;
+        }
+    }
+
+    /// Bytes on the wire per byte asked over the last second, at least one. A second with few
+    /// frames counts as a full one, or a keyframe after a pause would stand for all of it.
+    fn overshoot(&self) -> f64 {
+        if !self.whole {
+            return 1.0;
+        }
+        let of = |f: fn(&(u64, f64, f64)) -> f64| self.frames.iter().map(f).sum::<f64>();
+        let (out, asked) = (of(|f| f.1), of(|f| f.2));
+        let full = self.last.map_or(0.0, |(_, ask)| f64::from(ask) * 125.0);
+        1.0 + (out - asked).max(0.0) / asked.max(full).max(1.0)
+    }
+
+    /// The rate to ask for at the rule's `target`. It stays while the corrected rate is within a
+    /// tenth of it, unless the target moved or the step met `trouble`. A rate the user `fixed` is
+    /// asked for as it is.
+    pub(super) fn rate(&mut self, target: u32, trouble: bool, fixed: bool) -> u32 {
+        let ask = match fixed {
+            true => target,
+            false => (f64::from(target) / self.overshoot()).round() as u32,
+        };
+        let near = |&(rule, last): &(u32, u32)| {
+            rule == target && !trouble && !fixed && ask.abs_diff(last) <= last / 10
+        };
+        self.last = self.last.filter(near).or(Some((target, ask)));
+        self.last.map_or(ask, |(_, ask)| ask)
+    }
+}
+
 #[cfg(test)]
 impl Decided {
     /// A decision at these rates, the opening over.
-    pub(crate) fn set(&self, target_kbps: u32, pace_kbps: u32) {
-        let rates = u64::from(target_kbps) << 32 | u64::from(pace_kbps);
+    pub(crate) fn set(&self, ask_kbps: u32, pace_kbps: u32) {
+        let rates = u64::from(ask_kbps) << 32 | u64::from(pace_kbps);
         self.rates.store(rates, Ordering::Relaxed);
         self.opened.store(true, Ordering::Release);
     }
@@ -197,21 +266,79 @@ mod tests {
     #[test]
     fn the_threads_read_the_last_decision() {
         let cell = Decided::default();
-        assert_eq!((cell.target_kbps(), cell.pace_kbps()), (None, None));
+        assert_eq!((cell.ask_kbps(), cell.pace_kbps()), (None, None));
         let mut lines = cell.lines();
-        cell.decide(&decision(Why::Bound, Stage::Link), false, false);
+        cell.decide(&decision(Why::Bound, Stage::Link), 20_000, false, false);
         assert!(!cell.opened() && cell.line().is_none());
-        cell.decide(&decision(Why::Bound, Stage::Link), true, false);
+        cell.decide(&decision(Why::Bound, Stage::Link), 15_000, true, false);
         assert!(cell.opened());
-        assert_eq!(cell.target_kbps(), Some(20_000));
+        assert_eq!(cell.ask_kbps(), Some(15_000));
         assert_eq!(cell.pace_kbps(), Some(32_000));
         let told = lines.borrow_and_update().unwrap();
         assert_eq!((told.bitrate_kbps, told.loss_ppm), (20_000, 12_500));
         let mut same = decision(Why::Bound, Stage::Link);
         same.loss = 0.0;
-        cell.decide(&same, true, false);
+        cell.decide(&same, 14_000, true, false);
         assert!(!lines.has_changed().unwrap());
-        cell.decide(&decision(Why::HostLate, Stage::Link), true, false);
+        cell.decide(&decision(Why::HostLate, Stage::Link), 14_000, true, false);
         assert!(lines.has_changed().unwrap());
+    }
+
+    /// `frames` of a 60 Hz stream leave `over` their ask, which is asked for anew after each.
+    /// Returns the asks that differ from the one before.
+    fn asks(
+        ask: &mut Ask,
+        target: u32,
+        fixed: bool,
+        over: impl IntoIterator<Item = f64>,
+    ) -> Vec<u32> {
+        let mut asks = vec![ask.rate(target, false, fixed)];
+        let mut at_us = ask.frames.back().map_or(0, |f| f.0);
+        for over in over {
+            at_us += 16_667;
+            let target_kbps = *asks.last().unwrap();
+            let mut sent = Sent {
+                target_kbps,
+                ..Sent::default()
+            };
+            let bytes = f64::from(target_kbps) * 125.0 / 60.0 * over;
+            sent.runs.add(false, (0, 1_000), bytes as u32, 0);
+            ask.sent(at_us, &sent, 60_000);
+            asks.push(ask.rate(target, false, fixed));
+        }
+        asks.dedup();
+        asks
+    }
+
+    #[test]
+    fn an_encoder_that_overshoots_is_asked_for_less() {
+        let mut ask = Ask::default();
+        assert_eq!(asks(&mut ask, 13_000, false, [1.3; 120]), [13_000, 10_000]);
+        assert!((ask.overshoot() - 1.3).abs() < 0.001);
+        // Around one value nothing is asked again. A moved target is.
+        let wander = (0..240).map(|i| if i / 20 % 2 == 0 { 1.28 } else { 1.32 });
+        assert_eq!(asks(&mut ask, 13_000, false, wander), [10_000]);
+        let moved = ask.rate(6_500, false, false);
+        assert!((4_900..=5_100).contains(&moved), "{moved}");
+        // The user's own rate is asked for as it is, and Automatic knows the encoder again.
+        assert_eq!(asks(&mut ask, 6_500, true, [1.3; 60]), [6_500]);
+        assert_eq!(ask.rate(6_500, false, false), 5_000);
+        // A twentieth more waits for trouble.
+        assert_eq!(asks(&mut ask, 6_500, false, [1.365; 60]), [5_000]);
+        let after = ask.rate(6_500, true, false);
+        assert!((4_750..=4_770).contains(&after), "{after}");
+    }
+
+    #[test]
+    fn small_frames_and_one_large_one_correct_nothing() {
+        assert_eq!(
+            asks(&mut Ask::default(), 13_000, false, [0.4; 120]),
+            [13_000]
+        );
+        // The first frame of all is three times its share, and so is one after a pause.
+        let mut ask = Ask::default();
+        assert_eq!(asks(&mut ask, 13_000, false, [3.0]), [13_000]);
+        let frames = std::iter::once(3.0).chain([1.0; 90]);
+        assert_eq!(asks(&mut ask, 13_000, false, frames), [13_000]);
     }
 }

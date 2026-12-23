@@ -392,7 +392,7 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
     // The ramp's opening `SetBitrate` lands while the pipeline is still
     // building, so the first frame must already be sized by it. The host's own opening is what
     // the train found.
-    let target = || decided.as_ref().and_then(|d| d.target_kbps());
+    let target = || decided.as_ref().and_then(|d| d.ask_kbps());
     let mut opening = target();
     while let Ok(k) = bitrate_rx.try_recv() {
         opening = Some(k);

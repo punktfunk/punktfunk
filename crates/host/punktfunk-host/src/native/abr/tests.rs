@@ -560,6 +560,7 @@ impl Ruling {
         let mut sent = Sent {
             index: self.next,
             packets,
+            target_kbps: self.decided.ask_kbps().unwrap(),
             ..Sent::default()
         };
         sent.runs.add(false, (0, us(pace_kbps)), bytes, 0);
@@ -587,7 +588,7 @@ impl Ruling {
     /// `n` frames as the cell says: its target's bytes, at its pace.
     fn frames(&mut self, n: u32) {
         for _ in 0..n {
-            let bytes = self.decided.target_kbps().unwrap() * 125 / 60;
+            let bytes = self.decided.ask_kbps().unwrap() * 125 / 60;
             let pace = self.decided.pace_kbps().unwrap();
             let (sent, arrival) = self.over_the_link(bytes, pace);
             let left = self.at_us + u64::from(sent.runs.end_us());
@@ -607,13 +608,13 @@ fn a_decided_session_acts_on_its_facts_and_replays() {
     let tmp = tempfile::tempdir().unwrap();
     let (writer, entries) = sync_channel(QUEUE);
     let mut s = Ruling::begin(Some(writer));
-    assert_eq!(s.decided.target_kbps(), Some(30_000), "the opening rate");
+    assert_eq!(s.decided.ask_kbps(), Some(30_000), "the opening rate");
     s.train();
     assert!(s.decided.opened());
-    let opened = s.decided.target_kbps().unwrap();
+    let opened = s.decided.ask_kbps().unwrap();
     assert!((13_000..=15_000).contains(&opened), "{opened}");
     s.frames(300);
-    let settled = s.decided.target_kbps().unwrap();
+    let settled = s.decided.ask_kbps().unwrap();
     assert!((10_000..=14_100).contains(&settled), "{settled}");
 
     let Ruling {
@@ -643,7 +644,7 @@ fn a_fixed_rate_is_never_lowered() {
     s.tell(s.at_us, What::Chosen(Some(40_000)));
     for _ in 0..120 {
         s.frames(1);
-        assert_eq!(s.decided.target_kbps(), Some(40_000));
+        assert_eq!(s.decided.ask_kbps(), Some(40_000));
     }
     let line = s.decided.line().unwrap();
     assert_eq!(line.code, punktfunk_core::quic::RateReason::FixedLink as u8);
@@ -663,7 +664,7 @@ fn a_fixed_rate_is_never_lowered() {
     s.tell(s.at_us, What::Chosen(None));
     assert_eq!(config(&s).control, Control::HostDecides);
     s.frames(120);
-    assert!(s.decided.target_kbps().unwrap() < 20_000);
+    assert!(s.decided.ask_kbps().unwrap() < 20_000);
 }
 
 /// A rate the link carries is held by every stage: the line shows it alone.
@@ -684,7 +685,7 @@ fn a_stuck_writer_delays_no_decision() {
     let mut s = Ruling::begin(Some(writer));
     s.train();
     s.frames(300);
-    assert!((10_000..=14_100).contains(&s.decided.target_kbps().unwrap()));
+    assert!((10_000..=14_100).contains(&s.decided.ask_kbps().unwrap()));
 }
 
 /// A session that ended is no longer part of the rule, and the next one brings its port's speed.

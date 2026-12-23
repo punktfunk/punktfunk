@@ -499,6 +499,7 @@ struct Ruled {
     feed: RuleFeed,
     told: Told,
     count: Count,
+    ask: decided::Ask,
     /// The opening train left, or video did.
     began: bool,
     decided: Arc<Decided>,
@@ -544,19 +545,22 @@ impl Count {
 
 impl Ruled {
     /// Steps the rule with `entry` and hands the decision to the session's threads. `Some` when it
-    /// belongs in the record. `fixed`: the rate is the user's own.
+    /// belongs in the record.
     fn step(
         &mut self,
         rule: &mut frame_rule::Host,
         at_us: u64,
         entry: &Entry,
-        fixed: bool,
+        config: &Config,
     ) -> Option<record::Decision> {
         let host = std::mem::replace(rule, frame_rule::Host::new(None));
         let (host, decision) = self.feed.step(host, at_us, entry);
         *rule = host;
         match entry {
-            Entry::Sent(sent) => self.count.sent(sent),
+            Entry::Sent(sent) => {
+                self.count.sent(sent);
+                self.ask.sent(at_us, sent, config.refresh_mhz);
+            }
             Entry::Arrival(arrival) => self.count.arrived(arrival),
             _ => {}
         }
@@ -566,7 +570,10 @@ impl Ruled {
         }
         self.decided.count(self.count.sent, self.count.arrived);
         self.began |= matches!(entry, Entry::Train(_) | Entry::Sent(_));
-        self.decided.decide(&decision, self.began, fixed);
+        let fixed = config.control == Control::Fixed;
+        let target = decided::target_kbps(&decision);
+        let ask = self.ask.rate(target, decision.trouble, fixed);
+        self.decided.decide(&decision, ask, self.began, fixed);
         self.told.take(&decision)
     }
 }
@@ -607,6 +614,7 @@ impl Session {
                 feed: RuleFeed::new(id as u32, start_us),
                 told: Told::default(),
                 count: Count::default(),
+                ask: decided::Ask::default(),
                 began: false,
                 decided,
             }),
@@ -638,9 +646,8 @@ impl Session {
         rule: &mut frame_rule::Host,
         writer: Option<&SyncSender<ToFile>>,
     ) -> bool {
-        let fixed = self.config.control == Control::Fixed;
-        let ruled = self.ruled.as_mut();
-        let decision = ruled.and_then(|r| r.step(rule, at_us, &entry, fixed));
+        let (ruled, config) = (self.ruled.as_mut(), &self.config);
+        let decision = ruled.and_then(|r| r.step(rule, at_us, &entry, config));
         let taken = self.write(at_us, entry, writer);
         if let Some(decision) = decision {
             self.write(at_us, Entry::Decision(decision), writer);

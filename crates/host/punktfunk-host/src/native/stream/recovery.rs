@@ -140,7 +140,7 @@ impl StreamState {
         }
         let mut want_kbps = None;
         if let Some(decided) = &self.shared.decided {
-            let target = decided.target_kbps();
+            let target = decided.ask_kbps();
             want_kbps = target.filter(|&k| self.asked != Some((k, self.live.epoch)));
         }
         while let Ok(k) = self.ends.bitrate_rx.try_recv() {

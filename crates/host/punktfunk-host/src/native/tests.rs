@@ -1051,6 +1051,9 @@ pub(super) static RATE_ASKS: AtomicU32 = AtomicU32::new(0);
 /// What a test's link carries, kbps; `0` for all it is given.
 static LINK_KBPS: AtomicU32 = AtomicU32::new(0);
 
+/// The media bytes hosts put on such links.
+static LINK_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 type Media = Box<dyn punktfunk_core::transport::Transport>;
 
 /// A link that carries `kbps` and queues 100 ms, on its own thread. What finds the queue full is
@@ -1063,6 +1066,7 @@ struct SlowLink {
 
 impl punktfunk_core::transport::Transport for SlowLink {
     fn send(&self, packet: &[u8]) -> std::io::Result<bool> {
+        LINK_BYTES.fetch_add(packet.len() as u64, Ordering::Relaxed);
         let now = std::time::Instant::now();
         let mut free_at = self.free_at.lock().unwrap();
         let from = now.max(*free_at);
@@ -1399,14 +1403,19 @@ fn a_keyframe_ask_rides_the_feedback_datagram() {
     host.join().unwrap().unwrap();
 }
 
-/// A host that decides the rate, over a link of 12 Mbit/s: the rate settles under what the link
-/// carries without one ask of the client's, and the client shows it. The user's own rate then
-/// stands until the user chooses Automatic again.
-#[test]
-fn the_host_decides_the_rate_of_a_whole_session() {
-    let _registry = crate::session_status::tests::registry_lock();
-    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    const LINK: u32 = 12_000;
+/// What [`decided_session`]'s link carries.
+const LINK: u32 = 12_000;
+
+/// A session whose rate the host decides, over a link of [`LINK`] kbps, once it had three seconds
+/// to settle. Its encoder puts out `fill_pct` of the rate it is asked for.
+fn decided_session(
+    port: u16,
+    fill_pct: u32,
+) -> (
+    punktfunk_core::client::NativeClient,
+    std::thread::JoinHandle<anyhow::Result<()>>,
+    wiring::SessionShared,
+) {
     let decides = |on: bool| {
         *HOST_ABR.lock().unwrap_or_else(|p| p.into_inner()) = on.then_some(true);
         LINK_KBPS.store(if on { LINK } else { 0 }, Ordering::Relaxed);
@@ -1414,14 +1423,14 @@ fn the_host_decides_the_rate_of_a_whole_session() {
     decides(true);
     RATE_ASKS.store(0, Ordering::Relaxed);
     let source = Punktfunk1Source::SyntheticAbr(SynthAbrShape {
-        content: Content::Steady { fill_pct: 100 },
+        content: Content::Steady { fill_pct },
         recovery: std::time::Duration::ZERO,
         answer: KeyframeAnswer::Idr,
         idr_pct: 200,
         bringup: std::time::Duration::from_millis(150),
         serve_ramp: false,
     });
-    let (client, host) = synthetic_session(19824, source, |p| p);
+    let (client, host) = synthetic_session(port, source, |p| p);
     let connected = std::time::Instant::now();
     assert!(wait_for(|| {
         let wait = std::time::Duration::from_millis(100);
@@ -1429,27 +1438,70 @@ fn the_host_decides_the_rate_of_a_whole_session() {
     }));
     println!("first frame after {:?}", connected.elapsed());
     decides(false);
-    let (_, shared) = take_wired();
+    take_frames(&client, 3, || ());
+    (client, host, take_wired().1)
+}
+
+/// The client takes frames for `secs`, with a `look` after each.
+fn take_frames(client: &punktfunk_core::client::NativeClient, secs: u64, mut look: impl FnMut()) {
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(secs) {
+        let _ = client.next_frame(std::time::Duration::from_millis(100));
+        look();
+    }
+}
+
+/// Between half of what the rule leaves the video, which is seven tenths of the link, and
+/// `most_pct` of the link.
+#[track_caller]
+fn fills_the_link(kbps: u32, most_pct: u32) {
+    println!("settled at {kbps} of {LINK} kbps");
+    assert!(kbps * 100 <= LINK * most_pct, "{kbps}");
+    assert!(kbps * 20 > LINK * 7, "{kbps}");
+}
+
+/// An encoder that puts out 30 % more than it is asked for still gives the link what the rule
+/// decided, and the line names that rate.
+#[test]
+fn an_encoder_that_overshoots_leaves_the_link_its_share() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (client, host, shared) = decided_session(19826, 130);
+    let before = LINK_BYTES.load(Ordering::Relaxed);
+    let start = std::time::Instant::now();
+    take_frames(&client, 3, || ());
+    let bytes = LINK_BYTES.load(Ordering::Relaxed) - before;
+    let wire = (bytes * 8 / start.elapsed().as_millis() as u64) as u32;
     let decided = shared.decided.expect("the host decides");
-    let target = || decided.target_kbps().unwrap_or(0);
+    let (ask, line) = (decided.ask_kbps(), decided.line().unwrap());
+    println!("asked {ask:?}, line {line:?}");
+    // An ask stands while it is within a tenth, which is up to 77 % of the link.
+    fills_the_link(wire, 80);
+    assert!(ask.unwrap() * 11 < line.bitrate_kbps * 10);
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
+/// A host that decides the rate, over a slow link: the rate settles under what the link carries
+/// without one ask of the client's, and the client shows it. The user's own rate then stands
+/// until the user chooses Automatic again.
+#[test]
+fn the_host_decides_the_rate_of_a_whole_session() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (client, host, shared) = decided_session(19824, 100);
+    let decided = shared.decided.expect("the host decides");
+    let target = || decided.ask_kbps().unwrap_or(0);
     // The rates the host ran while the client took frames for `secs`.
     let rates = |secs: u64| {
-        let start = std::time::Instant::now();
         let mut rates = Vec::new();
-        while start.elapsed() < std::time::Duration::from_secs(secs) {
-            let _ = client.next_frame(std::time::Duration::from_millis(100));
-            rates.push(target());
-        }
+        take_frames(&client, secs, || rates.push(target()));
         rates.sort_unstable();
         rates
     };
-    rates(3);
     let settled = rates(3);
-    let settled = settled[settled.len() / 2];
-    println!("settled at {settled} of {LINK} kbps");
-    // Seven tenths of the link, and a twentieth for how evenly this machine lets packets through.
-    assert!(settled * 20 <= LINK * 15, "{settled}");
-    assert!(settled * 20 > LINK * 7, "{settled}");
+    // A twentieth more, for how evenly this machine lets packets through.
+    fills_the_link(settled[settled.len() / 2], 75);
     assert_eq!(RATE_ASKS.load(Ordering::Relaxed), 0);
     // The line follows a rate that may just have moved.
     assert!(wait_for(|| {

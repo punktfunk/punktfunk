@@ -51,7 +51,7 @@ pub(super) fn wait(decided: Option<&Decided>, stop: &AtomicBool) {
     tracing::info!(
         held_ms = ready.elapsed().as_millis() as u64,
         reported = decided.opened(),
-        target_kbps = decided.target_kbps(),
+        target_kbps = decided.ask_kbps(),
         pace_kbps = decided.pace_kbps(),
         "video starts after the opening train"
     );
