@@ -1057,6 +1057,18 @@ fn h2_a_first_slice_read_at_once_is_no_queue() {
     assert!(rate > 0.9 * P1080, "{rate}");
 }
 
+/// One release late on the last slice costs a dip, and the rate comes back.
+#[test]
+fn h2_a_release_gap_inside_the_hosts_pauses_settles() {
+    for (id, part) in [("H2-short-gap-0.3", 0.3), ("H2-short-gap-0.6", 0.6)] {
+        let (low, rate) = h2_short(id, part);
+        assert!(
+            rate > 0.9 * P1080 && low > 0.6 * P1080,
+            "{id}: {low} to {rate}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "a stretch shorter than one release period stays unseen"]
 fn t9_grouped_release_settles() {
