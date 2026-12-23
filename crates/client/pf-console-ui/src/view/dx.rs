@@ -17,8 +17,8 @@
 
 use crate::el::Group;
 use crate::render::{
-    Absent, Attr, Enter, Event as Did, Fire, Follow, Input, Kind, Moves, Painted, Pin, Recoil,
-    Slide, Span, To, Touched, Tree,
+    Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Moves, Painted, Pin,
+    Recoil, Slide, Span, To, Touched, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -28,7 +28,7 @@ use dioxus_core::{
 };
 use skia_safe::{Canvas, Rect};
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use std::rc::Rc;
 use taffy::NodeId;
 
@@ -105,6 +105,11 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         } else {
             self.run();
         }
+    }
+
+    /// What the component was last rendered from.
+    pub(super) fn shown(&self) -> Ref<'_, Option<P>> {
+        self.props.borrow()
     }
 
     /// Runs the components in which something they read has changed since they last ran.
@@ -212,7 +217,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         }
     }
 
-    /// The tree, for what an input asks of it that is for no component: a press, a drag.
+    /// The tree, for what no component hears of: a press that dips, and where a node stands.
     pub(crate) fn tree(&mut self) -> &mut Tree {
         &mut self.to.tree
     }
@@ -222,10 +227,9 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         self.to.tree.restless()
     }
 
-    /// Whether another frame moves something ([`Tree::animating`]), an edit aside.
-    #[cfg(test)]
-    pub(crate) fn animating(&self) -> bool {
-        self.to.tree.animating()
+    /// The text field that is open.
+    pub(super) fn field(&self) -> Option<Field<'_>> {
+        self.to.tree.field()
     }
 
     /// What a screen reader says for what has focus.

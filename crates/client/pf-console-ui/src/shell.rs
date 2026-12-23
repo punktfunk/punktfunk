@@ -20,7 +20,7 @@ use crate::pointer::DRAG_TICK_DP;
 use crate::pointer::{Pointer, PointerKind, Touch};
 use crate::screens::home::HomeScreen;
 use crate::screens::players::PadAction;
-use crate::screens::{Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Screen};
+use crate::screens::{Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Raw, Screen};
 use crate::store::SettingsStore;
 use anyhow::Result;
 use pf_client_core::console::OverlayAction;
@@ -800,7 +800,9 @@ impl Shell {
     /// draws no frame (a title playing here) calls it on its own.
     pub(crate) fn sync(&mut self) {
         self.backdrop.sync(&self.settings);
-        self.sync_hosts();
+        if self.sync_hosts() {
+            self.catch_up();
+        }
         if let Some(text) = self.console.take_notice() {
             self.show_toast(text);
         }
@@ -851,20 +853,31 @@ impl Shell {
         });
     }
 
+    /// Has the top screen find again what it goes by among the hosts, before anything asks it. A
+    /// screen under it does so once it is drawn.
+    fn catch_up(&mut self) {
+        let mut fx = Outbox::default();
+        let (mut ctx, top) = self.ctx_and_top();
+        top.view_mut().catch_up(&mut ctx, &mut fx);
+        self.apply(fx);
+    }
+
     /// The row's order is a setting too: re-arrange when either the list or it moves. The
-    /// stored order is copied only when it moved.
-    fn sync_hosts(&mut self) {
+    /// stored order is copied only when it moved. `true` when the hosts are other ones now.
+    fn sync_hosts(&mut self) -> bool {
         let extra = &self.settings.extra;
         let order = (
             extra.get(crate::screens::home::HOST_SORT_KEY),
             extra.get(crate::screens::home::HOST_GROUPING_KEY),
         );
         let moved = order != (self.hosts_order.0.as_ref(), self.hosts_order.1.as_ref());
-        if self.console.hosts_gen() != self.hosts_gen || moved {
+        let other = self.console.hosts_gen() != self.hosts_gen || moved;
+        if other {
             self.hosts_order = (order.0.cloned(), order.1.cloned());
             (self.hosts, self.hosts_gen) = self.console.hosts_snapshot();
             crate::screens::home::arrange(&mut self.hosts, &self.settings);
         }
+        other
     }
 
     /// The host searches for controllers while `scanning`: told every [`SCAN_BEAT`] seconds, and
@@ -1632,8 +1645,12 @@ impl Shell {
             return true;
         }
         match p.kind {
-            // The pad's Secondary on whatever the finger rests on: hover it, then press.
+            // The screen's, or else the pad's Secondary on whatever the finger rests on: hover
+            // it, then press.
             PointerKind::LongPress => {
+                if self.raw(Raw::Finger(p)) {
+                    return true;
+                }
                 self.screen_pointer(Pointer {
                     kind: PointerKind::Move,
                     ..p
@@ -1643,7 +1660,7 @@ impl Shell {
             }
             // A drag on a screen's menu list pans it; anywhere else it scrolls by ticks.
             PointerKind::PanStart { .. } | PointerKind::Pan { .. } | PointerKind::Fling { .. } => {
-                return self.stack.last_mut().is_some_and(|s| s.pan(p));
+                return self.raw(Raw::Finger(p));
             }
             _ => {}
         }
@@ -1699,6 +1716,17 @@ impl Shell {
         consumed
     }
 
+    /// The top screen's turn at any other input.
+    fn raw(&mut self, input: Raw) -> bool {
+        let mut fx = Outbox::default();
+        let taken = {
+            let (mut ctx, top) = self.ctx_and_top();
+            top.raw(input, &mut ctx, &mut fx)
+        };
+        self.apply(fx);
+        taken
+    }
+
     /// Record what is producing menu events. The hint legend follows it.
     pub(crate) fn note_input_source(&mut self, source: crate::console::InputSource) {
         self.input_source = Some(source);
@@ -1716,12 +1744,9 @@ impl Shell {
         if editing && !self.preedit.is_empty() {
             return true;
         }
-        if editing {
-            let (mut ctx, top) = self.ctx_and_top();
-            if top.view_mut().edit_key(key, &mut ctx) {
-                return true;
-            }
-            // Editing consumed nothing: arrows still drive the OSK grid.
+        // What the field leaves goes on: arrows still drive the OSK grid.
+        if editing && self.raw(Raw::Key(key)) {
+            return true;
         }
         let editing = self.stack.last().is_some_and(|s| s.view().editing());
         let ev = match key {
@@ -1859,11 +1884,8 @@ impl Shell {
     pub(crate) fn text_input(&mut self, text: &str) {
         self.last_input = Instant::now();
         self.preedit.clear();
-        if !self.editing() {
-            return;
-        }
-        if let Some(top) = self.stack.last_mut() {
-            top.view_mut().text_input(text);
+        if self.editing() {
+            self.raw(Raw::Text(text));
         }
     }
 
@@ -1874,6 +1896,7 @@ impl Shell {
         self.preedit.clear();
         if self.edit_field().is_some_and(|f| !f.secure) {
             self.preedit.push_str(text);
+            self.raw(Raw::Preedit(text));
         }
     }
 

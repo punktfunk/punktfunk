@@ -929,7 +929,7 @@ impl CardMenu {
             Action::BindPreset => {
                 let host_name = self.host().name.clone();
                 let screen = match &self.subject {
-                    Subject::Game { game, .. } => super::bind_preset::BindPresetScreen::for_game(
+                    Subject::Game { game, .. } => super::bind_preset::BindPreset::for_game(
                         key,
                         host_name,
                         super::bind_preset::GameSubject {
@@ -939,10 +939,10 @@ impl CardMenu {
                         store.presets(),
                     ),
                     Subject::Host(_) => {
-                        super::bind_preset::BindPresetScreen::new(key, host_name, store.presets())
+                        super::bind_preset::BindPreset::new(key, host_name, store.presets())
                     }
                 };
-                fx.replace(Screen::BindPreset(screen));
+                fx.replace(Screen::BindPreset(crate::view::Hosted::of(screen)));
             }
             Action::Pin(i) => {
                 if let Some(PresetEntry { id, name, .. }) = store.presets().get(i).cloned() {

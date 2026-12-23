@@ -1,0 +1,224 @@
+//! A screen that is a state, its `step` and a component, as the shell has it.
+//!
+//! [`Hosted`] answers [`ScreenView`] for every such screen. Before each input and each frame it
+//! reads what the view shows ([`Drawn::props`]), and the component runs again only where that is no
+//! longer what it was. What comes of an input or a frame goes to `step`, and where a step sends
+//! focus ([`Outbox::focus`]) it goes once that input's messages are dealt with.
+
+use super::prelude::Element;
+use super::Host;
+use crate::glyphs::Hint;
+use crate::pointer::{Pointer, PointerKind};
+use crate::render::{Fire, Tree};
+use crate::screens::{Ctx, EditField, Focus, Outbox, Raw, ScreenState, ScreenView};
+use crate::theme::Fonts;
+use crate::widgets::Tag;
+use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use skia_safe::{Canvas, Rect};
+use std::borrow::Cow;
+use std::ops::Deref;
+
+/// How a [`ScreenState`] looks: its component, and what that shows.
+pub(crate) trait Drawn: ScreenState {
+    /// What the component is rendered from: values, so that two of them compare.
+    type Props: Clone + PartialEq + 'static;
+
+    const COMPONENT: fn(Self::Props) -> Element;
+
+    /// What stands still stands on whole pixels ([`Tree::rest_whole`]).
+    const WHOLE: bool = false;
+
+    /// What the view shows now. A change in the console's data, as of a host or a setting, reaches
+    /// the component here and in no other way.
+    fn props(&self, ctx: &Ctx) -> Self::Props;
+
+    /// The view showed `was` and is to show `now`: the message for a state that has to follow. So a
+    /// state keeps no copy of the console's data to compare with.
+    fn on_change(&self, _was: &Self::Props, _now: &Self::Props) -> Option<Self::Msg> {
+        None
+    }
+}
+
+pub(crate) struct Hosted<S: Drawn> {
+    state: S,
+    host: Host<S::Props>,
+}
+
+/// The state, to read. Only a message changes it.
+impl<S: Drawn> Deref for Hosted<S> {
+    type Target = S;
+
+    fn deref(&self) -> &S {
+        &self.state
+    }
+}
+
+impl<S: Drawn> Hosted<S> {
+    pub(crate) fn of(state: S) -> Hosted<S> {
+        let mut host = Host::new(S::COMPONENT);
+        if S::WHOLE {
+            host.tree().rest_whole();
+        }
+        Hosted { state, host }
+    }
+
+    /// Has the state take `msg`, which no component sent.
+    pub(crate) fn tell(
+        &mut self,
+        msg: S::Msg,
+        ctx: &mut Ctx,
+        fx: &mut Outbox,
+    ) -> Option<MenuPulse> {
+        let pulse = self.state.step(msg, ctx, fx);
+        self.follow(ctx, fx);
+        pulse
+    }
+
+    /// Takes focus to where the last step sent it.
+    fn follow(&mut self, ctx: &mut Ctx, fx: &mut Outbox) {
+        while let Some(to) = fx.focus.take() {
+            let Hosted { state, host } = self;
+            host.show(state.props(ctx));
+            let step = |msg, fx: &mut Outbox| state.step(msg, ctx, fx);
+            match to {
+                Focus::On(id) => drop(host.focus(&id, fx, step)),
+                Focus::Away => host.blur(fx, step),
+            }
+        }
+    }
+
+    /// What the view shows from here on, once the state has followed what changed.
+    fn now(&mut self, ctx: &mut Ctx, fx: &mut Outbox) -> S::Props {
+        let now = self.state.props(ctx);
+        let msg = match &*self.host.shown() {
+            Some(was) if *was != now => self.state.on_change(was, &now),
+            _ => None,
+        };
+        let Some(msg) = msg else {
+            return now;
+        };
+        self.tell(msg, ctx, fx);
+        self.state.props(ctx)
+    }
+
+    /// The tree, for where something in it stands.
+    pub(crate) fn tree(&mut self) -> &mut Tree {
+        self.host.tree()
+    }
+}
+
+impl<S: Drawn> ScreenView for Hosted<S> {
+    fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let (props, state) = (self.now(ctx, fx), &mut self.state);
+        let step = |msg, fx: &mut Outbox| state.step(msg, ctx, fx);
+        let pulse = self.host.menu(props, ev, fx, step);
+        self.follow(ctx, fx);
+        pulse
+    }
+
+    fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
+        let (props, state) = (self.now(ctx, fx), &mut self.state);
+        let step = |msg, fx: &mut Outbox| state.step(msg, ctx, fx);
+        let taken = self.host.pointer(props, p, fx, step);
+        self.follow(ctx, fx);
+        taken
+    }
+
+    fn raw(&mut self, input: Raw, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
+        let (props, state) = (self.now(ctx, fx), &mut self.state);
+        let act = |tree: &mut Tree, fire: Fire| match input {
+            Raw::Finger(p) if p.kind == PointerKind::LongPress => tree.pointer(p, fire),
+            Raw::Finger(p) => tree.pan(p, fire),
+            Raw::Text(typed) => tree.text(typed, fire),
+            Raw::Key(key) => tree.key(key, fire),
+            Raw::Preedit(text) => tree.preedit(text, fire),
+        };
+        let step = |msg, fx: &mut Outbox| state.step(msg, ctx, fx);
+        let taken = self.host.act(props, act, fx, step);
+        self.follow(ctx, fx);
+        taken
+    }
+
+    fn catch_up(&mut self, ctx: &mut Ctx, fx: &mut Outbox) {
+        let now = self.now(ctx, fx);
+        self.host.show(now);
+    }
+
+    /// A frame can move focus and asks the shell for nothing: that takes no effect while it draws.
+    fn render(
+        &mut self,
+        canvas: &Canvas,
+        rect: Rect,
+        k: f64,
+        dt: f64,
+        fonts: &Fonts,
+        ctx: &mut Ctx,
+    ) {
+        let (ui, fx) = (ctx.ui, &mut Outbox::default());
+        let props = self.now(ctx, fx);
+        let step = |s: &mut Self, msg| {
+            s.tell(msg, ctx, fx);
+            s.state.props(ctx)
+        };
+        Host::frame(
+            self,
+            |s| &mut s.host,
+            props,
+            canvas,
+            ui,
+            fonts,
+            rect,
+            k,
+            dt,
+            step,
+        );
+        debug_assert!(fx.nav.is_none() && fx.cmds.is_empty(), "asked in a frame");
+    }
+
+    fn moves(&self) -> bool {
+        self.host.restless()
+    }
+
+    fn press(&mut self) {
+        self.tree().press();
+    }
+
+    fn edit_field(&self) -> Option<EditField> {
+        let field = self.host.field()?;
+        Some(EditField {
+            label: field.label.unwrap_or_default().to_owned(),
+            text: field.input.text.clone().unwrap_or_default(),
+            digits: field.input.digits,
+            secure: field.input.text.is_none(),
+        })
+    }
+
+    fn announcement(&self, ctx: &Ctx) -> Option<String> {
+        let label = || self.host.spoken().map(str::to_owned);
+        self.state.announcement(ctx).or_else(label)
+    }
+
+    fn title(&self) -> String {
+        self.state.title()
+    }
+
+    fn title_tag(&self, ctx: &Ctx) -> Option<Tag> {
+        self.state.title_tag(ctx)
+    }
+
+    fn title_line(&self, ctx: &Ctx) -> Option<String> {
+        self.state.title_line(ctx)
+    }
+
+    fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
+        self.state.hints(ctx)
+    }
+
+    fn names_every_key(&self) -> bool {
+        self.state.names_every_key()
+    }
+
+    fn foot(&self, ctx: &Ctx) -> Option<Cow<'static, str>> {
+        self.state.foot(ctx)
+    }
+}

@@ -446,7 +446,7 @@ fn the_book_learns_and_keeps_what_it_knew() {
 #[ignore]
 fn dump_people_states() {
     use crate::model::{ConsoleBus, ConsoleShared};
-    use crate::screens::bind_preset::BindPresetScreen;
+    use crate::screens::bind_preset::BindPreset;
     use crate::screens::pin_hosts::PinHostsScreen;
     use crate::shell::{ConsoleOptions, Shell};
     let d = crate::dump::Dump::from_env((1280, 800));
@@ -477,7 +477,8 @@ fn dump_people_states() {
     let mut none = who();
     none.set_answer(ProfilesAnswer::NoProfiles);
     shoot(desk(), Screen::Profiles(none), "12g-profiles-none");
-    let bind = BindPresetScreen::new("aa".into(), "Desk".into(), Vec::new());
+    let bind = BindPreset::new("aa".into(), "Desk".into(), Vec::new());
+    let bind = crate::view::Hosted::of(bind);
     shoot(desk(), Screen::BindPreset(bind), "15-bind-preset-empty");
     let pin = PinHostsScreen::new("p1".into(), "Work".into());
     shoot(Vec::new(), Screen::PinHosts(pin), "16-pin-hosts-empty");

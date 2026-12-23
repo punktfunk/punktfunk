@@ -37,6 +37,7 @@ use crate::library::LibraryShared;
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
 use crate::theme::{Fonts, Frame};
+use crate::view::Hosted;
 use crate::widgets::{field_key, type_text, Entry, Keyboard, MenuList, ROW_H};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
@@ -587,6 +588,18 @@ pub(crate) struct Outbox {
     pub quit: bool,
     /// Everyone on this side moves to this side, and this side closes.
     pub join: Option<pf_client_core::sides::SideId>,
+    /// Where focus is to go in this [`Hosted`] screen, before its next input or frame.
+    pub focus: Option<Focus>,
+}
+
+/// Where a step sends focus that no direction leads to.
+#[allow(dead_code)] // A step names what it needs.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Focus {
+    /// To the node with this id.
+    On(String),
+    /// Out of the screen's own nodes, to another screen that is drawn in one of them.
+    Away,
 }
 
 impl Outbox {
@@ -643,7 +656,31 @@ pub(crate) fn host_link(store: &dyn crate::store::SettingsStore, row: &HostRow) 
     )
 }
 
-pub(crate) enum Screen {
+/// Declares [`Screen`], and has each variant answer as a [`ScreenView`]. A new screen is one line.
+macro_rules! screens {
+    ($($(#[$note:meta])* $name:ident($screen:ty)),* $(,)?) => {
+        pub(crate) enum Screen {
+            $($(#[$note])* $name($screen)),*
+        }
+
+        #[allow(unused_doc_comments)] // A variant's notes stand on its arm too, for a `cfg`.
+        impl Screen {
+            pub(crate) fn view(&self) -> &dyn ScreenView {
+                match self {
+                    $($(#[$note])* Screen::$name(s) => s.answers()),*
+                }
+            }
+
+            pub(crate) fn view_mut(&mut self) -> &mut dyn ScreenView {
+                match self {
+                    $($(#[$note])* Screen::$name(s) => s.answers_mut()),*
+                }
+            }
+        }
+    };
+}
+
+screens! {
     Home(home::HomeScreen),
     Library(library::LibraryScreen),
     Settings(settings::SettingsScreen),
@@ -651,7 +688,7 @@ pub(crate) enum Screen {
     Pair(pair::PairScreen),
     PinHosts(pin_hosts::PinHostsScreen),
     /// Which preset the host's primary tile connects with.
-    BindPreset(bind_preset::BindPresetScreen),
+    BindPreset(Hosted<bind_preset::BindPreset>),
     /// The Controllers tab: attached pads, and the platform's grants and tests.
     Players(players::PlayersScreen),
     /// In-stream ring, editing mode. Raised by the Quick actions settings row.
@@ -696,9 +733,74 @@ pub(crate) enum Screen {
     Unlock(unlock::UnlockScreen),
 }
 
+/// What a [`Hosted`] screen knows and does. Its `step` is the only code that changes it or asks the
+/// shell for something; how it looks is [`crate::view::Drawn`]'s. It names no canvas, no node and
+/// no component. The optional methods are [`ScreenView`]'s of the same name.
+pub(crate) trait ScreenState: 'static {
+    /// What a component of this screen sends when a person acts on it.
+    type Msg: 'static;
+
+    /// Takes a message. The pulse of an input is its last message's.
+    fn step(&mut self, msg: Self::Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse>;
+
+    fn title(&self) -> String;
+
+    fn title_tag(&self, _ctx: &Ctx) -> Option<crate::widgets::Tag> {
+        None
+    }
+
+    fn title_line(&self, _ctx: &Ctx) -> Option<String> {
+        None
+    }
+
+    fn hints(&self, ctx: &Ctx) -> Vec<Hint>;
+
+    fn names_every_key(&self) -> bool {
+        false
+    }
+
+    fn foot(&self, _ctx: &Ctx) -> Option<Cow<'static, str>> {
+        None
+    }
+
+    /// `None` where the label of the node that has focus says it.
+    fn announcement(&self, _ctx: &Ctx) -> Option<String> {
+        None
+    }
+}
+
+/// An input that is no menu event, no mouse and no tap.
+#[derive(Clone, Copy)]
+pub(crate) enum Raw<'a> {
+    /// A finger held still or dragged: [`PointerKind::LongPress`](crate::pointer::PointerKind),
+    /// `PanStart`, `Pan` and `Fling`.
+    Finger(Pointer),
+    /// Committed text for the open field.
+    Text(&'a str),
+    /// A key of a keyboard while a field is open.
+    Key(crate::input::Key),
+    /// An input method's text in progress, in place of the last. Empty ends it.
+    Preedit(&'a str),
+}
+
 /// What every screen answers. The shell reaches the top screen's through [`Screen::view`]
 /// and [`Screen::view_mut`]; the optional ones default to "nothing here".
 pub(crate) trait ScreenView {
+    /// This screen, out of its box where it has one.
+    fn answers(&self) -> &dyn ScreenView
+    where
+        Self: Sized,
+    {
+        self
+    }
+
+    fn answers_mut(&mut self) -> &mut dyn ScreenView
+    where
+        Self: Sized,
+    {
+        self
+    }
+
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse>;
 
     /// Mouse/touch in device pixels. `true` if the point landed on this screen's
@@ -740,6 +842,30 @@ pub(crate) trait ScreenView {
     /// The menu list this screen steps through now, when it has one.
     fn list(&self) -> Option<&MenuList> {
         None
+    }
+
+    /// The console's data moved on. A screen that goes by one of its hosts finds that again, before
+    /// the shell asks for it.
+    fn catch_up(&mut self, _ctx: &mut Ctx, _fx: &mut Outbox) {}
+
+    /// Another frame would differ from the last though nobody acts. Only a [`Hosted`] screen knows;
+    /// any other counts as still.
+    fn moves(&self) -> bool {
+        false
+    }
+
+    /// An input beside [`Self::menu`] and [`Self::pointer`]. `false` leaves it to the shell: a hold
+    /// is the pad's Secondary then, a drag scrolls by ticks, a key steps the drawn keyboard.
+    fn raw(&mut self, input: Raw, ctx: &mut Ctx, _fx: &mut Outbox) -> bool {
+        match input {
+            Raw::Finger(p) => self.pan(p),
+            Raw::Text(typed) => {
+                self.text_input(typed);
+                true
+            }
+            Raw::Key(key) => self.edit_key(key, ctx),
+            Raw::Preedit(_) => false,
+        }
     }
 
     /// OK went down on a remote: what has focus dips now, before the release acts on it.
@@ -809,74 +935,6 @@ pub(crate) trait ScreenView {
 }
 
 impl Screen {
-    pub(crate) fn view(&self) -> &dyn ScreenView {
-        match self {
-            Screen::Home(s) => s,
-            Screen::Library(s) => s,
-            Screen::Settings(s) => s,
-            Screen::AddHost(s) => s,
-            Screen::Pair(s) => s,
-            Screen::PinHosts(s) => s,
-            Screen::BindPreset(s) => s,
-            Screen::Players(s) => s,
-            Screen::RingEditor(s) => &**s,
-            Screen::KeyComboEditor(s) => s,
-            Screen::CardMenu(s) => s,
-            Screen::Customize(s) => s,
-            Screen::Palette(s) => s,
-            Screen::Grants(s) => s,
-            Screen::PadMenu(s) => s,
-            Screen::Prompt(s) => s,
-            Screen::Shortcuts(s) => s,
-            Screen::ShortcutRow(s) => &**s,
-            Screen::Licenses(s) => s,
-            Screen::Update(s) => s,
-            Screen::Search(s) => s,
-            Screen::PresetMenu(s) => s,
-            Screen::PresetStarter(s) => s,
-            Screen::PresetName(s) => s,
-            Screen::PresetEdit(s) => s,
-            Screen::InputTest(s) => s,
-            Screen::ChangeOrder(s) => s,
-            Screen::Profiles(s) => s,
-            Screen::Unlock(s) => s,
-        }
-    }
-
-    pub(crate) fn view_mut(&mut self) -> &mut dyn ScreenView {
-        match self {
-            Screen::Home(s) => s,
-            Screen::Library(s) => s,
-            Screen::Settings(s) => s,
-            Screen::AddHost(s) => s,
-            Screen::Pair(s) => s,
-            Screen::PinHosts(s) => s,
-            Screen::BindPreset(s) => s,
-            Screen::Players(s) => s,
-            Screen::RingEditor(s) => &mut **s,
-            Screen::KeyComboEditor(s) => s,
-            Screen::CardMenu(s) => s,
-            Screen::Customize(s) => s,
-            Screen::Palette(s) => s,
-            Screen::Grants(s) => s,
-            Screen::PadMenu(s) => s,
-            Screen::Prompt(s) => s,
-            Screen::Shortcuts(s) => s,
-            Screen::ShortcutRow(s) => &mut **s,
-            Screen::Licenses(s) => s,
-            Screen::Update(s) => s,
-            Screen::Search(s) => s,
-            Screen::PresetMenu(s) => s,
-            Screen::PresetStarter(s) => s,
-            Screen::PresetName(s) => s,
-            Screen::PresetEdit(s) => s,
-            Screen::InputTest(s) => s,
-            Screen::ChangeOrder(s) => s,
-            Screen::Profiles(s) => s,
-            Screen::Unlock(s) => s,
-        }
-    }
-
     /// The shelf a launch leaves from: the Games tab's, or the games under the Hosts row.
     pub(crate) fn shelf(&self) -> Option<&library::LibraryScreen> {
         match self {
@@ -886,10 +944,11 @@ impl Screen {
         }
     }
 
-    /// A finger drag, offered to what the screen scrolls; never while a field is open, where
-    /// it scrolls by ticks over the keyboard tray.
-    pub(crate) fn pan(&mut self, p: Pointer) -> bool {
-        !self.view().editing() && self.view_mut().pan(p)
+    /// [`ScreenView::raw`], but a finger never moves what is under an open field: it scrolls by
+    /// ticks over the keyboard tray.
+    pub(crate) fn raw(&mut self, input: Raw, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
+        let under = matches!(input, Raw::Finger(_)) && self.view().editing();
+        !under && self.view_mut().raw(input, ctx, fx)
     }
 
     /// Focus arrives from the shell's tabs above: a screen with its own strip lands there,

@@ -513,7 +513,7 @@ impl ScreenView for AddHostScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screens::Nav;
+    use crate::screens::{Nav, Raw};
     use pf_client_core::trust::Settings;
 
     /// The field's plate carries on into the keyboard: it starts row-wide, then lands on a key.
@@ -621,11 +621,15 @@ mod tests {
         };
         s.editing = Some(Field::Port);
         let mut screen = crate::screens::Screen::AddHost(s);
-        assert!(!screen.pan(drag), "the tray is up");
+        let mut takes = |screen: &mut crate::screens::Screen| {
+            let ctx = &mut Ctx::test(&mut settings, &library);
+            screen.raw(Raw::Finger(drag), ctx, &mut Outbox::default())
+        };
+        assert!(!takes(&mut screen), "the tray is up");
         if let crate::screens::Screen::AddHost(s) = &mut screen {
             s.editing = None;
         }
-        assert!(screen.pan(drag), "the form takes it");
+        assert!(takes(&mut screen), "the form takes it");
     }
 
     #[test]

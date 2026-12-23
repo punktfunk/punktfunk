@@ -1,22 +1,25 @@
-//! Where a screen's component meets the console: a [`Host`] holds one component and the tree
-//! it is drawn in, and hands them what the shell hands a screen.
+//! Where a screen's component meets the console.
 //!
-//! A screen calls [`Host::menu`], [`Host::pointer`] and [`Host::frame`] from its own
-//! [`ScreenView`](crate::screens::ScreenView) with the props its component has now. A
-//! component changes nothing: its handlers [`prelude::send`] a message, and once the tree is
-//! done with the input the host gives each message to the screen's `step`. A frame has messages of
-//! its own, and takes them before it paints.
+//! A screen is a state with its `step` ([`ScreenState`](crate::screens::ScreenState)) and a
+//! component ([`Drawn`]), and [`Hosted`] is both to the shell. A component changes nothing: its
+//! handlers [`prelude::send`] a message, and once the tree is done with an input each message goes
+//! to `step`. A frame has messages of its own, and they are taken before it paints.
+//!
+//! [`Host`] is under that: one component and the tree it is drawn in, for what is drawn from a
+//! component and is no screen, as the panel of stats over a stream.
 
 mod dx;
+mod hosted;
 pub(crate) mod prelude;
 mod row;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use dx::Host;
+pub(crate) use hosted::{Drawn, Hosted};
 
 use crate::pointer::Pointer;
-use crate::render::{Absent, Attr, Tree};
+use crate::render::{Absent, Attr, Fire, Tree};
 use crate::screens::Outbox;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 
@@ -54,13 +57,20 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         fx: &mut Outbox,
         mut step: impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
     ) -> bool {
+        self.act(props, |tree, fire| tree.pointer(p, fire), fx, &mut step)
+    }
+
+    /// Any other input, which the view of `props` gets through `act`. Answers with what that does.
+    pub(crate) fn act<T, M: 'static>(
+        &mut self,
+        props: P,
+        act: impl FnOnce(&mut Tree, Fire) -> T,
+        fx: &mut Outbox,
+        mut step: impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
+    ) -> T {
         self.show(props);
         self.land(fx, &mut step);
-        let (taken, sent) = self.input(|tree, fire| tree.pointer(p, fire));
-        for msg in sent {
-            step(msg, fx);
-        }
-        taken
+        self.give(act, fx, &mut step)
     }
 
     /// Has the whole view leave: it goes to where `exit` has it, takes no input on the way, and is
@@ -93,11 +103,16 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         fx: &mut Outbox,
         mut step: impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
     ) -> bool {
-        let (found, sent) = self.input(|tree, fire| tree.focus_on(id, fire));
-        for msg in sent {
-            step(msg, fx);
-        }
-        found
+        self.give(|tree, fire| tree.focus_on(id, fire), fx, &mut step)
+    }
+
+    /// Takes focus out of the tree, to something that is no node of it.
+    pub(crate) fn blur<M: 'static>(
+        &mut self,
+        fx: &mut Outbox,
+        mut step: impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
+    ) {
+        self.give(Tree::leave, fx, &mut step);
     }
 
     /// Lets focus land on a target before an input asks for one. What comes of it is no answer
@@ -107,8 +122,20 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         fx: &mut Outbox,
         step: &mut impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
     ) {
-        for msg in self.input(Tree::reseat).1 {
+        self.give(Tree::reseat, fx, step);
+    }
+
+    /// Hands the tree something through `act`, and `step` each message that comes of it.
+    fn give<T, M: 'static>(
+        &mut self,
+        act: impl FnOnce(&mut Tree, Fire) -> T,
+        fx: &mut Outbox,
+        step: &mut impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
+    ) -> T {
+        let (did, sent) = self.input(act);
+        for msg in sent {
             step(msg, fx);
         }
+        did
     }
 }

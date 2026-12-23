@@ -92,11 +92,6 @@ impl HomeScreen {
         self.focused_key() == Some(ADD_KEY)
     }
 
-    /// Its row or what hangs from it moves by itself ([`Host::restless`]).
-    pub(crate) fn moves(&self) -> bool {
-        self.view.restless()
-    }
-
     #[cfg(test)]
     pub(super) fn tree(&mut self) -> &mut crate::render::Tree {
         self.view.tree()
@@ -361,6 +356,10 @@ fn entries(ctx: &Ctx) -> Vec<Entry> {
 }
 
 impl ScreenView for HomeScreen {
+    fn moves(&self) -> bool {
+        self.view.restless()
+    }
+
     /// OK went down: the plate dips under the focused card, verb, or poster.
     fn press(&mut self) {
         let below = self.below();

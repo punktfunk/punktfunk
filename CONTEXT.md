@@ -354,3 +354,7 @@ state. It draws nothing.
 
 **Step**: the function of a screen that takes a message and changes the screen's state. Nothing else
 changes it.
+
+**Hosted screen**: a screen that is written as a state, its step and a component, and nothing else.
+One piece of code hosts them all: it hands the component what the shell hands a screen, and each
+message to the step.
