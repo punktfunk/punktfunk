@@ -201,7 +201,7 @@ enum PadDevices {
     Hid(crate::inject::xbox_windows::XboxWindowsManager),
     /// Pads with no device behind them.
     #[cfg(test)]
-    Fake(crate::inject::uhid_manager::UhidManager<tests::Buzzing>),
+    Fake(crate::inject::uhid_manager::UhidManager<crate::inject::fake_pads::Buzzing>),
 }
 
 /// This session's pads, made under host-wide OS slots ([`crate::inject::pad_pool`]). Every
@@ -1621,6 +1621,28 @@ mod tests {
             got
         }
 
+        /// Every payload the host queued for the client on channel 0.
+        fn sent_to_client(&mut self) -> Vec<Vec<u8>> {
+            use std::time::{Duration, Instant};
+            let mark = rusty_enet::Packet::reliable(&b"mark"[..]);
+            self.host.peer_mut(self.peer).send(0, &mark).unwrap();
+            let mut got: Vec<Vec<u8>> = Vec::new();
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                assert!(Instant::now() < end, "the client hears the mark");
+                while let Ok(Some(_)) = self.host.service() {}
+                while let Ok(Some(event)) = self.client.service() {
+                    if let rusty_enet::Event::Receive { packet, .. } = event {
+                        if packet.data() == b"mark" {
+                            return got;
+                        }
+                        got.push(packet.data().to_vec());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
         /// What the host counts against `MAX_WAITING_DATA` for the client.
         fn waiting(&self) -> usize {
             debug_field(
@@ -1973,6 +1995,7 @@ mod tests {
         assert!(next.admitted(), "the next peer's key types");
     }
 
+    use punktfunk_core::config::GamepadPref;
     use punktfunk_core::input::InputKind;
     use punktfunk_core::quic::{GRANT_ALL, GRANT_GAMEPAD, GRANT_KEYBOARD};
     use std::sync::atomic::Ordering;
@@ -2003,6 +2026,39 @@ mod tests {
         body[8] = 0x10; // buttons, low half
         b.extend_from_slice(&body);
         msg(0x0206, &b)
+    }
+
+    /// Pad 0's arrival as a controller of `kind`, declaring every capability.
+    fn arrival_msg(kind: u8) -> Vec<u8> {
+        let mut b = 12u32.to_be_bytes().to_vec();
+        b.extend_from_slice(&0x5500_0004u32.to_le_bytes());
+        b.extend_from_slice(&[0, kind, 0xff, 0x01, 0xff, 0xff, 0x3f, 0x00]);
+        msg(0x0206, &b)
+    }
+
+    /// This session's pads on slots of the test's own, so no other test's pads are in the way.
+    fn own_pads() -> super::SessionPads {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+        super::SessionPads::with_slots(PadSlotMap::with_pool(pool))
+    }
+
+    /// [`own_pads`] with [`Buzzing`](crate::inject::fake_pads::Buzzing) as every device.
+    fn buzzing_pads() -> super::SessionPads {
+        let mut pads = own_pads();
+        pads.dev = super::PadDevices::Fake(Default::default());
+        pads
+    }
+
+    /// The kind wire pad `wire`'s device is built as.
+    fn built_as(pads: &super::SessionPads, wire: usize) -> Option<GamepadPref> {
+        pads.slots.slot_of(wire)?;
+        match &pads.dev {
+            super::PadDevices::Xusb(_) => Some(GamepadPref::Xbox360),
+            #[cfg(target_os = "windows")]
+            super::PadDevices::Hid(_) => Some(GamepadPref::Xbox360),
+            super::PadDevices::Fake(_) => None,
+        }
     }
 
     /// Seal as stock Moonlight does (`SS_ENC_CONTROL_V2`): forward key, 12-byte nonce with
@@ -2627,11 +2683,9 @@ mod tests {
     /// only the pad's first state, a change and its removal do.
     #[test]
     fn a_resting_pad_does_not_lift_the_suspend_veto() {
-        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
         let state = launched_state();
         let mut peer = super::ControlPeer::new();
-        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
-        peer.pads = super::SessionPads::with_slots(PadSlotMap::with_pool(pool));
+        peer.pads = own_pads();
         let (tx, _rx) = channel();
         let held = gamepad_msg();
         let mut released = held.clone();
@@ -2669,49 +2723,13 @@ mod tests {
         );
     }
 
-    /// A pad whose game holds one rumble level and writes it again on every poll.
-    #[derive(Default)]
-    pub(super) struct Buzzing;
-
-    impl crate::inject::uhid_manager::PadProto for Buzzing {
-        type Pad = ();
-        type State = crate::inject::xbox_proto::XboxState;
-        const LABEL: &'static str = "buzzing";
-        const DEVICE: &'static str = "test pad";
-        const CREATE_HINT: &'static str = "";
-
-        fn open(&mut self, _idx: u8) -> anyhow::Result<()> {
-            Ok(())
-        }
-
-        fn merge_frame(&self, _prev: &Self::State, f: &super::GamepadFrame) -> Self::State {
-            Self::State::from_frame(f)
-        }
-
-        fn apply_rich(&self, _st: &mut Self::State, _rich: punktfunk_core::quic::RichInput) {}
-
-        fn write_state(&self, _pad: &mut (), _st: &Self::State) {}
-
-        fn service(&self, _pad: &mut (), _idx: u8) -> crate::inject::uhid_manager::PadFeedback {
-            crate::inject::uhid_manager::PadFeedback {
-                rumble: Some((0x8000, 0x4000, 0, 0)),
-                hidout: Vec::new(),
-                rumble_drove: Some(true),
-                resync: false,
-            }
-        }
-    }
-
     /// A rumble the game holds while the pads rest off the console was stopped on the client, so
     /// it goes out again once the console is back, though its level never changed.
     #[test]
     fn a_held_rumble_plays_again_once_the_console_is_back() {
-        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
         let state = launched_state();
         let mut peer = super::ControlPeer::new();
-        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
-        peer.pads = super::SessionPads::with_slots(PadSlotMap::with_pool(pool));
-        peer.pads.dev = super::PadDevices::Fake(Default::default());
+        peer.pads = buzzing_pads();
         let (tx, _rx) = channel();
         super::on_receive(
             &state,
@@ -2733,6 +2751,46 @@ mod tests {
         assert_eq!(heard(&mut peer), [], "off the console");
         peer.follow_desk(true, &tx);
         assert_eq!(heard(&mut peer), buzz, "the console is back");
+    }
+
+    /// Whatever controller a client says its pad is, the host builds an Xbox 360 pad for it.
+    #[test]
+    fn a_moonlight_pad_is_built_as_an_xbox_360_pad() {
+        let state = launched_state();
+        let (tx, _rx) = channel();
+        for kind in 0..=4 {
+            let mut peer = super::ControlPeer::new();
+            peer.pads = own_pads();
+            assert_eq!(built_as(&peer.pads, 0), None);
+            for (seq, pt) in [arrival_msg(kind), gamepad_msg()].iter().enumerate() {
+                let sealed = client_seal(seq as u32, pt);
+                super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+            }
+            let built = built_as(&peer.pads, 0);
+            assert_eq!(built, Some(GamepadPref::Xbox360), "type {kind}");
+        }
+    }
+
+    /// A game's rumble reaches the client as one sealed rumble message on its wire pad. The
+    /// light bar the game sets with it goes nowhere.
+    #[test]
+    fn a_games_rumble_reaches_the_client_in_these_bytes() {
+        let state = launched_state();
+        let mut pair = EnetPair::new();
+        let mut peer = super::ControlPeer::new();
+        peer.id = Some(pair.peer);
+        peer.pads = buzzing_pads();
+        let (tx, _rx) = channel();
+        let sealed = client_seal(0, &gamepad_msg());
+        super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+        peer.pump_outbound(&mut pair.host, &state);
+        #[rustfmt::skip]
+        let rumble = [
+            0x0b, 0x01, 10, 0, 0xee, 0xff, 0xc0, 0x00, // type, length, filler
+            0, 0, 0x00, 0x80, 0x00, 0x40, // pad, low, high
+        ];
+        let want = super::encrypt_control(&KEY, &client_scheme(), 0, &rumble);
+        assert_eq!(pair.sent_to_client(), [want]);
     }
 
     /// A Moonlight pad takes a host-wide slot: alone, wire 0 is slot 0; beside a native

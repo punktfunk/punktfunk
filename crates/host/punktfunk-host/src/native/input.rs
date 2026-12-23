@@ -2953,6 +2953,81 @@ mod tests {
         );
     }
 
+    /// Wire pad `index` alone and attached, at rest.
+    fn attached(index: i16) -> punktfunk_core::input::GamepadEvent {
+        punktfunk_core::input::GamepadEvent::State(punktfunk_core::input::GamepadFrame {
+            index,
+            active_mask: 1 << index,
+            ..Default::default()
+        })
+    }
+
+    /// Each kind a client declares is built as the kind this host resolves it to. A pad that
+    /// declares none is built as the session's.
+    #[test]
+    fn a_pad_is_built_as_the_kind_it_declared() {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        for declared in (0..=u8::MAX).filter(|&b| GamepadPref::from_u8(b).to_u8() == b) {
+            let declared = GamepadPref::from_u8(declared);
+            let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+            let mut pads = Pads::new(GamepadPref::XboxOne, PadIdentity::anonymous(), false);
+            pads.slots = PadSlotMap::with_pool(pool);
+            pads.set_kind(0, declared);
+            for (idx, want) in [(0, declared), (1, GamepadPref::XboxOne)] {
+                let frame = attached(idx as i16);
+                let (_, kind, _) = pads.place(idx, true, &frame).expect("a free OS slot");
+                assert_eq!(kind, resolve_pad_kind(want, false), "{want:?}");
+                assert_eq!(pads.device_kind(idx), Some(kind), "{want:?}");
+            }
+        }
+    }
+
+    /// What a game writes to a device goes out once, on the wire pad its OS slot belongs to:
+    /// the rumble as one 0xCA datagram, the light bar beside it. A session whose pads rest
+    /// sends neither.
+    #[test]
+    fn what_a_game_writes_goes_out_on_the_wire_pad() {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        use punktfunk_core::quic::HidOutput;
+        let buzzing = || {
+            let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+            let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+            pads.slots = PadSlotMap::with_pool(pool);
+            pads.kinds[3] = GamepadPref::DualSense;
+            pads.declared[3] = Some(GamepadPref::DualSense);
+            let fake = crate::inject::fake_pads::Buzzing;
+            pads.backends.fake(GamepadPref::DualSense, fake);
+            pads.handle(&attached(3));
+            assert_eq!(pads.slots.slot_of(3), Some(0), "wire pad 3 plays on slot 0");
+            pads
+        };
+        let mut leases = RumbleLeases::new(400, std::time::Instant::now());
+        let mut sent = |pads: &mut Pads, forward| {
+            let (mut rumble, mut out) = (Vec::new(), Vec::new());
+            pads.pump(
+                forward,
+                |pad, low, high, lt, rt| rumble.push(leases.on_level(pad, (low, high, lt, rt))),
+                |h| out.push(h),
+            );
+            (rumble, out)
+        };
+        #[rustfmt::skip]
+        let rumble = vec![
+            0xca, 3, 0, 0x00, 0x80, 0x00, 0x40, // pad, low, high
+            1, 0x90, 0x01, 0, 0, 0, 0, // seq, 400 ms, triggers
+        ];
+        let led = HidOutput::Led {
+            pad: 3,
+            r: 1,
+            g: 2,
+            b: 3,
+        };
+        let mut pads = buzzing();
+        assert_eq!(sent(&mut pads, true), (vec![rumble], vec![led]));
+        assert_eq!(sent(&mut pads, true), (vec![], vec![]), "held, sent once");
+        assert_eq!(sent(&mut buzzing(), false), (vec![], vec![]), "at rest");
+    }
+
     /// Incremental events fold in, a newer snapshot replaces the pad, and a removal
     /// shares the snapshot seq gate so a reordered packet can't roll state back.
     #[test]

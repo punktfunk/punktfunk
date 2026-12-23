@@ -10,6 +10,9 @@ pub(crate) use pf_inject::*;
 
 use punktfunk_core::input::GamepadFrame;
 
+#[cfg(test)]
+pub(crate) mod fake_pads;
+
 /// The head's mode as the pointer warp's extent ([`set_stream_extent`]), in pixels. A display
 /// mode never exceeds `u16`; anything that does is not one, so it publishes nothing.
 #[cfg(any(target_os = "linux", target_os = "windows"))]

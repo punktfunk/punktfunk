@@ -150,6 +150,13 @@ impl PadBackends {
         Some((&mut self.built[i], os::MANAGERS[i].1))
     }
 
+    /// `pad` stands in for the device of `kind`, a kind this OS has a manager row for.
+    #[cfg(test)]
+    pub(super) fn fake(&mut self, kind: GamepadPref, pad: impl PadProto + 'static) {
+        let (manager, _) = self.manager_for(kind).expect("a manager row");
+        *manager = boxed(UhidManager::with_backend(pad));
+    }
+
     /// Route a pad event to the manager for `kind`, building it on first use, marked when the
     /// session may not move the pointer. `false` = no backend of this kind here; the caller's
     /// Xbox360 default takes it.
