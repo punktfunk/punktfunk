@@ -1,8 +1,8 @@
 //! The record of a session: the facts about each frame it sent, and each rate it was given.
 //!
-//! The host writes it; [`read`] and the two printers, [`timeline`] and [`csv`], read it back. The
-//! file is a log: an [`Entry`] is appended when the host learns it. A frame's own entries are
-//! joined by the frame's index, by the reader.
+//! The host writes it; [`read`] and the printers, [`timeline`], [`csv`] and [`replay`], read it
+//! back. The file is a log: an [`Entry`] is appended when the host learns it. A frame's own
+//! entries are joined by the frame's index, by the reader.
 //!
 //! ```text
 //! file  = "PFABRREC" ‖ version u16 ‖ started u64 ‖ part u16 ‖ entry…
@@ -22,7 +22,11 @@ use crate::quic::v2::report::{front, put, take, Arrival, FrameTime};
 use crate::transport::LinkFacts;
 
 mod print;
+mod replay;
 pub use print::{csv, timeline};
+#[cfg(test)]
+pub(crate) use replay::decisions;
+pub use replay::replay;
 
 const MAGIC: [u8; 8] = *b"PFABRREC";
 const VERSION: u16 = 1;
