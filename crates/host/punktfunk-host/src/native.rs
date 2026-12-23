@@ -355,8 +355,8 @@ pub(crate) async fn serve(
     let door = pf_paths::seat::role().is_door();
     // VR, for as long as the host serves. A door hands every stream on.
     let vr = stream::vr::VrHost::start(HostKnobs::get().vr && !door);
-    // Held for the host lifetime: dropping `_advert` unregisters. A door says what the seat offers
-    // that a VR connect lands on.
+    // Held for the host lifetime: dropping `_advert` unregisters. A door runs no session: it says
+    // whether a seat's host offers VR.
     let offers_vr = match door {
         true => Arc::clone(&crate::seats::VR_OFFER),
         false => vr.as_ref().map(|v| v.offer()).unwrap_or_default(),

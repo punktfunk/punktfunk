@@ -228,7 +228,7 @@ fn played(snap: &super::Snapshot, at_desk: impl Fn(&Seat) -> bool) -> bool {
 /// ([`crate::sleep_inhibit`]), and keeps [`super::VR_OFFER`]. A supervisor that doesn't answer,
 /// as in an update, says nothing about the seats, so both stand.
 #[cfg(target_os = "linux")]
-fn watch_seats(profiles: &crate::profiles::Profiles) {
+fn watch_seats() {
     let mut hold = None;
     loop {
         std::thread::sleep(SEATS_CHECK);
@@ -240,14 +240,14 @@ fn watch_seats(profiles: &crate::profiles::Profiles) {
         if played != hold.is_some() {
             hold = played.then(crate::sleep_inhibit::hold);
         }
-        super::VR_OFFER.store(super::offers_vr(&snap, profiles), Ordering::Relaxed);
+        super::VR_OFFER.store(super::offers_vr(&snap), Ordering::Relaxed);
     }
 }
 
 /// The door's share: waits for the supervisor, warms the seats, then watches for idle ones, holds
 /// the box awake under anyone playing and keeps the door's offer of VR. It ends with the process.
 #[cfg(target_os = "linux")]
-pub(crate) fn run_door(profiles: std::sync::Arc<crate::profiles::Profiles>) {
+pub(crate) fn run_door() {
     let spawned = std::thread::Builder::new()
         .name("seats-door".into())
         .spawn(|| {
@@ -266,7 +266,7 @@ pub(crate) fn run_door(profiles: std::sync::Arc<crate::profiles::Profiles>) {
     }
     let spawned = std::thread::Builder::new()
         .name("seats-watch".into())
-        .spawn(move || watch_seats(&profiles));
+        .spawn(watch_seats);
     if let Err(error) = spawned {
         tracing::warn!(%error, "door seat watch did not start");
     }

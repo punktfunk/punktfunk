@@ -124,7 +124,7 @@ pub fn serve(
     // does for its own.
     #[cfg(target_os = "linux")]
     if pf_paths::seat::role().is_door() {
-        crate::seats::lifecycle::run_door(profiles.clone());
+        crate::seats::lifecycle::run_door();
     }
     // Scan once (cached for `/local/summary`). Warn only when a clash is active;
     // a dormant leftover logs at INFO so every boot is not a warning.
