@@ -836,6 +836,9 @@ fn no_memory_costs_the_poses_and_not_the_rig() {
     assert_eq!((after.version, after.stale), (r.version, 0));
     assert_eq!(format!("{:?}", after.cameras), format!("{:?}", r.cameras));
     t = w.watch(&mut l, t, t + 200.0, |r| r.done != 0);
+    // The rig handed out went on by itself: no search for another was needed.
+    let done = l.result();
+    assert_eq!((done.done, done.starts), (1, r.starts));
     let moved = Play {
         truth: turned(1, 1.0),
         ..Play::default()
