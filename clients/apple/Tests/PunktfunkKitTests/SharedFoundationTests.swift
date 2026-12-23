@@ -112,7 +112,8 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertNil(host.offersVr)
     }
 
-    /// The host builds its advert once at its start: an advert's yes counts, its silence doesn't.
+    /// An advert's yes counts, its silence doesn't: a host that just started may still look for
+    /// SteamVR.
     func testAnAdvertOnlySaysYesToVr() {
         var host = StoredHost(name: "Tower", address: "10.0.0.5")
         host.heardVrOffer(atConnect: true)

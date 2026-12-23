@@ -1298,8 +1298,11 @@ fn server_hello(
     if !n.conn.is_web() {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS);
     }
-    // A client remembers it per host and offers its headset only where it was set.
-    if n.vr.is_some_and(|v| v.offered()) {
+    // A client remembers it per host and offers its headset only where it was set. It waits for
+    // the disk, for a bounded time: off the runtime's workers.
+    if n.vr
+        .is_some_and(|v| tokio::task::block_in_place(|| v.offered()))
+    {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_VR_OFFER);
     }
     // The bit and the answer go together: a client refuses the bit without one.

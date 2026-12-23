@@ -24,9 +24,11 @@
 
 use anyhow::{Context, Result};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 pub const NATIVE_SERVICE: &str = "_punktfunk._udp.local.";
@@ -84,7 +86,7 @@ const IP_RECHECK: Duration = Duration::from_secs(10);
 /// The addresses an advert carries: the routed one first (loopback while the machine has none),
 /// then this machine's address on a Steam Frame adapter network, which no default route names.
 /// mdns-sd sends each address only on the interface that holds it.
-fn current_addrs() -> Vec<IpAddr> {
+pub(crate) fn current_addrs() -> Vec<IpAddr> {
     let routed = crate::identity::primary_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
     let mut addrs = vec![routed];
     for ip in punktfunk_core::discovery::frame_adapter_ips() {
@@ -95,20 +97,21 @@ fn current_addrs() -> Vec<IpAddr> {
     addrs
 }
 
-/// Register `build(addrs)` for the current [`current_addrs`] and again whenever they change.
-/// Shared by [`advertise_native`] and [`crate::gamestream::mdns`].
+/// Register `build(facts)` for what `facts` reads now, the [`current_addrs`] among it, and again
+/// whenever that changes. Shared by [`advertise_native`] and [`crate::gamestream::mdns`].
 ///
-/// mDNS records are pushed: the addresses true at `register()` keep being announced until a
+/// mDNS records are pushed: the facts true at `register()` keep being announced until a
 /// newer set is registered. A second `register()` of the same fullname is an update.
 ///
 /// Poll the addresses; do not subscribe to the daemon's `IpAdd` events. The NIC often already
 /// has an address and only the default route lands late, so no interface event fires.
-pub(crate) fn advertise_live(
+pub(crate) fn advertise_live<F: PartialEq + std::fmt::Debug + Send + 'static>(
     service: &'static str,
-    build: impl Fn(&[IpAddr]) -> Result<ServiceInfo> + Send + 'static,
+    facts: impl Fn() -> F + Send + 'static,
+    build: impl Fn(&F) -> Result<ServiceInfo> + Send + 'static,
 ) -> Result<Advert> {
     let daemon = ServiceDaemon::new().context("create mDNS daemon")?;
-    let registered = current_addrs();
+    let registered = facts();
     daemon
         .register(build(&registered)?)
         .with_context(|| format!("register {service} mDNS service"))?;
@@ -122,7 +125,7 @@ pub(crate) fn advertise_live(
             stop_rx.recv_timeout(IP_RECHECK),
             Err(mpsc::RecvTimeoutError::Timeout)
         ) {
-            let now = current_addrs();
+            let now = facts();
             if now == announced {
                 continue;
             }
@@ -130,7 +133,7 @@ pub(crate) fn advertise_live(
                 .and_then(|info| bg_daemon.register(info).context("re-register mDNS service"))
             {
                 Ok(()) => {
-                    tracing::info!(service, from = ?announced, to = ?now, "host address changed — re-announced");
+                    tracing::info!(service, from = ?announced, to = ?now, "mDNS advert changed — re-announced");
                     announced = now;
                 }
                 // Keep the previous record and retry next tick rather than going dark.
@@ -147,7 +150,7 @@ pub(crate) fn advertise_live(
 }
 
 /// Native LAN advert. One argument per TXT key; a params struct would restate the module doc.
-/// `vr=2` is there only on a host that offers VR.
+/// `vr=2` is there only while `vr` says that the host offers VR.
 #[allow(clippy::too_many_arguments)]
 pub fn advertise_native(
     hostname: &str,
@@ -158,13 +161,13 @@ pub fn advertise_native(
     uniqueid: &str,
     mgmt_port: Option<u16>,
     os_chain: &str,
-    vr: bool,
+    vr: Arc<AtomicBool>,
 ) -> Result<Advert> {
     // `hostname` is the instance label clients read back; the A-record target must be a legal
     // DNS name, hence [`dns_label`].
     let host_name = format!("{}.local.", dns_label(hostname));
-    // Owned: [`advertise_live`] rebuilds the record on address change. Everything except the
-    // address (and MACs derived from it) is fixed, so it is computed once and moved in.
+    // Owned: [`advertise_live`] rebuilds the record on a change. Everything except the address
+    // (and MACs derived from it) and `vr` is fixed, so it is computed once and moved in.
     let instance = hostname.to_string();
     let mut fixed: HashMap<String, String> = HashMap::new();
     fixed.insert("proto".into(), NATIVE_PROTO.into());
@@ -187,9 +190,6 @@ pub fn advertise_native(
     if !os_chain.is_empty() {
         fixed.insert("os".into(), os_chain.to_string());
     }
-    if vr {
-        fixed.insert("vr".into(), "2".into());
-    }
     tracing::info!(
         service = "_punktfunk._udp",
         port,
@@ -197,25 +197,68 @@ pub fn advertise_native(
         pair = if require_pairing { "required" } else { "optional" },
         "native punktfunk mDNS advertising"
     );
-    advertise_live(NATIVE_SERVICE, move |addrs| {
-        let ip = addrs[0];
-        let mut props = fixed.clone();
-        // Re-read on each rebuild: the routed NIC (and its MAC) may have changed.
-        let macs = crate::wol::wake_macs(ip);
-        if !macs.is_empty() {
-            props.insert("mac".into(), macs.join(","));
+    let checked = Cell::new(None);
+    let facts = move || native_facts(&vr);
+    advertise_live(NATIVE_SERVICE, facts, move |facts| {
+        // Detect and warn only, again when the routed address changed: its NIC may be another.
+        let ip = facts.0[0];
+        if checked.replace(Some(ip)) != Some(ip) {
+            crate::wol::warn_if_not_armed(ip);
         }
-        props.insert("addr".into(), ip.to_string());
-        // Detect and warn only. Re-check on address change: the routed NIC may be a different one.
-        crate::wol::warn_if_not_armed(ip);
-        ServiceInfo::new(NATIVE_SERVICE, &instance, &host_name, addrs, port, props)
-            .context("build native mDNS ServiceInfo")
+        native_record(&fixed, &instance, &host_name, port, facts)
     })
+}
+
+/// What of the native record changes while the host runs: the [`current_addrs`], and whether the
+/// host offers VR.
+fn native_facts(vr: &AtomicBool) -> (Vec<IpAddr>, bool) {
+    (current_addrs(), vr.load(Ordering::Relaxed))
+}
+
+/// The native record: the `fixed` TXT keys and those that follow [`native_facts`].
+fn native_record(
+    fixed: &HashMap<String, String>,
+    instance: &str,
+    host_name: &str,
+    port: u16,
+    (addrs, vr): &(Vec<IpAddr>, bool),
+) -> Result<ServiceInfo> {
+    let ip = addrs[0];
+    let mut props = fixed.clone();
+    if *vr {
+        props.insert("vr".into(), "2".into());
+    }
+    // Re-read on each rebuild: the routed NIC (and its MAC) may have changed.
+    let macs = crate::wol::wake_macs(ip);
+    if !macs.is_empty() {
+        props.insert("mac".into(), macs.join(","));
+    }
+    props.insert("addr".into(), ip.to_string());
+    ServiceInfo::new(NATIVE_SERVICE, instance, host_name, &addrs[..], port, props)
+        .context("build native mDNS ServiceInfo")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::dns_label;
+    use super::*;
+
+    /// The advert has `vr=2` while the host offers VR and no `vr` otherwise. A changed offer alone
+    /// is a changed advert, which is announced again.
+    #[test]
+    fn the_native_advert_follows_the_vr_offer() {
+        let vr = AtomicBool::new(false);
+        let said = |facts: &(Vec<IpAddr>, bool)| {
+            let record = native_record(&HashMap::new(), "box", "box.local.", 9777, facts);
+            let record = record.expect("a record");
+            record.get_property_val_str("vr").map(str::to_owned)
+        };
+        let before = native_facts(&vr);
+        assert_eq!(said(&before), None);
+        vr.store(true, Ordering::Relaxed);
+        let after = (before.0.clone(), native_facts(&vr).1);
+        assert_eq!(said(&after).as_deref(), Some("2"));
+        assert_ne!(before, after);
+    }
 
     #[test]
     fn dns_label_passes_machine_names_through_and_tames_display_names() {
