@@ -46,6 +46,8 @@ public final class VrStreamStatus: ObservableObject {
     @Published public internal(set) var words: VrWords?
     /// What the wearer sees, for as long as the headset shows anything.
     @Published var mirror: NSView?
+    /// The stream's window is in full screen, or on its way in or out.
+    @Published var fullScreen = false
     /// Why the last stream ended, or did not start; nil when the player ended it.
     @Published public internal(set) var endMessage: String?
 }
@@ -491,12 +493,17 @@ public final class VrStreamDriver: ObservableObject {
 
 /// The stream's window on the Mac: what it waits for or what runs, the mirror, the stats, the button
 /// that ends it, and how it ended. As large as its words until the mirror comes; then the player sizes
-/// it. Not restored at the next launch: a stream never outlives its process.
+/// it, up to full screen. Not restored at the next launch: a stream never outlives its process.
 @MainActor
 final class VrStreamWindow: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private weak var driver: VrStreamDriver?
     private var mirror: AnyCancellable?
+    /// What `fit` made the window's size for.
+    private var fitsMirror = false
+    /// The mirror's first size may still come in the middle of the screen: the player has not moved the
+    /// window.
+    private var centres = true
 
     /// Off screen until `show`.
     init(driver: VrStreamDriver) {
@@ -506,21 +513,44 @@ final class VrStreamWindow: NSObject, NSWindowDelegate {
         super.init()
         window.title = String(localized: L10n.appleVrWindowTitle)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.collectionBehavior = .fullScreenNone
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.delegate = self
         // A turn later: the content allows the new size once it has the mirror.
-        mirror = driver.status.$mirror.map { $0 != nil }.removeDuplicates().dropFirst().receive(on: DispatchQueue.main)
-            .sink { [weak self] shows in MainActor.assumeIsolated { self?.size(forMirror: shows) } }
+        mirror = driver.status.$mirror.receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.fit() } }
     }
 
-    /// Three quarters of the screen's height for the mirror, else the words' own size.
-    private func size(forMirror shows: Bool) {
-        guard !window.styleMask.contains(.fullScreen), let screen = window.screen ?? .main else { return }
-        window.contentView?.layoutSubtreeIfNeeded()
-        let side = shows ? screen.visibleFrame.height * 0.75 : 0
-        window.setContentSize(NSSize(width: side, height: side))
-        window.center()
+    /// Three quarters of the screen's height when the mirror comes, the words' own size when it goes, and
+    /// full screen only with it. The player keeps the place of a window that was moved; it moves only as
+    /// far as shows all of it. In full screen this waits until the window has left it.
+    private func fit() {
+        guard let status = driver?.status, !status.fullScreen, (status.mirror != nil) != fitsMirror,
+              let content = window.contentView, let all = (window.screen ?? .main)?.visibleFrame else { return }
+        fitsMirror.toggle()
+        window.collectionBehavior = fitsMirror ? .fullScreenPrimary : .fullScreenNone
+        content.layoutSubtreeIfNeeded()
+        let side = all.height * 0.75
+        window.setContentSize(fitsMirror ? NSSize(width: side, height: side) : content.fittingSize)
+        guard fitsMirror else { return }
+        defer { centres = false }
+        guard !centres else { return window.center() }
+        let now = window.frame
+        window.setFrameOrigin(NSPoint(x: max(all.minX, min(now.minX, all.maxX - now.width)),
+                                      y: max(all.minY, min(now.minY, all.maxY - now.height))))
+    }
+
+    /// Only a drag by the player is announced, no move by code.
+    func windowWillMove(_ notification: Notification) { centres = false }
+
+    func windowWillEnterFullScreen(_ notification: Notification) { driver?.status.fullScreen = true }
+    func windowDidExitFullScreen(_ notification: Notification) { leftFullScreen() }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { leftFullScreen() }
+
+    private func leftFullScreen() {
+        driver?.status.fullScreen = false
+        fit()
     }
 
     func show() {
@@ -545,6 +575,7 @@ final class VrStreamWindow: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         window.delegate = nil
+        driver?.status.fullScreen = false
         driver?.windowClosed()
     }
 }
@@ -570,6 +601,9 @@ struct VrStreamView: View {
             }
             words
         }
+        // The window takes its largest size from this. In full screen that is the screen's, also once the
+        // mirror is gone and only the words are left.
+        .frame(maxWidth: status.fullScreen ? .infinity : nil, maxHeight: status.fullScreen ? .infinity : nil)
         // Over everything: SwiftUI's own text views would take a captured scroll otherwise.
         .overlay { VrHosted(view: driver.input) }
         .font(.geist(13, relativeTo: .body))

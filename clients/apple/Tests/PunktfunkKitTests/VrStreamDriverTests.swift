@@ -971,8 +971,8 @@ final class VrStreamDriverTests: XCTestCase {
     }
 
     /// The mirror comes with the first picture in the headset, stays through a lost link and an end the
-    /// headset shows, and goes with the session. The window grows for it, takes the player's size, and is
-    /// as large as its words again. The capture view lies over it.
+    /// headset shows, and goes with the session. The window grows for it in the middle of the screen, takes
+    /// the player's size and place, and is as large as its words again. The capture view lies over it.
     func testTheMirrorIsInTheWindowWhileTheHeadsetShowsAnything() throws {
         for shows in [true, false] {
             let d = driver(), fake = start(d)
@@ -996,7 +996,12 @@ final class VrStreamDriverTests: XCTestCase {
             XCTAssertGreaterThan(mirror.bounds.height, content.bounds.height / 2)
             XCTAssertEqual(mirror.bounds.width, content.bounds.width)
             XCTAssertEqual(d.input.bounds.size, content.bounds.size)
+            XCTAssertEqual(window.collectionBehavior, .fullScreenPrimary)
+            let placed = window.frame
+            window.center()
+            XCTAssertEqual(window.frame, placed, "in the middle")
             window.setContentSize(NSSize(width: 700, height: 600))
+            window.setFrameTopLeftPoint(NSPoint(x: 90, y: 700))
             // Ends without a message, so no alert comes up.
             for state in [VrStreamState.streaming, .reconnecting, .streaming, .ending(.stopped)] {
                 fake.mirror = NSView()
@@ -1009,8 +1014,78 @@ final class VrStreamDriverTests: XCTestCase {
             fake.onState?(.ended(.stopped))
             XCTAssertNil(d.status.mirror)
             try spin { mirror.window == nil && content.bounds.height < 2 * words && content.bounds.width < 500 }
+            XCTAssertEqual(NSPoint(x: window.frame.minX, y: window.frame.maxY), NSPoint(x: 90, y: 700), "it stays there")
+            XCTAssertEqual(window.collectionBehavior, .fullScreenNone)
             stream.close()
         }
+    }
+
+    /// The player has moved the window before the mirror comes: it grows there, and only as much of a
+    /// move as shows all of it, with the Disconnect button at its foot.
+    func testTheMirrorLeavesAMovedWindowWhereItIs() throws {
+        let all = try XCTUnwrap(NSScreen.main).visibleFrame
+        for (at, moves) in [(NSPoint(x: all.minX + 5, y: all.maxY - 7), false), (NSPoint(x: all.maxX - 400, y: all.minY + 150), true)] {
+            let d = driver(), fake = start(d)
+            fake.onState?(.openingHeadset)
+            let stream = VrStreamWindow(driver: d)
+            try spin { d.input.bounds.width >= 380 && d.input.window?.contentView?.bounds.size == d.input.bounds.size }
+            let window = try XCTUnwrap(d.input.window)
+            window.setFrameTopLeftPoint(at)
+            window.delegate?.windowWillMove?(Notification(name: NSWindow.willMoveNotification))
+            fake.mirror = NSView()
+            fake.onState?(.connecting)
+            try spin { window.frame.height > all.height * 0.7 }
+            let now = window.frame
+            XCTAssertTrue(all.contains(now), "\(now) in \(all)")
+            if moves {
+                XCTAssertEqual(NSPoint(x: now.maxX, y: now.minY), NSPoint(x: all.maxX, y: all.minY))
+            } else {
+                XCTAssertEqual(NSPoint(x: now.minX, y: now.maxY), at)
+            }
+            stream.close()
+        }
+    }
+
+    /// AppKit's own words for full screen, without one: on the way in, inside and on the way out the
+    /// window keeps the size AppKit gave it, whatever comes or goes. A stream that ends inside leaves its
+    /// words in the whole screen. Outside again, the window takes the size of what is left.
+    func testNothingResizesTheWindowInFullScreen() throws {
+        let d = driver(), fake = start(d)
+        fake.onState?(.openingHeadset)
+        let stream = VrStreamWindow(driver: d), mirror = NSView()
+        try spin { d.input.bounds.width >= 380 && d.input.window?.contentView?.bounds.size == d.input.bounds.size }
+        let window = try XCTUnwrap(d.input.window), content = try XCTUnwrap(window.contentView)
+        let words = content.bounds.height
+        let post = { NotificationCenter.default.post(name: $0, object: window) }
+        fake.mirror = mirror
+        fake.onState?(.connecting)
+        try spin { mirror.window === window && content.bounds.height > 2 * words }
+        let before = window.frame
+
+        post(NSWindow.willEnterFullScreenNotification)
+        window.setContentSize(NSSize(width: 1500, height: 900))
+        let whole = window.frame
+        for state in [VrStreamState.streaming, .reconnecting, .streaming, .ending(.stopped), .ended(.stopped)] {
+            fake.onState?(state)
+            RunLoop.main.run(until: Date() + 0.2)
+            XCTAssertEqual(window.frame, whole, "\(state)")
+            XCTAssertEqual(content.bounds.size, NSSize(width: 1500, height: 900))
+            XCTAssertEqual(mirror.window == nil, state == .ended(.stopped))
+        }
+        XCTAssertEqual(d.input.bounds.size, content.bounds.size, "the Disconnect button and the words are laid out in all of it")
+        window.setFrame(before, display: false)
+        XCTAssertEqual(window.frame, before, "still on the way out")
+        post(NSWindow.didExitFullScreenNotification)
+        try spin { content.bounds.height < 2 * words && content.bounds.width < 500 }
+
+        // A window that did not get there, and one that closes inside: the next is as any other.
+        post(NSWindow.willEnterFullScreenNotification)
+        XCTAssertTrue(d.status.fullScreen)
+        window.delegate?.windowDidFailToEnterFullScreen?(window)
+        XCTAssertFalse(d.status.fullScreen)
+        post(NSWindow.willEnterFullScreenNotification)
+        stream.close()
+        XCTAssertFalse(d.status.fullScreen)
     }
 
     // MARK: Gamepads
