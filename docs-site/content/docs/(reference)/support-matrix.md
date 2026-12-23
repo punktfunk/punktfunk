@@ -350,8 +350,9 @@ Apple is one app across macOS, iOS, iPadOS, tvOS and visionOS. Android TV is the
     over Bluetooth on Android 12 to 14, Android 16 QPR2, or Android 17 and newer.
 11. Stylus with eraser, both barrel buttons and hover.
 12. Not on Android TV.
-13. Adaptive triggers only, where your Moonlight app plays them. The host's GameStream plane doesn't
-    take motion or the touchpad. See [From Moonlight](/docs/controller-types#from-moonlight).
+13. The touchpad and adaptive triggers, where your Moonlight app sends and plays them. The host's
+    GameStream plane doesn't take motion. See
+    [From Moonlight](/docs/controller-types#from-moonlight).
 14. The host takes Moonlight's pen and touch extensions; whether your Moonlight app sends them is
     up to it.
 15. Pressure and contact area are dropped.

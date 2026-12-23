@@ -1,9 +1,9 @@
 //! Decode GameStream controller packets on the encrypted control stream ([`super::input`])
-//! into [`GamepadEvent`]s.
+//! into [`GamepadEvent`]s and the types a pad's touchpad takes, and encode what a game sends back.
 //!
 //! Layouts match moonlight-common-c `Input.h` (`#pragma pack(1)`; `size` is big-endian, the
-//! rest little-endian). Only Gen5+ `MULTI_CONTROLLER` (`0x0C`) and Sunshine
-//! `CONTROLLER_ARRIVAL` (`0x55000004`) arrive here. A negative 4th `appversion` component
+//! rest little-endian). Only Gen5+ `MULTI_CONTROLLER` (`0x0C`), Sunshine `CONTROLLER_ARRIVAL`
+//! (`0x55000004`) and `CONTROLLER_TOUCH` (`0x55000005`) arrive here. A negative 4th `appversion` component
 //! (Sunshine-class) makes clients append `buttonFlags2` (paddles / Share / touchpad click)
 //! inside the MC body. Spec: `design/research/gamestream-protocol-research.json`.
 
@@ -14,11 +14,13 @@ const INPUT_DATA_TYPE: u16 = 0x0206;
 const MAGIC_MULTI_CONTROLLER: u32 = 0x0C;
 /// Sunshine extension; not in stock NVIDIA magics.
 const MAGIC_CONTROLLER_ARRIVAL: u32 = 0x5500_0004;
+/// Sunshine extension: a finger on a controller's own touchpad.
+const MAGIC_CONTROLLER_TOUCH: u32 = 0x5500_0005;
 
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::gamepad::{BTN_PADDLE1, BTN_PADDLE2, BTN_PADDLE3, BTN_PADDLE4};
 use punktfunk_core::input::{GamepadEvent, GamepadFrame};
-use punktfunk_core::quic::HidOutput;
+use punktfunk_core::quic::{HidOutput, RichInput};
 
 /// `LI_CTYPE_*`: the family an arrival puts its controller in (moonlight-common-c
 /// `Limelight.h`). 0 is unknown.
@@ -32,6 +34,7 @@ pub(super) const CCAP_TRIGGER_RUMBLE: u16 = 0x04;
 const CCAP_RGB_LED: u16 = 0x80;
 const CCAP_TOUCHPAD: u16 = 0x08;
 const CCAP_GYRO: u16 = 0x20;
+pub(super) const CCAP_DUAL_TOUCHPAD: u16 = 0x100;
 
 /// An input packet's magic, and the body after it.
 fn body(plaintext: &[u8]) -> Option<(u32, &[u8])> {
@@ -135,6 +138,98 @@ fn declared_kind(family: u8, capabilities: u16, buttons: u32) -> GamepadPref {
         CTYPE_STEAM => GamepadPref::SteamDeck,
         _ if has(CCAP_GYRO | CCAP_TOUCHPAD) => GamepadPref::DualSense,
         _ => GamepadPref::Auto,
+    }
+}
+
+/// A finger on a controller's own touchpad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadTouch {
+    /// The wire pad.
+    pub pad: usize,
+    pub phase: TouchPhase,
+    /// The touchpad: 0, and 1 for the right one of two.
+    pub touchpad: usize,
+    /// The client's number for the finger, one from down to up.
+    pub finger: u32,
+    /// From the touchpad's top left corner, `u16::MAX` over its width and over its height.
+    pub x: u16,
+    pub y: u16,
+    /// 32768 at full pressure.
+    pub pressure: u16,
+}
+
+/// What a finger does (`LI_TOUCH_EVENT_*`). A hover is none of these: no pad reports one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPhase {
+    Down,
+    Move,
+    /// Lifted, or its touch cancelled.
+    Up,
+    /// Every finger on the controller's touchpads at once.
+    AllUp,
+}
+
+/// A finger on a controller's touchpad. `None` for any other packet, a hover, and a finger on
+/// the pad at a position that is no number. A lifted finger's position means nothing.
+pub fn decode_touch(plaintext: &[u8]) -> Option<PadTouch> {
+    let (MAGIC_CONTROLLER_TOUCH, b) = body(plaintext)? else {
+        return None;
+    };
+    let b: &[u8; 20] = b.first_chunk()?;
+    let phase = match b[1] {
+        1 => TouchPhase::Down,
+        2 | 4 => TouchPhase::Up,
+        3 => TouchPhase::Move,
+        7 => TouchPhase::AllUp,
+        _ => return None,
+    };
+    let word = |o: usize| [b[o], b[o + 1], b[o + 2], b[o + 3]];
+    let [x, y, pressure] = [8, 12, 16].map(|o| f32::from_le_bytes(word(o)));
+    let on_pad = matches!(phase, TouchPhase::Down | TouchPhase::Move);
+    if on_pad && !(x.is_finite() && y.is_finite()) {
+        return None;
+    }
+    // A share of the touchpad, 0 to 1. `as` keeps one past an edge at the edge.
+    let along = |v: f32| (v * f32::from(u16::MAX)) as u16;
+    Some(PadTouch {
+        pad: usize::from(b[0]),
+        phase,
+        touchpad: usize::from(b[3]),
+        finger: u32::from_le_bytes(word(4)),
+        x: along(x),
+        y: along(y),
+        // A client with no pressure to report sends NaN, which reads as none.
+        pressure: (pressure.clamp(0.0, 1.0) * 32768.0) as u16,
+    })
+}
+
+impl PadTouch {
+    /// This touch for the pad's device, on `contact` of the touchpad. A controller with `two`
+    /// touchpads names the left or the right one. No GameStream message says which of two was
+    /// clicked: the click is a button of the pad's state.
+    pub fn rich(&self, contact: u8, two: bool) -> RichInput {
+        let pad = self.pad as u8;
+        let touch = matches!(self.phase, TouchPhase::Down | TouchPhase::Move);
+        if !two {
+            return RichInput::Touchpad {
+                pad,
+                finger: contact,
+                active: touch,
+                x: self.x,
+                y: self.y,
+            };
+        }
+        let from_centre = |v: u16| (i32::from(v) - 32768) as i16;
+        RichInput::TouchpadEx {
+            pad,
+            surface: self.touchpad as u8 + 1,
+            finger: contact,
+            touch,
+            click: false,
+            x: from_centre(self.x),
+            y: from_centre(self.y),
+            pressure: self.pressure,
+        }
     }
 }
 

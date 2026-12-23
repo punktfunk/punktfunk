@@ -431,6 +431,10 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
 /// `SS_PEN`/`SS_TOUCH` instead of synthesizing mouse input.
 const SS_FF_PEN_TOUCH_EVENTS: u32 = 0x01;
 
+/// moonlight-common-c `LI_FF_CONTROLLER_TOUCH_EVENTS`. Set: clients send what a finger does on
+/// a controller's own touchpad, instead of moving the pointer with it.
+const SS_FF_CONTROLLER_TOUCH_EVENTS: u32 = 0x02;
+
 /// Moonlight V+'s mic port (Foundation Sunshine's base + 12). V+ ends the session unless
 /// `SETUP streamid=mic` answers 200, but a mic that goes nowhere only warns. Nothing listens.
 const MIC_PORT: u16 = 48001;
@@ -624,14 +628,13 @@ fn read_sealed_message(
 /// configs, and the encryption offer. moonlight-common-c picks HEVC or AV1 from those two lines
 /// alone. Shipping modes advertise encryption as SUPPORTED, never REQUESTED.
 fn describe_sdp(codecs: u32) -> String {
-    // Advertise pen/touch only where we can inject. Else 0 so Moonlight keeps
-    // client-side mouse emulation. gamescope gets the pen as touch (`GsPointer`).
+    // Advertise pen/touch only where we can inject, so Moonlight keeps client-side mouse
+    // emulation elsewhere. gamescope gets the pen as touch (`GsPointer`).
     // `PUNKTFUNK_PEN=0` is the kill-switch inside `pen_supported`.
-    let feature_flags: u32 = if crate::inject::pen_supported() {
-        SS_FF_PEN_TOUCH_EVENTS
-    } else {
-        0
-    };
+    let mut feature_flags = SS_FF_CONTROLLER_TOUCH_EVENTS;
+    if crate::inject::pen_supported() {
+        feature_flags |= SS_FF_PEN_TOUCH_EVENTS;
+    }
     let (supported, requested) = enc_flags(gs_encryption_offer());
     let mut lines: Vec<String> = vec![
         format!("a=x-ss-general.featureFlags:{feature_flags}"),
@@ -1956,6 +1959,19 @@ mod tests {
         let c = seal_response(&key, b"c\r\n\r\n");
         assert!(seq_of(&b) > a, "sequence must advance");
         assert!(seq_of(&c) > seq_of(&b), "sequence must advance");
+    }
+
+    /// A client sends a controller's touchpad and its motion only to a host that offers both,
+    /// and pen or touch only to one that injects them.
+    #[test]
+    fn describe_offers_controller_touch_and_motion() {
+        let sdp = describe_sdp(super::super::SCM_H264);
+        let flags = sdp
+            .lines()
+            .find_map(|l| l.strip_prefix("a=x-ss-general.featureFlags:"))
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .expect("feature flags");
+        assert_eq!(flags, 0x02 | u32::from(crate::inject::pen_supported()));
     }
 
     /// DESCRIBE SDP: codec indicators and six Opus configs, normal before HQ

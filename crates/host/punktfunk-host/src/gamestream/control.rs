@@ -17,7 +17,7 @@
 //! one is removed. Pairing itself is HTTPS on nvhttp, never this port.
 
 use super::control_wire::{decrypt_control, encrypt_control, ControlMsg, Scheme};
-use super::gamepad::{self, Declared};
+use super::gamepad::{self, Declared, PadTouch, TouchPhase};
 use super::GsState;
 use super::{LaunchSession, SessionKind, CONTROL_PORT};
 use crate::events::Plane;
@@ -198,6 +198,8 @@ struct SessionPads {
     declared: [Declared; MAX_PADS],
     /// The trigger levels each client controller plays.
     trigger_levels: [(u16, u16); MAX_PADS],
+    /// The fingers on each wire pad's touchpads: by touchpad and contact, the client's number.
+    fingers: [[[Option<u32>; 2]; 2]; MAX_PADS],
     /// Each present wire pad's last frame, written again when a buddy moves and when a pad's
     /// device is made anew ([`Self::follow_pointer`]).
     last: [Option<GamepadFrame>; MAX_PADS],
@@ -223,6 +225,7 @@ impl SessionPads {
             },
             declared: [Declared::default(); MAX_PADS],
             trigger_levels: [(0, 0); MAX_PADS],
+            fingers: Default::default(),
             last: [None; MAX_PADS],
             posts_seen: [0; MAX_PADS],
             feed: None,
@@ -323,7 +326,7 @@ impl SessionPads {
     }
 
     /// [`PadRouter::place`], keeping the pad's last frame for [`Self::follow_buddies`]. A
-    /// controller that unplugs takes the levels it plays with it.
+    /// controller that unplugs takes the levels it plays and the fingers on it along.
     fn place(&mut self, ev: &GamepadEvent, now: std::time::Instant) -> Option<Placed> {
         let (wire, present) = subject(ev)?;
         let placed = self.router.place(ev, now)?;
@@ -332,8 +335,44 @@ impl SessionPads {
         }
         if !present {
             self.trigger_levels[wire] = (0, 0);
+            self.fingers[wire] = Default::default();
         }
         Some(placed)
+    }
+
+    /// A finger on a client's controller, for the device of its pad. It keeps one of its
+    /// touchpad's two contacts from down to up. A finger that finds both taken is left out, and
+    /// so is a move or a lift of one that isn't down: a move can arrive after the lift.
+    fn touch(&mut self, t: &PadTouch) {
+        let Some(declared) = self.declared.get(t.pad) else {
+            return;
+        };
+        let two = declared.has(gamepad::CCAP_DUAL_TOUCHPAD);
+        let touchpads = &mut self.fingers[t.pad];
+        if t.phase == TouchPhase::AllUp {
+            for (touchpad, contacts) in touchpads.iter_mut().enumerate() {
+                for (contact, finger) in contacts.iter_mut().enumerate() {
+                    if finger.take().is_some() {
+                        let lift = PadTouch { touchpad, ..*t }.rich(contact as u8, two);
+                        self.router.apply_rich(lift);
+                    }
+                }
+            }
+            return;
+        }
+        if t.touchpad > usize::from(two) {
+            return;
+        }
+        let contacts = &mut touchpads[t.touchpad];
+        let mut contact = contacts.iter().position(|f| *f == Some(t.finger));
+        if t.phase == TouchPhase::Down {
+            contact = contact.or_else(|| contacts.iter().position(Option::is_none));
+        }
+        let Some(contact) = contact else {
+            return;
+        };
+        contacts[contact] = (t.phase != TouchPhase::Up).then_some(t.finger);
+        self.router.apply_rich(t.rich(contact as u8, two));
     }
 
     /// A buddy moved a slot one of these pads is on: write its last frame again.
@@ -351,9 +390,11 @@ impl SessionPads {
     }
 
     /// Rests each pad's device, one in its unplug grace included: touch and motion clear, and it
-    /// forgets the rumble its game last wrote, so a level still held goes to the client again.
-    /// Buttons, sticks and triggers are the caller's.
+    /// forgets the rumble its game last wrote, so a level still held goes to the client again. A
+    /// finger still down counts again from its next touch. Buttons, sticks and triggers are the
+    /// caller's.
     fn rest(&mut self) {
+        self.fingers = Default::default();
         for wire in 0..MAX_PADS {
             let slot = self.router.slots.slot_of(wire);
             if let (Some(slot), Some(kind)) = (slot, self.router.device_kind(wire)) {
@@ -1121,7 +1162,7 @@ impl ControlPeer {
     /// Keys, mouse, touch, pen and a pad's arrival lift the suspend veto whether or not they are
     /// granted. A pad's state lifts it only where it plays and moves the pad
     /// ([`SessionPads::moves`]), since a client repeats the state of a pad nobody touches; a
-    /// keepalive lifts nothing. While the pads rest off the console a pad packet only removes
+    /// finger on its touchpad lifts it where the pad plays; a keepalive lifts nothing. While the pads rest off the console a pad packet only removes
     /// pads: its mask goes through on a frame at rest. What an arrival says its pad is holds
     /// whether or not the pad may play yet. Keys and mouse carry this peer's end flag.
     fn inject(&mut self, state: &GsState, pt: &[u8], inj_tx: &InputSender, grants: u32) {
@@ -1156,6 +1197,14 @@ impl ControlPeer {
                 }
                 self.pads.follow_pointer(grants & GRANT_POINTER != 0);
                 self.pads.handle(&gp);
+            }
+            return;
+        }
+        if let Some(touch) = gamepad::decode_touch(pt) {
+            if self.desk && self.drops.permitted(grants, GrantClass::Gamepad) {
+                crate::sleep_inhibit::note_input();
+                state.counters.input_rich.fetch_add(1, Ordering::Relaxed);
+                self.pads.touch(&touch);
             }
             return;
         }
@@ -2857,7 +2906,7 @@ mod tests {
     }
 
     /// A client repeats the state of a pad nobody touches, which must not lift the suspend veto:
-    /// only the pad's first state, a change and its removal do.
+    /// only the pad's first state, a change, a finger on its touchpad and its removal do.
     #[test]
     fn a_resting_pad_does_not_lift_the_suspend_veto() {
         let state = launched_state();
@@ -2880,6 +2929,9 @@ mod tests {
         assert_eq!(lifts(&released, GRANT_ALL), 1, "a button came up");
         assert_eq!(lifts(&released, GRANT_ALL), 0, "at rest");
         assert_eq!(lifts(&held, GRANT_KEYBOARD), 0, "a pad that may not play");
+        let touch = touch_msg(1, 0, 0, 0.5, 0.5);
+        assert_eq!(lifts(&touch, GRANT_ALL), 1, "a finger on its touchpad");
+        assert_eq!(lifts(&touch, GRANT_KEYBOARD), 0, "one that may not play");
         assert_eq!(lifts(&gone, GRANT_ALL), 1, "unplugged");
         assert_eq!(lifts(&gone, GRANT_ALL), 0, "its removal again");
         assert_eq!(lifts(&key_msg(true, 30), 0), 1, "a key, granted or not");
@@ -3076,22 +3128,13 @@ mod tests {
         squeezed[22..24].fill(0xff);
         let sealed = client_seal(0, &squeezed);
         super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
-        for rich in [
-            RichInput::Touchpad {
-                pad: 0,
-                finger: 0,
-                active: true,
-                x: 1000,
-                y: 1000,
-            },
-            RichInput::Motion {
-                pad: 0,
-                gyro: [500, 0, 0],
-                accel: [0, 0, 10_000],
-            },
-        ] {
-            peer.pads.router.apply_rich(rich);
-        }
+        let sealed = client_seal(1, &touch_msg(1, 0, 0, 0.5, 0.5));
+        super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+        peer.pads.router.apply_rich(RichInput::Motion {
+            pad: 0,
+            gyro: [500, 0, 0],
+            accel: [0, 0, 10_000],
+        });
         let held = |r: &crate::inject::dualsense_proto::DsState| {
             (r.touch[0].active, r.gyro[0], r.l2, r.r2)
         };
@@ -3103,6 +3146,9 @@ mod tests {
             Some((false, 0, 0, 0)),
             "the pad at rest"
         );
+        let sealed = client_seal(2, &touch_msg(3, 0, 0, 0.5, 0.5));
+        super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+        assert_eq!(written.take().len(), 0, "that finger is no longer down");
     }
 
     /// A game's rumble reaches the client as one sealed rumble message on its wire pad. The
@@ -3231,6 +3277,129 @@ mod tests {
             assert_eq!(client.hears(), want, "type {kind}");
             client.peer.follow_desk(false, &client.inj_tx);
             assert_eq!(client.hears(), rest, "type {kind}, at rest");
+        }
+    }
+
+    /// Pad 0's touch `event` of finger `pointer` on touchpad `pad`, at `x` of its width and `y` of
+    /// its height.
+    fn touch_msg(event: u8, pad: u8, pointer: u32, x: f32, y: f32) -> Vec<u8> {
+        let mut b = 24u32.to_be_bytes().to_vec();
+        b.extend_from_slice(&0x5500_0005u32.to_le_bytes());
+        b.extend_from_slice(&[0, event, 0, pad]);
+        b.extend_from_slice(&pointer.to_le_bytes());
+        for v in [x, y, 0.5] {
+            b.extend_from_slice(&f32::to_le_bytes(v));
+        }
+        msg(0x0206, &b)
+    }
+
+    /// A client's fingers on its controller's touchpad are the game's: each keeps its contact
+    /// from down to up, whatever number the client gives it. One that never came down, a hover
+    /// and a position that is no number move nothing.
+    #[test]
+    fn a_clients_touch_reaches_the_pads_touchpad() {
+        let state = launched_state();
+        let (tx, _rx) = channel();
+        let mut peer = super::ControlPeer::new();
+        let (pads, written) = recording_pads(&[GamepadPref::DualSense]);
+        peer.pads = pads;
+        let mut seq = 0;
+        let mut after = |msg: &[u8]| {
+            super::on_receive(&state, &client_seal(seq, msg), &mut peer, &tx, GRANT_ALL);
+            seq += 1;
+            written
+                .take()
+                .last()
+                .map(|st| st.touch.map(|t| t.active.then_some((t.x, t.y))))
+        };
+        #[rustfmt::skip]
+        let down = [
+            0x06, 0x02, 28, 0, // input, its length
+            0, 0, 0, 24, 0x05, 0x00, 0x00, 0x55, // size, big-endian, then the touch packet's magic
+            0, 1, 0, 0, 7, 0, 0, 0, // pad, down, zero, touchpad, finger
+            0, 0, 0x80, 0x3f, 0, 0, 0, 0, 0, 0, 0, 0x3f, // x 1.0, y 0.0, pressure 0.5
+        ];
+        assert_eq!(down[..], touch_msg(1, 0, 7, 1.0, 0.0), "the packet in full");
+        after(&gamepad_msg());
+        assert_eq!(after(&down), Some([Some((1919, 0)), None]));
+        let two = [Some((1919, 0)), Some((0, 1079))];
+        assert_eq!(after(&touch_msg(1, 0, 90, 0.0, 1.0)), Some(two), "a second");
+        assert_eq!(after(&touch_msg(1, 0, 91, 0.5, 0.5)), None, "a third");
+        assert_eq!(after(&touch_msg(3, 0, 92, 0.5, 0.5)), None, "never down");
+        assert_eq!(after(&touch_msg(0, 0, 7, 0.5, 0.5)), None, "a hover");
+        assert_eq!(after(&touch_msg(3, 0, 7, f32::NAN, 0.5)), None);
+        let moved = [Some((0, 0)), two[1]];
+        assert_eq!(after(&touch_msg(3, 0, 7, 0.0, 0.0)), Some(moved));
+        assert_eq!(after(&touch_msg(2, 0, 7, 0.0, 0.0)), Some([None, two[1]]));
+        assert_eq!(
+            after(&touch_msg(1, 0, 8, 1.0, 0.0)),
+            Some(two),
+            "a free contact"
+        );
+        let lost = touch_msg(4, 0, 90, f32::NAN, f32::NAN);
+        assert_eq!(after(&lost), Some([two[0], None]), "one cancelled");
+        assert_eq!(after(&touch_msg(1, 0, 90, 0.0, 1.0)), Some(two));
+        assert_eq!(after(&touch_msg(7, 0, 0, 0.0, 0.0)), Some([None, None]));
+    }
+
+    /// Two touchpads on the client's controller are the left and the right one: on a DualSense,
+    /// its two halves. The second counts only from a controller that declared two.
+    #[test]
+    fn a_controllers_two_touchpads_stay_apart() {
+        for (caps, want) in [
+            (0x0108, [Some((959, 0)), Some((960, 1079))]),
+            (0x0008, [Some((1919, 0)), None]),
+        ] {
+            let state = launched_state();
+            let (tx, _rx) = channel();
+            let mut peer = super::ControlPeer::new();
+            let (pads, written) = recording_pads(&[GamepadPref::DualSense]);
+            peer.pads = pads;
+            peer.pads.session.pinned = true;
+            for (seq, msg) in [
+                arrival_with(0, caps),
+                gamepad_msg(),
+                touch_msg(1, 0, 0, 1.0, 0.0),
+                touch_msg(1, 1, 0, 0.0, 1.0),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let sealed = client_seal(seq as u32, msg);
+                super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL);
+            }
+            let last = written.take().pop().expect("a report");
+            let touch = last.touch.map(|t| t.active.then_some((t.x, t.y)));
+            assert_eq!(touch, want, "capabilities {caps:#06x}");
+        }
+    }
+
+    /// A touch on a pad whose client may not move the pointer stays on that pad, which is marked
+    /// so its touchpad moves none, and nothing goes to the injector. Off the console, or without
+    /// the pad's own grant, it goes nowhere.
+    #[test]
+    fn a_touch_on_a_gamepad_only_pad_moves_no_pointer() {
+        for (grants, desk, lands) in [
+            (GRANT_ALL & !GRANT_POINTER, true, true),
+            (GRANT_ALL & !GRANT_GAMEPAD, true, false),
+            (GRANT_ALL & !GRANT_POINTER, false, false),
+        ] {
+            let state = launched_state();
+            let (tx, rx) = channel();
+            let mut peer = super::ControlPeer::new();
+            let (pads, written) = recording_pads(&[GamepadPref::SwitchPro]);
+            peer.pads = pads;
+            let sealed = client_seal(0, &gamepad_msg());
+            super::on_receive(&state, &sealed, &mut peer, &tx, GRANT_ALL & !GRANT_POINTER);
+            written.take();
+            peer.desk = desk;
+            let sealed = client_seal(1, &touch_msg(1, 0, 0, 0.5, 0.5));
+            super::on_receive(&state, &sealed, &mut peer, &tx, grants);
+            let touched = written.take().iter().any(|st| st.touch[0].active);
+            let case = format!("grants {grants:#x}, on the console: {desk}");
+            assert_eq!(touched, lands, "{case}");
+            assert!(peer.pads.router.backends.gamepad_only, "{case}");
+            assert_eq!(rx.try_iter().count(), 0, "{case}");
         }
     }
 
