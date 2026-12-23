@@ -89,6 +89,8 @@ pub struct Declared {
     pub kind: GamepadPref,
     /// What it can do: `CCAP_*`.
     pub caps: u16,
+    /// Its triggers take a game's effects. No capability says so: a PlayStation controller's do.
+    pub trigger_effects: bool,
 }
 
 impl Declared {
@@ -112,6 +114,7 @@ pub fn decode_arrival(plaintext: &[u8]) -> Option<Declared> {
         pad: usize::from(index),
         kind: declared_kind(kind, caps, buttons),
         caps,
+        trigger_effects: kind == CTYPE_PS,
     })
 }
 
@@ -164,6 +167,26 @@ pub fn feedback(to: &Declared, out: &HidOutput) -> Option<Vec<u8>> {
         // Light colour (`0x5502`).
         HidOutput::Led { pad, r, g, b } if to.has(CCAP_RGB_LED) => {
             Some(vec![0x02, 0x55, 5, 0, pad, 0, r, g, b])
+        }
+        // Trigger effect (`0x5503`): which trigger, then each one's mode, then each one's ten
+        // parameters. A game sets one at a time, so the other's bytes stay zero and unflagged.
+        HidOutput::Trigger {
+            pad,
+            which,
+            ref effect,
+        } if to.trigger_effects => {
+            let (&mode, params) = effect.split_first()?;
+            let (flag, mode_at, params_at) = if which == 0 {
+                (0x08, 7, 9)
+            } else {
+                (0x04, 8, 19)
+            };
+            let mut pt = vec![0x03, 0x55, 25, 0, pad, 0, flag];
+            pt.resize(29, 0);
+            pt[mode_at] = mode;
+            let n = params.len().min(10);
+            pt[params_at..params_at + n].copy_from_slice(&params[..n]);
+            Some(pt)
         }
         _ => None,
     }
@@ -263,7 +286,8 @@ mod tests {
                 Some(Declared {
                     pad: 3,
                     kind: want,
-                    caps: capabilities
+                    caps: capabilities,
+                    trigger_effects: kind == 2
                 }),
                 "type {kind}, capabilities {capabilities:#06x}, buttons {buttons:#010x}"
             );

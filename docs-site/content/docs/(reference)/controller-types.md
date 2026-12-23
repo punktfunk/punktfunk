@@ -66,9 +66,9 @@ type that has them:
 | Any other with a gyro or a touchpad | DualSense |
 | Any other | The host's **Default controller**, or Xbox 360 where it is unset |
 
-Rumble and the light bar's color go back to a Moonlight controller. From a Windows or macOS host its
-triggers rumble too. Motion, touch, player lights and adaptive triggers need a
-[Punktfunk app](/docs/clients).
+Rumble, the light bar's color and adaptive triggers go back to a Moonlight controller, where your
+Moonlight app plays them. From a Windows or macOS host its triggers rumble too. Motion, touch and
+player lights need a [Punktfunk app](/docs/clients).
 
 ## Types by host
 

@@ -21,6 +21,7 @@ use super::gamepad::{self, Declared};
 use super::GsState;
 use super::{LaunchSession, SessionKind, CONTROL_PORT};
 use crate::events::Plane;
+use crate::inject::pad_buddy::BuddyHub;
 use crate::inject::pad_kind::steam_forced;
 use crate::inject::pad_pool::{PadIdentity, PadSlotMap};
 use crate::inject::pad_router::{subject, PadRouter, Placed};
@@ -392,11 +393,15 @@ impl SessionPads {
         owed.into_inner()
     }
 
-    /// The messages that still wire pad `pad`'s motors on the client.
+    /// The messages that still wire pad `pad`'s motors on the client and let go of its triggers.
     fn still(&mut self, pad: u16) -> Vec<Vec<u8>> {
         let mut owed = vec![gamepad::rumble_plaintext(pad, 0, 0)];
         if std::mem::take(&mut self.trigger_levels[usize::from(pad)]) != (0, 0) {
             owed.push(gamepad::trigger_rumble_plaintext(pad, 0, 0));
+        }
+        let to = &self.declared[usize::from(pad)];
+        for release in BuddyHub::release_triggers() {
+            owed.extend(gamepad::feedback(to, &release.with_pad(pad)));
         }
         owed
     }
@@ -3180,6 +3185,52 @@ mod tests {
             let mut client = Playing::new(2, caps, game);
             assert_eq!(client.hears(), want, "capabilities {caps:#06x}");
             assert_eq!(client.hears(), Vec::<Vec<u8>>::new(), "the same colour");
+        }
+    }
+
+    /// A game's trigger effects go to a PlayStation controller in these bytes, each message for
+    /// the one trigger it names, and let go as the pads come to rest. Another maker's controller
+    /// hears of none, whatever it can do.
+    #[test]
+    fn a_games_trigger_effects_reach_a_playstation_controller() {
+        let effect = |which, block: [u8; 11]| HidOutput::Trigger {
+            pad: 0,
+            which,
+            effect: block.to_vec(),
+        };
+        #[rustfmt::skip]
+        let (left, right) = (
+            vec![0x03, 0x55, 25, 0, 0, 0, // type, length, pad
+                 0x08, 0x26, 0x00, // the left trigger, its mode, the right one's
+                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            vec![0x03, 0x55, 25, 0, 0, 0,
+                 0x04, 0x00, 0x21,
+                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+        );
+        let let_go = |trigger: u8| {
+            let mut pt = vec![0x03, 0x55, 25, 0, 0, 0, trigger];
+            pt.resize(29, 0);
+            pt
+        };
+        let still = super::gamepad::rumble_plaintext(0, 0, 0);
+        for (kind, takes) in [(2, true), (1, false), (0, false)] {
+            let game = Buzzing {
+                levels: (0, 0, 0, 0),
+                hidout: vec![
+                    effect(1, [0x21, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
+                    effect(0, [0x26, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+                ],
+            };
+            let mut client = Playing::new(kind, 0x01ff, game);
+            let mut want = vec![right.clone(), left.clone()];
+            let mut rest = vec![still.clone(), let_go(0x08), let_go(0x04)];
+            if !takes {
+                want.clear();
+                rest.truncate(1);
+            }
+            assert_eq!(client.hears(), want, "type {kind}");
+            client.peer.follow_desk(false, &client.inj_tx);
+            assert_eq!(client.hears(), rest, "type {kind}, at rest");
         }
     }
 
