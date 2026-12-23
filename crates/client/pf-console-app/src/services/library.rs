@@ -1,66 +1,30 @@
 //! Game-library fetch from the host's management REST API: `GET
 //! https://<host>:<mgmt_port>/api/v1/library`, mTLS-authenticated by this device's
 //! paired identity (no bearer token — the host authorizes by client certificate).
-//! The page walk, the URL and the default port are `pf_client_core::library`'s; the TLS config,
-//! the pin check and the ureq transport are core's (`punktfunk_core::tls`). What stays here is
-//! the console's own: its error classes, its budgets and its cover fetch.
+//! The page walk, the URL, the default port and the failure kinds are `pf_client_core::library`'s;
+//! the TLS config, the pin check and the ureq transport are core's (`punktfunk_core::tls`). What
+//! stays here is the console's own: its sentences, its budgets and its cover fetch.
 use std::sync::Arc;
 
 pub use crate::core::model::GameEntry;
-pub use pf_client_core::library::{base_url, DEFAULT_MGMT_PORT};
+pub use pf_client_core::library::{base_url, classify, LibraryError, DEFAULT_MGMT_PORT};
 
-/// Errors surfaced to the UI so it can explain what to do next.
+/// What the player reads for a failed management call: one short sentence, since it lands on a
+/// status line and a modal body. The cause inside `e` is the log's (`{e:?}`).
 ///
-/// [`Unreachable`](Self::Unreachable) is the only variant that means the host never answered,
-/// so it is the only one Wake-on-LAN can help with — everything below it is a host that is
-/// demonstrably up. Keeping them apart is what stops a cut reply or an unreadable identity
-/// telling the user their PC is asleep.
-///
-/// Each carries the operator-side cause for the log (`{e:?}`); `Display` is the user register
-/// and stays one short sentence, because these land on a status line and a modal body.
-#[derive(Debug)]
-pub enum LibraryError {
-    /// The host rejected our certificate — this device isn't on its paired list.
-    NotPaired,
-    /// The host's certificate didn't hash to the pinned fingerprint.
-    PinMismatch,
-    Http(u16),
-    /// Nothing answered: a refused connection, no route, or the connect budget spent.
-    Unreachable(String),
-    /// Connected, then the whole-request budget ran out. The host is up and too slow, or
-    /// busy building the answer.
-    Timeout(String),
-    /// The host answered and the answer didn't survive: a cut body, malformed HTTP, or JSON
-    /// this build can't read.
-    BadReply(String),
-    /// The socket opened and TLS failed. Not [`PinMismatch`](Self::PinMismatch), which is the
-    /// pin check specifically.
-    Tls(String),
-    /// This device's own certificate, key or TLS setup wouldn't load. Says nothing about the
-    /// host at all.
-    Identity(String),
-}
-
-impl std::fmt::Display for LibraryError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        use pf_l10n::console as m;
-        match self {
-            Self::NotPaired => f.write_str(m::console_lib_not_paired()),
-            Self::PinMismatch => f.write_str(pf_l10n::client::dial_fingerprint_changed()),
-            Self::Http(code) => f.write_str(&m::console_lib_http(code)),
-            Self::Unreachable(_) => f.write_str(m::console_lib_unreachable()),
-            Self::Timeout(_) => f.write_str(m::console_lib_timeout()),
-            Self::BadReply(_) => f.write_str(m::console_lib_bad_reply()),
-            Self::Tls(_) => f.write_str(m::console_lib_tls()),
-            Self::Identity(_) => f.write_str(m::console_lib_identity()),
-        }
-    }
-}
-
-impl LibraryError {
-    /// The sentence as the tail of another: `Couldn't load the profiles — the host isn't answering`.
-    pub fn phrase(&self) -> String {
-        phrase(&self.to_string())
+/// Only the sentence for [`LibraryError::Unreachable`] may say that the host is down: behind
+/// every other kind is a host that is up, or this device's own fault.
+pub fn sentence(e: &LibraryError) -> String {
+    use pf_l10n::console as m;
+    match e {
+        LibraryError::NotPaired => m::console_lib_not_paired().into(),
+        LibraryError::PinMismatch => pf_l10n::client::dial_fingerprint_changed().into(),
+        LibraryError::Http(code) => m::console_lib_http(code),
+        LibraryError::Unreachable(_) => m::console_lib_unreachable().into(),
+        LibraryError::Timeout(_) => m::console_lib_timeout().into(),
+        LibraryError::BadReply(_) => m::console_lib_bad_reply().into(),
+        LibraryError::Tls(_) => m::console_lib_tls().into(),
+        LibraryError::Identity(_) => m::console_lib_identity().into(),
     }
 }
 
@@ -307,50 +271,6 @@ fn fetch_external_art(url: &str) -> Result<Vec<u8>, LibraryError> {
     }
 }
 
-/// Sorts one transport failure into "the host never answered" and the several ways a host that
-/// *did* answer can still fail us. The split is what the Wake dialog and the reachability dot
-/// key off, so a wrong bucket here tells the user to go and switch their PC on.
-pub fn classify(e: ureq::Error) -> LibraryError {
-    match e {
-        ureq::Error::StatusCode(401 | 403) => LibraryError::NotPaired,
-        ureq::Error::StatusCode(code) => LibraryError::Http(code),
-        ureq::Error::Rustls(e) => classify_tls(&e),
-        // Where a handshake failure actually arrives on the pinned lane: core's transport
-        // (`tls::ureq_agent`) runs the handshake lazily inside its first write or read
-        // (`rustls::StreamOwned`), which hands the error back inside an `io::Error(InvalidData)`
-        // that ureq files under `Io`. Unwrapped here, or a changed certificate reads as down.
-        ureq::Error::Io(io) => match io
-            .get_ref()
-            .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-        {
-            Some(tls) => classify_tls(tls),
-            None => LibraryError::Unreachable(ureq::Error::Io(io).to_string()),
-        },
-        ureq::Error::Tls(what) => LibraryError::Tls(what.to_string()),
-        // Connect carries its own (shorter) budget, so it is what expires when nothing is
-        // listening; any later timeout means the connection came up and the host went quiet.
-        ureq::Error::Timeout(t @ (ureq::Timeout::Connect | ureq::Timeout::Resolve)) => {
-            LibraryError::Unreachable(format!("timeout: {t:?}"))
-        }
-        ureq::Error::Timeout(t) => LibraryError::Timeout(format!("timeout: {t:?}")),
-        // Malformed HTTP is still a reply.
-        ureq::Error::Protocol(e) => LibraryError::BadReply(e.to_string()),
-        other => LibraryError::Unreachable(other.to_string()),
-    }
-}
-
-/// A rustls failure, however ureq delivered it. TLS runs on an open socket, so the host is up
-/// whatever the handshake decided.
-fn classify_tls(e: &rustls::Error) -> LibraryError {
-    match e {
-        // The one rejection `punktfunk_core::tls::PinVerify` raises on a mismatch.
-        rustls::Error::InvalidCertificate(
-            rustls::CertificateError::ApplicationVerificationFailure,
-        ) => LibraryError::PinMismatch,
-        other => LibraryError::Tls(other.to_string()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,7 +294,7 @@ mod tests {
         ];
         pf_l10n::with_language("en-XA", || {
             for e in &all {
-                assert!(e.to_string().starts_with('['), "{e:?}");
+                assert!(sentence(e).starts_with('['), "{e:?}");
             }
         });
     }
@@ -386,7 +306,7 @@ mod tests {
             phrase("The host isn't answering."),
             "the host isn't answering"
         );
-        let said = LibraryError::PinMismatch.phrase();
+        let said = phrase(&sentence(&LibraryError::PinMismatch));
         assert!(
             !said.ends_with('.') && said.starts_with(char::is_lowercase),
             "{said}"

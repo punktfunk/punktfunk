@@ -20,7 +20,7 @@ use punktfunk_core::client::{NativeClient, PairedHost, PqPin};
 use super::logs::{upload_to_host, HostTarget};
 use super::{profiles, rows, Service};
 use crate::core::model::GameEntry;
-use crate::services::library::{self, LibraryError, DEFAULT_MGMT_PORT};
+use crate::services::library::{self, phrase, sentence, LibraryError, DEFAULT_MGMT_PORT};
 use crate::services::power::{self, PowerRights};
 use crate::services::store::{self, shared};
 use crate::services::{budget, screens, wol};
@@ -126,7 +126,7 @@ impl Service {
         let Some(name) = shared::parse_fp(fp_hex) else {
             let phase = LibraryPhase::Error {
                 title: pf_l10n::client::lib_load_failed().into(),
-                body: LibraryError::NotPaired.to_string(),
+                body: sentence(&LibraryError::NotPaired),
                 can_retry: false,
             };
             self.handles.library.set_phase(&req, phase);
@@ -161,7 +161,7 @@ impl Service {
                     &req,
                     LibraryPhase::Error {
                         title: pf_l10n::client::lib_load_failed().into(),
-                        body: e.to_string(),
+                        body: sentence(&e),
                         can_retry,
                     },
                 );
@@ -512,8 +512,9 @@ impl Service {
                     ));
                 }
                 Err(e) => {
-                    tracing::warn!("console: {host_name} refused {action_id}: {e}");
-                    console.set_notice(pf_l10n::client::hostcard_action_failed(&label, e));
+                    let why = sentence(&e);
+                    tracing::warn!("console: {host_name} refused {action_id}: {why}");
+                    console.set_notice(pf_l10n::client::hostcard_action_failed(&label, why));
                 }
             }
         });
@@ -595,7 +596,7 @@ impl Service {
         let console = self.handles.console.clone();
         // The shell asks paired hosts only.
         let Some(name) = shared::parse_fp(&fp_hex) else {
-            let not_paired = LibraryError::NotPaired.phrase();
+            let not_paired = phrase(&sentence(&LibraryError::NotPaired));
             console.set_profiles(&fp_hex, ProfilesAnswer::Failed(not_paired));
             return;
         };
@@ -606,7 +607,7 @@ impl Service {
                 Ok(None) => ProfilesAnswer::NoProfiles,
                 Err(e) => {
                     tracing::info!(%addr, error = ?e, "console: profile list did not load");
-                    ProfilesAnswer::Failed(e.phrase())
+                    ProfilesAnswer::Failed(phrase(&sentence(&e)))
                 }
             };
             console.set_profiles(&fp_hex, answer);
@@ -647,7 +648,7 @@ impl Service {
                 // only, so here it is the host's refusal.
                 let answer = match e {
                     LibraryError::NotPaired => SeatWake::Refused,
-                    e => SeatWake::Failed(e.phrase()),
+                    e => SeatWake::Failed(phrase(&sentence(&e))),
                 };
                 console.set_seat_wake(&fp_hex, &id, answer);
             }
@@ -755,7 +756,8 @@ fn spawn_art(
                         // here can decode fall through to the next kind of art.
                         Ok(bytes) => cache.store(&game.id, bytes),
                         Err(e) => {
-                            tracing::debug!("console: art {path} for {}: {e}", game.id);
+                            let why = sentence(&e);
+                            tracing::debug!("console: art {path} for {}: {why}", game.id);
                             None
                         }
                     })

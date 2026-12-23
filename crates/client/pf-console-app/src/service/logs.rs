@@ -73,7 +73,7 @@ fn post_log(target: &HostTarget, build: &str) -> Result<String, String> {
         .unwrap_or_default();
     let body = format!("{build} — client log bundle\n{previous}{log}");
     let agent = library::agent(&target.identity, target.pin)
-        .map_err(|e| console::console_logs_send_failed(&target.name, e))?;
+        .map_err(|e| console::console_logs_send_failed(&target.name, library::sentence(&e)))?;
     let url = format!(
         "{}/api/v1/client-logs",
         library::base_url(&target.addr, target.mgmt_port)
@@ -87,7 +87,7 @@ fn post_log(target: &HostTarget, build: &str) -> Result<String, String> {
         Err(e) => Err(match library::classify(e) {
             LibraryError::Http(413) => console::console_logs_too_large().into(),
             LibraryError::NotPaired => console::console_logs_refused(&target.name),
-            other => console::console_logs_failed_why(&target.name, other),
+            other => console::console_logs_failed_why(&target.name, library::sentence(&other)),
         }),
     }
 }

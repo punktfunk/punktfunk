@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use pf_client_core::display_targets::{Pick, Targets};
 
-use crate::services::library::{agent, base_url, classify, get_json, phrase, LibraryError};
+use crate::services::library::{
+    agent, base_url, classify, get_json, phrase, sentence, LibraryError,
+};
 use pf_client_core::trust;
 
 /// The floor between two asks of one host: the client core's rate for the same rows. Each ask
@@ -41,17 +43,17 @@ pub fn put_pick(
     pin: [u8; 32],
     pick: &Pick,
 ) -> Result<(), String> {
-    let (path, body) = pick_request(device, pick).map_err(|e| e.phrase())?;
+    let (path, body) = pick_request(device, pick).map_err(|e| phrase(&sentence(&e)))?;
     let url = format!("{}{path}", base_url(addr, mgmt_port));
     let mut answer = agent(identity, pin)
-        .map_err(|e| e.phrase())?
+        .map_err(|e| phrase(&sentence(&e)))?
         .put(url.as_str())
         .config()
         .http_status_as_error(false)
         .build()
         .header("content-type", "application/json")
         .send(body.as_str())
-        .map_err(|e| classify(e).phrase())?;
+        .map_err(|e| phrase(&sentence(&classify(e))))?;
     let code = answer.status().as_u16();
     if (200..300).contains(&code) {
         return Ok(());
@@ -64,7 +66,7 @@ pub fn put_pick(
 /// (403 `screen_choice_not_granted`), else this lane's for the status.
 fn refusal(code: u16, body: &str) -> String {
     pf_client_core::host_text::api_error(body).map_or_else(
-        || classify(ureq::Error::StatusCode(code)).phrase(),
+        || phrase(&sentence(&classify(ureq::Error::StatusCode(code)))),
         |said| phrase(&said),
     )
 }
@@ -150,7 +152,13 @@ mod tests {
         let coded =
             r#"{"error": "This device may not pick a screen.", "code": "from_a_newer_host"}"#;
         assert_eq!(refusal(403, coded), "this device may not pick a screen");
-        assert_eq!(refusal(403, ""), LibraryError::NotPaired.phrase());
-        assert_eq!(refusal(500, "{}"), LibraryError::Http(500).phrase());
+        assert_eq!(
+            refusal(403, ""),
+            phrase(&sentence(&LibraryError::NotPaired))
+        );
+        assert_eq!(
+            refusal(500, "{}"),
+            phrase(&sentence(&LibraryError::Http(500)))
+        );
     }
 }

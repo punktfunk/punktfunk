@@ -8,7 +8,9 @@
 use pf_client_core::host_actions::ActionInfo;
 use serde::Deserialize;
 
-use crate::services::library::{agent_within, base_url, classify, get_json, LibraryError};
+use crate::services::library::{
+    agent_within, base_url, classify, get_json, sentence, LibraryError,
+};
 use crate::services::store::{self, ExitAction};
 
 /// `GET /api/v1/actions`, each row as the client core reads it.
@@ -62,7 +64,7 @@ pub fn probe_rights(
         // saying nothing.
         Err(LibraryError::NotPaired) => Ok(PowerRights::default()),
         Err(e) => {
-            tracing::debug!("power rights probe ({addr}:{mgmt_port}): {e}");
+            tracing::debug!("power rights probe ({addr}:{mgmt_port}): {}", sentence(&e));
             Err(e)
         }
     }
@@ -172,7 +174,7 @@ impl ExitPlan {
     pub fn run(&self) {
         match self.send_within(crate::services::budget::EXIT_ACTION) {
             Ok(()) => tracing::info!("exit action accepted"),
-            Err(e) => tracing::warn!("exit action refused: {e}"),
+            Err(e) => tracing::warn!("exit action refused: {}", sentence(&e)),
         }
     }
 }
