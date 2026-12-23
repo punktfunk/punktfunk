@@ -16,6 +16,7 @@ pub(crate) mod pad_backends;
 // The pad census keys this file by its path, so it stays under `native/`.
 #[path = "native/gamepad.rs"]
 pub(crate) mod pad_kind;
+pub(crate) mod pad_router;
 
 /// The head's mode as the pointer warp's extent ([`set_stream_extent`]), in pixels. A display
 /// mode never exceeds `u16`; anything that does is not one, so it publishes nothing.

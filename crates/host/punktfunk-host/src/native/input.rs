@@ -1,9 +1,8 @@
-//! Client→host input thread and the per-pad virtual-gamepad router.
+//! Client→host input thread, and what a native client says about its pads.
 //!
 //! `serve_session` spawns [`input_thread`] and feeds it [`ClientInput`]. Pointer and
-//! keyboard go through [`InputRoute`]; gamepad frames go through [`Pads`], which fans
-//! mixed controller kinds to uinput/UHID (Linux) or XUSB/UMDF (Windows). Rumble and
-//! HID-output pump on the same thread.
+//! keyboard go through [`InputRoute`]; gamepad frames go through [`Pads`] to the router both
+//! planes share ([`PadRouter`]). Rumble and HID-output pump on the same thread.
 //!
 //! Pin `PUNKTFUNK_RUMBLE_TTL_MS`, `PUNKTFUNK_XBOX_BACKEND=xusb`.
 //! Evidence: `design/gamescope-multiuser.md`, `design/rumble-envelope-plan.md`,
@@ -107,7 +106,7 @@ impl Drop for Held {
 /// Highest wire pad index (`flags` / snapshot `pad`). The uinput manager caps creation separately.
 const MAX_WIRE_PADS: usize = punktfunk_core::input::MAX_PADS;
 
-use crate::inject::pad_backends::PadBackends;
+use crate::inject::pad_router::{subject, PadRouter};
 
 /// How long a declared Steam Controller waits for its identity ([`Pads::waits_for_identity`]).
 const IDENTITY_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
@@ -145,29 +144,18 @@ fn takes_identity(kind: GamepadPref) -> bool {
     )
 }
 
-/// Per-pad virtual-gamepad router. Each index uses the kind declared in
-/// [`InputKind::GamepadArrival`]; undeclared pads keep the Hello session default.
-///
-/// Managers are created lazily and own only the indices routed to them. An index
-/// another manager owns is `None` here, so an `active_mask` unplug sweep never
-/// tears down another kind's device.
-///
-/// [`resolve_pad_kind`] folds any kind the build cannot construct into one it can.
+/// What a native client says about its pads, on top of the [`PadRouter`] that seats and drives
+/// them: the kind each declared in [`InputKind::GamepadArrival`], its Steam identity, and what a
+/// pad waits for before it is built. Undeclared pads keep the Hello session default.
 struct Pads {
-    /// Wire index → host-wide OS slot ([`crate::inject::pad_pool`]).
-    /// Every client numbers its first pad 0; using the wire index as the OS
-    /// identity (mailbox, instance id, pairing MAC) would collide two sessions.
-    /// Claimed on first present frame, held through an unplug's grace.
-    slots: crate::inject::pad_pool::PadSlotMap<'static>,
+    router: PadRouter,
     /// Slot mask as last reported ([`Pads::take_slot_change`]). The OS slot is the
     /// player number, so the console and the client are told when it moves — once
     /// per change, not once per frame.
     published: u16,
     /// One warn per session when OS slots are exhausted — not one per frame.
     slots_exhausted_warned: bool,
-    /// Resolved kind per pad; session default until a `GamepadArrival`.
-    kinds: [GamepadPref; MAX_WIRE_PADS],
-    /// What the client asked for, before [`resolve_pad_kind`] folded it. `None` until
+    /// What the client asked for, before [`PadRouter::set_kind`] folded it. `None` until
     /// this pad declares. Reported by the Controllers feed, never used for routing.
     declared: [Option<GamepadPref>; MAX_WIRE_PADS],
     /// What a captured Steam Controller told us it is, by wire pad. Kept across a re-plug: a
@@ -182,17 +170,8 @@ struct Pads {
     /// Pads whose raw reports may build them ([`Pads::raw_builds`]): set by a declaration,
     /// cleared by a removal, so a report that lands after the remove builds nothing.
     raw_armed: [bool; MAX_WIRE_PADS],
-    /// Manager that holds a built device at this index (`None` = none). Stays put
-    /// if `kinds[idx]` later changes (arrival-after-first-frame), so a pad is
-    /// never duplicated and removal always hits the manager that owns it.
-    owner: [Option<GamepadPref>; MAX_WIRE_PADS],
-    xbox360: Option<crate::inject::gamepad::GamepadManager>,
-    /// Every other identity, per OS.
-    backends: PadBackends,
-    /// The session's `PUNKTFUNK_STEAM_FORCE`, for every kind [`resolve_pad_kind`] folds.
+    /// The session's `PUNKTFUNK_STEAM_FORCE`, for every kind a pad declares.
     steam_force: bool,
-    /// This session in the buddy table: its devices fold buddy posts in and post rumble out.
-    buddy: crate::inject::pad_buddy::BuddyMember,
 }
 
 impl Pads {
@@ -212,48 +191,35 @@ impl Pads {
             "gamepad backends: per-pad router (session default)"
         );
         Pads {
-            slots: crate::inject::pad_pool::PadSlotMap::new(id),
+            router: PadRouter::new(crate::inject::pad_pool::PadSlotMap::new(id), default),
             published: 0,
             slots_exhausted_warned: false,
-            kinds: [default; MAX_WIRE_PADS],
             declared: [None; MAX_WIRE_PADS],
             identities: Default::default(),
             identity_since: [None; MAX_WIRE_PADS],
             undeclared_since: [None; MAX_WIRE_PADS],
             placed: [false; MAX_WIRE_PADS],
             raw_armed: [false; MAX_WIRE_PADS],
-            owner: [None; MAX_WIRE_PADS],
-            xbox360: None,
-            backends: PadBackends::default(),
             steam_force,
-            buddy: crate::inject::pad_buddy::BuddyMember::new(crate::inject::pad_buddy::global()),
         }
     }
 
-    /// Record a declared kind (resolved to a buildable backend). Takes effect on
-    /// the next frame. A device already built keeps its owner until re-plug —
-    /// no live swap, even if arrival lands after the first frame. The unresolved
-    /// kind is kept beside it: the Controllers page names both.
+    /// Record a declared kind, in effect from the pad's next device on
+    /// ([`PadRouter::set_kind`]). The unresolved kind is kept beside it: the Controllers page
+    /// names both.
     fn set_kind(&mut self, idx: usize, kind: GamepadPref) {
         if idx >= MAX_WIRE_PADS {
             return;
         }
-        let resolved = resolve_pad_kind(kind, self.steam_force);
-        if self.kinds[idx] != resolved {
-            tracing::info!(
-                pad = idx,
-                kind = resolved.as_str(),
-                "gamepad kind declared (per-pad)"
-            );
-        }
+        let previous = self.router.kinds[idx];
+        self.router.set_kind(idx, kind, self.steam_force);
         self.identity_since[idx] = identity_wait_after(
-            self.kinds[idx],
-            resolved,
+            previous,
+            self.router.kinds[idx],
             self.declared[idx].is_none(),
             self.identity_since[idx],
             std::time::Instant::now(),
         );
-        self.kinds[idx] = resolved;
         self.declared[idx] = Some(kind);
         self.raw_armed[idx] = true;
     }
@@ -279,8 +245,8 @@ impl Pads {
     /// virtual pad is built once, as itself. A client that sends none gets the canned identity.
     fn waits_for_identity(&self, idx: usize) -> bool {
         cfg!(any(target_os = "linux", windows))
-            && self.owner[idx].is_none()
-            && takes_identity(self.kinds[idx])
+            && self.router.owner[idx].is_none()
+            && takes_identity(self.router.kinds[idx])
             && self.identities[idx].is_none()
             && self.identity_since[idx].is_some_and(|t| t.elapsed() < IDENTITY_WAIT)
     }
@@ -290,16 +256,16 @@ impl Pads {
     /// pad at rest, or driven only by trackpads and gyro, sends no typed frame to build it.
     fn raw_builds(&self, idx: usize) -> bool {
         idx < MAX_WIRE_PADS
-            && self.owner[idx].is_none()
+            && self.router.owner[idx].is_none()
             && self.raw_armed[idx]
-            && takes_identity(self.kinds[idx])
+            && takes_identity(self.router.kinds[idx])
     }
 
     /// A built pad never changes kind, so a frame that beats a lost arrival would pin the
     /// session default for good. An undeclared pad waits up to [`ARRIVAL_WAIT`] from its first
     /// frame for the re-sent arrival; a client that declares nothing gets the default after.
     fn waits_for_arrival(&mut self, idx: usize) -> bool {
-        if self.owner[idx].is_some() || self.declared[idx].is_some() {
+        if self.router.owner[idx].is_some() || self.declared[idx].is_some() {
             return false;
         }
         let since = *self.undeclared_since[idx].get_or_insert_with(std::time::Instant::now);
@@ -317,11 +283,11 @@ impl Pads {
         k: usize,
         mut build: impl FnMut(&mut Pads, &WirePads, usize),
     ) -> bool {
-        if k >= MAX_WIRE_PADS || self.owner[k].is_some() || wire.mask & (1 << k) == 0 {
+        if k >= MAX_WIRE_PADS || self.router.owner[k].is_some() || wire.mask & (1 << k) == 0 {
             return true;
         }
         for j in 0..k {
-            if !self.placed[j] || self.owner[j].is_some() {
+            if !self.placed[j] || self.router.owner[j].is_some() {
                 continue;
             }
             if self.waits_for_identity(j) {
@@ -329,7 +295,7 @@ impl Pads {
             }
             wire.attach_at_rest(j);
             build(self, wire, j);
-            if self.owner[j].is_some() {
+            if self.router.owner[j].is_some() {
                 tracing::info!(
                     pad = j,
                     first_frame = k,
@@ -353,17 +319,6 @@ impl Pads {
         }
     }
 
-    /// The device pad `idx` is: the kind it was built as, else the one it will be built as
-    /// (the declared kind as this host resolves it). A DualSense the host folds to Xbox 360
-    /// has no speaker to stream to.
-    fn device_kind(&self, idx: usize) -> Option<GamepadPref> {
-        self.owner
-            .get(idx)
-            .copied()
-            .flatten()
-            .or_else(|| self.kinds.get(idx).copied())
-    }
-
     /// This pad as the Controllers feed reports it: the device the host built, the
     /// kind the client asked for, and the state this thread just applied.
     fn feed_frame(&self, idx: usize, wire: &WirePads) -> crate::pad_feed::PadFrame {
@@ -372,12 +327,13 @@ impl Pads {
             pad: idx as u8,
             ts_ms: crate::clock::unix_ms(),
             device: self
+                .router
                 .device_kind(idx)
                 .unwrap_or(GamepadPref::Xbox360)
                 .as_str()
                 .to_string(),
             declared: self.declared[idx].map(|k| k.as_str().to_string()),
-            slot: self.slots.slot_of(idx),
+            slot: self.router.slots.slot_of(idx),
             present: mask & (1 << idx) != 0,
             buttons: state.buttons,
             left_trigger: state.left_trigger,
@@ -400,78 +356,23 @@ impl Pads {
     /// Pad `idx` on the feed's roster: its device and slot while `present`, else gone.
     fn note(&self, idx: usize, present: bool, feed: &crate::pad_feed::PadFeed) {
         let entry = present
-            .then(|| self.device_kind(idx))
+            .then(|| self.router.device_kind(idx))
             .flatten()
-            .map(|kind| (kind, self.slots.slot_of(idx)));
+            .map(|kind| (kind, self.router.slots.slot_of(idx)));
         feed.note_pad(idx, entry);
     }
 
-    /// An unchanged refresh of built wire pad `idx`: no frame goes out, but a state that reads
-    /// neutral once its client falls quiet must still hear the client is there.
-    fn heard(&mut self, idx: usize) {
-        let Some(kind) = self.owner.get(idx).copied().flatten() else {
-            return;
-        };
-        if let Some(slot) = self.slots.slot_of(idx) {
-            self.backends.heard(kind, slot);
-        }
-    }
-
-    /// Rests built wire pad `idx`: touch, motion and its output memory clear. A pad with no
-    /// owner, as a buddy pad has, has nothing to rest.
-    fn rest(&mut self, idx: usize) {
-        let Some(kind) = self.owner.get(idx).copied().flatten() else {
-            return;
-        };
-        if let Some(slot) = self.slots.slot_of(idx) {
-            self.backends.rest(kind, slot);
-        }
-    }
-
-    /// One event onto its device, in slot space ([`Pads::place`]).
+    /// One event onto its device ([`PadRouter::place`]), once a present pad has what it waits
+    /// for. A Steam Controller's first device is built as the pad its client named.
     fn handle(&mut self, ev: &punktfunk_core::input::GamepadEvent) {
-        use punktfunk_core::input::GamepadEvent;
-        // Present = mask bit set (create/update). Cleared bit is the `GamepadRemove` frame.
-        let (idx, present) = match ev {
-            GamepadEvent::State(f) => {
-                let idx = f.index as usize;
-                (idx, f.active_mask & (1 << idx) != 0)
-            }
-            GamepadEvent::Arrival { index, .. } => (*index as usize, true),
-        };
-        if idx >= MAX_WIRE_PADS
-            || present && (self.waits_for_arrival(idx) || self.waits_for_identity(idx))
-        {
-            return;
-        }
-        let had_device = self.owner[idx].is_some();
-        let Some((slot, kind, ev)) = self.place(idx, present, ev) else {
+        let Some((idx, present)) = subject(ev) else {
             return;
         };
-        self.route_handle(kind, &ev);
-        if !present {
-            self.buddy.stop_leading(slot);
-            // A pad with no device has nothing to wait for.
-            if !had_device {
-                self.slots.release(idx);
-            }
+        if present && (self.waits_for_arrival(idx) || self.waits_for_identity(idx)) {
+            return;
         }
-    }
-
-    /// Seats wire pad `idx` in its OS slot and routes it: the slot, the kind of device that
-    /// takes `ev`, and `ev` in slot space. A present state carries the slot's buddy posts too
-    /// ([`crate::inject::pad_buddy::merge`]). `None` = no slot free, so no device.
-    fn place(
-        &mut self,
-        idx: usize,
-        present: bool,
-        ev: &punktfunk_core::input::GamepadEvent,
-    ) -> Option<(u8, GamepadPref, punktfunk_core::input::GamepadEvent)> {
-        use punktfunk_core::input::GamepadEvent;
-        // The only wire→OS slot translation. A removal starts the slot's grace and never mints
-        // a slot for a pad that is going away. The slot follows the device out, not the frame:
-        // released early, a second claimant lands on the lingering mailbox.
-        let Some(slot) = self.slots.seat(idx, present, std::time::Instant::now()) else {
+        let had_device = self.router.owner[idx].is_some();
+        let Some(placed) = self.router.place(ev, std::time::Instant::now()) else {
             if present && !self.slots_exhausted_warned {
                 self.slots_exhausted_warned = true;
                 tracing::warn!(
@@ -482,27 +383,24 @@ impl Pads {
                      of its pads unplugging)."
                 );
             }
-            return None;
+            return;
         };
-        if present && self.owner[idx].is_none() && takes_identity(self.kinds[idx]) {
-            crate::inject::triton_proto::stage_identity(slot, self.identities[idx].clone());
+        if present && !had_device && takes_identity(placed.kind) {
+            let identity = self.identities[idx].clone();
+            crate::inject::triton_proto::stage_identity(placed.slot, identity);
         }
-        let (kind, new_owner) = route_decision(self.owner[idx], self.kinds[idx], present);
-        self.owner[idx] = new_owner;
-        let ev = match self.slots.to_slot(ev, slot) {
-            GamepadEvent::State(f) if present => {
-                GamepadEvent::State(self.buddy.hub().merge_into(slot, f))
-            }
-            ev => ev,
-        };
-        Some((slot, kind, ev))
+        self.router.deliver(&placed);
+        // A pad with no device has nothing to wait for.
+        if !present && !had_device {
+            self.router.slots.release(idx);
+        }
     }
 
     /// Unplug every device and slot this session holds: its pads now play another's slot.
     fn unplug_all(&mut self, wire: &WirePads) {
         let mut mask = wire.mask;
         for idx in 0..MAX_WIRE_PADS {
-            if self.owner[idx].is_some() {
+            if self.router.owner[idx].is_some() {
                 mask &= !(1 << idx);
                 let gone = wire.state[idx].to_frame(idx as u8, mask);
                 self.handle(&punktfunk_core::input::GamepadEvent::State(gone));
@@ -517,10 +415,10 @@ impl Pads {
     /// not that pad: its device still lingers, and a re-sent removal must not free the slot.
     fn release_unbuilt(&mut self, idx: usize) {
         if idx < MAX_WIRE_PADS
-            && self.owner[idx].is_none()
-            && self.slots.in_grace() & (1 << idx) == 0
+            && self.router.owner[idx].is_none()
+            && self.router.slots.in_grace() & (1 << idx) == 0
         {
-            self.slots.release(idx);
+            self.router.slots.release(idx);
         }
     }
 
@@ -531,63 +429,19 @@ impl Pads {
     /// `None` once every slot on the host is held.
     fn claim_os_slot(&mut self, wire: usize) -> Option<u8> {
         for j in (0..wire.min(MAX_WIRE_PADS)).filter(|&j| self.placed[j]) {
-            self.slots.claim_for(j);
+            self.router.slots.claim_for(j);
         }
-        self.slots.claim_for(wire)
+        self.router.slots.claim_for(wire)
     }
 
     /// The OS slots this session holds or `shared` names, when they have moved since the last
     /// call. Bit `n` = slot `n` = player `n + 1`.
     fn take_slot_change(&mut self, shared: u16) -> Option<u16> {
-        let now = self.slots.held_mask() | shared;
+        let now = self.router.slots.held_mask() | shared;
         (now != self.published).then(|| {
             self.published = now;
             now
         })
-    }
-
-    /// `PadSlotMap::to_slot` for the rich plane (touchpad, motion, raw HID reports).
-    /// `None` when this wire pad holds no slot: rich never creates a device.
-    ///
-    /// A client numbers its first pad 0 and the slot is claimed on that pad's first
-    /// frame, so the pad that moves first takes slot 0 whatever its wire index. Skip
-    /// this and two pads swap devices — every SC2 raw report, and the rumble Steam
-    /// answers it with, lands on the other player's controller.
-    fn rich_in_slot_space(
-        &self,
-        mut rich: punktfunk_core::quic::RichInput,
-    ) -> Option<punktfunk_core::quic::RichInput> {
-        rich.set_pad(self.slots.slot_of(rich.pad() as usize)?);
-        Some(rich)
-    }
-
-    fn route_handle(&mut self, kind: GamepadPref, ev: &punktfunk_core::input::GamepadEvent) {
-        if !self.backends.route_handle(kind, ev) {
-            self.xbox360
-                .get_or_insert_with(crate::inject::gamepad::GamepadManager::new)
-                .handle(ev);
-        }
-    }
-
-    /// Touchpad / motion for the pad's manager. No device yet → no-op. Xbox has no rich plane.
-    fn apply_rich(&mut self, rich: punktfunk_core::quic::RichInput) {
-        let idx = rich.pad() as usize;
-        // Same wire→OS-slot rewrite `to_slot` does for events: the managers index their
-        // slot table in OS space. No slot = no device for this pad, and rich never
-        // creates one.
-        let Some(rich) = self.rich_in_slot_space(rich) else {
-            return;
-        };
-        // Owner, else declared kind (pre-first-frame). After a kind change, rich must not
-        // land on the wrong backend.
-        let kind = self
-            .owner
-            .get(idx)
-            .copied()
-            .flatten()
-            .or_else(|| self.kinds.get(idx).copied())
-            .unwrap_or(GamepadPref::Xbox360);
-        self.backends.apply_rich(kind, rich);
     }
 
     /// How long the input thread may wait for the next event. A built Steam Controller polls
@@ -596,74 +450,19 @@ impl Pads {
     /// feedback every 4 ms. With none, nothing is owed between events: 25 ms bounds how late
     /// `stop` and a withdrawn grant are seen.
     fn feedback_poll_interval(&self) -> std::time::Duration {
-        if self.owner.iter().flatten().any(|k| takes_identity(*k)) {
+        if self
+            .router
+            .owner
+            .iter()
+            .flatten()
+            .any(|k| takes_identity(*k))
+        {
             return std::time::Duration::from_millis(1);
         }
-        if self.owner.iter().any(Option::is_some) || self.slots.in_grace() != 0 {
+        if self.router.owner.iter().any(Option::is_some) || self.router.slots.in_grace() != 0 {
             return std::time::Duration::from_millis(4);
         }
         std::time::Duration::from_millis(25)
-    }
-
-    /// Pump every live backend. `rumble` is `(pad, low, high, lt, rt)` on 0xCA;
-    /// `hidout` is lightbar / LEDs / adaptive triggers on UHID/UMDF. Closures
-    /// re-borrow to satisfy `FnMut`. Rumble, light bar, player LEDs and trigger effects also
-    /// go to the slot's buddies.
-    ///
-    /// Only the Windows HID Xbox managers ever report non-zero trigger levels;
-    /// every other backend's source packet has no field for them, so v3 goes
-    /// out as v2 plus a zero tail (`PadFeedback::rumble`).
-    ///
-    /// With `forward` false the backends still pump, so a game's handshakes are answered, but
-    /// no feedback reaches the client or the buddies.
-    fn pump(
-        &mut self,
-        forward: bool,
-        mut rumble: impl FnMut(u16, u16, u16, u16, u16),
-        mut hidout: impl FnMut(punktfunk_core::quic::HidOutput),
-    ) {
-        self.slots.release_due(std::time::Instant::now());
-        // Reverse of `to_slot`: backends tag OS slots; the client only knows its wire
-        // index. Miss this and rumble lands on another session's pad.
-        // Snapshot first: the callbacks borrow `&mut self.<manager>`, so they
-        // cannot also borrow `self.slots`.
-        let mut wire_of = [None; MAX_WIRE_PADS];
-        for (slot, wire) in wire_of.iter_mut().enumerate() {
-            *wire = self.slots.wire_of(slot as u8).filter(|_| forward);
-        }
-        // No wire index = not this session's pad; drop the feedback. Buddies on the slot
-        // play the same rumble; shared output is collected and stored after the pump, since
-        // only one closure may hold `buddy`.
-        let buddy = &mut self.buddy;
-        let mut shared_out = Vec::new();
-        let mut rumble = |pad: u16, low, high, lt, rt| {
-            if let Some(wire) = wire_of.get(pad as usize).copied().flatten() {
-                buddy.lead_rumble(pad as u8, (low, high, lt, rt));
-                rumble(wire as u16, low, high, lt, rt);
-            }
-        };
-        let mut hidout = |h: punktfunk_core::quic::HidOutput| {
-            if let Some(wire) = wire_of.get(h.pad() as usize).copied().flatten() {
-                if crate::inject::pad_buddy::BuddyHub::shares_output(&h) {
-                    shared_out.push(h.clone());
-                }
-                hidout(h.with_pad(wire as u16));
-            }
-        };
-        if let Some(m) = &mut self.xbox360 {
-            m.pump_rumble(&mut rumble); // Xbox has no rich-feedback plane
-        }
-        self.backends.pump(&mut rumble, &mut hidout);
-        for h in shared_out {
-            self.buddy.lead_output(h.pad() as u8, &h);
-        }
-    }
-
-    /// Every pass: a paced pad's reports go out from here, on its slots, and a held-steady
-    /// UHID/UMDF pad's reports are re-emitted so kernel/SDL do not drop it. Xbox evdev holds
-    /// last-known state — no heartbeat. Cadence is each manager's gap timer.
-    fn heartbeat(&mut self) {
-        self.backends.heartbeat();
     }
 }
 
@@ -1263,7 +1062,7 @@ fn declare_pad(
     }
     // A DualSense-family device with renderer bits. A re-declare without bits, or a device
     // with no pad audio, stops the streamer.
-    let device = pads.device_kind(idx);
+    let device = pads.router.device_kind(idx);
     let dualsense = matches!(
         device,
         Some(GamepadPref::DualSense | GamepadPref::DualSenseEdge)
@@ -1502,7 +1301,7 @@ impl InputLoop {
             tracing::info!("gamepad: pads play, this login session holds the console again");
             self.wire.forget_seqs();
             for &idx in &attached {
-                self.pads.rest(idx);
+                self.pads.router.rest(idx);
             }
             return;
         }
@@ -1524,7 +1323,7 @@ impl InputLoop {
             self.apply(idx);
         }
         for idx in self.wire.attached().collect::<Vec<_>>() {
-            self.pads.rest(idx);
+            self.pads.router.rest(idx);
         }
     }
 
@@ -1540,13 +1339,17 @@ impl InputLoop {
             crate::session_status::NO_PAD_SLOT => None,
             slot => Some(slot),
         };
-        let want = target.filter(|&s| self.pads.slots.held_elsewhere(s));
+        let want = target.filter(|&s| self.pads.router.slots.held_elsewhere(s));
         if want == self.joined {
             return;
         }
         let attached: Vec<usize> = self.wire.attached().collect();
         if self.joined.take().is_some() {
-            self.pads.buddy.hub().withdraw(self.pads.buddy.id, None);
+            self.pads
+                .router
+                .buddy
+                .hub()
+                .withdraw(self.pads.router.buddy.id, None);
             for &idx in &attached {
                 let stop = self.rumble.on_level(idx as u16, (0, 0, 0, 0));
                 self.conn.send_datagram(stop);
@@ -1566,7 +1369,7 @@ impl InputLoop {
             }
             None => {
                 if let Some(slot) = target {
-                    self.pads.slots.reserve(slot);
+                    self.pads.router.slots.reserve(slot);
                 }
             }
         }
@@ -1587,7 +1390,7 @@ impl InputLoop {
             }
             return;
         };
-        let (hub, id) = (self.pads.buddy.hub(), self.pads.buddy.id);
+        let (hub, id) = (self.pads.router.buddy.hub(), self.pads.router.buddy.id);
         if self.wire.mask & (1 << idx) != 0 {
             hub.post(
                 slot,
@@ -1606,13 +1409,14 @@ impl InputLoop {
 
     /// Lead side: a buddy moved a slot one of this session's devices is on. Write it again.
     fn follow_buddies(&mut self) {
-        let hub = self.pads.buddy.hub();
+        let hub = self.pads.router.buddy.hub();
         for idx in self.wire.attached() {
-            let Some(slot) = self.pads.slots.slot_of(idx) else {
+            let Some(slot) = self.pads.router.slots.slot_of(idx) else {
                 continue;
             };
             let stamp = hub.posts_gen(slot);
-            if self.pads.owner[idx].is_some() && stamp != self.posts_seen[usize::from(slot)] {
+            if self.pads.router.owner[idx].is_some() && stamp != self.posts_seen[usize::from(slot)]
+            {
                 self.posts_seen[usize::from(slot)] = stamp;
                 self.pads.apply_wire(&self.wire, idx, &self.pad_feed);
             }
@@ -1625,7 +1429,7 @@ impl InputLoop {
         let Some(slot) = self.joined.filter(|_| self.desk) else {
             return;
         };
-        let hub = self.pads.buddy.hub();
+        let hub = self.pads.router.buddy.hub();
         let Some(lv) = hub.rumble_since(slot, &mut self.rumble_seen) else {
             return;
         };
@@ -1642,7 +1446,7 @@ impl InputLoop {
         let Some(slot) = self.joined.filter(|_| self.desk) else {
             return;
         };
-        let hub = self.pads.buddy.hub();
+        let hub = self.pads.router.buddy.hub();
         let Some(out) = hub.outputs_since(slot, &mut self.out_seen) else {
             return;
         };
@@ -1696,7 +1500,7 @@ impl InputLoop {
         // pad, so only Linux asks whose desk it is.
         let pointer = now_granted & GRANT_POINTER != 0
             && (!cfg!(target_os = "linux") || crate::inject::desk_is_ours());
-        self.pads.backends.set_gamepad_only(!pointer);
+        self.pads.router.backends.set_gamepad_only(!pointer);
     }
 
     /// Follows which of the pen and the touchpad the client may drive. The control task moves
@@ -1791,7 +1595,7 @@ impl InputLoop {
             }
             _ => {}
         }
-        self.pads.apply_rich(rich);
+        self.pads.router.apply_rich(rich);
     }
 
     /// A button or axis move drops while the pads rest off the console. Arrivals and removals
@@ -1850,6 +1654,7 @@ impl InputLoop {
         }
         let built = self
             .pads
+            .router
             .owner
             .get(snap.pad as usize)
             .is_some_and(Option::is_some);
@@ -1858,7 +1663,7 @@ impl InputLoop {
                 self.pad_uplink.note_change(idx);
                 self.apply(idx);
             }
-            Snapshot::Unchanged(idx) => self.pads.heard(idx),
+            Snapshot::Unchanged(idx) => self.pads.router.heard(idx),
             Snapshot::Stale => {}
         }
     }
@@ -1927,7 +1732,7 @@ impl InputLoop {
     fn pump_feedback(&mut self) {
         let (conn, rumble) = (&self.conn, &mut self.rumble);
         let (pad_tx, pad_writes) = (&self.pad_tx, self.pad_writes);
-        self.pads.pump(
+        self.pads.router.pump(
             self.desk,
             |pad, low, high, lt, rt| {
                 conn.send_datagram(rumble.on_level(pad, (low, high, lt, rt)));
@@ -2135,7 +1940,7 @@ pub(super) fn input_thread(
             lp.on_tick();
             ticked = now;
         }
-        lp.pads.heartbeat();
+        lp.pads.router.heartbeat();
     }
     lp.finish();
 }
@@ -2361,8 +2166,8 @@ mod tests {
     fn rich_input_is_re_addressed_into_slot_space() {
         use punktfunk_core::quic::{RichInput, HID_REPORT_MAX};
         let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
-        let slot1 = pads.slots.claim_for(1).expect("a free OS slot");
-        let slot0 = pads.slots.claim_for(0).expect("a free OS slot");
+        let slot1 = pads.router.slots.claim_for(1).expect("a free OS slot");
+        let slot0 = pads.router.slots.claim_for(0).expect("a free OS slot");
         assert_ne!(slot0, slot1, "two wire pads share an OS slot");
 
         let report = |pad| RichInput::HidReport {
@@ -2371,15 +2176,15 @@ mod tests {
             data: [0x42; HID_REPORT_MAX],
         };
         assert_eq!(
-            pads.rich_in_slot_space(report(1)).map(|r| r.pad()),
+            pads.router.rich_in_slot_space(report(1)).map(|r| r.pad()),
             Some(slot1)
         );
         assert_eq!(
-            pads.rich_in_slot_space(report(0)).map(|r| r.pad()),
+            pads.router.rich_in_slot_space(report(0)).map(|r| r.pad()),
             Some(slot0)
         );
         // No slot = no device. Dropped, never folded onto slot 0.
-        assert!(pads.rich_in_slot_space(report(2)).is_none());
+        assert!(pads.router.rich_in_slot_space(report(2)).is_none());
     }
 
     /// A Steam Controller of either generation is built once, as itself: it waits for the
@@ -2389,8 +2194,8 @@ mod tests {
     fn a_steam_controller_waits_for_its_identity() {
         let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
         // Set the resolved kind directly: a box without `/dev/uhid` folds an SC2 to Xbox 360.
-        pads.kinds[1] = GamepadPref::SteamController2;
-        pads.kinds[4] = GamepadPref::SteamController;
+        pads.router.kinds[1] = GamepadPref::SteamController2;
+        pads.router.kinds[4] = GamepadPref::SteamController;
         for idx in [1, 2, 4] {
             pads.identity_since[idx] = Some(std::time::Instant::now());
         }
@@ -2404,7 +2209,7 @@ mod tests {
             slot: 0,
         });
         assert!(!pads.waits_for_identity(1));
-        pads.kinds[3] = GamepadPref::SteamController2;
+        pads.router.kinds[3] = GamepadPref::SteamController2;
         pads.identity_since[3] = Some(std::time::Instant::now() - IDENTITY_WAIT);
         assert!(!pads.waits_for_identity(3), "the wait ends");
     }
@@ -2415,13 +2220,13 @@ mod tests {
     fn a_raw_report_builds_a_resting_steam_controller() {
         let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
         // Set the resolved kinds directly: a box without the backend folds them to Xbox 360.
-        pads.kinds = [GamepadPref::SteamController2; MAX_WIRE_PADS];
+        pads.router.kinds = [GamepadPref::SteamController2; MAX_WIRE_PADS];
         pads.raw_armed[0] = true;
-        pads.kinds[2] = GamepadPref::DualSense;
+        pads.router.kinds[2] = GamepadPref::DualSense;
         pads.raw_armed[2] = true;
-        pads.kinds[3] = GamepadPref::SteamController;
+        pads.router.kinds[3] = GamepadPref::SteamController;
         pads.raw_armed[3] = true;
-        pads.owner[3] = Some(GamepadPref::SteamController);
+        pads.router.owner[3] = Some(GamepadPref::SteamController);
         pads.set_kind(4, GamepadPref::Xbox360);
         assert!(pads.raw_armed[4], "a declaration arms the pad");
         assert!(pads.raw_builds(0));
@@ -2442,16 +2247,16 @@ mod tests {
     #[test]
     fn a_pad_is_the_device_it_was_built_as() {
         let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
-        pads.owner[0] = Some(GamepadPref::Xbox360);
+        pads.router.owner[0] = Some(GamepadPref::Xbox360);
         pads.set_kind(0, GamepadPref::DualSense);
-        assert_eq!(pads.device_kind(0), Some(GamepadPref::Xbox360));
+        assert_eq!(pads.router.device_kind(0), Some(GamepadPref::Xbox360));
         pads.set_kind(1, GamepadPref::Xbox360);
         assert_eq!(
-            pads.device_kind(1),
+            pads.router.device_kind(1),
             Some(GamepadPref::Xbox360),
             "unbuilt: as resolved"
         );
-        assert_eq!(pads.device_kind(MAX_WIRE_PADS), None);
+        assert_eq!(pads.router.device_kind(MAX_WIRE_PADS), None);
     }
 
     /// The thread polls as fast as its live devices need, not as its managers ever did: a
@@ -2461,18 +2266,18 @@ mod tests {
         use std::time::Duration;
         let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
         assert_eq!(pads.feedback_poll_interval(), Duration::from_millis(25));
-        pads.owner[0] = Some(GamepadPref::SteamController2);
+        pads.router.owner[0] = Some(GamepadPref::SteamController2);
         assert_eq!(pads.feedback_poll_interval(), Duration::from_millis(1));
-        pads.owner[0] = None;
-        pads.slots.claim_for(0);
-        pads.slots.seat(0, false, std::time::Instant::now());
+        pads.router.owner[0] = None;
+        pads.router.slots.claim_for(0);
+        pads.router.slots.seat(0, false, std::time::Instant::now());
         assert_eq!(
             pads.feedback_poll_interval(),
             Duration::from_millis(4),
             "the grace"
         );
-        pads.slots.release(0);
-        pads.owner[1] = Some(GamepadPref::Xbox360);
+        pads.router.slots.release(0);
+        pads.router.owner[1] = Some(GamepadPref::Xbox360);
         assert_eq!(pads.feedback_poll_interval(), Duration::from_millis(4));
     }
 
@@ -2502,7 +2307,7 @@ mod tests {
         assert!(!pads.waits_for_arrival(0), "the kind landed");
         pads.undeclared_since[1] = Some(std::time::Instant::now() - ARRIVAL_WAIT);
         assert!(!pads.waits_for_arrival(1), "the wait ends");
-        pads.owner[2] = Some(GamepadPref::Xbox360);
+        pads.router.owner[2] = Some(GamepadPref::Xbox360);
         assert!(!pads.waits_for_arrival(2), "a built pad never waits");
     }
 
@@ -2527,7 +2332,7 @@ mod tests {
         let k = wire.fold(&press).expect("a press");
         let mut built = Vec::new();
         let go = pads.fill_below(wire, k, |pads, _, j| {
-            pads.owner[j] = Some(GamepadPref::Xbox360);
+            pads.router.owner[j] = Some(GamepadPref::Xbox360);
             built.push(j);
         });
         (go, built)
@@ -2587,7 +2392,7 @@ mod tests {
         let mut wire = WirePads::default();
         declared(&mut pads, 0, true);
         // Set the resolved kind directly: a box without the backend folds an SC2 to Xbox 360.
-        pads.kinds[0] = GamepadPref::SteamController2;
+        pads.router.kinds[0] = GamepadPref::SteamController2;
         pads.identity_since[0] = Some(std::time::Instant::now());
         assert_eq!(first_frame(&mut pads, &mut wire, 1), (false, vec![]));
         assert_eq!(wire.mask, 0b10, "the waiting pad is not attached");
@@ -2680,11 +2485,11 @@ mod tests {
         static POOL: crate::inject::pad_pool::PadSlotPool =
             crate::inject::pad_pool::PadSlotPool::new();
         let mut pads = Pads::new(GamepadPref::DualSense, PadIdentity::anonymous(), false);
-        pads.slots = crate::inject::pad_pool::PadSlotMap::with_pool(&POOL);
+        pads.router.slots = crate::inject::pad_pool::PadSlotMap::with_pool(&POOL);
         declared(&mut pads, 0, true);
         assert_eq!(pads.claim_os_slot(1), Some(1));
         assert_eq!(
-            pads.slots.slot_of(0),
+            pads.router.slots.slot_of(0),
             Some(0),
             "the placed pad claimed first"
         );
@@ -2699,7 +2504,7 @@ mod tests {
         let slot = pads.claim_os_slot(0).expect("a free OS slot");
         assert_eq!(pads.take_slot_change(0), Some(1 << slot));
         assert_eq!(pads.take_slot_change(0), None, "the same slots, again");
-        pads.slots.release(0);
+        pads.router.slots.release(0);
         assert_eq!(pads.take_slot_change(0), Some(0), "the pad left");
     }
 
@@ -2746,7 +2551,11 @@ mod tests {
     fn an_arrival_reserves_the_slot_the_first_frame_would_claim() {
         let mut pads = Pads::new(GamepadPref::DualSense, PadIdentity::anonymous(), false);
         let slot = pads.claim_os_slot(1).expect("a free OS slot");
-        assert_eq!(pads.slots.claim_for(1), Some(slot), "first frame re-mints");
+        assert_eq!(
+            pads.router.slots.claim_for(1),
+            Some(slot),
+            "first frame re-mints"
+        );
         assert_eq!(pads.claim_os_slot(1), Some(slot), "re-declare re-mints");
     }
 
@@ -2831,40 +2640,41 @@ mod tests {
         use std::time::{Duration, Instant};
         let t = Instant::now();
         let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
-        let slot = pads.slots.claim_for(0).expect("a free OS slot");
-        pads.owner[0] = Some(GamepadPref::Xbox360);
-        pads.slots.seat(0, false, t);
-        pads.slots
+        let slot = pads.router.slots.claim_for(0).expect("a free OS slot");
+        pads.router.owner[0] = Some(GamepadPref::Xbox360);
+        pads.router.slots.seat(0, false, t);
+        pads.router
+            .slots
             .release_due(t + RELEASE_GRACE - Duration::from_millis(1));
         assert_eq!(
-            pads.slots.slot_of(0),
+            pads.router.slots.slot_of(0),
             Some(slot),
             "released inside the grace"
         );
         // A re-plug inside the grace: the frame re-mints the memoized slot and clears the clock.
-        assert_eq!(pads.slots.seat(0, true, t), Some(slot));
-        pads.slots.release_due(t + Duration::from_secs(5));
+        assert_eq!(pads.router.slots.seat(0, true, t), Some(slot));
+        pads.router.slots.release_due(t + Duration::from_secs(5));
         assert_eq!(
-            pads.slots.slot_of(0),
+            pads.router.slots.slot_of(0),
             Some(slot),
             "a re-plugged pad lost its slot"
         );
         // No re-plug: the slot follows the device out once the grace has run.
-        pads.slots.seat(0, false, t);
-        pads.slots.release_due(t + RELEASE_GRACE);
-        assert_eq!(pads.slots.slot_of(0), None, "held past the grace");
+        pads.router.slots.seat(0, false, t);
+        pads.router.slots.release_due(t + RELEASE_GRACE);
+        assert_eq!(pads.router.slots.slot_of(0), None, "held past the grace");
         // A pad that never built a device has nothing to wait for.
-        pads.slots.claim_for(1).expect("a free OS slot");
+        pads.router.slots.claim_for(1).expect("a free OS slot");
         pads.release_unbuilt(1);
-        assert_eq!(pads.slots.slot_of(1), None);
+        assert_eq!(pads.router.slots.slot_of(1), None);
         // The client re-sends a removal: the second one finds no device attached, but the
         // first one's device still lingers in its grace.
-        let slot = pads.slots.claim_for(2).expect("a free OS slot");
-        pads.owner[2] = None;
-        pads.slots.seat(2, false, t);
+        let slot = pads.router.slots.claim_for(2).expect("a free OS slot");
+        pads.router.owner[2] = None;
+        pads.router.slots.seat(2, false, t);
         pads.release_unbuilt(2);
         assert_eq!(
-            pads.slots.slot_of(2),
+            pads.router.slots.slot_of(2),
             Some(slot),
             "a re-sent removal freed the grace"
         );
@@ -2876,8 +2686,8 @@ mod tests {
     fn a_removal_sent_twice_keeps_the_first_ones_grace() {
         use punktfunk_core::input::{GamepadEvent, GamepadFrame};
         let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
-        let slot = pads.slots.claim_for(0).expect("a free OS slot");
-        pads.owner[0] = Some(GamepadPref::Xbox360);
+        let slot = pads.router.slots.claim_for(0).expect("a free OS slot");
+        pads.router.owner[0] = Some(GamepadPref::Xbox360);
         pads.handle(&GamepadEvent::State(GamepadFrame {
             index: 0,
             active_mask: 0,
@@ -2887,11 +2697,16 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(2));
         pads.release_unbuilt(0);
         pads.unplug_all(&WirePads::default());
-        assert_eq!(pads.slots.slot_of(0), Some(slot), "held through the grace");
-        pads.slots
+        assert_eq!(
+            pads.router.slots.slot_of(0),
+            Some(slot),
+            "held through the grace"
+        );
+        pads.router
+            .slots
             .release_due(first + crate::inject::pad_pool::RELEASE_GRACE);
         assert_eq!(
-            pads.slots.slot_of(0),
+            pads.router.slots.slot_of(0),
             None,
             "the first removal's grace counts"
         );
@@ -2906,11 +2721,11 @@ mod tests {
         static POOL: crate::inject::pad_pool::PadSlotPool =
             crate::inject::pad_pool::PadSlotPool::new();
         let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
-        pads.slots = crate::inject::pad_pool::PadSlotMap::with_pool(&POOL);
+        pads.router.slots = crate::inject::pad_pool::PadSlotMap::with_pool(&POOL);
         for wire in 0..2 {
-            pads.slots.claim_for(wire).expect("a free OS slot");
+            pads.router.slots.claim_for(wire).expect("a free OS slot");
         }
-        pads.owner[1] = Some(GamepadPref::Xbox360);
+        pads.router.owner[1] = Some(GamepadPref::Xbox360);
         let remove = |index| {
             GamepadEvent::State(GamepadFrame {
                 index,
@@ -2920,8 +2735,15 @@ mod tests {
         };
         pads.handle(&remove(0));
         pads.handle(&remove(1));
-        assert_eq!(pads.slots.slot_of(0), None, "a pad with no device waited");
-        assert!(pads.slots.slot_of(1).is_some(), "a device lost its grace");
+        assert_eq!(
+            pads.router.slots.slot_of(0),
+            None,
+            "a pad with no device waited"
+        );
+        assert!(
+            pads.router.slots.slot_of(1).is_some(),
+            "a device lost its grace"
+        );
     }
 
     /// Every client numbers its first pad 0. With another session on the host, wire pad 0 plays
@@ -2934,16 +2756,18 @@ mod tests {
         let mut other_session = PadSlotMap::with_pool(&POOL);
         let taken = other_session.claim_for(0).expect("a free OS slot");
         let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
-        pads.slots = PadSlotMap::with_pool(&POOL);
+        pads.router.slots = PadSlotMap::with_pool(&POOL);
         let frame = GamepadEvent::State(GamepadFrame {
             index: 0,
             active_mask: 0b1,
             ..Default::default()
         });
-        let (slot, _, ev) = pads.place(0, true, &frame).expect("a free OS slot");
+        let now = std::time::Instant::now();
+        let placed = pads.router.place(&frame, now).expect("a free OS slot");
+        let slot = placed.slot;
         assert_ne!(slot, taken, "two sessions share an OS slot");
-        let GamepadEvent::State(f) = ev else {
-            panic!("a frame came out as {ev:?}");
+        let GamepadEvent::State(f) = placed.ev else {
+            panic!("a frame came out as {:?}", placed.ev);
         };
         assert_eq!(
             (f.index, f.active_mask),
@@ -2970,13 +2794,14 @@ mod tests {
             let declared = GamepadPref::from_u8(declared);
             let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
             let mut pads = Pads::new(GamepadPref::XboxOne, PadIdentity::anonymous(), false);
-            pads.slots = PadSlotMap::with_pool(pool);
+            pads.router.slots = PadSlotMap::with_pool(pool);
             pads.set_kind(0, declared);
             for (idx, want) in [(0, declared), (1, GamepadPref::XboxOne)] {
                 let frame = attached(idx as i16);
-                let (_, kind, _) = pads.place(idx, true, &frame).expect("a free OS slot");
+                let now = std::time::Instant::now();
+                let kind = pads.router.place(&frame, now).expect("a free OS slot").kind;
                 assert_eq!(kind, resolve_pad_kind(want, false), "{want:?}");
-                assert_eq!(pads.device_kind(idx), Some(kind), "{want:?}");
+                assert_eq!(pads.router.device_kind(idx), Some(kind), "{want:?}");
             }
         }
     }
@@ -2991,19 +2816,23 @@ mod tests {
         let buzzing = || {
             let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
             let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
-            pads.slots = PadSlotMap::with_pool(pool);
-            pads.kinds[3] = GamepadPref::DualSense;
+            pads.router.slots = PadSlotMap::with_pool(pool);
+            pads.router.kinds[3] = GamepadPref::DualSense;
             pads.declared[3] = Some(GamepadPref::DualSense);
             let fake = crate::inject::fake_pads::Buzzing;
-            pads.backends.fake(GamepadPref::DualSense, fake);
+            pads.router.backends.fake(GamepadPref::DualSense, fake);
             pads.handle(&attached(3));
-            assert_eq!(pads.slots.slot_of(3), Some(0), "wire pad 3 plays on slot 0");
+            assert_eq!(
+                pads.router.slots.slot_of(3),
+                Some(0),
+                "wire pad 3 plays on slot 0"
+            );
             pads
         };
         let mut leases = RumbleLeases::new(400, std::time::Instant::now());
         let mut sent = |pads: &mut Pads, forward| {
             let (mut rumble, mut out) = (Vec::new(), Vec::new());
-            pads.pump(
+            pads.router.pump(
                 forward,
                 |pad, low, high, lt, rt| rumble.push(leases.on_level(pad, (low, high, lt, rt))),
                 |h| out.push(h),
