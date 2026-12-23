@@ -18,7 +18,7 @@ mod tests;
 mod tree;
 
 #[allow(unused_imports)] // A component names what it needs.
-pub(crate) use motion::{Moves, To};
+pub(crate) use motion::{Enter, Moves, To};
 #[cfg(test)]
 pub(crate) use tree::Work;
 pub(crate) use tree::{Attr, Kind, Tree};
@@ -64,6 +64,7 @@ pub(crate) type Fire<'a> = &'a mut dyn FnMut(usize, Event) -> bool;
 pub(crate) struct Look {
     /// How far it has gone to its focused look, 0–1.
     pub(crate) focus: f64,
+    /// How far it, or a node around it, has arrived ([`Enter::Row`]).
     pub(crate) arrived: EntranceAt,
     /// How far down the recoil of a refused move has it, px.
     pub(crate) recoil: f64,

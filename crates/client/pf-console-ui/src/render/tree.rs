@@ -9,7 +9,7 @@
 //! node's rectangle lies in the content of the scroll around it, so scrolling moves no
 //! rectangle and needs no layout.
 
-use super::motion::{Motion, Moved, Moves, To};
+use super::motion::{Enter, Motion, Moved, Moves, To};
 use super::Painted;
 use crate::anim::{Entrance, Spring};
 use crate::el::places::Places;
@@ -103,6 +103,7 @@ pub(crate) enum Attr {
     Tone(Tone),
     /// Gives a value a goal. The tree moves it there from where it is.
     Send(Moves, Option<To>),
+    Enter(Option<Enter>),
 }
 
 pub(super) struct Node {
@@ -201,8 +202,10 @@ pub(crate) struct Tree {
     /// The recoil of a refused move, design units.
     pub(super) bump: Spring,
     pub(super) age: f64,
-    /// The nodes arriving, from the first frame until the last of them has.
-    pub(super) entrance: Option<Entrance>,
+    /// The rows and the cards arriving ([`Enter`]), until the last of them has.
+    pub(super) entrance: Option<[Entrance; 2]>,
+    /// The nodes have started to arrive.
+    pub(super) came: bool,
     /// Nothing has been drawn yet: the first frame lands every motion at once.
     pub(super) fresh: bool,
     pub(super) work: Work,
@@ -243,6 +246,7 @@ impl Default for Tree {
             bump: Spring::rest(0.0),
             age: 0.0,
             entrance: None,
+            came: false,
             fresh: true,
             work: Work::default(),
             done: Work::default(),
@@ -381,14 +385,8 @@ impl Tree {
                 self.node_mut(node).kind = Kind::Paint(painter);
                 self.resized(node);
             }
-            Attr::Send(moves, to) => {
-                let motion = &mut self.node_mut(node).motion;
-                let first = motion.is_none();
-                motion.get_or_insert_default().send(moves, to);
-                if first {
-                    self.order = None;
-                }
-            }
+            Attr::Send(moves, to) => self.motion(node).send(moves, to),
+            Attr::Enter(enter) => self.motion(node).enter = enter,
             Attr::Style(style) => self.reword(node, |s, _| *s = style),
             Attr::Tone(tone) => self.reword(node, |_, t| *t = tone),
         }
@@ -433,6 +431,14 @@ impl Tree {
 
     pub(super) fn node_mut(&mut self, node: NodeId) -> &mut Node {
         self.nodes.get_node_context_mut(node).expect("a live node")
+    }
+
+    /// What `node` does by itself, for an edit. From here on every frame steps it.
+    fn motion(&mut self, node: NodeId) -> &mut Motion {
+        if self.node(node).motion.is_none() {
+            self.order = None;
+        }
+        self.node_mut(node).motion.get_or_insert_default()
     }
 
     /// Changes a length. The next layout gives it to taffy.
@@ -569,6 +575,11 @@ impl Tree {
     /// The focus targets in tree order, as last [`Self::listed`].
     pub(super) fn targets(&self) -> &[NodeId] {
         self.order.as_ref().map_or(&[], |o| &o.targets)
+    }
+
+    /// The nodes that move by themselves, as last [`Self::listed`].
+    pub(super) fn moving(&self) -> &[NodeId] {
+        self.order.as_ref().map_or(&[], |o| &o.moving)
     }
 
     fn list(&self, node: NodeId, order: &mut Order) {

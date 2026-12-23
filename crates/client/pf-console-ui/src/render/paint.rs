@@ -8,7 +8,7 @@
 use super::motion::stands;
 use super::tree::{id, Kind, Node, Scrolled, Tree};
 use super::{Fire, Look};
-use crate::anim::{approach, entrances, Entrance, EntranceAt, Spring, BUMP_C, BUMP_K};
+use crate::anim::{approach, EntranceAt, Spring, BUMP_C, BUMP_K};
 use crate::el::layout::{hand_off, take_over};
 use crate::el::places::Placed;
 use crate::el::PLATE_SHADOW_REACH;
@@ -43,6 +43,7 @@ impl Tree {
         }
         self.reseat(fire);
         self.follow(ui, k);
+        self.arrive(dt, ui.reduce_motion);
         self.run(k, dt, self.fresh || ui.reduce_motion);
         let at = self.step(ui, dt);
         self.paint(canvas, ui, fonts, k, dt, at);
@@ -69,22 +70,11 @@ impl Tree {
         }
     }
 
-    /// Steps the arrival, each target's look and the recoil. Answers where the focused node
+    /// Steps each target's look and the recoil. Answers where the focused node
     /// stands among the targets.
     fn step(&mut self, ui: &Frame, dt: f64) -> Option<usize> {
         let focus = self.focus;
         let at = (self.targets().iter()).position(|t| Some(*t) == focus);
-        self.age += dt;
-        if self.fresh {
-            let from = at.unwrap_or(0);
-            self.entrance = Some(Entrance::new(
-                entrances::ROWS,
-                from,
-                self.age,
-                ui.reduce_motion,
-            ));
-        }
-        self.entrance = self.entrance.filter(|e| !e.done(self.age));
         for i in 0..self.targets().len() {
             let target = self.targets()[i];
             let to = f64::from(u8::from(Some(target) == focus));
@@ -121,8 +111,6 @@ impl Tree {
             placed: &mut self.places.placed,
             plate: &mut self.plate,
             focus: self.focus.zip(at),
-            entrance: self.entrance,
-            age: self.age,
             recoil: self.bump.pos,
             targets: 0,
             canvas,
@@ -199,8 +187,6 @@ struct Walk<'a> {
     plate: &'a mut Plate,
     /// The focused node, and its place among the targets.
     focus: Option<(NodeId, usize)>,
-    entrance: Option<Entrance>,
-    age: f64,
     recoil: f64,
     /// Targets walked so far.
     targets: usize,
@@ -249,7 +235,7 @@ impl<'a> Walk<'a> {
         let mut visible = rect;
         let shown = view.clip.is_none_or(|c| visible.intersect(c));
         if let Some(corner) = n.focusable {
-            look = self.look(n);
+            look = self.look(n, look);
             // A target out of view still answers a direction; it only stops taking a pointer.
             let shows = if shown { visible } else { Rect::new_empty() };
             self.placed.push(Placed {
@@ -263,6 +249,7 @@ impl<'a> Walk<'a> {
             });
         }
         look.number = n.moved.number;
+        look.arrived = n.moved.arrived.unwrap_or(look.arrived);
         // A press dips the focused node with its plate.
         let dip = match self.focus {
             Some((on, _)) if on == node => self.plate.press_scale(),
@@ -366,13 +353,13 @@ impl<'a> Walk<'a> {
         self.plate.draw(canvas, clip, k, ui.reduced_ui, ui);
     }
 
-    /// The next target's look.
-    fn look(&mut self, n: &Node) -> Look {
+    /// The next target's look, standing in a node with the look `around`.
+    fn look(&mut self, n: &Node, around: Look) -> Look {
         let i = self.targets;
         self.targets += 1;
         Look {
             focus: n.lit,
-            arrived: (self.entrance).map_or(EntranceAt::SETTLED, |e| e.at(i, self.age)),
+            arrived: around.arrived,
             recoil: (self.focus).map_or(0.0, |(_, on)| self.recoil * self.k * whip(i.abs_diff(on))),
             number: None,
         }

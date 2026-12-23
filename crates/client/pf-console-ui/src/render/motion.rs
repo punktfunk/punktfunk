@@ -1,5 +1,6 @@
 //! What moves a node by itself: its place, its size, its strength, and a number its painter
-//! draws from. An owner names a goal ([`To`]) and the tree gets there.
+//! draws from. An owner names a goal ([`To`]) and the tree gets there. A node can also arrive
+//! ([`Enter`]).
 //!
 //! Motion changes how a node is drawn and never how it is laid out, so a frame in which only
 //! motion runs edits nothing and lays nothing out. Each frame [`Tree::step`] leaves what came of
@@ -7,7 +8,7 @@
 //! read that.
 
 use super::tree::{Kind, Node, Tree};
-use crate::anim::Spring;
+use crate::anim::{entrances, Entrance, EntranceAt, Spring, ENTER_RISE, ENTER_SCALE};
 use skia_safe::{Matrix, Point, Rect};
 use taffy::{NodeId, TaffyTree};
 
@@ -16,6 +17,18 @@ use taffy::{NodeId, TaffyTree};
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) struct To(pub(crate) f64, pub(crate) (f64, f64));
+
+/// How a node arrives, once, and its place in the order. The nodes arrive outward from the place
+/// of the focused one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // A component names what it needs.
+pub(crate) enum Enter {
+    /// As a row of a list ([`entrances::ROWS`]). Its painter draws it coming, from
+    /// [`super::Look::arrived`].
+    Row(usize),
+    /// As a card ([`entrances::CARDS`]). The tree raises it to its size and place, and fades it in.
+    Card(usize),
+}
 
 /// The values of a node that go to a goal.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,6 +72,7 @@ impl Track {
 pub(super) struct Motion {
     /// By [`Moves`].
     tracks: [Option<Track>; 5],
+    pub(super) enter: Option<Enter>,
 }
 
 impl Motion {
@@ -77,7 +91,7 @@ impl Motion {
 }
 
 /// How this frame draws a node, beside where it was laid out.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Moved {
     /// px
     pub(super) by: (f32, f32),
@@ -85,6 +99,7 @@ pub(super) struct Moved {
     pub(super) scale: f32,
     pub(super) opacity: f32,
     pub(super) number: Option<f64>,
+    pub(super) arrived: Option<EntranceAt>,
 }
 
 impl Moved {
@@ -93,6 +108,7 @@ impl Moved {
         scale: 1.0,
         opacity: 1.0,
         number: None,
+        arrived: None,
     };
 
     /// Takes a node that was laid out at `rect`, and all it holds, to where it is drawn.
@@ -131,11 +147,33 @@ pub(super) fn stands(nodes: &TaffyTree<Node>, node: NodeId, within: Option<NodeI
 }
 
 impl Tree {
+    /// Lets the nodes with an [`Enter`] arrive, from the first frame that has any until the last
+    /// of them has. One that comes after that stands at once.
+    pub(super) fn arrive(&mut self, dt: f64, reduced: bool) {
+        self.age += dt;
+        let place = |n: &Node| match n.motion.as_ref()?.enter? {
+            Enter::Row(i) | Enter::Card(i) => Some(i),
+        };
+        if !self.came && self.moving().iter().any(|n| place(self.node(*n)).is_some()) {
+            self.came = true;
+            let mut at = self.focus;
+            while at.is_some_and(|n| place(self.node(n)).is_none()) {
+                at = at.and_then(|n| self.nodes.parent(n));
+            }
+            let from = at.and_then(|n| place(self.node(n))).unwrap_or(0);
+            let new = |spec| Entrance::new(spec, from, self.age, reduced);
+            self.entrance = Some([new(entrances::ROWS), new(entrances::CARDS)]);
+        }
+        self.entrance = (self.entrance).filter(|both| both.iter().any(|e| !e.done(self.age)));
+    }
+
     /// Steps what moves by itself and leaves in each such node how it is drawn. `snap` lands
     /// every value on its goal.
     pub(super) fn run(&mut self, k: f64, dt: f64, snap: bool) {
-        for i in 0..self.listed().moving.len() {
-            let node = self.listed().moving[i];
+        for i in 0..self.moving().len() {
+            let node = self.moving()[i];
+            let entrance = self.entrance;
+            let age = self.age;
             let n = self.node_mut(node);
             let motion = n.motion.as_deref_mut().expect("listed as moving");
             for moves in [
@@ -149,15 +187,25 @@ impl Tree {
                     track.step(moves, dt, snap);
                 }
             }
-            let px = |moves| (motion.now(moves).unwrap_or(0.0) * k) as f32;
+            let (mut row, mut card) = (None, EntranceAt::SETTLED);
+            if let (Some(enter), Some([rows, cards])) = (motion.enter, entrance) {
+                match enter {
+                    Enter::Row(i) => row = Some(rows.at(i, age)),
+                    Enter::Card(i) => card = cards.at(i, age),
+                }
+            }
+            let px = |moves, more| ((motion.now(moves).unwrap_or(0.0) + more) * k) as f32;
+            let rise = (1.0 - card.travel) * ENTER_RISE;
+            let grown = ENTER_SCALE + (1.0 - ENTER_SCALE) * card.travel;
             // A spring runs past its goal, and nothing is smaller than gone.
-            let scale = motion.now(Moves::Scale).unwrap_or(1.0).max(0.001);
-            let opacity = motion.now(Moves::Opacity).unwrap_or(1.0);
+            let scale = (motion.now(Moves::Scale).unwrap_or(1.0) * grown).max(0.001);
+            let opacity = motion.now(Moves::Opacity).unwrap_or(1.0) * card.fade;
             n.moved = Moved {
-                by: (px(Moves::X), px(Moves::Y)),
+                by: (px(Moves::X, 0.0), px(Moves::Y, rise)),
                 scale: scale as f32,
                 opacity: opacity.clamp(0.0, 1.0) as f32,
                 number: motion.now(Moves::Number),
+                arrived: row,
             };
         }
     }

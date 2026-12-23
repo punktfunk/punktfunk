@@ -114,6 +114,7 @@ fn View(state: Rc<BindPreset>, bound: Option<String>) -> Element {
                         focusable: corner::BLOCK,
                         label: row.spoken(),
                         painter: Painted::new(row),
+                        enter: Enter::Row(i),
                         onactivate: move |_| send(Msg::Choose(i)),
                     }
                 }

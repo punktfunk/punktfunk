@@ -468,3 +468,58 @@ fn a_painter_is_handed_its_number() {
     frame(&mut tree);
     assert!((1.0..1.5).contains(&number().unwrap()), "on its way");
 }
+
+/// Rows and cards arrive outward from the focused node; what has no place in the order, or comes
+/// once all have arrived, stands at once.
+#[test]
+fn a_node_with_a_place_arrives() {
+    let (mut tree, scroll, blocks) = list(6);
+    let seen: Vec<_> = blocks.iter().map(|_| Seen::default()).collect();
+    for (i, b) in blocks.iter().enumerate() {
+        tree.set(*b, Attr::Painter(Some(Painted::new(seen[i].clone()))));
+        let enter = if i < 3 { Enter::Row(i) } else { Enter::Card(i) };
+        tree.set(*b, Attr::Enter((i != 2).then_some(enter)));
+    }
+    tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+    let row = |i: usize| seen[i].0.get().unwrap().arrived;
+    for _ in 0..8 {
+        frame(&mut tree);
+    }
+    assert!(row(0).travel < row(1).travel && row(1).travel < 1.0);
+    assert_eq!(row(2), EntranceAt::SETTLED, "it has no place");
+    assert_eq!(
+        tree.node(blocks[1]).moved,
+        motion::Moved {
+            arrived: Some(row(1)),
+            ..motion::Moved::STILL
+        }
+    );
+    let card = |t: &Tree, i: usize| t.node(blocks[i]).moved;
+    let (near, far) = (card(&tree, 3), card(&tree, 5));
+    assert_eq!(row(3), EntranceAt::SETTLED, "the tree draws it coming");
+    assert!(near.scale > far.scale && far.scale < 1.0 && far.by.1 > 0.0);
+    assert!(near.opacity > far.opacity && far.opacity < 1.0);
+    assert_eq!(tree.done, tree::Work::default());
+    for _ in 0..60 {
+        frame(&mut tree);
+    }
+    assert!(tree.entrance.is_none());
+    assert_eq!(card(&tree, 5), motion::Moved::STILL);
+
+    let late = block(&mut tree, 50.0);
+    tree.set(late, Attr::Enter(Some(Enter::Card(6))));
+    tree.append(scroll, late);
+    frame(&mut tree);
+    assert_eq!(tree.node(late).moved, motion::Moved::STILL);
+}
+
+#[test]
+fn a_node_under_reduce_motion_only_fades_in() {
+    let (mut tree, _, blocks) = list(2);
+    tree.set(blocks[1], Attr::Enter(Some(Enter::Card(1))));
+    frame_reduced(&mut tree);
+    frame_reduced(&mut tree);
+    let moved = tree.node(blocks[1]).moved;
+    assert_eq!((moved.by, moved.scale), ((0.0, 0.0), 1.0));
+    assert!(moved.opacity > 0.0 && moved.opacity < 1.0);
+}
