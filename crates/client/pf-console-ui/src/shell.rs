@@ -1132,6 +1132,7 @@ impl Shell {
         };
         let host = host.clone();
         let shelf = crate::screens::library::LibraryScreen::embedded(&host);
+        // All this asks for is where Home's focus goes, and Home has taken that when it returns.
         home.set_shelf(shelf, &mut ctx, &mut Outbox::default());
         self.send_cmd(ConsoleCmd::fetch_library(&host));
         self.ask_profiles(&host);
@@ -2052,6 +2053,8 @@ impl Shell {
             self.actions.push_back(OverlayAction::Quit);
         }
         if fx.browse {
+            // The menu that asks for this has left by now, and Home stands under no other screen
+            // that raises one. All it asks for is where its focus goes, which it takes itself.
             let below = match self.ctx_and_top() {
                 (mut ctx, Screen::Home(home)) => home.browse(&mut ctx, &mut Outbox::default()),
                 _ => false,
