@@ -207,6 +207,8 @@ struct Session {
     word: f64,
     /// When each rig was put in.
     swaps: Vec<i64>,
+    /// A controller is heard with each exposure.
+    heard: bool,
 }
 
 impl Session {
@@ -227,6 +229,7 @@ impl Session {
             reported: t,
             word: 1.5,
             swaps: Vec::new(),
+            heard: true,
         }
     }
 
@@ -270,6 +273,9 @@ impl Session {
     /// One exposure now, with its head pose record.
     fn expose(&mut self) {
         let _ = self.headset.feed_pose(&self.pose_record(), self.t);
+        if self.heard {
+            self.hands.hear(self.t);
+        }
         let _ = (self.hands).lights(&self.packet(), self.t + LIGHTS_WAY_NS);
         let swapped = (lock(&self.hands.state).learning.as_ref()).and_then(|l| l.swapped_ns);
         if let Some(at) = swapped.filter(|at| self.swaps.last() != Some(at)) {
@@ -369,6 +375,12 @@ impl Session {
 impl Hands {
     fn learner(&self) -> &LearnerThread {
         self.learner.as_ref().unwrap()
+    }
+
+    /// The left controller is there and reported at `t`; the solver gets no report.
+    fn hear(&self, t: i64) {
+        let mut lights = lock(&self.timing);
+        (lights.heard_ns[0], lights.gone[0]) = (Some(t), false);
     }
 }
 
@@ -507,6 +519,7 @@ fn lights_without_a_head_pose_are_learned_from() {
     let from = s.t;
     while !s.placed() {
         assert!(s.t < from + 60_000 * MS);
+        s.hands.hear(s.t);
         let _ = s.hands.lights(&s.packet(), s.t + LIGHTS_WAY_NS);
         s.hands.learner().settle();
         s.t += 100 * MS;
@@ -1238,6 +1251,31 @@ fn the_slot_holds_one_exposure() {
     drop(gate);
 }
 
+/// Lamps and a moving head give the learner no work while no controller is there: none was heard,
+/// the last one was silent for 500 ms, or it was detached. One that reports is learned from.
+#[test]
+fn lights_without_a_controller_are_not_learned_from() {
+    let mut s = Session::new(made(0), None);
+    let desk = s.hands.learner().desk().clone();
+    s.heard = false;
+    assert_eq!(s.learn(60, Session::placed), None);
+    assert_eq!(desk.exposures(), 0);
+    for detached in [false, true] {
+        let before = desk.exposures();
+        s.hands.hear(s.t);
+        // Ten a second: heard 9 ms to 409 ms ago.
+        s.learn(1, |_| detached);
+        if detached {
+            s.hands.gone(Side::Left);
+            s.learn(1, |_| false);
+        }
+        let given = desk.exposures() - before;
+        assert_eq!(given, if detached { 1 } else { 5 });
+    }
+    s.heard = true;
+    assert!(s.learn(60, Session::placed).is_some());
+}
+
 /// Packets of ten exposures a second, for a session that is closed at any moment.
 fn packets(made: &Made, n: usize) -> Vec<(i64, Vec<u8>)> {
     let lens = &made.play.rig.calibration.cameras[0].lens;
@@ -1270,6 +1308,7 @@ fn it_can_be_closed_at_any_moment() {
         // The first start is due at the 20th scene: closed while it runs, each round a little later.
         let hands = open(None);
         for (k, (t, packet)) in packets.iter().enumerate().take(24 + round % 36) {
+            hands.hear(*t);
             let _ = hands.lights(packet, *t);
             if k < 20 {
                 hands.learner().settle();
@@ -1280,6 +1319,7 @@ fn it_can_be_closed_at_any_moment() {
     }
     let hands = open(Some(&dir));
     for (t, packet) in &packets {
+        hands.hear(*t);
         let _ = hands.lights(packet, *t);
         hands.learner().settle();
     }
@@ -1297,6 +1337,7 @@ fn it_can_be_closed_at_any_moment() {
                 scope.spawn(|| hands.finish());
             }
             for (t, packet) in &packets[..round % 5] {
+                hands.hear(*t);
                 let _ = hands.lights(packet, *t);
             }
         });
@@ -1369,6 +1410,7 @@ fn a_start_after_an_end_reads_the_stored_file() {
         let t = c.tracking().unwrap();
         let gate = t.learner().desk().gate(0);
         while !t.learner().desk().held() {
+            t.hear(s.t);
             let _ = c.feed_lights(&s.packet(), s.t + LIGHTS_WAY_NS);
             s.t += 100 * MS;
             std::thread::sleep(Duration::from_millis(1));

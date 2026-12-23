@@ -546,8 +546,8 @@ pub unsafe extern "C" fn punktfunk_psvr2_camera_mode_request(
 /// controller's report now and then does too: at most 15 ms of work, longer when the thread waits
 /// for a core (134 ms measured on a loaded Mac). The states, the output reports and the controllers'
 /// reports never wait for another call's solve; the calibrations and the hands status do. Everything
-/// else takes microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one monotonic clock, the one
-/// the headset's reports are fed with: `CLOCK_UPTIME_RAW` on a Mac.
+/// else takes microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one monotonic
+/// clock, the one the headset's reports are fed with: `CLOCK_UPTIME_RAW` on a Mac.
 pub struct PunktfunkPsvr2Controllers {
     inner: pf_psvr2::Controllers,
 }
@@ -662,10 +662,10 @@ unsafe fn one_controller<'a>(
 /// [`punktfunk_psvr2_controllers_hands`] or [`punktfunk_psvr2_controllers_learn_hands`] runs; without
 /// one a light report changes nothing, a transfer is kept for the next start, and both answer `Ok`. A
 /// light report that is cut short, older than the one before or out of step with its arrival is
-/// `BadPacket`. A hand is placed only once the headset's camera calibration came. One the placing
-/// cannot use turns the lights off for good: with a file another headset's, without one a
-/// calibration no headset can have. [`punktfunk_psvr2_controllers_hands_status`] says so until the
-/// app ends the placing. `Unsupported` for both in a library built without the hands.
+/// `BadPacket`. A hand is placed only once the headset's camera calibration came. A calibration the
+/// placing cannot use turns the lights off for good: with a file the calibration of another headset,
+/// without a file one that no headset can have. [`punktfunk_psvr2_controllers_hands_status`] says so
+/// until the app ends the placing. `Unsupported` for both in a library built without the hands.
 ///
 /// `changed` (null skips it) gets 1 when a button or a touch changed, and 0 otherwise. A state
 /// leaves after each report that is taken, with [`punktfunk_connection_send_vr_state`].
@@ -808,7 +808,8 @@ pub unsafe extern "C" fn punktfunk_psvr2_controllers_hands(
 
 /// Place both controllers by the headset's cameras without a calibration file. What it needs of the
 /// cameras is learned from the light reports during play, in about a minute, by a thread of the
-/// library. Until then a hand stays at its assumed place beside the head.
+/// library, and only while a controller reports. Until then a hand stays at its assumed place beside
+/// the head.
 ///
 /// `store` (UTF-8, NUL-terminated) is a directory for one small file a headset, made with the first
 /// file: the next start with it places the hands at once. Null or empty: what is learned lasts until

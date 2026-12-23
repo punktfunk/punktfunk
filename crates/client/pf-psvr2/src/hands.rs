@@ -909,32 +909,45 @@ impl Hands {
     /// Takes one light report (interface 8, bulk `0x89`) that arrived at `arrival_ns`. The lens
     /// correction and the head's pose are worked out while the solver's lock is free. Never waits
     /// for the learner's thread.
+    ///
+    /// The learner gets the lights only while a controller is connected and was heard in the last
+    /// [`SILENT_NS`]: without one each light is a lamp's. With no tracker either, the lens correction
+    /// is not worked out.
     pub fn lights(&self, packet: &[u8], arrival_ns: i64) -> Result<(), Refused> {
         let report = LightReport::parse(packet)?;
         let view = self.headset.hand_view();
-        let news = {
-            let timing = &mut lock(&self.timing).timing;
+        let (news, heard) = {
+            let Lights {
+                timing,
+                heard_ns,
+                gone,
+                ..
+            } = &mut *lock(&self.timing);
+            let heard = (heard_ns.iter().zip(&*gone))
+                .any(|(h, gone)| !gone && h.is_some_and(|h| arrival_ns - h < SILENT_NS));
             if let Some((us, at)) = view.motion {
                 timing.motion(us, at);
             }
             let lights = (0..CAMERAS).map(|c| report.count(c)).sum();
             timing.exposure(lights, report.time_us(), arrival_ns);
-            timing.news()
+            (timing.news(), heard)
         };
         write_down(news);
         let time_us = report.time_us();
         let new = self.learner.as_ref().and_then(LearnerThread::take_rig);
-        let (rig, learning, replaced) = {
+        let (rig, learning, solves, replaced) = {
             let mut st = lock(&self.state);
             let replaced = st.renew(new, view.record.as_ref().map(|r| &r[..]), arrival_ns);
-            let learning =
-                (st.learning.as_ref()).map(|l| (l.factory.clone(), l.kept_turn, l.stored));
-            (st.rig.clone(), learning, replaced)
+            let learning = (st.learning.as_ref())
+                .filter(|_| heard)
+                .map(|l| (l.factory.clone(), l.kept_turn, l.stored));
+            (st.rig.clone(), learning, st.tracker.is_some(), replaced)
         };
         replaced.finish();
         let head = head_at(&view.poses, time_us, rig.calibration.head_late_ns);
         // The learner needs no head pose.
-        let lights = (head.is_some() || learning.is_some()).then(|| rig.lights(&report));
+        let wanted = solves && head.is_some() || learning.is_some();
+        let lights = wanted.then(|| rig.lights(&report));
         let (solved, placed, seen, of) = {
             let mut guard = lock(&self.state);
             let exposures = guard.status.exposures;

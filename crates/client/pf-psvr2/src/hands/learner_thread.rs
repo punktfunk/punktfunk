@@ -159,6 +159,8 @@ impl LearnerThread {
         };
         if mail.exposure.is_none() && !mail.stop {
             mail.exposure = Some(exposure);
+            #[cfg(test)]
+            (mail.test.exposures += 1);
             drop(mail);
             self.desk.wake.notify_one();
         }
@@ -337,6 +339,8 @@ struct Held {
     now: bool,
     /// Pieces done or begun.
     pieces: u32,
+    /// Exposures left for the thread.
+    exposures: u32,
     /// The tracker refuses every rig.
     refuse: bool,
 }
@@ -387,6 +391,10 @@ impl Desk {
 
     pub(super) fn pieces(&self) -> u32 {
         lock(&self.mail).test.pieces
+    }
+
+    pub(super) fn exposures(&self) -> u32 {
+        lock(&self.mail).test.exposures
     }
 
     pub(super) fn refuse(&self, refuse: bool) {
