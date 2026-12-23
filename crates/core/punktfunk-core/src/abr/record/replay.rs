@@ -28,13 +28,10 @@ pub fn replay(record: &Record) -> String {
     let mut replayed = record.clone();
     let entries = &mut replayed.entries;
     entries.retain(|(_, e)| !matches!(e, Entry::Decision(_)));
-    let mut told = None;
+    let mut told = Told::default();
     for (at_us, decision) in decisions(record) {
-        let d = Decision::from(&decision);
-        let tells = Some((d.target, d.stage, d.why, d.hold_video));
-        if std::mem::replace(&mut told, tells) != tells || decision.trouble {
-            entries.push((at_us, Entry::Decision(d)));
-        }
+        let told = told.take(&decision);
+        entries.extend(told.map(|d| (at_us, Entry::Decision(d))));
     }
     // Stable, so a decision stays behind the entries of its own moment.
     entries.sort_by_key(|(at_us, _)| *at_us);

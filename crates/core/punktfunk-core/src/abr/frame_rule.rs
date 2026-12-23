@@ -303,6 +303,8 @@ pub struct Decision {
     pub sample: Option<f64>,
     /// This step met trouble on the link.
     pub trouble: bool,
+    /// The part of the window's packets that did not arrive.
+    pub loss: f64,
 }
 
 /// Nearest-rank percentile: of eight values, the 75th is the third largest.
@@ -1081,6 +1083,7 @@ impl Host {
             hold_video,
             sample: None,
             trouble,
+            loss: lost / packets.max(1.0),
         }
     }
 }

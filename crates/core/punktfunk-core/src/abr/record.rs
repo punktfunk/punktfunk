@@ -43,6 +43,8 @@ const KIND_PICTURE: u8 = 5;
 const KIND_RATE: u8 = 6;
 const KIND_NOTE: u8 = 7;
 const KIND_DECISION: u8 = 8;
+const KIND_TRAIN: u8 = 9;
+const KIND_TRAIN_ARRIVAL: u8 = 10;
 
 const NOTE_MISSING: u8 = 1;
 const NOTE_END: u8 = 2;
@@ -65,6 +67,10 @@ pub enum Entry {
     Arrival(Arrival),
     HandedToDecoder(FrameTime),
     PictureOut(FrameTime),
+    /// The opening train left, before the first frame, and how it arrived. Its index and its
+    /// packets are not a frame's.
+    Train(Sent),
+    TrainArrival(Arrival),
     /// The session was given a rate.
     Rate {
         kbps: u32,
@@ -112,6 +118,8 @@ pub enum Control {
     #[default]
     ClientAsks = 0,
     Fixed = 1,
+    /// The host's rule decides.
+    HostDecides = 2,
 }
 
 /// Who asked for a rate.
@@ -193,6 +201,19 @@ impl From<&frame_rule::Decision> for Decision {
             why: d.why,
             hold_video: d.hold_video,
         }
+    }
+}
+
+/// Which decisions a record keeps: one with another target, stage, reason or hold than the one
+/// before it, and each at trouble.
+#[derive(Default)]
+pub struct Told(Option<(u32, Stage, Why, bool)>);
+
+impl Told {
+    pub fn take(&mut self, decision: &frame_rule::Decision) -> Option<Decision> {
+        let d = Decision::from(decision);
+        let tells = Some((d.target, d.stage, d.why, d.hold_video));
+        (std::mem::replace(&mut self.0, tells) != tells || decision.trouble).then_some(d)
     }
 }
 
@@ -330,6 +351,7 @@ impl Config {
             control: match front::<1>(v)? {
                 0 => Control::ClientAsks,
                 1 => Control::Fixed,
+                2 => Control::HostDecides,
                 _ => return Err(PunktfunkError::InvalidArg("unknown rate control")),
             },
             codec: front_str(v)?,
@@ -448,9 +470,17 @@ impl Entry {
                 s.put(out);
                 KIND_SENT
             }
+            Entry::Train(s) => {
+                s.put(out);
+                KIND_TRAIN
+            }
             Entry::Arrival(a) => {
                 out.extend(a.value());
                 KIND_ARRIVAL
+            }
+            Entry::TrainArrival(a) => {
+                out.extend(a.value());
+                KIND_TRAIN_ARRIVAL
             }
             Entry::HandedToDecoder(t) => {
                 out.extend(t.value());
@@ -491,7 +521,9 @@ impl Entry {
         Ok(Some(match kind {
             KIND_CONFIG => Entry::Config(Config::from_value(v)?),
             KIND_SENT => Entry::Sent(Sent::from_value(v)?),
+            KIND_TRAIN => Entry::Train(Sent::from_value(v)?),
             KIND_ARRIVAL => Entry::Arrival(Arrival::from_value(v)?),
+            KIND_TRAIN_ARRIVAL => Entry::TrainArrival(Arrival::from_value(v)?),
             KIND_HANDED => Entry::HandedToDecoder(FrameTime::from_value(v)?),
             KIND_PICTURE => Entry::PictureOut(FrameTime::from_value(v)?),
             KIND_RATE => Entry::Rate {
@@ -663,6 +695,8 @@ mod tests {
             (9_000, Entry::Arrival(arrival)),
             (9_000, Entry::HandedToDecoder(at(Some(7_004_300)))),
             (12_000, Entry::PictureOut(at(None))),
+            (12_000, Entry::Train(sent)),
+            (12_000, Entry::TrainArrival(arrival)),
             (12_001, Entry::Missing(7)),
             (12_002, Entry::Decision(DECISION)),
             ((1 << 48) - 1, Entry::End),
