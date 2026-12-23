@@ -14,12 +14,13 @@
 use super::nvenc_core::{
     apply_low_latency_config, build_init_params, cached_ceiling, cached_split_verdict, encode_cap,
     force_frame_mode, open_split_mode, plan_range_recovery, preset_guid, resolve_slices,
-    resolve_split_subframe, resolve_subframe, seed_config, seed_pic_params, seed_preset_config,
-    session_wave_cycle, slice_offsets_len, slice_ready, store_ceiling, store_split_verdict,
-    subframe_env_forced, unsent_tail, ArbAction, BitstreamLock, CeilingKey, EncodeApi,
-    LowLatencyConfig, NvStatusExt, RangePlan, SplitArbiter, SplitKey,
+    resolve_split_subframe, resolve_subframe, sample_complete, seed_config, seed_pic_params,
+    seed_preset_config, session_wave_cycle, slice_offsets_len, slice_ready, store_ceiling,
+    store_split_verdict, subframe_env_forced, unsent_tail, ArbAction, BitstreamLock, CeilingKey,
+    EncodeApi, LowLatencyConfig, NvStatusExt, RangePlan, SplitArbiter, SplitKey,
 };
 use super::nvenc_status;
+use super::parameter_sets::slice_count;
 use super::{max_forced_split_mode, resolve_split_mode, AuChunk, Codec, EncodedFrame};
 use crate::rfi::{
     plan_frame, FramePlan, FrameRef, MidWave, Pending, Recovery, RecoveryPolicy, Wave, WaveMark,
@@ -413,6 +414,9 @@ pub struct Live {
     /// Chunked poll armed (`slices ≥ 2` ∧ sub-frame ∧ sync retrieve on this thread).
     pub subframe_chunks: bool,
     pub chunk: Option<ChunkState>,
+    /// Slices in this session's first AU: the count the driver really cuts for the one asked
+    /// ([`NvSession::note_slices`]). `None` until that AU finished.
+    slices_cut: Option<u32>,
     /// Armed by a successful RFI; the next submit tags that AU as the recovery anchor. Without
     /// the tag the client lifts only on an IDR, which session glue suppresses after RFI.
     pub pending_anchor: bool,
@@ -459,6 +463,7 @@ impl Default for Live {
             async_rt: None,
             subframe_chunks: false,
             chunk: None,
+            slices_cut: None,
             pending_anchor: false,
             wave: None,
             wave_span: None,
@@ -1546,6 +1551,7 @@ impl NvSession {
         // session (`async_rt` exists only while it is open); unmapped once, here.
         unsafe { self.unmap(p.map) };
         let (data, keyframe) = done.result.map_err(|e| anyhow!("{e}"))?;
+        self.note_slices(&[], &data);
         let data = self.av1_hdr_obus(data, keyframe);
         self.async_rt
             .as_mut()
@@ -1601,6 +1607,7 @@ impl NvSession {
         // SAFETY: the mapping for this retired encode, unmapped once.
         unsafe { self.unmap(p.map) };
         unlocked.map_err(|e| nvenc_status::call_err("unlock_bitstream", e))?;
+        self.note_slices(&[], &data);
         // Sync depth-1: the lock blocked until the ASIC finished.
         self.feed_split_arbiter();
         let data = self.av1_hdr_obus(data, keyframe);
@@ -1615,16 +1622,37 @@ impl NvSession {
         }))
     }
 
+    /// Count the slices of this session's first finished AU, `head` then `tail`, and log them
+    /// beside the count it was opened with. NAL-aligned halves, so no slice spans them.
+    fn note_slices(&mut self, head: &[u8], tail: &[u8]) {
+        if self.slices_cut.is_some() || self.codec == Codec::Av1 {
+            return;
+        }
+        let cut = slice_count(self.codec, head) + slice_count(self.codec, tail);
+        if cut == 0 {
+            return;
+        }
+        self.slices_cut = Some(cut);
+        tracing::info!(
+            asked = self.slices,
+            cut,
+            codec = ?self.codec,
+            width = self.width,
+            height = self.height,
+            "NVENC slices per picture"
+        );
+    }
+
     /// Chunked poll is live now. Dynamic: pipelined escalation and teardown both drop it.
     pub fn supports_chunked_poll(&self) -> bool {
         self.subframe_chunks && self.async_rt.is_none()
     }
 
     /// Slice-boundary chunks of the oldest AU: sample it with doNotWait locks for ~2 frame
-    /// intervals, then finish through one blocking lock. A driver that hands a complete AU out
-    /// once (R620) finishes on the sample that saw it complete. A finish that disowns the
-    /// sampled bytes latches sub-frame off. A session that cannot chunk hands out one whole-AU
-    /// chunk.
+    /// intervals, then finish through one blocking lock. The sample that sees the AU complete
+    /// ([`sample_complete`]) ends the wait, and on a driver that hands a complete AU out once
+    /// (R620) it is the finish. A finish that disowns the sampled bytes latches sub-frame off.
+    /// A session that cannot chunk hands out one whole-AU chunk.
     pub fn poll_chunk(&mut self) -> Result<Option<AuChunk>> {
         if !self.supports_chunked_poll() && self.chunk.is_none() {
             return Ok(self.poll()?.map(AuChunk::whole));
@@ -1639,14 +1667,15 @@ impl NvSession {
             front.idr_hint,
             front.mark,
         );
-        // A driver that never publishes intermediate slices costs this budget, then the lock.
+        // Bounds the wait on a picture that encodes slower than the stream runs.
         let budget = Duration::from_micros(2_000_000 / self.fps.max(1) as u64);
+        let cut = self.slices_cut.unwrap_or(self.slices).min(self.slices);
         let t0 = Instant::now();
         // The most bytes this call's samples showed. An earlier call's ended in a chunk, which
         // `emitted` covers.
         let mut seen = 0;
-        // The sample that showed every slice, as [`unsent_tail`] judges it. R620 hands a complete
-        // AU out once, to that sample.
+        // The sample that showed the complete AU, as [`unsent_tail`] judges it. R620 hands a
+        // complete AU out once, to that sample.
         let mut complete: Option<(usize, Option<Vec<u8>>)> = None;
         loop {
             let emitted = self.chunk.as_ref().map_or(0, |c| c.emitted);
@@ -1667,9 +1696,9 @@ impl NvSession {
                 let n = lock.info().numSlices;
                 let bytes = lock.bytes().len();
                 seen = seen.max(bytes);
-                if n >= self.slices {
-                    // Every slice readable: finish through the blocking lock (`numSlices`
-                    // alone is not trusted across driver branches), with this read in hand.
+                if sample_complete(lock.info().hwEncodeStatus, n, cut) {
+                    // Every slice readable: finish through the blocking lock (a sample alone is
+                    // not trusted across driver branches), with this read in hand.
                     let shadow = self.chunk.as_ref().map_or(&[][..], |c| &c.shadow[..]);
                     complete = Some(unsent_tail(shadow, emitted, seen, lock.bytes()));
                     drop(lock);
@@ -1758,6 +1787,7 @@ impl NvSession {
         // SAFETY: the mapping for this retired encode, unmapped once.
         unsafe { self.unmap(p.map) };
         unlocked.map_err(|e| nvenc_status::call_err("unlock_bitstream (chunk finish)", e))?;
+        self.note_slices(&cs.shadow, &data);
         if cs.opened && keyframe != p.idr_hint {
             // P-only + infinite GOP never diverges; if it did, earlier chunks had the wrong flag.
             tracing::warn!(
@@ -2146,7 +2176,6 @@ mod recovery_tests {
         );
         create_bitstream(*mut c_void, *mut nv::NV_ENC_CREATE_BITSTREAM_BUFFER);
         release(*mut c_void, *mut c_void);
-        lock(*mut c_void, *mut nv::NV_ENC_LOCK_BITSTREAM);
         register(*mut c_void, *mut nv::NV_ENC_REGISTER_RESOURCE);
         map(*mut c_void, *mut nv::NV_ENC_MAP_INPUT_RESOURCE);
         invalidate(*mut c_void, u64);
@@ -2169,6 +2198,41 @@ mod recovery_tests {
                 nv::NVENCSTATUS::NV_ENC_ERR_GENERIC
             }
         }
+    }
+
+    /// What a sample answers: `(hwEncodeStatus, numSlices, bytes)`.
+    type Sample = (u32, u32, &'static [u8]);
+
+    thread_local! {
+        /// The driver's answers to doNotWait locks, in order; the last one repeats.
+        static SAMPLES: std::cell::RefCell<VecDeque<Sample>> = const {
+            std::cell::RefCell::new(VecDeque::new())
+        };
+        /// The bytes a blocking lock hands out.
+        static FINISH: std::cell::Cell<&'static [u8]> = const { std::cell::Cell::new(&[]) };
+    }
+
+    unsafe extern "C" fn lock(
+        _: *mut c_void,
+        out: *mut nv::NV_ENC_LOCK_BITSTREAM,
+    ) -> nv::NVENCSTATUS {
+        // SAFETY: the session passes a live, version-set struct.
+        let out = unsafe { &mut *out };
+        let (status, slices, bytes) = match out.doNotWait() {
+            0 => (0, 0, FINISH.get()),
+            _ => SAMPLES.with_borrow_mut(|s| {
+                let next = if s.len() > 1 {
+                    s.pop_front()
+                } else {
+                    s.front().copied()
+                };
+                next.unwrap_or((0, 0, &[][..]))
+            }),
+        };
+        (out.hwEncodeStatus, out.numSlices) = (status, slices);
+        out.bitstreamSizeInBytes = bytes.len() as u32;
+        out.bitstreamBufferPtr = bytes.as_ptr().cast_mut().cast();
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
     }
 
     static API: EncodeApi = EncodeApi {
@@ -2479,6 +2543,66 @@ mod recovery_tests {
                 .all(|&w| w < lost || w == s.frame_idx - 1),
             "no slot holds a picture that chained from the loss"
         );
+    }
+
+    /// Two HEVC slices, as an AU grows.
+    const TWO: &[u8] = &[0, 0, 1, 2, 1, 9, 0, 0, 1, 2, 1, 9];
+    const ONE: &[u8] = TWO.split_at(6).0;
+
+    /// A session that asked for eight slices and polls in chunks, with a budget no test reaches.
+    fn chunked_session() -> NvSession {
+        let mut s = stub_session(Codec::H265, 128);
+        (s.slices, s.subframe_chunks, s.fps) = (8, true, 1);
+        s
+    }
+
+    /// One frame through the chunked poll: its chunks' bytes, on this driver.
+    fn chunks(s: &mut NvSession, samples: &[Sample], finish: &'static [u8]) -> Vec<Vec<u8>> {
+        SAMPLES.set(samples.iter().copied().collect());
+        FINISH.set(finish);
+        encode(s).expect("queued");
+        let mut out = Vec::new();
+        loop {
+            let c = s.poll_chunk().expect("polled").expect("in flight");
+            out.push(c.data);
+            if c.last {
+                return out;
+            }
+        }
+    }
+
+    /// A picture with fewer slices than asked ends on the sample that saw it done. That sample
+    /// consumes the AU on R620, so the finishing lock is empty and its bytes are the AU's tail.
+    #[test]
+    fn a_picture_short_of_the_asked_slices_ends_when_the_driver_is_done() {
+        let mut s = chunked_session();
+        let t0 = Instant::now();
+        let gone = (0, 0, &[][..]);
+        for _ in 0..2 {
+            let au = chunks(&mut s, &[gone, (1, 0, ONE), (2, 2, TWO), gone], &[]);
+            assert_eq!(au, [ONE, &TWO[6..]]);
+        }
+        // Done on the first look: one whole chunk.
+        assert_eq!(chunks(&mut s, &[(2, 2, TWO), gone], &[]), [TWO]);
+        assert!(t0.elapsed() < Duration::from_secs(1), "no picture waited");
+        assert!(!s.subframe_broken);
+    }
+
+    /// A driver that only counts: the first AU teaches the real count, the next ends on it.
+    #[test]
+    fn a_driver_with_no_status_ends_on_the_count_of_the_first_picture() {
+        let mut s = chunked_session();
+        s.fps = 1_000;
+        assert_eq!(
+            chunks(&mut s, &[(0, 1, ONE), (0, 2, TWO)], TWO).concat(),
+            TWO
+        );
+        assert_eq!(s.slices_cut, Some(2));
+        s.fps = 1;
+        let t0 = Instant::now();
+        let au = chunks(&mut s, &[(0, 1, ONE), (0, 2, TWO)], TWO);
+        assert_eq!(au, [ONE, &TWO[6..]]);
+        assert!(t0.elapsed() < Duration::from_secs(1), "the picture waited");
     }
 
     /// A retrieve loop that takes a job and never answers: the blocking lock on a wedged driver.

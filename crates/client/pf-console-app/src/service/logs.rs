@@ -1,7 +1,9 @@
 //! Sends the session log to a paired host from the console's host menu. Blocking; the caller
 //! runs it on a worker.
 use crate::logger::MAX_LOG_BYTES;
+use crate::services::budget;
 use crate::services::library::{self, LibraryError};
+use pf_client_core::library::agent_within;
 use pf_l10n::{client, console};
 use std::path::Path;
 
@@ -13,7 +15,7 @@ pub struct HostTarget {
     pub mgmt_port: u16,
     /// The identity and pin of the management call ([`crate::services::store::mgmt_certs`]).
     pub identity: (String, String),
-    pub pin: Option<[u8; 32]>,
+    pub pin: [u8; 32],
 }
 
 /// Reads the newest `budget` bytes, dropping any partial leading line.
@@ -72,8 +74,9 @@ fn post_log(target: &HostTarget, build: &str) -> Result<String, String> {
         .map(|tail| format!("--- previous run ---\n{tail}\n--- this run ---\n"))
         .unwrap_or_default();
     let body = format!("{build} — client log bundle\n{previous}{log}");
-    let agent = library::agent(&target.identity, target.pin)
-        .map_err(|e| console::console_logs_send_failed(&target.name, e))?;
+    let limits = budget::limits(budget::REQUEST);
+    let agent = agent_within(&target.identity, target.pin, limits)
+        .map_err(|e| console::console_logs_send_failed(&target.name, library::sentence(&e)))?;
     let url = format!(
         "{}/api/v1/client-logs",
         library::base_url(&target.addr, target.mgmt_port)
@@ -87,7 +90,7 @@ fn post_log(target: &HostTarget, build: &str) -> Result<String, String> {
         Err(e) => Err(match library::classify(e) {
             LibraryError::Http(413) => console::console_logs_too_large().into(),
             LibraryError::NotPaired => console::console_logs_refused(&target.name),
-            other => console::console_logs_failed_why(&target.name, other),
+            other => console::console_logs_failed_why(&target.name, library::sentence(&other)),
         }),
     }
 }

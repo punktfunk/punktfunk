@@ -433,7 +433,20 @@ pub fn wake_failed(display_name: &str, e: &crate::library::LibraryError) -> Stri
     }
 }
 
-/// `GET /api/v1/profiles/enumerate`. `Ok(None)` when the box has no profiles (404).
+/// `GET /api/v1/profiles/enumerate` on the caller's agent, each row as the host sent it.
+/// `Ok(None)` when the box has no profiles (404).
+#[cfg(fetch)]
+pub fn enumerate(
+    api: &crate::library::HostApi,
+    https: &ureq::Agent,
+) -> Result<Option<Vec<ListedProfile>>, crate::library::LibraryError> {
+    match api.get_json(https, "/api/v1/profiles/enumerate") {
+        Err(crate::library::LibraryError::Http(404)) => Ok(None),
+        answer => answer.map(Some),
+    }
+}
+
+/// [`enumerate`], each row [`worded`](ListedProfile::worded).
 #[cfg(fetch)]
 pub fn fetch_enumerate(
     addr: &str,
@@ -442,16 +455,9 @@ pub fn fetch_enumerate(
     identity: &(String, String),
     pin: Option<[u8; 32]>,
 ) -> Result<Option<Vec<ListedProfile>>, crate::library::LibraryError> {
-    use crate::library::{agent, HostApi, LibraryError};
-    let https = agent(identity, pin)?;
-    let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
-    let reply = api.call(&https, "GET", "/api/v1/profiles/enumerate", None)?;
-    if reply.status == 404 {
-        return Ok(None);
-    }
-    serde_json::from_slice::<Vec<ListedProfile>>(&reply.ok()?)
-        .map(|rows| Some(rows.into_iter().map(ListedProfile::worded).collect()))
-        .map_err(|e| LibraryError::Unreachable(format!("bad JSON: {e}")))
+    let api = crate::library::HostApi::new(addr, mgmt_port, stream_port, identity, pin);
+    let listed = enumerate(&api, &api.agent()?)?;
+    Ok(listed.map(|rows| rows.into_iter().map(ListedProfile::worded).collect()))
 }
 
 /// The picture at `path`, a row's [`ListedProfile::avatar`]: [`crate::art_cache`], else the
@@ -462,13 +468,24 @@ pub fn fetch_avatar(api: &crate::library::HostApi, path: &str) -> Option<Vec<u8>
     if !path.starts_with('/') {
         return None;
     }
-    let https = crate::library::agent(&api.identity, api.pin).ok()?;
+    let https = api.agent().ok()?;
     let url = format!("{}{path}", api.base());
     crate::library::resolve_art(api, &https, path, &[url], || false)
 }
 
-/// `POST /api/v1/profiles/{id}/wake`: starts a stopped seat and answers with its row, which
-/// says `starting` until the seat is up. A refusal is `Http(403)` ([`wake_answer`]).
+/// `POST /api/v1/profiles/{id}/wake` on the caller's agent: starts a stopped seat. Any 2xx
+/// means it is starting.
+#[cfg(fetch)]
+pub fn start_seat(
+    api: &crate::library::HostApi,
+    https: &ureq::Agent,
+    id: &str,
+) -> Result<crate::library::Reply, crate::library::LibraryError> {
+    api.call(https, "POST", &format!("/api/v1/profiles/{id}/wake"), None)
+}
+
+/// [`start_seat`], answered with the profile's row, which says `starting` until the seat is up.
+/// A refusal is `Http(403)` ([`wake_answer`]).
 #[cfg(fetch)]
 pub fn wake(
     addr: &str,
@@ -478,13 +495,12 @@ pub fn wake(
     pin: Option<[u8; 32]>,
     id: &str,
 ) -> Result<ListedProfile, crate::library::LibraryError> {
-    use crate::library::{agent, HostApi, LibraryError};
-    let https = agent(identity, pin)?;
+    use crate::library::{HostApi, LibraryError};
     let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
-    let reply = api.call(&https, "POST", &format!("/api/v1/profiles/{id}/wake"), None)?;
+    let reply = start_seat(&api, &api.agent()?, id)?;
     serde_json::from_slice::<ListedProfile>(&wake_answer(reply)?)
         .map(ListedProfile::worded)
-        .map_err(|e| LibraryError::Unreachable(format!("bad JSON: {e}")))
+        .map_err(|e| LibraryError::BadReply(format!("bad JSON: {e}")))
 }
 
 /// What `unlock-challenge` answers: 32 fresh bytes, good once and only for the host's
@@ -538,16 +554,16 @@ pub fn unlock_challenge(
     api: &crate::library::HostApi,
     id: &str,
 ) -> Result<UnlockChallenge, crate::library::LibraryError> {
-    use crate::library::{agent, LibraryError};
+    use crate::library::LibraryError;
     if api.pin.is_none() || !crate::unlock::is_profile_id(id) {
         return Err(LibraryError::Unreachable(
             "no pinned profile to unlock".into(),
         ));
     }
-    let https = agent(&api.identity, api.pin)?;
+    let https = api.agent()?;
     let path = format!("/api/v1/profiles/{id}/unlock-challenge");
     let body = api.call(&https, "POST", &path, None)?.ok()?;
-    UnlockChallenge::parse(&body).ok_or_else(|| LibraryError::Unreachable("bad challenge".into()))
+    UnlockChallenge::parse(&body).ok_or_else(|| LibraryError::BadReply("bad challenge".into()))
 }
 
 /// [`Reply::ok`](crate::library::Reply::ok) for a wake. The cert lane answers an unpaired
