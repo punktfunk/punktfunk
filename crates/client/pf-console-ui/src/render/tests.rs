@@ -121,6 +121,13 @@ impl Tree {
         Some(self.node(on).name)
     }
 
+    /// What the node that has focus is called, and where it stands.
+    pub(crate) fn focused(&self) -> Option<(String, Rect)> {
+        let on = self.focus?;
+        let id = self.node(on).id.clone().unwrap_or_default();
+        Some((id, self.on_screen(on)))
+    }
+
     /// The plate still travels, fades or dips.
     pub(crate) fn plate_busy(&self) -> bool {
         self.plate.busy()

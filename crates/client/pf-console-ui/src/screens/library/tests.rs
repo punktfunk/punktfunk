@@ -271,62 +271,45 @@ fn a_quiet_shelf_rests_on_its_top_row() {
 #[test]
 fn pulling_the_games_past_their_top_brings_the_hosts_row_back() {
     use crate::screens::home::HomeScreen;
+    use crate::testbed::Testbed;
     let (_, library) = live_shelf();
-    let mut settings = pf_client_core::trust::Settings::default();
-    let hosts = [host()];
-    let mut ctx = Ctx {
-        hosts: &hosts,
-        ..Ctx::test(&mut settings, &library)
-    };
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    let rect = Rect::from_xywh(0.0, 0.0, 1280.0, 800.0);
-    let mut frames = |home: &mut HomeScreen, ctx: &mut Ctx, n: usize| {
-        for _ in 0..n {
-            ctx.t += 1.0 / 60.0;
-            home.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
-        }
-    };
-    let mut home = HomeScreen::new();
-    let mut fx = Outbox::default();
-    home.set_shelf(LibraryScreen::embedded(&host()), &mut ctx, &mut fx);
-    frames(&mut home, &mut ctx, 60);
-    home.menu(down(), &mut ctx, &mut fx);
-    home.menu(down(), &mut ctx, &mut fx);
-    assert!(home.shelf().is_some(), "focus went down into the games");
-    frames(&mut home, &mut ctx, 60);
+    let mut bed = Testbed::new(HomeScreen::new(), &[host()]);
+    bed.library = library;
+    let games = LibraryScreen::embedded(&host());
+    bed.with(|s, ctx, fx| s.set_shelf(games, ctx, fx));
+    bed.frames(60);
+    bed.pad(down());
+    bed.pad(down());
+    assert!(
+        bed.screen.shelf().is_some(),
+        "focus went down into the games"
+    );
+    bed.frames(60);
 
-    let finger = |kind| Pointer {
-        x: 640.0,
-        y: 500.0,
-        kind,
+    let on_games = skia_safe::Point::new(640.0, 500.0);
+    let pull = |bed: &mut Testbed<HomeScreen>, dy: f64| {
+        assert!(bed.point(on_games, PointerKind::PanStart { horizontal: false }));
+        assert!(bed.point(on_games, PointerKind::Pan { dx: 0.0, dy }));
+        assert!(bed.point(on_games, PointerKind::Fling { vx: 0.0, vy: 0.0 }));
     };
-    let pull = |home: &mut HomeScreen, ctx: &mut Ctx, dy: f64| {
-        let mut takes = |kind| {
-            let drag = crate::screens::Raw::Finger(finger(kind));
-            home.raw(drag, ctx, &mut Outbox::default())
-        };
-        assert!(takes(PointerKind::PanStart { horizontal: false }));
-        assert!(takes(PointerKind::Pan { dx: 0.0, dy }));
-        assert!(takes(PointerKind::Fling { vx: 0.0, vy: 0.0 }));
-    };
-    pull(&mut home, &mut ctx, -40.0);
-    assert!(home.shelf().is_some(), "a pull up stays in the games");
-    frames(&mut home, &mut ctx, 60);
-    pull(&mut home, &mut ctx, 80.0);
-    assert!(home.shelf().is_none(), "the row has focus again");
+    pull(&mut bed, -40.0);
+    assert!(bed.screen.shelf().is_some(), "a pull up stays in the games");
+    bed.frames(60);
+    pull(&mut bed, 80.0);
+    assert!(bed.screen.shelf().is_none(), "the row has focus again");
 
-    let hover = |x, y| Pointer {
-        x,
-        y,
-        kind: PointerKind::Move,
-    };
-    home.pointer(hover(640.0, 500.0), &mut ctx, &mut fx);
-    assert!(home.shelf().is_none(), "a cursor resting on the games");
-    frames(&mut home, &mut ctx, 60);
-    home.pointer(hover(200.0, 60.0), &mut ctx, &mut fx);
-    home.pointer(hover(640.0, 500.0), &mut ctx, &mut fx);
-    assert!(home.shelf().is_some(), "back onto the games from the row");
+    bed.point(on_games, PointerKind::Move);
+    assert!(
+        bed.screen.shelf().is_none(),
+        "a cursor resting on the games"
+    );
+    bed.frames(60);
+    bed.point(skia_safe::Point::new(200.0, 60.0), PointerKind::Move);
+    bed.point(on_games, PointerKind::Move);
+    assert!(
+        bed.screen.shelf().is_some(),
+        "back onto the games from the row"
+    );
 }
 
 /// A pointer reaches a sort pill short of its edge: the pill is 32 dp high and answers on 44,

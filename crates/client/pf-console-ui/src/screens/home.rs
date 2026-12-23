@@ -272,6 +272,7 @@ fn no_games(slot: &Slot<'_>) -> Option<String> {
 mod tests {
     use super::*;
     use crate::glyphs::HintKey;
+    use crate::testbed::Testbed;
     use crate::theme::{Frame, Type, HALF_CAP};
     use crate::widgets::avatar::{BADGE, BADGE_CORNER};
     use pf_client_core::host_status::{Status, Tile};
@@ -288,31 +289,16 @@ mod tests {
         }
     }
 
-    /// `frames` frames of `s` over `hosts`, on the fake clock.
-    fn draw(s: &mut HomeScreen, hosts: &[HostRow], frames: usize) {
-        let mut settings = ctx_settings();
-        let library = crate::library::LibraryShared::default();
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-        let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
-        let mut ctx = Ctx {
-            hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        for _ in 0..frames {
-            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-        }
+    /// Home over `hosts`, in the part of the screen that the shell gives it.
+    fn bed(hosts: &[HostRow]) -> Testbed<HomeScreen> {
+        let mut bed = Testbed::new(HomeScreen::new(), hosts);
+        bed.rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
+        bed
     }
 
     /// Focus on the tile of `key`, with no frame drawn for it.
-    fn focus(s: &mut HomeScreen, hosts: &[HostRow], key: &str) {
-        let mut settings = ctx_settings();
-        let library = crate::library::LibraryShared::default();
-        let mut ctx = Ctx {
-            hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        s.focus_tile(key, &mut ctx);
+    fn focus(bed: &mut Testbed<HomeScreen>, key: &str) {
+        bed.with(|s, ctx, _| s.focus_tile(key, ctx));
     }
 
     fn ctx_settings() -> pf_client_core::trust::Settings {
@@ -494,70 +480,53 @@ mod tests {
 
     #[test]
     fn cursor_follows_the_key_through_churn() {
-        let mut s = HomeScreen::new();
         let a = host("a", true, true, false);
         let b = host("b", true, true, false);
-        draw(&mut s, &[a.clone(), b.clone()], 1);
-        focus(&mut s, &[a.clone(), b.clone()], "b");
+        let mut bed = bed(&[a.clone(), b.clone()]);
+        bed.frames(1);
+        focus(&mut bed, "b");
         // A new host inserted in front; focus must stay on "b".
         let c = host("c", false, true, false);
-        let hosts = [c, a, b];
-        draw(&mut s, &hosts, 1);
-        assert_eq!(s.cursor(&hosts), 2);
+        bed.hosts = vec![c, a, b];
+        bed.frames(1);
+        assert_eq!(bed.screen.cursor(&bed.hosts), 2);
     }
 
     /// The row's tile goes while no frame is drawn. Until Home is told, it stands for no host. Then
     /// the tile that took its place is the row's, and past the last host that is Rescan.
     #[test]
     fn a_tile_that_goes_leaves_its_place_to_the_next() {
-        let mut settings = ctx_settings();
-        let library = crate::library::LibraryShared::default();
         let hosts = ["a", "b", "c"].map(|key| host(key, true, true, false));
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = HomeScreen::new();
-        s.focus_tile("b", &mut ctx);
+        let mut bed = bed(&hosts);
+        focus(&mut bed, "b");
         let two = [hosts[0].clone(), hosts[2].clone()];
         for (left, heir) in [(&two[..], "c"), (&[], SCAN_KEY)] {
-            ctx.hosts = left;
-            assert!(s.wants_shelf(left, "").is_none());
-            s.catch_up(&mut ctx, &mut Outbox::default());
-            assert_eq!(s.focused_key(), Some(heir));
+            bed.hosts = left.to_vec();
+            assert!(bed.screen.wants_shelf(left, "").is_none());
+            bed.with(|s, ctx, fx| s.catch_up(ctx, fx));
+            assert_eq!(bed.screen.focused_key(), Some(heir));
         }
     }
 
     #[test]
     fn confirm_routes_by_host_state() {
-        let mut settings = ctx_settings();
-        let hosts = [
+        let mut bed = bed(&[
             host("paired-online", true, true, false),
             host("unpaired", false, true, false),
             host("asleep", true, false, true),
-        ];
+        ]);
+        bed.pad(MenuEvent::Confirm);
+        assert!(bed.fx.connect.take().is_some());
 
-        let mut s = HomeScreen::new();
-        let mut fx = Outbox::default();
-        let library = crate::library::LibraryShared::default();
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert!(fx.connect.is_some());
+        focus(&mut bed, "unpaired");
+        bed.pad(MenuEvent::Confirm);
+        assert!(matches!(bed.fx.nav, Some(crate::screens::Nav::Push(_))));
+        assert!(bed.fx.connect.is_none());
 
-        let mut fx = Outbox::default();
-        s.focus_tile("unpaired", &mut ctx);
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(_))));
-        assert!(fx.connect.is_none());
-
-        let mut fx = Outbox::default();
-        s.focus_tile("asleep", &mut ctx);
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        focus(&mut bed, "asleep");
+        bed.pad(MenuEvent::Confirm);
         assert!(matches!(
-            fx.cmds.first(),
+            bed.fx.cmds.first(),
             Some(ConsoleCmd::Wake {
                 then_connect: true,
                 ..
@@ -570,7 +539,6 @@ mod tests {
     #[test]
     fn an_update_on_offer_is_the_last_tile() {
         use crate::model::{AppUpdate, UpdateHow, UpdateOffer};
-        let mut settings = ctx_settings();
         let hosts = [host("desk", true, true, false)];
         let library = crate::library::LibraryShared::default();
         let update = AppUpdate {
@@ -587,20 +555,16 @@ mod tests {
             update: Some(update.clone()),
             ..crate::screens::Device::test()
         };
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            device: &device,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = HomeScreen::new();
-        let mut fx = Outbox::default();
+        let mut bed = bed(&hosts);
+        bed.device = device.clone();
         for _ in 0..3 {
-            s.menu(MenuEvent::Move(MenuDir::Right), &mut ctx, &mut fx);
+            bed.go(MenuDir::Right);
         }
-        assert_eq!(s.focused_key(), Some(UPDATE_KEY));
-        assert_eq!(state::keys(&ctx).next().as_deref(), Some("desk"));
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(ref b))
+        assert_eq!(bed.screen.focused_key(), Some(UPDATE_KEY));
+        let first = bed.with(|_, ctx, _| state::keys(ctx).next());
+        assert_eq!(first.as_deref(), Some("desk"));
+        bed.pad(MenuEvent::Confirm);
+        assert!(matches!(bed.fx.nav, Some(crate::screens::Nav::Push(ref b))
             if matches!(**b, Screen::Update(_))));
 
         let later = crate::screens::Device {
@@ -627,28 +591,19 @@ mod tests {
     /// the card's whole menu instead.
     #[test]
     fn down_reaches_the_verbs_and_every_verb_is_one_press_away() {
-        let mut settings = ctx_settings();
-        let hosts = [host("paired", true, true, false)];
-        let library = crate::library::LibraryShared::default();
-        let device = crate::screens::Device {
+        let mut s = bed(&[host("paired", true, true, false)]);
+        s.device = crate::screens::Device {
             platform: crate::platform::Platform::Android,
             fallback_ui: true,
             ..crate::screens::Device::test()
         };
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            device: &device,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = HomeScreen::new();
-        let mut go = |s: &mut HomeScreen, ev: MenuEvent| {
-            let mut fx = Outbox::default();
-            (s.menu(ev, &mut ctx, &mut fx), fx)
+        let go = |bed: &mut Testbed<HomeScreen>, ev: MenuEvent| {
+            (bed.pad(ev), std::mem::take(&mut bed.fx))
         };
         let (pulse, fx) = go(&mut s, MenuEvent::Move(MenuDir::Up));
         assert!(matches!(pulse, Some(MenuPulse::Boundary)) && fx.nav.is_none());
         let (pulse, _) = go(&mut s, MenuEvent::Move(MenuDir::Down));
-        assert!(matches!(pulse, Some(MenuPulse::Move)) && s.verb() == Some(0));
+        assert!(matches!(pulse, Some(MenuPulse::Move)) && s.screen.verb() == Some(0));
         let (_, fx) = go(&mut s, MenuEvent::Confirm);
         assert_eq!(
             fx.tab,
@@ -670,7 +625,7 @@ mod tests {
         let (pulse, _) = go(&mut s, MenuEvent::Move(MenuDir::Down));
         assert!(matches!(pulse, Some(MenuPulse::Boundary)));
         go(&mut s, MenuEvent::Move(MenuDir::Up));
-        assert_eq!(s.verb(), None);
+        assert_eq!(s.screen.verb(), None);
         let (_, fx) = go(&mut s, MenuEvent::Secondary);
         assert!(
             matches!(fx.nav, Some(crate::screens::Nav::Push(ref sc)) if matches!(**sc, Screen::CardMenu(_))),
@@ -687,38 +642,35 @@ mod tests {
         desk.fp_hex = "d1".into();
         let asleep = host("asleep", true, false, true);
         let hosts = [desk.clone(), asleep];
-        let mut s = HomeScreen::new();
-        draw(&mut s, &hosts, 1);
+        let mut bed = bed(&hosts);
+        bed.frames(1);
         assert_eq!(
-            s.wants_shelf(&hosts, "").map(|h| h.key.as_str()),
+            (bed.screen.wants_shelf(&hosts, "")).map(|h| h.key.as_str()),
             Some("desk")
         );
         let shelf = LibraryScreen::embedded(&desk);
-        let (mut settings, library) = (ctx_settings(), crate::library::LibraryShared::default());
-        let ctx = &mut Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        s.set_shelf(shelf, ctx, &mut Outbox::default());
-        assert!(s.wants_shelf(&hosts, "d1").is_none(), "asked once");
+        bed.with(|s, ctx, fx| s.set_shelf(shelf, ctx, fx));
+        assert!(bed.screen.wants_shelf(&hosts, "d1").is_none(), "asked once");
         assert!(
-            s.wants_shelf(&hosts, "other").is_some(),
+            bed.screen.wants_shelf(&hosts, "other").is_some(),
             "the list became another host's"
         );
-        focus(&mut s, &hosts, "asleep");
+        focus(&mut bed, "asleep");
         assert!(
-            s.wants_shelf(&hosts, "").is_none(),
+            bed.screen.wants_shelf(&hosts, "").is_none(),
             "the carousel is still moving"
         );
-        draw(&mut s, &hosts, 60);
-        assert!(s.wants_shelf(&hosts, "").is_none(), "a fetch would wake it");
+        bed.frames(60);
+        assert!(
+            bed.screen.wants_shelf(&hosts, "").is_none(),
+            "a fetch would wake it"
+        );
     }
 
     /// A pin's Confirm connects with that preset (one-off); the overlay title
     /// names the host and the preset.
     #[test]
     fn pinned_card_connects_with_its_preset() {
-        let mut settings = ctx_settings();
         let mut pinned = host("ab\0p1", true, true, false);
         pinned.name = "Tower".into();
         pinned.pin = Some(crate::model::PresetChip {
@@ -728,16 +680,9 @@ mod tests {
             bitrate_kbps: None,
             host_screen: None,
         });
-        let hosts = [pinned];
-        let library = crate::library::LibraryShared::default();
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = HomeScreen::new();
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        let intent = fx.connect.expect("a pinned card connects");
+        let mut bed = bed(&[pinned]);
+        bed.pad(MenuEvent::Confirm);
+        let intent = bed.fx.connect.expect("a pinned card connects");
         assert_eq!(intent.preset.as_deref(), Some("p1"));
         assert_eq!(intent.title, "Tower · Work");
     }
@@ -745,34 +690,22 @@ mod tests {
     /// Connect on a host with a game up opens the desktop, and the takeover names the host.
     #[test]
     fn a_running_hosts_connect_names_the_host() {
-        let mut settings = ctx_settings();
-        let hosts = [HostRow {
+        let mut bed = bed(&[HostRow {
             running: "Elden Ring".into(),
             ..host("busy", true, true, false)
-        }];
-        let library = crate::library::LibraryShared::default();
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = HomeScreen::new();
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        let intent = fx.connect.expect("a connect");
+        }]);
+        bed.pad(MenuEvent::Confirm);
+        let intent = bed.fx.connect.expect("a connect");
         assert_eq!(intent.title, "busy");
         assert_eq!(intent.launch, None, "Connect launches nothing");
     }
 
     #[test]
     fn add_tile_is_always_last() {
-        let mut settings = ctx_settings();
-        let library = crate::library::LibraryShared::default();
-        let mut ctx = Ctx::test(&mut settings, &library);
-        let mut s = HomeScreen::new();
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        let mut bed = bed(&[]);
+        bed.pad(MenuEvent::Confirm);
         assert!(
-            matches!(fx.nav, Some(crate::screens::Nav::Push(b)) if matches!(*b, Screen::AddHost(_)))
+            matches!(bed.fx.nav, Some(crate::screens::Nav::Push(b)) if matches!(*b, Screen::AddHost(_)))
         );
     }
 
@@ -908,45 +841,23 @@ mod tests {
     /// tiles are still targets), and the plate lands on the tile focus reached.
     #[test]
     fn the_row_moves_through_the_tree_and_the_plate_lands() {
-        let mut settings = ctx_settings();
-        let hosts = [
-            host("a", true, true, false),
-            host("b", true, true, false),
-            host("c", true, true, false),
-            host("d", true, true, false),
-        ];
-        let library = crate::library::LibraryShared::default();
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-        let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
-        let mut s = HomeScreen::new();
-        let frame = |s: &mut HomeScreen, ctx: &mut Ctx, surface: &mut skia_safe::Surface| {
-            ctx.t += 1.0 / 60.0;
-            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
-        };
-        for _ in 0..60 {
-            frame(&mut s, &mut ctx, &mut surface);
-        }
-        let mut fx = Outbox::default();
+        let mut bed = bed(&["a", "b", "c", "d"].map(|key| host(key, true, true, false)));
+        bed.frames(60);
         for _ in 0..3 {
-            s.menu(MenuEvent::Move(MenuDir::Right), &mut ctx, &mut fx);
+            bed.go(MenuDir::Right);
         }
         assert_eq!(
-            s.cursor(&hosts),
+            bed.screen.cursor(&bed.hosts),
             3,
             "three presses in one frame reach the fourth tile"
         );
         let mut landed = false;
         for _ in 0..120 {
-            frame(&mut s, &mut ctx, &mut surface);
-            landed |= !s.tree().plate_busy();
+            bed.frames(1);
+            landed |= !bed.screen.tree().plate_busy();
         }
-        let (plate, _) = s.tree().plate_rect().unwrap();
-        let tile = s.tree().rect("d").unwrap();
+        let (plate, _) = bed.screen.tree().plate_rect().unwrap();
+        let tile = bed.screen.tree().rect("d").unwrap();
         assert!(
             (plate.center_x() - tile.center_x()).abs() < 0.5,
             "{plate:?} vs {tile:?}"
@@ -957,15 +868,14 @@ mod tests {
         );
     }
 
-    /// Settings that group the hosts by status, and a ui whose focus plate does not draw.
-    fn grouped() -> (pf_client_core::trust::Settings, &'static Frame) {
-        let mut settings = ctx_settings();
-        settings
-            .extra
-            .insert(HOST_GROUPING_KEY.into(), "status".into());
-        let ui: &'static Frame = Box::leak(Box::default());
-        ui.el.set_dormant(true);
-        (settings, ui)
+    /// Home over one host, `desk`, with the hosts grouped by status. Its focus plate does not draw.
+    fn grouped(home: HomeScreen, desk: HostRow) -> Testbed<HomeScreen> {
+        let mut bed = bed(&[desk]);
+        bed.screen = home;
+        let group = (HOST_GROUPING_KEY.into(), "status".into());
+        bed.settings.extra.extend([group]);
+        bed.ui.el.set_dormant(true);
+        bed
     }
 
     /// With the hosts grouped, the caption's room over the row moves the games down too: they
@@ -973,24 +883,10 @@ mod tests {
     #[test]
     fn grouped_hosts_keep_the_air_over_the_games() {
         let desk = host("desk", true, true, false);
-        let hosts = [desk.clone()];
-        let (mut settings, ui) = grouped();
-        let library = crate::library::LibraryShared::default();
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ui,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-        let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
-        let mut s = HomeScreen::with_games(&desk);
-        for _ in 0..3 {
-            ctx.t += 1.0 / 60.0;
-            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-        }
-        let verb = s.tree().rect(&state::verb_id(0)).expect("the first verb");
-        let air = s.shelf_rect().top - verb.bottom;
+        let mut bed = grouped(HomeScreen::with_games(&desk), desk);
+        bed.frames(3);
+        let verb = bed.screen.tree().rect(&state::verb_id(0));
+        let air = bed.screen.shelf_rect().top - verb.expect("the first verb").bottom;
         assert!(
             (air - GAMES_AIR as f32).abs() < 0.01,
             "{air} over the games"
@@ -1001,75 +897,38 @@ mod tests {
     /// and once the card has landed the caption stands over it.
     #[test]
     fn a_group_caption_fades_in_with_its_card() {
-        let hosts = [host("desk", true, true, false)];
-        let (mut settings, ui) = grouped();
-        let library = crate::library::LibraryShared::default();
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ui,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-        let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
-        let mut s = HomeScreen::new();
+        let mut bed = grouped(HomeScreen::new(), host("desk", true, true, false));
         // Lit pixels between the screen's top and the card's: the caption alone stands there.
-        let mut caption = |s: &mut HomeScreen, ctx: &mut Ctx| {
-            surface.canvas().clear(skia_safe::Color::BLACK);
-            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
-            let card = s.tree().rect("desk").unwrap();
-            let px = surface.peek_pixels().unwrap();
-            let (top, bottom) = (rect.top as i32, card.top as i32 - 2);
+        let caption = |bed: &mut Testbed<HomeScreen>| {
+            bed.surface.canvas().clear(skia_safe::Color::BLACK);
+            bed.frames(1);
+            let card = bed.screen.tree().rect("desk").unwrap();
+            let px = bed.surface.peek_pixels().unwrap();
+            let (top, bottom) = (bed.rect.top as i32, card.top as i32 - 2);
             (top..bottom)
                 .flat_map(|y| (0..1280).map(move |x| (x, y)))
                 .filter(|&p| px.get_color(p).r() > 40)
                 .count()
         };
-        assert_eq!(
-            caption(&mut s, &mut ctx),
-            0,
-            "the caption came before its card"
-        );
-        for _ in 0..60 {
-            ctx.t += 1.0 / 60.0;
-            caption(&mut s, &mut ctx);
-        }
-        assert!(
-            caption(&mut s, &mut ctx) > 0,
-            "the caption stands over its card"
-        );
+        assert_eq!(caption(&mut bed), 0, "the caption came before its card");
+        bed.frames(60);
+        assert!(caption(&mut bed) > 0, "the caption stands over its card");
     }
 
     /// The verbs' scroll spans the screen over the row; a card under it still takes the
     /// pointer. Hover focuses a card, and a press on the focused card connects.
     #[test]
     fn a_mouse_focuses_a_card_and_connects_on_it() {
-        let mut settings = ctx_settings();
-        let hosts = [host("a", true, true, false), host("b", true, true, false)];
-        let library = crate::library::LibraryShared::default();
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-        let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
-        let mut s = HomeScreen::new();
-        for _ in 0..60 {
-            ctx.t += 1.0 / 60.0;
-            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-        }
-        let b = s.tree().rect("b").unwrap();
-        let at = |kind| Pointer {
-            x: f64::from(b.center_x()),
-            y: f64::from(b.center_y()),
-            kind,
-        };
-        let mut fx = Outbox::default();
-        assert!(s.pointer(at(PointerKind::Move), &mut ctx, &mut fx));
-        assert_eq!(s.cursor(&hosts), 1, "hover focuses the card");
-        s.pointer(at(PointerKind::Press), &mut ctx, &mut fx);
-        assert!(fx.connect.is_some(), "a press on the focused card connects");
+        let mut bed = bed(&[host("a", true, true, false), host("b", true, true, false)]);
+        bed.frames(60);
+        let b = bed.screen.tree().rect("b").unwrap().center();
+        assert!(bed.point(b, PointerKind::Move));
+        assert_eq!(bed.screen.cursor(&bed.hosts), 1, "hover focuses the card");
+        bed.point(b, PointerKind::Press);
+        assert!(
+            bed.fx.connect.is_some(),
+            "a press on the focused card connects"
+        );
     }
 
     /// The row follows Settings: a sort inside bands, Online before Offline, presets by name

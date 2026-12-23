@@ -80,6 +80,8 @@ pub(crate) mod store;
 ))]
 mod stream_chrome;
 #[cfg(test)]
+mod testbed;
+#[cfg(test)]
 mod textprobe;
 pub mod theme;
 mod view;

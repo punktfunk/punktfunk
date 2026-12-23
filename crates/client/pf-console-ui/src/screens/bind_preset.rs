@@ -136,6 +136,7 @@ mod tests {
     use crate::model::{HostRow, PresetChip};
     use crate::render::Work;
     use crate::screens::ScreenView;
+    use crate::testbed::Testbed;
     use crate::view::Hosted;
     use pf_client_core::menu_nav::{MenuDir, MenuEvent};
     use pf_client_core::trust::Settings;
@@ -165,22 +166,19 @@ mod tests {
         ))
     }
 
+    /// The screen of [`screen`] for a host bound to `bound`.
+    fn bed(bound: Option<&str>) -> Testbed<Hosted<BindPreset>> {
+        Testbed::new(screen(), &[host(bound)])
+    }
+
     #[test]
     fn choosing_a_preset_binds_and_no_default_clears() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let hosts = [host(Some("p1"))];
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = screen();
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-        let pulse = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        let mut bed = bed(Some("p1"));
+        bed.go(MenuDir::Down);
+        bed.go(MenuDir::Down);
+        let pulse = bed.pad(MenuEvent::Confirm);
         assert_eq!(
-            fx.cmds,
+            bed.fx.cmds,
             vec![ConsoleCmd::BindPreset {
                 key: "aa".into(),
                 game: None,
@@ -189,12 +187,12 @@ mod tests {
         );
         assert!(matches!(pulse, Some(MenuPulse::Confirm)));
 
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Up), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Move(MenuDir::Up), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        bed.fx = Outbox::default();
+        bed.go(MenuDir::Up);
+        bed.go(MenuDir::Up);
+        bed.pad(MenuEvent::Confirm);
         assert_eq!(
-            fx.cmds,
+            bed.fx.cmds,
             vec![ConsoleCmd::BindPreset {
                 key: "aa".into(),
                 game: None,
@@ -205,59 +203,28 @@ mod tests {
 
     #[test]
     fn re_choosing_the_current_binding_is_a_boundary_not_a_command() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let hosts = [host(Some("p1"))];
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = screen();
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-        let pulse = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert!(fx.cmds.is_empty());
-        assert!(matches!(pulse, Some(MenuPulse::Boundary)));
-
-        let hosts = [host(None)];
-        let mut settings = Settings::default();
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = screen();
-        let mut fx = Outbox::default();
-        let pulse = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert!(fx.cmds.is_empty());
-        assert!(matches!(pulse, Some(MenuPulse::Boundary)));
+        let mut bound = bed(Some("p1"));
+        bound.go(MenuDir::Down);
+        for mut bed in [bound, bed(None)] {
+            let pulse = bed.pad(MenuEvent::Confirm);
+            assert!(bed.fx.cmds.is_empty());
+            assert!(matches!(pulse, Some(MenuPulse::Boundary)));
+        }
     }
 
     /// With no presets the list still shows its one row, so what OK does is on screen: a host
     /// bound to a preset that is gone has no default, and OK clears the binding.
     #[test]
     fn no_presets_still_shows_the_row_ok_acts_on() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let hosts = [host(Some("gone"))];
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = Hosted::of(BindPreset::new("aa".into(), "Desk".into(), Vec::new()));
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((800, 600)).unwrap();
-        let rect = Rect::from_xywh(0.0, 0.0, 800.0, 600.0);
-        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-        assert!(s.tree().target_rect(0).is_some(), "the row is drawn");
-        let verbs = s.hints(&ctx);
-        assert!(
-            verbs.iter().any(|h| h.key == HintKey::Confirm),
-            "a verb for OK"
-        );
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        let s = Hosted::of(BindPreset::new("aa".into(), "Desk".into(), Vec::new()));
+        let mut bed = Testbed::new(s, &[host(Some("gone"))]);
+        bed.frames(1);
+        let row = bed.screen.tree().target_rect(0);
+        assert!(row.is_some(), "the row is drawn");
+        assert!(bed.hints().contains(&HintKey::Confirm), "a verb for OK");
+        bed.pad(MenuEvent::Confirm);
         assert_eq!(
-            fx.cmds,
+            bed.fx.cmds,
             vec![ConsoleCmd::BindPreset {
                 key: "aa".into(),
                 game: None,
@@ -266,19 +233,10 @@ mod tests {
         );
     }
 
-    /// A title bound to a preset that is gone launches with the host's default, so that row is
-    /// the one marked in use.
-    #[test]
-    fn a_title_whose_preset_is_gone_marks_the_hosts_default() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
+    /// The host "aa", bound to p1, and its title "halo" to `preset`.
+    fn title_bed(preset: &str) -> Testbed<Hosted<BindPreset>> {
         let mut row = host(Some("p1"));
-        row.game_presets.insert("halo".into(), "gone".into());
-        let hosts = [row];
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
+        row.game_presets.insert("halo".into(), preset.into());
         let game = GameSubject {
             id: "halo".into(),
             title: "Halo".into(),
@@ -287,86 +245,54 @@ mod tests {
             PresetEntry::named("p1", "Work"),
             PresetEntry::named("p2", "Game"),
         ];
-        let mut s = Hosted::of(BindPreset::for_game(
-            "aa".into(),
-            "Desk".into(),
-            game,
-            presets,
-        ));
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((800, 600)).unwrap();
-        let rect = Rect::from_xywh(0.0, 0.0, 800.0, 600.0);
-        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+        let s = BindPreset::for_game("aa".into(), "Desk".into(), game, presets);
+        Testbed::new(Hosted::of(s), &[row])
+    }
+
+    /// A title bound to a preset that is gone launches with the host's default, so that row is
+    /// the one marked in use.
+    #[test]
+    fn a_title_whose_preset_is_gone_marks_the_hosts_default() {
+        let mut bed = title_bed("gone");
+        bed.frames(1);
         let marked = format!(
             "{}, {}",
             pf_l10n::console::console_preset_bind_host_default(),
             pf_l10n::console::console_preset_bind_in_use()
         );
-        assert_eq!(s.announcement(&ctx), Some(marked));
+        assert_eq!(bed.spoken(), Some(marked));
     }
 
     /// Raised on a title: the command names the game, the checkmark comes from
     /// `game_presets` (not the host's chip), and re-choosing it is still a boundary.
     #[test]
     fn a_title_binds_its_own_preset_and_reads_its_own_checkmark() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
         // Host bound to p1, title already bound to p2 — the two must not be confused.
-        let mut row = host(Some("p1"));
-        row.game_presets
-            .insert("halo".to_string(), "p2".to_string());
-        let hosts = [row];
-        let mut ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut s = Hosted::of(BindPreset::for_game(
-            "aa".into(),
-            "Desk".into(),
-            GameSubject {
-                id: "halo".into(),
-                title: "Halo".into(),
-            },
-            vec![
-                PresetEntry::named("p1", "Work"),
-                PresetEntry::named("p2", "Game"),
-            ],
-        ));
-        assert_eq!(s.title(), "Preset for Halo");
+        let mut bed = title_bed("p2");
+        assert_eq!(bed.screen.title(), "Preset for Halo");
 
         // Row 2 is p2, which this title already uses: a boundary, not a second write.
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
-        let pulse = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert!(fx.cmds.is_empty());
+        bed.go(MenuDir::Down);
+        bed.go(MenuDir::Down);
+        let pulse = bed.pad(MenuEvent::Confirm);
+        assert!(bed.fx.cmds.is_empty());
         assert!(matches!(pulse, Some(MenuPulse::Boundary)));
 
-        // Row 1 is p1 — the host's default, but not this title's, so it binds.
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Up), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert_eq!(
-            fx.cmds,
-            vec![ConsoleCmd::BindPreset {
-                key: "aa".into(),
-                game: Some("halo".into()),
-                preset_id: Some("p1".into()),
-            }]
-        );
-
-        // Row 0 clears the title's binding; it does not touch the host's.
-        let mut fx = Outbox::default();
-        s.menu(MenuEvent::Move(MenuDir::Up), &mut ctx, &mut fx);
-        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
-        assert_eq!(
-            fx.cmds,
-            vec![ConsoleCmd::BindPreset {
-                key: "aa".into(),
-                game: Some("halo".into()),
-                preset_id: None,
-            }]
-        );
+        // Row 1 is p1 — the host's default, but not this title's, so it binds. Row 0 clears the
+        // title's binding; it does not touch the host's.
+        for preset in [Some("p1"), None] {
+            bed.fx = Outbox::default();
+            bed.go(MenuDir::Up);
+            bed.pad(MenuEvent::Confirm);
+            assert_eq!(
+                bed.fx.cmds,
+                vec![ConsoleCmd::BindPreset {
+                    key: "aa".into(),
+                    game: Some("halo".into()),
+                    preset_id: preset.map(Into::into),
+                }]
+            );
+        }
     }
 
     fn catalog(count: usize) -> Vec<PresetEntry> {
@@ -467,24 +393,16 @@ mod tests {
     /// left alone. Prints what each kind of frame costs.
     #[test]
     fn a_new_binding_edits_the_rows_it_changed() {
-        let fonts = crate::theme::test_fonts(&[]);
-        let mut surface = skia_safe::surfaces::raster_n32_premul((900, 600)).unwrap();
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let mut s = Hosted::of(BindPreset::new("aa".into(), "Desk".into(), catalog(8)));
+        let s = Hosted::of(BindPreset::new("aa".into(), "Desk".into(), catalog(8)));
+        let mut bed = Testbed::new(s, &[]);
         let mut frame = |bound: &str| {
-            let hosts = [host(Some(bound))];
-            let mut ctx = Ctx {
-                hosts: &hosts,
-                ..Ctx::test(&mut settings, &library)
-            };
-            let rect = Rect::from_wh(900.0, 600.0);
+            bed.hosts = vec![host(Some(bound))];
             let t = std::time::Instant::now();
-            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+            bed.frames(1);
             let drawn = t.elapsed();
             let t = std::time::Instant::now();
-            s.catch_up(&mut ctx, &mut Outbox::default());
-            (s.tree().last(), drawn, t.elapsed())
+            bed.with(|s, ctx, fx| s.catch_up(ctx, fx));
+            (bed.screen.tree().last(), drawn, t.elapsed())
         };
         let (first, took, _) = frame("p1");
         println!("first frame: {first:?}, {took:?}");

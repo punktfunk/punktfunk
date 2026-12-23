@@ -730,6 +730,9 @@ screens! {
     Profiles(profiles::ProfilesScreen),
     /// A locked profile's password. Raised by a connect to one, and by the host's refusal.
     Unlock(unlock::UnlockScreen),
+    /// The list screen that [`crate::testbed`] tries a console with.
+    #[cfg(test)]
+    Names(Hosted<crate::testbed::Names>),
 }
 
 /// What a [`Hosted`] screen knows and does. Its `step` is the only code that changes it or asks the

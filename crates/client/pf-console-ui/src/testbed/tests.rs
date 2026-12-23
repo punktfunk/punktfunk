@@ -1,0 +1,275 @@
+//! A list screen in full, on its own and on a console.
+
+use super::Testbed;
+use crate::glyphs::{Hint, HintKey};
+use crate::input::Key;
+use crate::model::HostRow;
+use crate::motionprobe::{Rules, DT};
+use crate::pointer::PointerKind;
+use crate::render::{Look, Painted, Painter};
+use crate::screens::{Ctx, Outbox, Screen, ScreenState, ScreenView};
+use crate::theme::{Fonts, Frame};
+use crate::view::{prelude::*, Drawn, Hosted};
+use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
+use skia_safe::{Canvas, IRect, Point, Rect};
+use std::cell::Cell;
+
+/// The hosts by name, narrowed by what is typed. OK on one says its name.
+#[derive(Default)]
+pub(crate) struct Names {
+    /// What is typed so far, while the field is open.
+    typed: Option<String>,
+}
+
+pub(crate) enum Msg {
+    Find,
+    Typed(String),
+    Key(Key),
+    Pick(String),
+}
+
+impl ScreenState for Names {
+    type Msg = Msg;
+
+    fn step(&mut self, msg: Msg, _: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        match (msg, &mut self.typed) {
+            (Msg::Find, typed) => *typed = Some(String::new()),
+            (Msg::Typed(text), Some(typed)) => typed.push_str(&text),
+            (Msg::Key(Key::Backspace), Some(typed)) => drop(typed.pop()),
+            (Msg::Key(_), typed) => *typed = None,
+            (Msg::Pick(name), _) => fx.toast = Some(name),
+            _ => return Some(MenuPulse::Boundary),
+        }
+        Some(MenuPulse::Confirm)
+    }
+
+    fn title(&self) -> String {
+        "Names".into()
+    }
+
+    fn hints(&self, _: &Ctx) -> Vec<Hint> {
+        vec![Hint::new(HintKey::Confirm, "Pick")]
+    }
+}
+
+#[component]
+pub(crate) fn List(typed: Option<String>, names: Vec<String>) -> Element {
+    let find = typed.clone().unwrap_or_default();
+    let field = typed.map(|text| Input {
+        text: Some(text),
+        digits: false,
+    });
+    rsx! {
+        row {
+            height: 40,
+            label: "Find",
+            input: field,
+            ontext: |e: Event<String>| send(Msg::Typed(e.data().to_string())),
+            onkey: |e: Event<Key>| send(Msg::Key(*e.data())),
+            text { "{find}" }
+        }
+        scroll {
+            grow: true,
+            onsecondary: |_| send(Msg::Find),
+            if names.is_empty() {
+                paint { height: 40, painter: Painted::new(Waits) }
+            }
+            for name in names {
+                Name { key: "{name}", name }
+            }
+        }
+    }
+}
+
+/// OK, a tap or a hold picks it.
+#[component]
+fn Name(name: String) -> Element {
+    let pick = name.clone();
+    let hold = name.clone();
+    rsx! {
+        row {
+            id: "{name}",
+            label: "{name}",
+            focusable: 8.0,
+            height: 60,
+            onactivate: move |_| send(Msg::Pick(pick.clone())),
+            onpointer: move |e: Event<Touched>| {
+                if e.data().kind == PointerKind::LongPress {
+                    send(Msg::Pick(hold.clone()));
+                }
+            },
+            text { "{name}" }
+        }
+    }
+}
+
+impl Drawn for Names {
+    type Props = ListProps;
+    const COMPONENT: fn(ListProps) -> Element = List;
+
+    fn props(&self, ctx: &Ctx) -> ListProps {
+        let typed = self.typed.clone();
+        let find = typed.as_deref().unwrap_or_default();
+        let names = ctx.hosts.iter().map(|h| h.name.clone());
+        let names = names.filter(|n| n.contains(find)).collect();
+        ListProps { typed, names }
+    }
+}
+
+/// A spinner, for as long as there are no names.
+#[derive(PartialEq)]
+struct Waits;
+
+thread_local! {
+    /// The time that [`Waits`] last showed.
+    static SHOWS: Cell<f64> = const { Cell::new(0.0) };
+}
+
+impl Painter for Waits {
+    fn measure(&self, _: &Fonts, _: f64, width: Option<f32>) -> (f32, f32) {
+        (width.unwrap_or(40.0), 40.0)
+    }
+
+    fn reads_clock(&self, _: bool) -> bool {
+        true
+    }
+
+    fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, look: &Look) {
+        SHOWS.set(look.t);
+    }
+}
+
+fn hosts(names: &[&str]) -> Vec<HostRow> {
+    names.iter().map(|n| HostRow::fixture(n, n)).collect()
+}
+
+fn names() -> Hosted<Names> {
+    Hosted::of(Names::default())
+}
+
+/// Every kind of input reaches a screen that is a state, its step and a component, and what it does
+/// comes back.
+#[test]
+fn a_list_screen_is_its_state_its_step_and_its_component() {
+    let mut bed = Testbed::new(names(), &hosts(&["anna", "ben", "berta"]));
+    bed.settle();
+    assert_eq!(bed.hints(), [HintKey::Confirm]);
+    assert_eq!(bed.focus().as_deref(), Some("anna"));
+    // Words are drawn on two pixels more than they fill.
+    let row = bed.place("ben");
+    let own = |r: &IRect| r.top as f32 >= row.top - 2.0 && (r.bottom as f32) < row.bottom;
+    assert!(bed.painted().iter().any(own), "its name is drawn in it");
+
+    assert!(matches!(bed.go(MenuDir::Down), Some(MenuPulse::Move)));
+    let pulse = bed.pad(MenuEvent::Confirm);
+    assert!(matches!(pulse, Some(MenuPulse::Confirm)));
+    assert_eq!(bed.fx.toast.take().as_deref(), Some("ben"));
+    let berta = bed.place("berta").center();
+    assert!(bed.point(berta, PointerKind::LongPress));
+    assert_eq!(bed.fx.toast.take().as_deref(), Some("berta"));
+    assert!(!bed.point(Point::new(4.0, 700.0), PointerKind::LongPress));
+    assert!(bed.point(berta, PointerKind::PanStart { horizontal: false }));
+    assert!(bed.point(berta, PointerKind::Fling { vx: 0.0, vy: 0.0 }));
+    assert!(bed.point(berta, PointerKind::Press));
+    assert_eq!(bed.spoken().as_deref(), Some("berta"));
+
+    assert!(!bed.text("n"), "no field is open");
+    bed.pad(MenuEvent::Secondary);
+    bed.frames(1);
+    assert!(bed.text("n"));
+    let field = bed.screen.edit_field().expect("the field is open");
+    assert_eq!((&*field.label, &*field.text), ("Find", "n"));
+    bed.frames(1);
+    assert_eq!(bed.focus().as_deref(), Some("ben"), "berta is gone");
+    assert!(bed.key(Key::Return));
+    bed.settle();
+    assert!(bed.screen.edit_field().is_none());
+
+    // The hosts change, and the next input finds the new ones.
+    bed.hosts = hosts(&["carl"]);
+    bed.pad(MenuEvent::Confirm);
+    assert_eq!(bed.fx.toast.take().as_deref(), Some("carl"));
+    bed.pad(MenuEvent::Back);
+    assert!(bed.fx.nav.is_some(), "a Back nobody takes leaves");
+}
+
+#[test]
+fn a_list_screen_moves_by_the_rules() {
+    for reduced in [false, true] {
+        let many: Vec<_> = (0..30).map(|i| format!("host {i}")).collect();
+        let many: Vec<_> = many.iter().map(|n| n.as_str()).collect();
+        let mut bed = Testbed::new(names(), &hosts(&many));
+        bed.dt = DT;
+        bed.ui = Frame::new(bed.ui.ink, reduced, false, 0.0);
+        let mut rules = Rules::new(bed.k, reduced, 0.5);
+        // Far enough that the list scrolls, and back while it still does.
+        let ways = [[MenuDir::Down; 16], [MenuDir::Up; 16]].concat();
+        for dir in ways {
+            rules.acted();
+            bed.go(dir);
+            (0..40).for_each(|_| bed.frame_by(&mut rules));
+        }
+        bed.dt = 1.0 / 60.0;
+        bed.settle();
+    }
+}
+
+/// A screen that opens later shows the console's time, not its own.
+#[test]
+fn every_screen_shows_the_consoles_time() {
+    for opens in [0.0, 7.25] {
+        let mut bed = Testbed::new(names(), &[]);
+        bed.t = opens;
+        bed.frames(3);
+        assert_eq!(SHOWS.get(), bed.t);
+        assert!(bed.screen.moves(), "a spinner asks for frames");
+    }
+}
+
+/// A console hands it the same, though it knows of the screen only by its line in the list of
+/// screens. It asks the screen about its field with no frame between two inputs.
+#[test]
+fn a_console_drives_a_screen_it_has_one_line_for() {
+    use crate::model::{ConsoleBus, ConsoleShared};
+    use crate::shell::{ConsoleOptions, Shell};
+    let console = ConsoleShared::default();
+    console.set_hosts(hosts(&["anna", "ben"]));
+    let mut opts = ConsoleOptions::desktop("deck".into(), false);
+    let store = crate::store::SnapshotStore::new(Default::default(), Vec::new());
+    opts.store = Some(std::sync::Arc::new(store));
+    let library = crate::library::LibraryShared::default();
+    let stack = vec![Screen::Names(names())];
+    let bus = ConsoleBus::default();
+    let mut shell = Shell::new(console.clone(), library, bus, opts, stack).unwrap();
+    shell.fake_clock = Some((0.0, 1.0 / 60.0));
+    let fonts = crate::theme::test_fonts(&[]);
+    let canvas = skia_safe::utils::new_null_canvas();
+    let frames = |shell: &mut Shell, n| {
+        for _ in 0..n {
+            shell.render(&canvas, 1280, 800, &fonts, None, None, &[]);
+        }
+    };
+    let moves = |shell: &Shell| shell.top().is_some_and(|s| s.view().moves());
+    frames(&mut shell, 1);
+    assert!(moves(&shell));
+    frames(&mut shell, 120);
+    assert!(!moves(&shell));
+
+    shell.handle_menu(MenuEvent::Move(MenuDir::Down));
+    assert_eq!(shell.focus_announcement().as_deref(), Some("ben"));
+    shell.handle_menu(MenuEvent::Secondary);
+    frames(&mut shell, 1);
+    shell.text_input("nn");
+    shell.key(Key::Backspace, false, false);
+    assert_eq!(shell.edit_field().map(|f| f.text).as_deref(), Some("n"));
+    shell.key(Key::Return, false, false);
+    assert!(shell.edit_field().is_none());
+    assert_eq!(shell.focus_announcement().as_deref(), Some("anna"));
+
+    frames(&mut shell, 1);
+    shell.handle_menu(MenuEvent::Move(MenuDir::Down));
+    console.set_hosts(hosts(&["anna", "carl"]));
+    shell.sync();
+    frames(&mut shell, 1);
+    assert_eq!(shell.focus_announcement().as_deref(), Some("carl"));
+}

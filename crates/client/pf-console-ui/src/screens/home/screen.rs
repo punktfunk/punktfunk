@@ -313,8 +313,8 @@ impl ScreenView for HomeScreen {
 mod tests {
     use super::*;
     use crate::render::Work;
+    use crate::testbed::Testbed;
     use crate::view::Drawn;
-    use pf_client_core::trust::Settings;
 
     fn host(key: &str) -> HostRow {
         HostRow {
@@ -327,38 +327,24 @@ mod tests {
     /// a focus move, one card's nodes for a host that appears.
     #[test]
     fn a_frame_edits_what_changed_and_an_unchanged_one_nothing() {
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let two = [host("a"), host("b")];
-        let three = [host("a"), host("x"), host("b")];
-        let mut ctx = Ctx {
-            hosts: &two,
-            ..Ctx::test(&mut settings, &library)
+        let mut bed = Testbed::new(HomeScreen::new(), &[host("a"), host("b")]);
+        let work = |bed: &mut Testbed<HomeScreen>| {
+            bed.frames(1);
+            bed.screen.view.tree().last()
         };
-        let fonts = crate::theme::build_fonts().unwrap();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-        let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
-        let mut s = HomeScreen::new();
-        let mut fx = Outbox::default();
-        let mut work = |s: &mut HomeScreen, ctx: &mut Ctx| {
-            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
-            s.view.tree().last()
-        };
-        work(&mut s, &mut ctx);
-        assert_eq!(work(&mut s, &mut ctx), Work::default());
-        assert!(
-            s.view.props(&ctx) == s.view.props(&ctx),
-            "the component does not run"
-        );
-        s.menu(MenuEvent::Move(MenuDir::Right), &mut ctx, &mut fx);
-        let moved = work(&mut s, &mut ctx);
-        assert_eq!(work(&mut s, &mut ctx), Work::default(), "only motion");
-        ctx.hosts = &three;
-        let came = work(&mut s, &mut ctx);
-        assert_eq!(work(&mut s, &mut ctx), Work::default());
+        work(&mut bed);
+        assert_eq!(work(&mut bed), Work::default());
+        let same = bed.with(|s, ctx, _| s.view.props(ctx) == s.view.props(ctx));
+        assert!(same, "the component does not run");
+        bed.go(MenuDir::Right);
+        let moved = work(&mut bed);
+        assert_eq!(work(&mut bed), Work::default(), "only motion");
+        bed.hosts.insert(1, host("x"));
+        let came = work(&mut bed);
+        assert_eq!(work(&mut bed), Work::default());
         println!("a focus move: {moved:?}, a host appearing: {came:?}");
         assert_eq!((moved.edits, moved.layouts), (2, 0), "the two cards' lift");
-        assert_eq!(s.focused_key(), Some("b"));
+        assert_eq!(bed.screen.focused_key(), Some("b"));
         assert_eq!(came.layouts, 1);
     }
 }

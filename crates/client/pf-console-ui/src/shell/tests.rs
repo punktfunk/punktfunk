@@ -2702,6 +2702,7 @@ fn variant(s: &Screen) -> &'static str {
         Screen::ChangeOrder(_) => "ChangeOrder",
         Screen::Profiles(_) => "Profiles",
         Screen::Unlock(_) => "Unlock",
+        Screen::Names(_) => "Names",
     }
 }
 
