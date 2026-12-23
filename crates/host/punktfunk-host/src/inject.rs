@@ -67,7 +67,8 @@ pub(crate) fn aim_at_target(
 /// that filter (Windows Server) XInput cannot see the HID pad at all.
 ///
 /// The two backends are mutually exclusive per pad: both would be two controllers for one pair
-/// of hands. Read by both input planes (`Pads::handle` and `gamestream::control::SessionPads`).
+/// of hands. Read where a pad's kind is resolved ([`pad_kind`]) and where it is built
+/// ([`pad_backends`]).
 #[cfg(target_os = "windows")]
 pub(crate) fn windows_xbox_hid() -> bool {
     static HID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
