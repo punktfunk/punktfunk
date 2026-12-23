@@ -369,7 +369,7 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                             profile: super::nvhttp::owner_profile(state),
                             owner_ip: ls.peer_ip,
                             av_ping: state.av_ping_payload(),
-                            pads: crate::inject::pad_kind::SessionKind::of_game(ls.gamepad),
+                            pads: super::SessionKind::of_game(ls.gamepad),
                             on_game_exit: {
                                 let st = state.clone();
                                 Arc::new(move || {

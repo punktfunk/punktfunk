@@ -10,7 +10,7 @@
 //! `design/session-game-lifetime.md`.
 
 use super::video::{FrameType, VideoPacketizer};
-use super::VIDEO_PORT;
+use super::{SessionKind, VIDEO_PORT};
 use crate::capture::{self, Capturer, FastSyntheticCapturer};
 use crate::encode::{self, Codec};
 use crate::encode_recovery::{
@@ -18,7 +18,6 @@ use crate::encode_recovery::{
     rebuild_after_capture_loss, reset_stalled_encoder, run_parked_stage, CaptureLossRebuild,
     EncoderWatchdog, KeyframeGate, RebuildBudget, SourceAsks, SourceFollow,
 };
-use crate::inject::pad_kind::SessionKind;
 use crate::session_launch::PadsAsk;
 use crate::session_plan::{
     encoder_bps_for_budget, open_session_encoder, settled_within, WireFraming,

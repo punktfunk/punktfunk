@@ -37,28 +37,6 @@ pub(crate) fn steam_forced() -> bool {
     pf_host_config::env_on("PUNKTFUNK_STEAM_FORCE") == Some(true)
 }
 
-/// What a Moonlight session's pads are built as, as this host resolves it.
-#[cfg(feature = "gamestream")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SessionKind {
-    /// A pad's kind until its client declares one.
-    pub(crate) kind: GamepadPref,
-    /// Every pad is a `kind`, whatever its client declares.
-    pub(crate) pinned: bool,
-}
-
-#[cfg(feature = "gamestream")]
-impl SessionKind {
-    /// Of a session whose game names the controller `named`, `Auto` where it names none: then a
-    /// pad is the host's default until its client declares it.
-    pub(crate) fn of_game(named: GamepadPref) -> SessionKind {
-        SessionKind {
-            kind: resolve_gamepad(named, steam_forced()),
-            pinned: named != GamepadPref::Auto,
-        }
-    }
-}
-
 /// Same platform + UHID/Steam degrades as [`resolve_gamepad`], without Auto/env.
 /// A per-pad declaration is always a concrete kind.
 pub(crate) fn resolve_pad_kind(kind: GamepadPref, steam_force: bool) -> GamepadPref {

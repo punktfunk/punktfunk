@@ -18,9 +18,9 @@
 
 use super::control_wire::{decrypt_control, encrypt_control, ControlMsg, Scheme};
 use super::GsState;
-use super::{LaunchSession, CONTROL_PORT};
+use super::{LaunchSession, SessionKind, CONTROL_PORT};
 use crate::events::Plane;
-use crate::inject::pad_kind::{steam_forced, SessionKind};
+use crate::inject::pad_kind::steam_forced;
 use crate::inject::pad_pool::{PadIdentity, PadSlotMap};
 use crate::inject::pad_router::{subject, PadRouter, Placed};
 use crate::inject::{InputSender, Queued};

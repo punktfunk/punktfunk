@@ -50,8 +50,11 @@ pub(crate) use crate::https as tls;
 mod video;
 
 #[cfg(feature = "gamestream")]
+use crate::inject::pad_kind::{resolve_gamepad, steam_forced};
+#[cfg(feature = "gamestream")]
 use anyhow::Context;
 use anyhow::Result;
+use punktfunk_core::config::GamepadPref;
 #[cfg(feature = "gamestream")]
 use std::net::{IpAddr, UdpSocket};
 use std::sync::Arc;
@@ -485,7 +488,29 @@ pub struct LaunchSession {
     pub owner_fp: Option<[u8; 32]>,
     /// The controller its game's override names, which every pad of the session is; `Auto` names
     /// none. Kept here so a resume, which names no game, keeps it too.
-    pub gamepad: punktfunk_core::config::GamepadPref,
+    pub gamepad: GamepadPref,
+}
+
+/// What the session's pads are built as, as this host resolves it.
+#[cfg(feature = "gamestream")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SessionKind {
+    /// A pad's kind until its client declares one.
+    pub(crate) kind: GamepadPref,
+    /// Every pad is a `kind`, whatever its client declares.
+    pub(crate) pinned: bool,
+}
+
+#[cfg(feature = "gamestream")]
+impl SessionKind {
+    /// Of a session whose game names the controller `named`, `Auto` where it names none: then a
+    /// pad is the host's default until its client declares it.
+    pub(crate) fn of_game(named: GamepadPref) -> SessionKind {
+        SessionKind {
+            kind: resolve_gamepad(named, steam_forced()),
+            pinned: named != GamepadPref::Auto,
+        }
+    }
 }
 
 /// The compat plane's media threads, by handle, and what one session's video and audio threads
