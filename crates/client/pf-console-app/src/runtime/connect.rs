@@ -448,6 +448,49 @@ mod tests {
         assert_eq!(own.gamepad_type(), GamepadType::DualSense);
     }
 
+    /// The mode a console asks for. `pf-client-core` holds the same rows for a desktop client, in
+    /// `a_window_asks_for_each_axis_then_scales`.
+    #[test]
+    fn a_console_asks_for_its_output_or_the_picked_size() {
+        const TV: Mode = Mode::exact(3840, 2160, 119_880);
+        const NTSC: Mode = Mode::exact(1920, 1080, 59_940);
+        const FILM: Mode = Mode::exact(1920, 1080, 24_000);
+        // The row, the stored size and rate, match_window, render scale, codec, the display, the
+        // mode asked for.
+        #[rustfmt::skip]
+        let rows = [
+            ("both axes native", (0, 0, 0), false, 1.0, "auto", TV, (3840, 2160, 119_880)),
+            ("width native", (0, 1080, 0), false, 1.0, "auto", TV, (3840, 2160, 119_880)),
+            ("height native", (1920, 0, 0), false, 1.0, "auto", TV, (3840, 2160, 119_880)),
+            ("match window", (0, 0, 0), true, 1.0, "auto", TV, (3840, 2160, 119_880)),
+            ("match window over a size", (1920, 1080, 0), true, 1.0, "auto", TV, (3840, 2160, 119_880)),
+            ("a size", (1920, 1080, 0), false, 1.0, "auto", TV, (1920, 1080, 119_880)),
+            ("half scale", (0, 0, 0), false, 0.5, "auto", TV, (3840, 2160, 119_880)),
+            ("scale under the codec limit", (1920, 1080, 0), false, 1.5, "h264", TV, (1920, 1080, 119_880)),
+            ("scale at the codec limit", (2560, 1440, 0), false, 2.0, "h264", TV, (2560, 1440, 119_880)),
+            ("size past the codec limit", (5120, 2880, 0), false, 1.0, "h264", TV, (5120, 2880, 119_880)),
+            ("odd size", (1367, 769, 0), false, 1.0, "auto", TV, (1367, 769, 119_880)),
+            ("native 59.94 Hz", (0, 0, 0), false, 1.0, "auto", NTSC, (1920, 1080, 59_940)),
+            ("native 24 Hz", (0, 0, 0), false, 1.0, "auto", FILM, (1920, 1080, 24_000)),
+            ("picked rate", (0, 0, 60), false, 1.0, "auto", TV, (3840, 2160, 60_000)),
+        ];
+        for (name, (width, height, refresh_hz), match_window, render_scale, codec, native, want) in
+            rows
+        {
+            let settings = store::Settings {
+                width,
+                height,
+                refresh_hz,
+                match_window,
+                render_scale,
+                codec: codec.into(),
+                ..store::Settings::default()
+            };
+            let asked = launch_mode(&settings, native, None);
+            assert_eq!(asked, Mode::exact(want.0, want.1, want.2), "{name}");
+        }
+    }
+
     /// A 119.88 Hz output is asked for as that under Native, at any size; a picked rate is whole.
     #[test]
     fn a_native_rate_is_the_outputs_exact_one() {
