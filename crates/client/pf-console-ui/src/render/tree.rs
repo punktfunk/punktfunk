@@ -301,6 +301,8 @@ pub(super) struct Node {
     /// Boxed: few nodes move by themselves.
     pub(super) motion: Option<Box<Motion>>,
     pub(super) moved: Moved,
+    /// The tree's clock when it was first laid out.
+    pub(super) born: Option<f64>,
 }
 
 /// The lengths an owner has set, design units.
@@ -439,7 +441,12 @@ pub(crate) struct Tree {
     pub(super) bump: Spring,
     pub(super) recoiling: Option<NodeId>,
     pub(super) bump_axis: Axis,
+    /// The tree's clock: how much time its frames have been given, seconds.
     pub(super) age: f64,
+    /// This frame's Reduce Motion.
+    pub(super) reduced: bool,
+    /// The last frame drew a painter that reads the clock where a person sees it.
+    pub(super) clock_shows: bool,
     /// The rows, the cards and the cells arriving ([`Enter`]), until the last of them has.
     pub(super) entrance: Option<[Entrance; 3]>,
     /// The nodes have started to arrive.
@@ -499,6 +506,8 @@ impl Default for Tree {
             recoiling: None,
             bump_axis: Axis::Vertical,
             age: 0.0,
+            reduced: false,
+            clock_shows: false,
             entrance: None,
             came: false,
             fresh: true,
@@ -530,6 +539,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         lit: 0.0,
         motion: None,
         moved: Moved::STILL,
+        born: None,
     };
     nodes
         .new_leaf_with_context(style, node)
@@ -1038,8 +1048,10 @@ impl Tree {
         );
         let reach = l.scrollable_overflow_rect;
         let reach = (self.sharp(reach.right()), self.sharp(reach.bottom()));
+        let age = self.age;
         let n = self.node_mut(node);
         (n.rect, n.scroll) = (whole, scroll);
+        n.born.get_or_insert(age);
         let mut inner = scroll;
         if let Kind::Scroll(s) = &mut n.kind {
             let (view, reach) = match s.axis {

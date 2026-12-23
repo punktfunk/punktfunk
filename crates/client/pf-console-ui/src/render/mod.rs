@@ -3,7 +3,8 @@
 //! ([`Tree::frame`]). A frame lays out only when an edit or a new size asks for it.
 //!
 //! The tree also keeps what moves by itself: the focus and its plate, each scroll's offset,
-//! how far each node has gone to its focused look, and each value on its way to a goal ([`To`]).
+//! how far each node has gone to its focused look, each value on its way to a goal ([`To`]), and
+//! the clock of the painters that read one ([`Painter::reads_clock`]).
 //! An input goes in through [`Tree::menu`] or [`Tree::pointer`]. The tree names the node that
 //! takes it and the [`Event`], and answers with the pulse of a move it made on its own.
 //!
@@ -132,6 +133,10 @@ pub(crate) struct Look {
     pub(crate) recoil: f64,
     /// The number it was given a goal for, on its way: where a knob or a cursor stands.
     pub(crate) number: Option<f64>,
+    /// The tree's clock, seconds, and how long the node has been there: 0 in its first frame. Both
+    /// stay 0 for a painter that does not say it reads them ([`Painter::reads_clock`]).
+    pub(crate) t: f64,
+    pub(crate) age: f64,
 }
 
 impl Look {
@@ -142,6 +147,8 @@ impl Look {
         arrived: EntranceAt::SETTLED,
         recoil: 0.0,
         number: None,
+        t: 0.0,
+        age: 0.0,
     };
 }
 
@@ -150,6 +157,13 @@ impl Look {
 pub(crate) trait Painter {
     /// The size it wants, design units. `width` is the width it is given, where that is known.
     fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32);
+
+    /// Whether it draws from [`Look::t`] or [`Look::age`], as a spinner does. While a person can see
+    /// it the tree then draws every frame. `reduced`: under Reduce Motion a pulse answers `false` and
+    /// stands still, and a spinner that is the only sign of life turns on.
+    fn reads_clock(&self, _reduced: bool) -> bool {
+        false
+    }
 
     /// Draws it in `rect`, device pixels.
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look);

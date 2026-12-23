@@ -8,6 +8,8 @@ use std::cell::Cell;
 use std::fmt::Write;
 use taffy::{NodeId, TraversePartialTree};
 
+mod moving;
+
 impl Tree {
     /// The nodes as text, `column(row(text(One)))`, without the places held for others.
     pub(crate) fn outline(&self) -> String {

@@ -96,10 +96,10 @@ impl Tree {
         self.draw(canvas, ui, fonts, k, dt, fire);
     }
 
-    /// The first half of a frame. Lays out what an edit changed, and puts focus and each scroll
-    /// where this frame has them. `fire` hears where focus lands when it has no target to rest on,
-    /// and what a window then shows. After an edit that comes of it, call this again, with no time
-    /// gone by, before [`Self::draw`].
+    /// The first half of a frame. The clock goes on, what an edit changed is laid out, and focus and
+    /// each scroll go where this frame has them. `ui`'s Reduce Motion holds for all of the frame.
+    /// `fire` hears where focus lands when it has no target to rest on, and what a window then shows.
+    /// After an edit that comes of it, call this again, with no time gone by, before [`Self::draw`].
     pub(crate) fn aim(
         &mut self,
         ui: &Frame,
@@ -109,13 +109,15 @@ impl Tree {
         dt: f64,
         fire: Fire,
     ) {
+        self.age += dt;
+        self.reduced = ui.reduce_motion;
         self.origin = self.corner(rect);
         self.layout(ui, fonts, (rect.width(), rect.height()), k);
         self.reseat(fire);
         self.land(fire);
         // A carousel hears of a step before it moves, so that it starts in the step's own frame,
         // with the lift of the card. A list starts in the next, as `MenuList` does.
-        self.follow(ui, k, true);
+        self.follow(k, true);
         for i in 0..self.listed().scrolls.len() {
             let (scroll, whole) = (self.listed().scrolls[i], self.whole);
             if let Some(s) = self.scrolled(scroll) {
@@ -127,7 +129,7 @@ impl Tree {
                 }
             }
         }
-        self.follow(ui, k, false);
+        self.follow(k, false);
         self.ask(fire);
     }
 
@@ -142,9 +144,9 @@ impl Tree {
         dt: f64,
         fire: Fire,
     ) {
-        self.arrive(dt, ui.reduce_motion);
-        let at = self.step(ui, dt);
-        self.run(k, dt, self.fresh, ui.reduce_motion);
+        self.arrive();
+        let at = self.step(dt);
+        self.run(k, dt, self.fresh);
         self.hang();
         self.paint(canvas, ui, fonts, k, dt, at);
         self.rest_current(fire);
@@ -159,9 +161,9 @@ impl Tree {
 
     /// Takes each scroll around the focused node to where that node rests in it, and each that is
     /// centred on focus back to its start once focus is elsewhere. In the outer one of two, what
-    /// rests is the inner one ([`Self::stop`]). `carousels` are the ones that keep their current target ([`Self::current`]) at their
-    /// start, wherever focus is, and else all others.
-    fn follow(&mut self, ui: &Frame, k: f64, carousels: bool) {
+    /// rests is the inner one ([`Self::stop`]). `carousels` are the ones that keep their current
+    /// target ([`Self::current`]) at their start, wherever focus is, and else all others.
+    fn follow(&mut self, k: f64, carousels: bool) {
         for i in 0..self.listed().scrolls.len() {
             let scroll = self.listed().scrolls[i];
             let Kind::Scroll(s) = &self.node(scroll).kind else {
@@ -182,9 +184,9 @@ impl Tree {
                 (None, Some(Follow::Centre), _) | (None, None, Axis::Horizontal) => 0.0,
                 (None, None, Axis::Vertical) => continue,
             };
-            let (fresh, to) = (self.fresh, self.sharp(to));
+            let (fresh, reduced, to) = (self.fresh, self.reduced, self.sharp(to));
             let s = self.scrolled(scroll).expect("a scroll");
-            let snap = fresh || (ui.reduce_motion && s.to != Some(Follow::Start));
+            let snap = fresh || (reduced && s.to != Some(Follow::Start));
             if s.follow {
                 s.scroll.follow(to.clamp(0.0, s.scroll.max), snap);
             }
@@ -244,7 +246,7 @@ impl Tree {
 
     /// Steps each target's look and the recoil. Answers where the focused node
     /// stands among the targets.
-    fn step(&mut self, ui: &Frame, dt: f64) -> Option<usize> {
+    fn step(&mut self, dt: f64) -> Option<usize> {
         let focus = self.focus;
         let at = (self.targets().iter()).position(|t| Some(*t) == focus);
         for i in 0..self.targets().len() {
@@ -264,7 +266,7 @@ impl Tree {
         self.leaving.retain(|gone| gone.opacity > 0.01);
         self.bump.step(0.0, BUMP_K, BUMP_C, dt);
         self.bump.settle(0.0, 0.3, 4.0);
-        if ui.reduce_motion {
+        if self.reduced {
             self.bump = Spring::rest(0.0);
         }
         at
@@ -285,9 +287,11 @@ impl Tree {
         self.surfaces.clear();
         self.painted.clear();
         self.typing = None;
+        self.clock_shows = false;
         let root = self.root();
         let rides = |s: &Id| self.scrolls().iter().any(|n| id(*n) == *s);
         let lost = self.plate.space().filter(rides);
+        let all = self.node(root).rect.with_offset(self.origin);
         let mut walk = Walk {
             nodes: &self.nodes,
             leaving: &self.leaving,
@@ -297,6 +301,10 @@ impl Tree {
             surfaces: &mut self.surfaces,
             painted: &mut self.painted,
             typing: &mut self.typing,
+            clock_shows: &mut self.clock_shows,
+            age: self.age,
+            reduced: self.reduced,
+            all,
             plate: &mut self.plate,
             focus: self.focus.zip(at),
             lost,
@@ -388,6 +396,12 @@ struct Walk<'a> {
     surfaces: &'a mut Vec<Surface>,
     painted: &'a mut Vec<IRect>,
     typing: &'a mut Option<(Rect, Option<f32>)>,
+    clock_shows: &'a mut bool,
+    /// The tree's clock and its Reduce Motion.
+    age: f64,
+    reduced: bool,
+    /// What the tree fills, on screen.
+    all: Rect,
     plate: &'a mut Plate,
     /// The focused node, and its place among the targets.
     focus: Option<(NodeId, usize)>,
@@ -543,6 +557,10 @@ impl<'a> Walk<'a> {
         }
         match &n.kind {
             Kind::Paint(Some(p)) if shown => {
+                if p.painter.reads_clock(self.reduced) {
+                    (look.t, look.age) = (self.age, self.age - n.born.unwrap_or(self.age));
+                    *self.clock_shows |= self.seen(visible, view);
+                }
                 (p.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, &look);
             }
             Kind::Str(words, style, tone) if shown => {
@@ -587,6 +605,11 @@ impl<'a> Walk<'a> {
             parent,
         });
         self.groups.len() - 1
+    }
+
+    /// Whether a person sees any of `visible`, what nothing around `view` cuts of a node.
+    fn seen(&self, visible: Rect, view: &View) -> bool {
+        view.strength > 0.0 && view.on_screen(visible).intersects(self.all)
     }
 
     fn leaf(&self, node: NodeId) -> bool {
@@ -753,13 +776,12 @@ impl<'a> Walk<'a> {
         self.targets += 1;
         Look {
             focus: n.lit,
-            on: false,
             arrived: around.arrived,
             recoil: match self.focus.filter(|_| self.pushed) {
                 Some((_, on)) => self.recoil * self.k * whip(i.abs_diff(on)),
                 None => 0.0,
             },
-            number: None,
+            ..Look::STILL
         }
     }
 }

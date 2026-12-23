@@ -307,8 +307,8 @@ pub(super) fn stands(nodes: &TaffyTree<Node>, node: NodeId, within: Option<NodeI
 impl Tree {
     /// Lets the nodes with an [`Enter`] arrive, from the first frame that has any until the last
     /// of them has. A row and a cell that come after that stand at once.
-    pub(super) fn arrive(&mut self, dt: f64, reduced: bool) {
-        self.age += dt;
+    pub(super) fn arrive(&mut self) {
+        let reduced = self.reduced;
         let place = |n: &Node| match n.motion.as_ref()?.enter? {
             Enter::Row(i) | Enter::Card(i) | Enter::Cell(i) => Some(i),
         };
@@ -347,7 +347,8 @@ impl Tree {
     }
 
     /// Whether the next frame moves something though nobody acts: an arrival, a value on its way
-    /// to a goal, a focused look, the plate, a recoil or a scroll. As of the last frame.
+    /// to a goal, a focused look, the plate, a recoil, a scroll, or a painter in view that reads the
+    /// clock. As of the last frame.
     pub(crate) fn animating(&self) -> bool {
         let gliding = |n: &NodeId| match &self.node(*n).kind {
             Kind::Scroll(s) => s.scroll.moving() || s.scroll.following(),
@@ -355,6 +356,7 @@ impl Tree {
         };
         let lit = |n: &NodeId| f64::from(u8::from(self.focus == Some(*n)));
         self.fresh
+            || self.clock_shows
             || self.entrance.is_some()
             || self.plate.busy()
             || !self.leaving.is_empty()
@@ -444,15 +446,15 @@ impl Tree {
     }
 
     /// Steps what moves by itself and leaves in each such node how it is drawn. A `fresh` tree
-    /// has every value on its goal, and so has a `reduced` one outside a carousel, which glides
-    /// with what it holds ([`Follow::Start`]).
-    pub(super) fn run(&mut self, k: f64, dt: f64, fresh: bool, reduced: bool) {
+    /// has every value on its goal, and so has one under Reduce Motion outside a carousel, which
+    /// glides with what it holds ([`Follow::Start`]).
+    pub(super) fn run(&mut self, k: f64, dt: f64, fresh: bool) {
         for i in 0..self.moving().len() {
             let node = self.moving()[i];
             let glides =
                 |s| matches!(&self.node(s).kind, Kind::Scroll(s) if s.to == Some(Follow::Start));
             let around = self.around(node);
-            let snap = fresh || (reduced && !around.is_some_and(glides));
+            let snap = fresh || (self.reduced && !around.is_some_and(glides));
             let axis = around.map_or(Axis::Horizontal, |s| self.axis(s));
             let bump = match self.recoiling == Some(node) {
                 true => self.bump.pos,

@@ -307,7 +307,8 @@ from one frame to the next.
 
 **Look**: how one node of the tree stands in this frame: how far it has gone to its focused look,
 how far it has arrived, how far a refused move pushes it, and a number of its own, such as where
-a knob stands. A painter reads it.
+a knob stands. For a painter that says it reads the clock, as a spinner does, also the time and how
+long the node has been there. A painter reads it.
 
 **Goal**: where a component wants a node's place, size, strength or number to be. A spring in the
 tree takes it there, and no component runs on the way.
