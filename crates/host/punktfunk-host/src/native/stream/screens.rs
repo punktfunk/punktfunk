@@ -340,9 +340,9 @@ impl ScreenSet {
     /// Run exactly the screens `list` names past the first, as [`Self::plan`] says, each at the
     /// view its own [`screen_intent`] keeps. A stopped loop retires: [`Self::poll`] reaps it once
     /// its thread ends. A kept loop takes the list's record, and places its display again when
-    /// the client moved it against the first. While the set is [`Self::held`] every loop stops
-    /// and every screen waits in `pending`. The room screen runs at the first screen's refresh
-    /// rate at most.
+    /// the client moved it against the first. While the set is [`Self::held`] every start waits in
+    /// `pending`, and a running room screen stops and waits there too. The room screen runs at the
+    /// first screen's refresh rate at most.
     fn apply(&mut self, list: Vec<Screen>) {
         let Some(base) = self.base.clone() else {
             return;
@@ -363,14 +363,15 @@ impl ScreenSet {
             .collect();
         let running: Vec<Screen> = self.loops.iter().map(|h| h.ask).collect();
         let retiring: Vec<u8> = self.retiring.iter().map(|h| h.ask.index).collect();
-        let plan = if self.held(&base) {
-            let mut plan = Self::plan(&list, &[], &[], codec);
+        let mut plan = Self::plan(&list, &running, &retiring, codec);
+        if self.held(&base) {
+            if base.desk.is_some() {
+                // The running room screen stops too, and waits with its ask.
+                plan = Self::plan(&list, &[], &retiring, codec);
+                plan.stop = running.iter().map(|r| r.index).collect();
+            }
             plan.wait.append(&mut plan.start);
-            plan.stop = running.iter().map(|r| r.index).collect();
-            plan
-        } else {
-            Self::plan(&list, &running, &retiring, codec)
-        };
+        }
         let was = self.first;
         if let Some(first) = plan.first {
             self.first = first;
