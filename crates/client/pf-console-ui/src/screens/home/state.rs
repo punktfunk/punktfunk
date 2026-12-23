@@ -13,6 +13,9 @@ use crate::screens::{update, ConnectIntent, Ctx, Outbox, Screen};
 use crate::shell::Tab;
 use pf_client_core::menu_nav::MenuPulse;
 
+/// The keys of the actions after the hosts. Only a version on offer has the last one.
+const ACTIONS: [&str; 3] = [ADD_KEY, SCAN_KEY, UPDATE_KEY];
+
 /// Where focus is on Home.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Spot {
@@ -135,16 +138,26 @@ impl Home {
     /// The place of the row's tile among `hosts` and the actions after them. A tile whose key is
     /// gone has left its place to the next one.
     pub(super) fn at(&self, hosts: &[HostRow]) -> usize {
-        let actions = [ADD_KEY, SCAN_KEY, UPDATE_KEY];
-        let keys = hosts.iter().map(|h| h.key.as_str()).chain(actions);
+        let keys = hosts.iter().map(|h| h.key.as_str()).chain(ACTIONS);
         let key = self.key.as_deref();
         let place = keys.enumerate().find(|(_, k)| Some(*k) == key);
         place.map_or(self.at.min(hosts.len() + 1), |(i, _)| i)
     }
 
-    /// Keeps the row's place while its key still says it.
+    /// Finds the row's tile again among `hosts`. Where it is gone, the row goes by the tile that
+    /// took its place from here on, also if it comes back.
     pub(super) fn keep(&mut self, hosts: &[HostRow]) {
         self.at = self.at(hosts);
+        let Some(key) = &self.key else {
+            return;
+        };
+        let now = match hosts.get(self.at) {
+            Some(h) => &h.key,
+            None => ACTIONS[self.at - hosts.len()],
+        };
+        if key != now {
+            (self.key, self.rests) = (Some(now.to_owned()), None);
+        }
     }
 
     pub(super) fn focused<'h>(&self, hosts: &'h [HostRow]) -> Option<&'h HostRow> {
