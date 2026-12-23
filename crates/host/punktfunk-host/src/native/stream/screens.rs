@@ -732,8 +732,8 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
 /// The room screen until its stop: the desk's picture, looked for again every [`DESK_AGAIN`]
 /// while there is none and after one that ended. A gamescope that another session captures is
 /// none: that session's picture must not stop. Streams 8-bit SDR whatever range the VR stream runs
-/// in. Each reason for no picture, a build that failed among them, is logged once until there is
-/// one.
+/// in. Each reason for no picture is logged once until there is one. A failed build is one reason,
+/// whatever its error says: the next try may word it differently.
 fn run_room_screen(
     mut base: ScreenBase,
     mut run: ScreenRun,
@@ -751,7 +751,7 @@ fn run_room_screen(
     let mut told = std::collections::HashSet::new();
     let mut failed = false;
     while !run.leaving(&base) {
-        let mut why = "no gamescope with steam in it, no display kept for steamvr".to_owned();
+        let mut why = "no gamescope with steam in it, no display kept for steamvr";
         if let Some(vd) = desk() {
             base.compositor = vd.kind().compositor();
             base.plan = desk_plan(&base.terms, codec, &verdict, base.compositor);
@@ -765,24 +765,24 @@ fn run_room_screen(
             let au_seq = run.seq.au_seq.load(Ordering::Relaxed);
             // Each attempt before the last logs its failure: after a build that failed, one.
             let attempts = if failed { 4..=4 } else { 1..=4 };
-            failed = false;
+            why = "";
             match display.build(&base, &run, au_seq, attempts) {
                 Ok(pipe) => {
                     told.clear();
-                    why.clear();
+                    failed = false;
                     run_pipelines(&base, &mut run, &mut display, pipe);
                 }
-                Err(e) if capture_taken(&e) => why = "another session captures it".to_owned(),
-                Err(e) => (why, failed) = (format!("{e:#}"), true),
+                Err(e) if capture_taken(&e) => why = "another session captures it",
+                Err(e) if !std::mem::replace(&mut failed, true) => {
+                    tracing::warn!(error = %format!("{e:#}"), "room screen did not build")
+                }
+                Err(_) => {}
             }
             run.set_built(None);
             run.set_encodes(None);
         }
-        if !why.is_empty() && told.insert(why.clone()) {
-            match failed {
-                true => tracing::warn!(error = why, "room screen did not build"),
-                false => tracing::info!(why, "no desk picture for the room screen"),
-            }
+        if !why.is_empty() && told.insert(why) {
+            tracing::info!(why, "no desk picture for the room screen");
         }
         run.wait_until(&base, std::time::Instant::now() + DESK_AGAIN);
     }

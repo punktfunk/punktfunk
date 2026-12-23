@@ -16,6 +16,8 @@ const OUTPUT: &str = "fake-desk";
 
 /// There is a desk to show.
 pub(in crate::native) static UP: AtomicBool = AtomicBool::new(false);
+/// No capture of the desk opens, and each look finds another error.
+pub(in crate::native) static FAILS: AtomicBool = AtomicBool::new(false);
 /// Another session captures the desk.
 pub(in crate::native) static TAKEN: AtomicBool = AtomicBool::new(false);
 /// Looks for the desk.
@@ -68,6 +70,8 @@ pub(crate) fn capture(out: &VirtualOutput, gives_way: bool) -> Result<Option<Box
     }
     assert!(gives_way, "another session's capture comes first");
     still_there()?;
+    let look = LOOKS.load(Ordering::SeqCst);
+    anyhow::ensure!(!FAILS.load(Ordering::SeqCst), "no picture at look {look}");
     CAPTURES.fetch_add(1, Ordering::SeqCst);
     Ok(Some(Box::new(Capture { picture: 0 })))
 }

@@ -5043,14 +5043,23 @@ fn a_client_that_asks_for_no_room_screen_costs_no_look() {
 }
 
 /// A desk that goes, or that another session captures, takes the room screen with it and leaves
-/// the VR stream alone. The desk's return brings the screen back. A session that ends with the screen up ends its capture too,
-/// and the next session gets a screen of its own.
+/// the VR stream alone. The desk's return brings the screen back. Each reason for no screen is
+/// logged once, a desk whose capture fails again and again among them. A session that ends with
+/// the screen up ends its capture too, and the next session gets a screen of its own.
 #[test]
 fn the_room_screen_follows_its_desk_and_ends_with_the_session() {
     let test = "the_room_screen_follows_its_desk_and_ends_with_the_session";
-    if child(test, true).is_some() {
+    if let Some(log) = child(test, true) {
+        for told in [
+            "room screen did not build",
+            "no gamescope with steam in it",
+            "another session captures it",
+        ] {
+            assert_eq!(log.matches(told).count(), 1, "{told}: {log}");
+        }
         return;
     }
+    fake_desk::FAILS.store(true, Ordering::SeqCst);
     let fake = a_desk();
     fake.game.store(true, Ordering::SeqCst);
     let served = host(19958, 2);
@@ -5058,6 +5067,19 @@ fn the_room_screen_follows_its_desk_and_ends_with_the_session() {
     let stop = opts.stop.clone();
     let driver = drive(opts);
     let client = dial_room(19958);
+    let looked = |looks| {
+        let from = Instant::now();
+        while fake_desk::LOOKS.load(Ordering::SeqCst) < looks {
+            assert!(from.elapsed() < HANG, "never look {looks}");
+            trailed(&client, |_| true);
+        }
+        stays(&client, false, Duration::from_secs(1));
+    };
+    looked(2);
+    fake_desk::UP.store(false, Ordering::SeqCst);
+    looked(3);
+    fake_desk::FAILS.store(false, Ordering::SeqCst);
+    fake_desk::UP.store(true, Ordering::SeqCst);
     turns(&client, true);
     fake_desk::UP.store(false, Ordering::SeqCst);
     turns(&client, false);
