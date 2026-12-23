@@ -737,3 +737,29 @@ fn a_field_under_a_takeover_takes_nothing_typed() {
     assert!(s.wake.is_none(), "Backspace is the card's B");
     assert!(s.editing(), "the field is back once the card is gone");
 }
+
+/// Drawn by the CPU the takeover's ground is one kept picture: the same as drawn afresh, and a
+/// new one once the palette moves.
+#[test]
+fn a_kept_ground_follows_the_palette() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let (mut s, _library, _bus) = on_shelf();
+    s.device.platform = crate::platform::Platform::Kodi;
+    let mut surface = skia_safe::surfaces::raster_n32_premul((640, 360)).unwrap();
+    let mut ground = |s: &mut Shell, palette: &str| {
+        s.settings.ui_palette = palette.into();
+        s.sync();
+        // One frame hands the takeover the surface's size and this palette's ink.
+        s.render(surface.canvas(), 640, 360, &fonts, None, None, &[]);
+        s.draw_takeover_field(surface.canvas(), 640.0, 360.0, 0.0);
+        let pixels = surface.peek_pixels().unwrap();
+        pixels.bytes().unwrap().to_vec()
+    };
+    let violet = ground(&mut s, "violet");
+    assert_eq!(violet, ground(&mut s, "violet"), "the copy is the picture");
+    let graphite = ground(&mut s, "graphite");
+    assert_ne!(violet, graphite);
+    let (mut fresh, _library, _bus) = on_shelf();
+    fresh.device.platform = crate::platform::Platform::Kodi;
+    assert_eq!(graphite, ground(&mut fresh, "graphite"));
+}

@@ -11,10 +11,11 @@
 //! band. Pinned by `a_band_blurs_more_toward_its_edge`.
 
 use skia_safe::{
-    runtime_effect::ChildPtr, Canvas, Color4f, Data, FilterMode, IRect, Image, Matrix, Paint, Rect,
-    RuntimeEffect, SamplingOptions, Shader, Surface, TileMode,
+    runtime_effect::ChildPtr, Canvas, Color4f, Contains, Data, FilterMode, IPoint, IRect, Image,
+    Matrix, Paint, Rect, RuntimeEffect, SamplingOptions, Shader, Surface, TileMode,
 };
 use std::cell::OnceCell;
+use std::ops::Range;
 
 /// Downsample factor: two halvings.
 const DOWN: f32 = 4.0;
@@ -186,10 +187,9 @@ pub fn backdrop(canvas: &Canvas, ui: &crate::theme::Frame, rect: Rect, band: Ban
     }
 }
 
-/// The band copied out of the canvas's surface, inside the console's `part` of it: the image
-/// (device px), the device rect it covers, the local rect to draw the treated copy back over,
-/// and the device scale.
-fn snap(canvas: &Canvas, part: Option<IRect>, rect: Rect) -> Option<(Image, IRect, Rect, f32)> {
+/// The device rect the band covers, inside the console's `part` of the surface, and the
+/// device scale.
+fn place(canvas: &Canvas, part: Option<IRect>, rect: Rect) -> Option<(IRect, f32)> {
     let m = canvas.local_to_device_as_3x3();
     // The UI never rotates a tray; a transition only scales about the centre.
     if !m.is_scale_translate() {
@@ -200,13 +200,19 @@ fn snap(canvas: &Canvas, part: Option<IRect>, rect: Rect) -> Option<(Image, IRec
     let outer: IRect = skia_safe::RoundOut::round_out(&dev);
     let dev = IRect::intersect(&outer, &IRect::from_size((dims.width, dims.height)))?;
     let dev = part.map_or(Some(dev), |part| IRect::intersect(&dev, &part))?;
+    Some((dev, m.scale_y()))
+}
+
+/// The device rect `dev` copied out of the canvas's surface, and the local rect to draw the
+/// treated copy back over.
+fn snap(canvas: &Canvas, dev: IRect) -> Option<(Image, Rect)> {
     // SAFETY: the surface handle is used within this frame only, while the canvas —
     // owned by that surface — is borrowed by every caller up the stack.
     let mut surface = unsafe { canvas.surface() }?;
     let image = surface.image_snapshot_with_bounds(dev)?;
-    let inv = m.invert()?;
+    let inv = canvas.local_to_device_as_3x3().invert()?;
     let (dst, _) = inv.map_rect(Rect::from_irect(dev));
-    Some((image, dev, dst, m.scale_y()))
+    Some((image, dst))
 }
 
 /// An offscreen on `canvas`'s own backend and colour depth, so a 10-bit canvas keeps its
@@ -289,17 +295,50 @@ const REACH: usize = 15;
 /// [`DOWN`], for counting pixels.
 const Q: usize = DOWN as usize;
 
-/// What the shaders draw back over the band, for a copy in memory with 8-bit colour: Skia
-/// interprets a shader there, at twenty times the cost. `None` for any other copy.
-fn soften(image: &Image, (edge, clear): (f32, f32), sigma: f32, full: f32) -> Option<Image> {
+/// Softens `dev` in the canvas's own pixels as the shaders do, where the canvas is in memory
+/// with 8-bit colour: Skia interprets a shader there, at twenty times the cost. False leaves
+/// any other canvas, or a clip that is no rectangle, as it was.
+fn soften(canvas: &Canvas, dev: IRect, lines: (f32, f32), sigma: f32, full: f32) -> bool {
     use skia_safe::ColorType::{BGRA8888, RGBA8888};
-    let pixels = image.peek_pixels()?;
-    if !matches!(pixels.color_type(), BGRA8888 | RGBA8888) {
-        return None;
+    if !canvas.is_clip_rect() {
+        return false;
     }
-    let (w, h) = (pixels.width() as usize, pixels.height() as usize);
+    let Some(clip) = (canvas.device_clip_bounds()).and_then(|c| IRect::intersect(&c, &dev)) else {
+        return true;
+    };
+    let Some(top) = canvas.access_top_layer_pixels() else {
+        return false;
+    };
+    let whole = top.origin == IPoint::default() && top.info.bounds().contains(dev);
+    if !whole || !matches!(top.info.color_type(), BGRA8888 | RGBA8888) {
+        return false;
+    }
+    let from = dev.top as usize * top.row_bytes + dev.left as usize * 4;
+    let size = (dev.width() as usize, dev.height() as usize);
+    let clip = clip.with_offset((-dev.left, -dev.top));
+    soften_pixels(
+        &mut top.pixels[from..],
+        top.row_bytes,
+        size,
+        clip,
+        lines,
+        sigma,
+        full,
+    );
+    true
+}
+
+/// [`soften`] over the `w`×`h` pixels at the start of `bytes`, written inside `clip` alone.
+fn soften_pixels(
+    bytes: &mut [u8],
+    stride: usize,
+    (w, h): (usize, usize),
+    clip: IRect,
+    (edge, clear): (f32, f32),
+    sigma: f32,
+    full: f32,
+) {
     let (qw, qh) = (w.div_ceil(Q), h.div_ceil(Q));
-    let (bytes, stride) = (pixels.bytes()?, pixels.row_bytes());
     // σ depends on the row alone, so a row shares its weights: the centre's, then each step's.
     let sigmas: Vec<f32> = (0..qh)
         .map(|y| {
@@ -307,19 +346,47 @@ fn soften(image: &Image, (edge, clear): (f32, f32), sigma: f32, full: f32) -> Op
             sigma * (t / full).min(1.0)
         })
         .collect();
-    let mut small = quarter(bytes, stride, (w, h));
-    blur_rows(&mut small, qw, &sigmas);
-    let small = blur_columns(&small, qw, &sigmas);
-    let big = enlarge(&small, (qw, qh), (w, h));
-    skia_safe::images::raster_from_data(pixels.info(), Data::new_copy(&big), w * 4)
+    let mut small = vec![0.0f32; qw * qh * 4];
+    share(&mut small, qw * 4, |from, rows| {
+        quarter(bytes, stride, (w, h), from, rows);
+        blur_rows(rows, qw, &sigmas[from..]);
+    });
+    share(bytes, stride, |from, rows| {
+        let clip = clip.with_offset((0, -(from as i32)));
+        let last = rows.len().div_ceil(stride) as i32;
+        if let Some(clip) = IRect::intersect(&clip, &IRect::from_ltrb(0, 0, w as i32, last)) {
+            lay_over(&small, (qw, qh), &sigmas, from, rows, stride, clip);
+        }
+    });
 }
 
-/// Each `Q`×`Q` block's mean, the last ones filled up with the image's edge.
-fn quarter(bytes: &[u8], stride: usize, (w, h): (usize, usize)) -> Vec<f32> {
-    let (qw, qh) = (w.div_ceil(Q), h.div_ceil(Q));
-    let mut small = vec![0.0f32; qw * qh * 4];
+/// Threads a step of the blur runs on, the drawing one included. A TV box has four fast cores,
+/// and starting a thread costs the drawing one time.
+const WORKERS: usize = 3;
+
+/// Runs `work` over the rows of `all`, `line` values each, in one part a thread. `work` takes
+/// its part's first row and the part.
+fn share<T: Send>(all: &mut [T], line: usize, work: impl Fn(usize, &mut [T]) + Sync) {
+    let rows = all.len().div_ceil(line).div_ceil(WORKERS).max(1);
+    let work = &work;
+    std::thread::scope(|threads| {
+        let mut parts = all.chunks_mut(rows * line).enumerate();
+        let own = parts.next();
+        for (i, part) in parts {
+            threads.spawn(move || work(i * rows, part));
+        }
+        if let Some((_, part)) = own {
+            work(0, part);
+        }
+    });
+}
+
+/// Each `Q`×`Q` block's mean, the last ones filled up with the image's edge. `small` starts at
+/// row `from`.
+fn quarter(bytes: &[u8], stride: usize, (w, h): (usize, usize), from: usize, small: &mut [f32]) {
+    let qw = w.div_ceil(Q);
     let mut sums = vec![0u16; qw * Q * 4];
-    for (qy, out) in small.chunks_exact_mut(qw * 4).enumerate() {
+    for (qy, out) in (from..).zip(small.chunks_exact_mut(qw * 4)) {
         sums.fill(0);
         for y in qy * Q..(qy + 1) * Q {
             let row = &bytes[y.min(h - 1) * stride..][..w * 4];
@@ -337,7 +404,6 @@ fn quarter(bytes: &[u8], stride: usize, (w, h): (usize, usize)) -> Vec<f32> {
             }
         }
     }
-    small
 }
 
 /// The normalised weights of a tap's centre and of each step away from it.
@@ -380,17 +446,18 @@ fn blur_rows(rows: &mut [f32], w: usize, sigmas: &[f32]) {
     }
 }
 
-/// Blurs down the columns, and fades the copy out toward the clear edge as the shaders' second
-/// pass does.
-fn blur_columns(src: &[f32], w: usize, sigmas: &[f32]) -> Vec<u8> {
+/// Blurs `rows` of `src` down the columns, and fades them out toward the clear edge as the
+/// shaders' second pass does.
+fn blur_columns(src: &[f32], w: usize, sigmas: &[f32], rows: Range<usize>) -> Vec<u8> {
     let line = w * 4;
-    let mut soft = vec![0u8; src.len()];
+    let mut soft = vec![0u8; rows.len() * line];
     let mut sum = vec![0.0f32; line];
-    for (y, (out, sigma)) in soft.chunks_exact_mut(line).zip(sigmas).enumerate() {
+    for (y, out) in rows.zip(soft.chunks_exact_mut(line)) {
+        let sigma = sigmas[y];
         let t = ((sigma - 0.1) / (FADE - 0.1)).clamp(0.0, 1.0);
         let fade = t * t * (3.0 - 2.0 * t);
         sum.fill(0.0);
-        for (i, weight) in weights(*sigma).into_iter().enumerate() {
+        for (i, weight) in weights(sigma).into_iter().enumerate() {
             add(&mut sum, &src[y.saturating_sub(i) * line..], weight * fade);
             if i > 0 {
                 let below = (y + i).min(sigmas.len() - 1);
@@ -404,18 +471,37 @@ fn blur_columns(src: &[f32], w: usize, sigmas: &[f32]) -> Vec<u8> {
     soft
 }
 
-/// `Q` times the size with linear sampling, cut to `w`×`h`. A pixel's centre lies an odd number
-/// of eighths past a small one's, so eighths weigh it exactly.
-fn enlarge(small: &[u8], (qw, qh): (usize, usize), (w, h): (usize, usize)) -> Vec<u8> {
+/// Draws `small`, blurred down the columns, over the pixels of `bytes` inside `clip`, at `Q`
+/// times its size with linear sampling. `bytes` starts at the band's row `from`. A pixel's
+/// centre lies an odd number of eighths past a small one's, so eighths weigh it exactly.
+fn lay_over(
+    small: &[f32],
+    (qw, qh): (usize, usize),
+    sigmas: &[f32],
+    from: usize,
+    bytes: &mut [u8],
+    stride: usize,
+    clip: IRect,
+) {
     let line = qw * 4;
-    let mut big = vec![0u8; w * h * 4];
+    // The two small rows that row `y` lies between, and the second one's weight in eighths.
+    let between = |y: usize| {
+        let eighths = 2 * (from + y) + 5;
+        let second = eighths / 8;
+        let weight = (eighths % 8) as u16;
+        (second.saturating_sub(1), second.min(qh - 1), weight)
+    };
+    let (top, bottom) = (clip.top as usize, clip.bottom as usize);
+    let first = between(top).0;
+    let soft = blur_columns(small, qw, sigmas, first..between(bottom - 1).1 + 1);
     // One small pixel more on each side; the first four pixels made of them start at -2.
     let mut mixed = vec![0u16; line + 8];
     let mut wide = vec![0u8; (qw + 1) * Q * 4];
-    for (y, out) in big.chunks_exact_mut(w * 4).enumerate() {
-        let (above, part) = ((2 * y + 5) / 8, ((2 * y + 5) % 8) as u16);
-        let row = |y: usize| &small[y.min(qh - 1) * line..][..line];
-        let (a, b) = (row(above.saturating_sub(1)), row(above));
+    let columns = clip.left as usize * 4..clip.right as usize * 4;
+    for y in top..bottom {
+        let (a, b, part) = between(y);
+        let row = |at: usize| &soft[(at - first) * line..][..line];
+        let (a, b) = (row(a), row(b));
         for ((to, a), b) in mixed[4..].iter_mut().zip(a).zip(b) {
             *to = u16::from(*a) * (8 - part) + u16::from(*b) * part;
         }
@@ -429,13 +515,19 @@ fn enlarge(small: &[u8], (qw, qh): (usize, usize), (w, h): (usize, usize)) -> Ve
                 }
             }
         }
-        out.copy_from_slice(&wide[8..][..w * 4]);
+        let out = &mut bytes[y * stride..][columns.clone()];
+        let over = wide[8..][columns.clone()].chunks_exact(4);
+        for (to, px) in out.chunks_exact_mut(4).zip(over) {
+            let keep = 256 - u16::from(px[3]);
+            for c in 0..4 {
+                to[c] = px[c].saturating_add(((u16::from(to[c]) * keep) >> 8) as u8);
+            }
+        }
     }
-    big
 }
 
 fn blur(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band) {
-    let Some((image, dev, dst, scale)) = snap(canvas, part, rect) else {
+    let Some((dev, scale)) = place(canvas, part, rect) else {
         return;
     };
     // The band's lines in the copy's own pixels.
@@ -444,12 +536,13 @@ fn blur(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band) {
     let lines = (to_q(band.edge), to_q(band.clear));
     let sigma = band.peak() * scale / DOWN;
     let full = band.full();
-    if let Some(soft) = soften(&image, lines, sigma, full) {
-        canvas.save();
-        canvas.reset_matrix();
-        canvas.draw_image(&soft, (dev.left, dev.top), None);
-        canvas.restore();
-    } else if let Some(soft) = soften_in_shaders(canvas, &image, lines, sigma, full) {
+    if soften(canvas, dev, lines, sigma, full) {
+        return;
+    }
+    let Some((image, dst)) = snap(canvas, dev) else {
+        return;
+    };
+    if let Some(soft) = soften_in_shaders(canvas, &image, lines, sigma, full) {
         canvas.draw_image_rect_with_sampling_options(
             &soft,
             None,
@@ -482,7 +575,10 @@ fn soften_in_shaders(
 /// A pixel style straight onto the canvas: local coordinates map 1:1 onto the copy's
 /// pixels through the shader's matrix, so nothing depends on the backend's spaces.
 fn pixel(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band, stepped: bool) {
-    let Some((image, dev, dst, scale)) = snap(canvas, part, rect) else {
+    let Some((dev, scale)) = place(canvas, part, rect) else {
+        return;
+    };
+    let Some((image, dst)) = snap(canvas, dev) else {
         return;
     };
     let Some(effect) = pixel_effect() else {
@@ -613,28 +709,46 @@ mod tests {
             canvas.draw_rect(at, &crate::theme::fill(ink));
         }
         let src = surface.image_snapshot();
-        let bytes = |image: &Image| image.peek_pixels().unwrap().bytes().unwrap().to_vec();
+        let bytes = |s: &mut Surface| s.peek_pixels().unwrap().bytes().unwrap().to_vec();
+        let copy = || {
+            let mut to = skia_safe::surfaces::raster_n32_premul((96, 64)).unwrap();
+            to.canvas().draw_image(&src, (0, 0), None);
+            to
+        };
         for lines in [(0.0, 16.0), (16.0, 0.0)] {
-            let shaders = soften_in_shaders(surface.canvas(), &src, lines, 2.5, 0.7).unwrap();
-            let shaders = scaled(surface.canvas(), &shaders, 96, 64).unwrap();
-            let cpu = soften(&src, lines, 2.5, 0.7).unwrap();
-            let far = (bytes(&shaders).iter().zip(&bytes(&cpu)))
+            let (mut shaders, mut cpu) = (copy(), copy());
+            let soft = soften_in_shaders(shaders.canvas(), &src, lines, 2.5, 0.7).unwrap();
+            let soft = scaled(shaders.canvas(), &soft, 96, 64).unwrap();
+            shaders.canvas().draw_image(&soft, (0, 0), None);
+            assert!(soften(cpu.canvas(), src.bounds(), lines, 2.5, 0.7));
+            let far = (bytes(&mut shaders).iter().zip(&bytes(&mut cpu)))
                 .map(|(a, b)| a.abs_diff(*b))
                 .max();
             assert!(far <= Some(3), "{lines:?}: {far:?} apart");
         }
     }
 
-    /// A size that is no whole quarter keeps a plain colour plain up to its last pixel.
+    /// A size that is no whole quarter keeps a plain colour plain up to its last pixel, and
+    /// nothing outside the clip changes.
     #[test]
     fn the_cpu_keeps_a_plain_band_plain() {
-        let mut surface = skia_safe::surfaces::raster_n32_premul((13, 7)).unwrap();
-        surface.canvas().clear(Color::from_rgb(20, 60, 90));
-        let soft = soften(&surface.image_snapshot(), (2.0, -4.0), 3.0, 0.5).unwrap();
-        let pixels = soft.peek_pixels().unwrap();
-        assert_eq!((soft.width(), soft.height()), (13, 7));
-        assert_eq!(pixels.get_color((0, 6)), pixels.get_color((12, 6)));
-        assert_eq!(pixels.get_color((12, 6)), Color::from_rgb(20, 60, 90));
+        let mut surface = skia_safe::surfaces::raster_n32_premul((15, 9)).unwrap();
+        let (paper, ink) = (Color::from_rgb(20, 60, 90), Color::WHITE);
+        let dev = IRect::from_xywh(1, 1, 13, 7);
+        surface.canvas().clear(paper);
+        assert!(soften(surface.canvas(), dev, (2.0, -4.0), 3.0, 0.5));
+        let at = |s: &mut Surface, x, y| s.peek_pixels().unwrap().get_color((x, y));
+        assert_eq!(at(&mut surface, 1, 7), paper);
+        assert_eq!(at(&mut surface, 13, 7), paper);
+        // White at the band's right end, softened under a clip that ends before it.
+        let canvas = surface.canvas();
+        let end = Rect::from_xywh(9.0, 0.0, 6.0, 9.0);
+        canvas.draw_rect(end, &crate::theme::fill(ink.into()));
+        canvas.clip_irect(IRect::from_xywh(0, 0, 8, 9), None);
+        assert!(soften(canvas, dev, (2.0, -4.0), 3.0, 0.5));
+        assert_ne!(at(&mut surface, 7, 4), paper);
+        assert_eq!(at(&mut surface, 8, 4), paper);
+        assert_eq!(at(&mut surface, 9, 4), ink);
     }
 
     /// The pixel styles snap the band to blocks without touching the clear edge, and

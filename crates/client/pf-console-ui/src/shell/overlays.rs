@@ -573,27 +573,29 @@ impl Shell {
     /// the safe rect leaves the cutout strip carrying the frame's first aurora with no
     /// vignette over it, which reads as a lighter band with a hard edge. The pool still
     /// centres on the safe rect, because that is where the text it separates sits.
-    fn draw_takeover_field(&self, canvas: &Canvas, w: f64, h: f64, t: f64) {
+    pub(super) fn draw_takeover_field(&self, canvas: &Canvas, w: f64, h: f64, t: f64) {
         let ui = &self.ui;
         let (left, top) = self.last_insets;
         let (fw, fh) = (f64::from(self.last_full.0), f64::from(self.last_full.1));
         canvas.save();
         canvas.translate((-left, -top));
-        self.draw_aurora(canvas, fw, fh, t, 0.0);
-        let mut vignette = crate::theme::shaded();
-        let shades = [ui.shade(0.5), ui.shade(0.0)];
-        vignette.set_shader(gradient::shaders::radial_gradient(
-            (
-                Point::new(left + (w / 2.0) as f32, top + (h / 2.0) as f32),
-                (fw.max(fh) * 0.42) as f32,
-            ),
-            &gradient::Gradient::new(
-                gradient::Colors::new_evenly_spaced(&shades, TileMode::Clamp, None),
-                gradient::Interpolation::default(),
-            ),
-            None,
-        ));
-        canvas.draw_rect(Rect::from_wh(fw as f32, fh as f32), &vignette);
+        let centre = Point::new(left + (w / 2.0) as f32, top + (h / 2.0) as f32);
+        let pool = |canvas: &Canvas| {
+            let mut vignette = crate::theme::shaded();
+            let shades = [ui.shade(0.5), ui.shade(0.0)];
+            vignette.set_shader(gradient::shaders::radial_gradient(
+                (centre, (fw.max(fh) * 0.42) as f32),
+                &gradient::Gradient::new(
+                    gradient::Colors::new_evenly_spaced(&shades, TileMode::Clamp, None),
+                    gradient::Interpolation::default(),
+                ),
+                None,
+            ));
+            canvas.draw_rect(Rect::from_wh(fw as f32, fh as f32), &vignette);
+        };
+        let (t, detail) = (self.field_clock(t), self.field_detail());
+        self.backdrop
+            .draw_ground(canvas, fw, fh, t, detail, centre, pool);
         canvas.restore();
     }
 

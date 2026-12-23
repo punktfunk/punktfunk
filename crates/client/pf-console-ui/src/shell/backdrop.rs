@@ -4,7 +4,7 @@
 use crate::palette::{field_camera, field_motion, field_sksl, palette, VIOLET_FIELD};
 use anyhow::{anyhow, Result};
 use pf_client_core::trust;
-use skia_safe::{Canvas, Data, Image, Paint, Rect, RuntimeEffect, Surface};
+use skia_safe::{Canvas, Data, Image, Paint, Point, Rect, RuntimeEffect, Surface};
 use std::cell::RefCell;
 
 /// Long edge of the backdrop's offscreen, px. The field is a pure function of `xy/u_res`
@@ -53,6 +53,8 @@ pub(super) struct Backdrop {
     pub(super) field: RefCell<Option<FieldCache>>,
     /// The two pictures [`Detail::Still`] draws from.
     stills: RefCell<Option<Stills>>,
+    /// What [`Self::draw_ground`] keeps.
+    ground: RefCell<Option<Ground>>,
 }
 
 /// The field at rest over a whole surface, for the look in `mesh`.
@@ -61,6 +63,14 @@ struct Stills {
     mesh: (String, Option<u64>),
     /// Calm 0 and calm 1.
     ends: [Image; 2],
+}
+
+/// The launcher's field with a pool of shade over it, for one size, look and pool centre.
+struct Ground {
+    size: (i32, i32),
+    mesh: (String, Option<u64>),
+    centre: Point,
+    image: Image,
 }
 
 impl Backdrop {
@@ -77,6 +87,7 @@ impl Backdrop {
             bg_mix,
             field: RefCell::new(None),
             stills: RefCell::new(None),
+            ground: RefCell::new(None),
         })
     }
 
@@ -197,6 +208,51 @@ impl Backdrop {
             let mut paint = crate::theme::shaded();
             paint.set_alpha_f(calm);
             canvas.draw_image(&ends[1], (0.0, 0.0), Some(&paint));
+        }
+    }
+
+    /// The launcher's field under what `pool` draws around `centre`. At [`Detail::Still`] the
+    /// two are drawn once and copied: a gradient over the surface costs a CPU canvas more than
+    /// the screen in front of it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_ground(
+        &self,
+        canvas: &Canvas,
+        w: f64,
+        h: f64,
+        t: f64,
+        detail: Detail,
+        centre: Point,
+        pool: impl Fn(&Canvas),
+    ) {
+        let both = |canvas: &Canvas| {
+            self.draw(canvas, w, h, t, 0.0, detail);
+            pool(canvas);
+        };
+        if detail != Detail::Still {
+            return both(canvas);
+        }
+        let size = (w.ceil() as i32, h.ceil() as i32);
+        let mesh = (self.mesh_palette.clone(), self.mesh_os);
+        let mut kept = self.ground.borrow_mut();
+        if (kept.as_ref()).is_none_or(|g| g.size != size || g.mesh != mesh || g.centre != centre) {
+            *kept = field_surface(canvas, size).map(|mut surface| {
+                both(surface.canvas());
+                Ground {
+                    size,
+                    mesh,
+                    centre,
+                    image: surface.image_snapshot(),
+                }
+            });
+        }
+        match &*kept {
+            Some(ground) => {
+                let mut paint = crate::theme::shaded();
+                paint.set_blend_mode(skia_safe::BlendMode::Src);
+                canvas.draw_image(&ground.image, (0.0, 0.0), Some(&paint));
+            }
+            None => both(canvas),
         }
     }
 
