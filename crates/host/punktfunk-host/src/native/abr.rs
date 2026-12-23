@@ -258,16 +258,28 @@ impl Drop for Inner {
     }
 }
 
-/// `(encode, wait before it)` of a frame, microseconds. `None` where nothing measured it: a
-/// driver without the split reports one span for both, and a repeated picture was not captured.
-pub(crate) fn encode_times(
-    (encode_us, queue_us, repeat): (u32, u32, bool),
+/// A frame's wait before the encoder, microseconds. `None` where nothing measured it: a driver
+/// without the split reports one span for wait and encode, and a repeated picture was not
+/// captured.
+pub(crate) fn encode_wait(
+    queue_us: u32,
+    repeat: bool,
     driver: Option<DriverSample>,
-) -> (Option<u32>, Option<u32>) {
+) -> Option<u32> {
     match driver {
-        Some(DriverSample::Split { pool, encode, .. }) => (Some(encode), pool),
-        Some(DriverSample::Lump(_)) => (None, None),
-        None => (Some(encode_us), (!repeat).then_some(queue_us)),
+        Some(DriverSample::Split { pool, .. }) => pool,
+        Some(DriverSample::Lump(_)) => None,
+        None => (!repeat).then_some(queue_us),
+    }
+}
+
+/// A frame's whole time inside the encoder where that is not its service time: of one the host's
+/// encoder `held`, and of every one of the driver's, which measures nothing else.
+pub(crate) fn encode_stay(held: Option<u32>, driver: Option<DriverSample>) -> Option<u32> {
+    match driver {
+        Some(DriverSample::Split { encode, .. }) => Some(encode),
+        Some(DriverSample::Lump(_)) => None,
+        None => held,
     }
 }
 

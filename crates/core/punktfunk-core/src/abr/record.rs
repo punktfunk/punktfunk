@@ -52,6 +52,8 @@ const NOTE_END: u8 = 2;
 const SENT_KEY: u8 = 1;
 const SENT_REPEAT: u8 = 1 << 1;
 const SENT_QUEUED: u8 = 1 << 2;
+/// The value holds [`Sent::encode_stay_us`].
+const SENT_STAY: u8 = 1 << 3;
 
 /// Most runs one frame keeps.
 pub const RUNS_MAX: usize = 16;
@@ -154,8 +156,12 @@ pub struct Sent {
     /// `0` for a frame sent as fast as the socket takes it.
     pub pace_kbps: u32,
     pub target_kbps: u32,
-    /// From the frame's hand-over to the encoder until its last byte came out.
+    /// From the frame's hand-over to the encoder, or from the last frame's way out where that is
+    /// later, until its last byte came out.
     pub encode_us: Option<u32>,
+    /// From the hand-over, for a frame the encoder took while it still held the one before, or
+    /// one of the driver's, which has no `encode_us`.
+    pub encode_stay_us: Option<u32>,
     /// From the capture until that hand-over.
     pub encode_wait_us: Option<u32>,
     pub runs: Runs,
@@ -366,14 +372,16 @@ impl Config {
 
 impl Sent {
     /// 24 bytes: `index u32 ‖ flags u8 ‖ packets u16 ‖ refused u16 ‖ parity u8 ‖ pace u32 ‖
-    /// target u32 ‖ encode u24 ‖ wait u24`, then 9 a run: `start u24 ‖ bytes u24 ‖ fed u24`.
+    /// target u32 ‖ encode u24 ‖ wait u24`, 3 more with [`SENT_STAY`]: `stay u24`, then 9 a run:
+    /// `start u24 ‖ bytes u24 ‖ fed u24`.
     fn put(&self, out: &mut Vec<u8>) {
         out.extend(self.index.to_le_bytes());
         let flag = |on: bool, bit: u8| if on { bit } else { 0 };
         out.push(
             flag(self.key, SENT_KEY)
                 | flag(self.repeat, SENT_REPEAT)
-                | flag(self.queued, SENT_QUEUED),
+                | flag(self.queued, SENT_QUEUED)
+                | flag(self.encode_stay_us.is_some(), SENT_STAY),
         );
         put_count::<2>(out, self.packets);
         put_count::<2>(out, self.refused);
@@ -382,6 +390,9 @@ impl Sent {
         out.extend(self.target_kbps.to_le_bytes());
         put::<3>(out, self.encode_us);
         put::<3>(out, self.encode_wait_us);
+        if self.encode_stay_us.is_some() {
+            put::<3>(out, self.encode_stay_us);
+        }
         for run in self.runs.iter() {
             for n in [run.start_us, run.bytes, run.fed_us] {
                 put_count::<3>(out, n);
@@ -404,6 +415,10 @@ impl Sent {
             target_kbps: front::<4>(v)? as u32,
             encode_us: take::<3, _>(v)?,
             encode_wait_us: take::<3, _>(v)?,
+            encode_stay_us: match flags & SENT_STAY {
+                0 => None,
+                _ => take::<3, _>(v)?,
+            },
             runs: Runs::default(),
         };
         while !v.is_empty() && sent.runs.len < RUNS_MAX {
@@ -664,6 +679,7 @@ mod tests {
             pace_kbps: 900_000,
             target_kbps: 20_000,
             encode_us: Some(4_100),
+            encode_stay_us: Some(21_300),
             encode_wait_us: None,
             runs: runs(&[(0, 40, 80_000), (900, 940, 80_000)]),
         };

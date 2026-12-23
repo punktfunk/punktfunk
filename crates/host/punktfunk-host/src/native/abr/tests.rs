@@ -483,7 +483,7 @@ fn a_frame_a_second_sixty_times() {
 }
 
 #[test]
-fn a_stage_nobody_measured_has_no_time() {
+fn a_wait_nobody_measured_has_no_time() {
     let split = |pool| {
         Some(DriverSample::Split {
             pool,
@@ -491,12 +491,15 @@ fn a_stage_nobody_measured_has_no_time() {
             ipc: 1,
         })
     };
-    assert_eq!(encode_times((3, 2, false), None), (Some(3), Some(2)));
-    assert_eq!(encode_times((3, 0, true), None), (Some(3), None));
-    assert_eq!(encode_times((4, 0, false), split(None)), (Some(4), None));
-    assert_eq!(encode_times((4, 9, false), split(Some(9))).1, Some(9));
+    assert_eq!(encode_wait(2, false, None), Some(2));
+    assert_eq!(encode_wait(0, true, None), None);
+    assert_eq!(encode_wait(0, false, split(None)), None);
+    assert_eq!(encode_wait(9, false, split(Some(9))), Some(9));
     let lump = Some(DriverSample::Lump(Some(9)));
-    assert_eq!(encode_times((9, 0, false), lump), (None, None));
+    assert_eq!(encode_wait(0, false, lump), None);
+    assert_eq!(encode_stay(None, split(None)), Some(4));
+    assert_eq!(encode_stay(Some(9), None), Some(9));
+    assert_eq!(encode_stay(None, lump), None);
 }
 
 /// A session whose rate the rule decides, over a link of 20 Mbit/s that the test's own clock runs.

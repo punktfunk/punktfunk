@@ -83,6 +83,7 @@ fn facts(index: u64, end_us: f64, sent: &Sent) -> frame_rule::Sent {
         queued: sent.queued,
         encode_wait_us: sent.encode_wait_us.map(f64::from),
         encode_us: sent.encode_us.map(f64::from),
+        encode_stay_us: sent.encode_stay_us.map(f64::from),
     }
 }
 
@@ -530,6 +531,7 @@ mod tests {
                         queued: s.queued,
                         packets: s.packets,
                         encode_us: s.encode_us.map(us),
+                        encode_stay_us: s.encode_stay_us.map(us),
                         encode_wait_us: s.encode_wait_us.map(us),
                         runs,
                         ..Sent::default()
@@ -706,6 +708,7 @@ mod tests {
                         Entry::Sent(Sent {
                             packets: number(rng, 80.0),
                             encode_us: some(rng, 4_000),
+                            encode_stay_us: some(rng, 30_000),
                             encode_wait_us: some(rng, 100),
                             ..frame(newest, &[(0, end, number(rng, 9e4))])
                         })

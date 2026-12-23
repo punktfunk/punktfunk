@@ -110,9 +110,17 @@ pub(super) struct Scenario {
     keyframe_every: u64,
     double_every: u64,
     stalls: Spans,
+    encode_floor_us: f64,
     encode_us_per_kb: f64,
+    /// Least time from a frame's way into the encoder to its last byte. With more than zero the
+    /// next frame goes in while the last one is still inside.
+    encoder_latency_us: f64,
+    /// The host reads how long a frame was in the encoder, and no more.
+    encoder_unsplit: bool,
     decode_floor_us: f64,
     decode_us_per_kb: f64,
+    /// Least time from a frame's way into the decoder to its picture.
+    decoder_latency_us: f64,
     /// Frames the decoder takes in before it makes the client wait.
     decoder_slots: usize,
     report_loss: f64,
@@ -148,9 +156,13 @@ pub(super) fn scenario(id: &'static str, fps: f64, upper_mbps: f64, mbps: f64) -
         keyframe_every: 0,
         double_every: 0,
         stalls: vec![],
+        encode_floor_us: 3e3,
         encode_us_per_kb: 0.0,
+        encoder_latency_us: 0.0,
+        encoder_unsplit: false,
         decode_floor_us: 3e3,
         decode_us_per_kb: 10.0,
+        decoder_latency_us: 0.0,
         decoder_slots: 1,
         report_loss: 0.0,
         blackout: vec![],
@@ -239,6 +251,8 @@ pub(super) struct Row {
     lost: f64,
     decode_us: Option<f64>,
     picture_us: Option<f64>,
+    /// Time inside the encoder.
+    encoder_us: f64,
     sample: Option<f64>,
     trouble: bool,
 }
@@ -360,6 +374,7 @@ impl World<'_> {
             .back()
             .map_or(hand_in_us, |out| out.max(hand_in_us));
         let out = free + work * self.rng.five_percent();
+        let out = out.max(hand_in_us + self.sc.decoder_latency_us);
         v.pictures.push_back(out);
         let row = v.rows.last_mut().expect("a decoded frame has a row");
         row.decode_us = Some(out - free);
@@ -577,9 +592,17 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
         }
         free[frame.1] = runs.last().map_or(start, |r| r.start_us + r.bytes / r.pace);
         let bytes = f64::from(packets) * PACKET;
-        let encode_wait_us = (v.encoder_free - ready).max(0.0);
-        let encode_us = (3e3 + sc.encode_us_per_kb * bytes / 1e3) * world.rng.five_percent();
-        v.encoder_free = v.encoder_free.max(ready) + encode_us;
+        let work = sc.encode_floor_us + sc.encode_us_per_kb * bytes / 1e3;
+        let encode_us = work * world.rng.five_percent();
+        let done = v.encoder_free.max(ready) + encode_us;
+        let (into, done) = match sc.encoder_latency_us {
+            0.0 => (v.encoder_free.max(ready), done),
+            latency_us => (ready, done.max(ready + latency_us)),
+        };
+        let encode_stay_us = done - into;
+        let encode_us = done - into.max(v.encoder_free);
+        let encode_wait_us = into - ready;
+        v.encoder_free = done;
         // Frames missed in a stall are ready together at its end.
         let stall = |c: f64| {
             let hit = sc.stalls.iter().find(|s| c >= s.0 * SEC && c < s.1 * SEC);
@@ -591,7 +614,9 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
             queued: !train && start > stall(v.cadence) + 1.0,
             packets,
             encode_wait_us: Some(encode_wait_us),
-            encode_us: Some(encode_us),
+            encode_us: Some(encode_us).filter(|_| !sc.encoder_unsplit),
+            encode_stay_us: Some(encode_stay_us)
+                .filter(|stay| sc.encoder_unsplit || *stay > encode_us),
         };
         host.step(v.id, now, Fact::Sent(&sent));
         if train {
@@ -607,6 +632,7 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
                 lost: bytes,
                 decode_us: None,
                 picture_us: None,
+                encoder_us: encode_stay_us,
                 sample: None,
             });
             v.cadence += t;
@@ -1302,6 +1328,172 @@ fn encoder_line_binds() {
     let rows = &run(&sc)[0];
     assert!(near(settled(rows), 120.0, 0.15), "{}", settled(rows));
     assert_eq!(rows[rows.len() - 1].decision.stage, Stage::Encoder);
+}
+
+/// A stage that takes frames in while the ones before are inside: 2.5 intervals from in to out.
+fn pipelined(
+    id: &'static str,
+    encoder: bool,
+    floor_us: f64,
+    us_per_kb: f64,
+    path: f64,
+) -> Scenario {
+    let mut sc = instant_decoder(scenario(id, 60.0, P2160, path));
+    let latency_us = 2.5 * SEC / sc.fps;
+    if encoder {
+        sc.encoder_latency_us = latency_us;
+        (sc.encode_floor_us, sc.encode_us_per_kb) = (floor_us, us_per_kb);
+    } else {
+        sc.decoder_latency_us = latency_us;
+        (sc.decode_floor_us, sc.decode_us_per_kb) = (floor_us, us_per_kb);
+    }
+    sc.decoder_slots = 64;
+    sc
+}
+
+fn share_of(rows: &[Row], is: impl Fn(&Decision) -> bool) -> f64 {
+    rows.iter().filter(|r| is(&r.decision)).count() as f64 / rows.len() as f64
+}
+
+/// The stage of a pipelined scenario, and what the line says of one that is too slow.
+fn stage_of(encoder: bool) -> (Stage, Why) {
+    match encoder {
+        true => (Stage::Encoder, Why::EncoderSlow),
+        false => (Stage::Decoder, Why::DecoderSlow),
+    }
+}
+
+/// Every second the host stands still for four frames, which then leave together. The first of them
+/// finds the stage empty.
+fn with_gaps(mut sc: Scenario) -> Scenario {
+    sc.stalls = (1..30)
+        .map(|s| (s.into(), f64::from(s) + 0.07, 0.0))
+        .collect();
+    sc
+}
+
+/// Fast at every size.
+fn h1_fast(sc: Scenario, encoder: bool) {
+    let rows = &run(&sc)[0];
+    let (stage, slow) = stage_of(encoder);
+    assert_eq!(share_of(rows, |d| d.why == slow), 0.0);
+    let binds = share_of(between(rows, 1.0, 30.0), |d| d.stage == stage);
+    assert_eq!(binds, 0.0);
+    assert!(near(settled(rows), 210.0, 0.1), "{}", settled(rows));
+}
+
+#[test]
+fn h1_a_fast_pipelined_decoder_leaves_the_rate_to_the_link() {
+    let sc = |id| pipelined(id, false, 1e3, 0.0, 300.0);
+    h1_fast(sc("H1-fast-decoder"), false);
+    h1_fast(with_gaps(sc("H1-fast-decoder-gaps")), false);
+}
+
+#[test]
+fn h1_a_fast_pipelined_encoder_leaves_the_rate_to_the_link() {
+    let sc = |id| pipelined(id, true, 1e3, 0.0, 300.0);
+    h1_fast(sc("H1-fast-encoder"), true);
+    h1_fast(with_gaps(sc("H1-fast-encoder-gaps")), true);
+}
+
+/// Its work passes one interval at 422 KB a frame, 203 Mbit/s. A frame stays inside for less than
+/// `most` intervals.
+fn h1_knee(sc: Scenario, encoder: bool, most: f64) {
+    let id = sc.id;
+    let rows = &run(&sc)[0];
+    let (stage, slow) = stage_of(encoder);
+    let late = between(rows, 5.0, 30.0);
+    let inside = |r: &Row| match encoder {
+        true => Some(r.encoder_us),
+        false => r.picture_us,
+    };
+    let worst = late.iter().filter_map(inside).fold(0.0, f64::max) * sc.fps / SEC;
+    let rate = |p| quantile(late.iter().map(mbps), p);
+    let named = share_of(late, |d| d.stage == stage);
+    println!(
+        "{id}: {:.0} Mbit/s, {:.0} to {:.0}, {worst:.1} intervals inside, named {named:.2}",
+        settled(rows),
+        rate(0.0),
+        rate(1.0)
+    );
+    assert_eq!(share_of(rows, |d| d.why == slow), 0.0);
+    assert!(
+        (100.0..=203.0).contains(&settled(rows)),
+        "{}",
+        settled(rows)
+    );
+    assert!(worst < most, "{worst}");
+    assert!(
+        rate(0.0) >= 0.75 * rate(1.0),
+        "{} to {}",
+        rate(0.0),
+        rate(1.0)
+    );
+    assert!(named > 0.95, "{named}");
+}
+
+#[test]
+fn h1_a_pipelined_decoder_that_falls_behind_is_answered() {
+    let sc = |id| pipelined(id, false, 4e3, 30.0, 1000.0);
+    h1_knee(sc("H1-knee-decoder"), false, 5.0);
+    h1_knee(with_gaps(sc("H1-knee-decoder-gaps")), false, 5.0 + 4.0);
+}
+
+#[test]
+fn h1_a_pipelined_encoder_that_falls_behind_is_answered() {
+    let sc = |id| pipelined(id, true, 4e3, 30.0, 1000.0);
+    h1_knee(sc("H1-knee-encoder"), true, 5.0);
+    h1_knee(with_gaps(sc("H1-knee-encoder-gaps")), true, 5.0 + 4.0);
+}
+
+/// Its cuts are blind, so the rate swings more.
+#[test]
+fn h1_an_encoder_without_a_service_time_is_held_by_the_stay() {
+    let mut sc = pipelined("H1-unsplit-encoder", true, 4e3, 30.0, 1000.0);
+    sc.encoder_unsplit = true;
+    let rows = &run(&sc)[0];
+    let late = between(rows, 5.0, 30.0);
+    let worst = late.iter().map(|r| r.encoder_us).fold(0.0, f64::max) * sc.fps / SEC;
+    assert_eq!(share_of(rows, |d| d.why == Why::EncoderSlow), 0.0);
+    assert!(
+        (100.0..=203.0).contains(&settled(rows)),
+        "{}",
+        settled(rows)
+    );
+    assert!(worst < 5.0, "{worst}");
+}
+
+/// One frame at a time, and `floor` intervals for the smallest ones.
+fn h1_slow(id: &'static str, encoder: bool, floor: f64) {
+    let mut sc = pipelined(id, encoder, floor * SEC / 60.0, 5.0, 100.0);
+    (sc.encoder_latency_us, sc.decoder_latency_us) = (f64::from(encoder), 0.0);
+    sc.calm = vec![(0.0, 1.0, 0.0)];
+    sc.secs = 10.0;
+    let rows = &run(&sc)[0];
+    let (_, slow) = stage_of(encoder);
+    let named = share_of(between(rows, 3.0, 10.0), |d| d.why == slow);
+    println!("{id}: {:.0} Mbit/s, named {named:.2}", settled(rows));
+    assert!(named > 0.95, "{named}");
+}
+
+#[test]
+fn h1_a_decoder_too_slow_for_the_refresh_says_so() {
+    h1_slow("H1-slow-decoder", false, 0.9);
+}
+
+#[test]
+fn h1_a_decoder_that_never_catches_up_says_so() {
+    h1_slow("H1-slower-decoder", false, 1.2);
+}
+
+#[test]
+fn h1_an_encoder_too_slow_for_the_refresh_says_so() {
+    h1_slow("H1-slow-encoder", true, 0.9);
+}
+
+#[test]
+fn h1_an_encoder_that_never_catches_up_says_so() {
+    h1_slow("H1-slower-encoder", true, 1.2);
 }
 
 #[test]
