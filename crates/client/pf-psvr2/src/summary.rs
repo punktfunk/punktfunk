@@ -1,11 +1,14 @@
 //! What a recording of `tools/psvr2-recorder` holds: which streams flowed and how fast, how many
-//! lights each camera saw, how high the eyes were, and whether the calibrations are there.
+//! lights each camera saw, how high the eyes were, and whether the calibrations are there. With the
+//! `hands` feature also what the learner of the cameras' places makes of the lights.
 //!
 //! [`Summary::take`] gets every record in turn and keeps numbers, not packets. `Display` prints
 //! the text of `psvr2-recorder --replay`.
 
 use std::fmt;
 
+#[cfg(feature = "hands")]
+use crate::hands::RecordingLearner;
 use crate::light_timing::LATE_NS;
 use crate::psvr2::protocol::{SlamRecord, StatusReport};
 use crate::recording::{Record, Stream};
@@ -130,6 +133,8 @@ pub struct Summary {
     whole_pictures: u64,
     entries: Vec<(u16, usize)>,
     calibration: Option<CameraCalibration>,
+    #[cfg(feature = "hands")]
+    learner: Option<RecordingLearner>,
     controllers: [Controller; 2],
     notes: Vec<(u64, String)>,
 }
@@ -177,6 +182,8 @@ impl Summary {
                     }
                     if kind == CAMERA_CALIBRATION && self.calibration.is_none() {
                         self.calibration = CameraCalibration::parse(bytes).ok();
+                        #[cfg(feature = "hands")]
+                        (self.learner = self.calibration.as_ref().map(RecordingLearner::new));
                     }
                 }
             }
@@ -251,6 +258,22 @@ impl Summary {
             seen.lights += lights as u64;
             seen.most = seen.most.max(lights);
             seen.enough += u64::from(lights >= ENOUGH);
+        }
+        #[cfg(feature = "hands")]
+        self.learn(&report, at_ns);
+    }
+
+    /// As in the app, only while a controller is heard: without one each light is a lamp's.
+    #[cfg(feature = "hands")]
+    fn learn(&mut self, report: &LightReport, at_ns: i64) {
+        let heard = STREAMS.iter().zip(&self.flows).any(|((stream, _), flow)| {
+            matches!(stream, Stream::LeftIn | Stream::RightIn)
+                && flow.packets > 0
+                && at_ns.saturating_sub_unsigned(flow.last_ns) < crate::SILENT_NS
+        });
+        if let Some(learner) = self.learner.as_mut().filter(|_| heard) {
+            let t_ns = self.unwrap.clone().unwrap_ns(report.time_us());
+            learner.take(report, t_ns, at_ns);
         }
     }
 }
@@ -465,6 +488,11 @@ impl fmt::Display for Summary {
                 .collect();
             writeln!(f, "  entries, kind (bytes): {}", entries.join(", "))?;
         }
+        #[cfg(feature = "hands")]
+        match &self.learner {
+            Some(learner) => writeln!(f, "{learner}")?,
+            None => writeln!(f, "vr camera fit: none, no camera calibration")?,
+        }
         for (side, c) in ["left", "right"].iter().zip(&self.controllers) {
             writeln!(
                 f,
@@ -531,6 +559,37 @@ mod tests {
             });
         }
         assert_eq!(s.exposures + s.old_lights, 4);
+    }
+
+    /// Twenty seconds of a made-up headset's lights, with and without a controller's reports.
+    #[cfg(feature = "hands")]
+    #[test]
+    fn a_recordings_lights_are_learned_from_while_a_controller_is_heard() {
+        use crate::hands::learner_thread_tests::{made, packets};
+        let made = made(0);
+        let line = |heard: bool| {
+            let mut s = Summary {
+                learner: Some(RecordingLearner::new(&made.factory)),
+                ..Summary::default()
+            };
+            for (n, (_, data)) in (0..).zip(packets(&made, 200)) {
+                let t_ns = n * 100_000_000;
+                if heard {
+                    let (stream, data) = (Stream::LeftIn, vec![]);
+                    s.take(&Record { stream, t_ns, data });
+                }
+                let stream = Stream::Lights;
+                s.take(&Record { stream, t_ns, data });
+            }
+            let text = s.to_string();
+            let line = text.lines().find(|l| l.starts_with("vr camera fit: "));
+            line.unwrap().to_string()
+        };
+        assert_eq!(line(false), "vr camera fit: none, starts=0 refused=\"\"");
+        let line = line(true);
+        assert!(line.contains(r#" learned="1111" refused="" "#), "{line}");
+        let (_, first) = line.rsplit_once("first_rig_s=").unwrap();
+        assert!((1.0..20.0).contains(&first.parse().unwrap()), "{line}");
     }
 
     #[test]
