@@ -164,7 +164,7 @@ a run. An encoder that delivers a frame in slices parts it into several, and so 
 stalls.
 
 **Rule**: the host's own Automatic. After each frame that leaves and each frame report it decides the
-bitrate and the pace of the next frame. `PUNKTFUNK_HOST_ABR` turns it on. A session it runs for is
+bitrate and the pace of the next frame. The host setting `host_abr` turns it on. A session it runs for is
 one whose rate the host decides.
 
 **Opening train**: 32 packets the host sends back to back before the first frame of a session whose

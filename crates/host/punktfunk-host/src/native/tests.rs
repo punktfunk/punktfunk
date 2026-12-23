@@ -1038,11 +1038,11 @@ fn take_wired() -> Wired {
     wired.take().expect("the session is wired")
 }
 
-/// What `PUNKTFUNK_HOST_ABR` says to the sessions a test starts.
-static HOST_ABR: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+/// The `host_abr` setting for the sessions a test starts, whatever its default.
+static HOST_ABR: AtomicBool = AtomicBool::new(false);
 
-pub(super) fn host_abr() -> Option<bool> {
-    *HOST_ABR.lock().unwrap_or_else(|p| p.into_inner())
+pub(super) fn host_abr() -> bool {
+    HOST_ABR.load(Ordering::Relaxed)
 }
 
 /// `SetBitrate`s that reached a host whose rule decides.
@@ -1458,7 +1458,7 @@ impl DecidedSession {
 /// is asked for.
 fn decided_session(port: u16, fill_pct: u32, link: &Arc<Link>) -> DecidedSession {
     let decides = |link: Option<Arc<Link>>| {
-        *HOST_ABR.lock().unwrap_or_else(|p| p.into_inner()) = link.is_some().then_some(true);
+        HOST_ABR.store(link.is_some(), Ordering::Relaxed);
         *LINK.lock().unwrap_or_else(|p| p.into_inner()) = link;
     };
     decides(Some(link.clone()));
@@ -1610,10 +1610,10 @@ fn two_automatic_sessions_share_a_link() {
     b.end();
 }
 
-/// With `PUNKTFUNK_HOST_ABR` unset the client keeps its own controller, though it can leave the
+/// With the `host_abr` setting off the client keeps its own controller, though it can leave the
 /// rate to a host.
 #[test]
-fn a_host_decides_no_rate_unasked() {
+fn a_host_with_the_setting_off_decides_no_rate() {
     let _registry = crate::session_status::tests::registry_lock();
     let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (client, host) = synthetic_session(19825, Punktfunk1Source::Synthetic, |p| p);

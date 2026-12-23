@@ -117,13 +117,10 @@ pub(crate) struct SessionKnobs {
     pub(crate) pad_audio: bool,
     /// `PUNKTFUNK_SESSION_WATCH`; `None` is auto.
     pub(crate) session_watch: Option<bool>,
-    /// `PUNKTFUNK_HOST_ABR`: the host decides the rate for an app that can leave it to the host.
-    /// Off, the app's own controller asks for it.
+    /// `PUNKTFUNK_HOST_ABR`, the New Automatic bitrate row: the host decides the rate for an app
+    /// that can leave it to the host. Off, the app's own controller asks for it.
     pub(crate) host_abr: bool,
 }
-
-/// [`SessionKnobs::host_abr`] with the variable unset.
-const HOST_ABR_DEFAULT: bool = false;
 
 impl SessionKnobs {
     pub(crate) fn read() -> SessionKnobs {
@@ -154,9 +151,9 @@ impl SessionKnobs {
             pad_audio: pf_host_config::row_bool("PUNKTFUNK_PAD_AUDIO"),
             session_watch: pf_host_config::row_tri("PUNKTFUNK_SESSION_WATCH"),
             #[cfg(not(test))]
-            host_abr: pf_host_config::env_on("PUNKTFUNK_HOST_ABR").unwrap_or(HOST_ABR_DEFAULT),
+            host_abr: pf_host_config::row_bool("PUNKTFUNK_HOST_ABR"),
             #[cfg(test)]
-            host_abr: super::tests::host_abr().unwrap_or(HOST_ABR_DEFAULT),
+            host_abr: super::tests::host_abr(),
         }
     }
 }
