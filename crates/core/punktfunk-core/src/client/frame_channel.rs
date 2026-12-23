@@ -583,7 +583,7 @@ impl FrameChannel {
                 self.ready.notify_one();
                 return;
             }
-            if super::recovery::ahead_of(frame.frame_index, h.frame) {
+            if super::feedback::ahead_of(frame.frame_index, h.frame) {
                 h.after.push(frame);
                 return;
             }
