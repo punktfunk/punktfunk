@@ -226,7 +226,20 @@ impl ScreenView for BindPresetScreen {
     ) {
         let props = self.props(ctx);
         // No row says that focus reached it.
-        let _: Vec<Msg> = (self.list).frame(props, canvas, ctx.ui, fonts, rect, k, dt);
+        let step = |s: &mut Self, _: Msg| s.props(ctx);
+        let ui = ctx.ui;
+        Host::frame(
+            self,
+            |s| &mut s.list,
+            props,
+            canvas,
+            ui,
+            fonts,
+            rect,
+            k,
+            dt,
+            step,
+        );
     }
 
     fn press(&mut self) {

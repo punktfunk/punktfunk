@@ -3,7 +3,7 @@ use super::Host;
 use crate::pointer::{Pointer, PointerKind};
 use crate::render::Work;
 use crate::screens::Outbox;
-use crate::theme::{test_fonts, Frame};
+use crate::theme::{test_fonts, Fonts, Frame};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::Rect;
 use std::cell::Cell;
@@ -13,6 +13,7 @@ enum Msg {
     Open(u32),
     Slide(MenuDir),
     Reached(u32),
+    Needs(Span),
     Close,
 }
 
@@ -88,7 +89,50 @@ fn landed(host: &mut Host<ListProps>, props: &ListProps) -> Vec<Msg> {
     let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
     let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
     let (canvas, fonts) = (surface.canvas(), test_fonts(&[]));
-    host.frame(props.clone(), canvas, &ui, &fonts, rect, 1.0, 1.0 / 60.0)
+    let mut sent = Vec::new();
+    let step = |_: &mut Host<ListProps>, msg| {
+        sent.push(msg);
+        props.clone()
+    };
+    let props = props.clone();
+    Host::frame(
+        host,
+        |h| h,
+        props,
+        canvas,
+        &ui,
+        &fonts,
+        rect,
+        1.0,
+        1.0 / 60.0,
+        step,
+    );
+    sent
+}
+
+/// A frame of a view whose screen has nothing to do with what it hears.
+fn draw<P: Clone + PartialEq + 'static>(host: &mut Host<P>, props: P, canvas: &skia_safe::Canvas) {
+    let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
+    let step = |_: &mut Host<P>, _: Msg| props.clone();
+    let first = props.clone();
+    FONTS.with(|fonts| {
+        Host::frame(
+            host,
+            |h| h,
+            first,
+            canvas,
+            &ui,
+            fonts,
+            rect,
+            1.0,
+            1.0 / 60.0,
+            step,
+        );
+    });
+}
+
+thread_local! {
+    static FONTS: Fonts = test_fonts(&[]);
 }
 
 #[test]
@@ -332,14 +376,8 @@ fn Lifts(chosen: bool) -> Element {
 fn a_component_names_a_goal_and_the_tree_gets_there() {
     let mut host = Host::new(Lifts);
     let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
-    let (ui, rect, fonts) = (
-        Frame::default(),
-        Rect::from_wh(400.0, 300.0),
-        test_fonts(&[]),
-    );
     let mut frame = |chosen| {
-        let props = LiftsProps { chosen };
-        let _: Vec<Msg> = host.frame(props, surface.canvas(), &ui, &fonts, rect, 1.0, 1.0 / 60.0);
+        draw(&mut host, LiftsProps { chosen }, surface.canvas());
         (host.row_rect(0).unwrap(), host.tree().last())
     };
     assert_eq!(frame(false).0, Rect::from_wh(100.0, 50.0));
@@ -349,6 +387,120 @@ fn a_component_names_a_goal_and_the_tree_gets_there() {
         assert_eq!(frame(true).1, Work::default(), "no component runs for it");
     }
     assert_eq!(frame(true).0, Rect::from_xywh(0.0, 0.0, 200.0, 100.0));
+}
+
+/// 2,000 titles 50 high, of which it holds what the window asks for. It keeps that itself, or its
+/// screen does and hands it in as `span`.
+#[component]
+fn Titles(on: usize, span: Option<Span>) -> Element {
+    let mut own = use_signal(Span::default);
+    let kept = span.is_none();
+    let span = span.unwrap_or(own());
+    let held = span.with(on, 2_000);
+    rsx! {
+        scroll { grow: true,
+            window {
+                count: 2_000,
+                extent: 50,
+                onrange: move |e: Event<Span>| {
+                    match kept {
+                        true => own.set(*e.data()),
+                        false => send(Msg::Needs(*e.data())),
+                    }
+                },
+                for i in held {
+                    row { key: "{i}", at: i, focusable: 4.0, id: "{i}" }
+                }
+            }
+        }
+    }
+}
+
+/// The screen of a list of titles.
+struct Shelf {
+    view: Host<TitlesProps>,
+    on: usize,
+    span: Option<Span>,
+}
+
+impl Shelf {
+    fn props(&self) -> TitlesProps {
+        let (on, span) = (self.on, self.span);
+        TitlesProps { on, span }
+    }
+
+    /// A frame under Reduce Motion, where a list jumps, and how many titles show in it.
+    fn frame(&mut self) -> usize {
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+        let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
+        let ui = ui.next(ui.ink, true, false, 0.0);
+        let (props, canvas) = (self.props(), surface.canvas());
+        let step = |s: &mut Shelf, msg| {
+            if let Msg::Needs(span) = msg {
+                s.span = Some(span);
+            }
+            s.props()
+        };
+        FONTS.with(|fonts| {
+            Host::frame(
+                self,
+                |s| &mut s.view,
+                props,
+                canvas,
+                &ui,
+                fonts,
+                rect,
+                1.0,
+                1.0 / 60.0,
+                step,
+            );
+        });
+        let tree = self.view.tree();
+        let shows = |i: &usize| {
+            let at = tree.rect(&i.to_string());
+            at.is_some_and(|r| r.bottom > 0.0 && r.top < 300.0)
+        };
+        (0..2_000).filter(shows).count()
+    }
+}
+
+/// A jump lands far from every title that is held. The frame it lands in shows all of them, whoever
+/// keeps what the window asks for, and the next one has nothing left to do.
+#[test]
+fn a_window_is_complete_in_the_frame_it_jumps_in() {
+    for span in [None, Some(Span::default())] {
+        let view = Host::new(Titles);
+        let mut shelf = Shelf { view, on: 0, span };
+        assert_eq!([0; 3].map(|_| shelf.frame()), [6, 6, 6], "the first");
+        shelf.on = 1_500;
+        shelf.view.show(shelf.props());
+        assert!((shelf.view).focus("1500", &mut Outbox::default(), |_: Msg, _| None));
+        assert_eq!(shelf.frame(), 7);
+        println!("a jump: {:?}", shelf.view.tree().last());
+        assert_eq!(shelf.frame(), 7);
+        assert_eq!(shelf.view.tree().last(), Work::default());
+    }
+}
+
+/// Asks for something else whenever it is heard.
+#[component]
+fn Restless(first: usize) -> Element {
+    let mut n = use_signal(move || first);
+    rsx! {
+        scroll { grow: true,
+            window { count: 1_000 * n(), extent: 50.0 / n() as f64, onrange: move |_| n *= 2 }
+        }
+    }
+}
+
+#[test]
+fn a_frame_that_never_settles_is_painted_all_the_same() {
+    let mut host = Host::new(Restless);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    for _ in 0..3 {
+        draw(&mut host, RestlessProps { first: 1 }, surface.canvas());
+        assert_eq!(host.tree().last().layouts, 1 + super::dx::SETTLES);
+    }
 }
 
 /// Cards wider together than the view, in a row that says how it scrolls.
@@ -370,13 +522,11 @@ fn Carousel(count: usize) -> Element {
 fn a_component_lays_out_a_carousel() {
     let mut host = Host::new(Carousel);
     let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
-    let rect = Rect::from_wh(400.0, 300.0);
-    let (ui, fonts, mut fx) = (Frame::default(), test_fonts(&[]), Outbox::default());
+    let mut fx = Outbox::default();
     let props = CarouselProps { count: 4 };
     let mut left = |host: &mut Host<CarouselProps>, i| {
         for _ in 0..90 {
-            let (props, canvas) = (props.clone(), surface.canvas());
-            let _: Vec<Msg> = host.frame(props, canvas, &ui, &fonts, rect, 1.0, 1.0 / 60.0);
+            draw(host, props.clone(), surface.canvas());
         }
         host.row_rect(i).unwrap().left
     };

@@ -7,7 +7,8 @@
 //!
 //! Each frame the tree looks which items show. Once one of them is not held, the window asks its
 //! owner for a [`Span`] ([`super::Event::Range`]) that reaches half a view further each way, so
-//! scrolling edits nothing and lays nothing out until it leaves what is held. The item with focus
+//! scrolling edits nothing and lays nothing out until it leaves what is held. The window asks before
+//! the frame paints, and what comes of it is in the same frame ([`Tree::aim`]). The item with focus
 //! stays held wherever it is ([`Span::with`]).
 
 use super::motion::stands;

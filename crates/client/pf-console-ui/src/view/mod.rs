@@ -4,8 +4,8 @@
 //! A screen calls [`Host::menu`], [`Host::pointer`] and [`Host::frame`] from its own
 //! [`ScreenView`](crate::screens::ScreenView) with the props its component has now. A
 //! component changes nothing: its handlers [`prelude::send`] a message, and once the tree is
-//! done with the input the host gives each message to the screen's `step`. A frame answers with
-//! its own.
+//! done with the input the host gives each message to the screen's `step`. A frame has messages of
+//! its own, and takes them before it paints.
 
 mod dx;
 pub(crate) mod prelude;

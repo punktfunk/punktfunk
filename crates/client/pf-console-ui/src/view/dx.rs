@@ -32,6 +32,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use taffy::NodeId;
 
+/// How often a frame lets what came of it change it, before it is painted. A window asks in the first
+/// round, one in an item of it in the second, and the third is slack: a component that asks for
+/// something else each time must not hold the frame.
+pub(super) const SETTLES: usize = 3;
+
 /// The messages sent and not yet taken, oldest first.
 #[derive(Clone, Default)]
 struct Queue(Rc<RefCell<Vec<Box<dyn Any>>>>);
@@ -84,7 +89,6 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
     }
 
     /// Brings the tree up to `props`. Components run only where something they read changed.
-    /// Panics when one of them did, or answered with an error.
     pub(crate) fn show(&mut self, props: P) {
         let language = pf_l10n::language();
         let first = self.props.borrow().is_none();
@@ -97,9 +101,20 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         }
         if first {
             self.dom.rebuild(&mut self.to);
+            self.raise();
         } else {
-            self.dom.render_immediate(&mut self.to);
+            self.run();
         }
+    }
+
+    /// Runs the components in which something they read has changed since they last ran.
+    fn run(&mut self) {
+        self.dom.render_immediate(&mut self.to);
+        self.raise();
+    }
+
+    /// Panics when a component did, or answered with an error.
+    fn raise(&self) {
         if let Some(e) = self.failed.error() {
             panic!("a component did not render: {e}");
         }
@@ -144,11 +159,17 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         (did, sent.collect())
     }
 
-    /// Draws the view of `props` in `rect`, `dt` seconds after its last frame. Answers with the
-    /// messages of a focus that landed in it, for the screen to act on.
+    /// Draws the view that `of` finds in `owner`, a screen, in `rect`, `dt` seconds after its last
+    /// frame. A frame has messages of its own: focus landed, or a window needs other items. `step`
+    /// takes each one and answers with what the view shows then, and that is in this frame too: the
+    /// view settles before it is painted.
+    ///
+    /// It settles once nothing changes the tree, or after [`SETTLES`] rounds. A message that comes
+    /// later, as of something at rest, waits for the next frame to show.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn frame<M: 'static>(
-        &mut self,
+    pub(crate) fn frame<O, M: 'static>(
+        owner: &mut O,
+        of: impl Fn(&mut O) -> &mut Host<P>,
         props: P,
         canvas: &Canvas,
         ui: &Frame,
@@ -156,10 +177,39 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         rect: Rect,
         k: f64,
         dt: f64,
-    ) -> Vec<M> {
-        self.show(props);
-        let draw = |tree: &mut Tree, fire: Fire| tree.frame(canvas, ui, fonts, rect, k, dt, fire);
-        self.input(draw).1
+        mut step: impl FnMut(&mut O, M) -> P,
+    ) {
+        of(owner).show(props);
+        let mut late = Vec::new();
+        for round in 0..=SETTLES {
+            // The time goes by once.
+            let dt = if round == 0 { dt } else { 0.0 };
+            let host = of(owner);
+            let aim = |tree: &mut Tree, fire: Fire| tree.aim(ui, fonts, rect, k, dt, fire);
+            let sent = host.input(aim).1;
+            if round == SETTLES {
+                late = sent;
+                break;
+            }
+            let edits = host.to.tree.edits();
+            let mut next = None;
+            for msg in sent {
+                next = Some(step(owner, msg));
+            }
+            let host = of(owner);
+            match next {
+                Some(props) => host.show(props),
+                None => host.run(),
+            }
+            if host.to.tree.edits() == edits {
+                break;
+            }
+        }
+        let draw = |tree: &mut Tree, fire: Fire| tree.draw(canvas, ui, fonts, k, dt, fire);
+        late.extend(of(owner).input(draw).1);
+        for msg in late {
+            step(owner, msg);
+        }
     }
 
     /// The tree, for what an input asks of it that is for no component: a press, a drag.

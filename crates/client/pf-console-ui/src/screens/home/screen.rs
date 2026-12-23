@@ -498,10 +498,25 @@ impl ScreenView for HomeScreen {
         let fx = &mut Outbox::default();
         let props = self.settle(ctx, fx);
         self.under = props.games;
-        let sent = (self.view).frame(props, canvas, ctx.ui, fonts, rect, k, dt);
-        for msg in sent {
-            self.state.step(msg, ctx, fx);
-        }
+        let ui = ctx.ui;
+        let step = |s: &mut Self, msg| {
+            s.state.step(msg, ctx, fx);
+            let props = s.props(ctx);
+            s.under = props.games;
+            props
+        };
+        Host::frame(
+            self,
+            |s| &mut s.view,
+            props,
+            canvas,
+            ui,
+            fonts,
+            rect,
+            k,
+            dt,
+            step,
+        );
         if !self.shelf_live(ctx.hosts) {
             return;
         }

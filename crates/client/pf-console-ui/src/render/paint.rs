@@ -72,12 +72,33 @@ impl Tree {
         all
     }
 
-    /// Draws the tree in `rect`, `dt` seconds after the last frame. `fire` hears where focus
-    /// lands when it has no target to rest on, what a window needs, and what has come to rest.
+    /// Draws the tree in `rect`, `dt` seconds after the last frame: [`Self::aim`], then
+    /// [`Self::draw`], for a tree whose owner edits nothing in between.
+    #[cfg(any(
+        test,
+        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+    ))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn frame(
         &mut self,
         canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        rect: Rect,
+        k: f64,
+        dt: f64,
+        fire: Fire,
+    ) {
+        self.aim(ui, fonts, rect, k, dt, fire);
+        self.draw(canvas, ui, fonts, k, dt, fire);
+    }
+
+    /// The first half of a frame. Lays out what an edit changed, and puts focus and each scroll
+    /// where this frame has them. `fire` hears where focus lands when it has no target to rest on,
+    /// and what a window then shows. After an edit that comes of it, call this again, with no time
+    /// gone by, before [`Self::draw`].
+    pub(crate) fn aim(
+        &mut self,
         ui: &Frame,
         fonts: &Fonts,
         rect: Rect,
@@ -105,6 +126,19 @@ impl Tree {
         }
         self.follow(ui, k, false);
         self.ask(fire);
+    }
+
+    /// The second half of a frame: steps what moves by `dt` seconds and paints it all as
+    /// [`Self::aim`] left it. `fire` hears what has come to rest.
+    pub(crate) fn draw(
+        &mut self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        k: f64,
+        dt: f64,
+        fire: Fire,
+    ) {
         self.arrive(dt, ui.reduce_motion);
         let at = self.step(ui, dt);
         self.run(k, dt, self.fresh, ui.reduce_motion);

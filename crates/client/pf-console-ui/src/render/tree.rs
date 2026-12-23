@@ -554,6 +554,11 @@ impl Tree {
         leaf(&mut self.nodes, kind)
     }
 
+    /// How many edits there have been since the last frame.
+    pub(crate) fn edits(&self) -> usize {
+        self.work.edits
+    }
+
     /// What the last frame did.
     #[cfg(test)]
     pub(crate) fn last(&self) -> Work {
