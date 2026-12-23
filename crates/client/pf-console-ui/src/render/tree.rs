@@ -211,6 +211,10 @@ pub(crate) enum Attr {
     Cut(bool),
     /// Focus can rest on it, on a plate with this corner.
     Focusable(Option<f32>),
+    /// Focus goes to it once, when it comes, as to the current choice of a list that opens. Of
+    /// several that come together the first gets it. With focus outside the tree ([`Tree::leave`])
+    /// none does.
+    Autofocus(bool),
     /// A direction it holds looks among its own focus targets first. A step into it from outside
     /// goes to the one that had focus last. A sideways scroll is a [`Group::Row`] without this.
     Group(Option<Group>),
@@ -257,6 +261,9 @@ pub(super) struct Node {
     pub(super) name: usize,
     pub(super) listens: Vec<&'static str>,
     pub(super) focusable: Option<f32>,
+    /// [`Attr::Autofocus`], and whether it has been listed as a target.
+    autofocus: bool,
+    met: bool,
     /// [`Attr::Group`]
     pub(super) group: Option<Group>,
     /// [`Attr::Cut`]
@@ -385,6 +392,8 @@ pub(crate) struct Tree {
     pub(super) left: Option<NodeId>,
     /// What took the place of a focused node that is gone, in its scroll.
     pub(super) heir: Option<NodeId>,
+    /// A target that came and asks for focus ([`Attr::Autofocus`]).
+    pub(super) comes: Option<NodeId>,
     /// Focus is outside the tree ([`Tree::leave`]).
     pub(super) away: bool,
     pub(super) plate: Plate,
@@ -442,6 +451,7 @@ impl Default for Tree {
             focus: None,
             left: None,
             heir: None,
+            comes: None,
             away: false,
             plate: Plate::default(),
             leaving: Vec::new(),
@@ -467,6 +477,8 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         name: 0,
         listens: Vec::new(),
         focusable: None,
+        autofocus: false,
+        met: false,
         group: None,
         cut: false,
         aims: false,
@@ -660,6 +672,7 @@ impl Tree {
                 self.node_mut(node).focusable = corner;
                 self.order = None;
             }
+            Attr::Autofocus(on) => self.node_mut(node).autofocus = on,
             Attr::Group(group) => self.node_mut(node).group = group,
             Attr::Cut(on) => self.node_mut(node).cut = on,
             Attr::Aims(on) => self.node_mut(node).aims = on,
@@ -1046,8 +1059,22 @@ impl Tree {
             self.list(self.root, &mut order);
             self.order = Some(order);
             self.keep_current();
+            self.meet();
         }
         self.order.as_ref().expect("just listed")
+    }
+
+    /// Notes the first of the new targets that asks for focus.
+    fn meet(&mut self) {
+        let mut first = None;
+        for i in 0..self.targets().len() {
+            let target = self.targets()[i];
+            let n = self.node_mut(target);
+            if !std::mem::replace(&mut n.met, true) && n.autofocus {
+                first = first.or(Some(target));
+            }
+        }
+        self.comes = first.filter(|_| !self.away).or(self.comes);
     }
 
     /// Finds each scroll's current target again among the ones it holds now. Where it is gone, the

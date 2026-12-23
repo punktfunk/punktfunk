@@ -274,8 +274,8 @@ impl Tree {
         self.places.rect(id(*self.targets().get(i)?))
     }
 
-    /// Focus rests on a target that stands, where there is one: the first, or once the focused
-    /// one is gone, the one that took its place in its scroll, or else the nearest to where it
+    /// Focus rests on a target that stands, where there is one: one that just came and asks for it
+    /// ([`super::Attr::Autofocus`]), else the first, or once the focused one is gone, the one that took its place in its scroll, or else the nearest to where it
     /// was. A new one hears of it, and so does one that lost it and still stands.
     pub(crate) fn reseat(&mut self, fire: Fire) {
         self.tell_left(fire);
@@ -283,7 +283,14 @@ impl Tree {
             return;
         }
         let focus = self.focus;
-        let targets = &self.listed().targets;
+        self.listed();
+        let comes = self.comes.take();
+        if let Some(to) = comes.filter(|c| self.targets().contains(c)) {
+            self.give(to, fire);
+            self.follow_again(to, None);
+            return;
+        }
+        let targets = self.targets();
         if focus.is_some_and(|f| targets.contains(&f)) {
             return;
         }
@@ -439,7 +446,7 @@ impl Tree {
     }
 
     fn give(&mut self, to: NodeId, fire: Fire) {
-        (self.away, self.heir) = (false, None);
+        (self.away, self.heir, self.comes) = (false, None, None);
         let was = self.focus.replace(to).filter(|was| *was != to);
         self.left = was.or(self.left);
         self.tell_left(fire);

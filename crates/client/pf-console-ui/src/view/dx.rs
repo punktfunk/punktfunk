@@ -426,6 +426,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "center" => Attr::Center(on()),
         "edge" => Attr::Edge(on()),
         "focusable" => Attr::Focusable(length()),
+        "autofocus" => Attr::Autofocus(on()),
         "group" => Attr::Group(own(name, value)),
         "label" => Attr::Label(words()),
         "cut" => Attr::Cut(on()),
@@ -496,12 +497,12 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width max_share height fill grow gap center edge cut focusable group label id pin
-            clear
+            width max_width max_share height fill grow gap center edge cut focusable autofocus group label
+            id pin clear
             shift_x shift_y scale opacity enter recoil slides
         }
         row {
-            width max_width height fill grow gap center edge focusable group label id at
+            width max_width height fill grow gap center edge focusable autofocus group label id at
             shift_x shift_y scale opacity enter recoil
         }
         window { count extent gap }
@@ -510,7 +511,7 @@ pub(crate) mod dioxus_elements {
             shift_x shift_y scale opacity recoil
         }
         paint {
-            painter width max_width height fill grow focusable aims label id at pin
+            painter width max_width height fill grow focusable autofocus aims label id at pin
             shift_x shift_y scale opacity number enter
         }
         text { style tone width max_width grow shift_x shift_y scale opacity }

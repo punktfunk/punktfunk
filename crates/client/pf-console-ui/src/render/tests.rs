@@ -307,6 +307,39 @@ fn a_node_hears_that_focus_landed_on_it() {
     assert_eq!(tree.focus, None);
 }
 
+/// The current choice of a list has focus, and is in view, in the first frame. A target that comes
+/// later and asks for focus gets it once.
+#[test]
+fn a_node_asks_for_focus_when_it_comes() {
+    let (mut tree, scroll, blocks) = list(20);
+    tree.set(blocks[12], Attr::Autofocus(true));
+    tree.set(blocks[15], Attr::Autofocus(true));
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(blocks[12]), "the first that asks");
+    assert_eq!(tree.target_rect(12).unwrap().top, 125.0, "in the middle");
+    tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+    tree.set(blocks[3], Attr::Autofocus(true));
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(blocks[13]), "it stood there before");
+
+    let opens = |tree: &mut Tree| {
+        let choice = block(tree, 50.0);
+        tree.set(choice, Attr::Autofocus(true));
+        tree.append(scroll, choice);
+        choice
+    };
+    let choice = opens(&mut tree);
+    tree.menu(MenuEvent::Move(MenuDir::Up), &mut |_, _| false);
+    assert_eq!(tree.focus, Some(blocks[19]), "a step counts from it");
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(blocks[19]), "once");
+    tree.remove(choice);
+    tree.leave();
+    opens(&mut tree);
+    frame(&mut tree);
+    assert_eq!(tree.focus, None, "focus is outside the tree");
+}
+
 /// A block 100 wide and 40 high in `parent`.
 fn cell(tree: &mut Tree, parent: NodeId) -> NodeId {
     let cell = block(tree, 40.0);
