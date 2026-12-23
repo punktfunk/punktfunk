@@ -1803,6 +1803,19 @@ fn rule_forms(
     (spec, lua)
 }
 
+/// The Lua call that sets Hyprland's tone map for the windows on the head `name`. Hyprland
+/// compresses a PQ window whose declared range tops the head's peak, which dims an HDR game.
+/// On an HDR head the rule turns that off, and the client's screen maps what tops its peak.
+/// Hyprland finds the rule again by its name, so an SDR head only switches it off.
+fn tonemap_rule_lua(name: &str, hdr: bool) -> String {
+    let rule = if hdr {
+        format!(", match = {{ workspace = \"m[{name}]\" }}, tonemap = \"off\"")
+    } else {
+        String::new()
+    };
+    format!("hl.window_rule({{ name = \"punktfunk-tonemap-{name}\", enabled = {hdr}{rule} }})")
+}
+
 /// Set the client's exact mode on `name`, both config eras.
 ///
 /// `hyprctl keyword monitor NAME,WxH@Hz,auto,1` is hyprlang (the default,
@@ -1813,7 +1826,8 @@ fn rule_forms(
 /// usable size, the compositor could not back the mode. `scale` is one the screen's
 /// order answered ([`crate::Screen`]). `colour` appends the HDR keys to both forms, and
 /// without it the rule states SDR ([`SDR_KEYS`]); `at` places the head, `None` lets
-/// Hyprland (`auto`).
+/// Hyprland (`auto`). The tone-map rule ([`tonemap_rule_lua`]) follows `colour`; only a
+/// Hyprland with a Lua config takes it, and only such a Hyprland lights an HDR head.
 fn set_monitor_rule(
     name: &str,
     mode: Mode,
@@ -1821,6 +1835,9 @@ fn set_monitor_rule(
     colour: Option<HdrRule>,
     at: Option<(i32, i32)>,
 ) -> Result<()> {
+    if let Err(e) = hyprctl_dispatch(&["eval", &tonemap_rule_lua(name, colour.is_some())]) {
+        tracing::debug!(output = %name, error = %format!("{e:#}"), "hyprctl rejected the tone-map window rule");
+    }
     let hdr = colour.map(|c| (c.hyprlang(), c.lua()));
     let keys = hdr
         .as_ref()
@@ -2830,6 +2847,19 @@ mod tests {
             None
         );
         assert_eq!(capture_plugin_protocol(""), None);
+    }
+
+    #[test]
+    fn only_an_hdr_head_turns_the_tone_map_off() {
+        assert_eq!(
+            tonemap_rule_lua("PF-1", true),
+            "hl.window_rule({ name = \"punktfunk-tonemap-PF-1\", enabled = true, \
+             match = { workspace = \"m[PF-1]\" }, tonemap = \"off\" })"
+        );
+        assert_eq!(
+            tonemap_rule_lua("PF-1", false),
+            "hl.window_rule({ name = \"punktfunk-tonemap-PF-1\", enabled = false })"
+        );
     }
 
     #[test]
