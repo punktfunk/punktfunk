@@ -475,7 +475,7 @@ fn a_node_springs_to_a_new_goal_without_a_layout() {
     }
     let moved = |t: &Tree| {
         let m = t.node(blocks[1]).moved;
-        let now = [m.by.0, m.by.1, m.scale, m.opacity].map(f64::from);
+        let now = [m.by.0, m.by.1, m.scale.0, m.opacity].map(f64::from);
         [now[0], now[1], now[2], now[3], m.number.unwrap()]
     };
     frame(&mut tree);
@@ -596,7 +596,7 @@ fn a_node_with_a_place_arrives() {
     let card = |t: &Tree, i: usize| t.node(blocks[i]).moved;
     let (near, far) = (card(&tree, 3), card(&tree, 5));
     assert_eq!(row(3), EntranceAt::SETTLED, "the tree draws it coming");
-    assert!(near.scale > far.scale && far.scale < 1.0 && far.by.1 > 0.0);
+    assert!(near.scale.0 > far.scale.0 && far.scale.0 < 1.0 && far.by.1 > 0.0);
     assert!(near.opacity > far.opacity && far.opacity < 1.0);
     assert_eq!(tree.done, tree::Work::default());
     for _ in 0..60 {
@@ -617,7 +617,7 @@ fn a_node_with_a_place_arrives() {
     assert_eq!(now(&tree).opacity, 0.0, "a card arrives on its own");
     frame(&mut tree);
     let was = now(&tree);
-    assert!(was.opacity > 0.0 && was.scale < 1.0);
+    assert!(was.opacity > 0.0 && was.scale.0 < 1.0);
     // One comes in ahead of it.
     tree.set(late, Attr::Enter(Some(Enter::Card(8))));
     frame(&mut tree);
@@ -635,7 +635,7 @@ fn a_node_under_reduce_motion_only_fades_in() {
     frame_reduced(&mut tree);
     frame_reduced(&mut tree);
     let moved = tree.node(blocks[1]).moved;
-    assert_eq!((moved.by, moved.scale), ((0.0, 0.0), 1.0));
+    assert_eq!((moved.by, moved.scale), ((0.0, 0.0), (1.0, 1.0)));
     assert!(moved.opacity > 0.0 && moved.opacity < 1.0);
 }
 
@@ -795,7 +795,7 @@ fn a_carousel_glides_on_the_cursors_spring() {
     frame_reduced(&mut tree);
     tree.set(cards[2], grow(2.0));
     frame_reduced(&mut tree);
-    let grown = tree.node(cards[2]).moved.scale;
+    let grown = tree.node(cards[2]).moved.scale.0;
     assert!(grown > 1.0 && grown < 1.5, "{grown}: its card with it");
 }
 
@@ -2040,6 +2040,59 @@ fn a_plate_fades_with_its_node_unless_it_comes_from_elsewhere() {
     );
     tree.menu(MenuEvent::Move(MenuDir::Up), &mut |_, _| false);
     assert!((0..60).all(|_| shown(&mut tree) == 1.0));
+}
+
+/// At any scale: what has come to rest has whole pixels for its sides, on screen, whether a layout,
+/// a scroll or its own motion put it there. On the way nothing is rounded.
+#[test]
+fn what_rests_stands_on_whole_pixels() {
+    let whole = |r: Rect| {
+        [r.left, r.top, r.right, r.bottom]
+            .iter()
+            .all(|v| (v - v.round()).abs() < 0.001)
+    };
+    let (ui, fonts) = (Frame::default(), test_fonts(&[]));
+    let mut surface = skia_safe::surfaces::raster_n32_premul((600, 500)).unwrap();
+    for k in [1.0, 1.1, 1.35] {
+        crate::el::frame_begins();
+        let (mut tree, _, cards) = page(8, Follow::Start);
+        tree.rest_whole();
+        let mut run = |tree: &mut Tree, frames: usize| {
+            for _ in 0..frames {
+                let rect = Rect::from_xywh(0.0, (31.0 * k) as f32, 540.0, 420.0);
+                tree.frame(
+                    surface.canvas(),
+                    &ui,
+                    &fonts,
+                    rect,
+                    k,
+                    1.0 / 60.0,
+                    &mut |_, _| false,
+                );
+            }
+        };
+        for (i, card) in cards.iter().enumerate() {
+            tree.set(*card, Attr::Width(Some(101.3)));
+            let to = if i == 3 { 1.04 } else { 1.0 };
+            tree.set(*card, Attr::Send(Moves::Scale, Some(To(to, (200.0, 24.0)))));
+        }
+        tree.menu(MenuEvent::JumpForward, &mut |_, _| false);
+        run(&mut tree, 90);
+        tree.set(
+            tree.root(),
+            Attr::Send(Moves::Y, Some(To(-7.3, (200.0, 24.0)))),
+        );
+        tree.menu(MenuEvent::Move(MenuDir::Left), &mut |_, _| false);
+        run(&mut tree, 4);
+        assert!(!whole(tree.on_screen(cards[0])), "it glides at {k}");
+        run(&mut tree, 90);
+        for card in &cards {
+            let at = tree.on_screen(*card);
+            assert!(whole(at), "{at:?} at {k}");
+        }
+        let plate = crate::el::drawn()[0].rect;
+        assert!(whole(plate), "the plate on {plate:?} at {k}");
+    }
 }
 
 /// A plate that loses its target fades out in the row it was in: nothing puts it somewhere else.

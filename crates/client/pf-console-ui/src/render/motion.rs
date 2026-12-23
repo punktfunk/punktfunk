@@ -77,6 +77,16 @@ pub(crate) enum Moves {
     Number,
 }
 
+impl Moves {
+    /// The value that leaves a node as it was laid out.
+    fn none(self) -> f64 {
+        match self {
+            Moves::X | Moves::Y | Moves::Number => 0.0,
+            Moves::Scale | Moves::Opacity => 1.0,
+        }
+    }
+}
+
 /// What moves by less than this share of its way counts as come to rest for its owner: a glide's
 /// last few pixels take as long as all the others.
 pub(super) const LEFT: f64 = 0.05;
@@ -88,9 +98,21 @@ struct Track {
     to: To,
     /// The furthest it was from a goal since it last stood on one.
     way: f64,
+    /// The last goal that is not [`Moves::none`].
+    far: f64,
 }
 
 impl Track {
+    /// What the value adds to a node, where one more of it adds `px` pixels. `whole`: on its goal
+    /// that is whole pixels, and on the way there the same share of them.
+    fn adds(&self, none: f64, px: f64, whole: bool) -> f64 {
+        let (now, all) = ((self.now.pos - none) * px, (self.far - none) * px);
+        match whole && all.abs() >= 0.5 {
+            true => now * all.round() / all,
+            false => now,
+        }
+    }
+
     fn still(&self) -> bool {
         self.now.pos == self.to.0 && self.now.vel == 0.0
     }
@@ -132,7 +154,11 @@ impl Motion {
             let now = track.map_or(Spring::rest(to.0), |t| t.now);
             let was = track.filter(|t| !t.still()).map_or(0.0, |t| t.way);
             let way = was.max((now.pos - to.0).abs());
-            Track { now, to, way }
+            let far = match to.0 == moves.none() {
+                true => track.map_or(to.0, |t| t.far),
+                false => to.0,
+            };
+            Track { now, to, way, far }
         });
     }
 
@@ -157,8 +183,8 @@ impl Motion {
 pub(super) struct Moved {
     /// px
     pub(super) by: (f32, f32),
-    /// About the node's middle.
-    pub(super) scale: f32,
+    /// About the node's middle, across and down.
+    pub(super) scale: (f32, f32),
     pub(super) opacity: f32,
     pub(super) number: Option<f64>,
     pub(super) arrived: Option<EntranceAt>,
@@ -167,7 +193,7 @@ pub(super) struct Moved {
 impl Moved {
     pub(super) const STILL: Moved = Moved {
         by: (0.0, 0.0),
-        scale: 1.0,
+        scale: (1.0, 1.0),
         opacity: 1.0,
         number: None,
         arrived: None,
@@ -176,12 +202,12 @@ impl Moved {
     /// Takes a node that was laid out at `rect`, and all it holds, to where it is drawn.
     /// `None` when that is the same place.
     pub(super) fn place(&self, rect: Rect) -> Option<Matrix> {
-        if self.by == (0.0, 0.0) && self.scale == 1.0 {
+        if self.by == (0.0, 0.0) && self.scale == (1.0, 1.0) {
             return None;
         }
         let mid = rect.center();
         let mut m = Matrix::translate(mid + Point::from(self.by));
-        m.pre_scale((self.scale, self.scale), None);
+        m.pre_scale(self.scale, None);
         m.pre_translate(-mid);
         Some(m)
     }
@@ -196,7 +222,7 @@ pub(super) fn stands(nodes: &TaffyTree<Node>, node: NodeId, within: Option<NodeI
         let n = get(at);
         if let Some(m) = n.moved.place(n.rect) {
             rect = m.map_rect(rect).0;
-            scale *= n.moved.scale;
+            scale *= n.moved.scale.0;
         }
         match nodes.parent(at) {
             Some(up) if Some(up) != within => at = up,
@@ -362,7 +388,7 @@ impl Tree {
                 true => self.bump.pos,
                 false => 0.0,
             };
-            let age = self.age;
+            let (age, whole) = (self.age, self.whole);
             let n = self.node_mut(node);
             let motion = n.motion.as_deref_mut().expect("listed as moving");
             for moves in [
@@ -394,18 +420,26 @@ impl Tree {
                 Some(Recoil::Whole(Axis::Vertical)) => (0.0, bump),
                 _ => (0.0, 0.0),
             };
-            let px = |moves, more| ((motion.now(moves).unwrap_or(0.0) + more) * k) as f32;
+            let adds = |moves: Moves, px| {
+                let track = &motion.tracks[moves as usize];
+                (track.as_ref()).map_or(0.0, |t| t.adds(moves.none(), px, whole))
+            };
+            let px = |moves, more| (adds(moves, k) + more * k) as f32;
             let rise = (1.0 - card.travel) * ENTER_RISE;
             let grown = ENTER_SCALE + (1.0 - ENTER_SCALE) * card.travel;
             // A spring runs past its goal, and nothing is smaller than gone.
-            let scale = (motion.now(Moves::Scale).unwrap_or(1.0) * grown).max(0.001);
+            let scale = |len: f32| {
+                let half = f64::from(len.max(1.0)) / 2.0;
+                let own = 1.0 + adds(Moves::Scale, half) / half;
+                (own * grown).max(0.001) as f32
+            };
             let opacity = motion.now(Moves::Opacity).unwrap_or(1.0) * card.fade;
             n.moved = Moved {
                 by: (
                     px(Moves::X, right) + behind.0,
                     px(Moves::Y, rise + down) + behind.1,
                 ),
-                scale: scale as f32,
+                scale: (scale(n.rect.width()), scale(n.rect.height())),
                 opacity: opacity.clamp(0.0, 1.0) as f32,
                 number: motion.now(Moves::Number),
                 arrived: row,

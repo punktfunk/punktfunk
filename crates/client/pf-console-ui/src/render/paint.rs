@@ -36,7 +36,7 @@ impl Tree {
         self.work.edits > 0
             || self.steered
             || self.due(&room)
-            || self.origin != (rect.left, rect.top)
+            || self.origin != self.corner(rect)
             || self.animating()
     }
 
@@ -85,7 +85,7 @@ impl Tree {
         dt: f64,
         fire: Fire,
     ) {
-        self.origin = (rect.left, rect.top);
+        self.origin = self.corner(rect);
         self.layout(ui, fonts, (rect.width(), rect.height()), k);
         self.reseat(fire);
         self.land(fire);
@@ -93,10 +93,14 @@ impl Tree {
         // with the lift of the card. A list starts in the next, as `MenuList` does.
         self.follow(ui, k, true);
         for i in 0..self.listed().scrolls.len() {
-            let scroll = self.listed().scrolls[i];
+            let (scroll, whole) = (self.listed().scrolls[i], self.whole);
             if let Some(s) = self.scrolled(scroll) {
                 s.scroll.tick(dt as f32);
                 s.scroll.clamp();
+                if whole && !s.scroll.moving() && !s.scroll.following() {
+                    // A fling stops anywhere, and a finger lets go anywhere.
+                    s.scroll.offset = s.scroll.offset.round();
+                }
             }
         }
         self.follow(ui, k, false);
@@ -109,6 +113,11 @@ impl Tree {
         self.rest_current(fire);
         (self.fresh, self.steered) = (false, false);
         self.done = std::mem::take(&mut self.work);
+    }
+
+    /// Where a frame in `rect` puts the root's corner.
+    fn corner(&self, rect: Rect) -> (f32, f32) {
+        (self.sharp(rect.left), self.sharp(rect.top))
     }
 
     /// Takes the scroll around the focused node to where that node rests, and each that is centred
@@ -136,7 +145,7 @@ impl Tree {
                 (false, Some(Follow::Centre), _) | (false, None, Axis::Horizontal) => 0.0,
                 (false, None, Axis::Vertical) => continue,
             };
-            let fresh = self.fresh;
+            let (fresh, to) = (self.fresh, self.sharp(to));
             let s = self.scrolled(scroll).expect("a scroll");
             let snap = fresh || (ui.reduce_motion && s.to != Some(Follow::Start));
             if s.follow {

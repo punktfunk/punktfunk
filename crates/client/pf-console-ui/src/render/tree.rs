@@ -354,6 +354,8 @@ pub(crate) struct Tree {
     room: Option<Room>,
     /// An edit since the last layout may have changed a size.
     dirty: bool,
+    /// [`Tree::rest_whole`]
+    pub(super) whole: bool,
     /// The nodes a frame visits, in tree order; `None` once an edit moved one.
     pub(super) order: Option<Order>,
     pub(super) places: Places,
@@ -404,7 +406,7 @@ pub(super) fn id(node: NodeId) -> Id {
 impl Default for Tree {
     fn default() -> Tree {
         let mut nodes = TaffyTree::new();
-        // Painters take fractional rects; rounding would move a row by up to half a pixel.
+        // A tree rounds what comes of it, or nothing ([`Tree::rest_whole`]).
         nodes.disable_rounding();
         let root = leaf(&mut nodes, Kind::Column);
         Tree {
@@ -412,6 +414,7 @@ impl Default for Tree {
             root,
             room: None,
             dirty: true,
+            whole: false,
             order: None,
             places: Places::default(),
             painted: Vec::new(),
@@ -459,6 +462,21 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
 }
 
 impl Tree {
+    /// Has all that stands still stand on whole pixels, so that its edges are sharp: each side of a
+    /// node, each scroll, and each node that its own motion took somewhere. Without this a node
+    /// stands where its lengths come to at this scale, as a row of a `MenuList` does.
+    pub(crate) fn rest_whole(&mut self) {
+        self.whole = true;
+    }
+
+    /// `v` px, or the whole pixel nearest to it ([`Self::rest_whole`]).
+    pub(super) fn sharp(&self, v: f32) -> f32 {
+        match self.whole {
+            true => v.round(),
+            false => v,
+        }
+    }
+
     /// The node everything stands in: a column as large as the frame.
     pub(crate) fn root(&self) -> NodeId {
         self.root
@@ -848,13 +866,22 @@ impl Tree {
             let x = pin.x.place(room.left, room.right, w, air);
             rect = Rect::from_xywh(x, pin.y.place(room.top, room.bottom, h, air), w, h);
         }
+        // Each side from its exact place, so that two that touch still do.
+        let whole = Rect::from_ltrb(
+            self.sharp(rect.left),
+            self.sharp(rect.top),
+            self.sharp(rect.right),
+            self.sharp(rect.bottom),
+        );
+        let reach = l.scrollable_overflow_rect;
+        let reach = (self.sharp(reach.right()), self.sharp(reach.bottom()));
         let n = self.node_mut(node);
-        (n.rect, n.scroll) = (rect, scroll);
+        (n.rect, n.scroll) = (whole, scroll);
         let mut inner = scroll;
         if let Kind::Scroll(s) = &mut n.kind {
             let (view, reach) = match s.axis {
-                Axis::Vertical => (rect.height(), l.scrollable_overflow_rect.bottom()),
-                Axis::Horizontal => (rect.width(), l.scrollable_overflow_rect.right()),
+                Axis::Vertical => (whole.height(), reach.1),
+                Axis::Horizontal => (whole.width(), reach.0),
             };
             s.reach = reach;
             s.scroll.lay_out(s.axis, view, s.furthest(view));
@@ -865,7 +892,7 @@ impl Tree {
             let child = self.child(node, i);
             self.settle(child, (rect.left, rect.top), inner, k, glides);
             if let Some(gap) = self.node(child).lengths.clear {
-                self.clear(child, node, i, (f64::from(gap) * k) as f32);
+                self.clear(child, node, i, self.sharp((f64::from(gap) * k) as f32));
             }
         }
         if let Some(held) = held {
