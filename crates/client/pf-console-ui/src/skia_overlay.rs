@@ -405,6 +405,25 @@ fn chrome_scale(ctx: &FrameCtx, c: &Chrome, height: u32) -> f32 {
     (ctx.scale * couch * c.ui).clamp(0.5, 4.0)
 }
 
+/// What the HUD of the chrome `c` shows of `ctx`.
+fn hud_of<'a>(ctx: &FrameCtx<'a>, c: &'a Chrome) -> Hud<'a> {
+    Hud {
+        stats: ctx.stats,
+        stats_corner: ctx.stats_corner,
+        stats_scale: ctx.stats_scale,
+        mic_notice: ctx.mic_notice,
+        audio_mute: ctx.audio_mute.unwrap_or_default(),
+        access: ctx.access,
+        // Access toast outranks the capture hint for its few seconds.
+        pill: ctx.notice.or(ctx.hint),
+        held: ctx.held,
+        tags: &c.tags,
+        tags_alpha: c.tags_alpha,
+        pad: ctx.pad_pref.unwrap_or_default(),
+        lost: c.lost,
+    }
+}
+
 impl Side {
     fn new(side: SideId, shell: Option<Shell>) -> Side {
         Side {
@@ -613,21 +632,7 @@ impl Side {
         if let Some(phase) = c.resize_phase {
             draw_resize_scrim(canvas, fonts, size.0, size.1, phase, scale);
         }
-        let hud = Hud {
-            stats: ctx.stats,
-            stats_corner: ctx.stats_corner,
-            stats_scale: ctx.stats_scale,
-            mic_notice: ctx.mic_notice,
-            audio_mute: ctx.audio_mute.unwrap_or_default(),
-            access: ctx.access,
-            // Access toast outranks the capture hint for its few seconds.
-            pill: ctx.notice.or(ctx.hint),
-            held: ctx.held,
-            tags: &c.tags,
-            tags_alpha: c.tags_alpha,
-            pad: ctx.pad_pref.unwrap_or_default(),
-            lost: c.lost,
-        };
+        let hud = hud_of(ctx, c);
         let hud_rects = draw_hud(canvas, ui, fonts, &hud, size, scale);
         let banner = hud.pill.is_none() && c.banner_step > 0;
         if let Some(text) = self.banner_text.as_ref().filter(|_| banner) {
@@ -1630,5 +1635,204 @@ mod tests {
         assert_eq!(*heard.borrow(), [(b, true), (b, false)]);
         assert!(!overlay.ring_open(b), "B is gone");
         assert!(overlay.console_visible(a));
+    }
+
+    fn stats(first: &str) -> Vec<HudLine> {
+        use punktfunk_core::hud::Role;
+        [
+            (Role::Primary, first),
+            (
+                Role::Detail,
+                "received 120 fps · decoded 120 · presented 119",
+            ),
+            (
+                Role::Muted,
+                "host 0.9 ms · decode 0.6 ms · display 1.5 ms (avg)",
+            ),
+            (Role::Warn, "lost 2.4% · rtt 2.4 ms"),
+        ]
+        .map(|(role, text)| HudLine::new(role, text.to_owned()))
+        .to_vec()
+    }
+
+    /// One stream's HUD through a sequence of frames, drawn both ways: over a whole window,
+    /// then over each half of a split one, which also shows players and the loss of the last.
+    #[test]
+    fn both_ways_draw_the_same_overlay() {
+        use crate::stream_chrome::tests::Both;
+        use crate::theme::{test_fonts, TEST_FALLBACK};
+        let fonts = test_fonts(&[TEST_FALLBACK]);
+        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
+        let (a, b) = (stats("120 fps · 72.3 Mb/s"), stats("118 fps · 71.1 Mb/s"));
+        let at = |x: u32, w, h| Rect { x, y: 0, w, h };
+        type Step<'a> = (&'a str, &'a dyn Fn(&mut FrameCtx<'a>, &mut Chrome));
+        let steps: [Step; 22] = [
+            ("the hint alone", &|c, _| {
+                c.hint = Some("Click to capture · Ctrl+Alt+Shift+Q leaves")
+            }),
+            ("stats", &|c, _| c.stats = Some(&a)),
+            ("new numbers", &|c, _| c.stats = Some(&b)),
+            ("top right", &|c, _| c.stats_corner = HudCorner::TopRight),
+            ("the microphone", &|c, _| c.mic_notice = Some(true)),
+            ("access", &|c, _| c.access = Some("Guest access 12 min")),
+            ("the host's mute", &|c, _| {
+                c.audio_mute = Some("Audio muted on the host")
+            }),
+            ("bottom left", &|c, _| {
+                c.stats_corner = HudCorner::BottomLeft
+            }),
+            ("a held place", &|c, _| c.held = &[(2, 272)]),
+            ("its next second", &|c, _| c.held = &[(2, 271), (3, 9)]),
+            ("bottom right", &|c, _| {
+                c.stats_corner = HudCorner::BottomRight
+            }),
+            ("the microphone again", &|c, _| c.mic_notice = Some(false)),
+            ("the notice goes", &|c, _| c.mic_notice = None),
+            ("a toast", &|c, _| {
+                c.notice = Some("Access changed to View only")
+            }),
+            ("top left", &|c, _| c.stats_corner = HudCorner::TopLeft),
+            ("larger stats", &|c, _| c.stats_scale = 1.5),
+            ("another display", &|c, _| c.scale = 1.5),
+            ("a 200 % display", &|c, _| c.scale = 2.0),
+            ("the toast goes", &|c, _| c.notice = None),
+            ("stats off", &|c, _| c.stats = None),
+            ("nobody held", &|c, _| c.held = &[]),
+            ("back to 100 %", &|c, _| c.scale = 1.0),
+        ];
+        let parts = |split, w: u32, h: u32| match split {
+            0 => vec![at(0, w, h)],
+            _ => vec![at(0, w / 2, h), at(w / 2, w / 2, h)],
+        };
+        for (split, name) in [(0, "whole"), (1, "split")] {
+            let sides = 1 + split;
+            let mut both: Vec<Both> = (0..sides).map(|_| Both::new()).collect();
+            let mut side = Side::new(SideId::FIRST, None);
+            let mut ctxs: Vec<_> = (0..sides)
+                .map(|_| {
+                    let mut ctx = hint_only(&shortcuts, WHOLE);
+                    ctx.exit_hint = false;
+                    ctx
+                })
+                .collect();
+            for (i, (what, step)) in steps.iter().enumerate() {
+                for (w, h) in [(1280, 800), (1920, 1080)] {
+                    let places = parts(split, w, h);
+                    for (n, part) in places.into_iter().enumerate() {
+                        let ctx = &mut ctxs[n];
+                        (ctx.width, ctx.height, ctx.part) = (w, h, part);
+                        let mut c = side.chrome(ctx);
+                        if split == 1 {
+                            c.tags = [vec![], vec![1], vec![1, 3]][i % 3].clone();
+                            c.tags_alpha = [1.0, 0.5][i % 2];
+                            c.lost = n == 1 && i % 5 == 4;
+                        }
+                        // The second side runs behind the first.
+                        if n <= i {
+                            step(ctx, &mut c);
+                        }
+                        let scale = chrome_scale(ctx, &c, part.h);
+                        let hud = hud_of(ctx, &c);
+                        let (x, y) = (part.x as i32, part.y as i32);
+                        let at = skia_safe::IRect::from_xywh(x, y, part.w as i32, part.h as i32);
+                        let what = format!("{name} {n} {w}x{h} {what}");
+                        both[n].compare(&fonts, &hud, (w, h), at, scale, &what);
+                    }
+                }
+            }
+            for (n, both) in both.iter().enumerate() {
+                both.report(&format!("{name}, side {n}"));
+            }
+        }
+    }
+
+    /// Prints what a frame of the HUD costs both ways.
+    #[test]
+    fn what_a_hud_frame_costs() {
+        use crate::stream_chrome::HudView;
+        use crate::theme::{test_fonts, Frame, TEST_FALLBACK};
+        let fonts = test_fonts(&[TEST_FALLBACK]);
+        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
+        let (a, d) = (
+            stats("120 fps · 72.3 Mb/s"),
+            stats("3840×2160@120 · HEVC 10-bit · native-vulkan · HDR · 118 fps"),
+        );
+        let mut ctx = hint_only(&shortcuts, WHOLE);
+        ctx.exit_hint = false;
+        ctx.stats = Some(&a);
+        ctx.stats_corner = HudCorner::TopRight;
+        ctx.access = Some("Guest access 12 min");
+        ctx.audio_mute = Some("Audio muted on the host");
+        ctx.hint = Some("Click to capture");
+        let ui = Frame::default();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let mut side = Side::new(SideId::FIRST, None);
+        let c = side.chrome(&ctx);
+        const N: u32 = 20_000;
+        const M: u32 = 400;
+        let us = |t: Instant, n: u32| t.elapsed().as_nanos() as f64 / f64::from(n) / 1000.0;
+
+        let drawn = Drawn::of(DrawnKey::of(&ctx, &c, 1280, 800), &ctx, None);
+        let t = Instant::now();
+        for _ in 0..N {
+            let key = DrawnKey::of(&ctx, &c, 1280, 800);
+            assert!(std::hint::black_box(&drawn).shows(key, &ctx, None));
+        }
+        println!("unchanged: the key {:.3} us", us(t, N));
+        let mut view = HudView::new();
+        let size = (1280, 800);
+        view.show(&ui, &fonts, &hud_of(&ctx, &c), size, 1.0);
+        view.draw(surface.canvas(), &ui, &fonts);
+        let t = Instant::now();
+        for _ in 0..N {
+            let hud = hud_of(std::hint::black_box(&ctx), &c);
+            assert!(!view.show(&ui, &fonts, &hud, size, 1.0));
+        }
+        println!("unchanged: the tree {:.3} us", us(t, N));
+
+        fn cost<'a>(
+            name: &str,
+            ctx: &mut FrameCtx<'a>,
+            c: &Chrome,
+            (view, fonts): (&mut HudView, &Fonts),
+            mut change: impl FnMut(&mut FrameCtx<'a>, usize),
+        ) {
+            let (ui, size) = (Frame::default(), (1280, 800));
+            let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+            let (mut old, mut new, mut before) = (0.0, 0.0, 0.0);
+            let us = |t: Instant| t.elapsed().as_nanos() as f64 / f64::from(M) / 1000.0;
+            for i in 0..M as usize {
+                change(ctx, i);
+                let hud = hud_of(ctx, c);
+                surface.canvas().clear(skia_safe::Color::TRANSPARENT);
+                let t = Instant::now();
+                crate::stream_chrome::draw_hud(surface.canvas(), &ui, fonts, &hud, size, 1.0);
+                old += us(t);
+                surface.canvas().clear(skia_safe::Color::TRANSPARENT);
+                let t = Instant::now();
+                assert!(view.show(&ui, fonts, &hud, size, 1.0), "{name} {i}");
+                before += us(t);
+                view.draw(surface.canvas(), &ui, fonts);
+                new += us(t);
+            }
+            println!(
+                "{name}: {old:.1} us alone, {new:.1} us by the tree, {before:.1} before it draws"
+            );
+        }
+        let mut e = a.clone();
+        e[3].text = "lost 0.0% · rtt 1.1 ms".into();
+        let (ctx, on) = (&mut ctx, (&mut view, &fonts));
+        cost("a new widest line", ctx, &c, (on.0, on.1), |ctx, i| {
+            ctx.stats = Some([&d, &a][i % 2]);
+        });
+        cost("a new other line", ctx, &c, (on.0, on.1), |ctx, i| {
+            ctx.stats = Some([&e, &a][i % 2]);
+        });
+        cost("a pill comes or goes", ctx, &c, (on.0, on.1), |ctx, i| {
+            ctx.mic_notice = (i % 2 == 0).then_some(true);
+        });
+        cost("a corner change", ctx, &c, (on.0, on.1), |ctx, i| {
+            ctx.stats_corner = HudCorner::ALL[i % 4];
+        });
     }
 }
