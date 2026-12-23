@@ -676,6 +676,27 @@ pub unsafe extern "C" fn punktfunk_connection_report_decode_us(
     })
 }
 
+/// The decoder gave the picture of frame `frame_index` (`PunktfunkFrame::frame_index`) back at
+/// `decoded_ns`, client `CLOCK_REALTIME`: the stamp [`punktfunk_connection_hud_decoded`] takes.
+/// Goes into the frame report the host's Automatic bitrate reads. Call it once per picture, from
+/// any thread, whatever [`punktfunk_connection_wants_decode_latency`] says. A decoder that cannot
+/// name the picture's frame calls nothing. A time more than a second old is not reported.
+///
+/// # Safety
+/// `c` is a valid connection handle.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_report_picture_out(
+    c: *const PunktfunkConnection,
+    frame_index: u32,
+    decoded_ns: u64,
+) -> PunktfunkStatus {
+    with_conn!(c => {
+        c.inner.report_picture_out(frame_index, decoded_ns);
+        PunktfunkStatus::Ok
+    })
+}
+
 /// Whether [`punktfunk_connection_report_decode_us`] is worth calling: writes true
 /// only when Automatic bitrate is armed (non-PyroWave). Skip the per-frame
 /// measurement otherwise. Constant for the session. Writes false on a NULL connection.
