@@ -168,21 +168,29 @@ struct VrCardPlace: Equatable {
         return simd_dot(simd_normalize(SIMD3(to.x, 0, to.z)), heading) < cos(Self.asideDeg * .pi / 180)
     }
 
-    /// Turns a ray from `eye`, in the axes `axes` turns into tracking axes, into a point of the
-    /// card: x right, y up, both over z, -1 to 1 across the texture. Nil from behind the card or
-    /// close to its plane.
+    /// `toPlane` for the card's texture.
     func toCard(eye: SIMD3<Float>, axes: simd_float3x3) -> simd_float3x3? {
         let right = SIMD3(-ahead.z, 0, ahead.x)
         let up = simd_normalize(simd_cross(right, centre - head))
         let half = Self.distance * tan(Self.spanDeg / 2 * .pi / 180)
-        let m = simd_float3x3(
-            half * right, half * Float(VrCardLayout.height) / Float(VrCardLayout.width) * up, centre - eye)
-        // The determinant is the eye's distance from the plane times the texture's half sides.
+        return Self.toPlane(
+            centre: centre, halfRight: half * right,
+            halfUp: half * Float(VrCardLayout.height) / Float(VrCardLayout.width) * up, eye: eye, axes: axes)
+    }
+
+    /// Turns a ray from `eye`, in the axes `axes` turns into tracking axes, into a point of a
+    /// rectangle: x right, y up, both over z, -1 to 1 from side to side. Nil from behind the
+    /// rectangle or close to its plane.
+    static func toPlane(centre: SIMD3<Float>, halfRight: SIMD3<Float>, halfUp: SIMD3<Float>,
+                        eye: SIMD3<Float>, axes: simd_float3x3) -> simd_float3x3? {
+        let m = simd_float3x3(halfRight, halfUp, centre - eye)
+        // The determinant is the eye's distance from the plane times the rectangle's half sides.
         guard m.determinant < -0.01 else { return nil }
         return m.inverse * axes
     }
 
-    private static func heading(_ view: VrView) -> SIMD3<Float>? {
+    /// The level direction a head looks in.
+    static func heading(_ view: VrView) -> SIMD3<Float>? {
         let f = view.orientation.act(SIMD3<Float>(0, 0, -1)), level = SIMD3(f.x, 0, f.z)
         // Within 15° of straight up or down the direction turns with every small move.
         return simd_length(level) > sin(15 * .pi / 180) ? simd_normalize(level) : nil
