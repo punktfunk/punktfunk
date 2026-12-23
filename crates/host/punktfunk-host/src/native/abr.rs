@@ -19,7 +19,7 @@ mod decided;
 mod files;
 mod writer;
 
-pub(crate) use decided::Decided;
+pub(crate) use decided::{rebuild_due, Decided};
 
 use crate::send_pacing::HandOff;
 use crate::stats_recorder::DriverSample;
@@ -598,7 +598,7 @@ impl Ruled {
         self.began |= matches!(entry, Entry::Train(_) | Entry::Sent(_));
         let fixed = config.control == Control::Fixed;
         let target = decided::target_kbps(&decision);
-        let ask = self.ask.rate(target, decision.trouble, fixed);
+        let ask = self.ask.rate(target, fixed);
         self.decided.decide(&decision, ask, self.began, fixed);
         self.told.take(&decision)
     }
