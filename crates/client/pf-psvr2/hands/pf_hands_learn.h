@@ -53,8 +53,9 @@ typedef struct pf_hands_learned
 
 /*
  * factory: the cameras by the factory's numbers, as for pf_hands_new. known: a rig learned before, or NULL. It is
- * the first to be tried, and version stays 0 until a camera joins it, it proves wrong, or 400 poses say better. A
- * camera with a picture of 1 x 1 pixels in it is not learned. NULL is returned for an argument pf_hands_new refuses.
+ * the first to be tried, and version stays 0 until a camera joins it, it proves wrong, or 400 poses say better. Of
+ * its lenses fx alone is read, the rest is the factory's. A camera with a picture of 1 x 1 pixels in it is not
+ * learned. A rig outside PF_LEARN_RANGE counts as none. NULL is returned for an argument pf_hands_new refuses.
  */
 pf_hands_learn *
 pf_hands_learn_new(const pf_camera factory[4],

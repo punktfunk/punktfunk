@@ -685,6 +685,60 @@ fn a_known_rig_is_replaced_only_over_many_poses() {
     assert!(r.version == 1 && r.poses >= 400, "{r:?}");
 }
 
+/// The known rigs of the next tests are the true one, with its cameras changed by `edit`.
+fn known_with(edit: impl FnOnce(&mut [sys::Camera; 4])) -> Learner {
+    let mut known = cameras(&eyes());
+    edit(&mut known);
+    let start = cameras(&spoiled(&USUAL));
+    Learner::new(&start, Some(&known), &rig().controllers).expect("the numbers are sane")
+}
+
+/// Of a known lens its size alone is taken. The rest is the factory's, in the fit and in the result.
+#[test]
+fn a_known_lens_with_other_numbers_makes_no_wrong_rig() {
+    let edits: [fn(&mut [sys::Camera; 4]); 3] = [
+        |c| c[1].fy *= 1.02,
+        |c| c[1].cx += 3.0,
+        |c| c[1].kb4[0] += 0.01,
+    ];
+    let w = Play::default();
+    let lens = |c: &sys::Camera| (c.cx, c.cy, c.kb4, c.width, c.height);
+    for (k, edit) in edits.into_iter().enumerate() {
+        let mut l = known_with(edit);
+        let mut t = 0.0;
+        while t < 200.0 {
+            t = w.watch(&mut l, t, t + 5.0, NEVER);
+            let r = l.result();
+            let (deg, mm) = away(&r, &w.truth);
+            assert!(deg < 0.15 && mm < 1.0, "{k}: {deg:.2} degrees, {mm:.2} mm");
+            for (c, f) in r.cameras.iter().zip(&rig().cameras) {
+                assert_eq!(lens(c), lens(f));
+                assert!((c.fy / c.fx - f.fy / f.fx).abs() < 1e-5);
+            }
+        }
+        assert_eq!((l.result().learned, l.result().stale), (0b1111, 0));
+    }
+}
+
+/// A known rig the range check would refuse counts as none: a start is made at once.
+#[test]
+fn a_known_rig_out_of_range_counts_as_none() {
+    let edits: [fn(&mut [sys::Camera; 4]); 3] = [
+        |c| c[2].in_head.orientation = turn([20.0, 0.0, 0.0]).map(|v| v as f32),
+        |c| c[2].in_head.position[1] += 0.01,
+        |c| c[2].fx *= 1.05,
+    ];
+    let w = Play::default();
+    for edit in edits {
+        let mut l = known_with(edit);
+        assert_eq!(l.result().learned, 0);
+        w.watch(&mut l, 0.0, 60.0, TAKEN);
+        let r = l.result();
+        let (deg, mm) = away(&r, &w.truth);
+        assert!(r.version == 1 && r.starts == 1 && deg < 0.15 && mm < 1.0);
+    }
+}
+
 /// The library takes no camera, light or controller that cannot be.
 #[test]
 fn a_rig_that_cannot_be_is_refused() {

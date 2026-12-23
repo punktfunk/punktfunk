@@ -594,6 +594,23 @@ explain(const Model &m, const Cameras &g, const std::vector<View> &views)
 	return s;
 }
 
+//! What tells a camera from the factory's: degrees, millimetres, and the part its lens size is of the factory's.
+struct Change
+{
+	float turned_deg, moved_mm, size;
+
+	Change(const Camera &factory, const Camera &c)
+	    : turned_deg((float)(turn_of(factory.r.transpose() * c.r).norm() * 180.0 / M_PI)),
+	      moved_mm((float)(1000 * (c.t - factory.t).norm())), size((float)(c.k[0] / factory.k[0]))
+	{}
+
+	bool
+	in_range() const
+	{
+		return turned_deg < 5 && moved_mm < 6 && std::fabs(size - 1) < 0.03f;
+	}
+};
+
 int
 bits(uint32_t m)
 {
@@ -1056,20 +1073,20 @@ struct pf_hands_learn
 		}
 		bool lost = false;
 		for (int c = 0; c < kCameras; c++) {
-			const Vec3 turned = turn_of(factory[c].r.transpose() * rig[c].r), moved = rig[c].t - factory[c].t;
+			const Change change(factory[c], rig[c]);
 			out.lights[c] = s.matched[c];
 			out.faced[c] = s.faced[c];
 			out.explained[c] = (float)s.of(c);
-			out.turned_deg[c] = (float)(turned.norm() * 180.0 / M_PI);
-			out.moved_mm[c] = (float)(1000 * moved.norm());
-			out.size[c] = (float)(rig[c].k[0] / factory[c].k[0]);
+			out.turned_deg[c] = change.turned_deg;
+			out.moved_mm[c] = change.moved_mm;
+			out.size[c] = change.size;
 			if ((with >> c & 1) == 0) {
 				check(s.faced[c] < kLeftOut * faced / bits(with), PF_LEARN_CAMERAS);
 				continue;
 			}
 			check(h[0].matched[c] >= 40 && h[1].matched[c] >= 40, PF_LEARN_LIGHTS);
 			check(s.of(c) >= 0.8, PF_LEARN_EXPLAINED);
-			check(out.turned_deg[c] < 5 && out.moved_mm[c] < 6 && std::fabs(out.size[c] - 1) < 0.03f, PF_LEARN_RANGE);
+			check(change.in_range(), PF_LEARN_RANGE);
 			lost |= s.of(c) < 0.6;
 		}
 		out.refused = refused;
@@ -1093,6 +1110,30 @@ struct pf_hands_learn
 		out.done = full && with == 0b1111;
 	}
 
+	//! Starts from a rig learned before. A lens differs from the factory's in its size alone. A rig the checks would
+	//! refuse for its range is none.
+	void
+	take_known(const Cameras &known)
+	{
+		bool usable = bits(with) >= 3;
+		for (int c = 0; c < kCameras; c++) {
+			if ((with >> c & 1) != 0) {
+				rig[c].r = known[c].r;
+				rig[c].t = known[c].t;
+				rig[c].k[1] *= known[c].k[0] / rig[c].k[0];
+				rig[c].k[0] = known[c].k[0];
+				usable = usable && Change(factory[c], rig[c]).in_range();
+			}
+		}
+		if (usable) {
+			refining = true;
+			set_out();
+		} else {
+			rig = factory;
+			with = 0;
+		}
+	}
+
 	//! The rig that passed, or the known one, stays at work: a fit over few poses can be far worse.
 	void
 	go_back()
@@ -1109,10 +1150,17 @@ struct pf_hands_learn
 	void
 	hand_out()
 	{
-		passed = rig;
 		out.version++;
-		out.learned = with;
 		out.stale = false;
+		set_out();
+	}
+
+	//! Makes the rig at work the one in the result.
+	void
+	set_out()
+	{
+		passed = rig;
+		out.learned = with;
 		const auto &o = given[0].in_head;
 		const Quat q0 = Quat(o.orientation[3], o.orientation[0], o.orientation[1], o.orientation[2]).normalized();
 		const Mat3 flip = Vec3(1, -1, -1).asDiagonal();
@@ -1225,18 +1273,9 @@ pf_hands_learn_new(const pf_camera factory[4],
 			if (known == nullptr) {
 				return l;
 			}
-			if (read_cameras(known, l->rig, l->with)) {
-				for (int c = 0; c < kCameras; c++) {
-					if ((l->with >> c & 1) == 0) {
-						l->rig[c] = l->factory[c];
-					}
-				}
-				if (bits(l->with) >= 3) {
-					l->refining = true;
-					l->passed = l->rig;
-					l->out.learned = l->with;
-					std::copy(known, known + kCameras, l->out.cameras);
-				}
+			Cameras old;
+			if (read_cameras(known, old, l->with)) {
+				l->take_known(old);
 				return l;
 			}
 		}
