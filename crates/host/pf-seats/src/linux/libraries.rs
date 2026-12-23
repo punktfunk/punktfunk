@@ -1338,24 +1338,22 @@ fn prepare(
 /// space an install needs. `None` where the owner can't write beside `steamapps`; the seat's
 /// folder then stays under `seats/<id>`, and Steam reads the seat's free space.
 fn make_anchor(id: &SeatId, owner: (u32, u32), steamapps: &Path) -> Option<PathBuf> {
-    let anchor = steamapps
-        .parent()?
-        .join(steam::SEAT_ROOTS)
-        .join(id.as_str());
+    let seats = steamapps.parent()?.join(steam::SEAT_ROOTS);
+    let anchor = seats.join(id.as_str());
     let mount_point = anchor.join("steamapps");
     let (uid, gid) = (owner.0.to_string(), owner.1.to_string());
-    let args = [
-        "--reuid",
-        &uid,
-        "--regid",
-        &gid,
-        "--clear-groups",
-        "mkdir",
-        "-p",
-        "--",
-        mount_point.to_str()?,
-    ];
-    if let Err(error) = run("library_dirs", "setpriv", &args) {
+    let as_owner = ["--reuid", &uid, "--regid", &gid, "--clear-groups"];
+    let setpriv = |tail: &[&str]| run("library_dirs", "setpriv", &[&as_owner[..], tail].concat());
+    let (seats_str, mount_str) = (seats.to_str()?, mount_point.to_str()?);
+    // A seat writes inside its folder through an idmapped `nosuid` mount; the drive's own mount is
+    // not `nosuid`. A set-user-ID file a seat plants there belongs to the owner on disk and would
+    // run as the owner through the raw path. `.punktfunk-seats`, which holds every seat's folder,
+    // is kept `0700` owned by the owner — made so, and set so on one already there — so no seat can
+    // walk the raw path to it. Root still mounts from it; the owner's own drive stays the owner's.
+    let done = setpriv(&["mkdir", "-p", "--", seats_str])
+        .and_then(|_| setpriv(&["chmod", "700", "--", seats_str]))
+        .and_then(|_| setpriv(&["mkdir", "-p", "--", mount_str]));
+    if let Err(error) = done {
         let library = steamapps.display();
         tracing::info!(%library, %error, "seat's library folder kept off the library's drive");
         return None;
@@ -1363,7 +1361,10 @@ fn make_anchor(id: &SeatId, owner: (u32, u32), steamapps: &Path) -> Option<PathB
     let owned = |path: &Path| {
         std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.uid() == owner.0)
     };
-    (owned(&anchor) && owned(&mount_point)).then_some(anchor)
+    // The parent's mode is the barrier, so the anchor is placed only once it is `0700` and owned.
+    let closed = std::fs::symlink_metadata(&seats)
+        .is_ok_and(|m| m.is_dir() && m.uid() == owner.0 && m.mode() & 0o777 == 0o700);
+    (closed && owned(&anchor) && owned(&mount_point)).then_some(anchor)
 }
 
 /// Removes seat `id`'s folders from the drives of the libraries the owner's Steam at
