@@ -1324,21 +1324,37 @@ impl VulkanVideoEncoder {
             std_pic.pShortTermRefPicSet = &rps;
             std_pic.pRefLists = &ref_lists;
         }
-        let mut sh_flags: h::StdVideoEncodeH265SliceSegmentHeaderFlags = std::mem::zeroed();
-        sh_flags.set_first_slice_segment_in_pic_flag(1);
-        sh_flags.set_slice_loop_filter_across_slices_enabled_flag(1);
         let mut std_sh: h::StdVideoEncodeH265SliceSegmentHeader = std::mem::zeroed();
-        std_sh.flags = sh_flags;
+        std_sh
+            .flags
+            .set_slice_loop_filter_across_slices_enabled_flag(1);
         std_sh.slice_type = if is_idr {
             h::StdVideoH265SliceType_STD_VIDEO_H265_SLICE_TYPE_I
         } else {
             h::StdVideoH265SliceType_STD_VIDEO_H265_SLICE_TYPE_P
         };
         std_sh.MaxNumMergeCand = 5;
-        let slice = vk::VideoEncodeH265NaluSliceSegmentInfoKHR::default()
-            .constant_qp(0)
-            .std_slice_segment_header(&std_sh);
-        let slices = [slice];
+        // Independent segments that differ only in where they start: the RPS and the reference
+        // list hang off the picture info, which every segment repeats.
+        let headers: Vec<_> = self
+            .h265_slices
+            .iter()
+            .map(|&first_ctb| {
+                let mut sh = std_sh;
+                sh.flags
+                    .set_first_slice_segment_in_pic_flag(u32::from(first_ctb == 0));
+                sh.slice_segment_address = first_ctb;
+                sh
+            })
+            .collect();
+        let slices: Vec<_> = headers
+            .iter()
+            .map(|sh| {
+                vk::VideoEncodeH265NaluSliceSegmentInfoKHR::default()
+                    .constant_qp(0)
+                    .std_slice_segment_header(sh)
+            })
+            .collect();
         let h265_pic = vk::VideoEncodeH265PictureInfoKHR::default()
             .nalu_slice_segment_entries(&slices)
             .std_picture_info(&std_pic);

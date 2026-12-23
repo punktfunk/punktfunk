@@ -58,6 +58,9 @@ pub struct SessionParams {
     pub vbv_frames: f32,
     /// The range the VPP writes and the VUI states, either codec; `false` is studio.
     pub full_range: bool,
+    /// Slices per picture the client asks for. [`crate::slices::cut_slices`] fits it to the
+    /// driver.
+    pub slices: u32,
 }
 
 impl SessionParams {
@@ -71,8 +74,7 @@ impl SessionParams {
         self.height.div_ceil(MB) as u16
     }
 
-    /// Macroblocks in a picture — the slice's `num_macroblocks` when it is the
-    /// whole frame, which is the only shape the encoder emits.
+    /// Macroblocks in a picture, over all its slices.
     pub fn mbs_per_picture(&self) -> u32 {
         u32::from(self.width_in_mbs()) * u32::from(self.height_in_mbs())
     }
@@ -397,6 +399,22 @@ pub struct PictureSlice {
     pub reference_slot: Option<u8>,
 }
 
+/// A packed slice header over 15 bytes without its emulation prevention, and its bit count,
+/// when the picture is cut into more than one of `slices`. `None` for any other, which goes to
+/// the driver as it is: a one-slice picture is sent the same way on every driver.
+///
+/// iHD takes an escaped slice header's length as the count of bytes to leave alone, in a
+/// four-bit field: 16 reads as 0, and an emulation byte lands inside the start code. For an
+/// unescaped header it counts the start code alone, and the hardware escapes the rest.
+pub fn unescaped_long_header(slices: usize, header: &[u8], bits: u32) -> Option<(Vec<u8>, u32)> {
+    if slices <= 1 || header.len() <= 15 {
+        return None;
+    }
+    let raw = pf_bitstream::sei::strip_emulation_prevention(header);
+    let bits = bits - 8 * (header.len() - raw.len()) as u32;
+    Some((raw, bits))
+}
+
 /// The slice header as a packed header: its bytes, and how many of their bits
 /// are header.
 ///
@@ -406,9 +424,14 @@ pub struct PictureSlice {
 /// alignment that byte-complete the buffer — a byte length × 8 is off by up to
 /// seven bits and the slice data lands mid-header.
 ///
-/// One slice per picture, every picture a reference, the reference list in its
-/// default order (newest first).
-pub fn packed_slice_header(sps: &Sps, pps: &Pps, slice: PictureSlice) -> (Vec<u8>, u32) {
+/// `first_mb` is the slice's first macroblock, 0 for a picture's first slice. The reference
+/// list and the marking are the picture's, so each of its slices repeats them.
+pub fn packed_slice_header(
+    sps: &Sps,
+    pps: &Pps,
+    slice: PictureSlice,
+    first_mb: u32,
+) -> (Vec<u8>, u32) {
     // Type 2 is the SPS's choice precisely so there is no per-slice POC syntax.
     debug_assert_eq!(sps.pic_order_cnt_type, 2);
     debug_assert!(
@@ -423,7 +446,7 @@ pub fn packed_slice_header(sps: &Sps, pps: &Pps, slice: PictureSlice) -> (Vec<u8
         } else {
             w.write_header(2, NaluType::Slice as u8)?;
         }
-        w.write_ue(0u32)?; // first_mb_in_slice
+        w.write_ue(first_mb)?; // first_mb_in_slice
         w.write_ue(if slice.is_idr { 7u32 } else { 5 })?; // slice_type: 7 = I, 5 = P
         w.write_ue(u32::from(pps.pic_parameter_set_id))?;
         w.write_f(
@@ -501,6 +524,7 @@ mod tests {
             initial_qp: 26,
             vbv_frames: 1.0,
             full_range: true,
+            slices: 1,
         }
     }
 
@@ -745,7 +769,7 @@ mod tests {
             max_slots: 4,
             reference_slot: None,
         };
-        let (bytes, bits) = packed_slice_header(&sps, &pps, idr);
+        let (bytes, bits) = packed_slice_header(&sps, &pps, idr, 0);
         assert_eq!(bytes[4] & 0x1f, 5, "an IDR slice NALU");
         let header = parse_slice(&p, &bytes);
         assert_eq!(header.slice_type, SliceType::I);
@@ -762,7 +786,7 @@ mod tests {
             max_slots: 4,
             reference_slot: Some(1),
         };
-        let (bytes, bits) = packed_slice_header(&sps, &pps, p_slice);
+        let (bytes, bits) = packed_slice_header(&sps, &pps, p_slice, 0);
         assert_eq!(bytes[4] & 0x1f, 1, "a non-IDR slice NALU");
         assert_ne!(
             bytes[4] >> 5,
@@ -794,6 +818,63 @@ mod tests {
         assert_eq!(ops, vec![(4, 4), (6, 2)]);
         assert_eq!(bits, driver_bits(&header));
         assert_ne!(bits % 8, 0, "this header is not byte-aligned, by design");
+    }
+
+    /// 15 bytes is the longest escaped header iHD can count. In a cut picture a longer one loses
+    /// its emulation bytes, and the bits they took. A one-slice picture's never does.
+    #[test]
+    fn a_long_slice_header_goes_unescaped() {
+        assert!(unescaped_long_header(4, &[0x41; 15], 117).is_none());
+        let mut header = vec![0, 0, 0, 1, 0x41, 0, 0, 3, 1];
+        header.resize(17, 0x55);
+        assert!(unescaped_long_header(1, &header, 131).is_none());
+        let (raw, bits) = unescaped_long_header(4, &header, 131).unwrap();
+        assert_eq!(raw[..8], [0, 0, 0, 1, 0x41, 0, 0, 1]);
+        assert_eq!((raw.len(), bits), (16, 123));
+    }
+
+    /// Slice k of a picture differs from the first in `first_mb_in_slice` and nothing else: the
+    /// client's parser reads the same reference, the same marking and an exact bit length.
+    #[test]
+    fn every_slice_repeats_the_pictures_reference_syntax() {
+        let p = params();
+        let sps = p.sps();
+        let pps = p.pps(Rc::clone(&sps));
+        let idr = PictureSlice {
+            is_idr: true,
+            frame_num: 0,
+            idr_pic_id: 1,
+            slot: 0,
+            max_slots: 4,
+            reference_slot: None,
+        };
+        let recovery = PictureSlice {
+            is_idr: false,
+            frame_num: 7,
+            slot: 2,
+            reference_slot: Some(1),
+            ..idr
+        };
+        for picture in [idr, recovery] {
+            let (bytes, _) = packed_slice_header(&sps, &pps, picture, 0);
+            let first = parse_slice(&p, &bytes);
+            for n in [4, 8, 16] {
+                let (width, rows) = (p.width_in_mbs().into(), p.height_in_mbs().into());
+                for span in crate::slices::cut_slices(width, rows, n, 32, 0x10) {
+                    let (bytes, bits) = packed_slice_header(&sps, &pps, picture, span.first);
+                    let header = parse_slice(&p, &bytes);
+                    assert_eq!(header.first_mb_in_slice, span.first);
+                    assert_eq!(bits, driver_bits(&header));
+                    let same = SliceHeader {
+                        first_mb_in_slice: first.first_mb_in_slice,
+                        header_bit_size: first.header_bit_size,
+                        n_emulation_prevention_bytes: first.n_emulation_prevention_bytes,
+                        ..header
+                    };
+                    assert_eq!(same, first, "slice at macroblock {}", span.first);
+                }
+            }
+        }
     }
 
     /// The driver is told what the packed PPS says, or radeonsi regenerates a PPS that

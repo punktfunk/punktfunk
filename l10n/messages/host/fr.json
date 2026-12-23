@@ -600,6 +600,7 @@
 	"launch_title_not_in_library": "Impossible de lancer ce jeu — il ne figure plus dans la bibliothèque de cet hôte",
 	"launch_title_not_on_desktop": "Impossible de lancer ce jeu — ce bureau n’a pas son émulateur, son lanceur ni ses fichiers de jeu",
 	"launch_vr_home_crashing": "SteamVR Home plante en boucle sur l’hôte et empêche les jeux de se lancer. Désactivez SteamVR Home dans les paramètres de SteamVR, puis relancez le jeu.",
+	"launch_vr_openxr_not_steamvr": "Sur l’hôte, les jeux OpenXR ne sont pas configurés pour utiliser SteamVR et risquent de ne pas s’afficher dans le casque.",
 	"seatcheck_account_administrator": "Son compte Windows {account} est administrateur, alors que le compte d’un poste doit être un utilisateur standard. Dans Windows, changez son type de compte en utilisateur standard.",
 	"seatcheck_account_gone": "Son compte Windows {account} a été supprimé ou recréé. Supprimez le profil, puis ajoutez-le de nouveau.",
 	"seatcheck_account_group": "Son compte Windows {account} ne fait plus partie du groupe {group}. Le poste l’y rajoute à son prochain démarrage.",
