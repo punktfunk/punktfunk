@@ -54,7 +54,12 @@ const PLACES_MISS: f64 = 1e-3;
 /// its starting value.
 const TURN_WORD: usize = 88;
 /// Radians, 5 degrees. The word was seen to hold 0 to 1.97 degrees.
-const TURN_LIMIT: f64 = 0.0873;
+pub(super) const TURN_LIMIT: f64 = 0.0873;
+/// Radians, 1 degree: under it the headset's estimate has not settled since its start, and the turn
+/// kept from before says more.
+pub(super) const KEPT_FROM: f64 = 0.017_453;
+/// Radians, 0.05 degrees: a smaller change of the turn moves a hand at arm's length by under 1 mm.
+pub(super) const TURN_STEP: f64 = 0.000_873;
 
 /// Metres: the smallest height of a triangle that still says how it is turned. Cameras 0, 2 and 3
 /// of the headset measured have 7 cm.
@@ -83,13 +88,21 @@ impl Calibration {
         cameras: &CameraCalibration,
         pose_record: Option<&[u8]>,
     ) -> Result<Calibration, CalibrationError> {
-        let range = CalibrationError::Range;
-        let lenses = lenses(&cameras.lenses).ok_or(range("cameras"))?;
-        let beside = beside_camera0(&cameras.links).ok_or(range("camera links"))?;
+        let beside = beside(cameras)?;
         let camera0 = camera0_in_head(&beside, pose_record).unwrap_or_else(|cause| {
-            tracing::warn!(%cause, "vr camera places not read from the headset, assumed ones used");
+            not_read(&cause);
             CAMERA0
         });
+        Calibration::around(cameras, &beside, camera0)
+    }
+
+    /// The same with camera 0 at `camera0` in the head and the others where `beside` has them.
+    fn around(
+        cameras: &CameraCalibration,
+        beside: &[Rigid; CAMERAS],
+        camera0: Rigid,
+    ) -> Result<Calibration, CalibrationError> {
+        let lenses = lenses(&cameras.lenses).ok_or(CalibrationError::Range("cameras"))?;
         let camera = |c: usize| {
             let lens = lenses[c];
             let matrix = lens.matrix.iter().flatten().map(|v| f64::from(*v));
@@ -116,6 +129,17 @@ impl Calibration {
         }
         .checked()
     }
+}
+
+fn beside(cameras: &CameraCalibration) -> Result<[Rigid; CAMERAS], CalibrationError> {
+    beside_camera0(&cameras.links).ok_or(CalibrationError::Range("camera links"))
+}
+
+pub(super) fn not_read(cause: &str) {
+    tracing::warn!(
+        cause,
+        "vr camera places not read from the headset, assumed ones used"
+    );
 }
 
 /// What every controller of the model shares.
@@ -203,39 +227,58 @@ fn apart(a: Rigid, b: Rigid) -> (f64, f64) {
 
 /// Camera 0 in the head, from the camera places in a head pose record, or why they do not give it.
 fn camera0_in_head(beside: &[Rigid; CAMERAS], pose_record: Option<&[u8]>) -> Result<Rigid, String> {
-    let record = pose_record.ok_or("no head pose record")?;
-    SlamRecord::parse(record).map_err(|e| e.to_string())?;
-    // The record is 512 bytes: 128 words.
-    let word = |w: usize| {
-        let b: [u8; 4] = std::array::from_fn(|k| record[w * 4 + k]);
-        f64::from(f32::from_le_bytes(b))
-    };
-    let sent = PLACES.map(|(_, w)| in_head([word(w), word(w + 1), word(w + 2)]));
-    let turn = word(TURN_WORD);
-    if !(sent.iter().flatten().all(|v| v.is_finite()) && turn.is_finite()) {
-        return Err("head pose record holds a number that is not finite".into());
+    let mount = Mount::read(beside, pose_record.ok_or("no head pose record")?)?;
+    mount.camera0(mount.turn)
+}
+
+/// What a head pose record says of camera 0.
+pub(super) struct Mount {
+    /// Where the record's places put it, turned too far left.
+    unturned: Rigid,
+    /// Radians: word 88.
+    pub turn: f64,
+}
+
+impl Mount {
+    pub(super) fn read(beside: &[Rigid; CAMERAS], record: &[u8]) -> Result<Mount, String> {
+        SlamRecord::parse(record).map_err(|e| e.to_string())?;
+        // The record is 512 bytes: 128 words.
+        let word = |w: usize| {
+            let b: [u8; 4] = std::array::from_fn(|k| record[w * 4 + k]);
+            f64::from(f32::from_le_bytes(b))
+        };
+        let sent = PLACES.map(|(_, w)| in_head([word(w), word(w + 1), word(w + 2)]));
+        let turn = word(TURN_WORD);
+        if !(sent.iter().flatten().all(|v| v.is_finite()) && turn.is_finite()) {
+            return Err("head pose record holds a number that is not finite".into());
+        }
+        let factory = PLACES.map(|(c, _)| beside[c].p);
+        let (unturned, miss) = lay(factory, sent).ok_or("camera places nearly on one line")?;
+        if miss > PLACES_MISS {
+            let mm = miss * 1e3;
+            return Err(format!("camera places {mm:.2} mm off the factory's"));
+        }
+        if turn.abs() > TURN_LIMIT {
+            let degrees = turn.to_degrees();
+            return Err(format!(
+                "head pose record holds a turn of {degrees:.1} degrees"
+            ));
+        }
+        Ok(Mount { unturned, turn })
     }
-    let factory = PLACES.map(|(c, _)| beside[c].p);
-    let (camera0, miss) = lay(factory, sent).ok_or("camera places nearly on one line")?;
-    if miss > PLACES_MISS {
-        let mm = miss * 1e3;
-        return Err(format!("camera places {mm:.2} mm off the factory's"));
+
+    /// Camera 0 in the head with `turn` radians taken back, or why that is no place for it.
+    pub(super) fn camera0(&self, turn: f64) -> Result<Rigid, String> {
+        let camera0 = turn_back(self.unturned, turn);
+        let (off, angle) = apart(camera0, CAMERA0);
+        if !(off <= CAMERA0_OFF.0 && angle <= CAMERA0_OFF.1) {
+            let (mm, degrees) = (off * 1e3, angle.to_degrees());
+            return Err(format!(
+                "head pose record puts camera 0 {mm:.0} mm and {degrees:.0} degrees off its usual place"
+            ));
+        }
+        Ok(camera0)
     }
-    if turn.abs() > TURN_LIMIT {
-        let degrees = turn.to_degrees();
-        return Err(format!(
-            "head pose record holds a turn of {degrees:.1} degrees"
-        ));
-    }
-    let camera0 = turn_back(camera0, turn);
-    let (off, angle) = apart(camera0, CAMERA0);
-    if !(off <= CAMERA0_OFF.0 && angle <= CAMERA0_OFF.1) {
-        let (mm, degrees) = (off * 1e3, angle.to_degrees());
-        return Err(format!(
-            "head pose record puts camera 0 {mm:.0} mm and {degrees:.0} degrees off its usual place"
-        ));
-    }
-    Ok(camera0)
 }
 
 /// A place in the pose record's axes and from its origin, in the head: the record has x backwards,

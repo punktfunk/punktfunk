@@ -116,6 +116,20 @@ pub struct Calibration {
     pub controllers: [Controller; 2],
 }
 
+/// The file at `path`; `None` when it is too large for a calibration.
+pub(super) fn bytes_of(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= MAX_BYTES).then_some(bytes))
+}
+
+/// The same number, but for the last bit that reading a decimal may cost.
+pub(super) fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-12 * a.abs().max(b.abs())
+}
+
 fn within(v: &[f64], limit: f64, what: &'static str) -> Result<(), CalibrationError> {
     match v.iter().all(|x| x.is_finite() && x.abs() <= limit) {
         true => Ok(()),
@@ -145,14 +159,7 @@ fn lens(k: &[f64; 8], size: [u32; 2], what: &'static str) -> Result<(), Calibrat
 impl Calibration {
     /// Reads and checks the file at `path`.
     pub fn read(path: &Path) -> Result<Calibration, CalibrationError> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(CalibrationError::TooLarge);
-        }
-        Calibration::parse(&bytes)
+        Calibration::parse(&bytes_of(path)?.ok_or(CalibrationError::TooLarge)?)
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Calibration, CalibrationError> {
@@ -255,7 +262,6 @@ impl Calibration {
     /// entry in the shortest decimal of its `f32`, so that is compared as an `f32`. A distortion
     /// term may differ in its last bit, which reading the decimal may cost.
     pub fn is_of(&self, headset: &CameraCalibration) -> bool {
-        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs());
         let same = |(mine, theirs): (&Camera, &CameraLens)| {
             let mut matrix = mine.factory[..9].iter().zip(theirs.matrix.iter().flatten());
             let mut distortion = mine.factory[9..].iter().zip(&theirs.distortion);
