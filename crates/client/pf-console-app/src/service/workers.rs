@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use pf_client_core::display_targets::{Pick, Targets};
 use pf_client_core::host_actions;
 use pf_client_core::host_list::same_host;
-use pf_client_core::library::agent_within;
+use pf_client_core::library::{agent_within, fetch_host_art};
+use pf_client_core::profiles::{enumerate, start_seat};
 use pf_client_core::trust::{self, Answered, HostEdit};
 use pf_console_ui::{
     ConsoleHandles, HostRow, LibraryPhase, PairPhase, PairStatus, ProfilesAnswer, RequestKey,
@@ -22,7 +23,9 @@ use punktfunk_core::client::{NativeClient, PairedHost, PqPin};
 use super::logs::{upload_to_host, HostTarget};
 use super::{profiles, rows, Service};
 use crate::core::model::GameEntry;
-use crate::services::library::{self, phrase, sentence, LibraryError, DEFAULT_MGMT_PORT};
+use crate::services::library::{
+    self, phrase, sentence, LibraryError, DEFAULT_MGMT_PORT, IMAGE_TYPES,
+};
 use crate::services::power::{self, PowerRights};
 use crate::services::store::{self, shared};
 use crate::services::{budget, screens, wol};
@@ -607,7 +610,10 @@ impl Service {
         };
         let (identity, pin) = self.mgmt_certs(name);
         spawn("pf-console-profiles", move || {
-            let answer = match profiles::fetch(&addr, mgmt, &identity, pin) {
+            let api = library::host_api(&addr, mgmt, &identity, pin);
+            let listed = agent_within(&identity, pin, budget::limits(budget::REQUEST))
+                .and_then(|https| enumerate(&api, &https));
+            let answer = match listed {
                 Ok(Some(listed)) => ProfilesAnswer::Listed(listed),
                 Ok(None) => ProfilesAnswer::NoProfiles,
                 Err(e) => {
@@ -630,7 +636,11 @@ impl Service {
         let dir = crate::services::art::picture_dir(fp_hex);
         let console = self.handles.console.clone();
         spawn("pf-console-avatar", move || {
-            let read = || profiles::fetch_picture(&addr, mgmt, &identity, pin, &url);
+            let read = || {
+                let api = library::host_api(&addr, mgmt, &identity, pin);
+                let https = agent_within(&identity, pin, budget::limits(budget::REQUEST))?;
+                fetch_host_art(&api, &https, &url, &IMAGE_TYPES)
+            };
             let show = |bytes| console.set_avatar(&url, bytes);
             if let Err(e) = profiles::load_picture(&dir, &url, read, show) {
                 tracing::debug!("console: picture {url}: {e:?}");
@@ -647,10 +657,13 @@ impl Service {
         let (identity, pin) = self.mgmt_certs(name);
         let console = self.handles.console.clone();
         spawn("pf-console-wakeseat", move || {
-            if let Err(e) = profiles::wake(&addr, mgmt, &identity, pin, &id) {
+            let api = library::host_api(&addr, mgmt, &identity, pin);
+            let woken = agent_within(&identity, pin, budget::limits(budget::REQUEST))
+                .and_then(|https| start_seat(&api, &https, &id)?.ok());
+            if let Err(e) = woken {
                 tracing::info!(%addr, %id, error = ?e, "console: profile seat did not wake");
-                // `classify` files a 403 as `NotPaired`. The shell wakes seats on paired hosts
-                // only, so here it is the host's refusal.
+                // A 403 reads as `NotPaired`. The shell wakes seats on paired hosts only, so
+                // here it is the host's refusal.
                 let answer = match e {
                     LibraryError::NotPaired => SeatWake::Refused,
                     e => SeatWake::Failed(phrase(&sentence(&e))),
