@@ -203,6 +203,12 @@ pub(super) fn pipewire_thread(
 
     log_format_offer(&cfg.opts);
     let pods = build_params(&cfg, &probe, &offer, sync.is_some())?;
+    // The importer can take seconds to open, and the capture this one gives way to waits no
+    // longer than `MAKE_WAY` before it links. Any other capture reads its quit in `run()`: a
+    // gate flip read here, before the stream has a node, is lost.
+    if cfg.gives_way && quit_sent(loop_, &quit_seen) {
+        return Ok(());
+    }
     connect_stream(&stream, cfg.node_id, lazy, &pods)?;
     let _pacing = pacer
         .as_ref()
@@ -231,6 +237,12 @@ fn on_ctl(
         }
         PwCtl::Active => pausable.follow(gate.load(Ordering::Relaxed)),
     }
+}
+
+/// Whether the capturer has sent a quit, read or still in the channel.
+fn quit_sent(loop_: &pw::loop_::Loop, quit_seen: &Cell<bool>) -> bool {
+    loop_.iterate(pw::loop_::Timeout::Finite(std::time::Duration::ZERO));
+    quit_seen.get()
 }
 
 /// Portal source: fd to a sandboxed PipeWire remote. A virtual output: no fd, the live
@@ -1340,6 +1352,28 @@ mod tests {
         );
     }
 
+    /// A quit is seen while it waits in the channel, before the loop runs.
+    #[test]
+    fn a_quit_is_seen_before_the_loop_runs() {
+        use super::{on_ctl, pw, quit_sent, Cell, Pausable, PwCtl, Rc};
+        crate::pwinit::ensure_init();
+        let main = pw::main_loop::MainLoopRc::new(None).expect("a loop");
+        let (ctl, quit_rx) = pw::channel::channel();
+        let seen = Rc::new(Cell::new(false));
+        let _attached = quit_rx.attach(main.loop_(), {
+            let (main, seen) = (main.clone(), seen.clone());
+            let pausable = Pausable {
+                stream: Cell::new(std::ptr::null_mut()),
+                sweep: Cell::new(None),
+            };
+            let gate = std::sync::atomic::AtomicBool::new(true);
+            move |ctl| on_ctl(ctl, &main, &seen, &pausable, &gate)
+        });
+        assert!(!quit_sent(main.loop_(), &seen));
+        assert!(ctl.send(PwCtl::Quit).is_ok());
+        assert!(quit_sent(main.loop_(), &seen));
+    }
+
     /// Each param's id (EnumFormat, Buffers, Meta), in connect order.
     fn param_ids(params: &[Vec<u8>]) -> Vec<u32> {
         params
@@ -1413,6 +1447,7 @@ mod tests {
             preferred: None,
             policy: ZeroCopyPolicy::default(),
             plan: plan(),
+            gives_way: false,
         }
     }
 
@@ -1620,6 +1655,7 @@ mod tests {
             preferred: Some((1920, 1080, 60)),
             policy,
             plan,
+            gives_way: false,
         };
         (cfg, probe, lists)
     }

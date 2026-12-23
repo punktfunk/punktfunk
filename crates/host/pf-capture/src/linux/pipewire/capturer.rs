@@ -504,6 +504,7 @@ fn spawn_pipewire(
         preferred,
         policy,
         plan,
+        gives_way,
     };
     let core = Arc::new(StreamCore {
         ctl: Some(quit_tx),
