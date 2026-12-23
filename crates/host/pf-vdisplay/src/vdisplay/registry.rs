@@ -2190,8 +2190,12 @@ mod linux {
 
         // Never refuse on `max_displays` here: `acquire` reruns on rebuild while the old lease
         // still counts. Admission skips lingering displays, so at the cap this create evicts one.
+        // An `External` output is no new display: it needs no room.
         let max = policy::prefs().get().effective().max_displays;
-        let evict = kept_to_evict(&r.entries.lock().unwrap(), max, supersedes);
+        let evict = match vd.ownership() {
+            crate::DisplayOwnership::External => None,
+            _ => kept_to_evict(&r.entries.lock().unwrap(), max, supersedes),
+        };
         if let Some(g) = evict {
             release_kept(Some(g), "evicted (max_displays reached)");
         }
