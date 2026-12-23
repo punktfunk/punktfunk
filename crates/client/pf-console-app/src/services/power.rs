@@ -1,21 +1,13 @@
-//! Host power actions over the management REST API: `POST
-//! https://<host>:<mgmt_port>/api/v1/actions/<id>`, on the same mTLS lane and the same pinned
-//! identity `library` fetches the game list with. Host-side from `punktfunk-core` 0.33.0.
-//!
-//! Empty body, no parameters — the id selects a fixed host-side behaviour. On `202` the host
-//! ends every live session with a typed close, waits about a second so the response flushes,
-//! then acts, so there is nothing for this client to wait around for.
-use pf_client_core::host_actions::ActionInfo;
-use serde::Deserialize;
+//! What a console does with a host's power actions (`pf_client_core::host_actions`): which of
+//! them this pairing may send, and the one that goes out as the app quits.
+use std::time::Duration;
 
-use crate::services::library::{agent_within, base_url, classify, get_json, LibraryError};
+use pf_client_core::host_actions::{self, ActionInfo};
+use pf_client_core::library::agent_within;
+
+use crate::services::budget;
+use crate::services::library::{host_api, sentence, LibraryError};
 use crate::services::store::{self, ExitAction};
-
-/// `GET /api/v1/actions`, each row as the client core reads it.
-#[derive(Debug, Deserialize)]
-struct ActionList {
-    actions: Vec<ActionInfo>,
-}
 
 /// Which power actions this pairing may actually invoke on a host, as the host itself reports
 /// them.
@@ -51,9 +43,12 @@ pub fn probe_rights(
     addr: &str,
     mgmt_port: u16,
     identity: &(String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
 ) -> Result<PowerRights, LibraryError> {
-    match fetch_actions(addr, mgmt_port, identity, pin) {
+    let api = host_api(addr, mgmt_port, identity, pin);
+    let listed = agent_within(identity, pin, budget::limits(budget::REQUEST))
+        .and_then(|https| host_actions::list(&api, &https));
+    match listed {
         Ok(actions) => Ok(rights(&actions)),
         // 401/403 is the host answering and offering us nothing — an access mask with no Host
         // power grant, which is a real answer. Everything else is passed up for the caller to
@@ -62,7 +57,7 @@ pub fn probe_rights(
         // saying nothing.
         Err(LibraryError::NotPaired) => Ok(PowerRights::default()),
         Err(e) => {
-            tracing::debug!("power rights probe ({addr}:{mgmt_port}): {e}");
+            tracing::debug!("power rights probe ({addr}:{mgmt_port}): {}", sentence(&e));
             Err(e)
         }
     }
@@ -79,46 +74,6 @@ fn rights(actions: &[ActionInfo]) -> PowerRights {
     PowerRights {
         sleep: usable("power.sleep"),
         shutdown: usable("power.shutdown"),
-    }
-}
-
-fn fetch_actions(
-    addr: &str,
-    mgmt_port: u16,
-    identity: &(String, String),
-    pin: Option<[u8; 32]>,
-) -> Result<Vec<ActionInfo>, LibraryError> {
-    get_json::<ActionList>(
-        addr,
-        mgmt_port,
-        identity,
-        pin,
-        "/api/v1/actions",
-        crate::services::budget::REQUEST,
-    )
-    .map(|l| l.actions)
-}
-
-/// Invokes one action by id, blocking. `Ok(())` means the host accepted it (202) — not that it
-/// ran: the executor is on the other side of a deliberate grace period, and by design the
-/// process that would report failure is the one going down.
-///
-/// The interesting refusals are classified rather than swallowed, because the caller's only
-/// user-visible output is a log line: 403 is "this pairing has no Host power grant", 409 is
-/// "another device is still streaming", 501 is "this host platform has no executor" (macOS).
-pub fn invoke(
-    addr: &str,
-    mgmt_port: u16,
-    identity: &(String, String),
-    pin: Option<[u8; 32]>,
-    action_id: &str,
-    budget: std::time::Duration,
-) -> Result<(), LibraryError> {
-    let agent = agent_within(identity, pin, budget)?;
-    let url = format!("{}/api/v1/actions/{action_id}", base_url(addr, mgmt_port));
-    match agent.post(url.as_str()).send_empty() {
-        Ok(_) => Ok(()),
-        Err(e) => Err(classify(e)),
     }
 }
 
@@ -152,17 +107,21 @@ impl std::fmt::Debug for ExitPlan {
 }
 
 impl ExitPlan {
-    /// Sends the action within `budget`. `Ok(())` means accepted (202), not that it ran. The
+    /// Sends the action within `whole`. `Ok(())` means accepted (202), not that it ran. The
     /// certificates come from the saved record now, after the stream: a pin a reconnect kept
     /// is the one the host admits.
-    fn send_within(&self, budget: std::time::Duration) -> Result<(), LibraryError> {
+    fn send_within(&self, whole: Duration) -> Result<(), LibraryError> {
         let Some(action_id) = self.action.action_id() else {
             return Ok(());
         };
         tracing::info!("power action: {action_id} on {}", self.addr);
         let held = store::load().pq_of(&self.name);
-        let (identity, pin) = store::mgmt_certs(&self.identity, Some(self.name), held);
-        invoke(&self.addr, self.mgmt_port, identity, pin, action_id, budget)
+        let (identity, pin) = store::mgmt_certs(&self.identity, self.name, held);
+        let api = host_api(&self.addr, self.mgmt_port, identity, pin);
+        let https = agent_within(identity, pin, budget::limits(whole))?;
+        host_actions::request(&api, &https, action_id)?
+            .ok()
+            .map(drop)
     }
 
     /// Fires the action on the way out, blocking for at most one management-API request.
@@ -170,9 +129,9 @@ impl ExitPlan {
     /// Best-effort by design: the app is quitting either way, and there is no screen left to
     /// report a failure on — so the outcome goes to the log and nothing else.
     pub fn run(&self) {
-        match self.send_within(crate::services::budget::EXIT_ACTION) {
+        match self.send_within(budget::EXIT_ACTION) {
             Ok(()) => tracing::info!("exit action accepted"),
-            Err(e) => tracing::warn!("exit action refused: {e}"),
+            Err(e) => tracing::warn!("exit action refused: {}", sentence(&e)),
         }
     }
 }
@@ -180,50 +139,51 @@ impl ExitPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::budget;
     use crate::services::test_host::{json, TestHost};
     use punktfunk_core::quic::endpoint::generate_identity;
     use std::time::Instant;
+
+    /// What a console may do to a host that answers the ask for its actions with `body`.
+    fn probe(status: u16, body: &'static str) -> Result<PowerRights, LibraryError> {
+        let me = generate_identity().expect("this console's identity");
+        let host = TestHost::start(move |_| json(status, body));
+        let (identity, pin) = store::mgmt_certs(&me, host.pin, None);
+        let rights = probe_rights("127.0.0.1", host.port, identity, pin);
+        assert_eq!(host.lines(), ["GET /api/v1/actions"]);
+        rights
+    }
 
     /// An action counts only when the host can run it now and this pairing holds its grant; a
     /// row the host omits counts as neither.
     #[test]
     fn an_action_is_usable_when_available_and_granted() {
-        let list: ActionList = serde_json::from_str(
+        let got = probe(
+            200,
             r#"{"actions": [
                 {"id": "power.sleep", "title": "Sleep", "available": false, "permitted": true},
                 {"id": "power.shutdown", "title": "Shut down", "available": true, "permitted": true},
                 {"id": "power.reboot", "title": "Restart", "available": true, "permitted": true}
             ]}"#,
-        )
-        .expect("the host's rows decode");
-        let got = rights(&list.actions);
+        );
         assert_eq!(
-            got,
+            got.expect("the host's rows decode"),
             PowerRights {
                 sleep: false,
                 shutdown: true
             }
         );
-        let ungranted: ActionList = serde_json::from_str(
+        let ungranted = probe(
+            200,
             r#"{"actions": [{"id": "power.shutdown", "available": true, "permitted": false}]}"#,
-        )
-        .expect("the host's rows decode");
-        assert_eq!(rights(&ungranted.actions), PowerRights::default());
+        );
+        let ungranted = ungranted.expect("the host's rows decode");
+        assert_eq!(ungranted, PowerRights::default());
     }
 
     /// The rows are read with one `GET`. A refusal is a host that offers nothing; a host
     /// without the route, or one whose answer has no rows, is a failure.
     #[test]
     fn the_rights_are_read_from_the_hosts_actions() {
-        let me = generate_identity().expect("this console's identity");
-        let probe = |status: u16, body: &'static str| {
-            let host = TestHost::start(move |_| json(status, body));
-            let (identity, pin) = store::mgmt_certs(&me, Some(host.pin), None);
-            let rights = probe_rights("127.0.0.1", host.port, identity, pin);
-            assert_eq!(host.lines(), ["GET /api/v1/actions"]);
-            rights
-        };
         let rows = r#"{"actions": [{"id": "power.sleep", "available": true, "permitted": true}]}"#;
         let sleeps = PowerRights {
             sleep: true,

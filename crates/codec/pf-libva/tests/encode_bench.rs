@@ -12,7 +12,7 @@
 //! `PF_BENCH_VBV` (1.0 frames), `PF_BENCH_PACE=1` waits out each frame interval as a host
 //! does, `PF_BENCH_OUT` writes the stream for a PSNR check against the clip.
 //! `PF_BENCH_STEP_KBPS` retargets the rate halfway, as automatic bitrate does;
-//! `PF_BENCH_CODEC=hevc` runs HEVC Main instead.
+//! `PF_BENCH_CODEC=hevc` runs HEVC Main instead, `PF_BENCH_SLICES` cuts each picture (1).
 
 #![cfg(target_os = "linux")]
 
@@ -54,6 +54,7 @@ fn h264_encode_time() {
         initial_qp: 26,
         vbv_frames: env("PF_BENCH_VBV", 1.0),
         full_range: false,
+        slices: env("PF_BENCH_SLICES", 1),
     };
     let clip = std::fs::read(&path).expect("read the clip");
     let frame = w * h * 3 / 2;

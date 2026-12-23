@@ -50,17 +50,12 @@ pub fn pq_offer() -> Option<(&'static str, &'static str)> {
 /// The identity and pin a management call to the host named `name` goes out with, `held` being
 /// the ML-DSA-87 pin its record holds: this client's ML-DSA-87 identity, once this process holds
 /// it, and that pin once one is held, else `p256` and the name ([`trust::mgmt_certs_of`]). A
-/// pending pin counts: the host drops P-256 the moment it sees ML-DSA-87. A call with no name
-/// stays on P-256 with no pin.
+/// pending pin counts: the host drops P-256 the moment it sees ML-DSA-87.
 pub fn mgmt_certs(
     p256: &(String, String),
-    name: Option<[u8; 32]>,
+    name: [u8; 32],
     held: Option<PqPin>,
-) -> (&(String, String), Option<[u8; 32]>) {
-    let Some(name) = name else {
-        return (p256, None);
-    };
+) -> (&(String, String), [u8; 32]) {
     let pq = held.and_then(|_| pq_identity_loaded());
-    let (identity, pin) = trust::mgmt_certs_of(p256, pq, name, held);
-    (identity, Some(pin))
+    trust::mgmt_certs_of(p256, pq, name, held)
 }

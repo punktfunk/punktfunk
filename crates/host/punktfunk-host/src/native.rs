@@ -1127,6 +1127,10 @@ pub(crate) fn setup_failed_sentence(e: &anyhow::Error) -> Option<Said> {
         return Some(Said::new("close_gamescope_no_vulkan", n.user_message()));
     }
     #[cfg(target_os = "linux")]
+    if let Some(g) = e.downcast_ref::<pf_vdisplay::GpuNeedsReset>() {
+        return Some(Said::new("close_gamescope_gpu_reset", g.user_message()));
+    }
+    #[cfg(target_os = "linux")]
     if let Some(m) = e.downcast_ref::<pf_vdisplay::UmbrielIpcMismatch>() {
         return Some(Said::new("close_umbriel_mismatch", m.user_message()));
     }
