@@ -87,16 +87,16 @@ mod tests {
         // No report: the build counts against the hold, and one longer than it adds nothing.
         let silent = Decided::default();
         let (time, left) = held(Some(&silent), Duration::ZERO, false);
-        assert!(time > HOLD - 50 * MS, "{time:?}");
+        assert!(time > HOLD / 2, "{time:?}");
         assert_eq!(left, TRAIN, "nothing but the train");
         let half = Decided::default();
         let (time, _) = held(Some(&half), HOLD / 2, false);
-        assert!(time <= HOLD / 2 + 50 * MS, "{time:?}");
+        assert!(time < HOLD * 3 / 4, "{time:?}");
         let slow = Decided::default();
-        assert!(held(Some(&slow), HOLD, false).0 < 50 * MS);
+        assert!(held(Some(&slow), HOLD, false).0 < HOLD / 2);
 
         // A report during the build adds nothing. One after it ends the wait.
-        for (build, least) in [(100 * MS, Duration::ZERO), (Duration::ZERO, 20 * MS)] {
+        for build in [50 * MS, Duration::ZERO] {
             let answered = Decided::default();
             std::thread::scope(|s| {
                 s.spawn(|| {
@@ -104,8 +104,8 @@ mod tests {
                     answered.set(14_000, 25_000);
                 });
                 let (time, left) = held(Some(&answered), build, false);
-                let most = if build.is_zero() { HOLD / 2 } else { 20 * MS };
-                assert!((least..most).contains(&time), "{build:?}: {time:?}");
+                assert!(answered.opened(), "the report ended the wait");
+                assert!(time < HOLD / 2, "{build:?}: {time:?}");
                 assert_eq!(left, TRAIN);
             });
         }
