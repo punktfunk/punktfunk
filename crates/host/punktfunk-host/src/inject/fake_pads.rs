@@ -6,10 +6,29 @@ use super::xbox_proto::XboxState;
 use punktfunk_core::input::GamepadFrame;
 use punktfunk_core::quic::{HidOutput, RichInput};
 
-/// A pad whose game holds one rumble level and one light bar colour, and writes both again on
+/// A pad whose game holds one rumble level and one set of HID output, and writes both again on
 /// every poll.
-#[derive(Default)]
-pub(crate) struct Buzzing;
+pub(crate) struct Buzzing {
+    /// Low, high, left trigger, right trigger.
+    pub(crate) levels: (u16, u16, u16, u16),
+    /// Written for whichever pad is polled.
+    pub(crate) hidout: Vec<HidOutput>,
+}
+
+/// Two motors running and a light bar colour.
+impl Default for Buzzing {
+    fn default() -> Buzzing {
+        Buzzing {
+            levels: (0x8000, 0x4000, 0, 0),
+            hidout: vec![HidOutput::Led {
+                pad: 0,
+                r: 1,
+                g: 2,
+                b: 3,
+            }],
+        }
+    }
+}
 
 impl PadProto for Buzzing {
     type Pad = ();
@@ -32,13 +51,10 @@ impl PadProto for Buzzing {
 
     fn service(&self, _pad: &mut (), pad: u8) -> PadFeedback {
         PadFeedback {
-            rumble: Some((0x8000, 0x4000, 0, 0)),
-            hidout: vec![HidOutput::Led {
-                pad,
-                r: 1,
-                g: 2,
-                b: 3,
-            }],
+            rumble: Some(self.levels),
+            hidout: (self.hidout.iter().cloned())
+                .map(|h| h.with_pad(u16::from(pad)))
+                .collect(),
             rumble_drove: Some(true),
             resync: false,
         }

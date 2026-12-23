@@ -27,7 +27,7 @@ const CTYPE_NINTENDO: u8 = 3;
 const CTYPE_STEAM: u8 = 4;
 
 /// `LI_CCAP_*` bits of an arrival's capabilities.
-const CCAP_TRIGGER_RUMBLE: u16 = 0x04;
+pub(super) const CCAP_TRIGGER_RUMBLE: u16 = 0x04;
 const CCAP_TOUCHPAD: u16 = 0x08;
 const CCAP_GYRO: u16 = 0x20;
 
@@ -78,22 +78,39 @@ pub fn decode(plaintext: &[u8]) -> Option<GamepadEvent> {
     }
 }
 
-/// The wire pad an arrival names, and the controller its client holds there: the kind to build
-/// it as, before this host's own limits. `Auto` where the client can't say. `None` for any other
-/// packet.
-pub fn decode_arrival(plaintext: &[u8]) -> Option<(usize, GamepadPref)> {
+/// The controller an arrival says its client holds. The default is one no arrival described.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Declared {
+    /// Its wire pad.
+    pub pad: usize,
+    /// The kind to build it as, before this host's own limits. `Auto` where the client can't say.
+    pub kind: GamepadPref,
+    /// What it can do: `CCAP_*`.
+    pub caps: u16,
+}
+
+impl Declared {
+    /// Whether it can do all of `caps`.
+    pub fn has(&self, caps: u16) -> bool {
+        self.caps & caps == caps
+    }
+}
+
+/// The controller an arrival declares. `None` for any other packet.
+pub fn decode_arrival(plaintext: &[u8]) -> Option<Declared> {
     let (MAGIC_CONTROLLER_ARRIVAL, b) = body(plaintext)? else {
         return None;
     };
     let &[index, kind, c0, c1, b0, b1, b2, b3, ..] = b else {
         return None;
     };
-    let capabilities = u16::from_le_bytes([c0, c1]);
+    let caps = u16::from_le_bytes([c0, c1]);
     let buttons = u32::from_le_bytes([b0, b1, b2, b3]);
-    Some((
-        usize::from(index),
-        declared_kind(kind, capabilities, buttons),
-    ))
+    Some(Declared {
+        pad: usize::from(index),
+        kind: declared_kind(kind, caps, buttons),
+        caps,
+    })
 }
 
 /// The kind of a controller an arrival describes by family, capabilities and buttons. An arrival
@@ -125,6 +142,16 @@ pub fn rumble_plaintext(index: u16, low: u16, high: u16) -> Vec<u8> {
     pt.extend_from_slice(&index.to_le_bytes());
     pt.extend_from_slice(&low.to_le_bytes());
     pt.extend_from_slice(&high.to_le_bytes());
+    pt
+}
+
+/// Host→client trigger rumble (`0x5500`): the motor in each trigger, on the handle motors' scale.
+/// Only for a controller with [`CCAP_TRIGGER_RUMBLE`].
+pub fn trigger_rumble_plaintext(index: u16, left: u16, right: u16) -> Vec<u8> {
+    let mut pt = Vec::with_capacity(10);
+    for v in [0x5500, 6, index, left, right] {
+        pt.extend_from_slice(&u16::to_le_bytes(v));
+    }
     pt
 }
 
@@ -219,7 +246,11 @@ mod tests {
             body.extend_from_slice(&u32::to_le_bytes(buttons));
             assert_eq!(
                 decode_arrival(&wrap(MAGIC_CONTROLLER_ARRIVAL, &body)),
-                Some((3, want)),
+                Some(Declared {
+                    pad: 3,
+                    kind: want,
+                    caps: capabilities
+                }),
                 "type {kind}, capabilities {capabilities:#06x}, buttons {buttons:#010x}"
             );
         }

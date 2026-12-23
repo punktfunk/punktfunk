@@ -2816,7 +2816,7 @@ mod tests {
             pads.router.slots = PadSlotMap::with_pool(pool);
             pads.router.kinds[3] = GamepadPref::DualSense;
             pads.declared[3] = Some(GamepadPref::DualSense);
-            let fake = crate::inject::fake_pads::Buzzing;
+            let fake = crate::inject::fake_pads::Buzzing::default();
             pads.router.backends.fake(GamepadPref::DualSense, fake);
             pads.handle(&attached(3));
             assert_eq!(
