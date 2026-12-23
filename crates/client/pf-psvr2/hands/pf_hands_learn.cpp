@@ -734,9 +734,7 @@ struct pf_hands_learn
 					continue;
 				}
 				views.erase(old);
-				if (--fullest->second == 0) {
-					cells.erase(fullest);
-				}
+				fullest->second--;
 			}
 			cells[c]++;
 			views.push_back(std::move(v));
