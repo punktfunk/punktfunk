@@ -14,6 +14,7 @@ use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Color4f, Point, Rect};
 use MenuDir::{Down, Left, Right, Up};
 
+mod against;
 mod tabs;
 
 /// What a list told its screen.
@@ -195,8 +196,9 @@ impl Shot {
 
     /// How far a byte of `r` is off at most.
     fn off(&self, other: &Shot, r: Rect) -> u8 {
-        let both = self.lines(r).flatten().zip(other.lines(r).flatten());
-        both.map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0)
+        let lines = self.lines(r).zip(other.lines(r)).filter(|(a, b)| a != b);
+        let bytes = lines.flat_map(|(a, b)| a.iter().zip(b));
+        bytes.map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0)
     }
 }
 
