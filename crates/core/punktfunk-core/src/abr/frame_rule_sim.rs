@@ -109,6 +109,8 @@ pub(super) struct Scenario {
     runs: (u32, f64),
     sigma: f64,
     calm: Spans,
+    /// Intervals from one calm frame to the next.
+    calm_every: u32,
     keyframe_every: u64,
     double_every: u64,
     stalls: Spans,
@@ -158,6 +160,7 @@ pub(super) fn scenario(id: &'static str, fps: f64, upper_mbps: f64, mbps: f64) -
         runs: (1, 0.0),
         sigma: 0.15,
         calm: vec![],
+        calm_every: 1,
         keyframe_every: 0,
         double_every: 0,
         stalls: vec![],
@@ -645,7 +648,8 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
                 encoder_us: encode_stay_us,
                 sample: None,
             });
-            v.cadence += t;
+            let calm = span(&sc.calm, v.cadence).is_some();
+            v.cadence += t * if calm { f64::from(sc.calm_every) } else { 1.0 };
             v.due = stall(v.cadence).max(free[frame.1]);
         }
         let jitter_us = sc.jitter_us * world.rng.unit();
@@ -1763,6 +1767,41 @@ fn n10_encoder_that_makes_little_recovers_from_a_dip() {
     let before = rates(rows, 5.0, 10.0);
     let after = rates(rows, 20.0, 30.0);
     assert!(after >= 0.8 * before, "{before} to {after}");
+}
+
+#[test]
+#[ignore = "records what a later first packet on quiet content costs the link's budget"]
+fn n10_quiet_content_behind_a_longer_delay() {
+    let once = vec![(10.0, 20.0, 30e3)];
+    let pulses: Spans = (10..20)
+        .step_by(2)
+        .map(f64::from)
+        .map(|t| (t, t + 1.0, 30e3))
+        .collect();
+    for (id, path, every, delay) in [
+        ("N10-quiet-60fps", 100.0, 1, &once),
+        ("N10-quiet-10fps", 100.0, 6, &once),
+        ("N10-quiet-2fps", 100.0, 30, &once),
+        ("N10-quiet-1000", 1000.0, 6, &once),
+        ("N10-quiet-pulses-60fps", 100.0, 1, &pulses),
+        ("N10-quiet-pulses-10fps", 100.0, 6, &pulses),
+    ] {
+        let mut sc = scenario(id, 60.0, P1080, path);
+        (sc.calm, sc.calm_every) = (vec![(10.0, 20.0, 0.0)], every);
+        sc.extra_delay_us = delay.clone();
+        let rows = &run(&sc)[0];
+        let budgets = |a, b| between(rows, a, b).iter().map(|r| r.decision.budget);
+        let before = quantile(budgets(5.0, 10.0), 0.5);
+        let least = budgets(10.0, 21.0).fold(before, f64::min) / before;
+        let cuts = between(rows, 10.0, 20.0).iter().filter(|r| r.trouble);
+        let mut low = between(rows, 20.0, 30.0).iter();
+        let low = low.rfind(|r| r.decision.budget < 0.9 * before);
+        let back_s = low.map_or(0.0, |r| r.t / SEC - 20.0);
+        println!(
+            "{id}: budget down to {least:.2}, {} cuts, back after {back_s:.2} s",
+            cuts.count()
+        );
+    }
 }
 
 fn n11(id: &'static str, path: f64) {
