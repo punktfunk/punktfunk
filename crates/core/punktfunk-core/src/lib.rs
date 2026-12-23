@@ -26,6 +26,12 @@ pub mod au;
 pub mod audio;
 #[cfg(feature = "quic")]
 pub mod client;
+// What of `client` builds without quinn, for the browser client. cbindgen reads the module above,
+// which keeps these types behind `PUNKTFUNK_FEATURE_QUIC` in the C header.
+/// cbindgen:ignore
+#[cfg(not(feature = "quic"))]
+#[path = "client/without_quic.rs"]
+pub mod client;
 /// Client-side shared-clipboard transport: the per-session task that runs the fetch-stream accept
 /// loop, drives outbound fetches, and serves inbound ones — surfaced to the embedder as poll
 /// events. Wire codecs live in [`quic`]; the OS pasteboard integration lives in the native client.

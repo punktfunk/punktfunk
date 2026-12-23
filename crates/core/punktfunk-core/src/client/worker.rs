@@ -70,7 +70,7 @@ pub(crate) struct ClientShared {
     /// What the host said about its end of the path in its latest `StreamConfig`.
     pub(crate) host_link: Mutex<crate::quic::HostLink>,
     /// The feedback datagram's numbering, its open ask and the levels it carries.
-    pub(crate) feedback: Mutex<super::recovery::FeedbackOut>,
+    pub(crate) feedback: Mutex<super::feedback::FeedbackOut>,
     /// Where feedback datagrams leave: the session's connection, from when the pump has one.
     pub(crate) feedback_tx: std::sync::OnceLock<FeedbackTx>,
     /// Re-picks the source address of the socket the session runs on after the device's path

@@ -30,6 +30,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod control;
+mod feedback;
+pub use self::feedback::FeedbackOut;
 pub(crate) mod frame_channel;
 pub mod health;
 pub mod library_watch;
