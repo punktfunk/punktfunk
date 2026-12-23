@@ -103,7 +103,7 @@ struct Run {
     pub shapes: Vec<Vec<(u64, u8)>>,
     /// Session 0's encoder over the run.
     pub encode: host::EncodeTally,
-    /// Any session's headroom held an ask or stepped a rate. A run where none did is the
+    /// Any session's headroom held an ask. A run where none did is the
     /// run a host without the headroom gives.
     pub headroom_acted: bool,
 }
@@ -401,9 +401,6 @@ fn run(sc: &Scenario) -> Run {
             if let Some(share) = s.host.apply_governor(now) {
                 s.client.push_ack(share, AckReason::Governor);
             }
-            if let Some(kbps) = s.host.take_step() {
-                s.client.push_ack(kbps, AckReason::EncoderLimit);
-            }
         }
         for &i in &reported {
             govern(&mut sessions, i, now);
@@ -416,9 +413,7 @@ fn run(sc: &Scenario) -> Run {
         above_budget_bytes: sessions[0].host.wave_excess_bytes + sessions[0].client.resent_bytes,
     };
     let encode = sessions[0].host.encode.clone();
-    let headroom_acted = sessions
-        .iter()
-        .any(|s| s.host.encode.held > 0 || !s.host.encode.steps.is_empty());
+    let headroom_acted = sessions.iter().any(|s| s.host.encode.held > 0);
     let mut windows = Vec::new();
     let mut ramps = Vec::new();
     let mut asks = Vec::new();

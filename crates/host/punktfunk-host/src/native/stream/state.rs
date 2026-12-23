@@ -151,19 +151,6 @@ pub(super) struct Pipelining {
     pub(super) degraded_at: Option<std::time::Instant>,
 }
 
-/// Whether the loop may step this session's rate itself: an Automatic rate, on an encoder
-/// that takes one at once. PyroWave's rate is its picture quality, and the pin holds it. Where
-/// the host's rule decides, it alone moves the rate.
-pub(super) fn steps_rate(
-    terms: &crate::native::handshake::SessionTerms,
-    enc: &dyn crate::encode::Encoder,
-) -> bool {
-    terms.bitrate_auto()
-        && !terms.host_decides
-        && terms.codec != crate::encode::Codec::PyroWave
-        && enc.bitrate_retarget_is_synchronous()
-}
-
 /// A run of ticks in one state, with its fastest whole second. A hiccup slows a second, and
 /// no second outruns what the encoder sustains, so one slow second does not read as the rate.
 pub(super) struct Run {
@@ -368,15 +355,11 @@ pub(super) struct StreamState {
     /// submit.
     pub(super) wave_open: bool,
     pub(super) pipelining: Pipelining,
-    /// What the rate costs the encoder inside its frame interval: how far a climb may go,
-    /// and when this loop steps the rate down itself.
+    /// What the rate costs the encoder inside its frame interval: how far a climb may go.
     pub(super) headroom: punktfunk_core::abr::headroom::EncodeHeadroom,
     /// When the last access unit left the encoder, [`now_ns`]. The next one's service time
     /// starts no earlier.
     pub(super) au_done_ns: u64,
-    /// The loop stepped the rate itself since it last applied a client's ask. That ask's ack
-    /// and the step's may have crossed, so the next ask applied is acked again.
-    pub(super) stepped: bool,
     /// The rate the host's rule decided that the loop last acted on, and the epoch it did in.
     pub(super) asked: Option<(u32, u8)>,
     pub(super) fec: FecState,
@@ -558,15 +541,14 @@ impl StreamState {
         }
     }
 
-    /// The rate and the bytes it gives one frame, to the headroom. `own` is a step the
-    /// headroom asked for. The encoder's rate control spends the rate over the mode's frames,
-    /// whatever the source delivers.
-    pub(super) fn note_headroom_rate(&mut self, own: bool) {
+    /// The rate and the bytes it gives one frame, to the headroom. The encoder's rate control
+    /// spends the rate over the mode's frames, whatever the source delivers.
+    pub(super) fn note_headroom_rate(&mut self) {
         let kbps = self.live.bitrate_kbps;
         let per_frame = u128::from(self.enc_now().enc_kbps(kbps))
             * self.live.geometry.interval().as_micros()
             / 8_000;
-        self.headroom.note_rate(kbps, per_frame as u32, own);
+        self.headroom.note_rate(kbps, per_frame as u32);
     }
 
     /// [`Self::enc_derive`] at the FEC target in force now.
@@ -807,11 +789,8 @@ impl StreamState {
         // The `seconds` cap counts from a stream that is up.
         facts.deadline = now + std::time::Duration::from_secs(u64::from(c.seconds));
         let kf_gate = super::recovery::KeyframeGate::new(c.shared.refuted.clone());
-        let headroom = punktfunk_core::abr::headroom::EncodeHeadroom::new(
-            live.geometry.interval(),
-            steps_rate(&facts.terms, &*live.enc),
-            now,
-        );
+        let headroom =
+            punktfunk_core::abr::headroom::EncodeHeadroom::new(live.geometry.interval(), now);
         let mut st = Self {
             plan,
             facts,
@@ -867,7 +846,6 @@ impl StreamState {
             pipelining: Pipelining::new(ctx.host_knobs.idd_adaptive),
             headroom,
             au_done_ns: 0,
-            stepped: false,
             asked: None,
             fec,
             src_period_ns: None,
@@ -1267,7 +1245,6 @@ fn shared_handles(ctx: &SessionContext) -> (Shared, FecState) {
         encoder_ceiling: s.encoder_ceiling.clone(),
         encode_limit_kbps: s.encode_limit_kbps.clone(),
         encode_unproven: s.encode_unproven.clone(),
-        client_ask_kbps: s.client_ask_kbps.clone(),
         client_packets_received: s.client_packets_received.clone(),
         cursor_client_draws: s.cursor_client_draws.clone(),
         tenure: s.tenure.clone(),
@@ -1796,7 +1773,6 @@ mod tests {
             )),
             encode_limit_kbps: Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX)),
             encode_unproven: Arc::default(),
-            client_ask_kbps: Arc::default(),
             client_packets_received: Arc::default(),
             fec_target: Arc::default(),
             fec_requested: Arc::default(),
