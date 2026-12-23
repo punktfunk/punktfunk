@@ -18,7 +18,7 @@
 use crate::el::Group;
 use crate::render::{
     Absent, Attr, Enter, Event as Did, Field, Fire, Follow, Input, Kind, Moves, Painted, Pin,
-    Recoil, Slide, Span, To, Touched, Tree,
+    Recoil, Slide, Span, Tight, To, Touched, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -511,6 +511,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "slides" => Attr::Slide(own(name, value)),
         "sideways" => Attr::Sideways(on()),
         "follow" => Attr::Follow(own(name, value)),
+        "tight" => Attr::Tight(own(name, value)),
         "hangs" => Attr::Hangs(on()),
         "bleed" => Attr::Bleed(length()),
         "count" => Attr::Count(whole().unwrap_or(0)),
@@ -533,7 +534,7 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Enter Absent Recoil Slide Follow Pin Group Input }
+values! { Painted Type Tone To Enter Absent Recoil Slide Follow Tight Pin Group Input }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
@@ -576,7 +577,7 @@ pub(crate) mod dioxus_elements {
         }
         window { count extent gap }
         scroll {
-            width height grow gap center edge sideways follow hangs bleed
+            width height grow gap center edge sideways follow tight hangs bleed
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
@@ -637,7 +638,7 @@ pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send};
     pub(crate) use crate::el::{Axis, Group};
     pub(crate) use crate::render::{
-        Absent, Align, Enter, Follow, Input, Pin, Recoil, Slide, Span, To, Touched,
+        Absent, Align, Enter, Follow, Input, Pin, Recoil, Slide, Span, Tight, To, Touched,
     };
     pub(crate) use dioxus_core::{use_hook, Element, Event, EventHandler};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};

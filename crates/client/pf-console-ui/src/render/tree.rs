@@ -77,6 +77,20 @@ pub(crate) enum Follow {
     Start,
     /// In the middle. It goes back to its start once focus is elsewhere.
     Centre,
+    /// In the middle, and wherever focus is: the scroll goes by its current target, or by its first
+    /// one until it had focus. It glides under Reduce Motion too, as [`Self::Start`] does.
+    Current,
+}
+
+/// How a sideways scroll of words makes room for what it holds, before it scrolls. The space between
+/// what stands in it, a gap or a padding at a side, gives way evenly, until all of it fits or no more
+/// than `least` of that space is left, a share of it. What still does not fit fades at the ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Tight {
+    pub(crate) least: f64,
+    /// How far what it holds hangs over its margins ([`Attr::Edge`]), design units: the padding of
+    /// the first and the last one, so that their words stand on the margin.
+    pub(crate) hang: f64,
 }
 
 /// Where along one axis of the node around it a pinned node stands.
@@ -118,6 +132,9 @@ pub(crate) struct Scrolled {
     pub(super) soft: f32,
     /// The target in it that has focus, or had it last, and its place among the scroll's targets.
     pub(super) current: Option<(NodeId, usize)>,
+    /// [`Attr::Tight`], and the share of its space that is left.
+    pub(super) tight: Option<Tight>,
+    share: f32,
     /// [`Attr::Hangs`]
     pub(super) hangs: bool,
     /// Where its content starts, px from its left: under the node it hangs from.
@@ -139,6 +156,8 @@ impl Default for Scrolled {
             axis: Axis::Vertical,
             soft: 0.0,
             current: None,
+            tight: None,
+            share: 1.0,
             hangs: false,
             lead: 0.0,
             reach: 0.0,
@@ -253,6 +272,7 @@ pub(crate) enum Attr {
     /// A scroll runs to the right.
     Sideways(bool),
     Follow(Option<Follow>),
+    Tight(Option<Tight>),
     /// A sideways scroll belongs to the current node of the one before it: it starts under that
     /// node and goes where that one goes. A wheel and a jump in it go along the row before it.
     Hangs(bool),
@@ -344,9 +364,10 @@ pub(super) struct Lengths {
 }
 
 impl Lengths {
-    /// Puts them in `style`, pixels. `edge` is the shared margin, and `window` is how long an item
-    /// of the window around it is, and how far it is to the next one.
-    fn apply(&self, style: &mut Style, k: f64, edge: f32, window: Option<(f32, f32)>) {
+    /// Puts them in `style`, pixels. `edge` is the margin, `window` is how long an item of the
+    /// window around it is and how far it is to the next one, and `share` is what is left of the
+    /// space beside things ([`Tight`]).
+    fn apply(&self, style: &mut Style, k: f64, edge: f32, window: Option<(f32, f32)>, share: f32) {
         let px = |v: f32| (f64::from(v) * k) as f32;
         let length = |v: Option<f32>| v.map_or(Dimension::auto(), |v| Dimension::length(px(v)));
         style.size.width = match self.fill {
@@ -359,11 +380,12 @@ impl Lengths {
             (None, Some(v)) => LengthPercentageAuto::length(px(v)),
             (None, None) => LengthPercentageAuto::auto(),
         };
-        let gap = LengthPercentage::length(self.gap.map_or(0.0, px));
-        (style.gap.width, style.gap.height) = (gap, gap);
+        let gap = self.gap.map_or(0.0, px);
+        style.gap.width = LengthPercentage::length(gap * share);
+        style.gap.height = LengthPercentage::length(gap);
         style.margin.left = LengthPercentageAuto::length(-self.bleed.map_or(0.0, px));
         let air = self.padding.map_or(0.0, px);
-        let side = LengthPercentage::length(if self.edge { edge } else { air });
+        let side = LengthPercentage::length(if self.edge { edge } else { air * share });
         let air = LengthPercentage::length(air);
         (style.padding.left, style.padding.right) = (side, side);
         (style.padding.top, style.padding.bottom) = (air, air);
@@ -421,6 +443,8 @@ pub(crate) struct Tree {
     dirty: bool,
     /// The nodes whose content changed since then, which may have changed their size.
     filled: Vec<NodeId>,
+    /// The scrolls with an [`Attr::Tight`].
+    tight: Vec<NodeId>,
     /// [`Tree::rest_whole`]
     pub(super) whole: bool,
     /// The nodes a frame visits, in tree order; `None` once an edit moved one.
@@ -503,6 +527,7 @@ impl Default for Tree {
             room: None,
             dirty: true,
             filled: Vec::new(),
+            tight: Vec::new(),
             whole: false,
             order: None,
             places: Places::default(),
@@ -770,6 +795,7 @@ impl Tree {
         self.unplace(node);
         self.surfaces.retain(|s| s.node != node);
         self.leaving.retain(|n| *n != node);
+        self.tight.retain(|n| *n != node);
         self.nodes.remove(node).expect("remove a node");
     }
 
@@ -815,6 +841,12 @@ impl Tree {
             Attr::Count(n) => self.windowed(node, |w| w.count = n),
             Attr::Extent(v) => self.windowed(node, |w| w.extent = v.unwrap_or(0.0)),
             Attr::Hangs(on) => self.scrolling(node, |s| s.hangs = on),
+            Attr::Tight(tight) => {
+                self.scrolling(node, |s| s.tight = tight);
+                self.tight.retain(|n| *n != node);
+                self.tight.extend(tight.map(|_| node));
+                self.dirty = true;
+            }
             Attr::Grow(on) => self.restyle(node, |s| {
                 (s.flex_grow, s.flex_shrink, s.flex_basis) = match on {
                     true => (1.0, 1.0, Dimension::length(0.0)),
@@ -1057,8 +1089,57 @@ impl Tree {
             }
             self.order = None;
         }
-        self.fit(self.root, &room, anew, None);
-        let (width, height) = size;
+        let tight = self.tight();
+        tight.iter().for_each(|(n, _)| self.share(*n, 1.0));
+        self.arrange(ui, fonts, &room, anew);
+        self.tighten(ui, fonts, &room, tight);
+        self.settle(self.root, (0.0, 0.0), None, k, glides);
+        self.turn_back();
+        self.room = Some(room);
+        self.dirty = false;
+        self.work.layouts += 1;
+    }
+
+    /// The scrolls that make room for what they hold, each with the least share of its space.
+    fn tight(&self) -> Vec<(NodeId, f32)> {
+        let least = |n: &NodeId| match &self.node(*n).kind {
+            Kind::Scroll(s) => s.tight.map(|t| (*n, t.least as f32)),
+            _ => None,
+        };
+        self.tight.iter().filter_map(least).collect()
+    }
+
+    fn share(&mut self, scroll: NodeId, share: f32) {
+        self.scrolling(scroll, |s| s.share = share);
+    }
+
+    /// Takes from each of the scrolls `tight` that runs over its room as much of its space as that
+    /// needs. How wide it is goes evenly with its space, so two layouts say how much that is.
+    fn tighten(&mut self, ui: &Frame, fonts: &Fonts, room: &Room, tight: Vec<(NodeId, f32)>) {
+        let over = |tree: &Tree, n: NodeId| {
+            let l = tree.nodes.layout(n).expect("a laid-out node");
+            l.scrollable_overflow_rect.right() - l.size.width
+        };
+        let wide = tight
+            .into_iter()
+            .map(|(n, least)| (n, least, over(self, n)));
+        let wide: Vec<_> = wide.filter(|(.., over)| *over > 0.0).collect();
+        if wide.is_empty() {
+            return;
+        }
+        wide.iter().for_each(|(n, least, _)| self.share(*n, *least));
+        self.arrange(ui, fonts, room, false);
+        for (n, least, all) in wide {
+            let left = -over(self, n).min(0.0);
+            self.share(n, least + (1.0 - least) * left / (all + left));
+        }
+        self.arrange(ui, fonts, room, false);
+    }
+
+    /// Has taffy lay the nodes out in `room`, each measured again when `anew`.
+    fn arrange(&mut self, ui: &Frame, fonts: &Fonts, room: &Room, anew: bool) {
+        self.fit(self.root, room, anew, None, 1.0);
+        let ((width, height), k) = (room.size, room.k);
         self.restyle(self.root, |s| {
             s.size = Size {
                 width: Dimension::length(width),
@@ -1097,26 +1178,34 @@ impl Tree {
                 )
             })
             .expect("lay the tree out");
-        self.settle(self.root, (0.0, 0.0), None, k, glides);
-        self.turn_back();
-        self.room = Some(room);
-        self.dirty = false;
-        self.work.layouts += 1;
     }
 
     /// Gives `node` and all it holds their lengths in pixels, and has every one of them measured
-    /// again when `all`. `window` is the item length and the pitch of the window it stands in.
-    fn fit(&mut self, node: NodeId, room: &Room, all: bool, window: Option<(f32, f32)>) {
+    /// again when `all`. `window` is the item length and the pitch of the window it stands in, and
+    /// `share` is what is left of the space in the scroll around it ([`Tight`]).
+    fn fit(
+        &mut self,
+        node: NodeId,
+        room: &Room,
+        all: bool,
+        window: Option<(f32, f32)>,
+        share: f32,
+    ) {
+        let (hang, share) = match &self.node(node).kind {
+            Kind::Scroll(s) => s.tight.map_or((0.0, share), |t| (t.hang * room.k, s.share)),
+            _ => (0.0, share),
+        };
         let (own, length) = match self.items(node, room.k) {
             Some((extent, pitch, length)) => (Some((extent, pitch)), Some(length)),
             None => (None, None),
         };
         for i in 0..self.nodes.child_count(node) {
-            self.fit(self.child(node, i), room, all, own);
+            self.fit(self.child(node, i), room, all, own, share);
         }
         let was = self.nodes.style(node).expect("a live node");
         let mut style = was.clone();
-        (self.node(node).lengths).apply(&mut style, room.k, room.edge, window);
+        let edge = room.edge - hang as f32 * share;
+        (self.node(node).lengths).apply(&mut style, room.k, edge, window, share);
         if let Some(length) = length {
             style.size.height = Dimension::length(length);
         }

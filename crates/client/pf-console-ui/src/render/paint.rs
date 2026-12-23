@@ -14,7 +14,7 @@ use crate::el::layout::{hand_off, take_over};
 use crate::el::places::{GroupBox, Placed};
 use crate::el::{Axis, Group, Id, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
 use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
-use crate::widgets::{rest, soft_scroll_by, whip, PLATE_AIR};
+use crate::widgets::{rest, soft_across, soft_scroll_by, whip, PLATE_AIR};
 use skia_safe::{Canvas, IRect, Matrix, Rect, RoundOut};
 use taffy::{NodeId, TaffyTree, TraversePartialTree};
 
@@ -168,8 +168,9 @@ impl Tree {
 
     /// Takes each scroll around the focused node to where that node rests in it, and each that is
     /// centred on focus back to its start once focus is elsewhere. One that comes stands there at
-    /// once. In the outer one of two, what rests is the inner one ([`Self::stop`]). `carousels` are the ones that keep their current
-    /// target ([`Self::current`]) at their start, wherever focus is, and else all others.
+    /// once. In the outer one of two, what rests is the inner one ([`Self::stop`]). `carousels` are
+    /// the ones that keep their current target ([`Self::current`]) at their start, wherever focus
+    /// is, and else all others.
     fn follow(&mut self, k: f64, carousels: bool) {
         for i in 0..self.listed().scrolls.len() {
             let scroll = self.listed().scrolls[i];
@@ -184,6 +185,14 @@ impl Tree {
                 (on, Some(Follow::Start), axis) => {
                     self.beside(on.or(self.current(scroll)), scroll, Follow::Start, axis)
                 }
+                (on, Some(Follow::Current), axis) => {
+                    let first = || {
+                        let mut targets = self.targets().iter().copied();
+                        targets.find(|t| self.stop(*t, scroll).is_some())
+                    };
+                    let on = on.or_else(|| self.current(scroll)).or_else(first);
+                    self.beside(on, scroll, Follow::Centre, axis)
+                }
                 (Some(on), None, Axis::Vertical) => self.rest(on, scroll, k),
                 (on @ Some(_), to, axis) => {
                     self.beside(on, scroll, to.unwrap_or(Follow::Centre), axis)
@@ -194,7 +203,8 @@ impl Tree {
             let fresh = self.fresh || self.node(scroll).born == Some(self.age);
             let (reduced, to) = (self.reduced, self.sharp(to));
             let s = self.scrolled(scroll).expect("a scroll");
-            let snap = fresh || (reduced && s.to != Some(Follow::Start));
+            let glides = matches!(s.to, Some(Follow::Start | Follow::Current));
+            let snap = fresh || (reduced && !glides);
             if s.follow {
                 s.scroll.follow(to.clamp(0.0, s.scroll.max), snap);
             }
@@ -238,7 +248,7 @@ impl Tree {
         };
         let by = match to {
             Follow::Start => (on.left - first.left, on.top - first.top),
-            Follow::Centre => {
+            Follow::Centre | Follow::Current => {
                 let Kind::Scroll(s) = &self.node(scroll).kind else {
                     return 0.0;
                 };
@@ -658,8 +668,9 @@ impl<'a> Walk<'a> {
 
     /// Draws what scrolls in `rect`. The viewport holds the plate's outset around the focused
     /// node; past an end it does only while the scroll rests on that end. A sideways scroll is
-    /// cut there, a list fades. At the tree's own side a sideways one is not cut in view, and it
-    /// cuts nothing above or below it: a plate's shadow falls there.
+    /// cut there, a list fades, and so does a sideways one of words ([`super::Tight`]). At the
+    /// tree's own side a sideways one is not cut in view, and it cuts nothing above or below it: a
+    /// plate's shadow falls there.
     fn scroll(&mut self, node: NodeId, s: &Scrolled, rect: Rect, view: &View, look: Look<'a>) {
         let (offset, max) = (s.scroll.offset, s.scroll.max);
         let air = (PLATE_AIR * self.k) as f32;
@@ -726,6 +737,10 @@ impl<'a> Walk<'a> {
         match s.axis {
             Axis::Vertical => {
                 soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, inside);
+            }
+            Axis::Horizontal if s.tight.is_some() => {
+                let band = Rect::from_ltrb(rect.left, clip.top, rect.right, clip.bottom);
+                soft_across(canvas, band, (offset, max), k, inside);
             }
             Axis::Horizontal => inside(),
         }

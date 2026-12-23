@@ -12,7 +12,9 @@ use crate::view::{prelude::*, Drawn, Hosted};
 use crate::widgets::{Control, RowSpec, PLATE_AIR, ROW_H, ROW_MAX_W, SOFT_EDGE};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Color4f, Point, Rect};
-use MenuDir::{Down, Right, Up};
+use MenuDir::{Down, Left, Right, Up};
+
+mod tabs;
 
 /// What a list told its screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -149,10 +151,14 @@ struct Shot(Vec<u8>, usize);
 
 impl Shot {
     /// One more frame of `bed` over nothing.
-    fn of(bed: &mut Bed) -> Shot {
-        let (w, h) = (bed.surface.width(), bed.surface.height());
+    fn of<S: ScreenView>(bed: &mut Testbed<S>) -> Shot {
         bed.surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
         bed.frames(1);
+        Shot::read(&mut bed.surface)
+    }
+
+    fn read(surface: &mut skia_safe::Surface) -> Shot {
+        let (w, h) = (surface.width(), surface.height());
         let info = skia_safe::ImageInfo::new(
             (w, h),
             skia_safe::ColorType::BGRA8888,
@@ -161,7 +167,7 @@ impl Shot {
         );
         let w = w as usize;
         let mut px = vec![0; w * h as usize * 4];
-        assert!(bed.surface.read_pixels(&info, &mut px, w * 4, (0, 0)));
+        assert!(surface.read_pixels(&info, &mut px, w * 4, (0, 0)));
         Shot(px, w)
     }
 
@@ -185,6 +191,12 @@ impl Shot {
 
     fn same(&self, other: &Shot, r: Rect) -> bool {
         self.lines(r).eq(other.lines(r))
+    }
+
+    /// How far a byte of `r` is off at most.
+    fn off(&self, other: &Shot, r: Rect) -> u8 {
+        let both = self.lines(r).flatten().zip(other.lines(r).flatten());
+        both.map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0)
     }
 }
 

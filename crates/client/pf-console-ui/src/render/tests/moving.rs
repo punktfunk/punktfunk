@@ -943,3 +943,102 @@ fn a_list_that_comes_stands_where_its_row_rests() {
     let row = tree.target_rect(9).unwrap();
     assert_eq!(row.center_y(), 150.0, "in the middle");
 }
+
+/// Six labels 40 wide in a row that keeps a margin of the frame's edge, each with 10 of padding
+/// that hangs over the margin at both ends, 4 apart. The first can have focus, over a block that
+/// can too.
+fn labels() -> (Tree, NodeId, Vec<NodeId>) {
+    let mut tree = Tree::default();
+    let row = tree.create(Kind::Scroll(Default::default()));
+    tree.set(row, Attr::Sideways(true));
+    tree.set(row, Attr::Edge(true));
+    tree.set(row, Attr::Gap(Some(4.0)));
+    tree.set(row, Attr::Follow(Some(Follow::Current)));
+    let tight = Tight {
+        least: 0.25,
+        hang: 10.0,
+    };
+    tree.set(row, Attr::Tight(Some(tight)));
+    tree.append(tree.root(), row);
+    let all = (0..6).map(|i| {
+        let tab = tree.create(Kind::Column);
+        tree.set(tab, Attr::Padding(Some(10.0)));
+        tree.set(tab, Attr::Focusable((i == 0).then_some(8.0)));
+        let words = block(&mut tree, 20.0);
+        tree.set(words, Attr::Focusable(None));
+        tree.set(words, Attr::Width(Some(40.0)));
+        tree.append(tab, words);
+        tree.append(row, tab);
+        words
+    });
+    let all = all.collect();
+    let under = block(&mut tree, 50.0);
+    tree.set(under, Attr::Autofocus(true));
+    tree.append(tree.root(), under);
+    (tree, row, all)
+}
+
+/// The space beside the labels gives way evenly and only as far as it has to, and the words of the
+/// first one keep to the margin. What does not fit then scrolls, and fades at the end.
+#[test]
+fn a_row_of_words_gives_up_its_space_before_it_scrolls() {
+    let edge = Frame::default().edge(1.0) as f32;
+    // With all of its space: six labels, five times 20 of padding and 4 of gap between them.
+    let full = 6.0 * 40.0 + 5.0 * 24.0 + 2.0 * edge;
+    for (width, pitch, scrolls) in [
+        (full + 50.0, 64.0, false),
+        (full, 64.0, false),
+        (full - 40.0, 56.0, false),
+        (full - 90.0, 46.0, false),
+        (full - 120.0, 46.0, true),
+    ] {
+        let (mut tree, row, all) = labels();
+        let size = (width, 100.0);
+        frame_at(&mut tree, size, 1.0);
+        let at = |tree: &Tree, i: usize| tree.on_screen(all[i]);
+        assert!((at(&tree, 0).left - edge).abs() < 0.01, "at {width}");
+        for i in 1..6 {
+            let by = at(&tree, i).left - at(&tree, i - 1).left;
+            assert!((by - pitch).abs() < 0.01, "{by} apart at {width}");
+        }
+        assert_eq!(at(&tree, 0).top, 10.0, "only the space beside them");
+        let max = tree.scrolled(row).unwrap().scroll.max;
+        assert_eq!(max > 0.01, scrolls, "{max} over at {width}");
+        let layouts = tree.done.layouts;
+        frame_at(&mut tree, size, 1.0);
+        assert_eq!((layouts, tree.done), (1, tree::Work::default()));
+    }
+}
+
+/// A row that goes by its current target shows that one wherever focus is, and glides there when
+/// another one takes its place. Focus on it goes over to the new one.
+#[test]
+fn a_row_shows_its_current_target_without_focus() {
+    let (mut tree, row, all) = labels();
+    let tabs: Vec<_> = all.iter().map(|n| tree.nodes.parent(*n).unwrap()).collect();
+    let size = (200.0, 200.0);
+    let on = |tree: &mut Tree, was: usize, is: usize| {
+        tree.set(tabs[was], Attr::Focusable(None));
+        tree.set(tabs[is], Attr::Focusable(Some(8.0)));
+        frame_at(tree, size, 1.0);
+    };
+    let offset = |tree: &mut Tree| tree.scrolled(row).unwrap().scroll.offset;
+    frame_at(&mut tree, size, 1.0);
+    assert_eq!(offset(&mut tree), 0.0);
+    on(&mut tree, 0, 5);
+    assert!(tree.scrolled(row).unwrap().scroll.following());
+    for _ in 0..90 {
+        frame_at(&mut tree, size, 1.0);
+    }
+    let max = tree.scrolled(row).unwrap().scroll.max;
+    assert_eq!(offset(&mut tree), max, "the last one shows");
+
+    tree.menu(MenuEvent::Move(MenuDir::Up), &mut |_, _| false);
+    assert_eq!(tree.focus, Some(tabs[5]));
+    on(&mut tree, 5, 3);
+    assert_eq!(tree.focus, Some(tabs[3]));
+    for _ in 0..90 {
+        frame_at(&mut tree, size, 1.0);
+    }
+    assert_eq!(tree.on_screen(tabs[3]).center_x(), 100.0, "in the middle");
+}

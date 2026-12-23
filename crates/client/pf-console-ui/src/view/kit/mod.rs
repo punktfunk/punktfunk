@@ -6,7 +6,10 @@
 
 mod list;
 mod row;
+mod tabs;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use list::{Foot, List};
+#[allow(unused_imports)] // No screen with sections is drawn from a component yet.
+pub(crate) use tabs::Tabs;

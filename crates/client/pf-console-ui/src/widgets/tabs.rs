@@ -25,14 +25,17 @@ pub struct TabStrip {
 }
 
 /// A section tab's label.
-const TAB: Type = Type {
+pub(crate) const TAB: Type = Type {
     size: 16.0,
     weight: W::Bold,
 };
-const PILL_PAD_X: f64 = 10.0;
-const PILL_GAP: f64 = 4.0;
+pub(crate) const PILL_PAD_X: f64 = 10.0;
+pub(crate) const PILL_GAP: f64 = 4.0;
 /// The focus plate's corner behind a tab, dp.
-const PILL_CORNER: f64 = 10.0;
+pub(crate) const PILL_CORNER: f64 = 10.0;
+/// The least share of the space between two labels that a strip which does not fit keeps: the gap
+/// of a mark and its words.
+pub(crate) const TAB_LEAST: f64 = crate::theme::space::MARK_GAP / (2.0 * PILL_PAD_X + PILL_GAP);
 /// The strip's viewport reaches this far above and below its band, dp: past the focus
 /// plate's outset and shadow, so the viewport cuts neither.
 const TAB_AIR: f64 = 80.0;
@@ -149,8 +152,7 @@ impl TabStrip {
         let (bare, n) = (pill_widths(labels, fonts, k, 0.0).1, labels.len() as f64);
         let room = f64::from(rect.width()) - 2.0 * ui.edge(k);
         let full = (2.0 * n * PILL_PAD_X + (n - 1.0) * PILL_GAP) * k;
-        let least = crate::theme::space::MARK_GAP / (2.0 * PILL_PAD_X + PILL_GAP);
-        let tight = ((room - bare) / full).clamp(least, 1.0);
+        let tight = ((room - bare) / full).clamp(TAB_LEAST, 1.0);
         let (pill_h, size, pad) = (TAB_PILL_H * k, TAB.size * k, PILL_PAD_X * k * tight);
         let (widths, total) = pill_widths(labels, fonts, k, tight);
         let inset = ui.edge(k) - pad;

@@ -347,6 +347,9 @@ clear the ones before it: it stands beside them, or under them where it would co
 **Slide**: how a node goes up out of the way of what stands under it, and comes down again. A finger
 takes it along and lets go of it toward one of its two ends, as Home's hosts make way for the games.
 
+**Tight**: how a row of words makes room for what does not fit: the space beside the words gives way
+first, evenly and down to a least share, and only then does the row scroll. Its ends fade.
+
 **Recoil**: how a list or a row gives way and springs back when a move finds nothing that way.
 
 **Swap**: how a setting changes when OK or a direction on its node changed it: the new one comes in
