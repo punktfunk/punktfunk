@@ -1,5 +1,6 @@
 //! A real sitting through [`Hands`] in the order it arrived, as the app feeds it, judged by the
-//! proof's own counts. Needs three files outside the repository, so it is ignored:
+//! proof's own counts and by a few figures it only prints. Needs files outside the repository, so
+//! it is ignored:
 //!
 //! ```sh
 //! PF_HANDS_RECORDING=sitting-hands-3.rec PF_HANDS_CALIBRATION=hands-calibration.json \
@@ -11,18 +12,24 @@
 //! each exposure's headset time, the fast part's exposures and where five lights of a hand show,
 //! and the raises. With `PF_HANDS_OUT` the run is written as the proof's tool writes its own, for
 //! `hands-lib/replay/headline.py`.
+//!
+//! Without `PF_HANDS_CALIBRATION` the hands start as the app does without a file: from the
+//! recording's camera calibration, with the learner running and nothing stored. That run is fed at
+//! the recorded speed, so it takes as long as the sitting and differs a little from run to run.
+//! The proof's counts are asserted with a file only.
 #![cfg(feature = "hands")]
 
 use std::collections::HashMap;
 use std::io::{BufReader, Write};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pf_psvr2::hands::{Calibration, Hands, Place};
 use pf_psvr2::math::Quat;
 use pf_psvr2::recording::{Reader, Stream};
+use pf_psvr2::sense::{self, Controller};
 use pf_psvr2::tracking::clock::VtsUnwrapper;
-use pf_psvr2::LightReport;
+use pf_psvr2::{calibration_entries, CameraCalibration, LightReport, CAMERA_CALIBRATION};
 use pf_psvr2::{Headset, Side, SILENT_NS};
 
 const ORIGIN_NS: i64 = 1_000_000_000;
@@ -34,6 +41,8 @@ const SIDES: [Side; 2] = [Side::Left, Side::Right];
 /// part's exposures in which five lights of a hand show, the ones that placed that hand (a new
 /// `seen_ns`), both hands together.
 const SEEN_SHOWN: f64 = 93.1;
+/// A controller turning slower than this, rad/s, is resting or turning slowly.
+const SLOW: f32 = 1.0;
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set: see this file's head"))
@@ -56,12 +65,51 @@ pub struct Run {
     /// At each light report after the first 10 s: the asked moment on the exposures' clock by
     /// the headset's own clock, less the same by the light reports' fastest way, ns.
     pub clocks_apart: Vec<f64>,
+    /// Each controller's own turn, report by report.
+    pub sensor: [Vec<Sensed>; 2],
 }
 
-/// Feeds the recording at `path` through `hands` and `headset`.
-pub fn run(path: &str, headset: &Headset, hands: &Hands, first_tick: i64) -> Run {
+/// The controller's own motion sensor at one report.
+#[derive(Clone, Copy)]
+pub struct Sensed {
+    /// On the exposures' clock.
+    ns: i64,
+    turn: Quat,
+    /// rad/s, in the sensor's axes.
+    rate: [f32; 3],
+    /// Goes up when the controller starts over, and its heading with it.
+    start: u32,
+}
+
+fn open(path: &str) -> Reader<BufReader<std::fs::File>> {
     let file = std::fs::File::open(path).expect("open the recording");
-    let mut reader = Reader::new(BufReader::new(file)).expect("read the recording");
+    Reader::new(BufReader::new(file)).expect("read the recording")
+}
+
+/// The headset's camera calibration, from the recording's first transfer that holds one.
+fn cameras(path: &str) -> CameraCalibration {
+    let mut reader = open(path);
+    while let Some(r) = reader.next_record().expect("a whole record") {
+        if r.stream != Stream::CameraCalibration {
+            continue;
+        }
+        let found = calibration_entries(&r.data)
+            .filter(|(kind, _)| *kind == CAMERA_CALIBRATION)
+            .find_map(|(_, bytes)| CameraCalibration::parse(bytes).ok());
+        if let Some(found) = found {
+            return found;
+        }
+    }
+    panic!("the recording holds no camera calibration");
+}
+
+/// Feeds the recording at `path` through `hands` and `headset`, `paced` at the recorded speed.
+pub fn run(path: &str, headset: &Headset, hands: &Hands, first_tick: i64, paced: bool) -> Run {
+    let mut reader = open(path);
+    let began = Instant::now();
+    let mut own = SIDES.map(Controller::new);
+    let mut own_calibration = [None::<sense::Calibration>; 2];
+    let mut own_start = [0u32; 2];
     let mut out = Run::default();
     let mut parts: [[Option<Vec<u8>>; 2]; 2] = Default::default();
     let mut heard = [None::<i64>; 2];
@@ -70,6 +118,9 @@ pub fn run(path: &str, headset: &Headset, hands: &Hands, first_tick: i64) -> Run
     while let Some(r) = reader.next_record().expect("a whole record") {
         let t = r.t_ns as i64;
         let data = &r.data[..];
+        if paced {
+            std::thread::sleep(Duration::from_nanos(r.t_ns).saturating_sub(began.elapsed()));
+        }
         // What the app would be told up to this arrival, before it is fed.
         if let Some(now) = hands.exposure_clock(t) {
             while next_tick <= now {
@@ -135,17 +186,37 @@ pub fn run(path: &str, headset: &Headset, hands: &Hands, first_tick: i64) -> Run
                     parts[h][usize::from(data[1] & 0x80 != 0)] = Some(data.to_vec());
                     if let [Some(a), Some(b)] = &parts[h] {
                         hands.calibrate(SIDES[h], a, b);
+                        own_calibration[h] = sense::Calibration::parse(a, b);
+                        if let Some(c) = own_calibration[h] {
+                            own[h].set_calibration(c);
+                        }
                     }
                     continue;
                 }
                 Some(0x31) => {
                     if heard[h].is_some_and(|before| t - before >= SILENT_NS) {
                         out.restarts.push((t, h));
+                        own[h] = Controller::new(SIDES[h]);
+                        if let Some(c) = own_calibration[h] {
+                            own[h].set_calibration(c);
+                        }
+                        own_start[h] += 1;
                     }
                     heard[h] = Some(t);
                     let start = Instant::now();
                     hands.motion(SIDES[h], data, t);
                     out.motion_ms.push(start.elapsed().as_secs_f64() * 1e3);
+                    if own[h].ingest_at(data, t).is_ok() && own[h].is_settled() {
+                        let at = own[h].sample_host_ns();
+                        if let Some(ns) = at.and_then(|at| hands.exposure_clock(at)) {
+                            out.sensor[h].push(Sensed {
+                                ns,
+                                turn: own[h].orientation(),
+                                rate: own[h].angular_velocity(),
+                                start: own_start[h],
+                            });
+                        }
+                    }
                 }
                 _ => continue,
             }
@@ -184,8 +255,139 @@ fn angle(a: Quat, b: Quat) -> f64 {
     f64::from(a.angle_to(b)).to_degrees()
 }
 
+fn three(v: &mut [f64], p: [f64; 3]) -> String {
+    let [a, b, c] = p.map(|p| percentile(v, p));
+    format!("{a:.2} / {b:.2} / {c:.2}")
+}
+
+/// Middle, worst tenth, largest.
+fn spread(v: &mut [f64]) -> String {
+    three(v, [0.5, 0.9, 1.0])
+}
+
+/// The turns the sensor did not feel: how far each shown turn lies from the sensor's own.
+///
+/// The sensor's heading is its own and drifts, so for each second the two are lined up by the one
+/// turn that most poses within 10 s of it agree on. A wrong stretch shorter than half of that does
+/// not line itself up.
+fn unfelt(run: &Run, h: usize, first_tick: i64) {
+    let sensor = &run.sensor[h];
+    // Per shown pose: its time, the sensor's start, the turn that would line the two up, its rate.
+    let poses: Vec<(i64, u32, Quat, f32)> = run.placed[h]
+        .iter()
+        .filter(|(_, p)| p.tracked)
+        .filter_map(|&(ns, p)| {
+            let i = sensor.partition_point(|s| s.ns < ns);
+            let near = [i.checked_sub(1), Some(i)];
+            let s = near.into_iter().flatten().filter_map(|i| sensor.get(i));
+            let s = s.min_by_key(|s| (s.ns - ns).abs())?;
+            let dt = (ns - s.ns) as f32 * 1e-9;
+            if dt.abs() > 0.1 {
+                return None;
+            }
+            let own = s.turn * Quat::from_rotation_vector(s.rate.map(|v| v * dt));
+            let align = (p.sensor_orientation * own.conjugate()).normalized();
+            let rate = s.rate.iter().map(|v| v * v).sum::<f32>().sqrt();
+            Some((ns, s.start, align, rate))
+        })
+        .collect();
+    let second = |ns: i64| (ns - first_tick).div_euclid(1_000_000_000);
+    let mut lined = HashMap::new();
+    let mut off = Vec::with_capacity(poses.len());
+    for &(ns, start, align, rate) in &poses {
+        let by = *lined.entry((second(ns), start)).or_insert_with(|| {
+            let around: Vec<Quat> = poses
+                .iter()
+                .filter(|p| p.1 == start && (second(p.0) - second(ns)).abs() <= 10)
+                .map(|p| p.2)
+                .collect();
+            // How badly `q` fits them: each pose counts 20 degrees at most.
+            let misfit = |q: &Quat| {
+                let each = around.iter().step_by(around.len() / 200 + 1);
+                each.map(|a| angle(*q, *a).min(20.0)).sum::<f64>()
+            };
+            let tried = around.iter().step_by(around.len() / 60 + 1);
+            *tried
+                .min_by(|a, b| misfit(a).total_cmp(&misfit(b)))
+                .expect("the pose itself")
+        });
+        off.push((ns, angle(by, align), rate < SLOW));
+    }
+    let slow = off.iter().filter(|o| o.2).count();
+    let over = |deg: f64| off.iter().filter(|o| o.2 && o.1 > deg).count();
+    let name = ["left", "right"][h];
+    println!(
+        "{name} hand: turns the sensor did not feel, of {slow} exposures turning under {SLOW} rad/s ({} shown in all): over 5 degrees {}, over 10 degrees {}",
+        off.len(),
+        over(5.0),
+        over(10.0)
+    );
+    // A stretch ends at a pose that agrees, a faster turn or 0.1 s without a pose.
+    for deg in [5.0, 10.0] {
+        let wrong = |o: &(i64, f64, bool)| o.2 && o.1 > deg;
+        let stretches = off.chunk_by(|a, b| wrong(a) && wrong(b) && b.0 - a.0 <= 100_000_000);
+        for s in stretches.filter(|s| wrong(&s[0])) {
+            println!(
+                "  {name} over {deg}: from {:.3} s, {} pictures, largest {:.1} degrees",
+                (s[0].0 - first_tick) as f64 / 1e9,
+                s.len(),
+                s.iter().map(|o| o.1).fold(0.0, f64::max)
+            );
+        }
+    }
+}
+
+/// How far a new pose moves a hand off its own path, cm: the answer for a moment `look` ahead
+/// against the one a tick before, carried a tick on. In the fast part, apart from the asks within
+/// 0.12 s of a find after 50 ms without one.
+fn corrections(run: &Run, h: usize, first_tick: i64, fast: (i64, i64)) {
+    let finds: Vec<i64> = run.placed[h]
+        .windows(2)
+        .filter(|w| w[1].0 - w[0].0 > 50_000_000)
+        .map(|w| w[1].0)
+        .collect();
+    // 0 ms and 35 ms ahead, each with the next look, which says the speed.
+    for look in [0, 3] {
+        let part = TICK_NS as f32 / ((AHEAD_MS[look + 1] - AHEAD_MS[look]) * 1_000_000) as f32;
+        let (mut near, mut away) = (Vec::new(), Vec::new());
+        for w in run.asked.windows(2) {
+            let (now, before) = (w[1].0, w[0].1[h]);
+            let t = now - first_tick;
+            if t < fast.0 || t > fast.1 {
+                continue;
+            }
+            let tracked = |p: Option<Place>| p.filter(|p| p.tracked);
+            let (Some(is), Some(a), Some(b)) = (
+                tracked(w[1].1[h][look]),
+                tracked(before[look]),
+                tracked(before[look + 1]),
+            ) else {
+                continue;
+            };
+            let path =
+                std::array::from_fn(|k| a.position[k] + (b.position[k] - a.position[k]) * part);
+            let i = finds.partition_point(|&f| f <= now);
+            let found = i > 0 && now - finds[i - 1] < 120_000_000;
+            let part_of = if found { &mut near } else { &mut away };
+            part_of.push(apart_cm(path, is.position));
+        }
+        for (when, v) in [
+            ("no return near", &mut away),
+            ("just after a return", &mut near),
+        ] {
+            println!(
+                "{} hand: corrections in fast play, asked {} ms ahead, {when} ({}), cm middle / worst tenth / worst hundredth: {}",
+                ["left", "right"][h],
+                AHEAD_MS[look],
+                v.len(),
+                three(v, [0.5, 0.9, 0.99])
+            );
+        }
+    }
+}
+
 #[test]
-#[ignore = "needs PF_HANDS_RECORDING, PF_HANDS_CALIBRATION and PF_HANDS_REFERENCE"]
+#[ignore = "needs PF_HANDS_RECORDING and PF_HANDS_REFERENCE"]
 fn a_real_sitting_places_the_hands_as_the_proof_does() {
     let reference: serde_json::Value =
         serde_json::from_slice(&std::fs::read(env("PF_HANDS_REFERENCE")).unwrap()).unwrap();
@@ -206,11 +408,19 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
     }
     let index: HashMap<u32, usize> = us.iter().enumerate().map(|(k, &u)| (u as u32, k)).collect();
 
-    let calibration = Calibration::read(env("PF_HANDS_CALIBRATION").as_ref()).unwrap();
+    let recording = env("PF_HANDS_RECORDING");
+    let file = std::env::var_os("PF_HANDS_CALIBRATION");
     let headset = Arc::new(Headset::new());
-    let hands = Hands::new(headset.clone(), calibration).expect("the library takes the rig");
+    let hands = match &file {
+        Some(file) => {
+            let calibration = Calibration::read(file.as_ref()).unwrap();
+            Hands::new(headset.clone(), calibration).expect("the library takes the rig")
+        }
+        None => Hands::of_headset(headset.clone(), &cameras(&recording), None)
+            .expect("the headset's numbers are in range"),
+    };
     let first_tick = zero + ORIGIN_NS;
-    let run = run(&env("PF_HANDS_RECORDING"), &headset, &hands, first_tick);
+    let run = run(&recording, &headset, &hands, first_tick, file.is_none());
 
     let mut found = vec![[false; 2]; us.len()];
     let mut unknown = 0;
@@ -292,12 +502,32 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
         );
     }
 
+    for (h, list) in run.placed.iter().enumerate() {
+        let first = list
+            .first()
+            .map_or(f64::NAN, |p| (p.0 - first_tick) as f64 / 1e9);
+        println!(
+            "{} hand: first placed at {first:.1} s",
+            ["left", "right"][h]
+        );
+        unfelt(&run, h, first_tick);
+    }
+    let part = (
+        times[fast[0] as usize],
+        times[fast[fast.len() - 1] as usize],
+    );
+    for h in 0..2 {
+        corrections(&run, h, first_tick, part);
+    }
+
     // Returns: a hand held where it was last placed, then placed again.
     for h in 0..2 {
         let (mut jumps, mut turns, mut long) = (Vec::new(), Vec::new(), 0);
         let mut held_since = None;
         let mut before: Option<Place> = None;
-        for (now, places) in &run.asked {
+        // The largest step a tick, from the held place to 150 ms after the return, and after it.
+        let mut largest: [[Vec<f64>; 2]; 2] = Default::default();
+        for (i, (now, places)) in run.asked.iter().enumerate() {
             let p = places[h][0];
             match (before, p) {
                 (Some(b), Some(p)) if !b.tracked && p.tracked => {
@@ -308,6 +538,23 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
                     jumps.push(f64::from(d) * 100.0);
                     turns.push(angle(b.orientation, p.orientation));
                     long += usize::from(held_since.is_some_and(|s: i64| now - s > 1_000_000_000));
+                    let ticks = (150_000_000 / TICK_NS) as usize;
+                    let after = &run.asked[i - 1..(i + ticks + 1).min(run.asked.len())];
+                    let steps: Vec<(f64, f64)> = after
+                        .windows(2)
+                        .filter_map(|w| Some((w[0].1[h][0]?, w[1].1[h][0]?)))
+                        .map(|(a, b)| {
+                            let turn = angle(a.orientation, b.orientation);
+                            (apart_cm(a.position, b.position), turn)
+                        })
+                        .collect();
+                    for (skip, [cm, degrees]) in largest.iter_mut().enumerate() {
+                        let max = |f: fn(&(f64, f64)) -> f64| {
+                            steps.iter().skip(skip).map(f).fold(0.0, f64::max)
+                        };
+                        cm.push(max(|s| s.0));
+                        degrees.push(max(|s| s.1));
+                    }
                 }
                 _ => {}
             }
@@ -328,6 +575,17 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
             percentile(&mut turns, 0.9),
             percentile(&mut turns, 1.0)
         );
+        for (from, [cm, degrees]) in ["with the return's own", "after the return's own"]
+            .iter()
+            .zip(&mut largest)
+        {
+            println!(
+                "{} hand: largest step a tick within 150 ms of a return, {from} step, middle / worst tenth / largest: cm {}, degrees {}",
+                ["left", "right"][h],
+                spread(cm),
+                spread(degrees)
+            );
+        }
     }
 
     let mut apart: Vec<f64> = run.clocks_apart.iter().map(|ns| ns / 1e6).collect();
@@ -372,6 +630,9 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
 
     if let Ok(dir) = std::env::var("PF_HANDS_OUT") {
         write_run(&dir, &run, zero);
+    }
+    if file.is_none() {
+        return;
     }
     assert_eq!(quick, late.len(), "every raise found within 0.5 s");
     assert!(
