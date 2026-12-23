@@ -67,6 +67,10 @@ fn a_painter_reads_the_clock() {
         assert_eq!(tree.done, tree::Work::default());
     }
     assert!(tree.animating(), "it goes on");
+    tree.clock(7.0);
+    frame(&mut tree);
+    let (t, age) = read.get();
+    assert!(t == 7.0 && (age - 1.0).abs() < 1e-9, "the owner's time");
     let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
     let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
     let start = std::time::Instant::now();

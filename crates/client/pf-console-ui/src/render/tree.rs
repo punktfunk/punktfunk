@@ -451,8 +451,10 @@ pub(crate) struct Tree {
     pub(super) bump: Spring,
     pub(super) recoiling: Option<NodeId>,
     pub(super) bump_axis: Axis,
-    /// The tree's clock: how much time its frames have been given, seconds.
+    /// How much time its frames have been given, seconds.
     pub(super) age: f64,
+    /// The time a painter reads, where that is not [`Self::age`] ([`Tree::clock`]).
+    pub(super) time: Option<f64>,
     /// This frame's Reduce Motion.
     pub(super) reduced: bool,
     /// The last frame drew a painter that reads the clock where a person sees it.
@@ -517,6 +519,7 @@ impl Default for Tree {
             recoiling: None,
             bump_axis: Axis::Vertical,
             age: 0.0,
+            time: None,
             reduced: false,
             clock_shows: false,
             entrance: None,
@@ -564,6 +567,13 @@ impl Tree {
     /// stands where its lengths come to at this scale, as a row of a `MenuList` does.
     pub(crate) fn rest_whole(&mut self) {
         self.whole = true;
+    }
+
+    /// The next frame is drawn at `t` seconds of its owner's clock. Trees that share a clock show
+    /// one time, so a spinner goes on where the one before it stood. A tree that is told none
+    /// counts from its own first frame.
+    pub(crate) fn clock(&mut self, t: f64) {
+        self.time = Some(t);
     }
 
     /// `v` px, or the whole pixel nearest to it ([`Self::rest_whole`]).

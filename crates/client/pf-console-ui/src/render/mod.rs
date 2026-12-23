@@ -134,8 +134,8 @@ pub(crate) struct Look {
     pub(crate) recoil: f64,
     /// The number it was given a goal for, on its way: where a knob or a cursor stands.
     pub(crate) number: Option<f64>,
-    /// The tree's clock, seconds, and how long the node has been there: 0 in its first frame. Both
-    /// stay 0 for a painter that does not say it reads them ([`Painter::reads_clock`]).
+    /// The time, seconds ([`Tree::clock`]), and how long the node has been there: 0 in its first
+    /// frame. Both stay 0 for a painter that does not say it reads them ([`Painter::reads_clock`]).
     pub(crate) t: f64,
     pub(crate) age: f64,
 }

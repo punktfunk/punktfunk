@@ -308,6 +308,7 @@ impl Tree {
             typing: &mut self.typing,
             clock_shows: &mut self.clock_shows,
             age: self.age,
+            time: self.time.unwrap_or(self.age),
             reduced: self.reduced,
             all,
             plate: &mut self.plate,
@@ -404,8 +405,9 @@ struct Walk<'a> {
     painted: &'a mut Vec<IRect>,
     typing: &'a mut Option<(Rect, Option<f32>)>,
     clock_shows: &'a mut bool,
-    /// The tree's clock and its Reduce Motion.
+    /// How long the tree has been drawn, the time it shows, and its Reduce Motion.
     age: f64,
+    time: f64,
     reduced: bool,
     /// What the tree fills, on screen.
     all: Rect,
@@ -567,7 +569,7 @@ impl<'a> Walk<'a> {
         match &n.kind {
             Kind::Paint(Some(p)) if shown => {
                 if p.painter.reads_clock(self.reduced) {
-                    (look.t, look.age) = (self.age, self.age - n.born.unwrap_or(self.age));
+                    (look.t, look.age) = (self.time, self.age - n.born.unwrap_or(self.age));
                     *self.clock_shows |= self.seen(visible, view);
                 }
                 (p.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, &look);

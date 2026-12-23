@@ -150,7 +150,8 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         self.host.show(now);
     }
 
-    /// A frame can move focus and asks the shell for nothing: that takes no effect while it draws.
+    /// The console's clock is that of every tree. A frame can move focus and asks the shell for
+    /// nothing: that takes no effect while it draws.
     fn render(
         &mut self,
         canvas: &Canvas,
@@ -161,6 +162,7 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         ctx: &mut Ctx,
     ) {
         let (ui, fx) = (ctx.ui, &mut Outbox::default());
+        self.tree().clock(ctx.t);
         let props = self.now(ctx, fx);
         let step = |s: &mut Self, msg| {
             s.tell(msg, ctx, fx);
