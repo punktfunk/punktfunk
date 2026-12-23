@@ -3493,6 +3493,12 @@ fn hand_back_planned() -> Option<bool> {
     crate::vdisplay::held_managed_session().map(|held| held.restore_in.is_some())
 }
 
+/// Wait until the host has taken over the record of the last one. Its port and its VR socket
+/// answer before that; its first connect is served after it.
+fn adopted() {
+    assert!(wait_for(|| hand_back_planned() == Some(true)));
+}
+
 /// The socket the libei injector is pointed at.
 fn ei_relay() -> Option<String> {
     let home = std::env::var("XDG_RUNTIME_DIR").expect("the child's runtime dir");
@@ -3567,7 +3573,7 @@ fn a_vr_session_keeps_game_mode_until_it_ends() {
     goes_live(crate::vdisplay::ActiveKind::Gaming);
     let _host = host(20011, 0);
     let _driver = driver(0, 0);
-    assert_eq!(hand_back_planned(), Some(true), "the last host's");
+    adopted();
     let client = dial(20011, Some(headset()));
     assert!(client.vr().is_some());
     assert_eq!(hand_back_planned(), Some(false), "while vr runs");
@@ -3613,7 +3619,7 @@ fn a_vr_connect_on_a_desktop_releases_the_game_mode_left_behind() {
     goes_live(crate::vdisplay::ActiveKind::DesktopKde);
     let _host = host(20013, 0);
     let _driver = driver(0, 0);
-    assert_eq!(hand_back_planned(), Some(true), "the last host's");
+    adopted();
     server_hello(20013, vr_hello(true, true));
     assert_eq!(hand_back_planned(), None, "nothing is held");
 }
