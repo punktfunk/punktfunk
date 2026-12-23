@@ -129,16 +129,17 @@ fn follow_live_session(
     if revive {
         crate::vdisplay::release_autologin_mask(active.kind);
     }
-    let compositor = store_live_session(&active);
+    let compositor = store_live_session(&active, || false);
     (active, compositor)
 }
 
 /// Points the host at `active`, the live session, and returns its compositor. A
 /// `PUNKTFUNK_COMPOSITOR` pin is assumed to come with a hand-set env, so under one nothing is
-/// stored and the compositor is the pin's.
+/// stored and the compositor is the pin's. The session is not stored once `stopped` holds.
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn store_live_session(
     active: &crate::vdisplay::ActiveSession,
+    stopped: impl Fn() -> bool,
 ) -> Option<crate::vdisplay::Compositor> {
     if pf_host_config::config().compositor.is_some() {
         return crate::vdisplay::detect().ok();
@@ -146,6 +147,10 @@ fn store_live_session(
     // Capture and input open against the stored session. A new compositor instance bumps the
     // epoch, so this connect never reuses a node id from the dead one.
     crate::vdisplay::observe_session_instance(active);
+    // Taking note of a new instance can hold this for the 10 s of a `systemctl` call.
+    if stopped() {
+        return None;
+    }
     crate::vdisplay::apply_session_env(active);
     tracing::info!(
         active = ?active.kind,
@@ -159,6 +164,8 @@ fn store_live_session(
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn live_session() -> crate::vdisplay::ActiveSession {
     let active = crate::vdisplay::detect_active_session();
+    #[cfg(test)]
+    tests::READS.fetch_add(1, Ordering::SeqCst);
     #[cfg(test)]
     if let Some(kind) = *tests::LIVE.lock().unwrap() {
         return crate::vdisplay::ActiveSession { kind, ..active };
@@ -201,11 +208,13 @@ fn session_takes_vr() -> bool {
 /// With no live session, input stays where it was. A pin leaves the input backend to the
 /// operator. A seat's own host never reads the box's sessions.
 ///
-/// The input backend, the stored session and the socket file are host-wide. Once `stop` is set,
-/// the next session's connect may have set them, so nothing is written after that.
+/// The input backend, the stored session, its GPU and the socket file are host-wide. Once
+/// `stopped` holds, the next session's connect may have set them: each write reads it first.
 #[cfg(target_os = "linux")]
-pub(crate) fn aim_vr_input(stop: &std::sync::atomic::AtomicBool) {
-    let stopped = || stop.load(Ordering::SeqCst);
+pub(crate) fn aim_vr_input(stopped: impl Fn() -> bool) {
+    if stopped() {
+        return;
+    }
     if crate::native::plays_seat_mode() {
         let live = crate::seats::session_switch::aim_vr_input();
         tracing::info!(
@@ -214,7 +223,7 @@ pub(crate) fn aim_vr_input(stop: &std::sync::atomic::AtomicBool) {
         );
         return;
     }
-    if let Some(up_by) = crate::vdisplay::cancel_tv_restore_unless(stopped) {
+    if let Some(up_by) = crate::vdisplay::cancel_tv_restore_unless(&stopped) {
         while !stopped() && !session_takes_vr() && std::time::Instant::now() < up_by {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
@@ -223,14 +232,20 @@ pub(crate) fn aim_vr_input(stop: &std::sync::atomic::AtomicBool) {
         return;
     }
     crate::vdisplay::release_autologin_mask(live_session().kind);
-    // The release can wait for a Steam that closes a game, so the session is read again.
+    // The release can wait for a Steam that closes a game, so stop and session are read again.
+    if stopped() {
+        return;
+    }
     let _ = crate::session_gpu::observe(&live_session());
     let active = live_session();
     let managed = steam_in_managed_session();
     if stopped() {
         return;
     }
-    let mut compositor = store_live_session(&active);
+    let mut compositor = store_live_session(&active, &stopped);
+    if stopped() {
+        return;
+    }
     // The socket goes before the backend: a changed backend opens the one the file names.
     if managed {
         crate::vdisplay::point_injector_at_managed_session();
@@ -428,6 +443,15 @@ pub(crate) mod tests {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     pub(crate) static LIVE: std::sync::Mutex<Option<crate::vdisplay::ActiveKind>> =
         std::sync::Mutex::new(None);
+
+    /// How often the live session was read.
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    pub(crate) static READS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    /// VR connects' aims that have ended.
+    #[cfg(target_os = "linux")]
+    pub(crate) static AIMS_ENDED: std::sync::atomic::AtomicU32 =
+        std::sync::atomic::AtomicU32::new(0);
 
     /// Steam runs in the host's managed session, in a test that runs in a process of its own.
     #[cfg(target_os = "linux")]

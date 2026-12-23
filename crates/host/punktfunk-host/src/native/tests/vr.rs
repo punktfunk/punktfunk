@@ -3849,6 +3849,13 @@ fn a_vr_connect_on_a_seat_aims_input_where_its_steam_runs() {
         }
         leaves(client);
     }
+    set_backend_id("libei");
+    crate::compositor_route::aim_vr_input(|| true);
+    assert_eq!(
+        default_backend(),
+        Backend::Libei,
+        "a session that has ended"
+    );
     assert!(pf_host_config::session::get().is_none(), "session stored");
     assert_eq!(ei_relay(), None);
 }
@@ -3964,6 +3971,7 @@ fn a_stop_ends_the_wait_for_a_slow_aim() {
 /// backend, the session the host stores and that session's instance.
 #[test]
 fn a_late_aim_leaves_the_next_session_alone() {
+    use crate::compositor_route::tests::AIMS_ENDED;
     use crate::inject::{default_backend, set_backend_id, Backend};
     use crate::vdisplay::ActiveKind;
     const NAME: &str = "a_late_aim_leaves_the_next_session_alone";
@@ -3995,12 +4003,68 @@ fn a_late_aim_leaves_the_next_session_alone() {
     // Whatever the late aim reads, it is not what the next session set.
     goes_live(ActiveKind::DesktopGnome);
     go();
-    std::thread::sleep(Duration::from_secs(1));
+    let ended = || AIMS_ENDED.load(Ordering::SeqCst) == 1;
+    assert!(wait_for(ended), "the late aim ends");
     assert_eq!(default_backend(), Backend::GamescopeEi);
     assert_eq!(crate::vdisplay::session_epoch(), epoch);
     let stored = pf_host_config::session::get().expect("stored");
     let desktop = stored.xdg_current_desktop.as_deref();
     assert_eq!(desktop, Some("the next session"));
+}
+
+/// An aim reads the stop before each of its steps, so one that comes between two of them ends it
+/// there. A box with one GPU keeps no session GPU: the read of the session that step makes
+/// stands for it.
+#[test]
+fn an_aim_writes_nothing_once_its_session_has_ended() {
+    use crate::compositor_route::{aim_vr_input, resolve_compositor, tests::READS};
+    use crate::inject::{default_backend, Backend};
+    use crate::vdisplay::{session_epoch, ActiveKind};
+    const NAME: &str = "an_aim_writes_nothing_once_its_session_has_ended";
+    if child_with(NAME, true, |c, home| game_mode(c, home, TAKEN)).is_some() {
+        return;
+    }
+    let marked = || {
+        let stored = pf_host_config::session::get().expect("stored");
+        stored.xdg_current_desktop.as_deref() == Some("the next session")
+    };
+    // How many looks at the stop find the session running; then the reads of the live session,
+    // and whether a new instance was noted, the session stored, its socket named and the input
+    // backend set.
+    for (runs, want) in [
+        (0, (0, false, false, false, false)),
+        (1, (0, false, false, false, false)),
+        (2, (0, false, false, false, false)),
+        (3, (1, false, false, false, false)),
+        (4, (3, false, false, false, false)),
+        (5, (3, true, false, false, false)),
+        (6, (3, true, true, false, false)),
+        (7, (3, true, true, true, false)),
+        (8, (3, true, true, true, true)),
+    ] {
+        // The next session is on a desktop, so the Game Mode the aim finds is a new instance.
+        goes_live(ActiveKind::DesktopKde);
+        let auto = punktfunk_core::config::CompositorPref::Auto;
+        resolve_compositor(auto, false, false, true).expect("a desktop");
+        assert_eq!(default_backend(), Backend::KwinFakeInput);
+        let mut env = (*pf_host_config::session::get().expect("stored")).clone();
+        env.xdg_current_desktop = Some("the next session".into());
+        pf_host_config::session::set(env, true);
+        let runtime = std::env::var("XDG_RUNTIME_DIR").ok();
+        let _ = std::fs::remove_file(pf_paths::gamescope_ei_socket_file(runtime.as_deref()));
+        let (epoch, reads) = (session_epoch(), READS.load(Ordering::SeqCst));
+        goes_live(ActiveKind::Gaming);
+        let looks = std::cell::Cell::new(0);
+        aim_vr_input(|| looks.replace(looks.get() + 1) >= runs);
+        let did = (
+            READS.load(Ordering::SeqCst) - reads,
+            session_epoch() != epoch,
+            !marked(),
+            ei_relay().is_some(),
+            default_backend() == Backend::GamescopeEi,
+        );
+        assert_eq!(did, want, "it runs for {runs} looks");
+    }
 }
 
 /// How long an aim waits for a session after a hand-back.
@@ -4222,14 +4286,14 @@ fn an_aim_after_a_hand_back_waits_no_longer_than_that_allows() {
     assert!(wait_for(|| hand_back_planned().is_none()), "it has ended");
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {
-        let aim = s.spawn(|| aim_vr_input(&stop));
+        let aim = s.spawn(|| aim_vr_input(|| stop.load(Ordering::SeqCst)));
         std::thread::sleep(Duration::from_millis(500));
         assert!(!aim.is_finished(), "it waits");
         stop.store(true, Ordering::SeqCst);
         aim.join().expect("the aim");
     });
     assert!(from.elapsed() < SESSION_WITHIN / 2, "{:?}", from.elapsed());
-    aim_vr_input(&AtomicBool::new(false));
+    aim_vr_input(|| false);
     assert!(from.elapsed() >= SESSION_WITHIN, "{:?}", from.elapsed());
     assert_eq!(
         crate::inject::default_backend(),

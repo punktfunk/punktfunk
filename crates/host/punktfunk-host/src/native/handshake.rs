@@ -1798,7 +1798,11 @@ async fn aim_vr_input(
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> super::stream::vr::Aim {
     use super::stream::vr::Aim;
-    let aim = move || crate::compositor_route::aim_vr_input(&stop);
+    let aim = move || {
+        crate::compositor_route::aim_vr_input(|| stop.load(Ordering::SeqCst));
+        #[cfg(test)]
+        crate::compositor_route::tests::AIMS_ENDED.fetch_add(1, Ordering::SeqCst);
+    };
     let mut aim = tokio::task::spawn_blocking(aim);
     match tokio::time::timeout(VR_AIM_WITHIN, &mut aim).await {
         Ok(Ok(())) => Aim::Settled,
