@@ -4744,9 +4744,20 @@ fn a_desk() -> Arc<crate::native::stream::vr::FakeSteamvr> {
     owners_steamvr()
 }
 
-/// The desk of a flat game streams beside the VR stream, at the headset's rate and its share of
-/// the bitrate, from the game's start until it ends or a VR game draws. The end of the VR game
-/// brings it back after three seconds. Before the flat game nothing looks for a desk.
+/// The words of the next access unit of the desk ([`fake_desk`]'s encoder).
+fn desk_words(client: &NativeClient) -> [u64; 5] {
+    let unit = client.next_screen_frame(1, HANG).expect("the desk");
+    let mut words = unit.data.chunks_exact(8);
+    std::array::from_fn(|_| {
+        let word = words.next().expect("five words");
+        u64::from_le_bytes(word.try_into().expect("8 bytes"))
+    })
+}
+
+/// The desk of a flat game streams beside the VR stream, picture after picture, at the headset's
+/// rate and its share of the bitrate, from the game's start until it ends or a VR game draws. The
+/// end of the VR game brings the desk back after three seconds. Before the flat game nothing looks
+/// for a desk.
 #[test]
 fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
     let test = "a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws";
@@ -4770,18 +4781,14 @@ fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
     // Its encoder opens at the asked size's share and moves to that of the size it encodes.
     let whole = u64::from(client.current_bitrate_kbps()) * 1000;
     let (w, h) = fake_desk::SIZE;
-    loop {
-        let picture = client.next_screen_frame(1, HANG).expect("the desk");
-        let words: Vec<u64> = picture
-            .data
-            .chunks_exact(8)
-            .map(|word| u64::from_le_bytes(word.try_into().expect("8 bytes")))
-            .collect();
-        assert_eq!(words[1..], [w.into(), h.into(), 90]);
-        if (1..whole / 5).contains(&words[0]) {
-            break;
+    let first = loop {
+        let [rate, words @ .., picture] = desk_words(&client);
+        assert_eq!(words, [w.into(), h.into(), 90]);
+        if (1..whole / 5).contains(&rate) {
+            break picture;
         }
-    }
+    };
+    assert!(wait_for(|| desk_words(&client)[4] > first), "it moves");
 
     vr_game.store(true, Ordering::SeqCst);
     assert!(turns(&client, false) < Duration::from_secs(1), "at once");
@@ -4832,8 +4839,8 @@ fn a_client_that_asks_for_no_room_screen_costs_no_look() {
     served.join().expect("the host").expect("it served");
 }
 
-/// A desk that goes takes the room screen with it and leaves the VR stream alone. The desk's
-/// return brings the screen back. A session that ends with the screen up ends its capture too,
+/// A desk that goes, or that another session captures, takes the room screen with it and leaves
+/// the VR stream alone. The desk's return brings the screen back. A session that ends with the screen up ends its capture too,
 /// and the next session gets a screen of its own.
 #[test]
 fn the_room_screen_follows_its_desk_and_ends_with_the_session() {
@@ -4853,6 +4860,12 @@ fn the_room_screen_follows_its_desk_and_ends_with_the_session() {
     turns(&client, false);
     stays(&client, false, Duration::from_secs(1));
     fake_desk::UP.store(true, Ordering::SeqCst);
+    turns(&client, true);
+    fake_desk::TAKEN.store(true, Ordering::SeqCst);
+    assert!(turns(&client, false) < Duration::from_secs(1), "at once");
+    assert!(wait_for(|| fake_desk::CAPTURES.load(Ordering::SeqCst) == 0));
+    stays(&client, false, Duration::from_secs(6));
+    fake_desk::TAKEN.store(false, Ordering::SeqCst);
     turns(&client, true);
     leaves(client);
     assert!(wait_for(|| fake_desk::CAPTURES.load(Ordering::SeqCst) == 0));

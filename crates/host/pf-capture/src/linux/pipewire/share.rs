@@ -248,6 +248,8 @@ pub(super) struct StreamCore {
     pub(super) raw_for_encoder: bool,
     /// `None` never shares.
     pub(super) key: Option<ShareKey>,
+    /// [`crate::VirtualOutputOpts::gives_way`].
+    pub(super) gives_way: bool,
     /// Gamescope XFixes reader, which every viewer's pointer comes from.
     pub(super) gs_cursor: Mutex<Option<xfixes_cursor::XFixesCursorSource>>,
 }
@@ -286,13 +288,21 @@ impl Drop for StreamCore {
     }
 }
 
-/// The streams that may be shared, by node. Weak: a stream lives by its capturers alone.
+/// This host's streams of the daemon's nodes, by node. Weak: a stream lives by its capturers alone.
 static LIVE: Mutex<Vec<(u32, Weak<StreamCore>)>> = Mutex::new(Vec::new());
 
 pub(super) fn register(node_id: u32, core: &Arc<StreamCore>) {
     let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     live.retain(|(_, c)| c.strong_count() > 0);
     live.push((node_id, Arc::downgrade(core)));
+}
+
+/// Whether a stream that does not give way runs on `node_id`. A reliable producer feeds one link
+/// only, so one that gives way beside it would stop its picture.
+pub(super) fn taken(node_id: u32) -> bool {
+    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut on_node = live.iter().filter(|(n, _)| *n == node_id);
+    on_node.any(|(_, c)| c.upgrade().is_some_and(|c| !c.gives_way && c.running()))
 }
 
 /// What an open with some [`ShareKey`] finds on a shareable node.
@@ -313,7 +323,7 @@ pub(super) fn find(node_id: u32, key: &ShareKey) -> Live {
     let on_node = live.iter().filter(|(n, _)| *n == node_id);
     let dead = |s| matches!(s, StreamStatus::Broken | StreamStatus::Errored);
     let mut healthy = (on_node.filter_map(|(_, c)| c.upgrade()))
-        .filter(|c| c.running() && !dead(c.shared.status()));
+        .filter(|c| c.key.is_some() && c.running() && !dead(c.shared.status()));
     let Some(core) = healthy.next() else {
         return Live::Free;
     };

@@ -42,6 +42,10 @@ impl VirtualDisplay for DeskDisplay {
         }
     }
 
+    fn gives_way(&self) -> bool {
+        true
+    }
+
     fn last_portal_cursor_mode(&self) -> Option<PortalCursorMode> {
         self.last_cursor_mode
     }
@@ -74,8 +78,8 @@ impl VirtualDisplay for DeskDisplay {
 mod tests {
     use super::*;
 
-    /// Whatever the source, the output is no display of the host's own. The
-    /// gamescope's node is captured as a gamescope's.
+    /// Whatever the source, the output is no display of the host's own, and its capture gives way.
+    /// The gamescope's node is captured as a gamescope's.
     #[test]
     fn a_desks_picture_is_captured_by_its_compositors_rules() {
         let steam = gamescope::SteamSession::of_the_box();
@@ -95,6 +99,7 @@ mod tests {
             };
             assert_eq!(desk.kind(), kind);
             assert_eq!(desk.ownership(), DisplayOwnership::External);
+            assert!(desk.gives_way());
         }
     }
 }

@@ -219,6 +219,7 @@ impl PortalCapturer {
             },
             policy,
             false,
+            false,
         )?
         .into_capturer(node_id, None, Some(portal), crate::HdrSource::PortalMonitor))
     }
@@ -226,7 +227,7 @@ impl PortalCapturer {
     /// Capturer for an already-created virtual output's PipeWire node.
     /// `opts.producer` supplies the producer contracts a node id cannot reveal, and
     /// `opts.studio_range` the session's range. `keepalive` releases the output with the
-    /// capturer.
+    /// capturer. One that gives way fails as [`crate::CaptureTaken`] on a node already captured.
     pub fn from_virtual_output(
         remote_fd: Option<OwnedFd>,
         node_id: u32,
@@ -235,6 +236,9 @@ impl PortalCapturer {
         opts: crate::VirtualOutputOpts,
         knobs: Knobs,
     ) -> Result<PortalCapturer> {
+        if opts.gives_way && share::taken(node_id) {
+            return Err(crate::CaptureTaken.into());
+        }
         let kwin = opts.producer == crate::Producer::Kwin;
         let capture = CaptureOpts {
             allow_zerocopy: opts.allow_zerocopy,
@@ -282,6 +286,7 @@ impl PortalCapturer {
             capture,
             opts.policy,
             shareable,
+            opts.gives_way,
         )?
         .into_capturer(
             node_id,
@@ -406,6 +411,7 @@ pub(super) fn negotiation_inputs(
 /// [`StreamConfig`] resolves here, once: every env and latch read the plan rests on.
 /// `preferred` seeds negotiation and sizes a Mutter virtual monitor. `shareable` joins the
 /// stream already on the node when its frames fit this open, and lets a later open join this.
+/// `gives_way` is [`crate::VirtualOutputOpts::gives_way`].
 fn spawn_pipewire(
     fd: Option<OwnedFd>,
     node_id: u32,
@@ -414,7 +420,10 @@ fn spawn_pipewire(
     // Encode-backend facts from the facade; never re-derived here.
     policy: ZeroCopyPolicy,
     shareable: bool,
+    gives_way: bool,
 ) -> Result<PwHandles> {
+    // A portal remote's node numbers are its own.
+    let daemons_node = fd.is_none();
     let opts = under_force_shm(opts);
     // `expect_exact_dims` is forwarded to the thread inside `opts`, not read here.
     let CaptureOpts {
@@ -522,9 +531,10 @@ fn spawn_pipewire(
         import_policy,
         raw_for_encoder,
         key: shareable.then_some(key),
+        gives_way,
         gs_cursor: Default::default(),
     });
-    if shareable {
+    if daemons_node {
         share::register(node_id, &core);
     }
     Ok(PwHandles {
@@ -554,6 +564,7 @@ impl Capturer for PortalCapturer {
     }
 
     fn try_latest(&mut self) -> Result<Option<CapturedFrame>> {
+        self.give_way()?;
         if self.shared.status() == StreamStatus::Broken {
             return Err(anyhow!(
                 "zero-copy GPU import lost (node {}): the import worker died, or a tiled or \
@@ -839,6 +850,16 @@ pub(super) fn convicted_lane(
 }
 
 impl PortalCapturer {
+    /// An error once this capture gives way and another is on its node.
+    fn give_way(&self) -> Result<()> {
+        match &self.core {
+            Some(core) if core.gives_way && share::taken(self.node_id) => {
+                Err(crate::CaptureTaken.into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// First frame can lag negotiation; later frames arrive at ~fps. Wait in
     /// 500 ms slices so a GPU-import poison or an errored stream fails within
     /// ~0.5 s instead of the full first-frame budget.
@@ -847,6 +868,7 @@ impl PortalCapturer {
         let deadline = started + budget;
         let mut ask_at = started + RENDER_REQUEST_EVERY;
         loop {
+            self.give_way()?;
             if self.shared.status() == StreamStatus::Broken {
                 return Err(anyhow!(
                     "zero-copy GPU import lost (node {}): the import worker died, or a tiled or \
@@ -1329,6 +1351,7 @@ mod status_reader_tests {
                 import_policy: Default::default(),
                 raw_for_encoder: false,
                 key: None,
+                gives_way: false,
                 gs_cursor: Default::default(),
             })),
             seat: Seat::Opener,
@@ -1390,6 +1413,47 @@ mod status_reader_tests {
             Err(e) if format!("{e}").contains("thread ended") => Latest::Ended,
             Err(e) => panic!("{e:#}"),
         }
+    }
+
+    /// A capture that gives way opens on no node that another capture is on. A running one ends
+    /// when such a capture opens on its node, and not for one that gives way too.
+    #[test]
+    fn a_capture_that_gives_way_ends_for_another_on_its_node() {
+        // No PipeWire node of any test in this process has this number.
+        const NODE: u32 = 0xF1A7;
+        let capture = |gives_way| {
+            let mut r = rig(At::Streaming, false);
+            r.cap.node_id = NODE;
+            let core = r.cap.core.as_mut().expect("the stream");
+            Arc::get_mut(core).expect("its one viewer").gives_way = gives_way;
+            super::share::register(NODE, core);
+            r
+        };
+        let taken = |e: anyhow::Error| e.downcast_ref::<crate::CaptureTaken>().is_some();
+        let (mut room, _second) = (capture(true), capture(true));
+        assert_eq!(latest(&mut room.cap), Latest::Idle);
+
+        let mut other = capture(false);
+        assert!(room.cap.try_latest().is_err_and(taken));
+        let first = room.cap.next_frame(crate::FirstFrame::Default);
+        assert!(first.is_err_and(taken));
+        assert_eq!(latest(&mut other.cap), Latest::Idle, "the other keeps on");
+        let opts = crate::VirtualOutputOpts {
+            gives_way: true,
+            ..Default::default()
+        };
+        let opened = PortalCapturer::from_virtual_output(
+            None,
+            NODE,
+            None,
+            Box::new(()),
+            opts,
+            crate::knobs::Knobs::default(),
+        );
+        assert!(opened.is_err_and(taken));
+
+        drop(other);
+        assert_eq!(latest(&mut room.cap), Latest::Idle);
     }
 
     /// `try_latest` once the stall grace has run out.

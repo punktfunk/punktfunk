@@ -724,8 +724,9 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
 }
 
 /// The room screen until its stop: the desk's picture, looked for again every [`DESK_AGAIN`]
-/// while there is none and after one that ended. Streams 8-bit SDR whatever range the VR stream
-/// runs in.
+/// while there is none and after one that ended. A gamescope that another session captures is
+/// none: that session's picture must not stop. Streams 8-bit SDR whatever range the VR stream runs
+/// in. Each reason for no picture is logged once until there is one.
 fn run_room_screen(
     mut base: ScreenBase,
     mut run: ScreenRun,
@@ -740,10 +741,10 @@ fn run_room_screen(
         chroma: base.plan.chroma,
     };
     base.bit_depth = verdict.bit_depth;
-    let mut told = false;
+    let mut told = "";
     while !run.leaving(&base) {
+        let mut none = "";
         if let Some(vd) = desk() {
-            told = false;
             base.compositor = vd.kind().compositor();
             base.plan = desk_plan(&base.terms, codec, &verdict, base.compositor);
             let mut display = ScreenDisplay {
@@ -755,18 +756,31 @@ fn run_room_screen(
             };
             let au_seq = run.seq.au_seq.load(Ordering::Relaxed);
             match display.build(&base, &run, au_seq, 1..=4) {
-                Ok(pipe) => run_pipelines(&base, &mut run, &mut display, pipe),
+                Ok(pipe) => {
+                    told = "";
+                    run_pipelines(&base, &mut run, &mut display, pipe);
+                }
+                Err(e) if capture_taken(&e) => none = "another session captures it",
                 Err(e) => {
                     tracing::warn!(error = %format!("{e:#}"), "room screen did not build")
                 }
             }
             run.set_built(None);
             *run.encodes.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        } else if !std::mem::replace(&mut told, true) {
-            tracing::info!("no desk picture for the room screen");
+        } else {
+            none = "no gamescope with steam in it, no display kept for steamvr";
+        }
+        if !none.is_empty() && std::mem::replace(&mut told, none) != none {
+            tracing::info!(why = none, "no desk picture for the room screen");
         }
         run.wait_until(&base, std::time::Instant::now() + DESK_AGAIN);
     }
+}
+
+/// Whether a capture ended, or did not open, to give way to another session's
+/// ([`pf_capture::CaptureTaken`]).
+fn capture_taken(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<pf_capture::CaptureTaken>().is_some()
 }
 
 /// The room screen's plan on `compositor`: a mirror's, which takes no cursor channel. A gamescope
@@ -849,6 +863,8 @@ struct ScreenLoss<'a> {
     run: &'a ScreenRun,
     display: &'a mut ScreenDisplay,
     au_seq: u32,
+    /// Another session captures the source: no later build may take it back.
+    taken: bool,
     #[cfg(target_os = "linux")]
     lease: Option<crate::capture::OutputLease>,
 }
@@ -883,10 +899,11 @@ impl CaptureLossRebuild for ScreenLoss<'_> {
         let attempts = if first { 1..=1 } else { 2..=2 };
         self.display
             .build(self.base, self.run, self.au_seq, attempts)
+            .inspect_err(|e| self.taken = capture_taken(e))
     }
 
     fn ending(&self) -> bool {
-        self.run.leaving(self.base)
+        self.taken || self.run.leaving(self.base)
     }
 
     fn budget_compositor(&self) -> Option<crate::vdisplay::Compositor> {
@@ -949,6 +966,7 @@ fn run_pipelines(
         let lost = match stream_screen(base, run, vd, &mut pipe, epoch, &mut au_seq, &mut rebuilds)
         {
             Ended::Stop => break,
+            Ended::Lost(e) if capture_taken(&e) => break,
             Ended::Lost(e) => e,
         };
         epoch = epoch.wrapping_add(1);
@@ -963,6 +981,7 @@ fn run_pipelines(
                     run,
                     display,
                     au_seq,
+                    taken: false,
                     #[cfg(target_os = "linux")]
                     lease: pipe.lease.take(),
                 };
@@ -972,6 +991,7 @@ fn run_pipelines(
             });
         pipe = match rebuilt {
             Ok(p) => p,
+            Err(e) if capture_taken(&e) => break,
             Err(e) => {
                 tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen is left out");
                 break;
