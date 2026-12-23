@@ -454,7 +454,7 @@ impl<'a> Walk<'a> {
 
     /// Draws `node` and all it holds, moved and faded as its own motion has it. What it holds fades
     /// painter by painter: one that lies on another shows it through.
-    fn node(&mut self, node: NodeId, view: &View, look: Look) {
+    fn node(&mut self, node: NodeId, view: &View, look: Look<'a>) {
         let moved = self.get(node).moved;
         let rect = self.get(node).rect.with_offset(view.at);
         let place = moved.place(rect);
@@ -487,7 +487,7 @@ impl<'a> Walk<'a> {
     }
 
     /// Draws `node` at `rect`, where `view` has it.
-    fn still(&mut self, node: NodeId, rect: Rect, view: &View, mut look: Look) {
+    fn still(&mut self, node: NodeId, rect: Rect, view: &View, mut look: Look<'a>) {
         let n = self.get(node);
         let recoil = n.motion.as_ref().and_then(|m| m.recoil);
         let pushes = self.recoiling == Some(node) && matches!(recoil, Some(Recoil::Each(_)));
@@ -525,6 +525,8 @@ impl<'a> Walk<'a> {
         });
         let view = grouped.as_ref().unwrap_or(view);
         look.number = n.moved.number;
+        let setting = n.motion.as_ref().and_then(|m| m.setting.as_ref());
+        look.swap = setting.and_then(|s| s.swap());
         look.arrived = n.moved.arrived.unwrap_or(look.arrived);
         // A press dips the focused node with its plate.
         let dip = match self.focus {
@@ -638,7 +640,7 @@ impl<'a> Walk<'a> {
         Rect::from_ltrb(all.left - more, rect.top, all.right + more, rect.bottom)
     }
 
-    fn children(&mut self, node: NodeId, view: &View, look: Look) {
+    fn children(&mut self, node: NodeId, view: &View, look: Look<'a>) {
         for i in 0..self.nodes.child_count(node) {
             let child = self.nodes.child_at_index(node, i).expect("a child");
             let (n, was) = (self.get(child), self.leaves);
@@ -654,7 +656,7 @@ impl<'a> Walk<'a> {
     /// node; past an end it does only while the scroll rests on that end. A sideways scroll is
     /// cut there, a list fades. At the tree's own side a sideways one is not cut in view, and it
     /// cuts nothing above or below it: a plate's shadow falls there.
-    fn scroll(&mut self, node: NodeId, s: &Scrolled, rect: Rect, view: &View, look: Look) {
+    fn scroll(&mut self, node: NodeId, s: &Scrolled, rect: Rect, view: &View, look: Look<'a>) {
         let (offset, max) = (s.scroll.offset, s.scroll.max);
         let air = (PLATE_AIR * self.k) as f32;
         let past = |hidden: f32| if hidden > 0.5 { 0.0 } else { air };
@@ -770,7 +772,7 @@ impl<'a> Walk<'a> {
 
     /// The next target's look, standing in a node with the look `around`. One that leaves keeps the
     /// look it had, and is no target.
-    fn look(&mut self, n: &Node, around: Look) -> Look {
+    fn look(&mut self, n: &Node, around: Look) -> Look<'a> {
         let i = self.targets;
         self.targets += usize::from(!self.leaves);
         Look {

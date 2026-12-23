@@ -763,7 +763,7 @@ pub(crate) fn rest(
     (Some(centre), soft.min(left(a, b)).max(0.0))
 }
 
-pub(crate) struct SlipPrev {
+struct SlipPrev {
     /// Index and [`RowSpec::id`] both: the screen rebuilds rows every frame, so an index
     /// alone would slide this text onto whichever row inherited it.
     row: usize,
@@ -1413,6 +1413,12 @@ impl MenuList {
     ) {
         // Gate on index AND id: an index is not identity across a rebuild.
         let slip = (self.slip_prev.as_ref()).filter(|p| p.row == i && p.id == row.id);
+        let slip = slip.map(|p| Slip {
+            was: &p.text,
+            offset: p.offset,
+            pos: self.slip.pos,
+            arm: p.arm,
+        });
         let (_, st) = &self.state[i];
         let look = RowLook {
             focus: st.focus,
@@ -1421,7 +1427,7 @@ impl MenuList {
                 .entrance
                 .map_or(EntranceAt::SETTLED, |e| e.at(i, self.age)),
             recoil: self.bump.pos * k * whip(i.abs_diff(self.cursor)),
-            slip: slip.map(|p| (p, self.slip.pos)),
+            slip,
             in_card: self.in_card,
         };
         look.draw(canvas, ui, fonts, row, cell, k, dot_gutter);
@@ -1435,6 +1441,29 @@ pub(crate) fn whip(steps: usize) -> f64 {
     1.0 / (1.0 + 0.12 * steps as f64)
 }
 
+/// A stepped value on its way to its place, and the one that makes way for it. Design units.
+#[derive(Clone, Copy)]
+pub(crate) struct Slip<'a> {
+    was: &'a str,
+    /// Where the former value stands from the new one.
+    offset: f64,
+    /// How far the new value is from its place, and how far it was when it set out.
+    pos: f64,
+    arm: f64,
+}
+
+impl Slip<'_> {
+    /// From `was` by a step `way`, 1 or −1. The new value has `left` steps to go of `from`.
+    pub(crate) fn of(was: &str, way: f64, left: f64, from: f64) -> Slip<'_> {
+        Slip {
+            was,
+            offset: -SLIP_DP * way,
+            pos: SLIP_DP * left,
+            arm: SLIP_DP * from,
+        }
+    }
+}
+
 /// What moves in a row this frame, beside the cell it lies in.
 #[derive(Clone, Copy)]
 pub(crate) struct RowLook<'a> {
@@ -1445,8 +1474,7 @@ pub(crate) struct RowLook<'a> {
     pub(crate) arrived: EntranceAt,
     /// Down by this much: the recoil of a refused step, px.
     pub(crate) recoil: f64,
-    /// The value a step is sliding out, and how far the slide has gone, design units.
-    pub(crate) slip: Option<(&'a SlipPrev, f64)>,
+    pub(crate) slip: Option<Slip<'a>>,
     pub(crate) in_card: bool,
 }
 
@@ -1661,19 +1689,16 @@ impl RowLook<'_> {
         };
         let words = fonts.at(Type::VALUE, k);
         let place = |s: &str| val_right - f64::from(words.measure(s));
-        let slipping = self.slip.map(|(p, _)| p);
-        let dx = self.slip.map_or(0.0, |(_, pos)| pos * k);
-        // Same row-gate as `dx`: one slip spring for the list, so an
-        // ungated fade blanks every value. Signed, not `.abs()`, so
-        // overshoot through zero does not fade the ghost back in.
-        let gone = (self.slip).map_or(0.0, |(p, pos)| (pos / p.arm).clamp(0.0, 1.0) as f32);
+        let dx = self.slip.map_or(0.0, |s| s.pos * k);
+        // Signed, not `.abs()`, so overshoot through zero does not fade the ghost back in.
+        let gone = (self.slip).map_or(0.0, |s| (s.pos / s.arm).clamp(0.0, 1.0) as f32);
         let alpha = |c: Color4f, a: f32| Color4f { a: c.a * a, ..c };
         // Truncate the head before placing: right-align the drawn string.
         // Measuring the untruncated one floats long values short of the edge.
         let shown = truncate_head(&words, value, vmax);
         // Clip the field only while slipping: the list clip is the full
         // window, and a settled value already fits.
-        if slipping.is_some() {
+        if self.slip.is_some() {
             canvas.save();
             canvas.clip_rect(
                 Rect::from_ltrb((val_right - vmax) as f32, r.top, val_right as f32, r.bottom),
@@ -1681,10 +1706,10 @@ impl RowLook<'_> {
                 true,
             );
         }
-        if let Some(p) = slipping {
-            let prev_text = truncate_head(&words, &p.text, vmax);
-            let x = place(&prev_text) + dx + p.offset * k;
-            words.draw(canvas, &prev_text, x, centred, alpha(vcolor, gone));
+        if let Some(s) = self.slip {
+            let was = truncate_head(&words, s.was, vmax);
+            let x = place(&was) + dx + s.offset * k;
+            words.draw(canvas, &was, x, centred, alpha(vcolor, gone));
         }
         let x = place(&shown) + dx;
         #[cfg(test)]
@@ -1692,7 +1717,7 @@ impl RowLook<'_> {
             crate::textprobe::cut_next();
         }
         words.draw(canvas, &shown, x, centred, alpha(vcolor, 1.0 - gone));
-        if slipping.is_some() {
+        if self.slip.is_some() {
             canvas.restore(); // value-field clip
         }
         if !preedit.is_empty() {

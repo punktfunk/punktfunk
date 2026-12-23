@@ -1,12 +1,11 @@
 //! A list's row as a painter: today's row drawing, from its [`RowSpec`] and its look.
 //!
 //! It draws one row on its own. A switch's knob stands where the look's number has it, and
-//! without one at rest. A value changes without the slide a
-//! step gives it, and room for a header is the list's to leave.
+//! without one at rest. Room for a header is the list's to leave.
 
 use crate::render::{Look, Painter};
 use crate::theme::{Fonts, Frame};
-use crate::widgets::{dot_gutter, Control, RowLook, RowSpec, ROW_H};
+use crate::widgets::{dot_gutter, Control, RowLook, RowSpec, Slip, ROW_H};
 use skia_safe::{Canvas, Rect};
 
 impl Painter for RowSpec {
@@ -21,7 +20,7 @@ impl Painter for RowSpec {
             knob: look.number.unwrap_or(f64::from(u8::from(on))),
             arrived: look.arrived,
             recoil: look.recoil,
-            slip: None,
+            slip: look.swap.map(|s| Slip::of(s.was, s.way, s.left, s.from)),
             in_card: false,
         };
         let gutter = dot_gutter(std::slice::from_ref(self), k);

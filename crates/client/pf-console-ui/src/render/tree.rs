@@ -231,6 +231,11 @@ pub(crate) enum Attr {
     /// What its owner finds it by ([`Tree::focus_on`]).
     Id(Option<String>),
     Painter(Option<Painted>),
+    /// What it is set to, for a painter that shows a change of it: once a step on it, OK or a
+    /// direction, has changed this, the former setting is in [`super::Look::swap`] until the new one
+    /// has taken its place. A change that no step made shows at once, and so does every one under
+    /// Reduce Motion.
+    Value(Option<String>),
     Style(Type),
     Tone(Tone),
     /// Gives a value a goal. The tree moves it there from where it is.
@@ -843,6 +848,11 @@ impl Tree {
                 if !self.sized(node) {
                     self.filled.push(node);
                 }
+            }
+            Attr::Value(None) if self.node(node).motion.is_none() => {}
+            Attr::Value(value) => {
+                let reduced = self.reduced;
+                self.motion(node).value(value, reduced);
             }
             Attr::Send(moves, to) => self.motion(node).send(moves, to),
             Attr::Enter(enter) => self.motion(node).enter = enter,

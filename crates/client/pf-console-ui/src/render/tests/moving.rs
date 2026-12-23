@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::motionprobe::{Drew, Rules, DT};
+use std::cell::RefCell;
 
 /// The spring the tests send things on.
 const KC: (f64, f64) = crate::anim::springs::FOCUS.kc();
@@ -809,4 +810,85 @@ fn a_row_closes_up_by_the_rules() {
         assert_eq!(w.tree.targets()[at], new);
         assert!(w.tree.current(row).is_some() && w.tree.leaving.is_empty());
     }
+}
+
+/// Keeps what its look last said of a swap: the former setting, the way, and how far is left.
+#[derive(Clone, Default)]
+struct Swaps(Rc<RefCell<Option<(String, f64, f64)>>>);
+
+impl PartialEq for Swaps {
+    fn eq(&self, other: &Swaps) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Painter for Swaps {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (100.0, 50.0)
+    }
+
+    fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, look: &Look) {
+        let swap = look.swap.map(|s| (s.was.to_owned(), s.way, s.left));
+        *self.0.borrow_mut() = swap;
+    }
+}
+
+/// A setting that a step changes swaps with the one before it, from the side the step points to. A
+/// change that no step made, and a step that changes nothing, show no swap.
+#[test]
+fn a_step_that_changes_a_setting_swaps_it() {
+    let (mut tree, seen) = (Tree::default(), Swaps::default());
+    let node = tree.create(Kind::Paint(Some(Painted::new(seen.clone()))));
+    tree.set(node, Attr::Focusable(Some(4.0)));
+    tree.listen(node, "move", true);
+    tree.append(tree.root(), node);
+    let is = |to: &str| Attr::Value(Some(to.into()));
+    let step = |tree: &mut Tree, dir| {
+        tree.menu(MenuEvent::Move(dir), &mut |_, _| true);
+    };
+    let swap = || seen.0.borrow().clone();
+    tree.set(node, is("10"));
+    frame(&mut tree);
+    tree.set(node, is("20"));
+    frame(&mut tree);
+    assert_eq!(swap(), None, "nobody stepped");
+    assert!(!tree.animating());
+
+    step(&mut tree, MenuDir::Right);
+    frame(&mut tree);
+    tree.set(node, is("30"));
+    frame(&mut tree);
+    assert_eq!(swap(), None, "the step was a frame ago");
+
+    step(&mut tree, MenuDir::Right);
+    tree.set(node, is("40"));
+    frame(&mut tree);
+    let (was, way, left) = swap().expect("it swaps");
+    assert_eq!((was.as_str(), way), ("30", 1.0));
+    assert!((0.5..1.0).contains(&left), "{left}");
+    assert_eq!(tree.done.layouts, 0);
+    // The next step comes before the first one's setting is there.
+    step(&mut tree, MenuDir::Right);
+    tree.set(node, is("50"));
+    frame(&mut tree);
+    let (was, _, further) = swap().expect("it still swaps");
+    assert!(was == "40" && further > left && further <= 1.5, "{further}");
+    let mut frames = 0;
+    while tree.animating() {
+        frame(&mut tree);
+        frames += 1;
+    }
+    assert!(swap().is_none() && frames < 60, "{frames} frames");
+
+    step(&mut tree, MenuDir::Left);
+    tree.set(node, is("40"));
+    frame(&mut tree);
+    let (_, way, left) = swap().expect("it swaps back");
+    assert!(way == -1.0 && left < 0.0, "{left}");
+    frame_reduced(&mut tree);
+    assert_eq!(swap(), None, "Reduce Motion ends it");
+    step(&mut tree, MenuDir::Right);
+    tree.set(node, is("50"));
+    frame_reduced(&mut tree);
+    assert_eq!(swap(), None);
 }

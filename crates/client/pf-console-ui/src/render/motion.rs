@@ -8,7 +8,7 @@
 //! read that.
 
 use super::tree::{Follow, Kind, Node, Tree};
-use super::{Event, Fire};
+use super::{Event, Fire, Swap};
 use crate::anim::{entrances, Entrance, EntranceAt, Spring};
 use crate::anim::{springs, BUMP_V, ENTER_RISE, ENTER_SCALE, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
 use crate::el::scroll::Scroll;
@@ -145,6 +145,55 @@ impl Sliding {
     }
 }
 
+/// The furthest a held direction drives a setting from its place, in steps.
+const PILES: f64 = 1.5;
+
+/// What a node is set to, and what a step took it from ([`super::Attr::Value`]).
+#[derive(Default)]
+pub(super) struct Setting {
+    now: String,
+    /// The way of a step the node took since the last frame, 0 for none.
+    pub(super) stepped: i32,
+    was: Option<String>,
+    way: f64,
+    /// How far `now` is from its place, in steps, and how far it was when it set out.
+    left: Spring,
+    from: f64,
+}
+
+impl Setting {
+    /// Only a change that a step made swaps. The speed of the swap before it stays.
+    fn set(&mut self, to: String, reduced: bool) {
+        let was = std::mem::replace(&mut self.now, to);
+        let way = f64::from(std::mem::take(&mut self.stepped));
+        if way == 0.0 || reduced || was == self.now {
+            return;
+        }
+        self.left.pos = (self.left.pos + way).clamp(-PILES, PILES);
+        // A step back that meets the one before it half-way has nowhere to go.
+        self.was = (self.left.pos != 0.0).then_some(was);
+        (self.way, self.from) = (way, self.left.pos);
+    }
+
+    fn step(&mut self, dt: f64, snap: bool) {
+        self.stepped = 0;
+        self.left.step_spec(0.0, springs::FOCUS, dt);
+        self.left.settle(0.0, 0.002, 0.02);
+        if snap || (self.left.pos, self.left.vel) == (0.0, 0.0) {
+            (self.was, self.left) = (None, Spring::rest(0.0));
+        }
+    }
+
+    pub(super) fn swap(&self) -> Option<Swap<'_>> {
+        Some(Swap {
+            was: self.was.as_deref()?,
+            way: self.way,
+            left: self.left.pos,
+            from: self.from,
+        })
+    }
+}
+
 /// The axis a direction runs along, and which way: down and right count up.
 pub(super) fn along(dir: MenuDir) -> (Axis, i32) {
     match dir {
@@ -249,9 +298,23 @@ pub(super) struct Motion {
     pub(super) behind: Spring,
     pub(super) recoil: Option<Recoil>,
     pub(super) slide: Option<Sliding>,
+    pub(super) setting: Option<Setting>,
 }
 
 impl Motion {
+    /// Gives it a setting, or a new one. The first one stands at once.
+    pub(super) fn value(&mut self, to: Option<String>, reduced: bool) {
+        match (to, &mut self.setting) {
+            (Some(to), Some(setting)) => setting.set(to, reduced),
+            (to, setting) => {
+                *setting = to.map(|now| Setting {
+                    now,
+                    ..Setting::default()
+                });
+            }
+        }
+    }
+
     pub(super) fn slide(&mut self, to: Option<Slide>) {
         let was = self.slide.take().unwrap_or_default();
         self.slide = to.map(|to| {
@@ -351,6 +414,7 @@ impl Motion {
         let slides = |s: &Sliding| s.scroll.moving() || s.scroll.following();
         there
             && !self.slide.as_ref().is_some_and(slides)
+            && self.setting.as_ref().is_none_or(|s| s.was.is_none())
             && self.coming.is_none()
             && self.tracks.iter().flatten().all(Track::still)
     }
@@ -601,6 +665,9 @@ impl Tree {
                 if let Some(track) = &mut motion.tracks[moves as usize] {
                     track.step(moves, dt, snap);
                 }
+            }
+            if let Some(setting) = &mut motion.setting {
+                setting.step(dt, fresh || reduced);
             }
             motion.behind.step(0.0, SPRING_K, SPRING_C, dt);
             motion.behind.settle(0.0, 0.25, 4.0);

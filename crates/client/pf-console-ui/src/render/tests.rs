@@ -1122,9 +1122,25 @@ fn words_stand_in_a_text() {
     tree.append(tree.root(), words);
 }
 
+impl Look<'_> {
+    /// The look without its swap, whose words are the tree's own.
+    fn kept(&self) -> Look<'static> {
+        Look {
+            focus: self.focus,
+            on: self.on,
+            arrived: self.arrived,
+            recoil: self.recoil,
+            number: self.number,
+            swap: None,
+            t: self.t,
+            age: self.age,
+        }
+    }
+}
+
 /// Draws nothing and keeps the look it was given last.
 #[derive(Clone, Default)]
-struct Seen(Rc<std::cell::Cell<Option<Look>>>);
+struct Seen(Rc<Cell<Option<Look<'static>>>>);
 
 impl PartialEq for Seen {
     fn eq(&self, other: &Seen) -> bool {
@@ -1138,7 +1154,7 @@ impl Painter for Seen {
     }
 
     fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, look: &Look) {
-        self.0.set(Some(*look));
+        self.0.set(Some(look.kept()));
     }
 }
 
@@ -3195,11 +3211,11 @@ impl Painter for Looked {
     }
 
     fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, look: &Look) {
-        self.0.set(Some(*look));
+        self.0.set(Some(look.kept()));
     }
 }
 
-type Seeing = Rc<Cell<Option<Look>>>;
+type Seeing = Rc<Cell<Option<Look<'static>>>>;
 
 /// Two cells, the second four steps after the first.
 fn cells() -> (Tree, [NodeId; 2], [Seeing; 2]) {

@@ -120,9 +120,20 @@ pub(crate) struct Touched {
 /// listener acted on it.
 pub(crate) type Fire<'a> = &'a mut dyn FnMut(usize, Event) -> bool;
 
+/// What a node was set to before a step on it, on its way out ([`Attr::Value`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Swap<'a> {
+    pub(crate) was: &'a str,
+    /// The way of the step: 1 for right, down and OK, −1 for left and up.
+    pub(crate) way: f64,
+    /// How far the new setting is from its place, in steps, and how far it was when it set out.
+    pub(crate) left: f64,
+    pub(crate) from: f64,
+}
+
 /// How a node stands this frame: what its painter draws it by, beside its own data.
 #[derive(Clone, Copy)]
-pub(crate) struct Look {
+pub(crate) struct Look<'a> {
     /// How far it has gone to its focused look, 0–1.
     pub(crate) focus: f64,
     /// It has focus: what changes at once and not by [`Self::focus`].
@@ -134,20 +145,22 @@ pub(crate) struct Look {
     pub(crate) recoil: f64,
     /// The number it was given a goal for, on its way: where a knob or a cursor stands.
     pub(crate) number: Option<f64>,
+    pub(crate) swap: Option<Swap<'a>>,
     /// The time, seconds ([`Tree::clock`]), and how long the node has been there: 0 in its first
     /// frame. Both stay 0 for a painter that does not say it reads them ([`Painter::reads_clock`]).
     pub(crate) t: f64,
     pub(crate) age: f64,
 }
 
-impl Look {
+impl Look<'_> {
     /// Without focus, and at rest.
-    const STILL: Look = Look {
+    const STILL: Look<'static> = Look {
         focus: 0.0,
         on: false,
         arrived: EntranceAt::SETTLED,
         recoil: 0.0,
         number: None,
+        swap: None,
         t: 0.0,
         age: 0.0,
     };

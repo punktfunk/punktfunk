@@ -34,9 +34,11 @@ impl Tree {
         self.reseat(fire);
         match ev {
             MenuEvent::Move(dir) => {
+                self.stepped(self.focus, along(dir).1);
                 if self.offer(Event::Move(dir), fire) {
                     return None;
                 }
+                self.stepped(self.focus, 0);
                 Some(self.travel(dir, fire))
             }
             MenuEvent::Confirm => self.focus.map(|on| {
@@ -571,7 +573,18 @@ impl Tree {
 
     fn activate(&mut self, on: NodeId, fire: Fire) {
         self.plate.press();
+        self.stepped(Some(on), 1);
         self.fire(on, Event::Activate, fire);
+    }
+
+    /// `on` takes a step this `way`: a change of its setting before the next frame comes of it
+    /// ([`super::Attr::Value`]).
+    fn stepped(&mut self, on: Option<NodeId>, way: i32) {
+        let n = on.and_then(|on| self.nodes.get_node_context_mut(on));
+        let motion = n.and_then(|n| n.motion.as_mut());
+        if let Some(setting) = motion.and_then(|m| m.setting.as_mut()) {
+            setting.stepped = way;
+        }
     }
 
     /// Offers `ev`, whose pulse is the listener's to give.

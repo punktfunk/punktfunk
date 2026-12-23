@@ -349,6 +349,10 @@ takes it along and lets go of it toward one of its two ends, as Home's hosts mak
 
 **Recoil**: how a list or a row gives way and springs back when a move finds nothing that way.
 
+**Swap**: how a setting changes once a step on its node, OK or a direction, has changed it: the new
+one comes in from the side the step points to, and the former one goes. The tree keeps the former
+one until then.
+
 **Absent**: how a node stands while it is not there: under its place, smaller, or faded. It arrives
 from there.
 

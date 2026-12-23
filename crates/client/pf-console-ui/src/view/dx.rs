@@ -497,6 +497,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "aims" => Attr::Aims(on()),
         "id" => Attr::Id(words()),
         "painter" => Attr::Painter(own::<Painted>(name, value)),
+        "value" => Attr::Value(words()),
         "style" => Attr::Style(own(name, value).unwrap_or(Type::BODY)),
         "tone" => Attr::Tone(own(name, value).unwrap_or(Tone::TEXT)),
         "shift_x" => Attr::Send(Moves::X, own(name, value)),
@@ -579,7 +580,7 @@ pub(crate) mod dioxus_elements {
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
-            painter width max_width height fill grow focusable autofocus aims input label id at
+            painter value width max_width height fill grow focusable autofocus aims input label id at
             pin
             shift_x shift_y scale opacity number enter exit shown
         }
