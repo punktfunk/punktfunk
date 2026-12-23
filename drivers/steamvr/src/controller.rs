@@ -138,16 +138,12 @@ pub struct Kind {
     tracking_system: &'static str,
     manufacturer: &'static str,
     models: [&'static str; 2],
+    /// A model of a driver's own `resources/rendermodels` has the driver's name in braces first.
     render_models: [&'static str; 2],
     /// The inputs both hands have, then each hand's own.
     both: &'static [Input],
     own: [&'static [Input]; 2],
 }
-
-const QUEST_2_MODELS: [&str; 2] = [
-    "oculus_quest2_controller_left",
-    "oculus_quest2_controller_right",
-];
 
 /// Oculus Touch, which most SteamVR games bind. The names are those SteamVR gives a Touch it
 /// simulates itself (`simulation_settings` in its `touch_profile.json`). That profile has no
@@ -163,7 +159,10 @@ static TOUCH: Kind = Kind {
         "Oculus Quest2 (Left Controller)",
         "Oculus Quest2 (Right Controller)",
     ],
-    render_models: QUEST_2_MODELS,
+    render_models: [
+        "oculus_quest2_controller_left",
+        "oculus_quest2_controller_right",
+    ],
     both: &[
         ("/input/joystick/x", StickX),
         ("/input/joystick/y", StickY),
@@ -192,17 +191,20 @@ static TOUCH: Kind = Kind {
     ],
 };
 
-/// The PlayStation VR2 Sense, by the profile in this driver's own `resources` folder. SteamVR's
-/// Steam Link driver has another profile for the same type. A game without a Sense binding gets its
-/// Touch binding, by the remapping file the profile names, and is told of a Touch. PS, Create and
-/// Options have no touch sensor. Its render model is still the Quest 2's.
+/// The PlayStation VR2 Sense, by the profile and the render models in this driver's own `resources`
+/// folder. SteamVR's Steam Link driver has another profile for the same type. A game without a Sense
+/// binding gets its Touch binding, by the remapping file the profile names, and is told of a Touch.
+/// PS, Create and Options have no touch sensor.
 static SENSE: Kind = Kind {
     controller_type: "playstation_vr2_sense",
     profile: "{punktfunk}/input/playstation_vr2_sense_profile.json",
     tracking_system: "playstation_vr2",
     manufacturer: "Sony",
     models: ["PlayStation VR2 Sense Left", "PlayStation VR2 Sense Right"],
-    render_models: QUEST_2_MODELS,
+    render_models: [
+        "{punktfunk}playstation_vr2_sense_left",
+        "{punktfunk}playstation_vr2_sense_right",
+    ],
     both: &[
         ("/input/joystick/x", StickX),
         ("/input/joystick/y", StickY),
