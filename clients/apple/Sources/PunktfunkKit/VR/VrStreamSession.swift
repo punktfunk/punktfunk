@@ -131,7 +131,12 @@ public final class VrStreamSession: @unchecked Sendable {
     /// How long an end is held in the headset: time to find the card and read three sentences.
     static let holdS = 20.0
 
-    private let refreshHz: Int
+    /// The panel rates the stream may run at, in whole hertz: the one the presenter starts at, then
+    /// the lower ones. A session starts below 120 only where the display has no such mode, or where
+    /// `PUNKTFUNK_VR_HZ` says so, and then never goes above.
+    private let panelRates: [Int]
+    /// What the presenter runs with, once one was started. The main thread's.
+    private var panel: (optics: Psvr2Optics, hz: Int)?
     private let releaseWaitS: Double
     private let holdS: Double
     /// Holds the controllers' release while it is under way.
@@ -151,8 +156,6 @@ public final class VrStreamSession: @unchecked Sendable {
     /// Calls `submit` from one thread at a time, as the presenter asks, and keeps a submit off a
     /// presenter the teardown is stopping. Taken before `shared`.
     private let submitLock = NSLock()
-    /// Frame shown to light leaving the panel, as the presenter predicts poses for it.
-    private let photonLatencyUs: UInt32
     /// Shows a flat game, as the live link's screen layout says. The screen stays while the link is lost
     /// and goes when the next one lands or the stream ends. The control queue's.
     private let roomScreen: VrRoomScreenFeed
@@ -170,6 +173,8 @@ public final class VrStreamSession: @unchecked Sendable {
         var hands = false
         var stats = VrStreamStats()
         var presenter: VrPresenting?
+        /// Frame shown to light leaving the panel, as the presenter predicts poses for it.
+        var photonLatencyUs: UInt32 = 0
         /// What the card says, for a presenter that starts later.
         var words: VrWords?
         var link: VrStreamLink?
@@ -195,7 +200,7 @@ public final class VrStreamSession: @unchecked Sendable {
         }
     }
 
-    /// Runs at the rate `VrDisplay.rate` picks from the headset's display as it is now, so make it
+    /// Asks for the rate `VrDisplay.rate` picks from the headset's display as it is now, so make it
     /// with the display online. Nil when the core cannot make a head tracker.
     public convenience init?(
         dial: @escaping Dial,
@@ -220,7 +225,7 @@ public final class VrStreamSession: @unchecked Sendable {
         hdr: VrHdr = .psvr2,
         onState: @escaping @MainActor (VrStreamState) -> Void
     ) {
-        self.refreshHz = refreshHz
+        panelRates = [refreshHz] + VrDisplay.milliHz.keys.filter { $0 < refreshHz }.sorted(by: >)
         self.releaseWaitS = releaseWaitS
         self.holdS = holdS
         self.headset = headset
@@ -231,10 +236,6 @@ public final class VrStreamSession: @unchecked Sendable {
         self.redial = redial
         self.onState = onState
         roomScreen = VrRoomScreenFeed(control: control) { [shared] in shared.withLockUnchecked { $0.presenter } }
-        // A rate the panel has no mode for stays unmeasured here; the presenter refuses it at start.
-        photonLatencyUs = VrDisplay.milliHz[refreshHz].map {
-            UInt32((VrPresenter.photonDelayRefreshes / Double($0) * 1e9).rounded())
-        } ?? 0
         poseSignal = DispatchSource.makeUserDataAddSource(queue: poseQueue)
         poseSignal.setEventHandler { [weak self] in self?.sendState() }
         poseSignal.activate()
@@ -268,7 +269,7 @@ public final class VrStreamSession: @unchecked Sendable {
             if !isEnded { cameras?.begin() }
             let takesLevels = levels.begin()
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.startPresenter(optics, takesLevels: takesLevels) }
+                MainActor.assumeIsolated { self.begin(optics, takesLevels: takesLevels) }
             }
         }
     }
@@ -318,31 +319,48 @@ public final class VrStreamSession: @unchecked Sendable {
         presenter?.say(words)
     }
 
+    /// Shows the waiting room and connects.
     @MainActor
-    private func startPresenter(_ optics: Psvr2Optics, takesLevels: Bool) {
-        guard !isEnded else { return }
+    private func begin(_ optics: Psvr2Optics, takesLevels: Bool) {
+        guard let presenter = startPresenter(optics, takesLevels: takesLevels, at: panelRates[0]),
+              publish(.connecting) else { return }
+        ask = optics.headset(
+            refreshMilliHz: panelRates.map { VrDisplay.milliHz[$0] ?? 0 },
+            peakOverSdrWhite: takesLevels && presenter.drawsPanelCodes ? levels.hdr.peakOverSdrWhite : 1)
+        dialHost(first: true)
+    }
+
+    /// Makes a presenter and starts it in the panel's mode of `hz`. Nil once the stream has ended,
+    /// which a presenter that does not start brings about.
+    @MainActor
+    private func startPresenter(_ optics: Psvr2Optics, takesLevels: Bool, at hz: Int) -> VrPresenting? {
+        guard !isEnded else { return nil }
         guard let presenter = makePresenter(optics) else {
             sessionLog.warning("start vr presenter: no Metal device")
             end(.displayUnavailable)
-            return
+            return nil
         }
+        panel = (optics, hz)
         let words = shared.withLockUnchecked { s -> VrWords? in
             s.presenter = presenter
+            // The presenter refuses a rate without a mode.
+            s.photonLatencyUs = VrDisplay.milliHz[hz].map {
+                UInt32((VrPresenter.photonDelayRefreshes / Double($0) * 1e9).rounded())
+            } ?? 0
             return s.words
         }
         presenter.say(words)
         let shared = shared, signal = poseSignal, levels = levels
-        var lastGeneration: UInt64? // the refresh thread's
         do {
             try presenter.start(
-                refreshHz: refreshHz,
+                refreshHz: hz,
                 setLight: takesLevels ? { levels.set($0, then: $1) } : nil,
                 onRefresh: { pose, ns, drawn in
-                    let changed = pose != nil && pose?.trackingGeneration != lastGeneration
-                    if let pose { lastGeneration = pose.trackingGeneration }
                     shared.withLockUnchecked { s in
-                        if changed, let pose { s.generations.note(pose.trackingGeneration, at: ns) }
-                        if let pose { s.eyeHeightDm.add(Double(pose.position.y) * 10) }
+                        if let pose {
+                            s.generations.note(pose.trackingGeneration, at: ns)
+                            s.eyeHeightDm.add(Double(pose.position.y) * 10)
+                        }
                         (s.refresh, s.refreshed) = ((pose, ns, nil), true)
                         if let drawn { s.firstDrawn(drawn, at: ns, head: pose) }
                     }
@@ -352,14 +370,33 @@ public final class VrStreamSession: @unchecked Sendable {
         } catch {
             sessionLog.warning("start vr presenter: \(error)")
             end(.displayUnavailable)
-            return
+            return nil
         }
-        guard publish(.connecting) else { return }
-        // Only the session's own rate: the presenter follows no change of it.
-        ask = optics.headset(
-            refreshMilliHz: [VrDisplay.milliHz[refreshHz] ?? 0],
-            peakOverSdrWhite: takesLevels && presenter.drawsPanelCodes ? levels.hdr.peakOverSdrWhite : 1)
-        dialHost(first: true)
+        return presenter
+    }
+
+    /// Before a link decodes: has the panel show each of its pictures for whole refreshes. Another
+    /// panel rate takes a new presenter, as one that was stopped shows nothing again. The main thread
+    /// waits for the display's change, and the headset is black meanwhile. False once the stream has
+    /// ended.
+    @MainActor
+    private func fitPanel(to milliHz: UInt32) -> Bool {
+        guard let (optics, now) = panel else { return false }
+        let hz = Self.panelRate(showing: milliHz, among: panelRates, now: now)
+        guard hz != now else { return true }
+        sessionLog.info("vr panel from \(now) to \(hz) Hz for a stream at \(milliHz) mHz")
+        parts.takePresenter()?.stop()
+        // A new presenter starts in SDR light, and the last link's pictures may have left HDR light.
+        return startPresenter(optics, takesLevels: levels.begin(), at: hz) != nil && !isEnded
+    }
+
+    /// The panel rate that shows a stream of `milliHz` evenly: `now` if it does, else one of `rates`.
+    /// A host grants a panel rate or one over 2 to 4, rounded down. Any other rate leaves the panel as
+    /// it is.
+    static func panelRate(showing milliHz: UInt32, among rates: [Int], now: Int) -> Int {
+        ([now] + rates).first { hz in
+            (1...4).contains { (VrDisplay.milliHz[hz] ?? 0) / $0 == milliHz }
+        } ?? now
     }
 
     /// Dials off the control queue, which stays free for an end meanwhile. A dial that lands
@@ -418,11 +455,12 @@ public final class VrStreamSession: @unchecked Sendable {
             signal.add(data: 1)
         })
         passOutputs(of: link)
-        followLayout(of: link)
         DispatchQueue.main.async { [self, weak link] in
             MainActor.assumeIsolated {
                 // An end since then closes the link from the teardown.
-                guard let link, !isEnded else { return }
+                guard let link, !isEnded, fitPanel(to: link.refreshMilliHz) else { return }
+                // Not sooner: the room screen is shown on the presenter that stays.
+                followLayout(of: link)
                 let decoding = link.start(
                     onFrame: { [weak self, weak link] image, renderPose in
                         guard let self, let link else { return }
@@ -484,12 +522,12 @@ public final class VrStreamSession: @unchecked Sendable {
     private func sendState() {
         typealias Refresh = (pose: Psvr2Pose?, ns: Int64, hostNs: Int64?)
         let now = Int64(Psvr2Device.now())
-        guard let (link, refresh, fresh, lead) = shared.withLockUnchecked({
-            s -> (VrStreamLink, Refresh?, Bool, Int64)? in
+        guard let (link, refresh, fresh, lead, photonLatencyUs) = shared.withLockUnchecked({
+            s -> (VrStreamLink, Refresh?, Bool, Int64, UInt32)? in
             let (fresh, due) = (s.refreshed, s.refreshed || s.reported)
             (s.refreshed, s.reported) = (false, false)
             guard !s.ended, let link = s.link, due else { return nil }
-            return (link, s.refresh.flatMap { fresh || $0.ns > now ? $0 : nil }, fresh, s.lead.ns)
+            return (link, s.refresh.flatMap { fresh || $0.ns > now ? $0 : nil }, fresh, s.lead.ns, s.photonLatencyUs)
         }) else { return }
         let offset = link.clockOffsetNs
         let ns = refresh?.ns ?? now
@@ -673,20 +711,24 @@ public final class VrStreamSession: @unchecked Sendable {
             if let held { closeHeadset(held.reason, releaseEnd: held.releaseEnd) }
         }
 
-        /// The control queue, once. The presenter leaves `shared`, which its `onRefresh` holds, so
-        /// nothing keeps it after the stop.
+        /// The presenter, to be stopped: once no submit is under way, and none reaches it any more. It
+        /// leaves `shared`, which its `onRefresh` holds, so nothing keeps it after the stop.
+        func takePresenter() -> VrPresenting? {
+            submitLock.withLock {
+                shared.withLockUnchecked { s in
+                    defer { s.presenter = nil }
+                    return s.presenter
+                }
+            }
+        }
+
+        /// The control queue, once.
         private func closeHeadset(_ reason: VrStreamEnd, releaseEnd: DispatchTime) {
             // On the main thread, after a `startPresenter` already queued there has run.
-            let shared = shared, submitLock = submitLock
+            let shared = shared
             DispatchQueue.main.sync {
                 MainActor.assumeIsolated {
-                    let presenter = submitLock.withLock {
-                        shared.withLockUnchecked { s -> VrPresenting? in
-                            defer { s.presenter = nil }
-                            return s.presenter
-                        }
-                    }
-                    guard let presenter else { return }
+                    guard let presenter = takePresenter() else { return }
                     presenter.stop()
                     let last = presenter.stats()
                     let eyes = shared.withLockUnchecked { s in
@@ -742,7 +784,9 @@ struct VrGenerationLog {
     private var changes = [(ns: Int64, generation: UInt64)](repeating: (0, 0), count: capacity)
     private var count = 0
 
+    /// Nothing for the generation noted last.
     mutating func note(_ generation: UInt64, at ns: Int64) {
+        guard count == 0 || changes[(count - 1) % Self.capacity].generation != generation else { return }
         changes[count % Self.capacity] = (ns, generation)
         count += 1
     }

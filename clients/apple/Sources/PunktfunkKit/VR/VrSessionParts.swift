@@ -58,6 +58,9 @@ protocol VrStreamLink: AnyObject, Sendable {
     /// Each eye's render size as the host answered; nil when it answered without VR.
     var eyeSize: (width: UInt32, height: UInt32)? { get }
     var codec: VideoCodec { get }
+    /// The rate the host answered with, in millihertz. A host with a cap for this device answers with
+    /// less than the ask.
+    var refreshMilliHz: UInt32 { get }
     /// Host clock minus this Mac's `CLOCK_REALTIME`, live: a re-sync moves it. Takes the
     /// connection's lock.
     var clockOffsetNs: Int64 { get }
@@ -231,6 +234,7 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
 
     var eyeSize: (width: UInt32, height: UInt32)? { connection.vrEyeSize }
     var codec: VideoCodec { connection.videoCodec }
+    var refreshMilliHz: UInt32 { connection.refreshMilliHz }
     var clockOffsetNs: Int64 { connection.clockOffsetNs }
 
     func send(_ state: PunktfunkVrState) -> Bool { connection.sendVrState(state) }
