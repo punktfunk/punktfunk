@@ -70,9 +70,16 @@ pub(crate) struct ClientShared {
     /// What the host said about its end of the path in its latest `StreamConfig`.
     pub(crate) host_link: Mutex<crate::quic::HostLink>,
     /// The feedback datagram's numbering, its open ask and the levels it carries.
-    pub(crate) feedback: Mutex<super::recovery::FeedbackOut>,
+    pub(crate) feedback: Mutex<super::feedback::FeedbackOut>,
     /// Where feedback datagrams leave: the session's connection, from when the pump has one.
     pub(crate) feedback_tx: std::sync::OnceLock<FeedbackTx>,
+    /// What the frame report's next datagram carries.
+    frame_report: Mutex<super::frame_report::FrameReport>,
+    /// Where frame reports leave. Set only when both ends set
+    /// [`FEATURE_FRAME_REPORT`](crate::quic::v2::registry::FEATURE_FRAME_REPORT).
+    pub(crate) frame_report_tx: std::sync::OnceLock<super::frame_report::FrameReportTx>,
+    /// Capture time to frame index, for [`super::NativeClient::report_picture_out_by_pts`].
+    pub(crate) pts_index: Mutex<super::frame_report::PtsIndex>,
     /// Re-picks the source address of the socket the session runs on after the device's path
     /// changed. Every dial replaces it: a redirect dials twice and keeps the second.
     pub(crate) reconnect: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
@@ -124,8 +131,11 @@ pub(crate) struct ClientShared {
     pub(crate) audio_anchor: Mutex<super::pump::anchor::AudioAnchor>,
     /// The audio format of the newest packet handed to the embedder; `None` = the Welcome's.
     pub(crate) audio_out: Mutex<Option<crate::audio::plane::PlaneFormat>>,
-    /// Live encoder target (kbps): the Welcome seed, then every `BitrateChanged` ack.
+    /// Live encoder target (kbps): the Welcome seed, then every `BitrateChanged` ack, or every
+    /// `RateLine` of a host that decides.
     pub(crate) live_bitrate_kbps: AtomicU32,
+    /// The newest [`RateLine`](crate::quic::RateLine) of a host that decides the rate.
+    pub(crate) rate_line: Mutex<Option<crate::quic::RateLine>>,
     /// [`crate::hud::RateCut`] code the pump publishes each window; `0` = no standing cut.
     pub(crate) rate_cut: AtomicU8,
     /// Automatic PyroWave's floor (kbps) while the session is held there; `0` = not held.
@@ -199,6 +209,9 @@ impl ClientShared {
             host_link: Mutex::default(),
             feedback: Mutex::default(),
             feedback_tx: std::sync::OnceLock::new(),
+            frame_report: Mutex::default(),
+            frame_report_tx: std::sync::OnceLock::new(),
+            pts_index: Mutex::default(),
             reconnect: Mutex::new(None),
             pump_wake: Mutex::new(None),
             pending: AtomicBool::new(false),
@@ -222,6 +235,7 @@ impl ClientShared {
             audio_anchor: Mutex::default(),
             audio_out: Mutex::default(),
             live_bitrate_kbps: AtomicU32::new(0),
+            rate_line: Mutex::default(),
             rate_cut: AtomicU8::new(0),
             quality_floor_kbps: AtomicU32::new(0),
             recent_rfis: Mutex::default(),
@@ -261,6 +275,12 @@ impl ClientShared {
         now.seq
     }
 
+    /// The host decides the video rate, so this client runs no controller and measures no link.
+    /// Never in a diagnostic session: its ramp is the measurement the user asked for.
+    pub(crate) fn host_decides(&self) -> bool {
+        self.host_caps().features.host_decides() && !self.probe_only()
+    }
+
     /// A diagnostic session: the dial asked for probes only, so no video ever comes.
     pub(crate) fn probe_only(&self) -> bool {
         self.probe_only.load(Ordering::Relaxed)
@@ -270,6 +290,26 @@ impl ClientShared {
     pub(crate) fn send_feedback(&self, fb: &crate::quic::v2::dgram::Feedback) {
         if let Some(tx) = self.feedback_tx.get() {
             tx(fb);
+        }
+    }
+
+    /// Take one entry of the frame report. Nothing is kept or sent while the report is off.
+    pub(crate) fn report(&self, entry: crate::quic::v2::report::Entry) {
+        if let Some(tx) = self.frame_report_tx.get() {
+            let due = self
+                .frame_report
+                .lock()
+                .unwrap()
+                .note(entry, Instant::now());
+            due.into_iter().for_each(tx);
+        }
+    }
+
+    /// Send the entries no frame's report came to carry.
+    pub(crate) fn report_overdue(&self, now: Instant) {
+        if let Some(tx) = self.frame_report_tx.get() {
+            let due = self.frame_report.lock().unwrap().overdue(now);
+            due.into_iter().for_each(tx);
         }
     }
 

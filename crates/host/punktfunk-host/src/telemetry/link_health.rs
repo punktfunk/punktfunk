@@ -108,7 +108,7 @@ fn pct(ppm: u32) -> String {
 ///
 /// The field list is the contract — a reader greps one name across a whole journal — so the
 /// two levels share one expansion rather than drifting apart.
-pub fn emit(m: &LinkMinute, peer: std::net::IpAddr) {
+pub fn emit(m: &LinkMinute, peer: std::net::IpAddr, line: Option<punktfunk_core::quic::RateLine>) {
     macro_rules! line {
         ($lvl:ident) => {
             tracing::$lvl!(
@@ -140,6 +140,8 @@ pub fn emit(m: &LinkMinute, peer: std::net::IpAddr) {
                 loss_mid = m.loss_mid,
                 loss_tail = m.loss_tail,
                 sock_drops = m.sock_drops,
+                rate_kbps = line.map(|l| l.bitrate_kbps),
+                rate_code = line.map(|l| l.code),
                 "link health"
             )
         };
@@ -607,7 +609,7 @@ mod tests {
         let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
         let sub = tracing_subscriber::registry().with(Tap(seen.clone()));
         tracing::subscriber::with_default(sub, || {
-            emit(m, std::net::IpAddr::from([192, 168, 1, 253]))
+            emit(m, std::net::IpAddr::from([192, 168, 1, 253]), None)
         });
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1, "exactly one line a minute");

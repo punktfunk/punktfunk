@@ -232,6 +232,42 @@
     },
     {
       "type": "library",
+      "name": "monado",
+      "version": "9982f4a64007da95a35dc10a0c29c7aa90ab0753 (NikNakk/monado, vendored subset)",
+      "description": "PS VR2 Sense controller solver, built from C++ into the macOS client. The 17 light places and the sensor mount in light_table.rs come from the same commit; they were read out of Sony's PC driver",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSL-1.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/NikNakk/monado"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "eigen",
+      "version": "3.4.0",
+      "description": "Matrix headers the PS VR2 Sense controller solver is compiled with, macOS client only",
+      "licenses": [
+        {
+          "expression": "MPL-2.0 AND BSD-3-Clause AND Apache-2.0"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://gitlab.com/libeigen/eigen"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "openvr",
       "version": "2.15.6",
       "description": "OpenVR SDK driver header openvr_driver.h, copied into drivers/steamvr/openvr for the SteamVR driver's C++ shim",

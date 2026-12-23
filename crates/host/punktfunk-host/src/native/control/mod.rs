@@ -27,8 +27,10 @@ use crate::native::caps::{LiveCaps, ModeGates, ToldCaps};
 use crate::native::geometry::Picture;
 use pf_clipboard::ClipCoordCmd;
 use punktfunk_core::abr::governor::{ShareWindow, NO_SHARE_KBPS};
+use punktfunk_core::abr::record::AskedBy;
+use punktfunk_core::abr::{Shape, ShapeState};
 use punktfunk_core::quic::v2::{dgram::Feedback, io as v2io, msg as v2msg};
-use punktfunk_core::quic::{AckReason, ClipControl, ClipOffer, ClipState};
+use punktfunk_core::quic::{AckReason, ClipControl, ClipOffer, ClipState, RateLine};
 
 /// The ack this client can read. The reason byte goes only to a client that
 /// asked for it (`EXT_ABR_ACK_REASON`); every other client gets the rate alone,
@@ -38,6 +40,24 @@ fn bitrate_ack(kbps: u32, why: AckReason, client_reads_reason: bool) -> BitrateC
         bitrate_kbps: kbps,
         reason: client_reads_reason.then_some(why),
     }
+}
+
+/// Least time between two `RateLine`s. What sets the rate may change with every frame.
+const LINE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The next line the host's rule has for the client, no sooner than `at`. Never, for a session
+/// with no `lines`.
+async fn next_line(
+    lines: &mut Option<tokio::sync::watch::Receiver<Option<RateLine>>>,
+    at: tokio::time::Instant,
+) -> Option<RateLine> {
+    if let Some(lines) = lines {
+        tokio::time::sleep_until(at).await;
+        if lines.changed().await.is_ok() {
+            return *lines.borrow_and_update();
+        }
+    }
+    std::future::pending().await
 }
 
 /// When each of the governor's up-moves may next go out.
@@ -112,9 +132,9 @@ fn take_newer(n: u32, last: &mut u32, max: u32) -> bool {
     true
 }
 
-/// The client's shape, for the send loop; logged when it moves. A client asks for the
-/// wake shape or nothing: line rate and the smooth spread are the operator's. Returns
-/// whether the wake shape is on.
+/// The shape the client asks for, or the host where its rule decides, for the send loop; logged
+/// when it moves. Either asks for the wake shape or nothing: line rate and the smooth spread are
+/// the operator's. Returns whether the wake shape is on.
 fn apply_shape(slot: &std::sync::atomic::AtomicU8, asked: u8) -> bool {
     use crate::send_pacing::Shape;
     let shape = match Shape::from_u8(asked) {
@@ -122,7 +142,7 @@ fn apply_shape(slot: &std::sync::atomic::AtomicU8, asked: u8) -> bool {
         _ => Shape::Auto,
     };
     if slot.swap(shape as u8, Ordering::Relaxed) != shape as u8 {
-        tracing::info!(?shape, "client changed the delivery shape");
+        tracing::info!(?shape, "delivery shape changed");
     }
     shape == Shape::Wake
 }
@@ -152,6 +172,28 @@ fn window_shows_loss(unrecovered_run: u32, fb: &Feedback) -> bool {
     unrecovered_run > 0
         || fb.dead_ppm > 0
         || punktfunk_core::abr::shows_loss_shape(fb.head, fb.mid, fb.tail, fb.sock_drops)
+}
+
+/// The loss of a report window: what the client says, or since `mark` what the host counted where
+/// its rule decides the rate.
+fn window_loss_ppm(
+    decided: Option<&crate::native::abr::Decided>,
+    mark: &mut u64,
+    fb: &Feedback,
+) -> u32 {
+    decided.map_or(fb.loss_ppm, |decided| decided.lost_ppm(mark))
+}
+
+/// Takes a report window into the host's own choice of shape, by the client's rule: loss at the
+/// frames' heads wakes it.
+fn wake_shape(state: &mut ShapeState, fb: &Feedback, now: std::time::Instant) -> Shape {
+    let at_heads = punktfunk_core::abr::shows_head_loss(fb.head, fb.mid, fb.tail, fb.sock_drops);
+    state.note(at_heads, fb.head <= fb.mid.saturating_add(fb.tail), now);
+    if state.on() {
+        Shape::Wake
+    } else {
+        Shape::Auto
+    }
 }
 
 /// A probe's target, the bring-up ramp's steps included, under 0.9 `L_hard` when a port is
@@ -458,6 +500,10 @@ struct ControlTask {
     /// The link's loss over a horizon one report window cannot see, which is what sizes
     /// parity against the frame this session's budget buys.
     fec_horizon: punktfunk_core::abr::budget::LossHorizon,
+    /// The loss this task last read off the rule's count ([`crate::native::abr::Decided`]).
+    lost_mark: u64,
+    /// The shape where the host's rule decides. Its client asks for none.
+    shape: ShapeState,
     /// What this session offered and what reached it over the last window, read at one
     /// boundary so a shortfall describes one stretch of link, and the clocks an up-move rides.
     window: ShareWindow,
@@ -466,6 +512,9 @@ struct ControlTask {
     /// must be able to tell a clean minute from a host that stopped logging.
     link: crate::link_health::LinkWindow,
     link_tick: tokio::time::Interval,
+    /// What the host's rule has to say to the client, and when the next of it may leave.
+    lines: Option<tokio::sync::watch::Receiver<Option<RateLine>>>,
+    line_at: tokio::time::Instant,
     /// Feedback numbers acted on so far; a repeat or a reordered older copy is skipped.
     last_window: u32,
     last_ask: u32,
@@ -543,6 +592,7 @@ pub(super) async fn run(task: Task) {
             caps = c.task.ends.caps_rx.recv(), if !c.closed.caps => c.on_caps(caps).await,
             retarget = c.task.ends.retarget_rx.recv() => c.on_retarget(retarget).await,
             gap = c.task.ends.gap_rx.recv() => c.on_gap(gap).await,
+            line = next_line(&mut c.lines, c.line_at) => c.on_line(line).await,
             _ = c.link_tick.tick() => {
                 c.emit_link();
                 Ok(())
@@ -603,10 +653,14 @@ impl ControlTask {
             unrecovered: UnrecoveredRun::default(),
             offload_guard,
             fec_horizon: Default::default(),
+            lost_mark: 0,
+            shape: ShapeState::default(),
             window: ShareWindow::new(now, task.counters.link.egress_bytes()),
             share_clocks: ShareClocks::new(now),
             link: crate::link_health::LinkWindow::new(&task.counters.link),
             link_tick,
+            lines: task.shared.decided.as_ref().map(|d| d.lines()),
+            line_at: tokio::time::Instant::now(),
             last_window: 0,
             last_ask: 0,
             retired: Default::default(),
@@ -658,7 +712,10 @@ impl ControlTask {
                 "client's decoder and intra-refresh waves"
             );
         }
-        let wake = apply_shape(&shared.shape, fb.shape);
+        let wake = match shared.decided {
+            Some(_) => self.shape.on(),
+            None => apply_shape(&shared.shape, fb.shape),
+        };
         self.link.note_link(fb.link_kbps, wake);
         // The ask before the window: an RFI raised in a window counts in its report.
         if take_newer(u32::from(fb.ask), &mut self.last_ask, u16::MAX.into()) {
@@ -712,11 +769,19 @@ impl ControlTask {
     /// A report window, newly closed: the offload guard, the dead-window refutation, the loss
     /// and link notes, adaptive FEC, the delivery count, then the share of the path this
     /// session is on. Link health and the hold on confirmed references read the dead frames'
-    /// share too; the guard and FEC read `loss_ppm` alone ([`Feedback::dead_ppm`]).
+    /// share too; the guard and FEC read `loss_ppm` alone ([`Feedback::dead_ppm`]). Where the
+    /// host's rule decides, those two read the packets the host itself counted as lost, and the
+    /// host picks the shape.
     async fn on_report_window(&mut self, fb: &Feedback) -> Step {
+        if self.task.shared.decided.is_some() {
+            let shape = wake_shape(&mut self.shape, fb, std::time::Instant::now());
+            apply_shape(&self.task.shared.shape, shape as u8);
+        }
+        let decided = self.task.shared.decided.as_deref();
+        let loss_ppm = window_loss_ppm(decided, &mut self.lost_mark, fb);
         // Before FEC: the send mode is not FEC's business, pinned or adaptive.
         if let Some(g) = self.offload_guard.as_mut() {
-            g.on_report(fb.loss_ppm, self.task.counters.link.send_dropped());
+            g.on_report(loss_ppm, self.task.counters.link.send_dropped());
         }
         let unrecovered_run = self.unrecovered.report(std::time::Instant::now());
         let shared = &self.task.shared;
@@ -734,7 +799,7 @@ impl ControlTask {
         );
         // No-op when FEC is pinned (`PUNKTFUNK_FEC_PCT`).
         if self.task.adaptive_fec {
-            self.adapt_fec(fb, unrecovered_run);
+            self.adapt_fec(loss_ppm, fb.dead_ppm, unrecovered_run);
         }
         // Unconditional: stall diagnosis needs `loss_ppm = 0` even when FEC is pinned or
         // adaptive FEC is off. Saturate into the u32 bridge; the value only matters near zero.
@@ -749,8 +814,8 @@ impl ControlTask {
             &mut self.window,
             &mut self.share_clocks,
             // Automatic, so negotiable: the shared-path governor may move it. A client-set
-            // rate is never touched.
-            self.task.terms.bitrate_auto(),
+            // rate is never touched, and the host's rule moves its own.
+            self.task.terms.bitrate_auto() && !self.task.terms.host_decides,
             self.task.wire_bytes,
         );
         match share {
@@ -759,15 +824,15 @@ impl ControlTask {
         }
     }
 
-    /// Adaptive FEC's proposal for this window: the percent, and [`FEC_WHOLE_FRAME`] while the
-    /// link reads lossy. It lands on `fec_requested`; the stream loop publishes it to
-    /// `fec_target` (what the send loop reads per frame) once the encoder accepts the matching
-    /// rate.
-    fn adapt_fec(&mut self, fb: &Feedback, unrecovered_run: u32) {
+    /// Adaptive FEC's proposal for a window that lost `loss_ppm`: the percent, and
+    /// [`FEC_WHOLE_FRAME`] while the link reads lossy. It lands on `fec_requested`; the stream loop
+    /// publishes it to `fec_target` (what the send loop reads per frame) once the encoder accepts
+    /// the matching rate.
+    fn adapt_fec(&mut self, loss_ppm: u32, dead_ppm: u32, unrecovered_run: u32) {
         let shared = &self.task.shared;
         let prev = fec_pct(shared.fec_target.load(Ordering::Relaxed));
         let target = punktfunk_core::abr::budget::fec_target(
-            fb.loss_ppm,
+            loss_ppm,
             prev,
             unrecovered_run,
             punktfunk_core::abr::budget::FrameBudget {
@@ -793,15 +858,15 @@ impl ControlTask {
         if asked & FEC_WHOLE_FRAME != whole && self.task.codec == crate::encode::Codec::PyroWave {
             tracing::info!(
                 whole_frame = whole != 0,
-                loss_ppm = fb.loss_ppm,
+                loss_ppm,
                 unrecovered_run,
                 "PyroWave parity span moved (whole frame while the link loses, head once clean)"
             );
         }
         if prev != target {
             tracing::debug!(
-                loss_ppm = fb.loss_ppm,
-                dead_ppm = fb.dead_ppm,
+                loss_ppm,
+                dead_ppm,
                 unrecovered_run,
                 fec_pct = target,
                 prev_fec_pct = prev,
@@ -818,6 +883,7 @@ impl ControlTask {
         let binds = self.task.counters.share.share_kbps() > 0;
         let live = self.task.shared.live_bitrate.load(Ordering::Relaxed);
         if binds && live > share {
+            self.record_rate(share, AskedBy::Share);
             self.task.ends.bitrate_tx.send(share)?;
         }
         let ack = bitrate_ack(share, AckReason::Governor, self.task.ack_reason);
@@ -827,6 +893,14 @@ impl ControlTask {
             self.send(&release).await?;
         }
         Ok(())
+    }
+
+    /// Every rate the session is given passes here: the client's ask, the share, and what the
+    /// stream thread tells the client of its own.
+    fn record_rate(&self, kbps: u32, by: AskedBy) {
+        if let Some(record) = &self.task.shared.record {
+            record.rate(kbps, by);
+        }
     }
 
     async fn on_probe_result(&mut self, result: Option<ProbeResult>) -> Step {
@@ -995,6 +1069,7 @@ impl ControlTask {
     /// stay on the old number.
     async fn on_retarget(&mut self, retarget: Option<(u32, AckReason)>) -> Step {
         let (kbps, why) = retarget.ok_or(Ended)?;
+        self.record_rate(kbps, AskedBy::Host);
         // An explicit re-resolve is the pin itself moving: the verdict bound follows it, or a
         // queued mode switch would let a stale pin admit a raise. Automatic bounds follow the
         // delivered mode.
@@ -1007,6 +1082,15 @@ impl ControlTask {
         );
         let ack = bitrate_ack(kbps, why, self.task.ack_reason);
         self.send(&ack).await
+    }
+
+    /// The rate the host's rule decided and what sets it.
+    async fn on_line(&mut self, line: Option<RateLine>) -> Step {
+        let Some(line) = line else {
+            return Ok(());
+        };
+        self.line_at = tokio::time::Instant::now() + LINE_EVERY;
+        self.send(&line).await
     }
 
     /// A rebuild's measured gap, after the fact: the client's bitrate controller drops the
@@ -1031,7 +1115,8 @@ impl ControlTask {
             fec_pct(task.shared.fec_target.load(Ordering::Relaxed)),
             task.shared.live_bitrate.load(Ordering::Relaxed),
         );
-        crate::link_health::emit(&m, task.peer);
+        let line = task.shared.decided.as_ref().and_then(|d| d.line());
+        crate::link_health::emit(&m, task.peer, line);
         if task.stats.is_armed() {
             task.stats.push_link(m);
         }
@@ -1236,6 +1321,41 @@ pub(crate) mod tests {
         // No pool entry holds generation 7, so nobody shares it.
         cell.adopt(&joiner, Some(7));
         assert_eq!(cell.held(shared), !cfg!(target_os = "linux"));
+    }
+
+    /// A client whose rate the host decides names no shape. Loss at its frames' heads still wakes
+    /// one, after two windows as on the client.
+    #[test]
+    fn the_host_wakes_the_shape_of_a_client_that_asks_for_none() {
+        let slot = std::sync::atomic::AtomicU8::new(0);
+        let mut state = ShapeState::default();
+        let now = std::time::Instant::now();
+        let heads = Feedback {
+            head: 40,
+            mid: 1,
+            ..Feedback::default()
+        };
+        assert_eq!(heads.shape, 0);
+        let mut window = |fb| apply_shape(&slot, wake_shape(&mut state, fb, now) as u8);
+        assert!(!window(&heads));
+        assert!(window(&heads));
+        assert!(window(&Feedback::default()), "a calm minute ends it");
+        assert_eq!(slot.load(Ordering::Relaxed), Shape::Wake as u8);
+    }
+
+    /// Parity and the offload guard read one number a window: the host's own where it decides.
+    #[test]
+    fn a_window_loses_what_the_host_counted_where_it_decides() {
+        let fb = Feedback {
+            loss_ppm: 7_000,
+            ..Feedback::default()
+        };
+        let decided = crate::native::abr::Decided::default();
+        let mut mark = 0;
+        decided.count(200, 190);
+        assert_eq!(window_loss_ppm(Some(&decided), &mut mark, &fb), 50_000);
+        assert_eq!(window_loss_ppm(Some(&decided), &mut mark, &fb), 0);
+        assert_eq!(window_loss_ppm(None, &mut mark, &fb), 7_000);
     }
 
     #[test]

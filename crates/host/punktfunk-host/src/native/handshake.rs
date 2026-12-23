@@ -467,12 +467,16 @@ pub(super) struct Negotiated {
     /// What the client calls itself; `None` from one that sent no label. Log only: two dialers
     /// from one device are told apart by that line.
     pub(super) client_label: Option<String>,
+    /// The client's operating system, by its id; empty from one that did not say.
+    pub(super) client_os: String,
     /// The settings preset the client dialled with.
     pub(super) preset: Option<crate::events::PresetRef>,
     /// The ABR wire features this client reads (`0` = none).
     pub(super) abr_features: u8,
     /// The client's end of the path; the default from a client that said nothing.
     pub(super) client_link: punktfunk_core::quic::LinkFacts,
+    /// How far the client says its read stamps may be off, µs.
+    pub(super) stamp_error_us: Option<u32>,
     /// A diagnostic session.
     pub(super) probe_only: bool,
     /// This host's end of the path, for every `StreamConfig`.
@@ -611,6 +615,11 @@ pub(in crate::native) struct SessionTerms {
     /// The client follows updates to [`Self::caps`] (`FEATURE_LIVE_CAPS`), so its session's
     /// cursor plan may turn forwarding on and off with the compositor.
     pub(in crate::native) follows_caps: bool,
+    /// The host's rule decides the video rate: `PUNKTFUNK_HOST_ABR` is on, the client offered both
+    /// features of [`FeatureSet::host_decides`], and the session streams at a rate it can follow.
+    ///
+    /// [`FeatureSet::host_decides`]: punktfunk_core::quic::v2::features::FeatureSet::host_decides
+    pub(in crate::native) host_decides: bool,
     /// The audio reservation out of the wire budget, read off the Welcome.
     pub(in crate::native) audio_kbps: u32,
     /// What this session streams; `None` for a joiner, whose hello says `Shared`, or a synthetic
@@ -640,6 +649,23 @@ impl SessionTerms {
     /// Automatic rate is held inside the new bounds. Another codec's explicit rate stays.
     pub(in crate::native) fn bitrate_auto(&self) -> bool {
         self.hello.bitrate_kbps == 0
+    }
+
+    /// The most a PyroWave stream of `picture` in `format` uses; `None` for another codec.
+    pub(in crate::native) fn pyrowave_pin_kbps(
+        &self,
+        picture: &super::geometry::Picture,
+        format: punktfunk_core::quic::VideoFormat,
+    ) -> Option<u32> {
+        let chroma = if format.chroma_format == punktfunk_core::quic::CHROMA_IDC_444 {
+            crate::encode::ChromaFormat::Yuv444
+        } else {
+            crate::encode::ChromaFormat::Yuv420
+        };
+        let (bpp, most) = (self.pyrowave_bpp, self.pyrowave_max_kbps);
+        (format.codec == crate::encode::Codec::PyroWave).then(|| {
+            super::bitrate::pyrowave_bounds_kbps(picture, chroma, format.bit_depth, bpp, most).1
+        })
     }
 
     /// The client's panel, threaded into the EDID CTA HDR block before `create` so host apps
@@ -907,6 +933,13 @@ pub(super) async fn negotiate(
             .first
             .features
             .has(punktfunk_core::quic::v2::registry::FEATURE_LIVE_CAPS),
+        host_decides: n.knobs.host_abr
+            && n.first.features.host_decides()
+            && !n.first.probe_only
+            && matches!(
+                n.source,
+                Punktfunk1Source::Virtual | Punktfunk1Source::SyntheticAbr(_)
+            ),
         // Read off the Welcome below.
         audio_kbps: 0,
         screen,
@@ -939,9 +972,11 @@ pub(super) async fn negotiate(
         terms,
         welcome: server_hello.welcome,
         client_label: n.first.client_label.clone(),
+        client_os: n.first.platform.clone().unwrap_or_default(),
         preset: n.first.preset.clone().map(Into::into),
         abr_features: n.first.abr_features,
         client_link: n.first.link,
+        stamp_error_us: n.first.stamp_error_us,
         probe_only: n.first.probe_only,
         host_link,
         prep,
@@ -1243,6 +1278,7 @@ fn server_hello(
         .with(punktfunk_core::quic::v2::registry::FEATURE_STUDIO_RANGE)
         .with(punktfunk_core::quic::v2::registry::FEATURE_STUDIO_RANGE_HDR)
         .with(punktfunk_core::quic::v2::registry::FEATURE_LIVE_CAPS)
+        .with(punktfunk_core::quic::v2::registry::FEATURE_FRAME_REPORT)
         .union(t.caps.features());
     // Further screens only where this session builds displays of its own. gamescope has one
     // output: there the screen set holds them back until the session moves to a desktop, so a
@@ -1253,6 +1289,9 @@ fn server_hello(
         && t.tenure.offers_screens()
     {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_SCREENS);
+    }
+    if t.host_decides {
+        offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_HOST_DECIDES);
     }
     // The bit the audio plane resolved on ([`pcm_parts`]): the sender reads it back.
     if !n.conn.is_web() {
@@ -2596,6 +2635,7 @@ pub(crate) mod tests {
             audio_plane: AudioPlane::opus(),
             caps: LiveCaps::default(),
             follows_caps: false,
+            host_decides: false,
             audio_kbps: 0,
             screen: None,
             wanted: None,

@@ -1595,14 +1595,17 @@ private final class DecodeReport: @unchecked Sendable {
     }
 }
 
-/// The stats overlay's stamp sink. The decode callback is built in `init`, before a connection
-/// exists, so it writes through this. `start` binds the connection on the main thread before the
-/// first AU, so the plain field is safe (set once, then read) — DecodeReport's shape.
+/// Takes the stats overlay's stamps; the decode stamp also goes into the host's frame report. The
+/// decode callback is built in `init`, before a connection exists, so it writes through this.
+/// `start` binds the connection on the main thread before the first AU, so the plain field is
+/// safe (set once, then read), as in DecodeReport.
 final class HudSink: @unchecked Sendable {
     private weak var connection: PunktfunkConnection?
     func bind(_ connection: PunktfunkConnection) { self.connection = connection }
-    func decoded(ptsNs: UInt64, receivedNs: Int64, decodedNs: Int64) {
+    /// One picture left the decoder, `frameIndex` its frame. Call it once per picture.
+    func decoded(ptsNs: UInt64, frameIndex: UInt32, receivedNs: Int64, decodedNs: Int64) {
         connection?.hudDecoded(ptsNs: ptsNs, receivedNs: receivedNs, decodedNs: decodedNs)
+        connection?.reportPictureOut(frameIndex: frameIndex, decodedNs: decodedNs)
     }
     func displayed(ptsNs: UInt64, decodedNs: Int64, atNs: Int64) {
         connection?.hudDisplayed(ptsNs: ptsNs, decodedNs: decodedNs, displayedNs: atNs)
@@ -1676,7 +1679,8 @@ public final class Stage2Pipeline {
     /// arrival without cadence arithmetic.
     private let cadence: CadenceClock?
     private let endToEndMeter: LatencyMeter?
-    /// The stats overlay's decode, display and OS-floor stamps; `start` binds the connection.
+    /// The stats overlay's decode, display and OS-floor stamps, with the decode stamp for the
+    /// host's frame report; `start` binds the connection.
     private let hud = HudSink()
     /// The decoder callbacks' reports to the core's loss recovery; `start` binds the connection.
     private let recovery = RecoveryReport()
@@ -1788,7 +1792,8 @@ public final class Stage2Pipeline {
                 // skew applies). Stamped at decode completion, so it covers every decoded frame,
                 // including ones the core's freeze holds or the newest-wins ring drops.
                 hud.decoded(
-                    ptsNs: frame.ptsNs, receivedNs: frame.receivedNs, decodedNs: frame.decodedNs)
+                    ptsNs: frame.ptsNs, frameIndex: frame.frameIndex,
+                    receivedNs: frame.receivedNs, decodedNs: frame.decodedNs)
                 debugStats.decoded(
                     isRepeat: frame.flags & PunktfunkConnection.userFlagRepeat != 0)
                 // Same interval, reported to the core bitrate controller so Automatic caps at this
@@ -1862,7 +1867,7 @@ public final class Stage2Pipeline {
         if screen == 0 {
             recovery.bind(connection) // the decode callbacks' reports to the core's loss recovery
             decodeReport.bind(connection) // arm the Automatic-bitrate decode signal for this session
-            hud.bind(connection) // the overlay's decode, display and floor stamps
+            hud.bind(connection) // the overlay's stamps, the frame report's picture out
             connection.recoveryReset() // a pipeline start is a fresh decoder: the freeze starts over
         }
         // A fresh session is a fresh source clock: re-anchor on its first frame rather than slew
@@ -2863,7 +2868,8 @@ public final class Stage2Pipeline {
                             guard let planes else { return }
                             let decodedNs = realtimeNowNs()
                             hud.decoded(
-                                ptsNs: ptsNs, receivedNs: receivedNs, decodedNs: decodedNs)
+                                ptsNs: ptsNs, frameIndex: frameIndex,
+                                receivedNs: receivedNs, decodedNs: decodedNs)
                             stats.decoded(
                                 isRepeat: flags & PunktfunkConnection.userFlagRepeat != 0)
                             frameHDR.note(planes.pq)

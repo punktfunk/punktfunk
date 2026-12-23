@@ -15,6 +15,12 @@
 # the host takes to answer a keyframe request. PUNKTFUNK_PERF=1 puts the host's
 # send-loop percentiles in its log, for reading a standing delay at a low rate.
 # PF_RIG_SEED seeds the capacity wander, so two runs see the same link.
+# PUNKTFUNK_PACKET_LOG=/out/<dir> has the host and the client write their per-packet
+# logs beside the trajectories, for scripts/abr-packet-log.py.
+# PF_RIG_KEEP_AWAKE=1 runs one idle-priority busy loop per CPU, so timers do not clump packets.
+# PF_RIG_RATE_KBIT and PF_RIG_MODE replace a profile's rate and mode; PF_RIG_NETEM_EXTRA
+# adds netem words to its link.
+# PF_RIG_CPUS=0-7 keeps the container on those CPUs, so the busy loops load only them.
 set -euo pipefail
 
 PROFILE=${1:?usage: run.sh <profile> [seconds]}
@@ -38,9 +44,11 @@ for k in PUNKTFUNK_ABR_PROBE PUNKTFUNK_ABR_PROBE_KBPS PUNKTFUNK_ABR_MAX_MBPS \
          PUNKTFUNK_PACE_FACTOR PUNKTFUNK_DELIVERY PF_RIG_RECOVERY_MS \
          PF_RIG_KEYFRAME_ANSWER PF_RIG_IDR_PCT PF_RIG_DECODER_HOLD \
          PF_RIG_BRINGUP_MS PF_RIG_NO_RAMP PF_RIG_POLICE_BURST_KB PF_RIG_SEED PF_RIG_FIXED_KBPS \
-         PUNKTFUNK_PERF PUNKTFUNK_GSO PUNKTFUNK_VIDEO_DROP RUST_LOG; do
+         PUNKTFUNK_PERF PUNKTFUNK_GSO PUNKTFUNK_VIDEO_DROP PUNKTFUNK_PACKET_LOG PF_RIG_KEEP_AWAKE RUST_LOG \
+         PF_RIG_RATE_KBIT PF_RIG_MODE PF_RIG_NETEM_EXTRA; do
   if [ -n "${!k:-}" ]; then env_args+=(-e "$k=${!k}"); fi
 done
+if [ -n "${PF_RIG_CPUS:-}" ]; then env_args+=(--cpuset-cpus "$PF_RIG_CPUS"); fi
 
 exec docker run --rm --privileged \
   -v "$REPO":/w \

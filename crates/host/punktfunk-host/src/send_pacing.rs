@@ -10,6 +10,9 @@
 //! The frame-driven tick wait ([`wait_next_tick`]), `PUNKTFUNK_VIDEO_DROP` and the
 //! percentile helper live here too.
 
+use punktfunk_core::abr::record::Runs;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A knob read and parsed once per process: one static per call site.
@@ -20,10 +23,50 @@ macro_rules! env_once {
     }};
 }
 
-/// Native feeds this to the PUNKTFUNK_PERF histogram (pacing tail per frame).
+/// How one frame left: its spread and whether the clock held it back, for the
+/// `PUNKTFUNK_PERF` histogram and the host timing, and its hand-off to the socket.
 pub(crate) struct PaceStat {
     pub(crate) spread_us: u32,
     pub(crate) paced: bool,
+    pub(crate) hand_off: HandOff,
+}
+
+/// One frame's hand-off to the socket, for the session's record.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct HandOff {
+    /// The start of its first send call; `None` for a frame of no packet.
+    pub(crate) started: Option<Instant>,
+    pub(crate) runs: Runs,
+    pub(crate) packets: u32,
+    /// Packets of a send call the socket did not take whole.
+    pub(crate) refused: u32,
+    /// The end of its last send call.
+    pub(crate) ended: Option<Instant>,
+}
+
+impl HandOff {
+    /// Adds one send call of `packets`, of which the socket took `taken`. `clock` is when the
+    /// pacer's clock let the call go and the frame's pace in kbps, `None` in a burst. The run ends
+    /// where the pause before the call is over twice what the clock asked for.
+    pub(crate) fn add(
+        &mut self,
+        clock: Option<(Instant, u32)>,
+        (from, to): (Instant, Instant),
+        bytes: usize,
+        (packets, taken): (usize, usize),
+    ) {
+        let goes_on = self.ended.replace(to).is_some_and(|ended| {
+            let asked = clock.map_or(Duration::ZERO, |c| c.0.saturating_duration_since(ended));
+            from.saturating_duration_since(ended) <= SPIN_FLOOR.max(2 * asked)
+        });
+        let started = *self.started.get_or_insert(from);
+        let us = |at: Instant| at.duration_since(started).as_micros() as u32;
+        let pace_kbps = clock.map_or(0, |c| c.1);
+        self.runs
+            .add(goes_on, (us(from), us(to)), bytes as u32, pace_kbps);
+        self.packets += packets as u32;
+        self.refused += packets.saturating_sub(taken) as u32;
+    }
 }
 
 /// The frame interval of every thread that called [`raise_send_thread`], on every OS.
@@ -58,7 +101,8 @@ pub(crate) const WAKE_GAP: Duration = Duration::from_micros(300);
 /// Waits at or over this sleep; shorter ones spin on the send thread.
 const SLEEP_FLOOR: Duration = Duration::from_micros(500);
 
-/// Waits under this are not worth a spin: the clock keeps the debt.
+/// Waits under this are not worth a spin: the clock keeps the debt. A pause no longer than this
+/// ends no run ([`HandOff`]).
 const SPIN_FLOOR: Duration = Duration::from_micros(20);
 
 /// `PUNKTFUNK_PACE_FACTOR`: the multiple of the stream rate a frame may leave at (default 3;
@@ -355,21 +399,9 @@ impl GroupClock {
         ahead
     }
 
-    /// Book `bytes` and wait their turn: sleep from the floor up, spin above
-    /// [`SPIN_FLOOR`], else go now. `true` when the clock held them back.
+    /// Book `bytes` and [`wait_out`] what the clock owes. `true` when it held them back.
     pub(crate) fn wait_or_spin(&mut self, bytes: usize, now: Instant) -> bool {
-        let ahead = self.advance(bytes, now);
-        match hold(ahead) {
-            Hold::Sleep => std::thread::sleep(ahead),
-            Hold::Spin => {
-                let until = Instant::now() + ahead;
-                while Instant::now() < until {
-                    std::hint::spin_loop();
-                }
-            }
-            Hold::Go => return false,
-        }
-        true
+        wait_out(self.advance(bytes, now))
     }
 
     /// How long until the next group may leave; zero when it may now.
@@ -402,6 +434,51 @@ fn hold(ahead: Duration) -> Hold {
     }
 }
 
+/// Sleep from the floor up, spin above [`SPIN_FLOOR`], else go now, which is `false`.
+fn wait_out(ahead: Duration) -> bool {
+    match hold(ahead) {
+        Hold::Sleep => std::thread::sleep(ahead),
+        Hold::Spin => {
+            let until = Instant::now() + ahead;
+            while Instant::now() < until {
+                std::hint::spin_loop();
+            }
+        }
+        Hold::Go => return false,
+    }
+    true
+}
+
+/// When a path is free, for the sessions that share it: their frames take turns on it. A turn
+/// runs out by the clock, so a session that stalls or ends inside its own holds nobody longer.
+pub(crate) struct Turns {
+    epoch: Instant,
+    /// The end of the last turn taken, nanoseconds after `epoch`.
+    free_ns: AtomicU64,
+}
+
+impl Default for Turns {
+    fn default() -> Turns {
+        Turns {
+            epoch: Instant::now(),
+            free_ns: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Turns {
+    /// Takes the next turn, `holds` long. Returns how long until it starts.
+    pub(crate) fn take(&self, now: Instant, holds: Duration) -> Duration {
+        let now_ns = now.saturating_duration_since(self.epoch).as_nanos() as u64;
+        let after = |free_ns: u64| Some(free_ns.max(now_ns) + holds.as_nanos() as u64);
+        let taken = self
+            .free_ns
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, after);
+        let free_ns = taken.unwrap_or_else(|free_ns| free_ns);
+        Duration::from_nanos(free_ns.saturating_sub(now_ns))
+    }
+}
+
 /// One session's pacer: every frame of every stream on one clock at `R`, in groups of `G`.
 pub(crate) struct Pacer {
     link: LinkRate,
@@ -416,14 +493,25 @@ pub(crate) struct Pacer {
     base_bps: u64,
     cap_bps: u64,
     rate_bps: u64,
+    /// The stream rate [`Self::update`] was last given.
+    bitrate_kbps: u32,
     group: usize,
     /// [`GROUP_PACKETS`], or no limit where the cap bounds `R`.
     max_packets: usize,
+    /// `R` is the rule's own ([`Self::decide`]): no group is held to a least size.
+    decided: bool,
     /// The wake shape's first group of this frame is still to leave.
     wake_first: bool,
+    /// The turns of a path another session shares, and the most bytes of a frame one covers.
+    turns: Option<(Arc<Turns>, usize)>,
+    /// What this frame's turns may still cover, bytes.
+    turn_left: usize,
+    /// This frame waited for a turn.
+    turn_waited: bool,
     started: Option<Instant>,
     paced: bool,
     sock_ns: u64,
+    hand_off: HandOff,
 }
 
 impl Pacer {
@@ -439,12 +527,18 @@ impl Pacer {
             base_bps: 1,
             cap_bps: u64::MAX,
             rate_bps: 1,
+            bitrate_kbps: 0,
             group: GROUP_MIN,
             max_packets: GROUP_PACKETS,
+            decided: false,
             wake_first: false,
+            turns: None,
+            turn_left: 0,
+            turn_waited: false,
             started: None,
             paced: false,
             sock_ns: 0,
+            hand_off: HandOff::default(),
         }
     }
 
@@ -466,6 +560,7 @@ impl Pacer {
         shape: Shape,
         max_spread: Duration,
     ) -> u64 {
+        self.bitrate_kbps = bitrate_kbps;
         self.link = LinkRate::resolve(Some(link_kbps), self.ports, self.forced);
         self.link.refuted = self.refuted && !self.link.measured();
         self.shape = match self.forced {
@@ -483,6 +578,52 @@ impl Pacer {
         self.base_bps
     }
 
+    /// Per AU, in [`Self::update`]'s place, of a session whose rate the host's rule decides. `R` is
+    /// the rule's `pace_kbps` for every frame, however large and in every shape, under 0.9
+    /// `L_hard` alone. `None` is a link the rule does not know yet: three times the stream rate,
+    /// near what the rule opens with. `PUNKTFUNK_DELIVERY` pins nothing here: the rule reads the
+    /// link off frames that left at its own pace.
+    pub(crate) fn decide(&mut self, bitrate_kbps: u32, pace_kbps: Option<u32>, wake: bool) {
+        let pace = u64::from(pace_kbps.unwrap_or(bitrate_kbps.saturating_mul(3))) * 1_000;
+        let most = match self.ports.hard_kbps() {
+            0 => u64::MAX,
+            hard => u64::from(hard) * 900,
+        };
+        self.bitrate_kbps = bitrate_kbps;
+        self.shape = if wake { Shape::Wake } else { Shape::Auto };
+        self.base_bps = pace.min(most).max(1);
+        self.cap_bps = self.base_bps;
+        self.decided = true;
+    }
+
+    /// The path's [`Turns`] while another session shares it, and the most bytes of a frame one
+    /// covers. The next frame that begins takes it up.
+    pub(crate) fn share(&mut self, turns: Option<(Arc<Turns>, usize)>) {
+        self.turns = turns;
+    }
+
+    /// Waits for the begun frame's turn, or its slice's, before `bytes` of it leave. On a path of
+    /// its own a session waits for nothing.
+    pub(crate) fn take_turn(&mut self, bytes: usize) {
+        let holds = self.turn_of(bytes);
+        if let Some((turns, _)) = self.turns.as_ref().filter(|_| !holds.is_zero()) {
+            self.turn_waited |= wait_out(turns.take(Instant::now(), holds));
+        }
+    }
+
+    /// How long a turn for `bytes` more of the frame is. What passes the most a turn covers leaves
+    /// without one.
+    fn turn_of(&mut self, bytes: usize) -> Duration {
+        let bytes = bytes.min(self.turn_left);
+        self.turn_left -= bytes;
+        Duration::from_nanos(bytes as u64 * 8_000_000_000 / self.rate_bps)
+    }
+
+    /// The last frame waited for another session's.
+    pub(crate) fn turn_waited(&self) -> bool {
+        self.turn_waited
+    }
+
     /// The `L` the last [`Self::update`] resolved.
     pub(crate) fn link(&self) -> LinkRate {
         self.link
@@ -492,7 +633,8 @@ impl Pacer {
     /// A frame whose wire time at `R` would pass its spread leaves at the rate that fits it,
     /// up to the cap: past the link it would only be lost or queued. A wait must clear the
     /// sleep floor to sleep, and a known bottleneck drains a 1 ms group as it arrives: where
-    /// the cap bounds `R` a group is 1 ms of `R` with no packet limit.
+    /// the cap bounds `R` a group is 1 ms of `R` with no packet limit. Of a decided `R` it is that
+    /// down to one packet, since a slow link takes [`GROUP_MIN`] as a burst.
     pub(crate) fn begin(&mut self, frame_bytes: usize) {
         let spread_ns = self.max_spread.min(MAX_PACE_SPREAD).as_nanos().max(1) as u64;
         let floor_bps = (frame_bytes as u64).saturating_mul(8_000_000_000) / spread_ns;
@@ -500,41 +642,58 @@ impl Pacer {
         (self.group, self.max_packets) = match self.shape {
             Shape::Smooth => (GROUP_MIN, GROUP_PACKETS),
             Shape::Burst => (usize::MAX, GROUP_PACKETS),
+            _ if self.decided => ((self.rate_bps / 8_000) as usize, usize::MAX),
             _ if self.cap_bps == u64::MAX => (group_bytes(self.rate_bps), GROUP_PACKETS),
             _ => (group_bytes(self.rate_bps.saturating_mul(2)), usize::MAX),
         };
         self.clock.set_rate(self.rate_bps);
         self.wake_first = self.shape == Shape::Wake;
+        self.turn_left = self.turns.as_ref().map_or(0, |t| t.1);
+        self.turn_waited = false;
         self.started = None;
         self.paced = false;
         self.sock_ns = 0;
+        self.hand_off = HandOff::default();
     }
 
-    /// Send `pkts` on the clock in groups within `G` and the frame's packet limit. A `send`
-    /// error ends the frame.
+    /// The begun frame's pacing rate and the stream rate, kbps. A burst has no pacing rate: `0`.
+    pub(crate) fn rates_kbps(&self) -> (u32, u32) {
+        let pace = match self.shape {
+            Shape::Burst => 0,
+            _ => u32::try_from(self.rate_bps / 1_000).unwrap_or(u32::MAX),
+        };
+        (pace, self.bitrate_kbps)
+    }
+
+    /// Send `pkts` on the clock in groups within `G` and the frame's packet limit. `send`
+    /// returns how many of its packets the socket took; an error ends the frame.
     pub(crate) fn send<T: AsRef<[u8]>, E>(
         &mut self,
         pkts: &[T],
-        mut send: impl FnMut(&[T]) -> Result<(), E>,
+        mut send: impl FnMut(&[T]) -> Result<usize, E>,
     ) -> Result<(), E> {
         self.started.get_or_insert_with(Instant::now);
         let mut rest = pkts;
         while !rest.is_empty() {
             let max = if self.wake_first {
-                GROUP_MIN
+                GROUP_MIN.min(self.group)
             } else {
                 self.group
             };
             let n = group_len(rest, max, self.max_packets);
             let (group, tail) = rest.split_at(n);
             rest = tail;
-            if self.shape != Shape::Burst {
-                let bytes: usize = group.iter().map(|p| p.as_ref().len()).sum();
+            let bytes: usize = group.iter().map(|p| p.as_ref().len()).sum();
+            let clock = (self.shape != Shape::Burst).then(|| {
+                let due = self.clock.next;
                 self.paced |= self.clock.wait_or_spin(bytes, Instant::now());
-            }
+                (due, self.rates_kbps().0)
+            });
             let t0 = Instant::now();
-            send(group)?;
-            self.sock_ns += t0.elapsed().as_nanos() as u64;
+            let taken = send(group)?;
+            let t1 = Instant::now();
+            self.sock_ns += (t1 - t0).as_nanos() as u64;
+            self.hand_off.add(clock, (t0, t1), bytes, (n, taken));
             if std::mem::take(&mut self.wake_first) {
                 self.clock.wake_gap(Instant::now());
             }
@@ -542,7 +701,7 @@ impl Pacer {
         Ok(())
     }
 
-    /// The frame's spread, first send to now, and the time spent inside `send`.
+    /// The frame's spread, first send to now, its hand-off, and the time spent inside `send`.
     pub(crate) fn finish(&mut self) -> (PaceStat, u64) {
         let spread_us = self
             .started
@@ -552,6 +711,7 @@ impl Pacer {
             PaceStat {
                 spread_us,
                 paced: self.paced,
+                hand_off: self.hand_off,
             },
             std::mem::take(&mut self.sock_ns),
         )
@@ -1056,7 +1216,7 @@ mod tests {
         let mut out = Vec::new();
         p.send(pkts, |g| {
             out.push((g.iter().map(|x| x.len()).sum(), Instant::now()));
-            Ok::<(), ()>(())
+            Ok::<_, ()>(g.len())
         })
         .unwrap();
         out
@@ -1303,6 +1463,7 @@ mod tests {
         p.update(8_000, 12_000, None, Shape::Auto, spread);
         p.begin(600_000);
         assert_eq!(p.rate_bps, 12_000_000);
+        assert_eq!(p.rates_kbps(), (12_000, 8_000));
         let mut p = Pacer::new(gbe(), None);
         p.update(80_000, 0, None, Shape::Smooth, spread);
         p.begin(6_000_000);
@@ -1314,11 +1475,129 @@ mod tests {
     fn burst_sends_without_waiting() {
         let mut p = pacer(24_000, Shape::Burst);
         p.begin(0);
+        assert_eq!(p.rates_kbps(), (0, 8_000), "no pacing rate");
         let t0 = Instant::now();
         let groups = run(&mut p, &packets(200, 1_440));
         assert!(t0.elapsed() < Duration::from_millis(5));
         assert_eq!(groups.len(), 4);
         assert!(!p.finish().0.paced);
+    }
+
+    /// The clock's waits part no frame, however long they are: a paced run is as long as its bytes
+    /// take at the pace. A pause over twice what the clock asked for parts one, and so does one of
+    /// over 20 us it did not ask for.
+    #[test]
+    fn a_run_ends_at_a_pause_the_clock_did_not_ask_for() {
+        let base = Instant::now();
+        let at = |us| base + Duration::from_micros(us);
+        // A call of 10 us from `from`, which the clock let go at `due`: 10 bytes a microsecond.
+        let paced = |calls: &[(u64, u64)]| {
+            let mut h = HandOff::default();
+            for &(due, from) in calls {
+                let clock = Some((at(due), 80_000));
+                h.add(clock, (at(from), at(from + 10)), 5_000, (4, 4));
+            }
+            let runs = h.runs.iter().map(|r| (r.start_us, r.bytes, r.fed_us));
+            runs.collect::<Vec<_>>()
+        };
+        assert_eq!(paced(&[(0, 0), (500, 500)]), [(0, 10_000, 1_000)]);
+        // The clock asked for 490 us after the first call. Twice that ends at 990.
+        assert_eq!(paced(&[(0, 0), (500, 990)]), [(0, 10_000, 1_000)]);
+        let parted = [(0, 5_000, 500), (991, 5_000, 500)];
+        assert_eq!(paced(&[(0, 0), (500, 991)]), parted);
+        // A long wait is still the clock's.
+        assert_eq!(paced(&[(0, 0), (9_000, 9_000)]), [(0, 10_000, 1_000)]);
+        // It was due before the call ended, so the clock asked for nothing.
+        assert_eq!(paced(&[(0, 0), (5, 30)]).len(), 1);
+        assert_eq!(paced(&[(0, 0), (5, 31)]).len(), 2);
+
+        let burst = |from| {
+            let mut h = HandOff::default();
+            h.add(None, (at(0), at(10)), 5_000, (4, 4));
+            h.add(None, (at(from), at(from + 10)), 5_000, (4, 3));
+            assert_eq!((h.packets, h.refused), (8, 1));
+            h.runs.iter().map(|r| r.fed_us).collect::<Vec<_>>()
+        };
+        assert_eq!(burst(30), [40]);
+        assert_eq!(burst(31), [10, 10]);
+    }
+
+    /// The rule's pace is `R` far under the floor of an unmeasured link, in both shapes and for a
+    /// frame past its spread, one packet at a time. Only a wired port bounds it.
+    #[test]
+    fn a_decided_pace_is_the_pace() {
+        for wake in [false, true] {
+            let mut p = Pacer::new(Ports::default(), Some(Forced::Shape(Shape::Burst)));
+            p.update(20_000, 900_000, None, Shape::Auto, Duration::ZERO);
+            p.decide(4_000, Some(6_000), wake);
+            // 60 packets of 1,500 bytes at 6 Mbit/s are 120 ms, the first of them ahead.
+            p.begin(90_000);
+            assert_eq!(p.rates_kbps(), (6_000, 4_000));
+            let groups = run(&mut p, &packets(60, 1_500));
+            assert!(groups.iter().all(|g| g.0 == 1_500), "{groups:?}");
+            let took = groups[59].1 - groups[0].1;
+            assert!(took >= Duration::from_millis(114), "{took:?}");
+            let runs = p.finish().0.hand_off.runs;
+            let bytes: u32 = runs.iter().map(|r| r.bytes).sum();
+            let fed: u32 = runs.iter().map(|r| r.fed_us).sum();
+            let pace = f64::from(bytes) * 8e3 / f64::from(fed);
+            assert!((pace / 6_000.0 - 1.0).abs() < 0.05, "{pace}");
+        }
+        let mut p = Pacer::new(gbe(), None);
+        p.decide(300_000, Some(2_000_000), false);
+        p.begin(1 << 20);
+        assert_eq!(p.rates_kbps().0, 900_000, "0.9 of the port");
+        p.decide(20_000, None, false);
+        p.begin(1 << 20);
+        assert_eq!(p.rates_kbps().0, 60_000, "no link known yet");
+    }
+
+    /// Only what holds however late the thread wakes. A frame begun next starts with no run.
+    #[test]
+    fn a_frames_runs_part_at_its_pauses() {
+        let sent = |p: &mut Pacer| p.finish().0.hand_off;
+        let bytes = |h: &HandOff| h.runs.iter().map(|r| r.bytes as usize).sum::<usize>();
+        let mut p = pacer(24_000, Shape::Burst);
+        p.begin(0);
+        run(&mut p, &packets(200, 1_440));
+        let h = sent(&mut p);
+        assert_eq!((h.packets, h.refused, bytes(&h)), (200, 0, 200 * 1_440));
+        // Another thread may take the core between two calls, which is a pause too.
+        assert!((1..=4).contains(&h.runs.len()), "{h:?}");
+
+        // Smooth alone leaves at the stream's own multiple: any other shape is at the floor.
+        let slow = || {
+            let mut p = pacer(24_000, Shape::Smooth);
+            p.begin(0);
+            p
+        };
+        let mut p = slow();
+        run(&mut p, &packets(60, 1_440));
+        let h = sent(&mut p);
+        assert_eq!(bytes(&h), 60 * 1_440);
+        let pace_kbps = f64::from(h.runs[0].bytes) * 8e3 / f64::from(h.runs[0].fed_us);
+        assert!((pace_kbps / 24_000.0 - 1.0).abs() < 0.01, "{h:?}");
+
+        // The clock asks for 5.3 ms between two groups of 11 packets.
+        let mut p = slow();
+        run(&mut p, &packets(11, 1_440));
+        std::thread::sleep(Duration::from_millis(20));
+        run(&mut p, &packets(11, 1_440));
+        let h = sent(&mut p);
+        assert_eq!((h.runs.len(), bytes(&h)), (2, 22 * 1_440), "{h:?}");
+        assert!(h.runs[1].start_us >= 20_000, "{h:?}");
+
+        // Two slices, the second 2 ms after the first. The socket takes half of it.
+        let mut p = pacer(24_000, Shape::Burst);
+        p.begin(0);
+        run(&mut p, &packets(10, 1_440));
+        std::thread::sleep(Duration::from_millis(2));
+        p.send(&packets(10, 1_440), |_| Ok::<_, ()>(5)).unwrap();
+        let h = sent(&mut p);
+        assert_eq!((h.packets, h.refused, h.runs.len()), (20, 5, 2));
+        assert!(h.runs[1].start_us >= 2_000, "{h:?}");
+        p.begin(0);
+        assert!(sent(&mut p).started.is_none());
     }
 
     #[test]
@@ -2068,5 +2347,41 @@ mod tests {
         assert_eq!(percentile(&mut v, 0.5), 50);
         assert_eq!(percentile(&mut v, 0.99), 90);
         assert_eq!(percentile(&mut [], 0.5), 0);
+    }
+
+    #[test]
+    fn a_turn_starts_after_the_last_and_runs_out_unused() {
+        let turns = Turns::default();
+        let at = |ms: u64| turns.epoch + Duration::from_millis(ms);
+        let ms = Duration::from_millis;
+        assert_eq!(turns.take(at(10), ms(5)), ms(0));
+        assert_eq!(turns.take(at(12), ms(5)), ms(3), "the first's end");
+        assert_eq!(turns.take(at(12), ms(5)), ms(8));
+        // Nobody sent in the last two.
+        assert_eq!(turns.take(at(30), ms(5)), ms(0));
+    }
+
+    /// At 8 Mbit/s a turn of 1,000 bytes is 1 ms.
+    #[test]
+    fn a_turn_covers_no_more_of_a_frame_than_its_most() {
+        let ms = Duration::from_millis;
+        let mut p = Pacer::new(Ports::default(), None);
+        p.decide(4_000, Some(8_000), false);
+        p.begin(9_000);
+        assert_eq!(p.turn_of(9_000), ms(0), "alone on its path");
+        let turns = Arc::new(Turns::default());
+        p.share(Some((turns.clone(), 40_000)));
+        p.begin(0);
+        let slices = [30_000, 30_000, 30_000].map(|bytes| p.turn_of(bytes));
+        assert_eq!(slices, [ms(30), ms(10), ms(0)]);
+        // Another session's turn of 60 ms goes first.
+        turns.take(Instant::now(), ms(60));
+        p.begin(100_000);
+        let before = Instant::now();
+        p.take_turn(100_000);
+        assert!(p.turn_waited() && before.elapsed() > ms(10));
+        assert_eq!(p.turn_left, 0);
+        p.begin(9_000);
+        assert!(!p.turn_waited());
     }
 }

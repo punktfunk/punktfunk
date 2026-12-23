@@ -82,6 +82,12 @@ pub(crate) trait Rung {
     /// returns with the pixels done has nothing to wake for.
     fn set_decode_wake(&mut self, _wake: std::sync::Arc<dyn Fn() + Send + Sync>) {}
 
+    /// Whether the last picture belongs to an earlier unit. The hosts' streams have no
+    /// reordering, so only a rung that does not wait for its own picture answers `true`.
+    fn picture_is_late(&self) -> bool {
+        false
+    }
+
     /// Newest planned decode-order ordinal. 0 on a rung that stamps none.
     fn decode_order(&self) -> u64 {
         0
@@ -178,6 +184,10 @@ impl Rung for crate::video_v4l2::NativeV4l2Decoder {
 
     fn decode(&mut self, au: &[u8], _: u32, _: bool) -> Result<Option<DecodedImage>> {
         Self::decode(self, au)
+    }
+
+    fn picture_is_late(&self) -> bool {
+        Self::picture_is_late(self)
     }
 
     fn take_recovery_request(&mut self) -> bool {

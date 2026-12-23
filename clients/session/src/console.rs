@@ -1873,17 +1873,9 @@ impl ServiceState {
     }
 
     fn set_pin(&self, to: &ConsoleHandles, key: CardKey, preset_id: String, pin: bool) {
-        // Presentation only (client-settings-profiles.md §5.2a): order = card order,
-        // appended at the end; never touches `preset_id` (the default binding).
-        // Idempotent, so a repeated press inside one refresh window can't double-pin.
-        self.edit_host(to, &key, "pin toggle", |h| {
-            if pin && !h.pinned_presets.contains(&preset_id) {
-                h.pinned_presets.push(preset_id);
-            } else if !pin {
-                h.pinned_presets.retain(|id| *id != preset_id);
-            }
-            true
-        });
+        // Presentation only (client-settings-profiles.md §5.2a): order = card order; never
+        // touches `preset_id` (the default binding).
+        self.edit_host(to, &key, "pin toggle", |h| h.set_pinned(&preset_id, pin));
         // `run` refreshes the rows right after this drain, so the carousel and
         // the pin screen reflect the new card within the same service pass.
     }
@@ -2188,19 +2180,7 @@ fn spawn_wake(
 
 fn save_preset(id: String, name: String, overrides: serde_json::Value) {
     let mut file = pf_client_core::presets::PresetsFile::load();
-    let overrides = serde_json::from_value(overrides).unwrap_or_default();
-    match file.presets.iter_mut().find(|p| p.id == id) {
-        Some(p) => {
-            p.name = name;
-            p.overrides = overrides;
-        }
-        None => {
-            let mut p = pf_client_core::presets::StreamPreset::new(name);
-            p.id = id;
-            p.overrides = overrides;
-            file.presets.push(p);
-        }
-    }
+    pf_client_core::presets::put(&mut file.presets, id, name, overrides);
     if let Err(e) = file.save() {
         tracing::warn!(error = %e, "preset did not save");
     }

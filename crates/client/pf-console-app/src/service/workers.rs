@@ -9,7 +9,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pf_client_core::display_targets::{Pick, Targets};
+use pf_client_core::host_actions;
 use pf_client_core::host_list::same_host;
+use pf_client_core::library::{agent_within, fetch_host_art};
+use pf_client_core::profiles::{enumerate, start_seat};
 use pf_client_core::trust::{self, Answered, HostEdit};
 use pf_console_ui::{
     ConsoleHandles, HostRow, LibraryPhase, PairPhase, PairStatus, ProfilesAnswer, RequestKey,
@@ -20,7 +23,9 @@ use punktfunk_core::client::{NativeClient, PairedHost, PqPin};
 use super::logs::{upload_to_host, HostTarget};
 use super::{profiles, rows, Service};
 use crate::core::model::GameEntry;
-use crate::services::library::{self, LibraryError, DEFAULT_MGMT_PORT};
+use crate::services::library::{
+    self, phrase, sentence, LibraryError, DEFAULT_MGMT_PORT, IMAGE_TYPES,
+};
 use crate::services::power::{self, PowerRights};
 use crate::services::store::{self, shared};
 use crate::services::{budget, screens, wol};
@@ -126,7 +131,7 @@ impl Service {
         let Some(name) = shared::parse_fp(fp_hex) else {
             let phase = LibraryPhase::Error {
                 title: pf_l10n::client::lib_load_failed().into(),
-                body: LibraryError::NotPaired.to_string(),
+                body: sentence(&LibraryError::NotPaired),
                 can_retry: false,
             };
             self.handles.library.set_phase(&req, phase);
@@ -161,7 +166,7 @@ impl Service {
                     &req,
                     LibraryPhase::Error {
                         title: pf_l10n::client::lib_load_failed().into(),
-                        body: e.to_string(),
+                        body: sentence(&e),
                         can_retry,
                     },
                 );
@@ -181,14 +186,10 @@ impl Service {
         );
         self.handles.library.set_games(&req, rows::to_model(&games));
         self.handles.library.set_stale(Stale::No);
-        self.art = Some(spawn_art(
-            loaded.host,
-            loaded.mgmt_port,
-            loaded.port,
-            loaded.identity,
-            loaded.fingerprint,
-            games,
-        ));
+        self.art = loaded.fingerprint.map(|pin| {
+            let (host, mgmt) = (loaded.host, loaded.mgmt_port);
+            spawn_art(host, mgmt, loaded.port, loaded.identity, pin, games)
+        });
     }
 
     pub(super) fn drain_art(&mut self) {
@@ -383,13 +384,14 @@ impl Service {
                     .map_or(t.host.addr.as_str(), |(addr, _)| addr);
                 // Only a paired host that answered has anything to say about power or
                 // screens, and only that pairing's own access mask decides it.
-                let asks = online && t.fingerprint.is_some();
-                let (identity, pin) = store::mgmt_certs(&p256, t.fingerprint, t.pq);
-                let rights = asks
-                    .then(|| power::probe_rights(at, t.mgmt, identity, pin).ok())
-                    .flatten();
-                let screens =
-                    (asks && t.screens_due).then(|| screens::fetch(at, t.mgmt, identity, pin));
+                let certs = t.fingerprint.filter(|_| online);
+                let certs = certs.map(|name| store::mgmt_certs(&p256, name, t.pq));
+                let rights = certs.and_then(|(identity, pin)| {
+                    power::probe_rights(at, t.mgmt, identity, pin).ok()
+                });
+                let screens = certs
+                    .filter(|_| t.screens_due)
+                    .map(|(identity, pin)| screens::fetch(at, t.mgmt, identity, pin));
                 if tx
                     .send(Swept {
                         key: t.key,
@@ -507,16 +509,20 @@ impl Service {
         // A 202 is the last word: the host ends every session and acts a second later, so
         // there is nothing to poll and nothing to undo.
         spawn("pf-console-hostaction", move || {
-            match power::invoke(&addr, mgmt, &identity, pin, &action_id, budget::REQUEST) {
-                Ok(()) => {
+            let api = library::host_api(&addr, mgmt, &identity, pin);
+            let sent = agent_within(&identity, pin, budget::limits(budget::REQUEST))
+                .and_then(|https| host_actions::request(&api, &https, &action_id)?.ok());
+            match sent {
+                Ok(_) => {
                     tracing::info!("console: {host_name} accepted {action_id}");
                     console.set_notice(pf_l10n::client::hostcard_action_sent_body(
                         &host_name, &label,
                     ));
                 }
                 Err(e) => {
-                    tracing::warn!("console: {host_name} refused {action_id}: {e}");
-                    console.set_notice(pf_l10n::client::hostcard_action_failed(&label, e));
+                    let why = sentence(&e);
+                    tracing::warn!("console: {host_name} refused {action_id}: {why}");
+                    console.set_notice(pf_l10n::client::hostcard_action_failed(&label, why));
                 }
             }
         });
@@ -598,18 +604,21 @@ impl Service {
         let console = self.handles.console.clone();
         // The shell asks paired hosts only.
         let Some(name) = shared::parse_fp(&fp_hex) else {
-            let not_paired = LibraryError::NotPaired.phrase();
+            let not_paired = phrase(&sentence(&LibraryError::NotPaired));
             console.set_profiles(&fp_hex, ProfilesAnswer::Failed(not_paired));
             return;
         };
         let (identity, pin) = self.mgmt_certs(name);
         spawn("pf-console-profiles", move || {
-            let answer = match profiles::fetch(&addr, mgmt, &identity, pin) {
+            let api = library::host_api(&addr, mgmt, &identity, pin);
+            let listed = agent_within(&identity, pin, budget::limits(budget::REQUEST))
+                .and_then(|https| enumerate(&api, &https));
+            let answer = match listed {
                 Ok(Some(listed)) => ProfilesAnswer::Listed(listed),
                 Ok(None) => ProfilesAnswer::NoProfiles,
                 Err(e) => {
                     tracing::info!(%addr, error = ?e, "console: profile list did not load");
-                    ProfilesAnswer::Failed(e.phrase())
+                    ProfilesAnswer::Failed(phrase(&sentence(&e)))
                 }
             };
             console.set_profiles(&fp_hex, answer);
@@ -627,7 +636,11 @@ impl Service {
         let dir = crate::services::art::picture_dir(fp_hex);
         let console = self.handles.console.clone();
         spawn("pf-console-avatar", move || {
-            let read = || profiles::fetch_picture(&addr, mgmt, &identity, pin, &url);
+            let read = || {
+                let api = library::host_api(&addr, mgmt, &identity, pin);
+                let https = agent_within(&identity, pin, budget::limits(budget::REQUEST))?;
+                fetch_host_art(&api, &https, &url, &IMAGE_TYPES)
+            };
             let show = |bytes| console.set_avatar(&url, bytes);
             if let Err(e) = profiles::load_picture(&dir, &url, read, show) {
                 tracing::debug!("console: picture {url}: {e:?}");
@@ -644,13 +657,16 @@ impl Service {
         let (identity, pin) = self.mgmt_certs(name);
         let console = self.handles.console.clone();
         spawn("pf-console-wakeseat", move || {
-            if let Err(e) = profiles::wake(&addr, mgmt, &identity, pin, &id) {
+            let api = library::host_api(&addr, mgmt, &identity, pin);
+            let woken = agent_within(&identity, pin, budget::limits(budget::REQUEST))
+                .and_then(|https| start_seat(&api, &https, &id)?.ok());
+            if let Err(e) = woken {
                 tracing::info!(%addr, %id, error = ?e, "console: profile seat did not wake");
-                // `classify` files a 403 as `NotPaired`. The shell wakes seats on paired hosts
-                // only, so here it is the host's refusal.
+                // A 403 reads as `NotPaired`. The shell wakes seats on paired hosts only, so
+                // here it is the host's refusal.
                 let answer = match e {
                     LibraryError::NotPaired => SeatWake::Refused,
-                    e => SeatWake::Failed(e.phrase()),
+                    e => SeatWake::Failed(phrase(&sentence(&e))),
                 };
                 console.set_seat_wake(&fp_hex, &id, answer);
             }
@@ -725,27 +741,25 @@ fn spawn_wake(
 /// The shell decodes on its own worker, only the covers near the cursor, and caps how many it
 /// holds. A cover decoded here bypasses that cap, so a large library would sit in memory whole.
 ///
-/// Disk first (`services::art`): leaving a shelf and coming back re-asks for every cover, and
-/// over Wi-Fi that was ~10 MB and the whole reason returning to the host list felt slow.
-///
-/// Held to the pin the library list itself was fetched under: covers come over the same mTLS
-/// lane, and an unpinned agent would hand this console's client certificate — and the cover
-/// cache and image decoder — to whoever answered at the host's address.
+/// Disk first (`services::art`), so a shelf opened again fetches no cover twice. The covers go
+/// out on the pin the library list was fetched under.
 fn spawn_art(
     addr: String,
     mgmt: u16,
     port: u16,
     identity: (String, String),
-    pin: Option<[u8; 32]>,
+    pin: [u8; 32],
     games: Vec<GameEntry>,
 ) -> ArtReceiver {
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancelled.clone();
     spawn("pf-console-art", move || {
-        let Ok(agent) = library::agent(&identity, pin) else {
+        let limits = budget::limits(budget::REQUEST);
+        let Ok(https) = agent_within(&identity, pin, limits) else {
             return;
         };
+        let api = library::host_api(&addr, mgmt, &identity, pin);
         let mut cache = crate::services::art::CoverCache::new(&addr, port);
         let mut fetch = |game: &GameEntry| {
             cache.cached(&game.id).or_else(|| {
@@ -753,12 +767,12 @@ fn spawn_art(
                 [&game.art.portrait, &game.art.header, &game.art.hero]
                     .into_iter()
                     .flatten()
-                    .find_map(|path| match library::fetch_art(&agent, &addr, mgmt, path) {
+                    .find_map(|path| match library::fetch_art(&api, &https, path) {
                         // What the cache kept, not what came over the wire; bytes nothing
                         // here can decode fall through to the next kind of art.
                         Ok(bytes) => cache.store(&game.id, bytes),
                         Err(e) => {
-                            tracing::debug!("console: art {path} for {}: {e}", game.id);
+                            tracing::debug!("console: art {path} for {}: {e:?}", game.id);
                             None
                         }
                     })

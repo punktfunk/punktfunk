@@ -2,9 +2,50 @@
 //! [`Redial`], and keeps only its words, its screens and the dial itself.
 //! `clients/shared/session-end-vectors.json` pins both rules.
 
-use super::PunktfunkEndReason;
 use crate::reject::RejectReason;
 use std::time::{Duration, Instant};
+
+/// Why a session ended — [`NativeClient::end_reason`], `punktfunk_connection_end_reason` on C.
+///
+/// Discriminator for a UI: normal finish vs alarm. Values are C ABI: append only, never
+/// renumber. Ordered from user-initiated to fault.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PunktfunkEndReason {
+    /// Not ended, or unknown future ABI value: an older reader degrades to "no opinion".
+    None = 0,
+    /// This client closed it (stop or drop). The UI already knows.
+    Local = 1,
+    /// Host launched-game exit ([`crate::quic::APP_EXITED_CLOSE_CODE`]). Normal; a launcher
+    /// should return to the library, not host selection.
+    GameExited = 2,
+    /// Host ended cleanly (operator End, or session finished). Normal.
+    HostEnded = 3,
+    /// Host closed with a failure. Host log has the detail.
+    HostError = 4,
+    /// Link died (idle timeout, reset, network). The only "host may be asleep, wake it" case.
+    Lost = 5,
+}
+
+impl PunktfunkEndReason {
+    /// Decode the wire/ABI byte. Unknown values become [`Self::None`]: the writer may be newer.
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Local,
+            2 => Self::GameExited,
+            3 => Self::HostEnded,
+            4 => Self::HostError,
+            5 => Self::Lost,
+            _ => Self::None,
+        }
+    }
+
+    /// Ordinary finish vs alarm. [`Self::None`] is normal: no evidence of trouble is not
+    /// evidence of it.
+    pub fn is_normal(self) -> bool {
+        !matches!(self, Self::HostError | Self::Lost)
+    }
+}
 
 /// What a session's end means to the player ([`end_class`]). Unknown, Local, GameExited and
 /// HostEnded are clean ends; whether one says anything is the front-end's choice.
@@ -109,6 +150,26 @@ mod tests {
             "lost" => PunktfunkEndReason::Lost,
             other => panic!("unknown reason {other}"),
         }
+    }
+
+    /// A byte reads back as its reason, and one a newer writer added reads as no verdict.
+    /// Only a host failure and a lost link are an alarm.
+    #[test]
+    fn an_end_reason_reads_back_from_its_byte() {
+        use PunktfunkEndReason as R;
+        for (byte, reason, normal) in [
+            (0, R::None, true),
+            (1, R::Local, true),
+            (2, R::GameExited, true),
+            (3, R::HostEnded, true),
+            (4, R::HostError, false),
+            (5, R::Lost, false),
+        ] {
+            assert_eq!(reason as u8, byte);
+            assert_eq!(R::from_u8(byte), reason);
+            assert_eq!(reason.is_normal(), normal, "{reason:?}");
+        }
+        assert_eq!(R::from_u8(6), R::None);
     }
 
     /// Each class has the byte the vector gives it, and each class case gets its class.

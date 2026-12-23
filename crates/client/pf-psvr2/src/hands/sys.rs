@@ -1,11 +1,13 @@
-//! The six calls of `pf_hands.h`, declared by hand. The library is not in this repository: the
-//! `hands` feature links it from `PF_HANDS_LIB_DIR`. Layouts follow the header field by field.
+//! The calls of `hands/pf_hands.h` and `hands/pf_hands_learn.h`, declared by hand. `build.rs`
+//! compiles the libraries behind them. Layouts follow the headers field by field.
 
 use std::ffi::c_int;
 use std::ptr::NonNull;
 
+use serde::{Deserialize, Serialize};
+
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Pose {
     pub position: [f32; 3],
     /// x, y, z, w.
@@ -13,7 +15,7 @@ pub struct Pose {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Camera {
     pub fx: f32,
     pub fy: f32,
@@ -64,8 +66,45 @@ pub struct Hand {
     pub seen_ns: i64,
 }
 
+/// The learner's rig and the numbers of its newest fit: `pf_hands_learned`. The stored file holds
+/// it by these names.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Learned {
+    /// The rig, for [`Tracker::new`]. A camera not learned has a picture of one pixel: give the
+    /// tracker no lights of it.
+    pub cameras: [Camera; 4],
+    /// 0 while no rig passed the checks; counts up with each one worth swapping in.
+    pub version: u32,
+    /// Bit c: camera c is learned.
+    pub learned: u32,
+    /// C `bool`s, read as bytes. `stale`: a camera has moved since.
+    pub stale: u8,
+    pub done: u8,
+    /// The checks the newest fit failed: [`super::learn::check`].
+    pub refused: u32,
+    pub fits: u32,
+    pub starts: u32,
+    pub poses: u32,
+    pub cells: u32,
+    pub lights: [u32; 4],
+    pub faced: [u32; 4],
+    pub explained: [f32; 4],
+    pub left_px: f32,
+    pub halves_px: f32,
+    pub unseen_px: f32,
+    pub turned_deg: [f32; 4],
+    pub moved_mm: [f32; 4],
+    pub size: [f32; 4],
+}
+
 #[repr(C)]
 struct Opaque {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct LearnOpaque {
     _private: [u8; 0],
 }
 
@@ -93,13 +132,31 @@ unsafe extern "C" {
         count: *const u32,
     );
     fn pf_hands_pose(hands: *const Opaque, side: c_int, at_ns: i64, out: *mut Hand) -> bool;
+
+    pub fn pf_hands_learn_new(
+        factory: *const Camera,
+        known: *const Camera,
+        left: *const Controller,
+        right: *const Controller,
+    ) -> *mut LearnOpaque;
+    pub fn pf_hands_learn_free(learn: *mut LearnOpaque);
+    pub fn pf_hands_learn_add(
+        learn: *mut LearnOpaque,
+        t_ns: i64,
+        lights: *const *const Light,
+        count: *const u32,
+    ) -> bool;
+    pub fn pf_hands_learn_work(learn: *mut LearnOpaque) -> bool;
+    pub fn pf_hands_learn_result(learn: *const LearnOpaque, out: *mut Learned) -> bool;
+    #[cfg(test)]
+    pub fn pf_hands_learn_ignore(learn: *mut LearnOpaque, checks: u32);
 }
 
 /// One `pf_hands` object. It is not `Sync`, so no two of its calls run at once.
 pub struct Tracker(NonNull<Opaque>);
 
-// SAFETY: the library keeps no thread-local or global state, so one object may move between
-// threads. Calls never overlap: `Tracker` is not `Sync`, and the mutating ones take `&mut self`.
+// SAFETY: the library ties nothing to a thread, so one object may move between threads. The one
+// static that all objects share is Eigen's cache sizes: set once, under C++'s guard, then read. Calls never overlap: `Tracker` is not `Sync`, and the mutating ones take `&mut self`.
 unsafe impl Send for Tracker {}
 
 impl Tracker {
@@ -137,9 +194,10 @@ impl Tracker {
         }
     }
 
-    pub fn lights(&mut self, t_ns: i64, head: Pose, lights: &[Vec<Light>; 4]) {
-        let at: [*const Light; 4] = std::array::from_fn(|c| lights[c].as_ptr());
-        let count: [u32; 4] = std::array::from_fn(|c| lights[c].len() as u32);
+    pub fn lights(&mut self, t_ns: i64, head: Pose, lights: &[impl AsRef<[Light]>; 4]) {
+        let lights = lights.each_ref().map(AsRef::as_ref);
+        let at = lights.map(<[Light]>::as_ptr);
+        let count = lights.map(|l| l.len() as u32);
         // SAFETY: a live object; camera c's pointer is readable for `count[c]` lights.
         unsafe { pf_hands_lights(self.0.as_ptr(), t_ns, head, at.as_ptr(), count.as_ptr()) }
     }
@@ -159,7 +217,7 @@ impl Drop for Tracker {
     }
 }
 
-/// The header's sizes and offsets, from a C program the build script runs against it.
+/// The headers' sizes and offsets, from a C program the build script runs against them.
 mod header {
     include!(concat!(env!("OUT_DIR"), "/pf_hands_layout.rs"));
 }
@@ -199,4 +257,24 @@ const _: () = {
     assert!(offset_of!(Hand, place_tracked) == header::HAND_PLACE_TRACKED);
     assert!(offset_of!(Hand, turn_tracked) == header::HAND_TURN_TRACKED);
     assert!(offset_of!(Hand, seen_ns) == header::HAND_SEEN_NS);
+    assert!(size_of::<Learned>() == header::HANDS_LEARNED);
+    assert!(offset_of!(Learned, cameras) == header::HANDS_LEARNED_CAMERAS);
+    assert!(offset_of!(Learned, version) == header::HANDS_LEARNED_VERSION);
+    assert!(offset_of!(Learned, learned) == header::HANDS_LEARNED_LEARNED);
+    assert!(offset_of!(Learned, stale) == header::HANDS_LEARNED_STALE);
+    assert!(offset_of!(Learned, done) == header::HANDS_LEARNED_DONE);
+    assert!(offset_of!(Learned, refused) == header::HANDS_LEARNED_REFUSED);
+    assert!(offset_of!(Learned, fits) == header::HANDS_LEARNED_FITS);
+    assert!(offset_of!(Learned, starts) == header::HANDS_LEARNED_STARTS);
+    assert!(offset_of!(Learned, poses) == header::HANDS_LEARNED_POSES);
+    assert!(offset_of!(Learned, cells) == header::HANDS_LEARNED_CELLS);
+    assert!(offset_of!(Learned, lights) == header::HANDS_LEARNED_LIGHTS);
+    assert!(offset_of!(Learned, faced) == header::HANDS_LEARNED_FACED);
+    assert!(offset_of!(Learned, explained) == header::HANDS_LEARNED_EXPLAINED);
+    assert!(offset_of!(Learned, left_px) == header::HANDS_LEARNED_LEFT_PX);
+    assert!(offset_of!(Learned, halves_px) == header::HANDS_LEARNED_HALVES_PX);
+    assert!(offset_of!(Learned, unseen_px) == header::HANDS_LEARNED_UNSEEN_PX);
+    assert!(offset_of!(Learned, turned_deg) == header::HANDS_LEARNED_TURNED_DEG);
+    assert!(offset_of!(Learned, moved_mm) == header::HANDS_LEARNED_MOVED_MM);
+    assert!(offset_of!(Learned, size) == header::HANDS_LEARNED_SIZE);
 };

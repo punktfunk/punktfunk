@@ -9,6 +9,7 @@
 //! SYSTEM/Administrators DACL on Windows. [`replace_file`] / [`replace_secret_file`] /
 //! [`replace_users_readable_file`] are the one temp-and-rename writer for stores; the last
 //! is for the two files every local account may read, `mgmt-endpoint` and `tray-token`.
+//! [`replace_through_link`] is that writer for a file another program or the user owns.
 //! [`system32`] is how a privileged process names a Windows system tool; [`run_within`] runs
 //! one that may hang, and [`remove_device`] runs another. [`seat`] is the Windows multi-seat
 //! marker. [`tray_autostart`] is the tray's per-user autostart entry on Linux.
@@ -667,6 +668,33 @@ pub fn replace_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<
     replace(path, contents, Temp::Plain)
 }
 
+/// [`replace_file`] for a file another program or the user owns: [`link_target`] of `path` is
+/// written, and the new file has the old one's mode. A target whose folder takes no new file, as
+/// one in `/nix/store`, is an error.
+pub fn replace_through_link(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    replace(&link_target(path)?, contents, Temp::SameMode)
+}
+
+/// The path that the links from `path` end at, there or not: `path` itself when it is no link.
+/// Stow, chezmoi and home-manager keep files under `~/.config` as links. An error when the folder
+/// at a link's end is missing: that is a share not mounted or a repository not cloned, and a
+/// folder made in its place would be in the way of either.
+pub fn link_target(path: &std::path::Path) -> std::io::Result<PathBuf> {
+    let mut at = path.to_path_buf();
+    // Linux follows 40 links at most.
+    for _ in 0..40 {
+        let Ok(next) = std::fs::read_link(&at) else {
+            if at != path {
+                std::fs::metadata(at.parent().unwrap_or(&at))?;
+            }
+            return Ok(at);
+        };
+        // A relative link is relative to the folder that holds it.
+        at = at.parent().unwrap_or(std::path::Path::new(".")).join(next);
+    }
+    Err(std::io::Error::other("too many links"))
+}
+
 /// [`replace_file`] for an owner-only file: the parent is a [`create_private_dir`] and the temp
 /// a [`write_secret_file`], whose mode or DACL the rename carries to `path`.
 pub fn replace_secret_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
@@ -695,6 +723,8 @@ pub fn replace_users_readable_file_denying(
 #[derive(Clone, Copy, PartialEq)]
 enum Temp<'a> {
     Plain,
+    /// [`Temp::Plain`] with the mode of the file it replaces.
+    SameMode,
     Secret,
     UsersReadable(Option<&'a str>),
 }
@@ -705,15 +735,16 @@ enum Temp<'a> {
 /// The temp is removed on every error. A crash between write and rename leaves it behind:
 /// nothing reaps `*.tmp`, since another writer may own an in-flight one.
 fn replace(path: &std::path::Path, contents: &[u8], mode: Temp) -> std::io::Result<()> {
+    let plain = matches!(mode, Temp::Plain | Temp::SameMode);
     if let Some(dir) = path.parent() {
-        if mode == Temp::Plain {
+        if plain {
             std::fs::create_dir_all(dir)?;
         } else {
             create_private_dir(dir)?;
         }
     }
     let tmp = TmpFile(Some(unique_tmp_path(path)));
-    if mode == Temp::Plain {
+    if plain {
         use std::io::Write;
         match std::fs::remove_file(tmp.path()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
@@ -727,6 +758,11 @@ fn replace(path: &std::path::Path, contents: &[u8], mode: Temp) -> std::io::Resu
         f.sync_all()?;
     } else {
         write_secret_file(tmp.path(), contents)?;
+    }
+    if mode == Temp::SameMode
+        && let Ok(old) = std::fs::metadata(path)
+    {
+        let _ = std::fs::set_permissions(tmp.path(), old.permissions());
     }
     #[cfg(windows)]
     if let Temp::UsersReadable(deny) = mode {
@@ -1339,6 +1375,7 @@ mod tests {
         std::fs::create_dir_all(blocked.join("child")).unwrap();
         assert!(replace_file(&blocked, b"x").is_err());
         assert!(replace_secret_file(&blocked, b"x").is_err());
+        assert!(replace_through_link(&blocked, b"x").is_err());
         assert_eq!(names(&dir), ["blocked.json", "store.json"]);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1359,10 +1396,72 @@ mod tests {
         }
         let store = dir.join("store.json");
         replace_file(&store, b"x").unwrap();
-        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
         assert_eq!(std::fs::read(&store).unwrap(), b"x");
+        replace_through_link(&store, b"y").unwrap();
+        assert_eq!(std::fs::read(&store).unwrap(), b"y");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
         let planted = names(&dir).iter().filter(|n| n.ends_with(".tmp")).count();
-        assert_eq!(planted, 255, "the write took one planted name");
+        assert_eq!(planted, 254, "each write took one planted name");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The link stays, its target has the new text and its old mode. A relative link whose
+    /// target is missing makes the target.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_written_at_its_target_with_its_mode() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("pf-paths-linked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("repo")).unwrap();
+        let (real, link) = (dir.join("repo/real"), dir.join("link"));
+        std::fs::write(&real, b"old").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+        symlink(&real, &link).unwrap();
+        replace_through_link(&link, b"new").unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), real);
+        assert_eq!(std::fs::read(&real).unwrap(), b"new");
+        let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+
+        let dangling = dir.join("dangling");
+        symlink("repo/missing", &dangling).unwrap();
+        replace_through_link(&dangling, b"made").unwrap();
+        assert!(std::fs::symlink_metadata(&dangling).unwrap().is_symlink());
+        assert_eq!(std::fs::read(dir.join("repo/missing")).unwrap(), b"made");
+        assert_eq!(names(&dir.join("repo")), ["missing", "real"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Links whose end is missing: the file is made at the end, and every link on the way stays.
+    /// With the folder at the end missing too, or links in a ring, nothing is made.
+    #[cfg(unix)]
+    #[test]
+    fn links_to_nothing_are_never_replaced() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("pf-paths-chain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("repo")).unwrap();
+        let links = [
+            ("a", "repo/b"),
+            ("repo/b", "c"),
+            ("unmounted", "repo/x/f"),
+            ("ring", "ring"),
+        ];
+        for (link, target) in links {
+            symlink(target, dir.join(link)).unwrap();
+        }
+        replace_through_link(&dir.join("a"), b"made").unwrap();
+        assert_eq!(std::fs::read(dir.join("repo/c")).unwrap(), b"made");
+        for link in ["unmounted", "ring"] {
+            assert!(replace_through_link(&dir.join(link), b"x").is_err());
+        }
+        for (link, target) in links {
+            let still = std::fs::read_link(dir.join(link)).unwrap();
+            assert_eq!(still, std::path::Path::new(target));
+        }
+        assert_eq!(names(&dir), ["a", "repo", "ring", "unmounted"]);
+        assert_eq!(names(&dir.join("repo")), ["b", "c"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

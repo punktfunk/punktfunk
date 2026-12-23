@@ -454,6 +454,7 @@ async fn knock_once(
     let hello = ClientHello {
         rollover: offer.cloned(),
         vr: None,
+        stamp_error_us: None,
         hello: crate::quic::Hello {
             mode: crate::config::Mode {
                 width: 1280,

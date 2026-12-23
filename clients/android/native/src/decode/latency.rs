@@ -50,6 +50,12 @@ pub(super) fn note_decode_done(
     }
 }
 
+/// Report a picture's `done_ns` to the host, whatever the overlay and Automatic read. The codec
+/// gives back only the capture time, so core finds the frame by it.
+pub(super) fn report_picture_out(client: &NativeClient, pts_us: u64, done_ns: i128) {
+    client.report_picture_out_by_pts(pts_us * 1000, u64::try_from(done_ns).unwrap_or(0));
+}
+
 /// The `received` point for one arriving AU: the core's reassembly stamp, which keys the
 /// in-flight map the decode stage pairs against. The connector already noted receipt for the
 /// overlay; draining the timings here matches each 0xCF to its frame.

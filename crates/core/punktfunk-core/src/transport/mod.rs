@@ -91,6 +91,8 @@ pub struct RecvBatch {
     len: usize,
     stride: usize,
     home: Option<std::sync::Arc<BufPool>>,
+    /// The socket read it came from; unset from a transport that does not stamp its reads.
+    pub(crate) read: crate::packet_log::ReadStamp,
 }
 
 impl RecvBatch {
@@ -102,6 +104,7 @@ impl RecvBatch {
             len,
             stride: len.max(1),
             home: None,
+            read: Default::default(),
         }
     }
 
@@ -185,6 +188,7 @@ impl BufPool {
             len,
             stride: stride.max(1),
             home: Some(self.clone()),
+            read: Default::default(),
         }
     }
 }

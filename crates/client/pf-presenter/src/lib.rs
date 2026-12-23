@@ -27,9 +27,6 @@
 // The backend enum, and its pure picks built (and tested) on every platform.
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 mod backend;
-// The spacing of tearing presents: built (and tested) on every platform, used by `run`.
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
-mod ceiling_hold;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) mod csc;
 #[cfg(any(target_os = "linux", windows))]

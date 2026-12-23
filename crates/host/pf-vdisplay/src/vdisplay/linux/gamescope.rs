@@ -56,7 +56,7 @@ pub(crate) use discovery::{
 };
 pub(crate) use heads::list_monitors;
 pub(crate) use spawn::log_silent_spawn;
-pub use spawn::NoVulkanDriver;
+pub use spawn::{GpuNeedsReset, NoVulkanDriver};
 pub(crate) use splash::run as splash_run;
 pub(crate) use steam_launch::{
     flatpak_with_args, home_steam_pid, is_steam_launch, launch_into_session,
@@ -462,11 +462,14 @@ impl GamescopeDisplay {
             started: Instant::now(),
         };
         // A gamescope that exits ends the wait at once. Dropping `proc` logs the tail of
-        // gamescope's own log; a box with no Vulkan driver gets its own error, which no retry
-        // follows.
+        // gamescope's own log; a box with no Vulkan driver or a GPU that refuses devices gets its
+        // own error, which no retry follows.
         let Some(node_id) = wait_for_node(Duration::from_secs(15), &log, &mut proc.child) else {
             if NoVulkanDriver::ended(&log) {
                 return Err(NoVulkanDriver.into());
+            }
+            if GpuNeedsReset::ended(&log) {
+                return Err(GpuNeedsReset.into());
             }
             bail!(
                 "gamescope published no PipeWire node within 15s (or exited first) — it may \

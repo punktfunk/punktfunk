@@ -1,0 +1,405 @@
+//! What the rule decided for a session, for the threads that act on it.
+//!
+//! The thread that steps the rule writes it. The stream and send threads read it without a lock,
+//! and nobody waits for a newer one, so a rule that stands still leaves the session at the last
+//! decision.
+
+use crate::send_pacing::Turns;
+use punktfunk_core::abr::frame_rule::{Decision, Stage, Why};
+use punktfunk_core::abr::record::Sent;
+use punktfunk_core::quic::{RateLine, RateReason};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+use tokio::sync::watch;
+
+/// Present for a session whose rate the host decides, and for no other.
+pub(crate) struct Decided {
+    /// `ask << 32 | pace`, both kbps. Zero for one that is not known yet.
+    rates: AtomicU64,
+    /// When the opening train left.
+    train: OnceLock<Instant>,
+    /// Video may leave: the rule knows the link, or its wait for the opening train is over.
+    opened: AtomicBool,
+    /// `sent << 32 | arrived`: packets of the frames whose fate is known, both counts wrapping.
+    packets: AtomicU64,
+    /// The most bytes of a frame one turn covers.
+    turn_bytes: AtomicUsize,
+    /// The turns of the session's path, from the first time another session shared it.
+    turns: OnceLock<Arc<Turns>>,
+    /// Another session shares the path now.
+    shared: AtomicBool,
+    line: watch::Sender<Option<RateLine>>,
+}
+
+impl Default for Decided {
+    fn default() -> Decided {
+        Decided {
+            rates: AtomicU64::new(0),
+            train: OnceLock::new(),
+            opened: AtomicBool::new(false),
+            packets: AtomicU64::new(0),
+            turn_bytes: AtomicUsize::new(0),
+            turns: OnceLock::new(),
+            shared: AtomicBool::new(false),
+            line: watch::channel(None).0,
+        }
+    }
+}
+
+impl Decided {
+    /// The rate the encoder is to be asked for, as a whole wire budget: the rule's, or less for an
+    /// encoder that overshoots ([`Ask`]). `None` before the first decision.
+    pub(crate) fn ask_kbps(&self) -> Option<u32> {
+        let ask = (self.rates.load(Ordering::Relaxed) >> 32) as u32;
+        (ask > 0).then_some(ask)
+    }
+
+    /// The pace of the next frame. `None` while the rule knows no link.
+    pub(crate) fn pace_kbps(&self) -> Option<u32> {
+        let pace = self.rates.load(Ordering::Relaxed) as u32;
+        (pace > 0).then_some(pace)
+    }
+
+    pub(crate) fn train_left(&self, at: Instant) {
+        let _ = self.train.set(at);
+    }
+
+    /// When the opening train left. `None` before, and for good if it could not be sent.
+    pub(crate) fn train_out(&self) -> Option<Instant> {
+        self.train.get().copied()
+    }
+
+    pub(crate) fn opened(&self) -> bool {
+        self.opened.load(Ordering::Acquire)
+    }
+
+    /// The rate in force and what sets it, each time either changes.
+    pub(crate) fn lines(&self) -> watch::Receiver<Option<RateLine>> {
+        let mut lines = self.line.subscribe();
+        lines.mark_changed();
+        lines
+    }
+
+    /// The newest of [`Self::lines`].
+    pub(crate) fn line(&self) -> Option<RateLine> {
+        *self.line.borrow()
+    }
+
+    /// The packets lost per million since the last call with the same `mark`, which starts at zero.
+    pub(crate) fn lost_ppm(&self, mark: &mut u64) -> u32 {
+        let now = self.packets.load(Ordering::Relaxed);
+        let was = std::mem::replace(mark, now);
+        let sent = ((now >> 32) as u32).wrapping_sub((was >> 32) as u32);
+        let arrived = (now as u32).wrapping_sub(was as u32);
+        let lost = u64::from(sent.saturating_sub(arrived));
+        (lost * 1_000_000 / u64::from(sent.max(1))) as u32
+    }
+
+    pub(crate) fn count(&self, sent: u32, arrived: u32) {
+        let packets = u64::from(sent) << 32 | u64::from(arrived);
+        self.packets.store(packets, Ordering::Relaxed);
+    }
+
+    /// The turns its frames take on a path another session shares, and the most bytes of a frame
+    /// one covers. `None` for a session alone on its path.
+    pub(crate) fn turns(&self) -> Option<(Arc<Turns>, usize)> {
+        let shared = self.shared.load(Ordering::Acquire);
+        let turns = self.turns.get().filter(|_| shared)?;
+        Some((turns.clone(), self.turn_bytes.load(Ordering::Relaxed)))
+    }
+
+    /// Takes in the sessions that share the path now. The first to share one begins its turns.
+    pub(crate) fn share_with<'a>(&self, others: impl Iterator<Item = &'a Decided>) {
+        // Two pairs of sessions that turn out to share one path keep the turns of each pair.
+        let mut others = others.peekable();
+        let shared = others.peek().is_some();
+        if shared {
+            let mut theirs = || others.find_map(|o| o.turns.get().cloned());
+            self.turns.get_or_init(|| theirs().unwrap_or_default());
+        }
+        self.shared.store(shared, Ordering::Release);
+    }
+
+    /// Takes in a decision of a session with a rate the user `fixed`, or with none, and the rate to
+    /// `ask` the encoder for. The line names the rule's own. A decision from before the opening
+    /// train or a frame left, before the session `began`, opens nothing.
+    pub(super) fn decide(&self, d: &Decision, ask: u32, began: bool, fixed: bool) {
+        let target = target_kbps(d);
+        let pace = d.pace.map_or(0, |bytes_per_us| kbps(bytes_per_us * 8e6));
+        let rates = u64::from(ask) << 32 | u64::from(pace);
+        self.rates.store(rates, Ordering::Relaxed);
+        let turn_bytes = (TURN_BUDGETS * d.budget) as usize;
+        self.turn_bytes.store(turn_bytes, Ordering::Relaxed);
+        if d.hold_video || !began {
+            return;
+        }
+        // After the rates: the stream thread reads the target once it sees this.
+        self.opened.store(true, Ordering::Release);
+        let line = RateLine {
+            code: code(d, fixed),
+            bitrate_kbps: target,
+            loss_ppm: (d.loss * 1e6).round() as u32,
+        };
+        self.line.send_if_modified(|told| {
+            let news = told.is_none_or(|t| (t.code, t.bitrate_kbps) != (line.code, target));
+            if news {
+                *told = Some(line);
+            }
+            news
+        });
+    }
+}
+
+/// The part of a frame one turn covers, in budgets. The slack a link's share leaves takes a frame
+/// this large, and an encoder that puts out more is at fault for the rest.
+const TURN_BUDGETS: f64 = 1.4;
+
+fn kbps(bits_per_s: f64) -> u32 {
+    (bits_per_s / 1e3).round() as u32
+}
+
+/// The rate the rule wants on the wire.
+pub(super) fn target_kbps(d: &Decision) -> u32 {
+    kbps(d.rate_bps * d.target / d.budget)
+}
+
+/// How far back an encoder's overshoot counts.
+const OVERSHOOT_US: u64 = 1_000_000;
+
+/// The rate an encoder is asked for so that the wire carries the rule's target. An encoder that
+/// overshoots is asked for less by as much.
+#[derive(Default)]
+pub(super) struct Ask {
+    /// When each frame of the last second left, its bytes on the wire, and the bytes asked for.
+    frames: VecDeque<(u64, f64, f64)>,
+    /// The session is a second old, so one correction is the whole of it.
+    whole: bool,
+    /// The rule's target at the last ask, and that ask, both kbps.
+    last: Option<(u32, u32)>,
+}
+
+impl Ask {
+    /// A frame of a stream at `refresh_mhz` left at `at_us`. It was asked for at the rate its
+    /// encoder ran at then.
+    pub(super) fn sent(&mut self, at_us: u64, sent: &Sent, refresh_mhz: u32) {
+        let asked = f64::from(sent.target_kbps) * 125e3 / f64::from(refresh_mhz.max(1));
+        self.frames.push_back((at_us, sent.bytes() as f64, asked));
+        while let Some(&(oldest_us, ..)) = self.frames.front() {
+            if at_us.saturating_sub(oldest_us) < OVERSHOOT_US {
+                break;
+            }
+            self.frames.pop_front();
+            self.whole = true;
+        }
+    }
+
+    /// Bytes on the wire per byte asked over the last second, at least one. Its largest frame is
+    /// left out, so that a keyframe moves no rate. A second with few frames counts as a full one,
+    /// or the first of them after a pause would stand for all of it.
+    fn overshoot(&self) -> f64 {
+        if !self.whole {
+            return 1.0;
+        }
+        let of = |f: fn(&(u64, f64, f64)) -> f64| self.frames.iter().map(f).sum::<f64>();
+        let largest = self.frames.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+        let (_, most, its) = largest.copied().unwrap_or_default();
+        let (out, asked) = (of(|f| f.1) - most, of(|f| f.2) - its);
+        let full = self.last.map_or(0.0, |(_, ask)| f64::from(ask) * 125.0);
+        1.0 + (out - asked).max(0.0) / asked.max(full).max(1.0)
+    }
+
+    /// The rate to ask for at the rule's `target`. It stays while the corrected rate is within a
+    /// tenth of it, unless the target moved or the step met `trouble`. A rate the user `fixed` is
+    /// asked for as it is.
+    pub(super) fn rate(&mut self, target: u32, trouble: bool, fixed: bool) -> u32 {
+        let ask = match fixed {
+            true => target,
+            false => (f64::from(target) / self.overshoot()).round() as u32,
+        };
+        let near = |&(rule, last): &(u32, u32)| {
+            rule == target && !trouble && !fixed && ask.abs_diff(last) <= last / 10
+        };
+        self.last = self.last.filter(near).or(Some((target, ask)));
+        self.last.map_or(ask, |(_, ask)| ask)
+    }
+}
+
+#[cfg(test)]
+impl Decided {
+    /// A decision at these rates, the opening over.
+    pub(crate) fn set(&self, ask_kbps: u32, pace_kbps: u32) {
+        let rates = u64::from(ask_kbps) << 32 | u64::from(pace_kbps);
+        self.rates.store(rates, Ordering::Relaxed);
+        self.turn_bytes.store(1 << 20, Ordering::Relaxed);
+        self.opened.store(true, Ordering::Release);
+    }
+}
+
+/// The [`RateReason`] of a decision, `0` for a fixed rate that every stage carries. A stage that
+/// can't hold a fixed rate is named before what else is wrong with it, but a client that sends no
+/// reports is named first: nothing the rule says of a stage is known then.
+fn code(d: &Decision, fixed: bool) -> u8 {
+    use RateReason as R;
+    let reason = match (d.why, d.stage) {
+        (Why::NoReports, _) => R::NoReports,
+        (_, Stage::Link) if fixed => R::FixedLink,
+        (_, Stage::Encoder) if fixed => R::FixedEncoder,
+        (_, Stage::Decoder) if fixed => R::FixedDecoder,
+        (Why::LinkTooSlow, _) => R::LinkBelowMode,
+        (Why::HostLate, _) => R::HostLate,
+        (Why::LinkBehind, _) => R::LinkBehind,
+        (Why::LinkLoss, _) => R::LinkLoses,
+        (Why::EncoderSlow, _) => R::EncoderSlow,
+        (Why::DecoderSlow, _) => R::DecoderSlow,
+        (Why::PictureNeedsNoMore, _) => R::PictureFull,
+        (Why::Bound, Stage::Link) => R::Link,
+        (Why::Bound, Stage::Encoder) => R::Encoder,
+        (Why::Bound, Stage::Decoder) => R::Decoder,
+        (Why::Bound, Stage::Mode) => R::Mode,
+        (Why::Bound, Stage::Fixed) => return 0,
+    };
+    reason as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 20 Mbit/s at 60 Hz, as the encoder is asked for it.
+    fn decision(why: Why, stage: Stage) -> Decision {
+        Decision {
+            budget: 41_667.0,
+            target: 41_667.0,
+            rate_bps: 20e6,
+            pace: Some(4.0),
+            factor: 1.0,
+            cost: Some(0.25),
+            stage,
+            why,
+            hold_video: false,
+            sample: None,
+            trouble: false,
+            loss: 0.0125,
+        }
+    }
+
+    #[test]
+    fn a_line_names_the_first_thing_wrong_then_the_stage() {
+        let auto = |why, stage| code(&decision(why, stage), false);
+        let fixed = |why, stage| code(&decision(why, stage), true);
+        assert_eq!(auto(Why::Bound, Stage::Link), RateReason::Link as u8);
+        assert_eq!(auto(Why::Bound, Stage::Mode), RateReason::Mode as u8);
+        let lossy = auto(Why::LinkLoss, Stage::Decoder);
+        assert_eq!(lossy, RateReason::LinkLoses as u8);
+        assert_eq!(fixed(Why::Bound, Stage::Fixed), 0, "every stage holds it");
+        let too_much = fixed(Why::LinkBehind, Stage::Link);
+        assert_eq!(too_much, RateReason::FixedLink as u8);
+        let slow = fixed(Why::DecoderSlow, Stage::Decoder);
+        assert_eq!(slow, RateReason::FixedDecoder as u8);
+        let silent = fixed(Why::NoReports, Stage::Link);
+        assert_eq!(silent, RateReason::NoReports as u8);
+    }
+
+    /// Nothing opens before the train left, and a line comes only with another code or rate.
+    #[test]
+    fn the_threads_read_the_last_decision() {
+        let cell = Decided::default();
+        assert_eq!((cell.ask_kbps(), cell.pace_kbps()), (None, None));
+        let mut lines = cell.lines();
+        cell.decide(&decision(Why::Bound, Stage::Link), 20_000, false, false);
+        assert!(!cell.opened() && cell.line().is_none());
+        cell.decide(&decision(Why::Bound, Stage::Link), 15_000, true, false);
+        assert!(cell.opened());
+        assert_eq!(cell.ask_kbps(), Some(15_000));
+        assert_eq!(cell.pace_kbps(), Some(32_000));
+        let told = lines.borrow_and_update().unwrap();
+        assert_eq!((told.bitrate_kbps, told.loss_ppm), (20_000, 12_500));
+        let mut same = decision(Why::Bound, Stage::Link);
+        same.loss = 0.0;
+        cell.decide(&same, 14_000, true, false);
+        assert!(!lines.has_changed().unwrap());
+        cell.decide(&decision(Why::HostLate, Stage::Link), 14_000, true, false);
+        assert!(lines.has_changed().unwrap());
+    }
+
+    #[test]
+    fn sessions_on_one_path_take_the_same_turns() {
+        let [a, b, c] = std::array::from_fn(|_| Decided::default());
+        a.decide(&decision(Why::Bound, Stage::Link), 20_000, true, false);
+        a.share_with([].into_iter());
+        assert!(a.turns().is_none(), "alone");
+        a.share_with([&b].into_iter());
+        b.share_with([&a].into_iter());
+        let (turns, most) = a.turns().unwrap();
+        assert_eq!(most, 58_333, "1.4 budgets");
+        assert!(Arc::ptr_eq(&turns, &b.turns().unwrap().0));
+        // The first leaves, and one more comes to the second.
+        b.share_with([].into_iter());
+        assert!(b.turns().is_none());
+        c.share_with([&b].into_iter());
+        assert!(Arc::ptr_eq(&turns, &c.turns().unwrap().0));
+    }
+
+    /// `frames` of a 60 Hz stream leave `over` their ask, which is asked for anew after each.
+    /// Returns the asks that differ from the one before.
+    fn asks(
+        ask: &mut Ask,
+        target: u32,
+        fixed: bool,
+        over: impl IntoIterator<Item = f64>,
+    ) -> Vec<u32> {
+        let mut asks = vec![ask.rate(target, false, fixed)];
+        let mut at_us = ask.frames.back().map_or(0, |f| f.0);
+        for over in over {
+            at_us += 16_667;
+            let target_kbps = *asks.last().unwrap();
+            let mut sent = Sent {
+                target_kbps,
+                ..Sent::default()
+            };
+            let bytes = f64::from(target_kbps) * 125.0 / 60.0 * over;
+            sent.runs.add(false, (0, 1_000), bytes as u32, 0);
+            ask.sent(at_us, &sent, 60_000);
+            asks.push(ask.rate(target, false, fixed));
+        }
+        asks.dedup();
+        asks
+    }
+
+    #[test]
+    fn an_encoder_that_overshoots_is_asked_for_less() {
+        // Within a hundredth: the largest frame of the second does not count.
+        let near = |ask: u32, want: u32| {
+            assert!(ask.abs_diff(want) * 100 <= want, "{ask}, not {want}");
+            ask
+        };
+        let mut ask = Ask::default();
+        let steps = asks(&mut ask, 13_000, false, [1.3; 120]);
+        assert_eq!(steps, [13_000, near(steps[1], 10_000)]);
+        // Around one value nothing is asked again. A moved target is.
+        let wander = (0..240).map(|i| if i / 20 % 2 == 0 { 1.28 } else { 1.32 });
+        assert_eq!(asks(&mut ask, 13_000, false, wander), steps[1..]);
+        ask.rate(6_500, false, false);
+        // The user's own rate is asked for as it is, and Automatic knows the encoder again.
+        assert_eq!(asks(&mut ask, 6_500, true, [1.3; 60]), [6_500]);
+        let again = near(ask.rate(6_500, false, false), 5_000);
+        // A twentieth more waits for trouble.
+        assert_eq!(asks(&mut ask, 6_500, false, [1.365; 60]), [again]);
+        near(ask.rate(6_500, true, false), 4_762);
+    }
+
+    #[test]
+    fn small_frames_and_a_keyframe_correct_nothing() {
+        let asks = |over: &[f64]| {
+            let over = over.iter().copied();
+            asks(&mut Ask::default(), 13_000, false, over)
+        };
+        assert_eq!(asks(&[0.4; 120]), [13_000]);
+        // The first frame of all, and one in the middle of a steady stream.
+        assert_eq!(asks(&[&[8.0][..], &[1.0; 90]].concat()), [13_000]);
+        let steady = [1.0; 90];
+        assert_eq!(asks(&[&steady[..], &[8.0], &steady].concat()), [13_000]);
+    }
+}
