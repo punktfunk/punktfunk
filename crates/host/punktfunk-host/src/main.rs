@@ -815,8 +815,10 @@ USAGE:
     punktfunk-host probe-compositor           exit 0 iff the compositor is up + ready (bringup gate)
     punktfunk-host list-monitors              list the host's physical monitors (Linux, macOS) — the
                                               connector names PUNKTFUNK_CAPTURE_MONITOR takes
-    punktfunk-host abr-record [--csv] <FILE>  print the record a session left: a line per second,
-                                              or with `--csv` a row per video frame
+    punktfunk-host abr-record [--csv | --replay] <FILE>
+                                              print the record a session left: a line per second,
+                                              with `--csv` a row per video frame, with `--replay`
+                                              what the host's own rule decides from it
     punktfunk-host spike [OPTIONS]            capture→encode→file pipeline spike (dev tool)
 
 SERVE OPTIONS:

@@ -263,6 +263,7 @@ change. The host writes one per streaming session, unless
 ```sh
 punktfunk-host abr-record <FILE>
 punktfunk-host abr-record --csv <FILE>
+punktfunk-host abr-record --replay <FILE>
 ```
 
 The first form prints a line per second and a line per change, rates in Mbit/s and times in
@@ -283,9 +284,15 @@ milliseconds:
 own time, each as the middle and the worst value of the second. `transit` counts from the session's
 first frame.
 
-`--csv` prints a row per video frame. The records are `.pfar` files in `logs/abr`
-under the host's configuration folder, a folder per device: `%ProgramData%\punktfunk\logs\abr` on
-Windows, `~/.config/punktfunk/logs/abr` on Linux and macOS. The oldest are deleted first.
+`--csv` prints a row per video frame.
+
+`--replay` prints the same timeline with a `decision` line for each bitrate the host's new rule would
+have chosen from the same facts. No session runs by that rule yet. A session that shared its path is
+replayed without the others.
+
+The records are `.pfar` files in `logs/abr` under the host's configuration folder, a folder per
+device: `%ProgramData%\punktfunk\logs\abr` on Windows, `~/.config/punktfunk/logs/abr` on Linux and
+macOS. The oldest are deleted first.
 
 ## `list-monitors`
 

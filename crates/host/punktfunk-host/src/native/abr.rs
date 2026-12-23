@@ -267,24 +267,27 @@ fn start<T: Send + 'static>(
         .map(|_| queue)
 }
 
-/// `abr-record [--csv] <file>`: a session's record as a timeline, or one row per frame.
+/// `abr-record [--csv | --replay] <file>`: a session's record as a timeline, as one row per frame,
+/// or as a timeline with what the rule decides from its facts.
 pub(crate) fn print_record(args: &[String]) -> anyhow::Result<()> {
     use anyhow::Context;
     let (options, files): (Vec<_>, Vec<_>) = args.iter().partition(|a| a.starts_with("--"));
-    let csv = options.iter().any(|a| *a == "--csv");
-    let ([file], true) = (&files[..], options.len() == usize::from(csv)) else {
+    let options: Vec<&str> = options.iter().map(|o| o.as_str()).collect();
+    let print = match options[..] {
+        [] => Some(record::timeline as fn(&record::Record) -> String),
+        ["--csv"] => Some(record::csv as _),
+        ["--replay"] => Some(record::replay as _),
+        _ => None,
+    };
+    let ([file], Some(print)) = (&files[..], print) else {
         anyhow::bail!(
-            "usage: punktfunk-host abr-record [--csv] <file> (records are in {})",
+            "usage: punktfunk-host abr-record [--csv | --replay] <file> (records are in {})",
             files::dir().display()
         );
     };
     let bytes = std::fs::read(file).with_context(|| format!("read {file}"))?;
     let record = record::read(&bytes).with_context(|| format!("read {file}"))?;
-    let text = if csv {
-        record::csv(&record)
-    } else {
-        record::timeline(&record)
-    };
+    let text = print(&record);
     std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes()).context("print the record")
 }
 
