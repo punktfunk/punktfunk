@@ -667,6 +667,7 @@ mod tests {
             ("USER_FLAG_SLICE_STREAM", USER_FLAG_SLICE_STREAM),
             ("USER_FLAG_REPEAT", USER_FLAG_REPEAT),
             ("USER_FLAG_RECOVERY_CLOSE", USER_FLAG_RECOVERY_CLOSE),
+            ("FLAG_TRAIN", FLAG_TRAIN),
             ("V2_LAST_BLOCK", V2_LAST_BLOCK as u32),
             ("FRAME_NEW_FORMAT", FRAME_NEW_FORMAT),
         ]

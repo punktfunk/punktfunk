@@ -2153,6 +2153,32 @@ fn a_repeated_or_resent_packet_is_not_an_arrival() {
     assert_eq!(r.take(), [short]);
 }
 
+/// A train whose tail is lost is reported 100 ms after its first packet, also when video has
+/// started by then.
+#[test]
+fn a_train_short_of_its_tail_is_reported_after_a_wait() {
+    let mut r = sixteens(2);
+    r.rig.r.set_measure_train(true);
+    for p in &mut r.sent[..16] {
+        p.0.user_flags |= u32::from(FLAG_PROBE) | FLAG_TRAIN;
+    }
+    r.push(0..8, 1);
+    r.push(8..13, 4);
+    r.push(16..32, 5);
+    assert_eq!(r.rig.r.take_train(100_999), None);
+    let short = Arrival {
+        span_us: Some(3_000),
+        later_bytes: Some(500),
+        longest_gap_us: Some(3_000),
+        packets: Some(13),
+        last_quarter: Some(1),
+        ..WHOLE
+    };
+    assert_eq!(r.rig.r.take_train(101_000), Some(short));
+    r.push(13..16, 200);
+    assert_eq!(r.rig.r.take_train(900_000), None, "reported once");
+}
+
 /// A sliced frame that lost its whole last block never said how many packets it had: the number
 /// the next frame starts at does, unless something else was sent in between.
 #[test]

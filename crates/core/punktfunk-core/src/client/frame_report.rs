@@ -45,8 +45,9 @@ pub(crate) struct FrameReport {
 }
 
 impl FrameReport {
-    /// Take `entry`; the datagram to send now, if one is due. A frame's arrival sends at once.
-    /// Other entries ride the next arrival, unless one more would push one out unsent.
+    /// Take `entry`; the datagram to send now, if one is due. A frame's arrival sends at once,
+    /// and so does the train's: the host holds the first frame for it. Other entries ride the
+    /// next arrival, unless one more would push one out unsent.
     pub(crate) fn note(&mut self, entry: Entry, now: Instant) -> Option<Vec<u8>> {
         let kind = std::mem::discriminant(&entry);
         let same = |e: &Entry| std::mem::discriminant(e) == kind;
@@ -57,7 +58,7 @@ impl FrameReport {
         self.newest.push(entry);
         self.unsent += 1;
         self.since.get_or_insert(now);
-        let due = matches!(entry, Entry::Frame(_)) || self.unsent == REPEATS;
+        let due = matches!(entry, Entry::Frame(_) | Entry::Train(_)) || self.unsent == REPEATS;
         due.then(|| self.datagram())
     }
 
@@ -67,9 +68,13 @@ impl FrameReport {
         due.then(|| self.datagram())
     }
 
+    /// Everything held, as one datagram. The train goes once: no second one ever replaces it, so
+    /// it would ride every later datagram of the session.
     fn datagram(&mut self) -> Vec<u8> {
         (self.unsent, self.since) = (0, None);
-        encode(&self.newest)
+        let datagram = encode(&self.newest);
+        self.newest.retain(|e| !matches!(e, Entry::Train(_)));
+        datagram
     }
 }
 
@@ -131,6 +136,12 @@ mod tests {
             assert!(want.iter().all(|e| sent.contains(e)), "{sent:?}");
         }
         assert_eq!(r.overdue(now + RIDE), None, "nothing waits");
+
+        // The train goes at once, in one datagram.
+        let train = Entry::Train(Arrival::default());
+        let mut t = FrameReport::default();
+        assert_eq!(entries(t.note(train, now)), [train]);
+        assert_eq!(entries(t.note(frame(0), now)), [frame(0)]);
 
         // No frame follows: they go on their own after a while, or before one is pushed out.
         assert_eq!(r.note(handed(5), now), None);
