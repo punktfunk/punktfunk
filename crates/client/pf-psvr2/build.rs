@@ -1,10 +1,11 @@
-//! With the `hands` feature, compiles the solver that places the controllers: `hands/pf_hands.cpp`
-//! and the pieces of Monado and Eigen under `vendor/`. Without it, nothing.
+//! With the `hands` feature, compiles the solver that places the controllers, `hands/pf_hands.cpp`,
+//! the learner of the cameras' places, `hands/pf_hands_learn.cpp`, and the pieces of Monado and
+//! Eigen under `vendor/`. Without it, nothing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Every field of every struct in `pf_hands.h`: struct, field, the Rust constant's name.
+/// Every field of every struct in `pf_hands.h` and `pf_hands_learn.h`: struct and field.
 const FIELDS: &[(&str, &str)] = &[
     ("pf_pose", "position"),
     ("pf_pose", "orientation"),
@@ -34,6 +35,25 @@ const FIELDS: &[(&str, &str)] = &[
     ("pf_hand", "place_tracked"),
     ("pf_hand", "turn_tracked"),
     ("pf_hand", "seen_ns"),
+    ("pf_hands_learned", "cameras"),
+    ("pf_hands_learned", "version"),
+    ("pf_hands_learned", "learned"),
+    ("pf_hands_learned", "stale"),
+    ("pf_hands_learned", "done"),
+    ("pf_hands_learned", "refused"),
+    ("pf_hands_learned", "fits"),
+    ("pf_hands_learned", "starts"),
+    ("pf_hands_learned", "poses"),
+    ("pf_hands_learned", "cells"),
+    ("pf_hands_learned", "lights"),
+    ("pf_hands_learned", "faced"),
+    ("pf_hands_learned", "explained"),
+    ("pf_hands_learned", "left_px"),
+    ("pf_hands_learned", "halves_px"),
+    ("pf_hands_learned", "unseen_px"),
+    ("pf_hands_learned", "turned_deg"),
+    ("pf_hands_learned", "moved_mm"),
+    ("pf_hands_learned", "size"),
 ];
 const STRUCTS: &[&str] = &[
     "pf_pose",
@@ -42,6 +62,7 @@ const STRUCTS: &[&str] = &[
     "pf_controller",
     "pf_light",
     "pf_hand",
+    "pf_hands_learned",
 ];
 
 /// Where the pieces of Monado keep their sources and headers.
@@ -64,7 +85,7 @@ fn main() {
     solver();
 }
 
-/// Compiles the solver. The `cc` crate is there with the feature alone.
+/// Compiles the solver with the learner. The `cc` crate is there with the feature alone.
 #[cfg(feature = "hands")]
 fn solver() {
     let mut build = cc::Build::new();
@@ -77,6 +98,7 @@ fn solver() {
         .define("NDEBUG", None)
         .define("EIGEN_MPL2_ONLY", None)
         .file("hands/pf_hands.cpp")
+        .file("hands/pf_hands_learn.cpp")
         .include("hands");
     // System includes: the copied headers stay as upstream wrote them, warnings and all.
     build.flag("-isystem").flag("vendor/eigen");
@@ -97,7 +119,7 @@ fn solver() {
     build.compile("pf_hands");
 }
 
-/// Compiles and runs a small C program against the header, which writes every struct's size and
+/// Compiles and runs a small C program against the headers, which writes every struct's size and
 /// every field's offset as Rust constants. `src/hands/sys.rs` checks its declarations against them.
 fn layout(dir: &Path) {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
@@ -111,7 +133,7 @@ fn layout(dir: &Path) {
         lines += &format!("    O(\"{}_{}\", {s}, {f});\n", name(s), f.to_uppercase());
     }
     let source = format!(
-        "#include <stddef.h>\n#include <stdio.h>\n#include \"pf_hands.h\"\n\
+        "#include <stddef.h>\n#include <stdio.h>\n#include \"pf_hands_learn.h\"\n\
          #define S(n, t) printf(\"pub const %s: usize = %zu;\\n\", n, sizeof(t))\n\
          #define O(n, t, f) printf(\"pub const %s: usize = %zu;\\n\", n, offsetof(t, f))\n\
          int main(void) {{\n{lines}    return 0;\n}}\n"
@@ -129,7 +151,7 @@ fn layout(dir: &Path) {
         .status();
     if !built.is_ok_and(|s| s.success()) {
         fail(&format!(
-            "compile the layout check of pf_hands.h with {compiler}"
+            "compile the layout check of the pf_hands headers with {compiler}"
         ));
     }
     let Some(printed) = Command::new(&exe)
@@ -137,7 +159,7 @@ fn layout(dir: &Path) {
         .ok()
         .filter(|o| o.status.success())
     else {
-        fail("run the layout check of pf_hands.h");
+        fail("run the layout check of the pf_hands headers");
     };
     std::fs::write(out.join("pf_hands_layout.rs"), printed.stdout).expect("write the layout");
 }

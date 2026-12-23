@@ -5,7 +5,8 @@
   `9982f4a64007da95a35dc10a0c29c7aa90ab0753` (2026-11-08).
 - **Licence:** Boost Software License 1.0 (`LICENSES/BSL-1.0.txt`). Every file keeps its
   copyright and SPDX header.
-- **Used by:** `../../hands/pf_hands.cpp`, which gives these pieces their C interface.
+- **Used by:** `../../hands/pf_hands.cpp`, which gives these pieces their C interface, and
+  `../../hands/pf_hands_learn.cpp`, which learns how the cameras stand to each other.
 - **Watch:** the row in `compliance/vendored-components.md`.
 
 Paths below are the same here and upstream. Nothing here comes from PSVR2Toolkit.
@@ -60,6 +61,14 @@ no Windows build compiles the solver.
   - `gyro_noise_per_rate`, 0.02: gyro noise in proportion to the turn rate.
   - Added: `t_imu_optical_filter_get_relation_far`, `_copy`, `_covered`, `_seen`, `_hold` and
     `_finite`.
+
+## Used by the learner
+
+`pf_hands_learn.cpp` is ours and calls `stereo_bootstrap` with `WorkBudget`, unchanged. It adds no
+file and no change to this folder. One rule in it follows Monado: of two hands found in one exposure
+the one with more matches, by more than two, or else the smaller error goes first, as in
+`t_constellation_tracker_joint.cpp`. The fit of the cameras, the vote that names their lights and the
+checks are not from Monado.
 
 ## Not copied
 
