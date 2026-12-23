@@ -884,13 +884,13 @@ impl State {
         is_hand(&h, self.head).then_some(h)
     }
 
-    /// Where hand `i` is at `at_ns` on the exposures' clock; `arrival_ns`, the same moment on the
-    /// clock of the arrivals, carries a held turn.
+    /// The solver's own place for hand `i` at `at_ns`, before the glide.
     fn place(&self, i: usize, at_ns: i64, arrival_ns: Option<i64>) -> Option<Place> {
-        Some(self.unglided(i, at_ns, arrival_ns)?.glided(at_ns))
+        Some(self.unglided(i, at_ns, arrival_ns)?.place)
     }
 
-    /// The same before the glide.
+    /// Where hand `i` is at `at_ns` on the exposures' clock, and the glide it is in; `arrival_ns`, the
+    /// same moment on the clock of the arrivals, carries a held turn.
     fn unglided(&self, i: usize, at_ns: i64, arrival_ns: Option<i64>) -> Option<Unglided> {
         let (rig, hand) = (&self.rig, &self.hands[i]);
         if self.status.headset != Match::Same || hand.heard_ns.is_none() {
@@ -1301,12 +1301,12 @@ impl Hands {
         Some(newest_ns + i64::from(us) * 1000 + vts_ns.rem_euclid(1000))
     }
 
-    /// Where `side` is at `at_ns` on the exposures' clock, waiting for the solver. `None` while
-    /// the cameras never placed it, and while the headset is not known to be the file's.
+    /// Where the solver has `side` at `at_ns` on the exposures' clock, waiting for it: a measurement.
+    /// It is before the glide, so a found hand is there at once, and what the app is shown takes no
+    /// note of it. `None` while the cameras never placed the hand, and while the headset is not known
+    /// to be the file's.
     pub fn place(&self, side: Side, at_ns: i64) -> Option<Place> {
-        let (i, st) = (side as usize, lock(&self.state));
-        let place = st.place(i, at_ns, None);
-        lock(&self.asked).show(i, at_ns, None, place)
+        lock(&self.state).place(side as usize, at_ns, None)
     }
 
     /// Where `side` is at `arrival_ns`, on the clock of the arrivals. Never waits for a solve:

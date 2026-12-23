@@ -1694,7 +1694,7 @@ impl App {
         Told {
             at_ns,
             place,
-            solved: st.unglided(side, at_ns, Some(shown_at)).unwrap().place,
+            solved: st.place(side, at_ns, Some(shown_at)).unwrap(),
         }
     }
 
@@ -1775,6 +1775,13 @@ fn a_found_hand_glides_to_its_place() {
                 assert_eq!(bits(t.place), bits(t.solved));
             }
         }
+        // Who measures gets the solver's own place, on the way too, and changes nothing shown.
+        let again = app.find(side, 40);
+        let hands = &app.s.hands;
+        let measured = hands.place(SIDES[side], again[1].at_ns).unwrap();
+        assert!(measured.tracked && apart(measured, again[1].solved) < 1e-6);
+        assert!(apart(again[1].place, again[1].solved) > 0.01);
+        assert_eq!(bits(app.ask(side, 0)), bits(again[1].place));
         ways.push(way * 100.0);
     }
     println!("ways, cm: {ways:.0?}");
@@ -1795,8 +1802,6 @@ fn a_hand_that_is_never_lost_does_not_glide() {
                 let busy = hands.place_while_solving(side, told.at_ns + ms * MS);
                 assert_eq!(bits(busy.unwrap()), bits(carried(told.solved, ms * MS)));
             }
-            let waited = hands.place(side, told.at_ns).unwrap();
-            assert_eq!(bits(waited), bits(told.solved));
         }
     }
     let st = lock(&app.s.hands.state);
@@ -1835,24 +1840,6 @@ fn a_glide_goes_on_while_the_solver_is_busy() {
         }
     }
     assert_eq!(found, 2);
-}
-
-/// A place somebody waited for was shown too: a glide starts at its moment when that is the newest.
-#[test]
-fn a_glide_starts_after_a_place_waited_for() {
-    let mut app = App::new();
-    let mut asked = 0;
-    for refresh in 0..100 {
-        app.s.made.play.held = [refresh > 50; 2];
-        app.arrive();
-        if let Some(glide) = lock(&app.s.hands.state).hands[0].glide {
-            assert_eq!(glide.from_ns, asked);
-            return;
-        }
-        asked = app.told(0).at_ns + 20 * MS;
-        app.s.hands.place(Side::Left, asked);
-    }
-    panic!("the hand is not found");
 }
 
 /// Another tracker is put in while a hand glides, so the hand is lost and found again on its way. It
