@@ -251,6 +251,11 @@ level, with SDR white at a lower code: white looks the same, and highlights have
 headset, following the head, whenever no fresh frame is there to show. It also fills any part
 of an eye a frame does not cover.
 
+**Flat game**: a game that draws one ordinary picture, not one for each eye.
+
+**Room screen**: the large flat screen the client stands in the room, straight ahead of the player,
+with a flat game's picture on it. The waiting room and SteamVR's frames show behind it, dimmed.
+
 ## Controllers
 
 **Player number**: Player 1 to 16 on one client device, held by a controller somebody is using.
