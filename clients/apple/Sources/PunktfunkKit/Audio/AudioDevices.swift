@@ -49,6 +49,11 @@ public enum AudioDevices {
 
     /// Is this device part of the Mac itself?
     static func isBuiltIn(_ id: AudioDeviceID) -> Bool {
+        transport(of: id) == kAudioDeviceTransportTypeBuiltIn
+    }
+
+    /// How the device is attached (`kAudioDeviceTransportType…`); nil when it does not say.
+    private static func transport(of id: AudioDeviceID) -> UInt32? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyTransportType,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -56,7 +61,7 @@ public enum AudioDevices {
         var transport: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
         return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &transport) == noErr
-            && transport == kAudioDeviceTransportTypeBuiltIn
+            ? transport : nil
     }
 
     /// 0-based input channels the device names as loopback (Focusrite 4th Gen: "Loopback 1",
