@@ -155,8 +155,8 @@ unsafe extern "C" {
 /// One `pf_hands` object. It is not `Sync`, so no two of its calls run at once.
 pub struct Tracker(NonNull<Opaque>);
 
-// SAFETY: the library keeps no thread-local or global state, so one object may move between
-// threads. Calls never overlap: `Tracker` is not `Sync`, and the mutating ones take `&mut self`.
+// SAFETY: the library ties nothing to a thread, so one object may move between threads. The one
+// static that all objects share is Eigen's cache sizes: set once, under C++'s guard, then read. Calls never overlap: `Tracker` is not `Sync`, and the mutating ones take `&mut self`.
 unsafe impl Send for Tracker {}
 
 impl Tracker {
@@ -194,9 +194,10 @@ impl Tracker {
         }
     }
 
-    pub fn lights(&mut self, t_ns: i64, head: Pose, lights: &[Vec<Light>; 4]) {
-        let at: [*const Light; 4] = std::array::from_fn(|c| lights[c].as_ptr());
-        let count: [u32; 4] = std::array::from_fn(|c| lights[c].len() as u32);
+    pub fn lights(&mut self, t_ns: i64, head: Pose, lights: &[impl AsRef<[Light]>; 4]) {
+        let lights = lights.each_ref().map(AsRef::as_ref);
+        let at = lights.map(<[Light]>::as_ptr);
+        let count = lights.map(|l| l.len() as u32);
         // SAFETY: a live object; camera c's pointer is readable for `count[c]` lights.
         unsafe { pf_hands_lights(self.0.as_ptr(), t_ns, head, at.as_ptr(), count.as_ptr()) }
     }

@@ -250,10 +250,10 @@ impl Rig {
     }
 
     /// `lights` without those of the cameras that are not learned: the tracker expects none there.
-    fn for_tracker(&self, lights: &[Vec<sys::Light>; 4]) -> [Vec<sys::Light>; 4] {
+    fn for_tracker<'a>(&self, lights: &'a [Vec<sys::Light>; 4]) -> [&'a [sys::Light]; 4] {
         std::array::from_fn(|c| match self.learned >> c & 1 {
-            0 => Vec::new(),
-            _ => lights[c].clone(),
+            0 => &[],
+            _ => &lights[c][..],
         })
     }
 

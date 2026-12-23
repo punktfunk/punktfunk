@@ -40,9 +40,9 @@ pub(crate) mod check {
 /// One `pf_hands_learn` object, for one thread of low priority: [`Learner::work`] takes long.
 pub(crate) struct Learner(NonNull<sys::LearnOpaque>);
 
-// SAFETY: the object is plain memory with one owner. The library keeps no thread, no handle and no
-// thread-local or global state, so the object may move between threads. Calls never overlap:
-// `Learner` is not `Sync`, and the calls that change it take `&mut self`.
+// SAFETY: the object is plain memory with one owner, tied to no thread, so it may move between
+// threads. The one static that all objects share is Eigen's cache sizes: set once, under C++'s
+// guard, then read. Calls never overlap: `Learner` is not `Sync`, and the calls that change it take `&mut self`.
 unsafe impl Send for Learner {}
 
 impl Learner {
