@@ -376,7 +376,12 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
         .context("spawn send thread")?;
 
     if let Some(record) = record {
-        record.streams(mode, codec.as_str(), "synthetic");
+        let format = punktfunk_core::quic::VideoFormat {
+            codec,
+            bit_depth: 8,
+            ..Default::default()
+        };
+        record.streams(mode, format, "synthetic");
     }
     // The session's exact rate: 59.94 frames a second where the client asked for that.
     let interval = mode.frame_interval();

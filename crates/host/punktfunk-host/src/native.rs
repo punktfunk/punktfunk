@@ -1917,7 +1917,7 @@ async fn wire_session(
         ),
     );
     if !n.probe_only {
-        shared.record = begin_record(n, who.fp_hex.as_deref());
+        shared.record = begin_record(n, who.fp_hex.as_deref(), conn.remote_address().ip());
     }
     #[cfg(test)]
     tests::wired(&stream_ends.caps, &shared);
@@ -2004,9 +2004,13 @@ async fn wire_session(
     (wired, planes)
 }
 
-/// The record of a session of the device with fingerprint `fp_hex`, in a folder named by its
-/// first twelve digits, as the log names the device.
-fn begin_record(n: &handshake::Negotiated, fp_hex: Option<&str>) -> Option<abr::Recorder> {
+/// The record of a session of the device with fingerprint `fp_hex` at `address`, in a folder named
+/// by the fingerprint's first twelve digits, as the log names the device.
+fn begin_record(
+    n: &handshake::Negotiated,
+    fp_hex: Option<&str>,
+    address: std::net::IpAddr,
+) -> Option<abr::Recorder> {
     use punktfunk_core::abr::record::{AskedBy, Config, Control};
     let (mode, fixed) = (n.welcome.mode, !n.terms.bitrate_auto());
     let config = Config {
@@ -2028,12 +2032,15 @@ fn begin_record(n: &handshake::Negotiated, fp_hex: Option<&str>) -> Option<abr::
             Control::ClientAsks
         },
         path: None,
-        upper_kbps: None,
+        upper_kbps: abr::upper_kbps(
+            mode,
+            punktfunk_core::quic::VideoFormat::of_welcome(&n.welcome),
+        ),
         opening_kbps: Some(n.welcome.bitrate_kbps),
     };
     let by = if fixed { AskedBy::Fixed } else { AskedBy::Host };
     let device = fp_hex.and_then(|fp| fp.get(..12)).unwrap_or("unpaired");
-    abr::Recorder::begin(device, config, (n.welcome.bitrate_kbps, by))
+    abr::Recorder::begin((device, address), config, (n.welcome.bitrate_kbps, by))
 }
 
 /// The session's lanes beside [`SessionWiring`]'s, both ends, and the controls its management

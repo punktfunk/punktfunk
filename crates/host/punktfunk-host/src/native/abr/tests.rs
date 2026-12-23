@@ -10,6 +10,15 @@ const ROOMY: Limits = Limits {
     all: 1 << 26,
 };
 
+const HOME: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 20));
+
+/// Takes every fact, then writes every entry.
+fn write_all(facts: &Receiver<Fact>, store: Store) {
+    let (writer, entries) = sync_channel(QUEUE);
+    Host::new(Some(writer)).run(facts);
+    Writer::new(store).run(&entries);
+}
+
 fn store(root: &Path, limits: Limits) -> Store {
     Store {
         root: root.join("abr"),
@@ -42,7 +51,7 @@ fn begin(device: &str, queue: usize) -> (Recorder, Receiver<Fact>) {
         refresh_mhz: 60_000,
         ..Config::default()
     };
-    let recorder = Recorder::on(tx, device, config, (20_000, AskedBy::Host)).unwrap();
+    let recorder = Recorder::on(tx, (device, HOME), config, (20_000, AskedBy::Host)).unwrap();
     (recorder, facts)
 }
 
@@ -80,25 +89,21 @@ fn time(index: u32) -> FrameTime {
 #[test]
 fn a_session_leaves_its_facts_in_order() {
     let tmp = tempfile::tempdir().unwrap();
-    let store = store(tmp.path(), ROOMY);
     let (recorder, facts) = begin("abc", 64);
     let mode = punktfunk_core::Mode::exact(2560, 1440, 59_940);
-    recorder.streams(mode, "hevc", "nvenc");
+    let format = VideoFormat::default();
+    recorder.streams(mode, format, "nvenc");
     // Told again after a rebuild that changed neither.
-    recorder.streams(mode, "hevc", "nvenc");
+    recorder.streams(mode, format, "nvenc");
     send(&recorder, 7);
     recorder.report(vec![arrival(7), report::Entry::HandedToDecoder(time(7))]);
     recorder.report(vec![arrival(7), report::Entry::PictureOut(time(7))]);
     recorder.rate(20_000, AskedBy::Client);
     recorder.rate(15_000, AskedBy::Client);
     drop(recorder);
-    let mut host = Host::new(store);
-    for fact in &facts {
-        host.take(fact);
-    }
-    assert!(host.sessions.is_empty());
+    write_all(&facts, store(tmp.path(), ROOMY));
 
-    let got = records(&host.store, "abc");
+    let got = records(&store(tmp.path(), ROOMY), "abc");
     assert_eq!(got.len(), 1);
     assert_eq!((got[0].skipped, got[0].cut_at, got[0].part), (0, None, 0));
     let mut entries = got[0].entries.iter().map(|(_, e)| e);
@@ -106,7 +111,8 @@ fn a_session_leaves_its_facts_in_order() {
     assert!(matches!(next(), Entry::Config(c) if c.width == 1920 && c.encoder.is_empty()));
     let rate = |kbps, by| Entry::Rate { kbps, by };
     assert_eq!(*next(), rate(20_000, AskedBy::Host));
-    assert!(matches!(next(), Entry::Config(c) if c.refresh_mhz == 59_940 && c.encoder == "nvenc"));
+    assert!(matches!(next(), Entry::Config(c)
+        if c.refresh_mhz == 59_940 && c.encoder == "nvenc" && c.upper_kbps.is_some()));
     assert!(matches!(next(), Entry::Sent(s) if s.index == 7 && s.bytes() == 65_000));
     assert!(matches!(next(), Entry::Arrival(a) if a.packets == Some(50)));
     assert_eq!(*next(), Entry::HandedToDecoder(time(7)));
@@ -123,7 +129,7 @@ fn two_sessions_share_the_queue() {
     let (queue, facts) = sync_channel(64);
     let begin = |device| {
         let config = Config::default();
-        Recorder::on(queue.clone(), device, config, (1, AskedBy::Fixed)).unwrap()
+        Recorder::on(queue.clone(), (device, HOME), config, (1, AskedBy::Fixed)).unwrap()
     };
     let (a, b) = (begin("a"), begin("b"));
     send(&a, 1);
@@ -131,9 +137,8 @@ fn two_sessions_share_the_queue() {
     a.report(vec![arrival(2)]);
     drop((a, b, begin));
     drop(queue);
-    let host = Host::new(store(tmp.path(), ROOMY));
+    write_all(&facts, store(tmp.path(), ROOMY));
     let root = store(tmp.path(), ROOMY);
-    host.run(&facts);
     for (device, index) in [("a", 1), ("b", 2)] {
         let got = records(&root, device).remove(0).entries;
         assert_eq!(got.len(), 4, "{got:?}");
@@ -178,13 +183,15 @@ fn a_full_queue_drops_facts_and_the_file_counts_them() {
     for i in 0..10 {
         send(&recorder, i);
     }
-    let mut host = Host::new(store(tmp.path(), ROOMY));
+    let (writer, entries) = sync_channel(QUEUE);
+    let mut host = Host::new(Some(writer));
     while let Ok(fact) = facts.try_recv() {
         host.take(fact);
     }
     send(&recorder, 10);
     drop(recorder);
     host.run(&facts);
+    Writer::new(store(tmp.path(), ROOMY)).run(&entries);
     let got = records(&store(tmp.path(), ROOMY), "abc").remove(0).entries;
     let missing: u32 = got
         .iter()
@@ -211,7 +218,8 @@ fn a_session_dropped_on_a_full_queue_ends_at_the_next_sweep() {
         send(&recorder, i);
     }
     drop(recorder);
-    let mut host = Host::new(store(tmp.path(), ROOMY));
+    let (writer, entries) = sync_channel(QUEUE);
+    let mut host = Host::new(Some(writer));
     host.take(facts.recv().unwrap());
     host.sweep();
     assert_eq!(host.sessions.len(), 1, "its facts are still queued");
@@ -223,12 +231,87 @@ fn a_session_dropped_on_a_full_queue_ends_at_the_next_sweep() {
     let (_next, begins) = begin("next", 4);
     host.take(begins.recv().unwrap());
     assert_eq!(host.sessions.len(), 1, "only the new one");
-    let entries = records(&host.store, "abc").remove(0).entries;
+    drop(host);
+    let store = store(tmp.path(), ROOMY);
+    Writer::new(store.clone()).run(&entries);
+    let entries = records(&store, "abc").remove(0).entries;
     let sent = entries.iter().filter(|(_, e)| matches!(e, Entry::Sent(_)));
     assert_eq!(sent.count(), 2);
     let missing = entries.iter().filter(|(_, e)| *e == Entry::Missing(3));
     assert_eq!(missing.count(), 1);
-    assert_eq!(last(&host.store, "abc"), Entry::End);
+    assert_eq!(last(&store, "abc"), Entry::End);
+}
+
+/// The writer stands still as on a stalled disk. Every fact is taken all the same, the session's
+/// end waits for a sweep and not for the disk, and the file counts what it lacks.
+#[test]
+fn a_stuck_writer_holds_up_no_fact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (recorder, facts) = begin("abc", 64);
+    for i in 0..20 {
+        send(&recorder, i);
+    }
+    // The opening, the config, the rate and one frame.
+    let (writer, entries) = sync_channel(4);
+    let (gate, closed) = sync_channel::<()>(0);
+    let store = store(tmp.path(), ROOMY);
+    let files_of = Writer::new(store.clone());
+    let files_of = std::thread::spawn(move || {
+        let _ = closed.recv();
+        files_of.run(&entries);
+    });
+    let mut host = Host::new(Some(writer));
+    while let Ok(fact) = facts.try_recv() {
+        host.take(fact);
+    }
+    let session = host.sessions.values_mut().next().unwrap();
+    assert!((0..20).all(|i| session.frames.first_report(arrival(i)).is_some()));
+    drop(recorder);
+    for fact in &facts {
+        host.take(fact);
+    }
+    assert_eq!(host.sessions.len(), 1, "the writer has not taken its end");
+
+    drop(gate);
+    let start = Instant::now();
+    while !host.sessions.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(20), "never ended");
+        std::thread::sleep(Duration::from_millis(1));
+        host.sweep();
+    }
+    drop(host);
+    files_of.join().unwrap();
+    let entries = records(&store, "abc").remove(0).entries;
+    let [.., (_, frame), (_, missing), (_, end)] = &entries[..] else {
+        unreachable!()
+    };
+    assert!(matches!(frame, Entry::Sent(s) if s.index == 0));
+    assert_eq!((missing, end), (&Entry::Missing(19), &Entry::End));
+}
+
+/// With no writer the facts are taken and the session ends as ever. The path's number is the
+/// address's, however that is written.
+#[test]
+fn sessions_to_one_address_share_a_path_number() {
+    let (queue, facts) = sync_channel(64);
+    let begin = |address: &str| {
+        let device = ("abc", address.parse().unwrap());
+        let opening = (1, AskedBy::Fixed);
+        Recorder::on(queue.clone(), device, Config::default(), opening).unwrap()
+    };
+    let sessions = ["10.0.0.1", "10.0.0.2", "::ffff:10.0.0.1"].map(begin);
+    let mut host = Host::new(None);
+    while let Ok(fact) = facts.try_recv() {
+        host.take(fact);
+    }
+    let mut paths: Vec<_> = host.sessions.values().map(|s| s.config.path).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, [Some(0), Some(0), Some(1)]);
+    drop(sessions);
+    while let Ok(fact) = facts.try_recv() {
+        host.take(fact);
+    }
+    assert!(host.sessions.is_empty());
 }
 
 /// The sweep comes with another session's facts never a second apart, and puts that session's
@@ -239,34 +322,36 @@ fn a_busy_session_does_not_hold_up_the_sweep() {
     let (queue, facts) = sync_channel(4);
     let begin = |device| {
         let config = Config::default();
-        Recorder::on(queue.clone(), device, config, (1, AskedBy::Fixed)).unwrap()
+        Recorder::on(queue.clone(), (device, HOME), config, (1, AskedBy::Fixed)).unwrap()
     };
     let (busy, gone) = (begin("busy"), begin("gone"));
     // Four facts fill the queue, so this end is lost.
     drop(gone);
-    let host = Host::new(store(tmp.path(), ROOMY));
-    let thread = std::thread::spawn(move || host.run(&facts));
+    let (writer, entries) = sync_channel(QUEUE);
+    let host = std::thread::spawn(move || Host::new(Some(writer)).run(&facts));
     let start = Instant::now();
     let store = store(tmp.path(), ROOMY);
-    // Empty until the first sweep, as nothing fills the write buffer before.
-    let ended = || {
-        std::fs::read_dir(store.root.join("gone")).is_ok_and(|mut f| f.next().is_some())
-            && files(&store, "gone")[0].metadata().unwrap().len() > 0
+    let files_of = Writer::new(store.clone());
+    let files_of = std::thread::spawn(move || files_of.run(&entries));
+    // A file is empty until its first flush, as nothing fills the write buffer before.
+    let is = |device, what: fn(&Entry) -> bool| {
+        std::fs::read_dir(store.root.join(device)).is_ok_and(|mut f| f.next().is_some())
+            && files(&store, device)[0].metadata().unwrap().len() > 0
+            && what(&last(&store, device))
     };
     for i in 0.. {
         assert!(start.elapsed() < Duration::from_secs(20), "never swept");
         busy.rate(i, AskedBy::Host);
-        if ended() && last(&store, "gone") == Entry::End {
+        let flushed = is("busy", |e| matches!(e, Entry::Rate { .. }));
+        if flushed && is("gone", |e| *e == Entry::End) {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    // The other file follows in the same sweep.
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(matches!(last(&store, "busy"), Entry::Rate { .. }));
     drop((busy, begin));
     drop(queue);
-    thread.join().unwrap();
+    host.join().unwrap();
+    files_of.join().unwrap();
     assert_eq!(last(&store, "busy"), Entry::End);
 }
 
@@ -282,7 +367,7 @@ fn a_full_file_gives_way_to_the_next_part() {
         send(&recorder, i);
     }
     drop(recorder);
-    Host::new(store(tmp.path(), small)).run(&facts);
+    write_all(&facts, store(tmp.path(), small));
     let store = store(tmp.path(), small);
     let sizes = files(&store, "abc")
         .iter()
@@ -297,6 +382,7 @@ fn a_full_file_gives_way_to_the_next_part() {
         assert_eq!(usize::from(record.part), part);
         assert_eq!(record.started_unix_ms, got[0].started_unix_ms);
         assert!(matches!(record.entries[0].1, Entry::Config(_)));
+        assert!(matches!(record.entries[1].1, Entry::Rate { .. }));
         sent.extend(record.entries.iter().filter_map(|(_, e)| match e {
             Entry::Sent(s) => Some(s.index),
             _ => None,
@@ -373,7 +459,7 @@ fn a_frame_a_second_sixty_times() {
         }
     }
     drop(recorder);
-    Host::new(store(tmp.path(), ROOMY)).run(&facts);
+    write_all(&facts, store(tmp.path(), ROOMY));
     let path = files(&store(tmp.path(), ROOMY), "abc").remove(0);
     let len = path.metadata().unwrap().len();
     println!("60 frames: {len} bytes, {} a frame", len / 60);

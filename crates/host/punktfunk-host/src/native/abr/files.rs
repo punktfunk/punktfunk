@@ -22,6 +22,7 @@ pub(super) struct Limits {
     pub(super) all: u64,
 }
 
+#[derive(Clone)]
 pub(super) struct Store {
     pub(super) root: PathBuf,
     pub(super) limits: Limits,

@@ -661,7 +661,8 @@ impl StreamState {
         // The host's newest encoder: another session that opens one at this moment names its own.
         let encoder = pf_gpu::active().map_or("", |(gpu, _)| gpu.backend);
         let mode = self.live.geometry.delivered();
-        record.streams(mode, self.plan.codec.as_str(), encoder);
+        let format = format_of(&self.plan, &*self.live.capturer, self.bit_depth);
+        record.streams(mode, format, encoder);
     }
 
     /// Epoch 0 is told when bring-up adopted an ask, or when the first build delivers or
