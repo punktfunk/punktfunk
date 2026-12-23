@@ -104,8 +104,8 @@ pub struct Place {
     pub orientation: Quat,
     /// Turns the controller's motion sensor axes into tracking axes.
     pub sensor_orientation: Quat,
-    /// m/s, of the grip's origin, without what a glide adds; while `tracked` is false, only what
-    /// the turn swings it by.
+    /// m/s, of the grip's origin. While `tracked` is false, only what the turn swings it by. On a
+    /// glide between that one and the hand's, as the place is, without what the glide itself adds.
     pub linear_velocity: Vec3,
     /// rad/s as an axis times its rate.
     pub angular_velocity: Vec3,
@@ -333,8 +333,8 @@ impl Unglided {
 
     /// The place to show for `at_ns`: between the two, by the share of the way that is left. The
     /// library learns a found hand's speeds only after the find, and what it corrects then is eased
-    /// too. The speeds stay its own: SteamVR carries a place on by them, and by the glide's it would
-    /// overshoot.
+    /// too. The speeds are eased alike: SteamVR carries a place on by them, and by the hand's whole
+    /// speed it would jump at the find. The glide's own speed is not in them, it would overshoot.
     fn glided(self, at_ns: i64) -> Place {
         let Unglided { place, held } = self;
         let Some((from_ns, held)) = held else {
@@ -349,16 +349,16 @@ impl Unglided {
         let done = (since as f32 / GLIDE_NS as f32).max(0.0);
         // Slow at both ends: at 120 Hz the first step is 2 % of the way, the longest 12.5 %.
         let left = 1.0 - done * done * (3.0 - 2.0 * done);
+        let mix = |found, held| add(scale(found, 1.0 - left), scale(held, left));
         Place {
-            position: add(
-                scale(place.position, 1.0 - left),
-                scale(held.position, left),
-            ),
+            position: mix(place.position, held.position),
             orientation: place.orientation.nlerp(held.orientation, left),
             sensor_orientation: place
                 .sensor_orientation
                 .nlerp(held.sensor_orientation, left),
-            ..place
+            linear_velocity: mix(place.linear_velocity, held.linear_velocity),
+            angular_velocity: mix(place.angular_velocity, held.angular_velocity),
+            tracked: place.tracked,
         }
     }
 }
@@ -2169,7 +2169,8 @@ pub(crate) mod tests {
         assert!((q.orientation.yaw() - 0.04).abs() < 1e-4, "{q:?}");
     }
 
-    /// A place at `x` along the x axis, turned by `turn`.
+    /// A place at `x` along the x axis, turned by `turn`. As many m/s as metres, so that a glide's
+    /// speed is right when it equals its place.
     fn at(x: f32, turn: Quat, tracked: bool) -> Place {
         Place {
             position: [x, 1.0, -0.4],
@@ -2201,7 +2202,7 @@ pub(crate) mod tests {
         assert_eq!(hand.glided(T0 - 60 * MS), found);
         assert!(way
             .iter()
-            .all(|p| p.linear_velocity == found.linear_velocity && p.tracked));
+            .all(|p| (p.linear_velocity[0] - p.position[0]).abs() < 1e-6 && p.tracked));
         way
     }
 

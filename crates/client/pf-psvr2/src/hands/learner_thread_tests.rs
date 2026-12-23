@@ -1759,7 +1759,7 @@ fn small_steps(told: &[Told]) -> f32 {
 }
 
 /// Hands lost for different times in a fast swing. Each stands still, then goes to where the solver
-/// has it in small steps, and is there after 100 ms, bit for bit. Its speeds are the solver's.
+/// has it in small steps, and is there after 100 ms, bit for bit.
 #[test]
 fn a_found_hand_glides_to_its_place() {
     let mut app = App::new();
@@ -1778,12 +1778,17 @@ fn a_found_hand_glides_to_its_place() {
         told.extend((0..20).map(|_| app.refresh(true)[side]));
         let way = small_steps(&told);
         for t in &told {
-            assert_eq!(t.place.linear_velocity, t.solved.linear_velocity);
-            assert_eq!(t.place.angular_velocity, t.solved.angular_velocity);
             if t.at_ns >= told[0].at_ns + GLIDE_NS {
                 assert_eq!(bits(t.place), bits(t.solved));
             }
         }
+        // SteamVR carries each place by its speeds for up to 60 ms. That takes no larger steps.
+        let carried = |t: &Told| Told {
+            place: carried(t.place, CARRY_NS),
+            solved: carried(t.solved, CARRY_NS),
+            ..*t
+        };
+        small_steps(&told.iter().map(carried).collect::<Vec<_>>());
         // Who measures gets the solver's own place, on the way too, and changes nothing shown.
         let again = app.find(side, 40);
         let hands = &app.s.hands;
