@@ -51,8 +51,11 @@ host usr/lib/punktfunk/steamvr/bin/linux64/driver_punktfunk.so
 host usr/lib/punktfunk/steamvr/resources/driver.vrresources
 host usr/lib/punktfunk/steamvr/resources/icons/playstation_vr2_sense_left.svg
 host usr/lib/punktfunk/steamvr/resources/icons/playstation_vr2_sense_right.svg
+host usr/lib/punktfunk/steamvr/resources/input/PROVENANCE.md
+host usr/lib/punktfunk/steamvr/resources/input/legacy_bindings_playstation_vr2_sense.json
 host usr/lib/punktfunk/steamvr/resources/input/playstation_vr2_sense_profile.json
 host usr/lib/punktfunk/steamvr/resources/input/playstation_vr2_sense_remapping.json
+host usr/lib/punktfunk/steamvr/resources/input/vrcompositor_bindings_playstation_vr2_sense.json
 host usr/lib/punktfunk/steamvr/resources/rendermodels/PROVENANCE.md
 host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_left/playstation_vr2_sense_left.json
 host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_left/playstation_vr2_sense_left.mtl
