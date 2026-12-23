@@ -19,6 +19,7 @@ use pf_console_ui::{
     SeatWake, SpeedPhase, Stale, WakeStatus,
 };
 use punktfunk_core::client::{NativeClient, PairedHost, PqPin};
+use punktfunk_core::PunktfunkError;
 
 use super::logs::{upload_to_host, HostTarget};
 use super::{profiles, rows, Service};
@@ -230,14 +231,18 @@ impl Service {
         (name, mgmt_port, mac, os)
     }
 
-    /// Run one pairing on its own thread: `ask` is the PIN ceremony or a request for access.
-    /// Reports Busy under `req` now; [`Self::drain_pair`] reports Paired or Failed.
+    /// Run one pairing on its own thread: `ask` is the PIN ceremony or a request for access, and
+    /// `wording` says to the player why it failed. Reports Busy under `req` now;
+    /// [`Self::drain_pair`] reports Paired or Failed.
     pub(super) fn start_pair(
         &mut self,
         addr: String,
         port: u16,
         req: RequestKey,
-        ask: impl FnOnce(&str, u16, &(String, String)) -> Result<PairedHost, String> + Send + 'static,
+        wording: fn(&PunktfunkError) -> String,
+        ask: impl FnOnce(&str, u16, &(String, String)) -> Result<PairedHost, PunktfunkError>
+            + Send
+            + 'static,
     ) {
         let (name, mgmt_port, mac, os) = self.advert_facts(&addr, port);
         self.handles.console.set_pair(PairStatus {
@@ -248,7 +253,10 @@ impl Service {
         self.pair = Some(rx);
         let identity = self.identity.clone();
         spawn("pf-console-pair", move || {
-            let result = ask(&addr, port, &identity);
+            let result = ask(&addr, port, &identity).map_err(|e| {
+                tracing::warn!(error = %e, "console: pairing failed");
+                wording(&e)
+            });
             // A failed send just means the ceremony was cancelled and nobody is listening.
             let _ = tx.send(PairOutcome {
                 req,
@@ -270,9 +278,8 @@ impl Service {
         let req = outcome.req.clone();
         let paired = match &outcome.result {
             Ok(paired) => *paired,
-            Err(e) => {
-                tracing::warn!("console: pairing failed: {e}");
-                let phase = PairPhase::Failed(e.clone());
+            Err(why) => {
+                let phase = PairPhase::Failed(why.clone());
                 self.handles.console.set_pair(PairStatus { req, phase });
                 return;
             }
@@ -284,14 +291,14 @@ impl Service {
     }
 
     /// Pairs with `addr:port` on this thread and saves the host: a scripted run that carries the
-    /// host's PIN, with nobody at the pad to type it.
+    /// host's PIN, with nobody at the pad to type it. The error is for the run's log.
     pub fn pair_now(
         &mut self,
         addr: &str,
         port: u16,
         pin: &str,
         device_name: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), PunktfunkError> {
         let (name, mgmt_port, mac, os) = self.advert_facts(addr, port);
         let identity = (self.identity.0.as_str(), self.identity.1.as_str());
         let pq = store::pq_offer();
@@ -303,8 +310,7 @@ impl Service {
             pin,
             device_name,
             budget::HOST_WAIT,
-        )
-        .map_err(|e| crate::core::errors::pair_message(&e))?;
+        )?;
         tracing::info!("console: paired with {addr}:{port}");
         let outcome = PairOutcome {
             req: RequestKey::default(),

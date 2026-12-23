@@ -277,19 +277,21 @@ impl Service {
                 pin,
                 device_name,
                 req,
-            } => self.start_pair(addr, port, req, move |addr, port, id| {
-                // Gated on somebody walking to their PC, so the long host budget.
-                NativeClient::pair(
-                    addr,
-                    port,
-                    (&id.0, &id.1),
-                    store::pq_offer(),
-                    &pin,
-                    &device_name,
-                    budget::HOST_WAIT,
-                )
-                .map_err(|e| crate::core::errors::pair_message(&e))
-            }),
+            } => {
+                let wording = trust::pair_error_message;
+                self.start_pair(addr, port, req, wording, move |addr, port, id| {
+                    // Gated on somebody walking to their PC, so the long host budget.
+                    NativeClient::pair(
+                        addr,
+                        port,
+                        (&id.0, &id.1),
+                        store::pq_offer(),
+                        &pin,
+                        &device_name,
+                        budget::HOST_WAIT,
+                    )
+                });
+            }
             // The host parks this console until its operator approves it or a `CancelPair` under
             // `req` withdraws it, held to the advertised fingerprint. Never streams. The console
             // offers a request only for a row with one.
@@ -303,11 +305,9 @@ impl Service {
                 let pin = shared::parse_fp(&fp_hex);
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.pair_cancel = Some((req.clone(), cancel.clone()));
-                self.start_pair(addr, port, req, move |addr, port, id| {
-                    let Some(pin) = pin else {
-                        let e = PunktfunkError::InvalidArg("fingerprint");
-                        return Err(crate::core::errors::access_message(&e));
-                    };
+                let wording = trust::access_error_message;
+                self.start_pair(addr, port, req, wording, move |addr, port, id| {
+                    let pin = pin.ok_or(PunktfunkError::InvalidArg("fingerprint"))?;
                     NativeClient::request_access(
                         addr,
                         port,
@@ -318,7 +318,6 @@ impl Service {
                         budget::HOST_WAIT,
                         Some(cancel),
                     )
-                    .map_err(|e| crate::core::errors::access_message(&e))
                 });
             }
             // The Pair screen closed as it sent this, so the failure the withdrawal ends in
