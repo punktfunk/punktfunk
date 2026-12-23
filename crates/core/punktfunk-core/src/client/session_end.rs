@@ -111,6 +111,26 @@ mod tests {
         }
     }
 
+    /// A byte reads back as its reason, and one a newer writer added reads as no verdict.
+    /// Only a host failure and a lost link are an alarm.
+    #[test]
+    fn an_end_reason_reads_back_from_its_byte() {
+        use PunktfunkEndReason as R;
+        for (byte, reason, normal) in [
+            (0, R::None, true),
+            (1, R::Local, true),
+            (2, R::GameExited, true),
+            (3, R::HostEnded, true),
+            (4, R::HostError, false),
+            (5, R::Lost, false),
+        ] {
+            assert_eq!(reason as u8, byte);
+            assert_eq!(R::from_u8(byte), reason);
+            assert_eq!(reason.is_normal(), normal, "{reason:?}");
+        }
+        assert_eq!(R::from_u8(6), R::None);
+    }
+
     /// Each class has the byte the vector gives it, and each class case gets its class.
     #[test]
     fn shared_class_vectors() {
