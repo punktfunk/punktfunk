@@ -1283,6 +1283,21 @@ fn lights_without_a_controller_are_not_learned_from() {
     }
 }
 
+/// With a calibration file each exposure is solved, whether a controller was heard or not.
+#[test]
+fn a_file_is_solved_without_a_controller_too() {
+    let mut s = Session::new(made(0), None);
+    let calibration = s.made.play.rig.calibration.clone();
+    s.hands = Hands::new(s.headset.clone(), calibration).unwrap();
+    s.heard = false;
+    for _ in 0..10 {
+        s.expose();
+        s.t += 100 * MS;
+    }
+    // The head has no pose yet at the first one.
+    assert_eq!(s.hands.status().exposures, 9);
+}
+
 /// Packets of ten exposures a second, for a session that is closed at any moment.
 fn packets(made: &Made, n: usize) -> Vec<(i64, Vec<u8>)> {
     let lens = &made.play.rig.calibration.cameras[0].lens;
