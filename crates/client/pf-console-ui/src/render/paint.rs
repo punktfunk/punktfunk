@@ -6,7 +6,7 @@
 //! neighbour. What lies wholly outside its scroll is not drawn.
 
 use super::tree::{id, Kind, Node, Scrolled, Tree};
-use super::Look;
+use super::{Fire, Look};
 use crate::anim::{approach, entrances, Entrance, EntranceAt, Spring, BUMP_C, BUMP_K};
 use crate::el::layout::{hand_off, take_over};
 use crate::el::places::Placed;
@@ -17,7 +17,8 @@ use skia_safe::{Canvas, Rect};
 use taffy::{NodeId, TaffyTree, TraversePartialTree};
 
 impl Tree {
-    /// Draws the tree in `rect`, `dt` seconds after the last frame.
+    /// Draws the tree in `rect`, `dt` seconds after the last frame. `fire` hears where focus
+    /// lands when it has no target to rest on.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn frame(
         &mut self,
@@ -27,6 +28,7 @@ impl Tree {
         rect: Rect,
         k: f64,
         dt: f64,
+        fire: Fire,
     ) {
         self.origin = (rect.left, rect.top);
         self.layout(ui, fonts, (rect.width(), rect.height()), k);
@@ -37,7 +39,7 @@ impl Tree {
                 s.scroll.clamp();
             }
         }
-        self.reseat();
+        self.reseat(fire);
         self.follow(ui, k);
         let at = self.step(ui, dt);
         self.paint(canvas, ui, fonts, k, dt, at);

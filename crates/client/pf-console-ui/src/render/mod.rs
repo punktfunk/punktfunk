@@ -27,14 +27,15 @@ use skia_safe::{Canvas, Rect};
 use std::any::Any;
 use std::rc::Rc;
 
-/// What a person did to a node.
+/// What happened to a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     /// OK or a tap on it.
     Activate,
     /// A direction, before focus looks for a node that way.
     Move(MenuDir),
-    /// Focus arrived on it.
+    /// Focus arrived on it: a person moved it here, or it landed here on its own, as the first
+    /// target or in place of one that went.
     Focus,
     Back,
 }

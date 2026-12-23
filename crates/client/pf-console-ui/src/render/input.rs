@@ -22,7 +22,7 @@ impl Tree {
     /// Takes a menu event. The pulse is what the tree did on its own; a listener that acted on
     /// a direction leaves none, as its owner knows better.
     pub(crate) fn menu(&mut self, ev: MenuEvent, fire: Fire) -> Option<MenuPulse> {
-        self.reseat();
+        self.reseat(fire);
         match ev {
             MenuEvent::Move(dir) => {
                 if self.offer(Event::Move(dir), fire) {
@@ -45,7 +45,7 @@ impl Tree {
     /// Takes the mouse or a tap. `true` when it moved focus or was for a node; `false` leaves
     /// it to what lies behind.
     pub(crate) fn pointer(&mut self, p: Pointer, fire: Fire) -> bool {
-        self.reseat();
+        self.reseat(fire);
         let hit = self.places.hit(p.x as f32, p.y as f32);
         let on = (self.targets().iter().copied()).find(|t| Some(id(*t)) == hit);
         match (p.kind, on) {
@@ -117,8 +117,8 @@ impl Tree {
     }
 
     /// Focus rests on a target that stands, where there is one: the first, or once the focused
-    /// one is gone, the one nearest to where it was.
-    pub(super) fn reseat(&mut self) {
+    /// one is gone, the one nearest to where it was. A new one hears of it.
+    pub(crate) fn reseat(&mut self, fire: Fire) {
         let focus = self.focus;
         let targets = &self.listed().targets;
         if focus.is_some_and(|f| targets.contains(&f)) {
@@ -130,7 +130,10 @@ impl Tree {
             let places = self.targets().iter().map(|t| (id(*t), self.on_screen(*t)));
             nearest(was, places.filter(|(_, r)| !r.is_empty()))
         });
-        self.focus = near.map(|i| NodeId::from(i.0)).or(first);
+        self.focus = None;
+        if let Some(to) = near.map(|i| NodeId::from(i.0)).or(first) {
+            self.give(to, fire);
+        }
     }
 
     /// One step `dir` from the focused target. Up and down take the list with them: it follows

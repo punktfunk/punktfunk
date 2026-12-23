@@ -4,7 +4,8 @@
 //! A screen calls [`Host::menu`], [`Host::pointer`] and [`Host::frame`] from its own
 //! [`ScreenView`](crate::screens::ScreenView) with the props its component has now. A
 //! component changes nothing: its handlers [`prelude::send`] a message, and once the tree is
-//! done with the input the host gives each message to the screen's `step`.
+//! done with the input the host gives each message to the screen's `step`. A frame answers with
+//! its own.
 
 mod dx;
 pub(crate) mod prelude;
@@ -15,6 +16,7 @@ mod tests;
 pub(crate) use dx::Host;
 
 use crate::pointer::Pointer;
+use crate::render::Tree;
 use crate::screens::Outbox;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 
@@ -29,6 +31,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         mut step: impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
     ) -> Option<MenuPulse> {
         self.show(props);
+        self.land(fx, &mut step);
         let (mut pulse, sent) = self.input(|tree, fire| tree.menu(ev, fire));
         if ev == MenuEvent::Back && sent.is_empty() {
             fx.pop();
@@ -48,10 +51,23 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         mut step: impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
     ) -> bool {
         self.show(props);
+        self.land(fx, &mut step);
         let (taken, sent) = self.input(|tree, fire| tree.pointer(p, fire));
         for msg in sent {
             step(msg, fx);
         }
         taken
+    }
+
+    /// Lets focus land on a target before an input asks for one. What comes of it is no answer
+    /// to the input, so its pulse is dropped.
+    fn land<M: 'static>(
+        &mut self,
+        fx: &mut Outbox,
+        step: &mut impl FnMut(M, &mut Outbox) -> Option<MenuPulse>,
+    ) {
+        for msg in self.input(Tree::reseat).1 {
+            step(msg, fx);
+        }
     }
 }

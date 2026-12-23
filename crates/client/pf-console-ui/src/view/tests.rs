@@ -78,11 +78,16 @@ fn expected(rows: &ListProps) -> String {
 }
 
 fn frame(host: &mut Host<ListProps>, props: &ListProps) -> Work {
+    landed(host, props);
+    host.tree().last()
+}
+
+/// A frame, and the messages of a focus that landed in it.
+fn landed(host: &mut Host<ListProps>, props: &ListProps) -> Vec<Msg> {
     let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
     let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
     let (canvas, fonts) = (surface.canvas(), test_fonts(&[]));
-    host.frame(props.clone(), canvas, &ui, &fonts, rect, 1.0, 1.0 / 60.0);
-    host.tree().last()
+    host.frame(props.clone(), canvas, &ui, &fonts, rect, 1.0, 1.0 / 60.0)
 }
 
 #[test]
@@ -221,4 +226,31 @@ fn a_handler_sends_and_the_screen_steps() {
         None
     });
     assert!(fx.nav.is_none(), "taken by the empty list");
+}
+
+#[test]
+fn a_landed_focus_sends_and_answers_no_input() {
+    let mut host = Host::new(List);
+    let all = rows(&[(1, "One"), (200, "Two")]);
+    assert_eq!(landed(&mut host, &all), [Msg::Reached(1)]);
+    assert_eq!(landed(&mut host, &all), []);
+    assert_eq!(
+        landed(&mut host, &rows(&[(200, "Two")])),
+        [Msg::Reached(200)]
+    );
+
+    // The row goes and Back comes before the next frame.
+    let mut fx = Outbox::default();
+    let mut got = Vec::new();
+    let pulse = host.menu(
+        rows(&[(3, "Three")]),
+        MenuEvent::Back,
+        &mut fx,
+        |msg: Msg, _| {
+            got.push(msg);
+            Some(MenuPulse::Confirm)
+        },
+    );
+    assert_eq!(got, [Msg::Reached(3)]);
+    assert!(pulse.is_none() && fx.nav.is_some(), "Back still leaves");
 }

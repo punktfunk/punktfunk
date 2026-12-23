@@ -110,9 +110,10 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         (did, sent.collect())
     }
 
-    /// Draws the view of `props` in `rect`, `dt` seconds after its last frame.
+    /// Draws the view of `props` in `rect`, `dt` seconds after its last frame. Answers with the
+    /// messages of a focus that landed in it, for the screen to act on.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn frame(
+    pub(crate) fn frame<M: 'static>(
         &mut self,
         props: P,
         canvas: &Canvas,
@@ -121,9 +122,10 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         rect: Rect,
         k: f64,
         dt: f64,
-    ) {
+    ) -> Vec<M> {
         self.show(props);
-        self.to.tree.frame(canvas, ui, fonts, rect, k, dt);
+        let draw = |tree: &mut Tree, fire: Fire| tree.frame(canvas, ui, fonts, rect, k, dt, fire);
+        self.input(draw).1
     }
 
     /// The tree, for what an input asks of it that is for no component: a press, a drag.

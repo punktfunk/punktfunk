@@ -78,11 +78,16 @@ fn frame(tree: &mut Tree) {
 }
 
 fn frame_at(tree: &mut Tree, size: (f32, f32), k: f64) {
+    frame_heard(tree, size, k, &mut |_, _| false);
+}
+
+fn frame_heard(tree: &mut Tree, size: (f32, f32), k: f64, fire: Fire) {
     let mut surface =
         skia_safe::surfaces::raster_n32_premul((size.0 as i32, size.1 as i32)).unwrap();
     let rect = Rect::from_wh(size.0, size.1);
     let ui = Frame::default();
-    tree.frame(surface.canvas(), &ui, &test_fonts(&[]), rect, k, 1.0 / 60.0);
+    let fonts = test_fonts(&[]);
+    tree.frame(surface.canvas(), &ui, &fonts, rect, k, 1.0 / 60.0, fire);
 }
 
 fn at(x: f64, y: f64, kind: PointerKind) -> Pointer {
@@ -167,6 +172,34 @@ fn a_removed_focus_goes_to_its_nearest_neighbour() {
     tree.remove(blocks[3]);
     tree.menu(MenuEvent::Confirm, &mut |_, _| true);
     assert_eq!(tree.focus, Some(blocks[1]), "without a frame between");
+}
+
+#[test]
+fn a_node_hears_that_focus_landed_on_it() {
+    let (mut tree, _, blocks) = list(3);
+    for b in &blocks {
+        tree.listen(*b, "focus", true);
+    }
+    let landed = |tree: &mut Tree| {
+        let mut heard = Vec::new();
+        frame_heard(tree, (400.0, 300.0), 1.0, &mut |name, ev| {
+            heard.push((name, ev));
+            true
+        });
+        heard
+    };
+    assert_eq!(landed(&mut tree), [(0, Event::Focus)], "the first");
+    assert_eq!(landed(&mut tree), [], "once");
+    tree.remove(blocks[0]);
+    assert_eq!(
+        landed(&mut tree),
+        [(1, Event::Focus)],
+        "the one before went"
+    );
+    tree.remove(blocks[1]);
+    tree.remove(blocks[2]);
+    assert_eq!(landed(&mut tree), [], "nothing to land on");
+    assert_eq!(tree.focus, None);
 }
 
 #[test]
