@@ -31,9 +31,19 @@
       ],
       "sources": [
         {
-          "path": "/user/hand/left/input/trigger_sensor",
+          "path": "/user/hand/left/input/l2",
           "mode": "button",
           "inputs": { "click": { "output": "/actions/lasermouse/in/leftclick" } }
+        },
+        {
+          "path": "/user/hand/left/input/l2",
+          "mode": "button",
+          "parameters": {
+            "click_activate_threshold": "0.15",
+            "click_deactivate_threshold": "0.1",
+            "haptic_amplitude": "0"
+          },
+          "inputs": { "click": { "output": "/actions/lasermouse/in/lockmouseposition" } }
         },
         {
           "path": "/user/hand/left/input/square",
@@ -46,14 +56,24 @@
           "inputs": { "click": { "output": "/actions/lasermouse/in/back" } }
         },
         {
-          "path": "/user/hand/left/input/joystick",
+          "path": "/user/hand/left/input/left_stick",
           "mode": "button",
           "inputs": { "click": { "output": "/actions/lasermouse/in/rightclick" } }
         },
         {
-          "path": "/user/hand/right/input/trigger_sensor",
+          "path": "/user/hand/right/input/r2",
           "mode": "button",
           "inputs": { "click": { "output": "/actions/lasermouse/in/leftclick" } }
+        },
+        {
+          "path": "/user/hand/right/input/r2",
+          "mode": "button",
+          "parameters": {
+            "click_activate_threshold": "0.15",
+            "click_deactivate_threshold": "0.1",
+            "haptic_amplitude": "0"
+          },
+          "inputs": { "click": { "output": "/actions/lasermouse/in/lockmouseposition" } }
         },
         {
           "path": "/user/hand/right/input/cross",
@@ -66,7 +86,7 @@
           "inputs": { "click": { "output": "/actions/lasermouse/in/back" } }
         },
         {
-          "path": "/user/hand/right/input/joystick",
+          "path": "/user/hand/right/input/right_stick",
           "mode": "button",
           "inputs": { "click": { "output": "/actions/lasermouse/in/rightclick" } }
         }
@@ -75,13 +95,15 @@
     "/actions/lasermouse_secondary": {
       "sources": [
         {
-          "path": "/user/hand/left/input/trigger_sensor",
+          "path": "/user/hand/left/input/l2",
           "mode": "button",
+          "parameters": { "haptic_amplitude": "0" },
           "inputs": { "click": { "output": "/actions/lasermouse_secondary/in/switchlaserhand" } }
         },
         {
-          "path": "/user/hand/right/input/trigger_sensor",
+          "path": "/user/hand/right/input/r2",
           "mode": "button",
+          "parameters": { "haptic_amplitude": "0" },
           "inputs": { "click": { "output": "/actions/lasermouse_secondary/in/switchlaserhand" } }
         }
       ]
@@ -89,13 +111,13 @@
     "/actions/scroll_discrete": {
       "sources": [
         {
-          "path": "/user/hand/left/input/joystick",
+          "path": "/user/hand/left/input/left_stick",
           "mode": "scroll",
           "parameters": { "scroll_mode": "discrete" },
           "inputs": { "scroll": { "output": "/actions/scroll_discrete/in/scroll" } }
         },
         {
-          "path": "/user/hand/right/input/joystick",
+          "path": "/user/hand/right/input/right_stick",
           "mode": "scroll",
           "parameters": { "scroll_mode": "discrete" },
           "inputs": { "scroll": { "output": "/actions/scroll_discrete/in/scroll" } }
@@ -105,14 +127,50 @@
     "/actions/scroll_smooth": {
       "sources": [
         {
-          "path": "/user/hand/left/input/joystick",
+          "path": "/user/hand/left/input/left_stick",
           "mode": "scroll",
+          "parameters": { "scroll_mode": "smooth" },
           "inputs": { "scroll": { "output": "/actions/scroll_smooth/in/scroll" } }
         },
         {
-          "path": "/user/hand/right/input/joystick",
+          "path": "/user/hand/right/input/right_stick",
           "mode": "scroll",
+          "parameters": { "scroll_mode": "smooth" },
           "inputs": { "scroll": { "output": "/actions/scroll_smooth/in/scroll" } }
+        }
+      ]
+    },
+    "/actions/roomsetup": {
+      "sources": [
+        {
+          "path": "/user/hand/left/input/square",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/roomsetup/in/accept" } }
+        },
+        {
+          "path": "/user/hand/left/input/triangle",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/roomsetup/in/back" } }
+        },
+        {
+          "path": "/user/hand/left/input/left_stick",
+          "mode": "joystick",
+          "inputs": { "position": { "output": "/actions/roomsetup/in/floorfineadjust" } }
+        },
+        {
+          "path": "/user/hand/right/input/cross",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/roomsetup/in/accept" } }
+        },
+        {
+          "path": "/user/hand/right/input/circle",
+          "mode": "button",
+          "inputs": { "click": { "output": "/actions/roomsetup/in/back" } }
+        },
+        {
+          "path": "/user/hand/right/input/right_stick",
+          "mode": "joystick",
+          "inputs": { "position": { "output": "/actions/roomsetup/in/floorfineadjust" } }
         }
       ]
     }

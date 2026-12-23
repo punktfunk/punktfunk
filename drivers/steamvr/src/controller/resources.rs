@@ -41,8 +41,12 @@ const LAYOUTS: [(&str, bool, Becomes); 5] = [
         "oculus_touch",
         true,
         &[
-            ("@/trigger", "@/trigger_sensor"),
-            ("@/grip", "@/grip_sensor"),
+            ("left/joystick", "left/left_stick"),
+            ("right/joystick", "right/right_stick"),
+            ("left/trigger", "left/l2"),
+            ("right/trigger", "right/r2"),
+            ("left/grip", "left/l1"),
+            ("right/grip", "right/r1"),
             ("left/x", "left/square"),
             ("left/y", "left/triangle"),
             ("right/a", "right/cross"),
@@ -58,9 +62,12 @@ const LAYOUTS: [(&str, bool, Becomes); 5] = [
         "khr_generic_controller",
         false,
         &[
-            ("@/trigger", "@/trigger_sensor"),
-            ("@/grip", "@/grip_sensor"),
-            ("@/thumbstick", "@/joystick"),
+            ("left/trigger", "left/l2"),
+            ("right/trigger", "right/r2"),
+            ("left/grip", "left/l1"),
+            ("right/grip", "right/r1"),
+            ("left/thumbstick", "left/left_stick"),
+            ("right/thumbstick", "right/right_stick"),
             ("left/primary", "left/square"),
             ("left/secondary", "left/triangle"),
             ("right/primary", "right/cross"),
@@ -71,10 +78,14 @@ const LAYOUTS: [(&str, bool, Becomes); 5] = [
         "knuckles",
         true,
         &[
-            ("@/trigger", "@/trigger_sensor"),
-            ("@/grip", "@/grip_sensor"),
-            ("@/pinch", "@/trigger_sensor"),
-            ("@/thumbstick", "@/joystick"),
+            ("left/trigger", "left/l2"),
+            ("right/trigger", "right/r2"),
+            ("left/grip", "left/l1"),
+            ("right/grip", "right/r1"),
+            ("left/pinch", "left/l2"),
+            ("right/pinch", "right/r2"),
+            ("left/thumbstick", "left/left_stick"),
+            ("right/thumbstick", "right/right_stick"),
             ("left/a", "left/square"),
             ("left/b", "left/triangle"),
             ("right/a", "right/cross"),
@@ -88,9 +99,12 @@ const LAYOUTS: [(&str, bool, Becomes); 5] = [
         "vive_controller",
         true,
         &[
-            ("@/trigger", "@/trigger_sensor"),
-            ("@/grip", "@/grip_sensor"),
-            ("@/trackpad", "@/joystick"),
+            ("left/trigger", "left/l2"),
+            ("right/trigger", "right/r2"),
+            ("left/grip", "left/l1"),
+            ("right/grip", "right/r1"),
+            ("left/trackpad", "left/left_stick"),
+            ("right/trackpad", "right/right_stick"),
             ("left/application_menu", "left/triangle"),
             ("left/application_menu", "left/create"),
             ("right/application_menu", "right/circle"),
@@ -101,7 +115,8 @@ const LAYOUTS: [(&str, bool, Becomes); 5] = [
         "khr_simple_controller",
         false,
         &[
-            ("@/select", "@/trigger_sensor"),
+            ("left/select", "left/l2"),
+            ("right/select", "right/r2"),
             ("left/menu", "left/create"),
             ("right/menu", "right/options"),
         ],
@@ -132,23 +147,75 @@ const OLDER: [(&str, &[&str]); 17] = [
 ];
 
 /// What each input of the Sense does in SteamVR's dashboard. The hand without the pointer has the
-/// set `lasermouse_secondary`.
-const DASHBOARD: [(&str, &str); 12] = [
+/// set `lasermouse_secondary`, and SteamVR's room setup has its own.
+const DASHBOARD: [(&str, &str); 25] = [
     ("@/system/single", "system/in/toggledashboard"),
     ("@/pose/tip", "lasermouse/in/pointer"),
     ("@/output/haptic", "lasermouse/out/haptic"),
-    ("@/trigger_sensor/click", "lasermouse/in/leftclick"),
+    ("left/l2/click", "lasermouse/in/leftclick"),
+    ("right/r2/click", "lasermouse/in/leftclick"),
+    ("left/l2/click", "lasermouse/in/lockmouseposition"),
+    ("right/r2/click", "lasermouse/in/lockmouseposition"),
     ("left/square/click", "lasermouse/in/leftclick"),
     ("right/cross/click", "lasermouse/in/leftclick"),
     ("left/triangle/click", "lasermouse/in/back"),
     ("right/circle/click", "lasermouse/in/back"),
-    ("@/joystick/click", "lasermouse/in/rightclick"),
-    (
-        "@/trigger_sensor/click",
-        "lasermouse_secondary/in/switchlaserhand",
-    ),
-    ("@/joystick/scroll", "scroll_discrete/in/scroll"),
-    ("@/joystick/scroll", "scroll_smooth/in/scroll"),
+    ("left/left_stick/click", "lasermouse/in/rightclick"),
+    ("right/right_stick/click", "lasermouse/in/rightclick"),
+    ("left/l2/click", "lasermouse_secondary/in/switchlaserhand"),
+    ("right/r2/click", "lasermouse_secondary/in/switchlaserhand"),
+    ("left/left_stick/scroll", "scroll_discrete/in/scroll"),
+    ("right/right_stick/scroll", "scroll_discrete/in/scroll"),
+    ("left/left_stick/scroll", "scroll_smooth/in/scroll"),
+    ("right/right_stick/scroll", "scroll_smooth/in/scroll"),
+    ("left/square/click", "roomsetup/in/accept"),
+    ("right/cross/click", "roomsetup/in/accept"),
+    ("left/triangle/click", "roomsetup/in/back"),
+    ("right/circle/click", "roomsetup/in/back"),
+    ("left/left_stick/position", "roomsetup/in/floorfineadjust"),
+    ("right/right_stick/position", "roomsetup/in/floorfineadjust"),
+];
+
+/// The actions a binding may name, as published system reports and other drivers' bindings spell
+/// them; `@` is each hand. SteamVR passes over a name it does not know.
+const ACTIONS: [&str; 30] = [
+    "legacy/in/@_a_press",
+    "legacy/in/@_a_touch",
+    "legacy/in/@_applicationmenu_press",
+    "legacy/in/@_applicationmenu_touch",
+    "legacy/in/@_axis0_press",
+    "legacy/in/@_axis0_touch",
+    "legacy/in/@_axis0_value",
+    "legacy/in/@_axis1_press",
+    "legacy/in/@_axis1_touch",
+    "legacy/in/@_axis1_value",
+    "legacy/in/@_axis2_press",
+    "legacy/in/@_axis2_touch",
+    "legacy/in/@_axis2_value1",
+    "legacy/in/@_grip_press",
+    "legacy/in/@_grip_touch",
+    "legacy/in/@_pose",
+    "legacy/out/@_haptic",
+    "system/in/toggledashboard",
+    "lasermouse/in/back",
+    "lasermouse/in/leftclick",
+    "lasermouse/in/lockmouseposition",
+    "lasermouse/in/pointer",
+    "lasermouse/in/rightclick",
+    "lasermouse/out/haptic",
+    "lasermouse_secondary/in/switchlaserhand",
+    "scroll_discrete/in/scroll",
+    "scroll_smooth/in/scroll",
+    "roomsetup/in/accept",
+    "roomsetup/in/back",
+    "roomsetup/in/floorfineadjust",
+];
+
+/// The inputs of each hand that the Sense bindings of published games and programs name: Desktop+,
+/// VRTRAKILL, Penumbra, Bendy and PSVR2PlayAreaSetup.
+const PUBLIC: [[&str; 6]; 2] = [
+    ["l2", "l1", "left_stick", "square", "triangle", "create"],
+    ["r2", "r1", "right_stick", "cross", "circle", "options"],
 ];
 
 /// The status icons of each hand, each `Prop_NamedIconPathDevice…_String`, and the file of SteamVR's
@@ -277,6 +344,20 @@ fn the_profile_names_what_the_driver_creates() {
         }
         let created = BTreeSet::from_iter(activated(&SENSE, hand, 0).1);
         assert_eq!(named, created, "hand {hand}");
+    }
+}
+
+/// SteamVR uses a game's own Sense binding before it converts one. An input under a name such a
+/// binding does not use is dead in that game. None of them binds PS.
+#[test]
+fn a_games_own_sense_binding_finds_its_inputs() {
+    let profile = profile();
+    for (hand, ps) in ["left_ps", "right_ps"].into_iter().enumerate() {
+        let named = sources(&profile, hand).map(|(path, _)| path);
+        let named: BTreeSet<_> = named.filter(|path| path.starts_with("/input/")).collect();
+        let want = PUBLIC[hand].iter().chain([&ps, &"system"]);
+        let want: BTreeSet<_> = want.map(|name| format!("/input/{name}")).collect();
+        assert_eq!(named, want.iter().collect(), "{}", HANDS[hand]);
     }
 }
 
@@ -439,7 +520,7 @@ fn dashboard() -> (PathBuf, Value) {
 
 /// What `binding` ties together: each input as `hand/name/input`, and the action without
 /// `/actions/`. SteamVR passes over an input it does not find, so each is one the profile names,
-/// with the components the driver creates for it.
+/// with the components the driver creates for it. Each action is one of [`ACTIONS`].
 fn bound(binding: &Value) -> BTreeSet<(String, String)> {
     assert_eq!(binding["controller_type"], SENSE.controller_type);
     let profile = profile();
@@ -462,6 +543,8 @@ fn bound(binding: &Value) -> BTreeSet<(String, String)> {
             &set["/actions/".len()..],
             action.expect("its set's")
         );
+        let known = action.replace(&format!("/{side}_"), "/@_");
+        assert!(ACTIONS.contains(&known.as_str()), "{action}");
         let name = name.strip_prefix("input/").unwrap_or(name);
         let input = format!("{side}/{name}{input}");
         assert!(all.insert((input.clone(), action)), "{input} twice");
@@ -478,21 +561,16 @@ fn bound(binding: &Value) -> BTreeSet<(String, String)> {
             let mode = source["mode"].as_str().expect("a mode");
             for (input, action) in source["inputs"].as_object().expect("inputs") {
                 only(action, &["output"]);
-                let (parts, parameters): (&[&str], _) = match (mode, input.as_str()) {
-                    ("joystick", "position") => (&["x", "y"], Value::Null),
-                    ("trigger", "pull") => (&["value"], Value::Null),
-                    ("button", "click") => (&["click"], Value::Null),
-                    ("button", "touch") => (&["touch"], Value::Null),
-                    ("button", "single") => {
-                        (&["click"], serde_json::json!({"sub_mode": "complex"}))
-                    }
-                    ("scroll", "scroll") if set == "/actions/scroll_discrete" => {
-                        (&["x", "y"], serde_json::json!({"scroll_mode": "discrete"}))
-                    }
-                    ("scroll", "scroll") => (&["x", "y"], Value::Null),
+                let parts: &[&str] = match (mode, input.as_str()) {
+                    ("joystick", "position") | ("scroll", "scroll") => &["x", "y"],
+                    ("trigger", "pull") => &["value"],
+                    ("button", "click" | "single") => &["click"],
+                    ("button", "touch") => &["touch"],
                     odd => panic!("{odd:?}"),
                 };
-                assert_eq!(source["parameters"], parameters, "{source}");
+                let action_name = action["output"].as_str().expect("an action");
+                let path = source["path"].as_str().expect("a path");
+                assert_eq!(source["parameters"], told(path, action_name), "{source}");
                 add(
                     set,
                     &source["path"],
@@ -504,6 +582,28 @@ fn bound(binding: &Value) -> BTreeSet<(String, String)> {
         }
     }
     all
+}
+
+/// The parameters of the binding of the input at `path` to `action`. SteamVR buzzes on each pull of
+/// a trigger or grip unless the amplitude is 0. The trigger holds the pointer still from a light
+/// pull on, so a click lands where the player aimed.
+fn told(path: &str, action: &str) -> Value {
+    let (_, name) = path.rsplit_once('/').expect("an input");
+    match action.trim_start_matches("/actions/") {
+        "system/in/toggledashboard" => serde_json::json!({"sub_mode": "complex"}),
+        "scroll_discrete/in/scroll" => serde_json::json!({"scroll_mode": "discrete"}),
+        "scroll_smooth/in/scroll" => serde_json::json!({"scroll_mode": "smooth"}),
+        "lasermouse/in/lockmouseposition" => serde_json::json!({
+            "click_activate_threshold": "0.15",
+            "click_deactivate_threshold": "0.1",
+            "haptic_amplitude": "0",
+        }),
+        "lasermouse_secondary/in/switchlaserhand" => serde_json::json!({"haptic_amplitude": "0"}),
+        a if a.starts_with("legacy/") && ["l2", "l1", "r2", "r1"].contains(&name) => {
+            serde_json::json!({"haptic_amplitude": "0"})
+        }
+        _ => Value::Null,
+    }
 }
 
 /// Each row of a table for each hand it is about, `@` written out.

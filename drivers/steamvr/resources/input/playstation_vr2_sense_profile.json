@@ -14,23 +14,52 @@
   "input_bindingui_left": { "image": "{punktfunk}/icons/playstation_vr2_sense_left.svg" },
   "input_bindingui_right": { "image": "{punktfunk}/icons/playstation_vr2_sense_right.svg" },
   "input_source": {
-    "/input/trigger_sensor": {
+    "/input/l2": {
       "type": "trigger",
+      "side": "left",
       "value": true,
       "click": true,
       "touch": true,
       "binding_image_point": [75, 14],
       "order": 1
     },
-    "/input/joystick": {
+    "/input/r2": {
+      "type": "trigger",
+      "side": "right",
+      "value": true,
+      "click": true,
+      "touch": true,
+      "binding_image_point": [75, 14],
+      "order": 1
+    },
+    "/input/left_stick": {
       "type": "joystick",
+      "side": "left",
       "click": true,
       "touch": true,
       "binding_image_point": [75, 50],
       "order": 2
     },
-    "/input/grip_sensor": {
+    "/input/right_stick": {
+      "type": "joystick",
+      "side": "right",
+      "click": true,
+      "touch": true,
+      "binding_image_point": [75, 50],
+      "order": 2
+    },
+    "/input/l1": {
       "type": "trigger",
+      "side": "left",
+      "value": true,
+      "click": true,
+      "touch": true,
+      "binding_image_point": [75, 118],
+      "order": 3
+    },
+    "/input/r1": {
+      "type": "trigger",
+      "side": "right",
       "value": true,
       "click": true,
       "touch": true,
@@ -83,7 +112,20 @@
       "binding_image_point": [99, 36],
       "order": 6
     },
-    "/input/ps": { "type": "button", "click": true, "binding_image_point": [75, 88], "order": 7 },
+    "/input/left_ps": {
+      "type": "button",
+      "side": "left",
+      "click": true,
+      "binding_image_point": [75, 88],
+      "order": 7
+    },
+    "/input/right_ps": {
+      "type": "button",
+      "side": "right",
+      "click": true,
+      "binding_image_point": [75, 88],
+      "order": 7
+    },
     "/input/system": {
       "type": "button",
       "click": true,

@@ -201,8 +201,11 @@ static TOUCH: Kind = Kind {
 /// The PlayStation VR2 Sense, by the profile and the render models in this driver's own `resources`
 /// folder. SteamVR's Steam Link driver has another profile for the same type. A game without a Sense
 /// binding gets its Touch binding, by the remapping file the profile names, and is told of a Touch.
-/// The profile also names the bindings for SteamVR's dashboard and for games on its older input. PS,
-/// Create and Options have no touch sensor.
+/// The profile also names the bindings for SteamVR's dashboard and for games on its older input.
+///
+/// The inputs have the names that the Sense bindings of published games use. A game can bind PS as
+/// `left_ps` and `right_ps`; `system` is the same button for the dashboard alone. PS, Create and
+/// Options have no touch sensor.
 static SENSE: Kind = Kind {
     controller_type: "playstation_vr2_sense",
     profile: "{punktfunk}/input/playstation_vr2_sense_profile.json",
@@ -214,22 +217,20 @@ static SENSE: Kind = Kind {
         "{punktfunk}playstation_vr2_sense_left",
         "{punktfunk}playstation_vr2_sense_right",
     ],
-    both: &[
-        ("/input/joystick/x", StickX),
-        ("/input/joystick/y", StickY),
-        ("/input/joystick/click", Press(button::STICK)),
-        ("/input/joystick/touch", Touch(button::STICK)),
-        ("/input/trigger_sensor/value", Trigger),
-        ("/input/trigger_sensor/click", Press(button::TRIGGER)),
-        ("/input/trigger_sensor/touch", Touch(button::TRIGGER)),
-        ("/input/grip_sensor/value", Grip),
-        ("/input/grip_sensor/click", Press(button::GRIP)),
-        ("/input/grip_sensor/touch", Touch(button::GRIP)),
-        ("/input/ps/click", Press(button::SYSTEM)),
-        ("/input/system/click", Press(button::SYSTEM)),
-    ],
+    both: &[("/input/system/click", Press(button::SYSTEM))],
     own: [
         &[
+            ("/input/left_stick/x", StickX),
+            ("/input/left_stick/y", StickY),
+            ("/input/left_stick/click", Press(button::STICK)),
+            ("/input/left_stick/touch", Touch(button::STICK)),
+            ("/input/l2/value", Trigger),
+            ("/input/l2/click", Press(button::TRIGGER)),
+            ("/input/l2/touch", Touch(button::TRIGGER)),
+            ("/input/l1/value", Grip),
+            ("/input/l1/click", Press(button::GRIP)),
+            ("/input/l1/touch", Touch(button::GRIP)),
+            ("/input/left_ps/click", Press(button::SYSTEM)),
             ("/input/square/click", Press(button::LOWER)),
             ("/input/square/touch", Touch(button::LOWER)),
             ("/input/triangle/click", Press(button::UPPER)),
@@ -237,6 +238,17 @@ static SENSE: Kind = Kind {
             ("/input/create/click", Press(button::MENU)),
         ],
         &[
+            ("/input/right_stick/x", StickX),
+            ("/input/right_stick/y", StickY),
+            ("/input/right_stick/click", Press(button::STICK)),
+            ("/input/right_stick/touch", Touch(button::STICK)),
+            ("/input/r2/value", Trigger),
+            ("/input/r2/click", Press(button::TRIGGER)),
+            ("/input/r2/touch", Touch(button::TRIGGER)),
+            ("/input/r1/value", Grip),
+            ("/input/r1/click", Press(button::GRIP)),
+            ("/input/r1/touch", Touch(button::GRIP)),
+            ("/input/right_ps/click", Press(button::SYSTEM)),
             ("/input/cross/click", Press(button::LOWER)),
             ("/input/cross/touch", Touch(button::LOWER)),
             ("/input/circle/click", Press(button::UPPER)),
@@ -257,7 +269,8 @@ fn kind(model: u16, forced: Option<&'static Kind>) -> &'static Kind {
     })
 }
 
-/// The kind a developer forces on every controller by its `name` in `PUNKTFUNK_VR_CONTROLLER`.
+/// The kind `PUNKTFUNK_VR_CONTROLLER` names for every controller. `touch` is a player's way back
+/// from the Sense's own files.
 pub fn forced(name: &str) -> Option<&'static Kind> {
     match name {
         "touch" => Some(&TOUCH),
@@ -881,29 +894,23 @@ pub(crate) mod tests {
             ),
             (
                 STICK,
-                [&["joystick/click"], &["joystick/touch"]],
-                [&["joystick/click"], &["joystick/touch"]],
+                [&["left_stick/click"], &["left_stick/touch"]],
+                [&["right_stick/click"], &["right_stick/touch"]],
             ),
             (
                 TRIGGER,
-                [&["trigger_sensor/click"], &["trigger_sensor/touch"]],
-                [&["trigger_sensor/click"], &["trigger_sensor/touch"]],
+                [&["l2/click"], &["l2/touch"]],
+                [&["r2/click"], &["r2/touch"]],
             ),
             (
                 GRIP,
-                [
-                    &["grip_sensor/click", "grip_sensor/value"],
-                    &["grip_sensor/touch"],
-                ],
-                [
-                    &["grip_sensor/click", "grip_sensor/value"],
-                    &["grip_sensor/touch"],
-                ],
+                [&["l1/click", "l1/value"], &["l1/touch"]],
+                [&["r1/click", "r1/value"], &["r1/touch"]],
             ),
             (
                 SYSTEM,
-                [&["ps/click", "system/click"], &[]],
-                [&["ps/click", "system/click"], &[]],
+                [&["left_ps/click", "system/click"], &[]],
+                [&["right_ps/click", "system/click"], &[]],
             ),
             (MENU, [&["create/click"], &[]], [&["options/click"], &[]]),
         ];
@@ -1181,21 +1188,9 @@ pub(crate) mod tests {
             (
                 &SENSE,
                 button::TRIGGER,
-                &[
-                    "trigger_sensor/click",
-                    "trigger_sensor/value",
-                    "trigger_sensor/touch",
-                ],
+                &["r2/click", "r2/value", "r2/touch"],
             ),
-            (
-                &SENSE,
-                button::GRIP,
-                &[
-                    "grip_sensor/click",
-                    "grip_sensor/value",
-                    "grip_sensor/touch",
-                ],
-            ),
+            (&SENSE, button::GRIP, &["r1/click", "r1/value", "r1/touch"]),
         ];
         for (kind, button, paths) in rows {
             for (path, first) in paths.iter().flat_map(|p| [(p, 0u8), (p, 254)]) {

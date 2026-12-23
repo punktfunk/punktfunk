@@ -19,12 +19,12 @@
       ],
       "sources": [
         {
-          "path": "/user/hand/left/input/joystick",
+          "path": "/user/hand/left/input/left_stick",
           "mode": "joystick",
           "inputs": { "position": { "output": "/actions/legacy/in/left_axis0_value" } }
         },
         {
-          "path": "/user/hand/left/input/joystick",
+          "path": "/user/hand/left/input/left_stick",
           "mode": "button",
           "inputs": {
             "click": { "output": "/actions/legacy/in/left_axis0_press" },
@@ -32,34 +32,39 @@
           }
         },
         {
-          "path": "/user/hand/left/input/trigger_sensor",
+          "path": "/user/hand/left/input/l2",
           "mode": "trigger",
+          "parameters": { "haptic_amplitude": "0" },
           "inputs": { "pull": { "output": "/actions/legacy/in/left_axis1_value" } }
         },
         {
-          "path": "/user/hand/left/input/trigger_sensor",
+          "path": "/user/hand/left/input/l2",
           "mode": "button",
+          "parameters": { "haptic_amplitude": "0" },
           "inputs": {
             "click": { "output": "/actions/legacy/in/left_axis1_press" },
             "touch": { "output": "/actions/legacy/in/left_axis1_touch" }
           }
         },
         {
-          "path": "/user/hand/left/input/grip_sensor",
+          "path": "/user/hand/left/input/l1",
           "mode": "trigger",
+          "parameters": { "haptic_amplitude": "0" },
           "inputs": { "pull": { "output": "/actions/legacy/in/left_axis2_value1" } }
         },
         {
-          "path": "/user/hand/left/input/grip_sensor",
+          "path": "/user/hand/left/input/l1",
           "mode": "button",
+          "parameters": { "haptic_amplitude": "0" },
           "inputs": {
             "click": { "output": "/actions/legacy/in/left_axis2_press" },
             "touch": { "output": "/actions/legacy/in/left_axis2_touch" }
           }
         },
         {
-          "path": "/user/hand/left/input/grip_sensor",
+          "path": "/user/hand/left/input/l1",
           "mode": "button",
+          "parameters": { "haptic_amplitude": "0" },
           "inputs": {
             "click": { "output": "/actions/legacy/in/left_grip_press" },
             "touch": { "output": "/actions/legacy/in/left_grip_touch" }
@@ -87,12 +92,12 @@
           "inputs": { "click": { "output": "/actions/legacy/in/left_applicationmenu_press" } }
         },
         {
-          "path": "/user/hand/right/input/joystick",
+          "path": "/user/hand/right/input/right_stick",
           "mode": "joystick",
           "inputs": { "position": { "output": "/actions/legacy/in/right_axis0_value" } }
         },
         {
-          "path": "/user/hand/right/input/joystick",
+          "path": "/user/hand/right/input/right_stick",
           "mode": "button",
           "inputs": {
             "click": { "output": "/actions/legacy/in/right_axis0_press" },
@@ -100,34 +105,39 @@
           }
         },
         {
-          "path": "/user/hand/right/input/trigger_sensor",
+          "path": "/user/hand/right/input/r2",
           "mode": "trigger",
+          "parameters": { "haptic_amplitude": "0" },
           "inputs": { "pull": { "output": "/actions/legacy/in/right_axis1_value" } }
         },
         {
-          "path": "/user/hand/right/input/trigger_sensor",
+          "path": "/user/hand/right/input/r2",
           "mode": "button",
+          "parameters": { "haptic_amplitude": "0" },
           "inputs": {
             "click": { "output": "/actions/legacy/in/right_axis1_press" },
             "touch": { "output": "/actions/legacy/in/right_axis1_touch" }
           }
         },
         {
-          "path": "/user/hand/right/input/grip_sensor",
+          "path": "/user/hand/right/input/r1",
           "mode": "trigger",
+          "parameters": { "haptic_amplitude": "0" },
           "inputs": { "pull": { "output": "/actions/legacy/in/right_axis2_value1" } }
         },
         {
-          "path": "/user/hand/right/input/grip_sensor",
+          "path": "/user/hand/right/input/r1",
           "mode": "button",
+          "parameters": { "haptic_amplitude": "0" },
           "inputs": {
             "click": { "output": "/actions/legacy/in/right_axis2_press" },
             "touch": { "output": "/actions/legacy/in/right_axis2_touch" }
           }
         },
         {
-          "path": "/user/hand/right/input/grip_sensor",
+          "path": "/user/hand/right/input/r1",
           "mode": "button",
+          "parameters": { "haptic_amplitude": "0" },
           "inputs": {
             "click": { "output": "/actions/legacy/in/right_grip_press" },
             "touch": { "output": "/actions/legacy/in/right_grip_touch" }
