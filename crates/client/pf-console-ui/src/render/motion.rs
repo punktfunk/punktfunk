@@ -288,6 +288,7 @@ impl Tree {
         self.fresh
             || self.entrance.is_some()
             || self.plate.busy()
+            || !self.leaving.is_empty()
             || self.bump.pos != 0.0
             || self.bump.vel != 0.0
             || self.scrolls().iter().any(gliding)

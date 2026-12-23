@@ -7,9 +7,9 @@
 //! to takes it along. What lies wholly outside its scroll is not drawn.
 
 use super::motion::{stands, Recoil};
-use super::tree::{id, Follow, Kind, Node, Scrolled, Tree};
+use super::tree::{id, Follow, Kind, Leaving, Node, Scrolled, Tree};
 use super::{Fire, Look};
-use crate::anim::{approach, EntranceAt, Spring, BUMP_C, BUMP_K};
+use crate::anim::{approach, Spring, BUMP_C, BUMP_K};
 use crate::el::layout::{hand_off, take_over};
 use crate::el::places::{GroupBox, Placed};
 use crate::el::{Axis, Group, Id, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
@@ -212,6 +212,10 @@ impl Tree {
                 n.lit = to;
             }
         }
+        for gone in &mut self.leaving {
+            gone.opacity = approach(gone.opacity, 0.0, dt, fade::STATE);
+        }
+        self.leaving.retain(|gone| gone.opacity > 0.01);
         self.bump.step(0.0, BUMP_K, BUMP_C, dt);
         self.bump.settle(0.0, 0.3, 4.0);
         if ui.reduce_motion {
@@ -238,6 +242,7 @@ impl Tree {
         let lost = self.plate.space().filter(rides);
         let mut walk = Walk {
             nodes: &self.nodes,
+            leaving: &self.leaving,
             root,
             placed: &mut self.places.placed,
             groups: &mut self.places.groups,
@@ -268,14 +273,7 @@ impl Tree {
             strength: 1.0,
         };
         walk.plate(&view);
-        let still = Look {
-            focus: 0.0,
-            on: false,
-            arrived: EntranceAt::SETTLED,
-            recoil: 0.0,
-            number: None,
-        };
-        walk.node(root, &view, still);
+        walk.node(root, &view, Look::STILL);
         ui.el.claim(walk.targets);
         self.places.remember(self.focus.map(id));
     }
@@ -333,6 +331,7 @@ impl View {
 
 struct Walk<'a> {
     nodes: &'a TaffyTree<Node>,
+    leaving: &'a [Leaving],
     root: NodeId,
     placed: &'a mut Vec<Placed>,
     groups: &'a mut Vec<GroupBox>,
@@ -598,6 +597,7 @@ impl<'a> Walk<'a> {
             self.plate(&inner);
             canvas.save();
             canvas.clip_rect(clip, None, true);
+            self.gone(node, (rect.left, rect.top));
             self.children(node, &inner, look);
             canvas.restore();
         };
@@ -606,6 +606,27 @@ impl<'a> Walk<'a> {
                 soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, inside);
             }
             Axis::Horizontal => inside(),
+        }
+    }
+
+    /// Draws what went from `scroll`, whose viewport has its corner `at`, under what is there now.
+    fn gone(&mut self, scroll: NodeId, at: (f32, f32)) {
+        let (canvas, ui, all) = (self.canvas, self.ui, self.leaving);
+        for gone in all.iter().filter(|g| g.scroll == scroll) {
+            canvas.save();
+            canvas.translate(at);
+            canvas.concat(&gone.moved);
+            let reach = PLATE_SHADOW_REACH * self.k as f32;
+            let room = gone.rect.with_outset((reach, reach));
+            save_layer_alpha(canvas, room, gone.opacity as f32);
+            let look = Look {
+                focus: gone.lit,
+                ..Look::STILL
+            };
+            (gone.painter.painter).paint(canvas, ui, self.fonts, gone.rect, self.k, &look);
+            self.drew(gone.rect);
+            canvas.restore();
+            canvas.restore();
         }
     }
 

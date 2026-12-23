@@ -18,7 +18,7 @@ use crate::el::scroll::Scroll;
 use crate::el::{Axis, Id, Plate};
 use crate::theme::{Fonts, Frame, Tone, Type};
 use crate::widgets::{PLATE_AIR, SOFT_EDGE};
-use skia_safe::{IRect, Rect};
+use skia_safe::{IRect, Matrix, Rect};
 use taffy::{
     AlignItems, AvailableSpace, Dimension, Display, FlexDirection, LengthPercentage,
     LengthPercentageAuto, NodeId, Overflow, Position, Size, Style, TaffyTree, TraversePartialTree,
@@ -72,7 +72,7 @@ pub(crate) enum Follow {
     /// on the cursor's spring ([`SPRING_K`]), and what it holds with it, under Reduce Motion too:
     /// a jump would throw the whole row across the screen. Where something comes or goes in it, its
     /// current target stays where it is on screen, and the others glide to their new places. A finger
-    /// that lets go of it leaves it on a target, which gets focus.
+    /// that lets go of it leaves it on a target, which gets focus. What goes from it fades out.
     Start,
     /// In the middle. It goes back to its start once focus is elsewhere.
     Centre,
@@ -153,6 +153,17 @@ struct Held {
     offset: f32,
     current: Option<(NodeId, f32)>,
     all: Vec<(NodeId, f32)>,
+}
+
+/// A painter that went from a carousel, until it has faded out where it was.
+pub(super) struct Leaving {
+    pub(super) painter: Painted,
+    pub(super) scroll: NodeId,
+    /// As laid out, px on screen from the start of `scroll`, and what its motion made of that.
+    pub(super) rect: Rect,
+    pub(super) moved: Matrix,
+    pub(super) lit: f64,
+    pub(super) opacity: f64,
 }
 
 impl Scrolled {
@@ -369,6 +380,7 @@ pub(crate) struct Tree {
     /// Focus is outside the tree ([`Tree::leave`]).
     pub(super) away: bool,
     pub(super) plate: Plate,
+    pub(super) leaving: Vec<Leaving>,
     /// The scroll a finger is dragging.
     pub(super) dragging: Option<NodeId>,
     /// An input since the last frame moved a scroll, or lets one follow focus again.
@@ -423,6 +435,7 @@ impl Default for Tree {
             heir: None,
             away: false,
             plate: Plate::default(),
+            leaving: Vec::new(),
             dragging: None,
             steered: false,
             bump: Spring::rest(0.0),
@@ -537,11 +550,48 @@ impl Tree {
         }
     }
 
-    /// Removes `node` and all it holds.
+    /// Removes `node` and all it holds. Out of a carousel its painters fade.
     pub(crate) fn remove(&mut self, node: NodeId) {
+        let from = self.nodes.parent(node).map(|up| (up, &self.node(up).kind));
+        if let Some((scroll, Kind::Scroll(s))) = from {
+            if s.to == Some(Follow::Start) && self.node(node).scroll == Some(scroll) {
+                let (corner, by) = (self.node(scroll).rect, s.offset());
+                let at = (-corner.left - by.0, -corner.top - by.1);
+                self.leave_behind(node, scroll, at, Matrix::new_identity(), 1.0);
+            }
+        }
         self.work.edits += 1;
         self.touched();
         self.forget(node);
+    }
+
+    /// Notes each painter under `node`, which `at` takes from the content of `scroll` to where it is.
+    fn leave_behind(
+        &mut self,
+        node: NodeId,
+        scroll: NodeId,
+        at: (f32, f32),
+        around: Matrix,
+        opacity: f64,
+    ) {
+        let n = self.node(node);
+        let rect = n.rect.with_offset(at);
+        let moved = n.moved.place(rect).map_or(around, |m| around * m);
+        let (lit, opacity) = (n.lit, opacity * f64::from(n.moved.opacity));
+        if let Kind::Paint(Some(painter)) = &n.kind {
+            let painter = painter.clone();
+            self.leaving.push(Leaving {
+                painter,
+                scroll,
+                rect,
+                moved,
+                lit,
+                opacity,
+            });
+        }
+        for i in 0..self.nodes.child_count(node) {
+            self.leave_behind(self.child(node, i), scroll, at, moved, opacity);
+        }
     }
 
     fn forget(&mut self, node: NodeId) {

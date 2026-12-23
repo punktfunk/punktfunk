@@ -948,10 +948,19 @@ fn a_carousel_holds_still_round_its_card() {
     assert_eq!(tree.scrolled(row).unwrap().scroll.offset, 3.0 * 120.0);
 
     let own = [place(&tree, 2), place(&tree, 3)];
+    let gone = tree.on_screen(cards[2]);
     tree.remove(cards[2]);
     frame(&mut tree);
+    assert!(tree.leaving[0].opacity > 0.5, "it fades out");
+    assert!(tree.painted().contains(&IRect::from_ltrb(
+        gone.left as i32 - 2,
+        gone.top as i32 - 2,
+        gone.right as i32 + 2,
+        gone.bottom as i32 + 2
+    )));
     assert!((place(&tree, 3) - own[1]).abs() < 10.0);
     rest_after(&mut tree, &[]);
+    assert!(tree.leaving.is_empty());
     assert_eq!(
         tree.focus,
         Some(new[1]),

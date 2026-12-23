@@ -92,6 +92,17 @@ pub(crate) struct Look {
     pub(crate) number: Option<f64>,
 }
 
+impl Look {
+    /// Without focus, and at rest.
+    const STILL: Look = Look {
+        focus: 0.0,
+        on: false,
+        arrived: EntranceAt::SETTLED,
+        recoil: 0.0,
+        number: None,
+    };
+}
+
 /// Measures and draws one node from data it owns. It holds no state between frames, and
 /// `paint` allocates nothing.
 pub(crate) trait Painter {
