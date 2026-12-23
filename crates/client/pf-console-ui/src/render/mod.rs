@@ -16,6 +16,7 @@ mod paint;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod window;
 
 #[allow(unused_imports)] // A component names what it needs.
 pub(crate) use motion::{Enter, Moves, Recoil, To};
@@ -23,6 +24,7 @@ pub(crate) use motion::{Enter, Moves, Recoil, To};
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.
 pub(crate) use tree::{Attr, Follow, Kind, Tree};
+pub(crate) use window::Span;
 
 use crate::anim::EntranceAt;
 use crate::theme::{Fonts, Frame};
@@ -45,6 +47,8 @@ pub(crate) enum Event {
     /// motion nor the scroll has [`motion::LEFT`] of a step to go. Once for each time it becomes
     /// current.
     Rest,
+    /// It is a window ([`window`]), and what shows of it needs these items.
+    Range(Span),
     /// The pad's second verb, on what has focus.
     Secondary,
     /// The pad's third verb, on what has focus.
@@ -60,6 +64,7 @@ impl Event {
             Event::Move(_) => "move",
             Event::Focus => "focus",
             Event::Rest => "rest",
+            Event::Range(_) => "range",
             Event::Secondary => "secondary",
             Event::Tertiary => "tertiary",
             Event::Back => "back",

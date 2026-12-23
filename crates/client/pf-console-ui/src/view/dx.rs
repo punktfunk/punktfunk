@@ -16,7 +16,7 @@
 //! only for as long as the virtual DOM still uses that id.
 
 use crate::render::{
-    Attr, Enter, Event as Did, Fire, Follow, Kind, Moves, Painted, Recoil, To, Tree,
+    Attr, Enter, Event as Did, Fire, Follow, Kind, Moves, Painted, Recoil, Span, To, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -115,6 +115,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
             let before = queue.borrow().len();
             let data: Rc<dyn Any> = match ev {
                 Did::Move(dir) => Rc::new(dir),
+                Did::Range(span) => Rc::new(span),
                 Did::Activate
                 | Did::Focus
                 | Did::Rest
@@ -356,6 +357,7 @@ fn element(tag: &str) -> Kind {
         "column" => Kind::Column,
         "row" => Kind::Row,
         "scroll" => Kind::Scroll(Default::default()),
+        "window" => Kind::Window(Default::default()),
         "paint" => Kind::Paint(None),
         "text" => Kind::Text(Type::BODY, Tone::TEXT),
         _ => unreachable!("an element without a node: {tag}"),
@@ -376,6 +378,13 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         let v = match value {
             AttributeValue::Float(v) => Some(*v as f32),
             AttributeValue::Int(v) => Some(*v as f32),
+            _ => None,
+        };
+        typed(name, value, v)
+    };
+    let whole = || {
+        let v = match value {
+            AttributeValue::Int(v) => usize::try_from(*v).ok(),
             _ => None,
         };
         typed(name, value, v)
@@ -429,6 +438,9 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "follow" => Attr::Follow(own(name, value)),
         "hangs" => Attr::Hangs(on()),
         "bleed" => Attr::Bleed(length()),
+        "count" => Attr::Count(whole().unwrap_or(0)),
+        "extent" => Attr::Extent(length()),
+        "at" => Attr::At(whole()),
         "number" => Attr::Send(Moves::Number, own(name, value)),
         _ => unreachable!("an attribute without a meaning: {name}"),
     }
@@ -450,7 +462,7 @@ values! { Painted Type Tone To Enter Recoil Follow }
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
 #[allow(dead_code, non_camel_case_types, non_upper_case_globals)]
 pub(crate) mod dioxus_elements {
-    use super::{Attribute, AttributeValue, Event, ListenerCallback};
+    use super::{Attribute, AttributeValue, Event, ListenerCallback, Span};
     use pf_client_core::menu_nav::MenuDir;
 
     /// Name, namespace, and whether to write it again when it has not changed.
@@ -479,15 +491,16 @@ pub(crate) mod dioxus_elements {
             shift_x shift_y scale opacity enter recoil
         }
         row {
-            width max_width height fill grow gap center edge focusable label id
+            width max_width height fill grow gap center edge focusable label id at
             shift_x shift_y scale opacity enter recoil
         }
+        window { count extent gap }
         scroll {
             width height grow gap center edge sideways follow hangs bleed
             shift_x shift_y scale opacity recoil
         }
         paint {
-            painter width max_width height fill grow focusable aims label id
+            painter width max_width height fill grow focusable aims label id at
             shift_x shift_y scale opacity number enter
         }
         text { style tone width max_width grow shift_x shift_y scale opacity }
@@ -523,6 +536,7 @@ pub(crate) mod dioxus_elements {
         onmove: MenuDir
         onfocus: ()
         onrest: ()
+        onrange: Span
         onsecondary: ()
         ontertiary: ()
         onback: ()
@@ -534,7 +548,7 @@ pub(crate) mod dioxus_elements {
 pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send};
     pub(crate) use crate::el::Axis;
-    pub(crate) use crate::render::{Enter, Follow, Recoil, To};
+    pub(crate) use crate::render::{Enter, Follow, Recoil, Span, To};
     pub(crate) use dioxus_core::{use_hook, Element, Event};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};
     pub(crate) use dioxus_hooks::{use_memo, use_signal};
