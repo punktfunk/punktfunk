@@ -897,6 +897,9 @@ mod imp {
         /// again. A start that fails to reach Steam is [`VrRefusal::SteamNotRunning`].
         fn ensure_running(&self, stopping: &dyn Fn() -> bool) -> Result<Option<(Instant, bool)>> {
             let called_off = || stopping() || self.exiting.load(Ordering::SeqCst);
+            // For the log alone, and before the lock: a disk that hangs here holds this session,
+            // not each later ask, release and exit that takes the lock.
+            let sys_nice = self.steamvr.sys_nice();
             let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
             let deadline = Instant::now() + STOP_WITHIN;
             while run.stopping && Instant::now() < deadline {
@@ -941,8 +944,6 @@ mod imp {
             let kept = ended.and_then(|o| o.kept);
             let compositor = desktop_compositor();
             let kept = kept.or_else(|| compositor.and_then(keep_display));
-            // For the log alone. It reads Steam's folders, which is slow too.
-            let sys_nice = self.steamvr.sys_nice();
             // Read again after the display, which takes seconds: a SteamVR the owner started
             // meanwhile is seen here, not claimed by the launch's window. The stop and the exit
             // are read last, so nothing slow sits between that read and the launch.
@@ -3198,6 +3199,30 @@ mod imp {
             assert!(!host.offer().load(Ordering::Relaxed));
             assert_eq!(host.refusal(), None);
             assert!(host.offer().load(Ordering::Relaxed));
+        }
+
+        /// SteamVR's disk hangs as a start reads from it. The run's lock stays free for the other
+        /// asks, a release and the exit, and the start goes on once the disk answers.
+        #[test]
+        fn a_start_on_a_disk_that_hangs_leaves_the_runs_lock_free() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let (host, fake) = no_server(dir.path());
+            fake.disk_hangs.store(true, Ordering::SeqCst);
+            std::thread::scope(|threads| {
+                let start = threads.spawn(|| host.ensure_running(&|| false));
+                let by = Instant::now() + Duration::from_secs(60);
+                while fake.disk_reads.load(Ordering::SeqCst) == 0 && Instant::now() < by {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let free = host.run.try_lock().is_ok();
+                fake.disk_hangs.store(false, Ordering::SeqCst);
+                start.join().unwrap().unwrap().expect("a run");
+                assert_eq!(fake.disk_reads.load(Ordering::SeqCst), 1);
+                assert!(
+                    free,
+                    "the start holds the run's lock while it reads the disk"
+                );
+            });
         }
 
         /// The host's run has been in its setup for all of [`SETUP_WITHIN`].

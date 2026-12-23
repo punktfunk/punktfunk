@@ -1274,7 +1274,7 @@ fn starts(log: &str) -> Vec<&str> {
 
 /// A VR ask with SteamVR down starts it through Steam once, streams its driver's frames, and
 /// the user's stop has the driver quit SteamVR, which the host then does not signal. The log
-/// says that SteamVR's compositor lacks its capability, and nothing else comes of that.
+/// says that SteamVR's launcher lacks its capability, and the session streams all the same.
 #[test]
 fn a_vr_ask_starts_steamvr_and_the_users_stop_quits_it() {
     if let Some(log) = child("a_vr_ask_starts_steamvr_and_the_users_stop_quits_it", true) {
