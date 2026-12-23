@@ -334,3 +334,39 @@ fn a_component_names_a_goal_and_the_tree_gets_there() {
     }
     assert_eq!(frame(true).0, Rect::from_xywh(0.0, 0.0, 200.0, 100.0));
 }
+
+/// Cards wider together than the view, in a row that says how it scrolls.
+#[component]
+fn Carousel(count: usize) -> Element {
+    rsx! {
+        scroll {
+            sideways: true,
+            follow: Follow::Start,
+            recoil: Recoil::Whole(Axis::Horizontal),
+            for i in 0..count {
+                row { key: "{i}", focusable: 4.0, width: 150, height: 50, enter: Enter::Card(i) }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_component_lays_out_a_carousel() {
+    let mut host = Host::new(Carousel);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    let rect = Rect::from_wh(400.0, 300.0);
+    let (ui, fonts, mut fx) = (Frame::default(), test_fonts(&[]), Outbox::default());
+    let props = CarouselProps { count: 4 };
+    let mut left = |host: &mut Host<CarouselProps>, i| {
+        for _ in 0..90 {
+            let (props, canvas) = (props.clone(), surface.canvas());
+            let _: Vec<Msg> = host.frame(props, canvas, &ui, &fonts, rect, 1.0, 1.0 / 60.0);
+        }
+        host.row_rect(i).unwrap().left
+    };
+    assert_eq!(left(&mut host, 1), 150.0);
+    let right = MenuEvent::Move(MenuDir::Right);
+    let pulse = host.menu(props.clone(), right, &mut fx, |_: Msg, _| None);
+    assert!(matches!(pulse, Some(MenuPulse::Move)));
+    assert_eq!(left(&mut host, 1), 0.0);
+}
