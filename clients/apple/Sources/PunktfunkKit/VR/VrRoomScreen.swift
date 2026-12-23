@@ -24,9 +24,10 @@ enum VrRoomScreen {
     static let fadeS = 0.25
     /// A picture is late after this long: longer than a decoder's wait for a new keyframe.
     static let staleS = 2.0
-    /// No head gets this much further by the next refresh: it would need 18 m/s at 90 Hz. Within a
-    /// tracking generation the floor moved, by at least 0.25 m under a player who stood up, and the
-    /// screen goes along. Into a new one it is placed again.
+    /// Within a tracking generation the core moves the floor, in height alone, by 0.25 m or more under a
+    /// player who stood up. A change in height above this is taken for that, and the screen goes along. A
+    /// head needs 18 m/s for it at 90 Hz, but only a fast duck if refreshes were missed for a while.
+    /// Into a new generation, a step of this size in any direction places the screen again.
     static let jumpM: Float = 0.2
     /// A turn of more than this into a new tracking generation places the screen again. The axes are
     /// new, or poses were missing for over 100 ms: nothing here tells the two apart. The tracker also
@@ -116,10 +117,10 @@ struct VrRoomScreenRule {
         let step = Float(max(time - (last?.time ?? time), 0) / VrRoomScreen.fadeS)
         // The old place may be in other axes, so the screen moves with no fade.
         if let last, place != nil {
-            let moved = view.position - last.view.position, jumped = simd_length(moved) > VrRoomScreen.jumpM
+            let moved = view.position - last.view.position
             if last.generation == generation {
-                if jumped { place?.head += moved }
-            } else if jumped || Self.turned(last.view, view) {
+                if abs(moved.y) > VrRoomScreen.jumpM { place?.head.y += moved.y }
+            } else if simd_length(moved) > VrRoomScreen.jumpM || Self.turned(last.view, view) {
                 place = VrRoomScreenPlace(for: view, last: place)
             }
         }

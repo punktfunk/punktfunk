@@ -101,14 +101,15 @@ final class VrRoomScreenTests: XCTestCase {
         }
     }
 
-    /// Both sides of each limit. Past 0.2 m a new generation puts the screen ahead of the head again, and
-    /// a floor's move, in the same one, takes it along with its direction kept. 15° counts only into a
-    /// new generation.
+    /// Both sides of each limit. Past 0.2 m, whichever way, a new generation puts the screen ahead of the
+    /// head again. Within a generation only a move in height counts, the floor's, and takes the screen
+    /// along with its direction kept. 15° counts only into a new generation.
     func testTheLimitsOfAJump() {
         let from = VrView.standing.position
         for way in [SIMD3<Float>(1, 0, 0), SIMD3(0, -1, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1)] {
             for generation in [UInt64(1), 2] {
-                for (m, moves) in [(Float(0.19), false), (0.21, true)] {
+                for (m, past) in [(Float(0.19), false), (0.21, true)] {
+                    let moves = past && (generation == 2 || way.y != 0)
                     var rig = Rig()
                     rig.run(0.5, head(yaw(0)))
                     rig.generation = generation
@@ -142,7 +143,26 @@ final class VrRoomScreenTests: XCTestCase {
         rig.run(0.5, head(yaw(0)))
         for i in 0...40 { rig.run(0.01, head(yaw(Float(i)), at: SIMD3(0, 1.6 + Float(i) * 0.01, 0))) }
         assertAhead(rig.run(1, head(yaw(40), at: SIMD3(0, 2, 0))), SIMD3(0, 1.6, 0), yaw: 0, "standing")
-        assertAhead(rig.run(0.01, head(yaw(40), at: SIMD3(0, 1.6, 0))), SIMD3(0, 1.2, 0), yaw: 0, "the floor moved")
+        // The head's own step to the side in that refresh is not the floor's.
+        assertAhead(rig.run(0.01, head(yaw(40), at: SIMD3(0.05, 1.6, 0))), SIMD3(0, 1.2, 0), yaw: 0, "the floor moved")
+    }
+
+    /// The display link stalls for 250 ms while the player walks and poses keep coming: the generation
+    /// stays, and the head is 0.25 m further and 0.05 m lower at the next refresh.
+    func testAStallWhileThePlayerWalksMovesNothing() {
+        for way in [SIMD3<Float>(1, 0, 0), SIMD3(0, 0, -1)] {
+            var rig = Rig(), walked = Float(0)
+            rig.run(0.5, head(yaw(0)))
+            for i in 0..<100 {
+                let stall = i == 50 ? 0.24 : 0
+                rig.time += stall
+                walked += Float(0.01 + stall)
+                let bob = SIMD3<Float>(0, i == 50 ? -0.05 : 0, 0)
+                rig.run(0.01, head(yaw(0), at: VrView.standing.position + walked * way + bob))
+            }
+            assertAhead(rig.run(0.01, head(yaw(0), at: VrView.standing.position + walked * way)),
+                        VrView.standing.position, yaw: 0, "\(way)")
+        }
     }
 
     /// A refresh for an earlier moment changes no weight, whichever way the screen fades.
