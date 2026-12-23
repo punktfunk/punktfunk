@@ -378,7 +378,7 @@ extern "C" fn pf_haptic(component: u64, seconds: f32, hertz: f32, amplitude: f32
 mod tests {
     use super::*;
     use crate::controller::tests::both;
-    use crate::controller::{forced, Hands};
+    use crate::controller::Hands;
     use crate::driver::prop;
     use crate::present::Times;
     use std::collections::BTreeMap;
@@ -407,9 +407,7 @@ mod tests {
         SEEN.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The driver's controllers, then those of a driver that is told to offer the Sense's own type.
-    static HANDS: LazyLock<[Hands; 2]> =
-        LazyLock::new(|| [None, forced("sense")].map(|kind| Hands::new(kind, false)));
+    static HANDS: LazyLock<Hands> = LazyLock::new(|| Hands::new(None, false));
     /// The interfaces the fake has: the host, the properties, and one that does nothing.
     static FAKES: LazyLock<[usize; 3]> = LazyLock::new(|| {
         [
@@ -511,9 +509,7 @@ mod tests {
     }
 
     extern "C" fn activated(n: u32, id: u32, container: u64) {
-        HANDS
-            .iter()
-            .for_each(|h| h.activate(n as usize, id, container));
+        HANDS.activate(n as usize, id, container);
     }
 
     extern "C" fn init() -> i32 {
@@ -524,7 +520,7 @@ mod tests {
     /// under leads to that kind's type and model, and to that hand's role and charge. A refused add is
     /// tried again after a while, and an added device never. A client whose controllers have no
     /// known model comes second here and gets a Touch. When both hands change their kind, vrserver
-    /// hears of the disconnected devices first. The Sense's own type comes last.
+    /// hears of the disconnected devices first.
     #[test]
     fn vrserver_gets_each_device_as_itself() {
         let calls: &'static Calls = Box::leak(Box::new(Calls {
@@ -542,66 +538,52 @@ mod tests {
         assert_eq!(unsafe { (**provider)(provider.cast(), context) }, 0);
 
         let waits = Times::default();
-        let follow = |hands: &Hands, session, model, now_ns: u64| {
+        let follow = |session, model, now_ns: u64| {
             let mut s = both(now_ns);
             (s.left.model, s.right.model) = (model, model);
             (s.left.charge, s.right.charge) = (80, 55);
             s.right.power = pf_vr_proto::pose::power::CHARGING;
-            hands.follow(Some(s), Some((1, session)), true, now_ns, &waits);
+            HANDS.follow(Some(s), Some((1, session)), true, now_ns, &waits);
             seen().offers.len()
         };
         let second = 1_000_000_000;
-        let [driver, sense] = &*HANDS;
-        assert_eq!(follow(driver, 1, 1, second), 2);
-        let again = follow(driver, 1, 1, second + 10_000_000);
+        assert_eq!(follow(1, 1, second), 2);
+        let again = follow(1, 1, second + 10_000_000);
         assert_eq!(again, 2, "refused a frame ago");
         seen().refuses = false;
-        assert_eq!(follow(driver, 1, 1, 60 * second), 4);
-        assert_eq!(follow(driver, 1, 1, 120 * second), 4, "added");
+        assert_eq!(follow(1, 1, 60 * second), 4);
+        assert_eq!(follow(1, 1, 120 * second), 4, "added");
         assert_eq!(waits.take().len(), 2, "each hand's one update");
-        assert_eq!(follow(driver, 2, 0, 180 * second), 6, "another kind");
-        assert_eq!(follow(driver, 2, 0, 240 * second), 6, "added");
+        assert_eq!(follow(2, 0, 180 * second), 6, "another kind");
+        assert_eq!(follow(2, 0, 240 * second), 6, "added");
         for (model, at, order) in [(1, 250, [5, 6, 3, 4]), (0, 260, [3, 4, 5, 6])] {
-            follow(driver, 2, model, at * second);
+            follow(2, model, at * second);
             let poses = &seen().poses;
             assert!(poses.ends_with(&order), "model {model}: {poses:?}");
         }
-        assert_eq!(follow(sense, 1, 1, 300 * second), 8, "the Sense's type");
-        assert_eq!(follow(sense, 1, 1, 360 * second), 8, "added");
 
         let seen = seen();
-        let touch = [
-            "Oculus Quest2 (Left Controller)",
-            "Oculus Quest2 (Right Controller)",
-        ];
-        let drawn_as_sense = [
-            "{punktfunk}playstation_vr2_sense_left",
-            "{punktfunk}playstation_vr2_sense_right",
-        ];
         let kinds = [
-            (
-                [
-                    "punktfunk-sense-as-touch-left",
-                    "punktfunk-sense-as-touch-right",
-                ],
-                "oculus_touch",
-                touch,
-                drawn_as_sense,
-            ),
-            (
-                ["punktfunk-controller-left", "punktfunk-controller-right"],
-                "oculus_touch",
-                touch,
-                [
-                    "oculus_quest2_controller_left",
-                    "oculus_quest2_controller_right",
-                ],
-            ),
             (
                 ["punktfunk-sense-left", "punktfunk-sense-right"],
                 "playstation_vr2_sense",
                 ["PlayStation VR2 Sense Left", "PlayStation VR2 Sense Right"],
-                drawn_as_sense,
+                [
+                    "{punktfunk}playstation_vr2_sense_left",
+                    "{punktfunk}playstation_vr2_sense_right",
+                ],
+            ),
+            (
+                ["punktfunk-controller-left", "punktfunk-controller-right"],
+                "oculus_touch",
+                [
+                    "Oculus Quest2 (Left Controller)",
+                    "Oculus Quest2 (Right Controller)",
+                ],
+                [
+                    "oculus_quest2_controller_left",
+                    "oculus_quest2_controller_right",
+                ],
             ),
         ];
         let devices = kinds
