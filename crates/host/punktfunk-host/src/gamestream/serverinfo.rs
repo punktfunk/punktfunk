@@ -125,13 +125,13 @@ pub(super) fn codec_mode_support() -> u32 {
     ) | pyrowave_modes(
         // The native plane's PyroWave bit: built in and not on the software backend.
         crate::encode::offer_caps() & punktfunk_core::quic::CODEC_PYROWAVE != 0,
-        pf_host_config::config().four_four_four,
+        super::pyrowave_444(None, &encoder).chroma.is_444(),
         hdr && crate::encode::offer_10bit(Codec::PyroWave),
     )
 }
 
-/// Pure so tests can pin the PyroWave bits without a GPU. `chroma_444` is the host's 4:4:4
-/// policy row.
+/// Pure so tests can pin the PyroWave bits without a GPU. `chroma_444` is whether this host
+/// serves a 4:4:4 ask ([`super::pyrowave_444`]).
 fn pyrowave_modes(available: bool, chroma_444: bool, ten_bit: bool) -> u32 {
     if !available {
         return 0;
