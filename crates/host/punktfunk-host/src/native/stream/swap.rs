@@ -600,6 +600,7 @@ pub(super) mod tests {
             ),
             au_done_ns: 0,
             asked: None,
+            rate_rebuilt: None,
             fec: FecState {
                 requested: Arc::new(AtomicU8::new(20)),
                 target: Arc::new(AtomicU8::new(10)),

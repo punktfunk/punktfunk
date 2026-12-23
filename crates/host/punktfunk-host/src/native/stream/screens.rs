@@ -1185,6 +1185,8 @@ fn stream_screen(
                     cap_us: 0,
                     submit_us: 0,
                     wait_us: 0,
+                    service_us: None,
+                    held: false,
                     repeat: !fresh,
                     was_measured: false,
                     driver: None,

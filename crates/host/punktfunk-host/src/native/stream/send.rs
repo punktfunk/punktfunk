@@ -31,6 +31,10 @@ pub(super) struct AuMeta {
     pub(super) cap_us: u32,
     pub(super) submit_us: u32,
     pub(super) wait_us: u32,
+    /// What the headroom was shown of this AU, on its last chunk. `None`: it was shown nothing.
+    pub(super) service_us: Option<u32>,
+    /// The encoder still had the frame before when it took this one.
+    pub(super) held: bool,
     pub(super) repeat: bool,
     /// Trust this, not a re-read of `is_armed()`: a capture that arms mid-flight must not fold
     /// zeroed splits into the first window's percentiles.
@@ -797,8 +801,10 @@ impl SendLoop {
         let Some(record) = &self.stats.record else {
             return;
         };
-        let measured = (m.encode_us, m.queue_us, m.repeat);
-        let (encode_us, encode_wait_us) = crate::native::abr::encode_times(measured, m.driver);
+        let encode_wait_us = crate::native::abr::encode_wait(m.queue_us, m.repeat, m.driver);
+        let held = m.service_us.filter(|_| m.held);
+        let own = (m.service_us, held.map(|us| us.max(m.encode_us)));
+        let (encode_us, encode_stay_us) = crate::native::abr::encode_times(own, m.repeat, m.driver);
         let (pace_kbps, target_kbps) = self.pacer.rates_kbps();
         let sent = Sent {
             index: m.frame_index,
@@ -809,6 +815,7 @@ impl SendLoop {
             pace_kbps,
             target_kbps,
             encode_us,
+            encode_stay_us,
             encode_wait_us,
             ..Sent::default()
         };
@@ -1218,6 +1225,8 @@ mod tests {
                 cap_us: 0,
                 submit_us: 0,
                 wait_us: 0,
+                service_us: None,
+                held: false,
                 repeat: false,
                 was_measured: false,
                 driver: None,
@@ -1313,7 +1322,9 @@ mod tests {
             SendMsg::Frame(f) => AuMeta {
                 stream,
                 flags,
-                encode_us: 900,
+                encode_us: 2_900,
+                service_us: Some(900),
+                held: true,
                 queue_us: 30,
                 ..f.meta
             },
@@ -1360,6 +1371,7 @@ mod tests {
         let want = [(4, true, false), (5, false, true), (6, false, false)];
         assert_eq!(of(|s| (s.index, s.key, s.queued)), want);
         assert!(sent.iter().all(|s| s.encode_us == Some(900)
+            && s.encode_stay_us == Some(2_900)
             && s.encode_wait_us == Some(30)
             && s.refused == 0
             && s.parity_pct == 25
@@ -1613,6 +1625,8 @@ mod tests {
             cap_us: 100,
             submit_us: 200,
             wait_us: 400,
+            service_us: None,
+            held: false,
             repeat: false,
             was_measured: true,
             driver: None,

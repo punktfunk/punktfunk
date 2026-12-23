@@ -711,6 +711,8 @@ impl StreamState {
             cap_us: st.cap_us,
             submit_us: st.submit_us,
             wait_us,
+            service_us: None,
+            held: false,
             repeat: d.repeat.unwrap_or(st.repeat),
             was_measured: st.measure,
             driver: d.driver,
@@ -779,7 +781,11 @@ impl StreamState {
             let inflight = *self.clock.inflight.front().expect("inflight non-empty");
             let wait_total_us = t_wait.elapsed().as_micros() as u32;
             let wait_us = if st.measure { wait_total_us } else { 0 };
-            let meta = self.au_meta(st, inflight, c.pts_ns, flags, wait_us);
+            let mut meta = self.au_meta(st, inflight, c.pts_ns, flags, wait_us);
+            if last {
+                // The polls alone: the sends between the chunks are the wire's time.
+                meta.service_us = self.note_service(st, waited, bytes, keyframe);
+            }
             let encode_us = meta.encode_us;
             let msg = ChunkMsg {
                 data: if last {
@@ -799,9 +805,7 @@ impl StreamState {
                 self.clock.inflight.pop_front();
                 self.clock.au_seq = self.clock.au_seq.wrapping_add(1);
                 self.sent += 1;
-                // The polls alone: the sends between the chunks are the wire's time.
                 self.au_done_ns = now_ns();
-                self.note_service(st, waited, bytes, keyframe);
                 if self.stages_sampled() {
                     push_stage(&mut self.diag.st_wait, wait_total_us, self.facts.perf);
                 }
@@ -846,7 +850,8 @@ impl StreamState {
         let submitted_ns = inflight.1 + st.submit_elapsed.as_nanos() as u64;
         let began_ns = submitted_ns.max(std::mem::replace(&mut self.au_done_ns, done_ns));
         let encoding = std::time::Duration::from_nanos(done_ns.saturating_sub(began_ns));
-        self.note_service(st, encoding, au.data.len(), au.keyframe);
+        let service_us = self.note_service(st, encoding, au.data.len(), au.keyframe);
+        let held = began_ns > submitted_ns;
         let caps = self.live.enc.caps();
         let flags = au_flags(
             &caps,
@@ -868,7 +873,11 @@ impl StreamState {
             self.log_slices(slice_count(self.plan.codec, &au.data));
         }
         let msg = FrameMsg {
-            meta: self.au_meta(st, inflight, au.pts_ns, flags, wait_us),
+            meta: AuMeta {
+                service_us,
+                held,
+                ..self.au_meta(st, inflight, au.pts_ns, flags, wait_us)
+            },
             data: self.au_tail(au.data, au.pts_ns),
         };
         self.facts.bringup.mark("first_au");
@@ -880,26 +889,27 @@ impl StreamState {
         Polled::Au
     }
 
-    /// One access unit's service time to the headroom: the input copy and `encoding`, the
-    /// encoder's time on that frame alone. Together they are what the frame takes of the loop
-    /// in sync retrieve. Not the driver's access units, whose stages are its own. Not a repeat
-    /// of the last picture, which costs less than any frame. Not a pipelined retrieve that
-    /// rings no wake: its access units reach the loop a tick late.
+    /// One access unit's service time to the headroom, and back for the host's rule: the input
+    /// copy and `encoding`, the encoder's time on that frame alone. Together they are what the
+    /// frame takes of the loop in sync retrieve. Not the driver's access units, whose stages are
+    /// its own. Not a repeat of the last picture, which costs less than any frame. Not a
+    /// pipelined retrieve that rings no wake: its access units reach the loop a tick late.
     fn note_service(
         &mut self,
         st: &Stamps,
         encoding: std::time::Duration,
         bytes: usize,
         keyframe: bool,
-    ) {
+    ) -> Option<u32> {
         if st.owed || st.repeat || (self.pipelining.pipelined_active && !self.au_rings) {
-            return;
+            return None;
         }
         let service = encoding.saturating_add(st.submit_elapsed);
         let us = service.as_micros().min(u128::from(u32::MAX)) as u32;
         let bytes = bytes.min(u32::MAX as usize) as u32;
         self.headroom
             .note_au(bytes, us, keyframe, std::time::Instant::now());
+        Some(us)
     }
 
     /// The last bytes of an AU on stream 0, whose encoder echoed `pts_ns`: in a VR session they
@@ -1430,6 +1440,8 @@ impl StreamState {
                     cap_us: 0,
                     submit_us: 0,
                     wait_us: 0,
+                    service_us: None,
+                    held: false,
                     repeat: false,
                     was_measured: false,
                     driver: None,
