@@ -2214,7 +2214,17 @@ impl Shell {
         // One clock read: the takeover's `draw_aurora` inherits it.
         let t = self.field_clock(t);
         self.backdrop
-            .draw(canvas, w, h, t, calm, self.ui.reduced_ui);
+            .draw(canvas, w, h, t, calm, self.field_detail());
+    }
+
+    fn field_detail(&self) -> backdrop::Detail {
+        if self.device.platform.facts().cpu_drawn {
+            backdrop::Detail::Still
+        } else if self.ui.reduced_ui {
+            backdrop::Detail::Reduced
+        } else {
+            backdrop::Detail::Full
+        }
     }
 }
 

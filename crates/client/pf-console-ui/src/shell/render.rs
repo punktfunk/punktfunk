@@ -408,7 +408,7 @@ impl Shell {
         // buttons it ignores. The map's own hints stand in its sheet.
         let show_hints = self.takeover().is_none() && self.map.is_none();
         let bar_shown = 1.0 - self.toast_on_bar(t);
-        let field_t = self.field_clock(t);
+        let (field_t, detail) = (self.field_clock(t), self.field_detail());
         let mut env = LayerEnv {
             strip: &mut self.strip,
             field: Field {
@@ -416,7 +416,7 @@ impl Shell {
                 size: (full_w, full_h),
                 t: field_t,
                 calm: self.backdrop.bg_mix,
-                reduced: self.ui.reduced_ui,
+                detail,
                 from: (ins.left, ins.top),
             },
             tab,
@@ -926,14 +926,14 @@ fn no_back_button(device: &crate::screens::Device) -> bool {
 }
 
 /// One screen layer's paint args, so each `paint` borrows `Shell` fields disjointly.
-/// The field as the frame drew it: its size, clock, calm and reduced form, and where it stands
-/// from the layers' origin.
+/// The field as the frame drew it: its size, clock, calm and detail, and where it stands from
+/// the layers' origin.
 struct Field<'a> {
     backdrop: &'a super::backdrop::Backdrop,
     size: (f64, f64),
     t: f64,
     calm: f64,
-    reduced: bool,
+    detail: super::backdrop::Detail,
     from: (f32, f32),
 }
 
@@ -1300,7 +1300,7 @@ impl LayerEnv<'_> {
         canvas.clip_rect(band, None, false);
         crate::theme::save_layer_alpha(canvas, band, strength as f32);
         canvas.translate((-dx, -dy));
-        (f.backdrop).draw(canvas, f.size.0, f.size.1, f.t, f.calm, f.reduced);
+        (f.backdrop).draw(canvas, f.size.0, f.size.1, f.t, f.calm, f.detail);
         canvas.translate((dx, dy));
         let alpha = |a: f32| Color4f { a, ..BLACK };
         let mut p = crate::theme::fill(alpha(1.0));

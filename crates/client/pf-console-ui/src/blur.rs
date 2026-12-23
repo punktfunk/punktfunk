@@ -284,6 +284,102 @@ fn blur_pass(
     Some(s.image_snapshot())
 }
 
+/// Both passes over a quarter-size copy, across and then down.
+fn blur_in_shaders(
+    canvas: &Canvas,
+    src: &Image,
+    lines: (f32, f32),
+    sigma: f32,
+    full: f32,
+) -> Option<Image> {
+    let q = (src.width(), src.height());
+    let across = blur_pass(canvas, src, q, (1.0, 0.0), lines, sigma, 0.0, full)?;
+    blur_pass(canvas, &across, q, (0.0, 1.0), lines, sigma, FADE, full)
+}
+
+/// The most pixels a tap reaches, as [`BLUR_SKSL`] bounds its loop.
+const REACH: usize = 15;
+
+/// What [`blur_in_shaders`] gives, for a copy in memory with 8-bit colour: Skia interprets a
+/// shader there, at twenty times the cost. `None` for any other copy.
+fn blur_on_cpu(src: &Image, (edge, clear): (f32, f32), sigma: f32, full: f32) -> Option<Image> {
+    use skia_safe::ColorType::{BGRA8888, RGBA8888};
+    let pixels = src.peek_pixels()?;
+    if !matches!(pixels.color_type(), BGRA8888 | RGBA8888) {
+        return None;
+    }
+    let (w, h) = (pixels.width() as usize, pixels.height() as usize);
+    let (bytes, stride, line) = (pixels.bytes()?, pixels.row_bytes(), w * 4);
+    // σ depends on the row alone, so a row shares its weights: the centre's, then each step's.
+    let row_sigma = |y: usize| {
+        let t = ((clear - (y as f32 + 0.5)) / (clear - edge)).clamp(0.0, 1.0);
+        sigma * (t / full).min(1.0)
+    };
+    let weights = |s: f32| {
+        let reach = if s < 0.35 {
+            0
+        } else {
+            ((3.0 * s).ceil() as usize).min(REACH)
+        };
+        let mut w: Vec<f32> = (0..=reach)
+            .map(|i| (-((i * i) as f32) / (2.0 * s * s).max(f32::MIN_POSITIVE)).exp())
+            .collect();
+        let sum = w[0] + 2.0 * w[1..].iter().sum::<f32>();
+        w.iter_mut().for_each(|w| *w /= sum);
+        w
+    };
+    let add = |to: &mut [f32], from: &[f32], weight: f32| {
+        for (to, from) in to.iter_mut().zip(from) {
+            *to += from * weight;
+        }
+    };
+
+    let mut across = vec![0.0f32; line * h];
+    let mut wide = vec![0.0f32; line + 8 * REACH];
+    for (y, out) in across.chunks_exact_mut(line).enumerate() {
+        let row = &bytes[y * stride..][..line];
+        for (x, px) in wide.chunks_exact_mut(4).enumerate() {
+            let at = x.saturating_sub(REACH).min(w - 1) * 4;
+            for (to, from) in px.iter_mut().zip(&row[at..at + 4]) {
+                *to = f32::from(*from);
+            }
+        }
+        for (i, weight) in weights(row_sigma(y)).into_iter().enumerate() {
+            add(out, &wide[(REACH - i) * 4..], weight);
+            if i > 0 {
+                add(out, &wide[(REACH + i) * 4..], weight);
+            }
+        }
+    }
+
+    let mut soft = vec![0u8; line * h];
+    let mut sum = vec![0.0f32; line];
+    for (y, out) in soft.chunks_exact_mut(line).enumerate() {
+        let s = row_sigma(y);
+        let t = ((s - 0.1) / (FADE - 0.1)).clamp(0.0, 1.0);
+        let fade = t * t * (3.0 - 2.0 * t);
+        sum.fill(0.0);
+        for (i, weight) in weights(s).into_iter().enumerate() {
+            add(
+                &mut sum,
+                &across[y.saturating_sub(i) * line..],
+                weight * fade,
+            );
+            if i > 0 {
+                add(
+                    &mut sum,
+                    &across[(y + i).min(h - 1) * line..],
+                    weight * fade,
+                );
+            }
+        }
+        for (to, from) in out.iter_mut().zip(&sum) {
+            *to = (from + 0.5) as u8;
+        }
+    }
+    skia_safe::images::raster_from_data(pixels.info(), Data::new_copy(&soft), line)
+}
+
 fn blur(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band) {
     let Some((image, dev, dst, scale)) = snap(canvas, part, rect) else {
         return;
@@ -305,14 +401,13 @@ fn blur(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band) {
     let lines = (to_q(band.edge), to_q(band.clear));
     let sigma = band.peak() * scale / DOWN;
     let full = band.full();
-    let Some(x) = blur_pass(canvas, &small, q, (1.0, 0.0), lines, sigma, 0.0, full) else {
-        return;
-    };
-    let Some(y) = blur_pass(canvas, &x, q, (0.0, 1.0), lines, sigma, FADE, full) else {
+    let Some(soft) = blur_on_cpu(&small, lines, sigma, full)
+        .or_else(|| blur_in_shaders(canvas, &small, lines, sigma, full))
+    else {
         return;
     };
     canvas.draw_image_rect_with_sampling_options(
-        &y,
+        &soft,
         None,
         dst,
         SamplingOptions::from(FilterMode::Linear),
@@ -439,6 +534,32 @@ mod tests {
             share < 0.1,
             "the band's first row reaches 12 px down at {share}"
         );
+    }
+
+    /// The CPU's passes and the shaders' give one picture, each channel within rounding.
+    #[test]
+    fn the_cpu_blurs_as_the_shaders_do() {
+        let mut surface = skia_safe::surfaces::raster_n32_premul((90, 60)).unwrap();
+        let canvas = surface.canvas();
+        canvas.clear(Color::from_rgb(20, 60, 90));
+        for i in 0..12 {
+            let at = Rect::from_xywh(i as f32 * 7.0, i as f32 * 4.0, 5.0, 9.0);
+            let ink = skia_safe::Color4f::new(1.0, i as f32 / 12.0, 0.3, 0.8);
+            canvas.draw_rect(at, &crate::theme::fill(ink));
+        }
+        let src = surface.image_snapshot();
+        let bytes = |image: Image| {
+            let pixels = image.peek_pixels().unwrap();
+            pixels.bytes().unwrap().to_vec()
+        };
+        for lines in [(0.0, 60.0), (60.0, 0.0)] {
+            let shaders = blur_in_shaders(surface.canvas(), &src, lines, 4.5, 0.7).unwrap();
+            let cpu = blur_on_cpu(&src, lines, 4.5, 0.7).unwrap();
+            let far = (bytes(shaders).iter().zip(&bytes(cpu)))
+                .map(|(a, b)| a.abs_diff(*b))
+                .max();
+            assert!(far <= Some(2), "{lines:?}: {far:?} apart");
+        }
     }
 
     /// The pixel styles snap the band to blocks without touching the clear edge, and
