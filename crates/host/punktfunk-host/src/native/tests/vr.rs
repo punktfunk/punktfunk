@@ -3708,3 +3708,57 @@ fn a_vr_connect_on_a_seat_aims_input_at_the_seats_mode() {
     assert!(pf_host_config::session::get().is_none(), "session stored");
     assert_eq!(ei_relay(), None);
 }
+
+/// A VR connect during a hand-back of Game Mode waits for its end, then reads the session it
+/// leaves: here Game Mode runs before it, a desktop after.
+#[test]
+fn a_vr_connect_reads_the_session_a_running_hand_back_leaves() {
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    use crate::vdisplay::ActiveKind;
+    const NAME: &str = "a_vr_connect_reads_the_session_a_running_hand_back_leaves";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_some()
+    {
+        return;
+    }
+    goes_live(ActiveKind::Gaming);
+    let _host = host(20017, 0);
+    let _driver = driver(0, 0);
+    set_backend_id("libei");
+    adopted();
+    assert!(crate::vdisplay::release_managed_session(), "one is held");
+    assert!(wait_for(|| at_home("held").exists()), "it runs");
+    let client = std::thread::spawn(|| dial(20017, Some(headset())));
+    // The session opens just before the aim. An aim that reads the box at once has done so
+    // within the pause; without the pause this test passes on one.
+    assert!(wait_for(|| opened() == 1));
+    std::thread::sleep(Duration::from_millis(500));
+    goes_live(ActiveKind::DesktopKde);
+    go();
+    let client = client.join().expect("the client");
+    assert!(client.vr().is_some());
+    assert!(wait_for(|| default_backend() == Backend::KwinFakeInput));
+    assert_eq!(ei_relay(), None, "Game Mode's socket");
+}
+
+/// A rebuild follows the live session and leaves a Game Mode left behind to the next connect:
+/// its stop would widen the stream's gap.
+#[test]
+fn a_rebuild_releases_no_game_mode_left_behind() {
+    const NAME: &str = "a_rebuild_releases_no_game_mode_left_behind";
+    if child_with(NAME, false, |c, home| game_mode(c, home, LEFT)).is_some() {
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    crate::vdisplay::restore_takeover_on_startup();
+    let resolve = |revive| {
+        let auto = punktfunk_core::config::CompositorPref::Auto;
+        crate::compositor_route::resolve_compositor(auto, false, false, revive).expect("a desktop")
+    };
+    resolve(false);
+    assert_eq!(hand_back_planned(), Some(false), "still held");
+    resolve(true);
+    assert_eq!(hand_back_planned(), None, "nothing is held");
+}
