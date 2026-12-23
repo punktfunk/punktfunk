@@ -34,10 +34,9 @@ impl Tree {
                 self.activate(on, fire);
                 MenuPulse::Confirm
             }),
-            MenuEvent::Back => {
-                self.offer(Event::Back, fire);
-                None
-            }
+            MenuEvent::Secondary => self.told(Event::Secondary, fire),
+            MenuEvent::Tertiary => self.told(Event::Tertiary, fire),
+            MenuEvent::Back => self.told(Event::Back, fire),
             _ => None,
         }
     }
@@ -252,6 +251,12 @@ impl Tree {
     fn activate(&mut self, on: NodeId, fire: Fire) {
         self.plate.press();
         self.fire(on, Event::Activate, fire);
+    }
+
+    /// Offers `ev`, whose pulse is the listener's to give.
+    fn told(&self, ev: Event, fire: Fire) -> Option<MenuPulse> {
+        self.offer(ev, fire);
+        None
     }
 
     /// Offers `ev` to each listener from the focused node up, until one acts on it. With no

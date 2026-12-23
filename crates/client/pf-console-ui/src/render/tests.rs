@@ -171,6 +171,31 @@ fn a_listener_that_acts_on_a_direction_keeps_focus() {
     assert!(matches!(passed, Some(MenuPulse::Move)));
 }
 
+/// The pad's other verbs go up from what has focus to the first node that takes them.
+#[test]
+fn a_verb_goes_up_from_the_focused_node() {
+    let (mut tree, scroll, blocks) = list(2);
+    tree.name(scroll, 9);
+    tree.listen(scroll, "secondary", true);
+    tree.listen(blocks[1], "secondary", true);
+    tree.listen(scroll, "tertiary", true);
+    tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+    let mut heard = Vec::new();
+    for (ev, taker) in [
+        (MenuEvent::Secondary, 1),
+        (MenuEvent::Secondary, 9),
+        (MenuEvent::Tertiary, 9),
+    ] {
+        let pulse = tree.menu(ev, &mut |name, ev| {
+            heard.push((name, ev));
+            name == taker
+        });
+        assert!(pulse.is_none(), "the listener's owner answers");
+    }
+    let [second, third] = [Event::Secondary, Event::Tertiary];
+    assert_eq!(heard, [(1, second), (1, second), (9, second), (9, third)]);
+}
+
 #[test]
 fn a_removed_focus_goes_to_its_nearest_neighbour() {
     let (mut tree, _, blocks) = list(4);

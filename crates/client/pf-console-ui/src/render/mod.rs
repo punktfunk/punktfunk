@@ -41,6 +41,10 @@ pub(crate) enum Event {
     /// Focus arrived on it: a person moved it here, or it landed here on its own, as the first
     /// target or in place of one that went.
     Focus,
+    /// The pad's second verb, on what has focus.
+    Secondary,
+    /// The pad's third verb, on what has focus.
+    Tertiary,
     Back,
 }
 
@@ -51,6 +55,8 @@ impl Event {
             Event::Activate => "activate",
             Event::Move(_) => "move",
             Event::Focus => "focus",
+            Event::Secondary => "secondary",
+            Event::Tertiary => "tertiary",
             Event::Back => "back",
         }
     }
