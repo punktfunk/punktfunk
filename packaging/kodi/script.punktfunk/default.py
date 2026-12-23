@@ -31,7 +31,7 @@ def main():
     session = f"/bin/sh {root}/session.sh"
     command = [
         "systemd-run", "--unit=punktfunk-kodi", "--description=Punktfunk", "--collect",
-        "--no-block",
+        "--no-block", "--property=SyslogIdentifier=punktfunk-kodi",
         # It holds the remote's receiver, which the client reads itself.
         "--property=Conflicts=eventlircd.service",
         f"--property=ExecStartPre={session} begin",

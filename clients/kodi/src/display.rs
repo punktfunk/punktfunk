@@ -153,14 +153,14 @@ impl FbDisplay {
             last: Instant::now(),
         };
         display.surface.canvas().clear(Color::BLACK);
-        // Three pans that wait take two refreshes at least.
+        // The kernel may skip the first pan, and the second ends at a refresh if pans wait. Two
+        // more that wait take two refreshes then.
+        display.flip()?;
+        display.flip()?;
         let started = Instant::now();
-        for _ in 0..3 {
-            display.flip()?;
-        }
-        let pan_waits = started.elapsed() > display.period() * 3 / 2;
-        display.pan_waits = pan_waits;
-        tracing::info!(pan_waits, ?output, "framebuffer");
+        display.flip()?;
+        display.flip()?;
+        display.pan_waits = started.elapsed() > display.period() * 3 / 2;
         Ok(display)
     }
 
@@ -183,16 +183,18 @@ impl FbDisplay {
         }
         drop(drawn);
         self.var[YOFFSET] = next * self.var[YRES];
-        ioctl(&self.fb, FBIOPAN_DISPLAY, &mut self.var).context("show the framebuffer page")?;
         self.page = next;
-        if !self.pan_waits {
-            self.wait_refresh()?;
-        }
-        Ok(())
+        self.show_page()
     }
 
-    fn wait_refresh(&self) -> Result<()> {
-        ioctl(&self.fb, FBIO_WAITFORVSYNC, &mut 0u32).context("wait for the display")
+    /// Shows the current page, again if it is up already, and returns at the refresh. A kernel
+    /// whose pans wait may return from `FBIO_WAITFORVSYNC` at once, so only the others use it.
+    fn show_page(&mut self) -> Result<()> {
+        ioctl(&self.fb, FBIOPAN_DISPLAY, &mut self.var).context("show the framebuffer page")?;
+        if !self.pan_waits {
+            ioctl(&self.fb, FBIO_WAITFORVSYNC, &mut 0u32).context("wait for the display")?;
+        }
+        Ok(())
     }
 }
 
@@ -209,11 +211,10 @@ impl Display for FbDisplay {
         let draws = self.ui || !self.stream;
         if draws || !self.clear {
             let canvas = self.surface.canvas();
-            canvas.clear(if self.stream {
-                Color::TRANSPARENT
-            } else {
-                Color::BLACK
-            });
+            // The console covers every pixel of a surface that no stream lies under.
+            if self.stream {
+                canvas.clear(Color::TRANSPARENT);
+            }
             if draws {
                 ui(canvas);
             }
@@ -224,7 +225,7 @@ impl Display for FbDisplay {
             self.flip()?;
             self.clear = !draws;
         } else {
-            self.wait_refresh()?;
+            self.show_page()?;
         }
         let period = self.period();
         let missed = self.last.elapsed() > period * 3 / 2;
