@@ -445,6 +445,9 @@ pub struct Live {
     /// The long-term slot the next frame predicts from alone: the anchor of a loss the DPB no
     /// longer reaches ([`NvSession::force_kept`]).
     ltr_force: Option<usize>,
+    /// The newest frame coded without a long-term mark, or the IDR. Only such a frame moves the
+    /// short-term window on, and an HEVC slice can't name a picture more than 2^15 back.
+    ltr_unmarked: i64,
     /// Slots marked since the last IDR, one bit each. The driver holds a marked picture until
     /// the next IDR whatever this table says, and each one takes a short-term DPB place.
     ltr_held: u32,
@@ -475,6 +478,7 @@ impl Default for Live {
             ltr_next: 0,
             kept: crate::rfi::Kept::default(),
             ltr_force: None,
+            ltr_unmarked: 0,
             ltr_held: 0,
         }
     }
@@ -1416,7 +1420,7 @@ impl NvSession {
     /// The long-term step frame `ts` would take: the slot it marks and the one it forces.
     /// Under confirmed references, the newest confirmed slot ([`crate::rfi::ltr_acked_step`]);
     /// otherwise the kept candidate's mark ([`crate::rfi::Kept`]) and a late loss's anchor.
-    /// `None` without long-term slots.
+    /// One frame in [`crate::rfi::KEEP_REACH`] takes no mark. `None` without long-term slots.
     fn ltr_peek(&mut self, ts: i64) -> Option<LtrStep> {
         let n = self.ltr_frames as usize;
         if self.ltr_slots.len() != n {
@@ -1428,14 +1432,15 @@ impl NvSession {
         }
         let slots = &self.live.ltr_slots;
         let force = self.live.ltr_force.and_then(|f| slots[f].map(|w| (f, w)));
+        let markable = ts - self.live.ltr_unmarked < crate::rfi::KEEP_REACH;
         if let Some(acked) = self.reference_floor {
             // A kept anchor outranks the newest confirmed slot, which reaches back less far.
             let (mark, confirmed) = crate::rfi::ltr_acked_step(slots, &acked, ts, self.ltr_next);
-            let mark = mark.filter(|&m| force.is_none_or(|(f, _)| f != m));
+            let mark = mark.filter(|&m| markable && force.is_none_or(|(f, _)| f != m));
             return Some((mark, force.or(confirmed)));
         }
         let mut kept = self.live.kept;
-        let keep = kept.step(ts, true, self.confirmed.as_ref(), |w| {
+        let keep = kept.step(ts, markable, self.confirmed.as_ref(), |w| {
             slots.contains(&Some(w))
         });
         let free =
@@ -1461,6 +1466,9 @@ impl NvSession {
         }
         live.ltr_force = None;
         let marked = matches!(step, Some((Some(_), _)));
+        if idr || !marked {
+            live.ltr_unmarked = ts;
+        }
         if let Some((Some(m), _)) = step {
             live.ltr_slots[m] = Some(ts);
             live.ltr_held |= 1 << m;
@@ -2543,6 +2551,33 @@ mod recovery_tests {
                 .all(|&w| w < lost || w == s.frame_idx - 1),
             "no slot holds a picture that chained from the loss"
         );
+    }
+
+    /// Only a frame with no long-term mark moves the short-term window on. A client that confirms
+    /// each frame at once lets every frame take a mark, with or without confirmed references.
+    #[test]
+    fn the_short_term_window_moves_on_while_every_frame_is_confirmed() {
+        for floor in [false, true] {
+            let mut s = stub_session(Codec::H265, 128);
+            s.ltr_frames = crate::nvenc_core::LTR_FRAMES;
+            encode(&mut s).expect("the opening IDR");
+            let (mut run, mut longest) = (0, 0);
+            for f in 1..1000 {
+                s.confirmed = Some(Acked {
+                    last: f - 1,
+                    mask: u16::MAX,
+                });
+                s.reference_floor = s.confirmed.filter(|_| floor);
+                encode(&mut s).expect("the stub driver accepts every picture");
+                run = if s.ltr_slots.contains(&Some(f)) {
+                    run + 1
+                } else {
+                    0
+                };
+                longest = longest.max(run);
+            }
+            assert_eq!(longest, crate::rfi::KEEP_REACH - 1, "floor: {floor}");
+        }
     }
 
     /// Two HEVC slices, as an AU grows.
