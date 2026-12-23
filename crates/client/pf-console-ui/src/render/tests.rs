@@ -1195,6 +1195,35 @@ fn a_pinned_column_clears_the_panel_beside_it() {
     }
 }
 
+/// New data in a painter with a width and a height draws without a layout, and it stands where a
+/// layout would have it. Without one of the two, or growing, it is measured again.
+#[test]
+fn a_painter_of_a_set_size_changes_without_a_layout() {
+    for (width, height, grow, layouts) in [
+        (Some(60.0), Some(30.0), false, 0),
+        (Some(60.0), None, false, 1),
+        (None, Some(30.0), false, 1),
+        (Some(60.0), Some(30.0), true, 1),
+    ] {
+        let mut tree = Tree::default();
+        let (painted, under) = (block(&mut tree, 10.0), block(&mut tree, 20.0));
+        tree.set(painted, Attr::Width(width));
+        tree.set(painted, Attr::Height(height));
+        tree.set(painted, Attr::Grow(grow));
+        tree.append(tree.root(), painted);
+        tree.append(tree.root(), under);
+        frame(&mut tree);
+        tree.set(painted, Attr::Painter(Some(Painted::new(Block(50.0)))));
+        frame(&mut tree);
+        let what = format!("{width:?} {height:?} {grow}");
+        assert_eq!((tree.done.edits, tree.done.layouts), (1, layouts), "{what}");
+        let stood = [painted, under].map(|n| tree.node(n).rect);
+        frame_at(&mut tree, (500.0, 300.0), 1.0);
+        frame(&mut tree);
+        assert_eq!([painted, under].map(|n| tree.node(n).rect), stood, "{what}");
+    }
+}
+
 #[test]
 fn a_card_keeps_to_its_share_of_the_row() {
     let (mut tree, _, cards) = page(3, Follow::Start);

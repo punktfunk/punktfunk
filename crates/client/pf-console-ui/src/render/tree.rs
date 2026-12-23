@@ -575,7 +575,9 @@ impl Tree {
             Attr::Id(id) => self.node_mut(node).id = id,
             Attr::Painter(painter) => {
                 self.node_mut(node).kind = Kind::Paint(painter);
-                self.resized(node);
+                if !self.sized(node) {
+                    self.resized(node);
+                }
             }
             Attr::Send(moves, to) => self.motion(node).send(moves, to),
             Attr::Enter(enter) => self.motion(node).enter = enter,
@@ -694,6 +696,14 @@ impl Tree {
         change(&mut style);
         self.nodes.set_style(node, style).expect("a live node");
         self.dirty = true;
+    }
+
+    /// Whether `node` keeps its size whatever it holds. One that grows does not: what it holds is
+    /// the least it can be.
+    fn sized(&self, node: NodeId) -> bool {
+        let l = &self.node(node).lengths;
+        let grows = self.nodes.style(node).expect("a live node").flex_grow > 0.0;
+        l.width.is_some() && l.height.is_some() && !grows
     }
 
     /// `node` may measure another size than it did.
