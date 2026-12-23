@@ -233,6 +233,13 @@ mod imp {
     const RETURN_WITHIN: Duration = Duration::from_secs(20);
     #[cfg(test)]
     pub(in crate::native) const RETURN_WITHIN: Duration = Duration::from_secs(3);
+    /// How long a launch waits for an input aim that still runs. A hand-back of Game Mode under
+    /// way can take 30 s more: Steam gets 20 s to end its game, the restart 10 s. The box's own
+    /// session then has 25 s to come up, and the last 5 s are spare.
+    #[cfg(not(test))]
+    const AIM_WITHIN: Duration = Duration::from_secs(60);
+    #[cfg(test)]
+    pub(in crate::native) const AIM_WITHIN: Duration = Duration::from_secs(8);
 
     #[cfg(not(test))]
     use crate::encode::open_video;
@@ -665,6 +672,7 @@ mod imp {
                 before: None,
                 openxr: openxr.is_ok(),
                 reports: Arc::default(),
+                aim: Aim::Settled,
             };
             Ok(Some((answer, session)))
         }
@@ -1500,6 +1508,18 @@ mod imp {
         openxr: bool,
         /// Shared with this session's [`VrPoses`].
         reports: Arc<Mutex<[Reports; 2]>>,
+        /// What a start of SteamVR waits for ([`Self::aimed`]).
+        pub(in crate::native) aim: Aim,
+    }
+
+    /// A connect's aim of the input at the desktop session its game runs in
+    /// ([`aim_vr_input`](crate::compositor_route::aim_vr_input)).
+    pub(in crate::native) enum Aim {
+        /// The aim is through.
+        Settled,
+        /// The aim still waits: for Game Mode's hand-back and the session the hand-back brings back,
+        /// or for a Steam that closes a game.
+        Running(tokio::task::JoinHandle<()>),
     }
 
     impl Drop for VrSession {
@@ -1554,10 +1574,12 @@ mod imp {
         /// one-second slices that check `stopping`: up to [`RETURN_WITHIN`], or [`Owned::by`] of
         /// a run of the host's, this session's or one under way. A slice starts SteamVR once when
         /// none of its processes runs: at bring-up, and once more after the session's first
-        /// frame. A launch whose setup stalls is ended and followed by one more
-        /// ([`VrHost::setup_stalled`]). Each slice applies the ownership rule. A dead source was
-        /// dropped first, which ended its session on the driver. A new one draws in the range the
-        /// request's plan streams. A source that does not start ends the session with its cause.
+        /// frame. While the input aim still runs ([`Self::aimed`]) the wait is [`AIM_WITHIN`], and
+        /// a launch goes ahead without that aim at its end. A launch whose setup stalls is ended
+        /// and followed by one more ([`VrHost::setup_stalled`]). Each slice applies the ownership
+        /// rule. A dead source was dropped first, which ended its session on the driver. A new
+        /// one draws in the range the request's plan streams. A source that does not start ends
+        /// the session with its cause.
         pub(in crate::native::stream) fn start(
             &mut self,
             req: &BuildRequest,
@@ -1568,7 +1590,12 @@ mod imp {
             }
             let may = !self.streamed || !self.relaunched;
             let mut launched = false;
-            let mut deadline = Instant::now() + RETURN_WITHIN;
+            let within = if self.aimed() {
+                RETURN_WITHIN
+            } else {
+                AIM_WITHIN
+            };
+            let mut deadline = Instant::now() + within;
             loop {
                 let mut source = match self.source.take() {
                     Some(source) => source,
@@ -1581,7 +1608,7 @@ mod imp {
                     if stopping() {
                         anyhow::bail!("the session stopped while its vr source started");
                     }
-                    if !launched && may {
+                    if !launched && may && (self.aimed() || Instant::now() >= deadline) {
                         if let Some((by, launch)) = self.host.ensure_running(&stopping)? {
                             launched = true;
                             self.relaunched |= self.streamed && launch;
@@ -1615,6 +1642,14 @@ mod imp {
                 }
                 drop(source);
                 std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        /// Whether the aim is through, so the desktop session SteamVR starts in is there to stay.
+        fn aimed(&self) -> bool {
+            match &self.aim {
+                Aim::Settled => true,
+                Aim::Running(aim) => aim.is_finished(),
             }
         }
 
@@ -2776,6 +2811,7 @@ mod imp {
                 before: None,
                 openxr: true,
                 reports: Arc::default(),
+                aim: Aim::Settled,
             }
         }
 

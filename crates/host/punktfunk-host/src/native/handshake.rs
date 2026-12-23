@@ -726,6 +726,16 @@ pub(super) async fn negotiate(
         .context("client-requested mode")?;
     crate::encode::validate_refresh(hello.mode.refresh_hz).context("client-requested mode")?;
 
+    // No display, but the keys and the mouse need a session to go to. A miss costs them, never the
+    // connect.
+    #[cfg(target_os = "linux")]
+    let vr = match vr {
+        Some((answer, mut session)) => {
+            session.aim = aim_vr_input(n.stop.clone()).await;
+            Some((answer, session))
+        }
+        None => None,
+    };
     let (mut compositor, mut gamescope_route) = match vr {
         Some(_) => (None, None),
         None => negotiate_compositor(&n, &hello).await?,
@@ -1811,6 +1821,42 @@ fn welcome_host_caps2(source: Punktfunk1Source, caps: &LiveCaps) -> u8 {
             }
             _ => 0,
         }
+}
+
+/// How long a VR connect waits for its input. The handshake and the Mac's connect each end after
+/// 10 s, so the other steps keep 6 s.
+#[cfg(target_os = "linux")]
+const VR_AIM_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// [`aim_vr_input`](crate::compositor_route::aim_vr_input) off the async thread, waited for at
+/// most [`VR_AIM_WITHIN`]: a hand-back of Game Mode or a Steam that closes a game holds it for
+/// longer. It then finishes by itself, or ends unused once `stop` is set. Input arrives once it
+/// has finished, and the session starts SteamVR after it.
+#[cfg(target_os = "linux")]
+async fn aim_vr_input(
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> super::stream::vr::Aim {
+    use super::stream::vr::Aim;
+    let aim = move || {
+        crate::compositor_route::aim_vr_input(|| stop.load(Ordering::SeqCst));
+        #[cfg(test)]
+        crate::compositor_route::tests::AIMS_ENDED.fetch_add(1, Ordering::SeqCst);
+    };
+    let mut aim = tokio::task::spawn_blocking(aim);
+    match tokio::time::timeout(VR_AIM_WITHIN, &mut aim).await {
+        Ok(Ok(())) => Aim::Settled,
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "vr: input not aimed at the live session");
+            Aim::Settled
+        }
+        Err(_) => {
+            tracing::warn!(
+                waited = ?VR_AIM_WITHIN,
+                "vr: input not aimed yet, the connect goes on without it"
+            );
+            Aim::Running(aim)
+        }
+    }
 }
 
 /// Compositor for Welcome plus the gamescope route as a value; synthetic has neither. A seat's

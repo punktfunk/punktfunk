@@ -8,9 +8,9 @@
 use super::*;
 use crate::native::stream::vr::{
     driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, with_steamvr,
-    Fails, SteamvrFiles, SteamvrSetup, AGAIN_WITHIN, AU_LEN, END_WITHIN, HANDED_OVER, HDR_OPENS,
-    KEEP_FOR, KILL_WITHIN, LEFT_WITHIN, QUIT_WITHIN, RETURN_WITHIN, SETUP_WITHIN, START_WITHIN,
-    TERM_WITHIN,
+    Fails, SteamvrFiles, SteamvrSetup, AGAIN_WITHIN, AIM_WITHIN, AU_LEN, END_WITHIN, HANDED_OVER,
+    HDR_OPENS, KEEP_FOR, KILL_WITHIN, LEFT_WITHIN, QUIT_WITHIN, RETURN_WITHIN, SETUP_WITHIN,
+    START_WITHIN, TERM_WITHIN,
 };
 use pf_vr::proto::VERSION;
 use punktfunk_core::client::{ConnectParams, NativeClient};
@@ -36,6 +36,16 @@ const MODE: punktfunk_core::Mode = punktfunk_core::Mode {
 /// Run `test` in a child with the gate `on`, and return what it printed and logged. `None` in
 /// the child, which runs the body and logs to its standard error.
 fn child(test: &str, on: bool) -> Option<String> {
+    child_with(test, on, |_, _| ())
+}
+
+/// [`child`], with `set_up` run on its command and its home before it starts. What `set_up`
+/// returns lives until the child has exited.
+fn child_with<T>(
+    test: &str,
+    on: bool,
+    set_up: impl FnOnce(&mut std::process::Command, &std::path::Path) -> T,
+) -> Option<String> {
     if std::env::var_os(CHILD).is_some() {
         let _ = tracing_subscriber::fmt()
             .with_env_filter("info")
@@ -65,6 +75,7 @@ fn child(test: &str, on: bool) -> Option<String> {
     if on {
         child.env("PUNKTFUNK_VR", "1");
     }
+    let _held = set_up(&mut child, runtime.path());
     let out = bounded(child, test);
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -959,7 +970,7 @@ fn a_vr_session_keeps_the_headsets_exact_rate() {
 
 /// A driver that connects and never draws leaves bring-up waiting for the first frame no
 /// longer than the return window, and the session ends. The limit tells that window's 3 s from
-/// the 30 s a source waits for a first frame by itself.
+/// the [`AIM_WITHIN`] of a start whose aim still runs.
 #[test]
 fn a_vr_session_whose_driver_draws_nothing_ends() {
     if child("a_vr_session_whose_driver_draws_nothing_ends", true).is_some() {
@@ -977,7 +988,7 @@ fn a_vr_session_whose_driver_draws_nothing_ends() {
     assert!(client.vr().is_some());
     while client.next_frame(HANG).is_ok() {}
     let took = answered.elapsed();
-    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    assert!(took < RETURN_WITHIN + MARGIN, "{took:?}");
     assert_eq!(seen(&fake).0, 0, "a launch beside the owner's steamvr");
     drop(client);
     host.join().unwrap().unwrap();
@@ -3751,4 +3762,790 @@ fn a_session_without_a_crashing_home_is_told_nothing() {
     host.join().unwrap().unwrap();
     stop.store(true, Ordering::Relaxed);
     driver.join().expect("the driver");
+}
+
+/// The libei socket of the gamescope [`game_mode`] stands in for.
+const EI_SOCKET: &str = "gamescope-7-ei";
+
+/// A box in Game Mode: its gamescope's libei socket listens, outside the child's process tree,
+/// and an earlier host left the takeover `record`. `systemctl` does nothing and succeeds.
+fn game_mode(
+    child: &mut std::process::Command,
+    home: &std::path::Path,
+    record: &str,
+) -> std::os::unix::net::UnixListener {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(home.join("punktfunk-session-takeover.json"), record).expect("the record");
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin).expect("a bin dir");
+    std::fs::write(bin.join("systemctl"), "#!/bin/sh\nexit 0\n").expect("a systemctl");
+    std::fs::set_permissions(bin.join("systemctl"), PermissionsExt::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    child
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .env("PUNKTFUNK_SESSION_LAYOUT", "0");
+    std::os::unix::net::UnixListener::bind(home.join(EI_SOCKET)).expect("a libei socket")
+}
+
+/// The [`game_mode`] whose `systemctl` holds a call that names `verb` until the test calls [`go`].
+/// The call itself leaves the file `held` in the home. The host's own budget ends it after 10 s.
+fn slow_game_mode(
+    child: &mut std::process::Command,
+    home: &std::path::Path,
+    record: &str,
+    verb: &str,
+) -> std::os::unix::net::UnixListener {
+    let socket = game_mode(child, home, record);
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *{verb}*) : > \"$HOME/held\"\n\
+         i=0; while [ ! -e \"$HOME/go\" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done;; \
+         esac\nexit 0\n"
+    );
+    std::fs::write(home.join("bin/systemctl"), script).expect("a systemctl");
+    socket
+}
+
+/// A file in the child's home.
+fn at_home(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(&std::env::var_os("HOME").expect("the child's home")).join(name)
+}
+
+/// Let the call [`slow_game_mode`] holds return.
+fn go() {
+    std::fs::write(at_home("go"), "").expect("the file");
+}
+
+/// A takeover whose hand-back is one `systemctl` call.
+const TAKEN: &str = r#"{"stopped_autologin":[],"steamos":false,"forced_screen_env":true}"#;
+
+/// A takeover of the box's Game Mode, from a host that masked it.
+const LEFT: &str =
+    r#"{"stopped_autologin":["gamescope-session-plus@steam.service"],"steamos":false}"#;
+
+/// [`LEFT`], with the host's own session still running.
+const LEFT_RUNNING: &str = r#"{"stopped_autologin":["gamescope-session-plus@steam.service"],"steamos":false,"managed_session":true}"#;
+
+/// The account's Steam, running until this drops: a process of that name, whose pid Steam's own
+/// file names.
+struct Steam(std::process::Child);
+
+impl Drop for Steam {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn steam_runs() -> Steam {
+    use std::os::unix::fs::PermissionsExt;
+    let (steam, dir) = (at_home("steam"), at_home(".steam"));
+    std::fs::write(&steam, "#!/bin/sh\nread -r _\n").expect("a steam");
+    std::fs::set_permissions(&steam, PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(&dir).expect("steam's folder");
+    let stdin = std::process::Stdio::piped();
+    let child = std::process::Command::new(&steam).stdin(stdin).spawn();
+    let steam = Steam(child.expect("steam"));
+    std::fs::write(dir.join("steam.pid"), steam.0.id().to_string()).expect("the pid file");
+    let home = at_home("");
+    assert!(wait_for(|| crate::vdisplay::home_steam_pid(&home).is_some()));
+    steam
+}
+
+/// The connects from here on find a session of `kind` live.
+fn goes_live(kind: crate::vdisplay::ActiveKind) {
+    *crate::compositor_route::tests::LIVE.lock().unwrap() = Some(kind);
+}
+
+/// The takeover the host holds, and whether its hand-back is planned.
+fn hand_back_planned() -> Option<bool> {
+    crate::vdisplay::held_managed_session().map(|held| held.restore_in.is_some())
+}
+
+/// Wait until the host has taken over the record of the last one. Its port and its VR socket
+/// answer before that; its first connect is served after it.
+fn adopted() {
+    assert!(wait_for(|| hand_back_planned() == Some(true)));
+}
+
+/// The socket the libei injector is pointed at.
+fn ei_relay() -> Option<String> {
+    let home = std::env::var("XDG_RUNTIME_DIR").expect("the child's runtime dir");
+    let relay = std::fs::read_to_string(pf_paths::gamescope_ei_socket_file(Some(&home))).ok()?;
+    relay.lines().next().map(str::to_owned)
+}
+
+/// A VR connect sends keys and mouse to the session that is live, by the backend a stream with a
+/// display takes there. Only Game Mode's names a socket. With no session live the client still
+/// gets VR, and input stays where it was.
+#[test]
+fn a_vr_connect_aims_input_at_the_live_session() {
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    use crate::vdisplay::ActiveKind::{self, *};
+    const NAME: &str = "a_vr_connect_aims_input_at_the_live_session";
+    if child_with(NAME, true, |c, home| game_mode(c, home, TAKEN)).is_some() {
+        return;
+    }
+    let _host = host(20010, 0);
+    let _driver = driver(0, 0);
+    let flat = || {
+        let auto = punktfunk_core::config::CompositorPref::Auto;
+        crate::compositor_route::resolve_compositor(auto, false, false, true)
+    };
+    for (kind, want) in [
+        (Gaming, Backend::GamescopeEi),
+        (DesktopKde, Backend::KwinFakeInput),
+        (DesktopGnome, Backend::Libei),
+        (DesktopHyprland, Backend::WlrVirtual),
+        (DesktopWlroots, Backend::WlrVirtual),
+        (DesktopNiri, Backend::WlrVirtual),
+        (DesktopMango, Backend::WlrVirtual),
+        (DesktopUmbriel, Backend::WlrLayout),
+        (ActiveKind::None, Backend::Libei),
+    ] {
+        goes_live(kind);
+        let elsewhere = if kind == DesktopGnome {
+            "kwin"
+        } else {
+            "libei"
+        };
+        set_backend_id(elsewhere);
+        let epoch = crate::vdisplay::session_epoch();
+        let client = dial(20010, Some(headset()));
+        assert!(client.vr().is_some(), "{kind:?} answers vr");
+        // Each desktop is another instance than the session before it.
+        let desktop = !matches!(kind, Gaming | ActiveKind::None);
+        let bumped = crate::vdisplay::session_epoch() != epoch;
+        assert_eq!(bumped, desktop, "{kind:?}");
+        assert!(pf_host_config::session::get().is_some(), "{kind:?} stored");
+        assert_eq!(default_backend(), want, "{kind:?}");
+        let relay = (kind == Gaming).then(|| EI_SOCKET.to_owned());
+        assert_eq!(ei_relay(), relay, "{kind:?}");
+        let _ = std::fs::remove_file(pf_paths::gamescope_ei_socket_file(
+            std::env::var("XDG_RUNTIME_DIR").ok().as_deref(),
+        ));
+        leaves(client);
+        set_backend_id(elsewhere);
+        assert_eq!(flat().is_ok(), kind != ActiveKind::None, "{kind:?}");
+        assert_eq!(default_backend(), want, "{kind:?} with a display");
+    }
+}
+
+/// A VR session keeps the Game Mode takeover it connects into: its connect cancels the planned
+/// hand-back, and its end plans it again.
+#[test]
+fn a_vr_session_keeps_game_mode_until_it_ends() {
+    const NAME: &str = "a_vr_session_keeps_game_mode_until_it_ends";
+    if child_with(NAME, true, |c, home| game_mode(c, home, TAKEN)).is_some() {
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::Gaming);
+    let _host = host(20011, 0);
+    let _driver = driver(0, 0);
+    adopted();
+    let client = dial(20011, Some(headset()));
+    assert!(client.vr().is_some());
+    assert_eq!(hand_back_planned(), Some(false), "while vr runs");
+    trailed(&client, |n| n >= 10);
+    client.disconnect_quit();
+    drop(client);
+    assert!(wait_for(|| hand_back_planned() == Some(true)));
+}
+
+/// Under a `PUNKTFUNK_COMPOSITOR` pin a VR connect leaves the input backend and the host's
+/// session to the operator. It still keeps Game Mode and names its socket.
+#[test]
+fn a_pin_keeps_the_input_backend_of_a_vr_session() {
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    const NAME: &str = "a_pin_keeps_the_input_backend_of_a_vr_session";
+    let pinned = |c: &mut std::process::Command, home: &std::path::Path| {
+        c.env("PUNKTFUNK_COMPOSITOR", "kwin");
+        game_mode(c, home, TAKEN)
+    };
+    if child_with(NAME, true, pinned).is_some() {
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::Gaming);
+    let _host = host(20012, 0);
+    let _driver = driver(0, 0);
+    set_backend_id("libei");
+    let client = dial(20012, Some(headset()));
+    assert!(client.vr().is_some());
+    assert_eq!(default_backend(), Backend::Libei);
+    assert!(pf_host_config::session::get().is_none(), "session stored");
+    assert_eq!(ei_relay().as_deref(), Some(EI_SOCKET));
+    assert_eq!(hand_back_planned(), Some(false));
+}
+
+/// A box that left the takeover for its desktop gets it back at a VR connect, whose cancelled
+/// hand-back would have given it: the host's Steam would hold SteamVR away from the desktop.
+#[test]
+fn a_vr_connect_on_a_desktop_releases_the_game_mode_left_behind() {
+    const NAME: &str = "a_vr_connect_on_a_desktop_releases_the_game_mode_left_behind";
+    if child_with(NAME, true, |c, home| game_mode(c, home, LEFT)).is_some() {
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    let _host = host(20013, 0);
+    let _driver = driver(0, 0);
+    adopted();
+    server_hello(20013, vr_hello(true, true));
+    assert_eq!(hand_back_planned(), None, "nothing is held");
+}
+
+/// An aim that takes longer than the handshake may last does not cost the connect: the client
+/// gets VR after the four seconds a connect waits for it, and its input once the aim is through.
+/// That input goes to the session live then, not to the one the aim found first.
+#[test]
+fn a_slow_aim_does_not_cost_the_vr_connect() {
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    const NAME: &str = "a_slow_aim_does_not_cost_the_vr_connect";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, LEFT, "unmask")
+    })
+    .is_some()
+    {
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    let _host = host(20014, 0);
+    let _driver = driver(0, 0);
+    set_backend_id("libei");
+    // The desktop changes once the aim has read the one before it.
+    let changes = std::thread::spawn(|| {
+        assert!(wait_for(|| at_home("held").exists()));
+        goes_live(crate::vdisplay::ActiveKind::DesktopNiri);
+    });
+    let from = Instant::now();
+    let client = dial(20014, Some(headset()));
+    let waited = from.elapsed();
+    assert!(client.vr().is_some());
+    assert!((4..8).contains(&waited.as_secs()), "{waited:?}");
+    changes.join().expect("the change");
+    trailed(&client, |n| n >= 10);
+    go();
+    assert!(wait_for(|| default_backend() != Backend::Libei));
+    assert_eq!(default_backend(), Backend::WlrVirtual);
+}
+
+/// A Game Mode session kept beside a live desktop holds the Steam that starts the VR game, so
+/// input goes to its gamescope and to no other one's socket. With Steam elsewhere it goes to the
+/// desktop. Neither the Steam nor the session is real here: a flag says Steam runs in it, and the
+/// only gamescope runs outside it, so the host names no socket. Which process counts as that
+/// Steam, and which socket is that session's, only a box shows.
+#[test]
+fn a_vr_connect_aims_input_at_the_kept_game_mode_steam_runs_in() {
+    use crate::compositor_route::tests::STEAM_IN_MANAGED;
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    const NAME: &str = "a_vr_connect_aims_input_at_the_kept_game_mode_steam_runs_in";
+    if let Some(said) = child_with(NAME, true, |c, home| game_mode(c, home, TAKEN)) {
+        let looked = "no connectable gamescope EIS socket found";
+        assert_eq!(said.matches(looked).count(), 1, "{said}");
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    let _host = host(20015, 0);
+    let _driver = driver(0, 0);
+    for (kept, want) in [
+        (true, Backend::GamescopeEi),
+        (false, Backend::KwinFakeInput),
+    ] {
+        STEAM_IN_MANAGED.store(kept, Ordering::SeqCst);
+        set_backend_id("libei");
+        let client = dial(20015, Some(headset()));
+        assert!(client.vr().is_some());
+        assert_eq!(default_backend(), want, "kept: {kept}");
+        assert_eq!(ei_relay(), None, "kept: {kept}");
+        leaves(client);
+    }
+}
+
+/// On a seat's own host a VR connect takes the seat's KWin desktop, in Game Mode too: a VR
+/// session starts no gamescope. Only one a stream left kept takes the input, once the seat's
+/// Steam runs in it; a flag says so here. The connect reads nothing of the box: no hand-back is
+/// cancelled, no session stored, no socket named.
+#[test]
+fn a_vr_connect_on_a_seat_aims_input_where_its_steam_runs() {
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    use crate::seats::session_switch::{in_game_mode, tests as seat_mode};
+    const NAME: &str = "a_vr_connect_on_a_seat_aims_input_where_its_steam_runs";
+    let seat = |c: &mut std::process::Command, home: &std::path::Path| {
+        c.env("PUNKTFUNK_SEAT_SESSION", "1")
+            .env("PUNKTFUNK_SEAT_ID", "0".repeat(32));
+        game_mode(c, home, TAKEN)
+    };
+    if child_with(NAME, true, seat).is_some() {
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::Gaming);
+    let _host = host(20016, 0);
+    let _driver = driver(0, 0);
+    for (game, kept, want) in [
+        (false, false, Backend::KwinFakeInput),
+        (true, false, Backend::KwinFakeInput),
+        (true, true, Backend::GamescopeEi),
+    ] {
+        if game {
+            seat_mode::play_game_mode();
+        }
+        assert_eq!(in_game_mode(), game);
+        seat_mode::STEAM_IN_KEPT.store(kept, Ordering::Relaxed);
+        set_backend_id("libei");
+        let client = dial(20016, Some(headset()));
+        assert!(client.vr().is_some());
+        assert_eq!(default_backend(), want, "game mode: {game}, kept: {kept}");
+        if !game {
+            assert_eq!(hand_back_planned(), Some(true), "the box's");
+        }
+        leaves(client);
+    }
+    set_backend_id("libei");
+    crate::compositor_route::aim_vr_input(|| true);
+    assert_eq!(
+        default_backend(),
+        Backend::Libei,
+        "a session that has ended"
+    );
+    assert!(pf_host_config::session::get().is_none(), "session stored");
+    assert_eq!(ei_relay(), None);
+}
+
+/// A VR connect during a hand-back of Game Mode waits for its end, then reads the session it
+/// leaves: here Game Mode runs before it, a desktop after.
+#[test]
+fn a_vr_connect_reads_the_session_a_running_hand_back_leaves() {
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    use crate::vdisplay::ActiveKind;
+    const NAME: &str = "a_vr_connect_reads_the_session_a_running_hand_back_leaves";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_some()
+    {
+        return;
+    }
+    goes_live(ActiveKind::Gaming);
+    let _host = host(20017, 0);
+    let _driver = driver(0, 0);
+    set_backend_id("libei");
+    adopted();
+    assert!(crate::vdisplay::release_managed_session(), "one is held");
+    assert!(wait_for(|| at_home("held").exists()), "it runs");
+    let client = std::thread::spawn(|| dial(20017, Some(headset())));
+    // The session opens just before the aim. An aim that reads the box at once has done so
+    // within the pause; without the pause this test passes on one.
+    assert!(wait_for(|| opened() == 1));
+    std::thread::sleep(Duration::from_millis(500));
+    goes_live(ActiveKind::DesktopKde);
+    go();
+    let client = client.join().expect("the client");
+    assert!(client.vr().is_some());
+    assert!(wait_for(|| default_backend() == Backend::KwinFakeInput));
+    assert_eq!(ei_relay(), None, "Game Mode's socket");
+}
+
+/// A rebuild follows the live session and leaves a Game Mode left behind to the next connect:
+/// its stop would widen the stream's gap.
+#[test]
+fn a_rebuild_releases_no_game_mode_left_behind() {
+    const NAME: &str = "a_rebuild_releases_no_game_mode_left_behind";
+    if child_with(NAME, false, |c, home| game_mode(c, home, LEFT)).is_some() {
+        return;
+    }
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    crate::vdisplay::restore_takeover_on_startup();
+    let resolve = |revive| {
+        let auto = punktfunk_core::config::CompositorPref::Auto;
+        crate::compositor_route::resolve_compositor(auto, false, false, revive).expect("a desktop")
+    };
+    resolve(false);
+    assert_eq!(hand_back_planned(), Some(false), "still held");
+    resolve(true);
+    assert_eq!(hand_back_planned(), None, "nothing is held");
+}
+
+/// A VR connect whose aim is held at the release of a Game Mode left behind, on a host that has
+/// to start SteamVR: the client and that SteamVR. The aim goes on at [`go`].
+fn held_aim(port: u16) -> (NativeClient, Arc<crate::native::stream::vr::FakeSteamvr>) {
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    crate::inject::set_backend_id("libei");
+    let fake = fake_steamvr(SteamvrSetup::default());
+    let _host = host(port, 0);
+    let client = dial(port, Some(headset()));
+    assert!(client.vr().is_some());
+    (client, fake)
+}
+
+/// SteamVR is started once a slow aim is through, not before, and the session streams.
+#[test]
+fn a_slow_aim_delays_the_steamvr_start() {
+    const NAME: &str = "a_slow_aim_delays_the_steamvr_start";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, LEFT, "unmask")
+    })
+    .is_some()
+    {
+        return;
+    }
+    let (client, fake) = held_aim(20018);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(seen(&fake).0, 0, "launches while the aim runs");
+    go();
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 1);
+}
+
+/// A session stopped while its start waits for the aim ends within a slice of that wait, not at
+/// the wait's end, and starts no SteamVR.
+#[test]
+fn a_stop_ends_the_wait_for_a_slow_aim() {
+    const NAME: &str = "a_stop_ends_the_wait_for_a_slow_aim";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, LEFT, "unmask")
+    })
+    .is_some()
+    {
+        return;
+    }
+    let (client, fake) = held_aim(20019);
+    let well_before_the_end = Instant::now() + AIM_WITHIN / 2;
+    client.disconnect_quit();
+    let ended = || started_host().is_some_and(|h| h.held().is_none());
+    assert!(by(well_before_the_end, ended));
+    go();
+    std::thread::sleep(AIM_WITHIN);
+    assert_eq!(seen(&fake).0, 0);
+}
+
+/// An aim that is through only after its session ended leaves the next session alone: its input
+/// backend, the session the host stores and that session's instance.
+#[test]
+fn a_late_aim_leaves_the_next_session_alone() {
+    use crate::compositor_route::tests::AIMS_ENDED;
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    use crate::vdisplay::ActiveKind;
+    const NAME: &str = "a_late_aim_leaves_the_next_session_alone";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, LEFT_RUNNING, "SIGKILL")
+    })
+    .is_some()
+    {
+        return;
+    }
+    goes_live(ActiveKind::DesktopKde);
+    let _host = host(20023, 0);
+    let _driver = driver(0, 0);
+    set_backend_id("libei");
+    adopted();
+    let client = dial(20023, Some(headset()));
+    assert!(client.vr().is_some());
+    assert!(at_home("held").exists(), "the aim still runs");
+    leaves(client);
+    // The next session's connect, with a display, and what it stores.
+    goes_live(ActiveKind::Gaming);
+    let auto = punktfunk_core::config::CompositorPref::Auto;
+    crate::compositor_route::resolve_compositor(auto, false, false, true).expect("game mode");
+    assert_eq!(default_backend(), Backend::GamescopeEi);
+    let mut env = (*pf_host_config::session::get().expect("stored")).clone();
+    env.xdg_current_desktop = Some("the next session".into());
+    pf_host_config::session::set(env, true);
+    let epoch = crate::vdisplay::session_epoch();
+    // Whatever the late aim reads, it is not what the next session set.
+    goes_live(ActiveKind::DesktopGnome);
+    go();
+    let ended = || AIMS_ENDED.load(Ordering::SeqCst) == 1;
+    assert!(wait_for(ended), "the late aim ends");
+    assert_eq!(default_backend(), Backend::GamescopeEi);
+    assert_eq!(crate::vdisplay::session_epoch(), epoch);
+    let stored = pf_host_config::session::get().expect("stored");
+    let desktop = stored.xdg_current_desktop.as_deref();
+    assert_eq!(desktop, Some("the next session"));
+}
+
+/// An aim reads the stop before each of its steps, so one that comes between two of them ends it
+/// there. A box with one GPU keeps no session GPU: the read of the session that step makes
+/// stands for it.
+#[test]
+fn an_aim_writes_nothing_once_its_session_has_ended() {
+    use crate::compositor_route::{aim_vr_input, resolve_compositor, tests::READS};
+    use crate::inject::{default_backend, Backend};
+    use crate::vdisplay::{session_epoch, ActiveKind};
+    const NAME: &str = "an_aim_writes_nothing_once_its_session_has_ended";
+    if child_with(NAME, true, |c, home| game_mode(c, home, TAKEN)).is_some() {
+        return;
+    }
+    let marked = || {
+        let stored = pf_host_config::session::get().expect("stored");
+        stored.xdg_current_desktop.as_deref() == Some("the next session")
+    };
+    // How many looks at the stop find the session running; then the reads of the live session,
+    // and whether a new instance was noted, the session stored, its socket named and the input
+    // backend set.
+    for (runs, want) in [
+        (0, (0, false, false, false, false)),
+        (1, (0, false, false, false, false)),
+        (2, (0, false, false, false, false)),
+        (3, (1, false, false, false, false)),
+        (4, (3, false, false, false, false)),
+        (5, (3, true, false, false, false)),
+        (6, (3, true, true, false, false)),
+        (7, (3, true, true, true, false)),
+        (8, (3, true, true, true, true)),
+    ] {
+        // The next session is on a desktop, so the Game Mode the aim finds is a new instance.
+        goes_live(ActiveKind::DesktopKde);
+        let auto = punktfunk_core::config::CompositorPref::Auto;
+        resolve_compositor(auto, false, false, true).expect("a desktop");
+        assert_eq!(default_backend(), Backend::KwinFakeInput);
+        let mut env = (*pf_host_config::session::get().expect("stored")).clone();
+        env.xdg_current_desktop = Some("the next session".into());
+        pf_host_config::session::set(env, true);
+        let runtime = std::env::var("XDG_RUNTIME_DIR").ok();
+        let _ = std::fs::remove_file(pf_paths::gamescope_ei_socket_file(runtime.as_deref()));
+        let (epoch, reads) = (session_epoch(), READS.load(Ordering::SeqCst));
+        goes_live(ActiveKind::Gaming);
+        let looks = std::cell::Cell::new(0);
+        aim_vr_input(|| looks.replace(looks.get() + 1) >= runs);
+        let did = (
+            READS.load(Ordering::SeqCst) - reads,
+            session_epoch() != epoch,
+            !marked(),
+            ei_relay().is_some(),
+            default_backend() == Backend::GamescopeEi,
+        );
+        assert_eq!(did, want, "it runs for {runs} looks");
+    }
+}
+
+/// How long an aim waits for a session after a hand-back.
+const SESSION_WITHIN: Duration = Duration::from_secs(25);
+
+/// Input goes to `want` well before the aim would give up on a session, for a hand-back that
+/// ended after `from`.
+fn aims_at(want: crate::inject::Backend, from: Instant) {
+    assert!(wait_for(|| crate::inject::default_backend() == want));
+    assert!(from.elapsed() < SESSION_WITHIN / 2, "{:?}", from.elapsed());
+}
+
+/// A VR connect during a hand-back of Game Mode, with no session live once that has ended: the
+/// client, the SteamVR its host has to start, and a time just before that end. With `late` the
+/// hand-back ends after the connect does.
+fn after_hand_back(
+    port: u16,
+    late: bool,
+) -> (
+    NativeClient,
+    Arc<crate::native::stream::vr::FakeSteamvr>,
+    Instant,
+) {
+    crate::inject::set_backend_id("libei");
+    goes_live(crate::vdisplay::ActiveKind::Gaming);
+    let fake = fake_steamvr(SteamvrSetup::default());
+    let _host = host(port, 0);
+    adopted();
+    assert!(crate::vdisplay::release_managed_session(), "one is held");
+    assert!(wait_for(|| at_home("held").exists()), "it runs");
+    goes_live(crate::vdisplay::ActiveKind::None);
+    let client = std::thread::spawn(move || dial(port, Some(headset())));
+    assert!(wait_for(|| opened() == 1));
+    let mut from = Instant::now();
+    if !late {
+        go();
+    }
+    let client = client.join().expect("the client");
+    assert!(client.vr().is_some());
+    if late {
+        from = Instant::now();
+        go();
+    }
+    (client, fake, from)
+}
+
+/// Nothing is started and no input is aimed over the next second, an eighth of the time a start
+/// waits for the aim.
+fn still_waits(fake: &crate::native::stream::vr::FakeSteamvr) {
+    use crate::inject::{default_backend, Backend};
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(seen(fake).0, 0, "launches");
+    assert_eq!(default_backend(), Backend::Libei, "input is aimed");
+    assert_eq!(ei_relay(), None, "a socket is named");
+}
+
+/// The box's desktop comes up some time after the hand-back: input goes there, and SteamVR
+/// starts there.
+fn desktop_after_hand_back(port: u16, late: bool) {
+    let (client, fake, from) = after_hand_back(port, late);
+    still_waits(&fake);
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    aims_at(crate::inject::Backend::KwinFakeInput, from);
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 1);
+}
+
+/// A connect during a hand-back whose session comes up later than a start waits for a driver,
+/// but while it still waits for the aim: SteamVR starts there, not before.
+#[test]
+fn a_start_waits_for_an_aim_longer_than_for_a_driver() {
+    const NAME: &str = "a_start_waits_for_an_aim_longer_than_for_a_driver";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_some()
+    {
+        return;
+    }
+    let (client, fake, from) = after_hand_back(20027, true);
+    std::thread::sleep(RETURN_WITHIN);
+    still_waits(&fake);
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    aims_at(crate::inject::Backend::KwinFakeInput, from);
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 1);
+}
+
+/// A start waits [`AIM_WITHIN`] for the aim, then starts SteamVR without it: here no session
+/// comes up after a hand-back, so the aim runs for [`SESSION_WITHIN`].
+#[test]
+fn a_start_goes_on_without_an_aim_that_takes_too_long() {
+    const NAME: &str = "a_start_goes_on_without_an_aim_that_takes_too_long";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_some()
+    {
+        return;
+    }
+    let (client, fake, from) = after_hand_back(20020, true);
+    still_waits(&fake);
+    trailed(&client, |n| n >= 1);
+    assert_eq!(seen(&fake).0, 1);
+    assert!(from.elapsed() < SESSION_WITHIN, "{:?}", from.elapsed());
+}
+
+#[test]
+fn a_vr_connect_waits_for_the_session_after_a_hand_back() {
+    const NAME: &str = "a_vr_connect_waits_for_the_session_after_a_hand_back";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_none()
+    {
+        desktop_after_hand_back(20021, false);
+    }
+}
+
+#[test]
+fn a_vr_connect_waits_for_the_session_after_a_late_hand_back() {
+    const NAME: &str = "a_vr_connect_waits_for_the_session_after_a_late_hand_back";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_none()
+    {
+        desktop_after_hand_back(20022, true);
+    }
+}
+
+/// Game Mode comes up after a hand-back and its gamescope does not take input yet: its socket is
+/// named, and SteamVR started, once it answers.
+#[test]
+fn after_a_hand_back_input_waits_for_game_modes_socket() {
+    const NAME: &str = "after_a_hand_back_input_waits_for_game_modes_socket";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_some()
+    {
+        return;
+    }
+    let (socket, answers) = (at_home(EI_SOCKET), at_home("answers"));
+    std::fs::rename(&socket, &answers).expect("the live socket");
+    drop(std::os::unix::net::UnixListener::bind(&socket).expect("a dead socket"));
+    let _steam = steam_runs();
+    let (client, fake, from) = after_hand_back(20024, false);
+    goes_live(crate::vdisplay::ActiveKind::Gaming);
+    still_waits(&fake);
+    std::fs::rename(&answers, &socket).expect("the live socket");
+    aims_at(crate::inject::Backend::GamescopeEi, from);
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 1);
+    assert_eq!(ei_relay().as_deref(), Some(EI_SOCKET));
+}
+
+/// Game Mode comes up after a hand-back without its Steam: SteamVR is started once that runs. A
+/// `steam` command sent before would become the client itself.
+#[test]
+fn after_a_hand_back_steamvr_waits_for_game_modes_steam() {
+    const NAME: &str = "after_a_hand_back_steamvr_waits_for_game_modes_steam";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_some()
+    {
+        return;
+    }
+    let (client, fake, from) = after_hand_back(20025, false);
+    goes_live(crate::vdisplay::ActiveKind::Gaming);
+    still_waits(&fake);
+    let _steam = steam_runs();
+    aims_at(crate::inject::Backend::GamescopeEi, from);
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 1);
+    assert_eq!(ei_relay().as_deref(), Some(EI_SOCKET));
+}
+
+/// A connect seconds after a hand-back ended finds the box as dark as one during it, and waits
+/// the same.
+#[test]
+fn a_vr_connect_soon_after_a_hand_back_waits_too() {
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    const NAME: &str = "a_vr_connect_soon_after_a_hand_back_waits_too";
+    if child_with(NAME, true, |c, home| game_mode(c, home, TAKEN)).is_some() {
+        return;
+    }
+    set_backend_id("libei");
+    goes_live(crate::vdisplay::ActiveKind::None);
+    let _host = host(20026, 0);
+    let _driver = driver(0, 0);
+    adopted();
+    let from = Instant::now();
+    assert!(crate::vdisplay::release_managed_session(), "one is held");
+    assert!(wait_for(|| hand_back_planned().is_none()), "it has ended");
+    let client = dial(20026, Some(headset()));
+    assert!(client.vr().is_some());
+    assert_eq!(default_backend(), Backend::Libei);
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    aims_at(Backend::KwinFakeInput, from);
+}
+
+/// With no session after a hand-back, an aim gives up once the hand-back's 25 s for one have
+/// passed, and at once when its own session ends.
+#[test]
+fn an_aim_after_a_hand_back_waits_no_longer_than_that_allows() {
+    use crate::compositor_route::aim_vr_input;
+    const NAME: &str = "an_aim_after_a_hand_back_waits_no_longer_than_that_allows";
+    if child_with(NAME, true, |c, home| game_mode(c, home, TAKEN)).is_some() {
+        return;
+    }
+    crate::inject::set_backend_id("libei");
+    goes_live(crate::vdisplay::ActiveKind::None);
+    crate::vdisplay::restore_takeover_on_startup();
+    let _worker = crate::vdisplay::start_restore_worker();
+    let from = Instant::now();
+    assert!(crate::vdisplay::release_managed_session(), "one is held");
+    assert!(wait_for(|| hand_back_planned().is_none()), "it has ended");
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let aim = s.spawn(|| aim_vr_input(|| stop.load(Ordering::SeqCst)));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!aim.is_finished(), "it waits");
+        stop.store(true, Ordering::SeqCst);
+        aim.join().expect("the aim");
+    });
+    assert!(from.elapsed() < SESSION_WITHIN / 2, "{:?}", from.elapsed());
+    aim_vr_input(|| false);
+    assert!(from.elapsed() >= SESSION_WITHIN, "{:?}", from.elapsed());
+    assert_eq!(
+        crate::inject::default_backend(),
+        crate::inject::Backend::Libei
+    );
 }
