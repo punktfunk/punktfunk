@@ -1693,6 +1693,8 @@ fn a_disk_that_hangs_holds_no_start() {
     });
     fake.disk_hangs.store(true, Ordering::SeqCst);
     let _host = host(20028, 0);
+    // The start holds its wait for longer than a dial does.
+    assert!(wait_for(|| started_host().is_some()), "no vr host");
     assert!(!offers_vr(20028) && !offers_vr(20028));
     assert_eq!(fake.disk_reads.load(Ordering::SeqCst), 1);
     let copy = in_home(".local/share/punktfunk/steamvr/punktfunk").join(LIBRARY);
