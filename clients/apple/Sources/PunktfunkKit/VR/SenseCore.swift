@@ -67,6 +67,11 @@ class SenseCore: @unchecked Sendable {
     /// Places the hands with the calibration file at `path`. The `PunktfunkStatus`.
     func startHands(_ path: String) -> Int32 { punktfunk_psvr2_controllers_hands(handle, path) }
 
+    /// Places the hands without a calibration file: the core learns what it needs of the headset's
+    /// cameras during play, and keeps it in the directory `store` for the next start. The
+    /// `PunktfunkStatus`.
+    func learnHands(_ store: String?) -> Int32 { punktfunk_psvr2_controllers_learn_hands(handle, store) }
+
     /// From here the output reports turn the controllers' lights off. `handsStatus` is nil once they did.
     func endHands() { _ = punktfunk_psvr2_controllers_hands(handle, nil) }
 

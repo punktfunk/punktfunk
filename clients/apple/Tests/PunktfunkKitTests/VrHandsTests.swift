@@ -15,6 +15,7 @@ final class VrHandsTests: XCTestCase {
     private var bus: FakeSenseBus!
     private var folder: URL!
     private var file: URL { folder.appendingPathComponent("hands-calibration.json") }
+    private var store: String { folder.appendingPathComponent("hands").path }
 
     override func setUpWithError() throws {
         events = VrEvents()
@@ -62,7 +63,9 @@ final class VrHandsTests: XCTestCase {
 
     /// What the hands do, of all that happened.
     private var steps: [String] {
-        events.all.filter { e in ["hands", "headset", "cameras", "off", "free"].contains { e.hasPrefix($0) } }
+        events.all.filter { e in
+            ["hands", "learn", "headset", "cameras", "off", "free"].contains { e.hasPrefix($0) }
+        }
     }
 
     // MARK: The start
@@ -101,12 +104,13 @@ final class VrHandsTests: XCTestCase {
     }
 
     /// The stream is today's: no light stream, no camera mode, no wait at the end.
-    func testWithoutAFileOrTheLibraryOrWithARefusedFileNothingChanges() throws {
+    func testWithoutTheLibraryOrWithARefusedStartNothingChanges() throws {
         let cases: [(String, [String], String, () throws -> Void)] = [
-            ("no library", [], "no calibration at", { self.library.set { $0.linked = false } }),
+            ("no library", [], "vr hands start without", { self.library.set { $0.linked = false } }),
             ("refused", ["hands hands-calibration.json"], "refused, status", {
                 self.library.set { ($0.linked, $0.answer) = (true, PUNKTFUNK_STATUS_INVALID_ARG.rawValue) } }),
-            ("no file", [], "no calibration at", { try FileManager.default.removeItem(at: self.file) }),
+            ("no file", ["learn \(store)"], "a start without a calibration refused, status", {
+                try FileManager.default.removeItem(at: self.file) }),
         ]
         for (name, asked, line, given) in cases {
             try given()
@@ -127,6 +131,60 @@ final class VrHandsTests: XCTestCase {
         let real = SenseControllers(core: try XCTUnwrap(SenseCore(tracker: XCTUnwrap(Psvr2Tracker()))),
                                     handsFile: file, makeBus: { FakeSenseBus() })
         XCTAssertNil(real.startHands(setCameras: { _ in }))
+    }
+
+    /// Without a file the start is the same, but for the core's call: it gets the directory beside the
+    /// file's place, which the app does not make. The log has the directory's name and no path.
+    func testWithoutAFileTheCoreLearnsTheCameras() throws {
+        try FileManager.default.removeItem(at: file)
+        let rig = try rig()
+        _ = try streaming(rig)
+        XCTAssertEqual(events.all.prefix(4), ["learn \(store)", "headset.open hands", "cameras 4", "presenter.start"])
+        XCTAssertEqual(logged("vr hands start without a calibration, store=hands"), 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store))
+        library.set { $0.status.headset = UInt8(PUNKTFUNK_PSVR2_HEADSET_FOREIGN) }
+        [0].withUnsafeBytes { rig.headset.cameras?.calibration($0, at: 0) }
+        try rig.waitFor { self.events.all.contains("cameras 0") }
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(logged("beside the head: the headset's camera calibration is no headset's"), 1)
+        XCTAssertEqual(logged("calibration file"), 0)
+        // The path of this test's folder stands in none of its lines after the first.
+        XCTAssertEqual(logged(folder.path), 0)
+    }
+
+    /// A Mac without the folder still learns, for one stream.
+    func testWithoutAFolderTheCoreKeepsNothing() throws {
+        let core = try XCTUnwrap(FakeHandsCore(library, tracker: XCTUnwrap(Psvr2Tracker()))), bus = bus!
+        let sense = SenseControllers(core: core, handsFile: nil, makeBus: { bus })
+        XCTAssertNotNil(sense.startHands(setCameras: { _ in }))
+        XCTAssertEqual(events.all, ["learn -"])
+        XCTAssertEqual(logged("vr hands start without a calibration, store=-"), 1)
+        let released = DispatchGroup()
+        sense.close(in: released)
+        XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
+    }
+
+    /// The real library without a file: it waits for the headset's camera calibration, ends at once
+    /// before that, and starts again.
+    func testTheRealLibraryStartsWithoutAFile() throws {
+        try FileManager.default.removeItem(at: file)
+        let core = try XCTUnwrap(SenseCore(tracker: XCTUnwrap(Psvr2Tracker()))), bus = bus!
+        try XCTSkipUnless(core.hasHands, "a framework built without the hands")
+        let real = SenseControllers(core: core, handsFile: file, makeBus: { bus })
+        for _ in 0..<2 {
+            let cameras = try XCTUnwrap(real.startHands(setCameras: { _ in }))
+            let status = try XCTUnwrap(core.handsStatus(at: Int64(Psvr2Device.now())))
+            XCTAssertEqual(Int32(status.headset), PUNKTFUNK_PSVR2_HEADSET_UNKNOWN)
+            XCTAssertEqual(core.learnHands(store), PUNKTFUNK_STATUS_INVALID_ARG.rawValue, "one at a time")
+            light(1, to: cameras)
+            let released = DispatchGroup(), begun = Date()
+            real.close(in: released)
+            XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
+            XCTAssertLessThan(Date().timeIntervalSince(begun), 1)
+            XCTAssertNil(core.handsStatus(at: Int64(Psvr2Device.now())))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store))
     }
 
     /// The real library, from a framework built with it: it takes the file, and the end of a stream
@@ -345,7 +403,7 @@ final class VrHandsTests: XCTestCase {
             events = VrEvents()
             let core = try XCTUnwrap(SenseCore(tracker: XCTUnwrap(Psvr2Tracker())))
             let rig = VrRig([], events: events), gate = DispatchSemaphore(value: 0)
-            rig.controllers.hands = { SenseCameras(core: core, setMode: $0, onFed: {}, onLost: { _ in }) }
+            rig.controllers.hands = { SenseCameras(core: core, foreign: "", setMode: $0, onFed: {}, onLost: { _ in }) }
             (rig.headset.openGate, rig.headset.refusesHands) = (gate, error)
             rig.session.start()
             try rig.waitFor { self.events.all.contains("headset.open hands") }
@@ -586,6 +644,14 @@ private final class FakeHandsCore: SenseCore, @unchecked Sendable {
 
     override func startHands(_ path: String) -> Int32 {
         events.add("hands \((path as NSString).lastPathComponent)")
+        return library.set {
+            $0.running = $0.answer == PUNKTFUNK_STATUS_OK.rawValue
+            return $0.answer
+        }
+    }
+
+    override func learnHands(_ store: String?) -> Int32 {
+        events.add("learn \(store ?? "-")")
         return library.set {
             $0.running = $0.answer == PUNKTFUNK_STATUS_OK.rawValue
             return $0.answer
