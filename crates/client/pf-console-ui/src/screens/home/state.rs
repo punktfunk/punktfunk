@@ -145,7 +145,7 @@ impl Home {
     }
 
     /// Finds the row's tile again among `hosts`. Where it is gone, the row goes by the tile that
-    /// took its place from here on, also if it comes back.
+    /// took its place from here on, also if it comes back, and rests on it if it was at rest.
     pub(super) fn keep(&mut self, hosts: &[HostRow]) {
         self.at = self.at(hosts);
         let Some(key) = &self.key else {
@@ -156,7 +156,9 @@ impl Home {
             None => ACTIONS[self.at - hosts.len()],
         };
         if key != now {
-            (self.key, self.rests) = (Some(now.to_owned()), None);
+            let now = Some(now.to_owned());
+            self.rests = now.clone().filter(|_| self.rests());
+            self.key = now;
         }
     }
 
@@ -168,8 +170,9 @@ impl Home {
         slot_at(self.at(hosts), hosts)
     }
 
-    /// Whether the row stands on its tile, and is not on the way there.
+    /// Whether the row stands on its tile, and is not on the way there. It stands on the first
+    /// until focus reaches one.
     pub(super) fn rests(&self) -> bool {
-        self.key.is_some() && self.rests == self.key
+        self.rests == self.key
     }
 }
