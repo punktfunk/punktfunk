@@ -1014,6 +1014,21 @@ fn a_card_keeps_to_its_share_of_the_row() {
     }
 }
 
+/// A finger beside a row takes hold of none, though what the row holds shows there.
+#[test]
+fn a_row_shows_what_hangs_over_it_and_takes_no_drag_there() {
+    let (mut tree, [row, _], cards) = page(3, Follow::Start);
+    tree.set(
+        cards[1],
+        Attr::Send(Moves::Scale, Some(To(3.0, (1.0, 1.0)))),
+    );
+    frame(&mut tree);
+    let shows = tree.places.visible(tree::id(cards[1])).unwrap();
+    assert_eq!(shows.height(), 150.0);
+    let hold = |y| tree.places.scroll_at(200.0, y, Axis::Horizontal);
+    assert_eq!((hold(25.0), hold(-30.0)), (Some(tree::id(row)), None));
+}
+
 /// A jump passes five cards, or as many as there are, and recoils where there is none.
 #[test]
 fn a_jump_goes_along_the_row() {

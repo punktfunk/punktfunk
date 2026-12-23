@@ -389,7 +389,8 @@ impl<'a> Walk<'a> {
 
     /// Draws what scrolls in `rect`. The viewport holds the plate's outset around the focused
     /// node; past an end it does only while the scroll rests on that end. A sideways scroll is
-    /// cut there, a list fades. At the tree's own side a sideways one is not cut in view.
+    /// cut there, a list fades. At the tree's own side a sideways one is not cut in view, and it
+    /// cuts nothing above or below it: a plate's shadow falls there.
     fn scroll(&mut self, node: NodeId, s: &Scrolled, rect: Rect, view: &View, look: Look) {
         let (offset, max) = (s.scroll.offset, s.scroll.max);
         let air = (PLATE_AIR * self.k) as f32;
@@ -413,6 +414,7 @@ impl<'a> Walk<'a> {
             }
         };
         clip = view.within(clip);
+        let sides = clip;
         self.placed.push(Placed {
             id: id(node),
             rect: view.on_screen(clip),
@@ -422,6 +424,11 @@ impl<'a> Walk<'a> {
             focus: None,
             group: view.group,
         });
+        if s.axis == Axis::Horizontal {
+            let all = self.get(self.root).rect.with_offset(view.at);
+            let (top, bottom) = (all.top - all.height(), all.bottom + all.height());
+            clip = view.within(Rect::from_ltrb(sides.left, top, sides.right, bottom));
+        }
         let by = s.offset();
         let group = match s.axis {
             Axis::Vertical => view.group,
