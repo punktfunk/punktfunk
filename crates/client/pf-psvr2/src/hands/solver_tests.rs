@@ -732,6 +732,29 @@ fn a_turn_missed_in_motion_is_believed_soon() {
     }
 }
 
+/// A hand first found in a swing of up to 18 rad/s, two reports missing at its third exposure: its
+/// own turn, carried on from the last one, is off by more than the limit at rest. It is placed all
+/// the same, wherever in the swing it was found.
+#[test]
+fn a_hand_first_found_in_a_fast_swing_is_not_refused() {
+    for phase in (0..24).map(|k| 0.26 * f64::from(k)) {
+        let swing = move |t: i64| 0.3 + 0.6 * (30.0 * (t - START_NS) as f64 * 1e-9 + phase).sin();
+        let hand = move |side: usize, t: i64| at_rest(side, [swing(t), 0.0, 0.0]);
+        let mut w = World::with(rig());
+        w.at = Box::new(hand);
+        w.turned(20, |_, _| None);
+        let waited = (0..20).position(|k| {
+            let t = w.exposed;
+            if k == 1 || k == 2 {
+                w.reported += REPORT_NS;
+            }
+            w.turned(1, |side, _| Some(hand(side, t)));
+            (0..2).all(|side| w.tracker.pose(side, t).is_some_and(|h| h.seen_ns == t))
+        });
+        assert!(waited.is_some_and(|n| n <= 3), "{phase}: waited {waited:?}");
+    }
+}
+
 /// A swing at 12 rad/s of which the sensor tells a fifth too little while the lights are out of
 /// view for 0.07 s: the first exposure with lights places the hand.
 #[test]

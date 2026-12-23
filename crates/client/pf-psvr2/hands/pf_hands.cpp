@@ -462,7 +462,7 @@ motion(pf_hands *p, int side, int64_t t_ns, const float gyro[3], const float acc
 } // namespace
 
 // The tracking source of the joint step: the filter while it has a pose; before that the controller's own turn at
-// the exposure (within 5 ms) and the newest confirmed position (within 100 ms).
+// the exposure (within 5 ms), the turn rate of its newest report and the newest confirmed position (within 100 ms).
 void
 joint_predict(void *owner, size_t device, int64_t when_ns, xrt_space_relation *out)
 {
@@ -481,8 +481,13 @@ joint_predict(void *owner, size_t device, int64_t when_ns, xrt_space_relation *o
 	}
 	if (found != nullptr && found->t - when_ns < 5'000'000) {
 		out->pose.orientation = found->q;
-		out->relation_flags =
-		    flags_of(XRT_SPACE_RELATION_ORIENTATION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT);
+		// A kept turn comes from a report, so there is one.
+		const Report &newest = h.reports[(h.report_next - 1 + kReports) % kReports];
+		const Vec3 w = newest.q * newest.gyro;
+		out->angular_velocity = {(float)w.x(), (float)w.y(), (float)w.z()};
+		out->relation_flags = flags_of(XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
+		                               XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
+		                               XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT);
 	}
 	const int64_t since = when_ns - h.last.timestamp_ns;
 	if (h.have_last && since < 100'000'000 && since > -100'000'000) {
