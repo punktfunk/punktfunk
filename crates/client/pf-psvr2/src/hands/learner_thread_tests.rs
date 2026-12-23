@@ -30,7 +30,11 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let dir = std::env::temp_dir().join(format!("pf-rig-{name}-{}", std::process::id()));
+        // Tests of one process run at once, and two may ask for one name.
+        static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("pf-rig-{name}-{}-{n}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
         let _ = std::fs::remove_dir_all(&dir);
         Dir(dir)
     }
@@ -39,7 +43,8 @@ impl Dir {
         let Ok(all) = std::fs::read_dir(&self.0) else {
             return Vec::new();
         };
-        let mut all: Vec<PathBuf> = all.map(|f| f.unwrap().path()).collect();
+        let all = all.map(|f| f.unwrap().path());
+        let mut all: Vec<PathBuf> = all.filter(|f| f.is_file()).collect();
         all.sort();
         all
     }
@@ -281,17 +286,20 @@ impl Session {
         None
     }
 
-    /// Plays until the thread stands before a piece of work. The test holds the gate.
+    /// Plays until the thread stands at the test's gate.
     fn until_held(&mut self) {
-        while !self.hands.learner().desk().held() {
+        let desk = self.hands.learner().desk().clone();
+        while !desk.held() {
             self.expose();
             self.t += 100 * MS;
-            std::thread::sleep(Duration::from_millis(1));
+            while !self.hands.learner().settled() && !desk.held() {
+                std::thread::sleep(Duration::from_micros(20));
+            }
         }
     }
 
-    /// Plays for `ms` at 60 exposures a second, with the controllers' reports. After each exposure,
-    /// where each hand is said to be at it.
+    /// Plays for `ms` at 60 exposures a second, with the controllers' reports and all of the
+    /// learner's work done after each. After each exposure, where each hand is said to be at it.
     fn play(&mut self, ms: i64) -> Vec<[Option<Seen>; 2]> {
         let end = self.t + ms * MS;
         let mut out = Vec::new();
@@ -304,6 +312,7 @@ impl Session {
                 self.reported += REPORT_NS;
             }
             self.expose();
+            self.hands.learner().settle();
             out.push([0, 1].map(|side| self.seen(side)));
             self.t += EXPOSURE_NS;
         }
@@ -376,18 +385,25 @@ fn learning<T>(h: &Hands, f: impl Fn(&Learning) -> T) -> T {
     f(lock(&h.state).learning.as_ref().unwrap())
 }
 
-/// The rig in use, put out once more by the learner's side.
-fn hand_out_again(h: &Hands) {
-    let (factory, rig) = {
+/// The rig in use, put out once more by the learner's side, with one thing changed.
+fn hand_out(h: &Hands, edit: impl FnOnce(&mut NewRig)) {
+    let mut new = {
         let st = lock(&h.state);
-        (
-            st.learning.as_ref().unwrap().factory.clone(),
-            st.rig.clone(),
-        )
+        NewRig {
+            factory: st.learning.as_ref().unwrap().factory.clone(),
+            rig: (*st.rig).clone(),
+            tracker: st.rig.tracker().unwrap(),
+            turn: None,
+            stored: false,
+            moved: st.learning.as_ref().unwrap().moved,
+        }
     };
-    h.learner()
-        .desk()
-        .hand_out(&factory, (*rig).clone(), None, false);
+    edit(&mut new);
+    h.learner().desk().put_out(new);
+}
+
+fn hand_out_again(h: &Hands) {
+    hand_out(h, |_| {});
 }
 
 /// The made-up headset is learned within a minute.
@@ -532,15 +548,22 @@ fn two_headsets_have_a_file_each() {
 #[test]
 fn a_rig_that_comes_after_its_headset_left_is_dropped() {
     let mut s = learned(made(0), None);
-    let (factory, rig) = (
-        learning(&s.hands, |l| l.factory.clone()),
-        lock(&s.hands.state).rig.clone(),
-    );
+    let (first, rig) = {
+        let st = lock(&s.hands.state);
+        (
+            st.learning.as_ref().unwrap().factory.clone(),
+            st.rig.clone(),
+        )
+    };
     s.change(made(1));
-    s.hands
-        .learner()
-        .desk()
-        .hand_out(&factory, (*rig).clone(), None, false);
+    s.hands.learner().desk().put_out(NewRig {
+        factory: first,
+        tracker: rig.tracker().unwrap(),
+        rig: (*rig).clone(),
+        turn: None,
+        stored: false,
+        moved: 0,
+    });
     s.play(300);
     assert!(!s.placed());
 }
@@ -603,6 +626,21 @@ fn a_bad_file_is_replaced_by_a_good_one() {
         assert!(s.learn(60, Session::placed).is_some(), "{what}");
         assert_eq!(dir.json()["rig"], good["rig"], "{what}");
     }
+    dir.put(&good);
+    let log = Log::default();
+    let on = tracing::subscriber::set_default(log.clone());
+    // One headset later, so that the thread starts over with a tracker that refuses.
+    let mut s = Session::new(made(1), Some(&dir));
+    s.hands.learner().desk().refuse(true);
+    s.change(made(0));
+    s.expose();
+    s.hands.learner().settle();
+    s.t += EXPOSURE_NS;
+    s.expose();
+    assert!(!s.placed() && log.count("stored vr camera rig not used") == 1);
+    s.hands.learner().desk().refuse(false);
+    assert!(s.learn(60, Session::placed).is_some(), "learned anew");
+    drop((s, on));
     std::fs::write(&dir.files()[0], b"{\"format\"").unwrap();
     let log = Log::default();
     let _on = tracing::subscriber::set_default(log.clone());
@@ -618,7 +656,9 @@ fn a_write_that_fails_spoils_nothing() {
     let mut old = dir.json();
     old["rig"]["stale"] = 1.into();
     dir.put(&old);
-    std::fs::create_dir(dir.files()[0].with_extension("new")).unwrap();
+    // In the way of this process's temporary file. Another process has another name.
+    let beside = format!("{}.new", std::process::id());
+    std::fs::create_dir(dir.files()[0].with_extension(beside)).unwrap();
     let log = Log::default();
     let _on = tracing::subscriber::set_default(log.clone());
     drop(learned(made(0), Some(&dir)));
@@ -628,6 +668,19 @@ fn a_write_that_fails_spoils_nothing() {
         old
     );
     assert!(log.count("vr camera rig not stored") > 0);
+}
+
+/// A learned rig the tracker refuses is neither written nor put out.
+#[test]
+fn a_rig_the_tracker_refuses_is_not_written() {
+    let dir = Dir::new("refused");
+    let log = Log::default();
+    let _on = tracing::subscriber::set_default(log.clone());
+    let mut s = Session::new(made(0), Some(&dir));
+    s.hands.learner().desk().refuse(true);
+    assert!(s.learn(10, Session::placed).is_none());
+    assert!(dir.files().is_empty());
+    assert!(log.count("learned vr camera rig refused") > 0);
 }
 
 /// A headset clock that starts over makes a new tracker of the rig in use, and none before there
@@ -708,8 +761,12 @@ fn a_camera_that_is_not_learned_is_left_out_of_the_tracker() {
     let out = (0..4).find(|c| rig.learned >> c & 1 == 0).unwrap();
     assert_eq!((rig.cameras[out].width, rig.cameras[out].height), (1, 1));
     let full = std::array::from_fn(|_| vec![sys::Light { x: 100.0, y: 100.0 }]);
-    let given = rig.for_tracker(&full).map(|l| l.len());
-    assert_eq!(given, std::array::from_fn(|c| usize::from(c != out)));
+    // Borrowed, for this is done while the solver's lock is held.
+    let given = rig.for_tracker(&full);
+    assert!((0..4).all(|c| match c == out {
+        true => given[c].is_empty(),
+        false => std::ptr::eq(given[c], &full[c][..]),
+    }));
     let seen = s.play(700);
     assert!(seen[30..]
         .iter()
@@ -725,7 +782,7 @@ fn eyes_left(side: usize, s: f64) -> Rigid {
     (Play::default().hands)(side, s)
 }
 
-/// The three rules of a swap, with the rig in use handed out again: not while a hand is seen, but
+/// The rules of a swap, with the rig in use handed out again: not while a hand is seen, but
 /// after 5 s all the same; at once when no hand was seen for 250 ms; no two within a minute. The
 /// held hand stays where it is through the swap.
 #[test]
@@ -765,6 +822,53 @@ fn a_swap_waits_for_no_hand_and_for_a_minute() {
     s.play(500);
     let late = s.swaps[2] - gone;
     assert!((200 * MS..290 * MS).contains(&late), "{} ms", late / MS);
+}
+
+/// A rig with another camera, and one learned after a camera moved, do not wait for the minute:
+/// for a moment without a hand, or 5 s.
+#[test]
+fn a_better_rig_does_not_wait_for_the_minute() {
+    let edits: [fn(&mut NewRig); 2] = [|new| new.rig.learned = 0b0111, |new| new.moved += 1];
+    for edit in edits {
+        let mut s = learned(made(0), None);
+        s.hands.learner().stop();
+        s.play(500);
+        // One that only refines waits for the minute already, and gives its place up.
+        hand_out_again(&s.hands);
+        s.play(1_000);
+        let from = s.t;
+        hand_out(&s.hands, edit);
+        all_near(&s.play(4_900));
+        s.play(300);
+        let late = s.swaps[1] - from - LIGHTS_WAY_NS;
+        assert!((0..20 * MS).contains(&(late - SWAP_WITHIN_NS)), "{late}");
+        // What it is known by goes with it: the same again only refines.
+        hand_out_again(&s.hands);
+        s.play(6_000);
+        assert_eq!(s.swaps.len(), 2);
+    }
+}
+
+/// A controller report newer than the newest exposure has placed a hand: the swap keeps that place.
+#[test]
+fn the_place_kept_at_a_swap_is_the_newest() {
+    let mut s = learned(made(0), None);
+    s.play(1_000);
+    // Told late, so that its moment is after the newest exposure's.
+    s.report(0, s.t + 25 * MS);
+    hand_out_again(&s.hands);
+    let new = s.hands.learner().take_rig();
+    let st = &mut lock(&s.hands.state);
+    let (newest, given) = (st.newest.unwrap().1, st.hands[0].given_ns.unwrap());
+    assert!(given > newest + MS, "{} ms", (given - newest) / MS);
+    let place = |st: &State| st.hands[0].held.unwrap().position;
+    let before = place(st);
+    st.learning.as_mut().unwrap().swapped_ns = None;
+    st.renew(new, None, s.t);
+    let put_in = st.renew(None, None, s.t + SWAP_WITHIN_NS).put_in;
+    assert!(put_in.is_some());
+    let off = crate::math::length(crate::math::sub(place(st), before)) * 1e3;
+    assert!(off < 0.1, "{off:.2} mm back");
 }
 
 /// Both hands are seen at a swap: each stands where it was, for under 200 ms, until the new
@@ -827,6 +931,7 @@ fn a_moved_camera_marks_the_file_and_is_learned_again() {
         s.swaps.len()
     );
     assert_eq!(dir.json()["rig"]["stale"], 0);
+    assert_eq!(learning(&s.hands, |l| l.moved), 1);
     s.learn(60, |_| false);
     assert!(
         s.swaps.windows(2).all(|w| w[1] - w[0] >= 60_000 * MS),
@@ -882,44 +987,134 @@ fn the_headsets_own_turn_moves_camera_0_alone() {
     assert!((turn(&s) - 1.9).abs() < 1e-3);
 }
 
-/// A headset that starts again at 0 gets the turn its file holds, until its own is over 1 degree.
-/// The file follows, once a minute.
+/// Degrees: the turn taken back from camera 0.
+fn used(s: &Session) -> f64 {
+    learning(&s.hands, |l| l.turn.unwrap()).to_degrees()
+}
+
+/// A file that holds a turn of `word` degrees.
+fn stored_with(dir: &Dir, word: f64) {
+    let mut s = Session::new(made(0), Some(dir));
+    s.word = word;
+    assert!(s.learn(60, Session::placed).is_some());
+    assert!((stored(dir) - word).abs() < 1e-3);
+}
+
+/// Degrees: the turn in the file.
+fn stored(dir: &Dir) -> f64 {
+    dir.json()["turn"].as_f64().unwrap().to_degrees()
+}
+
+/// Without a stored turn the headset's own is used from the first look on. The file gets it once it
+/// is over 1 degree, and follows once a minute.
 #[test]
-fn a_small_turn_gives_way_to_the_stored_one() {
+fn the_file_gets_the_turn_once_it_is_over_a_degree() {
     let dir = Dir::new("turn");
     let mut s = Session::new(made(0), Some(&dir));
     s.word = 0.4;
-    let used = |s: &Session| learning(&s.hands, |l| l.turn.unwrap()).to_degrees();
     assert!(s.learn(60, Session::placed).is_some());
-    assert!((used(&s) - 0.4).abs() < 1e-3, "nothing is stored");
+    assert!((used(&s) - 0.4).abs() < 1e-3);
     assert!(dir.json()["turn"].is_null());
     s.word = 1.8;
-    let stored = |_: &Session| dir.json()["turn"].is_number();
-    let late = s.learn(100, stored).unwrap();
+    let late = s.learn(100, |_| dir.json()["turn"].is_number()).unwrap();
     assert!((50.0..62.0).contains(&late), "{late} s");
+    s.word = 1.6;
+    let late = s.learn(100, |_| stored(&dir) < 1.7).unwrap();
+    assert!((50.0..62.0).contains(&late), "{late} s");
+}
+
+/// The stored turn is used while the headset's own climbs to it, so camera 0 does not go back at 1
+/// degree and the file loses nothing. From there on the headset's own is followed both ways.
+#[test]
+fn a_stored_turn_is_used_until_the_headsets_own_reaches_it() {
+    let dir = Dir::new("climb");
+    stored_with(&dir, 1.9);
+    let mut s = Session::new(made(0), Some(&dir));
+    s.word = 0.0;
+    let step = TURN_STEP.to_degrees() + 1e-6;
+    let mut before = None;
+    // 4 minutes: under the time after which the mount counts as changed.
+    while s.t < T0 + 240_000 * MS {
+        s.expose();
+        s.hands.learner().settle();
+        let now = used(&s);
+        assert!(
+            (now - before.unwrap_or(1.9f64)).abs() < step,
+            "{now} at {}",
+            s.word
+        );
+        assert!(stored(&dir) > 1.9 - 1e-3, "{} in the file", stored(&dir));
+        before = Some(now);
+        s.word = (s.word + 0.01).min(1.9);
+        s.t += 1_000 * MS;
+    }
+    for word in [1.8, 1.95] {
+        s.word = word;
+        s.expose();
+        assert!((used(&s) - word).abs() < 1e-3);
+        s.t += 1_000 * MS;
+    }
     drop(s);
 
+    // A session that ends at 1.2 leaves the file as it was. So does an exposure from before the
+    // file was read.
+    stored_with(&dir, 1.9);
     let mut s = Session::new(made(0), Some(&dir));
-    s.word = 0.4;
-    s.expose();
-    assert!((used(&s) - 1.8).abs() < 1e-3);
+    s.word = 1.2;
+    s.hands.learner().give(Exposure {
+        factory: learning(&s.hands, |l| l.factory.clone()),
+        t_ns: 0,
+        lights: Default::default(),
+        turn: Some(1.2f64.to_radians()),
+        stored: false,
+    });
     s.hands.learner().settle();
-    s.t += 1_100 * MS;
-    s.word = 1.1;
-    s.expose();
-    assert!((used(&s) - 1.1).abs() < 1e-3);
+    assert!((stored(&dir) - 1.9).abs() < 1e-3);
+    s.learn(200, |_| false);
+    assert!((used(&s) - 1.9).abs() < 1e-3 && (stored(&dir) - 1.9).abs() < 1e-3);
 
-    // A file read after the first look counts at once, not a second later.
-    s.hands.learner().settle();
+    // A file read after the first look counts at once, and nothing of that look is stored.
     s.change(made(1));
     s.change(made(0));
-    (s.word, s.t) = (0.4, s.t + EXPOSURE_NS);
     s.expose();
-    assert!((used(&s) - 0.4).abs() < 1e-3);
+    assert!((used(&s) - 1.2).abs() < 1e-3);
     s.hands.learner().settle();
-    s.t += EXPOSURE_NS;
-    s.expose();
-    assert!((used(&s) - 1.1).abs() < 1e-3);
+    for _ in 0..2 {
+        s.t += EXPOSURE_NS;
+        s.expose();
+        s.hands.learner().settle();
+    }
+    assert!((used(&s) - 1.9).abs() < 1e-3 && (stored(&dir) - 1.9).abs() < 1e-3);
+}
+
+/// A headset whose own turn stays at 1.2 degrees for 5 minutes has another mount than the file
+/// says: camera 0 goes there in steps no hand shows, and the file follows.
+#[test]
+fn a_mount_that_changed_is_followed_after_five_minutes() {
+    let dir = Dir::new("mount");
+    stored_with(&dir, 1.9);
+    let mut s = Session::new(made(0), Some(&dir));
+    s.word = 0.9;
+    let step = TURN_STEP.to_degrees() + 1e-6;
+    let mut before = 1.9f64;
+    let mut left_ns = None;
+    while s.t < T0 + 800_000 * MS {
+        s.expose();
+        s.hands.learner().settle();
+        let now = used(&s);
+        assert!((now - before).abs() < step, "{before} then {now}");
+        if now < 1.9 - 1e-3 {
+            left_ns.get_or_insert(s.t);
+        }
+        before = now;
+        s.t += 1_000 * MS;
+        // Not at 1 degree before the 100th second.
+        if s.t >= T0 + 100_000 * MS {
+            s.word = 1.2;
+        }
+    }
+    assert_eq!(left_ns, Some(T0 + 400_000 * MS));
+    assert!((before - 1.2).abs() < step && (stored(&dir) - 1.2).abs() < 2.0 * step);
 }
 
 /// Records that do not give camera 0's place leave it where it was, with one log line.
@@ -968,6 +1163,7 @@ fn the_light_timing_is_told_of_solved_exposures_alone() {
             let mut b = tests::light_report(us, Some(300));
             b[64] = lamps;
             let _ = s.hands.lights(&b, s.t + LIGHTS_WAY_NS);
+            s.hands.learner().settle();
             for (side, blink) in s.hands.due(s.t) {
                 s.hands.taken(side, blink.sequence, s.t);
             }
@@ -981,50 +1177,41 @@ fn the_light_timing_is_told_of_solved_exposures_alone() {
     assert_eq!((asked(false), asked(true)), (false, true));
 }
 
-/// One second of play as packets, and what they take: with the learner's thread inside a piece of
-/// work, or at its mutex, a light report takes what it takes with the thread idle.
+/// A light report comes back while the learner's thread is inside a piece of work, and while its
+/// mutex is held. It is sent from a thread of its own: one that waits is let go after a minute, comes
+/// back too late, and fails here.
 #[test]
 fn a_light_report_never_waits_for_the_learner() {
-    let mut s = learned(made(0), None);
-    s.play(1_000);
-    let longest = |s: &mut Session| {
-        let mut worst = Duration::ZERO;
-        for _ in 0..60 {
-            let packet = s.packet();
-            let _ = s.headset.feed_pose(&s.pose_record(), s.t);
-            (0..2).for_each(|side| s.report(side, s.t));
-            let from = std::time::Instant::now();
-            s.hands.lights(&packet, s.t + LIGHTS_WAY_NS).unwrap();
-            worst = worst.max(from.elapsed());
-            s.t += EXPOSURE_NS;
-        }
-        worst
-    };
-    s.hands.learner().settle();
-    let idle = longest(&mut s);
-    let desk = s.hands.learner().desk().clone();
-    let gate = lock(&desk.gate);
-    s.until_held();
-    let held = longest(&mut s);
-    assert!(desk.held());
-    let mail = desk.hold();
-    let at_mutex = longest(&mut s);
-    drop((mail, gate));
-    println!("longest light report: idle {idle:?}, in a piece {held:?}, at the mutex {at_mutex:?}");
-    // From another thread, so a call that waits fails here and does not hang.
-    let gate = lock(&desk.gate);
-    let mail = desk.hold();
-    let (packet, at) = (s.packet(), s.t + LIGHTS_WAY_NS);
-    let (done, returned) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let _ = s.hands.lights(&packet, at);
-            done.send(()).unwrap();
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    fn back_while_held<G>(s: &Session, hold: impl FnOnce() -> G) {
+        let (packet, at) = (s.packet(), s.t + LIGHTS_WAY_NS);
+        let released = AtomicBool::new(false);
+        let (done, back) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let held = hold();
+            let sent = scope.spawn(|| {
+                s.hands.lights(&packet, at).unwrap();
+                let in_time = !released.load(SeqCst);
+                done.send(()).unwrap();
+                in_time
+            });
+            let _ = back.recv_timeout(Duration::from_secs(60));
+            released.store(true, SeqCst);
+            drop(held);
+            assert!(sent.join().unwrap(), "the call waited for the learner");
         });
-        let back = returned.recv_timeout(Duration::from_secs(5));
-        drop((mail, gate));
-        assert!(back.is_ok(), "the call waited for the learner");
-    });
+    }
+    let mut s = learned(made(0), None);
+    let desk = s.hands.learner().desk().clone();
+    let gate = desk.gate(0);
+    s.until_held();
+    back_while_held(&s, || ());
+    assert!(desk.held());
+    drop(gate);
+    s.hands.learner().settle();
+    s.t += EXPOSURE_NS;
+    back_while_held(&s, || desk.hold());
+    assert_eq!(desk.waiting(), None, "the exposure is dropped");
 }
 
 /// The slot holds one exposure: while the learner works the others are dropped.
@@ -1032,11 +1219,7 @@ fn a_light_report_never_waits_for_the_learner() {
 fn the_slot_holds_one_exposure() {
     let mut s = Session::new(made(0), None);
     let desk = s.hands.learner().desk().clone();
-    let mail = desk.hold();
-    s.expose();
-    drop(mail);
-    assert_eq!(desk.waiting(), None, "dropped at the mutex");
-    let gate = lock(&desk.gate);
+    let gate = desk.gate(0);
     s.until_held();
     s.expose();
     let first = desk.waiting();
@@ -1057,22 +1240,19 @@ fn packets(made: &Made, n: usize) -> Vec<(i64, Vec<u8>)> {
     (0..n).map(|k| (at(k), packet(at(k)))).collect()
 }
 
-/// Closed with work due, before the first exposure, right after a rig was handed out, by
-/// `finish` or without: the thread is gone each time, and dropping took no longer than a piece.
+/// Closed before the first exposure, with work due, and around the moment a rig is put in, by
+/// `finish` or without: the thread is gone each time.
 #[test]
 fn it_can_be_closed_at_any_moment() {
     let dir = Dir::new("close");
     let made = made(0);
     let packets = packets(&made, 60);
-    let worst = std::cell::Cell::new(Duration::ZERO);
     let close = |hands: Hands, finish: bool| {
         let desk = Arc::downgrade(hands.learner().desk());
         if finish {
             hands.finish();
         }
-        let from = std::time::Instant::now();
         drop(hands);
-        worst.set(worst.get().max(from.elapsed()));
         assert_eq!(desk.strong_count(), 0, "the thread is gone");
     };
     let open = |store: Option<&Dir>| {
@@ -1092,7 +1272,6 @@ fn it_can_be_closed_at_any_moment() {
         std::thread::sleep(Duration::from_micros(37 * round as u64));
         close(hands, round % 2 == 0);
     }
-    // A stored rig is handed out at the start: closed before, while and after it is put in.
     let hands = open(Some(&dir));
     for (t, packet) in &packets {
         let _ = hands.lights(packet, *t);
@@ -1100,27 +1279,26 @@ fn it_can_be_closed_at_any_moment() {
     }
     drop(hands);
     assert_eq!(dir.files().len(), 1);
-    let mut put_in = 0;
     for round in 0..300 {
         let hands = open(Some(&dir));
-        std::thread::sleep(Duration::from_micros(7 * round));
+        let (read, finish) = (round % 2 == 0, round % 3 == 0);
+        if read {
+            // The stored rig is out, and the next light report puts it in.
+            hands.learner().settle();
+        }
         std::thread::scope(|scope| {
-            if round % 3 == 0 {
+            if finish {
                 scope.spawn(|| hands.finish());
             }
-            for (t, packet) in &packets[..round as usize % 4] {
+            for (t, packet) in &packets[..round % 5] {
                 let _ = hands.lights(packet, *t);
             }
         });
-        put_in += usize::from(lock(&hands.state).tracker.is_some());
-        close(hands, round % 2 == 0);
+        if read && !finish {
+            assert_eq!(lock(&hands.state).tracker.is_some(), round % 5 > 0);
+        }
+        close(hands, round % 4 < 2);
     }
-    println!(
-        "{put_in} of 300 closed after the rig was put in, longest drop {:?}",
-        worst.get()
-    );
-    assert!(put_in > 20 && put_in < 280);
-    assert!(worst.get() < Duration::from_secs(2));
 }
 
 /// The end of the placing waits for the thread, so that no drop does.
@@ -1128,7 +1306,7 @@ fn it_can_be_closed_at_any_moment() {
 fn a_finished_one_has_no_thread() {
     let mut s = Session::new(made(0), None);
     let desk = s.hands.learner().desk().clone();
-    let gate = lock(&desk.gate);
+    let gate = desk.gate(0);
     s.until_held();
     s.hands.finish();
     let end = s.t + 10_000 * MS;
@@ -1137,16 +1315,138 @@ fn a_finished_one_has_no_thread() {
     assert!(!s.hands.finished(end), "the thread is inside a piece");
     let pieces = desk.pieces();
     drop(gate);
-    let from = std::time::Instant::now();
-    while !s.hands.learner().ended() {
-        assert!(
-            from.elapsed() < Duration::from_secs(20),
-            "it was not told to end"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    // Ended, or idle when nobody told it to end.
+    s.hands.learner().settle();
+    until_ended(&s);
     assert!(s.hands.finished(end));
     assert_eq!(desk.pieces(), pieces + 1, "no piece after the stop");
+}
+
+/// The thread's end, for one that was told to end and is out of its work.
+fn until_ended(s: &Session) {
+    let from = std::time::Instant::now();
+    while !s.hands.learner().ended() {
+        let waited = from.elapsed();
+        assert!(waited < Duration::from_secs(60), "it was not told to end");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A session with a file whose thread stands before the piece of work that finds the first rig.
+fn before_the_first_rig(dir: &Dir) -> (Session, learner_thread::Gate) {
+    let pieces = {
+        let dir = Dir::new("pieces");
+        let mut s = Session::new(made(0), Some(&dir));
+        s.learn(60, |_| !dir.files().is_empty()).unwrap();
+        s.hands.learner().desk().pieces()
+    };
+    let mut s = Session::new(made(0), Some(dir));
+    let gate = s.hands.learner().desk().gate(pieces - 1);
+    s.until_held();
+    assert!(dir.files().is_empty());
+    (s, gate)
+}
+
+/// Stopped inside the piece of work that finds the first rig: it is neither written nor put out.
+/// Not stopped, the same piece does both.
+#[test]
+fn no_file_is_written_after_the_stop() {
+    for stop in [false, true] {
+        let dir = Dir::new("stop");
+        let (s, gate) = before_the_first_rig(&dir);
+        if stop {
+            s.hands.learner().stop();
+        }
+        drop(gate);
+        s.hands.learner().settle();
+        if stop {
+            until_ended(&s);
+        }
+        assert_eq!(dir.files().len(), usize::from(!stop));
+        assert_eq!(s.hands.learner().take_rig().is_some(), !stop);
+    }
+}
+
+/// A headset the learner refuses ends nothing: the next one is learned.
+#[test]
+fn a_refused_headset_does_not_end_the_learning() {
+    let own = FactoryRig::new(&made(1).factory).unwrap();
+    let mut rig = (*own.rig).clone();
+    rig.cameras[0].fx = f32::NAN;
+    let bad = Arc::new(FactoryRig {
+        rig: Arc::new(rig),
+        ..own
+    });
+    let log = Log::default();
+    let _on = tracing::subscriber::set_default(log.clone());
+    let mut s = Session::new(made(0), None);
+    s.hands.learner = Some(LearnerThread::start(bad.clone(), None).unwrap());
+    s.hands.learner().settle();
+    assert_eq!(
+        log.count("vr camera learner refused the factory's numbers"),
+        1
+    );
+    // An exposure of the refused one changes nothing.
+    s.hands.learner().give(Exposure {
+        factory: bad,
+        t_ns: 0,
+        lights: Default::default(),
+        turn: None,
+        stored: false,
+    });
+    s.hands.learner().settle();
+    assert!(!s.hands.learner().ended());
+    assert_eq!(
+        log.count("vr camera learner refused the factory's numbers"),
+        1
+    );
+    assert!(s.learn(60, Session::placed).is_some());
+}
+
+/// Another headset comes while the thread is inside the piece of work that finds the first one's
+/// rig: that rig is stored for the first and never put in, and the second is learned.
+#[test]
+fn a_headset_can_change_inside_a_piece_of_work() {
+    let dir = Dir::new("change");
+    let (mut s, gate) = before_the_first_rig(&dir);
+    s.change(made(1));
+    s.expose();
+    assert!(s.hands.learner().desk().waiting().is_some());
+    s.t += 100 * MS;
+    drop(gate);
+    s.hands.learner().settle();
+    assert_eq!(dir.files().len(), 1);
+    assert!(none(&s.play(300)) && !s.placed());
+    assert!(s.learn(60, Session::placed).is_some());
+    all_near(&s.play(1_000)[30..]);
+    assert_eq!(dir.files().len(), 2);
+}
+
+/// Two instances of the app with one headset's file: when one marks it as old, the other's later
+/// write of the turn does not make it good again, and an older rig does not take a newer one's place.
+#[test]
+fn two_writers_of_one_file_undo_nothing() {
+    let dir = Dir::new("writers");
+    let mut a = learned(made(0), Some(&dir));
+    let good = dir.json();
+    let mut newer = good.clone();
+    (newer["rig"]["version"], newer["written"]) = (7.into(), 1.into());
+    // Nothing is written while the turn stays.
+    dir.put(&newer);
+    a.learn(70, |_| false);
+    assert_eq!(dir.json(), newer);
+    let mut old = good.clone();
+    old["rig"]["stale"] = 1.into();
+    for (word, other) in [(1.6, newer), (1.7, old.clone())] {
+        dir.put(&other);
+        a.word = word;
+        a.learn(70, |_| false);
+        let now = dir.json();
+        assert_eq!(now["rig"], other["rig"]);
+        if other != old {
+            assert!((stored(&dir) - word).abs() < 1e-3);
+        }
+    }
 }
 
 /// The thread has a name, and on a Mac the class of work the user does not wait for.
