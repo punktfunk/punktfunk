@@ -845,6 +845,26 @@ fn a_carousel_tells_its_card_that_it_rests() {
     assert_eq!(tree.current(row), Some(cards[10]));
 }
 
+/// Focus that went elsewhere by name leaves nothing for the next one that is gone.
+#[test]
+fn a_heir_lasts_no_longer_than_the_focus_it_is_for() {
+    let (mut tree, _, all) = page(3, Follow::Start);
+    let [first, second] = ["first", "second"].map(|id| {
+        let below = block(&mut tree, 50.0);
+        tree.set(below, Attr::Id(Some(id.into())));
+        tree.append(tree.root(), below);
+        below
+    });
+    rest_after(&mut tree, &[MenuDir::Down]);
+    assert_eq!(tree.focus, Some(all[3]));
+    tree.remove(all[3]);
+    assert!(tree.focus_on("first", &mut |_, _| false));
+    frame(&mut tree);
+    tree.remove(first);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(second), "the nearest, and no verb");
+}
+
 /// A press on a card that only aims brings focus to it. It acts on the row's own card, also from
 /// the row below.
 #[test]

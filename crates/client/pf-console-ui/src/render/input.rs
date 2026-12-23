@@ -322,7 +322,7 @@ impl Tree {
     }
 
     fn give(&mut self, to: NodeId, fire: Fire) {
-        self.away = false;
+        (self.away, self.heir) = (false, None);
         self.focus = Some(to);
         self.make_current(to);
         // Now and not with the next frame: a second step can come before it.
