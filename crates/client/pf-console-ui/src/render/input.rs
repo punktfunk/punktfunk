@@ -205,8 +205,8 @@ impl Tree {
         taken
     }
 
-    /// What a drag that starts at `p` takes along. A row that hangs from another and has nothing to
-    /// scroll gives it that one.
+    /// What a drag that starts at `p` takes along. A scroll with nothing to scroll leaves it to the
+    /// row it hangs from, or else to the next one around it that goes that way.
     fn draggable(&mut self, p: Pointer, horizontal: bool) -> Option<NodeId> {
         let axis = match horizontal {
             true => Axis::Horizontal,
@@ -217,7 +217,15 @@ impl Tree {
         let whole =
             |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.max == 0.0);
         match on {
-            Some(s) => Some(self.hangs_from(s).filter(|_| whole(s)).unwrap_or(s)),
+            Some(s) => {
+                let s = self.hangs_from(s).filter(|_| whole(s)).unwrap_or(s);
+                let mut around = std::iter::successors(Some(s), |s| self.node(*s).scroll);
+                Some(
+                    around
+                        .find(|s| self.axis(*s) == axis && !whole(*s))
+                        .unwrap_or(s),
+                )
+            }
             None => self.sliding().filter(|_| !horizontal),
         }
     }

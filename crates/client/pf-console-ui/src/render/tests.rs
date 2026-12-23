@@ -1459,6 +1459,40 @@ fn each_scroll_around_the_focused_node_follows_it() {
     }
 }
 
+/// A short list in a long one. The finger drags the long one from anywhere until the short one has
+/// something to scroll.
+#[test]
+fn a_drag_goes_to_the_next_scroll_that_has_somewhere_to_go() {
+    let (mut tree, long, _) = list(0);
+    let short = tree.create(Kind::Scroll(Default::default()));
+    tree.set(short, Attr::Height(Some(250.0)));
+    tree.append(long, short);
+    for (n, scroll) in [(2, short), (8, long)] {
+        for _ in 0..n {
+            let row = block(&mut tree, 50.0);
+            tree.append(scroll, row);
+        }
+    }
+    frame(&mut tree);
+    let offset = |tree: &mut Tree, n| tree.scrolled(n).unwrap().scroll.offset;
+    drag(&mut tree, -40.0);
+    assert_eq!(
+        (offset(&mut tree, short), offset(&mut tree, long)),
+        (0.0, 40.0)
+    );
+    for _ in 0..6 {
+        let row = block(&mut tree, 50.0);
+        tree.append(short, row);
+    }
+    frame(&mut tree);
+    let stood = offset(&mut tree, long);
+    drag(&mut tree, -40.0);
+    assert_eq!(
+        (offset(&mut tree, short), offset(&mut tree, long)),
+        (40.0, stood)
+    );
+}
+
 #[test]
 fn a_centred_row_goes_back_to_its_start_without_focus() {
     use MenuDir::{Down, Right, Up};
