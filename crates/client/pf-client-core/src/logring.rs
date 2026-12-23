@@ -105,8 +105,8 @@ pub fn send_to_host(
 ) -> Result<String, crate::library::LibraryError> {
     use crate::library::HostApi;
     let body = render(header);
-    let https = crate::library::agent(identity, pin)?;
     let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
+    let https = api.agent()?;
     let text = Some(("text/plain; charset=utf-8", body.as_bytes()));
     let reply = api
         .call(&https, "POST", "/api/v1/client-logs", text)?

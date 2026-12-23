@@ -398,6 +398,7 @@ fn the_session_encodes_what_ingest_gives_it() {
         initial_qp: 26,
         vbv_frames: 1.0,
         full_range: true,
+        slices: 1,
     };
     let mut enc = open(params, CodecParams::H264).expect("an encoder");
     let mut stream = Vec::new();
@@ -442,6 +443,7 @@ fn a_larger_picture_encodes_at_the_session_size() {
         initial_qp: 26,
         vbv_frames: 1.0,
         full_range: true,
+        slices: 1,
     };
     let mut enc = open(params, CodecParams::H264).expect("an encoder");
     let (sw, sh) = (W * 2, H * 2);
@@ -538,6 +540,7 @@ fn stale_rows_below_the_picture_never_reach_the_stream() {
                     initial_qp: 26,
                     vbv_frames: 1.0,
                     full_range: true,
+                    slices: 1,
                 };
                 let mut enc = open(params, codec).expect("an encoder");
                 let mut stream = Vec::new();

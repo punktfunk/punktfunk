@@ -200,7 +200,7 @@ fn intra_refresh_chain(
 }
 
 /// Whether this session may run a row-based intra refresh wave. Needs the extension, its
-/// feature, `BLOCK_ROW_BASED`, regions independent of our single slice, a cycle of at least 2
+/// feature, `BLOCK_ROW_BASED`, regions independent of the slices, a cycle of at least 2
 /// and one active reference. `PUNKTFUNK_INTRA_REFRESH=0` opts out. `Err` is the log reason.
 fn intra_refresh_caps(
     advertised: bool,
@@ -221,7 +221,7 @@ fn intra_refresh_caps(
         return Err("unsupported(no BLOCK_ROW_BASED mode)");
     }
     if caps.partition_independent_intra_refresh_regions != vk::TRUE {
-        return Err("unsupported(regions tied to slices; we encode one slice)");
+        return Err("unsupported(regions tied to slices)");
     }
     if caps.max_intra_refresh_cycle_duration < 2 {
         return Err("unsupported(maxIntraRefreshCycleDuration < 2)");
@@ -376,6 +376,9 @@ struct EncodeCaps {
     hw_max_bitrate: u64,
     /// HEVC CTB and largest transform, log2 ([`h265_block_log2`]).
     h265_blocks: (u8, u8),
+    /// `maxSliceSegmentCount` and the flags [`h265_slice_cut`] reads.
+    h265_max_slices: u32,
+    h265_flags: vk::VideoEncodeH265CapabilityFlagsKHR,
     av1_superblock128: bool,
     av1_max_level: vk::native::StdVideoAV1Level,
     /// `codedPictureAlignment`: the grid the driver pads an AV1 frame to.
@@ -466,6 +469,8 @@ unsafe fn query_encode_caps(
         rate_control_modes,
         hw_max_bitrate,
         h265_blocks: h265_block_log2(h265_caps.ctb_sizes, h265_caps.transform_block_sizes),
+        h265_max_slices: h265_caps.max_slice_segment_count,
+        h265_flags: h265_caps.flags,
         av1_superblock128,
         av1_max_level: av1_caps.max_level,
         av1_coded_align: av1_caps.coded_picture_alignment,
@@ -1234,6 +1239,8 @@ struct OpenSpec {
     full_range: bool,
     /// The captured format as the RGB-direct picture format.
     src_rgb_fmt: vk::Format,
+    /// Slices per picture the client asked for. HEVC only.
+    slices: u32,
     /// The env knobs the session opened with.
     knobs: Knobs,
 }
@@ -1357,6 +1364,8 @@ pub struct VulkanVideoEncoder {
     // Coded extent: `spec`'s size aligned to 64×16.
     width: u32,
     height: u32,
+    /// The first CTB of each HEVC slice ([`h265_slice_cut`]). Empty for AV1.
+    h265_slices: Vec<u32>,
     /// The AV1 frame size the bitstream states ([`av1_coded_frame`]). Unused for HEVC.
     av1_frame: vk::Extent2D,
     poc: i32,          // HEVC POC; reused as AV1 order_hint
@@ -1412,6 +1421,7 @@ impl VulkanVideoEncoder {
         hdr: bool,
         // The session's range. A producer's NV12 or P010 arrives at it from capture's pod.
         full_range: bool,
+        slices: u32,
         knobs: &Knobs,
     ) -> Result<Self> {
         // A producer's own planar picture: NV12 at eight bits, P010 at ten.
@@ -1453,6 +1463,7 @@ impl VulkanVideoEncoder {
             is_hdr,
             full_range,
             src_rgb_fmt,
+            slices,
             knobs: knobs.clone(),
         })?;
         enc.cursor_switch = cursor_blend
@@ -1599,6 +1610,7 @@ impl VulkanVideoEncoder {
             } else {
                 vk::Format::B8G8R8A8_UNORM
             },
+            slices: tests::smoke_slices(),
             knobs: Knobs::from_env(),
         })
     }
@@ -1747,6 +1759,8 @@ impl VulkanVideoEncoder {
             rate_control_modes,
             hw_max_bitrate,
             h265_blocks,
+            h265_max_slices,
+            h265_flags,
             av1_superblock128,
             av1_max_level,
             av1_coded_align,
@@ -1894,6 +1908,27 @@ impl VulkanVideoEncoder {
             } else {
                 (w, h)
             };
+        let h265_slices = if av1 {
+            Vec::new()
+        } else {
+            let ctb = 1u32 << h265_blocks.0;
+            let cut = h265_slice_cut(
+                spec.slices,
+                h265_max_slices,
+                h265_flags,
+                hdr_w.div_ceil(ctb),
+                hdr_h.div_ceil(ctb),
+            );
+            tracing::info!(
+                asked = spec.slices,
+                recorded = cut.len(),
+                driver_max = h265_max_slices,
+                driver_flags = ?h265_flags,
+                ctb,
+                "vulkan-encode: slices per picture"
+            );
+            cut
+        };
         // The driver still codes AV1 on its own grid and pads the source to it, so the header
         // the client parses states that size and render_size carries `rw`×`rh`.
         let av1_frame = av1_coded_frame(hdr_w, hdr_h, av1_coded_align);
@@ -2127,6 +2162,7 @@ impl VulkanVideoEncoder {
             pending_bitrate: None,
             width: w,
             height: h,
+            h265_slices,
             av1_frame,
             poc: 0,
             enc_count: 0,
@@ -3213,8 +3249,8 @@ mod record;
 mod build;
 use self::build::{
     align_up, av1_coded_frame, build_parameters_av1, build_parameters_h265, h265_block_log2,
-    make_frame, make_video_image, probe_rgb_direct, probe_yuv_storage_planes, rate_controlled,
-    rc_plan, rgb_model_for, rgb_range_for,
+    h265_slice_cut, make_frame, make_video_image, probe_rgb_direct, probe_yuv_storage_planes,
+    rate_controlled, rc_plan, rgb_model_for, rgb_range_for,
 };
 
 #[cfg(test)]
