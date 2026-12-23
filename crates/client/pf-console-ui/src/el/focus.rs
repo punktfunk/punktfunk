@@ -343,6 +343,17 @@ impl Plate {
         }
     }
 
+    /// All that the plate is among moved `by` px down, and the plate goes along.
+    pub(crate) fn carry(&mut self, by: f32) {
+        let by = f64::from(by);
+        for i in [1, 3] {
+            self.goal[i] += by;
+            if let Some(edges) = self.edges.as_mut() {
+                edges[i].pos += by;
+            }
+        }
+    }
+
     /// Has the plate stretch along `axis` from here on. The axis says which edge a stretched plate
     /// keeps its length from, so both edges move by what keeps it where it is drawn, and as fast.
     fn turn(&mut self, axis: (f64, f64)) {
