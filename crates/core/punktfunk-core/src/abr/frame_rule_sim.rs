@@ -1042,6 +1042,27 @@ fn h2_grouped_release_of_a_sliced_2160p_frame() {
     h2("H2-2160-whole", "H2-2160-sliced", P2160);
 }
 
+/// Slices that leave without a pause between them wait on a slow link as one burst. At 120 fps the
+/// slices of an 8 ms encode leave no time for the last one, so the host is late there.
+#[test]
+fn h2_a_sliced_2160p_frame_on_a_wired_link() {
+    for (id, fps, encode_us) in [
+        ("H2-wired-60-3.3", 60.0, 3.3e3),
+        ("H2-wired-60-5", 60.0, 5e3),
+        ("H2-wired-60-8", 60.0, 8e3),
+        ("H2-wired-120-3.3", 120.0, 3.3e3),
+        ("H2-wired-120-5", 120.0, 5e3),
+    ] {
+        let mut sc = scenario("H2-wired-whole", fps, P2160, 245.0);
+        let whole = settled(&run(&sc)[0]);
+        (sc.id, sc.runs) = (id, (4, encode_us));
+        let rows = &run(&sc)[0];
+        let (rate, low) = (settled(rows), lowest(rows, 2.0, 30.0));
+        println!("{id}: {rate:.0} Mbit/s, lowest {low:.0}, whole {whole:.0}");
+        assert!(near(rate, whole, 0.1), "{whole} whole, {rate} sliced");
+    }
+}
+
 /// Slices of a 6.5 ms encode at 120 fps, and packets released once in `part` of a pause between
 /// them. Returns the lowest rate and the settled one.
 fn h2_short(id: &'static str, part: f64) -> (f64, f64) {
