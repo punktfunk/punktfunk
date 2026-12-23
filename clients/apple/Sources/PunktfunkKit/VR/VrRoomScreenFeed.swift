@@ -16,21 +16,30 @@ final class VrRoomScreenFeed: @unchecked Sendable {
     /// Between two looks at the host's layout: for so long a VR game's first pictures may stay behind the
     /// screen.
     static let lookS = 0.1
-    /// A decoder that ended by itself is made again after `retryS`, and `retries` times in one layout.
+    /// A decoder that ended by itself is made again after `retryS`, and `retries` times in one layout. Then
+    /// the screen goes until the next layout.
     static let retryS = 2.0, retries = 3
+    /// A decoder without a picture so long after its start counts as ended: one that can't decode its stream
+    /// may ask for keyframes for good and never say that it ended. The host names the screen once it
+    /// captures and encodes it, so a healthy start takes one keyframe's way, well under a second.
+    /// `Stage2Pipeline` gives a hardware-only decoder that fails every picture the same 3 s.
+    static let pictureS = 3.0
 
     private let presenter: () -> VrPresenting?
     private let control: DispatchQueue
     private let now: () -> TimeInterval
     /// Held while a picture is handed on: whoever takes it knows that none is under way.
     private let gate = NSLock()
-    /// The decoder whose pictures may pass, nil for none. Read and written with `gate` held.
-    private var open: Int?
+    /// The decoder whose pictures may pass, nil for none, and whether it has handed one on. Read and
+    /// written with `gate` held.
+    private var open: Int?, pictured = false
 
     // The control queue's own.
     private var decoders = 0
     private var shows = false
     private var layout: UInt32?
+    /// When the newest decoder started, and in which layout.
+    private var startedAt = TimeInterval(0), startedIn: UInt32?
     /// How often a decoder ended by itself in this layout, and when the last one did.
     private var ends = 0, endedAt = TimeInterval(0)
 
@@ -49,11 +58,15 @@ final class VrRoomScreenFeed: @unchecked Sendable {
             if decoded { link.stopRoomScreen() }
             return
         }
+        if gate.withLock({ open != nil && !pictured }), now() - startedAt >= Self.pictureS {
+            feedLog.warning("vr room screen decoder without a picture after \(Self.pictureS) s")
+            return ended(decoders, of: link)
+        }
         guard gate.withLock({ open == nil }), ends == 0 || now() - endedAt >= Self.retryS, ends <= Self.retries
         else { return }
         decoders += 1
         let decoder = decoders
-        gate.withLock { open = decoder }
+        gate.withLock { (open, pictured) = (decoder, false) }
         if !shows {
             feedLog.info("vr room screen shown")
             presenter()?.setRoomScreen(.shown)
@@ -64,6 +77,7 @@ final class VrRoomScreenFeed: @unchecked Sendable {
             onEnd: { [weak self, weak link] in
                 self?.control.async { if let link { self?.ended(decoder, of: link) } }
             })
+        (startedAt, startedIn) = (now(), layout)
         if !decodes { ended(decoder, of: link) }
     }
 
@@ -85,13 +99,17 @@ final class VrRoomScreenFeed: @unchecked Sendable {
     }
 
     /// Decoder `decoder` ended by itself, as it does when the host drops its stream. The screen keeps its
-    /// last picture: the layout says whether it goes.
+    /// last picture until the layout drops it or no retry is left. A decoder from an older layout ended
+    /// with the stream it had there: the newer one's comes at once and has every retry.
     private func ended(_ decoder: Int, of link: VrStreamLink) {
         guard gate.withLock({ open == decoder }) else { return }
         close()
+        if startedIn == layout { (ends, endedAt) = (ends + 1, now()) }
+        if ends > Self.retries {
+            feedLog.warning("vr room screen decoder not made again after \(Self.retries) retries")
+            hide()
+        }
         link.stopRoomScreen()
-        (ends, endedAt) = (ends + 1, now())
-        if ends > Self.retries { feedLog.warning("vr room screen decoder not made again after \(Self.retries) retries") }
     }
 
     /// Lets no picture through from here on, and returns once none is under way: one that reaches the
@@ -106,7 +124,9 @@ final class VrRoomScreenFeed: @unchecked Sendable {
 
     private func picture(_ image: ReadyImage, from decoder: Int) {
         gate.withLock {
-            if open == decoder { presenter()?.submitRoomScreen(image) }
+            guard open == decoder else { return }
+            pictured = true
+            presenter()?.submitRoomScreen(image)
         }
     }
 }

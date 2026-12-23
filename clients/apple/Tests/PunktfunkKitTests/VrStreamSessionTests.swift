@@ -1535,15 +1535,24 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
         events.add("room.picture.begin")
         _ = roomScreenGate?.wait(timeout: .now() + 60)
         events.add("room.picture")
+        lock.withLock { roomSince = CACurrentMediaTime() }
     }
+    /// When the room screen was shown or got its last picture, nil while it is hidden, as the presenter
+    /// keeps it. A test moves it back to let time pass.
+    var roomSince: TimeInterval?
     /// Runs as the room screen is hidden.
     var onHidden: (() -> Void)?
     func setRoomScreen(_ state: VrRoomScreenState) {
         events.add("room.\(state)")
+        lock.withLock { roomSince = state == .hidden ? nil : roomSince ?? CACurrentMediaTime() }
         if state == .hidden { onHidden?() }
     }
 
-    func stats() -> VrPresentStats { VrPresentStats() }
+    func stats() -> VrPresentStats {
+        var stats = VrPresentStats()
+        stats.roomScreenWaitS = lock.withLock { roomSince }.map { CACurrentMediaTime() - $0 }
+        return stats
+    }
 
     var submitted: [Submit] { lock.withLock { submits } }
 

@@ -357,6 +357,37 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(t.says, VrWords(body: L10n.appleEndedByHost(host: "Desk")))
     }
 
+    /// Over a real session: what the host's layout does to the room screen reaches the headset's words.
+    func testTheWordsFollowTheRoomScreenOfARealSession() throws {
+        let events = VrEvents(), link = FakeVrLink(), d = driver()
+        let presenter = FakeVrPresenter(events: events, fails: false)
+        link.events = events
+        d.start(hostID: host, hostName: "Desk", tier: .off, coreLines: { _ in [] }) {
+            VrStreamSession(
+                refreshHz: 90, headset: FakeVrHeadset(events: events), controllers: FakeVrControllers(events: events),
+                makePresenter: { _ in presenter }, dial: { _ in link }, redial: FakeVrRedial(waits: []), onState: $0)
+        }
+        func says(_ words: VrWords?, _ why: String) {
+            d.tick()
+            XCTAssertEqual(presenter.said.last, .some(words), why)
+        }
+        try spin(60) { d.status.state == .streaming }
+        says(starting, "the eyes' first picture is awaited")
+        link.tell(named: true)
+        try spin(60) { !link.roomScreens.isEmpty }
+        link.roomScreens[0].picture(FakeVrLink.image())
+        says(nil, "the flat game shows")
+        presenter.roomSince? -= VrRoomScreen.staleS
+        says(VrWords(headline: waiting.headline, overGame: true), "its picture stopped")
+        link.roomScreens[0].picture(FakeVrLink.image())
+        says(nil, "it goes on")
+        link.tell(named: false)
+        try spin(60) { events.all.last == "room.stop" }
+        says(starting, "the flat game is gone")
+        d.stop()
+        try spin(60) { d.live == nil }
+    }
+
     /// Below the headline over a room screen whose picture stopped, the notice does not lose its time.
     func testANoticeKeepsItsTimeBelowAHeadlineOverTheRoomScreen() {
         let t = told()

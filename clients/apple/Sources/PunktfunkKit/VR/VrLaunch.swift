@@ -220,7 +220,8 @@ public enum VrDial {
 
     /// Every VR connect asks for the room screen beside the eyes' `mode`, at the session's whole rate and
     /// with 1.75 texels to a panel pixel (`VrRoomScreen.widthDeg`). The ask is in the handshake's first
-    /// message, and only a host that offers further screens with VR reads it.
+    /// message, so a host that answers without VR reads it as a plain session's. It builds a second display
+    /// 1.5 s later at the earliest, and `connect`'s caller has closed such a session by then.
     static func screens(beside mode: (width: UInt32, height: UInt32, hz: UInt32)) -> ScreenAsk {
         var eyes = PunktfunkScreen(), room = PunktfunkScreen()
         (eyes.width, eyes.height, eyes.refresh_hz, eyes.primary) = (mode.width, mode.height, mode.hz, 1)

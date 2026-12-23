@@ -39,6 +39,7 @@ final class VrRoomScreenFeedTests: XCTestCase {
             XCTAssertEqual(ask.records.map(\.index), [0, 1])
             XCTAssertEqual(ask.records.map { [$0.width, $0.height, $0.refresh_hz] }, [[4000, 2040, hz], [2560, 1440, hz]])
             XCTAssertEqual(ask.records.map(\.x), [0, 4000])
+            XCTAssertEqual(ask.records.map(\.primary), [1, 0])
             XCTAssertTrue(ask.views.isEmpty && ask.areas.isEmpty)
         }
     }
@@ -113,40 +114,103 @@ final class VrRoomScreenFeedTests: XCTestCase {
 
     // MARK: A decoder that ends
 
-    /// The screen keeps its last picture. A new decoder comes 2 s later, three times in one layout, and
-    /// the next layout starts the count again. One that can't start counts like one that ended.
-    func testADecoderThatEndsIsMadeAgainAFewTimes() {
-        let events = VrEvents(), link = FakeVrLink(), presenter = FakeVrPresenter(events: events, fails: false)
-        let control = DispatchQueue(label: "test")
+    /// A feed on a clock of its own, whose host names the screen.
+    private final class Clocked {
+        let events = VrEvents(), link = FakeVrLink(), control = DispatchQueue(label: "test")
         var time = 100.0
-        let feed = VrRoomScreenFeed(control: control, now: { time }, presenter: { presenter })
-        func look() { control.sync { feed.look(at: link) } }
-        func starts() -> Int { events.all.filter { $0 == "room.start" }.count }
-        link.events = events
-        link.tell(named: true)
-        look()
+        private let presenter: FakeVrPresenter
+        private var feed: VrRoomScreenFeed!
+
+        init() {
+            presenter = FakeVrPresenter(events: events, fails: false)
+            feed = VrRoomScreenFeed(control: control, now: { [unowned self] in time }, presenter: { [presenter] in presenter })
+            link.events = events
+            link.tell(named: true)
+            look()
+        }
+
+        /// `s` seconds after what the control queue already has to do.
+        func look(after s: Double = 0) {
+            control.sync {
+                time += s
+                feed.look(at: link)
+            }
+        }
+        func count(_ event: String) -> Int { events.all.filter { $0 == event }.count }
+        var screen: [String] { events.all.filter { ["room.shown", "room.hidden"].contains($0) } }
+    }
+
+    /// The screen keeps its last picture. A new decoder comes 2 s later, three times in one layout; then
+    /// the screen goes, and the next layout starts the count again. One that can't start counts like one
+    /// that ended.
+    func testADecoderThatEndsIsMadeAgainAFewTimes() {
+        let c = Clocked(), link = c.link
         for retry in 1...3 {
             if retry == 2 { link.roomScreenFails = true }
             if retry < 3 { link.roomScreens[retry - 1].end() }
-            control.sync {}
-            time += 1.9
-            look()
-            XCTAssertEqual(starts(), retry, "too soon")
-            time += 0.2
-            look()
-            XCTAssertEqual(starts(), retry + 1)
+            c.control.sync {}
+            XCTAssertEqual(c.screen, ["room.shown"])
+            c.look(after: 1.9)
+            XCTAssertEqual(c.count("room.start"), retry, "too soon")
+            c.look(after: 0.2)
+            XCTAssertEqual(c.count("room.start"), retry + 1)
         }
-        time += 60
-        look()
-        XCTAssertEqual(starts(), 4, "given up in this layout")
+        XCTAssertEqual(c.events.all.suffix(2), ["room.hidden", "room.stop"], "given up")
+        c.look(after: 60)
+        XCTAssertEqual(c.count("room.start"), 4, "in this layout")
         link.roomScreenFails = false
         link.tell(named: true)
-        look()
-        XCTAssertEqual(starts(), 5)
+        c.look()
+        XCTAssertEqual(c.count("room.start"), 5)
         link.roomScreens[0].end()
-        look()
-        XCTAssertEqual(events.all.filter { $0 == "room.stop" }.count, 4, "an older decoder's end stops nothing")
-        XCTAssertEqual(events.all.filter { ["room.shown", "room.hidden"].contains($0) }, ["room.shown"])
+        c.look()
+        XCTAssertEqual(c.count("room.stop"), 4, "an older decoder's end stops nothing")
+        XCTAssertEqual(c.screen, ["room.shown", "room.hidden", "room.shown"])
+    }
+
+    /// A decoder that fails every picture may never say so. Without one 3 s after its start it counts as
+    /// ended, and its late pictures go nowhere. One picture is enough: later silence is no end.
+    func testADecoderWithoutAPictureCountsAsEnded() {
+        let c = Clocked()
+        for retry in 1...4 {
+            c.look(after: 2.9)
+            XCTAssertEqual(c.count("room.stop"), retry - 1, "it may still come")
+            c.look(after: 0.2)
+            XCTAssertEqual(c.count("room.stop"), retry)
+            c.link.roomScreens[retry - 1].picture(FakeVrLink.image())
+            c.look(after: 2.1)
+            XCTAssertEqual(c.count("room.start"), min(retry + 1, 4))
+        }
+        XCTAssertEqual(c.count("room.picture"), 0)
+        XCTAssertEqual(c.screen, ["room.shown", "room.hidden"])
+        c.link.tell(named: true)
+        c.look()
+        c.link.roomScreens[4].picture(FakeVrLink.image())
+        c.look(after: 600)
+        XCTAssertEqual([c.count("room.start"), c.count("room.stop")], [5, 4])
+        XCTAssertEqual(c.screen.last, "room.shown")
+        c.link.roomScreens[4].end()
+        c.look(after: 2.1)
+        c.look(after: 3.1)
+        XCTAssertEqual([c.count("room.start"), c.count("room.stop")], [6, 6], "the next one owes a picture of its own")
+    }
+
+    /// The host dropped the screen and named it again between two looks. The old stream's decoder ends
+    /// after the look that saw the new layout: the new stream's comes at once, with every retry left.
+    func testTheEndOfAnOlderLayoutsDecoderCountsForNothing() {
+        let c = Clocked()
+        c.link.tell(named: false)
+        c.link.tell(named: true)
+        c.look()
+        c.link.roomScreens[0].end()
+        c.look()
+        XCTAssertEqual(c.count("room.start"), 2)
+        for retry in 1...3 {
+            c.link.roomScreens[retry].end()
+            c.look(after: 2.1)
+        }
+        XCTAssertEqual(c.count("room.start"), 5)
+        XCTAssertEqual(c.screen, ["room.shown"])
     }
 
     // MARK: The end and the redial
