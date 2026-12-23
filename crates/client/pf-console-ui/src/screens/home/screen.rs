@@ -1,6 +1,8 @@
-//! Home on the kept tree, beside the Home it takes over from.
+//! Home as the shell drives it. An input or a frame first brings focus to where the last step sent
+//! it, then goes to the tree or to the games, whichever has focus. The games are a screen with a
+//! tree of their own, drawn in the rectangle of an empty node.
 
-use super::state::{Home, Spot};
+use super::state::{Home, Spot, ACTIONS};
 use super::view::{verb_id, Entry, Face, View, ViewProps, GAMES};
 use super::*;
 use crate::render::Painted;
@@ -75,6 +77,45 @@ impl HomeScreen {
     #[cfg(test)]
     pub(crate) fn on_add_tile_for_test(&self) -> bool {
         self.focused_key() == Some(ADD_KEY)
+    }
+
+    #[cfg(test)]
+    pub(super) fn tree(&mut self) -> &mut crate::render::Tree {
+        self.view.tree()
+    }
+
+    /// The place of the row's tile among `hosts`.
+    #[cfg(test)]
+    pub(super) fn cursor(&self, hosts: &[HostRow]) -> usize {
+        self.state.at(hosts)
+    }
+
+    /// The verb focus is on.
+    #[cfg(test)]
+    pub(super) fn verb(&self) -> Option<usize> {
+        match self.state.on {
+            Spot::Verb(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// Where the games go.
+    #[cfg(test)]
+    pub(super) fn shelf_rect(&mut self) -> Rect {
+        self.view
+            .tree()
+            .room_from(GAMES)
+            .expect("a frame was drawn")
+    }
+
+    /// Has the tree focus the tile of `key`, also before the first frame.
+    #[cfg(test)]
+    pub(super) fn focus_tile(&mut self, key: &str, ctx: &mut Ctx) {
+        let fx = &mut Outbox::default();
+        let props = self.settle(ctx, fx);
+        self.view.show(props);
+        self.focus(key, ctx, fx);
+        assert_eq!(self.focused_key(), Some(key));
     }
 
     /// Focus is in the games, not the row.
@@ -204,13 +245,9 @@ impl HomeScreen {
 }
 
 /// The keys of the row's tiles: the hosts', then the actions'.
-fn keys<'c>(ctx: &'c Ctx) -> impl Iterator<Item = String> + 'c {
-    let actions = [
-        Some(ADD_KEY),
-        Some(SCAN_KEY),
-        offer(ctx).map(|_| UPDATE_KEY),
-    ];
-    let actions = actions.into_iter().flatten().map(str::to_owned);
+pub(super) fn keys<'c>(ctx: &'c Ctx) -> impl Iterator<Item = String> + 'c {
+    let actions = &ACTIONS[..2 + usize::from(offer(ctx).is_some())];
+    let actions = actions.iter().map(|k| k.to_string());
     ctx.hosts.iter().map(|h| h.key.clone()).chain(actions)
 }
 
@@ -446,6 +483,7 @@ mod tests {
         };
         work(&mut s, &mut ctx);
         assert_eq!(work(&mut s, &mut ctx), Work::default());
+        assert!(s.props(&ctx) == s.props(&ctx), "the component does not run");
         s.menu(MenuEvent::Move(MenuDir::Right), &mut ctx, &mut fx);
         let moved = work(&mut s, &mut ctx);
         assert_eq!(work(&mut s, &mut ctx), Work::default(), "only motion");
@@ -456,342 +494,5 @@ mod tests {
         assert_eq!((moved.edits, moved.layouts), (2, 0), "the two cards' lift");
         assert_eq!(s.focused_key(), Some("b"));
         assert_eq!(came.layouts, 1);
-    }
-    /// What one step of the script does to both screens.
-    #[derive(Clone, Copy, Debug)]
-    enum Act {
-        Wait(usize),
-        Pad(MenuEvent),
-        /// The hosts of this set.
-        Hosts(usize),
-        /// The pointer on the middle of this node, as the old screen drew it.
-        At(On, PointerKind),
-    }
-
-    #[derive(Clone, Copy, Debug)]
-    enum On {
-        Tile(&'static str),
-        Verb(usize),
-        Games,
-    }
-
-    fn script() -> Vec<Act> {
-        use Act::{At, Hosts, Pad, Wait};
-        use MenuDir::{Down, Left, Right, Up};
-        use MenuEvent::{Back, JumpBack, JumpForward, Move};
-        use PointerKind::{Press, Scroll};
-        let hover = PointerKind::Move;
-        let wheel = |up| At(On::Tile("b"), Scroll { up });
-        let mut all = vec![Wait(80)];
-        let go = |all: &mut Vec<Act>, dirs: &[MenuDir], wait| {
-            for d in dirs {
-                all.extend([Pad(Move(*d)), Wait(wait)]);
-            }
-        };
-        go(&mut all, &[Right, Right], 70);
-        go(&mut all, &[Down, Right, Right, Right, Right, Up], 60);
-        go(&mut all, &[Up, Left, Left, Left], 60);
-        // Into the games and out of them, by the verbs and by Back.
-        go(&mut all, &[Down, Down], 70);
-        go(&mut all, &[Right, Left, Up, Down], 70);
-        all.extend([Pad(Back), Wait(70)]);
-        // Fast steps, and a jump to each end.
-        go(&mut all, &[Right, Right, Right], 4);
-        all.push(Wait(70));
-        all.extend([Pad(JumpForward), Wait(70), Pad(JumpForward), Wait(60)]);
-        all.extend([Pad(Move(Right)), Wait(60), Pad(Move(Left)), Wait(70)]);
-        all.extend([Pad(JumpBack), Wait(70), Pad(Move(Left)), Wait(60)]);
-        go(&mut all, &[Right], 70);
-        // One comes in front, one goes, and at last the one with focus does.
-        all.extend([Hosts(1), Wait(70), Hosts(2), Wait(70)]);
-        go(&mut all, &[Down], 60);
-        all.extend([
-            Hosts(3),
-            Wait(70),
-            Hosts(0),
-            Wait(70),
-            Pad(JumpBack),
-            Wait(70),
-        ]);
-        all.extend([At(On::Tile("b"), hover), Wait(70), At(On::Tile("b"), Press)]);
-        all.extend([Wait(40), At(On::Tile("c"), Press), Wait(70)]);
-        all.extend([
-            At(On::Verb(1), hover),
-            Wait(60),
-            At(On::Verb(0), Press),
-            Wait(60),
-        ]);
-        // A drag of the row is the wheel's ticks, one a frame or so.
-        for up in [false, false, false, true, true, true, true, true, true] {
-            all.extend([wheel(up), Wait(3)]);
-        }
-        all.push(Wait(70));
-        all.extend([
-            At(On::Games, hover),
-            Wait(80),
-            At(On::Games, Scroll { up: true }),
-        ]);
-        all.extend([Wait(80), At(On::Games, Press), Wait(80)]);
-        all
-    }
-
-    #[test]
-    fn it_looks_and_moves_as_the_old_one() {
-        beside(1.0, (1280, 720), false, false);
-    }
-
-    #[test]
-    fn it_looks_and_moves_as_the_old_one_scaled() {
-        beside(1.35, (1280, 720), false, true);
-    }
-
-    #[test]
-    fn it_looks_and_moves_as_the_old_one_reduced() {
-        beside(1.0, (1280, 720), true, false);
-    }
-
-    #[test]
-    fn it_looks_and_moves_as_the_old_one_narrow() {
-        beside(1.0, (480, 760), false, false);
-    }
-
-    /// Prints the time of a frame in which nothing changed, and of one while the row glides.
-    #[test]
-    fn how_long_a_frame_takes() {
-        crate::screens::settings::tests::fake_home();
-        let fonts = crate::theme::test_fonts(&[]);
-        let hosts: Vec<_> = ["a", "b", "c", "d", "e", "f"].map(host).into();
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let ui = Frame::default();
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-        let mut both: [(&str, Box<dyn ScreenView>); 2] = [
-            ("old", Box::new(super::super::HomeScreen::new())),
-            ("new", Box::new(HomeScreen::new())),
-        ];
-        for (name, screen) in &mut both {
-            let mut t = 0.0;
-            let mut run = |step: Option<MenuDir>, frames: u32| {
-                let mut ctx = Ctx {
-                    hosts: &hosts,
-                    ui: &ui,
-                    t,
-                    ..Ctx::test(&mut settings, &library)
-                };
-                if let Some(dir) = step {
-                    screen.menu(MenuEvent::Move(dir), &mut ctx, &mut Outbox::default());
-                }
-                let from = std::time::Instant::now();
-                for _ in 0..frames {
-                    ctx.t += 1.0 / 60.0;
-                    let rect = Rect::from_ltrb(0.0, 64.0, 1280.0, 760.0);
-                    screen.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-                }
-                t = ctx.t;
-                from.elapsed().as_secs_f64() * 1e6 / f64::from(frames)
-            };
-            run(None, 90);
-            let still = run(None, 300);
-            let mut glide = 0.0;
-            for i in 0..10 {
-                let dir = [MenuDir::Right, MenuDir::Left][i % 2];
-                glide += run(Some(dir), 20) / 10.0;
-                run(None, 70);
-            }
-            println!("T {name}: unchanged {still:.0} us, gliding {glide:.0} us");
-        }
-    }
-
-    /// Both screens through one script. At rest they are the same bytes.
-    fn beside(k: f64, (w, h): (i32, i32), reduce: bool, grouped: bool) {
-        use crate::LibraryGame;
-        crate::screens::settings::tests::fake_home();
-        let fonts = crate::theme::test_fonts(&[]);
-        let named = |keys: &[&str]| -> Vec<HostRow> { keys.iter().map(|k| host(k)).collect() };
-        let mut first = named(&["a", "b", "c", "d", "e", "f"]);
-        first[1].paired = false;
-        first[3].online = false;
-        first[4].bound_preset = Some(crate::model::PresetChip {
-            id: "p".into(),
-            name: "Couch".into(),
-            accent: None,
-            bitrate_kbps: None,
-            host_screen: None,
-        });
-        let mut front = first.clone();
-        front.insert(0, host("x"));
-        let mut gone = front.clone();
-        gone.remove(1);
-        let mut left = gone.clone();
-        left.remove(1);
-        let sets = [first, front, gone, left];
-        let (mut frames, mut equal, mut at_rest) = (0, 0, 0);
-        let mut worst: Vec<(u8, usize, String)> = Vec::new();
-        {
-            let rect = Rect::from_ltrb(0.0, 64.0, w as f32, h as f32 - 40.0);
-            let mut settings = Settings::default();
-            if grouped {
-                (settings.extra).insert(HOST_GROUPING_KEY.into(), "status".into());
-            }
-            let library = crate::library::LibraryShared::default();
-            let games = ["Alpha", "Bravo", "Delta", "Kilo"].map(|t| LibraryGame {
-                id: t.into(),
-                title: t.into(),
-                store: "steam".into(),
-                ..Default::default()
-            });
-            library.set_games(&library.req(), games.to_vec());
-            let ink = Frame::default().ink;
-            let mut uis = [(); 2].map(|()| Frame::new(ink, reduce, false, 0.0));
-            let (mut old, mut new) = (super::super::HomeScreen::new(), HomeScreen::new());
-            old.set_shelf(LibraryScreen::embedded(&sets[0][0]));
-            new.set_shelf(LibraryScreen::embedded(&sets[0][0]));
-            let mut hosts = 0;
-            let mut acts = Vec::new();
-            for act in script() {
-                match act {
-                    Act::Wait(n) => acts.extend(vec![None; n]),
-                    act => acts.push(Some(act)),
-                }
-            }
-            // A jump back far off a narrow screen gives the old one's verbs a negative padding,
-            // which taffy refuses in a debug build.
-            if w < 1000 {
-                acts.truncate(1605);
-            }
-            let (mut asked, mut waits) = ([None::<usize>; 2], Vec::new());
-            let (mut last, mut plate) = (0, None);
-            for (n, act) in acts.into_iter().enumerate() {
-                if act.is_some() {
-                    (last, asked) = (n, [None; 2]);
-                }
-                let mut event = None;
-                match act {
-                    Some(Act::Hosts(i)) => hosts = i,
-                    Some(Act::At(on, kind)) => {
-                        let at = match on {
-                            On::Tile(key) => old.tree.rect(super::super::HomeScreen::tile_id(key)),
-                            On::Verb(i) => old.tree.rect(super::super::verb_id(i)),
-                            On::Games => Some(old.shelf_rect),
-                        };
-                        event = at.map(|r| Pointer {
-                            x: f64::from(r.center_x().clamp(2.0, w as f32 - 2.0)),
-                            y: f64::from(r.center_y()),
-                            kind,
-                        });
-                    }
-                    _ => {}
-                }
-                let mut shots = [Vec::new(), Vec::new()];
-                let mut said = Vec::new();
-                let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
-                for (which, shot) in shots.iter_mut().enumerate() {
-                    let screen: &mut dyn ScreenView = match which {
-                        0 => &mut old,
-                        _ => &mut new,
-                    };
-                    let mut ctx = Ctx {
-                        hosts: &sets[hosts],
-                        ui: &uis[which],
-                        t: n as f64 / 60.0,
-                        ..Ctx::test(&mut settings, &library)
-                    };
-                    let mut fx = Outbox::default();
-                    let mut did = String::new();
-                    if let Some(Act::Pad(ev)) = act {
-                        did = format!("{:?}", screen.menu(ev, &mut ctx, &mut fx).map(|p| p as u8));
-                    }
-                    if let Some(p) = event {
-                        did = format!("{}", screen.pointer(p, &mut ctx, &mut fx));
-                        if p.kind == PointerKind::Press {
-                            screen.press();
-                        }
-                    }
-                    did += &format!(
-                        " {} {} {} {}",
-                        fx.connect.is_some(),
-                        fx.nav.is_some(),
-                        fx.tab.is_some(),
-                        fx.cmds.len()
-                    );
-                    let canvas = surface.canvas();
-                    canvas.clear(skia_safe::Color::from_rgb(20, 30, 50));
-                    screen.render(canvas, rect, k, 1.0 / 60.0, &fonts, &mut ctx);
-                    did += &format!(" {:?}", screen.announcement(&ctx));
-                    let words: Vec<_> = screen.hints(&ctx).into_iter().map(|h| h.label).collect();
-                    said.push(format!("{did} {words:?}"));
-                    let info = skia_safe::ImageInfo::new_n32_premul((w, h), None);
-                    shot.resize((w * h * 4) as usize, 0);
-                    assert!(surface.read_pixels(&info, shot, (w * 4) as usize, (0, 0)));
-                }
-                let wants = [
-                    old.wants_shelf(&sets[hosts], "").is_some(),
-                    new.wants_shelf(&sets[hosts], "").is_some(),
-                ];
-                for (asked, wants) in asked.iter_mut().zip(wants) {
-                    if wants && asked.is_none() {
-                        *asked = Some(n - last + 1);
-                    }
-                }
-                if let [Some(a), Some(b)] = asked {
-                    if waits.last().is_none_or(|(at, _): &(usize, _)| *at != last) {
-                        waits.push((last, [Some(a), Some(b)]));
-                    }
-                }
-                let what = format!("frame {n} at {k} {w} reduced {reduce}, {} after", n - last);
-                assert_eq!(said[1], said[0], "{what}");
-                let still = !new.view.animating()
-                    && old.anim.pos == f64::from(old.cursor)
-                    && old.bump.pos == 0.0
-                    && old.page.vel == 0.0
-                    && !old.tree.plate_busy()
-                    && std::mem::replace(&mut plate, old.tree.plate_rect())
-                        == old.tree.plate_rect();
-                let [a, b] = &shots;
-                let a = if a == b { &[][..] } else { &a[..] };
-                let off = a
-                    .iter()
-                    .zip(b)
-                    .map(|(a, b)| a.abs_diff(*b))
-                    .max()
-                    .unwrap_or(0);
-                let many = match off {
-                    0 => 0,
-                    _ => a.iter().zip(b).filter(|(a, b)| a != b).count(),
-                };
-                frames += 1;
-                equal += usize::from(off == 0);
-                at_rest += usize::from(still);
-                if off > 0 {
-                    let mut bx = (w, h, 0, 0);
-                    for (i, (a, b)) in a.iter().zip(b).enumerate() {
-                        if a != b {
-                            let (x, y) = ((i as i32 / 4) % w, i as i32 / 4 / w);
-                            bx = (bx.0.min(x), bx.1.min(y), bx.2.max(x), bx.3.max(y));
-                        }
-                    }
-                    worst.push((off, many, format!("{bx:?} {what} still {still}")));
-                }
-                uis = uis.map(|ui| ui.next(ink, reduce, false, 0.0));
-            }
-            println!("{k} {w} {reduce}: asked for the games, frames after the input (old, new): {waits:?}");
-        }
-        println!("{k} {w} {reduce}: {frames} frames, {equal} equal, {at_rest} at rest");
-        let rest: Vec<_> = worst.iter().filter(|w| w.2.ends_with("true")).collect();
-        println!(
-            "{k} {w} {reduce}: not equal at rest: {}, {:?}",
-            rest.len(),
-            &rest[..rest.len().min(12)]
-        );
-        println!(
-            "{k} {w} {reduce}: most at rest {:?}, most of all {:?}",
-            rest.iter().max_by_key(|w| (w.0, w.1)),
-            worst.iter().max_by_key(|w| (w.0, w.1))
-        );
-        // The rects agree to 0.0001 px, so an antialiased edge may round the other way.
-        assert!(rest.iter().all(|w| w.0 <= 8 && w.1 <= 200), "at rest");
-        for w in &worst {
-            println!("D {} {} {}", w.0, w.1, w.2);
-        }
     }
 }

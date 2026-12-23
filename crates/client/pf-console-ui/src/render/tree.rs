@@ -551,7 +551,6 @@ impl Tree {
 
     /// From the corner of the node called `id` to the tree's far corner, as last drawn: where an
     /// owner draws what is no node of the tree.
-    #[cfg_attr(not(test), allow(dead_code))] // A screen asks for it where it needs it.
     pub(crate) fn room_from(&self, id: &str) -> Option<Rect> {
         let at = self.on_screen(self.find(self.root, id)?);
         let (width, height) = self.room?.size;

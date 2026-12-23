@@ -144,7 +144,6 @@ impl Tree {
 
     /// Focus goes to something that is no node here. Nothing in the tree has it until
     /// [`Self::focus_on`] or a pointer brings it back.
-    #[cfg_attr(not(test), allow(dead_code))] // A screen asks for it where it needs it.
     pub(crate) fn leave(&mut self) {
         self.away = true;
         self.focus = None;

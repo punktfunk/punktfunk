@@ -61,7 +61,6 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
 
     /// Takes focus to the node called `id`, as a step asked. `false` when there is none, or it
     /// takes no focus. The input that led here has its pulse, so what comes of this has none.
-    #[cfg_attr(not(test), allow(dead_code))] // A screen asks for it where it needs it.
     pub(crate) fn focus<M: 'static>(
         &mut self,
         id: &str,

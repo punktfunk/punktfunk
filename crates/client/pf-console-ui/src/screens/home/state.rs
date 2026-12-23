@@ -14,7 +14,7 @@ use crate::shell::Tab;
 use pf_client_core::menu_nav::MenuPulse;
 
 /// The keys of the actions after the hosts. Only a version on offer has the last one.
-const ACTIONS: [&str; 3] = [ADD_KEY, SCAN_KEY, UPDATE_KEY];
+pub(super) const ACTIONS: [&str; 3] = [ADD_KEY, SCAN_KEY, UPDATE_KEY];
 
 /// Where focus is on Home.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
