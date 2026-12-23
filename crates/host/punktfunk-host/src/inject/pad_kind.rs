@@ -31,6 +31,12 @@ pub(crate) fn route_decision(
     }
 }
 
+/// `PUNKTFUNK_STEAM_FORCE=1` keeps a virtual Deck beside the host's own Deck controller. Each
+/// session reads it once and hands it to the resolvers here.
+pub(crate) fn steam_forced() -> bool {
+    pf_host_config::env_on("PUNKTFUNK_STEAM_FORCE") == Some(true)
+}
+
 /// Same platform + UHID/Steam degrades as [`resolve_gamepad`], without Auto/env.
 /// A per-pad declaration is always a concrete kind.
 pub(crate) fn resolve_pad_kind(kind: GamepadPref, steam_force: bool) -> GamepadPref {

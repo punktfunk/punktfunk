@@ -103,6 +103,14 @@ pub(crate) fn pads_play() -> bool {
     !cfg!(target_os = "macos") || desk_is_ours()
 }
 
+/// Whether this session's virtual pads may move the pointer: its client is `granted` it, and no
+/// other user's session holds the desk, which would read a pad's touchpad as its own pointer.
+/// Only Linux marks a pad ([`pad_backends::PadBackends::set_gamepad_only`]), so only Linux asks
+/// whose desk it is.
+pub(crate) fn pads_point(granted: bool) -> bool {
+    granted && (!cfg!(target_os = "linux") || desk_is_ours())
+}
+
 /// The names of the threads that called [`raise_input_thread`], on every OS.
 #[cfg(test)]
 pub(crate) static RAISED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());

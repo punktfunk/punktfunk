@@ -1496,10 +1496,7 @@ impl InputLoop {
             }
         }
         // After the rest above: a pad that rest reaches is not rebuilt only to be rested.
-        // Another user's desk would read a pad's touchpad as its own pointer. Only Linux marks a
-        // pad, so only Linux asks whose desk it is.
-        let pointer = now_granted & GRANT_POINTER != 0
-            && (!cfg!(target_os = "linux") || crate::inject::desk_is_ours());
+        let pointer = crate::inject::pads_point(now_granted & GRANT_POINTER != 0);
         self.pads.router.backends.set_gamepad_only(!pointer);
     }
 
