@@ -511,6 +511,14 @@ impl SessionKind {
             pinned: named != GamepadPref::Auto,
         }
     }
+
+    /// Whether some pad of the session can take a touch or motion. `builds` is the kind this host
+    /// builds for a declared one. Every pad with a touchpad has motion sensors too, so the
+    /// kind's motion answers for both.
+    pub(crate) fn takes_touch_or_motion(self, builds: impl Fn(GamepadPref) -> GamepadPref) -> bool {
+        self.kind.has_motion()
+            || (!self.pinned && gamepad::declarable_kinds().any(|k| builds(k).has_motion()))
+    }
 }
 
 /// The compat plane's media threads, by handle, and what one session's video and audio threads

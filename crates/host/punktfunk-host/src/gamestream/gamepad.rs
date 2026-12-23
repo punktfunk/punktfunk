@@ -147,6 +147,14 @@ fn declared_kind(family: u8, capabilities: u16, buttons: u32) -> GamepadPref {
     }
 }
 
+/// Every kind an arrival can declare for a controller with all capabilities.
+pub fn declarable_kinds() -> impl Iterator<Item = GamepadPref> {
+    (0..=CTYPE_STEAM).flat_map(|family| {
+        let no_buttons_or_all = [0, u32::MAX];
+        no_buttons_or_all.map(|buttons| declared_kind(family, u16::MAX, buttons))
+    })
+}
+
 /// A finger on a controller's own touchpad.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PadTouch {

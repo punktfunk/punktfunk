@@ -20,8 +20,9 @@ use super::rtsp_wire::{
 };
 use super::stream::{self, StreamConfig};
 use super::GsState;
-use super::{LaunchSession, AUDIO_PORT, CONTROL_PORT, RTSP_PORT, VIDEO_PORT};
+use super::{LaunchSession, SessionKind, AUDIO_PORT, CONTROL_PORT, RTSP_PORT, VIDEO_PORT};
 use crate::encode::Codec;
+use crate::inject::pad_kind::{resolve_pad_kind, steam_forced};
 use crate::session_plan::{No444, NoHdr};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -197,11 +198,16 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
             &[("Public", "OPTIONS DESCRIBE SETUP ANNOUNCE PLAY TEARDOWN")],
             None,
         ),
-        "DESCRIBE" => response(
-            &req.cseq,
-            &[("Content-Type", "application/sdp")],
-            Some(&describe_sdp(super::serverinfo::codec_mode_support())),
-        ),
+        "DESCRIBE" => {
+            let controller_touch = authorized_launch(state, peer)
+                .is_some_and(|ls| takes_controller_touch(SessionKind::of_game(ls.gamepad)));
+            let codecs = super::serverinfo::codec_mode_support();
+            response(
+                &req.cseq,
+                &[("Content-Type", "application/sdp")],
+                Some(&describe_sdp(codecs, controller_touch)),
+            )
+        }
         "SETUP" => {
             // SETUP hands out the ping payload the media planes verify. Ungated, any
             // peer on 48010 can ask for it and win the endpoint race.
@@ -369,7 +375,7 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                             profile: super::nvhttp::owner_profile(state),
                             owner_ip: ls.peer_ip,
                             av_ping: state.av_ping_payload(),
-                            pads: super::SessionKind::of_game(ls.gamepad),
+                            pads: SessionKind::of_game(ls.gamepad),
                             on_game_exit: {
                                 let st = state.clone();
                                 Arc::new(move || {
@@ -625,14 +631,26 @@ fn read_sealed_message(
     Ok(Some(req))
 }
 
-/// DESCRIBE SDP: the HEVC/AV1 lines `codecs` (`ServerCodecModeSupport`) backs, surround
-/// configs, and the encryption offer. moonlight-common-c picks HEVC or AV1 from those two lines
-/// alone. Shipping modes advertise encryption as SUPPORTED, never REQUESTED.
-fn describe_sdp(codecs: u32) -> String {
-    // Advertise pen/touch only where we can inject, so Moonlight keeps client-side mouse
-    // emulation elsewhere. gamescope gets the pen as touch (`GsPointer`).
+/// Whether some pad of `session` can take a touch or motion on this host. No client has declared
+/// a pad yet: a kind this host can't build is logged once one does, not here.
+fn takes_controller_touch(session: SessionKind) -> bool {
+    use tracing::dispatcher::{with_default, Dispatch};
+    with_default(&Dispatch::none(), || {
+        session.takes_touch_or_motion(|kind| resolve_pad_kind(kind, steam_forced()))
+    })
+}
+
+/// DESCRIBE SDP: the touch the host takes, the HEVC/AV1 lines `codecs` (`ServerCodecModeSupport`)
+/// backs, surround configs, and the encryption offer. moonlight-common-c picks HEVC or AV1 from
+/// those two lines alone. Shipping modes advertise encryption as SUPPORTED, never REQUESTED.
+fn describe_sdp(codecs: u32, controller_touch: bool) -> String {
+    // Advertise controller touch and pen/touch only where the host can inject them, so Moonlight
+    // keeps client-side mouse emulation elsewhere. gamescope gets the pen as touch (`GsPointer`).
     // `PUNKTFUNK_PEN=0` is the kill-switch inside `pen_supported`.
-    let mut feature_flags = SS_FF_CONTROLLER_TOUCH_EVENTS;
+    let mut feature_flags = 0;
+    if controller_touch {
+        feature_flags |= SS_FF_CONTROLLER_TOUCH_EVENTS;
+    }
     if crate::inject::pen_supported() {
         feature_flags |= SS_FF_PEN_TOUCH_EVENTS;
     }
@@ -1962,27 +1980,95 @@ mod tests {
         assert!(seq_of(&c) > seq_of(&b), "sequence must advance");
     }
 
-    /// A client sends a controller's touchpad and its motion only to a host that offers both,
-    /// and pen or touch only to one that injects them.
+    /// DESCRIBE offers controller touch and motion only where a pad of the session can take
+    /// either: a client that isn't offered them keeps moving the pointer with the touchpad.
     #[test]
-    fn describe_offers_controller_touch_and_motion() {
-        let sdp = describe_sdp(super::super::SCM_H264);
-        let flags = sdp
-            .lines()
+    fn describe_offers_controller_touch_where_a_pad_can_take_it() {
+        use punktfunk_core::config::GamepadPref::{
+            self, DualSense, Switch2Pro, SwitchPro, Xbox360,
+        };
+        let any_pad = |k: GamepadPref| k;
+        let xbox_only = |_: GamepadPref| Xbox360;
+        // Without a writable `/dev/uhid` a Switch 2 pad still attaches over usbip. No arrival
+        // declares one.
+        let switch2_only = |k: GamepadPref| if k == Switch2Pro { k } else { Xbox360 };
+        let open = SessionKind {
+            kind: Xbox360,
+            pinned: false,
+        };
+        let pinned = |kind| SessionKind { kind, pinned: true };
+        for (what, takes, want) in [
+            ("any pad", open.takes_touch_or_motion(any_pad), 0x02),
+            ("Xbox pads only", open.takes_touch_or_motion(xbox_only), 0),
+            (
+                "no declarable pad",
+                open.takes_touch_or_motion(switch2_only),
+                0,
+            ),
+            (
+                "a pinned Xbox 360",
+                pinned(Xbox360).takes_touch_or_motion(any_pad),
+                0,
+            ),
+            (
+                "a pinned Switch Pro",
+                pinned(SwitchPro).takes_touch_or_motion(any_pad),
+                0x02,
+            ),
+        ] {
+            let sdp = describe_sdp(super::super::SCM_H264, takes);
+            let pen = u32::from(crate::inject::pen_supported());
+            assert_eq!(feature_flags(&sdp), want | pen, "{what}");
+        }
+
+        let st = crate::gamestream::test_state();
+        let describe = Request {
+            method: "DESCRIBE".into(),
+            uri: "/".into(),
+            cseq: "2".into(),
+            head: String::new(),
+            body: String::new(),
+        };
+        for named in [Xbox360, DualSense] {
+            *st.launch.lock().unwrap() = Some(LaunchSession {
+                gcm_key: [0; 16],
+                rikeyid: 0,
+                width: 1280,
+                height: 720,
+                fps: 60,
+                appid: 1,
+                host_audio: false,
+                peer_ip: None,
+                owner_fp: None,
+                gamepad: named,
+            });
+            let takes = SessionKind::of_game(named).kind.has_motion();
+            let offered = feature_flags(&handle_request(&describe, &st, None)) & 0x02;
+            assert_eq!(
+                offered,
+                if takes { 0x02 } else { 0 },
+                "a game that names {named:?}"
+            );
+        }
+    }
+
+    /// The host features a DESCRIBE answer offers.
+    fn feature_flags(sdp: &str) -> u32 {
+        sdp.lines()
             .find_map(|l| l.strip_prefix("a=x-ss-general.featureFlags:"))
-            .and_then(|v| v.trim().parse::<u32>().ok())
-            .expect("feature flags");
-        assert_eq!(flags, 0x02 | u32::from(crate::inject::pen_supported()));
+            .and_then(|v| v.trim().parse().ok())
+            .expect("feature flags")
     }
 
     /// DESCRIBE SDP: codec indicators and six Opus configs, normal before HQ
     /// per channel count.
     #[test]
     fn describe_advertises_codecs_and_surround() {
-        let h264_only = describe_sdp(super::super::SCM_H264);
+        let h264_only = describe_sdp(super::super::SCM_H264, false);
         assert!(!h264_only.contains("AAAAAU") && !h264_only.contains("AV1/90000"));
         let sdp = describe_sdp(
             super::super::SCM_H264 | super::super::SCM_HEVC | super::super::SCM_AV1_MAIN8,
+            false,
         );
         // Assert against `enc_flags`, not a literal: `PUNKTFUNK_GAMESTREAM_ENCRYPT`
         // can still steer the offer.
@@ -1995,7 +2081,7 @@ mod tests {
         );
         assert!(sdp.contains("a=rtpmap:98 AV1/90000"), "AV1 indicator");
         assert!(!sdp.contains("PYROWAVE"), "no PyroWave without its bit");
-        let pw = describe_sdp(super::super::SCM_H264 | super::super::SCM_PYROWAVE);
+        let pw = describe_sdp(super::super::SCM_H264 | super::super::SCM_PYROWAVE, false);
         assert!(pw.contains("a=rtpmap:99 PYROWAVE/90000"));
         assert!(pw.contains(&format!(
             "a=x-ss-pyrowave.bitstream:{}",
