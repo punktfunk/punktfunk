@@ -1514,7 +1514,7 @@ pub(crate) struct SessionHost {
     pub(crate) host_fp: [u8; 32],
     /// SHA-256 of this host's ML-DSA-87 certificate: the pin a client holds once it rolled over.
     pub(crate) host_pq: [u8; 32],
-    /// The VR driver socket while `PUNKTFUNK_VR=1`; `None` on every other host.
+    /// The host's VR; `None` with `PUNKTFUNK_VR` off, on a door and off Linux.
     pub(crate) vr: Option<Arc<stream::vr::VrHost>>,
     /// The management API's port, which each `Welcome` names; `0` on a host without one.
     pub(crate) mgmt_port: u16,

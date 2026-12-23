@@ -565,7 +565,7 @@ pub(super) struct Negotiation<'a> {
     pub(super) knobs: SessionKnobs,
     /// The `ServerHello`'s answer to the device's offered pin.
     pub(super) rollover: Option<[u8; 32]>,
-    /// The VR driver socket, on a host started with `PUNKTFUNK_VR=1`.
+    /// [`SessionHost::vr`](super::SessionHost::vr).
     pub(super) vr: Option<&'a Arc<super::stream::vr::VrHost>>,
     /// The management API's port, `0` on a host without one.
     pub(super) mgmt_port: u16,

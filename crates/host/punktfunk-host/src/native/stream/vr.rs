@@ -1,6 +1,5 @@
-//! A VR session's side of the native plane: the driver socket the host holds while
-//! `PUNKTFUNK_VR=1`, the answer to a client's headset, and the stream that sends what the VR
-//! driver draws.
+//! A VR session's side of the native plane: the driver socket, the answer to a client's headset,
+//! and the stream that sends what the VR driver draws.
 //!
 //! A VR session's first video stream is the driver's frames ([`pf_vr::VrCapturer`]). It opens no
 //! display: the stream loop runs on [`NoDisplay`], and every rebuild but a rate change and a
@@ -336,6 +335,8 @@ mod imp {
         /// SteamVR's server, if one ran when an ask added the driver: it read its drivers before
         /// that. A SteamVR started since has another, whatever process of the old one hangs on.
         unread: Mutex<Vec<steamvr::ProcRef>>,
+        /// Done once [`Self::renew_driver`] ran.
+        renewed: std::sync::Once,
         /// SteamVR as VR sessions hold it; `ran` wakes a wait for a stop to finish.
         run: Mutex<Run>,
         ran: Condvar,
@@ -492,6 +493,7 @@ mod imp {
                 test_effects: Arc::default(),
                 steamvr,
                 unread: Mutex::default(),
+                renewed: std::sync::Once::new(),
                 run: Mutex::default(),
                 ran: Condvar::new(),
                 exiting: AtomicBool::new(false),
@@ -499,9 +501,9 @@ mod imp {
         }
 
         /// The host's VR when `gate` is on. The driver's socket is in the home, so the start
-        /// listens only where SteamVR is installed and lists the driver: elsewhere no driver
-        /// dials before the first VR ask, which then listens ([`Self::refusal`]). A socket that
-        /// does not bind here is logged, and the host serves without VR.
+        /// listens only where SteamVR is installed and lists a driver it can load. Elsewhere the
+        /// first VR ask listens ([`Self::refusal`]): a driver dials again until then. A socket
+        /// that does not bind here is logged, and the host serves without VR.
         pub(in crate::native) fn start(gate: bool) -> Option<Arc<VrHost>> {
             if !gate {
                 return None;
@@ -523,12 +525,19 @@ mod imp {
                 if host.steamvr.driver_registered() && !host.listen() {
                     return None;
                 }
-                host.steamvr.renew_driver();
+                host.renew_driver();
             }
             *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
             #[cfg(test)]
             tests::started(&host);
             Some(host)
+        }
+
+        /// Bring SteamVR's copy of the driver up to the package's, once a host run: at its start,
+        /// or at the first ask that finds SteamVR. A package updated since then may hold a driver
+        /// that only the next host speaks to.
+        fn renew_driver(&self) {
+            self.renewed.call_once(|| self.steamvr.renew_driver());
         }
 
         /// Listen for the VR driver unless the host does already. `false`, and logged, when the
@@ -545,9 +554,10 @@ mod imp {
             true
         }
 
-        /// Whether the host offers VR: SteamVR is installed. Read per connect and per advert.
+        /// Whether the host offers VR: SteamVR is installed, and has the driver or can get it.
+        /// Read per connect and per advert.
         pub(in crate::native) fn offered(&self) -> bool {
-            self.steamvr.installed()
+            self.steamvr.installed() && self.steamvr.driver_available()
         }
 
         /// Why a VR ask cannot start now, from what can be read at once: SteamVR missing, or a
@@ -560,6 +570,7 @@ mod imp {
             if !self.steamvr.installed() {
                 return Some(VrRefusal::NotInstalled);
             }
+            self.renew_driver();
             let added = match self.steamvr.register_driver() {
                 Ok(added) => added,
                 Err(refusal) => return Some(refusal),
@@ -583,7 +594,7 @@ mod imp {
         /// at least every 5 s. A restart of SteamVR replaces an older driver, unless the host
         /// started that SteamVR itself: then the driver on disk is the older one. Beside the
         /// owner's SteamVR the driver on disk is taken for the host's own. That is wrong for an
-        /// older one the user listed, and for a copy the host's start could not renew.
+        /// older one the user listed, and for a copy the host could not renew.
         /// A SteamVR that the host stops now refuses no ask: the start waits for its end
         /// ([`Self::ensure_running`]).
         fn unfit(&self) -> Option<VrRefusal> {
