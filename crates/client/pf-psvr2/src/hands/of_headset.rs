@@ -41,7 +41,7 @@ const LEVER: [f64; 3] = [-0.014, 0.0755, -0.0695];
 const MOTION_LATE_NS: f64 = 7.5e6;
 
 /// Camera 0 in the head of the one headset measured, with the turn of [`turn_back`] taken back.
-const CAMERA0: Rigid = Rigid {
+pub(super) const CAMERA0: Rigid = Rigid {
     p: [-0.0364, -0.0106, -0.1076],
     q: [-0.256_178, 0.110_912, -0.038_096, 0.959_489],
 };
@@ -50,23 +50,34 @@ const CAMERA0: Rigid = Rigid {
 const PLACES: [(usize, usize); 3] = [(0, 81), (2, 100), (3, 107)];
 /// Metres one place may miss the factory's by. The headset measured leaves 0.00 mm.
 const PLACES_MISS: f64 = 1e-3;
-/// Radians: the left turn that [`turn_back`] takes back.
+/// The word that holds the left turn [`turn_back`] takes back, in radians.
 const TURN_WORD: usize = 90;
 /// Radians, 5 degrees: a larger turn is not the one that word was seen to hold, 0 to 1.91 degrees.
 const TURN_LIMIT: f64 = 0.0873;
 
+/// Metres: the smallest height of a triangle that still says how it is turned. Cameras 0, 2 and 3
+/// of the headset measured have 7 cm.
+const HEIGHT_MIN: f64 = 0.01;
+/// Metres, and radians for 10 degrees: how far from [`CAMERA0`] a record may put camera 0. The
+/// three places are only compared with each other, so a record read in wrong axes or from another
+/// origin fits as well as a right one.
+const CAMERA0_OFF: (f64, f64) = (0.02, 0.1745);
 /// Metres, and radians for 0.1 degrees: how far two links may disagree about one camera.
 const LINKS_MISS: (f64, f64) = (1e-3, 0.001_75);
 /// Metres between any two cameras of a headset. Those of the one measured are 7 to 14 cm apart.
 const CAMERAS_APART: std::ops::RangeInclusive<f64> = 0.01..=0.3;
 
 impl Calibration {
-    /// The calibration of the headset that sent `cameras`, with no file. `pose_record` is any of
-    /// its head pose records (interface 3, 512 bytes). Without one, or with one whose camera
-    /// places do not fit the factory's, camera 0 sits where it does in the headset measured, and
-    /// a log line says why.
+    /// The calibration of the headset that sent `cameras`, with no file.
     ///
-    /// An error means that the factory's own numbers are out of range or do not name four cameras.
+    /// `pose_record` is one of its head pose records (interface 3, 512 bytes); the caller chooses
+    /// which. The camera places are the same in every record. The turn in word 90 is not: it can
+    /// be 0 early on and up to 1.9 degrees later, and camera 0 turns with it. Without a record, or
+    /// with one that does not put camera 0 near its usual place, camera 0 sits where it does in
+    /// the headset measured, and a log line says why.
+    ///
+    /// An error is always about `cameras`: a number out of range, links that do not place four
+    /// cameras, or a camera without a lens of its own.
     pub fn of_headset(
         cameras: &CameraCalibration,
         pose_record: Option<&[u8]>,
@@ -201,18 +212,29 @@ fn camera0_in_head(beside: &[Rigid; CAMERAS], pose_record: Option<&[u8]>) -> Res
     let sent = PLACES.map(|(_, w)| in_head([word(w), word(w + 1), word(w + 2)]));
     let turn = word(TURN_WORD);
     if !(sent.iter().flatten().all(|v| v.is_finite()) && turn.is_finite()) {
-        return Err("a number that is not finite".into());
+        return Err("head pose record holds a number that is not finite".into());
     }
     let factory = PLACES.map(|(c, _)| beside[c].p);
-    let (camera0, miss) = lay(factory, sent).ok_or("camera places on one line")?;
+    let (camera0, miss) = lay(factory, sent).ok_or("camera places nearly on one line")?;
     if miss > PLACES_MISS {
         let mm = miss * 1e3;
         return Err(format!("camera places {mm:.2} mm off the factory's"));
     }
     if turn.abs() > TURN_LIMIT {
-        return Err(format!("a turn of {:.1} degrees", turn.to_degrees()));
+        let degrees = turn.to_degrees();
+        return Err(format!(
+            "head pose record holds a turn of {degrees:.1} degrees"
+        ));
     }
-    Ok(turn_back(camera0, turn))
+    let camera0 = turn_back(camera0, turn);
+    let (off, angle) = apart(camera0, CAMERA0);
+    if off > CAMERA0_OFF.0 || angle > CAMERA0_OFF.1 {
+        let (mm, degrees) = (off * 1e3, angle.to_degrees());
+        return Err(format!(
+            "head pose record puts camera 0 {mm:.0} mm and {degrees:.0} degrees off its usual place"
+        ));
+    }
+    Ok(camera0)
 }
 
 /// A place in the pose record's axes and from its origin, in the head: the record has x backwards,
@@ -239,9 +261,9 @@ fn turn_back(place: Rigid, turn: f64) -> Rigid {
 }
 
 /// The turn and place that lay the triangle `from` onto `onto` with the least squares, and how far
-/// the worst corner stays off. `None` for corners on one line.
+/// the worst corner stays off. `None` for a triangle under [`HEIGHT_MIN`] high.
 fn lay(from: [[f64; 3]; 3], onto: [[f64; 3]; 3]) -> Option<(Rigid, f64)> {
-    let (a, b) = (Triangle::new(from), Triangle::new(onto));
+    let (a, b) = (Triangle::new(from)?, Triangle::new(onto)?);
     // The planes fall together. In them, one angle is left.
     let (mut sin, mut cos) = (0.0, 0.0);
     for ([ax, ay], [bx, by]) in a.corners.iter().zip(&b.corners) {
@@ -282,18 +304,23 @@ struct Triangle {
 }
 
 impl Triangle {
-    fn new(p: [[f64; 3]; 3]) -> Triangle {
+    fn new(p: [[f64; 3]; 3]) -> Option<Triangle> {
         let centre = std::array::from_fn(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0);
         let off = p.map(|p| std::array::from_fn(|k| p[k] - centre[k]));
         let unit = |v: [f64; 3]| v.map(|x| x / length(v));
         let u = unit(off[0]);
         let n = unit(cross(off[0], off[1]));
         let v = cross(n, u);
-        Triangle {
+        let side = |a: usize, b: usize| std::array::from_fn(|k| p[a][k] - p[b][k]);
+        let sides = [side(1, 0), side(2, 1), side(0, 2)];
+        let longest = sides.map(length).into_iter().fold(0.0, f64::max);
+        // Twice the area over the longest side. Three points at one place give no number.
+        let height = length(cross(sides[0], sides[1])) / longest;
+        (height >= HEIGHT_MIN).then(|| Triangle {
             centre,
             axes: [u, v, n],
             corners: off.map(|p| [dot(p, u), dot(p, v)]),
-        }
+        })
     }
 }
 
@@ -661,11 +688,17 @@ pub(super) mod tests {
             (None, "no head pose record"),
             (Some(good[..511].to_vec()), short),
             (with(0, 0.0), "bad packet signature"),
-            (with(90, 0.0875), "a turn of 5.0 degrees"),
-            (with(90, -1.0), "a turn of -57.3 degrees"),
+            (
+                with(90, 0.0875),
+                "head pose record holds a turn of 5.0 degrees",
+            ),
+            (
+                with(90, -1.0),
+                "head pose record holds a turn of -57.3 degrees",
+            ),
             (
                 Some(record([[0.0; 3]; 3], 0.0)),
-                "camera places on one line",
+                "camera places nearly on one line",
             ),
             (moved(0, 2.0), "camera places 1.33 mm off the factory's"),
             (moved(1, 2.0), "camera places 1.33 mm off the factory's"),
@@ -673,7 +706,10 @@ pub(super) mod tests {
         ];
         for w in [81, 82, 83, 90, 100, 101, 102, 107, 108, 109] {
             for v in [f32::NAN, f32::INFINITY] {
-                spoiled.push((with(w, v), "a number that is not finite"));
+                spoiled.push((
+                    with(w, v),
+                    "head pose record holds a number that is not finite",
+                ));
             }
         }
         for (record, cause) in &spoiled {
@@ -686,11 +722,99 @@ pub(super) mod tests {
             let (mm, turn) = off(&c.cameras[0], constant);
             assert!(mm < 1e-3 && turn < 1e-3, "{cause}: {mm} mm, {turn}");
         }
+        // No number in a record costs the calibration.
+        for (w, v) in (0..128).flat_map(|w| [f32::MAX, -1e3, f32::NAN].map(|v| (w, v))) {
+            made(with(w, v).as_deref());
+        }
         // Half of that is a place read.
         for k in 0..3 {
             assert!(read(moved(k, 1.0).as_deref()).is_ok());
         }
         assert!(read(with(90, 0.087).as_deref()).is_ok());
+    }
+
+    /// Records whose three places have the right distances from each other, but not where a
+    /// headset has them.
+    #[test]
+    fn a_misread_record_gives_the_constant_place() {
+        type Misread = fn([f64; 3]) -> [f64; 3];
+        let rows: [(&str, Misread); 5] = [
+            ("half a circle about y", |[x, y, z]| [-x, y, -z]),
+            ("mirrored in x", |[x, y, z]| [-x, y, z]),
+            ("y and z swapped", |[x, y, z]| [x, z, y]),
+            ("0.5 m up", |[x, y, z]| [x, y + 0.5, z]),
+            ("2 m up", |[x, y, z]| [x, y + 2.0, z]),
+        ];
+        for (what, misread) in rows {
+            let b = record(sent(&four()).map(misread), 0.0);
+            let cause = read(Some(&b)).expect_err(what);
+            assert!(
+                cause.starts_with("head pose record puts camera 0 "),
+                "{cause}"
+            );
+            let (mm, turn) = off(&made(Some(&b)).cameras[0], CAMERA0);
+            assert!(mm < 1e-3 && turn < 1e-3, "{what}: {mm} mm, {turn}");
+        }
+    }
+
+    /// Camera 0 moved across the plane of the three tilts that plane, and hardly changes their
+    /// distances. Under 10 degrees that is a place read.
+    #[test]
+    fn a_place_across_the_plane_is_read_up_to_ten_degrees() {
+        for (mm, tilt) in [(3.0, 2.46), (5.0, 4.09), (10.0, 8.15), (15.0, f64::NAN)] {
+            for way in [1.0, -1.0] {
+                let mut p = sent(&four());
+                let side = |k: usize| std::array::from_fn(|i| p[k][i] - p[0][i]);
+                let n = cross(side(1), side(2));
+                p[0] = std::array::from_fn(|i| p[0][i] + n[i] / length(n) * way * mm * 1e-3);
+                match read(Some(&record(p, 0.0))) {
+                    Ok(at) => {
+                        let turn = apart(at, four()[0]).1.to_degrees();
+                        assert!((turn - tilt).abs() < 0.01, "{mm} mm: {turn} degrees");
+                    }
+                    Err(cause) => assert!(tilt.is_nan(), "{mm} mm: {cause}"),
+                }
+            }
+        }
+    }
+
+    /// A record that is right but 2 cm off, or turned 10 degrees off, is not read.
+    #[test]
+    fn camera_0_is_near_its_usual_place() {
+        let read_with = |mm: f64, turn: [f64; 3], word: f32| {
+            let Rigid { p, q } = CAMERA0;
+            let usual = Rigid {
+                p: [p[0], p[1] + mm * 1e-3, p[2]],
+                q: qmul(degrees(turn), q),
+            };
+            // The cameras of `four()`, with camera 0 there.
+            let all = four().map(|c| usual.compose(four()[0].inverse()).compose(c));
+            read(Some(&record(sent(&all), word))).is_ok()
+        };
+        let read_at = |mm: f64, turn: f64| read_with(mm, [0.0, 0.0, turn], 0.0);
+        assert!(read_at(19.0, 0.0) && read_at(-19.0, 0.0));
+        assert!(!read_at(21.0, 0.0) && !read_at(-21.0, 0.0));
+        assert!(read_at(0.0, 9.9) && read_at(0.0, -9.9));
+        assert!(!read_at(0.0, 10.1) && !read_at(0.0, -10.1));
+        // It counts with the record's own turn, here 4 degrees, taken back.
+        assert!(read_with(0.0, [0.0, 12.0, 0.0], 0.07));
+        assert!(!read_with(0.0, [0.0, -8.0, 0.0], 0.07));
+    }
+
+    #[test]
+    fn a_flat_triangle_turns_nothing() {
+        let high = |m: f64| [[0.05, m, 0.0], [0.0; 3], [0.13, 0.0, 0.0]];
+        for turned in [0, 1, 2] {
+            let of = |m: f64| {
+                let mut p = high(m);
+                p.rotate_left(turned);
+                p
+            };
+            assert!(lay(of(0.011), of(0.011)).is_some());
+            assert!(lay(of(0.009), of(0.009)).is_none());
+            assert!(lay(of(0.05), of(0.009)).is_none());
+            assert!(lay(of(0.009), of(0.05)).is_none());
+        }
     }
 
     /// What neither the headset nor the light table says, number by number.
