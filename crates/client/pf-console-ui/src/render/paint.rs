@@ -499,6 +499,11 @@ impl<'a> Walk<'a> {
     /// Draws `node` at `rect`, where `view` has it.
     fn still(&mut self, node: NodeId, rect: Rect, view: &View, mut look: Look<'a>) {
         let n = self.get(node);
+        if n.modal && !self.leaves {
+            // An input finds nothing of what it lies over.
+            self.placed.clear();
+            self.surfaces.clear();
+        }
         let recoil = n.motion.as_ref().and_then(|m| m.recoil);
         let pushes = self.recoiling == Some(node) && matches!(recoil, Some(Recoil::Each(_)));
         let was = self.pushed;

@@ -1,0 +1,123 @@
+//! A node that lies over the others and has every input to itself.
+
+use super::*;
+
+/// A column at the foot of the tree, 200 wide, that lies over it and holds `count` blocks with 10
+/// between them.
+fn over(tree: &mut Tree, count: usize) -> (NodeId, Vec<NodeId>) {
+    let modal = tree.create(Kind::Column);
+    tree.set(modal, Attr::Modal(true));
+    tree.set(modal, Attr::Width(Some(200.0)));
+    tree.set(modal, Attr::Height(Some(50.0 * count as f32 + 10.0)));
+    let pin = Pin {
+        x: Align::Middle,
+        y: Align::End,
+        air: 0.0,
+    };
+    tree.set(modal, Attr::Pin(Some(pin)));
+    let scroll = tree.create(Kind::Scroll(Default::default()));
+    tree.set(scroll, Attr::Still(true));
+    tree.set(scroll, Attr::Grow(true));
+    tree.set(scroll, Attr::Gap(Some(10.0)));
+    tree.append(modal, scroll);
+    let blocks = (0..count).map(|_| {
+        let b = block(tree, 50.0);
+        tree.append(scroll, b);
+        b
+    });
+    let blocks = blocks.collect();
+    for name in ["back", "move", "jump"] {
+        tree.listen(modal, name, true);
+    }
+    tree.name(modal, 70);
+    tree.append(tree.root(), modal);
+    (modal, blocks)
+}
+
+/// Focus goes into it, no step leaves it, and what it lies over meets no pointer, no drag and no
+/// event. A press outside of it is its Back. Once it goes, focus is where it was.
+#[test]
+fn a_modal_node_has_the_input_to_itself() {
+    use MenuDir::{Down, Up};
+    let (mut tree, list, blocks) = list(12);
+    for name in ["back", "move", "jump"] {
+        tree.listen(list, name, true);
+    }
+    tree.name(list, 60);
+    rest_after(&mut tree, &[Down, Down]);
+    let (modal, held) = over(&mut tree, 2);
+    let mut heard = Vec::new();
+    let mut hear = |name, ev: Event| {
+        heard.push((name, ev));
+        false
+    };
+    // Before a frame has placed it, too.
+    assert!(matches!(
+        tree.menu(MenuEvent::Move(Down), &mut |_, _| false),
+        Some(MenuPulse::Move)
+    ));
+    assert_eq!(tree.focus, Some(held[1]));
+    frame(&mut tree);
+    let boundary = tree.menu(MenuEvent::Move(Down), &mut hear);
+    assert!(matches!(boundary, Some(MenuPulse::Boundary)));
+    tree.menu(MenuEvent::Move(Up), &mut hear);
+    let boundary = tree.menu(MenuEvent::Move(Up), &mut hear);
+    assert!(matches!(boundary, Some(MenuPulse::Boundary)));
+    assert_eq!(tree.focus, Some(held[0]));
+    tree.menu(MenuEvent::JumpForward, &mut hear);
+    tree.menu(MenuEvent::Back, &mut hear);
+    assert!(heard.iter().all(|h| h.0 == 70), "{heard:?}");
+    assert_eq!(heard.len(), 5);
+
+    let on = tree.on_screen(modal);
+    let mut heard = Vec::new();
+    let mut hear = |name, ev: Event| {
+        heard.push((name, ev));
+        true
+    };
+    let hover = tree.pointer(at(20.0, 20.0, PointerKind::Move), &mut hear);
+    assert!(!hover && tree.focus == Some(held[0]));
+    let gap = at(200.0, f64::from(on.top) + 55.0, PointerKind::Press);
+    assert!(tree.pointer(gap, &mut hear), "between two of its targets");
+    assert!(tree.pointer(at(20.0, 20.0, PointerKind::Press), &mut hear));
+    assert_eq!(heard, [(70, Event::Back)]);
+    for y in [20.0, f64::from(on.top) + 20.0] {
+        let start = at(200.0, y, PointerKind::PanStart { horizontal: false });
+        assert!(!tree.pan(start, &mut |_, _| false), "a drag at {y}");
+    }
+
+    // One over the other: focus comes back step by step.
+    let (top, _) = over(&mut tree, 1);
+    frame(&mut tree);
+    assert!(!tree.focus_on("nobody", &mut |_, _| false));
+    tree.remove(top);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(held[0]));
+    tree.remove(modal);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(blocks[2]));
+    assert!(tree.pointer(at(20.0, 20.0, PointerKind::Move), &mut |_, _| false));
+}
+
+/// One with nothing in it that can have focus takes it all the same, and gives it back.
+#[test]
+fn a_modal_node_without_a_target_takes_focus_away() {
+    let (mut tree, _, blocks) = list(3);
+    rest_after(&mut tree, &[MenuDir::Down]);
+    let (modal, _) = over(&mut tree, 0);
+    frame(&mut tree);
+    assert_eq!(tree.focus, None);
+    let mut heard = Vec::new();
+    tree.menu(MenuEvent::Confirm, &mut |name, ev| {
+        heard.push((name, ev));
+        true
+    });
+    tree.menu(MenuEvent::Back, &mut |name, ev| {
+        heard.push((name, ev));
+        true
+    });
+    assert_eq!(heard, [(70, Event::Back)]);
+    tree.remove(modal);
+    frame(&mut tree);
+    assert_eq!(tree.focus, Some(blocks[1]));
+}

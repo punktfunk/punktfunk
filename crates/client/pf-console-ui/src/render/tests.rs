@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::fmt::Write;
 use taffy::{NodeId, TraversePartialTree};
 
+mod modal;
 mod moving;
 
 impl Tree {

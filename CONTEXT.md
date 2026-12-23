@@ -325,6 +325,10 @@ tree takes it there, and no component runs on the way.
 **Group**: a box whose focus targets a direction tries first, before what lies around the box. A step
 into it goes to the target that had focus last.
 
+**Modal**: a node that lies over the rest of a screen and has the input to itself: focus stays in
+it, what lies under it takes no pointer, and a press outside of it means Back. Once it goes, focus is
+where it was before it came.
+
 **Open field**: the text field that what a person types goes to, wherever focus is, until it is closed.
 
 **Current**: the node a list or a row goes by: the one in it that has focus, or had it last.

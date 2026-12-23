@@ -8,6 +8,8 @@
 //! Everything acts on a press, never on a release: the focused node scrolls toward the middle,
 //! so by its release a finger is over another one.
 //!
+//! While a modal node stands ([`super::Attr::Modal`]), what it lies over takes no input either.
+//!
 //! What leaves takes no input and hears nothing. A tree that leaves as a whole answers none.
 
 use super::motion::{along, stands, Sliding, LEFT};
@@ -98,6 +100,12 @@ impl Tree {
                 }
                 true
             }
+            (PointerKind::Press, None) => self.modal().is_some_and(|modal| {
+                if !p.hits(self.on_screen(modal)) {
+                    self.fire(modal, Event::Back, fire);
+                }
+                true
+            }),
             _ => false,
         }
     }
@@ -221,8 +229,9 @@ impl Tree {
         taken
     }
 
-    /// What a drag that starts at `p` takes along. A scroll with nothing to scroll leaves it to the
-    /// row it hangs from, or else to the next one around it that goes that way.
+    /// What a drag that starts at `p` takes along: nothing where that scroll holds still. A scroll
+    /// with nothing to scroll leaves it to the row it hangs from, or else to the next one around it
+    /// that goes that way.
     fn draggable(&mut self, p: Pointer, horizontal: bool) -> Option<NodeId> {
         let axis = match horizontal {
             true => Axis::Horizontal,
@@ -232,7 +241,9 @@ impl Tree {
         let on = (self.listed().scrolls.iter().copied()).find(|s| Some(id(*s)) == under);
         let whole =
             |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.max == 0.0);
+        let still = |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.still);
         match on {
+            Some(s) if still(s) => None,
             Some(s) => {
                 let s = self.hangs_from(s).filter(|_| whole(s)).unwrap_or(s);
                 let mut around = std::iter::successors(Some(s), |s| self.node(*s).scroll);
@@ -327,7 +338,7 @@ impl Tree {
         }
         self.listed();
         let called = |t: &NodeId| self.node(*t).id.as_deref() == Some(id);
-        let Some(to) = self.targets().iter().copied().find(called) else {
+        let Some(to) = self.reach().iter().copied().find(called) else {
             return false;
         };
         self.give(to, fire);
@@ -369,22 +380,35 @@ impl Tree {
 
     /// Focus rests on a target that stands, where there is one: one that just came and asks for it
     /// ([`super::Attr::Autofocus`]), else the first. Once the focused one is gone it is the one that
-    /// took its place in its scroll, or else the nearest to where it was. A new one hears of it, and
-    /// so does one that lost it and still stands.
+    /// had focus before a modal node came, the one that took its place in its scroll, or else the
+    /// nearest to where it was. A new one hears of it, and so does one that lost it and still stands.
     pub(crate) fn reseat(&mut self, fire: Fire) {
         if self.deaf() || self.away {
             return;
         }
         let focus = self.focus;
         self.listed();
+        let covered = |f: &NodeId| self.targets().contains(f) && !self.reach().contains(f);
+        self.behind.extend(focus.filter(covered));
+        let reach = self.reach();
+        let back = self.behind.iter().rposition(|n| reach.contains(n));
+        let back = back.map(|i| self.behind.split_off(i)[0]);
+        if self.modal().is_none() {
+            self.behind.clear();
+        }
         let comes = self.comes.take();
-        if let Some(to) = comes.filter(|c| self.targets().contains(c)) {
+        if let Some(to) = comes.filter(|c| self.reach().contains(c)) {
             self.give(to, fire);
             self.follow_again(to, None);
             return;
         }
-        let targets = self.targets();
+        let targets = self.reach();
         if focus.is_some_and(|f| targets.contains(&f)) {
+            return;
+        }
+        if let Some(to) = back {
+            self.give(to, fire);
+            self.follow_again(to, None);
             return;
         }
         let first = targets.first().copied();
@@ -392,7 +416,7 @@ impl Tree {
             .vacated
             .or(self.plate.rect().map(|p| p.0))
             .and_then(|was| {
-                let places = self.targets().iter().map(|t| (id(*t), self.on_screen(*t)));
+                let places = self.reach().iter().map(|t| (id(*t), self.on_screen(*t)));
                 nearest(was, places.filter(|(_, r)| !r.is_empty()))
             });
         let left = self.focus.take();
@@ -482,7 +506,7 @@ impl Tree {
             return None;
         }
         let fits = |t: &NodeId| self.keeps(from, *t, dir);
-        let targets = self.targets();
+        let targets = self.reach();
         let i = targets.iter().position(|t| *t == from)?;
         match step < 0 {
             true => targets[..i].iter().rev().copied().find(fits),
@@ -597,17 +621,19 @@ impl Tree {
     /// focus the first that listens is asked, as a view with nothing to focus still takes Back.
     fn offer(&self, ev: Event, fire: Fire) -> bool {
         let hears = |n: &Node| n.listens.contains(&ev.name());
-        let at = (self.focus).or_else(|| self.find(self.root(), &hears));
+        let all = self.modal().unwrap_or(self.root());
+        let at = (self.focus).or_else(|| self.find(all, &hears));
         self.climb(at, ev, fire)
     }
 
-    /// Offers `ev` to each listener from `at` up, until one acts on it.
+    /// Offers `ev` to each listener from `at` up, until one acts on it. It goes no further up than
+    /// to a modal node.
     pub(super) fn climb(&self, mut at: Option<NodeId>, ev: Event, fire: Fire) -> bool {
         while let Some(node) = at {
             if self.fire(node, ev.clone(), fire) {
                 return true;
             }
-            at = self.nodes.parent(node);
+            at = (self.nodes.parent(node)).filter(|_| !self.node(node).modal);
         }
         false
     }

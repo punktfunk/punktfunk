@@ -20,6 +20,7 @@ use crate::el::{Axis, Group, Id, Plate};
 use crate::theme::{Fonts, Frame, Tone, Type};
 use crate::widgets::{PLATE_AIR, SOFT_EDGE};
 use skia_safe::{IRect, Rect};
+use std::ops::Range;
 use taffy::{
     AlignItems, AvailableSpace, Dimension, Display, FlexDirection, LengthPercentage,
     LengthPercentageAuto, NodeId, Overflow, Position, Size, Style, TaffyTree, TraversePartialTree,
@@ -137,6 +138,8 @@ pub(crate) struct Scrolled {
     share: f32,
     /// [`Attr::Hangs`]
     pub(super) hangs: bool,
+    /// [`Attr::Still`]
+    pub(super) still: bool,
     /// Where its content starts, px from its left: under the node it hangs from.
     pub(super) lead: f32,
     /// How far its content reaches from there, px.
@@ -159,6 +162,7 @@ impl Default for Scrolled {
             tight: None,
             share: 1.0,
             hangs: false,
+            still: false,
             lead: 0.0,
             reach: 0.0,
             rested: false,
@@ -243,6 +247,10 @@ pub(crate) enum Attr {
     /// A press on it acts only while it is current in its scroll ([`Tree::current`]), or has focus
     /// where nothing scrolls it. Another press only brings focus to it.
     Aims(bool),
+    /// While it stands, only what it holds has focus and takes a pointer, and nothing around it hears
+    /// an event. A press outside of it is a [`super::Event::Back`] for it. Once it goes, focus is back
+    /// where it was. It comes last in what it lies over.
+    Modal(bool),
     /// It is a text field, and open: what a person types goes to it ([`super::field`]).
     Input(Option<Input>),
     /// What a screen reader says for it, and what an open text field is called.
@@ -276,6 +284,9 @@ pub(crate) enum Attr {
     /// A sideways scroll belongs to the current node of the one before it: it starts under that
     /// node and goes where that one goes. A wheel and a jump in it go along the row before it.
     Hangs(bool),
+    /// A finger does not drag this scroll. It is there to show the focus plate over what lies behind
+    /// it, and holds what fits.
+    Still(bool),
     /// Reaches this far past its parent's left side, for what hangs over that side to show.
     Bleed(Option<f32>),
     /// How many items a window stands for.
@@ -307,6 +318,8 @@ pub(super) struct Node {
     pub(super) cut: bool,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
+    /// [`Attr::Modal`]
+    pub(super) modal: bool,
     /// [`Attr::Input`]
     pub(super) input: Option<Input>,
     pub(super) label: Option<String>,
@@ -463,6 +476,8 @@ pub(crate) struct Tree {
     pub(super) comes: Option<NodeId>,
     /// Focus is outside the tree ([`Tree::leave`]).
     pub(super) away: bool,
+    /// Where focus was as each modal node came, the last one last.
+    pub(super) behind: Vec<NodeId>,
     pub(super) plate: Plate,
     /// The removed nodes that still leave ([`Node::removed`]).
     pub(super) leaving: Vec<NodeId>,
@@ -500,6 +515,8 @@ pub(crate) struct Tree {
 #[derive(Default)]
 pub(super) struct Order {
     pub(super) targets: Vec<NodeId>,
+    /// The modal node on top, and which of the targets are in it.
+    pub(super) modal: Option<(NodeId, Range<usize>)>,
     pub(super) scrolls: Vec<NodeId>,
     /// The scrolls in what leaves. They go on to where they were going and follow nothing.
     pub(super) coasting: Vec<NodeId>,
@@ -536,6 +553,7 @@ impl Default for Tree {
             heir: None,
             comes: None,
             away: false,
+            behind: Vec::new(),
             plate: Plate::soft(),
             leaving: Vec::new(),
             surfaces: Vec::new(),
@@ -570,6 +588,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         group: None,
         cut: false,
         aims: false,
+        modal: false,
         input: None,
         label: None,
         id: None,
@@ -823,6 +842,7 @@ impl Tree {
             Attr::Count(n) => self.windowed(node, |w| w.count = n),
             Attr::Extent(v) => self.windowed(node, |w| w.extent = v.unwrap_or(0.0)),
             Attr::Hangs(on) => self.scrolling(node, |s| s.hangs = on),
+            Attr::Still(on) => self.scrolling(node, |s| s.still = on),
             Attr::Tight(tight) => {
                 self.scrolling(node, |s| s.tight = tight);
                 self.tight.retain(|n| *n != node);
@@ -854,6 +874,10 @@ impl Tree {
             Attr::Group(group) => self.node_mut(node).group = group,
             Attr::Cut(on) => self.node_mut(node).cut = on,
             Attr::Aims(on) => self.node_mut(node).aims = on,
+            Attr::Modal(on) => {
+                self.node_mut(node).modal = on;
+                self.order = None;
+            }
             Attr::Input(input) => self.node_mut(node).input = input,
             Attr::Label(label) => self.node_mut(node).label = label,
             Attr::Id(id) => self.node_mut(node).id = id,
@@ -1471,6 +1495,19 @@ impl Tree {
         self.order.as_ref().map_or(&[], |o| &o.targets)
     }
 
+    /// The modal node on top ([`Attr::Modal`]), as last [`Self::listed`].
+    pub(super) fn modal(&self) -> Option<NodeId> {
+        self.order.as_ref()?.modal.as_ref().map(|m| m.0)
+    }
+
+    /// The targets that focus can go to: all, or those of the modal node on top.
+    pub(super) fn reach(&self) -> &[NodeId] {
+        match self.order.as_ref().and_then(|o| o.modal.clone()) {
+            Some((_, at)) => &self.targets()[at],
+            None => self.targets(),
+        }
+    }
+
     /// The scrolls, as last [`Self::listed`].
     pub(super) fn scrolls(&self) -> &[NodeId] {
         self.order.as_ref().map_or(&[], |o| &o.scrolls)
@@ -1490,6 +1527,8 @@ impl Tree {
     /// leaves as a whole keeps its focus and its look, and takes no input ([`super::input`]).
     fn list(&self, node: NodeId, leaves: bool, order: &mut Order) {
         let n = self.node(node);
+        let first = order.targets.len();
+        let before = order.modal.take();
         if n.focusable.is_some() && !leaves {
             order.targets.push(node);
         }
@@ -1508,6 +1547,11 @@ impl Tree {
             if !n.gone() {
                 self.list(child, leaves || n.leaves(), order);
             }
+        }
+        if order.modal.is_none() {
+            let held = first..order.targets.len();
+            let own = (self.node(node).modal && !leaves).then_some((node, held));
+            order.modal = own.or(before);
         }
     }
 }

@@ -495,6 +495,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "label" => Attr::Label(words()),
         "cut" => Attr::Cut(on()),
         "aims" => Attr::Aims(on()),
+        "modal" => Attr::Modal(on()),
         "id" => Attr::Id(words()),
         "painter" => Attr::Painter(own::<Painted>(name, value)),
         "value" => Attr::Value(words()),
@@ -513,6 +514,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "follow" => Attr::Follow(own(name, value)),
         "tight" => Attr::Tight(own(name, value)),
         "hangs" => Attr::Hangs(on()),
+        "still" => Attr::Still(on()),
         "bleed" => Attr::Bleed(length()),
         "count" => Attr::Count(whole().unwrap_or(0)),
         "extent" => Attr::Extent(length()),
@@ -567,7 +569,7 @@ pub(crate) mod dioxus_elements {
     elements! {
         column {
             width max_width max_share height fill grow gap padding center edge cut focusable autofocus
-            group label id pin clear
+            group modal label id pin clear
             shift_x shift_y scale opacity enter exit shown recoil slides
         }
         row {
@@ -577,7 +579,7 @@ pub(crate) mod dioxus_elements {
         }
         window { count extent gap }
         scroll {
-            width height grow gap center edge sideways follow tight hangs bleed
+            width height grow gap center edge sideways follow tight hangs still bleed
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
