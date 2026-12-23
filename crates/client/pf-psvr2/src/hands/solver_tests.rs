@@ -8,6 +8,8 @@ use std::ffi::c_int;
 use super::*;
 use crate::hands::calibration::kb4;
 use crate::hands::calibration::tests::{file, without_a_table};
+use crate::hands::of_headset::tests::{headset, record};
+use crate::hands::of_headset::CAMERA0;
 
 /// 66 motion reports and 60 exposures a second, as the devices send.
 const REPORT_NS: i64 = 15 * MS;
@@ -19,7 +21,7 @@ const NAN: f32 = f32::NAN;
 /// Each controller tells its turn in a world of its own: this far about y from the head's.
 const OWN_WORLD: f64 = 1.2;
 
-fn rig() -> Rig {
+pub(super) fn rig() -> Rig {
     let bytes = file(|v| {
         without_a_table(v);
         // Two cameras above and two below, turned outwards and down as x, y degrees.
@@ -59,9 +61,19 @@ fn truth(side: usize, t_ns: i64) -> Rigid {
 
 /// What the motion sensor of `side` reads at `t`: turn rate, push and its own turn.
 fn reading(rig: &Rig, side: usize, t: i64) -> ([f32; 3], [f32; 3], [f32; 4]) {
+    reading_of(rig, side, t, |t| truth(side, t))
+}
+
+/// The same for a hand whose light frame is at `at` in the world.
+pub(super) fn reading_of(
+    rig: &Rig,
+    side: usize,
+    t: i64,
+    at: impl Fn(i64) -> Rigid,
+) -> ([f32; 3], [f32; 3], [f32; 4]) {
     let c = &rig.calibration.controllers[side];
     let sensor = |t: i64| {
-        truth(side, t).compose(Rigid {
+        at(t).compose(Rigid {
             p: c.sensor_place,
             q: c.sensor_turn,
         })
@@ -77,15 +89,36 @@ fn reading(rig: &Rig, side: usize, t: i64) -> ([f32; 3], [f32; 3], [f32; 4]) {
     (gyro, accel, own.map(|v| v as f32))
 }
 
-/// The lights of the hands in `seen` that face each camera, each up to 0.15 px off its place.
-fn pictures(rig: &Rig, seen: [bool; 2], t: i64) -> [Vec<sys::Light>; 4] {
-    let mut noise = t as u64;
-    let mut off = || {
-        noise = noise
+/// Offsets of up to `most` either way, the same ones for the same `t`.
+pub(super) fn noise(t: i64, most: f64) -> impl FnMut() -> f64 {
+    let mut state = t as u64;
+    move || {
+        state = state
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1);
-        ((noise >> 40) as f64 / (1u64 << 24) as f64 - 0.5) * 0.3
-    };
+        ((state >> 40) as f64 / (1u64 << 24) as f64 - 0.5) * 2.0 * most
+    }
+}
+
+/// Where a camera with this lens sees a light of the controller held at `held` in the camera's
+/// frame. `None` when the light does not face it.
+pub(super) fn seen_at(
+    lens: &[f64; 8],
+    held: Rigid,
+    [x, y, z, nx, ny, nz]: [f64; 6],
+) -> Option<[f64; 2]> {
+    let p = rotate(held.q, [x, y, z]);
+    let p: [f64; 3] = std::array::from_fn(|k| p[k] + held.p[k]);
+    let n = rotate(held.q, [nx, ny, nz]);
+    let far = p.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let facing = -(0..3).map(|k| p[k] * n[k]).sum::<f64>() / far;
+    // The lens looks along +z with y down.
+    (facing > SHOWS && p[2] < -0.05).then(|| kb4(lens, [p[0], -p[1], -p[2]]))
+}
+
+/// The lights of the hands in `seen` that face each camera, each up to 0.15 px off its place.
+fn pictures(rig: &Rig, seen: [bool; 2], t: i64) -> [Vec<sys::Light>; 4] {
+    let mut off = noise(t, 0.15);
     std::array::from_fn(|c| {
         let cam = &rig.calibration.cameras[c];
         let from_world = Rigid {
@@ -96,20 +129,14 @@ fn pictures(rig: &Rig, seen: [bool; 2], t: i64) -> [Vec<sys::Light>; 4] {
         let mut out = Vec::new();
         for side in (0..2).filter(|&side| seen[side]) {
             let held = from_world.compose(truth(side, t));
-            for [x, y, z, nx, ny, nz] in rig.calibration.controllers[side].lights {
-                let p = rotate(held.q, [x, y, z]);
-                let p: [f64; 3] = std::array::from_fn(|k| p[k] + held.p[k]);
-                let n = rotate(held.q, [nx, ny, nz]);
-                let far = p.iter().map(|v| v * v).sum::<f64>().sqrt();
-                let facing = -(0..3).map(|k| p[k] * n[k]).sum::<f64>() / far;
-                // The lens looks along +z with y down.
-                let [u, v] = kb4(&cam.lens, [p[0], -p[1], -p[2]]);
+            for light in rig.calibration.controllers[side].lights {
                 let inside = |v: f64| (0.0..508.0).contains(&v);
-                if facing > SHOWS && p[2] < -0.05 && inside(u) && inside(v) {
-                    out.push(sys::Light {
+                match seen_at(&cam.lens, held, light) {
+                    Some([u, v]) if inside(u) && inside(v) => out.push(sys::Light {
                         x: (u + off()) as f32,
                         y: (v + off()) as f32,
-                    });
+                    }),
+                    _ => {}
                 }
             }
         }
@@ -127,7 +154,10 @@ struct World {
 
 impl World {
     fn new() -> World {
-        let rig = rig();
+        World::with(rig())
+    }
+
+    fn with(rig: Rig) -> World {
         let tracker = rig.tracker().expect("the library takes the rig");
         World {
             rig,
@@ -227,6 +257,27 @@ fn swinging_hands_are_found_and_followed() {
     w.run(300, [true; 2]);
     let off = w.run(4_000, [true; 2]);
     all_within(&off, 5.0, 2.0);
+}
+
+/// The same with no file: the made-up cameras come from what their headset would send. They are
+/// moved together, so that camera 0 sits 5 mm beside its usual place.
+#[test]
+fn a_rig_of_the_headset_alone_follows_the_hands() {
+    let mut camera0 = CAMERA0;
+    camera0.p[0] += 0.005;
+    let move_all = camera0.compose(rig().camera0.inverse());
+    let at = rig().calibration.cameras.map(|c| {
+        move_all.compose(Rigid {
+            p: c.in_head.position,
+            q: c.in_head.orientation,
+        })
+    });
+    let record = record([at[0].p, at[2].p, at[3].p], 0.0);
+    let own = Rig::new(Calibration::of_headset(&headset(at), Some(&record)).unwrap());
+    assert!((0..3).all(|k| (own.camera0.p[k] - camera0.p[k]).abs() < 1e-6));
+    let mut w = World::with(own);
+    w.run(300, [true; 2]);
+    all_within(&w.run(4_000, [true; 2]), 5.0, 2.0);
 }
 
 /// Lights of one hand alone place that hand, and never the other.

@@ -2,7 +2,7 @@
 // its cameras' pictures and sends them 60 times a second, with its camera calibration as they
 // start. `SenseCameras` takes both from the USB queue to the core on a queue of its own, and
 // switches the cameras on and off. The pictures themselves are read from USB and dropped there.
-// `SenseControllers` makes it when a hand calibration file is there, and ends it. `VrHandsTests`
+// `SenseControllers` makes it when the core starts placing the hands, and ends it. `VrHandsTests`
 // drives it with fakes.
 
 #if os(macOS)
@@ -38,6 +38,7 @@ final class SenseCameras: @unchecked Sendable {
     }
 
     private let core: SenseCore
+    private let foreign: String
     private let setMode: @Sendable (Psvr2CameraMode) throws -> Void
     private let onFed: @Sendable () -> Void
     private let onLost: @Sendable (String) -> Void
@@ -51,10 +52,13 @@ final class SenseCameras: @unchecked Sendable {
     private var asked = false
 
     /// `setMode` sends the headset one request and may block. `onFed` runs after each light report
-    /// the core was given, `onLost` with the reason when the cameras can place no hand any more.
-    init(core: SenseCore, setMode: @escaping @Sendable (Psvr2CameraMode) throws -> Void,
+    /// the core was given, `onLost` with the reason when the cameras can place no hand any more:
+    /// `foreign` when the core cannot use the headset's camera calibration.
+    init(core: SenseCore, foreign: String,
+         setMode: @escaping @Sendable (Psvr2CameraMode) throws -> Void,
          onFed: @escaping @Sendable () -> Void, onLost: @escaping @Sendable (String) -> Void) {
-        (self.core, self.setMode, self.onFed, self.onLost) = (core, setMode, onFed, onLost)
+        (self.core, self.foreign, self.setMode) = (core, foreign, setMode)
+        (self.onFed, self.onLost) = (onFed, onLost)
     }
 
     /// Light reports that went before the core saw them.
@@ -116,7 +120,7 @@ final class SenseCameras: @unchecked Sendable {
         if next.source == PUNKTFUNK_PSVR2_SOURCE_LIGHTS {
             onFed()
         } else if let status = core.handsStatus(at: next.ns), Int32(status.headset) == PUNKTFUNK_PSVR2_HEADSET_FOREIGN {
-            fail("the headset is not the calibration file's")
+            fail(foreign)
         }
     }
 

@@ -628,10 +628,12 @@
 // [`PunktfunkPsvr2Hands::headset`]: no camera calibration came yet; nothing is placed.
 #define PUNKTFUNK_PSVR2_HEADSET_UNKNOWN 0
 
-// [`PunktfunkPsvr2Hands::headset`]: the headset is the calibration file's.
+// [`PunktfunkPsvr2Hands::headset`]: the headset is the calibration file's; without a file, its
+// camera calibration can be used.
 #define PUNKTFUNK_PSVR2_HEADSET_SAME 1
 
-// [`PunktfunkPsvr2Hands::headset`]: another headset; nothing is placed and the lights are off.
+// [`PunktfunkPsvr2Hands::headset`]: another headset than the file's; without a file, a camera
+// calibration no headset can have. Nothing is placed and the lights are off.
 #define PUNKTFUNK_PSVR2_HEADSET_FOREIGN 2
 
 // C-ABI generation. Mirrors `punktfunk_abi_version()`; embedders abort on mismatch.
@@ -646,7 +648,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 102
+#define PUNKTFUNK_ABI_VERSION 103
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1963,12 +1965,13 @@ typedef struct PunktfunkLibraryWatch PunktfunkLibraryWatch;
 #endif
 
 // Both Sense controllers of one headset, from [`punktfunk_psvr2_controllers_new`]. Any thread but
-// a real-time one may call. While [`punktfunk_psvr2_controllers_hands`] places the hands, a light
-// report solves, and a controller's report now and then does too: at most 15 ms of work, longer
-// when the thread waits for a core (134 ms measured on a loaded Mac). The states, the output reports and the controllers' reports never wait for
-// another call's solve; the calibrations and the hands status do. Everything else takes
-// microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one monotonic clock, the one
-// the headset's reports are fed with: `CLOCK_UPTIME_RAW` on a Mac.
+// a real-time one may call. While [`punktfunk_psvr2_controllers_hands`] or
+// [`punktfunk_psvr2_controllers_learn_hands`] places the hands, a light report solves, and a
+// controller's report now and then does too: at most 15 ms of work, longer when the thread waits
+// for a core (134 ms measured on a loaded Mac). The states, the output reports and the controllers'
+// reports never wait for another call's solve; the calibrations and the hands status do. Everything
+// else takes microseconds. `arrival_ns`, `now_ns` and `at_ns` are nanoseconds on one monotonic
+// clock, the one the headset's reports are fed with: `CLOCK_UPTIME_RAW` on a Mac.
 typedef struct PunktfunkPsvr2Controllers PunktfunkPsvr2Controllers;
 
 // A PS VR2 head tracker from [`punktfunk_psvr2_headset_new`]. Feed it from the USB threads, ask
@@ -3001,7 +3004,7 @@ typedef struct {
     uint64_t exposures;
     PunktfunkPsvr2HandStatus left;
     PunktfunkPsvr2HandStatus right;
-    // `PUNKTFUNK_PSVR2_HEADSET_*`: whether the headset is the calibration file's.
+    // `PUNKTFUNK_PSVR2_HEADSET_*`: whether the headset's cameras can place the hands.
     uint8_t headset;
     // Zero.
     uint8_t reserved[7];
@@ -5744,7 +5747,8 @@ PunktfunkStatus punktfunk_psvr2_camera_mode_request(uint32_t mode,
 // `headset` is null or a live handle.
 PunktfunkPsvr2Controllers *punktfunk_psvr2_controllers_new(const PunktfunkPsvr2Headset *headset);
 
-// Free both controllers. NULL is a no-op.
+// Free both controllers. NULL is a no-op. After [`punktfunk_psvr2_controllers_learn_hands`] end the
+// placing first and wait for `NoFrame`: this waits for the learner's piece of work otherwise.
 //
 // # Safety
 // `c` came from [`punktfunk_psvr2_controllers_new`], no other call on it is running, and it is
@@ -5757,12 +5761,13 @@ void punktfunk_psvr2_controllers_free(PunktfunkPsvr2Controllers *c);
 // `Unsupported` for the camera, `InvalidArg` for an unknown source.
 //
 // Light reports and camera calibration transfers go in as their endpoints give them, while
-// [`punktfunk_psvr2_controllers_hands`] runs; without it they change nothing and answer `Ok`. A
+// [`punktfunk_psvr2_controllers_hands`] or [`punktfunk_psvr2_controllers_learn_hands`] runs; without
+// one a light report changes nothing, a transfer is kept for the next start, and both answer `Ok`. A
 // light report that is cut short, older than the one before or out of step with its arrival is
-// `BadPacket`. A hand is placed only once the headset's camera calibration is the file's; one of
-// another headset stops the placing and turns the lights off, and
-// [`punktfunk_psvr2_controllers_hands_status`] says so until the app ends it. `Unsupported` for
-// both in a library built without the hands.
+// `BadPacket`. A hand is placed only once the headset's camera calibration came. A calibration the
+// placing cannot use turns the lights off for good: with a file the calibration of another headset,
+// without a file one that no headset can have. [`punktfunk_psvr2_controllers_hands_status`] says so
+// until the app ends the placing. `Unsupported` for both in a library built without the hands.
 //
 // `changed` (null skips it) gets 1 when a button or a touch changed, and 0 otherwise. A state
 // leaves after each report that is taken, with [`punktfunk_connection_send_vr_state`].
@@ -5794,16 +5799,39 @@ PunktfunkStatus punktfunk_psvr2_controllers_feed(const PunktfunkPsvr2Controllers
 // answers `NoFrame`, then send the camera mode request with `PUNKTFUNK_PSVR2_CAMERAS_OFF`.
 //
 // `Io` when the file cannot be read, `InvalidArg` when it is not a hand calibration or while a
-// placing has not ended, `Unsupported` in a library built without the hands.
+// placing has not ended, `Unsupported` in a library built without the hands. With a file nothing is
+// learned or stored; [`punktfunk_psvr2_controllers_learn_hands`] starts without one.
 //
 // # Safety
 // `c` is a live handle; `path` is null or a NUL-terminated string.
 PunktfunkStatus punktfunk_psvr2_controllers_hands(const PunktfunkPsvr2Controllers *c,
                                                   const char *path);
 
+// Place both controllers by the headset's cameras without a calibration file. What it needs of the
+// cameras is learned from the light reports during play, in about a minute, by a thread of the
+// library, and only while a controller reports. Until then a hand stays at its assumed place beside
+// the head.
+//
+// `store` (UTF-8, NUL-terminated) is a directory for one small file a headset, made with the first
+// file: the next start with it places the hands at once. Null or empty: what is learned lasts until
+// this placing ends.
+//
+// What to send, to feed and to ask after `Ok` is as for [`punktfunk_psvr2_controllers_hands`], and
+// so is the end: that call with a null `path`. `NoFrame` then also says that the thread is gone.
+// Without a camera calibration transfer nothing is learned and no controller is lit.
+//
+// `InvalidArg` when `store` is not UTF-8 or while a placing has not ended, `Unsupported` in a
+// library built without the hands.
+//
+// # Safety
+// `c` is a live handle; `store` is null or a NUL-terminated string.
+PunktfunkStatus punktfunk_psvr2_controllers_learn_hands(const PunktfunkPsvr2Controllers *c,
+                                                        const char *store);
+
 // How the placing goes at `now_ns`, into `out`. `NoFrame`, with `out` untouched, while no
-// placing runs: before [`punktfunk_psvr2_controllers_hands`] and once the last "off" after its
-// end went. A placing for another headset runs, placing nothing, until the app ends it.
+// placing runs: before [`punktfunk_psvr2_controllers_hands`] or
+// [`punktfunk_psvr2_controllers_learn_hands`], and once the last "off" after the end went. A placing
+// for another headset runs, placing nothing, until the app ends it.
 // `Unsupported` in a library built without the hands.
 //
 // # Safety

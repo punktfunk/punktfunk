@@ -9,17 +9,27 @@ import PunktfunkCore
 /// a real-time one may call. `calibrate`, `handsStatus` and a transfer of the camera calibration
 /// wait for another call's solve: at most 15 ms of work, longer when the thread waits for a core
 /// (134 ms measured on a loaded Mac).
-/// Not final: a test answers for the hand library, which the usual framework is built without.
+/// Not final: a test answers in place of the hand library, which the Mac's framework is built with.
 class SenseCore: @unchecked Sendable {
     private let handle: OpaquePointer
+    private let free: @Sendable (OpaquePointer) -> Void
+    /// A placing did not end in time, so freeing the handle may wait for the learner's thread. Set
+    /// on one queue, and read once nobody holds the core.
+    var isLate = false
 
     /// Nil when the core cannot make its side.
-    init?(tracker: Psvr2Tracker) {
+    init?(tracker: Psvr2Tracker,
+          free: @escaping @Sendable (OpaquePointer) -> Void = { punktfunk_psvr2_controllers_free($0) }) {
         guard let handle = punktfunk_psvr2_controllers_new(tracker.handle) else { return nil }
-        self.handle = handle
+        (self.handle, self.free) = (handle, free)
     }
 
-    deinit { punktfunk_psvr2_controllers_free(handle) }
+    /// The last reference often goes on the main thread, with the session, which must not wait.
+    deinit {
+        guard isLate else { return free(handle) }
+        nonisolated(unsafe) let handle = handle
+        DispatchQueue.global(qos: .utility).async { [free] in free(handle) }
+    }
 
     /// One report of `source`, a `PUNKTFUNK_PSVR2_SOURCE_*`. False when the core refuses it.
     func feed(_ source: Int32, _ bytes: UnsafeRawBufferPointer, at ns: Int64) -> Bool {
@@ -66,6 +76,11 @@ class SenseCore: @unchecked Sendable {
 
     /// Places the hands with the calibration file at `path`. The `PunktfunkStatus`.
     func startHands(_ path: String) -> Int32 { punktfunk_psvr2_controllers_hands(handle, path) }
+
+    /// Places the hands without a calibration file: the core learns what it needs of the headset's
+    /// cameras during play, and keeps it in the directory `store` for the next start. The
+    /// `PunktfunkStatus`.
+    func learnHands(_ store: String?) -> Int32 { punktfunk_psvr2_controllers_learn_hands(handle, store) }
 
     /// From here the output reports turn the controllers' lights off. `handsStatus` is nil once they did.
     func endHands() { _ = punktfunk_psvr2_controllers_hands(handle, nil) }
