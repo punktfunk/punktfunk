@@ -39,7 +39,8 @@ use crate::services::power::PowerRights;
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{self, shared};
 
-use workers::{ArtReceiver, PairOutcome, Swept};
+pub use workers::Pairings;
+use workers::{ArtReceiver, Swept};
 
 /// How often every row is re-probed for its presence pip. Ten seconds is the desktop's
 /// cadence; a console probes sequentially on one thread rather than in parallel, so the sweep
@@ -128,7 +129,8 @@ pub struct Service {
     overrides: (String, HashMap<String, GameOverrides>),
     /// Covers as they arrive, encoded — see [`workers::spawn_art`].
     art: Option<ArtReceiver>,
-    pair: Option<Receiver<PairOutcome>>,
+    /// The pairings this service saves; see [`Pairings`].
+    pub pairings: Pairings,
     /// The waiting `RequestAccess` and the flag a `CancelPair` under its key sets.
     pair_cancel: Option<(RequestKey, Arc<AtomicBool>)>,
     /// Set for the wake worker to see; taking it is how a cancel or a second wake stops it.
@@ -175,7 +177,7 @@ impl Service {
             games: None,
             overrides: (String::new(), HashMap::new()),
             art: None,
-            pair: None,
+            pairings: Pairings::default(),
             pair_cancel: None,
             wake_cancel: None,
             pad_test: false,
@@ -212,7 +214,7 @@ impl Service {
         self.drain_typed();
         self.drain_games();
         self.drain_art();
-        self.drain_pair();
+        self.drain_pairings();
         for (key, rows) in self.picked.try_iter() {
             self.screens.insert(key, (Instant::now(), Some(rows)));
             self.rows_dirty = true;

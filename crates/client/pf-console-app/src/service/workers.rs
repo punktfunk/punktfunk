@@ -5,7 +5,7 @@
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pf_client_core::display_targets::{Pick, Targets};
@@ -54,6 +54,12 @@ pub(super) struct PairOutcome {
     pub(super) os: String,
     pub(super) result: Result<PairedHost, String>,
 }
+
+/// The pairings that ended and are not saved yet. The [`Service`] that serves next saves them,
+/// so a client that makes a service per menu gives each the same list: a pairing can end while
+/// no menu is up, and its host already lists this console.
+#[derive(Clone, Default)]
+pub struct Pairings(pub(super) Arc<Mutex<Vec<PairOutcome>>>);
 
 /// One host the sweep will ask about. A struct rather than a tuple because five fields in a
 /// row is exactly where positional access stops being readable.
@@ -233,7 +239,7 @@ impl Service {
 
     /// Run one pairing on its own thread: `ask` is the PIN ceremony or a request for access, and
     /// `wording` says to the player why it failed. Reports Busy under `req` now;
-    /// [`Self::drain_pair`] reports Paired or Failed.
+    /// [`Self::drain_pairings`] saves the host and reports Paired or Failed.
     pub(super) fn start_pair(
         &mut self,
         addr: String,
@@ -249,16 +255,14 @@ impl Service {
             req: req.clone(),
             phase: PairPhase::Busy,
         });
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.pair = Some(rx);
+        let ended = self.pairings.clone();
         let identity = self.identity.clone();
         spawn("pf-console-pair", move || {
             let result = ask(&addr, port, &identity).map_err(|e| {
                 tracing::warn!(error = %e, "console: pairing failed");
                 wording(&e)
             });
-            // A failed send just means the ceremony was cancelled and nobody is listening.
-            let _ = tx.send(PairOutcome {
+            ended.0.lock().unwrap().push(PairOutcome {
                 req,
                 name,
                 addr,
@@ -271,23 +275,24 @@ impl Service {
         });
     }
 
-    pub(super) fn drain_pair(&mut self) {
-        let Some(rx) = &self.pair else { return };
-        let Ok(outcome) = rx.try_recv() else { return };
-        self.pair = None;
-        let req = outcome.req.clone();
-        let paired = match &outcome.result {
-            Ok(paired) => *paired,
-            Err(why) => {
-                let phase = PairPhase::Failed(why.clone());
+    /// Saves every pairing that ended with a pin, also one the player left before it ended. The
+    /// shell shows only the answer to its newest request.
+    pub(super) fn drain_pairings(&mut self) {
+        let ended = std::mem::take(&mut *self.pairings.0.lock().unwrap());
+        for outcome in ended {
+            let req = outcome.req.clone();
+            let phase = match outcome.result.clone() {
+                Ok(paired) => {
+                    tracing::info!("console: paired with {}:{}", outcome.addr, outcome.port);
+                    let key = self.remember_paired(outcome, paired);
+                    PairPhase::Paired { key }
+                }
+                Err(why) => PairPhase::Failed(why),
+            };
+            if self.handles.console.pair().req == req {
                 self.handles.console.set_pair(PairStatus { req, phase });
-                return;
             }
-        };
-        tracing::info!("console: paired with {}:{}", outcome.addr, outcome.port);
-        let key = self.remember_paired(outcome, paired);
-        let phase = PairPhase::Paired { key };
-        self.handles.console.set_pair(PairStatus { req, phase });
+        }
     }
 
     /// Pairs with `addr:port` on this thread and saves the host: a scripted run that carries the
