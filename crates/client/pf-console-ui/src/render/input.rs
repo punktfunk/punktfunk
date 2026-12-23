@@ -127,10 +127,9 @@ impl Tree {
     }
 
     fn dragged(&mut self, act: impl FnOnce(&mut Scrolled)) -> bool {
-        self.dragging
-            .and_then(|s| self.scrolled(s))
-            .map(act)
-            .is_some()
+        let taken = (self.dragging.and_then(|s| self.scrolled(s)).map(act)).is_some();
+        self.steered |= taken;
+        taken
     }
 
     /// Takes focus to the target called `id`, from wherever it is. `false` when there is none.
@@ -312,6 +311,7 @@ impl Tree {
             if let Some(s) = self.scrolled(scroll) {
                 s.follow = true;
                 s.scroll.resume();
+                self.steered = true;
             }
         }
     }

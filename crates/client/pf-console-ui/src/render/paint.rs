@@ -6,7 +6,7 @@
 //! scroll, so it covers no neighbour. What lies wholly outside its scroll is not drawn.
 
 use super::motion::{stands, Recoil};
-use super::tree::{id, Follow, Kind, Node, Scrolled, Tree};
+use super::tree::{id, Follow, Kind, Node, Room, Scrolled, Tree};
 use super::{Fire, Look};
 use crate::anim::{approach, EntranceAt, Spring, BUMP_C, BUMP_K};
 use crate::el::layout::{hand_off, take_over};
@@ -23,6 +23,20 @@ use taffy::{NodeId, TaffyTree, TraversePartialTree};
 const BESIDE: f32 = 0.1;
 
 impl Tree {
+    /// Whether [`Self::frame`] may draw something else than its last one did. `false` is certain,
+    /// and asking lays nothing out. Of `ui` only the margin counts: an owner that changes its
+    /// colours draws a frame without asking.
+    // The console draws every frame. A surface that draws only on a change asks this.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn needs_frame(&self, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64) -> bool {
+        let room = Room::new(ui, fonts, (rect.width(), rect.height()), k);
+        self.work.edits > 0
+            || self.steered
+            || self.due(&room)
+            || self.origin != (rect.left, rect.top)
+            || self.animating()
+    }
+
     /// Draws the tree in `rect`, `dt` seconds after the last frame. `fire` hears where focus
     /// lands when it has no target to rest on, what a window needs, and what has come to rest.
     #[allow(clippy::too_many_arguments)]
@@ -57,7 +71,7 @@ impl Tree {
         self.hang();
         self.paint(canvas, ui, fonts, k, dt, at);
         self.rest_current(fire);
-        self.fresh = false;
+        (self.fresh, self.steered) = (false, false);
         self.done = std::mem::take(&mut self.work);
     }
 

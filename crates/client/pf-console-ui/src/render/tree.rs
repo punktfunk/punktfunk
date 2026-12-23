@@ -264,7 +264,7 @@ impl Lengths {
 /// What a layout was made for: the size and the shared margin in pixels, the scale, the
 /// language, which picks the shapes of Han characters, and how many faces the fonts held.
 #[derive(Clone, Copy, PartialEq)]
-struct Room {
+pub(super) struct Room {
     size: (f32, f32),
     k: f64,
     edge: f32,
@@ -273,6 +273,16 @@ struct Room {
 }
 
 impl Room {
+    pub(super) fn new(ui: &Frame, fonts: &Fonts, size: (f32, f32), k: f64) -> Room {
+        Room {
+            size,
+            k,
+            edge: ui.edge(k) as f32,
+            language: pf_l10n::language(),
+            faces: fonts.faces(),
+        }
+    }
+
     /// What measured one size for `other` may measure another one here.
     fn measures_as(&self, other: &Room) -> bool {
         (self.k, self.language, self.faces) == (other.k, other.language, other.faces)
@@ -306,6 +316,8 @@ pub(crate) struct Tree {
     pub(super) plate: Plate,
     /// The scroll a finger is dragging.
     pub(super) dragging: Option<NodeId>,
+    /// An input since the last frame moved a scroll, or lets one follow focus again.
+    pub(super) steered: bool,
     /// The recoil of a refused move, design units, and the container it runs in ([`Recoil`]).
     pub(super) bump: Spring,
     pub(super) recoiling: Option<NodeId>,
@@ -355,6 +367,7 @@ impl Default for Tree {
             away: false,
             plate: Plate::default(),
             dragging: None,
+            steered: false,
             bump: Spring::rest(0.0),
             recoiling: None,
             bump_axis: Axis::Vertical,
@@ -642,16 +655,15 @@ impl Tree {
         self.order = None;
     }
 
-    /// Lays the nodes out to fill `size` pixels, when an edit or the room asks for it.
+    /// Whether an edit or another `room` than the last asks for a layout.
+    pub(super) fn due(&self, room: &Room) -> bool {
+        self.dirty || self.room.as_ref() != Some(room)
+    }
+
+    /// Lays the nodes out to fill `size` pixels, when one is [`Self::due`].
     pub(super) fn layout(&mut self, ui: &Frame, fonts: &Fonts, size: (f32, f32), k: f64) {
-        let room = Room {
-            size,
-            k,
-            edge: ui.edge(k) as f32,
-            language: pf_l10n::language(),
-            faces: fonts.faces(),
-        };
-        if !self.dirty && self.room == Some(room) {
+        let room = Room::new(ui, fonts, size, k);
+        if !self.due(&room) {
             return;
         }
         let anew = !(self.room).is_some_and(|was| room.measures_as(&was));

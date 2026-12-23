@@ -1224,6 +1224,106 @@ fn a_tree_says_whether_it_still_moves() {
     settle(&mut tree, "an arrival");
 }
 
+/// What a tree is drawn with, for the tests that ask first whether to.
+struct Stage {
+    rect: Rect,
+    k: f64,
+    fonts: Fonts,
+}
+
+impl Stage {
+    fn needs(&self, tree: &Tree) -> bool {
+        tree.needs_frame(&Frame::default(), &self.fonts, self.rect, self.k)
+    }
+
+    /// Draws a frame and answers its pixels.
+    fn draw(&self, tree: &mut Tree) -> Vec<u8> {
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+        let (ui, canvas) = (Frame::default(), surface.canvas());
+        let (rect, k) = (self.rect, self.k);
+        tree.frame(
+            canvas,
+            &ui,
+            &self.fonts,
+            rect,
+            k,
+            1.0 / 60.0,
+            &mut |_, _| false,
+        );
+        let mut bytes = vec![0_u8; 400 * 300 * 4];
+        let info = surface.image_info();
+        assert!(surface.read_pixels(&info, &mut bytes, 400 * 4, (0, 0)));
+        bytes
+    }
+}
+
+/// Whatever changes the picture asks for frames until it stands. Then nothing asks for one: one
+/// drawn all the same has the pixels of the last, and does no work.
+#[test]
+fn a_tree_asks_for_a_frame_only_when_one_would_differ() {
+    type Act = fn(&mut Tree, &mut Stage, &[NodeId]);
+    fn right(x: f64) -> Attr {
+        Attr::Send(Moves::X, Some(To(x, crate::anim::springs::FOCUS.kc())))
+    }
+    let (mut tree, _, mut nodes) = list(8);
+    let text = tree.create(Kind::Text(Type::BODY, Tone::TEXT));
+    let words = tree.create(Kind::Str("One".into(), Type::BODY, Tone::TEXT));
+    tree.append(text, words);
+    tree.append(tree.root(), text);
+    nodes.push(words);
+    tree.set(nodes[0], right(0.0));
+    tree.set(nodes[1], Attr::Id(Some("second".into())));
+    let mut on = Stage {
+        rect: Rect::from_wh(400.0, 300.0),
+        k: 1.0,
+        fonts: test_fonts(&[]),
+    };
+    let acts: [(&str, Act); 11] = [
+        ("the first frame", |_, _, _| {}),
+        ("a painter", |t, _, n| {
+            t.set(n[1], Attr::Painter(Some(Painted::new(Block(60.0)))));
+        }),
+        ("words", |t, _, n| t.set_text(n[8], "Two")),
+        ("a goal", |t, _, n| t.set(n[0], right(30.0))),
+        ("a step", |t, _, _| {
+            t.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+        }),
+        ("a press", |t, _, _| t.press()),
+        // The finger is up again before a frame: nothing is held and nothing flies.
+        ("a finger's drag", |t, _, _| drag(t, -80.0)),
+        ("a list that follows again", |t, _, _| {
+            assert!(t.focus_on("second", &mut |_, _| false));
+        }),
+        ("a new size", |_, on, _| on.rect.bottom = 280.0),
+        ("a new place", |_, on, _| on.rect.offset((0.0, 7.0))),
+        ("a new scale", |_, on, _| on.k = 1.25),
+    ];
+    for (what, act) in acts {
+        act(&mut tree, &mut on, &nodes);
+        assert!(on.needs(&tree), "{what} asks for a frame");
+        let mut last = on.draw(&mut tree);
+        for n in 0.. {
+            if !on.needs(&tree) {
+                break;
+            }
+            assert!(n < 200, "{what} lands");
+            last = on.draw(&mut tree);
+        }
+        assert_eq!(tree.work, tree::Work::default(), "asking edits nothing");
+        assert!(on.draw(&mut tree) == last, "{what} left more to draw");
+        assert_eq!(tree.done, tree::Work::default());
+        assert!(!on.needs(&tree));
+    }
+    let faces = [crate::theme::TEST_FALLBACK];
+    on.fonts.add_fallback(&faces).unwrap();
+    assert!(on.needs(&tree), "a face added");
+    on.draw(&mut tree);
+    assert!(!on.needs(&tree));
+    pf_l10n::with_language("en-XA", || {
+        assert!(on.needs(&tree), "another language");
+    });
+}
+
 /// What a person sees of a pointer: it takes focus where it hovers, and a press dips the focused
 /// node with its plate. A painter draws neither.
 #[test]
