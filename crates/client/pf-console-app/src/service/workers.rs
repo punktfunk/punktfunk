@@ -564,7 +564,7 @@ impl Service {
                     ));
                 }
                 Err(e) => {
-                    let why = sentence(&e);
+                    let why = phrase(&sentence(&e));
                     tracing::warn!("console: {host_name} refused {action_id}: {why}");
                     console.set_notice(pf_l10n::client::hostcard_action_failed(&label, why));
                 }
