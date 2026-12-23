@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Closes a stream's [`Viewers`] when its loop thread ends, unwinding included.
 pub(super) struct CloseOnExit(pub(super) Arc<Viewers>);
@@ -79,6 +79,11 @@ impl Viewers {
 
     pub(super) fn fanned(&self) -> bool {
         self.fanned.load(Ordering::Relaxed)
+    }
+
+    /// The loop thread ended, and its stream with it.
+    fn closed(&self) -> bool {
+        self.lock().closed
     }
 
     /// A new viewer's seat, queue and wake. `None` once the loop thread ended.
@@ -237,6 +242,7 @@ pub(super) struct StreamCore {
     pub(super) ctl: Option<::pipewire::channel::Sender<PwCtl>>,
     /// The opener's wake sender, for a nudge. The loop thread holds the only strong one.
     pub(super) poke_wake: Weak<SyncSender<()>>,
+    /// `None` until the loop thread starts, after [`enter`].
     pub(super) join: Mutex<Option<JoinHandle<()>>>,
     pub(super) viewers: Arc<Viewers>,
     pub(super) shared: StreamShared,
@@ -255,10 +261,10 @@ pub(super) struct StreamCore {
 }
 
 impl StreamCore {
-    /// The loop thread has not exited.
+    /// The loop thread has not exited; it may still have to start.
     pub(super) fn running(&self) -> bool {
         let join = self.join.lock().unwrap_or_else(|e| e.into_inner());
-        join.as_ref().is_some_and(|j| !j.is_finished())
+        join.as_ref().is_none_or(|j| !j.is_finished())
     }
 
     /// Take a viewer's seat on this stream. `None` once its thread ended.
@@ -288,21 +294,97 @@ impl Drop for StreamCore {
     }
 }
 
-/// This host's streams of the daemon's nodes, by node. Weak: a stream lives by its capturers alone.
-static LIVE: Mutex<Vec<(u32, Weak<StreamCore>)>> = Mutex::new(Vec::new());
+/// This host's streams of the daemon's nodes.
+static LIVE: Mutex<Vec<OnNode>> = Mutex::new(Vec::new());
 
-pub(super) fn register(node_id: u32, core: &Arc<StreamCore>) {
-    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    live.retain(|(_, c)| c.strong_count() > 0);
-    live.push((node_id, Arc::downgrade(core)));
+/// A stream in [`LIVE`]. Weak: a stream lives by its capturers alone. What the list itself asks
+/// stands beside it, because the drop of an upgraded last reference joins the loop thread here.
+struct OnNode {
+    node_id: u32,
+    stream: Weak<StreamCore>,
+    /// It has a [`ShareKey`].
+    shares: bool,
+    /// Of a stream that gives way: what ends its loop thread, and what closes with that thread.
+    gives_way: Option<(::pipewire::channel::Sender<PwCtl>, Arc<Viewers>)>,
 }
 
-/// Whether a stream that does not give way runs on `node_id`. A reliable producer feeds one link
-/// only, so one that gives way beside it would stop its picture.
+impl OnNode {
+    fn of(node_id: u32, core: &Arc<StreamCore>) -> Self {
+        let ends = core.ctl.clone().filter(|_| core.gives_way);
+        OnNode {
+            node_id,
+            stream: Arc::downgrade(core),
+            shares: core.key.is_some(),
+            gives_way: ends.map(|ctl| (ctl, core.viewers.clone())),
+        }
+    }
+
+    /// A stream that gives way counts until its thread ended: its link goes with the thread,
+    /// after its last capturer.
+    fn counts(&self) -> bool {
+        let runs = |(_, viewers): &(_, Arc<Viewers>)| !viewers.closed();
+        self.stream.strong_count() > 0 || self.gives_way.as_ref().is_some_and(runs)
+    }
+}
+
+fn live() -> MutexGuard<'static, Vec<OnNode>> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn taken_in(live: &[OnNode], node_id: u32) -> bool {
+    live.iter()
+        .any(|s| s.node_id == node_id && s.gives_way.is_none() && s.stream.strong_count() > 0)
+}
+
+/// Whether a capturer that does not give way has a stream on `node_id`.
 pub(super) fn taken(node_id: u32) -> bool {
-    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut on_node = live.iter().filter(|(n, _)| *n == node_id);
-    on_node.any(|(_, c)| c.upgrade().is_some_and(|c| !c.gives_way && c.running()))
+    taken_in(&live(), node_id)
+}
+
+/// A stream that does not give way is entered on `node_id` and has no loop thread yet.
+#[cfg(test)]
+pub(super) fn still_to_link(node_id: u32) -> bool {
+    let live = live();
+    let ordinary = |s: &&OnNode| s.node_id == node_id && s.gives_way.is_none();
+    let stream = live.iter().find(ordinary).and_then(|s| s.stream.upgrade());
+    stream.is_some_and(|c| c.join.lock().is_ok_and(|join| join.is_none()))
+}
+
+/// The longest an open waits for a stream that gives way. A loop thread ends within
+/// milliseconds of its quit. One that takes a second hangs in the driver or the daemon, and the
+/// session that opens has a client that waits for its first picture.
+pub(super) const MAKE_WAY: Duration = Duration::from_secs(1);
+
+/// Enter `core`'s stream on `node_id`, before it links. A reliable producer feeds one link: the
+/// buffers a second link takes may never come back, and a gamescope left with none stops for
+/// good. So a stream that gives way is refused where another one is. Any other ends those that
+/// give way and returns once their threads ended, or after [`MAKE_WAY`]. In that order, no
+/// stream that gives way starts in between.
+pub(super) fn enter(node_id: u32, core: &Arc<StreamCore>) -> Result<(), crate::CaptureTaken> {
+    let mut live = live();
+    live.retain(OnNode::counts);
+    if core.gives_way && taken_in(&live, node_id) {
+        return Err(crate::CaptureTaken);
+    }
+    let on_node = live.iter().filter(|s| s.node_id == node_id);
+    let ends: Vec<_> = match core.gives_way {
+        true => Vec::new(),
+        false => on_node.filter_map(|s| s.gives_way.clone()).collect(),
+    };
+    live.push(OnNode::of(node_id, core));
+    drop(live);
+    for (ctl, _) in &ends {
+        let _ = ctl.send(PwCtl::Quit);
+    }
+    let until = Instant::now() + MAKE_WAY;
+    while ends.iter().any(|(_, viewers)| !viewers.closed()) {
+        if Instant::now() >= until {
+            tracing::warn!(node_id, "a capture that gives way did not end in time");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
 }
 
 /// What an open with some [`ShareKey`] finds on a shareable node.
@@ -319,11 +401,11 @@ pub(super) enum Live {
 /// The stream on `node_id` for an open with `key`. One still negotiating counts; one that
 /// broke or errored never does: its capturers are about to rebuild it.
 pub(super) fn find(node_id: u32, key: &ShareKey) -> Live {
-    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let on_node = live.iter().filter(|(n, _)| *n == node_id);
+    let live = live();
+    let on_node = live.iter().filter(|s| s.node_id == node_id && s.shares);
     let dead = |s| matches!(s, StreamStatus::Broken | StreamStatus::Errored);
-    let mut healthy = (on_node.filter_map(|(_, c)| c.upgrade()))
-        .filter(|c| c.key.is_some() && c.running() && !dead(c.shared.status()));
+    let mut healthy = (on_node.filter_map(|s| s.stream.upgrade()))
+        .filter(|c| c.running() && !dead(c.shared.status()));
     let Some(core) = healthy.next() else {
         return Live::Free;
     };

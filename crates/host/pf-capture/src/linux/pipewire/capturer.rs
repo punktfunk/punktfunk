@@ -505,23 +505,10 @@ fn spawn_pipewire(
         policy,
         plan,
     };
-    let join = thread::Builder::new()
-        .name("punktfunk-pipewire".into())
-        .spawn({
-            let closing = CloseOnExit(viewers.clone());
-            move || {
-                pf_frame::thread_qos::boost_thread_priority(true);
-                let _closing = closing;
-                if let Err(e) = pipewire_thread(cfg, fd, ends, quit_rx) {
-                    tracing::error!(error = %format!("{e:#}"), "pipewire capture thread failed");
-                }
-            }
-        })
-        .context("spawn pipewire thread")?;
     let core = Arc::new(StreamCore {
         ctl: Some(quit_tx),
         poke_wake,
-        join: std::sync::Mutex::new(Some(join)),
+        join: Default::default(),
         viewers,
         shared,
         cursor_slot,
@@ -535,8 +522,22 @@ fn spawn_pipewire(
         gs_cursor: Default::default(),
     });
     if daemons_node {
-        share::register(node_id, &core);
+        share::enter(node_id, &core)?;
     }
+    let join = thread::Builder::new()
+        .name("punktfunk-pipewire".into())
+        .spawn({
+            let closing = CloseOnExit(core.viewers.clone());
+            move || {
+                pf_frame::thread_qos::boost_thread_priority(true);
+                let _closing = closing;
+                if let Err(e) = pipewire_thread(cfg, fd, ends, quit_rx) {
+                    tracing::error!(error = %format!("{e:#}"), "pipewire capture thread failed");
+                }
+            }
+        })
+        .context("spawn pipewire thread")?;
+    *core.join.lock().unwrap_or_else(|e| e.into_inner()) = Some(join);
     Ok(PwHandles {
         queue,
         wake: wake_rx,
@@ -1252,9 +1253,10 @@ mod first_frame_timeout_tests {
 /// What each consumer-side reader answers in each state the loop thread's writes reach.
 #[cfg(test)]
 mod status_reader_tests {
-    use super::{PortalCapturer, Seat, StreamCore, TimeoutVerdict};
+    use super::{share, CloseOnExit, PortalCapturer, PwCtl, Seat, StreamCore, TimeoutVerdict};
     use crate::linux::{StreamShared, StreamStatus};
     use crate::{CapturedFrame, Capturer, Feed, FramePayload, PixelFormat};
+    use anyhow::Result;
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
     use std::sync::Arc;
@@ -1415,45 +1417,99 @@ mod status_reader_tests {
         }
     }
 
-    /// A capture that gives way opens on no node that another capture is on. A running one ends
-    /// when such a capture opens on its node, and not for one that gives way too.
+    /// A capture on `node`. The loop thread of one that gives way ends on its quit, after it
+    /// noted in `order` whether the capture that ended it was still to link; or it ends never.
+    fn on_node(node: u32, gives_way: bool, order: Option<Sender<bool>>) -> Rig {
+        let mut r = rig(At::Streaming, false);
+        r.cap.node_id = node;
+        let core = r.cap.core.as_mut().expect("the stream");
+        let own = Arc::get_mut(core).expect("its one viewer");
+        let (ctl, quit) = ::pipewire::channel::channel();
+        (own.gives_way, own.ctl) = (gives_way, Some(ctl));
+        if let Some(order) = order {
+            let closing = CloseOnExit(own.viewers.clone());
+            let ends = move || {
+                let _closing = closing;
+                crate::pwinit::ensure_init();
+                let main = ::pipewire::main_loop::MainLoopRc::new(None).expect("a loop");
+                let stop = main.clone();
+                let _quit = quit.attach(main.loop_(), move |ctl| {
+                    if matches!(ctl, PwCtl::Quit) {
+                        stop.quit();
+                    }
+                });
+                main.run();
+                let _ = order.send(share::still_to_link(node));
+            };
+            own.join = std::sync::Mutex::new(Some(std::thread::spawn(ends)));
+        }
+        r
+    }
+
+    fn enter(r: &Rig) -> Result<(), crate::CaptureTaken> {
+        share::enter(r.cap.node_id, r.cap.core.as_ref().expect("the stream"))
+    }
+
+    fn opens(node: u32, gives_way: bool) -> Result<PortalCapturer> {
+        let opts = crate::VirtualOutputOpts {
+            gives_way,
+            ..Default::default()
+        };
+        let knobs = crate::knobs::Knobs::default();
+        PortalCapturer::from_virtual_output(None, node, None, Box::new(()), opts, knobs)
+    }
+
+    /// A capture that gives way opens on no node that another capture is on, and a running one
+    /// ends as taken. It does not end for one that gives way too. A stream of another node keeps
+    /// on.
     #[test]
     fn a_capture_that_gives_way_ends_for_another_on_its_node() {
-        // No PipeWire node of any test in this process has this number.
+        // No PipeWire node of any test in this process has these numbers.
         const NODE: u32 = 0xF1A7;
-        let capture = |gives_way| {
-            let mut r = rig(At::Streaming, false);
-            r.cap.node_id = NODE;
-            let core = r.cap.core.as_mut().expect("the stream");
-            Arc::get_mut(core).expect("its one viewer").gives_way = gives_way;
-            super::share::register(NODE, core);
-            r
-        };
-        let taken = |e: anyhow::Error| e.downcast_ref::<crate::CaptureTaken>().is_some();
-        let (mut room, _second) = (capture(true), capture(true));
+        let (ended, order) = channel();
+        let mut room = on_node(NODE, true, Some(ended.clone()));
+        let beside = on_node(NODE, true, Some(ended));
+        let elsewhere = on_node(NODE + 1, true, None);
+        for r in [&room, &beside, &elsewhere] {
+            assert!(enter(r).is_ok());
+        }
         assert_eq!(latest(&mut room.cap), Latest::Idle);
 
-        let mut other = capture(false);
+        let taken = |e: anyhow::Error| e.downcast_ref::<crate::CaptureTaken>().is_some();
+        let other = opens(NODE, false).expect("an ordinary capture");
+        let linked: Vec<bool> = order.try_iter().collect();
+        assert_eq!(linked, [true; 2], "each ended before the other linked");
         assert!(room.cap.try_latest().is_err_and(taken));
         let first = room.cap.next_frame(crate::FirstFrame::Default);
         assert!(first.is_err_and(taken));
-        assert_eq!(latest(&mut other.cap), Latest::Idle, "the other keeps on");
-        let opts = crate::VirtualOutputOpts {
-            gives_way: true,
-            ..Default::default()
-        };
-        let opened = PortalCapturer::from_virtual_output(
-            None,
-            NODE,
-            None,
-            Box::new(()),
-            opts,
-            crate::knobs::Knobs::default(),
-        );
-        assert!(opened.is_err_and(taken));
+        assert!(opens(NODE, true).is_err_and(taken));
+        assert!(enter(&beside).is_err(), "not past the first look either");
+        assert!(elsewhere.cap.core.as_ref().is_some_and(|c| c.running()));
 
         drop(other);
-        assert_eq!(latest(&mut room.cap), Latest::Idle);
+        assert!(!share::taken(NODE));
+    }
+
+    /// An ordinary open waits a bounded time for a stream that gives way and does not end, then
+    /// goes on. The next one that gives way is refused as before.
+    #[test]
+    fn an_open_waits_a_bounded_time_for_a_capture_that_gives_way() {
+        const NODE: u32 = 0xF1A9;
+        let room = on_node(NODE, true, None);
+        assert!(enter(&room).is_ok());
+        let from = Instant::now();
+        let other = on_node(NODE, false, None);
+        assert!(enter(&other).is_ok());
+        let waited = from.elapsed();
+        assert!(
+            waited >= share::MAKE_WAY && waited < share::MAKE_WAY * 3,
+            "{waited:?}"
+        );
+        assert!(share::taken(NODE));
+
+        let from = Instant::now();
+        assert!(enter(&on_node(NODE + 1, false, None)).is_ok());
+        assert!(from.elapsed() < share::MAKE_WAY / 2, "nothing to wait for");
     }
 
     /// `try_latest` once the stall grace has run out.

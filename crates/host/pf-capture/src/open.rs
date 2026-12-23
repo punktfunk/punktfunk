@@ -314,8 +314,9 @@ pub struct VirtualOutputOpts {
     /// Sessions may share this node's screen: an open takes its frames from the stream
     /// already on the node, since a reliable producer feeds one PipeWire link only.
     pub share: bool,
-    /// This capture gives way: it opens on no node that another capture of this host is on, and
-    /// ends with [`CaptureTaken`] when one opens there. Never with `share`.
+    /// This capture gives way: it opens on no node that another capture of this host is on. An
+    /// open there that does not give way ends it first, and it reports [`CaptureTaken`]. Never
+    /// with `share`.
     pub gives_way: bool,
     /// Capture this output directly first. Skipped without zero-copy (it delivers dmabufs
     /// only) or under `PUNKTFUNK_DIRECT_CAPTURE=0`.
