@@ -9,12 +9,34 @@
       "simulate_HMD": true,
       "remappings": [
         {
+          "from": { "path": "/user/hand/left/input/joystick" },
+          "to": { "path": "/user/hand/left/input/left_stick", "parameters_mode": "copy" },
+          "mirror": false
+        },
+        {
+          "from": { "path": "/user/hand/right/input/joystick" },
+          "to": { "path": "/user/hand/right/input/right_stick", "parameters_mode": "copy" },
+          "mirror": false
+        },
+        {
+          "from": { "path": "/user/hand/left/input/trigger" },
+          "to": { "path": "/user/hand/left/input/l2", "parameters_mode": "copy" },
+          "mirror": false
+        },
+        {
           "from": { "path": "/user/hand/right/input/trigger" },
-          "to": { "path": "/user/hand/right/input/trigger_sensor", "parameters_mode": "copy" }
+          "to": { "path": "/user/hand/right/input/r2", "parameters_mode": "copy" },
+          "mirror": false
+        },
+        {
+          "from": { "path": "/user/hand/left/input/grip" },
+          "to": { "path": "/user/hand/left/input/l1", "parameters_mode": "copy" },
+          "mirror": false
         },
         {
           "from": { "path": "/user/hand/right/input/grip" },
-          "to": { "path": "/user/hand/right/input/grip_sensor", "parameters_mode": "copy" }
+          "to": { "path": "/user/hand/right/input/r1", "parameters_mode": "copy" },
+          "mirror": false
         },
         {
           "from": { "path": "/user/hand/left/input/x" },
@@ -71,16 +93,34 @@
       "simulate_HMD": false,
       "remappings": [
         {
+          "from": { "path": "/user/hand/left/input/trigger" },
+          "to": { "path": "/user/hand/left/input/l2", "parameters_mode": "copy" },
+          "mirror": false
+        },
+        {
           "from": { "path": "/user/hand/right/input/trigger" },
-          "to": { "path": "/user/hand/right/input/trigger_sensor", "parameters_mode": "copy" }
+          "to": { "path": "/user/hand/right/input/r2", "parameters_mode": "copy" },
+          "mirror": false
+        },
+        {
+          "from": { "path": "/user/hand/left/input/grip" },
+          "to": { "path": "/user/hand/left/input/l1", "parameters_mode": "copy" },
+          "mirror": false
         },
         {
           "from": { "path": "/user/hand/right/input/grip" },
-          "to": { "path": "/user/hand/right/input/grip_sensor", "parameters_mode": "copy" }
+          "to": { "path": "/user/hand/right/input/r1", "parameters_mode": "copy" },
+          "mirror": false
+        },
+        {
+          "from": { "path": "/user/hand/left/input/thumbstick" },
+          "to": { "path": "/user/hand/left/input/left_stick", "parameters_mode": "copy" },
+          "mirror": false
         },
         {
           "from": { "path": "/user/hand/right/input/thumbstick" },
-          "to": { "path": "/user/hand/right/input/joystick", "parameters_mode": "copy" }
+          "to": { "path": "/user/hand/right/input/right_stick", "parameters_mode": "copy" },
+          "mirror": false
         },
         {
           "from": { "path": "/user/hand/left/input/primary" },
@@ -112,12 +152,45 @@
       "simulate_HMD": true,
       "autoremappings": [
         {
-          "from": "/user/hand/right/input/trigger",
-          "to": "/user/hand/right/input/trigger_sensor"
+          "from": "/user/hand/left/input/trigger",
+          "to": "/user/hand/left/input/l2",
+          "mirror": false
         },
-        { "from": "/user/hand/right/input/grip", "to": "/user/hand/right/input/grip_sensor" },
-        { "from": "/user/hand/right/input/pinch", "to": "/user/hand/right/input/trigger_sensor" },
-        { "from": "/user/hand/right/input/thumbstick", "to": "/user/hand/right/input/joystick" },
+        {
+          "from": "/user/hand/right/input/trigger",
+          "to": "/user/hand/right/input/r2",
+          "mirror": false
+        },
+        {
+          "from": "/user/hand/left/input/grip",
+          "to": "/user/hand/left/input/l1",
+          "mirror": false
+        },
+        {
+          "from": "/user/hand/right/input/grip",
+          "to": "/user/hand/right/input/r1",
+          "mirror": false
+        },
+        {
+          "from": "/user/hand/left/input/pinch",
+          "to": "/user/hand/left/input/l2",
+          "mirror": false
+        },
+        {
+          "from": "/user/hand/right/input/pinch",
+          "to": "/user/hand/right/input/r2",
+          "mirror": false
+        },
+        {
+          "from": "/user/hand/left/input/thumbstick",
+          "to": "/user/hand/left/input/left_stick",
+          "mirror": false
+        },
+        {
+          "from": "/user/hand/right/input/thumbstick",
+          "to": "/user/hand/right/input/right_stick",
+          "mirror": false
+        },
         {
           "from": "/user/hand/left/input/a",
           "to": "/user/hand/left/input/square",
@@ -161,11 +234,35 @@
       "simulate_HMD": true,
       "autoremappings": [
         {
-          "from": "/user/hand/right/input/trigger",
-          "to": "/user/hand/right/input/trigger_sensor"
+          "from": "/user/hand/left/input/trigger",
+          "to": "/user/hand/left/input/l2",
+          "mirror": false
         },
-        { "from": "/user/hand/right/input/grip", "to": "/user/hand/right/input/grip_sensor" },
-        { "from": "/user/hand/right/input/trackpad", "to": "/user/hand/right/input/joystick" },
+        {
+          "from": "/user/hand/right/input/trigger",
+          "to": "/user/hand/right/input/r2",
+          "mirror": false
+        },
+        {
+          "from": "/user/hand/left/input/grip",
+          "to": "/user/hand/left/input/l1",
+          "mirror": false
+        },
+        {
+          "from": "/user/hand/right/input/grip",
+          "to": "/user/hand/right/input/r1",
+          "mirror": false
+        },
+        {
+          "from": "/user/hand/left/input/trackpad",
+          "to": "/user/hand/left/input/left_stick",
+          "mirror": false
+        },
+        {
+          "from": "/user/hand/right/input/trackpad",
+          "to": "/user/hand/right/input/right_stick",
+          "mirror": false
+        },
         {
           "from": "/user/hand/left/input/application_menu",
           "to": ["/user/hand/left/input/triangle", "/user/hand/left/input/create"],
@@ -185,7 +282,16 @@
       "simulate_render_model": false,
       "simulate_HMD": false,
       "autoremappings": [
-        { "from": "/user/hand/right/input/select", "to": "/user/hand/right/input/trigger_sensor" },
+        {
+          "from": "/user/hand/left/input/select",
+          "to": "/user/hand/left/input/l2",
+          "mirror": false
+        },
+        {
+          "from": "/user/hand/right/input/select",
+          "to": "/user/hand/right/input/r2",
+          "mirror": false
+        },
         {
           "from": "/user/hand/left/input/menu",
           "to": "/user/hand/left/input/create",
