@@ -266,7 +266,24 @@ punktfunk-host abr-record --csv <FILE>
 ```
 
 The first form prints a line per second and a line per change, rates in Mbit/s and times in
-milliseconds. `--csv` prints a row per video frame. The records are `.pfar` files in `logs/abr`
+milliseconds:
+
+```
+  time   target     sent frames reported   lost       transit        wait      decode
+  0:00.000 rate: 20.0 Mbit/s, set by the host
+  0:00     20.0     18.0     54       54      0       0.0/0.0     0.3/0.3    6.1/29.1
+  0:01.599 rate: 15.0 Mbit/s, set by the client's controller
+  0:01     15.0     18.0     60       60      1       0.0/6.0     0.3/0.3     6.1/6.1
+  0:02     15.0     15.0     60       60      0      0.0/84.0     0.3/0.3     6.1/6.1
+  0:03.200 session ended
+  0:03     15.0      1.5      6        6      0       0.0/0.0     0.3/0.3     6.1/6.1
+```
+
+`transit`, `wait` and `decode` are the way to the client, the wait for the decoder and the decoder's
+own time, each as the middle and the worst value of the second. `transit` counts from the session's
+first frame.
+
+`--csv` prints a row per video frame. The records are `.pfar` files in `logs/abr`
 under the host's configuration folder, a folder per device: `%ProgramData%\punktfunk\logs\abr` on
 Windows, `~/.config/punktfunk/logs/abr` on Linux and macOS. The oldest are deleted first.
 

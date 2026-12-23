@@ -132,12 +132,14 @@ fn event(entry: &Entry) -> Option<String> {
     })
 }
 
-/// The middle value in milliseconds, `-` for none.
-fn middle_ms(values: impl Iterator<Item = i64>) -> String {
+/// The middle and the largest value in milliseconds, `-` for none.
+fn middle_and_worst_ms(values: impl Iterator<Item = i64>) -> String {
     let mut v: Vec<i64> = values.collect();
     v.sort_unstable();
-    v.get(v.len() / 2)
-        .map_or("-".into(), |us| format!("{:.1}", *us as f64 / 1_000.0))
+    let ms = |us: i64| us as f64 / 1_000.0;
+    v.last().map_or("-".into(), |worst| {
+        format!("{:.1}/{:.1}", ms(v[(v.len() - 1) / 2]), ms(*worst))
+    })
 }
 
 /// The line of the frames sent in one second. `origin_us`: the transit the others are read from.
@@ -151,29 +153,30 @@ fn second(at_us: u64, sent: &[Frame], origin_us: Option<i64>) -> String {
         .map(|(s, r)| s.saturating_sub(r))
         .sum();
     format!(
-        "{:>6} {:>8.1} {:>8.1} {:>6} {:>8} {:>6} {:>8} {:>6} {:>6}",
+        "{:>6} {:>8.1} {:>8.1} {:>6} {:>8} {:>6} {:>13} {:>11} {:>11}",
         clock(at_us),
         mbps(sent.last().map_or(0, |f| f.sent.target_kbps)),
         bytes as f64 * 8.0 / 1e6,
         sent.len(),
         sent.iter().filter(|f| f.arrival.is_some()).count(),
         lost,
-        middle_ms(
+        middle_and_worst_ms(
             sent.iter()
                 .filter_map(|f| Some(f.transit_us()? - origin_us?))
         ),
-        middle_ms(sent.iter().filter_map(Frame::wait_us)),
-        middle_ms(sent.iter().filter_map(Frame::decode_us)),
+        middle_and_worst_ms(sent.iter().filter_map(Frame::wait_us)),
+        middle_and_worst_ms(sent.iter().filter_map(Frame::decode_us)),
     )
 }
 
 /// The record as one line per second, and one per change of the session, rate and note. The rates
-/// are Mbit/s, the last three columns the second's middle values in milliseconds.
+/// are Mbit/s, the last three columns the second's middle and worst value in milliseconds.
 pub fn timeline(record: &Record) -> String {
     let frames = frames(record);
     let origin_us = frames.iter().find_map(Frame::transit_us);
     let mut out = format!(
-        "session of unix time {}, file {}\n{:>6} {:>8} {:>8} {:>6} {:>8} {:>6} {:>8} {:>6} {:>6}\n",
+        "session of unix time {}, file {}; transit, wait, decode: middle/worst\n\
+         {:>6} {:>8} {:>8} {:>6} {:>8} {:>6} {:>13} {:>11} {:>11}\n",
         record.started_unix_ms / 1_000,
         record.part,
         "time",
@@ -315,8 +318,14 @@ mod tests {
             if i == 3 {
                 continue;
             }
-            // The client's clock is an hour ahead, and the last second's transit 2 ms longer.
-            let read = 3_600_000_000 + at + if second == 4 { 2_000 } else { 0 };
+            // The client's clock is an hour ahead. Frame 1 stalls, on the way and in the
+            // decoder, and the last second's transit is 2 ms longer.
+            let (transit, decode) = match i {
+                1 => (3_000, 90_100),
+                4 => (2_000, 4_100),
+                _ => (0, 4_100),
+            };
+            let read = 3_600_000_000 + at + transit;
             let time = |at_us| FrameTime {
                 index: u32::MAX.wrapping_add(i),
                 at_us: Some(at_us),
@@ -335,7 +344,7 @@ mod tests {
                     }),
                 ),
                 (at + 5_000, Entry::HandedToDecoder(time(read + 1_800))),
-                (at + 9_000, Entry::PictureOut(time(read + 5_900))),
+                (at + 9_000, Entry::PictureOut(time(read + 1_800 + decode))),
             ]);
         }
         entries.push((
@@ -355,16 +364,16 @@ mod tests {
     #[test]
     fn the_timeline_has_a_line_per_second_and_per_event() {
         let want = "\
-session of unix time 1766470000, file 3
-  time   target     sent frames reported   lost  transit   wait decode
+session of unix time 1766470000, file 3; transit, wait, decode: middle/worst
+  time   target     sent frames reported   lost       transit        wait      decode
   0:00.000 session: 2560x1440 at 59.94 Hz, hevc on nvenc, client android on Wi-Fi at 866 Mbit/s, host on Ethernet at 2500 Mbit/s, stamp error 384 us, Automatic, the client asks
   0:00.000 rate: 20.0 Mbit/s, set by the host
-  0:00     20.0      4.0      2        2      0      0.0    0.3    4.1
+  0:00     20.0      4.0      2        2      0       0.0/3.0     0.3/0.3    4.1/90.1
   0:01.250 rate: 12.0 Mbit/s, set by the client's controller
-  0:01     20.0      4.0      2        1      3      0.0    0.3    4.1
+  0:01     20.0      4.0      2        1      3       0.0/0.0     0.3/0.3     4.1/4.1
   0:02 no frame sent for 2 s
   0:04.900 3 entries missing: the writer was behind
-  0:04     20.0      2.0      1        1      0      2.0    0.3    4.1
+  0:04     20.0      2.0      1        1      0       2.0/2.0     0.3/0.3     4.1/4.1
   0:05.000 session ended
 the file breaks off at byte ";
         let got = timeline(&small());
