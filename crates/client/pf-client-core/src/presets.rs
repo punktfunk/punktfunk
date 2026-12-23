@@ -452,6 +452,25 @@ impl PresetsFile {
     }
 }
 
+/// Save the preset `id` into `list` under `name`: the one there keeps its place and all but its
+/// name and overrides, a new one goes to the end. `overrides` that don't parse are none. The
+/// caller saves.
+pub fn put(list: &mut Vec<StreamPreset>, id: String, name: String, overrides: serde_json::Value) {
+    let overrides = serde_json::from_value(overrides).unwrap_or_default();
+    match list.iter_mut().find(|p| p.id == id) {
+        Some(p) => {
+            p.name = name;
+            p.overrides = overrides;
+        }
+        None => {
+            let mut p = StreamPreset::new(name);
+            p.id = id;
+            p.overrides = overrides;
+            list.push(p);
+        }
+    }
+}
+
 /// 12 lowercase hex chars, the shape of the host's library and profile ids, from
 /// `rand::random`.
 pub fn new_preset_id() -> String {
@@ -483,6 +502,30 @@ pub(crate) fn hex_lower(bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A save under a known id keeps the preset's place and accent; under a new one it goes to
+    /// the end with that id. Overrides that don't parse leave a preset with none.
+    #[test]
+    fn a_saved_preset_replaces_its_own_or_goes_to_the_end() {
+        let mut list = vec![StreamPreset::new("Couch"), StreamPreset::new("Desk")];
+        list[0].accent = Some("#112233".into());
+        let couch = list[0].id.clone();
+        let overrides = serde_json::json!({ "bitrate_kbps": 20_000 });
+        put(&mut list, couch.clone(), "Sofa".into(), overrides);
+        put(
+            &mut list,
+            "p9".into(),
+            "Travel".into(),
+            serde_json::json!(7),
+        );
+        let names: Vec<_> = list.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Sofa", "Desk", "Travel"]);
+        assert_eq!(list[0].id, couch);
+        assert_eq!(list[0].accent.as_deref(), Some("#112233"));
+        assert_eq!(list[0].overrides.bitrate_kbps, Some(20_000));
+        assert_eq!(list[2].id, "p9");
+        assert_eq!(list[2].overrides, SettingsOverlay::default());
+    }
 
     /// Every name `clear` takes, `pin` and `overrides` take too, and pin and clear undo each
     /// other.

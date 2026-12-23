@@ -156,10 +156,8 @@ impl StreamState {
         }
         self.live.applied_share = self.enc_now().share_permille();
         // Another encoder, perhaps another mode: what the last one's frames cost is gone.
-        let steps = super::state::steps_rate(&self.facts.terms, &*self.live.enc);
-        let now = std::time::Instant::now();
         self.headroom
-            .reopen(self.live.geometry.interval(), steps, now);
+            .reopen(self.live.geometry.interval(), std::time::Instant::now());
         self.au_done_ns = 0;
         // The new encoder opened on an IDR: the keyframe cooldown counts from it, and a host
         // repair it covers is owed no longer.
@@ -598,11 +596,10 @@ pub(super) mod tests {
             // Opened long enough ago for the encoder's warm-up to be over.
             headroom: punktfunk_core::abr::headroom::EncodeHeadroom::new(
                 INTERVAL,
-                false,
                 now - std::time::Duration::from_secs(3),
             ),
             au_done_ns: 0,
-            stepped: false,
+            asked: None,
             fec: FecState {
                 requested: Arc::new(AtomicU8::new(20)),
                 target: Arc::new(AtomicU8::new(10)),
@@ -694,10 +691,11 @@ pub(super) mod tests {
                 encoder_ceiling: Arc::new(Mutex::new(ceiling)),
                 encode_limit_kbps: Arc::new(AtomicU32::new(u32::MAX)),
                 encode_unproven: Default::default(),
-                client_ask_kbps: Default::default(),
                 client_packets_received: Default::default(),
                 cursor_client_draws: Default::default(),
                 tenure: Arc::new(crate::native::geometry::TenureCell::new(&own)),
+                record: None,
+                decided: None,
             },
             ends: LoopEnds {
                 cursor_shape_tx: tokio::sync::watch::channel(None).0,
@@ -971,7 +969,7 @@ pub(super) mod tests {
             }
             let old_gen = st.live.cur_display_gen;
             let now = Instant::now();
-            st.note_headroom_rate(false);
+            st.note_headroom_rate();
             (0..64).for_each(|_| st.headroom.note_au(u32::MAX, 9_000, false, now));
             assert!(st.headroom.tick(now).full_us.is_some(), "{site}: evidence");
 

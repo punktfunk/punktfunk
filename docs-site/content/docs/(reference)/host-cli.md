@@ -17,6 +17,7 @@ the same thing, the flag wins. On a Mac, the command is inside the app:
 | [`library`](#library) | Print the resolved [game library](/docs/game-library) as JSON. | all |
 | [`detect-conflicts`](#detect-conflicts) | Report other Moonlight-compatible hosts on this machine. | all |
 | `openapi` | Print the management API's OpenAPI document. | all |
+| [`abr-record`](#abr-record) | Print the record a streaming session left. | all |
 | [`punktfunk1-host`](#punktfunk1-host) | Standalone native-only test host. | all |
 | `--version` | Print the host version. | all |
 | [`list-monitors`](#list-monitors) | List the physical monitors by the name the host uses for each. | Linux, macOS |
@@ -252,6 +253,46 @@ elevated: the file is readable by Administrators and SYSTEM only. A silent insta
 `/VERYSILENT`) shows the password nowhere else. It works only until the first sign-in: the console
 then keeps just a hash of the password. To set a new one, see
 [Forgot your Password?](/docs/forgot-password).
+
+## `abr-record`
+
+Prints a session's record: what the host sent each second, what the client got, and every bitrate
+change. The host writes one per streaming session, unless
+[`PUNKTFUNK_ABR_RECORD=0`](/docs/configuration) is set.
+
+```sh
+punktfunk-host abr-record <FILE>
+punktfunk-host abr-record --csv <FILE>
+punktfunk-host abr-record --replay <FILE>
+```
+
+The first form prints a line per second and a line per change, rates in Mbit/s and times in
+milliseconds:
+
+```
+  time   target     sent frames reported   lost       transit        wait      decode
+  0:00.000 rate: 20.0 Mbit/s, set by the host
+  0:00     20.0     18.0     54       54      0       0.0/0.0     0.3/0.3    6.1/29.1
+  0:01.599 rate: 15.0 Mbit/s, set by the client's controller
+  0:01     15.0     18.0     60       60      1       0.0/6.0     0.3/0.3     6.1/6.1
+  0:02     15.0     15.0     60       60      0      0.0/84.0     0.3/0.3     6.1/6.1
+  0:03.200 session ended
+  0:03     15.0      1.5      6        6      0       0.0/0.0     0.3/0.3     6.1/6.1
+```
+
+`transit`, `wait` and `decode` are the way to the client, the wait for the decoder and the decoder's
+own time, each as the middle and the worst value of the second. `transit` counts from the session's
+first frame.
+
+`--csv` prints a row per video frame.
+
+`--replay` prints the same timeline with a `decision` line for each bitrate the host's new rule would
+have chosen from the same facts. No session runs by that rule yet. A session that shared its path is
+replayed without the others.
+
+The records are `.pfar` files in `logs/abr` under the host's configuration folder, a folder per
+device: `%ProgramData%\punktfunk\logs\abr` on Windows, `~/.config/punktfunk/logs/abr` on Linux and
+macOS. The oldest are deleted first.
 
 ## `list-monitors`
 

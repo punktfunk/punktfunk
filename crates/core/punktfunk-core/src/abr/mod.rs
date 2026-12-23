@@ -14,9 +14,10 @@
 //! ceiling — [`growth`] the climb law, [`probe`] the startup capacity burst,
 //! and [`controller`] the state they all move. [`budget`] is the wire
 //! arithmetic the host shares, [`headroom`] the host encoder's frame budget, and
-//! [`governor`] the policy the host runs above every session on one path. `sim/` drives this same
-//! `Driver` against modelled links and pins every decision in a checked-in
-//! baseline.
+//! [`governor`] the policy the host runs above every session on one path. [`record`] is the file
+//! the host keeps of a session's frames and rates, [`frame_rule`] a rule that decides from those
+//! frames, and [`rule_feed`] the way from the one to the other. `sim/` drives this same `Driver` against
+//! modelled links and pins every decision in a checked-in baseline.
 
 /// The link simulator and the checked-in baseline (`abr/sim/`). It drives the
 /// client's jump-to-live and recovery code, so it builds with the client.
@@ -27,6 +28,9 @@ pub mod budget;
 mod cap;
 mod controller;
 pub mod feed;
+pub mod frame_rule;
+#[cfg(test)]
+mod frame_rule_sim;
 pub mod governor;
 mod growth;
 #[cfg(test)]
@@ -35,6 +39,10 @@ pub mod headroom;
 mod link;
 pub mod metrics;
 pub(crate) mod probe;
+#[cfg(feature = "quic")]
+pub mod record;
+#[cfg(feature = "quic")]
+pub mod rule_feed;
 mod sample;
 mod shape;
 mod verdict;
@@ -47,8 +55,10 @@ pub use link::LinkSource;
 pub(crate) use link::LINK_FLOOR_KBPS;
 pub use probe::{ProbeReport, RampStep, RampStepEnd, RampSummary};
 pub use sample::{DelayTrend, WindowActivity, WindowSample, WINDOW};
-pub use shape::Shape;
+pub use shape::{Shape, ShapeState};
 pub use verdict::{shows_head_loss, shows_loss_shape, Reason};
+#[cfg(feature = "quic")]
+pub(crate) use window::WindowAccumulator;
 
 use std::time::Instant;
 

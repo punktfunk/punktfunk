@@ -29,6 +29,10 @@ export const SETTING_COPY: Record<string, Copy> = {
 		label: m.setting_webtransport,
 		hint: m.setting_webtransport_hint,
 	},
+	host_abr: {
+		label: m.setting_host_abr,
+		hint: m.setting_host_abr_hint,
+	},
 	clipboard: {
 		label: m.setting_clipboard,
 		hint: m.setting_clipboard_hint,

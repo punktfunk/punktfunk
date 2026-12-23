@@ -463,7 +463,7 @@ pub(super) fn encode_steep_knee() -> Scenario {
 }
 
 /// The GPU gets busy 40 s in and every frame takes 1.6 ms longer, past the interval at
-/// any rate. The rate is not the lever: a step down buys nothing and goes back.
+/// any rate. The rate is not the lever: a lower one buys nothing.
 pub(super) fn encode_gpu_load_flat() -> Scenario {
     let host = HostCfg {
         size_ns_per_mbps: 0,
@@ -475,7 +475,7 @@ pub(super) fn encode_gpu_load_flat() -> Scenario {
 }
 
 /// The GPU gets busy 40 s in and every frame takes 0.6 ms longer: the rate the encoder
-/// held is now past its interval, and a lower one is not. The step down stays.
+/// held is now past its interval, and a lower one is not.
 pub(super) fn encode_gpu_load_rate() -> Scenario {
     let host = HostCfg {
         loaded_encode_us: 4_850,
@@ -2793,7 +2793,7 @@ mod tests {
 
     /// The field encoder on content that fills its rate, steadily or one second in three:
     /// the climb passes the knee at 250 Mbit/s and stops under the frame interval. No
-    /// frame is late for it, the host steps nothing, and the rate stands from a minute in.
+    /// frame is late for it, and the rate stands from a minute in.
     #[test]
     fn a_tight_encoder_is_climbed_to_its_line_with_no_frame_late() {
         for sc in [encode_knee_175(), encode_bursty()] {
@@ -2806,65 +2806,9 @@ mod tests {
                 e.late,
                 e.frames
             );
-            assert!(e.steps.is_empty(), "{name}: stepped {:?}", e.steps);
             let (lo, hi) = encode_band(&r, 60_000);
             assert!(lo >= 250_000 && hi <= lo + lo / 4, "{name}: {lo}..{hi}");
         }
-    }
-
-    /// A session that opens past a steep knee has no frame to show what the encoder costs
-    /// with nothing to do. It is stepped down to where full frames fit, within seconds,
-    /// and stays over the knee at 60 Mbit/s.
-    #[test]
-    fn a_session_opened_past_its_knee_is_stepped_to_where_frames_fit() {
-        let r = run(&with_ramp(encode_steep_knee()));
-        let e = &r.encode;
-        assert!(!e.steps.is_empty(), "nothing stepped");
-        assert!(e.late <= 10 * 120, "{} of {} late", e.late, e.frames);
-        let (lo, hi) = encode_band(&r, 30_000);
-        assert!(lo >= 60_000 && hi <= lo + lo / 4, "{lo}..{hi}");
-    }
-
-    /// A GPU that gets busy at any rate. The host tries a step down, finds it bought
-    /// nothing and puts the rate back, 30 s apart at the least. The session keeps the rate
-    /// it held, within the notch its client tries for itself.
-    #[test]
-    fn a_busy_gpu_costs_a_trial_step_and_no_rate() {
-        let r = run(&with_ramp(encode_gpu_load_flat()));
-        let e = &r.encode;
-        let before = e.rate_at(39_000);
-        assert!(!e.steps.is_empty(), "no trial");
-        for trial in e.steps.chunks(2) {
-            let &[(down_ms, down), (back_ms, back)] = trial else {
-                panic!("a trial left open: {trial:?}");
-            };
-            assert!(down < back && back_ms - down_ms < 1_000, "{trial:?}");
-        }
-        let at: Vec<u64> = e.steps.iter().step_by(2).map(|s| s.0).collect();
-        assert!(at.windows(2).all(|t| t[1] - t[0] >= 30_000), "{at:?}");
-        let end = e.rate_at(119_000);
-        assert!(
-            u64::from(end) * 100 >= u64::from(before) * 80,
-            "{end} after {before}"
-        );
-    }
-
-    /// A GPU that gets busy enough to push the held rate past the interval, where a lower
-    /// rate fits. The step down stays, and the late frames end with it: three seconds of
-    /// them at the most, and a frame in a hundred after.
-    #[test]
-    fn a_busy_gpu_the_rate_answers_keeps_its_step() {
-        let r = run(&with_ramp(encode_gpu_load_rate()));
-        let e = &r.encode;
-        let before = e.rate_at(39_000);
-        assert!(
-            e.late <= 3 * 175 + e.frames / 100,
-            "{} of {} late",
-            e.late,
-            e.frames
-        );
-        let (lo, hi) = encode_band(&r, 45_000);
-        assert!(hi < before && lo >= 250_000, "{lo}..{hi} after {before}");
     }
 
     /// An encoder that misses its interval with nothing to do. No rate helps it, so the
@@ -2878,23 +2822,6 @@ mod tests {
         assert!(
             u64::from(end) * 10 >= u64::from(without) * 9,
             "{end}, and {without} without"
-        );
-        assert!(r.encode.steps.len() <= 2, "{:?}", r.encode.steps);
-    }
-
-    /// C4's saturated GPU under a host that steps the rate itself: every trial goes back,
-    /// and the session ends within a notch of its peak.
-    #[test]
-    fn a_saturated_gpu_keeps_its_rate_under_a_host_that_steps() {
-        let r = run(&gpu_saturated());
-        let steps = &r.encode.steps;
-        assert!(steps.len() % 2 == 0 && steps.len() <= 6, "{steps:?}");
-        let w = &r.windows[0];
-        let peak = w.iter().map(|w| w.rate_kbps).max().unwrap_or(0);
-        let end = w.last().map_or(0, |w| w.rate_kbps);
-        assert!(
-            u64::from(end) * 100 >= u64::from(peak) * 80,
-            "{end} kbps against a peak of {peak}"
         );
     }
 
@@ -3560,7 +3487,6 @@ mod tests {
             "encode frames={} late={} last_late_ms={} held={}",
             e.frames, e.late, e.last_late_ms, e.held
         );
-        println!("host steps {:?}", e.steps);
         println!("encoder rates {:?}", e.rates);
         println!("metrics {:?}", r.metrics);
     }
@@ -3613,8 +3539,8 @@ mod tests {
                 let last = e.rates.last().map_or(0, |r| r.1);
                 println!(
                     "ACTED {} frames={} late={} (without: {}) last_late_ms={} held={} \
-                     steps={:?} last={last}",
-                    new.name, e.frames, e.late, o.encode.late, e.last_late_ms, e.held, e.steps
+                     last={last}",
+                    new.name, e.frames, e.late, o.encode.late, e.last_late_ms, e.held
                 );
             }
         }
@@ -3674,7 +3600,7 @@ mod tests {
                 "{} produced no report window",
                 sc.name
             );
-            // The headroom holds an ask or steps a rate only where the encoder is the limit.
+            // The headroom holds an ask only where the encoder is the limit.
             let bound = sc.name.starts_with("encode_")
                 || ["gpu_saturated", "encoder_stalled"].contains(&sc.name);
             assert!(

@@ -23,6 +23,8 @@ pub(super) struct Takeover {
     /// watches, so it never lands here.
     pub(super) owner: Option<[u8; 32]>,
     hand_back: HandBack,
+    /// When the last hand-back ended. Its restarts are issued then, not done.
+    handed_back: Option<Instant>,
     /// A managed launch runs. Another waits on [`WAKE`]; nothing on the hand-back path does.
     launching: bool,
     /// The latest launch took the box and produced no session ([`launch_tracked`]), so the
@@ -75,6 +77,7 @@ impl Takeover {
         managed: None,
         owner: None,
         hand_back: HandBack::Idle,
+        handed_back: None,
         launching: false,
         launch_failed: false,
         darkened: false,
@@ -296,7 +299,10 @@ struct HandBackRun;
 
 impl Drop for HandBackRun {
     fn drop(&mut self) {
-        takeover().hand_back.finish();
+        let mut t = takeover();
+        t.hand_back.finish();
+        t.handed_back = Some(Instant::now());
+        drop(t);
         WAKE.notify_all();
     }
 }
@@ -1464,16 +1470,26 @@ fn watch_for_relogin_storm(before: Option<u64>) {
 /// linger window restarts autologin under the live session. A running hand-back is waited out:
 /// racing past it brings Game Mode back under a fresh takeover.
 pub fn cancel_pending_restore() {
+    cancel_restore_unless(|| false);
+}
+
+/// [`cancel_pending_restore`] for a connect that can end while it waits: a hand-back planned
+/// once `ended` holds stays planned. Returns until when the box's own session may still be on
+/// its way up, [`HANDBACK_GRACE`] after the last hand-back ended; `None` once that has passed.
+pub fn cancel_restore_unless(ended: impl Fn() -> bool) -> Option<Instant> {
     let mut t = takeover();
     let mut told = false;
     loop {
+        if ended() {
+            return None;
+        }
         match t.hand_back.cancel() {
-            Cancel::Nothing => return,
+            Cancel::Nothing => break,
             Cancel::Cancelled => {
                 tracing::info!(
                     "gamescope: client (re)connected — cancelled the pending TV-session restore"
                 );
-                return;
+                break;
             }
             Cancel::Wait => {
                 if !std::mem::replace(&mut told, true) {
@@ -1486,6 +1502,8 @@ pub fn cancel_pending_restore() {
             }
         }
     }
+    let up_by = t.handed_back? + HANDBACK_GRACE;
+    (Instant::now() < up_by).then_some(up_by)
 }
 
 /// Same linger policy as pooled backends, `owner`'s overlay included. Unconfigured →
@@ -2945,6 +2963,38 @@ mod tests {
             HandBack::Idle,
             "cancel returned without clearing the pending restore"
         );
+    }
+
+    /// A connect that ended while it waited for a hand-back leaves the next one planned. One that
+    /// goes on hears until when the box's session may still be on its way up. Runs in a child: the
+    /// takeover is a process global.
+    #[test]
+    fn a_connect_that_ended_cancels_no_hand_back() {
+        let name = "a_connect_that_ended_cancels_no_hand_back";
+        crate::fake::in_child(module_path!(), name, &[], || {
+            assert_eq!(cancel_restore_unless(|| false), None, "none has run");
+            let next = Instant::now() + Duration::from_secs(300);
+            takeover().hand_back = HandBack::Running { then: Some(next) };
+            // Asked before the wait, and after it.
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            let ended = || asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0;
+            std::thread::scope(|s| {
+                let connect = s.spawn(|| cancel_restore_unless(ended));
+                while asked.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                drop(HandBackRun);
+                assert_eq!(connect.join().unwrap(), None);
+            });
+            assert_eq!(takeover().hand_back, HandBack::Due(next));
+
+            let ended = takeover().handed_back.expect("it ran");
+            let up_by = cancel_restore_unless(|| false);
+            assert_eq!(up_by, Some(ended + HANDBACK_GRACE));
+            assert_eq!(takeover().hand_back, HandBack::Idle);
+            takeover().handed_back = ended.checked_sub(HANDBACK_GRACE);
+            assert_eq!(cancel_restore_unless(|| false), None, "long ago");
+        });
     }
 
     /// A desktop switch hands the box's units to its display manager: the hand-back that follows

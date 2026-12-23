@@ -82,8 +82,7 @@ pub(super) fn link_steam(seat: &Passwd) -> std::io::Result<()> {
 /// with no list counts oldest, and the first listed wins a tie.
 fn steam_root_of(home: &Path, owns: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let written = |root: &Path| {
-        let list = root.join("steamapps").join("libraryfolders.vdf");
-        std::fs::metadata(list)
+        std::fs::metadata(super::libraries::library_list(root))
             .and_then(|meta| meta.modified())
             .ok()
     };
@@ -467,9 +466,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = std::fs::canonicalize(temp.path()).unwrap();
         let list = |root: &str, age: u64| {
-            let steamapps = home.join(root).join("steamapps");
-            std::fs::create_dir_all(&steamapps).unwrap();
-            let file = std::fs::File::create(steamapps.join("libraryfolders.vdf")).unwrap();
+            let list = super::super::libraries::library_list(&home.join(root));
+            std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+            let file = std::fs::File::create(list).unwrap();
             let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
             file.set_modified(at).unwrap();
         };

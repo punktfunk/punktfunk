@@ -32,6 +32,9 @@ pub const VERB: &str = "mount-share";
 pub const VERBS: [&str; 2] = [VERB, "stage"];
 /// The verb that removes the copy [`super::unfolded`] made in an overlay's folder.
 pub const DROP_COPY: &str = "drop-copy";
+/// The verb that stages what lies beside a library's `steamapps` ([`super::library_folder`]):
+/// `mount-beside owner=<uid> <steamapps> <stage>`.
+pub const BESIDE: &str = "mount-beside";
 
 /// Whom the folder answers to.
 #[derive(Debug, PartialEq, Eq)]
@@ -94,9 +97,21 @@ pub fn run(
     }
 }
 
+/// The helper of [`BESIDE`]. The unit ignores its exit code: a view not made is an empty folder.
+#[cfg(target_os = "linux")]
+pub fn run_beside(check: &str, steamapps: &str, stage: &str) -> u8 {
+    match linux::mount_beside(check, Path::new(steamapps), stage) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("seat stage: what lies beside {steamapps} not mounted: {error}");
+            1
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::super::{accounts, libraries, unfolded};
+    use super::super::{accounts, libraries, library_copy, safe_open, unfolded};
     use super::{parse, refusal, upper_ok, Check};
     use rustix::mount::UnmountFlags;
     use rustix::process::{Gid, Uid};
@@ -173,6 +188,81 @@ mod linux {
             Some(_) => read_only(mount, &lower, stage),
             None => Ok(()),
         }
+    }
+
+    /// Runs [`super::BESIDE`]: [`fill_view`] for a stage that lies where stages do.
+    pub(super) fn mount_beside(check: &str, steamapps: &Path, stage: &str) -> Result<(), String> {
+        let Some(Check::Owner(owner)) = parse(check) else {
+            return Err(format!("unknown check {check}"));
+        };
+        if !Path::new(stage).starts_with(libraries::STAGE_ROOT) {
+            return Err(format!("the stage lies outside {}", libraries::STAGE_ROOT));
+        }
+        fill_view(owner, steamapps, stage)
+    }
+
+    /// A tmpfs at `stage` with each file and folder that lies beside `steamapps`, as the drive has
+    /// it, and each link as it reads. A seat can't walk to the library folder itself, whose owner
+    /// and mode the tmpfs takes. `steamapps` and the seats' folders stay out.
+    ///
+    /// Each is mounted on a name in the tmpfs, never on the drive: the owner couldn't rename or
+    /// delete a folder that is a mount point in their own namespace.
+    fn fill_view(owner: u32, steamapps: &Path, stage: &str) -> Result<(), String> {
+        use rustix::fs::{fstat, openat, readlinkat, FileType, Mode, OFlags, CWD};
+        use rustix::mount::{mount, mount_change, MountFlags, MountPropagationFlags};
+        let (Some(library), Some(hidden)) = (steamapps.parent(), steamapps.file_name()) else {
+            return Err("it lies in no folder".to_owned());
+        };
+        let folder = open_dir(library).map_err(|e| format!("open {}: {e}", library.display()))?;
+        let hidden = hidden.to_string_lossy();
+        let theirs = safe_open::dir_at(&folder, &hidden)
+            .ok()
+            .flatten()
+            .and_then(|dir| fstat(&dir).ok())
+            .is_some_and(|meta| meta.st_uid == owner);
+        if !theirs {
+            return Err("it isn't the owner's".to_owned());
+        }
+        let step = |what: &str, e: rustix::io::Errno| format!("{what}: {e}");
+        let meta = fstat(&folder).map_err(|e| step("read the library folder", e))?;
+        let options = format!(
+            "mode={:o},uid={},gid={}",
+            meta.st_mode & 0o777,
+            meta.st_uid,
+            meta.st_gid
+        );
+        let options = std::ffi::CString::new(options).map_err(|e| e.to_string())?;
+        let flags = MountFlags::NOSUID | MountFlags::NODEV;
+        mount("tmpfs", stage, "tmpfs", flags, options.as_c_str())
+            .map_err(|e| step("mount a tmpfs", e))?;
+        // What is mounted in it stays out of the namespaces that follow this one.
+        mount_change(stage, MountPropagationFlags::PRIVATE)
+            .map_err(|e| step("make the tmpfs private", e))?;
+        let names = library_copy::names(&folder).map_err(|e| format!("list it: {e}"))?;
+        for name in names {
+            if name == hidden || name == crate::steam::SEAT_ROOTS {
+                continue;
+            }
+            let at = format!("{stage}/{name}");
+            let show = || -> std::io::Result<()> {
+                let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                let entry = openat(&folder, name.as_str(), flags, Mode::empty())?;
+                match FileType::from_raw_mode(fstat(&entry)?.st_mode) {
+                    FileType::Directory => std::fs::create_dir(&at)?,
+                    FileType::RegularFile => std::fs::File::create(&at).map(drop)?,
+                    FileType::Symlink => {
+                        let target = readlinkat(&entry, "", Vec::new())?;
+                        return Ok(rustix::fs::symlinkat(&target, CWD, &at)?);
+                    }
+                    _ => return Ok(()),
+                }
+                attach(&entry, &at)
+            };
+            if let Err(e) = show() {
+                eprintln!("seat stage: {}/{name} not shown: {e}", library.display());
+            }
+        }
+        Ok(())
     }
 
     /// An overlay at `stage`: `lower`, the layers of a prefix's mask above it where there is one,
@@ -320,19 +410,30 @@ mod linux {
     /// A clone of `folder`'s mount, rooted at `folder`, attached at `scratch`. A scratch a killed
     /// run left mounted is detached first.
     fn clone_to(folder: &OwnedFd, scratch: &str) -> std::io::Result<()> {
-        use rustix::mount::{move_mount, open_tree, MoveMountFlags, OpenTreeFlags};
         let _ = rustix::mount::unmount(scratch, UnmountFlags::DETACH);
         if let Err(e) = std::fs::create_dir(scratch)
             && e.kind() != std::io::ErrorKind::AlreadyExists
         {
             return Err(e);
         }
+        attach(folder, scratch)
+    }
+
+    /// A clone of `entry`'s mount, rooted at `entry`, attached at `at`. Mounts below `entry` stay
+    /// out, now and later: as a peer of the drive's mount the clone would get what the owner mounts
+    /// there, and its unmount would take that from the owner too.
+    fn attach(entry: &OwnedFd, at: &str) -> std::io::Result<()> {
+        use rustix::mount::{
+            mount_change, move_mount, open_tree, MountPropagationFlags, MoveMountFlags,
+            OpenTreeFlags,
+        };
         let flags = OpenTreeFlags::OPEN_TREE_CLONE
             | OpenTreeFlags::OPEN_TREE_CLOEXEC
             | OpenTreeFlags::AT_EMPTY_PATH;
-        let tree = open_tree(folder, "", flags)?;
+        let tree = open_tree(entry, "", flags)?;
         let attach = MoveMountFlags::MOVE_MOUNT_F_EMPTY_PATH;
-        Ok(move_mount(&tree, "", rustix::fs::CWD, scratch, attach)?)
+        move_mount(&tree, "", rustix::fs::CWD, at, attach)?;
+        Ok(mount_change(at, MountPropagationFlags::PRIVATE)?)
     }
 
     #[cfg(test)]
@@ -390,6 +491,85 @@ mod linux {
             assert_eq!(owner(prefix.join("pfx/user.reg")), "owner");
             assert_eq!(owner(saves.join("save")), "owner");
             assert_eq!(owner(dir.join("upper/pfx/user.reg")), "seat");
+        }
+
+        /// A view shows what lies beside `steamapps`, never `steamapps` or the seats' folders. A
+        /// drive the owner mounts there later stays mounted when the view goes.
+        #[test]
+        #[ignore = "needs root with CAP_SYS_ADMIN: mounts a tmpfs"]
+        fn a_mounted_view_shows_what_lies_beside_steamapps() {
+            use rustix::mount::{mount, mount_change, MountFlags, MountPropagationFlags};
+            let temp = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(temp.path()).unwrap();
+            let (library, stage) = (base.join("library"), base.join("stage"));
+            for made in [&library, &stage] {
+                std::fs::create_dir(made).unwrap();
+            }
+            let tmpfs = |at: &Path| mount("t", at, "tmpfs", MountFlags::empty(), None).unwrap();
+            tmpfs(&library);
+            mount_change(&library, MountPropagationFlags::SHARED).unwrap();
+            for made in ["steamapps", crate::steam::SEAT_ROOTS, "roms/usb"] {
+                std::fs::create_dir_all(library.join(made)).unwrap();
+            }
+            std::fs::write(library.join("roms/a"), "rom").unwrap();
+            std::fs::write(library.join("file"), "file").unwrap();
+            std::os::unix::fs::symlink("roms", library.join("link")).unwrap();
+            let (steamapps, at) = (library.join("steamapps"), stage.to_str().unwrap());
+            let stranger = fill_view(4321, &steamapps, at);
+            let shown = fill_view(0, &steamapps, at);
+            let mut names: Vec<_> = std::fs::read_dir(&stage)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            let read = |path: &str| std::fs::read_to_string(stage.join(path)).unwrap_or_default();
+            let texts = ["roms/a", "link/a", "file"].map(read);
+            let usb = library.join("roms/usb");
+            tmpfs(&usb);
+            std::fs::write(usb.join("late"), "").unwrap();
+            rustix::mount::unmount(&stage, UnmountFlags::DETACH).unwrap();
+            let kept = usb.join("late").exists();
+            rustix::mount::unmount(&library, UnmountFlags::DETACH).unwrap();
+            assert!(stranger.is_err());
+            assert_eq!(shown, Ok(()));
+            assert_eq!(names, ["file", "link", "roms"]);
+            assert_eq!(texts, ["rom", "rom", "file"]);
+            assert!(kept, "the owner's later mount went with the view");
+        }
+
+        /// A drive the owner mounts inside a folder that is staged stays mounted when the stage
+        /// goes, and doesn't show in the stage.
+        #[test]
+        #[ignore = "needs root with CAP_SYS_ADMIN: mounts a tmpfs"]
+        fn a_mounted_stage_leaves_the_owner_s_later_drive() {
+            use rustix::mount::{mount, mount_change, MountFlags, MountPropagationFlags};
+            let temp = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(temp.path()).unwrap();
+            let [drive, stage] = ["drive", "stage"].map(|name| base.join(name));
+            let tmpfs = |at: &Path| mount("t", at, "tmpfs", MountFlags::empty(), None).unwrap();
+            // The stage's parent is shared too, as `/run` is.
+            tmpfs(&base);
+            for made in [&drive, &stage] {
+                std::fs::create_dir(made).unwrap();
+            }
+            mount_change(&base, MountPropagationFlags::SHARED).unwrap();
+            tmpfs(&drive);
+            let inside = drive.join("steamapps/common");
+            std::fs::create_dir_all(&inside).unwrap();
+            let scratch = format!("{}.src", stage.display());
+            let folder = open_dir(&drive.join("steamapps")).unwrap();
+            clone_to(&folder, &scratch).unwrap();
+            let args = ["--bind", &scratch, stage.to_str().unwrap()];
+            super::super::super::run("mount", "mount", &args).unwrap();
+            rustix::mount::unmount(scratch.as_str(), UnmountFlags::DETACH).unwrap();
+            tmpfs(&inside);
+            std::fs::write(inside.join("late"), "").unwrap();
+            let shown = stage.join("common/late").exists();
+            rustix::mount::unmount(&stage, UnmountFlags::DETACH).unwrap();
+            let kept = inside.join("late").exists();
+            rustix::mount::unmount(&base, UnmountFlags::DETACH).unwrap();
+            assert!(kept, "the owner's later mount went with the stage");
+            assert!(!shown);
         }
 
         /// A link anywhere on the path refuses it, the last part too; the folder it names opens.

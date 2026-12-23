@@ -1933,6 +1933,15 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// The decoder gave the picture of frame `frameIndex` (`AccessUnit.frameIndex`) back at
+    /// `decodedNs`, client `CLOCK_REALTIME`, for the frame report the host reads. Call it once
+    /// per picture. Cheap; dropped after close.
+    public func reportPictureOut(frameIndex: UInt32, decodedNs: Int64) {
+        withLiveHandle(or: ()) { h in
+            _ = punktfunk_connection_report_picture_out(h, frameIndex, UInt64(max(0, decodedNs)))
+        }
+    }
+
     // MARK: - Stats overlay
 
     /// One stats-overlay line and how to paint it (the core's `hud::Role` codes).

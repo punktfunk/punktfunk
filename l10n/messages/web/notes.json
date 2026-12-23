@@ -1144,6 +1144,8 @@
 	"setting_gamestream_hint": "Under 'GameStream'. Moonlight is a third-party streaming client app; keep the name.",
 	"setting_webtransport": "Setting label, Streaming tab; Off/On buttons. Lets the web client, Punktfunk running in a browser, connect to this host.",
 	"setting_webtransport_hint": "Under 'Browser streaming'. The web client is Punktfunk's client that runs in a web browser.",
+	"setting_host_abr": "Setting label, Streaming tab; Off/On buttons. 'Automatic bitrate' is the client setting that adapts the bitrate; this is its new version, and off is the previous one.",
+	"setting_host_abr_hint": "Under 'New Automatic bitrate'. The app is the Punktfunk client that receives the stream. 'The previous Automatic' is the earlier version of Automatic bitrate.",
 	"setting_clipboard_hint": "Under 'Shared clipboard'. 'It' is the sharing; every client device has its own switch for it.",
 	"setting_clipboard_text": "Button of 'Shared clipboard', beside 'Off': only copied text is shared. Short.",
 	"setting_clipboard_files": "Button of 'Shared clipboard': copied files are shared as well as text. Short.",

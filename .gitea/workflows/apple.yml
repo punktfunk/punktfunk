@@ -274,6 +274,10 @@ jobs:
       - name: Build the PS VR2 recorder (the app's VR Swift through its bridge)
         run: cargo build --locked -p psvr2-recorder
 
+      # Only a Mac builds the C interface with the PS VR2 hands in, so no other job runs these tests.
+      - name: Test the C interface with the PS VR2 hands
+        run: cargo test --locked -p punktfunk-ffi --features quic,hands
+
       - name: Test (unit + real-codec round trip; remote tests self-skip)
         working-directory: clients/apple
         run: swift test

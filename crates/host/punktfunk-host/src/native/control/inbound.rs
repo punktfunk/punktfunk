@@ -221,11 +221,11 @@ impl ControlTask {
     /// A rate ask, answered by [`rate::resolve`] and handed to the stream thread, which retargets
     /// the encoder in place where it can, else rebuilds it.
     async fn on_set_bitrate(&mut self, req: SetBitrate) -> Step {
+        if self.task.terms.host_decides {
+            return self.on_rate_choice(req).await;
+        }
         let shared = &self.task.shared;
         let live = shared.live_bitrate.load(Ordering::Relaxed);
-        shared
-            .client_ask_kbps
-            .store(req.bitrate_kbps, Ordering::Relaxed);
         self.link.note_bitrate_ask(req.bitrate_kbps, live);
         let facts = rate::RateFacts {
             pyrowave: self.task.codec == crate::encode::Codec::PyroWave,
@@ -249,9 +249,44 @@ impl ControlTask {
         // An ask answered with the live rate has nothing to apply. Sent on, it would undo a
         // step the stream thread took in the meantime.
         if want != live {
+            let by = match self.task.terms.bitrate_auto() {
+                true => AskedBy::Client,
+                false => AskedBy::Fixed,
+            };
+            self.record_rate(want, by);
             self.task.ends.bitrate_tx.send(want)?;
         }
         Ok(())
+    }
+
+    /// A `SetBitrate` where the host's rule decides. Only the user's own choice counts: a rate
+    /// fixes it, `0` is Automatic again. The answer names the rate fixed, else the one that runs.
+    async fn on_rate_choice(&mut self, req: SetBitrate) -> Step {
+        #[cfg(test)]
+        super::super::tests::RATE_ASKS.fetch_add(1, Ordering::Relaxed);
+        let live = self.task.shared.live_bitrate.load(Ordering::Relaxed);
+        let (mut kbps, mut why) = (live, AckReason::Pinned);
+        if req.by_user == Some(true) {
+            let fixed = (req.bitrate_kbps > 0).then(|| {
+                let asked = crate::native::bitrate::resolve_bitrate_kbps(req.bitrate_kbps);
+                if self.task.codec == crate::encode::Codec::PyroWave {
+                    asked.min(self.task.pyrowave_bounds(&self.held.picture()).1)
+                } else {
+                    asked
+                }
+            });
+            if let Some(record) = &self.task.shared.record {
+                record.chosen(fixed);
+            }
+            (kbps, why) = (fixed.unwrap_or(live), AckReason::Granted);
+            tracing::info!(
+                requested_kbps = req.bitrate_kbps,
+                fixed_kbps = fixed,
+                "the user chose the bitrate"
+            );
+        }
+        let ack = bitrate_ack(kbps, why, self.task.ack_reason);
+        self.send(&ack).await
     }
 
     /// The grow gate: the packetizer may exceed the old size only after this ack. A full queue

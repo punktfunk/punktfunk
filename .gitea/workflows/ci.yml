@@ -346,13 +346,13 @@ jobs:
 
       # The seat lifecycle tests marked #[ignore] check which programs a seat's start, stop and
       # delete run. They need root and the supervisor binary that Build leaves in target/debug,
-      # so this step runs after it. This job's container can't run four of them: `chpasswd` sets
-      # no password there for the three that log in through PAM, and one mounts an overlay.
+      # so this step runs after it. This job's container can't run six of them: `chpasswd` sets
+      # no password there for the three that log in through PAM, and three mount a filesystem.
       - name: Seat lifecycle tests that need root
-        run: >
-          cargo test --locked -p pf-seats --lib -- --ignored
-          --skip the_login_stack --skip the_helper_opens_one_session
-          --skip a_mounted_prefix_hides
+        run: |
+          apt-get install -y --no-install-recommends acl
+          cargo test --locked -p pf-seats --lib -- --ignored \
+            --skip the_login_stack --skip the_helper_opens_one_session --skip a_mounted_
 
       # Discovery without the desktop bundle. The workspace test above enables `desktop`,
       # which includes this feature, so it never compiles the feature on its own.
@@ -371,6 +371,13 @@ jobs:
       # `desktop`, which the workspace test turns on for every member.
       - name: Test the console clients' shared crate
         run: cargo test -p pf-console-app --locked --features skia-safe/vulkan,skia-safe/ganesh
+
+      # The C++ solver for the PS VR2 controllers. Only the macOS client turns `hands` on, so the
+      # workspace steps never build it. Its tests need no device and no recording.
+      - name: Test the PS VR2 hand solver
+        run: |
+          cargo clippy -p pf-psvr2 --locked --all-targets --features hands -- -D warnings
+          cargo test -p pf-psvr2 --locked --features hands
 
       # The browser client (punktfunk/client-web) builds these three for wasm; nothing else here
       # compiles that target, so this is where a native-only import into them fails.

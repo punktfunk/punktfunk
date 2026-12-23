@@ -11,9 +11,10 @@ import PunktfunkCore
 /// The controllers, as `VrStreamSession` uses them. No call waits for a controller: a read or a
 /// write under way on one that just died has no time limit.
 protocol VrControllersPort: AnyObject, Sendable {
-    /// Has the headset's cameras place the hands from here to `close`, when this Mac has a hand
-    /// calibration and the core the hand library. The headset then gives its light reports and camera
-    /// calibration to the answer. Nil: the hands stay at their assumed place beside the head.
+    /// Has the headset's cameras place the hands from here to `close`, when the core has the hand
+    /// library: by this Mac's hand calibration, and without one by what the core learns of the cameras
+    /// during play. The headset then gives its light reports and camera calibration to the answer.
+    /// Nil: the hands stay at their assumed place beside the head.
     /// `setCameras` sends the headset one camera mode request and may block. Call it before `open`.
     func startHands(setCameras: @escaping @Sendable (Psvr2CameraMode) throws -> Void) -> SenseCameras?
     /// Takes the controllers: those connected now, and each one that connects until `close`. A
@@ -56,7 +57,8 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     static let handsEndS = 1.5
     /// How often the end asks whether every "off" went.
     private static let handsPollS = 0.02
-    /// One headset's hand calibration. The app's sandbox puts Application Support in its container.
+    /// One headset's hand calibration, made outside the app. While it is there nothing is learned. The
+    /// app's sandbox puts Application Support in its container.
     static let handsFile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
         .first?.appendingPathComponent("vr/hands-calibration.json")
 
@@ -110,6 +112,10 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
 
     private let core: SenseCore
     private let handsFile: URL?
+    /// Where the core keeps what it learned, one file a headset. It makes the directory with the first.
+    private var handsStore: URL? {
+        handsFile?.deletingLastPathComponent().appendingPathComponent("hands", isDirectory: true)
+    }
     private let makeBus: () -> SenseBus
     private let openWaitsS: [Double]
     private let silentS: Double
@@ -142,18 +148,24 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
             senseLog.debug("vr hands stay beside the head: built without the hand library")
             return nil
         }
-        guard let handsFile, FileManager.default.fileExists(atPath: handsFile.path) else {
-            senseLog.info("vr hands stay beside the head: no calibration at \(handsFile?.path ?? "-")")
-            return nil
-        }
+        let file = handsFile.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
         return queue.sync {
-            let status = core.startHands(handsFile.path)
+            let status = file.map { core.startHands($0.path) } ?? core.learnHands(handsStore?.path)
             guard status == PUNKTFUNK_STATUS_OK.rawValue else {
-                senseLog.warning("vr hands stay beside the head: \(handsFile.path) refused, status \(status)")
+                // The name alone: the path to it can hold the player's.
+                let start = file?.lastPathComponent ?? "a start without a calibration"
+                senseLog.warning("vr hands stay beside the head: \(start) refused, status \(status)")
                 return nil
             }
+            if file == nil {
+                // The name alone: the path to it can hold the player's.
+                senseLog.info("vr hands start without a calibration, store=\(handsStore?.lastPathComponent ?? "-")")
+            }
             let cameras = SenseCameras(
-                core: core, setMode: setCameras,
+                core: core,
+                foreign: file == nil
+                    ? "the headset's camera calibration is no headset's" : "the headset is not the calibration file's",
+                setMode: setCameras,
                 onFed: { [weak self] in self?.queue.async { [weak self] in self?.askAll() } },
                 onLost: { [weak self] why in self?.queue.async { [weak self] in self?.loseHands(why) } })
             placing = Placing(cameras: cameras)
@@ -251,7 +263,10 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
             queue.asyncAfter(deadline: .now() + Self.handsPollS) { [self] in waitForDark(until: end) }
             return
         }
-        if !dark { senseLog.warning("a sense controller may still be lit: no lights-off in \(Self.handsEndS) s") }
+        if !dark {
+            senseLog.warning("a sense controller may still be lit: no lights-off in \(Self.handsEndS) s")
+            core.isLate = true
+        }
         let then = placing?.then ?? []
         placing?.then = []
         placing?.dark = true

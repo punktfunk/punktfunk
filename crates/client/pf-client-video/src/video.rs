@@ -992,6 +992,11 @@ impl Decoder {
         })
     }
 
+    /// Whether the last picture belongs to a unit before the one just fed.
+    pub fn picture_is_late(&self) -> bool {
+        self.rung.picture_is_late()
+    }
+
     /// Drain the IDR request. The pump calls this each iteration so a demoted
     /// or erroring decoder can resync under the infinite GOP.
     pub fn take_keyframe_request(&mut self) -> bool {

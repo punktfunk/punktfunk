@@ -103,10 +103,6 @@ pub(crate) struct SessionShared {
     pub(crate) encode_limit_kbps: Arc<AtomicU32>,
     /// The limit stands for want of full frames at the live rate, not for a measured cost.
     pub(crate) encode_unproven: Arc<AtomicBool>,
-    /// The client's latest rate ask, as it came. The stream thread zeroes it when it steps
-    /// the rate down itself, so a value says the client asked since ([`Self::live_bitrate`]
-    /// alone can't: an ask the step answers changes nothing there).
-    pub(crate) client_ask_kbps: Arc<AtomicU32>,
     /// Client-received packet count, `u32::MAX` until the first feedback window. Tells a clean
     /// link from a dead one: `loss_ppm = 0` means both.
     pub(crate) client_packets_received: Arc<AtomicU32>,
@@ -158,6 +154,10 @@ pub(crate) struct SessionShared {
     pub(crate) tenure: Arc<TenureCell>,
     /// The pen and the touchpad the client may drive, for the input thread.
     pub(crate) sinks: SinkOffers,
+    /// The session's record; `None` for a session that leaves none.
+    pub(crate) record: Option<crate::native::abr::Recorder>,
+    /// What the host's rule decided; `None` where the client's controller asks for the rate.
+    pub(crate) decided: Option<Arc<crate::native::abr::Decided>>,
 }
 
 /// [`SessionShared::acked`] before the client confirmed a frame.
@@ -365,7 +365,6 @@ impl SessionWiring {
                 encoder_ceiling: Arc::new(std::sync::Mutex::new(EncoderCeiling::new())),
                 encode_limit_kbps: Arc::new(AtomicU32::new(u32::MAX)),
                 encode_unproven: Arc::new(AtomicBool::new(false)),
-                client_ask_kbps: Arc::new(AtomicU32::new(0)),
                 client_packets_received: Arc::new(AtomicU32::new(u32::MAX)),
                 fec_target,
                 fec_requested,
@@ -386,6 +385,8 @@ impl SessionWiring {
                 screens: Arc::new(ScreenWire::new()),
                 tenure: Arc::new(TenureCell::new(tenure)),
                 sinks: Arc::new(AtomicU8::new(sinks)),
+                record: None,
+                decided: None,
             },
         }
     }

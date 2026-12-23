@@ -35,6 +35,7 @@ mod layout;
 pub mod lent;
 mod libraries;
 mod library_copy;
+mod library_folder;
 pub mod login;
 pub mod login_password;
 mod logind;

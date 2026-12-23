@@ -15,6 +15,7 @@
 //! follows a port-only rebind at once and a new IP once validation has had time to finish.
 
 use super::{BufPool, RecvBatch, Transport};
+use crate::packet_log::ReadStamp;
 use quinn::udp::{RecvMeta, Transmit, UdpSocketState};
 use std::collections::VecDeque;
 use std::io::IoSliceMut;
@@ -38,6 +39,9 @@ const MEDIA_QUEUE: usize = 8192;
 const QUIC_QUEUE: usize = 1024;
 /// Datagrams one read takes, and the buffer each needs with GRO.
 const BATCH: usize = 32;
+/// How long before its read's stamp a datagram can have arrived, µs: a full batch of full-size
+/// datagrams at 1 Gbit/s.
+pub(crate) const STAMP_ERROR_US: u32 = BATCH as u32 * 1500 * 8 / 1_000;
 const READ_BUF: usize = 64 * 1024;
 /// Receive buffers out at once, read and queued, in bytes: 512 with GRO, ~3600 datagrams without.
 const POOL_BYTES: usize = 32 * 1024 * 1024;
@@ -419,6 +423,7 @@ impl Reader {
         let mut meta = [RecvMeta::default(); BATCH];
         let mut silent = 0u32;
         let mut silent_s = 0u32;
+        let mut read = ReadStamp::default();
         while !self.stats.stop.load(Ordering::Relaxed) {
             if self.stats.reconnect_due() {
                 reconnect(&self.socket, &self.peer, &self.stats);
@@ -470,7 +475,8 @@ impl Reader {
                         }
                     }
                 };
-                self.route(&mut bufs[..n], &meta[..n]);
+                read = read.next();
+                self.route(&mut bufs[..n], &meta[..n], read);
                 // A short batch emptied the socket: the wait above returns at once if more
                 // arrived meanwhile, so the read that would only say `WouldBlock` is skipped.
                 if n < quinn::udp::BATCH_SIZE.min(BATCH) {
@@ -482,7 +488,8 @@ impl Reader {
 
     /// Each datagram (each GRO segment) by its first byte. A buffer holding only the host's
     /// media goes to the session whole, as read; QUIC and a mixed buffer's media are copied.
-    fn route(&self, bufs: &mut [Vec<u8>], meta: &[RecvMeta]) {
+    /// `read` is the socket read the buffers came from.
+    fn route(&self, bufs: &mut [Vec<u8>], meta: &[RecvMeta], read: ReadStamp) {
         let mut to_quinn = Vec::new();
         for (buf, m) in bufs.iter_mut().zip(meta) {
             let stride = m.stride.max(1);
@@ -510,14 +517,14 @@ impl Reader {
             }
             if media < total {
                 for seg in segs.chunks(stride).filter(|s| is_media(s[0])) {
-                    self.hand_over(RecvBatch::single(seg.to_vec()), 1);
+                    self.hand_over(RecvBatch::single(seg.to_vec()), read, 1);
                 }
                 continue;
             }
             match self.pool.take() {
                 Some(fresh) => {
                     let full = std::mem::replace(buf, fresh);
-                    self.hand_over(self.pool.lend(full, m.len, stride), media);
+                    self.hand_over(self.pool.lend(full, m.len, stride), read, media);
                 }
                 // Every buffer is read or queued: the session is behind, as with a full queue.
                 None => {
@@ -544,8 +551,9 @@ impl Reader {
         }
     }
 
-    /// Queue `batch` (`datagrams` of media) for the session, or count them dropped.
-    fn hand_over(&self, batch: RecvBatch, datagrams: usize) {
+    /// Queue `batch` (`datagrams` of media, from `read`) for the session, or count them dropped.
+    fn hand_over(&self, mut batch: RecvBatch, read: ReadStamp, datagrams: usize) {
+        batch.read = read;
         let counter = match self.media.try_send(batch) {
             Ok(()) => &self.stats.media,
             Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
@@ -1310,6 +1318,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(1)).await;
                 continue;
             };
+            assert!(batch.read.is_set(), "every read is stamped");
             let mut off = 0;
             while let Some(r) = batch.at(off) {
                 off = r.end;

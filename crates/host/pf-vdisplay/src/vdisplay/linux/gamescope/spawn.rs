@@ -568,6 +568,12 @@ const LOG_TAIL_BYTES: u64 = 1800;
 static LIVE_LOGS: std::sync::Mutex<Vec<(u32, std::path::PathBuf)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Whether `pid` runs inside a gamescope this host spawned that still lives.
+pub(super) fn runs_in_live_spawn(pid: u32) -> bool {
+    let logs = LIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner());
+    logs.iter().any(|(spawn, _)| descends_from(pid, *spawn))
+}
+
 /// Put the end of the log of the spawn `pid` into the host log, then what its processes do. The
 /// file goes with the session. The processes are watched on a thread: the caller is the encode loop.
 pub(crate) fn log_silent_spawn(pid: u32) {
@@ -679,6 +685,38 @@ impl NoVulkanDriver {
     }
 }
 
+/// What gamescope logs when the driver refuses it a device: `vkCreateDevice` returned
+/// `VK_ERROR_INITIALIZATION_FAILED`. NVIDIA answers so after a fault, until the GPU is reset.
+const DEVICE_REFUSED: &str = "vkCreateDevice failed (VkResult: -3)";
+
+/// The GPU lets no new program open it, so every gamescope exits as it starts.
+#[derive(Debug)]
+pub struct GpuNeedsReset;
+
+impl std::fmt::Display for GpuNeedsReset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the GPU refuses every new Vulkan device, so gamescope can't start — a driver fault \
+             is the usual cause (NVIDIA logs an Xid in the kernel log); restart the box",
+        )
+    }
+}
+
+impl std::error::Error for GpuNeedsReset {}
+
+impl GpuNeedsReset {
+    /// The sentence the client shows.
+    pub fn user_message(&self) -> &'static str {
+        "The host's graphics card has stopped responding, so the host can't start this stream. \
+         Restarting the host computer usually fixes it."
+    }
+
+    /// Whether the spawn that wrote `log` ended because the GPU refused it.
+    pub(super) fn ended(log: &std::path::Path) -> bool {
+        log_tail(log).contains(DEVICE_REFUSED)
+    }
+}
+
 impl Drop for GamescopeProc {
     fn drop(&mut self) {
         // The log is about to go, and a launch that died at once left its reason only there.
@@ -732,6 +770,56 @@ fn exe_for_children(exe: std::path::PathBuf) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Steam counts as in a spawned gamescope only below one that still lives: a Steam this host
+    /// started on a desktop is its child too. The gamescope is a shell here, its Steam a script.
+    #[test]
+    fn only_a_steam_below_a_live_spawn_is_in_it() {
+        let name = "only_a_steam_below_a_live_spawn_is_in_it";
+        let (fake, path) = crate::fake::fake_tool(name, "steam", "read -r _\n");
+        crate::fake::in_child(module_path!(), name, &[("PATH", &path)], || {
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+            std::fs::create_dir(home.join(".steam")).unwrap();
+            let steam_is = |pid: u32| {
+                std::fs::write(home.join(".steam/steam.pid"), pid.to_string()).unwrap();
+                let until = Instant::now() + Duration::from_secs(5);
+                while home_steam_pid(&home) != Some(pid) {
+                    assert!(Instant::now() < until, "no steam at {pid}");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+            let piped = std::process::Stdio::piped;
+            let mut spawn = Command::new("sh")
+                .args(["-c", "exec 3<&0; steam <&3 & echo $!; wait"])
+                .stdin(piped())
+                .stdout(piped())
+                .spawn()
+                .unwrap();
+            let mut said = String::new();
+            let out = spawn.stdout.take().unwrap();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut said).unwrap();
+            let live = |on: bool| {
+                let mut logs = LIVE_LOGS.lock().unwrap();
+                logs.clear();
+                logs.extend(on.then(|| (spawn.id(), home.join("log"))));
+            };
+            live(true);
+            assert!(!super::super::steam_in_spawned_gamescope(), "none runs");
+            steam_is(said.trim().parse().unwrap());
+            assert!(super::super::steam_in_spawned_gamescope());
+            live(false);
+            assert!(!super::super::steam_in_spawned_gamescope(), "no such spawn");
+
+            let mut beside = Command::new("steam").stdin(piped()).spawn().unwrap();
+            live(true);
+            steam_is(beside.id());
+            assert!(!super::super::steam_in_spawned_gamescope(), "on a desktop");
+            drop((beside.stdin.take(), spawn.stdin.take()));
+            beside.wait().unwrap();
+            spawn.wait().unwrap();
+        });
+        let _ = std::fs::remove_dir_all(&fake);
+    }
 
     #[test]
     fn the_session_gpu_pins_the_compositor_on_a_box_with_two() {
@@ -825,9 +913,9 @@ mod tests {
         );
     }
 
-    /// The end of a real log from a box whose Vulkan loader found no driver.
+    /// The ends of real logs: a Vulkan loader with no driver, then a GPU that refuses devices.
     #[test]
-    fn a_spawn_with_no_vulkan_driver_is_named() {
+    fn a_spawn_vulkan_refused_is_named() {
         let path = std::env::temp_dir().join(format!("pf-gs-novk-{}.log", std::process::id()));
         std::fs::write(
             &path,
@@ -838,8 +926,10 @@ mod tests {
         )
         .unwrap();
         assert!(NoVulkanDriver::ended(&path));
+        assert!(!GpuNeedsReset::ended(&path));
         std::fs::write(&path, "vulkan: vkCreateDevice failed (VkResult: -3)\n").unwrap();
         assert!(!NoVulkanDriver::ended(&path));
+        assert!(GpuNeedsReset::ended(&path));
         std::fs::remove_file(&path).unwrap();
         assert!(!NoVulkanDriver::ended(&path));
     }
