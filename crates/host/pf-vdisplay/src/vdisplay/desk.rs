@@ -33,11 +33,13 @@ pub fn open_desk(kept: Option<(Compositor, u64)>) -> Option<Box<dyn VirtualDispl
 }
 
 impl VirtualDisplay for DeskDisplay {
+    /// The running gamescope as a session attaches to it: a mirrored gamescope head is captured
+    /// under no gamescope rule, and its reliable node needs them.
     fn kind(&self) -> DisplayKind {
-        DisplayKind::Mirror(match self.source {
-            Source::Gamescope(_) => Compositor::Gamescope,
-            Source::Kept(compositor, _) => compositor,
-        })
+        match self.source {
+            Source::Gamescope(_) => DisplayKind::Own(Compositor::Gamescope),
+            Source::Kept(compositor, _) => DisplayKind::Mirror(compositor),
+        }
     }
 
     fn last_portal_cursor_mode(&self) -> Option<PortalCursorMode> {
@@ -64,6 +66,35 @@ impl VirtualDisplay for DeskDisplay {
                 out.ownership = DisplayOwnership::External;
                 Ok(out)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever the source, the output is no display of the host's own. The
+    /// gamescope's node is captured as a gamescope's.
+    #[test]
+    fn a_desks_picture_is_captured_by_its_compositors_rules() {
+        let steam = gamescope::SteamSession::of_the_box();
+        for (source, kind) in [
+            (
+                Source::Gamescope(steam),
+                DisplayKind::Own(Compositor::Gamescope),
+            ),
+            (
+                Source::Kept(Compositor::Kwin, 1),
+                DisplayKind::Mirror(Compositor::Kwin),
+            ),
+        ] {
+            let desk = DeskDisplay {
+                source,
+                last_cursor_mode: None,
+            };
+            assert_eq!(desk.kind(), kind);
+            assert_eq!(desk.ownership(), DisplayOwnership::External);
         }
     }
 }

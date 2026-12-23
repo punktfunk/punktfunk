@@ -1384,6 +1384,11 @@ pub(crate) fn steam_session() -> Option<SteamSession> {
 }
 
 impl SteamSession {
+    #[cfg(test)]
+    pub(crate) fn of_the_box() -> Self {
+        SteamSession(Scope::Box)
+    }
+
     /// This gamescope's node as an output: attach only. It keeps its mode, and input stays where
     /// it points. `asked` stands for a size or rate that the running gamescope does not name.
     pub(crate) fn output(self, asked: Mode) -> Result<VirtualOutput> {
