@@ -197,6 +197,9 @@ struct SessionPads {
     /// The buddy-post stamp last written, by OS slot. Native sessions sharing one of these slots
     /// post into it ([`crate::inject::pad_buddy`]).
     posts_seen: [u32; MAX_PADS],
+    /// The pads of the stream's session row, once it is registered: an emulator's players are
+    /// read there.
+    feed: Option<Arc<crate::pad_feed::PadFeed>>,
 }
 
 impl SessionPads {
@@ -213,6 +216,25 @@ impl SessionPads {
             },
             last: [None; MAX_PADS],
             posts_seen: [0; MAX_PADS],
+            feed: None,
+        }
+    }
+
+    /// Follows the stream's session row to its `feed`. A new one gets every pad, one absent here
+    /// included: a peer that reconnects leaves the pads of its last connection on it.
+    fn follow_feed(&mut self, feed: Option<&Arc<crate::pad_feed::PadFeed>>) {
+        if self.feed.as_ref().map(Arc::as_ptr) == feed.map(Arc::as_ptr) {
+            return;
+        }
+        self.feed = feed.cloned();
+        (0..MAX_PADS).for_each(|wire| self.note(wire));
+    }
+
+    /// Wire pad `wire` on the row's roster: the device it has and its slot, or gone.
+    fn note(&self, wire: usize) {
+        if let Some(feed) = &self.feed {
+            let kind = self.router.owner[wire];
+            feed.note_pad(wire, kind.map(|k| (k, self.router.slots.slot_of(wire))));
         }
     }
 
@@ -269,12 +291,17 @@ impl SessionPads {
 
     /// Apply one decoded controller event: create or destroy by mask, then state. A slot may
     /// still hold the identity of a Steam Controller streamed on it before, which a new device
-    /// would answer as. Moonlight sends none, so it is cleared first.
+    /// would answer as. Moonlight sends none, so it is cleared first. The pad is on the roster
+    /// before its device is up, since a driver can take longer than a launch waits for a pad.
     fn handle(&mut self, ev: &GamepadEvent) {
-        let had_device = subject(ev).is_some_and(|(wire, _)| self.router.owner[wire].is_some());
+        let Some((wire, _)) = subject(ev) else {
+            return;
+        };
+        let had_device = self.router.owner[wire].is_some();
         let Some(placed) = self.place(ev, std::time::Instant::now()) else {
             return;
         };
+        self.note(wire);
         if !had_device {
             crate::inject::triton_proto::stage_identity(placed.slot, None);
         }
@@ -737,6 +764,7 @@ fn tick_access(
     }
     if let Some(a) = access.as_mut() {
         a.follow_row(state.streaming.load(Ordering::SeqCst));
+        peer.pads.follow_feed(a.row.as_ref().map(|row| &row.pads));
         a.ask_lock(state);
     }
     if let Some(a) = access
@@ -2577,6 +2605,48 @@ mod tests {
         assert_eq!(filter, [GRANT_GAMEPAD, GRANT_GAMEPAD | GRANT_KEYBOARD]);
         assert_eq!(rows, filter.into_iter().map(Some).collect::<Vec<_>>());
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// A Moonlight session's pads stand on its row's roster within a tick, each as the device it
+    /// has, until they unplug: an emulator's players are read from there. A pad that came before
+    /// the row is on it too.
+    #[test]
+    fn a_moonlight_sessions_pads_are_on_its_rows_roster() {
+        use crate::pad_feed::RosterPad;
+        let _registry = crate::session_status::tests::registry_lock();
+        let owner = [0x6b; 32];
+        let fp_hex = hex::encode(owner);
+        let state = launched_state();
+        if let Some(launch) = state.launch.lock().unwrap().as_mut() {
+            launch.owner_fp = Some(owner);
+        }
+        let mut access = None;
+        let mut peer = super::ControlPeer::new();
+        let kind = built_for(GamepadPref::SwitchPro);
+        peer.pads = recording_pads(&[kind]).0;
+        let (tx, _rx) = channel();
+        super::tick_access(&mut access, &state, &mut peer, &tx);
+        let send = |peer: &mut super::ControlPeer, seq, msg: &[u8]| {
+            super::on_receive(&state, &client_seal(seq, msg), peer, &tx, GRANT_ALL)
+        };
+        send(&mut peer, 0, &gamepad_msg());
+        state.streaming.store(true, Ordering::SeqCst);
+        let row = crate::session_status::register(crate::session_status::Registration {
+            plane: crate::events::Plane::Gamestream,
+            ..crate::session_status::Registration::fake(&fp_hex[..12])
+        });
+        let feed = crate::session_status::controls(row.id).unwrap().pads;
+        super::tick_access(&mut access, &state, &mut peer, &tx);
+        let first = RosterPad {
+            pad: 0,
+            kind,
+            slot: Some(0),
+        };
+        assert_eq!(feed.roster(), [first]);
+        send(&mut peer, 1, &gamepad_msg_with(0));
+        super::tick_access(&mut access, &state, &mut peer, &tx);
+        assert_eq!(feed.roster(), [], "unplugged");
+        assert_eq!(feed.seen(), [kind], "it was this session's");
     }
 
     /// A grant withdrawn mid-press lets go of what it covered: the key-up the client can no

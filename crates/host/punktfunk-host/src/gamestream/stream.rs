@@ -18,6 +18,8 @@ use crate::encode_recovery::{
     rebuild_after_capture_loss, reset_stalled_encoder, run_parked_stage, CaptureLossRebuild,
     EncoderWatchdog, KeyframeGate, RebuildBudget, SourceAsks, SourceFollow,
 };
+use crate::inject::pad_kind::SessionKind;
+use crate::session_launch::PadsAsk;
 use crate::session_plan::{
     encoder_bps_for_budget, open_session_encoder, settled_within, WireFraming,
 };
@@ -142,7 +144,20 @@ pub struct GameLifetime {
     pub owner_ip: Option<std::net::IpAddr>,
     /// Session A/V ping payload — the half of the endpoint guard a shared-address peer cannot forge.
     pub av_ping: [u8; super::AV_PING_LEN],
+    /// What the session's pads are built as: an emulator's players are bound to them.
+    pub(crate) pads: SessionKind,
     pub on_game_exit: super::OnSessionLost,
+}
+
+impl GameLifetime {
+    /// Keep the pads `feed` saw for the device's next emulator launch
+    /// ([`crate::emulators::remember_pads`]). Pads built as a game's controller say nothing of
+    /// what the device brings.
+    fn remember_pads(&self, feed: &crate::pad_feed::PadFeed) {
+        if let Some(device) = self.fingerprint.as_deref().filter(|_| !self.pads.pinned) {
+            crate::emulators::remember_pads(device, &feed.seen());
+        }
+    }
 }
 
 /// The handles this session's loop keeps current: what `GET /status` and the console's cards
@@ -322,6 +337,7 @@ pub fn start(
                 client: event_client,
                 reason,
             });
+            life.remember_pads(&controls.pads);
             tracing::info!("video stream stopped");
         }) {
         Ok(thread) => media.track(thread),
@@ -690,8 +706,9 @@ fn client_endpoint(
 /// then its library entry's when that entry is what launches: a hidden title's steps don't run.
 /// RTSP carries no device name, so the peer IP labels it. Moonlight has no resume, so a relaunch
 /// is what reprieves the leftover game. A wait for the title's download stops with the session,
-/// however it ends ([`session_over`]), and nothing starts. The title's audio rule stands until
-/// the second value drops, which also undoes prep.
+/// however it ends ([`session_over`]), and nothing starts. An emulator is bound to the pads the
+/// control thread puts on the session's feed. The title's audio rule stands until the second
+/// value drops, which also undoes prep.
 fn prepare_gs_launch(
     cfg: &StreamConfig,
     app: Option<&super::apps::AppEntry>,
@@ -723,7 +740,10 @@ fn prepare_gs_launch(
         target,
         client: client_label.to_owned(),
         plane: crate::events::Plane::Gamestream,
-        pads: crate::session_launch::PadsAsk::Fixed(punktfunk_core::config::GamepadPref::Xbox360),
+        pads: match life.pads {
+            SessionKind { kind, pinned: true } => PadsAsk::Fixed(kind),
+            SessionKind { kind, .. } => PadsAsk::Declared(kind),
+        },
         screen: hermir::Size {
             width: cfg.width,
             height: cfg.height,
@@ -3379,6 +3399,7 @@ mod tests {
         use crate::gamestream::apps::AppEntry;
         use crate::session_launch::launch_rows::{self, Setup, Title};
         use crate::session_launch::seen::{self, Step};
+        use punktfunk_core::config::GamepadPref;
         use std::sync::atomic::AtomicUsize;
 
         /// The paired certificate a Moonlight session names.
@@ -3419,6 +3440,7 @@ mod tests {
                     profile: Some(profile()),
                     owner_ip: launch_rows::PEER.parse().ok(),
                     av_ping: [0; crate::gamestream::AV_PING_LEN],
+                    pads: SessionKind::of_game(GamepadPref::Auto),
                     on_game_exit: Arc::new(move || {
                         counted.fetch_add(1, Ordering::SeqCst);
                     }),
@@ -3580,6 +3602,51 @@ mod tests {
                 let got = launch_rows::answer(steps, guard, Vec::new());
                 assert_eq!(got, want, "row {:?}", case.row);
             }
+        }
+
+        /// Where the game names the controller, its players are the session's pads or one pad of
+        /// that kind, never the pads the device brought last time.
+        #[test]
+        fn a_games_controller_names_an_emulators_players() {
+            const TEST: &str = "a_games_controller_names_an_emulators_players";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            let mut s = session();
+            s.life.pads = SessionKind::of_game(GamepadPref::SwitchPro);
+            seen::take();
+            prepare(&s, &config(&launch_rows::plain()), None);
+            let steps = seen::take();
+            let Some(Step::Prepare { owner, .. }) = steps.first() else {
+                panic!("the launch began with {steps:?}");
+            };
+            assert_eq!(owner.pad_kind, Some(s.life.pads.kind));
+            assert!(owner.roster, "the session's own pads come first");
+            assert_eq!(owner.pad_device, None);
+        }
+
+        /// A session leaves the pads its device brought for that device's next launch, unless a
+        /// game's controller is what they were built as.
+        #[test]
+        fn a_moonlight_session_leaves_its_devices_pads_for_the_next_launch() {
+            const TEST: &str = "a_moonlight_session_leaves_its_devices_pads_for_the_next_launch";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            let kept = || {
+                let file = pf_paths::config_dir().join("pad-kinds.json");
+                std::fs::read_to_string(file).unwrap_or_default()
+            };
+            let mut s = session();
+            let feed = &s.controls.pads;
+            feed.note_pad(0, Some((GamepadPref::SwitchPro, Some(0))));
+            s.life.pads = SessionKind::of_game(GamepadPref::SwitchPro);
+            s.life.remember_pads(feed);
+            assert_eq!(kept(), "", "the game's choice, not the device's");
+            s.life.pads = SessionKind::of_game(GamepadPref::Auto);
+            s.life.remember_pads(feed);
+            let want = serde_json::json!([{ "device": FP, "kinds": ["switchpro"] }]);
+            assert_eq!(kept(), want.to_string());
         }
 
         /// The launch's download wait ends however the session does: a client that is gone, a
@@ -3930,6 +3997,7 @@ mod tests {
                 profile: None,
                 owner_ip: None,
                 av_ping: [0; crate::gamestream::AV_PING_LEN],
+                pads: SessionKind::of_game(Default::default()),
                 on_game_exit: Arc::new(|| {}),
             }
         }
