@@ -566,6 +566,7 @@ impl Plate {
             self.id,
             Some(Drawn::of(
                 canvas,
+                self,
                 (r, corner),
                 rr.rect().with_outset((RIM * k / 2.0, RIM * k / 2.0)),
             )),
@@ -634,6 +635,9 @@ fn held(canvas: &Canvas, r: Rect, (bx, by): (f32, f32), reach: f32) -> Rect {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Drawn {
+    /// The plate's name ([`Plate::id`]) and its opacity.
+    pub id: u64,
+    pub shown: f32,
     pub rect: Rect,
     pub corner: f32,
     pub plate: Rect,
@@ -644,10 +648,12 @@ pub(crate) struct Drawn {
 #[cfg(test)]
 impl Drawn {
     /// `rect` with its `corner`, and `plate`, local to `canvas`, as they draw now.
-    fn of(canvas: &Canvas, (rect, corner): (Rect, f32), plate: Rect) -> Drawn {
+    fn of(canvas: &Canvas, by: &Plate, (rect, corner): (Rect, f32), plate: Rect) -> Drawn {
         let m = canvas.local_to_device_as_3x3();
         let size = canvas.base_layer_size();
         Drawn {
+            id: by.id,
+            shown: by.shown as f32,
             rect: m.map_rect(rect).0,
             corner: corner * m.scale_x(),
             plate: m.map_rect(plate).0,

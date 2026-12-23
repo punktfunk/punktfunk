@@ -43,10 +43,15 @@ const GAMES_AIR: f64 = space::CARD_GAP;
 /// Air over the row for a group's caption, when the hosts are grouped.
 const GROUP_AIR: f64 = 24.0;
 
+#[cfg(test)]
+#[allow(dead_code)]
+mod drawn;
 mod screen;
 mod state;
 mod tile;
 mod view;
+#[cfg(test)]
+mod walk;
 pub(crate) use screen::HomeScreen;
 use tile::*;
 

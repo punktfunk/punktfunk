@@ -51,6 +51,26 @@ impl Tree {
         &self.painted
     }
 
+    /// Each painter and line of words as the last frame had it: its node, what the owner calls the
+    /// node or the one around it, where it is on screen, and its opacity.
+    #[cfg(test)]
+    pub(crate) fn stand(&self) -> Vec<(u64, String, Rect, f32)> {
+        let up = |n: NodeId| std::iter::successors(Some(n), |n| self.nodes.parent(*n));
+        let mut all = Vec::new();
+        let mut left = vec![self.root()];
+        while let Some(n) = left.pop() {
+            left.extend((0..self.nodes.child_count(n)).map(|i| self.child(n, i)));
+            if matches!(self.node(n).kind, Kind::Paint(_) | Kind::Str(..)) {
+                let called = up(n)
+                    .find_map(|n| self.node(n).id.clone())
+                    .unwrap_or_default();
+                let opacity = up(n).map(|n| self.node(n).moved.opacity).product();
+                all.push((n.into(), called, self.on_screen(n), opacity));
+            }
+        }
+        all
+    }
+
     /// Draws the tree in `rect`, `dt` seconds after the last frame. `fire` hears where focus
     /// lands when it has no target to rest on, what a window needs, and what has come to rest.
     #[allow(clippy::too_many_arguments)]
