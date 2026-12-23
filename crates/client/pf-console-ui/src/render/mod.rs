@@ -45,6 +45,9 @@ pub(crate) enum Event {
     /// Focus arrived on it: a person moved it here, or it landed here on its own, as the first
     /// target or in place of one that went.
     Focus,
+    /// Focus left it, for another node or for what is no node of the tree. A node that is gone hears
+    /// nothing.
+    Blur,
     /// It is its scroll's current target ([`Tree::current`]), and as good as stands: neither its own
     /// motion nor the scroll has [`motion::LEFT`] of a step to go. Once for each time it becomes
     /// current.
@@ -68,6 +71,7 @@ impl Event {
             Event::Move(_) => "move",
             Event::Jump(_) => "jump",
             Event::Focus => "focus",
+            Event::Blur => "blur",
             Event::Rest => "rest",
             Event::Range(_) => "range",
             Event::Secondary => "secondary",

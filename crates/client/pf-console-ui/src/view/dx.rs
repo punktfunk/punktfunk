@@ -120,6 +120,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 Did::Range(span) => Rc::new(span),
                 Did::Activate
                 | Did::Focus
+                | Did::Blur
                 | Did::Rest
                 | Did::Secondary
                 | Did::Tertiary
@@ -542,6 +543,7 @@ pub(crate) mod dioxus_elements {
         onmove: MenuDir
         onjump: isize
         onfocus: ()
+        onblur: ()
         onrest: ()
         onrange: Span
         onsecondary: ()

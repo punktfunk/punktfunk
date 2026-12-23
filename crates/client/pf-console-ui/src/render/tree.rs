@@ -376,6 +376,8 @@ pub(crate) struct Tree {
     /// The root's corner in the last frame, px.
     pub(super) origin: (f32, f32),
     pub(super) focus: Option<NodeId>,
+    /// The node that lost focus, until it has heard so ([`super::Event::Blur`]).
+    pub(super) left: Option<NodeId>,
     /// What took the place of a focused node that is gone, in its scroll.
     pub(super) heir: Option<NodeId>,
     /// Focus is outside the tree ([`Tree::leave`]).
@@ -433,6 +435,7 @@ impl Default for Tree {
             painted: Vec::new(),
             origin: (0.0, 0.0),
             focus: None,
+            left: None,
             heir: None,
             away: false,
             plate: Plate::default(),

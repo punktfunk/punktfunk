@@ -241,10 +241,20 @@ impl Tree {
     }
 
     /// Focus goes to something that is no node here. Nothing in the tree has it until
-    /// [`Self::focus_on`] or a pointer brings it back.
+    /// [`Self::focus_on`] or a pointer brings it back. The node that had it hears so with the next
+    /// input or frame.
     pub(crate) fn leave(&mut self) {
         self.away = true;
-        self.focus = None;
+        self.left = self.focus.take().or(self.left);
+    }
+
+    /// Tells the node that lost focus, if it still stands.
+    fn tell_left(&mut self, fire: Fire) {
+        if let Some(node) = self.left.take() {
+            if self.nodes.get_node_context(node).is_some() {
+                self.fire(node, Event::Blur, fire);
+            }
+        }
     }
 
     /// OK went down on what has focus, and has not come up yet: it dips.
@@ -266,8 +276,9 @@ impl Tree {
 
     /// Focus rests on a target that stands, where there is one: the first, or once the focused
     /// one is gone, the one that took its place in its scroll, or else the nearest to where it
-    /// was. A new one hears of it.
+    /// was. A new one hears of it, and so does one that lost it and still stands.
     pub(crate) fn reseat(&mut self, fire: Fire) {
+        self.tell_left(fire);
         if self.away {
             return;
         }
@@ -282,7 +293,8 @@ impl Tree {
             let places = self.targets().iter().map(|t| (id(*t), self.on_screen(*t)));
             nearest(was, places.filter(|(_, r)| !r.is_empty()))
         });
-        self.focus = None;
+        self.left = self.focus.take();
+        self.tell_left(fire);
         let near = near.map(|i| NodeId::from(i.0));
         if let Some(to) = self.heir.take().or(near).or(first) {
             self.give(to, fire);
@@ -428,7 +440,9 @@ impl Tree {
 
     fn give(&mut self, to: NodeId, fire: Fire) {
         (self.away, self.heir) = (false, None);
-        self.focus = Some(to);
+        let was = self.focus.replace(to).filter(|was| *was != to);
+        self.left = was.or(self.left);
+        self.tell_left(fire);
         self.make_current(to);
         // Now and not with the next frame: a second step can come before it.
         self.places.remember(self.focus.map(id));

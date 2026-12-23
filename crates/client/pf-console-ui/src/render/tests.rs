@@ -303,6 +303,40 @@ fn a_node_hears_that_focus_landed_on_it() {
     assert_eq!(tree.focus, None);
 }
 
+/// The node that loses focus hears it before the one that gets it does. One that is gone hears
+/// nothing, and one that only stopped taking focus does.
+#[test]
+fn a_node_hears_that_focus_left_it() {
+    let (mut tree, _, blocks) = list(4);
+    for b in &blocks {
+        tree.listen(*b, "focus", true);
+        tree.listen(*b, "blur", true);
+    }
+    let mut heard = Vec::new();
+    let mut hear = |name, ev| {
+        heard.push((name, ev));
+        true
+    };
+    frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut hear);
+    tree.menu(MenuEvent::Move(MenuDir::Down), &mut hear);
+    tree.set(blocks[1], Attr::Focusable(None));
+    frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut hear);
+    tree.remove(blocks[2]);
+    frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut hear);
+    tree.leave();
+    frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut hear);
+    frame_heard(&mut tree, (400.0, 300.0), 1.0, &mut hear);
+    let [on, off] = [Event::Focus, Event::Blur];
+    let step = [(0, on), (0, off), (1, on)];
+    let stops = [(1, off), (2, on)];
+    assert_eq!(heard[..5], [&step[..], &stops[..]].concat());
+    assert_eq!(
+        heard[5..],
+        [(3, on), (3, off)],
+        "gone, then out of the tree"
+    );
+}
+
 /// Focus outside the tree lights nothing here, and comes back to the node that is named or
 /// hovered.
 #[test]
