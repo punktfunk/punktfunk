@@ -1464,8 +1464,8 @@ mod glyph_style_tests {
                 })
                 .join(" ")
         };
-        assert_eq!(back(false), "yes yes yes yes no yes yes yes");
-        assert_eq!(back(true), "yes yes yes yes yes yes yes yes", "on a TV");
+        assert_eq!(back(false), "yes yes yes yes no yes yes yes yes");
+        assert_eq!(back(true), "yes yes yes yes yes yes yes yes yes", "on a TV");
     }
 
     /// Last input source wins; an unplugged pad falls back to the platform key device.
