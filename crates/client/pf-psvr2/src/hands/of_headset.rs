@@ -297,10 +297,8 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use std::sync::{Arc, Mutex};
-
     use super::super::calibration::tests::FACTORY;
-    use super::super::{lock, qmul, rotvec};
+    use super::super::{qmul, rotvec};
     use super::*;
     use crate::recording::{Reader, Stream};
     use crate::CameraLens;
@@ -401,47 +399,21 @@ pub(super) mod tests {
         }
     }
 
-    /// The log lines written on this thread.
-    #[derive(Clone, Default)]
-    struct Log(Arc<Mutex<Vec<String>>>);
-
-    impl tracing::Subscriber for Log {
-        fn enabled(&self, _: &tracing::Metadata) -> bool {
-            true
-        }
-        fn new_span(&self, _: &tracing::span::Attributes) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event) {
-            let mut line = event.metadata().level().to_string();
-            event.record(
-                &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-                    line += &format!(" {field}={value:?}");
-                },
-            );
-            lock(&self.0).push(line);
-        }
+    /// What `of_headset` makes of `four()` and this record.
+    fn made(pose_record: Option<&[u8]>) -> Calibration {
+        Calibration::of_headset(&headset(four()), pose_record).unwrap()
     }
 
-    /// What `of_headset` makes of `four()` and this record, and what it logs.
-    fn made(pose_record: Option<&[u8]>) -> (Calibration, Vec<String>) {
-        let log = Log::default();
-        let c = tracing::subscriber::with_default(log.clone(), || {
-            Calibration::of_headset(&headset(four()), pose_record).unwrap()
-        });
-        let lines = lock(&log.0).clone();
-        (c, lines)
+    /// Camera 0 of `four()` as this record gives it, or why it does not.
+    fn read(pose_record: Option<&[u8]>) -> Result<Rigid, String> {
+        let beside = beside_camera0(&headset(four()).links).unwrap();
+        camera0_in_head(&beside, pose_record)
     }
 
     #[test]
     fn every_camera_sits_where_the_headset_says() {
-        let (c, log) = made(Some(&record(sent(&four()), 0.0)));
+        let c = made(Some(&record(sent(&four()), 0.0)));
         same_places(&c, four());
-        assert_eq!(log, Vec::<String>::new());
         assert!(c.is_of(&headset(four())));
         // The factory's numbers in their order, and a light report's pixels.
         assert_eq!(
@@ -506,7 +478,7 @@ pub(super) mod tests {
     #[test]
     fn the_records_own_turn_is_taken_back() {
         for turn in [0.033f32, -0.02] {
-            let (c, log) = made(Some(&record(sent(&four()), turn)));
+            let c = made(Some(&record(sent(&four()), turn)));
             let (sin, cos) = f64::from(turn).sin_cos();
             same_places(
                 &c,
@@ -515,7 +487,6 @@ pub(super) mod tests {
                     q: qmul(degrees([0.0, -f64::from(turn).to_degrees(), 0.0]), q),
                 }),
             );
-            assert_eq!(log, Vec::<String>::new());
         }
     }
 
@@ -535,16 +506,12 @@ pub(super) mod tests {
         );
         at[2].p = [-0.06690, 0.05905, -0.10156];
         at[3].p = [0.06639, 0.05903, -0.10130];
-        let log = Log::default();
-        let c = tracing::subscriber::with_default(log.clone(), || {
-            Calibration::of_headset(&headset(at), Some(&first.data)).unwrap()
-        });
-        assert_eq!(*lock(&log.0), Vec::<String>::new());
+        let c = Calibration::of_headset(&headset(at), Some(&first.data)).unwrap();
         let (mm, turn) = apart(&c.cameras[0], at[0]);
         assert!(mm < 0.05 && turn < 0.05, "{mm} mm, {turn} degrees");
     }
 
-    /// Each spoiled record gives the constant place, and one line that says why.
+    /// Each spoiled record is refused with its cause, and gives the constant place.
     #[test]
     fn a_spoiled_record_gives_the_constant_place() {
         let good = record(sent(&four()), 0.03);
@@ -582,36 +549,26 @@ pub(super) mod tests {
             }
         }
         for (record, cause) in &spoiled {
-            let (c, log) = made(record.as_deref());
-            let constant = Place {
-                position: [-0.0364, -0.0106, -0.1076],
-                orientation: [-0.256178, 0.110912, -0.038096, 0.959489],
+            assert_eq!(read(record.as_deref()), Err(cause.to_string()));
+            let c = made(record.as_deref());
+            let constant = Rigid {
+                p: [-0.0364, -0.0106, -0.1076],
+                q: [-0.256178, 0.110912, -0.038096, 0.959489],
             };
-            let off = apart(
-                &c.cameras[0],
-                Rigid {
-                    p: constant.position,
-                    q: constant.orientation,
-                },
-            );
-            assert!(off.0 < 1e-3 && off.1 < 1e-3, "{cause}: {off:?}");
-            let line = format!(
-                "WARN message=vr camera places not read from the headset, assumed ones used \
-                 cause={cause}"
-            );
-            assert_eq!(log, [line]);
+            let (mm, turn) = apart(&c.cameras[0], constant);
+            assert!(mm < 1e-3 && turn < 1e-3, "{cause}: {mm} mm, {turn}");
         }
         // Half of that is a place read.
         for k in 0..3 {
-            assert_eq!(made(moved(k, 1.0).as_deref()).1, Vec::<String>::new());
+            assert!(read(moved(k, 1.0).as_deref()).is_ok());
         }
-        assert_eq!(made(with(90, 0.087).as_deref()).1, Vec::<String>::new());
+        assert!(read(with(90, 0.087).as_deref()).is_ok());
     }
 
     /// What neither the headset nor the light table says, number by number.
     #[test]
     fn the_rest_is_constant() {
-        let (c, _) = made(None);
+        let c = made(None);
         let lens = [190.4, 190.4, 254.2, 252.8, 0.0263, -0.0107, 0.0043, -0.0013];
         for camera in &c.cameras {
             assert_eq!((camera.moved_onto, camera.lens), (lens, lens));
