@@ -19,11 +19,13 @@
 //! whoever holds the solver next. Asking for a place never waits either: while the solver is busy
 //! the answer is its newest one, carried by its speeds for at most [`CARRY_NS`].
 //!
-//! [`Calibration`] reads one headset's file. The file's `about` field names every unit and axis.
+//! [`Calibration`] reads one headset's file, whose `about` field names every unit and axis, or is
+//! made from what the headset says of itself ([`Calibration::of_headset`]).
 
 mod calibration;
 mod light_log;
 mod light_table;
+mod of_headset;
 mod sys;
 
 use std::collections::VecDeque;

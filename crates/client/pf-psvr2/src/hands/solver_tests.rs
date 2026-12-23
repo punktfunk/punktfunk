@@ -8,6 +8,7 @@ use std::ffi::c_int;
 use super::*;
 use crate::hands::calibration::kb4;
 use crate::hands::calibration::tests::{file, without_a_table};
+use crate::hands::of_headset::tests::{headset, record};
 
 /// 66 motion reports and 60 exposures a second, as the devices send.
 const REPORT_NS: i64 = 15 * MS;
@@ -127,7 +128,10 @@ struct World {
 
 impl World {
     fn new() -> World {
-        let rig = rig();
+        World::with(rig())
+    }
+
+    fn with(rig: Rig) -> World {
         let tracker = rig.tracker().expect("the library takes the rig");
         World {
             rig,
@@ -227,6 +231,21 @@ fn swinging_hands_are_found_and_followed() {
     w.run(300, [true; 2]);
     let off = w.run(4_000, [true; 2]);
     all_within(&off, 5.0, 2.0);
+}
+
+/// The same with no file: the made-up cameras come from what their headset would send.
+#[test]
+fn a_rig_of_the_headset_alone_follows_the_hands() {
+    let at = rig().calibration.cameras.map(|c| Rigid {
+        p: c.in_head.position,
+        q: c.in_head.orientation,
+    });
+    let record = record([at[0].p, at[2].p, at[3].p], 0.0);
+    let own = Rig::new(Calibration::of_headset(&headset(at), Some(&record)).unwrap());
+    assert!((0..3).all(|k| (own.camera0.p[k] - at[0].p[k]).abs() < 1e-6));
+    let mut w = World::with(own);
+    w.run(300, [true; 2]);
+    all_within(&w.run(4_000, [true; 2]), 5.0, 2.0);
 }
 
 /// Lights of one hand alone place that hand, and never the other.

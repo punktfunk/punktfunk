@@ -2,7 +2,7 @@
 //! with `format` and `version`. The fields are those of [`Calibration`] and its parts; the file's
 //! own `about` field names every unit and axis. A controller's `lights`, `sensor_turn` and
 //! `sensor_place` may be left out: module `light_table` has them. Every number is checked here,
-//! before any of them reaches the library.
+//! before any of them reaches the library, and so are those of [`Calibration::of_headset`].
 
 use std::io::Read;
 use std::path::Path;
@@ -165,25 +165,12 @@ impl Calibration {
             .controllers
             .try_into()
             .map_err(|_| range("controllers"))?;
-        within(&[file.head_late_ns], 1e9, "head_late_ns")?;
         let cameras = cameras.try_map_each(|c| {
-            let factory: [f64; 29] = c
-                .factory_lens
-                .try_into()
-                .map_err(|_| range("factory_lens"))?;
-            within(&factory, 1e6, "factory_lens")?;
-            if !(factory[0] > 1.0 && factory[4] > 1.0) {
-                return Err(range("factory_lens"));
-            }
-            if !c.size.iter().all(|s| (1..=4096).contains(s)) {
-                return Err(range("size"));
-            }
-            lens(&c.moved_onto, c.size, "moved_onto")?;
-            lens(&c.lens, c.size, "lens")?;
-            within(&c.in_head.position, 1.0, "in_head")?;
-            unit(&c.in_head.orientation, "in_head")?;
-            Ok(Camera {
-                factory,
+            Ok::<_, CalibrationError>(Camera {
+                factory: c
+                    .factory_lens
+                    .try_into()
+                    .map_err(|_| range("factory_lens"))?,
                 moved_onto: c.moved_onto,
                 lens: c.lens,
                 size: c.size,
@@ -195,20 +182,55 @@ impl Calibration {
         })?;
         let controllers = [(Side::Left, left), (Side::Right, right)];
         let controllers = controllers.try_map_each(|(side, c)| {
-            let lights: [[f64; 6]; 17] = match c.lights {
-                Some(own) => own.try_into().map_err(|_| range("lights"))?,
-                None => light_table::lights(side),
-            };
-            let sensor_turn = c.sensor_turn.unwrap_or(light_table::SENSOR_TURN);
-            let sensor_place = c
-                .sensor_place
-                .unwrap_or_else(|| light_table::sensor_place(side));
-            for light in &lights {
+            Ok::<_, CalibrationError>(Controller {
+                lights: match c.lights {
+                    Some(own) => own.try_into().map_err(|_| range("lights"))?,
+                    None => light_table::lights(side),
+                },
+                sensor_turn: c.sensor_turn.unwrap_or(light_table::SENSOR_TURN),
+                sensor_place: c
+                    .sensor_place
+                    .unwrap_or_else(|| light_table::sensor_place(side)),
+                accel_end: c.accel_end,
+                gyro_end: c.gyro_end,
+                light_half_angle: c.light_half_angle,
+                grip_place: c.grip_place,
+                lever: c.lever,
+                motion_late_ns: c.motion_late_ns,
+            })
+        })?;
+        Calibration {
+            cameras,
+            head_late_ns: file.head_late_ns,
+            controllers,
+        }
+        .checked()
+    }
+
+    /// The calibration, if every number in it lies in its range.
+    pub(super) fn checked(self) -> Result<Calibration, CalibrationError> {
+        let range = CalibrationError::Range;
+        within(&[self.head_late_ns], 1e9, "head_late_ns")?;
+        for c in &self.cameras {
+            within(&c.factory, 1e6, "factory_lens")?;
+            if !(c.factory[0] > 1.0 && c.factory[4] > 1.0) {
+                return Err(range("factory_lens"));
+            }
+            if !c.size.iter().all(|s| (1..=4096).contains(s)) {
+                return Err(range("size"));
+            }
+            lens(&c.moved_onto, c.size, "moved_onto")?;
+            lens(&c.lens, c.size, "lens")?;
+            within(&c.in_head.position, 1.0, "in_head")?;
+            unit(&c.in_head.orientation, "in_head")?;
+        }
+        for c in &self.controllers {
+            for light in &c.lights {
                 within(&light[..3], 0.2, "lights")?;
                 unit(&light[3..], "lights")?;
             }
-            unit(&sensor_turn, "sensor_turn")?;
-            within(&sensor_place, 0.2, "sensor_place")?;
+            unit(&c.sensor_turn, "sensor_turn")?;
+            within(&c.sensor_place, 0.2, "sensor_place")?;
             within(&c.accel_end, 1e3, "accel_end")?;
             if !c.accel_end.iter().all(|a| *a > 10.0) {
                 return Err(range("accel_end"));
@@ -223,23 +245,8 @@ impl Calibration {
             within(&c.grip_place, 0.2, "grip_place")?;
             within(&c.lever, 1.0, "lever")?;
             within(&[c.motion_late_ns], 1e9, "motion_late_ns")?;
-            Ok(Controller {
-                lights,
-                sensor_turn,
-                sensor_place,
-                accel_end: c.accel_end,
-                gyro_end: c.gyro_end,
-                light_half_angle: c.light_half_angle,
-                grip_place: c.grip_place,
-                lever: c.lever,
-                motion_late_ns: c.motion_late_ns,
-            })
-        })?;
-        Ok(Calibration {
-            cameras,
-            head_late_ns: file.head_late_ns,
-            controllers,
-        })
+        }
+        Ok(self)
     }
 
     /// Whether the headset's own factory calibration is the one this file was made for: every
@@ -350,7 +357,7 @@ pub(crate) mod tests {
     use super::*;
 
     /// A lens of the headset measured (camera 0 of the first sitting) and its four-term fit.
-    const FACTORY: [f64; 29] = [
+    pub(crate) const FACTORY: [f64; 29] = [
         380.00977, 0.0, 508.36072, 0.0, 380.00977, 506.99396, 0.0, 0.0, 1.0, 0.5, 0.1, 0.0, 0.0,
         0.0, 0.8, 0.2, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     ];
@@ -524,6 +531,10 @@ pub(crate) mod tests {
             (
                 "late 2 s",
                 Box::new(|v| v["controllers"][0]["motion_late_ns"] = 2e9.into()),
+            ),
+            (
+                "head late 2 s",
+                Box::new(|v| v["head_late_ns"] = 2e9.into()),
             ),
             (
                 "missing field",
