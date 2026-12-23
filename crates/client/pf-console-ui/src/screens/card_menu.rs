@@ -2644,13 +2644,13 @@ mod tests {
             format!("network check: {}", check.join(" ")),
         ];
         let want = [
-            "clipboard: yes yes yes yes yes yes yes yes",
-            "clipboard on a TV: no yes no no no no no no",
-            "keep address: yes yes no no yes no no no",
-            "keep address on a TV: yes yes no no yes no no no",
-            "home screen: no yes no no no no no no",
-            "home screen on a TV: no no no no no no no no",
-            "network check: check speed speed speed speed speed speed speed",
+            "clipboard: yes yes yes yes yes yes yes yes yes",
+            "clipboard on a TV: no yes no no no no no no no",
+            "keep address: yes yes no no yes no no no no",
+            "keep address on a TV: yes yes no no yes no no no no",
+            "home screen: no yes no no no no no no no",
+            "home screen on a TV: no no no no no no no no no",
+            "network check: check speed speed speed speed speed speed speed speed",
         ];
         assert_eq!(got.join("\n"), want.join("\n"));
     }

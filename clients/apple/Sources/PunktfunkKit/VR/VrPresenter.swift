@@ -4,8 +4,9 @@
 //
 // Each refresh asks the head tracker for the pose at the moment that refresh is seen and draws
 // with it, so a refresh that comes late still shows the head where it is. The newest frame is
-// turned to that pose over the waiting room, as `VrFrameRule` says, and a card of text stands in
-// the room or over the frame, as `VrCardRule` says. The refresh path waits on nothing but the drawable: the tracker's
+// turned to that pose over the waiting room, as `VrFrameRule` says. A card of text stands in the room
+// or over the frame, as `VrCardRule` says, and a flat game's picture on the room screen, as
+// `VrRoomScreenRule` says. The refresh path waits on nothing but the drawable: the tracker's
 // `pose(at:)` takes no lock a USB thread holds for long, and the frame's, the card's, the light's and
 // the counters' locks are held for a few stores. Nothing logs, and the only allocations per refresh
 // are inside Metal's calls: the command buffer and its handlers.
@@ -53,8 +54,9 @@ public final class VrPresenter: @unchecked Sendable {
     private let presented: MTLDrawablePresentedHandler
     private let completed: MTLCommandBufferHandler
     private let blackPresented: MTLDrawablePresentedHandler
-    /// The newest converted frame, swapped in by `submit`.
-    private let newest = OSAllocatedUnfairLock<Frame?>(uncheckedState: nil)
+    /// The newest converted frame, swapped in by `submit`, and the room screen, nil before its first
+    /// call. One lock, so that a stream with no room screen takes no other.
+    private let newest = OSAllocatedUnfairLock<(frame: Frame?, screen: RoomScreen?)>(uncheckedState: (nil, nil))
     /// The card to show, number 0 for none, swapped in by `say`.
     private let newestCard = OSAllocatedUnfairLock<(number: UInt64, overGame: Bool)>(initialState: (0, false))
     private let hdr: VrHdr
@@ -77,11 +79,25 @@ public final class VrPresenter: @unchecked Sendable {
         let number: UInt64
     }
 
+    private struct RoomScreen {
+        var state = VrRoomScreenState.hidden
+        /// The newest picture and the light its codes are made for. It stays until the next one: one
+        /// that was hidden still has to fade out.
+        var picture: (drawn: VrRoomScreenPicture, light: VrLight)?
+        /// The picture came since the screen was hidden last.
+        var isNew = false
+        /// When the picture came, or when the screen stopped being hidden, if that is later.
+        var since: CFTimeInterval = 0
+        /// Counts the wishes for a new place: each `placeRoomScreen` and each `hidden`.
+        var places = 0
+    }
+
     // The link thread's own state.
     var period: CFTimeInterval = 1.0 / 90
     private var view = VrView.origin
     private var room: (centre: SIMD3<Float>, generation: UInt64)?
     private var card = VrCardRule()
+    private var screen = VrRoomScreenRule()
     private var onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)?
     /// The number of the frame drawn last.
     private var lastDrawn: UInt64 = 0
@@ -272,7 +288,7 @@ public final class VrPresenter: @unchecked Sendable {
         let frame = Frame(
             texture: texture, light: light, renderPose: renderPose,
             generation: trackingGeneration, arrival: CACurrentMediaTime(), number: submits)
-        newest.withLockUnchecked { $0 = frame }
+        newest.withLockUnchecked { $0.frame = frame }
         tally.submitted()
     }
 
@@ -284,21 +300,61 @@ public final class VrPresenter: @unchecked Sendable {
         newestCard.withLock { $0 = card }
     }
 
+    /// Hands the presenter a decoded picture for the room screen, of any size, SDR or HDR. It is
+    /// drawn once the screen is `shown`, and stays until the next one, however long that takes. Call from
+    /// one thread at a time, which need not be `submit`'s; returns once the picture is queued on the GPU.
+    public func submitRoomScreen(_ image: ReadyImage) {
+        let light = lights.withLock { $0.light(pq: image.isHDR) }
+        guard let drawn = renderer.convertRoomScreen(image, white: hdr.white(light)) else { return }
+        change { ($0.picture, $0.isNew, $0.since) = ((drawn, light), true, CACurrentMediaTime()) }
+    }
+
+    /// Fades the room screen in or out from the next refresh on. Any thread. Stop its pictures before
+    /// it is `hidden`: one that comes later is taken for the next game's. What a wearer has to read
+    /// while it shows must be `overGame`: the screen hides other words.
+    public func setRoomScreen(_ state: VrRoomScreenState) {
+        change {
+            if state == .hidden {
+                ($0.isNew, $0.places) = (false, $0.places + 1)
+            } else if $0.state == .hidden {
+                $0.since = CACurrentMediaTime()
+            }
+            $0.state = state
+        }
+    }
+
+    /// Fades the room screen out where it is and in again where the head looks then; a faded one stands
+    /// there when it is next `shown`. For a player who recentres in SteamVR, which nothing on this Mac hears
+    /// of, so nothing calls it. By itself the screen goes along when the floor moves, and is placed
+    /// again when a new tracking generation finds the head more than 0.2 m or 15° from where it was: the
+    /// axes are new, or tracking was lost for over 100 ms. Any thread.
+    public func placeRoomScreen() { change { $0.places += 1 } }
+
+    private func change(_ body: (inout RoomScreen) -> Void) {
+        // Freeing a texture takes long, and the link thread waits for this lock.
+        let old = newest.withLockUnchecked { newest in
+            let old = newest.screen
+            var screen = old ?? RoomScreen()
+            body(&screen)
+            newest.screen = screen
+            return old
+        }
+        withExtendedLifetime(old) {}
+    }
+
     /// What the presenter has counted since `start`.
-    public func stats() -> VrPresentStats { tally.snapshot() }
+    public func stats() -> VrPresentStats {
+        var stats = tally.snapshot()
+        if let screen = newest.withLockUnchecked({ $0.screen }), screen.state != .hidden {
+            stats.roomScreenWaitS = CACurrentMediaTime() - screen.since
+        }
+        return stats
+    }
 
     /// One refresh, on the link thread.
     fileprivate func refresh(_ update: CAMetalDisplayLink.Update) {
         let now = CACurrentMediaTime()
         let target = update.targetPresentationTimestamp
-        let poseNs = Int64((target + Self.photonDelayRefreshes * period) * 1e9)
-        let pose = tracker.pose(at: poseNs)
-        if let pose {
-            view = VrView(position: pose.position, orientation: pose.orientation)
-            if room?.generation != pose.trackingGeneration {
-                room = (Self.roomCentre(under: pose.position), pose.trackingGeneration)
-            }
-        }
         guard let cb = renderer.queue.makeCommandBuffer() else { return }
         let drawable = update.drawable
         let drawn = draw(cb, into: drawable.texture, now: now, target: target)
@@ -306,6 +362,7 @@ public final class VrPresenter: @unchecked Sendable {
         cb.addCompletedHandler(completed)
         cb.present(drawable)
         cb.commit()
+        let (pose, poseNs) = drawn.head
         let nowNs = Int64(now * 1e9)
         tally.refreshed(
             at: now, deadline: update.targetTimestamp, target: target, drawable: drawable.drawableID, use: drawn.use,
@@ -329,24 +386,57 @@ public final class VrPresenter: @unchecked Sendable {
         return f.renderPose
     }
 
-    /// Encodes the refresh shown at `target`: the newest frame over the room, with the card,
-    /// all in the codes of the light the panel is in, or black while the light changes. `shown` hears of its
-    /// present; `frame` is the newest frame, drawn unless `use` is the room alone.
+    /// The tracker's head at the moment a refresh shown at `target` is seen, and that moment in ns. The
+    /// refresh is drawn for it; without a pose, for the last one there was.
+    private func head(at target: CFTimeInterval) -> (pose: Psvr2Pose?, ns: Int64) {
+        let ns = Int64((target + Self.photonDelayRefreshes * period) * 1e9)
+        let pose = tracker.pose(at: ns)
+        if let pose {
+            view = VrView(position: pose.position, orientation: pose.orientation)
+            if room?.generation != pose.trackingGeneration {
+                room = (Self.roomCentre(under: pose.position), pose.trackingGeneration)
+            }
+        }
+        return (pose, ns)
+    }
+
+    /// Encodes the refresh shown at `target` for `head`: the newest frame over the room, with the card and
+    /// the room screen, all in the codes of the light the panel is in, or black while the light changes.
+    /// `shown` hears of its present; `frame` is the newest frame, drawn unless `use` is the room alone.
     func draw(_ cb: MTLCommandBuffer, into texture: MTLTexture, now: CFTimeInterval, target: CFTimeInterval)
-        -> (use: VrFrameRule.Use, shown: MTLDrawablePresentedHandler, frame: Frame?) {
-        let newest = newest.withLockUnchecked { $0 }
+        -> (use: VrFrameRule.Use, shown: MTLDrawablePresentedHandler, frame: Frame?, head: (pose: Psvr2Pose?, ns: Int64)) {
+        let head = head(at: target)
+        let (newest, asked) = newest.withLockUnchecked { $0 }
         let draw = Self.frameDraw(newest, seenAt: target, head: view.orientation, generation: room?.generation)
         let said = newestCard.withLock { $0 }
         let card = card.refresh(
             said.number, overGame: said.overGame, view: view, generation: room?.generation, at: target)
+        let screen = asked.flatMap { asked -> (VrRoomScreenDraw, VrLight)? in
+            let at = screen.refresh(
+                asked.state, hasPicture: asked.isNew, places: asked.places, view: view, generation: room?.generation,
+                at: target)
+            guard let at, let (drawn, light) = asked.picture else { return nil }
+            return (VrRoomScreenDraw(picture: drawn, place: at.place, weight: at.weight), light)
+        }
         let step = lights.withLock {
-            $0.refresh(draw.frame == nil ? nil : newest?.light, now: now, target: target, period: period)
+            var light = draw.frame == nil ? nil : newest?.light
+            // HDR light shows SDR codes right too, so it stays while either stream's last picture needs
+            // it, even one no longer drawn: each change is a moment of black in the middle of a game.
+            if let screen { light = $0.light(pq: screen.1 == .hdr || newest?.light == .hdr) }
+            return $0.refresh(light, now: now, target: target, period: period)
         }
         switch step {
         case .show(let light):
+            let white = hdr.white(light)
+            let shown = screen.map { shown, own in
+                var shown = shown
+                shown.scale = white / hdr.white(own)
+                shown.frameScale = white / hdr.white(newest?.light ?? light)
+                return shown
+            }
             renderer.encode(cb, into: texture, view: view, room: room?.centre ?? .zero,
-                            white: hdr.white(light), frame: draw.frame, card: card)
-            return (draw.use, presented, newest)
+                            white: white, frame: draw.frame, card: card, screen: shown)
+            return (draw.use, presented, newest, head)
         case .black(let ask):
             renderer.encodeBlack(cb, into: texture)
             if let ask {
@@ -355,7 +445,7 @@ public final class VrPresenter: @unchecked Sendable {
                     lights.withLock { $0.answered(taken, at: now) }
                 }
             }
-            return (.room, blackPresented, newest)
+            return (.room, blackPresented, newest, head)
         }
     }
 
@@ -685,6 +775,12 @@ public struct VrPresentStats: Sendable, Equatable {
     public var gpuMs = VrSpread()
     /// Seconds from the first present to each gap that missed refreshes; the first 4096.
     public var missedAt: [Double] = []
+    /// How long the room screen has waited for its next picture, or for its first since it stopped
+    /// being hidden; nil while it is hidden.
+    public var roomScreenWaitS: Double?
+    /// The room screen's picture is late: the caller says so on the card. The screen never tells by
+    /// itself.
+    public var roomScreenIsStale: Bool { (roomScreenWaitS ?? 0) > VrRoomScreen.staleS }
 }
 
 /// A distribution's count, least, median and most. The median is good to 0.05 ms.

@@ -236,6 +236,9 @@ buffers make the driver write HDR, eight-bit ones SDR.
 **Pose plane**: shared memory the host writes the newest VR state into and the VR driver reads
 without a system call. A read returns one whole sample or none.
 
+**Glide**: the way a VR hand is shown to take, within 100 ms, from where it stood while no camera
+of the headset saw it to where the cameras found it again.
+
 **Tracking generation**: a number the client's head tracker raises each time it starts over, as
 after reports that arrive out of step. Poses of two generations are measured from different
 origins, so a frame drawn for one is never turned by a pose of the other. It stays off the wire.
@@ -250,6 +253,12 @@ level, with SDR white at a lower code: white looks the same, and highlights have
 **Waiting room**: a dim, empty space with a floor and a horizon that the client draws in the
 headset, following the head, whenever no fresh frame is there to show. It also fills any part
 of an eye a frame does not cover.
+
+**Flat game**: a game that draws one ordinary picture, not one for each eye.
+
+**Room screen**: the large flat screen the client stands in the room, straight ahead of the player,
+with a flat game's picture on it. That picture is the VR session's screen 1, a second video stream
+beside the eyes'. The waiting room and SteamVR's frames show behind the room screen, dimmed.
 
 ## Controllers
 

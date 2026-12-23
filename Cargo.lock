@@ -3789,6 +3789,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
+name = "pf-amcodec"
+version = "0.49.0"
+dependencies = [
+ "libc",
+ "pf-bitstream",
+ "pf-v4l2dec",
+ "pf-video-codec",
+]
+
+[[package]]
 name = "pf-audio"
 version = "0.49.0"
 dependencies = [
@@ -3985,6 +3995,7 @@ dependencies = [
  "serde",
  "serde_json",
  "skia-safe",
+ "tokio",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -4832,6 +4843,23 @@ dependencies = [
  "punktfunk-ffi",
  "serde",
  "serde_json",
+ "skia-safe",
+ "tracing",
+]
+
+[[package]]
+name = "punktfunk-client-kodi"
+version = "0.49.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "miniz_oxide 0.8.9",
+ "pf-amcodec",
+ "pf-client-core",
+ "pf-console-app",
+ "pf-console-ui",
+ "punktfunk-core",
+ "sdl3",
  "skia-safe",
  "tracing",
 ]

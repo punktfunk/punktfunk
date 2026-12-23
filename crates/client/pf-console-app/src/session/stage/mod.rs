@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pf_client_core::trust::PresentPriority;
+use punktfunk_core::config::{hz_label, millihz_period_ns, Mode};
 use punktfunk_core::quic;
 
 use crate::core::media::{AudioPlane, FeedFlags, VideoSink, VideoSinkCaps};
@@ -77,9 +78,9 @@ pub enum SinkResult {
 /// Everything the sink needs to know up front.
 #[derive(Clone, Copy)]
 pub struct SinkConfig {
-    /// Negotiated host cadence — never the panel's: it is the adaptive cushion's ceiling in
-    /// [`Pacing`], and what converts the smoothness budget into time.
-    pub stream_hz: u32,
+    /// The mode the host delivers, never the panel's. One period of its exact rate is what
+    /// [`Pacing`] runs at: the adaptive cushion's ceiling, and one frame of Smoothness.
+    pub mode: Mode,
     pub present_priority: PresentPriority,
     /// Whether the host asked for decode-latency reports (its ABR controller).
     pub report_decode_latency: bool,
@@ -154,7 +155,6 @@ pub struct VideoStage {
 
 impl VideoStage {
     pub fn new(sink: Box<dyn VideoSink>, stats: Arc<StreamStats>, cfg: &SinkConfig) -> Self {
-        let stream_hz = cfg.stream_hz.max(1);
         let audio_plane = sink.audio_plane();
         let caps = sink.caps();
         // A decoder that paces on its audio plane paces nothing without one.
@@ -166,10 +166,10 @@ impl VideoStage {
             }
             p => p,
         };
-        let pacing = Pacing::new(1_000_000_000 / u64::from(stream_hz), priority, caps);
+        let pacing = Pacing::new(millihz_period_ns(cfg.mode.millihz()), priority, caps);
         let timing = FeedTiming::new(cfg.report_decode_latency);
         let recovery = Recovery::new(Arc::clone(&stats));
-        tracing::info!(?priority, stream_hz, "video presentation");
+        tracing::info!(?priority, stream_hz = %hz_label(cfg.mode.millihz()), "video presentation");
         Self {
             parts: AuParts::default(),
             caps,
@@ -180,7 +180,7 @@ impl VideoStage {
             priority,
             // What the media assembly gave a plane carrying the stream's audio.
             plane_lead_ms: crate::session::timeline::smooth_cushion_ms(
-                stream_hz,
+                cfg.mode.refresh_hz,
                 cfg.present_priority,
             ),
             au_base_ns: None,
@@ -274,15 +274,14 @@ impl VideoStage {
         self.pacing.take_trace()
     }
 
-    /// The host now delivers `stream_hz` on this decoder: a refresh change keeps the format, so
-    /// nothing reopens. Re-paces the video and, for a plane carrying the stream's audio, raises
-    /// its lead to the new Smoothness budget when that is larger.
-    pub fn set_stream_hz(&mut self, stream_hz: u32, audio_rides_plane: bool) {
-        let stream_hz = stream_hz.max(1);
+    /// The host now delivers `mode` on this decoder: a refresh change keeps the format, so
+    /// nothing reopens. Re-paces the video to its exact rate and, for a plane carrying the
+    /// stream's audio, raises its lead to the new Smoothness budget when that is larger.
+    pub fn set_mode(&mut self, mode: Mode, audio_rides_plane: bool) {
         self.pacing
-            .set_source_interval(1_000_000_000 / u64::from(stream_hz));
-        tracing::info!(stream_hz, "video presentation re-paced");
-        let lead = crate::session::timeline::smooth_cushion_ms(stream_hz, self.priority);
+            .set_source_interval(millihz_period_ns(mode.millihz()));
+        tracing::info!(stream_hz = %hz_label(mode.millihz()), "video presentation re-paced");
+        let lead = crate::session::timeline::smooth_cushion_ms(mode.refresh_hz, self.priority);
         if let Some(plane) = self.audio_plane.as_deref().filter(|_| audio_rides_plane) {
             if lead > self.plane_lead_ms {
                 plane.set_extra_lead_ms(lead);
@@ -357,6 +356,11 @@ impl VideoStage {
     /// Whether the sink times its own decoder, so its picture is out when a feed returns.
     pub fn times_decode(&self) -> bool {
         self.sink.decode_us().is_some()
+    }
+
+    /// Whether the decoder asks for a keyframe with nothing lost ([`VideoSink::keyframe_due`]).
+    pub fn keyframe_due(&self) -> bool {
+        self.sink.keyframe_due()
     }
 
     /// Present one delivery or skip it, then sample the backlog. Owns AU reassembly, timeline,
@@ -515,6 +519,9 @@ mod tests {
     /// What a fed frame answers here: no sink reports its decode time to the host.
     const PRESENTED: SinkResult = SinkResult::Presented { decode_us: None };
 
+    const SIXTY: Mode = Mode::exact(1920, 1080, 60_000);
+    const FRACTIONAL: Mode = Mode::exact(1920, 1080, 59_940);
+
     /// Hand-driven clock for deterministic mapping. Without it, sink reports no clock.
     #[derive(Default)]
     struct FakeClock {
@@ -667,6 +674,10 @@ mod tests {
     }
 
     fn harness_with(sink: FakeSink, present_priority: PresentPriority) -> Harness {
+        harness_at(SIXTY, sink, present_priority)
+    }
+
+    fn harness_at(mode: Mode, sink: FakeSink, present_priority: PresentPriority) -> Harness {
         let clock = Arc::clone(&sink.clock);
         // Recorder outlives the boxed sink; kept as Arc before sink transfer.
         let fed = Arc::new(Mutex::new(Vec::new()));
@@ -679,7 +690,7 @@ mod tests {
             Box::new(sink),
             Arc::new(StreamStats::default()),
             &SinkConfig {
-                stream_hz: 60,
+                mode,
                 present_priority,
                 report_decode_latency: false,
             },
@@ -858,7 +869,7 @@ mod tests {
             Box::new(CountingSink::default()),
             Arc::new(StreamStats::default()),
             &SinkConfig {
-                stream_hz: 60,
+                mode: SIXTY,
                 present_priority: PresentPriority::Latency,
                 report_decode_latency: false,
             },
@@ -1173,6 +1184,57 @@ mod tests {
             paced - bare >= 2 * 16_666_666,
             "two stream periods of extra lead"
         );
+    }
+
+    /// A stage that lines `buffer` frames of Smoothness up on slots of the stream's period.
+    fn harness_on_slots(mode: Mode, buffer: u8) -> Harness {
+        let sink = FakeSink {
+            plane_paced: true,
+            plane: Some(Arc::new(FakePlane)),
+            ..FakeSink::default()
+        };
+        harness_at(mode, sink, PresentPriority::Smooth { buffer })
+    }
+
+    /// One Smoothness frame lasts one period of the stream's exact rate.
+    #[test]
+    fn a_smoothness_frame_lasts_one_exact_period() {
+        for (mode, period_ns) in [(FRACTIONAL, 16_683_350), (SIXTY, 16_666_667)] {
+            let cushion = |buffer| {
+                let h = harness_on_slots(mode, buffer);
+                h.stage.pacing_health().cushion_ns
+            };
+            assert_eq!(cushion(2) - cushion(1), period_ns, "{mode:?}");
+        }
+    }
+
+    /// Every picture of a steady stream gets the slot after its predecessor's for 20 s, on a
+    /// stage opened at the stream's rate or moved to it. Paced at 60 Hz, a 59.94 Hz stream
+    /// skips a slot about every 17 s: one stamp then steps two periods.
+    #[test]
+    fn a_fractional_rate_skips_no_slot() {
+        for (open, live) in [
+            (SIXTY, SIXTY),
+            (FRACTIONAL, FRACTIONAL),
+            (SIXTY, FRACTIONAL),
+            (FRACTIONAL, SIXTY),
+        ] {
+            let mut h = harness_on_slots(open, 2);
+            if live != open {
+                h.stage.set_mode(live, false);
+            }
+            for index in 0..1_200 {
+                let pts_ns = u64::from(index) * millihz_period_ns(live.millihz());
+                h.clock.set(pts_ns);
+                let picture = WireFrame {
+                    pts_ns,
+                    ..frame(index, None, index == 0, false)
+                };
+                assert_eq!(h.stage.submit(&picture), PRESENTED);
+            }
+            let longest = h.stage.take_cadence_trace().assigned.max_ns;
+            assert_eq!(longest, 17_000_000, "opened at {open:?}, live {live:?}");
+        }
     }
 
     /// An intra-only sink never holds for a re-anchor: the frame after a loss decodes alone.

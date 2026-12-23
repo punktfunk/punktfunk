@@ -748,6 +748,7 @@
 	"player_mouse_mode_keys_hint": "Second line of the mouse input hint. keys is the mouse-mode chord from the client's shortcut table, e.g. Ctrl+Alt+Shift+M or ⌃⌥⇧M.",
 	"player_inhibit_shortcuts_hint": "keys lists the system shortcuts this client captures, from its shortcut table, e.g. Alt+Tab, Super, … or ⌘Space, ⌘Tab.",
 	"player_cursor_gestures_hint": "TV remote setting. button is the remote's confirm key the client names, e.g. OK.",
+	"player_pad_mic": "TV setting. The microphone inside a DualSense, not one on the TV.",
 	"player_game_picture": "TV setting. Game is the TV's own picture mode; use the name its picture menu shows.",
 	"player_raw_mouse": "Browser client. Raw input is the gaming term: the mouse's movement before the operating system's pointer speed and acceleration.",
 	"about_stream_controls": "Row in About that opens the keys, controller chords and gestures that work in a stream.",

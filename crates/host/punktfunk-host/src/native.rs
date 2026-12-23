@@ -2017,7 +2017,9 @@ fn begin_record(
     use punktfunk_core::abr::record::{AskedBy, Config, Control};
     let (mode, fixed) = (n.welcome.mode, !n.terms.bitrate_auto());
     let format = punktfunk_core::quic::VideoFormat::of_welcome(&n.welcome);
-    let pin_kbps = n.terms.pyrowave_pin_kbps(&n.terms.intent.picture(), format);
+    let bounds_kbps = n
+        .terms
+        .pyrowave_bounds_kbps(&n.terms.intent.picture(), format);
     let config = Config {
         width: mode.width as u16,
         height: mode.height as u16,
@@ -2037,8 +2039,9 @@ fn begin_record(
             (false, None) => Control::ClientAsks,
         },
         path: None,
-        upper_kbps: pin_kbps.or_else(|| abr::upper_kbps(mode, format)),
+        upper_kbps: bounds_kbps.map_or_else(|| abr::upper_kbps(mode, format), |b| Some(b.1)),
         opening_kbps: Some(n.welcome.bitrate_kbps),
+        lower_kbps: bounds_kbps.map(|b| b.0),
     };
     let by = if fixed { AskedBy::Fixed } else { AskedBy::Host };
     let device = fp_hex.and_then(|fp| fp.get(..12)).unwrap_or("unpaired");

@@ -59,6 +59,7 @@ BUILDS = [
     ("arch", "Cargo.toml", "x86_64-unknown-linux-gnu", LINUX_HOST_AND_CLIENT, LINUX_HOST_FEATURES),
     ("flatpak", "Cargo.toml", "x86_64-unknown-linux-gnu",
      ["punktfunk-client-linux", "punktfunk-client-session", "punktfunk-cli"], None),
+    ("kodi", "Cargo.toml", "aarch64-unknown-linux-gnu", ["punktfunk-client-kodi"], None),
     ("setup-binary", "Cargo.toml", "x86_64-unknown-linux-musl", ["punktfunk-setup"], None),
     ("installer-smoke", "Cargo.toml", "x86_64-unknown-linux-musl", ["punktfunk-setup"], None),
 ]
@@ -78,6 +79,7 @@ RECIPES = {
     "nix": ["packaging/nix/*.nix", "flake.nix"],
     "flatpak": ["packaging/flatpak/*.yml", "packaging/flatpak/*.sh", "packaging/flatpak/*.py"],
     "macos-host": ["packaging/macos/*.sh"],
+    "kodi": ["packaging/kodi/*.sh"],
 }
 
 

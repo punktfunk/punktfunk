@@ -1,0 +1,106 @@
+{
+  "thumbnail": "playstation_vr2_sense_left_thumbnail.png",
+  "components": {
+    "body": {
+      "filename": "playstation_vr2_sense_left.obj"
+    },
+    "openxr_grip": {
+      "component_local": {
+        "origin": [
+          0.007,
+          -0.00182941,
+          0.1019482
+        ],
+        "rotate_xyz": [
+          20.6,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "openxr_aim": {
+      "component_local": {
+        "origin": [
+          0.007,
+          -0.03894766,
+          0.00949694
+        ],
+        "rotate_xyz": [
+          -39.4,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "tip": {
+      "component_local": {
+        "origin": [
+          0.016694,
+          -0.02522,
+          0.024687
+        ],
+        "rotate_xyz": [
+          -37.4,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "grip": {
+      "component_local": {
+        "origin": [
+          0.0,
+          0.003,
+          0.097
+        ],
+        "rotate_xyz": [
+          5.037,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "handgrip": {
+      "component_local": {
+        "origin": [
+          0.0,
+          0.003,
+          0.097
+        ],
+        "rotate_xyz": [
+          5.037,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "openxr_handmodel": {
+      "component_local": {
+        "origin": [
+          -0.01125,
+          -0.00182941,
+          0.1019482
+        ],
+        "rotate_xyz": [
+          -39.4,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "base": {
+      "component_local": {
+        "origin": [
+          -0.0056,
+          -0.0175,
+          0.1682
+        ],
+        "rotate_xyz": [
+          0.0,
+          180.0,
+          0.0
+        ]
+      }
+    }
+  }
+}

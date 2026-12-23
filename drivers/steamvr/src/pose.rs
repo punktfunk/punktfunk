@@ -24,8 +24,9 @@ pub const LEAD_NS: i64 = 100_000_000;
 /// Where the OpenXR grip pose lies in the raw pose of SteamVR's Quest 2 controller: metres, x for
 /// the left hand and mirrored for the right, then a turn about x in degrees. Both numbers are
 /// component `openxr_grip` of render models `oculus_quest2_controller_{left,right}`. Monado's
-/// PlayStation VR2 Sense driver uses the same ones for the Sense (`T_steamvrroot_xrgrip`).
-const GRIP_IN_RAW: ([f64; 3], f64) = ([0.007, -0.001_829_41, 0.101_948_2], 20.6);
+/// PlayStation VR2 Sense driver uses the same ones for the Sense (`T_steamvrroot_xrgrip`), and so
+/// do this driver's own render models of it.
+pub const GRIP_IN_RAW: ([f64; 3], f64) = ([0.007, -0.001_829_41, 0.101_948_2], 20.6);
 
 /// OpenVR's `ETrackingResult`.
 mod result {

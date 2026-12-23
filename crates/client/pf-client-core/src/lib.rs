@@ -42,15 +42,17 @@ pub mod gamepad;
 // The advert fold and the saved-host match, without mDNS, so every target folds the same way.
 #[cfg(portable)]
 pub mod host_list;
-// The pad decisions without SDL (routing, feedback, DualSense packets), so their tests run on the Mac too.
+// The pad decisions without SDL (routing, feedback), so their tests run on the Mac too.
 #[cfg(all(test, target_vendor = "apple"))]
 #[path = "gamepad"]
 mod gamepad {
-    mod ds5;
     mod feedback;
     mod numbers;
     mod route;
 }
+// Raw DualSense effects packets, for every client whose pads are SDL's.
+#[cfg(portable)]
+pub mod ds5;
 // Player numbers on controllers: the rules every pad stack shares, and the remembered order.
 #[cfg(portable)]
 pub mod players;

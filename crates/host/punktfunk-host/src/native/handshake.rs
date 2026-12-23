@@ -651,12 +651,13 @@ impl SessionTerms {
         self.hello.bitrate_kbps == 0
     }
 
-    /// The most a PyroWave stream of `picture` in `format` uses; `None` for another codec.
-    pub(in crate::native) fn pyrowave_pin_kbps(
+    /// The least and the most a PyroWave stream of `picture` in `format` uses; `None` for another
+    /// codec.
+    pub(in crate::native) fn pyrowave_bounds_kbps(
         &self,
         picture: &super::geometry::Picture,
         format: punktfunk_core::quic::VideoFormat,
-    ) -> Option<u32> {
+    ) -> Option<(u32, u32)> {
         let chroma = if format.chroma_format == punktfunk_core::quic::CHROMA_IDC_444 {
             crate::encode::ChromaFormat::Yuv444
         } else {
@@ -664,7 +665,7 @@ impl SessionTerms {
         };
         let (bpp, most) = (self.pyrowave_bpp, self.pyrowave_max_kbps);
         (format.codec == crate::encode::Codec::PyroWave).then(|| {
-            super::bitrate::pyrowave_bounds_kbps(picture, chroma, format.bit_depth, bpp, most).1
+            super::bitrate::pyrowave_bounds_kbps(picture, chroma, format.bit_depth, bpp, most)
         })
     }
 
@@ -687,16 +688,16 @@ pub(super) async fn negotiate(
     recv: &mut super::link::CtlReader,
 ) -> Result<Negotiated> {
     let mut hello = n.first.hello.clone();
-    // Linux: the GPU this connect most likely lands on, a dedicated launch's or the desktop's.
-    // The route settles it below.
+    // Linux: the GPU this connect most likely lands on: a dedicated launch's, a Game Mode
+    // takeover's or the desktop's. The route settles it below.
     #[cfg(target_os = "linux")]
     let mut encoder = {
-        let spawns = matches!(n.source, Punktfunk1Source::Virtual)
-            && !super::plays_seat_mode()
-            && dedicated_launch(&n, &hello);
+        let routed = matches!(n.source, Punktfunk1Source::Virtual) && !super::plays_seat_mode();
+        let spawns = routed && dedicated_launch(&n, &hello);
         tokio::task::spawn_blocking(move || {
-            crate::session_gpu::observe_live();
-            crate::session_gpu::encoder_on(spawns)
+            use crate::session_gpu::{encoder_on, observe_live, takes_over_game_mode};
+            observe_live();
+            encoder_on(spawns || (routed && takes_over_game_mode()))
         })
         .await
         .context("session GPU task")?

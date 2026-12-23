@@ -210,7 +210,7 @@ fn spawn_video_thread(
     present_priority: pf_client_core::trust::PresentPriority,
 ) -> Result<std::thread::JoinHandle<()>> {
     let cfg = SinkConfig {
-        stream_hz: client.mode().refresh_hz,
+        mode: client.mode(),
         report_decode_latency: client.wants_decode_latency(),
         present_priority,
     };

@@ -60,8 +60,9 @@ const CHORDS: [(u32, u32); 2] = [
 /// What one step produced besides wire input.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Routed {
-    /// A shortcut on this pad opened or closed the dial, or the dial's Back closed it.
-    ToggleDial(u8),
+    /// A shortcut opened or closed the dial, or the dial's Back closed it: on this pad, or on a
+    /// keyboard or a remote.
+    ToggleDial(Option<u8>),
     /// A press the open dial takes.
     Dial(MenuEvent),
     /// A shortcut fired this quick action.
@@ -75,6 +76,31 @@ struct Slot {
     swallowed: u32,
     dial: PadDial,
     engine: Engine,
+}
+
+/// The bindings the stream can act on, and the key combinations whose every key this build
+/// knows.
+pub(super) fn bindings_here(
+    shortcuts: &Shortcuts,
+    ring: &OverlayConfig,
+) -> (Vec<Binding>, Vec<Shortcut>) {
+    let keys: Vec<Shortcut> = (ring.shortcuts.iter())
+        .filter(|s| !key_events(&s.keys, Phase::Tap).is_empty())
+        .cloned()
+        .collect();
+    let bindings = (shortcuts.bindings.iter())
+        .filter(|b| match &b.action {
+            Action::Ring => true,
+            Action::Slot(SlotId::Shortcut(id)) => keys.iter().any(|s| s.id == *id),
+            Action::Slot(slot) => matches!(
+                slot,
+                SlotId::EndStream | SlotId::DisconnectLinger | SlotId::Stats | SlotId::PadMouse
+            ),
+            Action::Unknown(_) => false,
+        })
+        .cloned()
+        .collect();
+    (bindings, keys)
 }
 
 /// Per-slot state across samples, the shortcuts every slot's engine runs, and the edges of the
@@ -94,22 +120,7 @@ impl PadRouter {
     /// without it, and the key combinations `ring` names. The rest stay game input. `face` is
     /// the wire bits under the labels A, B, X and Y.
     pub fn new(shortcuts: &Shortcuts, ring: &OverlayConfig, face: [u32; 4]) -> Self {
-        let keys: Vec<Shortcut> = (ring.shortcuts.iter())
-            .filter(|s| !key_events(&s.keys, Phase::Tap).is_empty())
-            .cloned()
-            .collect();
-        let bindings = (shortcuts.bindings.iter())
-            .filter(|b| match &b.action {
-                Action::Ring => true,
-                Action::Slot(SlotId::Shortcut(id)) => keys.iter().any(|s| s.id == *id),
-                Action::Slot(slot) => matches!(
-                    slot,
-                    SlotId::EndStream | SlotId::DisconnectLinger | SlotId::Stats | SlotId::PadMouse
-                ),
-                Action::Unknown(_) => false,
-            })
-            .cloned()
-            .collect();
+        let (bindings, keys) = bindings_here(shortcuts, ring);
         Self {
             slots: Default::default(),
             bindings,
@@ -359,7 +370,7 @@ impl Slot {
                 Out::Forward(bit, down) => match self.dial.button(bit, down, dial_open) {
                     PadRoute::Forward => wire.push(bit_event(bit, down, pad)),
                     PadRoute::Drop => {}
-                    PadRoute::Menu(MenuEvent::Back) => routed.push(Routed::ToggleDial(pad)),
+                    PadRoute::Menu(MenuEvent::Back) => routed.push(Routed::ToggleDial(Some(pad))),
                     PadRoute::Menu(ev) => routed.push(Routed::Dial(ev)),
                 },
                 Out::Lift(bits) => {
@@ -367,7 +378,7 @@ impl Slot {
                         wire.push(bit_event(bit, false, pad));
                     }
                 }
-                Out::Fire(action, phase) => fire(pad, &action, phase, keys, wire, routed),
+                Out::Fire(action, phase) => fire(Some(pad), &action, phase, keys, wire, routed),
             }
         }
     }
@@ -381,10 +392,10 @@ impl Slot {
     }
 }
 
-/// A fired shortcut on `pad`: the dial toggles, a key combination goes down or up on the host
+/// A fired shortcut on `pad`, or on the keyboard: the dial toggles, a key combination goes down or up on the host
 /// ([`key_events`]), a quick action goes to the main thread.
-fn fire(
-    pad: u8,
+pub(super) fn fire(
+    pad: Option<u8>,
     action: &Action,
     phase: Phase,
     keys: &[Shortcut],
@@ -862,7 +873,7 @@ mod tests {
             assert_eq!(wire, [bit_event(first, true, 0)]);
             let (wire, routed) = step(&mut r, &[sample(first | confirm)], t, false);
             assert_eq!(wire, [bit_event(first, false, 0)], "the host lets go");
-            assert_eq!(routed, [Routed::ToggleDial(0)]);
+            assert_eq!(routed, [Routed::ToggleDial(Some(0))]);
             let (wire, routed) = step(&mut r, &[sample(0)], t, open);
             assert!(
                 wire.is_empty() && routed.is_empty(),
@@ -880,7 +891,7 @@ mod tests {
         assert!(wire.is_empty(), "the open dial owns every press");
         let (wire, routed) = step(&mut r, &[pad(MINUS | NX_FACE[0])], t, true);
         assert!(wire.is_empty());
-        assert_eq!(routed, [Routed::ToggleDial(0)]);
+        assert_eq!(routed, [Routed::ToggleDial(Some(0))]);
         r.dial_closed();
         step(&mut r, &[pad(0)], t, false);
         let (wire, _) = step(&mut r, &[pad(MINUS)], t, false);
@@ -943,7 +954,7 @@ mod tests {
         assert_eq!(routed, [Routed::Dial(MenuEvent::Move(MenuDir::Right))]);
         let (wire, routed) = step(&mut r, &[dualsense(gamepad::BTN_B)], t, true);
         assert!(wire.is_empty());
-        assert_eq!(routed, [Routed::ToggleDial(0)]);
+        assert_eq!(routed, [Routed::ToggleDial(Some(0))]);
     }
 
     #[test]

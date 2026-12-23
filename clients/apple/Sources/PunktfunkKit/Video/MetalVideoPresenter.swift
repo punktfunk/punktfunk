@@ -28,7 +28,7 @@ private let presenterLog = ClientLog(category: "presenter")
 ///
 /// ⚠️ One half of a pair: hosts map SDR into the PQ container at the same 203 nits (gamescope's
 /// `SDR_REFERENCE_WHITE_NITS`). A host-side SDR brightness setting deliberately moves SDR off it.
-private let hdrReferenceWhiteNits: Float = 203.0
+let hdrReferenceWhiteNits: Float = 203.0
 
 /// The SDR layer's colour tag, sRGB. An untagged layer (`colorspace = nil`) draws the BT.709
 /// stream in the display's native space: mild oversaturation on a P3 Mac or iPad, and on a tvOS

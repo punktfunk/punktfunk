@@ -51,6 +51,7 @@ pub mod glyphs;
 pub(crate) mod grid;
 pub mod icons;
 pub(crate) mod input;
+mod kept;
 pub mod launcher_icons;
 pub(crate) mod library;
 pub mod model;

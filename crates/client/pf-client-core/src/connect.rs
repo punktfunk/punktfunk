@@ -4,8 +4,9 @@
 //! adds to it ([`ConnectRequest`], [`WhoPlays`]), one connect from its click to its exit
 //! ([`Connect`]), the trust gate before a dial ([`trust_route`]), the route after an exit
 //! ([`exit_route`]), how a session exit reads
-//! ([`ConnectOutcome`]), the wake cadence ([`WakeWait`]) and where a waking host is asked and
-//! dialed ([`wake_asks`], [`woken_at`], pinned by `clients/shared/wake-vectors.json`).
+//! ([`ConnectOutcome`]), the wait for a waking host ([`wake_and_wait_with`]), its cadence
+//! ([`WakeWait`]) and where the host is asked and dialed ([`wake_asks`], [`woken_at`], pinned by
+//! `clients/shared/wake-vectors.json`).
 //!
 //! Portable, so these tables run on every target, the Mac included. `orchestrate` builds the
 //! plans, spawns the session and re-exports every item here.
@@ -13,6 +14,7 @@
 use crate::trust::{same_pin, KnownHost, KnownHosts};
 use punktfunk_core::discovery::DiscoveredHost;
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
+use std::time::Duration;
 
 /// The key a host's card, its presence and its connect go by: the pin, else `addr:port`, so
 /// unpinned records at two addresses never share one. A pinned-preset card's key is its host's
@@ -625,22 +627,26 @@ pub const WAKE_TIMEOUT_SECS: u64 = 90;
 /// Magic-packet re-send while waiting. A single packet is missed, and some NICs
 /// only wake on a fresh packet after dropping into a deeper sleep.
 pub const WAKE_RESEND_SECS: u64 = 6;
+/// How long a desktop client's wait probes, inside each second.
+pub const WAKE_PROBE: Duration = Duration::from_millis(900);
 
-/// Wake-and-wait as a one-second step so every front-end drives its own loop
-/// and still agrees on the timings — and so the behavior is testable without
-/// waiting out [`WAKE_TIMEOUT_SECS`].
+/// The cadence of [`wake_and_wait_with`], a tick per probe: at most one a second, and fewer when
+/// a probe takes longer. It holds no clock, so it is testable without waiting out
+/// [`WAKE_TIMEOUT_SECS`].
 #[derive(Clone, Debug)]
 pub struct WakeWait {
     elapsed_secs: u64,
     timeout_secs: u64,
     resend_secs: u64,
+    /// The second the next packet is due.
+    packet_due: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WakeTick {
     pub send_packet: bool,
     pub seconds: u64,
-    /// `None` = keep waiting (sleep one second, tick again).
+    /// `None` = keep waiting (sleep [`WakeWait::rest`], tick again).
     pub outcome: Option<WakeOutcome>,
 }
 
@@ -680,6 +686,7 @@ impl Default for WakeWait {
             elapsed_secs: 0,
             timeout_secs: WAKE_TIMEOUT_SECS,
             resend_secs: WAKE_RESEND_SECS,
+            packet_due: 0,
         }
     }
 }
@@ -694,7 +701,10 @@ impl WakeWait {
     /// costs one wasted packet, not a lost second; timeout after, so a host that
     /// appears on the last tick still wins.
     pub fn tick(&mut self, online: bool) -> WakeTick {
-        let send_packet = self.elapsed_secs % self.resend_secs == 0;
+        let send_packet = self.elapsed_secs >= self.packet_due;
+        if send_packet {
+            self.packet_due = (self.elapsed_secs / self.resend_secs + 1) * self.resend_secs;
+        }
         let seconds = self.elapsed_secs;
         let outcome = if online {
             Some(WakeOutcome::Online)
@@ -711,9 +721,17 @@ impl WakeWait {
         }
     }
 
+    /// How long to sleep before the next tick, `elapsed` into the wait. A probe that took more
+    /// than its second skips the seconds it took, so the wait ends at [`WAKE_TIMEOUT_SECS`]
+    /// however long a probe is.
+    pub fn rest(&mut self, elapsed: Duration) -> Duration {
+        self.elapsed_secs = (self.elapsed_secs.max(elapsed.as_secs())).min(self.timeout_secs);
+        Duration::from_secs(self.elapsed_secs).saturating_sub(elapsed)
+    }
+
     /// Replay the same wait: Retry after a timeout.
     pub fn restart(&mut self) {
-        self.elapsed_secs = 0;
+        (self.elapsed_secs, self.packet_due) = (0, 0);
     }
 
     pub fn seconds(&self) -> u64 {
@@ -740,6 +758,93 @@ pub fn woken_at(asked: &[(String, u16)], answered: &[bool]) -> Option<(String, u
         .iter()
         .zip(answered)
         .find_map(|(at, &hit)| hit.then(|| at.clone()))
+}
+
+/// How a wake wait ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Woken {
+    /// The host is up: dial this target.
+    At(HostTarget),
+    /// The budget ran out. The caller parks with Retry and Cancel.
+    TimedOut,
+    /// `each` stopped the wait.
+    Stopped,
+}
+
+/// Wake `host` and wait for it on this thread: packets on [`WakeWait`]'s cadence, and each tick
+/// every address [`wake_asks`] names asked at once, for up to `probe`. The wait ends where the
+/// host answered as itself ([`woken_at`]). `advert` says where the host advertised from since the
+/// last tick, which only names another address to ask. `keeps_addr` is the card's Keep this
+/// address. `each` sees every tick before its packet goes out and returns `false` to stop.
+#[cfg(not(target_family = "wasm"))]
+pub fn wake_and_wait_with(
+    host: &HostTarget,
+    keeps_addr: bool,
+    probe: Duration,
+    mut advert: impl FnMut() -> Option<(String, u16)>,
+    mut each: impl FnMut(&WakeTick) -> bool,
+) -> Woken {
+    let last_ip = host.addr.parse().ok();
+    let started = std::time::Instant::now();
+    let io = WakeIo {
+        advert: &mut advert,
+        probe: &mut |at| crate::trust::probe_reachable_many(at, probe),
+        packet: &mut || crate::wol::wake(&host.mac, last_ip),
+        elapsed: &|| started.elapsed(),
+        sleep: &mut std::thread::sleep,
+    };
+    wake_on(host, keeps_addr, io, &mut each)
+}
+
+/// What a wake wait reaches outside itself: the host, the magic packet and the clock.
+/// [`wake_and_wait_with`] hands in the real ones; the test of its timing hands in a script.
+#[cfg(not(target_family = "wasm"))]
+struct WakeIo<'o> {
+    advert: &'o mut dyn FnMut() -> Option<(String, u16)>,
+    /// Whether the host of this pin answers at each `(addr, port, pin)`.
+    probe: &'o mut dyn FnMut(Vec<(String, u16, String)>) -> Vec<bool>,
+    packet: &'o mut dyn FnMut(),
+    /// How long the wait has run.
+    elapsed: &'o dyn Fn() -> Duration,
+    sleep: &'o mut dyn FnMut(Duration),
+}
+
+/// [`wake_and_wait_with`] over `io`.
+#[cfg(not(target_family = "wasm"))]
+fn wake_on(
+    host: &HostTarget,
+    keeps_addr: bool,
+    io: WakeIo<'_>,
+    each: &mut dyn FnMut(&WakeTick) -> bool,
+) -> Woken {
+    let fp = host.pin_or_empty();
+    let mut advert = None;
+    let mut wait = WakeWait::new();
+    loop {
+        advert = (io.advert)().or(advert);
+        let asks = wake_asks(host, keeps_addr, advert.clone());
+        let probes = asks
+            .iter()
+            .map(|(a, p)| (a.clone(), *p, fp.to_string()))
+            .collect();
+        let at = woken_at(&asks, &(io.probe)(probes));
+        let tick = wait.tick(at.is_some());
+        if !each(&tick) {
+            return Woken::Stopped;
+        }
+        if tick.send_packet {
+            (io.packet)();
+        }
+        if let Some((addr, port)) = at {
+            let mut at = host.clone();
+            (at.addr, at.port) = (addr, port);
+            return Woken::At(at);
+        }
+        if tick.outcome == Some(WakeOutcome::TimedOut) {
+            return Woken::TimedOut;
+        }
+        (io.sleep)(wait.rest((io.elapsed)()));
+    }
 }
 
 /// How a connect finished. Front-ends map this onto their own surface.
@@ -1538,6 +1643,51 @@ pub(crate) mod tests {
         w.restart();
         assert_eq!(w.seconds(), 0);
         assert!(w.tick(false).send_packet);
+    }
+
+    /// A wait for a host that never answers, on a clock of its own, with each probe `probe` long:
+    /// the second every tick shows, when each packet went out and when the wait gave up.
+    fn wait_out(probe: Duration) -> (Vec<u64>, Vec<Duration>, Duration) {
+        let clock = std::cell::Cell::new(Duration::ZERO);
+        let pass = |d| clock.set(clock.get() + d);
+        let (mut ticks, mut packets) = (Vec::new(), Vec::new());
+        let io = WakeIo {
+            advert: &mut || None,
+            probe: &mut |at| {
+                pass(probe);
+                vec![false; at.len()]
+            },
+            packet: &mut || packets.push(clock.get()),
+            elapsed: &|| clock.get(),
+            sleep: &mut |d| pass(d),
+        };
+        let host = HostTarget::typed("".into(), "10.0.0.2".into(), 9777);
+        let ended = wake_on(&host, false, io, &mut |tick| {
+            ticks.push(tick.seconds);
+            true
+        });
+        assert_eq!(ended, Woken::TimedOut);
+        (ticks, packets, clock.get())
+    }
+
+    /// A desktop client probes for 900 ms of every second, 91 times, with a packet after every
+    /// sixth. A console's 3 s probe keeps the same budget and the same packets, in 31 ticks.
+    #[test]
+    fn a_wake_wait_keeps_its_budget_however_long_a_probe_is() {
+        let ms = Duration::from_millis;
+        let every_6_s = |from: u64| (0..=15).map(|n| ms(6_000 * n + from)).collect::<Vec<_>>();
+        assert_eq!(WAKE_PROBE, ms(900));
+        let (ticks, packets, end) = wait_out(WAKE_PROBE);
+        assert_eq!(ticks, (0..=90).collect::<Vec<u64>>());
+        assert_eq!((packets, end), (every_6_s(900), ms(90_900)));
+
+        let (ticks, packets, end) = wait_out(ms(3_000));
+        assert_eq!(ticks, (0..=90).step_by(3).collect::<Vec<u64>>());
+        assert_eq!((packets, end), (every_6_s(3_000), ms(93_000)));
+
+        // These ticks miss most seconds a packet is due, and the next tick sends it.
+        let (_, packets, _) = wait_out(ms(3_100));
+        assert!(packets.windows(2).all(|p| p[1] - p[0] <= ms(9_300)));
     }
 
     /// `clients/shared/wake-vectors.json`: where a waking host is asked, and where the wait

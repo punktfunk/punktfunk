@@ -54,11 +54,13 @@ impl Activity {
 
 /// Present → host arrival as the driver measured it: the wait in its pool (`None` for a frame
 /// with no present stamp, a keyframe re-encode of the stash), the encode, and the hand-off from
-/// the publish to the host's take.
+/// the publish to the host's take. `service` is the part of the encode after the access unit
+/// before came out: all of it, unless the encoder still held that one at the submit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DriverSplit {
     pub pool: Option<Duration>,
     pub encode: Duration,
+    pub service: Duration,
     pub ipc: Duration,
 }
 

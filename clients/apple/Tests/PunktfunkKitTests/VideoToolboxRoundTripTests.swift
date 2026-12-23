@@ -151,10 +151,36 @@ final class VideoToolboxRoundTripTests: XCTestCase {
         XCTAssertGreaterThan(ready.decodedNs, 0, "decode-completion is stamped")
     }
 
+    /// The host streams a VR session's room screen in 8-bit SDR while the session itself is 10-bit HDR.
+    /// The decoder takes its depth from the session, so it widens the picture: the same luma in
+    /// 10-bit codes within 0.3%, and SDR still.
+    func testAnSDRPictureInATenBitSessionStaysSDR() throws {
+        let (formatDesc, avccSample) = try encodeOneHEVCKeyframe(bt709: true)
+        let annexB = try annexBAU(formatDesc: formatDesc, avccSample: avccSample)
+        let format = try XCTUnwrap(AnnexB.formatDescription(fromIDR: annexB, codec: .hevc))
+        let au = AccessUnit(data: annexB, ptsNs: 1, frameIndex: 0, flags: 0, receivedNs: 0)
+        func luma<T: FixedWidthInteger>(depth: UInt8, _: T.Type) throws -> [Int] {
+            let ready = try decodeOnce(au, format: format) { $0.setBitDepth(depth) }
+            guard case .video(let buffer, let isHDR) = ready.image else { return [] }
+            XCTAssertFalse(isHDR, "\(depth) bits")
+            XCTAssertEqual(MetalVideoPresenter.tenBitBuffer(buffer), depth == 10)
+            CVPixelBufferLockBaseAddress(buffer, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+            let base = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(buffer, 0)).assumingMemoryBound(to: T.self)
+            let row = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) / MemoryLayout<T>.size * (height / 2)
+            return (0..<width).map { Int(base[row + $0]) }
+        }
+        let narrow = try luma(depth: 8, UInt8.self), wide = try luma(depth: 10, UInt16.self).map { $0 >> 6 }
+        XCTAssertGreaterThan(Set(narrow).count, 20, "a picture with something in it")
+        // VideoToolbox widens by 1023/255, not by 4: up to 3 codes above.
+        XCTAssertTrue(zip(wide, narrow).allSatisfy { (0...3).contains($0 - 4 * $1) })
+    }
+
     // MARK: - encode helpers
 
     /// One forced-IDR HEVC frame; returns its format description and raw AVCC sample bytes.
-    private func encodeOneHEVCKeyframe() throws -> (CMVideoFormatDescription, Data) {
+    /// With `bt709` its parameter sets name BT.709, as the host's do for SDR.
+    private func encodeOneHEVCKeyframe(bt709: Bool = false) throws -> (CMVideoFormatDescription, Data) {
         var session: VTCompressionSession?
         let rc = VTCompressionSessionCreate(
             allocator: nil, width: Int32(width), height: Int32(height),
@@ -168,6 +194,13 @@ final class VideoToolboxRoundTripTests: XCTestCase {
         VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(
             encoder, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        if bt709 {
+            for (key, value) in [
+                (kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2),
+                (kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2),
+                (kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2),
+            ] { VTSessionSetProperty(encoder, key: key, value: value) }
+        }
 
         let lock = NSLock()
         var output: CMSampleBuffer?

@@ -11,7 +11,7 @@ publish = false
 
 [features]
 # Places the Sense controllers by the headset's cameras. Off by default: it compiles a C++ solver
-# (`build.rs`). The macOS client turns it on.
+# (`build.rs`). The macOS client and `tools/psvr2-recorder` turn it on.
 hands = ["dep:cc", "dep:libc", "dep:serde", "dep:serde_json", "dep:tracing"]
 
 [dependencies]

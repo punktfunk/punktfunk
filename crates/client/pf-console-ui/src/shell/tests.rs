@@ -2012,7 +2012,7 @@ fn toast_kinds_are_visually_distinct() {
 }
 
 /// Reduced motion freezes `field_clock` and shortens the spring. Asserted on the
-/// clock, not pixels: `draw_aurora` has one time read, and both callers go through it.
+/// clock, not pixels: `draw_aurora` and the takeover's ground both read the time through it.
 #[test]
 fn reduce_motion_freezes_the_field_and_shortens_the_transition() {
     let fonts = crate::theme::build_fonts().unwrap();

@@ -49,8 +49,8 @@ struct PfCalls {
     void (*present)();
     void (*post_present)();
     void (*wrong_adapter)(uint32_t pid);
-    void (*activate_controller)(uint32_t hand, uint32_t id, uint64_t container);
-    void (*deactivate_controller)(uint32_t hand);
+    void (*activate_controller)(uint32_t n, uint32_t id, uint64_t container);
+    void (*deactivate_controller)(uint32_t n);
     void (*haptic)(uint64_t component, float seconds, float hertz, float amplitude);
 };
 
@@ -184,13 +184,13 @@ public:
 // A controller. Its inputs, its battery and its poses go to vrserver from `RunFrame`.
 class Controller final : public ITrackedDeviceServerDriver {
 public:
-    constexpr explicit Controller(uint32_t hand) : hand_(hand) {}
+    constexpr explicit Controller(uint32_t n) : n_(n) {}
     EVRInitError Activate(uint32_t id) override {
         CVRPropertyHelpers *props = VRProperties();
-        pf->activate_controller(hand_, id, props ? props->TrackedDeviceToPropertyContainer(id) : 0);
+        pf->activate_controller(n_, id, props ? props->TrackedDeviceToPropertyContainer(id) : 0);
         return VRInitError_None;
     }
-    void Deactivate() override { pf->deactivate_controller(hand_); }
+    void Deactivate() override { pf->deactivate_controller(n_); }
     void EnterStandby() override {}
     void *GetComponent(const char *) override { return nullptr; }
     void DebugRequest(const char *, char *response, uint32_t size) override {
@@ -205,7 +205,7 @@ public:
     }
 
 private:
-    uint32_t hand_; // 0 left, 1 right
+    uint32_t n_; // as `DEVICES` in `controller.rs` counts them
 };
 
 class Provider final : public IServerTrackedDeviceProvider {
@@ -237,7 +237,7 @@ public:
 };
 
 static Hmd g_hmd;
-static Controller g_controllers[2] = {Controller(0), Controller(1)};
+static Controller g_controllers[4] = {Controller(0), Controller(1), Controller(2), Controller(3)};
 static Provider g_provider;
 
 // Whether vrserver's interfaces can be asked for: between `Init` and `Cleanup`.
@@ -263,10 +263,10 @@ bool pf_shim_add_hmd(const char *serial) {
     return host && host->TrackedDeviceAdded(serial, TrackedDeviceClass_HMD, &g_hmd);
 }
 
-bool pf_shim_add_controller(uint32_t hand, const char *serial) {
-    if (!live() || hand > 1) return false;
+bool pf_shim_add_controller(uint32_t n, const char *serial) {
+    if (!live() || n > 3) return false;
     IVRServerDriverHost *host = VRServerDriverHost();
-    return host && host->TrackedDeviceAdded(serial, TrackedDeviceClass_Controller, &g_controllers[hand]);
+    return host && host->TrackedDeviceAdded(serial, TrackedDeviceClass_Controller, &g_controllers[n]);
 }
 
 void pf_shim_pose(uint32_t id, const PfPose *pose) {

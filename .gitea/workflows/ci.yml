@@ -372,8 +372,8 @@ jobs:
       - name: Test the console clients' shared crate
         run: cargo test -p pf-console-app --locked --features skia-safe/vulkan,skia-safe/ganesh
 
-      # The C++ solver for the PS VR2 controllers. Only the macOS client turns `hands` on, so the
-      # workspace steps never build it. Its tests need no device and no recording.
+      # The C++ solver for the PS VR2 controllers, on this crate's own features. The workspace steps
+      # build it with every member's. Its tests need no device and no recording.
       - name: Test the PS VR2 hand solver
         run: |
           cargo clippy -p pf-psvr2 --locked --all-targets --features hands -- -D warnings
@@ -476,6 +476,7 @@ jobs:
           git config --global --add safe.directory "$PWD"
           git diff --exit-code -- \
             THIRD-PARTY-NOTICES.txt \
+            clients/kodi/THIRD-PARTY-NOTICES.txt \
             clients/linux/THIRD-PARTY-NOTICES.txt \
             clients/windows/THIRD-PARTY-NOTICES.txt \
             clients/apple/Sources/PunktfunkKit/Resources/THIRD-PARTY-NOTICES.txt \

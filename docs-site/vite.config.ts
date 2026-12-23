@@ -22,6 +22,14 @@ export default defineConfig({
     nitroV2Plugin({
       preset: 'bun',
       compatibilityDate: '2026-06-12',
+      // Kodi reads a zip in pieces, which this server doesn't do and the registry does. The
+      // names in public/kodi/index.html lead here.
+      routeRules: {
+        '/kodi/repository.punktfunk-1.0.0.zip': {
+          redirect:
+            'https://git.unom.io/api/packages/unom/generic/punktfunk-kodi/repository/repository.punktfunk-1.0.0.zip',
+        },
+      },
     }),
     // Must come AFTER tanstackStart — provides the React JSX transform + Refresh runtime
     // that Start's dev mode requires.

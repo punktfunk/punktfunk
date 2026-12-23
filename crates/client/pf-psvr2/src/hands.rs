@@ -11,7 +11,7 @@
 //! learned from the lights while the player plays and kept for the next start
 //! ([`Hands::of_headset`]). Until they are known no hand is placed. A hand the cameras lost is
 //! carried on its motion for 250 ms by the library; then its place stays, and its turn follows the
-//! motion sensor, until the cameras see it again.
+//! motion sensor, until the cameras see it again. From there it glides to its place ([`Glide`]).
 //!
 //! Locks: the solver's state is held through a solve: at most 15 ms of work, and up to 134 ms
 //! measured at low priority on a loaded Mac. So a controller report is queued for whoever holds the
@@ -33,12 +33,13 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 pub use calibration::{Calibration, CalibrationError};
+pub(crate) use learn::RecordingLearner;
 use learner_thread::{Exposure, LearnerThread, NewRig};
 use of_headset::{FactoryRig, Mount, KEPT_FROM, TURN_STEP};
 
 use crate::headset::{lock, Headset};
 use crate::light_timing::{Burst, Clock, Timing};
-use crate::math::{scale, Quat, Vec3};
+use crate::math::{add, scale, sub, Quat, Vec3};
 use crate::sense::{self, Controller, InputReport, LedBlink, REPORT_ID_BLUETOOTH};
 use crate::tracking::clock::VtsUnwrapper;
 use crate::{
@@ -79,6 +80,9 @@ const CARRY_NS: i64 = 50 * MS;
 /// A held hand's turn is carried by its rate this far past its newest report, as the assumed
 /// pose in `controllers.rs` is.
 const TURN_CARRY_NS: i64 = 80 * MS;
+/// A glide takes this long. At 120 Hz its first step is 2 % of the way and its longest 12.5 %, so 5 cm
+/// of a 40 cm one; at 90 Hz they are 3.4 % and 16.6 %.
+const GLIDE_NS: i64 = 100 * MS;
 /// Controller reports waiting for the solver; more are dropped, oldest first.
 const QUEUED: usize = 64;
 /// A learned rig is put in once neither hand was seen for [`TRACKED_NS`], as a new tracker takes
@@ -101,11 +105,13 @@ pub struct Place {
     pub orientation: Quat,
     /// Turns the controller's motion sensor axes into tracking axes.
     pub sensor_orientation: Quat,
-    /// m/s, of the grip's origin; while `tracked` is false, only what the turn swings it by.
+    /// m/s, of the grip's origin. While `tracked` is false, only what the turn swings it by. On a
+    /// glide between that one and the hand's, as the place is, without what the glide itself adds.
     pub linear_velocity: Vec3,
     /// rad/s as an axis times its rate.
     pub angular_velocity: Vec3,
-    /// The cameras placed it within the last 250 ms. False: the place is where they last did.
+    /// The cameras placed it within the last 250 ms. False: the place is where they last did. For
+    /// 100 ms after they found it again the place is still on its way from there.
     pub tracked: bool,
 }
 
@@ -299,6 +305,65 @@ struct Held {
     align: Quat,
 }
 
+/// The way of a hand that the cameras found again, from where it was shown while held to its place.
+#[derive(Debug, Clone, Copy)]
+struct Glide {
+    /// The newest moment asked for before the find. The place shown for it stays, and from
+    /// [`GLIDE_NS`] later on each place is the library's own.
+    from_ns: i64,
+    /// What was shown for that moment.
+    held: Held,
+}
+
+/// A hand's place as the library has it, before the glide.
+#[derive(Debug, Clone, Copy)]
+struct Unglided {
+    place: Place,
+    /// The start of the hand's newest glide, and where the hand would be if it were still held.
+    held: Option<(i64, Place)>,
+}
+
+impl Unglided {
+    /// Both places carried `dt_ns` along their speeds.
+    fn carried(self, dt_ns: i64) -> Unglided {
+        Unglided {
+            place: carried(self.place, dt_ns),
+            held: self.held.map(|(from_ns, p)| (from_ns, carried(p, dt_ns))),
+        }
+    }
+
+    /// The place to show for `at_ns`: between the two, by the share of the way that is left. The
+    /// library learns a found hand's speeds only after the find, and what it corrects then is eased
+    /// too. The speeds are eased alike: SteamVR carries a place on by them, and by the hand's whole
+    /// speed it would jump at the find. The glide's own speed is not in them, it would overshoot.
+    fn glided(self, at_ns: i64) -> Place {
+        let Unglided { place, held } = self;
+        let Some((from_ns, held)) = held else {
+            return place;
+        };
+        let since = at_ns - from_ns;
+        // Over, or its start is on a clock that ended. A moment up to CARRY_NS before the start is one
+        // the app asks for now and then: the hand is still held there.
+        if !(-CARRY_NS..GLIDE_NS).contains(&since) {
+            return place;
+        }
+        let done = (since as f32 / GLIDE_NS as f32).max(0.0);
+        // Slow at both ends; the steps are at GLIDE_NS.
+        let left = 1.0 - done * done * (3.0 - 2.0 * done);
+        let mix = |found, held| add(scale(found, 1.0 - left), scale(held, left));
+        Place {
+            position: mix(place.position, held.position),
+            orientation: place.orientation.nlerp(held.orientation, left),
+            sensor_orientation: place
+                .sensor_orientation
+                .nlerp(held.sensor_orientation, left),
+            linear_velocity: mix(place.linear_velocity, held.linear_velocity),
+            angular_velocity: mix(place.angular_velocity, held.angular_velocity),
+            tracked: place.tracked,
+        }
+    }
+}
+
 /// Reports in a row whose arrival is out of step with their clock.
 #[derive(Default)]
 struct Odd {
@@ -330,6 +395,8 @@ struct HandState {
     /// The newest report given to the library, on the exposures' clock.
     given_ns: Option<i64>,
     held: Option<Held>,
+    /// The newest glide. It stays when it is over.
+    glide: Option<Glide>,
     status: HandStatus,
     /// An exposure placed it within reach of the head since the light report before.
     placed: bool,
@@ -349,6 +416,7 @@ impl HandState {
             odd: Odd::default(),
             given_ns: None,
             held: None,
+            glide: None,
             status,
             placed: false,
         }
@@ -505,11 +573,32 @@ struct Queued {
 }
 
 /// What asking for a place reads without the solver: the newest exposure, and per hand the
-/// newest answer.
+/// newest answer. And where a glide starts: per hand the newest moment asked for, on both clocks as
+/// in [`Answer`], and the place shown for it.
 #[derive(Default)]
 struct Asked {
     newest: Option<(u32, i64)>,
     answers: [Option<Answer>; 2],
+    shown: [Option<(i64, Option<i64>, Place)>; 2],
+}
+
+impl Asked {
+    /// Keeps `place` as the newest shown of hand `i`, unless the one kept is for a later moment. One
+    /// that is over [`CARRY_NS`] later gives way: the exposures' clock started over since, or it was
+    /// for no refresh. Returns `place`.
+    fn show(
+        &mut self,
+        i: usize,
+        at_ns: i64,
+        arrival_ns: Option<i64>,
+        place: Option<Place>,
+    ) -> Option<Place> {
+        let later = |(kept, ..): (i64, _, _)| (1..=CARRY_NS).contains(&(kept - at_ns));
+        if !self.shown[i].is_some_and(later) {
+            self.shown[i] = place.map(|p| (at_ns, arrival_ns, p));
+        }
+        place
+    }
 }
 
 /// An answer, and the moment it was for on the exposures' clock and on the arrivals'.
@@ -517,7 +606,7 @@ struct Asked {
 struct Answer {
     at_ns: i64,
     arrival_ns: Option<i64>,
-    place: Option<Place>,
+    place: Option<Unglided>,
 }
 
 /// Both controllers placed by the cameras of one headset. Feed it from any thread but a real-time
@@ -582,8 +671,12 @@ impl State {
         std::mem::replace(&mut self.tracker, tracker)
     }
 
-    /// The headset's clock jumped: everything starts over but the controllers' clocks.
+    /// The headset's clock jumped: everything starts over but the controllers' clocks. A glide's
+    /// start is on the clock that ended.
     fn restart(&mut self) {
+        for hand in &mut self.hands {
+            hand.glide = None;
+        }
         (self.vts, self.exposures) = (VtsUnwrapper::default(), Clock::new(CLOCK_WINDOW_NS, 1));
         (self.odd, self.newest, self.head) = (Odd::default(), None, None);
         drop(self.put_tracker(None));
@@ -785,17 +878,24 @@ impl State {
     }
 
     /// The library's place for hand `i` at `at_ns`, if it has one from recent lights, finite,
-    /// and within reach of the head.
+    /// and within reach of the head. A lost hand costs the library nothing.
     fn solved(&self, i: usize, at_ns: i64) -> Option<sys::Hand> {
         let hand = &self.hands[i];
+        if !recent(at_ns, hand.status.seen_ns, hand.given_ns) {
+            return None;
+        }
         let h = self.tracker.as_ref()?.pose(i, at_ns)?;
-        let recent = recent(at_ns, hand.status.seen_ns, hand.given_ns);
-        (recent && is_hand(&h, self.head)).then_some(h)
+        is_hand(&h, self.head).then_some(h)
     }
 
-    /// Where hand `i` is at `at_ns` on the exposures' clock; `arrival_ns`, the same moment on the
-    /// clock of the arrivals, carries a held turn.
+    /// The solver's own place for hand `i` at `at_ns`, before the glide.
     fn place(&self, i: usize, at_ns: i64, arrival_ns: Option<i64>) -> Option<Place> {
+        Some(self.unglided(i, at_ns, arrival_ns)?.place)
+    }
+
+    /// Where hand `i` is at `at_ns` on the exposures' clock, and the glide it is in; `arrival_ns`, the
+    /// same moment on the clock of the arrivals, carries a held turn.
+    fn unglided(&self, i: usize, at_ns: i64, arrival_ns: Option<i64>) -> Option<Unglided> {
         let (rig, hand) = (&self.rig, &self.hands[i]);
         if self.status.headset != Match::Same || hand.heard_ns.is_none() {
             return None;
@@ -805,10 +905,54 @@ impl State {
         // The library has no place for a moment before its newest light: that one, carried back.
         let from_ns = hand.status.seen_ns.map_or(at_ns, |seen| seen.max(at_ns));
         let place = choose(self.solved(i, from_ns), hand.held, own, parts)?;
-        Some(match place.tracked {
+        let place = match place.tracked {
             true => carried(place, at_ns - from_ns),
             false => place,
-        })
+        };
+        let held = self.still_held(i, own);
+        Some(Unglided { place, held })
+    }
+
+    /// The start of hand `i`'s newest glide, and where the hand would be if it were still held, with
+    /// its own turn and rate `own`.
+    fn still_held(&self, i: usize, own: (Quat, Vec3)) -> Option<(i64, Place)> {
+        let glide = self.hands[i].glide?;
+        let parts = (self.rig.sensor_turn[i], self.rig.grip[i]);
+        Some((glide.from_ns, choose(None, Some(glide.held), own, parts)?))
+    }
+
+    /// `now` is the library's newest answer for hand `i`, for `arrival_ns`. When it has a place, and
+    /// `shown`, what was shown last, is a held one, the hand glides from there. The library is not
+    /// asked for the moment of `shown`: controller reports wait meanwhile.
+    fn glide(
+        &mut self,
+        i: usize,
+        shown: Option<(i64, Option<i64>, Place)>,
+        arrival_ns: Option<i64>,
+        now: Unglided,
+    ) -> Unglided {
+        let hand = &mut self.hands[i];
+        let Some((from_ns, from_arrival_ns, shown)) = shown else {
+            return now;
+        };
+        let found = now.place.tracked && recent(from_ns, hand.status.seen_ns, hand.given_ns);
+        if shown.tracked || !found {
+            return now;
+        }
+        let (own, _) = carried_turn(&hand.sense, from_arrival_ns);
+        let grip = shown.orientation.rotate(self.rig.grip[i]);
+        hand.glide = Some(Glide {
+            from_ns,
+            held: Held {
+                position: sub(shown.position, grip),
+                align: (shown.sensor_orientation * own.conjugate()).normalized(),
+            },
+        });
+        let own = carried_turn(&hand.sense, arrival_ns);
+        Unglided {
+            held: self.still_held(i, own),
+            ..now
+        }
     }
 }
 
@@ -954,7 +1098,7 @@ impl Hands {
             self.drain(&mut guard);
             let solved = self.solve(&mut guard, time_us, arrival_ns, head, lights.as_ref());
             self.drain(&mut guard);
-            self.refresh(&guard);
+            self.refresh(&mut guard);
             let seen = guard.hands.each_ref().map(|h| h.status.seen);
             let placed = guard
                 .hands
@@ -1061,16 +1205,19 @@ impl Hands {
                 return;
             };
             self.drain(&mut st);
-            self.refresh(&st);
+            self.refresh(&mut st);
         }
     }
 
-    /// The newest answers again, from the solver as it is now, for the moments asked last.
-    fn refresh(&self, st: &State) {
-        let mut asked = lock(&self.asked);
-        for (i, answer) in asked.answers.iter_mut().enumerate() {
-            if let Some(a) = answer {
-                a.place = st.place(i, a.at_ns, a.arrival_ns);
+    /// The newest answers again, from the solver as it is now, for the moments asked last. A hand
+    /// shown as held until now starts its glide when the solver has it. One question to the solver
+    /// per hand, because controller reports wait for this.
+    fn refresh(&self, st: &mut State) {
+        let asked = &mut *lock(&self.asked);
+        for i in 0..2 {
+            if let Some(a) = &mut asked.answers[i] {
+                let now = st.unglided(i, a.at_ns, a.arrival_ns);
+                a.place = now.map(|now| st.glide(i, asked.shown[i], a.arrival_ns, now));
             }
         }
     }
@@ -1102,7 +1249,7 @@ impl Hands {
             match FactoryRig::new(headset) {
                 Ok(factory) => {
                     let before = st.meet(Arc::new(factory));
-                    self.refresh(&st);
+                    self.refresh(&mut st);
                     drop(st);
                     drop(before);
                     tracing::info!("another vr headset, its cameras are learned");
@@ -1179,8 +1326,10 @@ impl Hands {
         Some(newest_ns + i64::from(us) * 1000 + vts_ns.rem_euclid(1000))
     }
 
-    /// Where `side` is at `at_ns` on the exposures' clock, waiting for the solver. `None` while
-    /// the cameras never placed it, and while the headset is not known to be the file's.
+    /// Where the solver has `side` at `at_ns` on the exposures' clock, waiting for it: a measurement.
+    /// It is before the glide, so a found hand is there at once, and what the app is shown takes no
+    /// note of it. `None` while the cameras never placed the hand, and while the headset is not known
+    /// to be the file's.
     pub fn place(&self, side: Side, at_ns: i64) -> Option<Place> {
         lock(&self.state).place(side as usize, at_ns, None)
     }
@@ -1191,24 +1340,28 @@ impl Hands {
         let at = self.exposure_clock(arrival_ns)?;
         let i = side as usize;
         if let Some(st) = try_lock(&self.state) {
-            let place = st.place(i, at, Some(arrival_ns));
             let arrival_ns = Some(arrival_ns);
-            lock(&self.asked).answers[i] = Some(Answer {
+            let place = st.unglided(i, at, arrival_ns);
+            let asked = &mut *lock(&self.asked);
+            asked.answers[i] = Some(Answer {
                 at_ns: at,
                 arrival_ns,
                 place,
             });
-            return place;
+            return asked.show(i, at, arrival_ns, place.map(|p| p.glided(at)));
         }
         self.place_while_solving(side, at)
     }
 
     /// What [`Hands::place_at`] answers while the solver is busy, for `at_ns` on the exposures'
-    /// clock: the newest answer, carried.
+    /// clock: the newest answer, carried. A glide goes on in it.
     #[doc(hidden)]
     pub fn place_while_solving(&self, side: Side, at_ns: i64) -> Option<Place> {
-        let answer = lock(&self.asked).answers[side as usize]?;
-        Some(carried(answer.place?, at_ns - answer.at_ns))
+        let (i, asked) = (side as usize, &mut *lock(&self.asked));
+        let answer = asked.answers[i]?;
+        let dt_ns = at_ns - answer.at_ns;
+        let place = answer.place.map(|p| p.carried(dt_ns).glided(at_ns));
+        asked.show(i, at_ns, answer.arrival_ns.map(|t| t + dt_ns), place)
     }
 
     /// The light commands to put into the controllers' output reports now. Call it often: the
@@ -2015,6 +2168,143 @@ pub(crate) mod tests {
         let q = carried(p, 20 * MS);
         assert!((q.position[0] - 0.22).abs() < 1e-6 && q.tracked, "{q:?}");
         assert!((q.orientation.yaw() - 0.04).abs() < 1e-4, "{q:?}");
+    }
+
+    /// A place at `x` along the x axis, turned by `turn`. As many m/s as metres, so that a glide's
+    /// speed is right when it equals its place.
+    fn at(x: f32, turn: Quat, tracked: bool) -> Place {
+        Place {
+            position: [x, 1.0, -0.4],
+            orientation: turn,
+            sensor_orientation: turn,
+            linear_velocity: [x, 0.0, 0.0],
+            angular_velocity: [0.0; 3],
+            tracked,
+        }
+    }
+
+    /// A glide from `held` to `found`, from T0 on, asked 120 times a second until it is over.
+    fn glide(held: Place, found: Place) -> Vec<Place> {
+        let hand = Unglided {
+            place: found,
+            held: Some((T0, held)),
+        };
+        // It starts at the held place, also for a moment before.
+        for before in [0, 30 * MS] {
+            let p = hand.glided(T0 - before);
+            assert_eq!(p.position, held.position);
+            assert!(p.sensor_orientation.angle_to(held.sensor_orientation) < 1e-3);
+        }
+        let way: Vec<Place> = (0..=12)
+            .map(|k| hand.glided(T0 + k * GLIDE_NS / 12))
+            .collect();
+        assert_eq!(way[12], found);
+        // The start is on a clock that ended.
+        assert_eq!(hand.glided(T0 - 60 * MS), found);
+        assert!(way
+            .iter()
+            .all(|p| (p.linear_velocity[0] - p.position[0]).abs() < 1e-6 && p.tracked));
+        way
+    }
+
+    /// A hand found 20, 40 or 90 cm away goes there in steps of an eighth of the way at most, the
+    /// first of 2 %. So does its turn, up to a quarter turn; a longer one takes a sixth.
+    #[test]
+    fn a_glide_takes_small_steps_to_the_found_place() {
+        let about = |angle| Quat::from_axis_angle([0.0, 0.6, 0.8], angle);
+        for (way, turned, turn_most) in [(0.2, 0.1, 0.13), (0.4, 1.5, 0.135), (0.9, 3.1, 0.165)] {
+            let on_the_way = glide(at(0.0, about(turned), false), at(way, about(0.0), true));
+            let steps: Vec<[f32; 2]> = (on_the_way.windows(2))
+                .map(|w| {
+                    let turn = w[0].orientation.angle_to(w[1].orientation);
+                    [(w[1].position[0] - w[0].position[0]) / way, turn / turned]
+                })
+                .collect();
+            let longest = |k: usize| steps.iter().fold(0.0, |m: f32, s| m.max(s[k]));
+            println!(
+                "{way} m: first step {:.4}, longest {:.4}; turn {:.4}",
+                steps[0][0],
+                longest(0),
+                longest(1)
+            );
+            assert!(steps.iter().all(|s| s[0] > 0.0) && longest(0) < 0.125);
+            assert!(longest(1) < turn_most);
+            assert!(steps[0][0] < 0.02 && steps[0][1] < 0.025);
+        }
+    }
+
+    /// While the solver is busy both ends of a glide go on by their speeds: 20 ms at 1 m/s and 2 rad/s.
+    #[test]
+    fn both_ends_of_a_glide_are_carried() {
+        let end = |x| Place {
+            angular_velocity: [0.0, 2.0, 0.0],
+            ..at(x, Quat::IDENTITY, true)
+        };
+        let hand = Unglided {
+            place: end(1.0),
+            held: Some((T0, end(-1.0))),
+        };
+        let later = hand.carried(20 * MS);
+        let (from_ns, held) = later.held.unwrap();
+        assert_eq!(from_ns, T0);
+        for (p, x) in [(later.place, 1.02), (held, -1.02)] {
+            assert!((p.position[0] - x).abs() < 1e-6 && (p.orientation.yaw() - 0.04).abs() < 1e-4);
+        }
+    }
+
+    /// The turn goes the short way whatever the quaternions' signs, and a difference of nothing, or
+    /// next to nothing, stays one.
+    #[test]
+    fn a_glides_turn_goes_the_short_way() {
+        let about = |angle| Quat::from_axis_angle([0.0, 1.0, 0.0], angle);
+        for (from, to) in [(3.0, -3.0), (0.2, 0.2), (0.2, 0.2 + 1e-7), (1.0, 1.5)] {
+            let way = about(from).angle_to(about(to));
+            for turn in [about(to), -about(to)] {
+                let mut before = 0.0;
+                for p in glide(at(0.0, about(from), false), at(0.0, turn, true)) {
+                    let done = p.orientation.angle_to(about(from));
+                    // A NaN is in no range.
+                    assert!((before - 1e-3..way + 1e-3).contains(&done), "{from} {to}");
+                    before = done;
+                }
+                assert!((before - way).abs() < 1e-3, "{from} {to}: {before}");
+            }
+        }
+    }
+
+    /// A question about an earlier moment, as the status asks for now, does not move the start of a
+    /// glide back. One far earlier is on a clock that started over.
+    #[test]
+    fn a_glide_starts_at_the_newest_moment_shown() {
+        let mut asked = Asked::default();
+        let mut newest = |ms: i64, x: f32| {
+            let place = Some(at(x, Quat::IDENTITY, false));
+            assert_eq!(asked.show(1, T0 + ms * MS, None, place), place);
+            let (at_ns, _, place) = asked.shown[1].unwrap();
+            ((at_ns - T0) / MS, place.position[0])
+        };
+        assert_eq!(newest(0, 0.1), (0, 0.1));
+        assert_eq!(newest(8, 0.2), (8, 0.2));
+        assert_eq!(newest(8, 0.3), (8, 0.3));
+        assert_eq!(newest(-27, 0.4), (8, 0.3));
+        assert_eq!(newest(-43, 0.5), (-43, 0.5));
+        assert!(asked.shown[0].is_none());
+    }
+
+    /// The exposures' clock starts over: a glide's start on the one before is worth nothing.
+    #[test]
+    fn a_glide_ends_with_its_clock() {
+        let h = hands();
+        let st = &mut *lock(&h.state);
+        st.hands[0].glide = Some(Glide {
+            from_ns: T0,
+            held: Held {
+                position: [0.0; 3],
+                align: Quat::IDENTITY,
+            },
+        });
+        st.restart();
+        assert!(st.hands[0].glide.is_none());
     }
 
     #[test]
