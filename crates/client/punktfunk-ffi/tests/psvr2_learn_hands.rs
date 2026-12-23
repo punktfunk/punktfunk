@@ -24,9 +24,8 @@ unsafe extern "C" {
         -> c_int;
 }
 
-/// The learner threads of this process. One just made gets its name when it first runs.
-fn learners() -> usize {
-    std::thread::sleep(Duration::from_millis(30));
+/// The learner threads of this process.
+fn count() -> usize {
     const LIST_THREADS: c_int = 6;
     const THREAD_INFO: c_int = 5;
     /// `struct proc_threadinfo`: two times, eight 32-bit numbers, then the name.
@@ -48,12 +47,23 @@ fn learners() -> usize {
     named.count()
 }
 
-/// A thread that ended is on the system's list for a moment more.
+/// Waits until this process has `n` learner threads. One just made gets its name when it first runs,
+/// and one that ended is on the system's list for a moment more.
 #[track_caller]
-fn no_learner() {
+fn learners(n: usize) {
     let from = Instant::now();
-    while learners() > 0 {
-        assert!(from.elapsed() < Duration::from_secs(10), "a learner runs");
+    loop {
+        // So that one too many has its name before the count.
+        std::thread::sleep(Duration::from_millis(30));
+        let there = count();
+        if there == n {
+            return;
+        }
+        let waited = from.elapsed();
+        assert!(
+            waited < Duration::from_secs(60),
+            "{there} learners, not {n}"
+        );
     }
 }
 
@@ -82,7 +92,7 @@ struct Rig {
 impl Rig {
     fn new() -> Rig {
         let alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        no_learner();
+        learners(0);
         // SAFETY: `keep` takes any thread and never logs; the headset is live.
         let (h, c) = unsafe {
             punktfunk_set_log_callback(5, Some(keep), null_mut());
@@ -165,14 +175,22 @@ impl Rig {
         }
     }
 
+    /// The same, with a report of the left controller before each: only then the learner works.
+    fn play(&mut self, n: u16) {
+        for _ in 0..n {
+            self.feed(PUNKTFUNK_PSVR2_SOURCE_LEFT, &sense_report(self.ns));
+            self.lights(1);
+        }
+    }
+
     /// When the left hand's next output report is to be asked for, after now.
     fn ask(&self) -> i64 {
         // SAFETY: plain numbers and bytes, for which zero is a value.
         let mut out: PunktfunkPsvr2Report = unsafe { std::mem::zeroed() };
         // SAFETY: `c` is live and `out` a local.
         let s = unsafe { punktfunk_psvr2_controllers_next_output(self.c, 0, self.ns, &mut out) };
-        // No controller is there, so no report is due.
-        assert_eq!(s, NoFrame);
+        // A report is due only for a controller that was heard.
+        assert!(matches!(s, NoFrame | Done), "{s:?}");
         out.due_ns.saturating_sub(self.ns)
     }
 
@@ -200,6 +218,19 @@ impl Drop for Rig {
 }
 
 /// Lights in all four cameras, moved by `k`.
+/// The left controller's report over Bluetooth, lying still.
+fn sense_report(ns: i64) -> [u8; 78] {
+    let mut b = [0u8; 78];
+    b[0] = 0x31;
+    b[2..4].copy_from_slice(&[128, 128]);
+    let ticks = (ns / 1000 * 3) as u32;
+    b[29..33].copy_from_slice(&ticks.to_le_bytes());
+    b[49..53].copy_from_slice(&ticks.to_le_bytes());
+    let crc = pf_psvr2::sense::crc32(&[0xA1], &b[..74]);
+    b[74..].copy_from_slice(&crc.to_le_bytes());
+    b
+}
+
 fn light_report(ns: i64, k: u16) -> Vec<u8> {
     let mut b = vec![0u8; pf_psvr2::LIGHT_REPORT_SIZE];
     b[..2].copy_from_slice(b"LD");
@@ -284,6 +315,22 @@ fn calibration_file() -> String {
     )
 }
 
+/// The path is the directory the learner's files are in: one that is a file cannot be read.
+#[test]
+fn the_learner_reads_in_the_store() {
+    let rig = Rig::new();
+    let file = rig.file();
+    let refused = "stored vr camera rig not used";
+    let before = logged(refused);
+    rig.cameras(&transfer(FOCAL, 3));
+    assert_eq!(rig.learn(Some(file.to_str().unwrap().as_bytes())), Done);
+    let from = Instant::now();
+    while logged(refused) == before {
+        assert!(from.elapsed() < Duration::from_secs(60), "it was not read");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// The learner comes with the headset's camera calibration. Ended during its work it is gone once
 /// the status says so, and the next start has one of its own at once.
 #[test]
@@ -299,12 +346,12 @@ fn a_start_without_a_file_learns_from_the_camera_calibration_on() {
     rig.lights(3);
     assert_eq!(rig.ask(), 100 * MS);
     assert_eq!(rig.status(), Ok(PUNKTFUNK_PSVR2_HEADSET_UNKNOWN));
-    assert_eq!(learners(), 0);
+    learners(0);
     let same = transfer(FOCAL, 3);
     rig.cameras(&same);
     rig.cameras(&same);
     assert_eq!(rig.status(), Ok(PUNKTFUNK_PSVR2_HEADSET_SAME));
-    assert_eq!(learners(), 1);
+    learners(1);
     // Another headset on the cable is learned too, by the same thread.
     rig.cameras(&transfer(FOCAL + 1.0, 3));
     assert_eq!(rig.status(), Ok(PUNKTFUNK_PSVR2_HEADSET_SAME));
@@ -312,17 +359,17 @@ fn a_start_without_a_file_learns_from_the_camera_calibration_on() {
         (rig.learn(None), rig.start(&file)),
         (InvalidArg, InvalidArg)
     );
-    rig.lights(60);
-    assert_eq!(learners(), 1);
+    rig.play(60);
+    learners(1);
     rig.end();
     rig.until_ended();
-    no_learner();
+    learners(0);
     assert_eq!(rig.learn(None), Done);
     assert_eq!(rig.status(), Ok(PUNKTFUNK_PSVR2_HEADSET_SAME));
-    assert_eq!(learners(), 1);
+    learners(1);
     // Freed without an end: the thread is gone as well.
     drop(rig);
-    no_learner();
+    learners(0);
 }
 
 /// With a file nothing is learned, another headset is a foreign one, and nothing of a start without
@@ -346,7 +393,7 @@ fn a_start_with_a_file_has_no_learner() {
         rig.cameras(&same);
         rig.lights(30);
         assert_eq!(rig.status(), Ok(PUNKTFUNK_PSVR2_HEADSET_SAME));
-        assert_eq!(learners(), usize::from(!with_file));
+        learners(usize::from(!with_file));
         rig.cameras(&transfer(FOCAL + 1.0, 3));
         let other = match with_file {
             true => PUNKTFUNK_PSVR2_HEADSET_FOREIGN,
@@ -355,7 +402,7 @@ fn a_start_with_a_file_has_no_learner() {
         assert_eq!(rig.status(), Ok(other));
         rig.end();
         rig.until_ended();
-        no_learner();
+        learners(0);
         rig.cameras(&same);
         assert_eq!(rig.status(), Err(NoFrame));
     }
@@ -371,10 +418,10 @@ fn an_end_before_the_camera_calibration_is_at_once() {
     assert_eq!(rig.status(), Err(NoFrame));
     rig.cameras(&transfer(FOCAL, 3));
     assert_eq!(rig.status(), Err(NoFrame));
-    assert_eq!(learners(), 0);
+    learners(0);
     // It is kept: the next start has its learner at once.
     assert_eq!(rig.learn(None), Done);
-    assert_eq!(learners(), 1);
+    learners(1);
     rig.end();
 }
 
@@ -387,7 +434,7 @@ fn a_camera_calibration_no_headset_can_have_places_nothing() {
     rig.lights(3);
     rig.cameras(&transfer(FOCAL, 3));
     assert_eq!(rig.status(), Ok(PUNKTFUNK_PSVR2_HEADSET_FOREIGN));
-    assert_eq!(learners(), 0);
+    learners(0);
     rig.end();
     assert_eq!(rig.status(), Err(NoFrame));
 }
@@ -398,7 +445,8 @@ fn a_store_is_a_path_or_none() {
     let mut rig = Rig::new();
     rig.cameras(&transfer(FOCAL, 3));
     assert_eq!(rig.learn(Some(b"/tmp/\xff")), InvalidArg);
-    assert_eq!((rig.status(), learners()), (Err(NoFrame), 0));
+    assert_eq!(rig.status(), Err(NoFrame));
+    learners(0);
     let store = rig.store();
     let store = store.to_str().unwrap().as_bytes();
     for (store, kept) in [(None, false), (Some(&b""[..]), false), (Some(store), true)] {
@@ -406,9 +454,9 @@ fn a_store_is_a_path_or_none() {
         let before = logged(only);
         assert_eq!(rig.learn(store), Done);
         assert_eq!(logged(only) - before, usize::from(!kept), "{store:?}");
-        assert_eq!(learners(), 1);
+        learners(1);
         rig.end();
         rig.until_ended();
-        no_learner();
+        learners(0);
     }
 }
