@@ -404,7 +404,7 @@ mod tests {
         SEEN.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    static HANDS: LazyLock<Hands> = LazyLock::new(|| Hands::new(false));
+    static HANDS: LazyLock<Hands> = LazyLock::new(|| Hands::new(false, false));
     /// The interfaces the fake has: the host, the properties, and one that does nothing.
     static FAKES: LazyLock<[usize; 3]> = LazyLock::new(|| {
         [
