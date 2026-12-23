@@ -66,6 +66,7 @@ pub(super) fn run(
         browse: Discovery::start().map(|found| Box::new(found) as Box<dyn Browse>),
     };
     let mut service = Service::new(handles.clone(), store.clone(), app.identity.clone(), client);
+    service.pairings = app.pairings.clone();
     let caps = crate::core::caps::video_caps();
     let opts = ConsoleOptions {
         device: Device {
