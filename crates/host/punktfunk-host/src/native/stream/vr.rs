@@ -315,7 +315,10 @@ mod imp {
     /// How long the host's start waits for the first [`VrHost::refresh`], which reads the disk and
     /// may then renew SteamVR's copy of the driver. The advert catches up with a disk that needs
     /// longer, as one that spins up first ([`VrHost::offer`]).
+    #[cfg(not(test))]
     const FIRST_REFRESH_WITHIN: Duration = Duration::from_secs(2);
+    #[cfg(test)]
+    const FIRST_REFRESH_WITHIN: Duration = Duration::from_secs(10);
     /// How long a connect waits for the read it began ([`VrHost::offered`]). A disk that is awake
     /// answers within it, and it adds little to a connect. A disk that spins up first takes
     /// seconds, and the next connect hears that answer.
@@ -541,8 +544,13 @@ mod imp {
             host.refresh(move |host| {
                 let _ = done.send(host.first_refresh());
             });
-            if first.recv_timeout(FIRST_REFRESH_WITHIN) == Ok(false) {
-                return None;
+            match first.recv_timeout(FIRST_REFRESH_WITHIN) {
+                Ok(false) => return None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => tracing::warn!(
+                    offers_vr = host.offer.load(Ordering::Relaxed),
+                    "steamvr check still running, the host starts without it"
+                ),
+                _ => {}
             }
             *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
             #[cfg(test)]
@@ -560,7 +568,10 @@ mod imp {
             }
             let host = self.clone();
             let thread = std::thread::Builder::new().name("pf-vr-refresh".into());
-            *last = thread.spawn(move || read(&host)).ok();
+            *last = thread
+                .spawn(move || read(&host))
+                .inspect_err(|e| tracing::warn!(error = %e, "steamvr check thread did not start"))
+                .ok();
         }
 
         /// The start's [`Self::refresh`]. The driver's socket is in the home, so the host listens

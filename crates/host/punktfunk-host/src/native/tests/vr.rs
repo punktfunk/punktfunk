@@ -1673,13 +1673,14 @@ fn a_failed_renewal_is_tried_again_at_the_next_ask() {
     }
 }
 
-/// SteamVR is on a mount that hangs as the host starts. The host serves without waiting for it and
+/// SteamVR is on a mount that hangs as the host starts. The host says so once, serves without it and
 /// offers no VR, and every connect finds the start's read under way. Once the mount answers, the
 /// host listens for the driver, renews SteamVR's copy of it, and offers VR. The read of a later
 /// connect renews nothing.
 #[test]
 fn a_disk_that_hangs_holds_no_start() {
-    if child("a_disk_that_hangs_holds_no_start", true).is_some() {
+    if let Some(log) = child("a_disk_that_hangs_holds_no_start", true) {
+        assert_eq!(log.matches("steamvr check still running").count(), 1);
         return;
     }
     let files = steamvr_files();
