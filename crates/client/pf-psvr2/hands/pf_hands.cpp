@@ -510,6 +510,16 @@ joint_down(void *owner, size_t device, int64_t when_ns, xrt_vec3 *out)
 	return true;
 }
 
+// By the reports themselves: the filter's tracked flag also counts the readings held for waiting poses. A report
+// without a turn counts, or a caller that gives none would never find a lost hand again.
+bool
+joint_silent(void *owner, size_t device, int64_t when_ns)
+{
+	const Hand &h = static_cast<pf_hands *>(owner)->hand[device];
+	return std::none_of(h.reports, h.reports + h.report_count,
+	                    [&](const Report &r) { return std::abs(r.t - when_ns) < kDownNs; });
+}
+
 // A confirmed pose: it waits for the motion reading that covers its exposure. A second solve of an exposure already
 // solved for this hand (1 us later) is dropped.
 void

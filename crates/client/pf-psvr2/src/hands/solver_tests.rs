@@ -628,7 +628,8 @@ fn a_controller_at_rest_is_never_shown_turned_round() {
 /// For half a second the lights fit a slipped pose without fault, and the sensor feels no turn.
 /// The controller is not shown turned: not while it is followed, not when it was out of view for
 /// 0.1 s before, and not while reports are lost: three, for which the solver goes by the last one,
-/// or eight and more, for which it does not. The second right exposure places it again.
+/// or eight and more, for which it does not, also where it was followed into that gap. The second
+/// right exposure places it again.
 ///
 /// Not in the list: 15 or 20 degrees while the hand is followed. The follow step gets there in
 /// steps under the limit.
@@ -636,23 +637,26 @@ fn a_controller_at_rest_is_never_shown_turned_round() {
 fn a_slip_the_sensor_did_not_feel_is_refused() {
     let (level, askew) = ([0.3, 0.0, 0.0], [0.9, 0.4, 0.0]);
     let slips = [
-        (askew, 28.0, 0, 0),
-        (level, 90.0, 0, 0),
-        (level, 20.0, 6, 0),
-        (level, 180.0, 6, 0),
-        (level, 20.0, 6, 3),
-        (level, 180.0, 6, 3),
-        (askew, 28.0, 0, 8),
-        (level, 180.0, 0, 8),
-        (level, 20.0, 6, 8),
-        (level, 180.0, 6, 12),
+        (askew, 28.0, 0, 0, 0),
+        (level, 90.0, 0, 0, 0),
+        (level, 20.0, 6, 0, 0),
+        (level, 180.0, 6, 0, 0),
+        (level, 20.0, 6, 3, 0),
+        (level, 180.0, 6, 3, 0),
+        (askew, 28.0, 0, 8, 0),
+        (level, 180.0, 0, 8, 0),
+        (level, 20.0, 6, 8, 0),
+        (level, 180.0, 6, 12, 0),
+        (level, 180.0, 0, 8, 3),
+        (askew, 90.0, 0, 20, 8),
     ];
     for slip in slips {
-        let (turn, degrees, gone, lost) = slip;
+        let (turn, degrees, gone, lost, followed) = slip;
         let mut w = World::at_rest(rig(), turn);
         w.turned(60, |side, _| Some(at_rest(side, turn)));
         w.turned(gone, |_, _| None);
         w.reported += lost * REPORT_NS;
+        w.turned(followed, |side, _| Some(at_rest(side, turn)));
         let off = w.turned(30, |side, _| Some(slipped(side, turn, degrees)));
         assert_eq!(wrong(&off), 0, "{slip:?}: exposures shown turned");
         let waited = until_right(&w.turned(30, |side, _| Some(at_rest(side, turn))));

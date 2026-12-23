@@ -302,12 +302,12 @@ joint_process(int64_t timestamp_ns,
 		StereoBootstrapResult best_result;
 		for (size_t i = 0; i < need_bootstrap.size(); i++) {
 			/*
-			 * A turn known but no longer tracked: the motion sensor is silent, and tipped_over can't tell a
-			 * slip. One found now would be the expected turn once the sensor is back, so the search waits.
+			 * The motion sensor is silent and tipped_over can't tell a slip. One found now would be the
+			 * expected turn once the sensor is back, so the search waits. A device without a turn was never
+			 * placed: it is searched for.
 			 */
-			const xrt_space_relation &predicted = predictions[need_bootstrap[i]];
-			if (relation_has(predicted, XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) &&
-			    !relation_has(predicted, XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT)) {
+			if (relation_has(predictions[need_bootstrap[i]], XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) &&
+			    joint_silent(owner, need_bootstrap[i], timestamp_ns)) {
 				continue;
 			}
 			StereoBootstrapResult result;
