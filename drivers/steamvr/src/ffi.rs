@@ -93,7 +93,7 @@ unsafe extern "C" {
     fn pf_shim_factory(name: *const c_char, code: *mut c_int, calls: *const Calls) -> *mut c_void;
     fn pf_shim_log(line: *const c_char);
     fn pf_shim_add_hmd(serial: *const c_char) -> bool;
-    fn pf_shim_add_controller(hand: u32, serial: *const c_char) -> bool;
+    fn pf_shim_add_controller(n: u32, serial: *const c_char) -> bool;
     fn pf_shim_pose(id: u32, pose: *const PfPose);
     fn pf_shim_display(id: u32, display: *const PfDisplay);
     pub safe fn pf_shim_prop_f32(container: u64, prop: u32, value: f32);
@@ -191,11 +191,11 @@ pub fn add_hmd(serial: &str) -> bool {
     unsafe { pf_shim_add_hmd(serial.as_ptr()) }
 }
 
-/// Adds the controller of `hand`, 0 left and 1 right.
-pub fn add_controller(hand: usize, serial: &str) -> bool {
+/// Adds controller device `n` of [`crate::controller::DEVICES`].
+pub fn add_controller(n: usize, serial: &str) -> bool {
     let serial = CString::new(serial).unwrap_or_default();
     // SAFETY: `serial` is a NUL-terminated string that lives across the call.
-    unsafe { pf_shim_add_controller(hand as u32, serial.as_ptr()) }
+    unsafe { pf_shim_add_controller(n as u32, serial.as_ptr()) }
 }
 
 /// A new input or output component at `path`: its handle, 0 when vrserver refused it.
@@ -357,15 +357,15 @@ extern "C" fn pf_wrong_adapter(pid: u32) {
     guard((), || driver::wrong_adapter(pid));
 }
 
-/// vrserver activates or drops the controller of `hand`.
-extern "C" fn pf_activate_controller(hand: u32, id: u32, container: u64) {
+/// vrserver activates or drops controller device `n`.
+extern "C" fn pf_activate_controller(n: u32, id: u32, container: u64) {
     guard((), || {
-        driver::activate_controller(hand as usize, id, container)
+        driver::activate_controller(n as usize, id, container)
     });
 }
 
-extern "C" fn pf_deactivate_controller(hand: u32) {
-    guard((), || driver::deactivate_controller(hand as usize));
+extern "C" fn pf_deactivate_controller(n: u32) {
+    guard((), || driver::deactivate_controller(n as usize));
 }
 
 /// vrserver's `VREvent_Input_HapticVibration`, which `RunFrame` polls.
@@ -378,7 +378,7 @@ extern "C" fn pf_haptic(component: u64, seconds: f32, hertz: f32, amplitude: f32
 mod tests {
     use super::*;
     use crate::controller::tests::both;
-    use crate::controller::{Hands, SERIALS};
+    use crate::controller::Hands;
     use crate::driver::prop;
     use crate::present::Times;
     use std::collections::BTreeMap;
@@ -404,7 +404,7 @@ mod tests {
         SEEN.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    static HANDS: LazyLock<Hands> = LazyLock::new(|| Hands::new(false, false));
+    static HANDS: LazyLock<Hands> = LazyLock::new(|| Hands::new(None, false));
     /// The interfaces the fake has: the host, the properties, and one that does nothing.
     static FAKES: LazyLock<[usize; 3]> = LazyLock::new(|| {
         [
@@ -497,19 +497,20 @@ mod tests {
         0
     }
 
-    extern "C" fn activated(hand: u32, id: u32, container: u64) {
-        HANDS.activate(hand as usize, id, container);
+    extern "C" fn activated(n: u32, id: u32, container: u64) {
+        HANDS.activate(n as usize, id, container);
     }
 
     extern "C" fn init() -> i32 {
         0
     }
 
-    /// Through the shim, each hand's device is its own: the serial number it is added under leads
-    /// to that hand's model, role and charge. A refused add is tried again after a while, and an
-    /// added device never.
+    /// Through the shim, each hand's device of each kind is its own: the serial number it is added
+    /// under leads to that kind's type and model, and to that hand's role and charge. A refused add is
+    /// tried again after a while, and an added device never. A client whose controllers have no
+    /// known model comes second here and gets a Touch.
     #[test]
-    fn vrserver_gets_each_hand_as_itself() {
+    fn vrserver_gets_each_device_as_itself() {
         let calls: &'static Calls = Box::leak(Box::new(Calls {
             init,
             activate_controller: activated,
@@ -525,42 +526,54 @@ mod tests {
         assert_eq!(unsafe { (**provider)(provider.cast(), context) }, 0);
 
         let waits = Times::default();
-        let follow = |now_ns: u64| {
+        let follow = |session, model, now_ns: u64| {
             let mut s = both(now_ns);
+            (s.left.model, s.right.model) = (model, model);
             (s.left.charge, s.right.charge) = (80, 55);
             s.right.power = pf_vr_proto::pose::power::CHARGING;
-            HANDS.follow(Some(s), Some((1, 1)), true, now_ns, &waits);
+            HANDS.follow(Some(s), Some((1, session)), true, now_ns, &waits);
             seen().offers.len()
         };
         let second = 1_000_000_000;
-        assert_eq!(follow(second), 2);
-        assert_eq!(follow(second + 10_000_000), 2, "refused a frame ago");
+        assert_eq!(follow(1, 1, second), 2);
+        assert_eq!(follow(1, 1, second + 10_000_000), 2, "refused a frame ago");
         seen().refuses = false;
-        assert_eq!(follow(60 * second), 4);
-        assert_eq!(follow(120 * second), 4, "added");
+        assert_eq!(follow(1, 1, 60 * second), 4);
+        assert_eq!(follow(1, 1, 120 * second), 4, "added");
         assert_eq!(waits.take().len(), 2, "each hand's one update");
+        assert_eq!(follow(2, 0, 180 * second), 6, "another kind");
+        assert_eq!(follow(2, 0, 240 * second), 6, "added");
 
         let seen = seen();
-        for (hand, (model, render_model, role, level, charging)) in [
+        let devices = [
             (
+                "punktfunk-sense-left",
+                "playstation_vr2_sense",
+                "PlayStation VR2 Sense Left",
+                "{punktfunk}playstation_vr2_sense_left",
+            ),
+            (
+                "punktfunk-sense-right",
+                "playstation_vr2_sense",
+                "PlayStation VR2 Sense Right",
+                "{punktfunk}playstation_vr2_sense_right",
+            ),
+            (
+                "punktfunk-controller-left",
+                "oculus_touch",
                 "Oculus Quest2 (Left Controller)",
                 "oculus_quest2_controller_left",
-                1,
-                0.8,
-                0,
             ),
             (
+                "punktfunk-controller-right",
+                "oculus_touch",
                 "Oculus Quest2 (Right Controller)",
                 "oculus_quest2_controller_right",
-                2,
-                0.55,
-                1,
             ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let offer = (SERIALS[hand].to_string(), 2);
+        ];
+        for (n, (serial, controller_type, model, render_model)) in devices.into_iter().enumerate() {
+            let (role, level, charging) = [(1, 0.8f32, 0), (2, 0.55, 1)][n % 2];
+            let offer = (serial.to_string(), 2);
             let id = 1 + seen
                 .offers
                 .iter()
@@ -568,10 +581,10 @@ mod tests {
                 .expect("added");
             let value = |prop| seen.props[&(1000 + id as u64, prop)].as_slice();
             let text = |prop| CStr::from_bytes_with_nul(value(prop)).unwrap().to_str();
-            assert_eq!(text(prop::SERIAL_NUMBER), Ok(SERIALS[hand]));
+            assert_eq!(text(prop::SERIAL_NUMBER), Ok(serial));
+            assert_eq!(text(prop::CONTROLLER_TYPE), Ok(controller_type));
             assert_eq!(text(prop::MODEL_NUMBER), Ok(model));
             assert_eq!(text(prop::RENDER_MODEL_NAME), Ok(render_model));
-            assert_eq!(text(prop::CONTROLLER_TYPE), Ok("oculus_touch"));
             assert_eq!(value(prop::CONTROLLER_ROLE_HINT), i32::to_ne_bytes(role));
             assert_eq!(
                 value(prop::DEVICE_BATTERY_PERCENTAGE),

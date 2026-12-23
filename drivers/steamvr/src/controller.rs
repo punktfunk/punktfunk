@@ -1,9 +1,10 @@
 //! The two controllers as SteamVR sees them, and what each `RunFrame` tells it about them.
 //!
-//! OpenVR cannot take a device back. A controller is added when it first appears in the poses and
-//! the headset is there, reads as disconnected while it is gone from them, and comes back as the
-//! same device. Every update names every input, so a controller that goes, or whose reports stop,
-//! releases them all.
+//! OpenVR cannot take a device back, nor change its serial number. So each hand has one device for
+//! each [`Kind`]. A device is added when the poses first hold a controller of its kind and the
+//! headset is there, reads as disconnected while they hold none, and comes back as the same device.
+//! At most one device of a hand is connected. Every update names every input, so a controller that
+//! goes, or whose reports stop, releases them all.
 //!
 //! The poses count each button's edges. SteamVR is shown one edge at a time ([`Button`]), so a
 //! press and a release that arrive together are still a press a game sees.
@@ -21,9 +22,11 @@ use pf_vr_proto::pose::{button, model, power, present, Controller, PoseSample};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-// By hand, as the shim and [`pf_vr_proto::msg::device`] number them: 0 left, 1 right.
+// By hand, as [`pf_vr_proto::msg::device`] numbers them: 0 left, 1 right.
 const NAMES: [&str; 2] = ["left", "right"];
-pub const SERIALS: [&str; 2] = ["punktfunk-controller-left", "punktfunk-controller-right"];
+/// The driver's controller devices: both hands of each of [`KINDS`]. The shim and [`Hands`] number
+/// them 2 × kind + hand.
+pub const DEVICES: usize = 4;
 
 const HAPTIC: &str = "/output/haptic";
 /// The wire's buttons by their [`button`] number, as the input log names them.
@@ -137,6 +140,8 @@ pub struct Kind {
     profile: &'static str,
     tracking_system: &'static str,
     manufacturer: &'static str,
+    /// No two devices of the driver share one: vrserver refuses the second.
+    serials: [&'static str; 2],
     models: [&'static str; 2],
     /// A model of a driver's own `resources/rendermodels` has the driver's name in braces first.
     render_models: [&'static str; 2],
@@ -155,6 +160,7 @@ static TOUCH: Kind = Kind {
     profile: "{oculus}/input/touch_profile.json",
     tracking_system: "oculus",
     manufacturer: "Oculus",
+    serials: ["punktfunk-controller-left", "punktfunk-controller-right"],
     models: [
         "Oculus Quest2 (Left Controller)",
         "Oculus Quest2 (Right Controller)",
@@ -200,6 +206,7 @@ static SENSE: Kind = Kind {
     profile: "{punktfunk}/input/playstation_vr2_sense_profile.json",
     tracking_system: "playstation_vr2",
     manufacturer: "Sony",
+    serials: ["punktfunk-sense-left", "punktfunk-sense-right"],
     models: ["PlayStation VR2 Sense Left", "PlayStation VR2 Sense Right"],
     render_models: [
         "{punktfunk}playstation_vr2_sense_left",
@@ -237,12 +244,23 @@ static SENSE: Kind = Kind {
     ],
 };
 
-/// The kind a controller of [`model`] number `model` is offered as. A Sense is a Touch, which most
-/// games bind, unless the driver's `sense` switch is on.
-fn kind(model: u16, sense: bool) -> &'static Kind {
-    match model {
-        model::PSVR2_SENSE if sense => &SENSE,
+static KINDS: [&Kind; DEVICES / 2] = [&TOUCH, &SENSE];
+
+/// The kind a controller of the client's [`model`] number `model` is, unless `forced` names one. A
+/// model the driver does not know is a Touch, which most games bind.
+fn kind(model: u16, forced: Option<&'static Kind>) -> &'static Kind {
+    forced.unwrap_or(match model {
+        model::PSVR2_SENSE => &SENSE,
         _ => &TOUCH,
+    })
+}
+
+/// The kind a developer forces on every controller by its `name` in `PUNKTFUNK_VR_CONTROLLER`.
+pub fn forced(name: &str) -> Option<&'static Kind> {
+    match name {
+        "touch" => Some(&TOUCH),
+        "sense" => Some(&SENSE),
+        _ => None,
     }
 }
 
@@ -279,11 +297,11 @@ impl Device {
 
 /// Names the controller to SteamVR.
 pub fn set_props(kind: &Kind, hand: usize, container: u64) {
-    let registered = format!("{}/{}", kind.tracking_system, SERIALS[hand]);
+    let registered = format!("{}/{}", kind.tracking_system, kind.serials[hand]);
     for (p, v) in [
         (prop::TRACKING_SYSTEM_NAME, kind.tracking_system),
         (prop::MODEL_NUMBER, kind.models[hand]),
-        (prop::SERIAL_NUMBER, SERIALS[hand]),
+        (prop::SERIAL_NUMBER, kind.serials[hand]),
         (prop::RENDER_MODEL_NAME, kind.render_models[hand]),
         (prop::MANUFACTURER_NAME, kind.manufacturer),
         (prop::REGISTERED_DEVICE_TYPE, registered.as_str()),
@@ -303,17 +321,14 @@ pub fn set_props(kind: &Kind, hand: usize, container: u64) {
     }
 }
 
-/// One hand's controller over the driver's life.
-#[derive(Default)]
+/// One hand's controller of one kind, over the driver's life.
 struct Hand {
+    kind: &'static Kind,
     /// vrserver took the device.
     added: bool,
     /// When a controller that is not added may be offered, after a refusal.
     offer_ns: u64,
-    /// What the controller was offered as. SteamVR can't take it back, so another model in the
-    /// same hand keeps it.
-    kind: Option<&'static Kind>,
-    /// The client has the controller now.
+    /// The client has a controller of this kind in this hand now.
     connected: bool,
     /// What SteamVR was shown of each [`button`]; `None` while the controller is gone or silent.
     /// The first edges after that are where the count starts, not edges to show.
@@ -362,23 +377,32 @@ impl Update {
 }
 
 impl Hand {
-    fn kind(&self) -> &'static Kind {
-        self.kind.unwrap_or(&TOUCH)
+    fn new(kind: &'static Kind) -> Hand {
+        Hand {
+            kind,
+            added: false,
+            offer_ns: 0,
+            connected: false,
+            buttons: None,
+            logged: Held::default(),
+            vibration_end_ns: 0,
+            device: None,
+        }
     }
 
     /// The step for sample `s`, the newest one at `now_ns`, with the `headset` activated or not.
-    /// Outside a session `s` is the empty sample, which has no controllers. `sense` is [`kind`]'s.
+    /// Outside a session `s` is the empty sample, which has no controllers. `forced` is [`kind`]'s.
     fn step(
         &mut self,
         hand: usize,
         s: &PoseSample,
         headset: bool,
-        sense: bool,
+        forced: Option<&'static Kind>,
         now_ns: u64,
     ) -> Step {
         let there = [present::LEFT_CONTROLLER, present::RIGHT_CONTROLLER][hand];
         let (c, grip) = [(&s.left, &s.left_hand), (&s.right, &s.right_hand)][hand];
-        self.connected = s.present & there != 0;
+        self.connected = s.present & there != 0 && std::ptr::eq(kind(c.model, forced), self.kind);
         let live = self.connected && !pose::stale(c.reported_ns, now_ns);
         self.buttons = live.then(|| {
             let start = |shown| Button {
@@ -397,7 +421,6 @@ impl Hand {
                 return Step::Nothing;
             }
             self.offer_ns = now_ns + ADD_AGAIN_NS;
-            self.kind = Some(kind(c.model, sense));
             return Step::Add;
         };
         let input = |source: Source| {
@@ -483,10 +506,10 @@ impl Held {
     }
 }
 
-/// Both controllers, left then right, between `Init` and `Cleanup`.
+/// The controllers between `Init` and `Cleanup`.
 pub struct Hands {
-    /// Offer a PlayStation VR2 Sense to SteamVR by its own name ([`kind`]).
-    sense: bool,
+    /// The kind every controller is, whatever its model ([`forced`]).
+    forced: Option<&'static Kind>,
     /// Log each button that changes, for a look at whether a press reached SteamVR.
     log_inputs: bool,
     state: Mutex<State>,
@@ -495,9 +518,9 @@ pub struct Hands {
 /// The link and the number of the session a sample is from. Each link numbers its own.
 pub type Session = Option<(u64, u32)>;
 
-#[derive(Default)]
 struct State {
-    hands: [Hand; 2],
+    /// By the number of the device ([`DEVICES`]).
+    hands: [Hand; DEVICES],
     /// The last whole sample read, and its session.
     last: PoseSample,
     session: Session,
@@ -506,11 +529,16 @@ struct State {
 }
 
 impl Hands {
-    pub fn new(sense: bool, log_inputs: bool) -> Hands {
+    pub fn new(forced: Option<&'static Kind>, log_inputs: bool) -> Hands {
         Hands {
-            sense,
+            forced,
             log_inputs,
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                hands: std::array::from_fn(|n| Hand::new(KINDS[n / 2])),
+                last: PoseSample::default(),
+                session: None,
+                read_ns: None,
+            }),
         }
     }
 
@@ -518,7 +546,7 @@ impl Hands {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Each hand's step for sample `read` of `session`. `None` is a pose plane that no read
+    /// Each device's step for sample `read` of `session`. `None` is a pose plane that no read
     /// settles on: the last sample of that session then stands until it is too old, so no input
     /// is held for longer. A new session counts its edges anew. A report is new by its stamp
     /// ([`pose::newer`]). The pose's stamp does not tell: it names a moment, which states repeat. A
@@ -529,7 +557,7 @@ impl Hands {
         session: Session,
         headset: bool,
         now_ns: u64,
-    ) -> [Step; 2] {
+    ) -> [Step; DEVICES] {
         let state = &mut *self.state();
         if state.session != session {
             (state.session, state.last) = (session, PoseSample::default());
@@ -544,13 +572,15 @@ impl Hands {
         });
         let State { hands, last, .. } = state;
         let new = reported(last);
-        [0, 1].map(|hand| {
-            let mut step = hands[hand].step(hand, last, headset, self.sense, now_ns);
+        std::array::from_fn(|n| {
+            let (h, hand) = (&mut hands[n], n % 2);
+            let mut step = h.step(hand, last, headset, self.forced, now_ns);
             if let Step::Update(u) = &mut step {
-                let news = pose::newer(new[hand], old[hand]) && !pose::stale(new[hand], now_ns);
+                let news = h.connected
+                    && pose::newer(new[hand], old[hand])
+                    && !pose::stale(new[hand], now_ns);
                 u.missed_ns = missed_ns.filter(|_| news);
                 if self.log_inputs {
-                    let h = &mut hands[hand];
                     let now = h.held([&last.left, &last.right][hand]);
                     let was = std::mem::replace(&mut h.logged, now);
                     let shown = h.buttons.unwrap_or_default();
@@ -573,17 +603,14 @@ impl Hands {
         waits: &Times,
     ) {
         let steps = self.steps(read, session, headset, now_ns);
-        for (hand, step) in steps.into_iter().enumerate() {
+        for (n, step) in steps.into_iter().enumerate() {
+            let (kind, hand) = (KINDS[n / 2], n % 2);
             match step {
                 Step::Nothing => {}
                 Step::Add => {
                     let name = NAMES[hand];
-                    let added = ffi::add_controller(hand, SERIALS[hand]);
-                    let kind = {
-                        let h = &mut self.state().hands[hand];
-                        h.added = added;
-                        h.kind()
-                    };
+                    let added = ffi::add_controller(n, kind.serials[hand]);
+                    self.state().hands[n].added = added;
                     ffi::log(&match added {
                         true => format!("{name} controller as {}", kind.controller_type),
                         false => format!("{name} controller add refused by vrserver"),
@@ -613,9 +640,9 @@ impl Hands {
         }
     }
 
-    /// Names the controller of `hand` to SteamVR and creates its inputs.
-    pub fn activate(&self, hand: usize, id: u32, container: u64) {
-        let kind = self.state().hands[hand].kind();
+    /// Names controller device `n` to SteamVR and creates its inputs.
+    pub fn activate(&self, n: usize, id: u32, container: u64) {
+        let (kind, hand) = (KINDS[n / 2], n % 2);
         set_props(kind, hand, container);
         let device = Device::new(kind, hand, (id, container), |path, kind| {
             let handle = ffi::component(container, path, kind);
@@ -624,11 +651,11 @@ impl Hands {
             }
             handle
         });
-        self.state().hands[hand].device = Some(device);
+        self.state().hands[n].device = Some(device);
     }
 
-    pub fn deactivate(&self, hand: usize) {
-        self.state().hands[hand].device = None;
+    pub fn deactivate(&self, n: usize) {
+        self.state().hands[n].device = None;
     }
 
     /// The pulse for the host when SteamVR vibrates `component` at `now_ns`: on the connected
@@ -646,10 +673,10 @@ impl Hands {
         let hands = &mut self.state().hands;
         let owns =
             |h: &Hand| h.connected && h.device.as_ref().is_some_and(|d| d.haptic == component);
-        let hand = hands.iter().position(owns).filter(|_| component != 0)?;
+        let n = hands.iter().position(owns).filter(|_| component != 0)?;
         let stop = amplitude <= 0.0;
         let none = frequency_hz.is_nan() || amplitude.is_nan() || (!stop && frequency_hz <= 0.0);
-        let vibration_end_ns = &mut hands[hand].vibration_end_ns;
+        let vibration_end_ns = &mut hands[n].vibration_end_ns;
         if none || (stop && now_ns >= *vibration_end_ns) {
             return None;
         }
@@ -663,7 +690,7 @@ impl Hands {
             *vibration_end_ns = (*vibration_end_ns).max(now_ns + (duration_s * 1e9) as u64);
         }
         Some(Haptic {
-            device: hand as u32,
+            device: n as u32 % 2,
             frequency_hz,
             amplitude: amplitude.clamp(0.0, 1.0),
             duration_s,
@@ -723,33 +750,38 @@ pub(crate) mod tests {
 
     /// Both controllers activated as Touch, with a motor's component each.
     pub(crate) fn both_there() -> (Hands, [u64; 2]) {
-        let hands = Hands::new(false, false);
+        let hands = Hands::new(Some(&TOUCH), false);
         let motors = [0, 1].map(|hand| {
             let (device, paths) = activated(&TOUCH, hand, 100 * hand as u64);
             let motor = 100 * hand as u64 + paths.len() as u64;
             hands.state().hands[hand] = Hand {
                 added: true,
                 device: Some(device),
-                ..Hand::default()
+                ..Hand::new(&TOUCH)
             };
             motor
         });
         (hands, motors)
     }
 
+    /// The steps of the Touch of each hand.
+    fn touches([left, right, ..]: [Step; DEVICES]) -> [Step; 2] {
+        [left, right]
+    }
+
     fn update(h: &mut Hand, hand: usize, s: &PoseSample) -> Update {
-        match h.step(hand, s, true, false, NOW) {
+        match h.step(hand, s, true, Some(h.kind), NOW) {
             Step::Update(u) => u,
             other => panic!("no update: {other:?}"),
         }
     }
 
     /// The inputs that are not at rest when SteamVR hears of `s`, by path.
-    fn moved(kind: &Kind, hand: usize, s: &PoseSample) -> BTreeMap<String, f32> {
+    fn moved(kind: &'static Kind, hand: usize, s: &PoseSample) -> BTreeMap<String, f32> {
         let (device, paths) = activated(kind, hand, 0);
         let mut h = Hand {
             device: Some(device),
-            ..Hand::default()
+            ..Hand::new(kind)
         };
         let inputs = update(&mut h, hand, s).inputs;
         assert_eq!(
@@ -765,7 +797,7 @@ pub(crate) mod tests {
 
     /// `hand`'s inputs that move when the wire's `button` is pressed, or touched, on it. A
     /// pressed grip has its travel at 1, as the Sense's has no travel.
-    fn lit(kind: &Kind, hand: usize, button: usize, press: bool) -> Vec<String> {
+    fn lit(kind: &'static Kind, hand: usize, button: usize, press: bool) -> Vec<String> {
         let mut s = both(NOW);
         let c = if hand == LEFT {
             &mut s.left
@@ -917,21 +949,22 @@ pub(crate) mod tests {
     /// Gone from the poses it reads as disconnected, and it comes back as the same device.
     #[test]
     fn a_controller_is_added_once_and_comes_back_as_itself() {
-        let mut hands = [Hand::default(), Hand::default()];
+        let touch = Some(&TOUCH);
+        let mut hands = [Hand::new(&TOUCH), Hand::new(&TOUCH)];
         let mut s = both(NOW);
         s.present &= !present::LEFT_CONTROLLER;
         let none = PoseSample::default();
         for hand in [LEFT, RIGHT] {
-            let step = hands[hand].step(hand, &none, true, false, NOW);
+            let step = hands[hand].step(hand, &none, true, touch, NOW);
             assert_eq!(step, Step::Nothing);
         }
-        let left = hands[LEFT].step(LEFT, &s, true, false, NOW);
+        let left = hands[LEFT].step(LEFT, &s, true, touch, NOW);
         assert_eq!(left, Step::Nothing, "a hand pose is no controller");
-        let right = hands[RIGHT].step(RIGHT, &s, true, false, NOW);
+        let right = hands[RIGHT].step(RIGHT, &s, true, touch, NOW);
         assert_eq!(right, Step::Add);
         hands[RIGHT].added = true;
         let later = NOW + 2 * ADD_AGAIN_NS;
-        let waits = hands[RIGHT].step(RIGHT, &both(later), true, false, later);
+        let waits = hands[RIGHT].step(RIGHT, &both(later), true, touch, later);
         assert_eq!(waits, Step::Nothing, "not activated yet");
         let (device, _) = activated(&TOUCH, RIGHT, 0);
         hands[RIGHT].device = Some(device);
@@ -959,9 +992,9 @@ pub(crate) mod tests {
     #[test]
     fn an_add_waits_for_the_headset_and_a_fresh_sample() {
         let add = |h: &mut Hand, sample_ns, headset, now_ns| {
-            h.step(LEFT, &both(sample_ns), headset, false, now_ns) == Step::Add
+            h.step(LEFT, &both(sample_ns), headset, Some(h.kind), now_ns) == Step::Add
         };
-        let mut h = Hand::default();
+        let mut h = Hand::new(&TOUCH);
         assert!(!add(&mut h, NOW, false, NOW), "no headset");
         assert!(!add(&mut h, NOW, true, NOW + pose::STALE_NS + 1), "stale");
         assert!(add(&mut h, NOW, true, NOW + pose::STALE_NS));
@@ -972,7 +1005,7 @@ pub(crate) mod tests {
         let again = refused + ADD_AGAIN_NS;
         assert!(add(&mut h, again, true, again));
         h.device = Some(activated(&TOUCH, LEFT, 0).0);
-        let without = h.step(LEFT, &PoseSample::default(), false, false, again);
+        let without = h.step(LEFT, &PoseSample::default(), false, None, again);
         assert!(matches!(without, Step::Update(u) if u.pose.connected == 0));
     }
 
@@ -980,18 +1013,16 @@ pub(crate) mod tests {
     /// that sample is too old. Unread from the start, it has no controller.
     #[test]
     fn an_unreadable_plane_holds_nothing_for_long() {
-        let empty = Hands::new(false, false).steps(None, SESSION, true, NOW);
-        assert_eq!(empty, [Step::Nothing, Step::Nothing]);
+        let empty = Hands::new(None, false).steps(None, SESSION, true, NOW);
+        assert_eq!(empty, [const { Step::Nothing }; DEVICES]);
         let (hands, _) = both_there();
         let mut s = both(NOW);
         (s.left.trigger, s.right.trigger) = (1.0, 1.0);
         let held = |read, now_ns| {
-            hands
-                .steps(read, SESSION, true, now_ns)
-                .map(|step| match step {
-                    Step::Update(u) => u.inputs.iter().filter(|(_, _, v, _)| *v != 0.0).count(),
-                    other => panic!("no update: {other:?}"),
-                })
+            touches(hands.steps(read, SESSION, true, now_ns)).map(|step| match step {
+                Step::Update(u) => u.inputs.iter().filter(|(_, _, v, _)| *v != 0.0).count(),
+                other => panic!("no update: {other:?}"),
+            })
         };
         assert_eq!(held(Some(s), NOW), [1, 1]);
         assert_eq!(held(None, NOW + pose::STALE_NS), [1, 1]);
@@ -1006,12 +1037,10 @@ pub(crate) mod tests {
     fn a_new_report_counts_from_the_read_that_missed_it() {
         let (hands, _) = both_there();
         let read = |read, session, ms| {
-            hands
-                .steps(read, session, true, NOW + ms * MS)
-                .map(|step| match step {
-                    Step::Update(u) => u.missed_ns.map(|ns| (ns - NOW) / MS),
-                    other => panic!("no update: {other:?}"),
-                })
+            touches(hands.steps(read, session, true, NOW + ms * MS)).map(|step| match step {
+                Step::Update(u) => u.missed_ns.map(|ns| (ns - NOW) / MS),
+                other => panic!("no update: {other:?}"),
+            })
         };
         let mut s = both(NOW);
         assert_eq!(read(Some(s), SESSION, 0), [None; 2], "the first read");
@@ -1074,7 +1103,7 @@ pub(crate) mod tests {
             [LEFT, RIGHT].map(|hand| {
                 let mut h = Hand {
                     device: Some(activated(&TOUCH, hand, 0).0),
-                    ..Hand::default()
+                    ..Hand::new(&TOUCH)
                 };
                 update(&mut h, hand, s).pose.valid
             })
@@ -1095,11 +1124,11 @@ pub(crate) mod tests {
     }
 
     impl Looked {
-        fn new(kind: &Kind) -> Looked {
+        fn new(kind: &'static Kind) -> Looked {
             let (device, paths) = activated(kind, RIGHT, 0);
             let hand = Hand {
                 device: Some(device),
-                ..Hand::default()
+                ..Hand::new(kind)
             };
             Looked { hand, paths }
         }
@@ -1111,7 +1140,8 @@ pub(crate) mod tests {
                 right: c,
                 ..both(now_ns)
             };
-            let Step::Update(u) = self.hand.step(RIGHT, &s, true, false, now_ns) else {
+            let kind = Some(self.hand.kind);
+            let Step::Update(u) = self.hand.step(RIGHT, &s, true, kind, now_ns) else {
                 panic!("no update");
             };
             let path = self
@@ -1136,7 +1166,7 @@ pub(crate) mod tests {
     /// one whose count wraps. A game that looks every 22.2 ms sees it.
     #[test]
     fn a_tap_between_two_looks_is_one_press() {
-        let rows: [(&Kind, usize, &[&str]); 5] = [
+        let rows: [(&'static Kind, usize, &[&str]); 5] = [
             (&TOUCH, button::LOWER, &["a/click", "a/touch"]),
             (&TOUCH, button::GRIP, &["grip/value", "grip/touch"]),
             (&TOUCH, button::TRIGGER, &["trigger/value", "trigger/touch"]),
@@ -1224,7 +1254,7 @@ pub(crate) mod tests {
     fn a_start_replays_nothing() {
         let c = |t, edges| pressed(t, button::TRIGGER, edges);
         let clicks = |h: &Hands, read, session, now_ns| {
-            let [_, Step::Update(u)] = h.steps(read, session, true, now_ns) else {
+            let [_, Step::Update(u)] = touches(h.steps(read, session, true, now_ns)) else {
                 panic!("no update");
             };
             // An edge shown late pulls the trigger and touches it.
@@ -1304,7 +1334,7 @@ pub(crate) mod tests {
         let (device, _) = activated(&TOUCH, LEFT, 0);
         let mut h = Hand {
             device: Some(device),
-            ..Hand::default()
+            ..Hand::new(&TOUCH)
         };
         let mut s = both(NOW);
         for (charge, power, want) in [
@@ -1323,27 +1353,120 @@ pub(crate) mod tests {
         }
     }
 
-    /// A controller is a Touch, except a Sense with the switch on. What it was added as stays.
+    /// A Sense is a Sense, and every other number a Touch. A developer's name for a kind goes before
+    /// the model, and a word that names none changes nothing.
     #[test]
     fn the_model_picks_the_kind() {
-        for (model, sense, want) in [
-            (model::PSVR2_SENSE, false, "oculus_touch"),
-            (model::PSVR2_SENSE, true, "playstation_vr2_sense"),
-            (0, true, "oculus_touch"),
-            (9, true, "oculus_touch"),
+        let (touch, sense) = ("oculus_touch", "playstation_vr2_sense");
+        for (name, model, want) in [
+            ("", model::PSVR2_SENSE, sense),
+            ("", 0, touch),
+            ("", 9, touch),
+            ("touch", model::PSVR2_SENSE, touch),
+            ("sense", 0, sense),
+            ("Sense", 0, touch),
+            ("1", model::PSVR2_SENSE, sense),
         ] {
-            let mut h = Hand::default();
             let mut s = both(NOW);
-            s.right.model = model;
-            assert_eq!(h.step(RIGHT, &s, true, sense, NOW), Step::Add);
-            assert_eq!(h.kind().controller_type, want, "model {model}");
-            h.added = true;
-            let later = NOW + 2 * ADD_AGAIN_NS;
-            let mut s = both(later);
-            s.right.model = 1 - model.min(1);
-            h.step(RIGHT, &s, true, sense, later);
-            assert_eq!(h.kind().controller_type, want, "after model {model}");
+            (s.left.model, s.right.model) = (model, model);
+            let steps = Hands::new(forced(name), false).steps(Some(s), SESSION, true, NOW);
+            let added = (0..DEVICES).filter(|n| steps[*n] == Step::Add);
+            let added: Vec<_> = added
+                .map(|n| (KINDS[n / 2].controller_type, n % 2))
+                .collect();
+            assert_eq!(
+                added,
+                [(want, LEFT), (want, RIGHT)],
+                "{name:?}, model {model}"
+            );
         }
+    }
+
+    /// A client that sends no controllers gets none, whatever kind is forced.
+    #[test]
+    fn a_client_without_controllers_adds_none() {
+        let mut s = both(NOW);
+        s.present &= !(present::LEFT_CONTROLLER | present::RIGHT_CONTROLLER);
+        for name in ["", "sense"] {
+            let steps = Hands::new(forced(name), false).steps(Some(s), SESSION, true, NOW);
+            assert_eq!(steps, [const { Step::Nothing }; DEVICES]);
+        }
+    }
+
+    /// Plays vrserver: it activates every device a step adds.
+    fn accept(hands: &Hands, steps: &[Step; DEVICES]) {
+        for n in (0..DEVICES).filter(|n| steps[*n] == Step::Add) {
+            let (device, _) = activated(KINDS[n / 2], n % 2, 100 * n as u64);
+            let mut state = hands.state();
+            (state.hands[n].added, state.hands[n].device) = (true, Some(device));
+        }
+    }
+
+    /// The controllers of a session are of its client's kind alone. Those another session added read
+    /// as disconnected, hold nothing and play nothing, and come back with their kind.
+    #[test]
+    fn sessions_of_different_kinds_leave_no_controller_behind() {
+        let hands = Hands::new(None, false);
+        let sample = |model, now_ns| {
+            let mut s = both(now_ns);
+            for c in [&mut s.left, &mut s.right] {
+                (c.model, c.trigger, c.edges.0[button::TRIGGER]) = (model, 1.0, 1);
+            }
+            Some(s)
+        };
+        // Each device: not added, or whether it is connected and holds an input.
+        let look = |model, session, now_ns| {
+            let steps = hands.steps(sample(model, now_ns), Some((1, session)), true, now_ns);
+            accept(&hands, &steps);
+            hands
+                .steps(sample(model, now_ns), Some((1, session)), true, now_ns)
+                .map(|step| match step {
+                    Step::Update(u) => {
+                        let held = u.inputs.iter().any(|(_, _, v, _)| *v != 0.0);
+                        assert_eq!(u.pose.connected == 1, held);
+                        Some(held)
+                    }
+                    Step::Nothing => None,
+                    Step::Add => panic!("added twice"),
+                })
+        };
+        let (here, gone) = (Some(true), Some(false));
+        assert_eq!(look(1, 1, NOW), [None, None, here, here]);
+        assert_eq!(look(0, 2, NOW + MS), [here, here, gone, gone]);
+        let motor = |n: usize| hands.state().hands[n].device.as_ref().unwrap().haptic;
+        let plays = |n| {
+            hands
+                .pulse(motor(n), 0.1, 160.0, 1.0, NOW)
+                .map(|p| p.device)
+        };
+        assert_eq!([0, 1, 2, 3].map(plays), [Some(0), Some(1), None, None]);
+        assert_eq!(look(1, 3, NOW + 2 * MS), [gone, gone, here, here]);
+        assert_eq!([0, 1, 2, 3].map(plays), [None, None, Some(0), Some(1)]);
+    }
+
+    /// A hand's new report counts for the device that is connected, not for the other kind's too.
+    #[test]
+    fn a_report_counts_for_one_device_of_a_hand() {
+        let hands = Hands::new(None, false);
+        let mut missed = Vec::new();
+        for (ms, model) in [(0, 0), (1, 1), (2, 1), (3, 1)] {
+            let now_ns = NOW + ms * MS;
+            let mut s = both(now_ns);
+            (s.left.model, s.right.model) = (model, model);
+            let steps = hands.steps(Some(s), SESSION, true, now_ns);
+            accept(&hands, &steps);
+            missed = steps
+                .map(|step| matches!(step, Step::Update(u) if u.missed_ns.is_some()))
+                .to_vec();
+        }
+        assert_eq!(missed, [false, false, true, true]);
+    }
+
+    /// vrserver refuses a serial number it has already.
+    #[test]
+    fn each_device_has_its_own_serial_number() {
+        let all: std::collections::BTreeSet<_> = KINDS.iter().flat_map(|k| k.serials).collect();
+        assert_eq!(all.len(), DEVICES);
     }
 
     /// An input vrserver refuses is never updated: its handle would be 0. Nor does a vibration of
@@ -1362,7 +1485,7 @@ pub(crate) mod tests {
         let all = TOUCH.both.len() + TOUCH.own[LEFT].len();
         assert_eq!(device.inputs.len(), all - 1);
         assert!(device.inputs.iter().all(|(handle, _)| *handle != 0));
-        let hands = Hands::new(false, false);
+        let hands = Hands::new(Some(&TOUCH), false);
         hands.state().hands[LEFT].device = Some(device);
         hands.steps(Some(both(NOW)), SESSION, true, NOW);
         assert_eq!(hands.pulse(0, 0.1, 160.0, 1.0, NOW), None);
@@ -1386,7 +1509,7 @@ pub(crate) mod tests {
                 reported_ns: t,
                 ..right
             };
-            let steps = hands.steps(Some(s), SESSION, true, t);
+            let steps = touches(hands.steps(Some(s), SESSION, true, t));
             [LEFT, RIGHT].map(|hand| match &steps[hand] {
                 Step::Update(u) => u.log_line(hand).unwrap_or_default(),
                 other => panic!("no update: {other:?}"),
@@ -1449,6 +1572,7 @@ pub(crate) mod tests {
         let [_, held] = changes(&hands, 200, all);
         assert!(!held.contains("menu"), "a Touch has no menu input: {held}");
         let gone = hands.steps(Some(PoseSample::default()), SESSION, true, NOW + 210 * MS);
+        let gone = touches(gone);
         let [_, Step::Update(gone)] = gone else {
             panic!("no update");
         };
