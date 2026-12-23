@@ -58,7 +58,8 @@ enum VrPictures {
 @MainActor
 public final class VrStreamDriver: ObservableObject {
     public static let shared = VrStreamDriver(
-        access: VrUsbAccess.current, watches: true, askForDesktop: VrDisplay.askForDesktop)
+        access: VrUsbAccess.current, watches: true, askForDesktop: VrDisplay.askForDesktop,
+        takeOffDesktop: VrDisplay.takeOffDesktop)
 
     /// How long a quit waits for a live stream to end, as `SessionModel.quitAll` waits for its
     /// connections to close.
@@ -87,6 +88,7 @@ public final class VrStreamDriver: ObservableObject {
     private let windows: Bool
     private let defaults: UserDefaults
     private let askForDesktop: @MainActor () -> VrDisplay.Asked
+    private let takeOffDesktop: @MainActor () -> Void
     private let now: @MainActor () -> TimeInterval
     private let quitWaitS: Double
     private var watch: VrHeadsetWatch?
@@ -131,17 +133,19 @@ public final class VrStreamDriver: ObservableObject {
 
     /// `access`: this build may read the headset (`VrUsbAccess`); without it nothing watches and
     /// nothing starts. `watches` starts the headset watch; `windows` opens the stream's window.
-    /// `askForDesktop` changes this Mac's displays, so only the app's own driver passes the real
-    /// one. `now` is a clock in seconds.
+    /// `askForDesktop` and `takeOffDesktop` change this Mac's displays, so only the app's own driver
+    /// passes the real ones. `now` is a clock in seconds.
     init(access: Bool, watches: Bool, windows: Bool = true, defaults: UserDefaults = .standard,
          center: NotificationCenter = NSWorkspace.shared.notificationCenter,
          askForDesktop: @escaping @MainActor () -> VrDisplay.Asked = { .unavailable },
+         takeOffDesktop: @escaping @MainActor () -> Void = {},
          quitWaitS: Double = VrStreamDriver.quitWaitS,
          now: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.access = access
         self.windows = windows
         self.defaults = defaults
         self.askForDesktop = askForDesktop
+        self.takeOffDesktop = takeOffDesktop
         self.now = now
         self.quitWaitS = quitWaitS
         seen = defaults.bool(forKey: DefaultsKey.vrHeadsetSeen)
@@ -449,7 +453,8 @@ public final class VrStreamDriver: ObservableObject {
         finish(isEnding ? status.endMessage : end.message(host: live.hostName))
     }
 
-    /// The stream is over, for the reason `message` gives; nil when the player ended it.
+    /// The stream or the wait is over, for the reason `message` gives; nil when the player ended
+    /// it. A display that this start put on the desktop leaves it.
     private func finish(_ message: String?) {
         live = nil
         session = nil
@@ -462,6 +467,8 @@ public final class VrStreamDriver: ObservableObject {
         answerQuit()
         status.endMessage = message
         if message == nil { window?.close() }
+        // Last: it holds the main thread and moves windows.
+        if headset.broughtDisplay { takeOffDesktop() }
     }
 
     private func answerQuit() {

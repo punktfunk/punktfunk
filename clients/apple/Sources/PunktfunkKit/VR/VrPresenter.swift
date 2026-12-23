@@ -642,46 +642,55 @@ enum VrDisplay {
         case unavailable
     }
 
-    /// Asks macOS to put the headset's display on the desktop, until this process exits. These
-    /// are the two orders Control Center sends for Extended Display. The first is private, so it
-    /// is looked up by name, and the App Store build leaves this code out.
-    static func askForDesktop() -> Asked {
+    /// Asks macOS to put the headset's display on the desktop, until `takeOffDesktop` or this
+    /// process exits.
+    static func askForDesktop() -> Asked { order(onto: true) }
+
+    /// Takes the display off the desktop again. Only for a display that `askForDesktop` put there.
+    static func takeOffDesktop() { _ = order(onto: false) }
+
+    /// Orders the headset's display onto the desktop or off it, for this process only. Control
+    /// Center sends the same: one order for Stop Extending, and for Extended Display a second one
+    /// that ends mirroring. The first is private, so it is looked up by name, and the App Store
+    /// build leaves this code out.
+    private static func order(onto: Bool) -> Asked {
         #if PUNKTFUNK_APP_STORE
         return .unavailable
         #else
         typealias List = @convention(c) (UInt32, UnsafeMutablePointer<UInt32>?, UnsafeMutablePointer<UInt32>) -> Int32
         typealias SetIndependent = @convention(c) (CGDisplayConfigRef, UInt32, Bool) -> Int32
+        let way = onto ? "onto" : "off"
         guard let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW),
               let list = dlsym(skyLight, "SLSGetDisplayList"),
               let setIndependent = dlsym(skyLight, "SLSConfigureDisplayIndependentOutput")
         else {
-            presenterLog.warning("vr display not asked onto the desktop: this macOS has no such call")
+            presenterLog.warning("vr display not asked \(way) the desktop: this macOS has no such call")
             return .unavailable
         }
         func refused(_ step: String, _ code: Int32) -> Asked {
-            presenterLog.warning("vr display not brought onto the desktop: \(step) refused (CGError \(code))")
+            presenterLog.warning("vr display not brought \(way) the desktop: \(step) refused (CGError \(code))")
             return .refused
         }
         // The public list leaves out a display that is off the desktop.
         var ids = [UInt32](repeating: 0, count: 32), n: UInt32 = 0
         let listed = unsafeBitCast(list, to: List.self)(UInt32(ids.count), &ids, &n)
         guard listed == 0 else { return refused("display list", listed) }
-        guard find() == nil, let id = headset(among: rows(ids.prefix(Int(n)))) else {
-            presenterLog.warning("vr display not asked onto the desktop: none is kept off it")
+        guard (find() == nil) == onto, let id = headset(among: rows(ids.prefix(Int(n)))) else {
+            presenterLog.warning("vr display not asked \(way) the desktop: none is \(onto ? "kept off" : "on") it")
             return .refused
         }
         var config: CGDisplayConfigRef?
         let begun = CGBeginDisplayConfiguration(&config)
         guard begun == .success, let config else { return refused("display change", begun.rawValue) }
-        var set = unsafeBitCast(setIndependent, to: SetIndependent.self)(config, id, false)
-        if set == 0 { set = CGConfigureDisplayMirrorOfDisplay(config, id, kCGNullDirectDisplay).rawValue }
+        var set = unsafeBitCast(setIndependent, to: SetIndependent.self)(config, id, !onto)
+        if set == 0, onto { set = CGConfigureDisplayMirrorOfDisplay(config, id, kCGNullDirectDisplay).rawValue }
         guard set == 0 else {
             CGCancelDisplayConfiguration(config)
             return refused("desktop order", set)
         }
         let done = CGCompleteDisplayConfiguration(config, .forAppOnly)
         guard done == .success else { return refused("display change", done.rawValue) }
-        presenterLog.info("vr display asked onto the desktop")
+        presenterLog.info("vr display asked \(way) the desktop")
         return .taken
         #endif
     }

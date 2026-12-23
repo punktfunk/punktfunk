@@ -25,6 +25,7 @@ final class VrStreamDriverTests: XCTestCase {
         access: Bool = true, facts: VrHeadsetFacts = VrHeadsetFacts(usb: true, display: .desktop), seen: Bool = false,
         center: NotificationCenter = NotificationCenter(),
         askForDesktop: @escaping @MainActor () -> VrDisplay.Asked = { .unavailable },
+        takeOffDesktop: @escaping @MainActor () -> Void = {},
         quitWaitS: Double = VrStreamDriver.quitWaitS
     ) -> VrStreamDriver {
         let suite = "vr-driver-tests"
@@ -34,7 +35,7 @@ final class VrStreamDriverTests: XCTestCase {
         if seen { defaults.set(true, forKey: DefaultsKey.vrHeadsetSeen) }
         let driver = VrStreamDriver(
             access: access, watches: false, windows: false, defaults: defaults, center: center,
-            askForDesktop: askForDesktop, quitWaitS: quitWaitS, now: { self.clock })
+            askForDesktop: askForDesktop, takeOffDesktop: takeOffDesktop, quitWaitS: quitWaitS, now: { self.clock })
         driver.headsetChanged(facts)
         clock += VrHeadsetWait.settleS
         return driver
@@ -613,6 +614,78 @@ final class VrStreamDriverTests: XCTestCase {
         start(up)
         run(up)
         XCTAssertEqual(asks, 0)
+    }
+
+    /// A display that the app's ask put on the desktop leaves it once, when the stream is over: not
+    /// at a lost link, nor while the session still ends. The next start asks again.
+    func testADisplayTheAppBroughtLeavesTheDesktopAtTheEnd() {
+        for end in [VrStreamEnd.stopped, .headsetUnavailable, .connectionLost, .hostError] {
+            var asks = 0, back = 0
+            let d = driver(facts: Self.kept, askForDesktop: {
+                asks += 1
+                return .taken
+            }, takeOffDesktop: { back += 1 })
+            for round in 1...2 {
+                let fake = start(d)
+                run(d, seconds: 1)
+                settle(d, Self.up)
+                XCTAssertEqual(fake.starts, 1, "\(end)")
+                for state in [VrStreamState.connecting, .streaming, .reconnecting, .streaming] {
+                    fake.onState?(state)
+                    d.tick()
+                }
+                if end == .stopped { d.stop() } else { fake.onState?(.ending(end)) }
+                d.tick()
+                XCTAssertEqual(back, round - 1, "\(end)")
+                fake.onState?(.ended(end))
+                XCTAssertEqual(back, round, "\(end)")
+                d.dismissEnd()
+                settle(d, Self.kept)
+                XCTAssertEqual(back, round, "\(end)")
+                XCTAssertEqual(asks, round, "\(end)")
+            }
+        }
+    }
+
+    /// A Cancel takes it back too. A wait that goes on doesn't, nor one that begins anew because the
+    /// headset left before the dial.
+    func testACancelTakesTheDisplayOffTheDesktop() {
+        var back = 0
+        let d = driver(facts: Self.kept, askForDesktop: { .taken }, takeOffDesktop: { back += 1 })
+        let fake = start(d)
+        run(d, seconds: 1)
+        settle(d, Self.up)
+        fake.onState?(.ended(.displayGone))
+        XCTAssertEqual(d.status.state, .waiting(nil))
+        run(d, seconds: 1)
+        XCTAssertEqual(back, 0)
+        d.stop()
+        XCTAssertNil(d.live)
+        XCTAssertEqual(back, 1)
+        d.stop()
+        XCTAssertEqual(back, 1)
+    }
+
+    /// A display that macOS or the player put on the desktop stays there: without an ask that macOS
+    /// took, and once the window has told the player to do it.
+    func testADisplayTheAppDidNotBringStays() {
+        let answers: [VrDisplay.Asked?] = [nil, .refused, .unavailable, .taken]
+        for answer in answers {
+            for cancels in [true, false] {
+                let d = driver(
+                    facts: answer == nil ? Self.up : Self.kept, askForDesktop: { answer ?? .refused },
+                    takeOffDesktop: { XCTFail("\(String(describing: answer)) \(cancels)") })
+                let fake = start(d)
+                if answer != nil {
+                    run(d)
+                    XCTAssertEqual(d.status.state, .waiting(.desktop))
+                    if !cancels { settle(d, Self.up) }
+                }
+                d.stop()
+                fake.onState?(.ended(.stopped))
+                XCTAssertNil(d.live)
+            }
+        }
     }
 
     /// Cancel, the window's close button and sleep end a wait without a word; the headset coming
