@@ -754,7 +754,7 @@ fn a_carousel_keeps_the_focused_card_at_its_start_until_its_end_shows() {
 #[test]
 fn a_carousel_glides_on_the_cursors_spring() {
     use crate::anim::{Spring, SPRING_C, SPRING_K};
-    let (mut tree, [row, _], _) = page(8, Follow::Start);
+    let (mut tree, [row, _], cards) = page(8, Follow::Start);
     frame(&mut tree);
     tree.menu(MenuEvent::Move(MenuDir::Right), &mut |_, _| false);
     let mut chase = Spring::rest(0.0);
@@ -770,6 +770,14 @@ fn a_carousel_glides_on_the_cursors_spring() {
     frame_reduced(&mut tree);
     let on = offset(&mut tree);
     assert!(on > 120.0 && on < 180.0, "{on}: it glides");
+
+    let grow = |to| Attr::Send(Moves::Scale, Some(To(to, (SPRING_K, SPRING_C))));
+    tree.set(cards[2], grow(1.0));
+    frame_reduced(&mut tree);
+    tree.set(cards[2], grow(2.0));
+    frame_reduced(&mut tree);
+    let grown = tree.node(cards[2]).moved.scale;
+    assert!(grown > 1.0 && grown < 1.5, "{grown}: its card with it");
 }
 
 /// Reduce Motion takes any other scroll to its place at once.

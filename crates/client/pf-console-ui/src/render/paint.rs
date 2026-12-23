@@ -52,7 +52,7 @@ impl Tree {
         self.follow(ui, k, false);
         self.arrive(dt, ui.reduce_motion);
         let at = self.step(ui, dt);
-        self.run(k, dt, self.fresh || ui.reduce_motion);
+        self.run(k, dt, self.fresh, ui.reduce_motion);
         self.hang();
         self.paint(canvas, ui, fonts, k, dt, at);
         self.rest_current(fire);

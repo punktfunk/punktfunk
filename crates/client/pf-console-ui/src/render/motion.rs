@@ -7,7 +7,7 @@
 //! it in the node ([`Moved`]). The drawing, the rectangles a pointer hits and the focus plate all
 //! read that.
 
-use super::tree::{Kind, Node, Tree};
+use super::tree::{Follow, Kind, Node, Tree};
 use super::{Event, Fire};
 use crate::anim::{entrances, Entrance, EntranceAt, Spring, BUMP_V, ENTER_RISE, ENTER_SCALE};
 use crate::el::Axis;
@@ -302,11 +302,15 @@ impl Tree {
         self.bump.vel = -BUMP_V * f64::from(step);
     }
 
-    /// Steps what moves by itself and leaves in each such node how it is drawn. `snap` lands
-    /// every value on its goal.
-    pub(super) fn run(&mut self, k: f64, dt: f64, snap: bool) {
+    /// Steps what moves by itself and leaves in each such node how it is drawn. A `fresh` tree
+    /// has every value on its goal, and so has a `reduced` one outside a carousel, which glides
+    /// with what it holds ([`Follow::Start`]).
+    pub(super) fn run(&mut self, k: f64, dt: f64, fresh: bool, reduced: bool) {
         for i in 0..self.moving().len() {
             let node = self.moving()[i];
+            let glides =
+                |s| matches!(&self.node(s).kind, Kind::Scroll(s) if s.to == Some(Follow::Start));
+            let snap = fresh || (reduced && !self.around(node).is_some_and(glides));
             let bump = match self.recoiling == Some(node) {
                 true => self.bump.pos,
                 false => 0.0,

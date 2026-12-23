@@ -66,8 +66,8 @@ impl Kind {
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) enum Follow {
     /// Where its first focus target rests, so that the others pass through that place. It glides
-    /// on the cursor's spring ([`SPRING_K`]), under Reduce Motion too: a jump would throw the
-    /// whole row across the screen.
+    /// on the cursor's spring ([`SPRING_K`]), and what it holds with it, under Reduce Motion too:
+    /// a jump would throw the whole row across the screen.
     Start,
     /// In the middle. It goes back to its start once focus is elsewhere.
     Centre,
