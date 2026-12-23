@@ -253,7 +253,7 @@ fn a_quiet_shelf_rests_on_its_top_row() {
     let (_, library) = live_shelf();
     let mut s = LibraryScreen::embedded(&host());
     s.sync(&library);
-    s.grid_cols_last = Some(3);
+    s.cells.cols = Some(3);
     s.cursor = 4;
     s.seat_grid_col();
     s.set_quiet(false);
@@ -358,7 +358,7 @@ fn up_reaches_the_pills_from_the_grids_top_row_only() {
         ..Default::default()
     };
     // This test draws no frame; navigation reads the last drawn column count.
-    s.grid_cols_last = Some(3);
+    s.cells.cols = Some(3);
     press(&mut s, &library, &mut settings, down());
     assert_eq!(s.view_mode, LibraryView::Grid);
     // The desktop tile is a one-tile lead band, so it owns row 0 and the games
@@ -390,7 +390,7 @@ fn the_games_tab_walks_chips_bands_and_grid_as_lines() {
         library_view: LibraryView::Grid.id().to_string(),
         ..Default::default()
     };
-    s.grid_cols_last = Some(3);
+    s.cells.cols = Some(3);
     press(&mut s, &library, &mut settings, down());
     assert_eq!(
         s.zone,
@@ -466,7 +466,7 @@ fn the_wheel_follows_the_focus_across_the_lines() {
         ..Default::default()
     };
     s.view_mode = LibraryView::Grid;
-    s.grid_cols_last = Some(3);
+    s.cells.cols = Some(3);
     s.place_zone(&Ctx::test(&mut settings, &library));
     let desktops = Zone::Band { band: 0, item: 0 };
     assert_eq!(s.zone, desktops, "focus arrives on the Desktops band");
@@ -1368,7 +1368,7 @@ fn a_hidden_title_hands_focus_to_its_neighbour() {
         library_view: LibraryView::Grid.id().to_string(),
         ..Default::default()
     };
-    s.grid_cols_last = Some(3);
+    s.cells.cols = Some(3);
     press(&mut s, &library, &mut settings, down());
     press(&mut s, &library, &mut settings, right());
     assert_eq!(s.focused().map(|g| g.title.as_str()), Some("Alpha"));
@@ -1398,7 +1398,7 @@ fn an_emptied_band_hands_focus_down_not_up() {
         ..Default::default()
     };
     crate::library::toggle_favorite(&mut settings, &s.host.fp_hex, "g2");
-    s.grid_cols_last = Some(3);
+    s.cells.cols = Some(3);
     press(&mut s, &library, &mut settings, down());
     let Zone::Band { band, .. } = s.zone else {
         panic!("Down from Desktops reaches Favorites: {:?}", s.zone);
@@ -2096,7 +2096,7 @@ fn many_hosts_wait_behind_one_host_pill() {
         let title = s.zone_title(&ctx);
         (pulse, fx, title)
     };
-    s.grid_cols_last = Some(3);
+    s.cells.cols = Some(3);
     frame(&mut s, None);
     let (_, _, title) = frame(&mut s, Some(up()));
     assert_eq!(s.zone, Zone::Chip(0), "Up from the Desktops band");
@@ -2165,7 +2165,7 @@ fn the_plate_lands_on_a_band_item() {
         library_view: LibraryView::Grid.id().to_string(),
         ..Default::default()
     };
-    s.grid_cols_last = Some(3);
+    s.cells.cols = Some(3);
     grid_frames(&mut s, &library, &mut settings, 30, "plate-0");
     assert_eq!(
         s.zone,
@@ -2301,7 +2301,7 @@ fn a_short_field_shrinks_cards_only_by_what_the_row_misses() {
             (cover - want.min(GRID_H)).abs() < 0.01,
             "{h}: {cover} dp, want {want}"
         );
-        let cols = s.grid_cols_last.unwrap();
+        let cols = s.cells.cols.unwrap();
         assert!(
             g.grid_w + g.pitch_x > g.avail,
             "{h}: {cols} columns leave a column's room"

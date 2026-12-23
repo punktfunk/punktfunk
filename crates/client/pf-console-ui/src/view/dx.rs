@@ -135,6 +135,11 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         (did, sent.collect())
     }
 
+    /// The props it shows, once it does.
+    pub(crate) fn shown(&self) -> Option<P> {
+        self.props.borrow().clone()
+    }
+
     /// Lays the view of `props` out in `size` px, for an owner that places it by what it holds.
     pub(crate) fn lay_out(
         &mut self,

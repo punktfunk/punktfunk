@@ -556,7 +556,7 @@ impl LibraryScreen {
         let x = self.focus_x();
         let index = match self.zone {
             Zone::Chip(i) | Zone::Bar(i) | Zone::Band { item: i, .. } => i,
-            Zone::Grid => self.grid_col,
+            Zone::Grid => self.cells.col,
             Zone::State => 0,
         };
         let nearest = |drawn: Vec<(usize, Rect)>| -> Option<usize> {
@@ -594,7 +594,7 @@ impl LibraryScreen {
                     let row = if down { 0 } else { shape.rows() - 1 };
                     let start = shape.row_start(row);
                     let cells = (start..start + shape.row_len(row))
-                        .map(|i| (i, self.geom.get(i).copied().unwrap_or_else(Rect::new_empty)))
+                        .map(|i| (i, self.drawn(i)))
                         .collect();
                     let col = index.min(shape.row_len(row) - 1);
                     self.cursor = nearest(cells).unwrap_or(start + col) as i32;
@@ -609,7 +609,7 @@ impl LibraryScreen {
     /// Drawn x-centre of what has focus, if it was drawn last frame.
     fn focus_x(&self) -> Option<f32> {
         let r = match self.zone {
-            Zone::Grid => *self.geom.get(self.cursor.max(0) as usize)?,
+            Zone::Grid => self.drawn(self.cursor.max(0) as usize),
             z => self.hits.iter().find(|(h, _)| *h == z)?.1,
         };
         (!r.is_empty()).then(|| r.center_x())

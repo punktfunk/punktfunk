@@ -27,8 +27,10 @@ use crate::grid::{
 use crate::library::{store_label, LibraryGame, LibraryPhase, LibraryShared, LibraryView, Stale};
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::{Pointer, PointerKind};
+use crate::render::Painted;
 use crate::screens::{ConnectIntent, Ctx, Outbox, ScreenView};
 use crate::theme::{art_sampling, space, stroke, CardState, Fonts, Frame, Tone, Type};
+use crate::view::Host;
 use crate::widgets::cover::{crop, draw_poster_placeholder};
 use crate::widgets::{heading, notice};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
@@ -39,6 +41,7 @@ use std::sync::Arc;
 
 pub(crate) mod bar;
 pub(crate) mod card;
+mod cells;
 mod games;
 use crate::art::{ArtBudget, Covers};
 pub(crate) use games::CustomizeScreen;
@@ -67,6 +70,8 @@ fn rows_id(row: usize) -> Id {
 const ROW_GAP: f64 = 24.0;
 /// A heading over the grid: its line and the air to row 0.
 const GRID_HEADING: f64 = 34.0;
+/// Where in its height the heading's baseline is.
+const HEADING_BASE: f64 = 0.56;
 /// Row 0's air under the Hosts row with no heading over it: the plate's outset and a breath.
 const EMBED_AIR: f64 = 14.0;
 /// A grid row down counts as this many entrance steps, 120 ms at [`entrances::GRID`], so
@@ -179,10 +184,12 @@ pub(crate) struct LibraryScreen {
     grid: RefCell<Box<Tree>>,
     /// The grid scroll keeps the focus row in view. A finger pan lets go until focus moves.
     follow: bool,
-    /// Columns the last grid frame drew. `None` until then — do not invent a count.
-    grid_cols_last: Option<usize>,
-    /// Last chosen column, carried across vertical moves ([`grid_col_hint`]).
-    grid_col: usize,
+    /// The grid's columns and the rows it holds.
+    cells: cells::State,
+    /// The grid itself, one line of `grid`'s. A cell, as the lines' painters borrow the screen.
+    cells_view: RefCell<Box<Host<cells::ViewProps>>>,
+    /// The grid is drawn from its component.
+    next: bool,
     /// Recoil axis. A vertical refuse must not nudge the field sideways.
     bump_vertical: bool,
     /// The covers this screen draws, decodes and evicts.
@@ -272,8 +279,9 @@ impl LibraryScreen {
             snap_scroll: true,
             grid: RefCell::new(Box::new(Tree::new())),
             follow: true,
-            grid_cols_last: None,
-            grid_col: 0,
+            cells: cells::State::default(),
+            cells_view: RefCell::new(Box::new(Host::new(cells::View))),
+            next: false,
             bump_vertical: false,
             covers: Covers::default(),
             entrance: None,
@@ -385,7 +393,7 @@ impl LibraryScreen {
     pub(crate) fn set_quiet(&mut self, quiet: bool) {
         self.quiet = quiet;
         if let Some(shape) = self.grid_shape().filter(|_| quiet) {
-            self.cursor = self.grid_col.min(shape.row_len(0).saturating_sub(1)) as i32;
+            self.cursor = self.cells.col.min(shape.row_len(0).saturating_sub(1)) as i32;
             self.follow = true;
         }
     }
@@ -429,6 +437,7 @@ impl LibraryScreen {
                 entrances::GRID
             };
             self.entrance = Some(Entrance::new(spec, cursor, t, reduced));
+            self.cells_view.get_mut().tree().arrive_again();
         }
     }
 
@@ -490,7 +499,7 @@ impl LibraryScreen {
     fn grid_shape(&self) -> Option<GridShape> {
         Some(GridShape::new(
             self.len(),
-            self.grid_cols_last?,
+            self.cells.cols?,
             self.lead_count(),
         ))
     }
@@ -498,7 +507,7 @@ impl LibraryScreen {
     /// Remember the cursor's column after a re-sort, press, or resize — not a chosen column.
     fn seat_grid_col(&mut self) {
         if let Some(shape) = self.grid_shape() {
-            self.grid_col = shape.cell_of(self.cursor.max(0) as usize).1;
+            self.cells.col = shape.cell_of(self.cursor.max(0) as usize).1;
         }
     }
 
@@ -588,9 +597,23 @@ impl LibraryScreen {
     /// out of. Empty when the shelf has not drawn it (culled, or never laid out), which
     /// the hold reads as "no tile" and arrives in place instead.
     pub(crate) fn tile_rect(&self, id: &str) -> Rect {
-        (0..self.geom.len())
+        (0..self.len())
             .find(|&i| self.game(i).is_some_and(|g| g.id == id))
-            .map_or(Rect::new_empty(), |i| self.geom[i])
+            .map_or(Rect::new_empty(), |i| self.drawn(i))
+    }
+
+    /// The field is the grid, not the coverflow.
+    fn gridded(&self) -> bool {
+        self.view_mode == LibraryView::Grid || self.embedded
+    }
+
+    /// Where title `i` was drawn last frame, whole. Empty where none of it showed.
+    fn drawn(&self, i: usize) -> Rect {
+        let at = match self.next && self.gridded() {
+            true => (self.cells_view.borrow_mut().tree()).drawn(&cells::cell_id(i)),
+            false => self.geom.get(i).copied(),
+        };
+        at.unwrap_or_else(Rect::new_empty)
     }
 
     /// Filtered length for tests in another module, which cannot reach [`Self::len`].
@@ -736,9 +759,21 @@ impl LibraryScreen {
         self.follow = true;
         // Last drawn shape. Before the first grid frame there is nothing to guess from.
         let shape = self.grid_shape()?;
-        match grid_step(self.cursor, shape, self.grid_col, dir) {
+        if self.next {
+            let pulse = (self.cells).step(cells::Msg::Go(dir), &mut self.cursor, shape);
+            if matches!(pulse, Some(MenuPulse::Boundary)) {
+                self.cells_view.get_mut().tree().refuse(match dir {
+                    GridDir::Left => MenuDir::Left,
+                    GridDir::Right => MenuDir::Right,
+                    GridDir::Up | GridDir::PageBack => MenuDir::Up,
+                    GridDir::Down | GridDir::PageForward => MenuDir::Down,
+                });
+            }
+            return pulse;
+        }
+        match grid_step(self.cursor, shape, self.cells.col, dir) {
             StepResult::Moved(c) => {
-                self.grid_col = grid_col_hint(shape, self.grid_col, dir, c);
+                self.cells.col = grid_col_hint(shape, self.cells.col, dir, c);
                 self.cursor = c;
                 Some(MenuPulse::Move)
             }
@@ -753,6 +788,131 @@ impl LibraryScreen {
                 Some(MenuPulse::Boundary)
             }
         }
+    }
+
+    /// Focus stands on the cursor's cell, where it is in the grid at all.
+    fn stand(&mut self) {
+        let on = (self.zone == Zone::Grid && !self.quiet).then_some(self.cursor.max(0) as usize);
+        cells::stand(self.cells_view.get_mut(), on);
+    }
+
+    /// The grid is not on screen: nothing in it can take a pointer, and it starts afresh.
+    fn drop_cells(&mut self) {
+        let view = self.cells_view.get_mut();
+        if view.shown().is_some() {
+            **view = Host::new(cells::View);
+        }
+    }
+
+    /// What the grid shows, from this frame's metrics.
+    fn cells_props(&self, g: &FieldGeom, k: f64) -> cells::ViewProps {
+        let (shape, head) = (g.shape, g.heading_h / k);
+        let (on, _) = shape.cell_of(self.cursor.max(0) as usize);
+        let last = self.len().saturating_sub(1);
+        let (from_row, from_col) = shape.cell_of(self.entrance_anchor.min(last));
+        let part = |part: usize, rows: std::ops::Range<usize>, heading, head| {
+            let on = rows.contains(&on).then(|| on - rows.start);
+            let row = |at: usize| {
+                let row = rows.start + at;
+                let start = shape.row_start(row);
+                let cell = |col: usize| {
+                    let steps = ROW_STEPS * from_row.abs_diff(row) + from_col.abs_diff(col);
+                    cells::Entry {
+                        title: start + col,
+                        face: self.card_face(start + col, g, k),
+                        steps: self.entrance.map(|_| steps),
+                    }
+                };
+                (at, (0..shape.row_len(row)).map(cell).collect())
+            };
+            cells::Part {
+                heading,
+                head,
+                count: rows.len(),
+                rows: (self.cells.rows(part, rows.len(), on).into_iter())
+                    .map(row)
+                    .collect(),
+            }
+        };
+        let gap = g.gap_y / k;
+        let games = Some(pf_l10n::client::lib_section_games());
+        let parts = match g.split_row {
+            Some(split) => {
+                let launchers = Some(pf_l10n::client::lib_section_launchers());
+                let over = gap + head * HEADING_BASE;
+                vec![
+                    part(
+                        0,
+                        0..split,
+                        cells::Heading(launchers, head * HEADING_BASE),
+                        head,
+                    ),
+                    part(
+                        1,
+                        split..shape.rows(),
+                        cells::Heading(games, over),
+                        gap + head,
+                    ),
+                ]
+            }
+            // Among the tab's rows, the grid is named like the rest.
+            None => {
+                let words = games.filter(|_| self.sectioned());
+                let heading = cells::Heading(words, head * HEADING_BASE);
+                vec![part(0, 0..shape.rows(), heading, head)]
+            }
+        };
+        cells::ViewProps {
+            sizes: cells::Sizes {
+                width: g.grid_w / k,
+                cell: (g.cw / k, g.card_h / k),
+                gap: ((g.pitch_x - g.cw) / k, gap),
+            },
+            parts,
+        }
+    }
+
+    /// Title `i`'s card.
+    fn card_face(&self, i: usize, g: &FieldGeom, k: f64) -> Painted {
+        let game = self.view[i];
+        let at = &self.games[game];
+        let stat = self.sort_caption(at);
+        Painted::new(cells::Cell {
+            games: self.games.clone(),
+            game,
+            art: self.covers.art.get(&at.id).cloned(),
+            meta: card::meta(at, &self.host.name, stat.as_deref()).into_owned(),
+            cover: g.ch / k,
+            caption: g.caption_w / k,
+            resting: self.hidden.is_some(),
+            waits: !self.entrance_armed,
+        })
+    }
+
+    /// A pointer on the grid. `true` when it moved focus or was for a title.
+    fn cells_pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
+        let Some(shape) = self.grid_shape() else {
+            return false;
+        };
+        self.stand();
+        let view = self.cells_view.get_mut();
+        let Some(props) = view.shown() else {
+            return false;
+        };
+        let mut sent = Vec::new();
+        let taken = view.pointer(props, p, fx, |msg, _| {
+            sent.push(msg);
+            None
+        });
+        for msg in sent {
+            if msg == cells::Msg::Open {
+                self.menu(MenuEvent::Confirm, ctx, fx);
+                continue;
+            }
+            self.cells.step(msg, &mut self.cursor, shape);
+            self.zone = Zone::Grid;
+        }
+        taken
     }
 
     /// This shelf's host itself, launching nothing.
@@ -985,6 +1145,7 @@ impl LibraryScreen {
         if waiting {
             // Clear geom: `pointer` reads it a frame late.
             self.geom.clear();
+            self.drop_cells();
             draw_loading(canvas, ui, rect, k, fonts, ctx.t);
             return;
         }
@@ -1089,6 +1250,18 @@ impl LibraryScreen {
         let aim = f64::from(self.grid.borrow().destination(grid));
         self.grid.get_mut().tick(dt as f32);
 
+        // The grid says how long it is, and where in it focus stands.
+        let shown = self.next && lines.contains(&Line::Grid) && geo.is_none();
+        if shown {
+            let props = self.cells_props(&g, k);
+            let size = (g.grid_w as f32, view_h as f32);
+            (self.cells_view.get_mut()).lay_out(props, ui, fonts, size, k);
+            self.stand();
+        } else {
+            self.drop_cells();
+        }
+        let long = self.cells_view.get_mut().tree().reach();
+
         // The recoil moves the drawing on its axis, never the cells a pointer hits.
         let bump = self.bump.pos * k;
         let (bump_x, bump_y) = if self.bump_vertical {
@@ -1191,6 +1364,7 @@ impl LibraryScreen {
         // The field's line: the shelf, or the grid's rows under their headings.
         let field = |id| match (geo, &shelf_cards) {
             (Some(g), Some(cards)) => vec![this.shelf_el(ui, g, cards, fonts, avail, k).id(id)],
+            _ if shown => vec![El::column().size(grid_w as f32, long).id(id)],
             _ => {
                 let mut els = match split_row {
                     Some(split) => vec![
@@ -1262,7 +1436,7 @@ impl LibraryScreen {
         let mut tree = this.grid.borrow_mut();
         let mut frame = tree.layout(build(g.state_h), viewport);
         // A landing moved the scroll this frame: lay out again for the rows now in view.
-        if this.follow_reveal(&mut tree, &frame, &lines, &g, aim, land) {
+        if this.follow_reveal(&mut tree, &frame, &lines, &g, aim, land) && !shown {
             frame = tree.layout(build(g.state_h), viewport);
         }
         // A state block the band covers in part stands its notice in what shows of it.
@@ -1286,7 +1460,37 @@ impl LibraryScreen {
             Some(_) => shelf_cover(this.cursor.max(0) as usize),
             None => grid_cell(this.cursor.max(0) as usize),
         };
-        tree.set_focus((!this.quiet).then(|| games::zone_id(this.zone, field)));
+        let own = this.next && geo.is_none() && this.zone == Zone::Grid;
+        tree.set_focus((!this.quiet && !own).then(|| games::zone_id(this.zone, field)));
+        // Now the scroll stands where this frame draws it: the rows that show there have to be
+        // held before it does.
+        let mut corner = Rect::new_empty();
+        if shown {
+            let at = lines.iter().position(|l| *l == Line::Grid).map(line_id);
+            let line = at.and_then(|id| frame.rect(id)).unwrap_or_default();
+            corner = Rect::from_xywh(
+                line.left,
+                line.top - tree.offset(grid),
+                grid_w as f32,
+                view_h as f32,
+            );
+            let mut view = this.cells_view.borrow_mut();
+            for msg in view.within((corner.left, corner.top), viewport) {
+                if let cells::Msg::Needs(part, rows) = msg {
+                    this.cells.hold(part, rows);
+                }
+            }
+        }
+        let paint = |tree: &mut Tree, frame| {
+            tree.paint_focus(canvas, ui, frame, k as f32, dt);
+            if shown {
+                let mut view = this.cells_view.borrow_mut();
+                let props = this.cells_props(&g, k);
+                let titles = props.titles();
+                let _: Vec<cells::Msg> = view.frame(props, canvas, ui, fonts, corner, k, dt);
+                (painted.borrow_mut()).extend(view.tree().shown().map(|n| titles[n]));
+            }
+        };
         if bleed && g.short {
             // The row above lies under the tabs and fades out there: no word of it stands
             // sharp under them.
@@ -1295,16 +1499,14 @@ impl LibraryScreen {
                 viewport,
                 rect.top,
                 (space::CARD_GAP * k) as f32,
-                || {
-                    tree.paint_focus(canvas, ui, frame, k as f32, dt);
-                },
+                || paint(&mut tree, frame),
             );
         } else if bleed {
-            tree.paint_focus(canvas, ui, frame, k as f32, dt);
+            paint(&mut tree, frame);
         } else {
             let scrolled = (tree.offset(grid), frame.scroll(grid).map_or(0.0, |s| s.1));
             crate::widgets::soft_scroll(canvas, ui, viewport, viewport, scrolled, k, || {
-                tree.paint_focus(canvas, ui, frame, k as f32, dt);
+                paint(&mut tree, frame);
             });
         }
         drop(tree);
@@ -1381,8 +1583,8 @@ impl LibraryScreen {
         // whole cards' columns and captions, so the shrink cuts no caption.
         let kept = self.embedded && fit_h < 1.0;
         let cols = self.grid_cols(ui, rect, if kept { 1.0 } else { fit_h }, k);
-        if self.grid_cols_last != Some(cols) {
-            self.grid_cols_last = Some(cols);
+        if self.cells.cols != Some(cols) {
+            self.cells.cols = Some(cols);
             self.seat_grid_col();
         }
         let shape = GridShape::new(self.len(), cols, self.lead_count());
@@ -1472,6 +1674,14 @@ impl LibraryScreen {
         };
         if self.zone == Zone::Grid && g.shelf.is_none() {
             let (row, _) = g.shape.cell_of(self.cursor.max(0) as usize);
+            let cell = cells::cell_id(self.cursor.max(0) as usize);
+            if let Some(cell) = self.cells_view.borrow_mut().tree().laid(&cell) {
+                let top = f64::from(cell.top);
+                return match row {
+                    0 => (line - origin, top + g.card_h),
+                    _ => (line + top - origin, g.card_h),
+                };
+            }
             let from = g.split_row.filter(|s| row >= *s).unwrap_or(0);
             if let Some(rows) = top(rows_id(from)) {
                 let row_top = rows + (row - from) as f64 * (g.card_h + g.gap_y);
@@ -1487,6 +1697,12 @@ impl LibraryScreen {
     /// The plate's rect and the focused item's, as last painted, for a test to compare.
     #[cfg(test)]
     pub(crate) fn plate_vs_focus(&self) -> Option<(Rect, Rect)> {
+        if self.next && self.gridded() && self.zone == Zone::Grid {
+            let mut view = self.cells_view.borrow_mut();
+            let tree = view.tree();
+            let cell = tree.rect(&cells::cell_id(self.cursor.max(0) as usize))?;
+            return Some((tree.plate_rect()?.0, cell));
+        }
         let tree = self.grid.borrow();
         let (plate, _) = tree.plate_rect()?;
         let field = grid_cell(self.cursor.max(0) as usize);
@@ -1505,7 +1721,7 @@ impl LibraryScreen {
         self.geom.clear();
         self.geom.resize(self.len(), Rect::new_empty());
         let tree = self.grid.get_mut();
-        for &i in &painted {
+        for &i in painted.iter().filter(|_| !self.next) {
             self.geom[i] = tree.rect(grid_cell(i)).unwrap_or_else(Rect::new_empty);
         }
         if let (Some(cards), Some(strip)) = (shelf_cards, tree.rect(shelf_strip())) {
@@ -1869,7 +2085,10 @@ impl LibraryScreen {
 impl ScreenView for LibraryScreen {
     /// OK went down: the plate dips under the focused poster.
     fn press(&mut self) {
-        self.grid.get_mut().press();
+        match self.next && self.gridded() && self.zone == Zone::Grid {
+            true => self.cells_view.get_mut().tree().press(),
+            false => self.grid.get_mut().press(),
+        }
     }
 
     fn title(&self) -> String {
@@ -1959,6 +2178,9 @@ impl ScreenView for LibraryScreen {
                 if let Some(same) = self.zone_pointer(p, false) {
                     return !same;
                 }
+                if self.next && self.gridded() {
+                    return self.cells_pointer(p, ctx, fx);
+                }
                 match self.card_under(p) {
                     Some(i) if i != self.cursor as usize || self.zone != Zone::Grid => {
                         self.cursor = i as i32;
@@ -1975,6 +2197,9 @@ impl ScreenView for LibraryScreen {
                         self.menu(MenuEvent::Confirm, ctx, fx);
                     }
                     return true;
+                }
+                if self.next && self.gridded() {
+                    return self.cells_pointer(p, ctx, fx);
                 }
                 match self.card_under(p) {
                     Some(i) if i == self.cursor as usize && self.zone == Zone::Grid => {
@@ -2178,5 +2403,7 @@ struct ShelfCard {
     bounds: Rect,
 }
 
+#[cfg(test)]
+mod beside;
 #[cfg(test)]
 mod tests;

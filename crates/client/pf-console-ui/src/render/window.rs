@@ -13,7 +13,6 @@
 use super::motion::stands;
 use super::tree::{Kind, Tree};
 use super::{Event, Fire};
-use skia_safe::Rect;
 use taffy::NodeId;
 
 /// What a window knows of its items.
