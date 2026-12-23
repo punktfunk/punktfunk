@@ -416,7 +416,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn without_a_table(v: &mut serde_json::Value) {
+    pub(crate) fn without_a_table(v: &mut serde_json::Value) {
         for c in v["controllers"].as_array_mut().unwrap() {
             for field in ["lights", "sensor_turn", "sensor_place"] {
                 c.as_object_mut().unwrap().remove(field).unwrap();

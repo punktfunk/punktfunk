@@ -1132,6 +1132,9 @@ fn from_rotvec(v: [f64; 3]) -> [f64; 4] {
 }
 
 #[cfg(test)]
+mod solver_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::sense::crc32;
