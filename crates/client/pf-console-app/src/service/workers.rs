@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pf_client_core::display_targets::{Pick, Targets};
+use pf_client_core::host_actions;
 use pf_client_core::host_list::same_host;
 use pf_client_core::library::agent_within;
 use pf_client_core::trust::{self, Answered, HostEdit};
@@ -505,8 +506,11 @@ impl Service {
         // A 202 is the last word: the host ends every session and acts a second later, so
         // there is nothing to poll and nothing to undo.
         spawn("pf-console-hostaction", move || {
-            match power::invoke(&addr, mgmt, &identity, pin, &action_id, budget::REQUEST) {
-                Ok(()) => {
+            let api = library::host_api(&addr, mgmt, &identity, pin);
+            let sent = agent_within(&identity, pin, budget::limits(budget::REQUEST))
+                .and_then(|https| host_actions::request(&api, &https, &action_id)?.ok());
+            match sent {
+                Ok(_) => {
                     tracing::info!("console: {host_name} accepted {action_id}");
                     console.set_notice(pf_l10n::client::hostcard_action_sent_body(
                         &host_name, &label,
