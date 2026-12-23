@@ -1387,8 +1387,45 @@ mod tests {
     }
 
     /// The clock's waits part no frame, however long they are: a paced run is as long as its bytes
-    /// take at the pace. An encoder's pause and a stall part one, a slice that is there before the
-    /// clock is due does not. A frame begun next starts with no run.
+    /// take at the pace. A pause over twice what the clock asked for parts one, and so does one of
+    /// over 20 us it did not ask for.
+    #[test]
+    fn a_run_ends_at_a_pause_the_clock_did_not_ask_for() {
+        let base = Instant::now();
+        let at = |us| base + Duration::from_micros(us);
+        // A call of 10 us from `from`, which the clock let go at `due`: 10 bytes a microsecond.
+        let paced = |calls: &[(u64, u64)]| {
+            let mut h = HandOff::default();
+            for &(due, from) in calls {
+                let clock = Some((at(due), 80_000));
+                h.add(clock, (at(from), at(from + 10)), 5_000, (4, 4));
+            }
+            let runs = h.runs.iter().map(|r| (r.start_us, r.bytes, r.fed_us));
+            runs.collect::<Vec<_>>()
+        };
+        assert_eq!(paced(&[(0, 0), (500, 500)]), [(0, 10_000, 1_000)]);
+        // The clock asked for 490 us after the first call. Twice that ends at 990.
+        assert_eq!(paced(&[(0, 0), (500, 990)]), [(0, 10_000, 1_000)]);
+        let parted = [(0, 5_000, 500), (991, 5_000, 500)];
+        assert_eq!(paced(&[(0, 0), (500, 991)]), parted);
+        // A long wait is still the clock's.
+        assert_eq!(paced(&[(0, 0), (9_000, 9_000)]), [(0, 10_000, 1_000)]);
+        // It was due before the call ended, so the clock asked for nothing.
+        assert_eq!(paced(&[(0, 0), (5, 30)]).len(), 1);
+        assert_eq!(paced(&[(0, 0), (5, 31)]).len(), 2);
+
+        let burst = |from| {
+            let mut h = HandOff::default();
+            h.add(None, (at(0), at(10)), 5_000, (4, 4));
+            h.add(None, (at(from), at(from + 10)), 5_000, (4, 3));
+            assert_eq!((h.packets, h.refused), (8, 1));
+            h.runs.iter().map(|r| r.fed_us).collect::<Vec<_>>()
+        };
+        assert_eq!(burst(30), [40]);
+        assert_eq!(burst(31), [10, 10]);
+    }
+
+    /// Only what holds however late the thread wakes. A frame begun next starts with no run.
     #[test]
     fn a_frames_runs_part_at_its_pauses() {
         let sent = |p: &mut Pacer| p.finish().0.hand_off;
@@ -1401,29 +1438,24 @@ mod tests {
         // Another thread may take the core between two calls, which is a pause too.
         assert!((1..=4).contains(&h.runs.len()), "{h:?}");
 
-        // The clock asks for 5.3 ms between two groups, which no late wake-up doubles.
         let slow = || {
             let mut p = pacer(24_000, Shape::Auto);
             p.begin(0);
             p
         };
         let mut p = slow();
-        assert!(run(&mut p, &packets(60, 1_440)).len() > 4);
+        run(&mut p, &packets(60, 1_440));
         let h = sent(&mut p);
-        assert_eq!(h.runs.len(), 1, "{h:?}");
+        assert_eq!(bytes(&h), 60 * 1_440);
         let pace_kbps = f64::from(h.runs[0].bytes) * 8e3 / f64::from(h.runs[0].fed_us);
         assert!((pace_kbps / 24_000.0 - 1.0).abs() < 0.01, "{h:?}");
 
-        let after = |pause_ms| {
-            let mut p = slow();
-            run(&mut p, &packets(11, 1_440));
-            std::thread::sleep(Duration::from_millis(pause_ms));
-            run(&mut p, &packets(11, 1_440));
-            sent(&mut p)
-        };
-        let h = after(1);
-        assert_eq!((h.runs.len(), bytes(&h)), (1, 22 * 1_440), "{h:?}");
-        let h = after(20);
+        // The clock asks for 5.3 ms between two groups of 11 packets.
+        let mut p = slow();
+        run(&mut p, &packets(11, 1_440));
+        std::thread::sleep(Duration::from_millis(20));
+        run(&mut p, &packets(11, 1_440));
+        let h = sent(&mut p);
         assert_eq!((h.runs.len(), bytes(&h)), (2, 22 * 1_440), "{h:?}");
         assert!(h.runs[1].start_us >= 20_000, "{h:?}");
 
