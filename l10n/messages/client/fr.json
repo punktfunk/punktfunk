@@ -1075,6 +1075,8 @@
 	"player_pad_speaker_hint": "Le son qu’un jeu destine au haut-parleur de la manette y est joué, et non sur cet appareil.",
 	"player_pad_speaker_volume": "Volume du haut-parleur",
 	"player_pad_speaker_volume_hint": "Volume du haut-parleur de cette manette. 100 % correspond à ce que le jeu envoie.",
+	"player_pad_mic": "Microphone de la manette",
+	"player_pad_mic_hint": "Transmet à l’hôte le microphone d’une DualSense connectée par câble, sauf s’il est coupé sur la manette.",
 	"player_sc2_capture": "Transmission directe du Steam Controller 2",
 	"player_sc2_capture_hint": "Transmet directement à l’hôte un Steam Controller 2 ou un Steam Controller de 2015. Nécessite l’accès Bluetooth.",
 	"player_ds_capture": "DualSense via USB",

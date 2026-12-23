@@ -1075,6 +1075,8 @@
 	"player_pad_speaker_hint": "O som do jogo destinado ao alto-falante do controle toca nele, e não neste dispositivo.",
 	"player_pad_speaker_volume": "Volume do alto-falante",
 	"player_pad_speaker_volume_hint": "Volume do alto-falante deste controle. 100 % é o que o jogo envia.",
+	"player_pad_mic": "Microfone do controle",
+	"player_pad_mic_hint": "Envia ao host o microfone de um DualSense conectado por cabo, a menos que esteja silenciado no controle.",
 	"player_sc2_capture": "Repasse do Steam Controller 2",
 	"player_sc2_capture_hint": "Repassa um Steam Controller 2 ou um Steam Controller de 2015 direto ao host. Exige acesso ao Bluetooth.",
 	"player_ds_capture": "DualSense via USB",
