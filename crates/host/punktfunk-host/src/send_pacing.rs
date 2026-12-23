@@ -11,6 +11,8 @@
 //! percentile helper live here too.
 
 use punktfunk_core::abr::record::Runs;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A knob read and parsed once per process: one static per call site.
@@ -397,21 +399,9 @@ impl GroupClock {
         ahead
     }
 
-    /// Book `bytes` and wait their turn: sleep from the floor up, spin above
-    /// [`SPIN_FLOOR`], else go now. `true` when the clock held them back.
+    /// Book `bytes` and [`wait_out`] what the clock owes. `true` when it held them back.
     pub(crate) fn wait_or_spin(&mut self, bytes: usize, now: Instant) -> bool {
-        let ahead = self.advance(bytes, now);
-        match hold(ahead) {
-            Hold::Sleep => std::thread::sleep(ahead),
-            Hold::Spin => {
-                let until = Instant::now() + ahead;
-                while Instant::now() < until {
-                    std::hint::spin_loop();
-                }
-            }
-            Hold::Go => return false,
-        }
-        true
+        wait_out(self.advance(bytes, now))
     }
 
     /// How long until the next group may leave; zero when it may now.
@@ -444,6 +434,51 @@ fn hold(ahead: Duration) -> Hold {
     }
 }
 
+/// Sleep from the floor up, spin above [`SPIN_FLOOR`], else go now, which is `false`.
+fn wait_out(ahead: Duration) -> bool {
+    match hold(ahead) {
+        Hold::Sleep => std::thread::sleep(ahead),
+        Hold::Spin => {
+            let until = Instant::now() + ahead;
+            while Instant::now() < until {
+                std::hint::spin_loop();
+            }
+        }
+        Hold::Go => return false,
+    }
+    true
+}
+
+/// When a path is free, for the sessions that share it: their frames take turns on it. A turn
+/// runs out by the clock, so a session that stalls or ends inside its own holds nobody longer.
+pub(crate) struct Turns {
+    epoch: Instant,
+    /// The end of the last turn taken, nanoseconds after `epoch`.
+    free_ns: AtomicU64,
+}
+
+impl Default for Turns {
+    fn default() -> Turns {
+        Turns {
+            epoch: Instant::now(),
+            free_ns: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Turns {
+    /// Takes the next turn, `holds` long. Returns how long until it starts.
+    pub(crate) fn take(&self, now: Instant, holds: Duration) -> Duration {
+        let now_ns = now.saturating_duration_since(self.epoch).as_nanos() as u64;
+        let after = |free_ns: u64| Some(free_ns.max(now_ns) + holds.as_nanos() as u64);
+        let taken = self
+            .free_ns
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, after);
+        let free_ns = taken.unwrap_or_else(|free_ns| free_ns);
+        Duration::from_nanos(free_ns.saturating_sub(now_ns))
+    }
+}
+
 /// One session's pacer: every frame of every stream on one clock at `R`, in groups of `G`.
 pub(crate) struct Pacer {
     link: LinkRate,
@@ -467,6 +502,12 @@ pub(crate) struct Pacer {
     decided: bool,
     /// The wake shape's first group of this frame is still to leave.
     wake_first: bool,
+    /// The turns of a path another session shares, and the most bytes of a frame one covers.
+    turns: Option<(Arc<Turns>, usize)>,
+    /// What this frame's turns may still cover, bytes.
+    turn_left: usize,
+    /// This frame waited for a turn.
+    turn_waited: bool,
     started: Option<Instant>,
     paced: bool,
     sock_ns: u64,
@@ -491,6 +532,9 @@ impl Pacer {
             max_packets: GROUP_PACKETS,
             decided: false,
             wake_first: false,
+            turns: None,
+            turn_left: 0,
+            turn_waited: false,
             started: None,
             paced: false,
             sock_ns: 0,
@@ -552,6 +596,34 @@ impl Pacer {
         self.decided = true;
     }
 
+    /// The path's [`Turns`] while another session shares it, and the most bytes of a frame one
+    /// covers. The next frame that begins takes it up.
+    pub(crate) fn share(&mut self, turns: Option<(Arc<Turns>, usize)>) {
+        self.turns = turns;
+    }
+
+    /// Waits for the begun frame's turn, or its slice's, before `bytes` of it leave. On a path of
+    /// its own a session waits for nothing.
+    pub(crate) fn take_turn(&mut self, bytes: usize) {
+        let holds = self.turn_of(bytes);
+        if let Some((turns, _)) = self.turns.as_ref().filter(|_| !holds.is_zero()) {
+            self.turn_waited |= wait_out(turns.take(Instant::now(), holds));
+        }
+    }
+
+    /// How long a turn for `bytes` more of the frame is. What passes the most a turn covers leaves
+    /// without one.
+    fn turn_of(&mut self, bytes: usize) -> Duration {
+        let bytes = bytes.min(self.turn_left);
+        self.turn_left -= bytes;
+        Duration::from_nanos(bytes as u64 * 8_000_000_000 / self.rate_bps)
+    }
+
+    /// The last frame waited for another session's.
+    pub(crate) fn turn_waited(&self) -> bool {
+        self.turn_waited
+    }
+
     /// The `L` the last [`Self::update`] resolved.
     pub(crate) fn link(&self) -> LinkRate {
         self.link
@@ -576,6 +648,8 @@ impl Pacer {
         };
         self.clock.set_rate(self.rate_bps);
         self.wake_first = self.shape == Shape::Wake;
+        self.turn_left = self.turns.as_ref().map_or(0, |t| t.1);
+        self.turn_waited = false;
         self.started = None;
         self.paced = false;
         self.sock_ns = 0;
@@ -2273,5 +2347,41 @@ mod tests {
         assert_eq!(percentile(&mut v, 0.5), 50);
         assert_eq!(percentile(&mut v, 0.99), 90);
         assert_eq!(percentile(&mut [], 0.5), 0);
+    }
+
+    #[test]
+    fn a_turn_starts_after_the_last_and_runs_out_unused() {
+        let turns = Turns::default();
+        let at = |ms: u64| turns.epoch + Duration::from_millis(ms);
+        let ms = Duration::from_millis;
+        assert_eq!(turns.take(at(10), ms(5)), ms(0));
+        assert_eq!(turns.take(at(12), ms(5)), ms(3), "the first's end");
+        assert_eq!(turns.take(at(12), ms(5)), ms(8));
+        // Nobody sent in the last two.
+        assert_eq!(turns.take(at(30), ms(5)), ms(0));
+    }
+
+    /// At 8 Mbit/s a turn of 1,000 bytes is 1 ms.
+    #[test]
+    fn a_turn_covers_no_more_of_a_frame_than_its_most() {
+        let ms = Duration::from_millis;
+        let mut p = Pacer::new(Ports::default(), None);
+        p.decide(4_000, Some(8_000), false);
+        p.begin(9_000);
+        assert_eq!(p.turn_of(9_000), ms(0), "alone on its path");
+        let turns = Arc::new(Turns::default());
+        p.share(Some((turns.clone(), 40_000)));
+        p.begin(0);
+        let slices = [30_000, 30_000, 30_000].map(|bytes| p.turn_of(bytes));
+        assert_eq!(slices, [ms(30), ms(10), ms(0)]);
+        // Another session's turn of 60 ms goes first.
+        turns.take(Instant::now(), ms(60));
+        p.begin(100_000);
+        let before = Instant::now();
+        p.take_turn(100_000);
+        assert!(p.turn_waited() && before.elapsed() > ms(10));
+        assert_eq!(p.turn_left, 0);
+        p.begin(9_000);
+        assert!(!p.turn_waited());
     }
 }

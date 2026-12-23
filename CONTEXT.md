@@ -173,6 +173,9 @@ rate it decides. How they arrive says what the link carries.
 **Overshoot**: bytes an encoder's frames put on the wire per byte it was asked for, over a second.
 Where the host decides the rate, an encoder over one is asked for less by as much.
 
+**Turn**: the time one frame has a path to itself, where several sessions whose rate the host
+decides share it. A frame waits for the turn before its own to end.
+
 ## VR
 
 **VR session**: a session where both ends set the VR feature bit. The client has a headset; the
