@@ -5,15 +5,17 @@
 //! edges. The focus plate goes under everything in the focused node's scroll, so it covers no
 //! neighbour. What lies wholly outside its scroll is not drawn.
 
+use super::motion::stands;
 use super::tree::{id, Kind, Node, Scrolled, Tree};
 use super::{Fire, Look};
 use crate::anim::{approach, entrances, Entrance, EntranceAt, Spring, BUMP_C, BUMP_K};
 use crate::el::layout::{hand_off, take_over};
 use crate::el::places::Placed;
+use crate::el::PLATE_SHADOW_REACH;
 use crate::el::{Axis, Plate};
-use crate::theme::{fade, Fonts, Frame};
+use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
 use crate::widgets::{rest, soft_scroll_by, whip, PLATE_AIR};
-use skia_safe::{Canvas, Rect};
+use skia_safe::{Canvas, Matrix, Rect};
 use taffy::{NodeId, TaffyTree, TraversePartialTree};
 
 impl Tree {
@@ -41,6 +43,7 @@ impl Tree {
         }
         self.reseat(fire);
         self.follow(ui, k);
+        self.run(k, dt, self.fresh || ui.reduce_motion);
         let at = self.step(ui, dt);
         self.paint(canvas, ui, fonts, k, dt, at);
         self.fresh = false;
@@ -133,6 +136,7 @@ impl Tree {
             shift: (0.0, 0.0),
             clip: None,
             scroll: None,
+            moved: Matrix::new_identity(),
         };
         match walk.focus {
             Some(_) => walk.plate(&view),
@@ -147,13 +151,15 @@ impl Tree {
             focus: 0.0,
             arrived: EntranceAt::SETTLED,
             recoil: 0.0,
+            number: None,
         };
         walk.node(root, &view, still);
         ui.el.claim(walk.targets);
     }
 }
 
-/// What the walk draws in: the whole tree, or one scroll's content.
+/// What the walk draws in: the whole tree, or one scroll's content. Its places are the canvas's
+/// own, before what the nodes around it have moved.
 struct View {
     /// Added to a node's rectangle, where it is on screen.
     at: (f32, f32),
@@ -161,6 +167,30 @@ struct View {
     shift: (f32, f32),
     clip: Option<Rect>,
     scroll: Option<NodeId>,
+    /// From here to where it is on screen.
+    moved: Matrix,
+}
+
+impl View {
+    /// The same view from inside a node that `by` moves.
+    fn inside(&self, by: &Matrix) -> View {
+        let back = by.invert().expect("a node moves by a scale above 0");
+        View {
+            at: self.at,
+            shift: self.shift,
+            clip: self.clip.map(|c| back.map_rect(c).0),
+            scroll: self.scroll,
+            moved: self.moved * *by,
+        }
+    }
+
+    /// `rect` as a pointer meets it.
+    fn on_screen(&self, rect: Rect) -> Rect {
+        match self.moved.is_identity() {
+            true => rect,
+            false => self.moved.map_rect(rect).0,
+        }
+    }
 }
 
 struct Walk<'a> {
@@ -186,24 +216,53 @@ impl<'a> Walk<'a> {
         self.nodes.get_node_context(node).expect("a live node")
     }
 
-    fn node(&mut self, node: NodeId, view: &View, mut look: Look) {
+    /// Draws `node` and all it holds, moved and faded as its own motion has it.
+    fn node(&mut self, node: NodeId, view: &View, look: Look) {
+        let moved = self.get(node).moved;
+        let rect = self.get(node).rect.with_offset(view.at);
+        let place = moved.place(rect);
+        if let Some(m) = &place {
+            self.canvas.save();
+            self.canvas.concat(m);
+        }
+        let faded = moved.opacity < 0.999;
+        if faded {
+            // The layer holds a focus plate's shadow past the node.
+            let reach = PLATE_SHADOW_REACH * self.k as f32;
+            save_layer_alpha(self.canvas, rect.with_outset((reach, reach)), moved.opacity);
+        }
+        match &place {
+            Some(m) => self.still(node, rect, &view.inside(m), look),
+            None => self.still(node, rect, view, look),
+        }
+        if faded {
+            self.canvas.restore();
+        }
+        if place.is_some() {
+            self.canvas.restore();
+        }
+    }
+
+    /// Draws `node` at `rect`, where `view` has it.
+    fn still(&mut self, node: NodeId, rect: Rect, view: &View, mut look: Look) {
         let n = self.get(node);
-        let rect = n.rect.with_offset(view.at);
         let mut visible = rect;
         let shown = view.clip.is_none_or(|c| visible.intersect(c));
         if let Some(corner) = n.focusable {
             look = self.look(n);
             // A target out of view still answers a direction; it only stops taking a pointer.
+            let shows = if shown { visible } else { Rect::new_empty() };
             self.placed.push(Placed {
                 id: id(node),
-                rect,
-                visible: if shown { visible } else { Rect::new_empty() },
-                clip: view.clip,
+                rect: view.on_screen(rect),
+                visible: view.on_screen(shows),
+                clip: view.clip.map(|c| view.on_screen(c)),
                 axis: None,
                 focus: Some(corner * self.k as f32),
                 group: None,
             });
         }
+        look.number = n.moved.number;
         // A press dips the focused node with its plate.
         let dip = match self.focus {
             Some((on, _)) if on == node => self.plate.press_scale(),
@@ -257,9 +316,9 @@ impl<'a> Walk<'a> {
         }
         self.placed.push(Placed {
             id: id(node),
-            rect: clip,
-            visible: clip,
-            clip: view.clip,
+            rect: view.on_screen(clip),
+            visible: view.on_screen(clip),
+            clip: view.clip.map(|c| view.on_screen(c)),
             axis: Some(Axis::Vertical),
             focus: None,
             group: None,
@@ -269,6 +328,7 @@ impl<'a> Walk<'a> {
             shift: (view.shift.0, view.shift.1 + offset),
             clip: Some(clip),
             scroll: Some(node),
+            moved: view.moved,
         };
         let (canvas, ui, k) = (self.canvas, self.ui, self.k);
         soft_scroll_by(canvas, ui, clip, rect, (offset, max), s.soft, k, || {
@@ -292,7 +352,12 @@ impl<'a> Walk<'a> {
         let was = self.plate.live();
         let space = view.scroll.map(id);
         let content = (view.at.0 + view.shift.0, view.at.1 + view.shift.1);
-        let (to, corner) = (n.rect.with_offset(content), n.focusable.unwrap_or(0.0) * k);
+        // On the node as drawn, so that it goes where the node's motion goes.
+        let (at, scale) = stands(self.nodes, on, view.scroll);
+        let (to, corner) = (
+            at.with_offset(content),
+            n.focusable.unwrap_or(0.0) * k * scale,
+        );
         take_over(self.plate, canvas, space, view.shift, ui);
         (self.plate).step(id(on), to, corner, self.dt, space, view.shift, ui);
         hand_off(self.plate, canvas, was, ui);
@@ -309,6 +374,7 @@ impl<'a> Walk<'a> {
             focus: n.lit,
             arrived: (self.entrance).map_or(EntranceAt::SETTLED, |e| e.at(i, self.age)),
             recoil: (self.focus).map_or(0.0, |(_, on)| self.recoil * self.k * whip(i.abs_diff(on))),
+            number: None,
         }
     }
 }

@@ -8,6 +8,7 @@
 //! Everything acts on a press, never on a release: the focused node scrolls toward the middle,
 //! so by its release a finger is over another one.
 
+use super::motion::stands;
 use super::tree::{id, Kind, Scrolled, Tree};
 use super::{Event, Fire};
 use crate::anim::BUMP_V;
@@ -228,16 +229,7 @@ impl Tree {
     }
 
     /// Where the last frame had `node`, or would have had one it did not draw, px.
-    fn on_screen(&self, node: NodeId) -> Rect {
-        let n = self.node(node);
-        let mut at = self.origin;
-        let mut around = n.scroll;
-        while let Some(s) = around.map(|s| self.node(s)) {
-            if let Kind::Scroll(s) = &s.kind {
-                at.1 -= s.scroll.offset;
-            }
-            around = s.scroll;
-        }
-        n.rect.with_offset(at)
+    pub(super) fn on_screen(&self, node: NodeId) -> Rect {
+        stands(&self.nodes, node, None).0.with_offset(self.origin)
     }
 }

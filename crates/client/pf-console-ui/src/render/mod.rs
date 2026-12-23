@@ -3,19 +3,22 @@
 //! ([`Tree::frame`]). A frame lays out only when an edit or a new size asks for it.
 //!
 //! The tree also keeps what moves by itself: the focus and its plate, each scroll's offset,
-//! how far each node has gone to its focused look. An input goes in through [`Tree::menu`] or
-//! [`Tree::pointer`]. The tree names the node that takes it and the [`Event`], and answers with
-//! the pulse of a move it made on its own.
+//! how far each node has gone to its focused look, and each value on its way to a goal ([`To`]).
+//! An input goes in through [`Tree::menu`] or [`Tree::pointer`]. The tree names the node that
+//! takes it and the [`Event`], and answers with the pulse of a move it made on its own.
 //!
 //! What it draws comes from [`Painter`]s, which hold data and no state. Sizes and places in an
 //! [`Attr`] are design units; the tree turns them into pixels.
 
 mod input;
+mod motion;
 mod paint;
 #[cfg(test)]
 mod tests;
 mod tree;
 
+#[allow(unused_imports)] // A component names what it needs.
+pub(crate) use motion::{Moves, To};
 #[cfg(test)]
 pub(crate) use tree::Work;
 pub(crate) use tree::{Attr, Kind, Tree};
@@ -64,6 +67,8 @@ pub(crate) struct Look {
     pub(crate) arrived: EntranceAt,
     /// How far down the recoil of a refused move has it, px.
     pub(crate) recoil: f64,
+    /// The number it was given a goal for, on its way: where a knob or a cursor stands.
+    pub(crate) number: Option<f64>,
 }
 
 /// Measures and draws one node from data it owns. It holds no state between frames, and

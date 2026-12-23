@@ -289,3 +289,48 @@ fn a_component_that_panics_on_a_later_run_does_too() {
 fn a_component_inside_another_does_too() {
     show(&[0, 2]);
 }
+
+/// A card that lifts while it is chosen.
+#[component]
+fn Lifts(chosen: bool) -> Element {
+    let to = |rest, lifted| {
+        To(
+            if chosen { lifted } else { rest },
+            crate::anim::springs::FOCUS.kc(),
+        )
+    };
+    rsx! {
+        row {
+            focusable: 4.0,
+            width: 100,
+            height: 50,
+            scale: to(1.0, 2.0),
+            shift_x: to(0.0, 50.0),
+            shift_y: to(0.0, 25.0),
+            opacity: to(1.0, 0.5),
+        }
+    }
+}
+
+#[test]
+fn a_component_names_a_goal_and_the_tree_gets_there() {
+    let mut host = Host::new(Lifts);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    let (ui, rect, fonts) = (
+        Frame::default(),
+        Rect::from_wh(400.0, 300.0),
+        test_fonts(&[]),
+    );
+    let mut frame = |chosen| {
+        let props = LiftsProps { chosen };
+        let _: Vec<Msg> = host.frame(props, surface.canvas(), &ui, &fonts, rect, 1.0, 1.0 / 60.0);
+        (host.row_rect(0).unwrap(), host.tree().last())
+    };
+    assert_eq!(frame(false).0, Rect::from_wh(100.0, 50.0));
+    let work = frame(true).1;
+    assert_eq!((work.edits, work.layouts), (4, 0));
+    for _ in 0..90 {
+        assert_eq!(frame(true).1, Work::default(), "no component runs for it");
+    }
+    assert_eq!(frame(true).0, Rect::from_xywh(0.0, 0.0, 200.0, 100.0));
+}

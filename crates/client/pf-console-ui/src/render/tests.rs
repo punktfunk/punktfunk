@@ -82,12 +82,22 @@ fn frame_at(tree: &mut Tree, size: (f32, f32), k: f64) {
 }
 
 fn frame_heard(tree: &mut Tree, size: (f32, f32), k: f64, fire: Fire) {
+    frame_with(tree, size, k, &Frame::default(), fire);
+}
+
+/// A frame under Reduce Motion.
+fn frame_reduced(tree: &mut Tree) {
+    let ui = Frame::default();
+    let ui = ui.next(ui.ink, true, false, 0.0);
+    frame_with(tree, (400.0, 300.0), 1.0, &ui, &mut |_, _| false);
+}
+
+fn frame_with(tree: &mut Tree, size: (f32, f32), k: f64, ui: &Frame, fire: Fire) {
     let mut surface =
         skia_safe::surfaces::raster_n32_premul((size.0 as i32, size.1 as i32)).unwrap();
     let rect = Rect::from_wh(size.0, size.1);
-    let ui = Frame::default();
     let fonts = test_fonts(&[]);
-    tree.frame(surface.canvas(), &ui, &fonts, rect, k, 1.0 / 60.0, fire);
+    tree.frame(surface.canvas(), ui, &fonts, rect, k, 1.0 / 60.0, fire);
 }
 
 fn at(x: f64, y: f64, kind: PointerKind) -> Pointer {
@@ -326,4 +336,135 @@ fn words_stand_in_a_text() {
     let mut tree = Tree::default();
     let words = tree.create(Kind::Str("Loose".into(), Type::BODY, Tone::TEXT));
     tree.append(tree.root(), words);
+}
+
+/// Draws nothing and keeps the look it was given last.
+#[derive(Clone, Default)]
+struct Seen(Rc<std::cell::Cell<Option<Look>>>);
+
+impl PartialEq for Seen {
+    fn eq(&self, other: &Seen) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Painter for Seen {
+    fn measure(&self, _: &Fonts, _: f64, width: Option<f32>) -> (f32, f32) {
+        (width.unwrap_or(40.0), 50.0)
+    }
+
+    fn paint(&self, _: &Canvas, _: &Frame, _: &Fonts, _: Rect, _: f64, look: &Look) {
+        self.0.set(Some(*look));
+    }
+}
+
+/// Every value goes from where it stands to its goal on its spring, and nothing else happens
+/// in those frames.
+#[test]
+fn a_node_springs_to_a_new_goal_without_a_layout() {
+    let kc = crate::anim::springs::FOCUS.kc();
+    let all = [
+        (Moves::X, 0.0, 30.0),
+        (Moves::Y, 10.0, -20.0),
+        (Moves::Scale, 1.0, 1.5),
+        (Moves::Opacity, 1.0, 0.5),
+        (Moves::Number, 2.0, 5.0),
+    ];
+    let (mut tree, _, blocks) = list(2);
+    for (moves, from, _) in all {
+        tree.set(blocks[1], Attr::Send(moves, Some(To(from, kc))));
+    }
+    let moved = |t: &Tree| {
+        let m = t.node(blocks[1]).moved;
+        let now = [m.by.0, m.by.1, m.scale, m.opacity].map(f64::from);
+        [now[0], now[1], now[2], now[3], m.number.unwrap()]
+    };
+    frame(&mut tree);
+    let from = all.map(|a| a.1);
+    assert_eq!(moved(&tree), from, "it starts on its goal");
+
+    for (moves, _, to) in all {
+        tree.set(blocks[1], Attr::Send(moves, Some(To(to, kc))));
+    }
+    frame(&mut tree);
+    assert_eq!((tree.done.edits, tree.done.layouts), (5, 0));
+    let (first, to) = (moved(&tree), all.map(|a| a.2));
+    for i in 0..5 {
+        let gone = (first[i] - from[i]) / (to[i] - from[i]);
+        assert!(gone > 0.0 && gone < 0.5, "value {i} went {gone} of its way");
+    }
+    let laid = tree.node(blocks[1]).rect;
+    for _ in 0..90 {
+        frame(&mut tree);
+        assert_eq!(tree.done, tree::Work::default());
+    }
+    assert_eq!(moved(&tree), to);
+    assert_eq!(tree.node(blocks[1]).rect, laid);
+
+    // 50 high at 50, half as large again about its middle, 20 up and 30 right.
+    let drawn = tree.target_rect(1).unwrap();
+    assert_eq!((drawn.top, drawn.bottom), (17.5, 92.5));
+    let over = at(200.0, 90.0, PointerKind::Press);
+    tree.pointer(over, &mut |_, _| false);
+    assert_eq!(tree.focus, Some(blocks[1]), "a pointer meets it as drawn");
+    for _ in 0..90 {
+        frame(&mut tree);
+    }
+    assert_eq!(tree.plate.rect().unwrap().0, drawn, "and so does the plate");
+
+    tree.set(blocks[1], Attr::Send(Moves::X, Some(To(0.0, kc))));
+    frame_reduced(&mut tree);
+    assert_eq!(moved(&tree)[0], 0.0, "Reduce Motion jumps");
+    tree.set(blocks[1], Attr::Send(Moves::Scale, None));
+    frame(&mut tree);
+    assert_eq!(moved(&tree)[2], 1.0, "no goal, as laid out");
+}
+
+/// A node inside a moved one, in a scroll or not, is where both have it.
+#[test]
+fn a_moved_node_takes_what_it_holds_along() {
+    let kc = crate::anim::springs::FOCUS.kc();
+    let mut tree = Tree::default();
+    let page = tree.create(Kind::Column);
+    tree.set(page, Attr::Grow(true));
+    let scroll = tree.create(Kind::Scroll(Default::default()));
+    tree.set(scroll, Attr::Grow(true));
+    tree.append(page, scroll);
+    tree.append(tree.root(), page);
+    let blocks: Vec<_> = (0..12).map(|_| block(&mut tree, 50.0)).collect();
+    for b in &blocks {
+        tree.append(scroll, *b);
+    }
+    tree.set(page, Attr::Send(Moves::Y, Some(To(-100.0, kc))));
+    frame(&mut tree);
+    let top = |t: &Tree, i: usize| t.target_rect(i).unwrap().top;
+    assert_eq!((top(&tree, 0), top(&tree, 4)), (-100.0, 100.0));
+    let taken = tree.pointer(at(200.0, 110.0, PointerKind::Move), &mut |_, _| false);
+    assert!(taken && tree.focus == Some(blocks[4]));
+    assert_eq!(tree.on_screen(blocks[4]).top, 100.0, "without a paint too");
+    let below = at(200.0, 250.0, PointerKind::Move);
+    assert!(!tree.pointer(below, &mut |_, _| false), "past the viewport");
+}
+
+#[test]
+fn a_painter_is_handed_its_number() {
+    let mut tree = Tree::default();
+    let seen = Seen::default();
+    let node = tree.create(Kind::Paint(Some(Painted::new(seen.clone()))));
+    tree.append(tree.root(), node);
+    let number = || seen.0.get().unwrap().number;
+    frame(&mut tree);
+    assert_eq!(number(), None);
+    let to = |to| {
+        Attr::Send(
+            Moves::Number,
+            Some(To(to, crate::anim::springs::FOCUS.kc())),
+        )
+    };
+    tree.set(node, to(1.0));
+    frame(&mut tree);
+    assert_eq!(number(), Some(1.0));
+    tree.set(node, to(2.0));
+    frame(&mut tree);
+    assert!((1.0..1.5).contains(&number().unwrap()), "on its way");
 }

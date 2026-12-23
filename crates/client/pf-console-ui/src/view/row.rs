@@ -1,6 +1,7 @@
 //! A list's row as a painter: today's row drawing, from its [`RowSpec`] and its look.
 //!
-//! It draws one row on its own. A switch stands at rest, a value changes without the slide a
+//! It draws one row on its own. A switch's knob stands where the look's number has it, and
+//! without one at rest. A value changes without the slide a
 //! step gives it, and room for a header is the list's to leave.
 
 use crate::render::{Look, Painter};
@@ -17,7 +18,7 @@ impl Painter for RowSpec {
         let on = matches!(self.control, Control::Toggle(true));
         let look = RowLook {
             focus: look.focus,
-            knob: f64::from(u8::from(on)),
+            knob: look.number.unwrap_or(f64::from(u8::from(on))),
             arrived: look.arrived,
             recoil: look.recoil,
             slip: None,

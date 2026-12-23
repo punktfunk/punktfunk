@@ -9,6 +9,7 @@
 //! node's rectangle lies in the content of the scroll around it, so scrolling moves no
 //! rectangle and needs no layout.
 
+use super::motion::{Motion, Moved, Moves, To};
 use super::Painted;
 use crate::anim::{Entrance, Spring};
 use crate::el::places::Places;
@@ -100,6 +101,8 @@ pub(crate) enum Attr {
     Painter(Option<Painted>),
     Style(Type),
     Tone(Tone),
+    /// Gives a value a goal. The tree moves it there from where it is.
+    Send(Moves, Option<To>),
 }
 
 pub(super) struct Node {
@@ -116,6 +119,9 @@ pub(super) struct Node {
     pub(super) scroll: Option<NodeId>,
     /// How far it has gone to its focused look, 0–1.
     pub(super) lit: f64,
+    /// Boxed: few nodes move by themselves.
+    pub(super) motion: Option<Box<Motion>>,
+    pub(super) moved: Moved,
 }
 
 /// The lengths an owner has set, design units.
@@ -183,7 +189,7 @@ pub(crate) struct Tree {
     room: Option<Room>,
     /// An edit since the last layout may have changed a size.
     dirty: bool,
-    /// The focus targets and the scrolls, in tree order; `None` once an edit moved one.
+    /// The nodes a frame visits, in tree order; `None` once an edit moved one.
     pub(super) order: Option<Order>,
     pub(super) places: Places,
     /// The root's corner in the last frame, px.
@@ -208,6 +214,8 @@ pub(crate) struct Tree {
 pub(super) struct Order {
     pub(super) targets: Vec<NodeId>,
     pub(super) scrolls: Vec<NodeId>,
+    /// Those that move by themselves.
+    pub(super) moving: Vec<NodeId>,
 }
 
 /// The name a node has in the parts shared with [`crate::el`].
@@ -254,6 +262,8 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         rect: Rect::new_empty(),
         scroll: None,
         lit: 0.0,
+        motion: None,
+        moved: Moved::STILL,
     };
     nodes
         .new_leaf_with_context(style, node)
@@ -370,6 +380,14 @@ impl Tree {
             Attr::Painter(painter) => {
                 self.node_mut(node).kind = Kind::Paint(painter);
                 self.resized(node);
+            }
+            Attr::Send(moves, to) => {
+                let motion = &mut self.node_mut(node).motion;
+                let first = motion.is_none();
+                motion.get_or_insert_default().send(moves, to);
+                if first {
+                    self.order = None;
+                }
             }
             Attr::Style(style) => self.reword(node, |s, _| *s = style),
             Attr::Tone(tone) => self.reword(node, |_, t| *t = tone),
@@ -538,7 +556,7 @@ impl Tree {
         }
     }
 
-    /// Lists the focus targets and the scrolls again, once an edit has moved one.
+    /// Lists the nodes a frame visits again, once an edit has moved one.
     pub(super) fn listed(&mut self) -> &Order {
         if self.order.is_none() {
             let mut order = Order::default();
@@ -560,6 +578,9 @@ impl Tree {
         }
         if let Kind::Scroll(_) = n.kind {
             order.scrolls.push(node);
+        }
+        if n.motion.is_some() {
+            order.moving.push(node);
         }
         for i in 0..self.nodes.child_count(node) {
             self.list(self.child(node, i), order);

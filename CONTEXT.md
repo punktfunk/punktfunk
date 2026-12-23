@@ -283,7 +283,11 @@ focus, how far each list is scrolled, and what is moving.
 from one frame to the next.
 
 **Look**: how one node of the tree stands in this frame: how far it has gone to its focused look,
-how far it has arrived, and how far a refused move pushes it. A painter reads it.
+how far it has arrived, how far a refused move pushes it, and a number of its own, such as where
+a knob stands. A painter reads it.
+
+**Goal**: where a component wants a node's place, size, strength or number to be. A spring in the
+tree takes it there, and no component runs on the way.
 
 **Component**: a function that says what a screen, or a part of one, holds, from the screen's
 state. It draws nothing.
