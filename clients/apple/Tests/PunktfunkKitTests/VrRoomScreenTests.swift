@@ -30,6 +30,9 @@ final class VrRoomScreenTests: XCTestCase {
         var places = 0
         var generation: UInt64? = 1
 
+        /// As `VrPresenter.setRoomScreen(.hidden)` has it.
+        mutating func hide() { (state, hasPicture, places) = (.hidden, false, places + 1) }
+
         @discardableResult
         mutating func run(_ seconds: Double, _ view: VrView) -> (place: VrRoomScreenPlace, weight: Float)? {
             var last: (place: VrRoomScreenPlace, weight: Float)?
@@ -97,8 +100,9 @@ final class VrRoomScreenTests: XCTestCase {
         }
     }
 
-    /// Both sides of each limit, whichever way: 0.2 m in any generation, a floor's move included, and 15°
-    /// into a new one.
+    /// Both sides of each limit. Past 0.2 m a new generation puts the screen ahead of the head again, and
+    /// a floor's move, in the same one, takes it along with its direction kept. 15° counts only into a
+    /// new generation.
     func testTheLimitsOfAJump() {
         let from = VrView.standing.position
         for way in [SIMD3<Float>(1, 0, 0), SIMD3(0, -1, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1)] {
@@ -107,8 +111,8 @@ final class VrRoomScreenTests: XCTestCase {
                     var rig = Rig()
                     rig.run(0.5, head(yaw(0)))
                     rig.generation = generation
-                    assertAhead(rig.run(0.01, head(yaw(0), at: from + m * way)), moves ? from + m * way : from, yaw: 0,
-                                "\(m) m along \(way), generation \(generation)")
+                    assertAhead(rig.run(0.01, head(yaw(10), at: from + m * way)), moves ? from + m * way : from,
+                                yaw: moves && generation == 2 ? 10 : 0, "\(m) m along \(way), generation \(generation)")
                 }
             }
         }
@@ -120,12 +124,36 @@ final class VrRoomScreenTests: XCTestCase {
         }
     }
 
-    /// The core moves the floor by 0.25 m or more under a player who has stood up, and starts no
-    /// generation for it.
-    func testAMoveOfTheFloorPutsItAtEyeHeightAgain() {
+    /// Without poses the presenter keeps its last view. The first pose after such a gap is in a new
+    /// generation, whether or not the axes moved, so a turn of over 15° meanwhile moves the screen.
+    func testATurnWhileTrackingWasLostMovesIt() {
         var rig = Rig()
-        rig.run(0.5, head(yaw(0), at: SIMD3(0, 1.85, 0)))
-        assertAhead(rig.run(0.01, head(yaw(10))), VrView.standing.position, yaw: 10)
+        rig.run(0.5, head(yaw(0)))
+        assertAhead(rig.run(0.6, head(yaw(0))), VrView.standing.position, yaw: 0, "no poses")
+        rig.generation = 2
+        assertAhead(rig.run(0.01, head(yaw(20))), VrView.standing.position, yaw: 20)
+    }
+
+    /// The core moves the floor by 0.25 m or more under a player who has stood up, and starts no
+    /// generation for it. The screen stays where it is in the real room, whatever the player looks at.
+    func testAMoveOfTheFloorTakesItAlong() {
+        var rig = Rig()
+        rig.run(0.5, head(yaw(0)))
+        for i in 0...40 { rig.run(0.01, head(yaw(Float(i)), at: SIMD3(0, 1.6 + Float(i) * 0.01, 0))) }
+        assertAhead(rig.run(1, head(yaw(40), at: SIMD3(0, 2, 0))), SIMD3(0, 1.6, 0), yaw: 0, "standing")
+        assertAhead(rig.run(0.01, head(yaw(40), at: SIMD3(0, 1.6, 0))), SIMD3(0, 1.2, 0), yaw: 0, "the floor moved")
+    }
+
+    /// A refresh for an earlier moment changes no weight, whichever way the screen fades.
+    func testTimeGoingBackChangesNothing() throws {
+        for (state, seconds, weight) in [(VrRoomScreenState.shown, 0.02, Float(0.04)), (.faded, 0.51, 0.96)] {
+            var rig = Rig()
+            if state == .faded { rig.run(0.5, head(yaw(0))) }
+            rig.state = state
+            rig.run(state == .faded ? 0.01 : seconds, head(yaw(0)))
+            rig.time -= 0.2
+            XCTAssertEqual(try XCTUnwrap(rig.run(0.01, head(yaw(0)))).weight, weight, accuracy: 1e-3)
+        }
     }
 
     /// Asked for a new place, it fades out where it was and in where the head looks by then. A faded
@@ -158,13 +186,36 @@ final class VrRoomScreenTests: XCTestCase {
         rig.hasPicture = true
         XCTAssertEqual(try XCTUnwrap(rig.run(0.13, head(yaw(0)))).weight, 0.52, accuracy: 0.01)
         rig.run(0.5, head(yaw(0)))
-        (rig.state, rig.hasPicture) = (.hidden, false)
+        rig.hide()
         XCTAssertEqual(try XCTUnwrap(rig.run(0.12, head(yaw(0)))).weight, 0.52, accuracy: 0.01)
         XCTAssertNil(rig.run(0.2, head(yaw(0))))
         rig.state = .shown
         XCTAssertNil(rig.run(1, head(yaw(0))), "the last game's picture is not the next one's")
         rig.hasPicture = true
         assertAhead(rig.run(0.5, head(yaw(33))), VrView.standing.position, yaw: 33)
+    }
+
+    /// The next flat game comes before the last one's screen has faded out: that screen still goes away
+    /// where it stood, and the next one stands where the head looks by then.
+    func testAQuickNextGameGetsAPlaceOfItsOwn() throws {
+        for between in [0.0, 0.05] {
+            var rig = Rig()
+            rig.run(0.5, head(yaw(0)))
+            rig.hide()
+            rig.run(between, head(yaw(20)))
+            rig.state = .shown
+            rig.run(between, head(yaw(40)))
+            rig.hasPicture = true
+            var weight = Float(1)
+            for _ in 0..<60 {
+                let now = try XCTUnwrap(rig.run(0.01, head(yaw(40))))
+                if now.place.ahead == SIMD3(0, 0, -1) {
+                    XCTAssertLessThan(now.weight, weight, "at the old place")
+                    weight = now.weight
+                }
+            }
+            assertAhead(rig.run(0.01, head(yaw(40))), VrView.standing.position, yaw: 40, "\(between) s between")
+        }
     }
 
     // MARK: What the shader draws
@@ -495,6 +546,32 @@ final class VrRoomScreenTests: XCTestCase {
         XCTAssertEqual(try s.run(0.4).middle, 0.7, accuracy: 0.002)
     }
 
+    /// What asks for a new place has the screen out of sight first: `placeRoomScreen`, and a `hidden`
+    /// that no refresh saw or that the next flat game's picture follows within the fade.
+    func testANewPlaceIsAskedForThroughThePresenter() throws {
+        let s = try Stage(), white = try picture(s.renderer.device, 160, 90) { _, _ in .one }
+        let bare = try s.run(0.02).middle
+        s.presenter.submitRoomScreen(white)
+        s.presenter.setRoomScreen(.shown)
+        func next(refreshes: Int) throws {
+            s.presenter.setRoomScreen(.hidden)
+            for _ in 0..<refreshes { try s.run(0.02) }
+            s.presenter.setRoomScreen(.shown)
+            for _ in 0..<refreshes { try s.run(0.02) }
+            s.presenter.submitRoomScreen(white)
+        }
+        let asks: [(String, () throws -> Void)] = [
+            ("place", { s.presenter.placeRoomScreen() }), ("at once", { try next(refreshes: 0) }), ("within 0.08 s", { try next(refreshes: 2) }),
+        ]
+        for (name, ask) in asks {
+            XCTAssertEqual(try s.run(0.4).middle, 1, name)
+            try ask()
+            let seen = try (0..<30).map { _ in try s.run(0.02).middle }
+            XCTAssertTrue(seen.contains(bare), "\(name): never out of sight, \(seen)")
+            XCTAssertEqual(seen.last, 1, name)
+        }
+    }
+
     /// Pictures that stop: the last one stays, and the stats tell how long ago it came.
     func testAPictureThatStopsStaysAndIsCalledStale() throws {
         let s = try Stage()
@@ -593,7 +670,7 @@ final class VrRoomScreenTests: XCTestCase {
     // MARK: Without one
 
     /// A stream nobody gives a room screen makes no texture and no pipeline for one, and its lens pass
-    /// takes neither the texture nor the uniform. The pass of a shader without those lines is the same.
+    /// takes neither the texture nor the uniform.
     func testNoScreenCostsNothing() throws {
         let s = try Stage()
         for i in 0..<3 {

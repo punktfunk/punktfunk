@@ -1,5 +1,5 @@
 // The room screen: a flat game's picture as a large, flat, level screen that stands in the room.
-// It hides the game's eye pictures and the waiting room where it stands, and dims the rest of them.
+// Where it stands it hides the waiting room and SteamVR's frame, and it dims the rest of them.
 //
 // `VrPresenter` takes its pictures and what the caller wants of it, its link thread decides place
 // and weight for each refresh (`VrRoomScreenRule`), and the lens shader draws it for each eye with
@@ -17,19 +17,20 @@ enum VrRoomScreen {
     static let widthDeg: Float = 60
     /// Beyond the card of text, 2 m away, so that the card over it also stands in front of it.
     static let distance: Float = 2.5
-    /// The panel codes of what is behind keep this share, a fifth of their light: the game is the
-    /// brightest thing in view, and the room still shows which way is level.
+    /// The panel codes of what is behind keep this share, a fifth of their light: the screen is
+    /// the brightest thing in view, and the room still shows which way is level.
     static let behind: Float = 0.5
     /// Longer than the card's fade: a field this large that comes in 0.15 s reads as a flash.
     static let fadeS = 0.25
     /// A picture is late after this long: longer than a decoder's wait for a new keyframe.
     static let staleS = 2.0
-    /// The axes moved, not the head, when it is this much further on at the next refresh: a head would
-    /// need 18 m/s at 90 Hz. The floor moves by at least 0.25 m under a player who stood up.
+    /// No head gets this much further by the next refresh: it would need 18 m/s at 90 Hz. Within a
+    /// tracking generation the floor moved, by at least 0.25 m under a player who stood up, and the
+    /// screen goes along. Into a new one it is placed again.
     static let jumpM: Float = 0.2
-    /// The same for a turn, but only into a new tracking generation: a fast head turns 11° in a
-    /// refresh. The tracker also starts one when it corrects itself by 2° or 3 cm, in the same axes,
-    /// and the screen must not move for that.
+    /// A turn of more than this into a new tracking generation places the screen again. The axes are
+    /// new, or poses were missing for over 100 ms: nothing here tells the two apart. The tracker also
+    /// starts a generation to correct itself by 2° or 3 cm, and the screen must not move for that.
     static let jumpDeg: Float = 15
 }
 
@@ -75,7 +76,7 @@ struct VrRoomScreenUniform {
 /// Where the room screen stands: straight ahead of the head it was placed for, upright, its middle
 /// at that head's eye height.
 struct VrRoomScreenPlace: Equatable {
-    let head: SIMD3<Float>
+    var head: SIMD3<Float>
     let ahead: SIMD3<Float>
 
     /// Ahead of `view`. A head that looks straight up or down points nowhere: the screen then keeps
@@ -102,7 +103,7 @@ struct VrRoomScreenPlace: Equatable {
 /// it allocates nothing.
 struct VrRoomScreenRule {
     private var place: VrRoomScreenPlace?
-    /// The caller's count of `placeRoomScreen` that `place` answers.
+    /// The count of wishes for a new place that `place` answers.
     private var placed = 0
     private var weight: Float = 0
     private var last: (time: CFTimeInterval, view: VrView, generation: UInt64?)?
@@ -112,10 +113,15 @@ struct VrRoomScreenRule {
     /// one that is faded.
     mutating func refresh(_ state: VrRoomScreenState, hasPicture: Bool, places: Int, view: VrView,
                           generation: UInt64?, at time: CFTimeInterval) -> (place: VrRoomScreenPlace, weight: Float)? {
-        let step = Float((time - (last?.time ?? time)) / VrRoomScreen.fadeS)
-        // The old place is in other axes, so the screen moves with no fade.
-        if let last, place != nil, Self.jumped(last.view, view, sameGeneration: last.generation == generation) {
-            place = VrRoomScreenPlace(for: view, last: place)
+        let step = Float(max(time - (last?.time ?? time), 0) / VrRoomScreen.fadeS)
+        // The old place may be in other axes, so the screen moves with no fade.
+        if let last, place != nil {
+            let moved = view.position - last.view.position, jumped = simd_length(moved) > VrRoomScreen.jumpM
+            if last.generation == generation {
+                if jumped { place?.head += moved }
+            } else if jumped || Self.turned(last.view, view) {
+                place = VrRoomScreenPlace(for: view, last: place)
+            }
         }
         last = (time, view, generation)
         let wanted = state == .shown && hasPicture
@@ -131,10 +137,8 @@ struct VrRoomScreenRule {
         return place.map { ($0, weight) }
     }
 
-    private static func jumped(_ a: VrView, _ b: VrView, sameGeneration: Bool) -> Bool {
-        if simd_distance(a.position, b.position) > VrRoomScreen.jumpM { return true }
-        let half = abs(simd_dot(a.orientation.vector, b.orientation.vector))
-        return !sameGeneration && half < cos(VrRoomScreen.jumpDeg / 2 * .pi / 180)
+    private static func turned(_ a: VrView, _ b: VrView) -> Bool {
+        abs(simd_dot(a.orientation.vector, b.orientation.vector)) < cos(VrRoomScreen.jumpDeg / 2 * .pi / 180)
     }
 }
 #endif

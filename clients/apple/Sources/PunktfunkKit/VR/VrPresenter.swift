@@ -4,8 +4,9 @@
 //
 // Each refresh asks the head tracker for the pose at the moment that refresh is seen and draws
 // with it, so a refresh that comes late still shows the head where it is. The newest frame is
-// turned to that pose over the waiting room, as `VrFrameRule` says, and a card of text stands in
-// the room or over the frame, as `VrCardRule` says. The refresh path waits on nothing but the drawable: the tracker's
+// turned to that pose over the waiting room, as `VrFrameRule` says. A card of text stands in the room
+// or over the frame, as `VrCardRule` says, and a flat game's picture on the room screen, as
+// `VrRoomScreenRule` says. The refresh path waits on nothing but the drawable: the tracker's
 // `pose(at:)` takes no lock a USB thread holds for long, and the frame's, the card's, the light's and
 // the counters' locks are held for a few stores. Nothing logs, and the only allocations per refresh
 // are inside Metal's calls: the command buffer and its handlers.
@@ -87,7 +88,7 @@ public final class VrPresenter: @unchecked Sendable {
         var isNew = false
         /// When the picture came, or when the screen stopped being hidden, if that is later.
         var since: CFTimeInterval = 0
-        /// Counts the calls of `placeRoomScreen`.
+        /// Counts the wishes for a new place: each `placeRoomScreen` and each `hidden`.
         var places = 0
     }
 
@@ -313,15 +314,20 @@ public final class VrPresenter: @unchecked Sendable {
     /// while it shows must be `overGame`: the screen hides other words.
     public func setRoomScreen(_ state: VrRoomScreenState) {
         change {
-            if state == .hidden { $0.isNew = false } else if $0.state == .hidden { $0.since = CACurrentMediaTime() }
+            if state == .hidden {
+                ($0.isNew, $0.places) = (false, $0.places + 1)
+            } else if $0.state == .hidden {
+                $0.since = CACurrentMediaTime()
+            }
             $0.state = state
         }
     }
 
     /// Fades the room screen out where it is and in again where the head looks then; a faded one stands
     /// there when it is next `shown`. The caller has to call it when the player recentres in SteamVR:
-    /// nothing on this Mac hears of that. The presenter moves the screen by itself only when the
-    /// tracker's own axes move. Any thread.
+    /// nothing on this Mac hears of that. By itself the screen goes along when the floor moves, and is placed
+    /// again when a new tracking generation finds the head more than 0.2 m or 15° from where it was: the
+    /// axes are new, or tracking was lost for over 100 ms. Any thread.
     public func placeRoomScreen() { change { $0.places += 1 } }
 
     private func change(_ body: (inout RoomScreen) -> Void) {
@@ -402,8 +408,8 @@ public final class VrPresenter: @unchecked Sendable {
         }
         let step = lights.withLock {
             var light = draw.frame == nil ? nil : newest?.light
-            // HDR light shows SDR codes right too, so it stays while either picture needs it: each
-            // change is a moment of black.
+            // HDR light shows SDR codes right too, so it stays while either stream's last picture needs
+            // it, even one no longer drawn: each change is a moment of black in the middle of a game.
             if let screen { light = $0.light(pq: screen.1 == .hdr || newest?.light == .hdr) }
             return $0.refresh(light, now: now, target: target, period: period)
         }

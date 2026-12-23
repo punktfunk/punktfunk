@@ -1,7 +1,7 @@
 // One refresh of the PS VR2's panel, drawn on the GPU: each eye through its lens mesh, showing
-// the newest frame turned to the head's pose over the waiting room and its card of text. It draws
-// into any texture, so the presenter draws into the display link's drawable and a test into an
-// offscreen one.
+// the newest frame turned to the head's pose over the waiting room and its card of text, and the room
+// screen when there is one. It draws into any texture, so the presenter draws into the display link's
+// drawable and a test into an offscreen one.
 //
 // Axes are OpenVR's tracking axes end to end: metres, +x right, +y up, -z forward. An eye looks
 // down its own -z; a point of its picture at tangents (x, y-down) looks along (x, -y, -1).
@@ -173,10 +173,11 @@ final class VrRenderer {
     func texture(ofCard number: UInt64) -> MTLTexture { cards[Int(number % 3)] }
 
     /// Encodes both eyes into `target`, a `pixelFormat` texture the panel's size. `room` is the
-    /// floor point the waiting room is centred on, `white` the code of SDR white the frame was
-    /// converted with. The frame holds both eyes side by side, left first, each drawn with that
-    /// eye's projection; it covers the room and a `card` that is not over the game. `screen` covers and
-    /// dims all but a card over the game. Allocates nothing of its own.
+    /// floor point the waiting room is centred on, `white` the code of SDR white in the light the
+    /// panel is in; `screen`'s `frameScale` takes a frame converted for the other light there. The
+    /// frame holds both eyes side by side, left first, each drawn with that eye's projection; it
+    /// covers the room and a `card` that is not over the game. `screen` covers and dims all but a
+    /// card over the game. Allocates nothing of its own.
     func encode(_ cb: MTLCommandBuffer, into target: MTLTexture, view: VrView, room: SIMD3<Float>,
                 white: Float = 1, frame: VrFrameDraw? = nil, card: VrCardDraw? = nil,
                 screen: VrRoomScreenDraw? = nil) {

@@ -227,7 +227,7 @@ struct VrCardRule {
     /// its way out stays on its side of the picture.
     mutating func refresh(_ newest: UInt64, overGame: Bool = false, view: VrView, generation: UInt64?,
                           at time: CFTimeInterval) -> VrCardDraw? {
-        let step = Float((time - (last ?? time)) / Self.fadeS)
+        let step = Float(max(time - (last ?? time), 0) / Self.fadeS)
         last = time
         // The poses jump into other axes, so the card does too, with no fade.
         if generation != self.generation {
