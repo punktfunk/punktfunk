@@ -4,13 +4,15 @@ saved=/run/punktfunk-kodi.saved
 
 case $1 in
 begin)
-    # The add-on asked Kodi to restart. Kodi's unit would bring it back two seconds after.
+    # The add-on asked Kodi to restart. Its settings are saved and its databases closed within
+    # seven seconds. An add-on's thread can hold the process half a minute longer.
     tries=0
     while pidof kodi.bin >/dev/null; do
         tries=$((tries + 1))
-        [ $tries -lt 300 ] || exit 1
+        [ $tries -lt 100 ] || systemctl kill --signal=KILL kodi.service
         sleep 0.1
     done
+    # Kodi's unit would bring it back two seconds after.
     systemctl stop kodi.service
 
     # What the client changes and the kernel keeps: its video settings and the display's mode.
