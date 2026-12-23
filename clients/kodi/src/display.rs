@@ -17,7 +17,7 @@ use skia_safe::{
     AlphaType, Canvas, Color, ColorType, ConditionallySend as _, ImageInfo, Sendable, Surface,
 };
 
-use crate::video::{realtime_ns, Plane};
+use crate::video::{realtime_ns, Picture, Plane};
 
 const FBIOGET_VSCREENINFO: u32 = 0x4600;
 const FBIOPAN_DISPLAY: u32 = 0x4606;
@@ -291,8 +291,6 @@ impl Display for FbDisplay {
                 ui(canvas);
             }
         }
-        // The plane shows its newest picture at the refresh this waits for, UI or not.
-        let mut given = self.plane.take();
         if self.stream {
             let (mut pages, last) = self.settle()?;
             if draws || !self.clear {
@@ -308,19 +306,23 @@ impl Display for FbDisplay {
         let period = Duration::from_nanos(self.output.refresh.period_ns());
         let missed = self.last.elapsed() > period * 3 / 2;
         self.last = Instant::now();
-        let Some(shown) = given.pop().filter(|_| self.stream) else {
+        // Taken after the wait: a picture given meanwhile is on screen from this refresh too.
+        let given = self.plane.take();
+        let seen = first_seen(&given, realtime_ns(), self.output.refresh.period_ns());
+        let Some((newest, at_ns)) = seen.last().filter(|_| self.stream) else {
             return Ok(FrameReport {
                 missed,
                 ..FrameReport::default()
             });
         };
-        let now_ns = realtime_ns();
-        self.plane.shown(shown, now_ns);
+        for (picture, at_ns) in &seen {
+            self.plane.shown(*picture, *at_ns);
+        }
         Ok(FrameReport {
             missed,
             new_picture: true,
-            decode_to_present_us: Some((now_ns.saturating_sub(shown.decoded_ns) / 1000) as u32),
-            replaced: given.len() as u32,
+            decode_to_present_us: Some((at_ns.saturating_sub(newest.decoded_ns) / 1000) as u32),
+            replaced: (given.len() - seen.len()) as u32,
             ..FrameReport::default()
         })
     }
@@ -365,6 +367,22 @@ impl Display for FbDisplay {
     }
 }
 
+/// The refresh each of the pictures in `given`, oldest first, came on screen at, with a refresh
+/// at `now_ns`. The plane shows the newest it has at every refresh, whether or not the display
+/// waits for that one. A picture followed by another before its refresh is never seen.
+fn first_seen(given: &[Picture], now_ns: u64, period_ns: u64) -> Vec<(Picture, u64)> {
+    let mut seen: Vec<(Picture, u64)> = Vec::new();
+    for picture in given {
+        let since = now_ns.saturating_sub(picture.decoded_ns) / period_ns;
+        let at_ns = now_ns - since * period_ns;
+        if seen.last().is_some_and(|(_, last)| *last == at_ns) {
+            seen.pop();
+        }
+        seen.push((*picture, at_ns));
+    }
+    seen
+}
+
 /// `T` must be what the kernel reads and writes for `request`.
 fn ioctl<T>(fb: &File, request: u32, arg: &mut T) -> std::io::Result<()> {
     // SAFETY: `fb` is an open framebuffer and `arg` a live, exclusively borrowed `T` as long as
@@ -390,6 +408,18 @@ mod tests {
     sync_duration_num:     60000
     sync_duration_den:     1001
 ";
+
+    #[test]
+    fn a_picture_is_seen_at_the_first_refresh_after_it_came() {
+        let given = [70, 85, 95, 99].map(|decoded_ns| Picture {
+            host_pts_ns: decoded_ns,
+            decoded_ns,
+        });
+        // Refreshes at 80, 90 and 100: the picture of 95 is replaced before one.
+        let seen = first_seen(&given, 100, 10);
+        let seen: Vec<_> = seen.iter().map(|(p, at)| (p.decoded_ns, *at)).collect();
+        assert_eq!(seen, [(70, 70), (85, 90), (99, 100)]);
+    }
 
     #[test]
     fn the_output_comes_from_the_drivers_listing() {
