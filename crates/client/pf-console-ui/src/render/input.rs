@@ -8,7 +8,7 @@
 //! Everything acts on a press, never on a release: the focused node scrolls toward the middle,
 //! so by its release a finger is over another one.
 
-use super::motion::{along, stands, LEFT};
+use super::motion::{along, stands, Sliding, LEFT};
 use super::tree::{id, Kind, Scrolled, Tree};
 use super::{Event, Fire, Follow};
 use crate::anim::{SPRING_C, SPRING_K};
@@ -105,37 +105,51 @@ impl Tree {
     }
 
     /// A finger's drag: the scroll it started on along its axis follows it, and flies on at its
-    /// lift. A row that hangs from another and has nothing to scroll takes that one along. `false`
-    /// when it started on none.
+    /// lift. A drag up or down that started on none goes to the node that slides
+    /// ([`super::Slide`]). `false` when nothing takes it.
     pub(crate) fn pan(&mut self, p: Pointer) -> bool {
-        match p.kind {
-            PointerKind::PanStart { horizontal } => {
-                let axis = match horizontal {
-                    true => Axis::Horizontal,
-                    false => Axis::Vertical,
-                };
-                let under = (self.places).scroll_at(p.x as f32, p.y as f32, axis);
-                let on = (self.listed().scrolls.iter().copied()).find(|s| Some(id(*s)) == under);
-                let whole = |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.max == 0.0);
-                self.dragging = on.map(|s| {
-                    let from = self.hangs_from(s).filter(|_| whole(s));
-                    from.unwrap_or(s)
-                });
-                self.dragged(|s| {
+        if let PointerKind::PanStart { horizontal } = p.kind {
+            self.dragging = self.draggable(p, horizontal);
+        }
+        let k = self.places.k;
+        let taken = match self.slid() {
+            Some(s) => {
+                s.drag(p.kind, k);
+                true
+            }
+            None => self.dragged(|s| match p.kind {
+                PointerKind::PanStart { .. } => {
                     s.scroll.pan(0.0);
                     (s.follow, s.let_go) = (false, false);
-                })
-            }
-            PointerKind::Pan { dx, dy } => self.dragged(|s| s.scroll.pan(-s.along(dx, dy))),
-            PointerKind::Fling { vx, vy } => {
-                let taken = self.dragged(|s| {
+                }
+                PointerKind::Pan { dx, dy } => s.scroll.pan(-s.along(dx, dy)),
+                PointerKind::Fling { vx, vy } => {
                     s.scroll.release(-s.along(vx, vy));
                     s.let_go = true;
-                });
-                self.dragging = None;
-                taken
-            }
-            _ => false,
+                }
+                _ => {}
+            }),
+        };
+        if matches!(p.kind, PointerKind::Fling { .. }) {
+            self.dragging = None;
+        }
+        taken
+    }
+
+    /// What a drag that starts at `p` takes along. A row that hangs from another and has nothing to
+    /// scroll gives it that one.
+    fn draggable(&mut self, p: Pointer, horizontal: bool) -> Option<NodeId> {
+        let axis = match horizontal {
+            true => Axis::Horizontal,
+            false => Axis::Vertical,
+        };
+        let under = (self.places).scroll_at(p.x as f32, p.y as f32, axis);
+        let on = (self.listed().scrolls.iter().copied()).find(|s| Some(id(*s)) == under);
+        let whole =
+            |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.max == 0.0);
+        match on {
+            Some(s) => Some(self.hangs_from(s).filter(|_| whole(s)).unwrap_or(s)),
+            None => self.sliding().filter(|_| !horizontal),
         }
     }
 
@@ -185,6 +199,26 @@ impl Tree {
             (off(a).total_cmp(&off(b))).then(other(a).cmp(&other(b)))
         };
         (held().filter(ahead).min_by(nearest)).or_else(|| held().min_by(nearest))
+    }
+
+    /// The node that slides, as last listed.
+    fn sliding(&self) -> Option<NodeId> {
+        let slides = |n: &NodeId| self.node(*n).motion.as_ref()?.slide.as_ref();
+        (self.moving().iter().copied()).find(|n| slides(n).is_some())
+    }
+
+    /// The slide a finger drags.
+    fn slid(&mut self) -> Option<&mut Sliding> {
+        let node = self.nodes.get_node_context_mut(self.dragging?)?;
+        node.motion.as_mut()?.slide.as_mut()
+    }
+
+    /// How much further up the node that slides can go, px, and whether it is up or on its way
+    /// there.
+    pub(crate) fn slides(&self) -> Option<(f64, bool)> {
+        let s = (self.node(self.sliding()?).motion.as_ref()?.slide).as_ref()?;
+        let left = (s.scroll.max - s.scroll.offset).max(0.0);
+        Some((f64::from(left * self.places.k), s.up))
     }
 
     fn dragged(&mut self, act: impl FnOnce(&mut Scrolled)) -> bool {

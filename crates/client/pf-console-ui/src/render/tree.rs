@@ -9,7 +9,7 @@
 //! node's rectangle lies in the content of the scroll around it, so scrolling moves no
 //! rectangle and needs no layout.
 
-use super::motion::{Enter, Motion, Moved, Moves, Recoil, To};
+use super::motion::{Enter, Motion, Moved, Moves, Recoil, Slide, To};
 use super::window::Windowed;
 use super::Painted;
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K};
@@ -225,6 +225,7 @@ pub(crate) enum Attr {
     Send(Moves, Option<To>),
     Enter(Option<Enter>),
     Recoil(Option<Recoil>),
+    Slide(Option<Slide>),
     /// A scroll runs to the right.
     Sideways(bool),
     Follow(Option<Follow>),
@@ -381,7 +382,7 @@ pub(crate) struct Tree {
     pub(super) away: bool,
     pub(super) plate: Plate,
     pub(super) leaving: Vec<Leaving>,
-    /// The scroll a finger is dragging.
+    /// The scroll a finger is dragging, or the node that slides.
     pub(super) dragging: Option<NodeId>,
     /// An input since the last frame moved a scroll, or lets one follow focus again.
     pub(super) steered: bool,
@@ -663,6 +664,7 @@ impl Tree {
             Attr::Send(moves, to) => self.motion(node).send(moves, to),
             Attr::Enter(enter) => self.motion(node).enter = enter,
             Attr::Recoil(recoil) => self.motion(node).recoil = recoil,
+            Attr::Slide(slide) => self.motion(node).slide(slide),
             Attr::Sideways(on) => {
                 let axis = if on { Axis::Horizontal } else { Axis::Vertical };
                 self.scrolling(node, |s| s.axis = axis);

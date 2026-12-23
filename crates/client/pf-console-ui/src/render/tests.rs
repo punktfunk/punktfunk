@@ -1145,6 +1145,66 @@ fn a_tap_on_a_flying_carousel_acts_on_nothing() {
     assert!(tap(&mut tree));
 }
 
+/// A node that slides goes with a finger one to one, also one that lands on it in flight. Let go of,
+/// it goes on at the finger's speed: toward a flick, or else to the other end from a fifth of the way
+/// on. Its owner can send it after that, and under Reduce Motion it is there at once.
+#[test]
+fn a_slide_goes_with_a_finger_and_lands_on_an_end() {
+    let mut tree = Tree::default();
+    let page = tree.create(Kind::Column);
+    tree.append(tree.root(), page);
+    let on = block(&mut tree, 50.0);
+    tree.append(page, on);
+    let slide = |up| Attr::Slide(Some(Slide { way: 100.0, up }));
+    tree.set(page, slide(Some(false)));
+    frame(&mut tree);
+    let drag = |tree: &mut Tree, dy: f64, vy: f64| {
+        for kind in [
+            PointerKind::PanStart { horizontal: false },
+            PointerKind::Pan { dx: 0.0, dy },
+        ] {
+            assert!(tree.pan(at(60.0, 200.0, kind)));
+        }
+        let was = tree.on_screen(on).top;
+        frame(tree);
+        assert!((tree.on_screen(on).top - was - dy as f32).abs() < 0.001);
+        tree.pan(at(60.0, 200.0, PointerKind::Fling { vx: 0.0, vy }));
+        let was = tree.on_screen(on).top;
+        frame(tree);
+        tree.on_screen(on).top - was
+    };
+    let rests = |tree: &mut Tree, top: f32, left: f64, up: bool| {
+        (0..60).for_each(|_| frame(tree));
+        assert_eq!(
+            (tree.on_screen(on).top, tree.slides()),
+            (top, Some((left, up)))
+        );
+        assert!(!tree.animating());
+    };
+    drag(&mut tree, -15.0, 0.0);
+    rests(&mut tree, 0.0, 100.0, false);
+    drag(&mut tree, -25.0, 0.0);
+    rests(&mut tree, -100.0, 0.0, true);
+    drag(&mut tree, 15.0, 0.0);
+    rests(&mut tree, -100.0, 0.0, true);
+    let first = drag(&mut tree, 10.0, 600.0);
+    assert!((first - 600.0 / 60.0).abs() < 3.0, "{first}");
+    rests(&mut tree, 0.0, 100.0, false);
+
+    tree.set(page, slide(Some(true)));
+    (0..4).for_each(|_| frame(&mut tree));
+    drag(&mut tree, 5.0, 900.0);
+    tree.set(page, slide(None));
+    rests(&mut tree, 0.0, 100.0, false);
+    drag(&mut tree, -20.0, -900.0);
+    tree.set(page, slide(Some(false)));
+    rests(&mut tree, 0.0, 100.0, false);
+
+    tree.set(page, slide(Some(true)));
+    frame_reduced(&mut tree);
+    assert_eq!(tree.on_screen(on).top, -100.0);
+}
+
 /// Three steps between two frames: the way back up leads to the card focus went down from.
 #[test]
 fn a_quick_step_down_still_remembers_its_card() {

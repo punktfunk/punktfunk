@@ -306,6 +306,9 @@ under it, as a host's buttons stand under its card.
 else that holds, and takes no room there, as the stats panel does over a stream. A pinned node can
 clear the ones before it: it stands beside them, or under them where it would come too near.
 
+**Slide**: how a node goes up out of the way of what stands under it, and comes down again. A finger
+takes it along and lets go of it toward one of its two ends, as Home's hosts make way for the games.
+
 **Recoil**: how a list or a row gives way and springs back when a move finds nothing that way.
 
 **Component**: a function that says what a screen, or a part of one, holds, from the screen's

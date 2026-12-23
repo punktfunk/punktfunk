@@ -16,7 +16,8 @@
 //! only for as long as the virtual DOM still uses that id.
 
 use crate::render::{
-    Attr, Enter, Event as Did, Fire, Follow, Kind, Moves, Painted, Pin, Recoil, Span, To, Tree,
+    Attr, Enter, Event as Did, Fire, Follow, Kind, Moves, Painted, Pin, Recoil, Slide, Span, To,
+    Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -434,6 +435,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "opacity" => Attr::Send(Moves::Opacity, own(name, value)),
         "enter" => Attr::Enter(own(name, value)),
         "recoil" => Attr::Recoil(own(name, value)),
+        "slides" => Attr::Slide(own(name, value)),
         "sideways" => Attr::Sideways(on()),
         "follow" => Attr::Follow(own(name, value)),
         "hangs" => Attr::Hangs(on()),
@@ -458,7 +460,7 @@ macro_rules! values {
     };
 }
 
-values! { Painted Type Tone To Enter Recoil Follow Pin }
+values! { Painted Type Tone To Enter Recoil Slide Follow Pin }
 
 /// The elements `rsx!` may name, each with the attributes it takes, and their events. `rsx!`
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
@@ -490,7 +492,7 @@ pub(crate) mod dioxus_elements {
     elements! {
         column {
             width max_width max_share height fill grow gap center edge cut focusable label id pin clear
-            shift_x shift_y scale opacity enter recoil
+            shift_x shift_y scale opacity enter recoil slides
         }
         row {
             width max_width height fill grow gap center edge focusable label id at
@@ -550,7 +552,7 @@ pub(crate) mod dioxus_elements {
 pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send};
     pub(crate) use crate::el::Axis;
-    pub(crate) use crate::render::{Align, Enter, Follow, Pin, Recoil, Span, To};
+    pub(crate) use crate::render::{Align, Enter, Follow, Pin, Recoil, Slide, Span, To};
     pub(crate) use dioxus_core::{use_hook, Element, Event};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};
     pub(crate) use dioxus_hooks::{use_memo, use_signal};

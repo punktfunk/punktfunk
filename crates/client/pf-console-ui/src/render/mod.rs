@@ -19,7 +19,7 @@ mod tree;
 mod window;
 
 #[allow(unused_imports)] // A component names what it needs.
-pub(crate) use motion::{Enter, Moves, Recoil, To};
+pub(crate) use motion::{Enter, Moves, Recoil, Slide, To};
 #[cfg(test)]
 pub(crate) use tree::Work;
 #[allow(unused_imports)] // As above.
