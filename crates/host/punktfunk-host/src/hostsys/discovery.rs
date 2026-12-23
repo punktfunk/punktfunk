@@ -15,7 +15,7 @@
 //! - `mac` — wake-capable NIC MAC(s), comma-separated, routed NIC first; omitted when none.
 //! - `os` — OS identity chain (`linux/fedora/bazzite`; [`crate::osinfo`]).
 //! - `vr` — `2` on a host that offers VR: SteamVR is installed, the driver is there and
-//!   `PUNKTFUNK_VR` is not off. Omitted otherwise.
+//!   `PUNKTFUNK_VR` is not off; on a door while any running seat's host offers VR. Else omitted.
 //! - `wire` — the punktfunk protocols this host answers, comma-separated (`2`).
 //! - `addr` — IPv4 this advert was registered for. The resolved A-set is a union polluted by
 //!   other per-interface responders; the picker uses this as a tie-break.
@@ -286,5 +286,28 @@ mod tests {
         let long = dns_label(&format!("{}漢", "a".repeat(200)));
         assert_eq!(long.len(), 63);
         assert!(long.starts_with(&"a".repeat(56)), "{long}");
+    }
+
+    /// An advert is registered again when a fact it carries changes, and only then. Its loopback
+    /// address is one that no interface but the loopback sends.
+    #[test]
+    fn an_advert_is_registered_again_on_a_change_alone() {
+        use super::*;
+        let vr = Arc::new(AtomicBool::new(false));
+        let (built, builds) = mpsc::channel();
+        let flag = vr.clone();
+        let facts = move || (Ipv4Addr::LOCALHOST, flag.load(Ordering::Relaxed));
+        let _advert = advertise_live("_pf-test._udp.local.", facts, move |(ip, vr)| {
+            built.send(*vr).unwrap();
+            let addr = IpAddr::V4(*ip);
+            ServiceInfo::new("_pf-test._udp.local.", "a", "a.local.", addr, 1, None)
+                .context("build")
+        })
+        .unwrap();
+        assert_eq!(builds.try_recv(), Ok(false));
+        vr.store(true, Ordering::Relaxed);
+        let next = || builds.recv_timeout(IP_RECHECK + Duration::from_secs(5));
+        assert_eq!(next(), Ok(true));
+        assert_eq!(next(), Err(mpsc::RecvTimeoutError::Timeout));
     }
 }

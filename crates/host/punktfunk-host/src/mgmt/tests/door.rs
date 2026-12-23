@@ -209,7 +209,7 @@ fn box_snapshot(device: Option<&str>) -> Snapshot {
         statuses.insert(
             KID_SEAT.to_string(),
             serde_json::json!({
-                "video_streaming": true, "audio_streaming": true, "active_sessions": 1,
+                "video_streaming": true, "audio_streaming": true, "active_sessions": 1, "vr": true,
                 "sessions": [row], "games": [{"session_id": 3, "client": &fp[..12], "title": "Hades", "state": "running"}],
                 "downloads": [{"id": "steam:1145360", "title": "Hades"}],
                 "session": {"width": 1280, "height": 800, "fps": 60},
@@ -706,6 +706,10 @@ async fn status_carries_the_seats_sessions() {
         .iter()
         .any(|r| r["id"] == "steam:1145360"));
     assert_eq!(body["video_streaming"], true);
+    assert!(
+        body.get("vr").is_none(),
+        "the seat's answer, not the door's"
+    );
     assert!(
         !body["session"].is_null(),
         "a representative, as on one host"

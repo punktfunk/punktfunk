@@ -202,6 +202,11 @@ pub(crate) struct RuntimeStatus {
     /// Windows display state: topology transactions and outstanding device leases. Absent off-Windows.
     #[serde(skip_serializing_if = "Option::is_none")]
     display: Option<DisplayHealth>,
+    /// This host offers VR: SteamVR is installed, and has the Punktfunk driver or can get it.
+    /// Absent when it doesn't, and on the door, where each seat's own host says it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    vr: bool,
 }
 
 /// Host-wide Windows display health: the topology transaction log and the leases the stream holds.
@@ -1114,6 +1119,7 @@ pub(crate) async fn get_status(
                 .unwrap_or(0)
         }),
         audio: audio_wiring(),
+        vr: crate::native::offers_vr(),
     };
     with_seats(&st, status, caller.map(str::to_string)).await
 }
