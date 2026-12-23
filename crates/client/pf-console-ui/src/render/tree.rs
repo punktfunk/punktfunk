@@ -415,6 +415,8 @@ pub(crate) struct Tree {
     /// The root's corner in the last frame, px.
     pub(super) origin: (f32, f32),
     pub(super) focus: Option<NodeId>,
+    /// Where the focused node stood when it went: the next focus is the nearest to it.
+    pub(super) vacated: Option<Rect>,
     /// The node that lost focus, until it has heard so ([`super::Event::Blur`]).
     pub(super) left: Option<NodeId>,
     /// What took the place of a focused node that is gone, in its scroll.
@@ -482,6 +484,7 @@ impl Default for Tree {
             typing: None,
             origin: (0.0, 0.0),
             focus: None,
+            vacated: None,
             left: None,
             heir: None,
             comes: None,
@@ -662,11 +665,23 @@ impl Tree {
         for i in (0..self.nodes.child_count(node)).rev() {
             self.forget(self.child(node, i));
         }
-        // The focused node leaves its rectangle, for the next focus to be the nearest to it.
-        if self.focus != Some(node) {
-            self.places.placed.retain(|p| p.id != id(node));
-        }
+        self.unplace(node);
+        self.surfaces.retain(|s| s.node != node);
         self.nodes.remove(node).expect("remove a node");
+    }
+
+    /// Focus can go to where the last frame drew `node` no more, and not wait for the next one.
+    fn unplace(&mut self, node: NodeId) {
+        let placed = &mut self.places.placed;
+        if let Some(i) = placed.iter().position(|p| p.id == id(node)) {
+            let was = placed.remove(i).rect;
+            if self.focus == Some(node) {
+                self.vacated = Some(was);
+            }
+            for s in &mut self.surfaces {
+                s.after -= usize::from(s.after > i);
+            }
+        }
     }
 
     pub(crate) fn set(&mut self, node: NodeId, attr: Attr) {
@@ -713,6 +728,9 @@ impl Tree {
             }
             Attr::Focusable(corner) => {
                 self.node_mut(node).focusable = corner;
+                if corner.is_none() {
+                    self.unplace(node);
+                }
                 self.order = None;
             }
             Attr::Autofocus(on) => self.node_mut(node).autofocus = on,

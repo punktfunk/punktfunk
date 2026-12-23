@@ -1459,6 +1459,45 @@ fn each_scroll_around_the_focused_node_follows_it() {
     }
 }
 
+/// The focused row goes, and a direction toward where it was comes before the next frame. Its
+/// owner may take focus to another row between the two.
+#[test]
+fn a_step_never_goes_to_a_node_that_is_gone() {
+    for owned in [false, true] {
+        for (dir, to) in [(MenuDir::Up, 0), (MenuDir::Down, 3)] {
+            let (mut tree, _, blocks) = list(4);
+            tree.set(blocks[2], Attr::Id(Some("two".into())));
+            frame(&mut tree);
+            tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+            frame(&mut tree);
+            tree.remove(blocks[1]);
+            assert!(!owned || tree.focus_on("two", &mut |_, _| false));
+            tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+            assert_eq!(tree.focus, Some(blocks[to]), "{dir:?} {owned}");
+        }
+    }
+}
+
+/// A pointer that comes before the next frame meets what stands under it, and no node that went.
+#[test]
+fn a_pointer_never_meets_a_node_that_is_gone() {
+    let (mut tree, _, blocks) = list(3);
+    for b in &blocks {
+        tree.listen(*b, "pointer", true);
+    }
+    frame(&mut tree);
+    tree.remove(blocks[0]);
+    let mut met = Vec::new();
+    for y in [25.0, 75.0, 125.0] {
+        let press = at(50.0, y, PointerKind::Press);
+        tree.pointer(press, &mut |name, ev| {
+            met.extend(matches!(ev, Event::Pointer(_)).then_some(name));
+            false
+        });
+    }
+    assert_eq!(met, [1, 2]);
+}
+
 /// A short list in a long one. The finger drags the long one from anywhere until the short one has
 /// something to scroll.
 #[test]
