@@ -70,7 +70,8 @@ impl Kind {
 pub(crate) enum Follow {
     /// Where its first focus target rests, so that the others pass through that place. It glides
     /// on the cursor's spring ([`SPRING_K`]), and what it holds with it, under Reduce Motion too:
-    /// a jump would throw the whole row across the screen.
+    /// a jump would throw the whole row across the screen. Where something comes or goes in it, its
+    /// current target stays where it is on screen, and the others glide to their new places.
     Start,
     /// In the middle. It goes back to its start once focus is elsewhere.
     Centre,
@@ -140,6 +141,14 @@ impl Default for Scrolled {
             rested: false,
         }
     }
+}
+
+/// A carousel ([`Follow::Start`]) before a layout: its offset, and how far from its start its
+/// current target and each thing it holds stood, px.
+struct Held {
+    offset: f32,
+    current: Option<(NodeId, f32)>,
+    all: Vec<(NodeId, f32)>,
 }
 
 impl Scrolled {
@@ -760,7 +769,8 @@ impl Tree {
                 )
             })
             .expect("lay the tree out");
-        self.settle(self.root, (0.0, 0.0), None, k);
+        let glides = self.room == Some(room);
+        self.settle(self.root, (0.0, 0.0), None, k, glides);
         self.room = Some(room);
         self.dirty = false;
         self.work.layouts += 1;
@@ -804,8 +814,17 @@ impl Tree {
         Some((extent, w.pitch, (w.count as f32 * w.pitch - gap).max(0.0)))
     }
 
-    /// Reads `node` and all it holds back from taffy, its parent standing at `at`.
-    fn settle(&mut self, node: NodeId, at: (f32, f32), scroll: Option<NodeId>, k: f64) {
+    /// Reads `node` and all it holds back from taffy, its parent standing at `at`. `glides`: what a
+    /// carousel holds goes to a new place from where it was, and not at once.
+    fn settle(
+        &mut self,
+        node: NodeId,
+        at: (f32, f32),
+        scroll: Option<NodeId>,
+        k: f64,
+        glides: bool,
+    ) {
+        let held = self.held(node).filter(|_| glides);
         let l = *self.nodes.layout(node).expect("a laid-out node");
         // A scroll's viewport holds the plate's air at its left. Places are summed from the
         // viewport's corner, as `MenuList` sums them, so that both round to the same float.
@@ -840,9 +859,57 @@ impl Tree {
         }
         for i in 0..self.nodes.child_count(node) {
             let child = self.child(node, i);
-            self.settle(child, (rect.left, rect.top), inner, k);
+            self.settle(child, (rect.left, rect.top), inner, k, glides);
             if let Some(gap) = self.node(child).lengths.clear {
                 self.clear(child, node, i, (f64::from(gap) * k) as f32);
+            }
+        }
+        if let Some(held) = held {
+            self.hold(node, held);
+        }
+    }
+
+    /// How far `node` stands from the start of `scroll` along it, px.
+    fn from_start(&self, node: NodeId, scroll: NodeId) -> f32 {
+        let (at, from) = (self.node(node).rect, self.node(scroll).rect);
+        match self.axis(scroll) {
+            Axis::Vertical => at.top - from.top,
+            Axis::Horizontal => at.left - from.left,
+        }
+    }
+
+    /// `scroll` as the last layout left it, if it is a carousel.
+    fn held(&self, scroll: NodeId) -> Option<Held> {
+        let Kind::Scroll(s) = &self.node(scroll).kind else {
+            return None;
+        };
+        // One made since the last layout stands in no scroll yet.
+        let stood = |n: &NodeId| {
+            let node = self.nodes.get_node_context(*n)?;
+            (node.scroll == Some(scroll)).then(|| (*n, self.from_start(*n, scroll)))
+        };
+        let children = (0..self.nodes.child_count(scroll)).map(|i| self.child(scroll, i));
+        (s.to == Some(Follow::Start)).then(|| Held {
+            offset: s.scroll.offset,
+            current: s.current.and_then(|c| stood(&c.0)),
+            all: children.filter_map(|n| stood(&n)).collect(),
+        })
+    }
+
+    /// Keeps the current target of `scroll` where it was on screen before a layout, and has each
+    /// other thing the scroll holds set out from there.
+    fn hold(&mut self, scroll: NodeId, was: Held) {
+        let by = was
+            .current
+            .map_or(0.0, |(n, at)| self.from_start(n, scroll) - at);
+        let s = self.scrolled(scroll).expect("a scroll");
+        s.scroll.offset = was.offset + by;
+        s.scroll.clamp();
+        let by = s.scroll.offset - was.offset;
+        for (node, at) in was.all {
+            let off = self.from_start(node, scroll) - at - by;
+            if off.abs() > 0.01 {
+                self.motion(node).behind.pos -= f64::from(off);
             }
         }
     }

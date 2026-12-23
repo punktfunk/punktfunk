@@ -9,7 +9,8 @@
 
 use super::tree::{Follow, Kind, Node, Tree};
 use super::{Event, Fire};
-use crate::anim::{entrances, Entrance, EntranceAt, Spring, BUMP_V, ENTER_RISE, ENTER_SCALE};
+use crate::anim::{entrances, Entrance, EntranceAt, Spring};
+use crate::anim::{BUMP_V, ENTER_RISE, ENTER_SCALE, SPRING_C, SPRING_K};
 use crate::el::Axis;
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Matrix, Point, Rect};
@@ -118,6 +119,8 @@ pub(super) struct Motion {
     /// comes in ahead of it changes nothing.
     begun: bool,
     coming: Option<(Entrance, usize)>,
+    /// How far it still is from where the last layout put it, px along the carousel it stands in.
+    pub(super) behind: Spring,
     pub(super) recoil: Option<Recoil>,
 }
 
@@ -134,7 +137,8 @@ impl Motion {
     }
 
     fn still(&self) -> bool {
-        self.coming.is_none() && self.tracks.iter().flatten().all(Track::still)
+        let there = self.behind.pos == 0.0 && self.behind.vel == 0.0;
+        there && self.coming.is_none() && self.tracks.iter().flatten().all(Track::still)
     }
 
     /// Each value has less than [`LEFT`] of its way to go.
@@ -277,7 +281,10 @@ impl Tree {
             let (Some(on), Kind::Scroll(s)) = (self.current(row), &self.node(row).kind) else {
                 continue;
             };
-            let from = self.node(on).rect.left - s.offset().0 + self.node(row).moved.by.0;
+            let up = std::iter::successors(self.nodes.parent(on), |n| self.nodes.parent(*n));
+            let moved = |n| self.node(n).moved.by.0;
+            let moved: f32 = up.take_while(|n| *n != row).map(moved).sum();
+            let from = self.node(on).rect.left - s.offset().0 + moved + self.node(row).moved.by.0;
             let rect = self.node(scroll).rect;
             let s = self.scrolled(scroll).expect("a scroll");
             s.lead = from - rect.left;
@@ -348,7 +355,9 @@ impl Tree {
             let node = self.moving()[i];
             let glides =
                 |s| matches!(&self.node(s).kind, Kind::Scroll(s) if s.to == Some(Follow::Start));
-            let snap = fresh || (reduced && !self.around(node).is_some_and(glides));
+            let around = self.around(node);
+            let snap = fresh || (reduced && !around.is_some_and(glides));
+            let axis = around.map_or(Axis::Horizontal, |s| self.axis(s));
             let bump = match self.recoiling == Some(node) {
                 true => self.bump.pos,
                 false => 0.0,
@@ -367,6 +376,12 @@ impl Tree {
                     track.step(moves, dt, snap);
                 }
             }
+            motion.behind.step(0.0, SPRING_K, SPRING_C, dt);
+            motion.behind.settle(0.0, 0.25, 4.0);
+            let behind = match axis {
+                Axis::Horizontal => (motion.behind.pos as f32, 0.0),
+                Axis::Vertical => (0.0, motion.behind.pos as f32),
+            };
             let (mut row, mut card) = (None, EntranceAt::SETTLED);
             if let Some((entrance, i)) = motion.coming {
                 match motion.enter {
@@ -386,7 +401,10 @@ impl Tree {
             let scale = (motion.now(Moves::Scale).unwrap_or(1.0) * grown).max(0.001);
             let opacity = motion.now(Moves::Opacity).unwrap_or(1.0) * card.fade;
             n.moved = Moved {
-                by: (px(Moves::X, right), px(Moves::Y, rise + down)),
+                by: (
+                    px(Moves::X, right) + behind.0,
+                    px(Moves::Y, rise + down) + behind.1,
+                ),
                 scale: scale as f32,
                 opacity: opacity.clamp(0.0, 1.0) as f32,
                 number: motion.now(Moves::Number),

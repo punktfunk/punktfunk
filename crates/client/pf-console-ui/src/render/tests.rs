@@ -920,6 +920,46 @@ fn a_carousel_keeps_its_card_when_one_comes_before_it() {
     assert_eq!(now, 2.0 * was);
 }
 
+/// What comes and goes in a carousel moves nothing in one frame. The current card does not move at
+/// all, and the others glide to their places. A card that is gone leaves its place to the next.
+#[test]
+fn a_carousel_holds_still_round_its_card() {
+    let (mut tree, [row, _], cards) = page(12, Follow::Start);
+    let place = |tree: &Tree, i: usize| tree.on_screen(cards[i]).left;
+    rest_after(&mut tree, &[MenuDir::Right; 2]);
+    let was: Vec<_> = (0..12).map(|i| place(&tree, i)).collect();
+    let card = |tree: &mut Tree| {
+        let new = block(tree, 50.0);
+        tree.set(new, Attr::Width(Some(100.0)));
+        new
+    };
+    let new = [card(&mut tree), card(&mut tree)];
+    tree.insert(cards[0], new[0], false);
+    tree.insert(cards[3], new[1], false);
+    frame(&mut tree);
+    for (i, was) in was.iter().enumerate() {
+        assert!((place(&tree, i) - was).abs() < 10.0, "card {i}");
+    }
+    for _ in 0..90 {
+        assert_eq!(place(&tree, 2), was[2], "the row's own one");
+        frame(&mut tree);
+    }
+    assert_eq!([place(&tree, 1), place(&tree, 3)], [was[1], was[4]]);
+    assert_eq!(tree.scrolled(row).unwrap().scroll.offset, 3.0 * 120.0);
+
+    let own = [place(&tree, 2), place(&tree, 3)];
+    tree.remove(cards[2]);
+    frame(&mut tree);
+    assert!((place(&tree, 3) - own[1]).abs() < 10.0);
+    rest_after(&mut tree, &[]);
+    assert_eq!(
+        tree.focus,
+        Some(new[1]),
+        "the next one after the one that is gone"
+    );
+    assert_eq!(tree.on_screen(new[1]).left, own[0]);
+}
+
 /// Focus that went elsewhere by name leaves nothing for the next one that is gone.
 #[test]
 fn a_heir_lasts_no_longer_than_the_focus_it_is_for() {
