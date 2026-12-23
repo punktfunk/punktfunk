@@ -154,12 +154,11 @@ impl Tree {
         (self.sharp(rect.left), self.sharp(rect.top))
     }
 
-    /// Takes the scroll around the focused node to where that node rests, and each that is centred
-    /// on focus back to its start once focus is elsewhere. A scroll around that scroll stays.
-    /// `carousels` are the ones that keep their current target ([`Self::current`]) at their
+    /// Takes each scroll around the focused node to where that node rests in it, and each that is
+    /// centred on focus back to its start once focus is elsewhere. In the outer one of two, what
+    /// rests is the inner one ([`Self::stop`]). `carousels` are the ones that keep their current target ([`Self::current`]) at their
     /// start, wherever focus is, and else all others.
     fn follow(&mut self, ui: &Frame, k: f64, carousels: bool) {
-        let around = self.focus.and_then(|f| self.node(f).scroll);
         for i in 0..self.listed().scrolls.len() {
             let scroll = self.listed().scrolls[i];
             let Kind::Scroll(s) = &self.node(scroll).kind else {
@@ -168,16 +167,17 @@ impl Tree {
             if (s.to == Some(Follow::Start)) != carousels {
                 continue;
             }
-            let to = match (around == Some(scroll), s.to, s.axis) {
-                (_, Some(Follow::Start), axis) => {
-                    self.beside(self.current(scroll), scroll, Follow::Start, axis)
+            let on = self.focus.and_then(|f| self.stop(f, scroll));
+            let to = match (on, s.to, s.axis) {
+                (on, Some(Follow::Start), axis) => {
+                    self.beside(on.or(self.current(scroll)), scroll, Follow::Start, axis)
                 }
-                (true, None, Axis::Vertical) => self.rest(scroll, k),
-                (true, to, axis) => {
-                    self.beside(self.focus, scroll, to.unwrap_or(Follow::Centre), axis)
+                (Some(on), None, Axis::Vertical) => self.rest(on, scroll, k),
+                (on @ Some(_), to, axis) => {
+                    self.beside(on, scroll, to.unwrap_or(Follow::Centre), axis)
                 }
-                (false, Some(Follow::Centre), _) | (false, None, Axis::Horizontal) => 0.0,
-                (false, None, Axis::Vertical) => continue,
+                (None, Some(Follow::Centre), _) | (None, None, Axis::Horizontal) => 0.0,
+                (None, None, Axis::Vertical) => continue,
             };
             let (fresh, to) = (self.fresh, self.sharp(to));
             let s = self.scrolled(scroll).expect("a scroll");
@@ -188,19 +188,29 @@ impl Tree {
         }
     }
 
-    /// The offset at which the list `scroll` rests around the focused node ([`rest`]). Its edges
-    /// are as deep there as that leaves them.
-    fn rest(&mut self, scroll: NodeId, k: f64) -> f32 {
-        let (focus, view) = (self.focus, self.node(scroll).rect);
-        let rows = || (self.targets().iter()).filter(|t| self.node(**t).scroll == Some(scroll));
-        let row = |i: usize| rows().nth(i).map(|t| self.node(*t).rect);
-        let on = rows().position(|t| Some(*t) == focus).unwrap_or(0);
-        let (centre, soft) = rest(row, on, rows().count(), view, k);
+    /// What `scroll` stops at for the target `node` in it: that itself, or the scroll in `scroll`
+    /// that the target stands in.
+    fn stop(&self, node: NodeId, scroll: NodeId) -> Option<NodeId> {
+        let mut up = std::iter::successors(Some(node), |n| self.node(*n).scroll);
+        up.find(|n| self.node(*n).scroll == Some(scroll))
+    }
+
+    /// The offset at which the list `scroll` rests around its stop `on` ([`rest`]). Its edges are
+    /// as deep there as that leaves them.
+    fn rest(&mut self, on: NodeId, scroll: NodeId, k: f64) -> f32 {
+        let view = self.node(scroll).rect;
+        let mut stops: Vec<_> = (self.targets().iter())
+            .filter_map(|t| self.stop(*t, scroll))
+            .collect();
+        stops.dedup();
+        let row = |i: usize| stops.get(i).map(|n| self.node(*n).rect);
+        let on = stops.iter().position(|n| *n == on).unwrap_or(0);
+        let (centre, soft) = rest(row, on, stops.len(), view, k);
         self.scrolled(scroll).expect("a scroll").soft = soft;
         centre.map_or(0.0, |y| y - view.center_y())
     }
 
-    /// The offset at which `node` stands `to` in `scroll`, along `axis`.
+    /// The offset at which the stop `node` stands `to` in `scroll`, along `axis`.
     pub(super) fn beside(
         &self,
         node: Option<NodeId>,
@@ -208,10 +218,9 @@ impl Tree {
         to: Follow,
         axis: Axis,
     ) -> f32 {
-        let within =
-            |n: NodeId| Some(self.node(n).rect).filter(|_| self.node(n).scroll == Some(scroll));
-        let first = self.targets().iter().find_map(|t| within(*t));
-        let (Some(on), Some(first)) = (node.and_then(within), first) else {
+        let stop = |n: NodeId| self.stop(n, scroll).map(|n| self.node(n).rect);
+        let first = self.targets().iter().find_map(|t| stop(*t));
+        let (Some(on), Some(first)) = (node.and_then(stop), first) else {
             return 0.0;
         };
         let by = match to {

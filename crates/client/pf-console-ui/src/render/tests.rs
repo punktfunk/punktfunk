@@ -1416,6 +1416,49 @@ fn a_press_on_a_card_that_aims_acts_once_it_is_current() {
     assert!(press(&mut tree, 1), "the row still goes by it");
 }
 
+/// Seven rows of eight cards, each row in a sideways scroll, in a list that shows two of them.
+/// Focus goes down to a row and along it: the list brings the row, and the row brings the card.
+#[test]
+fn each_scroll_around_the_focused_node_follows_it() {
+    let (mut tree, list, _) = list(0);
+    let rows = [0; 7].map(|_| {
+        let row = tree.create(Kind::Scroll(Default::default()));
+        tree.set(row, Attr::Sideways(true));
+        tree.append(list, row);
+        let cards = [0; 8].map(|_| {
+            let card = block(&mut tree, 120.0);
+            tree.set(card, Attr::Width(Some(100.0)));
+            tree.append(row, card);
+            card
+        });
+        (row, cards)
+    });
+    let (down, right) = (MenuDir::Down, MenuDir::Right);
+    let offset = |tree: &mut Tree, n| tree.scrolled(n).unwrap().scroll.offset;
+    rest_after(&mut tree, &[down, down, down]);
+    assert_eq!(tree.focus, Some(rows[3].1[0]));
+    let stood = offset(&mut tree, list);
+    // Rows 3 and 4 share the view: a third one does not fit.
+    assert_eq!(stood, 3.0 * 120.0 - 30.0);
+
+    rest_after(&mut tree, &[right, right, right, right]);
+    assert_eq!(tree.focus, Some(rows[3].1[4]));
+    let middle = 4.0 * 100.0 + 50.0 - 200.0;
+    assert_eq!(offset(&mut tree, rows[3].0), middle);
+    assert_eq!(offset(&mut tree, list), stood, "it is the same row");
+
+    drag(&mut tree, 100.0);
+    frame(&mut tree);
+    assert_eq!(offset(&mut tree, list), stood - 100.0, "a finger's");
+    rest_after(&mut tree, &[down]);
+    assert_eq!(offset(&mut tree, list), stood + 120.0);
+    assert_eq!(offset(&mut tree, rows[3].0), 0.0, "without focus");
+    for _ in 0..60 {
+        frame(&mut tree);
+        assert_eq!(tree.done, tree::Work::default());
+    }
+}
+
 #[test]
 fn a_centred_row_goes_back_to_its_start_without_focus() {
     use MenuDir::{Down, Right, Up};
