@@ -116,6 +116,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
             let before = queue.borrow().len();
             let data: Rc<dyn Any> = match ev {
                 Did::Move(dir) => Rc::new(dir),
+                Did::Jump(by) => Rc::new(by),
                 Did::Range(span) => Rc::new(span),
                 Did::Activate
                 | Did::Focus
@@ -538,6 +539,7 @@ pub(crate) mod dioxus_elements {
     events! {
         onactivate: ()
         onmove: MenuDir
+        onjump: isize
         onfocus: ()
         onrest: ()
         onrange: Span

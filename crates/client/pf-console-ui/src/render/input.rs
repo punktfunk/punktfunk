@@ -38,8 +38,8 @@ impl Tree {
                 self.activate(on, fire);
                 MenuPulse::Confirm
             }),
-            MenuEvent::JumpBack if self.sideways() => Some(self.skip(-JUMP, fire)),
-            MenuEvent::JumpForward if self.sideways() => Some(self.skip(JUMP, fire)),
+            MenuEvent::JumpBack => self.jump(-1, fire),
+            MenuEvent::JumpForward => self.jump(1, fire),
             MenuEvent::Secondary => self.told(Event::Secondary, fire),
             MenuEvent::Tertiary => self.told(Event::Tertiary, fire),
             MenuEvent::Back => self.told(Event::Back, fire),
@@ -312,6 +312,13 @@ impl Tree {
                 MenuPulse::Boundary
             }
         }
+    }
+
+    /// A jump forward, or back with a negative `by`: a listener takes it, or else focus passes
+    /// [`JUMP`] targets of its row. Outside a row the tree does nothing with it.
+    fn jump(&mut self, by: isize, fire: Fire) -> Option<MenuPulse> {
+        let taken = self.offer(Event::Jump(by), fire);
+        (!taken && self.sideways()).then(|| self.skip(by * JUMP, fire))
     }
 
     /// Goes `by` targets along the focused one's row, as far as the row has them. From a row that

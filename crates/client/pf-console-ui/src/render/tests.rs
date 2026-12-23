@@ -191,6 +191,36 @@ fn a_listener_that_acts_on_a_direction_keeps_focus() {
     assert!(matches!(passed, Some(MenuPulse::Move)));
 }
 
+/// A row of tabs takes a jump from anything under it. What nobody takes goes along a row, and is
+/// nothing in a list.
+#[test]
+fn a_listener_that_acts_on_a_jump_keeps_focus() {
+    let (back, on) = (MenuEvent::JumpBack, MenuEvent::JumpForward);
+    let (mut tree, scroll, blocks) = list(8);
+    tree.name(scroll, 9);
+    tree.listen(scroll, "jump", true);
+    let mut heard = Vec::new();
+    for ev in [on, back] {
+        let pulse = tree.menu(ev, &mut |name, ev| {
+            heard.push((name, ev));
+            true
+        });
+        assert!(pulse.is_none(), "the listener's owner answers");
+    }
+    assert_eq!(heard, [(9, Event::Jump(1)), (9, Event::Jump(-1))]);
+    assert!(tree.menu(on, &mut |_, _| false).is_none(), "nobody's");
+    assert_eq!(tree.focus, Some(blocks[0]));
+
+    let (mut tree, [row, _], cards) = page(8, Follow::Start);
+    tree.listen(row, "jump", true);
+    frame(&mut tree);
+    assert!(tree.menu(on, &mut |_, _| true).is_none());
+    assert_eq!(tree.focus, Some(cards[0]), "taken");
+    let passed = tree.menu(on, &mut |_, _| false);
+    assert!(matches!(passed, Some(MenuPulse::Move)));
+    assert_eq!(tree.focus, Some(cards[5]));
+}
+
 /// The pad's other verbs go up from what has focus to the first node that takes them.
 #[test]
 fn a_verb_goes_up_from_the_focused_node() {

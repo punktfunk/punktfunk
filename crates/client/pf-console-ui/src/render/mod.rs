@@ -40,6 +40,8 @@ pub(crate) enum Event {
     Activate,
     /// A direction, before focus looks for a node that way.
     Move(MenuDir),
+    /// A shoulder button or a page key, before focus goes along a row: −1 back, 1 forward.
+    Jump(isize),
     /// Focus arrived on it: a person moved it here, or it landed here on its own, as the first
     /// target or in place of one that went.
     Focus,
@@ -62,6 +64,7 @@ impl Event {
         match self {
             Event::Activate => "activate",
             Event::Move(_) => "move",
+            Event::Jump(_) => "jump",
             Event::Focus => "focus",
             Event::Rest => "rest",
             Event::Range(_) => "range",
