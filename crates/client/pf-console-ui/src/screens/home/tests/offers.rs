@@ -2,6 +2,7 @@
 //! on it and the word the legend gives OK. Where Home and the hold differ, the row's note
 //! says so and whether the difference is kept, wanted or an accident.
 
+use crate::glyphs::HintKey;
 use crate::model::PresetChip;
 use crate::screens::card_menu::Action;
 use crate::screens::home::*;
@@ -83,7 +84,7 @@ fn ok(hosts: &[HostRow], cursor: i32) -> (Does, String) {
         ..Ctx::test(&mut settings, &library)
     };
     let mut s = HomeScreen::new();
-    let key = screen::keys(&ctx).nth(cursor as usize).unwrap();
+    let key = state::keys(&ctx).nth(cursor as usize).unwrap();
     s.focus_tile(&key, &mut ctx);
     let word = (s.hints(&ctx).into_iter())
         .find(|h| h.key == HintKey::Confirm)

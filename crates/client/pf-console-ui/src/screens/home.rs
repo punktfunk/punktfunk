@@ -17,9 +17,10 @@
 //! module: key-follow, confirm routing, verbs, pinned-card preset, trailing Add Host.
 //!
 //! This file says what each tile is and does. [`state`] holds what Home knows, [`view`] how it
-//! looks, [`tile`] draws a tile, and [`screen`] joins them for the shell.
+//! looks, [`tile`] draws a tile, and [`screen`] has the games under the row, which are a screen
+//! of their own.
 
-use crate::glyphs::{Hint, HintKey};
+use crate::glyphs::Hint;
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::card_menu::{Action, CardMenu};
@@ -29,7 +30,6 @@ use crate::screens::{Ctx, Outbox, Screen, ScreenView};
 use crate::theme::{space, Fonts};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Rect};
-use std::borrow::Cow;
 
 /// How much the focused card grows over its neighbours.
 const FOCUS_LIFT: f64 = 0.04;
@@ -271,6 +271,7 @@ fn no_games(slot: &Slot<'_>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glyphs::HintKey;
     use crate::theme::{Frame, Type, HALF_CAP};
     use crate::widgets::avatar::{BADGE, BADGE_CORNER};
     use pf_client_core::host_status::{Status, Tile};
@@ -505,6 +506,28 @@ mod tests {
         assert_eq!(s.cursor(&hosts), 2);
     }
 
+    /// The row's tile goes while no frame is drawn. Until Home is told, it stands for no host. Then
+    /// the tile that took its place is the row's, and past the last host that is Rescan.
+    #[test]
+    fn a_tile_that_goes_leaves_its_place_to_the_next() {
+        let mut settings = ctx_settings();
+        let library = crate::library::LibraryShared::default();
+        let hosts = ["a", "b", "c"].map(|key| host(key, true, true, false));
+        let mut ctx = Ctx {
+            hosts: &hosts,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let mut s = HomeScreen::new();
+        s.focus_tile("b", &mut ctx);
+        let two = [hosts[0].clone(), hosts[2].clone()];
+        for (left, heir) in [(&two[..], "c"), (&[], SCAN_KEY)] {
+            ctx.hosts = left;
+            assert!(s.wants_shelf(left, "").is_none());
+            s.catch_up(&mut ctx, &mut Outbox::default());
+            assert_eq!(s.focused_key(), Some(heir));
+        }
+    }
+
     #[test]
     fn confirm_routes_by_host_state() {
         let mut settings = ctx_settings();
@@ -575,7 +598,7 @@ mod tests {
             s.menu(MenuEvent::Move(MenuDir::Right), &mut ctx, &mut fx);
         }
         assert_eq!(s.focused_key(), Some(UPDATE_KEY));
-        assert_eq!(screen::keys(&ctx).next().as_deref(), Some("desk"));
+        assert_eq!(state::keys(&ctx).next().as_deref(), Some("desk"));
         s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
         assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(ref b))
             if matches!(**b, Screen::Update(_))));
@@ -670,7 +693,13 @@ mod tests {
             s.wants_shelf(&hosts, "").map(|h| h.key.as_str()),
             Some("desk")
         );
-        s.set_shelf(LibraryScreen::embedded(&desk));
+        let shelf = LibraryScreen::embedded(&desk);
+        let (mut settings, library) = (ctx_settings(), crate::library::LibraryShared::default());
+        let ctx = &mut Ctx {
+            hosts: &hosts,
+            ..Ctx::test(&mut settings, &library)
+        };
+        s.set_shelf(shelf, ctx, &mut Outbox::default());
         assert!(s.wants_shelf(&hosts, "d1").is_none(), "asked once");
         assert!(
             s.wants_shelf(&hosts, "other").is_some(),
@@ -955,13 +984,12 @@ mod tests {
         let fonts = crate::theme::build_fonts().unwrap();
         let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
         let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
-        let mut s = HomeScreen::new();
-        s.set_shelf(LibraryScreen::embedded(&desk));
+        let mut s = HomeScreen::with_games(&desk);
         for _ in 0..3 {
             ctx.t += 1.0 / 60.0;
             s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
         }
-        let verb = s.tree().rect(&view::verb_id(0)).expect("the first verb");
+        let verb = s.tree().rect(&state::verb_id(0)).expect("the first verb");
         let air = s.shelf_rect().top - verb.bottom;
         assert!(
             (air - GAMES_AIR as f32).abs() < 0.01,

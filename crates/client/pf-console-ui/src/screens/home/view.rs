@@ -2,14 +2,16 @@
 //! room the games are drawn in. With focus in the games, all that stands over them slides up out
 //! of their way.
 
-use super::state::{Msg, Spot};
+use super::state::{keys, verb_id, Home, Msg, Spot};
 use super::tile::{draw_action_tile, draw_host_tile, ActionTile, TILE_CORNER, TILE_H, TILE_W};
-use super::{Verb, FOCUS_LIFT, GAMES_AIR, GROUP_AIR, ROW_AIR, VERB_AIR};
+use super::{default_key, group_of, grouping, is_default, no_games, offer, playing_side, slot_at};
+use super::{verbs, Slot, Verb, FOCUS_LIFT, GAMES_AIR, GROUP_AIR, ROW_AIR, VERB_AIR};
 use crate::anim::{springs, SPRING_C, SPRING_K};
 use crate::model::HostRow;
 use crate::render::{Look, Painted, Painter};
+use crate::screens::Ctx;
 use crate::theme::{space, Fonts, Frame, Tone, Type};
-use crate::view::prelude::*;
+use crate::view::{prelude::*, Drawn};
 use crate::widgets::heading::{self, Kind};
 use crate::widgets::{self, Pill, Size};
 use pf_client_core::menu_nav::MenuDir;
@@ -21,10 +23,6 @@ pub(super) const GAMES: &str = "\0games";
 const TILE_SHARE: f64 = 0.8;
 /// The verbs reach past the screen's left side, for a plate's outset to show there.
 const VERBS_BLEED: f64 = 32.0;
-
-pub(super) fn verb_id(i: usize) -> String {
-    format!("\0verb{i}")
-}
 
 /// A tile of the row.
 #[derive(Clone, PartialEq)]
@@ -103,7 +101,7 @@ pub(super) fn View(
                                 onactivate: |_| send(Msg::Open),
                                 onfocus: {
                                     let key = tile.key.clone();
-                                    move |_| send(Msg::Reached(key.clone(), i))
+                                    move |_| send(Msg::Reached(key.clone()))
                                 },
                                 onrest: move |_| send(Msg::Rests(tile.key.clone())),
                             }
@@ -141,6 +139,71 @@ pub(super) fn View(
             }
         }
     }
+}
+
+impl Drawn for Home {
+    type Props = ViewProps;
+    const COMPONENT: fn(ViewProps) -> Element = View;
+    const WHOLE: bool = true;
+
+    fn props(&self, ctx: &Ctx) -> ViewProps {
+        let slot = self.slot(ctx.hosts);
+        let verbs = match &slot {
+            Slot::Host(h) => verbs(&slot, ctx)
+                .into_iter()
+                .map(|v| (v, v.label(h)))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let line = match self.shelf_live(ctx.hosts) {
+            true => None,
+            false if ctx.hosts.is_empty() => Some(pf_l10n::client::hosts_empty_body().into()),
+            false => no_games(&slot),
+        };
+        ViewProps {
+            tiles: entries(ctx),
+            at: self.at(ctx.hosts),
+            on: self.on,
+            verbs,
+            games: self.games(ctx.hosts),
+            line,
+            captions: grouping(ctx.settings) != "none",
+            held: self.held,
+        }
+    }
+
+    fn on_change(&self, was: &ViewProps, _: &ViewProps) -> Option<Msg> {
+        let mut tiles = was.tiles.iter();
+        let at = tiles.position(|t| self.key.as_ref() == Some(&t.key));
+        let at = at.unwrap_or(was.at);
+        Some(Msg::Changed { at })
+    }
+}
+
+/// What the row shows. The first card of each band carries its name.
+fn entries(ctx: &Ctx) -> Vec<Entry> {
+    let (default, grouping) = (default_key(ctx.hosts, ctx.settings), grouping(ctx.settings));
+    let entry = |(i, key): (usize, String)| {
+        let slot = slot_at(i, ctx.hosts);
+        let band = |i: usize| ctx.hosts.get(i).and_then(|h| group_of(h, grouping));
+        let caption = band(i).filter(|here| i == 0 || band(i - 1).as_ref() != Some(here));
+        let face = match slot {
+            Slot::Host(h) => Face::Host {
+                host: Box::new(h.clone()),
+                starred: is_default(h, default),
+                side: playing_side(ctx, h),
+            },
+            Slot::AddHost => Face::Add,
+            Slot::Rescan => Face::Rescan,
+            Slot::Update => Face::Update(offer(ctx).unwrap_or_default().to_owned()),
+        };
+        Entry {
+            key,
+            face: Painted::new(face),
+            caption,
+        }
+    };
+    keys(ctx).enumerate().map(entry).collect()
 }
 
 /// What a tile shows, whole.

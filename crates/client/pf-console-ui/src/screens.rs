@@ -593,7 +593,6 @@ pub(crate) struct Outbox {
 }
 
 /// Where a step sends focus that no direction leads to.
-#[allow(dead_code)] // A step names what it needs.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Focus {
     /// To the node with this id.

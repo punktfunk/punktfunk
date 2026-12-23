@@ -2,12 +2,14 @@
 //! motion of every screen keeps ([`crate::motionprobe`]) and two of its own: the page goes with a
 //! finger, and focus is where the page comes to rest.
 
-use super::view::{verb_id, GAMES};
+use super::state::verb_id;
+use super::view::GAMES;
 use super::*;
 use crate::el::Id;
 use crate::motionprobe::{Drew, Rules, DT};
 use crate::pointer::Touch;
 use crate::screens::library::GRID;
+use crate::screens::Raw;
 use crate::theme::Frame;
 use crate::LibraryGame;
 use pf_client_core::console::{PointerButton, PointerInput};
@@ -334,7 +336,7 @@ fn walk(s: &mut HomeScreen, room: Room, acts: &[(Act, f64)]) -> Broken {
                 touch.feed(*input, k, t, |p| match p.kind {
                     PointerKind::PanStart { .. }
                     | PointerKind::Pan { .. }
-                    | PointerKind::Fling { .. } => s.pan(p),
+                    | PointerKind::Fling { .. } => s.raw(Raw::Finger(p), &mut ctx, &mut fx),
                     _ => s.pointer(p, &mut ctx, &mut fx),
                 });
             }
@@ -411,8 +413,7 @@ fn walk(s: &mut HomeScreen, room: Room, acts: &[(Act, f64)]) -> Broken {
 
 fn by_the_rules(size: (f64, f64), k: f64, reduce: bool) {
     let acts = [script(), touches()].concat();
-    let mut s = HomeScreen::new();
-    s.set_shelf(LibraryScreen::embedded(&host("b")));
+    let mut s = HomeScreen::with_games(&host("b"));
     let broken = walk(&mut s, Room { size, k, reduce }, &acts);
     // The worst frame of each act, by what broke there.
     let mut worst: BTreeMap<(usize, &str), (f32, f64)> = BTreeMap::new();

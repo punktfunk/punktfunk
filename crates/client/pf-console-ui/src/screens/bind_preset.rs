@@ -332,7 +332,7 @@ mod tests {
                 PresetEntry::named("p2", "Game"),
             ],
         ));
-        assert_eq!(ScreenView::title(&s), "Preset for Halo");
+        assert_eq!(s.title(), "Preset for Halo");
 
         // Row 2 is p2, which this title already uses: a boundary, not a second write.
         let mut fx = Outbox::default();

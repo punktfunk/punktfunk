@@ -1124,14 +1124,15 @@ impl Shell {
         if self.dialing() {
             return;
         }
-        let Some(Screen::Home(home)) = self.stack.last_mut() else {
+        let (mut ctx, Screen::Home(home)) = self.ctx_and_top() else {
             return;
         };
-        let Some(host) = home.wants_shelf(&self.hosts, &self.library.req().host) else {
+        let Some(host) = home.wants_shelf(ctx.hosts, &ctx.library.req().host) else {
             return;
         };
         let host = host.clone();
-        home.set_shelf(crate::screens::library::LibraryScreen::embedded(&host));
+        let shelf = crate::screens::library::LibraryScreen::embedded(&host);
+        home.set_shelf(shelf, &mut ctx, &mut Outbox::default());
         self.send_cmd(ConsoleCmd::fetch_library(&host));
         self.ask_profiles(&host);
     }
@@ -2051,9 +2052,8 @@ impl Shell {
             self.actions.push_back(OverlayAction::Quit);
         }
         if fx.browse {
-            let hosts = &self.hosts;
-            let below = match self.stack.first_mut() {
-                Some(Screen::Home(home)) => home.browse(hosts),
+            let below = match self.ctx_and_top() {
+                (mut ctx, Screen::Home(home)) => home.browse(&mut ctx, &mut Outbox::default()),
                 _ => false,
             };
             if !below {

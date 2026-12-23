@@ -288,9 +288,9 @@ fn pulling_the_games_past_their_top_brings_the_hosts_row_back() {
         }
     };
     let mut home = HomeScreen::new();
-    home.set_shelf(LibraryScreen::embedded(&host()));
-    frames(&mut home, &mut ctx, 60);
     let mut fx = Outbox::default();
+    home.set_shelf(LibraryScreen::embedded(&host()), &mut ctx, &mut fx);
+    frames(&mut home, &mut ctx, 60);
     home.menu(down(), &mut ctx, &mut fx);
     home.menu(down(), &mut ctx, &mut fx);
     assert!(home.shelf().is_some(), "focus went down into the games");
@@ -301,15 +301,19 @@ fn pulling_the_games_past_their_top_brings_the_hosts_row_back() {
         y: 500.0,
         kind,
     };
-    let pull = |home: &mut HomeScreen, dy: f64| {
-        assert!(home.pan(finger(PointerKind::PanStart { horizontal: false })));
-        assert!(home.pan(finger(PointerKind::Pan { dx: 0.0, dy })));
-        assert!(home.pan(finger(PointerKind::Fling { vx: 0.0, vy: 0.0 })));
+    let pull = |home: &mut HomeScreen, ctx: &mut Ctx, dy: f64| {
+        let mut takes = |kind| {
+            let drag = crate::screens::Raw::Finger(finger(kind));
+            home.raw(drag, ctx, &mut Outbox::default())
+        };
+        assert!(takes(PointerKind::PanStart { horizontal: false }));
+        assert!(takes(PointerKind::Pan { dx: 0.0, dy }));
+        assert!(takes(PointerKind::Fling { vx: 0.0, vy: 0.0 }));
     };
-    pull(&mut home, -40.0);
+    pull(&mut home, &mut ctx, -40.0);
     assert!(home.shelf().is_some(), "a pull up stays in the games");
     frames(&mut home, &mut ctx, 60);
-    pull(&mut home, 80.0);
+    pull(&mut home, &mut ctx, 80.0);
     assert!(home.shelf().is_none(), "the row has focus again");
 
     let hover = |x, y| Pointer {

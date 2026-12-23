@@ -74,8 +74,8 @@ impl<S: Drawn> Hosted<S> {
         pulse
     }
 
-    /// Takes focus to where the last step sent it.
-    fn follow(&mut self, ctx: &mut Ctx, fx: &mut Outbox) {
+    /// Takes focus to where a step sent it ([`Outbox::focus`]).
+    pub(crate) fn follow(&mut self, ctx: &mut Ctx, fx: &mut Outbox) {
         while let Some(to) = fx.focus.take() {
             let Hosted { state, host } = self;
             host.show(state.props(ctx));
@@ -99,6 +99,12 @@ impl<S: Drawn> Hosted<S> {
         };
         self.tell(msg, ctx, fx);
         self.state.props(ctx)
+    }
+
+    /// The state, for a screen that it holds and that is not drawn from a component: that one
+    /// takes its own input and frame. All else in a state changes by a message.
+    pub(crate) fn state_mut(&mut self) -> &mut S {
+        &mut self.state
     }
 
     /// The tree, for where something in it stands.
