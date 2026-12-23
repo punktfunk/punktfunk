@@ -13,7 +13,7 @@
 use super::motion::{Absent, Enter, Motion, Moved, Moves, Recoil, Slide, To};
 use super::window::Windowed;
 use super::{Input, Painted};
-use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K};
+use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
 use crate::el::places::Places;
 use crate::el::scroll::Scroll;
 use crate::el::{Axis, Group, Id, Plate};
@@ -47,8 +47,10 @@ pub(crate) enum Kind {
 
 impl Kind {
     fn style(&self) -> Style {
-        // A box is as large as what it holds; `Attr::Grow` is what lets it give way.
+        // A box is as large as what it holds; `Attr::Grow` is what lets it give way. What is pinned in
+        // it, or stands in a window, takes its place from it.
         let mut s = Style {
+            position: Position::Relative,
             flex_direction: FlexDirection::Column,
             flex_shrink: 0.0,
             ..Style::default()
@@ -148,6 +150,8 @@ pub(crate) struct Scrolled {
     pub(super) hangs: bool,
     /// [`Attr::Still`]
     pub(super) still: bool,
+    /// [`Attr::Lines`]
+    pub(super) lines: Option<f32>,
     /// Where its content starts, px from its left: under the node it hangs from.
     pub(super) lead: f32,
     /// How far its content reaches from there, px.
@@ -172,6 +176,7 @@ impl Default for Scrolled {
             share: 1.0,
             hangs: false,
             still: false,
+            lines: None,
             lead: 0.0,
             reach: 0.0,
             rested: false,
@@ -229,6 +234,11 @@ pub(crate) enum Attr {
     /// At most this share of its parent's width.
     MaxShare(Option<f32>),
     Height(Option<f32>),
+    /// At most this share of its parent's height.
+    MaxHigh(Option<f32>),
+    /// Where its parent has no room for all it holds, this node gives way before any other, and
+    /// fades out: it is there whole or not at all.
+    Yields(bool),
     /// As wide as its parent.
     Fill(bool),
     /// Takes the room its siblings leave, and no more.
@@ -248,6 +258,9 @@ pub(crate) enum Attr {
     Edge(bool),
     /// Nothing it holds shows above or below it. Its sides cut nothing.
     Cut(bool),
+    /// It stands on a plate that is dark on every palette: what it holds is drawn with light ink
+    /// ([`Frame::on_dark`]).
+    Dark(bool),
     /// Focus can rest on it, on a plate with this corner.
     Focusable(Option<f32>),
     /// Its painter alone shows that it has focus ([`super::Look::focus`]): no plate comes to it.
@@ -309,6 +322,9 @@ pub(crate) enum Attr {
     /// A finger does not drag this scroll. It is there to show the focus plate over what lies behind
     /// it, and holds what fits.
     Still(bool),
+    /// It holds text to read, in lines this high, and nothing that takes focus: a step up or down
+    /// scrolls three of them, and left or right as many as show but one.
+    Lines(Option<f32>),
     /// Reaches this far past its parent's left side, for what hangs over that side to show.
     Bleed(Option<f32>),
     /// How many items a window stands for.
@@ -342,6 +358,8 @@ pub(super) struct Node {
     pub(super) line: bool,
     /// [`Attr::Cut`]
     pub(super) cut: bool,
+    /// [`Attr::Dark`]
+    pub(super) dark: bool,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
     /// [`Attr::Modal`]
@@ -387,8 +405,12 @@ pub(super) struct Lengths {
     max_width: Option<f32>,
     max_share: Option<f32>,
     pub(super) height: Option<f32>,
+    /// [`Attr::MaxHigh`]
+    max_high: Option<f32>,
     /// [`Attr::Least`]
     least: Option<f32>,
+    /// [`Attr::Yields`]
+    yields: bool,
     pub(super) gap: Option<f32>,
     pub(super) padding: Option<f32>,
     bleed: Option<f32>,
@@ -403,6 +425,10 @@ pub(super) struct Lengths {
     /// [`Attr::Edge`]
     edge: bool,
 }
+
+/// How much sooner than another node a node with [`Attr::Yields`] gives way: the others lose less
+/// than a thousandth of a pixel for each one that it does.
+const YIELDS: f32 = 1e6;
 
 impl Lengths {
     /// Puts them in `style`, pixels. `edge` is the margin, `window` is how long an item of the
@@ -424,12 +450,18 @@ impl Lengths {
             _ => length(self.width),
         };
         style.size.height = length(self.height);
+        let most = self.max_high.map(LengthPercentageAuto::percent);
+        style.max_size.height = most.unwrap_or(LengthPercentageAuto::auto());
         style.max_size.width = match (self.max_share, self.max_width) {
             (Some(share), _) => LengthPercentageAuto::percent(share),
             (None, Some(v)) => LengthPercentageAuto::length(px(v)),
             (None, None) => LengthPercentageAuto::auto(),
         };
-        let least = (self.least).map_or(LengthPercentageAuto::auto(), |v| {
+        if self.yields {
+            style.flex_shrink = YIELDS;
+        }
+        let least = self.least.or(self.yields.then_some(0.0));
+        let least = least.map_or(LengthPercentageAuto::auto(), |v| {
             LengthPercentageAuto::length(px(v))
         });
         match across {
@@ -445,6 +477,14 @@ impl Lengths {
         let air = LengthPercentage::length(air);
         (style.padding.left, style.padding.right) = (side, side);
         (style.padding.top, style.padding.bottom) = (air, air);
+        if let Some(pin) = self.pin {
+            let ends = |a: Align| match a {
+                Align::Fill => LengthPercentageAuto::length(px(pin.air)),
+                _ => LengthPercentageAuto::auto(),
+            };
+            (style.inset.left, style.inset.right) = (ends(pin.x), ends(pin.x));
+            (style.inset.top, style.inset.bottom) = (ends(pin.y), ends(pin.y));
+        }
         if let (Some(at), Some((extent, pitch))) = (self.at, window) {
             let none = LengthPercentageAuto::length(0.0);
             style.position = Position::Absolute;
@@ -645,6 +685,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         group: None,
         line: false,
         cut: false,
+        dark: false,
         aims: false,
         modal: false,
         input: None,
@@ -879,6 +920,11 @@ impl Tree {
             Attr::MaxWidth(v) => self.measured(node, |l| l.max_width = v),
             Attr::MaxShare(v) => self.measured(node, |l| l.max_share = v),
             Attr::Height(v) => self.measured(node, |l| l.height = v),
+            Attr::MaxHigh(v) => self.measured(node, |l| l.max_high = v),
+            Attr::Yields(on) => {
+                self.motion(node);
+                self.measured(node, |l| l.yields = on);
+            }
             Attr::Fill(on) => self.measured(node, |l| l.fill = on),
             Attr::Gap(v) => self.measured(node, |l| l.gap = v),
             Attr::Padding(v) => self.measured(node, |l| l.padding = v),
@@ -902,6 +948,7 @@ impl Tree {
             Attr::Extent(v) => self.windowed(node, |w| w.extent = v.unwrap_or(0.0)),
             Attr::Hangs(on) => self.scrolling(node, |s| s.hangs = on),
             Attr::Still(on) => self.scrolling(node, |s| s.still = on),
+            Attr::Lines(v) => self.scrolling(node, |s| s.lines = v),
             Attr::Tight(tight) => {
                 self.scrolling(node, |s| s.tight = tight);
                 self.tight.retain(|n| *n != node);
@@ -938,6 +985,7 @@ impl Tree {
             Attr::Group(group) => self.node_mut(node).group = group,
             Attr::Line(on) => self.node_mut(node).line = on,
             Attr::Cut(on) => self.node_mut(node).cut = on,
+            Attr::Dark(on) => self.node_mut(node).dark = on,
             Attr::Aims(on) => self.node_mut(node).aims = on,
             Attr::Modal(on) => {
                 self.node_mut(node).modal = on;
@@ -1358,6 +1406,10 @@ impl Tree {
         let shorter = n.rect.bottom - whole.bottom;
         (n.rect, n.scroll) = (whole, scroll);
         n.born.get_or_insert(age);
+        if let Some(motion) = n.motion.as_mut().filter(|_| n.lengths.yields) {
+            let whole = f64::from(u8::from(reach.1 <= whole.height()));
+            motion.send(Moves::Opacity, Some(To(whole, (TRAY_K, TRAY_C))));
+        }
         let mut inner = scroll;
         if let Kind::Scroll(s) = &mut n.kind {
             let (view, reach) = match s.axis {

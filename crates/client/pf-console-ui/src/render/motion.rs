@@ -469,7 +469,7 @@ impl Moved {
 }
 
 /// Where motion and scrolls have `node`, and how much larger than laid out: on screen from the
-/// tree's corner, or in the content of the scroll `within`.
+/// tree's corner, or inside of `within`, a node around it: in a scroll that is in its content.
 pub(super) fn stands(nodes: &TaffyTree<Node>, node: NodeId, within: Option<NodeId>) -> (Rect, f32) {
     let get = |n| nodes.get_node_context(n).expect("a live node");
     let (mut rect, mut scale, mut at) = (get(node).rect, 1.0, node);

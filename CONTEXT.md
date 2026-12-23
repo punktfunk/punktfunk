@@ -334,6 +334,15 @@ row's own place and later back. The row of an open text field is lifted over the
 it, what lies under it takes no pointer, and a press outside of it means Back. Once it goes, focus is
 where it was before it came.
 
+**Dark plate**: a card that is dark on every palette, such as a sheet's. What stands on it is drawn
+with light ink.
+
+**Ground**: what the focus plate lies on: what a scroll holds, a dark plate, or the whole screen. The
+plate is drawn over the ground and under what stands on it.
+
+**Yield**: a line yields when it gives way before anything else on a screen that is too low for all of
+it, and fades out: what a person types into is worth more than the line over it.
+
 **Open field**: the text field that what a person types goes to, wherever focus is, until it is closed.
 
 **Current**: the node a list or a row goes by: the one in it that has focus, or had it last.

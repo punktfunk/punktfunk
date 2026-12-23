@@ -483,6 +483,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "max_width" => Attr::MaxWidth(length()),
         "max_share" => Attr::MaxShare(length()),
         "height" => Attr::Height(length()),
+        "max_high" => Attr::MaxHigh(length()),
         "fill" => Attr::Fill(on()),
         "grow" => Attr::Grow(on()),
         "least" => Attr::Least(length()),
@@ -495,7 +496,9 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "group" => Attr::Group(own(name, value)),
         "input" => Attr::Input(own(name, value)),
         "label" => Attr::Label(words()),
+        "yields" => Attr::Yields(on()),
         "cut" => Attr::Cut(on()),
+        "dark" => Attr::Dark(on()),
         "aims" => Attr::Aims(on()),
         "bare" => Attr::Bare(on()),
         "modal" => Attr::Modal(on()),
@@ -520,6 +523,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "tight" => Attr::Tight(own(name, value)),
         "hangs" => Attr::Hangs(on()),
         "still" => Attr::Still(on()),
+        "lines" => Attr::Lines(length()),
         "bleed" => Attr::Bleed(length()),
         "count" => Attr::Count(whole().unwrap_or(0)),
         "extent" => Attr::Extent(length()),
@@ -574,18 +578,18 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width max_share height fill grow least gap padding center edge cut focusable
+            width max_width max_share height fill grow least gap padding center edge cut dark focusable
             autofocus group modal label id pin clear
             shift_x shift_y scale opacity enter exit shown recoil slides
         }
         row {
-            width max_width height fill grow least gap padding center edge focusable autofocus group
-            line input label id at
+            width max_width height max_high fill grow least gap padding center edge focusable
+            autofocus group line input label id at
             shift_x shift_y scale opacity enter exit shown recoil
         }
         window { count extent gap }
         scroll {
-            width height grow gap center edge sideways follow tight hangs still bleed
+            width height grow gap center edge sideways follow tight hangs still lines bleed
             shift_x shift_y scale opacity exit shown recoil
         }
         paint {
@@ -593,7 +597,7 @@ pub(crate) mod dioxus_elements {
             label id at pin
             shift_x shift_y scale opacity number enter exit shown lifts
         }
-        text { style tone width max_width grow shift_x shift_y scale opacity exit shown }
+        text { style tone width max_width grow yields shift_x shift_y scale opacity exit shown }
     }
 
     pub(crate) use elements::*;

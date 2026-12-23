@@ -155,6 +155,18 @@ impl Frame {
         }
     }
 
+    /// This frame for what stands on a plate that is dark on every palette: it has the dark look's
+    /// ink. `None` where the ink is light already. Its ledger starts empty, as [`Frame::dim`]'s.
+    pub(crate) fn on_dark(&self) -> Option<Frame> {
+        let pale = self.ink.scrim.r > 0.5;
+        pale.then(|| Frame {
+            ink: DARK_INK,
+            preedit: self.preedit.clone(),
+            part: self.part,
+            ..self.dim(1.0)
+        })
+    }
+
     /// The margin every screen shares, px from the layout's edge: [`EDGE_INSET`] from the
     /// screen's edge, of which a safe-area inset gives its share, and never under
     /// [`EDGE_AIR`] past the safe area.

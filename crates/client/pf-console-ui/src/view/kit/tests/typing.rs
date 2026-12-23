@@ -17,12 +17,13 @@ enum Msg {
 }
 
 /// Rows over a button, each a text field: a name, a password, a PIN and an address. `blurb` more
-/// rows stand over them.
+/// rows stand over them, and over all a line that says what they are for.
 #[derive(Default)]
 struct Form {
     texts: [Zeroizing<String>; 4],
     open: Option<(usize, Typing)>,
     before: usize,
+    line: bool,
     saved: usize,
 }
 
@@ -101,8 +102,11 @@ impl ScreenState for Form {
 }
 
 #[component]
-fn Fields(rows: Vec<RowSpec>, typing: Option<Typing>) -> Element {
+fn Fields(rows: Vec<RowSpec>, typing: Option<Typing>, line: bool) -> Element {
     rsx! {
+        if line {
+            text { yields: true, "What this device is called" }
+        }
         List {
             rows: rows.clone(),
             typing,
@@ -121,6 +125,7 @@ impl Drawn for Form {
         FieldsProps {
             rows: self.rows(),
             typing: self.open.map(|(_, typing)| typing),
+            line: self.line,
         }
     }
 }
@@ -135,6 +140,47 @@ fn form(before: usize) -> Fields_ {
     let mut bed = Testbed::new(Hosted::of(form), &[]);
     bed.settle();
     bed
+}
+
+/// On a screen too low for the whole keyboard under the screen's line, the line goes first and the
+/// keys shrink only by what is still missing: the open field stands at the top. Where all of it
+/// fits, the line stays and the keys keep their height. Once the field closes, the line is back.
+#[test]
+fn the_line_gives_way_before_the_keys_shrink() {
+    // The Deck's quartered side: 270 high under the title.
+    let low = (Rect::from_ltrb(0.0, 79.0, 711.0, 322.0), 0.9);
+    let high = (Rect::from_ltrb(0.0, 88.0, 1280.0, 714.0), 1.0);
+    for (field, key) in [(NAME, "key 1 0"), (PIN, "key 0 0")] {
+        let [(gone, air, small), (stays, _, whole)] = [low, high].map(|(rect, k)| {
+            let mut bed = form(0);
+            bed.screen.state_mut().line = true;
+            (bed.rect, bed.k) = (rect, k);
+            bed.settle();
+            let line = |bed: &mut Fields_| {
+                // The walk ends with what the screen holds first.
+                let mut all = bed.screen.tree().stand().into_iter();
+                all.rfind(|n| n.1.is_empty()).expect("the line").3
+            };
+            assert_eq!(line(&mut bed), 1.0);
+            (0..field).for_each(|_| _ = bed.go(Down));
+            bed.ok();
+            bed.settle();
+            let shows = line(&mut bed);
+            let tree = bed.screen.tree();
+            let slot = tree.field().expect("a field is open").rect.top;
+            let key = f64::from(bed.place(key).height()) / k;
+            bed.pad(MenuEvent::Back);
+            bed.settle();
+            assert_eq!(line(&mut bed), 1.0);
+            (shows, f64::from(slot - rect.top) / k, key)
+        });
+        assert_eq!((gone, stays), (0.0, 1.0));
+        assert!(
+            (air - 12.0).abs() < 1.0,
+            "the field takes all the room: {air}"
+        );
+        assert!(small < whole && whole == 42.0, "{small} {whole}");
+    }
 }
 
 /// The form with this field open and its keyboard up.

@@ -105,6 +105,36 @@ fn what_may_be_lower_gives_way_down_to_its_least() {
     assert_eq!(rects.map(|r| (r.width(), r.height())), [(75.0, 20.0); 2]);
 }
 
+/// A line that yields gives way before the panel under it is lower than it would be, and is whole or
+/// not there at all. It fades as it goes and as it comes back, and stands at once when it is new.
+#[test]
+fn a_line_that_yields_goes_before_the_panel_is_lower() {
+    let mut tree = Tree::default();
+    let line = tree.create(Kind::Text(Type::BODY, Tone::TEXT));
+    let words = tree.create(Kind::Str("Type the PIN".into(), Type::BODY, Tone::TEXT));
+    tree.set(line, Attr::Yields(true));
+    tree.append(line, words);
+    let panel = tree.create(Kind::Column);
+    tree.set(panel, Attr::Height(Some(100.0)));
+    tree.set(panel, Attr::Least(Some(40.0)));
+    tree.append(tree.root(), line);
+    tree.append(tree.root(), panel);
+    let mut stands = |room: f32, frames: usize| {
+        (0..frames).for_each(|_| frame_at(&mut tree, (400.0, room), 1.0));
+        let (n, panel) = (tree.node(line), tree.node(panel).rect);
+        (n.moved.opacity, n.rect.height(), panel.height())
+    };
+    let (seen, high, full) = stands(300.0, 1);
+    assert!(seen == 1.0 && high > 10.0 && full == 100.0);
+    let (seen, _, full) = stands(100.0 + high - 4.0, 2);
+    assert!(seen > 0.1 && seen < 1.0 && full == 100.0, "{seen} {full}");
+    assert_eq!(stands(100.0 + high - 4.0, 90), (0.0, high - 4.0, 100.0));
+    assert_eq!(stands(80.0, 1), (0.0, 0.0, 80.0));
+    let (seen, _, _) = stands(100.0 + high, 2);
+    assert!(seen > 0.0 && seen < 1.0, "{seen}");
+    assert_eq!(stands(100.0 + high, 90), (1.0, high, 100.0));
+}
+
 /// Left and right stop at the ends of a line, though another target lies that way, and up and down
 /// leave it. It is so before a frame has placed anything, too.
 #[test]

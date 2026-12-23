@@ -11,6 +11,7 @@ use taffy::{NodeId, TraversePartialTree};
 mod keys;
 mod modal;
 mod moving;
+mod sheet;
 
 impl Tree {
     /// The nodes as text, `column(row(text(One)))`, without the places held for others.

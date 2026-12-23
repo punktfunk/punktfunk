@@ -25,6 +25,8 @@ use taffy::NodeId;
 
 /// How many targets of a row a jump passes.
 const JUMP: isize = 5;
+/// How many lines of a text ([`super::Attr::Lines`]) a step up or down passes.
+const STEP_LINES: f32 = 3.0;
 
 impl Tree {
     /// Takes a menu event. The pulse is what the tree did on its own; a listener that acted on
@@ -441,7 +443,7 @@ impl Tree {
     /// takes the scrolls along its axis with it: they follow focus again after a drag.
     fn travel(&mut self, dir: MenuDir, fire: Fire) -> MenuPulse {
         let Some(from) = self.focus else {
-            return MenuPulse::Boundary;
+            return self.read_on(dir);
         };
         let to = match self.places.rect(id(from)) {
             Some(_) => (self.places.step(id(from), dir))
@@ -461,6 +463,38 @@ impl Tree {
                 MenuPulse::Boundary
             }
         }
+    }
+
+    /// Scrolls the first text an input reaches ([`super::Attr::Lines`]) by a step or by what shows of
+    /// it. It sets out for the new place as fast as it goes already.
+    fn read_on(&mut self, dir: MenuDir) -> MenuPulse {
+        let (reduced, k, (axis, way)) = (self.reduced, self.places.k, along(dir));
+        let modal = self.modal();
+        let up = |n: NodeId| std::iter::successors(Some(n), |n| self.nodes.parent(*n));
+        let reached = |n: NodeId| modal.is_none_or(|m| up(n).any(|n| n == m));
+        let text = |n: &NodeId| {
+            matches!(&self.node(*n).kind, Kind::Scroll(s) if s.lines.is_some()) && reached(*n)
+        };
+        let text = self.scrolls().iter().copied().find(text);
+        let Some(s) = text.and_then(|n| self.scrolled(n)) else {
+            return MenuPulse::Boundary;
+        };
+        let line = s.lines.unwrap_or(0.0) * k;
+        let by = match axis {
+            Axis::Vertical => STEP_LINES * line,
+            Axis::Horizontal => (s.scroll.view - line).max(line),
+        };
+        if s.scroll.speed() != 0.0 {
+            s.scroll.land();
+        }
+        let from = s.scroll.destination();
+        let to = (from + way as f32 * by).clamp(0.0, s.scroll.max);
+        if to == from {
+            return MenuPulse::Boundary;
+        }
+        s.scroll.resume();
+        s.scroll.follow(to, reduced);
+        MenuPulse::Move
     }
 
     /// A jump forward, or back with a negative `by`: a listener takes it, or else focus passes

@@ -312,10 +312,15 @@ impl Tree {
         self.typing = None;
         self.clock_shows = false;
         let root = self.root();
-        let rides = |s: &Id| self.scrolls().iter().any(|n| id(*n) == *s);
+        let dark = |n: &Node| n.dark && !n.leaves();
+        let rides = |s: &Id| {
+            let on = NodeId::from(s.0);
+            self.scrolls().contains(&on) || self.nodes.get_node_context(on).is_some_and(dark)
+        };
         let lost = self.plate.space().filter(rides);
         let focus = self.shows_focus().zip(at);
         let (all, gone) = (self.node(root).rect.with_offset(self.origin), self.gone());
+        let light = ui.on_dark();
         let mut walk = Walk {
             nodes: &self.nodes,
             root,
@@ -344,6 +349,8 @@ impl Tree {
             leaves: false,
             canvas,
             ui,
+            whole: ui,
+            dark: light.as_ref().unwrap_or(ui),
             fonts,
             k,
             dt,
@@ -354,6 +361,7 @@ impl Tree {
             shift: (-self.origin.0, -self.origin.1),
             clip: None,
             scroll: None,
+            ground: None,
             group: None,
             moved: Matrix::new_identity(),
             strength: 1.0,
@@ -363,6 +371,9 @@ impl Tree {
             walk.node(root, &view, Look::STILL);
         }
         ui.el.claim(walk.targets);
+        if let Some(caret) = light.and_then(|l| l.caret.get()) {
+            ui.caret.set(Some(caret));
+        }
         self.places.remember(self.focus.map(id));
     }
 }
@@ -377,6 +388,9 @@ struct View {
     shift: (f32, f32),
     clip: Option<Rect>,
     scroll: Option<NodeId>,
+    /// What the focus plate lies on here: the innermost scroll or dark plate ([`super::Attr::Dark`]),
+    /// or the tree.
+    ground: Option<NodeId>,
     /// The innermost group around it, in [`Places::groups`].
     group: Option<usize>,
     /// From here to where it is on screen.
@@ -394,6 +408,7 @@ impl View {
             shift: self.shift,
             clip: self.clip.map(|c| back.map_rect(c).0),
             scroll: self.scroll,
+            ground: self.ground,
             group: self.group,
             moved: self.moved * *by,
             strength: self.strength,
@@ -455,7 +470,12 @@ struct Walk<'a> {
     /// The walk is in something that leaves: it is drawn, and stands in the way of nothing.
     leaves: bool,
     canvas: &'a Canvas,
+    /// What the walk draws with here.
     ui: &'a Frame,
+    /// The owner's frame, whose ledger hands a plate from one tree to another.
+    whole: &'a Frame,
+    /// The frame for what stands on a dark plate ([`super::Attr::Dark`]).
+    dark: &'a Frame,
     fonts: &'a Fonts,
     k: f64,
     dt: f64,
@@ -563,6 +583,16 @@ impl<'a> Walk<'a> {
             ..*view
         });
         let view = grouped.as_ref().unwrap_or(view);
+        let ink = self.ui;
+        let on_plate = n.dark.then_some(View {
+            ground: Some(node),
+            ..*view
+        });
+        let view = on_plate.as_ref().unwrap_or(view);
+        if n.dark {
+            self.ui = self.dark;
+            self.plate(view);
+        }
         // What is lifted looks and is typed into as where it stands in the tree.
         let lifted = self.lifted.iter().any(|l| l.0 == node);
         let lifts = self.lifted.iter().find(|l| l.1 == node);
@@ -644,6 +674,7 @@ impl<'a> Walk<'a> {
             self.canvas.restore();
         }
         self.push = stood;
+        self.ui = ink;
         if cut.is_some() {
             self.canvas.restore();
         }
@@ -752,6 +783,7 @@ impl<'a> Walk<'a> {
             shift: (view.shift.0 + by.0, view.shift.1 + by.1),
             clip: Some(clip),
             scroll: Some(node),
+            ground: Some(node),
             group,
             moved: view.moved,
             strength: view.strength,
@@ -779,6 +811,12 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// What the focus plate on `node` lies on ([`View::ground`]).
+    fn ground(&self, node: NodeId) -> Option<NodeId> {
+        let holds = |n: &NodeId| self.get(*n).dark || matches!(self.get(*n).kind, Kind::Scroll(_));
+        std::iter::successors(self.nodes.parent(node), |n| self.nodes.parent(*n)).find(holds)
+    }
+
     /// Steps and draws the focus plate in the view that the focused node stands in. With no focus
     /// it fades out in the view it was in, and goes where that one's content goes.
     fn plate(&mut self, view: &View) {
@@ -786,9 +824,9 @@ impl<'a> Walk<'a> {
             .focus
             .map(|(on, _)| on)
             .filter(|on| !self.get(*on).bare);
-        let (canvas, ui, k) = (self.canvas, self.ui, self.k as f32);
-        let space = view.scroll.map(id);
-        if space != on.map_or(self.lost, |on| self.get(on).scroll.map(id)) {
+        let (canvas, ui, k) = (self.canvas, self.whole, self.k as f32);
+        let space = view.ground.map(id);
+        if space != on.map_or(self.lost, |on| self.ground(on).map(id)) {
             return;
         }
         let was = self.plate.live();
@@ -797,13 +835,13 @@ impl<'a> Walk<'a> {
             Some(on) => {
                 let content = (view.at.0 + view.shift.0, view.at.1 + view.shift.1);
                 // On the node as drawn, so that it goes where the node's motion goes.
-                let (at, scale) = stands(self.nodes, on, view.scroll);
+                let (at, scale) = stands(self.nodes, on, view.ground);
                 let (to, corner) = (
                     at.with_offset(content),
                     self.get(on).focusable.unwrap_or(0.0) * k * scale,
                 );
                 let up = std::iter::successors(Some(on), |n| self.nodes.parent(*n));
-                let within = up.take_while(|n| Some(*n) != view.scroll);
+                let within = up.take_while(|n| Some(*n) != view.ground);
                 strength *= within.map(|n| self.get(n).moved.opacity).product::<f32>();
                 self.plate.ride(id(on), to, corner);
                 take_over(self.plate, canvas, space, view.shift, ui);
@@ -835,8 +873,8 @@ impl<'a> Walk<'a> {
         // A plate still coming in from outside its viewport would be cut at its edge, and one that
         // was whole elsewhere stays whole.
         let (clip, ui) = match self.plate.arriving() {
-            true => (None, ui),
-            false => (view.clip, &ui.dim(strength)),
+            true => (None, self.ui),
+            false => (view.clip, &self.ui.dim(strength)),
         };
         self.plate.draw(canvas, clip, k, ui.reduced_ui, ui);
         self.drew_plate();
