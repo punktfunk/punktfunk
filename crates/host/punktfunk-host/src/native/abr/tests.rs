@@ -653,11 +653,13 @@ fn a_fixed_rate_is_never_lowered() {
     // A rebuild names the control the session began with. The user's choice stays.
     let rebuilt = Config {
         refresh_mhz: 120_000,
+        codec: "av1".into(),
         ..s.recorder.0.config.clone()
     };
     s.tell(s.at_us, What::Config(rebuilt));
     let now = config(&s);
     assert_eq!((now.control, now.refresh_mhz), (Control::Fixed, 120_000));
+    assert_eq!(now.codec, "av1");
     s.tell(s.at_us, What::Chosen(None));
     assert_eq!(config(&s).control, Control::HostDecides);
     s.frames(120);

@@ -824,10 +824,10 @@ impl ControlTask {
         }
     }
 
-    /// Adaptive FEC's proposal for a window that lost `loss_ppm`: the percent, and [`FEC_WHOLE_FRAME`] while the
-    /// link reads lossy. It lands on `fec_requested`; the stream loop publishes it to
-    /// `fec_target` (what the send loop reads per frame) once the encoder accepts the matching
-    /// rate.
+    /// Adaptive FEC's proposal for a window that lost `loss_ppm`: the percent, and
+    /// [`FEC_WHOLE_FRAME`] while the link reads lossy. It lands on `fec_requested`; the stream loop
+    /// publishes it to `fec_target` (what the send loop reads per frame) once the encoder accepts
+    /// the matching rate.
     fn adapt_fec(&mut self, loss_ppm: u32, dead_ppm: u32, unrecovered_run: u32) {
         let shared = &self.task.shared;
         let prev = fec_pct(shared.fec_target.load(Ordering::Relaxed));

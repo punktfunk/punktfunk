@@ -262,8 +262,8 @@ impl ControlTask {
         Ok(())
     }
 
-    /// A `SetBitrate` where the host's rule decides. Only the user's own choice counts: a rate fixes
-    /// it, `0` is Automatic again. The answer names the rate fixed, else the one the host runs.
+    /// A `SetBitrate` where the host's rule decides. Only the user's own choice counts: a rate
+    /// fixes it, `0` is Automatic again. The answer names the rate fixed, else the one that runs.
     async fn on_rate_choice(&mut self, req: SetBitrate) -> Step {
         #[cfg(test)]
         super::super::tests::RATE_ASKS.fetch_add(1, Ordering::Relaxed);

@@ -499,7 +499,8 @@ struct Ruled {
     feed: RuleFeed,
     told: Told,
     count: Count,
-    train_left: bool,
+    /// The opening train left, or video did.
+    began: bool,
     decided: Arc<Decided>,
 }
 
@@ -564,8 +565,8 @@ impl Ruled {
             self.count.give_up();
         }
         self.decided.count(self.count.sent, self.count.arrived);
-        self.train_left |= matches!(entry, Entry::Train(_));
-        self.decided.decide(&decision, self.train_left, fixed);
+        self.began |= matches!(entry, Entry::Train(_) | Entry::Sent(_));
+        self.decided.decide(&decision, self.began, fixed);
         self.told.take(&decision)
     }
 }
@@ -606,7 +607,7 @@ impl Session {
                 feed: RuleFeed::new(id as u32, start_us),
                 told: Told::default(),
                 count: Count::default(),
-                train_left: false,
+                began: false,
                 decided,
             }),
         };

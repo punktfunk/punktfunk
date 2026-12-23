@@ -77,14 +77,14 @@ impl Decided {
     }
 
     /// Takes in a decision of a session with a rate the user `fixed`, or with none. One from before
-    /// the opening `train_left` opens nothing.
-    pub(super) fn decide(&self, d: &Decision, train_left: bool, fixed: bool) {
+    /// the opening train or a frame left, before the session `began`, opens nothing.
+    pub(super) fn decide(&self, d: &Decision, began: bool, fixed: bool) {
         let kbps = |bits_per_s: f64| (bits_per_s / 1e3).round() as u32;
         let target = kbps(d.rate_bps * d.target / d.budget);
         let pace = d.pace.map_or(0, |bytes_per_us| kbps(bytes_per_us * 8e6));
         let rates = u64::from(target) << 32 | u64::from(pace);
         self.rates.store(rates, Ordering::Relaxed);
-        if d.hold_video || !train_left {
+        if d.hold_video || !began {
             return;
         }
         // After the rates: the stream thread reads the target once it sees this.

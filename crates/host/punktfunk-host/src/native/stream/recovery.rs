@@ -127,9 +127,9 @@ impl StreamState {
     /// client's latest ask, or what the host's rule decided. A decided rate is tried once an epoch:
     /// an encoder that applied less of it, or whose rebuild failed, would do so every tick.
     ///
-    /// A client's ask arrives already resolved against the ceiling — the control task spends it there so
-    /// the ack and the encoder never disagree. Clamping again here would make an ack the client
-    /// already holds a promise the encoder was never given.
+    /// A client's ask arrives already resolved against the ceiling: the control task spends it
+    /// there, so the ack and the encoder never disagree. Clamping again here would make an ack the
+    /// client already holds a promise the encoder was never given.
     ///
     /// The ask waits while a VR session holds a frame of the range its encoder left: a rebuild
     /// would open on that frame.
