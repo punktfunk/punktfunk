@@ -22,7 +22,7 @@ use super::stream::{self, StreamConfig};
 use super::GsState;
 use super::{LaunchSession, AUDIO_PORT, CONTROL_PORT, RTSP_PORT, VIDEO_PORT};
 use crate::encode::Codec;
-use crate::session_plan::NoHdr;
+use crate::session_plan::{No444, NoHdr};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -720,8 +720,9 @@ fn stream_config(
         Some("3") => Codec::PyroWave,
         _ => Codec::H264,
     };
-    // Stock Moonlight cannot decode 4:4:4; only PyroWave clients ask for it here, and
-    // `pyrowave_refusal` already turned away a 4:4:4 ask this host cannot serve.
+    // Stock Moonlight cannot decode 4:4:4; only PyroWave clients ask for it here. The stream
+    // keeps the ask and leaves `colour.chroma` unread: on a host that offers PyroWave neither HDR
+    // nor depth closes 4:4:4, so `pyrowave_refusal` turned away every ask that answer would.
     let chroma =
         if codec == Codec::PyroWave && parse_u("x-ss-video[0].chromaSamplingType") == Some(1) {
             crate::encode::ChromaFormat::Yuv444
@@ -738,8 +739,13 @@ fn stream_config(
     let (width, height, fps) = app.map_or(capped, |a| {
         a.game_mode(&overrides, capped, codec.max_dimension())
     });
+    let facts = crate::session_plan::ColourFacts {
+        asks_444: chroma.is_444(),
+        size: Some((width, height)),
+        ..super::colour_facts(hdr_requested, game_hdr_off)
+    };
     let colour = crate::session_plan::colour(
-        &super::colour_facts(hdr_requested, game_hdr_off),
+        &facts,
         || {
             super::colour_source(
                 app.and_then(|a| a.compositor),
@@ -943,14 +949,21 @@ fn pyrowave_refusal(map: &HashMap<String, String>, host_codecs: u32) -> Option<&
         return Some("PyroWave compression/Hybrid transports are not supported");
     }
     if parse_u("x-ss-video[0].chromaSamplingType") == Some(1) {
-        if host_codecs & super::SCM_PYROWAVE_444 == 0 {
-            return Some("4:4:4 is off on this host");
-        }
         let width = parse_u("x-nv-video[0].clientViewportWd").unwrap_or(0);
         let height = parse_u("x-nv-video[0].clientViewportHt").unwrap_or(0);
-        if !crate::encode::pyrowave_mode_fits_rdo(width, height, true) {
-            return Some("this mode is too large for PyroWave 4:4:4");
-        }
+        // The advert's bit is the colour rule's answer for this host, before a size is named.
+        let no_444 = if host_codecs & super::SCM_PYROWAVE_444 == 0 {
+            Some(No444::Host)
+        } else {
+            super::pyrowave_444(Some((width, height)), &crate::encode::resolve()).no_444
+        };
+        return no_444.map(|gate| match gate {
+            No444::Host => "4:4:4 is off on this host",
+            No444::Size => "this mode is too large for PyroWave 4:4:4",
+            No444::Codec | No444::MacSdr10 | No444::Ingest | No444::Gpu => {
+                "this host does not encode PyroWave 4:4:4"
+            }
+        });
     }
     None
 }
