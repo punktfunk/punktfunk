@@ -40,6 +40,19 @@ impl PunktfunkEndReason {
         }
     }
 
+    /// Why a session ended that this client did not close itself. `code` is the host's
+    /// application close code, `None` when the link died without one. A path too small for the
+    /// stream is [`Self::Lost`]: a redial heals it. Any other code is a failure, never a clean
+    /// end; [`RejectReason::from_close_code`] gives its name, if it has one.
+    pub fn from_close_code(code: Option<u32>) -> Self {
+        match code {
+            Some(crate::quic::APP_EXITED_CLOSE_CODE) => Self::GameExited,
+            Some(crate::quic::PATH_SHRANK_CLOSE_CODE) | None => Self::Lost,
+            Some(0) => Self::HostEnded,
+            Some(_) => Self::HostError,
+        }
+    }
+
     /// Ordinary finish vs alarm. [`Self::None`] is normal: no evidence of trouble is not
     /// evidence of it.
     pub fn is_normal(self) -> bool {
@@ -206,6 +219,44 @@ mod tests {
             let got = end_class(reason(case["reason"].as_str().expect("reason")), typed);
             assert_eq!(name(got), case["expect"].as_str().expect("expect"), "{id}");
         }
+    }
+
+    /// Every class case from the host's close code alone, all a client without quinn has. No
+    /// code gives "none" or "local": there is no close yet, or this client made it.
+    #[test]
+    fn shared_class_vectors_from_the_close_code() {
+        let file = vectors();
+        for case in file["class_cases"].as_array().expect("class_cases") {
+            let id = case["name"].as_str().expect("name");
+            let coarse = reason(case["reason"].as_str().expect("reason"));
+            let code = match case["reject"].as_str() {
+                Some(token) => Some(RejectReason::from_token(token).expect(id).close_code()),
+                None => match coarse {
+                    PunktfunkEndReason::GameExited => Some(crate::quic::APP_EXITED_CLOSE_CODE),
+                    PunktfunkEndReason::HostEnded => Some(0),
+                    PunktfunkEndReason::HostError => Some(1),
+                    _ => None,
+                },
+            };
+            let read = match coarse {
+                PunktfunkEndReason::None | PunktfunkEndReason::Local => coarse,
+                _ => PunktfunkEndReason::from_close_code(code),
+            };
+            let got = end_class(read, code.and_then(RejectReason::from_close_code));
+            let want = &file["classes"][case["expect"].as_str().expect("expect")];
+            assert_eq!(want.as_u64(), Some(got as u64), "{id}");
+        }
+    }
+
+    /// A path too small for the stream is a lost link, which a redial heals.
+    #[test]
+    fn a_shrunk_path_s_code_is_a_lost_link() {
+        let code = crate::quic::PATH_SHRANK_CLOSE_CODE;
+        assert_eq!(
+            PunktfunkEndReason::from_close_code(Some(code)),
+            PunktfunkEndReason::Lost
+        );
+        assert_eq!(RejectReason::from_close_code(code), None);
     }
 
     /// Every redial case, on one new budget each, with the clock at the step's `at_ms`.
