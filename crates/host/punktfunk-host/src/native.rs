@@ -274,6 +274,19 @@ pub(crate) fn native_serve_opts(cfg: &NativeServe) -> Punktfunk1Options {
     }
 }
 
+/// Whether this host offers VR, which its advert says too. This is what the last read of the disk
+/// found: a call reads no disk. `false` on the door, which runs no session.
+pub(crate) fn offers_vr() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        running_vr().is_some_and(|vr| vr.offer().load(Ordering::Relaxed))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve(
     opts: Punktfunk1Options,
@@ -342,8 +355,12 @@ pub(crate) async fn serve(
     let door = pf_paths::seat::role().is_door();
     // VR, for as long as the host serves. A door hands every stream on.
     let vr = stream::vr::VrHost::start(HostKnobs::get().vr && !door);
-    // Held for the host lifetime: dropping `_advert` unregisters.
-    let offers_vr = vr.as_ref().map(|v| v.offer()).unwrap_or_default();
+    // Held for the host lifetime: dropping `_advert` unregisters. A door says what the seat offers
+    // that a VR connect lands on.
+    let offers_vr = match door {
+        true => Arc::clone(&crate::seats::VR_OFFER),
+        false => vr.as_ref().map(|v| v.offer()).unwrap_or_default(),
+    };
     let _advert = advertise(&opts, mgmt_port, [&fingerprint, &pq_fingerprint], offers_vr);
 
     // A sinkless capturer handed session to session (`AudioCapSlot`, `park_audio_capture`).

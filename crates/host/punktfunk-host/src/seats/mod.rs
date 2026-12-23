@@ -21,7 +21,8 @@ use hosts::{Answer, Forwarded, Target};
 use pf_seats::ipc::{ApiError, Command, CommandResult, ErrorCode};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// One request to the seat supervisor. Blocking: call it off the async workers.
@@ -150,6 +151,22 @@ pub(crate) fn profile_on(
             _ => false,
         })
         .map(|p| p.id.to_string())
+}
+
+/// Whether the door advertises VR, as [`offers_vr`] last answered.
+pub(crate) static VR_OFFER: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
+
+/// Whether a VR connect through the door gets VR. It names no profile, so it lands on the seat of
+/// the box's default profile, and only the `/status` of that seat's host counts. A seat that is
+/// down has none, and a host from before the field leaves it out.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn offers_vr(snap: &Snapshot, profiles: &crate::profiles::Profiles) -> bool {
+    let Ok(lands_in) = profiles.pick(None, None) else {
+        return false;
+    };
+    row_in(&lands_in.os_account, snap.owner().ok().flatten(), true)
+        .and_then(|row| snap.statuses.get(row))
+        .is_some_and(|status| status["vr"] == true)
 }
 
 /// The seat supervisor didn't list the seats: which rows exist is unknown.
@@ -688,6 +705,63 @@ fn tail_body(mut body: Box<dyn std::io::Read + Send>) -> axum::body::Body {
 mod tests {
     use super::{seen_on, Occupant};
     use std::collections::BTreeMap;
+
+    /// The door offers VR while the seat of the box's default profile does, and no other seat's
+    /// answer counts: with no default that is the owner's seat. A seat that is down, one whose
+    /// host is from before the field, and a profile with no row offer none.
+    #[test]
+    fn the_door_offers_vr_where_a_vr_connect_lands() {
+        let (owner, kid, gone) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
+        let row = |id: &str| -> pf_seats::Seat {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "account": "a", "display_slot": 12, "native_port": 9778,
+                "mgmt_port": 47992, "owner": id == owner, "runtime": { "state": "running" },
+            }))
+            .unwrap()
+        };
+        let profile = |id: &str, seat: Option<&str>| {
+            let kind = if seat.is_some() { "seat" } else { "operator" };
+            let account = serde_json::json!({ "kind": kind, "seat": seat });
+            serde_json::json!({ "id": id, "display_name": id, "os_account": account })
+        };
+        let profiles = |default: Option<&str>| {
+            let path = crate::test_support::scratch().join("profiles.json");
+            let all = [
+                ("kid", Some(&*kid)),
+                ("owner", None),
+                ("gone", Some(&*gone)),
+            ];
+            let all = all.map(|(id, seat)| profile(id, seat));
+            let file = serde_json::json!({ "default_profile_id": default, "profiles": all });
+            std::fs::write(&path, file.to_string()).unwrap();
+            crate::profiles::Profiles::load_with(Some(path), None)
+        };
+        let (yes, plain) = (
+            serde_json::json!({ "vr": true, "sessions": [] }),
+            serde_json::json!({ "sessions": [] }),
+        );
+        let offers = |default, statuses: &[(&str, &serde_json::Value)]| {
+            let snap = super::Snapshot {
+                on: true,
+                seats: vec![row(&owner), row(&kid)],
+                statuses: statuses
+                    .iter()
+                    .map(|(id, status)| (id.to_string(), (*status).clone()))
+                    .collect(),
+                ..Default::default()
+            };
+            super::offers_vr(&snap, &profiles(default))
+        };
+        assert!(offers(Some("kid"), &[(&owner, &plain), (&kid, &yes)]));
+        assert!(!offers(Some("kid"), &[(&owner, &yes), (&kid, &plain)]));
+        assert!(!offers(Some("kid"), &[(&owner, &yes)]), "the seat is down");
+        assert!(!offers(Some("gone"), &[(&owner, &yes), (&kid, &yes)]));
+        for default in [None, Some("owner"), Some("no such profile")] {
+            assert!(offers(default, &[(&owner, &yes)]), "{default:?}");
+            assert!(!offers(default, &[(&owner, &plain), (&kid, &yes)]));
+        }
+        assert!(super::occupants_in(&yes).is_empty(), "the field is no row");
+    }
 
     /// Callers that find the snapshot stale at once share one read of the seats.
     #[test]

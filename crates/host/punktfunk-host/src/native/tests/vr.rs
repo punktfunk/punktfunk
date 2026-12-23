@@ -1688,6 +1688,30 @@ fn the_start_waits_for_a_disk_that_answers() {
     disk.join().unwrap();
 }
 
+/// `/status` says VR once the host's read of the disk has found it, and leaves it out before. It
+/// reads no disk itself: the door asks for it every 10 s.
+#[test]
+fn the_status_says_what_the_host_offers() {
+    if child("the_status_says_what_the_host_offers", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup::default());
+    fake.disk_hangs.store(true, Ordering::SeqCst);
+    let _host = host(20034, 0);
+    assert!(wait_for(|| started_host().is_some()), "no vr host");
+    let status = || {
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(crate::mgmt::tests::status())
+    };
+    assert_eq!(status().get("vr"), None);
+    fake.disk_hangs.store(false, Ordering::SeqCst);
+    assert!(wait_for(|| status()["vr"] == true));
+    status();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(fake.disk_reads.load(Ordering::SeqCst), 1);
+}
+
 /// A driver socket that does not bind costs its ask VR, not the session. The next ask tries again.
 #[test]
 fn an_ask_without_a_socket_is_a_plain_session() {
