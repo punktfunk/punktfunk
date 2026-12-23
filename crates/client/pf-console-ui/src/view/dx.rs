@@ -442,6 +442,7 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "extent" => Attr::Extent(length()),
         "at" => Attr::At(whole()),
         "pin" => Attr::Pin(own(name, value)),
+        "clear" => Attr::Clear(length()),
         "number" => Attr::Send(Moves::Number, own(name, value)),
         _ => unreachable!("an attribute without a meaning: {name}"),
     }
@@ -488,7 +489,7 @@ pub(crate) mod dioxus_elements {
 
     elements! {
         column {
-            width max_width max_share height fill grow gap center edge cut focusable label id pin
+            width max_width max_share height fill grow gap center edge cut focusable label id pin clear
             shift_x shift_y scale opacity enter recoil
         }
         row {

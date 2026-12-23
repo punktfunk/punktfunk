@@ -218,6 +218,9 @@ pub(crate) enum Attr {
     /// Stands at a corner or an edge of its parent, over what else that holds, and takes no room
     /// there. What it holds stands to the same side of it, each as wide as it is.
     Pin(Option<Pin>),
+    /// Keeps a pinned node this far from the pinned ones before it. Where a node it holds would
+    /// come nearer to one, all it holds starts under that one.
+    Clear(Option<f32>),
 }
 
 pub(super) struct Node {
@@ -257,6 +260,8 @@ struct Lengths {
     at: Option<usize>,
     /// [`Attr::Pin`]
     pin: Option<Pin>,
+    /// [`Attr::Clear`]
+    clear: Option<f32>,
     /// [`Attr::Fill`]
     fill: bool,
     /// [`Attr::Edge`]
@@ -542,6 +547,7 @@ impl Tree {
                     }
                 });
             }
+            Attr::Clear(v) => self.measured(node, |l| l.clear = v),
             Attr::Count(n) => self.windowed(node, |w| w.count = n),
             Attr::Extent(v) => self.windowed(node, |w| w.extent = v.unwrap_or(0.0)),
             Attr::Hangs(on) => self.scrolling(node, |s| s.hangs = on),
@@ -823,7 +829,39 @@ impl Tree {
             inner = Some(node);
         }
         for i in 0..self.nodes.child_count(node) {
-            self.settle(self.child(node, i), (rect.left, rect.top), inner, k);
+            let child = self.child(node, i);
+            self.settle(child, (rect.left, rect.top), inner, k);
+            if let Some(gap) = self.node(child).lengths.clear {
+                self.clear(child, node, i, (f64::from(gap) * k) as f32);
+            }
+        }
+    }
+
+    /// Moves `node`, the `i`th child of `parent`, under each pinned child before it that a leaf in
+    /// it comes nearer to than `gap` pixels.
+    fn clear(&mut self, node: NodeId, parent: NodeId, i: usize, gap: f32) {
+        for j in 0..i {
+            let before = self.node(self.child(parent, j));
+            let Some(rect) = before.lengths.pin.map(|_| before.rect) else {
+                continue;
+            };
+            if self.meets(node, rect.with_outset((gap, gap))) {
+                self.shift(node, rect.bottom + gap - self.node(node).rect.top);
+            }
+        }
+    }
+
+    fn meets(&self, node: NodeId, rect: Rect) -> bool {
+        match self.nodes.child_count(node) {
+            0 => self.node(node).rect.intersects(rect),
+            n => (0..n).any(|i| self.meets(self.child(node, i), rect)),
+        }
+    }
+
+    fn shift(&mut self, node: NodeId, by: f32) {
+        self.node_mut(node).rect.offset((0.0, by));
+        for i in 0..self.nodes.child_count(node) {
+            self.shift(self.child(node, i), by);
         }
     }
 

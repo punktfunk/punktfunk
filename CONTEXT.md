@@ -303,7 +303,8 @@ they come near.
 under it, as a host's buttons stand under its card.
 
 **Pin**: a node is pinned when it stands at a corner or an edge of the node around it, over what
-else that holds, and takes no room there, as the stats panel does over a stream.
+else that holds, and takes no room there, as the stats panel does over a stream. A pinned node can
+clear the ones before it: it stands beside them, or under them where it would come too near.
 
 **Recoil**: how a list or a row gives way and springs back when a move finds nothing that way.
 

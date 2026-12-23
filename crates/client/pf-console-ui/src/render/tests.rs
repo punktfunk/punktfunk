@@ -1152,6 +1152,49 @@ fn a_pinned_node_stands_at_its_parents_corner() {
     assert_eq!(rects.map(|r| r.top), [0.0, 210.0, 260.0], "in the flow");
 }
 
+/// A pinned column stands beside the panel in the other corner while each node it holds fits
+/// there, a gap clear. Once one doesn't, the whole column starts a gap under the panel.
+#[test]
+fn a_pinned_column_clears_the_panel_beside_it() {
+    let mut tree = Tree::default();
+    let pin = |x| {
+        let y = Align::Start;
+        Attr::Pin(Some(Pin { x, y, air: 10.0 }))
+    };
+    // 10 to 150 across, 10 to 70 down.
+    let panel = block(&mut tree, 60.0);
+    tree.set(panel, Attr::Width(Some(140.0)));
+    tree.set(panel, pin(Align::Start));
+    tree.append(tree.root(), panel);
+    let column = tree.create(Kind::Column);
+    tree.set(column, Attr::Gap(Some(8.0)));
+    tree.set(column, pin(Align::End));
+    let blocks = [0; 3].map(|_| {
+        let b = block(&mut tree, 30.0);
+        tree.append(column, b);
+        b
+    });
+    tree.append(tree.root(), column);
+    // Each block's width, and where the first one starts, in a tree of 400 by 300.
+    for (widths, clear, top) in [
+        ([232.0, 232.0, 232.0], Some(8.0), 10.0),
+        ([233.0, 100.0, 100.0], Some(8.0), 78.0),
+        ([100.0, 233.0, 100.0], Some(8.0), 78.0),
+        // The third starts at 86, a gap clear of the panel's foot.
+        ([100.0, 100.0, 380.0], Some(8.0), 10.0),
+        ([380.0, 100.0, 100.0], None, 10.0),
+    ] {
+        tree.set(column, Attr::Clear(clear));
+        for (b, w) in blocks.iter().zip(widths) {
+            tree.set(*b, Attr::Width(Some(w)));
+        }
+        frame(&mut tree);
+        let rects = blocks.map(|b| tree.node(b).rect);
+        assert_eq!(rects.map(|r| r.top), [top, top + 38.0, top + 76.0]);
+        assert_eq!(rects.map(|r| r.right), [390.0; 3], "{widths:?}");
+    }
+}
+
 #[test]
 fn a_card_keeps_to_its_share_of_the_row() {
     let (mut tree, _, cards) = page(3, Follow::Start);
