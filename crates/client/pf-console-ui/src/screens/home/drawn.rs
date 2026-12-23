@@ -28,7 +28,7 @@ pub(crate) struct HomeScreen {
     entrance: Option<Entrance>,
     entrance_armed: bool,
     /// The focused host's games; the shell sets it ([`Self::wants_shelf`]).
-    shelf: Option<Box<LibraryScreen>>,
+    pub(super) shelf: Option<Box<LibraryScreen>>,
     /// Focus is in the games, not the row.
     pub(super) below: bool,
     /// Browse games asked for the games; focus goes down once they have titles.

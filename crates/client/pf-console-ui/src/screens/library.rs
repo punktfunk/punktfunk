@@ -45,7 +45,7 @@ pub(crate) use games::CustomizeScreen;
 use games::{Band, Line, Zone};
 
 /// The screen's scroll node, title `i`'s grid cell, the shelf strip and its cover `i`.
-const GRID: &str = "library-grid";
+pub(super) const GRID: &str = "library-grid";
 fn grid_cell(i: usize) -> Id {
     Id::new("library-cell", i)
 }
@@ -176,7 +176,7 @@ pub(crate) struct LibraryScreen {
     snap_scroll: bool,
     /// The grid's layout, scroll and hit rects. A cell: the card painters borrow the
     /// screen while the tree lays them out. Boxed, as `bar` is.
-    grid: RefCell<Box<Tree>>,
+    pub(super) grid: RefCell<Box<Tree>>,
     /// The grid scroll keeps the focus row in view. A finger pan lets go until focus moves.
     follow: bool,
     /// Columns the last grid frame drew. `None` until then — do not invent a count.

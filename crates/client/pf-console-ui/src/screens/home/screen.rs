@@ -5,7 +5,9 @@
 use super::state::{Home, Spot, ACTIONS};
 use super::view::{verb_id, Entry, Face, View, ViewProps, GAMES};
 use super::*;
+use crate::el::Id;
 use crate::render::Painted;
+use crate::screens::library::GRID;
 use crate::view::Host;
 
 /// Home as the shell has it: what it knows, what it looks like, and the games under the row, which
@@ -18,6 +20,12 @@ pub(crate) struct HomeScreen {
     /// A scroll handed focus back to the row: a pointer resting on the games leaves it
     /// there until it moves off them.
     scrolled_up: bool,
+    /// The last frame had titles under the row.
+    under: bool,
+    /// A finger drags the page up or down.
+    held: bool,
+    /// Where the last frame had the top of the games, px.
+    top: f32,
 }
 
 impl HomeScreen {
@@ -29,6 +37,9 @@ impl HomeScreen {
             view,
             shelf: None,
             scrolled_up: false,
+            under: false,
+            held: false,
+            top: 0.0,
         }
     }
 
@@ -166,6 +177,7 @@ impl HomeScreen {
             games: self.games(ctx.hosts),
             line,
             captions: grouping(ctx.settings) != "none",
+            held: self.held,
         }
     }
 
@@ -239,6 +251,68 @@ impl HomeScreen {
         shelf.pointer(p, ctx, fx)
     }
 
+    /// A finger's drag up or down. The row and the games under it go as one: up, the games scroll
+    /// once the row is out of the way, and down, the row comes back once they stand on their top.
+    /// Lifted, focus goes to what the finger left there. With no games there is nothing to move.
+    fn pan_page(&mut self, p: Pointer) {
+        let tree = self.view.tree();
+        let left = tree.slides().map_or(0.0, |s| s.0);
+        let offset = |s: &LibraryScreen| s.grid.borrow().offset(Id::new(GRID, 0));
+        let scrolled = f64::from(self.shelf.as_deref().map_or(0.0, offset)).max(0.0);
+        let mut games = |p| self.shelf.as_mut().is_some_and(|s| s.pan(p));
+        match p.kind {
+            PointerKind::PanStart { .. } if self.under => {
+                self.held = tree.pan(p);
+                // The games stop too, wherever on the page the finger is.
+                if let Some(on) = tree.room_from(GAMES) {
+                    let (x, y) = (on.center_x().into(), f64::from(on.top) + 1.0);
+                    games(Pointer { x, y, ..p });
+                }
+            }
+            PointerKind::Pan { dx, dy } => {
+                let row = match dy < 0.0 {
+                    true => dy.max(-left),
+                    false => (dy - scrolled).max(0.0),
+                };
+                let kind = |dy| PointerKind::Pan { dx, dy };
+                tree.pan(Pointer {
+                    kind: kind(row),
+                    ..p
+                });
+                games(Pointer {
+                    kind: kind(dy - row),
+                    ..p
+                });
+            }
+            PointerKind::Fling { vx, vy } => {
+                self.held = false;
+                let (row, on) = match scrolled > 0.0 || (left == 0.0 && vy < 0.0) {
+                    true => (0.0, vy),
+                    false => (vy, 0.0),
+                };
+                let kind = |vy| PointerKind::Fling { vx, vy };
+                tree.pan(Pointer {
+                    kind: kind(row),
+                    ..p
+                });
+                games(Pointer {
+                    kind: kind(on),
+                    ..p
+                });
+                let up = tree.slides().is_some_and(|s| s.1);
+                match (up, self.below()) {
+                    (true, false) => self.state.go(Spot::Games),
+                    (false, true) => {
+                        self.go_up(Spot::Tile);
+                        self.scrolled_up = true;
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn focus(&mut self, id: &str, ctx: &mut Ctx, fx: &mut Outbox) {
         let state = &mut self.state;
         let step = |msg, fx: &mut Outbox| state.step(msg, ctx, fx);
@@ -289,19 +363,15 @@ impl ScreenView for HomeScreen {
         }
     }
 
-    /// A finger drag along the row takes the row with it, and one on the games scrolls them. Lifted
-    /// with the games pulled down past their top, it hands focus back to the row.
+    /// A finger's drag along the row takes the row with it, and one up or down the page. One along
+    /// the games moves nothing.
     fn pan(&mut self, p: Pointer) -> bool {
-        let below = self.below();
-        let Some(shelf) = self.shelf.as_mut().filter(|_| below) else {
-            return self.view.tree().pan(p);
-        };
-        let taken = shelf.pan(p);
-        if taken && matches!(p.kind, PointerKind::Fling { .. }) && shelf.pulled_past_top() {
-            self.go_up(Spot::Tile);
-            self.scrolled_up = true;
+        if self.held || p.kind == (PointerKind::PanStart { horizontal: false }) {
+            self.pan_page(p);
+            return true;
         }
-        taken
+        let games = self.view.tree().room_from(GAMES);
+        self.view.tree().pan(p) || self.under && games.is_some_and(|r| p.hits(r))
     }
 
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
@@ -427,6 +497,7 @@ impl ScreenView for HomeScreen {
         // What comes of a frame is a focus that landed, which asks the shell for nothing.
         let fx = &mut Outbox::default();
         let props = self.settle(ctx, fx);
+        self.under = props.games;
         let sent = (self.view).frame(props, canvas, ctx.ui, fonts, rect, k, dt);
         for msg in sent {
             self.state.step(msg, ctx, fx);
@@ -437,6 +508,8 @@ impl ScreenView for HomeScreen {
         // To the content's foot, not the screen's: the grid runs on under the band by its own
         // clip, and measures its last row against this edge.
         if let (Some(shelf), Some(games)) = (&mut self.shelf, self.view.tree().room_from(GAMES)) {
+            let by = games.top - std::mem::replace(&mut self.top, games.top);
+            shelf.grid.get_mut().carry(by);
             shelf.draw(canvas, games, k, dt, fonts, ctx);
         }
         if self.state.browse && self.games(ctx.hosts) {

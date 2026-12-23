@@ -36,7 +36,8 @@ pub(super) struct Entry {
 }
 
 /// `at` is the place of the tile the row goes by, and `verbs` are its own. `games`: there are
-/// titles under it. `line` says why there are none.
+/// titles under it. `line` says why there are none. While a finger has the page (`held`), its verbs
+/// show wherever focus is.
 #[component]
 pub(super) fn View(
     tiles: Vec<Entry>,
@@ -46,6 +47,7 @@ pub(super) fn View(
     games: bool,
     line: Option<String>,
     captions: bool,
+    held: bool,
 ) -> Element {
     let row_air = ROW_AIR + if captions { GROUP_AIR } else { 0.0 };
     let under = match verbs.is_empty() {
@@ -53,7 +55,7 @@ pub(super) fn View(
         false => VERB_AIR + Size::Control.h(),
     };
     let away = on == Spot::Games;
-    let slide = |to| To(to, springs::FOCUS.kc());
+    let fade = |to| To(to, springs::FOCUS.kc());
     let some = !verbs.is_empty();
     // Down always lands on the first verb.
     let down = match (some, games) {
@@ -68,7 +70,7 @@ pub(super) fn View(
             onsecondary: |_| send(Msg::Options),
             ontertiary: |_| send(Msg::Settings),
             column {
-                shift_y: slide(if away { -(row_air + TILE_H + under) } else { 0.0 }),
+                slides: Slide { way: row_air + TILE_H + under, up: (!held).then_some(away) },
                 scroll {
                     sideways: true,
                     follow: Follow::Start,
@@ -115,7 +117,7 @@ pub(super) fn View(
                         hangs: true,
                         bleed: VERBS_BLEED,
                         gap: space::CONTROL_GAP,
-                        opacity: slide(if away { 0.0 } else { 1.0 }),
+                        opacity: fade(if away && !held { 0.0 } else { 1.0 }),
                         onmove: move |e: Event<MenuDir>| match *e.data() {
                             MenuDir::Up => send(Msg::Go(Spot::Tile)),
                             MenuDir::Down if games => send(Msg::Go(Spot::Games)),
