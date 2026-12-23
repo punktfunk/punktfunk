@@ -254,3 +254,38 @@ fn a_landed_focus_sends_and_answers_no_input() {
     assert_eq!(got, [Msg::Reached(3)]);
     assert!(pulse.is_none() && fx.nav.is_some(), "Back still leaves");
 }
+
+/// Fails on 1 and, one component further in, on 2.
+#[component]
+fn Fails(on: u32) -> Element {
+    assert_ne!(on, 1, "the view");
+    if on == 0 {
+        return rsx! { column {} };
+    }
+    rsx! { Fails { on: on - 1 } }
+}
+
+fn show(on: &[u32]) {
+    let mut host = Host::new(Fails);
+    for on in on {
+        host.show(FailsProps { on: *on });
+    }
+}
+
+#[test]
+#[should_panic(expected = "a component did not render")]
+fn a_component_that_panics_takes_the_screen_down() {
+    show(&[1]);
+}
+
+#[test]
+#[should_panic(expected = "a component did not render")]
+fn a_component_that_panics_on_a_later_run_does_too() {
+    show(&[0, 1]);
+}
+
+#[test]
+#[should_panic(expected = "a component did not render")]
+fn a_component_inside_another_does_too() {
+    show(&[0, 2]);
+}

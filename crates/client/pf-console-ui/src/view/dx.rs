@@ -8,6 +8,9 @@
 //! virtual DOM. A listener only calls [`send`]; the message waits in the host's queue until the
 //! screen's own code takes it.
 //!
+//! The virtual DOM catches a panic of a component, in every build that unwinds. [`Host::show`]
+//! raises it again, so that a component fails as any other code of a screen does.
+//!
 //! The virtual DOM hands out the ids and takes them back. It names only the topmost node it
 //! removes and reuses the ids of what was under it, so an entry of [`Applied::nodes`] is good
 //! only for as long as the virtual DOM still uses that id.
@@ -15,8 +18,9 @@
 use crate::render::{Attr, Event as Did, Fire, Kind, Painted, Tree};
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
-    Attribute, AttributeValue, Element, ElementId, Event, IntoAttributeValue, ListenerCallback,
-    ScopeId, Template, TemplateAttribute, TemplateNode, VNode, VirtualDom, WriteMutations,
+    provide_context, use_hook, Attribute, AttributeValue, Element, ElementId, ErrorContext, Event,
+    IntoAttributeValue, ListenerCallback, ScopeId, Template, TemplateAttribute, TemplateNode,
+    VNode, VirtualDom, WriteMutations,
 };
 use skia_safe::{Canvas, Rect};
 use std::any::Any;
@@ -42,6 +46,8 @@ pub(crate) struct Host<P> {
     props: Rc<RefCell<Option<P>>>,
     to: Applied,
     queue: Queue,
+    /// Holds the error of a component that failed.
+    failed: ErrorContext,
     /// The language the components last ran in: they read messages.
     language: &'static str,
 }
@@ -50,9 +56,15 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
     pub(crate) fn new(component: fn(P) -> Element) -> Host<P> {
         let props: Rc<RefCell<Option<P>>> = Rc::default();
         let shown = props.clone();
-        let root = move |(): ()| match shown.borrow().clone() {
-            Some(props) => component(props),
-            None => VNode::empty(),
+        let failed = ErrorContext::new(None);
+        let nearest = failed.clone();
+        let root = move |(): ()| {
+            // Nearer than the virtual DOM's own, which would draw the error as an element.
+            use_hook(|| provide_context(nearest.clone()));
+            match shown.borrow().clone() {
+                Some(props) => component(props),
+                None => VNode::empty(),
+            }
         };
         let dom = VirtualDom::new_with_props(root, ());
         let queue = Queue::default();
@@ -62,11 +74,13 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
             props,
             to: Applied::default(),
             queue,
+            failed,
             language: pf_l10n::language(),
         }
     }
 
     /// Brings the tree up to `props`. Components run only where something they read changed.
+    /// Panics when one of them did, or answered with an error.
     pub(crate) fn show(&mut self, props: P) {
         let language = pf_l10n::language();
         let first = self.props.borrow().is_none();
@@ -81,6 +95,9 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
             self.dom.rebuild(&mut self.to);
         } else {
             self.dom.render_immediate(&mut self.to);
+        }
+        if let Some(e) = self.failed.error() {
+            panic!("a component did not render: {e}");
         }
     }
 
