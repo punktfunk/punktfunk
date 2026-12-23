@@ -246,7 +246,8 @@ pub(super) async fn connect_and_handshake(
 /// change, so core offers each only when the embedder made it. PCM parts
 /// need no promise: the datagram task joins them before any embedder sees a packet. The VR
 /// offer needs none either: the client only reads it back. Nor does the frame report: what no
-/// embedder tells core goes out as not measured, or not at all.
+/// embedder tells core goes out as not measured, or not at all. Nor does leaving the rate to the
+/// host: core's own controller is what stands down.
 fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     use crate::quic::v2::registry;
     let mut set = crate::quic::v2::features::FeatureSet::default()
@@ -257,7 +258,8 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
         .with(registry::FEATURE_SCROLL_AXIS_UNITS)
         .with(registry::FEATURE_PCM_PARTS)
         .with(registry::FEATURE_VR_OFFER)
-        .with(registry::FEATURE_FRAME_REPORT);
+        .with(registry::FEATURE_FRAME_REPORT)
+        .with(registry::FEATURE_HOST_DECIDES);
     // Triage switch: `PUNKTFUNK_TOUCHPAD=0` keeps the whole touchpad plane off.
     if crate::env_on("PUNKTFUNK_TOUCHPAD") != Some(false) {
         set = set
@@ -721,6 +723,7 @@ async fn dial(
         args.shared.screens.set_on(screens);
         session.set_screens(screens);
         session.set_note_arrivals(server.features.has(registry::FEATURE_FRAME_REPORT));
+        session.set_measure_train(server.features.host_decides());
         Ok::<_, PunktfunkError>(Step::Session(Box::new((
             session,
             send,
@@ -1780,6 +1783,189 @@ mod tests {
                 );
             } else {
                 assert_eq!(got, []);
+            }
+        }
+    }
+
+    /// What the host heard from one client: each control frame but the clock's, each report entry.
+    #[derive(Default)]
+    struct Heard {
+        frames: Vec<(u64, Vec<u8>)>,
+        entries: Vec<crate::quic::v2::report::Entry>,
+        windows: u32,
+    }
+
+    /// A host whose answer holds `features`: it takes one Automatic session, declines every
+    /// probe, sends the opening train, then 100 frames that lose a third of their packets, and
+    /// names a rate. The answers to what it heard come at the client's close.
+    async fn lossy_host(
+        door: quinn::Endpoint,
+        media: std::net::UdpSocket,
+        features: crate::quic::v2::features::FeatureSet,
+    ) -> Heard {
+        use crate::quic::v2::{dgram, io, msg::decode, registry};
+        use crate::quic::{ClockEcho, ClockProbe, ProbeResult, RateLine, RateReason};
+        use crate::transport::Transport;
+        let mut hello_out = vr_hello(None);
+        hello_out.features = features;
+        hello_out.welcome.bitrate_kbps = 20_000;
+        hello_out.welcome.host_caps2 = crate::quic::HOST_CAP2_RAMP;
+        let (conn, mut tx, mut r, _) = hello(&door).await;
+        io::send(&mut tx, &hello_out).await.unwrap();
+        let keys = endpoint::media_keys(&conn, &hello_out.session_id, MediaSuite::Aes128Gcm);
+        let media_v2 = crate::session::MediaV2 {
+            clock_origin_ns: hello_out.clock_origin_ns,
+            keys: Some(keys.unwrap()),
+            clock: None,
+            clear_placement: false,
+        };
+        let cfg = hello_out.welcome.session_config(crate::config::Role::Host);
+        let (near, far) = crate::transport::loopback_pair(0, 0);
+        let mut host = crate::session::Session::new(cfg, media_v2, Box::new(near)).unwrap();
+        let to = conn.remote_address();
+        let sealed = move |lose: bool| {
+            let mut n = 0;
+            while let Some(wire) = far.recv().unwrap() {
+                n += 1;
+                if !lose || n % 3 != 0 {
+                    media.send_to(&wire, to).unwrap();
+                }
+            }
+        };
+        let mut heard = Heard::default();
+        // The client's media path opens once its handshake is through.
+        let start = tokio::time::Instant::now() + Duration::from_millis(300);
+        let mut beat = tokio::time::interval_at(start, Duration::from_millis(16));
+        let mut beats = 0;
+        loop {
+            tokio::select! {
+                _ = beat.tick(), if beats <= 100 => {
+                    let now = crate::quic::wall_clock_ns();
+                    if beats == 0 {
+                        assert_eq!(host.submit_train(now).unwrap(), (32, 0));
+                        sealed(false);
+                        let line = RateLine {
+                            code: RateReason::Link as u8,
+                            bitrate_kbps: 94_000,
+                            loss_ppm: 0,
+                        };
+                        io::send(&mut tx, &line).await.unwrap();
+                    } else {
+                        let flags = u32::from(crate::packet::FLAG_PIC | crate::packet::FLAG_SOF);
+                        host.submit_frame(&[7; 20_000], now, flags).unwrap();
+                        sealed(beats > 1);
+                    }
+                    beats += 1;
+                }
+                frame = r.read_frame() => {
+                    let Ok((ty, body)) = frame else { break };
+                    if let Ok(p) = decode::<ClockProbe>(ty, &body) {
+                        let t = crate::quic::wall_clock_ns();
+                        let echo = ClockEcho { t1_ns: p.t1_ns, t2_ns: t, t3_ns: t };
+                        io::send(&mut tx, &echo).await.unwrap();
+                        continue;
+                    }
+                    if ty == registry::MSG_PROBE_REQUEST {
+                        let declined = ProbeResult {
+                            bytes_sent: 0,
+                            packets_sent: 0,
+                            duration_ms: 0,
+                            wire_packets_sent: 0,
+                            send_dropped: 0,
+                        };
+                        io::send(&mut tx, &declined).await.unwrap();
+                    }
+                    heard.frames.push((ty, body));
+                }
+                d = conn.read_datagram() => {
+                    let Ok(d) = d else { break };
+                    match dgram::decode(&d) {
+                        Some(dgram::Dgram::FrameReport(p)) => {
+                            heard.entries.extend(crate::quic::v2::report::decode(p).unwrap());
+                        }
+                        Some(dgram::Dgram::Feedback(fb)) => {
+                            heard.windows = heard.windows.max(fb.window);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        heard
+    }
+
+    /// The controller runs exactly when not both ends set both bits. Where they do, a whole
+    /// session over a bad link asks for no rate and no probe, reports the opening train once,
+    /// shows the rate the host names, and passes the user's own choice on.
+    #[test]
+    fn a_host_that_decides_gets_no_ask_from_the_client() {
+        use crate::quic::v2::registry::{
+            FEATURE_FRAME_REPORT, FEATURE_HOST_DECIDES, MSG_PROBE_REQUEST, MSG_SET_BITRATE,
+        };
+        use crate::quic::v2::{features::FeatureSet, msg::decode, report::Entry};
+        use crate::quic::SetBitrate;
+        let plain = ConnectParams::new("couch-pc", 9777, mode(), Duration::from_secs(1));
+        assert!(
+            client_features(&plain).host_decides(),
+            "every client offers both"
+        );
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let bits = |on: &[u32]| on.iter().fold(FeatureSet::default(), |f, &b| f.with(b));
+        for (features, decides) in [
+            (bits(&[]), false),
+            (bits(&[FEATURE_FRAME_REPORT]), false),
+            (bits(&[FEATURE_HOST_DECIDES]), false),
+            (bits(&[FEATURE_FRAME_REPORT, FEATURE_HOST_DECIDES]), true),
+        ] {
+            let (door, media, pin) = media_box();
+            let port = door.local_addr().unwrap().port();
+            let host = rt.spawn(lossy_host(door, media, features));
+            let client = crate::client::NativeClient::connect(ConnectParams {
+                pin: Some(pin),
+                ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+            })
+            .unwrap();
+            let until = Instant::now() + Duration::from_millis(2_500);
+            while Instant::now() < until {
+                let _ = client.next_frame(Duration::from_millis(20));
+            }
+            let shown = client.current_bitrate_kbps();
+            let windows = client.take_abr_windows().len();
+            let chosen = client.set_bitrate(50_000);
+            std::thread::sleep(Duration::from_millis(200));
+            drop(client);
+            let heard = rt.block_on(host).unwrap();
+            let sent = |ty| {
+                let of_type = heard.frames.iter().filter(move |f| f.0 == ty);
+                of_type.map(|f| f.1.as_slice()).collect::<Vec<_>>()
+            };
+            let trains = heard.entries.iter().filter_map(|e| match e {
+                Entry::Train(a) => Some(a.packets),
+                _ => None,
+            });
+            let asks: Vec<SetBitrate> = sent(MSG_SET_BITRATE)
+                .into_iter()
+                .map(|body| decode(MSG_SET_BITRATE, body).unwrap())
+                .collect();
+            assert!(heard.windows > 0, "the loss report goes out either way");
+            if decides {
+                assert_eq!(sent(MSG_PROBE_REQUEST).len(), 0);
+                assert_eq!((windows, shown), (0, 94_000));
+                assert_eq!(trains.collect::<Vec<_>>(), [Some(32)]);
+                chosen.unwrap();
+                let choice = SetBitrate {
+                    bitrate_kbps: 50_000,
+                    by_user: Some(true),
+                };
+                assert_eq!(asks, [choice], "the user's choice and nothing else");
+            } else {
+                assert!(!sent(MSG_PROBE_REQUEST).is_empty() && windows > 0);
+                assert!(!asks.is_empty() && asks.iter().all(|a| a.by_user.is_none()));
+                assert_ne!(shown, 94_000);
+                assert_eq!(trains.count(), 0);
+                assert!(matches!(chosen, Err(PunktfunkError::Unsupported(_))));
             }
         }
     }

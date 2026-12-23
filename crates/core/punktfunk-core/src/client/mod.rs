@@ -1694,7 +1694,21 @@ impl NativeClient {
             .clone()
     }
 
-    /// Live encoder target (kbps), follows `BitrateChanged`.
+    /// The user chose another bitrate during the session: a fixed rate in kbps, or `0` for
+    /// Automatic. Only a host that decides the rate takes one now; toward any other this is
+    /// `Unsupported`, and the choice applies from the next connect.
+    pub fn set_bitrate(&self, kbps: u32) -> Result<()> {
+        if !self.shared.host_decides() {
+            return Err(PunktfunkError::Unsupported(
+                "a bitrate change during the session",
+            ));
+        }
+        self.ctrl_tx
+            .try_send(CtrlRequest::UserBitrate(kbps))
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
+    /// Live encoder target (kbps), follows `BitrateChanged`, or the host's rate line.
     /// [`resolved_bitrate_kbps`](Self::resolved_bitrate_kbps) is the frozen session-start
     /// value. `0` = old host that never reported one.
     pub fn current_bitrate_kbps(&self) -> u32 {

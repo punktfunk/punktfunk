@@ -144,9 +144,87 @@ pub use crate::transport::{
 /// reconnecting. Host clamps like [`Hello::bitrate_kbps`] (`0` → default),
 /// answers [`BitrateChanged`], and retargets in place. Automatic-bitrate
 /// clients send this; silence (unknown type) disables the controller.
+///
+/// Toward a host that decides the rate no controller runs, and only the user's choice goes out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SetBitrate {
     pub bitrate_kbps: u32,
+    /// `Some(true)`: the user chose this rate, `0` for Automatic. A controller's ask leaves it
+    /// out.
+    pub by_user: Option<bool>,
+}
+
+/// `host → client`: the video rate in force and what sets it, each time either changes. Only
+/// from a host that decides the rate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RateLine {
+    /// A [`RateReason`]. A code this build does not know leaves the rate to be shown alone.
+    pub code: u8,
+    pub bitrate_kbps: u32,
+    /// Lost packets per million sent, with [`RateReason::LinkLoses`].
+    pub loss_ppm: u32,
+}
+
+impl RateLine {
+    pub fn reason(&self) -> Option<RateReason> {
+        RateReason::ALL.into_iter().find(|r| *r as u8 == self.code)
+    }
+}
+
+/// What sets the video rate, as the host sees it: [`RateLine::code`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RateReason {
+    /// The client sends no frame reports.
+    NoReports = 1,
+    /// The link carries less than the smallest frames of the mode need.
+    LinkBelowMode = 2,
+    /// The host sends its frames late.
+    HostLate = 3,
+    /// Frames take longer and longer over the link.
+    LinkBehind = 4,
+    /// The link loses packets: [`RateLine::loss_ppm`] of them.
+    LinkLoses = 5,
+    /// The encoder takes longer than a refresh interval per frame.
+    EncoderSlow = 6,
+    /// The decoder takes longer than a refresh interval per frame.
+    DecoderSlow = 7,
+    /// The picture fills no more than it gets.
+    PictureFull = 8,
+    /// The link's budget is the smallest.
+    Link = 9,
+    /// The encoder's budget is the smallest.
+    Encoder = 10,
+    /// The decoder's budget is the smallest.
+    Decoder = 11,
+    /// The mode's upper bound is the smallest.
+    Mode = 12,
+    /// The user fixed a rate the link can't hold.
+    FixedLink = 13,
+    /// The user fixed a rate the encoder can't hold.
+    FixedEncoder = 14,
+    /// The user fixed a rate the decoder can't hold.
+    FixedDecoder = 15,
+}
+
+impl RateReason {
+    pub(crate) const ALL: [RateReason; 15] = [
+        RateReason::NoReports,
+        RateReason::LinkBelowMode,
+        RateReason::HostLate,
+        RateReason::LinkBehind,
+        RateReason::LinkLoses,
+        RateReason::EncoderSlow,
+        RateReason::DecoderSlow,
+        RateReason::PictureFull,
+        RateReason::Link,
+        RateReason::Encoder,
+        RateReason::Decoder,
+        RateReason::Mode,
+        RateReason::FixedLink,
+        RateReason::FixedEncoder,
+        RateReason::FixedDecoder,
+    ];
 }
 
 /// Why an ack is short of what was asked: [`BitrateChanged::reason`],

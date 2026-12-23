@@ -22,6 +22,8 @@ pub(crate) enum CtrlRequest {
     ProbeShaped(crate::quic::ProbeShaped),
     /// The pump's [`BitrateController`] sends this (kbps) when bitrate is Automatic.
     SetBitrate(u32),
+    /// The user chose this rate (kbps, `0` = Automatic), for a host that decides the rate.
+    UserBitrate(u32),
     /// Pump sends this after the first no-op clock flush and when standing latency escalates to
     /// a re-sync; the control task also fires one every [`CLOCK_RESYNC_INTERVAL`].
     ClockResync,
