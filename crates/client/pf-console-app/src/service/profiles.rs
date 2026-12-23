@@ -9,7 +9,9 @@ use pf_client_core::profiles::ListedProfile;
 
 use crate::services::art;
 use crate::services::budget;
-use crate::services::library::{agent, base_url, classify, fetch_art, get_json, LibraryError};
+use crate::services::library::{
+    agent, base_url, classify, fetch_art, get_json, host_api, LibraryError,
+};
 
 /// The profiles on the box. `Ok(None)`: it has none, or predates the route (404).
 pub fn fetch(
@@ -43,7 +45,8 @@ pub fn fetch_picture(
             "picture {path:?} is not host-relative"
         )));
     }
-    fetch_art(&agent(identity, pin)?, addr, mgmt_port, path)
+    let api = host_api(addr, mgmt_port, identity, pin);
+    fetch_art(&api, &agent(identity, pin)?, path)
 }
 
 /// Hands `show` this console's copy of the picture at `path`, then the host's when it differs.

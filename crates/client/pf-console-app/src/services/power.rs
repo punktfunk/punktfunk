@@ -6,11 +6,10 @@
 //! ends every live session with a typed close, waits about a second so the response flushes,
 //! then acts, so there is nothing for this client to wait around for.
 use pf_client_core::host_actions::ActionInfo;
+use pf_client_core::library::agent_within;
 use serde::Deserialize;
 
-use crate::services::library::{
-    agent_within, base_url, classify, get_json, sentence, LibraryError,
-};
+use crate::services::library::{base_url, classify, get_json, sentence, LibraryError};
 use crate::services::store::{self, ExitAction};
 
 /// `GET /api/v1/actions`, each row as the client core reads it.
@@ -116,7 +115,7 @@ pub fn invoke(
     action_id: &str,
     budget: std::time::Duration,
 ) -> Result<(), LibraryError> {
-    let agent = agent_within(identity, pin, budget)?;
+    let agent = agent_within(identity, pin, crate::services::budget::limits(budget))?;
     let url = format!("{}/api/v1/actions/{action_id}", base_url(addr, mgmt_port));
     match agent.post(url.as_str()).send_empty() {
         Ok(_) => Ok(()),

@@ -1,10 +1,9 @@
-//! Game-library fetch from the host's management REST API: `GET
-//! https://<host>:<mgmt_port>/api/v1/library`, mTLS-authenticated by this device's
-//! paired identity (no bearer token — the host authorizes by client certificate).
-//! The page walk, the URL, the default port and the failure kinds are `pf_client_core::library`'s;
-//! the TLS config, the pin check and the ureq transport are core's (`punktfunk_core::tls`). What
-//! stays here is the console's own: its sentences, its budgets and its cover fetch.
-use std::sync::Arc;
+//! The console's side of a host's management API, whose requests are `pf_client_core::library`'s:
+//! the terms a console calls a host on, the sentence it shows for each failure, the thread that
+//! loads the game library, and the fetch of a cover on a public address.
+use pf_client_core::library::{agent_within, fetch_host_art, HostApi};
+
+use crate::services::budget;
 
 pub use crate::core::model::GameEntry;
 pub use pf_client_core::library::{base_url, classify, LibraryError, DEFAULT_MGMT_PORT};
@@ -37,43 +36,25 @@ pub(crate) fn phrase(line: &str) -> String {
         .map_or_else(String::new, |c| c.to_lowercase().chain(chars).collect())
 }
 
-/// Builds mTLS `ureq::Agent` reusable across requests (avoids repeated TLS handshakes).
-/// The console service builds one per host, outside its per-game art loop.
+/// The longest answer a console reads, in decoded bytes. A cover from a public address has the
+/// same cap: it is where ureq stops by default.
+const BODY_CAP: u64 = 10 * 1024 * 1024;
+
+/// A paired host's management API as a console calls it. `identity` and `pin` are the pair
+/// [`crate::services::store::mgmt_certs`] picks. No stream port: a console calls over HTTPS alone.
+pub fn host_api(addr: &str, mgmt_port: u16, identity: &(String, String), pin: [u8; 32]) -> HostApi {
+    HostApi {
+        body_cap: BODY_CAP,
+        ..HostApi::new(addr, mgmt_port, 0, identity, Some(pin))
+    }
+}
+
+/// The agent of a management call, within [`budget::REQUEST`].
 pub fn agent(identity: &(String, String), pin: [u8; 32]) -> Result<ureq::Agent, LibraryError> {
-    agent_within(identity, pin, crate::services::budget::REQUEST)
+    agent_within(identity, pin, budget::limits(budget::REQUEST))
 }
 
-/// [`agent`] with an explicit whole-request budget, for the one caller that cannot wait the
-/// default: the exit action, which the process blocks on while quitting.
-///
-/// The host is held to `pin`, and `identity` is presented
-/// ([`punktfunk_core::tls::client_auth_config`]): an ML-DSA-87 identity offers the host only
-/// ML-DSA-87, so the host answers with its ML-DSA-87 certificate. Callers pick both by
-/// [`crate::services::store::mgmt_certs`].
-pub fn agent_within(
-    identity: &(String, String),
-    pin: [u8; 32],
-    budget: std::time::Duration,
-) -> Result<ureq::Agent, LibraryError> {
-    let verify = punktfunk_core::tls::PinVerify::new(Some(pin));
-    // This device's own PEMs or crypto setup, not the host's: nothing is dialled yet.
-    let cfg = punktfunk_core::tls::client_auth_config(verify, (&identity.0, &identity.1))
-        .map_err(|e| LibraryError::Identity(format!("client auth: {e}")))?;
-    let config = ureq::Agent::config_builder()
-        // Connect is capped by the whole budget too: a 5 s connect inside a 200 ms request is
-        // just a slower way to hit the same wall.
-        .timeout_connect(Some(budget.min(crate::services::budget::PROBE)))
-        .timeout_global(Some(budget))
-        .build();
-    // ureq's TlsConfig has no hook for a custom verifier, so the config above (with `PinVerify`
-    // installed) goes through core's transport instead.
-    Ok(punktfunk_core::tls::ureq_agent::agent(
-        Arc::new(cfg),
-        config,
-    ))
-}
-
-/// One JSON GET on the management lane under an explicit whole-request `budget`, errors
+/// One JSON GET on the management lane under an explicit whole-request budget `whole`, errors
 /// pre-classified for the UI (401/403→NotPaired, a pin mismatch→PinMismatch, everything else
 /// by status). Every mgmt read goes through here, so the classification and the "couldn't
 /// read/parse" wording are stated once.
@@ -83,9 +64,9 @@ pub fn get_json<T: serde::de::DeserializeOwned>(
     identity: &(String, String),
     pin: [u8; 32],
     path: &str,
-    budget: std::time::Duration,
+    whole: std::time::Duration,
 ) -> Result<T, LibraryError> {
-    let agent = agent_within(identity, pin, budget)?;
+    let agent = agent_within(identity, pin, budget::limits(whole))?;
     let url = format!("{}{path}", base_url(addr, mgmt_port));
     read_json(agent.get(url.as_str()).call())
 }
@@ -112,46 +93,7 @@ fn decode<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, LibraryError>
     serde_json::from_str(body).map_err(|e| LibraryError::BadReply(format!("bad JSON: {e}")))
 }
 
-/// The host's library on one connection, `budget` bounding each page ([`walk_catalog`]).
-/// Blocking: [`load_games_async`] runs it off the menu thread.
-pub fn fetch_games(
-    addr: &str,
-    mgmt_port: u16,
-    identity: &(String, String),
-    pin: [u8; 32],
-    budget: std::time::Duration,
-) -> Result<Vec<GameEntry>, LibraryError> {
-    use pf_client_core::library::PAGE_LIMIT;
-    let agent = agent_within(identity, pin, budget)?;
-    let base = base_url(addr, mgmt_port);
-    walk_catalog(
-        |cursor| {
-            let page = agent
-                .get(format!("{base}/api/v1/library/page"))
-                .query("limit", PAGE_LIMIT.to_string());
-            read_body(match cursor {
-                Some(c) => page.query("cursor", c).call(),
-                None => page.call(),
-            })
-        },
-        || read_body(agent.get(format!("{base}/api/v1/library")).call()),
-    )
-}
-
-/// The catalog by the client core's page walk ([`pf_client_core::library::walk_pages`]): `page`
-/// answers the body of `GET /api/v1/library/page` after a cursor. A host older than that route
-/// refuses it on this lane, so `whole` answers `GET /api/v1/library` instead.
-fn walk_catalog(
-    page: impl FnMut(Option<&str>) -> Result<String, LibraryError>,
-    whole: impl FnOnce() -> Result<String, LibraryError>,
-) -> Result<Vec<GameEntry>, LibraryError> {
-    match pf_client_core::library::walk_pages(page, LibraryError::BadReply) {
-        Err(LibraryError::NotPaired | LibraryError::Http(404)) => decode(&whole()?),
-        walked => walked,
-    }
-}
-
-/// One `fetch_games` result with `host/port/mgmt_port` (so `drain_games` can start art loading).
+/// One host's library as [`load_games_async`] read it, with what its covers are fetched by.
 pub struct GamesLoaded {
     pub host: String,
     pub port: u16,
@@ -163,21 +105,24 @@ pub struct GamesLoaded {
     pub result: Result<Vec<GameEntry>, LibraryError>,
 }
 
-/// Spawns background thread to run `fetch_games` under `budget` (avoids UI freeze from network
-/// blocking). Safe to switch hosts before finish: receiver drop causes thread's send to fail.
+/// Reads the host's library on a thread of its own, each request within `whole`. Dropping the
+/// receiver drops the answer.
 pub fn load_games_async(
     host: String,
     port: u16,
     mgmt_port: u16,
     identity: (String, String),
     pin: [u8; 32],
-    budget: std::time::Duration,
+    whole: std::time::Duration,
 ) -> std::sync::mpsc::Receiver<GamesLoaded> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("pf-library".into())
         .spawn(move || {
-            let result = fetch_games(&host, mgmt_port, &identity, pin, budget);
+            let api = host_api(&host, mgmt_port, &identity, pin);
+            let result = agent_within(&identity, pin, budget::limits(whole))
+                .and_then(|https| api.fetch_catalog(&https, None))
+                .map(|(games, ..)| games);
             let _ = tx.send(GamesLoaded {
                 host,
                 port,
@@ -191,91 +136,60 @@ pub fn load_games_async(
     rx
 }
 
-/// Content types this build can decode. CDNs ignoring this header (Steam) send WebP, caught
-/// from the header before body downloads. `q=0.1` on wildcard keeps hosts that ignore headers working.
+/// The image types this build decodes.
+pub(crate) const IMAGE_TYPES: [&str; 2] = ["image/jpeg", "image/png"];
+
+/// [`IMAGE_TYPES`] as a public server is asked for them. `q=0.1` keeps a server that has neither
+/// from refusing the request.
 const ART_ACCEPT: &str = "image/jpeg,image/png,image/*;q=0.1";
 
 /// One cover's raw bytes (JPEG/PNG, undecoded) from `art_path`, one of `GameEntry::art`'s
-/// fields: a full `http(s)` URL goes out on public trust, a host-relative path on the pinned
-/// `agent`, and anything else is refused. The caller's agent saves an mTLS handshake per
-/// cover; `art.rs` decodes.
+/// fields: a full `http(s)` URL is fetched there ([`fetch_public_art`]), a host-relative path
+/// from `api`'s host on `https`, and anything else is refused. The caller keeps `https` from
+/// cover to cover, so a shelf costs one TLS handshake.
 pub fn fetch_art(
-    agent: &ureq::Agent,
-    addr: &str,
-    mgmt_port: u16,
+    api: &HostApi,
+    https: &ureq::Agent,
     art_path: &str,
 ) -> Result<Vec<u8>, LibraryError> {
-    // Some hosts hand back a full external URL (e.g. a SteamGridDB CDN link) instead
-    // of a host-relative path — that can't go through the pinned agent (wrong CA,
-    // and prefixing it with base_url would double up the authority).
     if art_path.starts_with("http://") || art_path.starts_with("https://") {
-        return fetch_external_art(art_path);
+        return fetch_public_art(art_path);
     }
-    // Appended to the base URL, so anything but a path would re-point it: `@other.host/…`
-    // turns the host's address into userinfo.
-    if !art_path.starts_with('/') {
-        return Err(LibraryError::BadReply(format!(
-            "art path {art_path:?} is not host-relative"
-        )));
-    }
-    let url = format!("{}{art_path}", base_url(addr, mgmt_port));
-    match agent.get(url.as_str()).header("Accept", ART_ACCEPT).call() {
-        Ok(mut resp) => read_art_body(&mut resp, art_path),
-        Err(e) => Err(classify(e)),
-    }
+    fetch_host_art(api, https, art_path, &IMAGE_TYPES)
 }
 
-/// The response body, unless `Content-Type` says this build cannot decode it.
-///
-/// Header arrives before body, so early rejection saves downloads from CDNs that ignore
-/// [`ART_ACCEPT`] (e.g. Steam's 8.7 MB covers). Type-less bodies are read; the bytes will tell.
-fn read_art_body(
-    resp: &mut ureq::http::Response<ureq::Body>,
-    what: &str,
-) -> Result<Vec<u8>, LibraryError> {
-    let kind = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.split(';').next().unwrap_or(v).trim().to_ascii_lowercase());
-    if let Some(kind) = kind {
-        if kind.starts_with("image/") && !matches!(kind.as_str(), "image/jpeg" | "image/png") {
-            tracing::debug!(
-                "art: {what} offered {kind} — not fetching a format this build cannot decode"
-            );
-            return Err(LibraryError::BadReply(format!(
-                "undecodable art type {kind}"
-            )));
-        }
-    }
-    resp.body_mut()
-        .read_to_vec()
-        .map_err(|e| LibraryError::BadReply(format!("read art body: {e}")))
-}
-
-/// Fetches art from a full external URL with the system's default CA trust (no
-/// client cert) — the host's pinned `agent` would reject this CA.
-fn fetch_external_art(url: &str) -> Result<Vec<u8>, LibraryError> {
-    // Public CA trust only: never share the host's pinned identity with a CDN.
+/// A cover on a public address, under the public CAs. The request never carries this console's
+/// certificate. A type this build can't decode is refused by its header: Steam's CDN sends WebP
+/// whatever it is asked for, up to 8.7 MB of it.
+fn fetch_public_art(url: &str) -> Result<Vec<u8>, LibraryError> {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     let agent = AGENT.get_or_init(|| {
         ureq::Agent::config_builder()
-            .timeout_connect(Some(crate::services::budget::PROBE))
-            .timeout_global(Some(crate::services::budget::REQUEST))
+            .timeout_connect(Some(budget::PROBE))
+            .timeout_global(Some(budget::REQUEST))
             .build()
             .into()
     });
-    match agent.get(url).header("Accept", ART_ACCEPT).call() {
-        Ok(mut resp) => read_art_body(&mut resp, url),
-        Err(e) => Err(classify(e)),
+    let mut answer = (agent.get(url).header("Accept", ART_ACCEPT).call()).map_err(classify)?;
+    let kind = answer.headers().get("content-type");
+    let kind = kind
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.split(';').next().unwrap_or(v).trim().to_ascii_lowercase());
+    // A body with no type is read: its bytes will tell.
+    if let Some(kind) =
+        kind.filter(|k| k.starts_with("image/") && !IMAGE_TYPES.contains(&k.as_str()))
+    {
+        let why = format!("undecodable art type {kind}");
+        return Err(LibraryError::BadReply(why));
     }
+    (answer.body_mut().read_to_vec())
+        .map_err(|e| LibraryError::BadReply(format!("read art body: {e}")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::budget;
-    use crate::services::test_host::{json, reply, TestHost};
+    use crate::services::test_host::{json, reply, Asked, TestHost};
     use punktfunk_core::quic::endpoint::generate_identity;
     use std::time::Duration;
 
@@ -313,11 +227,11 @@ mod tests {
         );
     }
 
-    fn page(ids: &[&str], next: Option<&str>) -> Result<String, LibraryError> {
+    fn page(ids: &[&str], next: Option<&str>) -> Vec<u8> {
         let items: Vec<_> = ids.iter().map(|id| game(id)).collect();
         let body =
             serde_json::json!({"items": items, "next_cursor": next, "total": 4, "platforms": []});
-        Ok(body.to_string())
+        json(200, body)
     }
 
     fn game(id: &str) -> serde_json::Value {
@@ -328,38 +242,55 @@ mod tests {
         games.iter().map(|g| g.id.as_str()).collect()
     }
 
-    fn no_whole() -> Result<String, LibraryError> {
-        panic!("a host with the paged route is not asked for the whole library")
+    /// The library a console reads from a host that answers with `answer`, and what it asked for.
+    fn library_of(
+        answer: impl Fn(&Asked) -> Vec<u8> + Send + 'static,
+    ) -> (Result<Vec<GameEntry>, LibraryError>, Vec<String>) {
+        let me = generate_identity().expect("this device's identity");
+        let host = TestHost::start(answer);
+        let (addr, port) = ("127.0.0.1".into(), host.stream_port);
+        let rx = load_games_async(addr, port, host.port, me, host.pin, budget::REQUEST);
+        (rx.recv().expect("an answer").result, host.lines())
+    }
+
+    /// The cursor a request for a page names.
+    fn cursor(line: &str) -> Option<&str> {
+        line.split_once("&cursor=").map(|(_, cursor)| cursor)
+    }
+
+    /// A host with the paged route is not asked for the whole library.
+    fn pages_only(asked: &[String]) -> bool {
+        asked.iter().all(|line| line.contains("/library/page?"))
     }
 
     #[test]
     fn a_walk_follows_the_cursor_to_the_last_page() {
-        let mut asked = Vec::new();
-        let page = |cursor: Option<&str>| {
-            asked.push(cursor.map(str::to_string));
-            match cursor {
-                None => page(&["a", "b"], Some("c1")),
-                Some("c1") => page(&["c"], Some("c2")),
-                _ => page(&["d"], None),
-            }
-        };
-        let games = walk_catalog(page, no_whole).expect("the walk ends");
+        let (games, asked) = library_of(|asked| match cursor(&asked.line) {
+            None => page(&["a", "b"], Some("c1")),
+            Some("c1") => page(&["c"], Some("c2")),
+            _ => page(&["d"], None),
+        });
+        let games = games.expect("the walk ends");
         assert_eq!(ids(&games), ["a", "b", "c", "d"]);
-        assert_eq!(asked, [None, Some("c1".into()), Some("c2".into())]);
+        assert!(pages_only(&asked));
+        let asked: Vec<_> = asked.iter().map(|line| cursor(line)).collect();
+        assert_eq!(asked, [None, Some("c1"), Some("c2")]);
     }
 
     /// A host older than the paged route refuses it on the paired lane or does not know it; the
     /// whole library answers. Any other refusal stands.
     #[test]
     fn a_host_without_the_paged_route_answers_whole() {
-        let whole = || Ok(serde_json::json!([game("a"), game("b")]).to_string());
-        for refused in [LibraryError::NotPaired, LibraryError::Http(404)] {
-            let mut refusal = Some(refused);
-            let games = walk_catalog(|_| Err(refusal.take().expect("one page asked")), whole);
+        for refused in [401, 404] {
+            let (games, _) = library_of(move |asked| match asked.line.contains("/page") {
+                true => json(refused, "{}"),
+                false => json(200, serde_json::json!([game("a"), game("b")])),
+            });
             assert_eq!(ids(&games.expect("the whole library")), ["a", "b"]);
         }
-        let failed = walk_catalog(|_| Err(LibraryError::Http(500)), no_whole);
+        let (failed, asked) = library_of(|_| json(500, "{}"));
         assert!(matches!(failed, Err(LibraryError::Http(500))));
+        assert!(pages_only(&asked));
     }
 
     /// A pin mismatch is told apart from an unreachable host however ureq delivers it — typed,
@@ -395,19 +326,18 @@ mod tests {
 
     #[test]
     fn a_failed_page_fails_the_walk() {
-        let page = |cursor: Option<&str>| match cursor {
+        let (failed, asked) = library_of(|asked| match cursor(&asked.line) {
             None => page(&["a"], Some("c1")),
-            Some(_) => Err(LibraryError::Http(500)),
-        };
-        assert!(matches!(
-            walk_catalog(page, no_whole),
-            Err(LibraryError::Http(500))
-        ));
-        let garbled = walk_catalog(|_| Ok("{".into()), no_whole);
+            Some(_) => json(500, "{}"),
+        });
+        assert!(matches!(failed, Err(LibraryError::Http(500))));
+        assert!(pages_only(&asked));
+        let (garbled, asked) = library_of(|_| json(200, "{"));
         assert!(
             matches!(garbled, Err(LibraryError::BadReply(_))),
             "a page that does not decode"
         );
+        assert!(pages_only(&asked));
     }
 
     /// The pinned host answers through core's TLS agent, and a host under another certificate
@@ -417,8 +347,10 @@ mod tests {
         let me = generate_identity().expect("this device's identity");
         let host = TestHost::start(|_| json(200, "{}"));
         let (port, pin) = (host.port, host.pin);
-        let budget = crate::services::budget::REQUEST;
-        let get = |pin| get_json::<serde_json::Value>("127.0.0.1", port, &me, pin, "/", budget);
+        let get = |pin| {
+            let whole = budget::REQUEST;
+            get_json::<serde_json::Value>("127.0.0.1", port, &me, pin, "/", whole)
+        };
         assert_eq!(
             get(pin).expect("the pinned host answers"),
             serde_json::json!({})
@@ -436,8 +368,10 @@ mod tests {
             .timeout_global(Some(std::time::Duration::from_secs(2)))
             .build()
             .into();
+        let me = Default::default();
+        let api = host_api("10.0.0.2", DEFAULT_MGMT_PORT, &me, [0; 32]);
         for path in ["@host.invalid/x.png", "x.png", ".host.invalid/x.png"] {
-            let fetched = fetch_art(&agent, "10.0.0.2", DEFAULT_MGMT_PORT, path);
+            let fetched = fetch_art(&api, &agent, path);
             assert!(
                 matches!(fetched, Err(LibraryError::BadReply(_))),
                 "{path}: {fetched:?}"
@@ -520,9 +454,13 @@ mod tests {
             let set = agent.expect("an agent").config().timeouts();
             (set.global, set.connect)
         };
-        let whole = limits(agent(&me, [7; 32]));
+        let whole = limits(agent_within(&me, [7; 32], budget::limits(budget::REQUEST)));
         assert_eq!(whole, (Some(budget::REQUEST), Some(budget::PROBE)));
-        let quitting = limits(agent_within(&me, [7; 32], budget::EXIT_ACTION));
+        let quitting = limits(agent_within(
+            &me,
+            [7; 32],
+            budget::limits(budget::EXIT_ACTION),
+        ));
         let short = Some(budget::EXIT_ACTION);
         assert_eq!(quitting, (short, short));
     }
@@ -538,9 +476,11 @@ mod tests {
             TestHost::start(move |_| own()),
             TestHost::public(move |_| answer()),
         );
-        let agent = agent(&me, host.pin).expect("an agent");
+        let limits = budget::limits(budget::REQUEST);
+        let agent = agent_within(&me, host.pin, limits).expect("an agent");
+        let api = host_api("127.0.0.1", host.port, &me, host.pin);
         let public = format!("http://127.0.0.1:{}/cover", cdn.port);
-        ["/cover", &public].map(|path| fetch_art(&agent, "127.0.0.1", host.port, path))
+        ["/cover", &public].map(|path| fetch_art(&api, &agent, path))
     }
 
     type CoverRead = Result<Vec<u8>, LibraryError>;

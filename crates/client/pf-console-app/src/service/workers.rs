@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use pf_client_core::display_targets::{Pick, Targets};
 use pf_client_core::host_list::same_host;
+use pf_client_core::library::agent_within;
 use pf_client_core::trust::{self, Answered, HostEdit};
 use pf_console_ui::{
     ConsoleHandles, HostRow, LibraryPhase, PairPhase, PairStatus, ProfilesAnswer, RequestKey,
@@ -723,12 +724,8 @@ fn spawn_wake(
 /// The shell decodes on its own worker, only the covers near the cursor, and caps how many it
 /// holds. A cover decoded here bypasses that cap, so a large library would sit in memory whole.
 ///
-/// Disk first (`services::art`): leaving a shelf and coming back re-asks for every cover, and
-/// over Wi-Fi that was ~10 MB and the whole reason returning to the host list felt slow.
-///
-/// Held to the pin the library list itself was fetched under: covers come over the same mTLS
-/// lane, and an unpinned agent would hand this console's client certificate — and the cover
-/// cache and image decoder — to whoever answered at the host's address.
+/// Disk first (`services::art`), so a shelf opened again fetches no cover twice. The covers go
+/// out on the pin the library list was fetched under.
 fn spawn_art(
     addr: String,
     mgmt: u16,
@@ -741,9 +738,11 @@ fn spawn_art(
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancelled.clone();
     spawn("pf-console-art", move || {
-        let Ok(agent) = library::agent(&identity, pin) else {
+        let limits = budget::limits(budget::REQUEST);
+        let Ok(https) = agent_within(&identity, pin, limits) else {
             return;
         };
+        let api = library::host_api(&addr, mgmt, &identity, pin);
         let mut cache = crate::services::art::CoverCache::new(&addr, port);
         let mut fetch = |game: &GameEntry| {
             cache.cached(&game.id).or_else(|| {
@@ -751,13 +750,12 @@ fn spawn_art(
                 [&game.art.portrait, &game.art.header, &game.art.hero]
                     .into_iter()
                     .flatten()
-                    .find_map(|path| match library::fetch_art(&agent, &addr, mgmt, path) {
+                    .find_map(|path| match library::fetch_art(&api, &https, path) {
                         // What the cache kept, not what came over the wire; bytes nothing
                         // here can decode fall through to the next kind of art.
                         Ok(bytes) => cache.store(&game.id, bytes),
                         Err(e) => {
-                            let why = sentence(&e);
-                            tracing::debug!("console: art {path} for {}: {why}", game.id);
+                            tracing::debug!("console: art {path} for {}: {e:?}", game.id);
                             None
                         }
                     })
