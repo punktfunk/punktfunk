@@ -566,10 +566,14 @@ impl Work {
             return;
         }
         self.low_us = level;
+        let (size, time, part) = self.usual(c, 0.0);
+        // Of a stage that is slow at any size, every further rise says that it still is.
+        if !self.slow && (part >= 1.0 || !self.fills(c, size)) {
+            return;
+        }
         self.hold_us = (2.0 * self.hold_us).max(c.window_us()).min(HOLD_MAX_US);
         self.hold_end_us = c.now_us + self.hold_us;
-        let (size, time, part) = self.usual(c, 0.0);
-        if self.slow || part >= 1.0 || !self.fills(c, size) {
+        if self.slow {
             return;
         }
         // Full all the time, a stage shows its work, so two sizes give its floor.
@@ -1372,6 +1376,31 @@ mod tests {
         }
         let (_, span_us) = sent.hand_off(11.0 * PACKET);
         assert!(near(span_us, 9.0), "{span_us}");
+    }
+
+    /// The hold once frames of `part` of the stage's limit stayed in it longer and longer.
+    fn hold_after_a_rise(part: f64, time_us: f64) -> f64 {
+        let mut work = Work::new(40.0 * T);
+        for index in 0..60 {
+            let c = Clock {
+                now_us: f64::from(index) * T,
+                interval_us: T,
+                half: 4,
+                budget: work.limit,
+                last_sent: 0,
+            };
+            let stay_us = (1.5 + 0.1 * f64::from(index)) * T;
+            let inside = Some((c.now_us - stay_us, stay_us));
+            work.finished(&c, part * work.limit, Some(time_us), inside);
+        }
+        work.hold_us
+    }
+
+    #[test]
+    fn a_rise_that_cuts_nothing_leaves_the_hold() {
+        assert!(hold_after_a_rise(1.0, T) > 0.0, "full frames are cut");
+        assert_eq!(hold_after_a_rise(0.05, T), 0.0, "tiny frames");
+        assert_eq!(hold_after_a_rise(1.0, 0.5 * T), 0.0, "times with room");
     }
 
     /// Frames `from..to`, big and small in turn, over a link that takes `cost` per byte, through a
