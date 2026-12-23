@@ -676,10 +676,7 @@ impl DetailPage {
                             }
                             let on = row.is_active();
                             ctx.edit(|h| {
-                                h.pinned_presets.retain(|p| p != &id);
-                                if on {
-                                    h.pinned_presets.push(id.clone());
-                                }
+                                h.set_pinned(&id, on);
                             });
                         });
                     }

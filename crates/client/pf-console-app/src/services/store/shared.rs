@@ -272,23 +272,14 @@ pub fn bind_host_profile(state: &mut Persisted, key: &str, profile_id: Option<St
     true
 }
 
-/// Pin or unpin one profile card on a host. Appends in press order; idempotent, so a repeat
-/// inside one refresh cannot double a card. Reports whether it changed.
+/// Pin or unpin one profile card on a host ([`trust::KnownHost::set_pinned`]). Reports whether
+/// it changed.
 pub fn set_pin(state: &mut Persisted, key: &str, profile_id: String, pin: bool) -> bool {
     let Some(i) = find_known(&state.known_hosts, key) else {
         tracing::warn!(%key, "pin toggle for an unknown host");
         return false;
     };
-    let pins = &mut state.known_hosts[i].pinned_presets;
-    let had = pins.contains(&profile_id);
-    if pin && !had {
-        pins.push(profile_id);
-    } else if !pin && had {
-        pins.retain(|id| *id != profile_id);
-    } else {
-        return false;
-    }
-    true
+    state.known_hosts[i].set_pinned(&profile_id, pin)
 }
 
 /// Drop one profile and every binding or pin that named it: the record never names a profile
