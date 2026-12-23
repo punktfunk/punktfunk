@@ -1,5 +1,6 @@
-//! A pad with no device behind it, for the tests of both planes.
+//! Pads with no device behind them, for the tests of both planes.
 
+use super::dualsense_proto::{DsState, DS_TOUCH_H, DS_TOUCH_W};
 use super::uhid_manager::{PadFeedback, PadProto};
 use super::xbox_proto::XboxState;
 use punktfunk_core::input::GamepadFrame;
@@ -39,6 +40,52 @@ impl PadProto for Buzzing {
                 b: 3,
             }],
             rumble_drove: Some(true),
+            resync: false,
+        }
+    }
+}
+
+/// A pad that keeps every report written to it, in a DualSense's shape.
+#[derive(Clone, Default)]
+#[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
+pub(crate) struct Recording(std::rc::Rc<std::cell::RefCell<Vec<DsState>>>);
+
+impl Recording {
+    /// The reports written since the last call.
+    #[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
+    pub(crate) fn take(&self) -> Vec<DsState> {
+        self.0.take()
+    }
+}
+
+impl PadProto for Recording {
+    type Pad = ();
+    type State = DsState;
+    const LABEL: &'static str = "recording";
+    const DEVICE: &'static str = "test pad";
+    const CREATE_HINT: &'static str = "";
+
+    fn open(&mut self, _idx: u8) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn merge_frame(&self, prev: &DsState, f: &GamepadFrame) -> DsState {
+        DsState::merge_frame(prev, f, f.buttons)
+    }
+
+    fn apply_rich(&self, st: &mut DsState, rich: RichInput) {
+        st.apply_rich(rich, DS_TOUCH_W, DS_TOUCH_H);
+    }
+
+    fn write_state(&self, _pad: &mut (), st: &DsState) {
+        self.0.borrow_mut().push(*st);
+    }
+
+    fn service(&self, _pad: &mut (), _pad_index: u8) -> PadFeedback {
+        PadFeedback {
+            rumble: None,
+            hidout: Vec::new(),
+            rumble_drove: Some(false),
             resync: false,
         }
     }

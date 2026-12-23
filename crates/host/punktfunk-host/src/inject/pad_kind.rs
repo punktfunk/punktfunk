@@ -31,8 +31,8 @@ pub(crate) fn route_decision(
     }
 }
 
-/// `PUNKTFUNK_STEAM_FORCE=1` keeps a virtual Deck beside the host's own Deck controller. Each
-/// session reads it once and hands it to the resolvers here.
+/// `PUNKTFUNK_STEAM_FORCE=1` keeps a virtual Deck beside the host's own Deck controller. The
+/// planes hand it to the resolvers here.
 pub(crate) fn steam_forced() -> bool {
     pf_host_config::env_on("PUNKTFUNK_STEAM_FORCE") == Some(true)
 }

@@ -15,10 +15,24 @@ const MAGIC_MULTI_CONTROLLER: u32 = 0x0C;
 /// Sunshine extension; not in stock NVIDIA magics.
 const MAGIC_CONTROLLER_ARRIVAL: u32 = 0x5500_0004;
 
+use punktfunk_core::config::GamepadPref;
+use punktfunk_core::input::gamepad::{BTN_PADDLE1, BTN_PADDLE2, BTN_PADDLE3, BTN_PADDLE4};
 use punktfunk_core::input::{GamepadEvent, GamepadFrame};
 
-/// `None` for mouse/keyboard/keepalive — those go to [`super::input::decode`].
-pub fn decode(plaintext: &[u8]) -> Option<GamepadEvent> {
+/// `LI_CTYPE_*`: the family an arrival puts its controller in (moonlight-common-c
+/// `Limelight.h`). 0 is unknown.
+const CTYPE_XBOX: u8 = 1;
+const CTYPE_PS: u8 = 2;
+const CTYPE_NINTENDO: u8 = 3;
+const CTYPE_STEAM: u8 = 4;
+
+/// `LI_CCAP_*` bits of an arrival's capabilities.
+const CCAP_TRIGGER_RUMBLE: u16 = 0x04;
+const CCAP_TOUCHPAD: u16 = 0x08;
+const CCAP_GYRO: u16 = 0x20;
+
+/// An input packet's magic, and the body after it.
+fn body(plaintext: &[u8]) -> Option<(u32, &[u8])> {
     if plaintext.len() < 4 || u16::from_le_bytes([plaintext[0], plaintext[1]]) != INPUT_DATA_TYPE {
         return None;
     }
@@ -26,8 +40,12 @@ pub fn decode(plaintext: &[u8]) -> Option<GamepadEvent> {
     if p.len() < 8 {
         return None;
     }
-    let magic = u32::from_le_bytes([p[4], p[5], p[6], p[7]]);
-    let b = &p[8..];
+    Some((u32::from_le_bytes([p[4], p[5], p[6], p[7]]), &p[8..]))
+}
+
+/// `None` for mouse/keyboard/keepalive — those go to [`super::input::decode`].
+pub fn decode(plaintext: &[u8]) -> Option<GamepadEvent> {
+    let (magic, b) = body(plaintext)?;
     let le16 = |o: usize| -> Option<i16> { Some(i16::from_le_bytes([*b.get(o)?, *b.get(o + 1)?])) };
 
     match magic {
@@ -57,6 +75,44 @@ pub fn decode(plaintext: &[u8]) -> Option<GamepadEvent> {
             audio_caps: 0,
         }),
         _ => None,
+    }
+}
+
+/// The wire pad an arrival names, and the controller its client holds there: the kind to build
+/// it as, before this host's own limits. `Auto` where the client can't say. `None` for any other
+/// packet.
+pub fn decode_arrival(plaintext: &[u8]) -> Option<(usize, GamepadPref)> {
+    let (MAGIC_CONTROLLER_ARRIVAL, b) = body(plaintext)? else {
+        return None;
+    };
+    let &[index, kind, c0, c1, b0, b1, b2, b3, ..] = b else {
+        return None;
+    };
+    let capabilities = u16::from_le_bytes([c0, c1]);
+    let buttons = u32::from_le_bytes([b0, b1, b2, b3]);
+    Some((
+        usize::from(index),
+        declared_kind(kind, capabilities, buttons),
+    ))
+}
+
+/// The kind of a controller an arrival describes by family, capabilities and buttons. An arrival
+/// doesn't tell a DualShock 4 from a DualSense, which has all a DualShock 4 has. A client that
+/// lends a controller its own gyro calls the family unknown: a DualSense takes that gyro to the
+/// game.
+fn declared_kind(family: u8, capabilities: u16, buttons: u32) -> GamepadPref {
+    let has = |caps: u16| capabilities & caps != 0;
+    let paddles = buttons & (BTN_PADDLE1 | BTN_PADDLE2 | BTN_PADDLE3 | BTN_PADDLE4) != 0;
+    match family {
+        CTYPE_XBOX if paddles => GamepadPref::XboxElite,
+        CTYPE_XBOX if has(CCAP_TRIGGER_RUMBLE) => GamepadPref::XboxOne,
+        CTYPE_XBOX => GamepadPref::Xbox360,
+        CTYPE_PS if paddles => GamepadPref::DualSenseEdge,
+        CTYPE_PS => GamepadPref::DualSense,
+        CTYPE_NINTENDO => GamepadPref::SwitchPro,
+        CTYPE_STEAM => GamepadPref::SteamDeck,
+        _ if has(CCAP_GYRO | CCAP_TOUCHPAD) => GamepadPref::DualSense,
+        _ => GamepadPref::Auto,
     }
 }
 
@@ -130,6 +186,51 @@ mod tests {
             panic!("expected Arrival");
         };
         assert_eq!((index, kind, capabilities), (0, 1, 0x0002));
+    }
+
+    /// The kind each arrival names. The first button bits are the ones every pad has, the
+    /// second its four paddles.
+    #[test]
+    fn an_arrival_names_the_controller_its_client_holds() {
+        use GamepadPref::*;
+        const PAD: u32 = 0x0000_ffff;
+        const PADDLES: u32 = 0x000f_ffff;
+        const ONE_PADDLE: u32 = 0x0008_ffff;
+        // Touchpad click and share: no paddle.
+        const CLICK_SHARE: u32 = 0x0030_ffff;
+        for (kind, capabilities, buttons, want) in [
+            (1, 0x0003, PAD, Xbox360),
+            (1, 0x0000, CLICK_SHARE, Xbox360),
+            (1, 0x0007, PAD, XboxOne),
+            (1, 0x0007, PADDLES, XboxElite),
+            (1, 0x0003, ONE_PADDLE, XboxElite),
+            (2, 0x00bb, CLICK_SHARE, DualSense),
+            (2, 0x0000, PAD, DualSense),
+            (2, 0x00bb, PADDLES, DualSenseEdge),
+            (3, 0x0032, PAD, SwitchPro),
+            (4, 0x013b, PADDLES, SteamDeck),
+            (0, 0x0020, PAD, DualSense),
+            (0, 0x0008, PAD, DualSense),
+            (0, 0x0017, PADDLES, Auto),
+            (9, 0x0000, PAD, Auto),
+        ] {
+            let mut body = vec![3u8, kind];
+            body.extend_from_slice(&u16::to_le_bytes(capabilities));
+            body.extend_from_slice(&u32::to_le_bytes(buttons));
+            assert_eq!(
+                decode_arrival(&wrap(MAGIC_CONTROLLER_ARRIVAL, &body)),
+                Some((3, want)),
+                "type {kind}, capabilities {capabilities:#06x}, buttons {buttons:#010x}"
+            );
+        }
+        assert_eq!(
+            decode_arrival(&wrap(MAGIC_CONTROLLER_ARRIVAL, &[0; 7])),
+            None
+        );
+        assert_eq!(
+            decode_arrival(&wrap(MAGIC_MULTI_CONTROLLER, &[0; 26])),
+            None
+        );
     }
 
     #[test]

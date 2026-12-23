@@ -19,8 +19,8 @@ The first of these that is set decides:
 
 The host builds that type, or the one named in its cell under [Types by host](#types-by-host). The
 quick action **Controller type** changes it for one stream: see
-[The quick-action dial](/docs/shortcuts#the-quick-action-dial). A Moonlight session always gets an
-Xbox pad.
+[The quick-action dial](/docs/shortcuts#the-quick-action-dial). A Moonlight session has a rule of
+its own: see [From Moonlight](#from-moonlight).
 
 To see what the host built, open **Diagnostics** → **Controllers** in the web console during a
 stream. Each controller's badge names its type, and **Device asked for** appears when the host
@@ -49,6 +49,23 @@ The **Controller type** setting offers Automatic, Xbox 360, Xbox One, DualSense,
 Steam Deck and Steam Controller 2. Android leaves out Steam Controller 2; LG TVs, PS5 and Switch
 offer Automatic, Xbox One, DualSense and DualShock 4. The other types come only from
 **Automatic**, or from **Controller** and **Default controller** in the web console.
+
+## From Moonlight
+
+A Moonlight app names each controller's maker and features, and the host builds the type that has
+them:
+
+| Controller in your hands | The host builds |
+|---|---|
+| Xbox | Xbox 360; Xbox One with trigger rumble; Xbox Elite with paddles |
+| PlayStation | DualSense; DualSense Edge with back buttons |
+| Nintendo | Switch Pro |
+| Steam Controller | Steam Deck |
+| Any other with a gyro or a touchpad | DualSense |
+| Any other | The host's **Default controller**, or Xbox 360 where it is unset |
+
+Rumble goes back to a Moonlight controller. Motion, touch, lights and adaptive triggers need a
+[Punktfunk app](/docs/clients).
 
 ## Types by host
 
