@@ -1,11 +1,13 @@
-// The learner of pf_hands_learn.h. A hand pose has six unknowns and brings some twenty lights, so enough poses in
-// different places also tell how the cameras stand to each other. Everything is in camera 0's frame, OpenCV axes;
-// neither the head's pose nor a motion sensor is used.
-//
-//   start    each camera pair alone searches the hands with loose limits: a pair takes its own error into the pose,
-//            where all four together find nothing. The pair that explains most lights carries the hands, and the other
-//            cameras join it one at a time, by a vote on how far their lights are off.
-//   refine   hands found with the learned rig are added, and every ten the rig is fitted again and checked.
+/*
+ * The learner of pf_hands_learn.h. A hand pose has six unknowns and brings some twenty lights, so enough poses in
+ * different places also tell how the cameras stand to each other. Everything is in camera 0's frame, OpenCV axes;
+ * neither the head's pose nor a motion sensor is used.
+ *
+ *   start    Each camera pair alone searches the hands with loose limits: a pair takes its own error into the pose,
+ *            where all four together find nothing. The pair that explains most lights carries the hands, and the other
+ *            cameras join it one at a time, by a vote on how far their lights are off.
+ *   refine   Hands found with the learned rig are added, and every ten the rig is fitted again and checked.
+ */
 
 #if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__)
 #error "pf_hands_learn tests for NaN: build it without -ffast-math and -ffinite-math-only"

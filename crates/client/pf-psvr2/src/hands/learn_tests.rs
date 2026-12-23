@@ -59,8 +59,8 @@ const USUAL: Off = Off {
     size: [1.002, 0.997, 1.004, 0.998],
 };
 
-/// Five starts a search with loose limits and all four cameras at once ends in a wrong rig from:
-/// one camera stays unexplained, and both halves of the poses agree on it.
+/// Five starts from which another rig than the true one explains three cameras: the fourth stays
+/// unexplained, and both halves of the poses agree on that rig.
 const TRAPS: [Off; 5] = [
     Off {
         turned: [[-0.65, 0.45, 0.22], [0.15, 0.01, 0.27], [0.3, 0.02, -0.15]],
@@ -448,8 +448,8 @@ fn every_check_holds_a_rig_back() {
     }
 }
 
-/// Five wrong rigs, one camera each off by what the traps above ended in. Given as learned before,
-/// none is handed out again: what comes out is right.
+/// Five wrong rigs, each with one camera turned by 1 to 4 degrees. Given as learned before, none is
+/// handed out again: what comes out is right.
 #[test]
 fn a_wrong_rig_is_never_handed_out() {
     let w = Play::default();
