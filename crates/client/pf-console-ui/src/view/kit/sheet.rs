@@ -71,13 +71,16 @@ pub(crate) fn Sheet(
                     column { dark: true, grow: true, least: 0.0,
                         column { width, most: Most::Share(WIDTH_SHARE) }
                         paint { most: Most::Margins, painter: Painted::new(Words(head.clone())) }
-                        paint { fill: true, painter: Painted::new(head) }
-                        row { fill: true, height, least: 0.0,
-                            column { width: inset }
-                            column { grow: true,
-                                column { pin: over(0.0), {children} }
+                        // Only this part gives way to a low screen, so the hints stay on the card.
+                        column { fill: true, least: 0.0,
+                            paint { fill: true, painter: Painted::new(head) }
+                            row { fill: true, height, least: 0.0,
+                                column { width: inset }
+                                column { grow: true,
+                                    column { pin: over(0.0), {children} }
+                                }
+                                column { width: inset }
                             }
-                            column { width: inset }
                         }
                         paint { fill: true, painter: Painted::new(Keys { hints, glyphs, shape }) }
                     }

@@ -33,9 +33,11 @@ pub(crate) fn Notice(
             enter: Enter::From(Absent::FADED),
             exit: Absent::FADED,
             column { grow: true }
+            // Over buttons the words keep their height: where the room is too low, the buttons run out
+            // under it.
             paint {
                 fill: true,
-                least: 0.0,
+                least: lone.then_some(0.0),
                 painter: Painted::new(Copy { lead, title, line, lone }),
             }
             if !lone {

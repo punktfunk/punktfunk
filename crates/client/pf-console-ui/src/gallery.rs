@@ -144,7 +144,7 @@ fn the_components_draw_what_the_painters_do() {
     );
     assert!(away <= 1.0, "{away} px");
     assert!(
-        (most.iter()).all(|(n, off)| *off <= 2 || n == "Notice" || BETWEEN.contains(&&**n)),
+        (most.iter()).all(|(n, off)| *off <= 2 || BETWEEN.contains(&&**n)),
         "{most:?}"
     );
 }
@@ -717,7 +717,11 @@ impl Painter for Slab {
 }
 
 impl Slab {
+    /// Nothing, where a low card leaves it no room.
     fn draw(&self, c: &Canvas, ui: &Frame, fonts: &Fonts, r: Rect, k: f64) {
+        if r.is_empty() {
+            return;
+        }
         let r = r.with_inset(((4.0 * k) as f32, (5.0 * k) as f32));
         let (corner, edge) = (corner::BLOCK as f32, PanelStroke::QUIET);
         panel(c, ui, r, corner, None, edge, k as f32);
@@ -773,11 +777,35 @@ fn on_sheet(
     c.restore();
 }
 
-/// The sheets that their painter stands between two pixels, for what the title takes.
-const BETWEEN: [&str; 2] = ["One line", "Two lines"];
+/// `n` in `area`, a region of a screen.
+fn on_notice(
+    way: &mut Way,
+    (c, ui, fonts, k): (&Canvas, &Frame, &Fonts, f64),
+    name: &str,
+    area: Rect,
+    n: &notice::Notice,
+) {
+    let props = NoticeProps {
+        lead: n.lead,
+        title: n.title.into(),
+        line: n.line.into(),
+        buttons: n.buttons.iter().map(|b| String::from(*b)).collect(),
+        autofocus: false,
+        onpick: None,
+    };
+    let old = |area| {
+        notice::draw(c, ui, fonts, n, notice::Stand::Region, area, k, 0.0);
+        None
+    };
+    way.piece((c, ui, fonts, k), name, area, old, (kit::Notice, props));
+}
+
+/// The pieces that their painter stands between two pixels: a notice, for what its words take, and a
+/// sheet, for what its title takes.
+const BETWEEN: [&str; 4] = ["Notice", "Low notice", "One line", "Two lines"];
 
 /// Sheets where something other than their own size says how large they are: a narrow screen, a low
-/// one, and a title.
+/// one, and a title. And a notice in a region too low for it.
 fn sheets_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     let hints = [
         Hint::new(HintKey::Confirm, "Choose"),
@@ -820,6 +848,14 @@ fn sheets_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f
         ),
         // 90 % of the height: 108.
         ("Low", (624.0, 528.0, 500.0, 120.0), None, modal, 300.0),
+        // 92 % and 60 %: 184 by 96, lower than its words need.
+        (
+            "Words alone, on video",
+            (1024.0, 264.0, 200.0, 160.0),
+            Some("Mode"),
+            video,
+            wide,
+        ),
     ] {
         let s = sheet::Sheet {
             title,
@@ -834,6 +870,14 @@ fn sheets_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f
         let area = dp(x, y, w, h, k);
         on_sheet(way, (c, ui, fonts, k), name, area, &s, "Mouse mode");
     }
+    let n = notice::Notice {
+        lead: notice::Lead::None,
+        title: "Couldn't load the library",
+        line: "The host didn't answer.",
+        buttons: &["Retry", "Cancel"],
+    };
+    let area = dp(1024.0, 0.0, 200.0, 140.0, k);
+    on_notice(way, (c, ui, fonts, k), "Low notice", area, &n);
     (1240.0 * k, 720.0 * k)
 }
 
@@ -889,19 +933,7 @@ fn over_by(way: &mut Way, c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64
         PanelStroke::EdgeDashed,
         k as f32,
     );
-    let props = NoticeProps {
-        lead: n.lead,
-        title: n.title.into(),
-        line: n.line.into(),
-        buttons: n.buttons.iter().map(|b| String::from(*b)).collect(),
-        autofocus: false,
-        onpick: None,
-    };
-    let old = |area| {
-        notice::draw(c, ui, fonts, &n, notice::Stand::Region, area, k, 0.0);
-        None
-    };
-    way.piece((c, ui, fonts, k), "Notice", area, old, (kit::Notice, props));
+    on_notice(way, (c, ui, fonts, k), "Notice", area, &n);
     let x = BOX.0 + GAP;
     let face = |c: &Canvas, r: Rect| {
         let fill = ui.accent(ACCENT);
