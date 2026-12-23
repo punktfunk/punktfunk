@@ -15,13 +15,13 @@ const STEP_NS: i64 = 100 * MS;
 
 /// Where a camera is in camera 0's frame, and how much larger its picture is than its lens says.
 #[derive(Clone, Copy)]
-struct Eye {
-    at: Rigid,
-    size: f64,
+pub(super) struct Eye {
+    pub at: Rigid,
+    pub size: f64,
 }
 
 /// The made-up cameras.
-fn eyes() -> [Eye; 4] {
+pub(super) fn eyes() -> [Eye; 4] {
     let rig = rig();
     rig.calibration.cameras.map(|c| {
         let in_head = Rigid {
@@ -40,10 +40,10 @@ fn turn(degrees: [f64; 3]) -> [f64; 4] {
 }
 
 /// How far each camera is off: degrees and millimetres of cameras 1 to 3, sizes of all four.
-struct Off {
+pub(super) struct Off {
     turned: [[f64; 3]; 3],
     moved: [[f64; 3]; 3],
-    size: [f64; 4],
+    pub size: [f64; 4],
 }
 
 const NONE: Off = Off {
@@ -53,7 +53,7 @@ const NONE: Off = Off {
 };
 
 /// What a usual headset's factory numbers are off by.
-const USUAL: Off = Off {
+pub(super) const USUAL: Off = Off {
     turned: [[0.4, -0.3, 0.2], [-0.5, 0.3, 0.4], [0.3, 0.6, -0.3]],
     moved: [[0.3, -0.2, 0.2], [-0.3, 0.1, 0.3], [0.2, 0.3, -0.2]],
     size: [1.002, 0.997, 1.004, 0.998],
@@ -117,7 +117,7 @@ const TRAPS: [Off; 5] = [
     },
 ];
 
-fn spoiled(off: &Off) -> [Eye; 4] {
+pub(super) fn spoiled(off: &Off) -> [Eye; 4] {
     let mut eyes = eyes();
     for (c, eye) in eyes.iter_mut().enumerate() {
         eye.size = off.size[c];
@@ -158,19 +158,19 @@ fn wander(side: usize, s: f64) -> Rigid {
 }
 
 /// The made-up play: the true cameras, what the hands do, and what of it the headset reports.
-struct Play {
-    rig: Rig,
-    truth: [Eye; 4],
+pub(super) struct Play {
+    pub rig: Rig,
+    pub truth: [Eye; 4],
     /// The place of a hand in the head's axes, by side and second.
-    hands: fn(usize, f64) -> Rigid,
+    pub hands: fn(usize, f64) -> Rigid,
     /// Which hands hold a controller.
-    held: [bool; 2],
+    pub held: [bool; 2],
     /// Bit c: camera c sees nothing.
-    covered: u32,
+    pub covered: u32,
     /// The part of camera 1's lights that it misses.
-    missed: f64,
+    pub missed: f64,
     /// How far a light's centre may be off along x and y, px.
-    noise: f64,
+    pub noise: f64,
 }
 
 impl Default for Play {
@@ -188,7 +188,7 @@ impl Default for Play {
 }
 
 impl Play {
-    fn lights(&self, t: i64) -> [Vec<sys::Light>; 4] {
+    pub(super) fn lights(&self, t: i64) -> [Vec<sys::Light>; 4] {
         let mut off = noise(t, self.noise);
         let mut chance = noise(!t, 0.5);
         std::array::from_fn(|c| {
@@ -367,7 +367,7 @@ fn numbers_far_off_are_refused() {
 }
 
 /// One camera turned by `degrees` about its x axis.
-fn turned(camera: usize, degrees: f64) -> [Eye; 4] {
+pub(super) fn turned(camera: usize, degrees: f64) -> [Eye; 4] {
     let mut off = Off { ..NONE };
     off.turned[camera - 1][0] = degrees;
     spoiled(&off)

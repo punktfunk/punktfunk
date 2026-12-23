@@ -61,9 +61,19 @@ fn truth(side: usize, t_ns: i64) -> Rigid {
 
 /// What the motion sensor of `side` reads at `t`: turn rate, push and its own turn.
 fn reading(rig: &Rig, side: usize, t: i64) -> ([f32; 3], [f32; 3], [f32; 4]) {
+    reading_of(rig, side, t, |t| truth(side, t))
+}
+
+/// The same for a hand whose light frame is at `at` in the world.
+pub(super) fn reading_of(
+    rig: &Rig,
+    side: usize,
+    t: i64,
+    at: impl Fn(i64) -> Rigid,
+) -> ([f32; 3], [f32; 3], [f32; 4]) {
     let c = &rig.calibration.controllers[side];
     let sensor = |t: i64| {
-        truth(side, t).compose(Rigid {
+        at(t).compose(Rigid {
             p: c.sensor_place,
             q: c.sensor_turn,
         })

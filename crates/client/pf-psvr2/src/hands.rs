@@ -1443,6 +1443,8 @@ fn from_rotvec(v: [f64; 3]) -> [f64; 4] {
 #[cfg(test)]
 mod learn_tests;
 #[cfg(test)]
+mod learner_thread_tests;
+#[cfg(test)]
 mod solver_tests;
 
 #[cfg(test)]
@@ -1463,14 +1465,24 @@ pub(crate) mod tests {
     /// A Bluetooth report of a controller lying level, turning at `gyro` counts, its motion
     /// sensor at `ticks` and its clock at `device`, thirds of a microsecond.
     pub(crate) fn turning_report(n: u32, ticks: u32, device: u32, gyro: [i16; 3]) -> [u8; 78] {
+        moving_report(n, ticks, device, gyro, [0, 2630, 3120])
+    }
+
+    /// The same, pushed by `accel` counts.
+    pub(super) fn moving_report(
+        n: u32,
+        ticks: u32,
+        device: u32,
+        gyro: [i16; 3],
+        accel: [i16; 3],
+    ) -> [u8; 78] {
         let mut b = [0u8; 78];
         b[0] = REPORT_ID_BLUETOOTH;
         b[2..4].copy_from_slice(&[128, 128]);
         b[13..17].copy_from_slice(&n.to_le_bytes());
         for k in 0..3 {
             b[17 + k * 2..19 + k * 2].copy_from_slice(&gyro[k].to_le_bytes());
-            let accel = [0i16, 2630, 3120][k];
-            b[23 + k * 2..25 + k * 2].copy_from_slice(&accel.to_le_bytes());
+            b[23 + k * 2..25 + k * 2].copy_from_slice(&accel[k].to_le_bytes());
         }
         b[29..33].copy_from_slice(&ticks.to_le_bytes());
         b[49..53].copy_from_slice(&device.to_le_bytes());
