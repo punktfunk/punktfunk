@@ -542,7 +542,7 @@ double
 apart(const Cameras &a, const Cameras &b, uint32_t with)
 {
 	double worst = 0;
-	for (int c = 1; c < kCameras; c++) {
+	for (int c = 0; c < kCameras; c++) {
 		double sum = 0;
 		int n = 0;
 		for (int i = 0; (with >> c & 1) != 0 && i < 75; i++) {

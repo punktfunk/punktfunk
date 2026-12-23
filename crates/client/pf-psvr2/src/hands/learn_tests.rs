@@ -739,6 +739,20 @@ fn a_known_rig_out_of_range_counts_as_none() {
     }
 }
 
+/// A known rig with camera 0's lens size alone wrong is replaced too.
+#[test]
+fn a_wrong_size_of_camera_0_is_worth_a_new_version() {
+    for size in [1.004, 1.01, 1.02] {
+        let mut known = eyes();
+        known[0].size = size;
+        let mut l = learner(&spoiled(&USUAL), Some(&known));
+        Play::default().watch(&mut l, 0.0, 200.0, TAKEN);
+        let r = l.result();
+        let got = r.cameras[0].fx / rig().cameras[0].fx;
+        assert!(r.version > 0 && (got - 1.0).abs() < 0.001, "{size}: {got}");
+    }
+}
+
 /// The library takes no camera, light or controller that cannot be.
 #[test]
 fn a_rig_that_cannot_be_is_refused() {
