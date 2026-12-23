@@ -37,7 +37,7 @@ restart to hand the setting back to the console. **Restart Punktfunk** applies t
 |---|---|---|---|---|
 | GameStream | `PUNKTFUNK_GAMESTREAM` | `on` · `off` | `off` | after a restart |
 | Browser streaming | `PUNKTFUNK_WEBTRANSPORT` | `on` · `off` | `off` | after a restart |
-| New Automatic bitrate | `PUNKTFUNK_HOST_ABR` | `on` · `off` | `off` | next session |
+| New Automatic bitrate | `PUNKTFUNK_HOST_ABR` | `on` · `off` | `on` | next session |
 | Shared clipboard | `PUNKTFUNK_CLIPBOARD` | `off` · `text` · `files` | `off` | next session |
 | Host name | `PUNKTFUNK_HOST_NAME` | text, up to 63 characters | — | after a restart |
 | GameStream encryption | `PUNKTFUNK_GAMESTREAM_ENCRYPT` | `supported` · `video` · `off` · `required` | `supported` | after a restart |
