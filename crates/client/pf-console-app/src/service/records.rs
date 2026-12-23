@@ -3,7 +3,7 @@
 //! the whole document.
 //!
 //! [`ConsoleStore::edit`]: crate::services::store::console::ConsoleStore::edit
-use pf_client_core::trust::{self, same_pin, HostEdit, TypedAdd};
+use pf_client_core::trust::{self, same_pin, Answered, HostEdit, TypedAdd};
 use punktfunk_core::client::PairedHost;
 
 use super::workers::PairOutcome;
@@ -279,12 +279,12 @@ impl Service {
         self.last_sweep = None;
     }
 
-    /// Writes what the finished sweep found by the shared store's rule
-    /// (`trust::KnownHosts::settle`): a host moves to where it answered unless it keeps its
-    /// address, and a card typed at an address a saved host answers folds into that host's
-    /// card. The selected host's address follows it.
-    pub(super) fn settle_sweep(&mut self) {
-        let (asked, found): (Vec<_>, Vec<_>) = std::mem::take(&mut self.swept).into_iter().unzip();
+    /// Writes what a sweep or a wake found, each record as it was asked and where it answered, by
+    /// the shared store's rule (`trust::KnownHosts::settle`): a host moves to where it answered
+    /// unless it keeps its address, and a card typed at an address a saved host answers folds
+    /// into that host's card. The selected host's address follows it.
+    pub(super) fn settle(&mut self, answers: Vec<(trust::KnownHost, Answered)>) {
+        let (asked, found): (Vec<_>, Vec<_>) = answers.into_iter().unzip();
         let changed = self.store.edit(|state| {
             let selected = state.selected_host.as_ref().and_then(|(addr, port)| {
                 state

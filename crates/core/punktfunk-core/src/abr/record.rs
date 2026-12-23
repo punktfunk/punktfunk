@@ -29,7 +29,8 @@ pub(crate) use replay::decisions;
 pub use replay::replay;
 
 const MAGIC: [u8; 8] = *b"PFABRREC";
-const VERSION: u16 = 1;
+/// A file of version 1 ends its config and its sent frames earlier, and reads the same.
+const VERSION: u16 = 2;
 /// Bytes of a file before its first entry.
 pub const HEADER_LEN: usize = 20;
 /// Bytes of an entry before its value.
@@ -52,6 +53,8 @@ const NOTE_END: u8 = 2;
 const SENT_KEY: u8 = 1;
 const SENT_REPEAT: u8 = 1 << 1;
 const SENT_QUEUED: u8 = 1 << 2;
+/// The value holds [`Sent::encode_stay_us`].
+const SENT_STAY: u8 = 1 << 3;
 
 /// Most runs one frame keeps.
 pub const RUNS_MAX: usize = 16;
@@ -108,6 +111,8 @@ pub struct Config {
     pub upper_kbps: Option<u32>,
     /// The rate the session opened at. A fixed rate opens at itself.
     pub opening_kbps: Option<u32>,
+    /// The least the codec needs of this mode. `None` for one that takes any rate.
+    pub lower_kbps: Option<u32>,
 }
 
 /// Who controls a session's rate.
@@ -154,8 +159,11 @@ pub struct Sent {
     /// `0` for a frame sent as fast as the socket takes it.
     pub pace_kbps: u32,
     pub target_kbps: u32,
-    /// From the frame's hand-over to the encoder until its last byte came out.
+    /// From the frame's hand-over to the encoder, or from the last frame's way out where that is
+    /// later, until its last byte came out.
     pub encode_us: Option<u32>,
+    /// From the hand-over, for a frame the encoder took while it still held the one before.
+    pub encode_stay_us: Option<u32>,
     /// From the capture until that hand-over.
     pub encode_wait_us: Option<u32>,
     pub runs: Runs,
@@ -331,9 +339,10 @@ impl Config {
         put::<2>(out, self.path);
         put::<4>(out, self.upper_kbps);
         put::<4>(out, self.opening_kbps);
+        put::<4>(out, self.lower_kbps);
     }
 
-    /// A value that ends after the names comes from a host without the last three.
+    /// A value that ends after the names comes from a host without the last four.
     fn from_value(v: &mut &[u8]) -> Result<Config> {
         let link = |v: &mut &[u8]| -> Result<LinkFacts> {
             Ok(LinkFacts {
@@ -360,20 +369,23 @@ impl Config {
             path: if v.is_empty() { None } else { take::<2, _>(v)? },
             upper_kbps: if v.is_empty() { None } else { take::<4, _>(v)? },
             opening_kbps: if v.is_empty() { None } else { take::<4, _>(v)? },
+            lower_kbps: if v.is_empty() { None } else { take::<4, _>(v)? },
         })
     }
 }
 
 impl Sent {
     /// 24 bytes: `index u32 ‖ flags u8 ‖ packets u16 ‖ refused u16 ‖ parity u8 ‖ pace u32 ‖
-    /// target u32 ‖ encode u24 ‖ wait u24`, then 9 a run: `start u24 ‖ bytes u24 ‖ fed u24`.
+    /// target u32 ‖ encode u24 ‖ wait u24`, 3 more with [`SENT_STAY`]: `stay u24`, then 9 a run:
+    /// `start u24 ‖ bytes u24 ‖ fed u24`.
     fn put(&self, out: &mut Vec<u8>) {
         out.extend(self.index.to_le_bytes());
         let flag = |on: bool, bit: u8| if on { bit } else { 0 };
         out.push(
             flag(self.key, SENT_KEY)
                 | flag(self.repeat, SENT_REPEAT)
-                | flag(self.queued, SENT_QUEUED),
+                | flag(self.queued, SENT_QUEUED)
+                | flag(self.encode_stay_us.is_some(), SENT_STAY),
         );
         put_count::<2>(out, self.packets);
         put_count::<2>(out, self.refused);
@@ -382,6 +394,9 @@ impl Sent {
         out.extend(self.target_kbps.to_le_bytes());
         put::<3>(out, self.encode_us);
         put::<3>(out, self.encode_wait_us);
+        if self.encode_stay_us.is_some() {
+            put::<3>(out, self.encode_stay_us);
+        }
         for run in self.runs.iter() {
             for n in [run.start_us, run.bytes, run.fed_us] {
                 put_count::<3>(out, n);
@@ -404,6 +419,10 @@ impl Sent {
             target_kbps: front::<4>(v)? as u32,
             encode_us: take::<3, _>(v)?,
             encode_wait_us: take::<3, _>(v)?,
+            encode_stay_us: match flags & SENT_STAY {
+                0 => None,
+                _ => take::<3, _>(v)?,
+            },
             runs: Runs::default(),
         };
         while !v.is_empty() && sent.runs.len < RUNS_MAX {
@@ -579,7 +598,7 @@ pub fn read(file: &[u8]) -> Result<Record> {
         .strip_prefix(&MAGIC)
         .ok_or(PunktfunkError::InvalidArg("not a session record"))?;
     let version = front::<2>(&mut v)?;
-    if version != u64::from(VERSION) {
+    if !(1..=u64::from(VERSION)).contains(&version) {
         return Err(PunktfunkError::InvalidArg(
             "a session record of another version",
         ));
@@ -652,6 +671,7 @@ mod tests {
             path: Some(2),
             upper_kbps: Some(290_000),
             opening_kbps: Some(20_000),
+            lower_kbps: Some(62_000),
         };
         let sent = Sent {
             index: u32::MAX,
@@ -664,6 +684,7 @@ mod tests {
             pace_kbps: 900_000,
             target_kbps: 20_000,
             encode_us: Some(4_100),
+            encode_stay_us: Some(21_300),
             encode_wait_us: None,
             runs: runs(&[(0, 40, 80_000), (900, 940, 80_000)]),
         };
@@ -723,8 +744,17 @@ mod tests {
         assert_eq!((record.skipped, record.cut_at), (0, None));
         assert!(read(b"PFPKTLOG").is_err());
         let mut newer = file(&[]);
-        newer[8] = 2;
+        newer[8] = 3;
         assert!(read(&newer).is_err());
+    }
+
+    /// Version 1 has no [`SENT_STAY`] and no `lower_kbps`, and its entries read the same.
+    #[test]
+    fn a_file_of_version_1_reads() {
+        let mut f = file(&[(0, Entry::Decision(DECISION))]);
+        assert_eq!(f[8..10], [2, 0]);
+        f[8] = 1;
+        assert_eq!(read(&f).unwrap().entries.len(), 1);
     }
 
     /// A frame with its report at one run, as a client on a clean link leaves it.
@@ -761,21 +791,25 @@ mod tests {
         assert_eq!(record.entries[1], (5, Entry::End));
     }
 
-    /// A config entry that ends after its names, as version 1 files began with.
+    /// A config entry that ends after its names, as version 1 files began with, and one that ends
+    /// before the least rate.
     #[test]
     fn a_file_without_the_later_config_fields_reads() {
-        let mut f = file(&every_kind()[..1]);
-        let old = f.len() - HEADER_LEN - ENTRY_HEAD - 10;
-        f.truncate(f.len() - 10);
-        f[HEADER_LEN + 1..HEADER_LEN + 3].copy_from_slice(&(old as u16).to_le_bytes());
-        let record = read(&f).unwrap();
-        let Entry::Config(config) = &record.entries[0].1 else {
-            unreachable!()
-        };
-        assert_eq!((record.skipped, record.cut_at), (0, None));
-        assert_eq!(config.client_os, "android");
-        assert_eq!((config.path, config.upper_kbps), (None, None));
-        assert_eq!(config.opening_kbps, None);
+        for (missing, later) in [(14, [None; 3]), (4, [Some(2), Some(290_000), Some(20_000)])] {
+            let mut f = file(&every_kind()[..1]);
+            f.truncate(f.len() - missing);
+            let left = (f.len() - HEADER_LEN - ENTRY_HEAD) as u16;
+            f[HEADER_LEN + 1..HEADER_LEN + 3].copy_from_slice(&left.to_le_bytes());
+            let record = read(&f).unwrap();
+            let Entry::Config(config) = &record.entries[0].1 else {
+                unreachable!()
+            };
+            assert_eq!((record.skipped, record.cut_at), (0, None));
+            assert_eq!(config.client_os, "android");
+            let path = config.path.map(u32::from);
+            assert_eq!([path, config.upper_kbps, config.opening_kbps], later);
+            assert_eq!(config.lower_kbps, None);
+        }
     }
 
     /// The numbers in a file are the places of the rule's own names.

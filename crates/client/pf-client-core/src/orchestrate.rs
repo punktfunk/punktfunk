@@ -27,7 +27,8 @@ use std::time::Duration;
 pub use crate::connect::{
     exit_route, persist_on_ready, trust_route, wake_asks, wake_parked_line, woken_at, CardKey,
     Connect, ConnectOutcome, ConnectRequest, DialSpec, ExitRoute, Gate, HostTarget, SessionError,
-    TrustRoute, WakeOutcome, WakeTick, WakeWait, WhoPlays, WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
+    TrustRoute, WakeOutcome, WakeTick, WakeWait, WhoPlays, Woken, WAKE_RESEND_SECS,
+    WAKE_TIMEOUT_SECS,
 };
 
 /// One session, every policy question already answered. Front-ends do not re-decide.
@@ -534,57 +535,16 @@ fn opens_where(req: ConnectRequest, here: impl FnOnce(u16, &str) -> bool) -> Ope
     }
 }
 
-/// How a wake wait ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Woken {
-    /// The host is up: dial this target.
-    At(HostTarget),
-    /// The budget ran out. The caller parks with Retry and Cancel.
-    TimedOut,
-    /// `each` stopped the wait.
-    Stopped,
-}
-
-/// Wake `host` and wait for it on this thread: packets on [`WakeWait`]'s cadence, and each
-/// second a 900 ms probe of every address [`wake_asks`] names, all at once. The wait ends where
-/// the host answered as itself ([`woken_at`]); its advert only names another address to ask.
-/// Ticks are paced to wall-clock seconds, so the probes do not stretch the budget. `each` sees
-/// every tick before its packet goes out and returns `false` to stop.
-pub fn wake_and_wait(host: &HostTarget, mut each: impl FnMut(&WakeTick) -> bool) -> Woken {
-    let last_ip = host.addr.parse().ok();
-    let fp = host.pin_or_empty().to_string();
-    let keeps = host.keeps_addr();
+/// Wake `host` and wait for it on this thread ([`wake_and_wait_with`]), with this client's own
+/// browse for its adverts and the hosts file's Keep this address, probing for 900 ms of every
+/// second. `each` sees every tick before its packet goes out and returns `false` to stop.
+///
+/// [`wake_and_wait_with`]: crate::connect::wake_and_wait_with
+pub fn wake_and_wait(host: &HostTarget, each: impl FnMut(&WakeTick) -> bool) -> Woken {
+    use crate::connect::{wake_and_wait_with, WAKE_PROBE};
     let mut adverts = crate::discovery::AdvertWatch::start();
-    let mut advert = None;
-    let started = std::time::Instant::now();
-    let mut wait = WakeWait::new();
-    loop {
-        advert = adverts.poll(host.pin(), &host.addr, host.port).or(advert);
-        let asks = wake_asks(host, keeps, advert.clone());
-        let probes = asks
-            .iter()
-            .map(|(a, p)| (a.clone(), *p, fp.clone()))
-            .collect();
-        let answered = crate::trust::probe_reachable_many(probes, Duration::from_millis(900));
-        let at = woken_at(&asks, &answered);
-        let tick = wait.tick(at.is_some());
-        if !each(&tick) {
-            return Woken::Stopped;
-        }
-        if tick.send_packet {
-            crate::wol::wake(&host.mac, last_ip);
-        }
-        if let Some((addr, port)) = at {
-            let mut at = host.clone();
-            (at.addr, at.port) = (addr, port);
-            return Woken::At(at);
-        }
-        if tick.outcome == Some(WakeOutcome::TimedOut) {
-            return Woken::TimedOut;
-        }
-        let next = Duration::from_secs(wait.seconds());
-        std::thread::sleep(next.saturating_sub(started.elapsed()));
-    }
+    let advert = || adverts.poll(host.pin(), &host.addr, host.port);
+    wake_and_wait_with(host, host.keeps_addr(), WAKE_PROBE, advert, each)
 }
 
 /// Everything a session needs, resolved by the caller — what `--resolved-spec`
