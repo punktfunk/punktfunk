@@ -566,6 +566,8 @@ impl Capturer for PortalCapturer {
     }
 
     fn try_latest(&mut self) -> Result<Option<CapturedFrame>> {
+        // Before `give_way`: a capture that ends this one's thread is on the node by then.
+        let producer_gone = drain_edges(&self.wake);
         self.give_way()?;
         if self.shared.status() == StreamStatus::Broken {
             return Err(anyhow!(
@@ -576,7 +578,6 @@ impl Capturer for PortalCapturer {
             .context(crate::DisplayStillAlive));
         }
         // A dead thread's leftover frame is still served first.
-        let producer_gone = drain_edges(&self.wake);
         let latest = self.take_frame();
         if producer_gone && latest.is_none() {
             return Err(anyhow!("PipeWire capture thread ended"));
@@ -994,13 +995,15 @@ impl PortalCapturer {
     }
 
     /// Budget expired or the thread ended. A lane takes a strike only when the
-    /// expiry convicts its offer ([`convicted_lane`]).
+    /// expiry convicts its offer ([`convicted_lane`]). A capture that gives way and
+    /// lost its node to another says so: neither the offer nor the thread is at fault.
     fn next_frame_timed_out(
         &self,
         err: RecvTimeoutError,
         budget: Duration,
         verdict: TimeoutVerdict,
     ) -> Result<CapturedFrame> {
+        self.give_way()?;
         let within = budget.as_secs_f32();
         match err {
             // A truncated first attempt proves nothing of a producer that feeds every link.
@@ -1259,7 +1262,7 @@ mod status_reader_tests {
     use crate::{CapturedFrame, Capturer, Feed, FramePayload, PixelFormat};
     use anyhow::Result;
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
+    use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, Sender, SyncSender};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -1483,6 +1486,9 @@ mod status_reader_tests {
         assert!(room.cap.try_latest().is_err_and(taken));
         let first = room.cap.next_frame(crate::FirstFrame::Default);
         assert!(first.is_err_and(taken));
+        let (ended, verdict) = (RecvTimeoutError::Disconnected, TimeoutVerdict::Provisional);
+        let waited = (room.cap).next_frame_timed_out(ended, Duration::ZERO, verdict);
+        assert!(waited.is_err_and(taken), "its thread ended in the wait");
         assert!(opens(NODE, true).is_err_and(taken));
         assert!(enter(&beside).is_err(), "not past the first look either");
         assert!(elsewhere.cap.core.as_ref().is_some_and(|c| c.running()));
