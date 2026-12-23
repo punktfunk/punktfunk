@@ -109,13 +109,15 @@ pub struct GamescopeDisplay {
     start_report: Option<crate::StartReport>,
 }
 
-/// Mode + HDR the managed session was launched at. HDR is in the reuse key: gamescope cannot
-/// turn it on live.
+/// Mode, HDR and GPU the managed session was launched with. HDR and the GPU are in the reuse key:
+/// gamescope can change neither live.
 struct SessionState {
     width: u32,
     height: u32,
     refresh_hz: u32,
     hdr: bool,
+    /// The render node this launch was pinned to.
+    gpu: Option<std::path::PathBuf>,
     /// How this launch's Steam starts. Its wait runs out by itself once Steam is up. `None`
     /// for a session the host did not launch.
     steam: Option<std::sync::Arc<steam_start::SteamStart>>,
@@ -127,6 +129,11 @@ impl SessionState {
             && self.height == mode.height
             && self.refresh_hz == mode.refresh_hz
             && self.hdr == hdr
+    }
+
+    /// Whether a launch pinned to `gpu` would start this session again as it is.
+    fn relaunches_as(&self, mode: Mode, hdr: bool, gpu: Option<&std::path::Path>) -> bool {
+        self.matches(mode, hdr) && self.gpu.as_deref() == gpu
     }
 }
 
@@ -667,6 +674,9 @@ fn create_managed_session(
     }
     // Desktop Steam also holds the instance; SESSION_UNIT's own Steam is exempt via cgroup.
     free_desktop_steam()?;
+    // The rule the handshake chose the encoder's GPU by, so both land on one GPU.
+    let gpu = pf_gpu::session::session_gpu(true);
+    let pin = gpu.as_ref().map(|g| g.node());
     // Decide under the lock, act outside it. Holding the takeover lock across `launch_session`
     // (~90 s) pins shutdown restore behind `native.rs`'s `SHUTDOWN_RESTORE_GRACE`. [`Launching`]
     // is the exclusion: taken before the decision so a second connect re-tests after the first
@@ -674,8 +684,9 @@ fn create_managed_session(
     let _launching = Launching::begin();
     let same_mode = {
         let mut t = takeover();
-        let same = t.managed.as_ref().is_some_and(|s| s.matches(mode, hdr));
-        // Mode change: drop the tracked session so a concurrent restore does not read it as live.
+        let same = (t.managed.as_ref()).is_some_and(|s| s.relaunches_as(mode, hdr, pin));
+        // Mode or GPU change: drop the tracked session so a concurrent restore does not read it as
+        // live.
         // During launch a session that stole nothing is invisible to `takeover_live`; holding the
         // guard instead pins shutdown restore. Failure arms a restore; success re-records.
         if !same {
@@ -704,7 +715,7 @@ fn create_managed_session(
     }
     let steam = steam_start::SteamStart::watch(report.cloned());
     // Holding nothing: `launch_session` stops the old unit first, so discovery sees one node.
-    let node_id = match launch_session(client, SESSION_UNIT, mode, hdr, mm) {
+    let node_id = match launch_session(client, SESSION_UNIT, gpu.as_ref(), mode, hdr, mm) {
         Ok(id) => id,
         Err(e) => {
             if !session_unit_running() {
@@ -724,6 +735,7 @@ fn create_managed_session(
         height: mode.height,
         refresh_hz: mode.refresh_hz,
         hdr,
+        gpu: pin.map(Into::into),
         steam: Some(steam),
     });
     tracing::info!(
@@ -842,8 +854,11 @@ fn create_managed_session_steamos(
     // restarted the target meanwhile would kill this session and hand its own node to this wait.
     // The session-plus path takes the same guard.
     let _launching = Launching::begin();
+    // The rule the handshake chose the encoder's GPU by, so both land on one GPU.
+    let gpu = pf_gpu::session::session_gpu(true);
+    let pin = gpu.as_ref().map(|g| g.node());
     let mut t = takeover();
-    if t.managed.as_ref().is_some_and(|s| s.matches(mode, hdr)) {
+    if (t.managed.as_ref()).is_some_and(|s| s.relaunches_as(mode, hdr, pin)) {
         if let Some(node_id) = find_gamescope_node(Scope::Unit(STEAMOS_SESSION_UNIT)) {
             point_injector_at_eis(Scope::Unit(STEAMOS_SESSION_UNIT));
             tracing::info!(
@@ -873,7 +888,7 @@ fn create_managed_session_steamos(
     let shim_dir = write_headless_shim()?;
     // Owed before the drop-in exists: a crash from here on still owes the box its panel.
     let owed_here = t.owe_once(TakeoverStep::RestoreSteamos);
-    if let Err(e) = write_steamos_dropin(&shim_dir, mode, hdr, mm) {
+    if let Err(e) = write_steamos_dropin(&shim_dir, gpu.as_ref(), mode, hdr, mm) {
         if owed_here {
             t.settle(|s| matches!(s, TakeoverStep::RestoreSteamos));
         }
@@ -894,6 +909,7 @@ fn create_managed_session_steamos(
         height: mode.height,
         refresh_hz: mode.refresh_hz,
         hdr,
+        gpu: pin.map(Into::into),
         steam: Some(steam),
     });
     tracing::info!(
@@ -1385,6 +1401,7 @@ pub(crate) fn stream_existing_output(
 fn launch_session(
     client: &str,
     unit_name: &str,
+    gpu: Option<&pf_gpu::session::SessionGpu>,
     mode: Mode,
     hdr: bool,
     mm: Option<(u16, u16)>,
@@ -1439,8 +1456,9 @@ fn launch_session(
             .chain(wsi.setenv_args(hdr))
             .chain(xkb_setenv_args())
             .chain(discovery::reaper_path_env().map(|path| format!("--setenv=PATH={path}")))
+            .chain(adapter_setenv(gpu))
             .collect();
-        let flags = our_flags(hdr, game, mm);
+        let flags = managed_flags(gpu, hdr, game, mm);
         let mut cmd = Command::new("systemd-run");
         cmd.args(session_unit_args(
             unit_name, client, mode, game, &offered, &wrapper, &flags, env,
@@ -1512,7 +1530,7 @@ fn launch_session(
 }
 
 /// `systemd-run` argv for the managed session's transient unit. `env` is the part read from the box
-/// (bind, WSI, XKB, `PATH`), in that order; `flags` is [`our_flags`].
+/// (bind, WSI, XKB, `PATH`, GPU), in that order; `flags` is [`managed_flags`].
 #[allow(clippy::too_many_arguments)] // one unit spec, one call site
 fn session_unit_args(
     unit: &str,
@@ -1702,6 +1720,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&fake);
     }
 
+    /// Another GPU pick relaunches Game Mode. A joiner shares the session on whatever GPU it runs.
+    #[test]
+    fn a_managed_session_is_kept_only_on_its_gpu() {
+        let amd = std::path::Path::new("/dev/dri/renderD128");
+        let nvidia = std::path::Path::new("/dev/dri/renderD129");
+        let mode = Mode {
+            width: 5120,
+            height: 1440,
+            refresh_hz: 240,
+            refresh_mhz: 0,
+        };
+        let state = SessionState {
+            width: 5120,
+            height: 1440,
+            refresh_hz: 240,
+            hdr: false,
+            gpu: Some(amd.into()),
+            steam: None,
+        };
+        assert!(state.relaunches_as(mode, false, Some(amd)));
+        assert!(!state.relaunches_as(mode, false, Some(nvidia)));
+        assert!(!state.relaunches_as(mode, true, Some(amd)));
+        assert!(state.matches(mode, false));
+    }
+
     /// A managed session is taken over in the range it runs in, at its own mode only, and only by
     /// a session on the managed route.
     #[test]
@@ -1733,6 +1776,7 @@ mod tests {
                     height: 800,
                     refresh_hz: 90,
                     hdr,
+                    gpu: None,
                     steam: None,
                 });
                 assert_eq!(range(managed(), mode(90)), Some((hdr, None)));
