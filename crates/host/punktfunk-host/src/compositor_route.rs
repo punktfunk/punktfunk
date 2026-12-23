@@ -177,17 +177,29 @@ fn steam_in_managed_session() -> bool {
     crate::vdisplay::steam_in_managed_session()
 }
 
+/// Whether a VR game can be started in the live session with its input there: a desktop at once,
+/// Game Mode once its gamescope takes input.
+#[cfg(target_os = "linux")]
+fn session_takes_vr() -> bool {
+    use crate::vdisplay::ActiveKind;
+    match live_session().kind {
+        ActiveKind::None => false,
+        ActiveKind::Gaming => crate::vdisplay::game_mode_takes_input(),
+        _ => true,
+    }
+}
+
 /// Aims mouse and keyboard at the session a VR game runs in, as [`resolve_compositor`] does for
 /// a stream with a display. Blocking. Steam starts the game, so a Steam in the host's managed
-/// session outranks a live desktop beside it. With no live session,
-/// input stays where it was. A pin leaves the input backend to the operator. A seat's own host
-/// never reads the box's sessions. `true` when a hand-back of Game Mode was running, which this
-/// waits for.
+/// session outranks a live desktop beside it. After a hand-back of Game Mode this waits for the
+/// session the hand-back brings back, for as long as the hand-back gives that session to start.
+/// With no live session, input stays where it was. A pin leaves the input backend to the
+/// operator. A seat's own host never reads the box's sessions.
 ///
 /// The input backend, the stored session and the socket file are host-wide. Once `stop` is set,
 /// the next session's connect may have set them, so nothing is written after that.
 #[cfg(target_os = "linux")]
-pub(crate) fn aim_vr_input(stop: &std::sync::atomic::AtomicBool) -> bool {
+pub(crate) fn aim_vr_input(stop: &std::sync::atomic::AtomicBool) {
     let stopped = || stop.load(Ordering::SeqCst);
     if crate::native::plays_seat_mode() {
         let (live, _) = crate::seats::session_switch::connect_route();
@@ -195,11 +207,15 @@ pub(crate) fn aim_vr_input(stop: &std::sync::atomic::AtomicBool) -> bool {
             compositor = live.id(),
             "vr: input goes to the seat's session"
         );
-        return false;
+        return;
     }
-    let handed_back = crate::vdisplay::cancel_tv_restore_unless(stopped);
+    if let Some(up_by) = crate::vdisplay::cancel_tv_restore_unless(stopped) {
+        while !stopped() && !session_takes_vr() && std::time::Instant::now() < up_by {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
     if stopped() {
-        return handed_back;
+        return;
     }
     crate::vdisplay::release_autologin_mask(live_session().kind);
     // The release can wait for a Steam that closes a game, so the session is read again.
@@ -207,7 +223,7 @@ pub(crate) fn aim_vr_input(stop: &std::sync::atomic::AtomicBool) -> bool {
     let active = live_session();
     let managed = steam_in_managed_session();
     if stopped() {
-        return handed_back;
+        return;
     }
     let mut compositor = store_live_session(&active);
     // The socket goes before the backend: a changed backend opens the one the file names.
@@ -218,7 +234,7 @@ pub(crate) fn aim_vr_input(stop: &std::sync::atomic::AtomicBool) -> bool {
         crate::vdisplay::point_injector_at_game_mode();
     }
     if pf_host_config::config().compositor.is_some() || stopped() {
-        return handed_back;
+        return;
     }
     match compositor {
         Some(live) => {
@@ -230,7 +246,6 @@ pub(crate) fn aim_vr_input(stop: &std::sync::atomic::AtomicBool) -> bool {
         }
         None => tracing::warn!("vr: no live graphical session, input not aimed"),
     }
-    handed_back
 }
 
 /// Blocking session probes around [`pick_compositor`]. Call off the async

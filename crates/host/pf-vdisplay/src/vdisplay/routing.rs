@@ -665,6 +665,12 @@ pub fn steam_in_managed_session() -> bool {
     gamescope::steam_in_managed_session()
 }
 
+/// Whether Game Mode's gamescope takes input: [`point_injector_at_game_mode`] finds its socket.
+#[cfg(target_os = "linux")]
+pub fn game_mode_takes_input() -> bool {
+    gamescope::game_mode_takes_input()
+}
+
 /// Whether a seat's gamescope shows HDR content now.
 #[cfg(target_os = "linux")]
 pub use gamescope::HdrContent as GamescopeHdrContent;
@@ -752,9 +758,10 @@ pub fn cancel_pending_tv_restore() {
 pub fn cancel_pending_tv_restore() {}
 
 /// [`cancel_pending_tv_restore`] for a connect that can end while it waits: a hand-back planned
-/// once `ended` holds stays planned. `true` when one was running.
+/// once `ended` holds stays planned. `Some` after a hand-back of Game Mode: the box's own session
+/// may be on its way up until then.
 #[cfg(target_os = "linux")]
-pub fn cancel_tv_restore_unless(ended: impl Fn() -> bool) -> bool {
+pub fn cancel_tv_restore_unless(ended: impl Fn() -> bool) -> Option<std::time::Instant> {
     gamescope::cancel_restore_unless(ended)
 }
 

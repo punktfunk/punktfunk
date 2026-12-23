@@ -1790,9 +1790,9 @@ fn welcome_host_caps2(source: Punktfunk1Source, caps: &LiveCaps) -> u8 {
 const VR_AIM_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// [`aim_vr_input`](crate::compositor_route::aim_vr_input) off the async thread, waited for at
-/// most [`VR_AIM_WITHIN`]: a running hand-back of Game Mode or a Steam that closes a game holds
-/// it for longer. It then finishes by itself, or ends unused once `stop` is set. Input arrives once
-/// it has finished, and the session starts SteamVR after it.
+/// most [`VR_AIM_WITHIN`]: a hand-back of Game Mode or a Steam that closes a game holds it for
+/// longer. It then finishes by itself, or ends unused once `stop` is set. Input arrives once it
+/// has finished, and the session starts SteamVR after it.
 #[cfg(target_os = "linux")]
 async fn aim_vr_input(
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1801,8 +1801,7 @@ async fn aim_vr_input(
     let aim = move || crate::compositor_route::aim_vr_input(&stop);
     let mut aim = tokio::task::spawn_blocking(aim);
     match tokio::time::timeout(VR_AIM_WITHIN, &mut aim).await {
-        Ok(Ok(true)) => Aim::HandedBack,
-        Ok(Ok(false)) => Aim::Settled,
+        Ok(Ok(())) => Aim::Settled,
         Ok(Err(e)) => {
             tracing::warn!(error = %e, "vr: input not aimed at the live session");
             Aim::Settled

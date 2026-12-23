@@ -9,7 +9,7 @@ use super::*;
 use crate::native::stream::vr::{
     driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, Fails,
     SteamvrSetup, AGAIN_WITHIN, AU_LEN, END_WITHIN, HANDED_OVER, HDR_OPENS, KEEP_FOR, KILL_WITHIN,
-    LEFT_WITHIN, NO_SESSION, QUIT_WITHIN, RETURN_WITHIN, SETUP_WITHIN, START_WITHIN, TERM_WITHIN,
+    LEFT_WITHIN, QUIT_WITHIN, RETURN_WITHIN, SETUP_WITHIN, START_WITHIN, TERM_WITHIN,
 };
 use pf_vr::proto::VERSION;
 use punktfunk_core::client::{ConnectParams, NativeClient};
@@ -3987,52 +3987,173 @@ fn a_late_aim_leaves_the_next_session_alone() {
     assert_eq!(desktop, Some("the next session"));
 }
 
-/// A VR connect during a hand-back of Game Mode, which ends before the connect does or, `late`,
-/// after it. The box's own session is up only later: SteamVR is started then.
-fn session_after_hand_back(port: u16, late: bool) {
+/// How long an aim waits for a session after a hand-back.
+const SESSION_WITHIN: Duration = Duration::from_secs(25);
+
+/// Input goes to `want` well before the aim would give up on a session, for a hand-back that
+/// ended after `from`.
+fn aims_at(want: crate::inject::Backend, from: Instant) {
+    assert!(wait_for(|| crate::inject::default_backend() == want));
+    assert!(from.elapsed() < SESSION_WITHIN / 2, "{:?}", from.elapsed());
+}
+
+/// A VR connect during a hand-back of Game Mode, with no session live once that has ended: the
+/// client, the SteamVR its host has to start, and a time just before that end. With `late` the
+/// hand-back ends after the connect does.
+fn after_hand_back(
+    port: u16,
+    late: bool,
+) -> (
+    NativeClient,
+    Arc<crate::native::stream::vr::FakeSteamvr>,
+    Instant,
+) {
+    crate::inject::set_backend_id("libei");
     goes_live(crate::vdisplay::ActiveKind::Gaming);
     let fake = fake_steamvr(SteamvrSetup::default());
     let _host = host(port, 0);
     adopted();
     assert!(crate::vdisplay::release_managed_session(), "one is held");
     assert!(wait_for(|| at_home("held").exists()), "it runs");
-    NO_SESSION.store(true, Ordering::SeqCst);
+    goes_live(crate::vdisplay::ActiveKind::None);
     let client = std::thread::spawn(move || dial(port, Some(headset())));
     assert!(wait_for(|| opened() == 1));
+    let mut from = Instant::now();
     if !late {
-        std::thread::sleep(Duration::from_millis(500));
         go();
     }
     let client = client.join().expect("the client");
     assert!(client.vr().is_some());
-    go();
-    std::thread::sleep(Duration::from_millis(1_700));
-    assert_eq!(seen(&fake).0, 0, "launches with no session");
-    NO_SESSION.store(false, Ordering::SeqCst);
+    if late {
+        from = Instant::now();
+        go();
+    }
+    (client, fake, from)
+}
+
+/// Nothing is started and no input is aimed over the next second, a third of the time a start
+/// waits.
+fn still_waits(fake: &crate::native::stream::vr::FakeSteamvr) {
+    use crate::inject::{default_backend, Backend};
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(seen(fake).0, 0, "launches");
+    assert_eq!(default_backend(), Backend::Libei, "input is aimed");
+    assert_eq!(ei_relay(), None, "a socket is named");
+}
+
+/// The box's desktop comes up some time after the hand-back: input goes there, and SteamVR
+/// starts there.
+fn desktop_after_hand_back(port: u16, late: bool) {
+    let (client, fake, from) = after_hand_back(port, late);
+    still_waits(&fake);
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    aims_at(crate::inject::Backend::KwinFakeInput, from);
     trailed(&client, |n| n >= 10);
     assert_eq!(seen(&fake).0, 1);
 }
 
 #[test]
-fn a_start_after_a_hand_back_waits_for_the_session() {
-    const NAME: &str = "a_start_after_a_hand_back_waits_for_the_session";
+fn a_vr_connect_waits_for_the_session_after_a_hand_back() {
+    const NAME: &str = "a_vr_connect_waits_for_the_session_after_a_hand_back";
     if child_with(NAME, true, |c, home| {
         slow_game_mode(c, home, TAKEN, "unset-environment")
     })
     .is_none()
     {
-        session_after_hand_back(20021, false);
+        desktop_after_hand_back(20021, false);
     }
 }
 
 #[test]
-fn a_start_after_a_late_hand_back_waits_for_the_session() {
-    const NAME: &str = "a_start_after_a_late_hand_back_waits_for_the_session";
+fn a_vr_connect_waits_for_the_session_after_a_late_hand_back() {
+    const NAME: &str = "a_vr_connect_waits_for_the_session_after_a_late_hand_back";
     if child_with(NAME, true, |c, home| {
         slow_game_mode(c, home, TAKEN, "unset-environment")
     })
     .is_none()
     {
-        session_after_hand_back(20022, true);
+        desktop_after_hand_back(20022, true);
     }
+}
+
+/// Game Mode comes up after a hand-back and its gamescope does not take input yet: its socket is
+/// named, and SteamVR started, once it answers.
+#[test]
+fn after_a_hand_back_input_waits_for_game_modes_socket() {
+    const NAME: &str = "after_a_hand_back_input_waits_for_game_modes_socket";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_some()
+    {
+        return;
+    }
+    let (socket, answers) = (at_home(EI_SOCKET), at_home("answers"));
+    std::fs::rename(&socket, &answers).expect("the live socket");
+    drop(std::os::unix::net::UnixListener::bind(&socket).expect("a dead socket"));
+    let (client, fake, from) = after_hand_back(20024, false);
+    goes_live(crate::vdisplay::ActiveKind::Gaming);
+    still_waits(&fake);
+    std::fs::rename(&answers, &socket).expect("the live socket");
+    aims_at(crate::inject::Backend::GamescopeEi, from);
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 1);
+    assert_eq!(ei_relay().as_deref(), Some(EI_SOCKET));
+}
+
+/// A connect seconds after a hand-back ended finds the box as dark as one during it, and waits
+/// the same.
+#[test]
+fn a_vr_connect_soon_after_a_hand_back_waits_too() {
+    use crate::inject::{default_backend, set_backend_id, Backend};
+    const NAME: &str = "a_vr_connect_soon_after_a_hand_back_waits_too";
+    if child_with(NAME, true, |c, home| game_mode(c, home, TAKEN)).is_some() {
+        return;
+    }
+    set_backend_id("libei");
+    goes_live(crate::vdisplay::ActiveKind::None);
+    let _host = host(20026, 0);
+    let _driver = driver(0, 0);
+    adopted();
+    let from = Instant::now();
+    assert!(crate::vdisplay::release_managed_session(), "one is held");
+    assert!(wait_for(|| hand_back_planned().is_none()), "it has ended");
+    let client = dial(20026, Some(headset()));
+    assert!(client.vr().is_some());
+    assert_eq!(default_backend(), Backend::Libei);
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    aims_at(Backend::KwinFakeInput, from);
+}
+
+/// With no session after a hand-back, an aim gives up once the hand-back's 25 s for one have
+/// passed, and at once when its own session ends.
+#[test]
+fn an_aim_after_a_hand_back_waits_no_longer_than_that_allows() {
+    use crate::compositor_route::aim_vr_input;
+    const NAME: &str = "an_aim_after_a_hand_back_waits_no_longer_than_that_allows";
+    if child_with(NAME, true, |c, home| game_mode(c, home, TAKEN)).is_some() {
+        return;
+    }
+    crate::inject::set_backend_id("libei");
+    goes_live(crate::vdisplay::ActiveKind::None);
+    crate::vdisplay::restore_takeover_on_startup();
+    let _worker = crate::vdisplay::start_restore_worker();
+    let from = Instant::now();
+    assert!(crate::vdisplay::release_managed_session(), "one is held");
+    assert!(wait_for(|| hand_back_planned().is_none()), "it has ended");
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let aim = s.spawn(|| aim_vr_input(&stop));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!aim.is_finished(), "it waits");
+        stop.store(true, Ordering::SeqCst);
+        aim.join().expect("the aim");
+    });
+    assert!(from.elapsed() < SESSION_WITHIN / 2, "{:?}", from.elapsed());
+    aim_vr_input(&AtomicBool::new(false));
+    assert!(from.elapsed() >= SESSION_WITHIN, "{:?}", from.elapsed());
+    assert_eq!(
+        crate::inject::default_backend(),
+        crate::inject::Backend::Libei
+    );
 }
