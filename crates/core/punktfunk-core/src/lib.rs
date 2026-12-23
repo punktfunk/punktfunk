@@ -120,11 +120,11 @@ fn env_value_on(value: &str) -> bool {
 ///
 /// The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 /// (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-pub const ABI_VERSION: u32 = 100;
+pub const ABI_VERSION: u32 = 102;
 /// FNV-1a of the generated `include/punktfunk_core.h` without comments or the version define.
 /// `gen-headers`'s `abi_header_hash` test fails on a change; update this beside `ABI_VERSION`.
 /// cbindgen:ignore
-pub const ABI_HEADER_HASH: u64 = 0x1ec6_611f_52fd_c520;
+pub const ABI_HEADER_HASH: u64 = 0x160d_592a_6b34_4b3b;
 
 #[cfg(test)]
 mod env_tests {
