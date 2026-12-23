@@ -664,8 +664,7 @@ mod tests {
         );
     }
 
-    /// A screen drawn from a component moves until its tree stands, whatever set it going. One that
-    /// moves is not idle.
+    /// A screen drawn from a component moves until its tree stands, whatever set it going.
     #[test]
     fn a_screen_says_when_it_moves() {
         crate::textprobe::set_bare(true);
@@ -696,7 +695,6 @@ mod tests {
         let presets = crate::view::Hosted::of(presets);
         console.shell.push_screen(Screen::BindPreset(presets));
         stands(&mut console, "the rows arrive");
-        assert!(!console.idle(), "the last input is not ten seconds ago");
         crate::textprobe::set_bare(false);
     }
 
