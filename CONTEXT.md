@@ -153,6 +153,15 @@ host steps the rate down itself, and puts it back if the step bought no encode t
 next goes in (sync retrieve) and keeping two in flight (pipelined retrieve). Pipelined holds the
 frame rate on an encoder that misses its interval, and adds latency.
 
+**Frame report**: what a client says of each frame it got: when its packets came, when the decoder
+took it, when the picture came back.
+
+**Session record**: the file the host keeps of one session: how each frame left, the client's
+frame report of it, and each bitrate it was given. `abr-record` prints one.
+
+**Run**: bytes of one frame handed to the socket without a pause. The pacer's waits and an encoder
+that delivers a frame in slices part a frame into several.
+
 ## VR
 
 **VR session**: a session where both ends set the VR feature bit. The client has a headset; the

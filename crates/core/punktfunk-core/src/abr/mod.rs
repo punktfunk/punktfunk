@@ -14,9 +14,9 @@
 //! ceiling — [`growth`] the climb law, [`probe`] the startup capacity burst,
 //! and [`controller`] the state they all move. [`budget`] is the wire
 //! arithmetic the host shares, [`headroom`] the host encoder's frame budget, and
-//! [`governor`] the policy the host runs above every session on one path. `sim/` drives this same
-//! `Driver` against modelled links and pins every decision in a checked-in
-//! baseline.
+//! [`governor`] the policy the host runs above every session on one path. [`record`] is the file
+//! the host keeps of a session's frames and rates. `sim/` drives this same `Driver` against
+//! modelled links and pins every decision in a checked-in baseline.
 
 /// The link simulator and the checked-in baseline (`abr/sim/`). It drives the
 /// client's jump-to-live and recovery code, so it builds with the client.
@@ -35,6 +35,8 @@ pub mod headroom;
 mod link;
 pub mod metrics;
 pub(crate) mod probe;
+#[cfg(feature = "quic")]
+pub mod record;
 mod sample;
 mod shape;
 mod verdict;
