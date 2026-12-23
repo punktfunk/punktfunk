@@ -1498,7 +1498,7 @@ mod status_reader_tests {
         let room = on_node(NODE, true, None);
         assert!(enter(&room).is_ok());
         let from = Instant::now();
-        let other = on_node(NODE, false, None);
+        let mut other = on_node(NODE, false, None);
         assert!(enter(&other).is_ok());
         let waited = from.elapsed();
         assert!(
@@ -1506,6 +1506,7 @@ mod status_reader_tests {
             "{waited:?}"
         );
         assert!(share::taken(NODE));
+        assert_eq!(latest(&mut other.cap), Latest::Idle, "it gives way to none");
 
         drop(room);
         let from = Instant::now();
