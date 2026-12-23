@@ -292,14 +292,6 @@ fn get_req(path: &str) -> axum::http::Request<Body> {
     axum::http::Request::get(path).body(Body::empty()).unwrap()
 }
 
-/// What `GET /status` answers the operator in this process.
-#[cfg(target_os = "linux")]
-pub(crate) async fn status() -> serde_json::Value {
-    let (status, body) = send(&test_app(test_state(), None), get_req("/api/v1/status")).await;
-    assert_eq!(status, StatusCode::OK);
-    body
-}
-
 fn json_req(method: Method, path: &str, body: serde_json::Value) -> axum::http::Request<Body> {
     axum::http::Request::builder()
         .method(method)

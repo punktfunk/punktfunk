@@ -47,6 +47,7 @@ mod probe;
 mod pump;
 pub(crate) mod recovery;
 mod resume;
+mod rfi_log;
 /// cbindgen:ignore
 pub mod sc1_ble;
 /// cbindgen:ignore
@@ -86,10 +87,10 @@ use self::frame_channel::{DecodeLatAcc, FrameChannel, FramePop};
 use self::planes::{PlaneRx, RawRumble};
 use self::probe::ProbeState;
 use self::pump::run_pump;
-pub use self::recovery::{Arrival, Decoded, Shown};
-use self::recovery::{
-    FrameOrder, RecentRfis, RecoveryAsk, RecoveryDriver, RecoveryEvent, ShortFrames,
+pub use self::recovery::{
+    Arrival, Decoded, FrameOrder, RecoveryAsk, RecoveryDriver, RecoveryEvent, RecoveryStep, Shown,
 };
+use self::rfi_log::{RecentRfis, ShortFrames};
 pub use self::sc2::{Sc2Gate, SC2_GATE_CHORDS, SC2_GATE_MASKED, SC2_GATE_SYSTEM_LOCAL};
 use self::worker::{ClientShared, HostCaps, WorkerArgs};
 
@@ -187,23 +188,18 @@ pub(crate) fn access_deadline_from(now_ns: u64, remaining_secs: u32) -> u64 {
 
 #[cfg(feature = "quic")]
 impl From<&quinn::ConnectionError> for PunktfunkEndReason {
-    /// Map a QUIC close. Host app codes: `APP_EXITED` → GameExited, `PATH_SHRANK` → Lost
-    /// (a redial heals it), `0` → HostEnded. Any other application code is unnamed and
-    /// treated as `HostError` (visible) rather than a clean host end. Transport-level
-    /// failures are `Lost`.
+    /// The reason behind a QUIC close: this client's own is [`Self::Local`], the host's goes by
+    /// its code, and every transport failure is a lost link.
     fn from(e: &quinn::ConnectionError) -> Self {
         match e {
             quinn::ConnectionError::LocallyClosed => Self::Local,
+            // A code past 32 bits is none this protocol defines.
             quinn::ConnectionError::ApplicationClosed(ac) => {
-                match u32::try_from(u64::from(ac.error_code)) {
-                    Ok(crate::quic::APP_EXITED_CLOSE_CODE) => Self::GameExited,
-                    Ok(crate::quic::PATH_SHRANK_CLOSE_CODE) => Self::Lost,
-                    Ok(0) => Self::HostEnded,
-                    _ => Self::HostError,
-                }
+                u32::try_from(u64::from(ac.error_code))
+                    .map_or(Self::HostError, |code| Self::from_close_code(Some(code)))
             }
             // TimedOut, Reset, VersionMismatch, TransportError, CidsExhausted, peer transport close.
-            _ => Self::Lost,
+            _ => Self::from_close_code(None),
         }
     }
 }
@@ -1291,7 +1287,7 @@ impl NativeClient {
     }
 
     /// One embedder event through [`ClientShared::recovery_step`].
-    fn recovery_step(&self, ev: RecoveryEvent, report: bool) -> recovery::RecoveryStep {
+    fn recovery_step(&self, ev: RecoveryEvent, report: bool) -> RecoveryStep {
         self.shared.recovery_step(ev, report)
     }
 

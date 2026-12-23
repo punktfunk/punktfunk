@@ -102,9 +102,14 @@ pub(crate) fn streamed() -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+/// The kind of a display that shows one of `compositor`'s own outputs.
+pub(crate) fn kind(compositor: Compositor) -> crate::DisplayKind {
+    crate::DisplayKind::Mirror(compositor)
+}
+
 impl VirtualDisplay for MirrorDisplay {
     fn kind(&self) -> crate::DisplayKind {
-        crate::DisplayKind::Mirror(self.compositor)
+        kind(self.compositor)
     }
 
     fn set_hw_cursor(&mut self, on: bool) {

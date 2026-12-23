@@ -54,6 +54,7 @@ async fn paired_clients_list_and_unpair() {
             host_audio: false,
             peer_ip: None,
             owner_fp: Some(owner),
+            gamepad: Default::default(),
         });
     }
 
@@ -120,6 +121,7 @@ async fn paired_clients_list_and_unpair() {
             host_audio: false,
             peer_ip: None,
             owner_fp: Some(owner),
+            gamepad: Default::default(),
         });
     }
 

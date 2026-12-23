@@ -130,13 +130,16 @@ final class ConnectOfferTests: XCTestCase {
         XCTAssertEqual(failed.videoCaps, slices)
     }
 
-    /// Only the Mac draws the host cursor, and only in the desktop mouse model. Keeping host audio
-    /// is a request on every platform, and host only asks for Opus.
+    /// Only the Mac draws the host cursor, and only in the desktop mouse model. Only the Mac plays
+    /// a DualSense's own sound, and offers that on every connect. Keeping host audio is a request
+    /// on every platform, and host only asks for Opus.
     func testClientCapsFollowThePlatform() {
         var s = EffectiveSettings()
-        XCTAssertEqual(offer(s, mac: true).clientCaps, 0)
+        let padAudio = PunktfunkConnection.clientCapPadAudio
+        XCTAssertEqual(offer(s, mac: true).clientCaps, padAudio)
         s.mouseMode = MouseInputMode.desktop.rawValue
-        XCTAssertEqual(offer(s, mac: true).clientCaps, PunktfunkConnection.clientCapCursor)
+        XCTAssertEqual(
+            offer(s, mac: true).clientCaps, padAudio | PunktfunkConnection.clientCapCursor)
         XCTAssertEqual(offer(s, mac: false).clientCaps, 0)
         s.audioOutput = AudioOutput.both.rawValue
         XCTAssertEqual(offer(s, mac: false).clientCaps, PunktfunkConnection.clientCapKeepHostAudio)

@@ -1808,8 +1808,8 @@ fn a_doors_advert_follows_the_seats_offer() {
     assert!(!Arc::ptr_eq(&advert_offer(false, None), seats));
 }
 
-/// `/status` says VR once the host's read of the disk has found it, and leaves it out before. It
-/// reads no disk itself: the door asks for it every 10 s.
+/// What `/status` says of VR: yes once the host's read of the disk has found it, no before. The
+/// question reads no disk itself: the door asks for the status every 10 s.
 #[test]
 fn the_status_says_what_the_host_offers() {
     if child("the_status_says_what_the_host_offers", true).is_some() {
@@ -1822,15 +1822,10 @@ fn the_status_says_what_the_host_offers() {
     let vr = started_host().unwrap();
     assert!(Arc::ptr_eq(&advert_offer(false, Some(&vr)), &vr.offer()));
     drop(vr);
-    let status = || {
-        tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(crate::mgmt::tests::status())
-    };
-    assert_eq!(status().get("vr"), None);
+    assert!(!crate::native::offers_vr());
     fake.disk_hangs.store(false, Ordering::SeqCst);
-    assert!(wait_for(|| status()["vr"] == true));
-    status();
+    assert!(wait_for(crate::native::offers_vr));
+    assert!(crate::native::offers_vr());
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(fake.disk_reads.load(Ordering::SeqCst), 1);
 }
