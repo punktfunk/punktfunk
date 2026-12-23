@@ -363,18 +363,29 @@ fn stock_niri_reaches_the_client_in_words() {
     assert!(said.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
 }
 
-/// A box with no Vulkan driver tells the player so, whatever the retry loop wrapped it in.
+/// A GPU gamescope can't open is named to the player, whatever the retry loop wrapped it in.
 #[cfg(target_os = "linux")]
 #[test]
-fn no_vulkan_driver_reaches_the_client_in_words() {
-    let buried = anyhow::Error::new(pf_vdisplay::NoVulkanDriver)
-        .context("create virtual output")
-        .context("pipeline build failed (permanent) after 1 attempt(s)");
-    let said = setup_failed_sentence(&buried).expect("a box with no Vulkan driver has words");
-    assert_eq!(said.id, "close_gamescope_no_vulkan");
-    let message = pf_l10n::get("close_gamescope_no_vulkan").expect("the message exists");
-    assert_eq!(said.text, message.format(&[]));
-    assert!(said.text.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
+fn a_gpu_gamescope_cannot_open_reaches_the_client_in_words() {
+    for (e, id) in [
+        (
+            anyhow::Error::new(pf_vdisplay::NoVulkanDriver),
+            "close_gamescope_no_vulkan",
+        ),
+        (
+            anyhow::Error::new(pf_vdisplay::GpuNeedsReset),
+            "close_gamescope_gpu_reset",
+        ),
+    ] {
+        let buried = e
+            .context("create virtual output")
+            .context("pipeline build failed (permanent) after 1 attempt(s)");
+        let said = setup_failed_sentence(&buried).expect("the error has words");
+        assert_eq!(said.id, id);
+        let message = pf_l10n::get(id).expect("the message exists");
+        assert_eq!(said.text, message.format(&[]));
+        assert!(said.text.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
+    }
 }
 
 /// An Umbriel whose IPC this host can't parse tells the player what to update.

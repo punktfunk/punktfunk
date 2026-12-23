@@ -1,6 +1,7 @@
 //! A host's management port for tests: HTTPS on loopback that keeps every request it read and
 //! answers what the test says. A UDP socket beside it stands in for the host's stream port, so
-//! a test can say that no request dialled that one.
+//! a test can say that no request dialled that one. `pf-client-core`'s `tests/mgmt_requests.rs`
+//! includes this file by its path.
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
