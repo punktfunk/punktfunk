@@ -8,6 +8,7 @@
 
 mod connect;
 mod hud;
+mod keys;
 mod menu;
 mod motion;
 pub mod pads;

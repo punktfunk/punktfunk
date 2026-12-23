@@ -25,6 +25,7 @@ use punktfunk_core::quic::v2::hello::{ScreenEcho, ScreenWish};
 
 use super::connect::{self, ConnectOutcome};
 use super::hud::{self, StatsOverlay};
+use super::keys::KeyRouter;
 use super::motion::MotionRouter;
 use super::pads::{has_touchpad, resolve_kind, PadRouter, Routed, SLOTS};
 use super::rich::RichPads;
@@ -35,7 +36,9 @@ use super::{App, StreamOutcome};
 use crate::core::model::GamepadType;
 use crate::core::perf::Uplink;
 use crate::core::settings::ConsoleSettings;
-use crate::platform::{Fit, PadFeedback, PadKind, PadSample, Pads, SystemEvent, TouchPoint};
+use crate::platform::{
+    Fit, KeyMouse, PadFeedback, PadKind, PadSample, Pads, SystemEvent, TouchPoint,
+};
 use crate::session::{Connected, InputSender};
 
 /// Input thread cadence: 250 Hz, under the pad's own report rate.
@@ -77,6 +80,7 @@ struct InputThread {
 /// What the input thread starts from.
 struct InputStart {
     router: PadRouter,
+    keys: KeyRouter,
     input: InputSender,
     kind: GamepadType,
     output: (u32, u32),
@@ -117,6 +121,7 @@ fn input_loop(
 ) -> Box<dyn Pads> {
     let InputStart {
         mut router,
+        mut keys,
         input,
         mut kind,
         mut output,
@@ -129,6 +134,7 @@ fn input_loop(
     let mut coils = Coils::default();
     let mut rich_pads = RichPads::default();
     let mut batch: Vec<PadSample> = Vec::new();
+    let mut pressed: Vec<KeyMouse> = Vec::new();
     let mut fingers: Vec<TouchPoint> = Vec::new();
     let mut wire = Vec::new();
     let mut rich = Vec::new();
@@ -146,6 +152,7 @@ fn input_loop(
                 ToInput::DialOpened => {
                     dial_open = true;
                     router.dial_opened(&mut wire);
+                    keys.let_go(&mut wire);
                     touch.release_all(&mut wire);
                     motion.still_all(&mut rich);
                 }
@@ -155,6 +162,7 @@ fn input_loop(
                 }
                 ToInput::ReleaseAll => {
                     router.release_all(&mut wire);
+                    keys.let_go(&mut wire);
                     touch.release_all(&mut wire);
                     motion.still_all(&mut rich);
                 }
@@ -191,6 +199,10 @@ fn input_loop(
             &mut wire,
             &mut routed,
         );
+        pads.keys(&mut pressed);
+        for ev in pressed.drain(..) {
+            keys.step(ev, Instant::now(), dial_open, &mut wire, &mut routed);
+        }
         rumble.follow(pads.as_mut(), switch_pros(&batch, kind, input.client()));
         let reaches = motion_reaches(&batch, kind, input.client());
         if !dial_open {
@@ -561,11 +573,9 @@ fn stream(
         end = %hint(Action::Slot(SlotId::EndStream)),
         "pad shortcuts"
     );
-    let router = PadRouter::new(
-        &shortcuts,
-        &OverlayConfig::parse(&settings.overlay_actions, RingPlatform::Desktop),
-        app.title.face,
-    );
+    let actions = OverlayConfig::parse(&settings.overlay_actions, RingPlatform::Desktop);
+    let router = PadRouter::new(&shortcuts, &actions, app.title.face);
+    let keys = KeyRouter::new(&shortcuts, &actions);
     pads.stream_starts(settings);
     let touch_screen = pads.touch_screen();
     let mut perf = StreamPerf::default();
@@ -573,6 +583,7 @@ fn stream(
         pads,
         InputStart {
             router,
+            keys,
             input: connected.input(),
             kind: pad_type,
             output: app.display.size(),
@@ -905,7 +916,7 @@ fn take_routed(
             // The chord that opens the dial closes the keyboard instead.
             Routed::ToggleDial(_) if dial.typing => dial.typing = false,
             Routed::ToggleDial(pad) => {
-                dial.opener = Some(pad);
+                dial.opener = pad;
                 ring.input(RingInput::Toggle {
                     x: width as f32 / 2.0,
                     y: height as f32 / 2.0,

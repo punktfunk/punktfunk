@@ -188,6 +188,8 @@ const WEBOS_REMOTE: &[Item] = &[
 
 const TIZEN_REMOTE: &[Item] = &[item(Keys("Back"), c::controls_open_menu)];
 
+const KODI_REMOTE: &[Item] = &[item(Keys("Back"), c::controls_open_dial)];
+
 const WEB_KEYS: &[Item] = &[item(Keys("Esc"), c::controls_release_mouse_page)];
 
 // The console's font has no ⌃ ⌥ ⌘ ⎋, so the Apple rows spell them out.
@@ -239,6 +241,7 @@ impl Shortcuts {
             Client::WebOS => (WEBOS_REMOTE, &[], &[]),
             Client::Web => (&[], WEB_KEYS, &[]),
             Client::Tizen => (TIZEN_REMOTE, &[], &[]),
+            Client::Kodi => (KODI_REMOTE, &[], &[]),
             Client::Ps5 | Client::Switch => (&[], &[], &[]),
         };
         let keyboard = match client {

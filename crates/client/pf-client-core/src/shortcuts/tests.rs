@@ -29,11 +29,12 @@ fn client(name: &str) -> Client {
         "tizen" => Client::Tizen,
         "ps5" => Client::Ps5,
         "switch" => Client::Switch,
+        "kodi" => Client::Kodi,
         other => panic!("a client the vectors name: {other}"),
     }
 }
 
-const ALL: [Client; 9] = [
+const ALL: [Client; 10] = [
     Client::Desktop,
     Client::Android,
     Client::Apple,
@@ -43,6 +44,7 @@ const ALL: [Client; 9] = [
     Client::Tizen,
     Client::Ps5,
     Client::Switch,
+    Client::Kodi,
 ];
 
 #[test]

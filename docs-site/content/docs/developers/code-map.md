@@ -90,7 +90,7 @@ CI if a crate breaks these rules.
 | `crates/client/pf-client-video` | Decode ladder, Vulkan device handoff, color math, PyroWave decode |
 | `crates/client/pf-presenter` | SDL3 window, Vulkan swapchain, input capture |
 | `crates/client/pf-console-ui` | The Skia UI: stats overlay, gamepad home, library, settings |
-| `crates/client/pf-console-app` | The program the Switch, PS5 and webOS clients share around `pf-console-ui` |
+| `crates/client/pf-console-app` | The program the Switch, PS5, webOS and Kodi clients share around `pf-console-ui` |
 | `clients/session` | `punktfunk-session`, the stream window every desktop front-end starts |
 | `clients/linux`, `clients/windows` | The GTK4 and WinUI 3 apps (`punktfunk-client`) |
 | `clients/cli` | `punktfunk`, the headless CLI |
@@ -98,6 +98,7 @@ CI if a crate breaks these rules.
 | `clients/apple` | The Swift app for macOS, iOS, iPadOS, tvOS and visionOS; `native/` is its static library |
 | `clients/android` | The Kotlin app for phone and TV; `native/` is its JNI core |
 | `clients/decky` | The Steam Deck plugin, which starts the Linux client from Steam |
+| `clients/kodi` | `punktfunk-kodi`, the client for CoreELEC boxes: the console UI in the framebuffer, video through `pf-amcodec`; its add-on is `packaging/kodi` |
 | `clients/shared` | Test vectors every client checks against |
 
 The browser, LG webOS, Nintendo Switch and PlayStation 5 clients live in their own repositories
@@ -110,7 +111,7 @@ and pin these crates as git dependencies.
 | `crates/install/punktfunk-setup`, `punktfunk-setup-win` | The guided Linux installer that `install.sh` fetches; the Windows installer wizard |
 | `crates/install/punktfunk-tray` | The tray status icon |
 | `crates/install/pf-update` | The root helper for updates started from the console |
-| `packaging/` | apt, rpm, Arch, Flatpak, Bazzite, bootc, Nix, the macOS app, the Windows installer and drivers, winget |
+| `packaging/` | apt, rpm, Arch, Flatpak, Bazzite, bootc, Nix, the Kodi add-on, the macOS app, the Windows installer and drivers, winget |
 
 ## Web, SDK and plugins
 
