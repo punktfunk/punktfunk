@@ -354,6 +354,11 @@ impl VideoStage {
         self.last_backlog = self.sink.queue_depth();
     }
 
+    /// Whether the sink times its own decoder, so its picture is out when a feed returns.
+    pub fn times_decode(&self) -> bool {
+        self.sink.decode_us().is_some()
+    }
+
     /// Present one delivery or skip it, then sample the backlog. Owns AU reassembly, timeline,
     /// and timestamp mapping.
     pub fn submit(&mut self, frame: &WireFrame<'_>) -> SinkResult {

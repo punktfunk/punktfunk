@@ -7,8 +7,9 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use pf_client_core::speed::speed_error;
 use pf_console_ui::model::{CleanRound, SpeedPhase};
-use punktfunk_core::client::health::{self, SpeedError, SpeedReport};
+use punktfunk_core::client::health::{self, SpeedReport};
 use punktfunk_core::client::{ConnectParams, NativeClient, PqTrust};
 use punktfunk_core::config::Mode;
 use punktfunk_core::quic;
@@ -114,7 +115,7 @@ pub fn run_speed_probe(client: &NativeClient, progress: impl FnMut(u32)) -> Spee
         }
         Err(e) => {
             tracing::warn!(error = ?e, "speed test");
-            SpeedPhase::Failed(reason(&e))
+            SpeedPhase::Failed(speed_error(e))
         }
     }
 }
@@ -133,15 +134,6 @@ fn done(report: &SpeedReport) -> SpeedPhase {
         recommended_kbps: health::recommended_kbps(report.ceiling_kbps),
         findings: Vec::new(),
     }
-}
-
-fn reason(e: &SpeedError) -> String {
-    match e {
-        SpeedError::Request(_) => pf_l10n::client::speedtest_not_started_body(),
-        SpeedError::Declined => pf_l10n::client::speedtest_declined_body(),
-        SpeedError::Timeout => pf_l10n::client::speedtest_timeout_body(),
-    }
-    .to_string()
 }
 
 #[cfg(test)]
@@ -263,20 +255,5 @@ mod tests {
         assert!(!wall, "a blast is a floor");
         assert_eq!(clean, None, "a blast's loss is the blast's");
         assert_eq!(recommended_kbps, 63_000);
-    }
-
-    #[test]
-    fn a_failed_measurement_reads_the_language() {
-        let failures = [
-            SpeedError::Request(punktfunk_core::PunktfunkError::Closed),
-            SpeedError::Declined,
-            SpeedError::Timeout,
-        ];
-        pf_l10n::with_language("en-XA", || {
-            for e in &failures {
-                let said = reason(e);
-                assert!(said.starts_with('['), "{e:?}: {said}");
-            }
-        });
     }
 }

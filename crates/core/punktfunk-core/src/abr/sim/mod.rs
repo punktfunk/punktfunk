@@ -496,8 +496,9 @@ mod tests {
         assert_eq!(hits, 2_481, "a quarter of the draws, to the draw");
     }
 
-    /// Ten minutes of a 1.3 Gbps session in under a second, unoptimized — the
-    /// budget that keeps a scenario a unit test.
+    /// Ten minutes of a 1.3 Gbps session, unoptimized. An idle machine takes under a second,
+    /// which is what keeps a scenario a unit test. The limit is 5 s because a CI runner busy
+    /// with other jobs takes up to 1.6 s.
     #[test]
     fn ten_minutes_at_the_top_of_the_range_simulates_in_under_a_second() {
         let started = Instant::now();
@@ -507,6 +508,6 @@ mod tests {
             r.windows[0].last().is_some_and(|w| w.rate_kbps > 1_000_000),
             "the session must actually reach the top of the range"
         );
-        assert!(took.as_millis() < 1_000, "ten minutes took {took:?}");
+        assert!(took.as_millis() < 5_000, "ten minutes took {took:?}");
     }
 }

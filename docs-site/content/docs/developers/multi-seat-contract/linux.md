@@ -174,6 +174,26 @@ path.
   box's language. Steam names the others after their drives. A label the player set stays.
 - The owner's Steam settings are never changed.
 
+What a seat writes there is the owner's on disk, so a seat's user is kept from it by any other
+way: a file could otherwise run as the owner.
+
+```text
+<library>/                   its ACL denies each made seat's user
+  steamapps/                 a seat writes here through its mount alone
+  .punktfunk-seats/<id>/     each seat's own folder; .punktfunk-seats is 0700
+  anything else              a seat sees it at the same path, through a view
+```
+
+- This goes for every library the owner's Steam lists on a filesystem that takes an idmapped
+  mount, a skipped library too. The daemon does it at its own start for the seats that are down,
+  and at each seat's start.
+- The view is made at the seat's start. A file or folder that appears there later is in the next
+  start's view.
+- The folder of the owner's own Steam has no view.
+- A ZFS dataset keeps no ACL until `acltype=posix` is set. The daemon logs that its library
+  folder isn't closed, and only the seat's unit hides `steamapps` there.
+- Deleting a seat takes its entry out of the ACLs.
+
 ## Granted roots
 
 At each start, every root that the owner granted a plugin, as the library copy's

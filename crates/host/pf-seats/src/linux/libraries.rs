@@ -25,6 +25,7 @@
 use super::accounts::Passwd;
 use super::layout::{self, make_dir};
 use super::library_copy::names;
+use super::library_folder::{self, Folder};
 use super::{err, run, safe_open, steam_home, trust_copy};
 use crate::backend::BackendError;
 use crate::model::SeatId;
@@ -134,6 +135,9 @@ pub(super) struct Shares {
     /// Whether the seat sees the shared games folder ([`needs_games`]).
     pub games: bool,
     pub libraries: Vec<Library>,
+    /// The folder of every library the owner's Steam lists, of those not in `libraries` too: each
+    /// `steamapps` is hidden at its own path.
+    pub folders: Vec<Folder>,
     pub roms: Vec<Rom>,
     /// The account that must be able to read each of `roms`: the owner's.
     pub reader: Option<String>,
@@ -316,7 +320,7 @@ pub(super) fn idmap(owner: (u32, u32), seat: &Passwd) -> String {
 
 /// A path a unit file carries inside double quotes as written: no escape, specifier or variable,
 /// and no `:`, which `BindPaths=` reads as the source/target split.
-fn unit_safe(path: &str) -> bool {
+pub(super) fn unit_safe(path: &str) -> bool {
     !path
         .chars()
         .any(|c| c.is_control() || matches!(c, '"' | '\\' | '%' | '$' | ':'))
@@ -519,7 +523,12 @@ pub(super) fn share(
         return None;
     };
     let read_only = !writable(box_dir);
-    let (steam_owner, idmap, libraries) = steam_root
+    let Listed {
+        owner: steam_owner,
+        idmap,
+        mut folders,
+        libraries,
+    } = steam_root
         .and_then(|root| steam_libraries(state, id, seat, root, read_only))
         .unwrap_or_default();
     // Each folder the seat's Steam lists, beside the owner's library it is.
@@ -530,6 +539,12 @@ pub(super) fn share(
     let (roms, home) = owner.map_or_else(Default::default, |owner| {
         granted_roms(state, id, seat, owner, &libraries, steam_root)
     });
+    let steam = steam_root.and_then(|root| std::fs::canonicalize(root).ok());
+    for folder in &mut folders {
+        folder.view = folder.denied
+            && needs_view(&folder.path, steam.as_deref(), home.as_deref(), &roms)
+            && make_stage(id, &folder.stage_key()).is_ok();
+    }
     let games = read_only || libraries.is_empty() || needs_games(state);
     Some(Shares {
         nsenter,
@@ -541,11 +556,24 @@ pub(super) fn share(
         read_only,
         games,
         libraries,
+        folders,
         roms,
         reader: owner.map(|owner| owner.name.clone()),
         home,
         overlays: Vec::new(),
     })
+}
+
+/// Whether a seat kept out of the library folder `path` needs a view of what lies beside
+/// `steamapps`. It doesn't where that is out of its sight already: under `/run/media`, in the
+/// owner's `home` below a cover, or in a granted root. Nor does it in the owner's `steam` folder,
+/// which holds Steam's own files and sign-in, unless a granted root lies there.
+fn needs_view(path: &Path, steam: Option<&Path>, home: Option<&Path>, roms: &[Rom]) -> bool {
+    let covered = path.starts_with("/run/media")
+        || home.is_some_and(|home| path.starts_with(home))
+        || roms.iter().any(|rom| path.starts_with(&rom.root));
+    let leads_to_a_root = || roms.iter().any(|rom| rom.root.starts_with(path));
+    !covered && (steam != Some(path) || leads_to_a_root())
 }
 
 /// Whether the shared games folder under `state` holds anything of the seats': a game, or a file
@@ -580,8 +608,18 @@ fn this_binary() -> Option<PathBuf> {
     unit_safe(path).then(|| PathBuf::from(path))
 }
 
-/// The libraries of the owner's Steam at `steam_root`, with that owner's uid and the idmap they
-/// are mounted with. `None` when there is nothing to show: a Steam that is root's or the seat's,
+/// What the owner's Steam lists: its libraries that a seat is shown, that owner's uid, the idmap
+/// they are mounted with, and the folder of every library, shown or not.
+#[derive(Default)]
+struct Listed {
+    owner: u32,
+    idmap: String,
+    folders: Vec<Folder>,
+    libraries: Vec<Library>,
+}
+
+/// The libraries of the owner's Steam at `steam_root`, each closed to the seat at its own path
+/// before a mount lets the seat write in it. `None` when there is nothing to show: a Steam that is root's or the seat's,
 /// or no list. Root's is never mapped: a seat would own every root file in the library.
 fn steam_libraries(
     state: &Path,
@@ -589,7 +627,7 @@ fn steam_libraries(
     seat: &Passwd,
     steam_root: &Path,
     read_only: bool,
-) -> Option<(u32, String, Vec<Library>)> {
+) -> Option<Listed> {
     let meta = std::fs::metadata(steam_root).ok()?;
     let owner = (meta.uid(), meta.gid());
     if owner.0 == 0 || owner.1 == 0 || owner.0 == seat.uid {
@@ -616,7 +654,10 @@ fn steam_libraries(
             return None;
         }
     };
-    let found = find(&listed(&vdf, steam_root), owner.0, fstype);
+    let paths = listed(&vdf, steam_root);
+    let mut folders = library_folder::folders(&paths, owner.0, fstype);
+    library_folder::close(&mut folders, owner.0, &[seat.uid]);
+    let found = find(&paths, owner.0, fstype);
     let orphans = orphans(&layout::seat_dir(state, id).join("private"), &found);
     if !orphans.is_empty() {
         tracing::info!(seat = %id, ?orphans, "private folders of libraries no longer listed");
@@ -638,7 +679,12 @@ fn steam_libraries(
             }
         })
         .collect();
-    Some((owner.0, idmap(owner, seat), libraries))
+    Some(Listed {
+        owner: owner.0,
+        idmap: idmap(owner, seat),
+        folders,
+        libraries,
+    })
 }
 
 /// The roots `owner` granted a plugin, as the box's library copy lists them, that seat `seat`
@@ -1238,10 +1284,16 @@ pub(super) fn unmounted(id: &SeatId, shares: &Shares) -> Vec<PathBuf> {
     let dev = |path: &Path| std::fs::metadata(path).map(|meta| meta.dev()).ok();
     let parent = dev(&Path::new(STAGE_ROOT).join(id.as_str()));
     libraries
+        .chain(views(shares).map(|folder| stage_dir(id, &folder.stage_key())))
         .chain(shares.roms.iter().map(|rom| stage_dir(id, &rom.key)))
         .chain(shares.overlays.iter().map(|o| stage_dir(id, &o.key)))
         .filter(|stage| dev(stage) == parent)
         .collect()
+}
+
+/// The library folders of `shares` that a seat sees through a view.
+fn views(shares: &Shares) -> impl Iterator<Item = &Folder> {
+    shares.folders.iter().filter(|folder| folder.view)
 }
 
 /// Removes `id`'s stage folders, the mount points its unit mounted the libraries at. `rmdir`
@@ -1335,27 +1387,33 @@ fn prepare(
 
 /// `<library>/.punktfunk-seats/<seat id>` with its `steamapps` mount point, made as the owner:
 /// the seat's folder for the library, on the library's own drive, where Steam reads the free
-/// space an install needs. `None` where the owner can't write beside `steamapps`; the seat's
-/// folder then stays under `seats/<id>`, and Steam reads the seat's free space.
+/// space an install needs. The folder that holds it is `0700` ([`library_folder`]). `None` where
+/// the owner can't write beside `steamapps`, or where that folder isn't the owner's or is a link;
+/// the seat's folder then stays under `seats/<id>`, and Steam reads the seat's free space.
 fn make_anchor(id: &SeatId, owner: (u32, u32), steamapps: &Path) -> Option<PathBuf> {
-    let anchor = steamapps
-        .parent()?
-        .join(steam::SEAT_ROOTS)
-        .join(id.as_str());
+    let library = steamapps.parent()?;
+    let seats = library.join(steam::SEAT_ROOTS);
+    let anchor = seats.join(id.as_str());
     let mount_point = anchor.join("steamapps");
     let (uid, gid) = (owner.0.to_string(), owner.1.to_string());
-    let args = [
-        "--reuid",
-        &uid,
-        "--regid",
-        &gid,
-        "--clear-groups",
-        "mkdir",
-        "-p",
-        "--",
-        mount_point.to_str()?,
-    ];
-    if let Err(error) = run("library_dirs", "setpriv", &args) {
+    let make = |path: &Path| -> Result<(), String> {
+        let path = path.to_str().ok_or("its path is not UTF-8")?;
+        let owner = ["--reuid", &uid, "--regid", &gid, "--clear-groups"];
+        let args = [&owner[..], &["mkdir", "-p", "--", path]].concat();
+        run("library_dirs", "setpriv", &args)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    };
+    let made = make(&seats)
+        .and_then(
+            |()| match library_folder::close_seat_roots(library, owner.0) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err("the seats' folder isn't the owner's".to_owned()),
+                Err(e) => Err(format!("close the seats' folder: {e}")),
+            },
+        )
+        .and_then(|()| make(&mount_point));
+    if let Err(error) = made {
         let library = steamapps.display();
         tracing::info!(%library, %error, "seat's library folder kept off the library's drive");
         return None;
@@ -1366,22 +1424,25 @@ fn make_anchor(id: &SeatId, owner: (u32, u32), steamapps: &Path) -> Option<PathB
     (owned(&anchor) && owned(&mount_point)).then_some(anchor)
 }
 
+/// The owner of the Steam at `steam_root`, and the libraries it lists. `None` when the list can't
+/// be read or the Steam is root's.
+pub(super) fn listed_in(steam_root: &Path) -> Option<((u32, u32), Vec<String>)> {
+    let meta = std::fs::metadata(steam_root).ok()?;
+    let list = steam_root.join("steamapps").join(LIST);
+    let (bytes, _) = safe_open::read(&list, MAX_TEXT_VDF_BYTES).ok()??;
+    let paths = listed(&String::from_utf8_lossy(&bytes), steam_root);
+    (meta.uid() != 0).then_some(((meta.uid(), meta.gid()), paths))
+}
+
 /// Removes seat `id`'s folders from the drives of the libraries the owner's Steam at
 /// `steam_root` lists, as the owner. One of a library unlisted since, or on a drive that is away,
 /// keeps its few bytes.
 pub(super) fn forget(id: &SeatId, steam_root: &Path) {
-    let Ok(meta) = std::fs::metadata(steam_root) else {
+    let Some((owner, paths)) = listed_in(steam_root) else {
         return;
     };
-    let list = steam_root.join("steamapps").join(LIST);
-    let Ok(Some((bytes, _))) = safe_open::read(&list, MAX_TEXT_VDF_BYTES) else {
-        return;
-    };
-    if meta.uid() == 0 {
-        return;
-    }
-    let (uid, gid) = (meta.uid().to_string(), meta.gid().to_string());
-    for path in listed(&String::from_utf8_lossy(&bytes), steam_root) {
+    let (uid, gid) = (owner.0.to_string(), owner.1.to_string());
+    for path in paths {
         // Beside the `steamapps` the anchor was made for, linked or not.
         let steamapps = std::fs::canonicalize(Path::new(&path).join("steamapps"));
         let Some(drive) = steamapps
@@ -1462,9 +1523,11 @@ fn make_spots(private: &Path, spots: &[Spot], seat: &Passwd) -> std::io::Result<
 ///    still belong to the owner of that Steam where they are mounted.
 /// 2. Bind the seat's folder, the one on that drive or else [`root_dir`], at the library's
 ///    [`VIEW`] path.
-/// 3. Hide the library's own path, and bind the stage at the view's `steamapps`. Over that,
+/// 3. Bind the stage at the view's `steamapps`. Over that,
 ///    bind the seat's private folders ([`STAGING`] only while read-only) and the seat's copies
 ///    of the library's spots. Keep the owner's library list there read-only.
+///
+/// Then each library's own path is hidden, one a seat isn't shown too ([`folder_lines`]).
 ///
 /// A folder that isn't mounted leaves the seat an empty library, not a failed start. After the
 /// libraries come each granted root ([`rom_lines`]) and each overlay ([`overlay_lines`]).
@@ -1511,12 +1574,8 @@ pub(super) fn unit_lines(state: &Path, id: &SeatId, shares: &Shares) -> String {
             &stage,
             None,
         ));
-        let (stage, owner) = (stage.display(), steamapps.display());
-        out.push_str(&format!(
-            "InaccessiblePaths=\"-{owner}\"\n\
-             BindPaths={stage}:{}\n",
-            target.display(),
-        ));
+        let stage = stage.display();
+        out.push_str(&format!("BindPaths={stage}:{}\n", target.display()));
         let private_names = PRIVATE
             .iter()
             .filter(|name| shares.read_only || !STAGING.contains(name));
@@ -1541,8 +1600,34 @@ pub(super) fn unit_lines(state: &Path, id: &SeatId, shares: &Shares) -> String {
             list.display()
         ));
     }
+    out.push_str(&folder_lines(id, shares, &host));
     out.push_str(&rom_lines(id, shares, &host));
     out.push_str(&overlay_lines(state, id, shares, &host));
+    out
+}
+
+/// Each library's own path hidden, and what lies beside `steamapps` in its folder staged and
+/// bound where the seat needs that view. systemd mounts the view first, as the outer path.
+fn folder_lines(id: &SeatId, shares: &Shares, host: &str) -> String {
+    let mut out = String::new();
+    for folder in &shares.folders {
+        let steamapps = folder.steamapps.display();
+        if folder.view {
+            let stage = stage_dir(id, &folder.stage_key());
+            let stage = stage.display();
+            out.push_str(&format!(
+                "ExecStartPre=-+{host} \"{}\" {} owner={} \"{steamapps}\" {stage}\n\
+                 ExecStopPost=-+{host} {} -l {stage}\n\
+                 BindPaths={stage}:\"{}\"\n",
+                shares.seats.display(),
+                super::mount_share::BESIDE,
+                shares.steam_owner,
+                shares.umount.display(),
+                folder.path.display()
+            ));
+        }
+        out.push_str(&format!("InaccessiblePaths=\"-{steamapps}\"\n"));
+    }
     out
 }
 
@@ -2006,6 +2091,12 @@ mod tests {
                 spots,
                 anchor: None,
             }],
+            folders: vec![Folder {
+                path: PathBuf::from("/run/media/bazzite/QEMU HARDDISK"),
+                steamapps: PathBuf::from("/run/media/bazzite/QEMU HARDDISK/steamapps"),
+                denied: true,
+                view: false,
+            }],
             roms: Vec::new(),
             reader: Some("enrico".into()),
             home: None,
@@ -2019,6 +2110,7 @@ mod tests {
     fn the_drop_in_shows_each_overlay_at_its_view() {
         let shown = Shares {
             libraries: Vec::new(),
+            folders: Vec::new(),
             overlays: vec![Overlay {
                 root: PathBuf::from("/home/enrico/Games/My Game"),
                 key: "33dd".into(),
@@ -2459,6 +2551,7 @@ mod tests {
     fn the_drop_in_shows_each_granted_root_at_its_own_path() {
         let shown = Shares {
             libraries: Vec::new(),
+            folders: Vec::new(),
             roms: vec![
                 Rom {
                     root: PathBuf::from("/home/enrico/My ROMs"),
@@ -2531,7 +2624,6 @@ mod tests {
              {STAGE} owner=1000 /usr/bin/mount \
              \"nosuid,nodev,X-mount.idmap=u:1000:987:1 g:1000:956:1\" \"{owner}\" {stage}\n\
              ExecStopPost=-+/usr/bin/nsenter -t 1 -m -- /usr/bin/umount -l {stage}\n\
-             InaccessiblePaths=\"-{owner}\"\n\
              BindPaths={stage}:{view}/steamapps\n"
         ));
         for name in ["compatdata", "shadercache"] {
@@ -2541,9 +2633,78 @@ mod tests {
         }
         expected.push_str(&format!(
             "BindReadOnlyPaths=-{stage}/libraryfolders.vdf:{view}/steamapps/libraryfolders.vdf\n\
+             InaccessiblePaths=\"-{owner}\"\n\
              BindPaths=-/dev/punktfunk/uinput-pf-seat-1:/dev/uinput\n"
         ));
         assert_eq!(text, expected);
+    }
+
+    /// A library the seat is refused stays hidden at its own path: the seat can bring the refusal
+    /// about, by a file in the place of `downloading`. A folder with a view has it staged for the
+    /// Steam's owner and bound at the folder's own path.
+    #[test]
+    fn a_refused_library_stays_hidden_and_its_folder_is_seen_through_a_view() {
+        let steamapps = PathBuf::from("/mnt/My Games/steamapps");
+        let folder = Folder {
+            path: PathBuf::from("/mnt/My Games"),
+            steamapps: steamapps.clone(),
+            denied: true,
+            view: true,
+        };
+        let stage = format!(
+            "/run/punktfunk/libraries/0123456789abcdef0123456789abcdef/{}.beside",
+            key(&steamapps)
+        );
+        let shown = Shares {
+            libraries: Vec::new(),
+            folders: vec![folder],
+            ..shares(false, Vec::new())
+        };
+        assert_eq!(
+            unit_lines(Path::new("/b"), &id(), &shown),
+            format!(
+                "ExecStartPre=-+/usr/bin/nsenter -t 1 -m -- \
+                 \"/usr/libexec/punktfunk/punktfunk-seats\" mount-beside owner=1000 \
+                 \"/mnt/My Games/steamapps\" {stage}\n\
+                 ExecStopPost=-+/usr/bin/nsenter -t 1 -m -- /usr/bin/umount -l {stage}\n\
+                 BindPaths={stage}:\"/mnt/My Games\"\n\
+                 InaccessiblePaths=\"-/mnt/My Games/steamapps\"\n"
+            )
+        );
+    }
+
+    /// A view is for a folder the seat saw before the folder was closed to it, and for the way to
+    /// a granted root.
+    #[test]
+    fn a_view_stands_in_only_where_the_seat_could_look() {
+        let rom = |root: &str| Rom {
+            root: PathBuf::from(root),
+            key: String::new(),
+            idmap: None,
+        };
+        let needs = |path: &str, steam: &str, home: Option<&str>, roms: &[Rom]| {
+            needs_view(
+                Path::new(path),
+                Some(Path::new(steam)),
+                home.map(Path::new),
+                roms,
+            )
+        };
+        let steam = "/home/enrico/.local/share/Steam";
+        let home = Some("/home/enrico");
+        assert!(needs("/mnt/games", steam, None, &[]));
+        assert!(needs("/mnt/games", steam, home, &[rom("/mnt/games/roms")]));
+        assert!(needs("/home/enrico/Games", steam, None, &[]));
+        assert!(!needs("/home/enrico/Games", steam, home, &[]));
+        assert!(!needs("/run/media/enrico/SD", steam, None, &[]));
+        assert!(!needs("/mnt/games", steam, None, &[rom("/mnt")]));
+        assert!(!needs(steam, steam, None, &[]));
+        assert!(needs(
+            "/mnt/steam",
+            "/mnt/steam",
+            None,
+            &[rom("/mnt/steam/roms")]
+        ));
     }
 
     /// Without the shared games folder the drop-in binds nothing at its view, since Steam lists

@@ -74,14 +74,22 @@ pub fn known_label(id: &str) -> Option<&'static str> {
     })
 }
 
+/// `GET /api/v1/actions` on the caller's agent, each row as the host sent it. An answer without
+/// rows is a bad reply.
 #[cfg(fetch)]
-#[derive(Deserialize, Default)]
-struct ActionList {
-    #[serde(default)]
-    actions: Vec<ActionInfo>,
+pub fn list(
+    api: &crate::library::HostApi,
+    https: &ureq::Agent,
+) -> Result<Vec<ActionInfo>, crate::library::LibraryError> {
+    #[derive(Deserialize)]
+    struct ActionList {
+        actions: Vec<ActionInfo>,
+    }
+    let listed = api.get_json::<ActionList>(https, "/api/v1/actions")?;
+    Ok(listed.actions)
 }
 
-/// `GET /api/v1/actions`. Empty on any miss, never an error — same contract as [`crate::library::fetch_running`].
+/// [`list`], worded. Empty on any miss, never an error — same contract as [`crate::library::fetch_running`].
 ///
 /// An older host has no such route. A missing menu row is cheaper than failing the host card.
 #[cfg(fetch)]
@@ -92,19 +100,30 @@ pub fn fetch_actions(
     identity: &(String, String),
     pin: Option<[u8; 32]>,
 ) -> Vec<ActionInfo> {
-    let path = "/api/v1/actions";
-    crate::library::get_json::<ActionList>(addr, mgmt_port, stream_port, identity, pin, path)
-        .actions
+    let api = crate::library::HostApi::new(addr, mgmt_port, stream_port, identity, pin);
+    let rows = api.agent().and_then(|https| list(&api, &https));
+    rows.unwrap_or_default()
         .into_iter()
         .map(ActionInfo::worded)
         .collect()
 }
 
-/// `POST /api/v1/actions/{id}` with an empty body.
-///
-/// `Ok(())` is 202 Accepted (any 2xx): the host then ends every session and acts at least 1 s
-/// later, up to about 11 s while seats and displays drain.
-/// Any other status becomes [`crate::library::LibraryError::Http`].
+/// `POST /api/v1/actions/{id}` with an empty body, on the caller's agent. A 202 is the host
+/// taking it: the host then ends every session and acts at least 1 s later, up to about 11 s
+/// while seats and displays drain.
+#[cfg(fetch)]
+pub fn request(
+    api: &crate::library::HostApi,
+    https: &ureq::Agent,
+    action_id: &str,
+) -> Result<crate::library::Reply, crate::library::LibraryError> {
+    // Empty body: no request field reaches the privileged path. Do not percent-encode; ids are `[a-z.]`.
+    let path = format!("/api/v1/actions/{action_id}");
+    api.call(https, "POST", &path, None)
+}
+
+/// [`request`], where any 2xx is `Ok(())` and any other status, 401 and 403 included, is
+/// [`crate::library::LibraryError::Http`].
 #[cfg(fetch)]
 pub fn invoke(
     addr: &str,
@@ -115,11 +134,8 @@ pub fn invoke(
     action_id: &str,
 ) -> Result<(), crate::library::LibraryError> {
     use crate::library::{HostApi, LibraryError};
-    let https = crate::library::agent(identity, pin)?;
     let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
-    // Empty body: no request field reaches the privileged path. Do not percent-encode; ids are `[a-z.]`.
-    let path = format!("/api/v1/actions/{action_id}");
-    match api.call(&https, "POST", &path, None)?.status {
+    match request(&api, &api.agent()?, action_id)?.status {
         200..=299 => Ok(()),
         code => Err(LibraryError::Http(code)),
     }

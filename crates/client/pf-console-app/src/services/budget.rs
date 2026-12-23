@@ -2,6 +2,8 @@
 //! two different things depending on which screen is in front of it.
 use std::time::Duration;
 
+use pf_client_core::library::Budget;
+
 /// One reach attempt against a host — a handshake, the reachability dot, the wake flow's
 /// "is it back yet?" probe — all asking "is it up *now*". On a LAN an up host answers well
 /// inside this; an off one fails fast. Also the per-request TCP connect budget.
@@ -34,3 +36,12 @@ pub const REQUEST: Duration = PROBE.saturating_mul(3);
 /// host brings up a real encode session for it, and the user opened this screen expecting to wait —
 /// but not [`HOST_WAIT`]: a host that needs minutes here has already answered the question.
 pub const SPEED_TEST: Duration = Duration::from_secs(20);
+
+/// The limits of one management request that may take `whole`: the connect gets [`PROBE`] of it,
+/// or all of a shorter one.
+pub fn limits(whole: Duration) -> Budget {
+    Budget {
+        connect: whole.min(PROBE),
+        whole,
+    }
+}

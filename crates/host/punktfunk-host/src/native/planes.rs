@@ -152,6 +152,7 @@ pub(super) fn spawn_input_plane(
     sinks: super::caps::SinkOffers,
     feedback_tx: tokio::sync::mpsc::Sender<punktfunk_core::quic::v2::dgram::Feedback>,
     knobs: SessionKnobs,
+    record: Option<super::abr::Recorder>,
     poses: Option<super::stream::vr::VrPoses>,
 ) -> Result<()> {
     let conn = scope.conn().clone();
@@ -200,6 +201,7 @@ pub(super) fn spawn_input_plane(
         mic_tx,
         input_tx,
         feedback_tx,
+        record,
         poses,
     );
     Ok(())
@@ -332,6 +334,7 @@ pub(super) fn spawn_planes(
         wired.shared.sinks.clone(),
         feedback_tx,
         who.knobs,
+        wired.shared.record.clone(),
         n.vr.as_ref()
             .map(super::stream::vr::VrSession::poses)
             .inspect(|poses| poses.send_output(conn.clone(), controls.grants.clone())),

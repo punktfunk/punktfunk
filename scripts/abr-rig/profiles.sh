@@ -222,4 +222,7 @@ roam_tunnel fixed_100m)" >&2
       return 1
       ;;
   esac
+  # A measurement run may put another rate or mode on a profile's link.
+  RATE_KBIT=${PF_RIG_RATE_KBIT:-$RATE_KBIT}
+  MODE=${PF_RIG_MODE:-$MODE}
 }

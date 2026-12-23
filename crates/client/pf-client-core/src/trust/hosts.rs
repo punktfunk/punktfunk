@@ -388,12 +388,18 @@ impl KnownHost {
         out
     }
 
-    /// Pin (`on`) or unpin preset `id`'s tile. A pin is kept once, at the end of the list.
-    pub fn set_pinned(&mut self, id: &str, on: bool) {
-        self.pinned_presets.retain(|x| x != id);
+    /// Pin (`on`) or unpin preset `id`'s tile. A new pin goes to the end of the list, and a pin
+    /// already there keeps its place. `true` if anything changed.
+    pub fn set_pinned(&mut self, id: &str, on: bool) -> bool {
+        if self.pinned_presets.iter().any(|x| x == id) == on {
+            return false;
+        }
         if on {
             self.pinned_presets.push(id.to_string());
+        } else {
+            self.pinned_presets.retain(|x| x != id);
         }
+        true
     }
 
     /// This title's binding, if it has one. Not resolved against the catalog here —
@@ -1371,13 +1377,13 @@ pub(crate) mod tests {
     #[test]
     fn set_pinned_keeps_one_entry_per_preset() {
         let mut h = KnownHost::default();
-        h.set_pinned("a", true);
-        h.set_pinned("b", true);
-        h.set_pinned("a", true);
-        assert_eq!(h.pinned_presets, ["b", "a"]);
-        h.set_pinned("b", false);
-        h.set_pinned("gone", false);
-        assert_eq!(h.pinned_presets, ["a"]);
+        assert!(h.set_pinned("a", true));
+        assert!(h.set_pinned("b", true));
+        assert!(!h.set_pinned("a", true), "a repeat changes nothing");
+        assert_eq!(h.pinned_presets, ["a", "b"]);
+        assert!(h.set_pinned("a", false));
+        assert!(!h.set_pinned("gone", false));
+        assert_eq!(h.pinned_presets, ["b"]);
     }
 
     /// Unpaired placeholders must not share the empty pin as a key: each would show the

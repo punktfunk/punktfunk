@@ -708,7 +708,11 @@ fn failure(e: &LibraryError, host: &str) -> glib::GString {
         LibraryError::PinMismatch => desktop::desktop_lib_failed_pin(host),
         LibraryError::NotPaired => desktop::desktop_lib_failed_not_paired(host),
         LibraryError::Http(code) => desktop::desktop_lib_failed_http(host, code),
-        LibraryError::Unreachable(_) => desktop::desktop_lib_failed_unreachable(host),
+        LibraryError::Unreachable(_)
+        | LibraryError::Timeout(_)
+        | LibraryError::BadReply(_)
+        | LibraryError::Tls(_)
+        | LibraryError::Identity(_) => desktop::desktop_lib_failed_unreachable(host),
     })
 }
 

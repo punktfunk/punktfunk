@@ -33,6 +33,7 @@ fn params() -> SessionParams {
         initial_qp: 26,
         vbv_frames: 1.0,
         full_range: true,
+        slices: 1,
     }
 }
 
@@ -104,14 +105,37 @@ fn the_encoder_emits_a_decodable_stream() {
     assert_eq!(planned, 30, "every access unit should plan");
 }
 
+/// A picture cut into slices, read by the client's planner and by ffmpeg.
+#[test]
+#[ignore = "needs a VAAPI encode device and ffmpeg"]
+fn every_slice_of_a_picture_decodes() {
+    let is_slice = |nal: &[u8]| matches!(nal[0] & 0x1f, 1 | 5);
+    common::every_slice_decodes(CodecParams::H264, "h264", is_slice, |aus, cut| {
+        let mut planner = pf_bitstream::h264::H264Planner::new();
+        for (i, au) in aus.iter().enumerate() {
+            let plan = planner
+                .plan_au(au)
+                .unwrap_or_else(|e| panic!("AU {i} did not plan: {e}"));
+            assert_eq!(plan.slices.len(), cut, "AU {i}");
+        }
+    });
+}
+
 /// The headline: two pictures are lost, the next is predicted from the newest slot
 /// the client still holds, and the client's own planner resolves that reference
 /// to the pre-loss picture. No IDR anywhere after the first.
 #[test]
 #[ignore = "needs a VAAPI encode device"]
 fn a_loss_recovers_on_an_anchored_p_not_an_idr() {
+    for slices in [1, 8] {
+        recovers_from_a_loss(slices);
+    }
+}
+
+fn recovers_from_a_loss(slices: u32) {
     let p = SessionParams {
         slots: 4,
+        slices,
         ..params()
     };
     let mut enc = open(p, CodecParams::H264).expect("an encoder");
@@ -135,11 +159,14 @@ fn a_loss_recovers_on_an_anchored_p_not_an_idr() {
         let plan = planner
             .plan_au(au)
             .unwrap_or_else(|e| panic!("AU {n} did not plan: {e}"));
-        let refs: Vec<u64> = plan
+        // Every slice names the picture's one reference.
+        assert_eq!(plan.slices.len(), slices as usize);
+        let mut refs: Vec<u64> = plan
             .slices
             .iter()
             .flat_map(|s| s.ref_list0.iter().map(|r| r.id))
             .collect();
+        refs.dedup();
         stored.push(plan.dpb.stored);
         // The client sees 0..=7 then 10: its reference must be 7's picture, not a
         // placeholder for the gap.
@@ -160,8 +187,15 @@ fn a_loss_recovers_on_an_anchored_p_not_an_idr() {
 #[test]
 #[ignore = "needs a VAAPI encode device"]
 fn distrust_with_no_anchor_keeps_the_chain() {
+    for slices in [1, 8] {
+        keeps_the_chain(slices);
+    }
+}
+
+fn keeps_the_chain(slices: u32) {
     let p = SessionParams {
         slots: 4,
+        slices,
         ..params()
     };
     let mut enc = open(p, CodecParams::H264).expect("an encoder");
@@ -172,11 +206,14 @@ fn distrust_with_no_anchor_keeps_the_chain() {
         let plan = planner
             .plan_au(au)
             .unwrap_or_else(|e| panic!("AU {n} did not plan: {e}"));
-        let refs: Vec<u64> = plan
+        // Every slice names the picture's one reference.
+        assert_eq!(plan.slices.len(), slices as usize);
+        let mut refs: Vec<u64> = plan
             .slices
             .iter()
             .flat_map(|s| s.ref_list0.iter().map(|r| r.id))
             .collect();
+        refs.dedup();
         if n > 0 {
             assert_eq!(refs, vec![stored[n - 1].expect("stored")], "AU {n}");
         }

@@ -8,6 +8,7 @@ use super::recovery::ResendRing;
 use super::*;
 use crate::native::bitrate::apply_fec_target;
 use crate::session_status::unpack_mode;
+use punktfunk_core::abr::record::Sent;
 
 /// The AU-level fields of one encoded AU: the same on its whole-AU message and on every
 /// chunk of a streamed one.
@@ -151,6 +152,8 @@ fn handle_chunk(
                 .map_err(|e| anyhow!("begin_streamed_frame: {e:?}"))?,
         );
         pacer.begin(0);
+        let (pace_kbps, bitrate_kbps) = pacer.rates_kbps();
+        session.note_rates(pace_kbps, bitrate_kbps);
         session.drain_plaintext(|_| {});
         ring.begin(m.frame_index);
     }
@@ -319,6 +322,10 @@ pub(super) struct SendStats {
     /// Sealed wire bytes go here after every turn of the loop; the control task diffs them into
     /// the per-minute `link health` line's `egress_mbps` and the shared-path share window.
     pub(super) counters: Arc<crate::session_status::SessionCounters>,
+    /// Gets the first screen's frames: how each left and what it waited for.
+    pub(super) record: Option<crate::native::abr::Recorder>,
+    /// The pace the host's rule decided, where it decides.
+    pub(super) decided: Option<Arc<crate::native::abr::Decided>>,
 }
 
 /// Whether this session may accept a mid-stream `Reconfigure`.
@@ -473,11 +480,14 @@ pub(super) fn send_loop(
         streamed: None,
         deferred: std::collections::VecDeque::new(),
         burst: None,
+        waited: false,
+        queued: false,
         perf_line: PerfLine::new(&stats),
         wire,
         stats,
     };
     apply_fec_target(&mut lp.session, &lp.fec_target);
+    let mut sending = false;
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -489,8 +499,12 @@ pub(super) fn send_loop(
             Some(b) if lp.streamed.is_none() => b.next_due().min(IDLE_TICK),
             _ => IDLE_TICK,
         };
-        match frame_rx.recv_timeout(wait) {
+        // A message already here after a turn that sent one came meanwhile.
+        let ready = frame_rx.try_recv();
+        lp.waited = std::mem::take(&mut sending) && ready.is_ok();
+        match ready.or_else(|_| frame_rx.recv_timeout(wait)) {
             Ok(send_msg) => {
+                sending = true;
                 if !lp.step(send_msg) || !lp.drain_deferred() {
                     break;
                 }
@@ -532,6 +546,10 @@ struct SendLoop {
     /// frame from its first chunk to its last.
     deferred: std::collections::VecDeque<FrameMsg>,
     burst: Option<ProbeBurst>,
+    /// The message in hand waited in the channel behind the one before it.
+    waited: bool,
+    /// The frame in hand did, its first message.
+    queued: bool,
     perf_line: PerfLine,
     wire: WireLine,
 }
@@ -617,13 +635,19 @@ impl SendLoop {
 
     /// `R` for the next AU from the live bitrate, the client's link report, a pinned wall and
     /// the session's refutation, logged when `L` moves and once, with its evidence, when the
-    /// refutation caps it.
+    /// refutation caps it. Where the host's rule decides, its pace is `R` and the rest says
+    /// nothing.
     fn pace_next(&mut self) {
         use crate::send_pacing as sp;
         let stats = &self.stats;
         let bitrate_kbps = stats.bitrate_kbps.load(Ordering::Relaxed);
         let reported = stats.link_kbps.load(Ordering::Relaxed);
         let shape = sp::Shape::from_u8(stats.shape.load(Ordering::Relaxed));
+        if let Some(decided) = &stats.decided {
+            let wake = shape == sp::Shape::Wake;
+            self.pacer.decide(bitrate_kbps, decided.pace_kbps(), wake);
+            return;
+        }
         let wall = sp::pinned_wall(stats.link_paced, reported, bitrate_kbps);
         // Bound one frame's spread to ~2 intervals so a big IDR cannot back the channel
         // up into the encode loop. hz 0 = not yet known → the absolute ceiling alone.
@@ -693,6 +717,7 @@ impl SendLoop {
             SendMsg::Chunk(_) | SendMsg::Resend => None,
         };
         if let Some(m) = opens {
+            self.queued = self.waited;
             self.session.set_epoch(m.epoch);
             self.session.set_stream(m.stream);
             // A streamed AU whose tail never came is forfeit; its sentinels are already out.
@@ -764,7 +789,30 @@ impl SendLoop {
         }
     }
 
-    /// An AU is on the wire: the bring-up mark, host timing, the spread EWMA, the windows and a
+    /// The facts of a frame that left, into the session's record.
+    fn record(&self, m: &AuMeta, stat: &PaceStat) {
+        let Some(record) = &self.stats.record else {
+            return;
+        };
+        let measured = (m.encode_us, m.queue_us, m.repeat);
+        let (encode_us, encode_wait_us) = crate::native::abr::encode_times(measured, m.driver);
+        let (pace_kbps, target_kbps) = self.pacer.rates_kbps();
+        let sent = Sent {
+            index: m.frame_index,
+            key: m.flags & u32::from(FLAG_SOF) != 0,
+            repeat: m.repeat,
+            queued: self.queued,
+            parity_pct: self.session.fec_percent(),
+            pace_kbps,
+            target_kbps,
+            encode_us,
+            encode_wait_us,
+            ..Sent::default()
+        };
+        record.sent(&stat.hand_off, sent);
+    }
+
+    /// An AU is on the wire: the bring-up mark, its record, host timing, the spread EWMA, the windows and a
     /// keyframe's departure, each the first screen's alone. `taken_ns`: when the send thread took
     /// up its last message.
     fn sent(&mut self, m: &AuMeta, stat: &PaceStat, taken_ns: u64) {
@@ -781,6 +829,7 @@ impl SendLoop {
         let probe = m.flags & FLAG_PROBE as u32 != 0;
         if !probe {
             self.stats.bringup.finish("first_packet");
+            self.record(m, stat);
         }
         let host_us = (now_ns().saturating_sub(m.capture_ns) / 1000).min(u32::MAX as u64) as u32;
         if let Some(tc) = self.timing_conn.as_ref().filter(|_| !probe) {
@@ -1060,6 +1109,17 @@ mod tests {
         shape: crate::send_pacing::Shape,
         refuted: bool,
     ) -> Spawned {
+        spawn_recorded(transport, shape, refuted, None, None)
+    }
+
+    /// [`spawn_loop`] with a record to write to and the rule's decisions to act on.
+    fn spawn_recorded(
+        transport: Box<dyn Transport>,
+        shape: crate::send_pacing::Shape,
+        refuted: bool,
+        record: Option<crate::native::abr::Recorder>,
+        decided: Option<Arc<crate::native::abr::Decided>>,
+    ) -> Spawned {
         use punktfunk_core::config::{Config, FecConfig, FecScheme, Role};
         let cfg = Config {
             role: Role::Host,
@@ -1112,6 +1172,8 @@ mod tests {
             driver_dropped: Arc::new(AtomicU64::new(0)),
             keyframe_left: Default::default(),
             counters: counters.clone(),
+            record,
+            decided,
         };
         let thread = std::thread::spawn({
             let stop = stop.clone();
@@ -1231,6 +1293,85 @@ mod tests {
         assert!(capped >= Duration::from_millis(100), "{capped:?}");
         let floor = spread(false);
         assert!(floor < Duration::from_millis(100), "{floor:?}");
+    }
+
+    /// The record holds each frame of the first screen as it left: the bytes and packets the
+    /// client gets, whether it waited for the frame before it, a run for each slice.
+    #[test]
+    fn each_frame_leaves_its_facts() {
+        use super::{Sent, FLAG_SOF};
+        use std::time::Duration;
+        let (host_tp, client_tp) = punktfunk_core::transport::loopback_pair(0, 0);
+        let (record, sent) = crate::native::abr::for_test();
+        let shape = crate::send_pacing::Shape::Auto;
+        let (frame_tx, _, stop, _, thread) =
+            spawn_recorded(Box::new(host_tp), shape, true, Some(record), None);
+        let meta = |index, stream, flags| match frame(index) {
+            SendMsg::Frame(f) => AuMeta {
+                stream,
+                flags,
+                encode_us: 900,
+                queue_us: 30,
+                ..f.meta
+            },
+            _ => unreachable!(),
+        };
+        let data = vec![3u8; 60 * 1024];
+        let whole = |meta| {
+            let data = data.clone();
+            frame_tx
+                .send(SendMsg::Frame(FrameMsg { data, meta }))
+                .unwrap()
+        };
+        // Capped at 30 Mbit/s the first takes 20 ms, so the second waits for it.
+        whole(meta(4, 0, u32::from(FLAG_SOF)));
+        whole(meta(5, 0, 0));
+        whole(meta(5, 1, 0));
+        std::thread::sleep(Duration::from_millis(400));
+        for first in [true, false] {
+            let chunk = ChunkMsg {
+                data: data.clone(),
+                first,
+                last: !first,
+                meta: meta(6, 0, 0),
+            };
+            frame_tx.send(SendMsg::Chunk(chunk)).unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let (mut packets, mut bytes) = (0, 0);
+        let mut quiet = std::time::Instant::now();
+        while quiet.elapsed() < Duration::from_millis(200) {
+            match client_tp.recv().unwrap() {
+                Some(p) => {
+                    (packets, bytes) = (packets + 1, bytes + p.len() as u64);
+                    quiet = std::time::Instant::now();
+                }
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(frame_tx);
+        thread.join().unwrap();
+        let sent = sent();
+        let of = |f: fn(&Sent) -> (u32, bool, bool)| sent.iter().map(f).collect::<Vec<_>>();
+        let want = [(4, true, false), (5, false, true), (6, false, false)];
+        assert_eq!(of(|s| (s.index, s.key, s.queued)), want);
+        assert!(sent.iter().all(|s| s.encode_us == Some(900)
+            && s.encode_wait_us == Some(30)
+            && s.refused == 0
+            && s.parity_pct == 25
+            && s.target_kbps == 20_000
+            && s.pace_kbps == 30_000));
+        let first_screen: (u32, u64) = sent
+            .iter()
+            .fold((0, 0), |n, s| (n.0 + s.packets, n.1 + s.bytes()));
+        // The further screen's frame has no entry, and the size of frame 5.
+        let further = (sent[1].packets, sent[1].bytes());
+        assert_eq!(
+            (packets, bytes),
+            (first_screen.0 + further.0, first_screen.1 + further.1)
+        );
+        assert!(sent[2].runs.len() >= 2, "{:?}", sent[2]);
     }
 
     /// A client's NACK on the send thread: the frame went out whole, then the shards the
@@ -1441,6 +1582,7 @@ mod tests {
         let stat = PaceStat {
             spread_us: 50,
             paced: true,
+            hand_off: Default::default(),
         };
         let names = |w: &mut PerfWindow| -> Vec<String> {
             w.stages().into_iter().map(|s| s.name).collect()
