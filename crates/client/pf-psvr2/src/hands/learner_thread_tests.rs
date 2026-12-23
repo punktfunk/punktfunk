@@ -68,8 +68,8 @@ impl Drop for Dir {
 }
 
 /// A made-up headset: what its factory says, and where its cameras really look.
-struct Made {
-    factory: CameraCalibration,
+pub(crate) struct Made {
+    pub(crate) factory: CameraCalibration,
     /// Where the pose record's places put camera 0 in the head, before word 88 is taken back.
     camera0: Rigid,
     /// Those places: cameras 0, 2 and 3 in the head.
@@ -78,7 +78,7 @@ struct Made {
 }
 
 /// `number` tells two headsets apart: by one number of a lens.
-fn made(number: usize) -> Made {
+pub(crate) fn made(number: usize) -> Made {
     let mut camera0 = CAMERA0;
     camera0.p[0] += 0.005;
     let at = spoiled(&USUAL).map(|eye| camera0.compose(eye.at));
@@ -1329,6 +1329,58 @@ fn until_ended(s: &Session) {
         let waited = from.elapsed();
         assert!(waited < Duration::from_secs(60), "it was not told to end");
         std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// [`Controllers`](crate::Controllers) started with `dir`, given the made-up headset's camera
+/// calibration and ten exposures: too few to learn from. How many of them were solved, which takes
+/// a tracker, so a rig from the file.
+fn solved_after_a_start(c: &crate::Controllers, s: &mut Session, dir: &Dir) -> u64 {
+    assert!(c.learn_hands(Some(&dir.0)));
+    assert_eq!(c.take_cameras(s.made.factory.clone()), Some(true));
+    let t = c.tracking().unwrap();
+    for _ in 0..10 {
+        t.learner().settle();
+        let _ = s.headset.feed_pose(&s.pose_record(), s.t);
+        let _ = c.feed_lights(&s.packet(), s.t + LIGHTS_WAY_NS);
+        s.t += EXPOSURE_NS;
+    }
+    c.hands_status().unwrap().exposures
+}
+
+/// The app's start without a file: nothing is solved the first time, and from the first exposure on
+/// once a session left its file. The placing ends when the learner's thread is gone, and a start
+/// after it has a thread of its own that reads the file again.
+#[test]
+fn a_start_after_an_end_reads_the_stored_file() {
+    let dir = Dir::new("app");
+    let mut s = Session::new(made(0), None);
+    let c = crate::Controllers::new(s.headset.clone());
+    assert_eq!(solved_after_a_start(&c, &mut s, &dir), 0);
+    assert!(!dir.0.exists(), "made with the first file");
+    drop(learned(made(0), Some(&dir)));
+    for _ in 0..2 {
+        let t = c.tracking().unwrap();
+        let gate = t.learner().desk().gate(0);
+        while !t.learner().desk().held() {
+            let _ = c.feed_lights(&s.packet(), s.t + LIGHTS_WAY_NS);
+            s.t += 100 * MS;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        c.end_hands();
+        // Every "off" had its time.
+        s.t += 10_000 * MS;
+        c.next_output(Side::Left, s.t);
+        assert!(c.hands_status().is_some(), "the thread is inside a piece");
+        assert!(!c.learn_hands(Some(&dir.0)));
+        drop(gate);
+        let from = std::time::Instant::now();
+        while c.hands_status().is_some() {
+            assert!(from.elapsed() < Duration::from_secs(60), "it goes on");
+            c.next_output(Side::Left, s.t);
+        }
+        assert!(t.learner().ended());
+        assert_eq!(solved_after_a_start(&c, &mut s, &dir), 10);
     }
 }
 
