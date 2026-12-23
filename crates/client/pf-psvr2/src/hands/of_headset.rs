@@ -10,10 +10,10 @@
 //! x, y, z, w.
 
 use super::calibration::{Calibration, CalibrationError, Camera, Controller, Place};
-use super::{conj, from_rotvec, light_table, rotate, Rigid};
+use super::{conj, from_rotvec, light_table, qmul, rotate, rotvec, Rigid};
 use crate::psvr2::protocol::SlamRecord;
 use crate::tracking::head::SLAM_TO_HEAD;
-use crate::{CameraCalibration, CameraLink, Side, CAMERAS};
+use crate::{CameraCalibration, CameraLens, CameraLink, Side, CAMERAS};
 
 /// fx fy cx cy k1 k2 k3 k4, near the mean of the four lenses measured. Any smooth lens close to a
 /// camera's own serves: each light is moved onto it by that camera's factory formula, and by at
@@ -55,6 +55,11 @@ const TURN_WORD: usize = 90;
 /// Radians, 5 degrees: a larger turn is not the one that word was seen to hold, 0 to 1.91 degrees.
 const TURN_LIMIT: f64 = 0.0873;
 
+/// Metres, and radians for 0.1 degrees: how far two links may disagree about one camera.
+const LINKS_MISS: (f64, f64) = (1e-3, 0.001_75);
+/// Metres between any two cameras of a headset. Those of the one measured are 7 to 14 cm apart.
+const CAMERAS_APART: std::ops::RangeInclusive<f64> = 0.01..=0.3;
+
 impl Calibration {
     /// The calibration of the headset that sent `cameras`, with no file. `pose_record` is any of
     /// its head pose records (interface 3, 512 bytes). Without one, or with one whose camera
@@ -67,16 +72,14 @@ impl Calibration {
         pose_record: Option<&[u8]>,
     ) -> Result<Calibration, CalibrationError> {
         let range = CalibrationError::Range;
-        if cameras.lenses.len() != CAMERAS {
-            return Err(range("cameras"));
-        }
+        let lenses = lenses(&cameras.lenses).ok_or(range("cameras"))?;
         let beside = beside_camera0(&cameras.links).ok_or(range("camera links"))?;
         let camera0 = camera0_in_head(&beside, pose_record).unwrap_or_else(|cause| {
             tracing::warn!(%cause, "vr camera places not read from the headset, assumed ones used");
             CAMERA0
         });
         let camera = |c: usize| {
-            let lens = &cameras.lenses[c];
+            let lens = lenses[c];
             let matrix = lens.matrix.iter().flatten().map(|v| f64::from(*v));
             let mut factory = [0.0; 29];
             for (to, from) in factory.iter_mut().zip(matrix.chain(lens.distortion)) {
@@ -122,18 +125,36 @@ fn controller(side: Side) -> Controller {
     }
 }
 
-/// Every camera in camera 0's frame, by the factory's links. `None` unless they join all four
-/// and each turn is one.
+/// The lens of each camera, by its number. `None` unless each of the four has one, and only one.
+fn lenses(all: &[CameraLens]) -> Option<[&CameraLens; CAMERAS]> {
+    let mut own = [None; CAMERAS];
+    for lens in all {
+        if let Some(place) = own.get_mut(lens.id as usize) {
+            if place.replace(lens).is_some() {
+                return None;
+            }
+        }
+    }
+    let [a, b, c, d] = own;
+    Some([a?, b?, c?, d?])
+}
+
+/// Every camera in camera 0's frame, by the factory's links. `None` unless they join all four,
+/// agree with each other and put the cameras as far apart as those of a headset are.
 fn beside_camera0(links: &[CameraLink]) -> Option<[Rigid; CAMERAS]> {
     let mut at = [None; CAMERAS];
     at[0] = Some(Rigid {
         p: [0.0; 3],
         q: [0.0, 0.0, 0.0, 1.0],
     });
-    // Each round joins at least one more camera, in whatever order the links come.
-    for _ in 1..CAMERAS {
+    // Each round joins at least one more camera, in whatever order the links come. The last one
+    // only compares.
+    for _ in 0..CAMERAS {
         for link in links {
             let (to, from) = (usize::from(link.to), usize::from(link.from));
+            if to.max(from) >= CAMERAS {
+                continue;
+            }
             // The factory's axes have y down and z forwards.
             let [x, y, z] = link.translation.map(f64::from);
             let [qx, qy, qz, qw] = turn_of(link.rotation.map(|row| row.map(f64::from)))?;
@@ -141,15 +162,31 @@ fn beside_camera0(links: &[CameraLink]) -> Option<[Rigid; CAMERAS]> {
                 p: [x, -y, -z],
                 q: [qx, -qy, -qz, qw],
             };
-            match (*at.get(from)?, *at.get(to)?) {
+            match (at[from], at[to]) {
                 (Some(known), None) => at[to] = Some(known.compose(to_in_from)),
                 (None, Some(known)) => at[from] = Some(known.compose(to_in_from.inverse())),
-                _ => {}
+                (Some(known), Some(placed)) => {
+                    let (off, turn) = apart(known.compose(to_in_from), placed);
+                    if !(off <= LINKS_MISS.0 && turn <= LINKS_MISS.1) {
+                        return None;
+                    }
+                }
+                (None, None) => {}
             }
         }
     }
     let [a, b, c, d] = at;
-    Some([a?, b?, c?, d?])
+    let all = [a?, b?, c?, d?];
+    let mut pairs = (0..CAMERAS).flat_map(|k| (0..k).map(move |j| (j, k)));
+    pairs
+        .all(|(j, k)| CAMERAS_APART.contains(&apart(all[j], all[k]).0))
+        .then_some(all)
+}
+
+/// Metres and radians between two places.
+fn apart(a: Rigid, b: Rigid) -> (f64, f64) {
+    let off = std::array::from_fn(|k| a.p[k] - b.p[k]);
+    (length(off), length(rotvec(qmul(conj(b.q), a.q))))
 }
 
 /// Camera 0 in the head, from the camera places in a head pose record, or why they do not give it.
@@ -300,10 +337,8 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::calibration::tests::FACTORY;
-    use super::super::{qmul, rotvec};
     use super::*;
     use crate::recording::{Reader, Stream};
-    use crate::CameraLens;
 
     /// `turn` as a matrix row by row, in the factory's axes: y down, z forwards.
     fn matrix([x, y, z, w]: [f64; 4]) -> [[f32; 3]; 3] {
@@ -383,20 +418,16 @@ pub(super) mod tests {
     }
 
     /// Millimetres and degrees between a camera's place in the head and `want`.
-    fn apart(camera: &Camera, want: Rigid) -> (f64, f64) {
-        let Place {
-            position,
-            orientation,
-        } = camera.in_head;
-        let turn = length(rotvec(qmul(conj(want.q), orientation))).to_degrees();
-        let off = std::array::from_fn(|k| position[k] - want.p[k]);
-        (length(off) * 1e3, turn)
+    fn off(camera: &Camera, want: Rigid) -> (f64, f64) {
+        let (p, q) = (camera.in_head.position, camera.in_head.orientation);
+        let (off, turn) = apart(Rigid { p, q }, want);
+        (off * 1e3, turn.to_degrees())
     }
 
     #[track_caller]
     fn same_places(c: &Calibration, want: [Rigid; 4]) {
         for (k, (camera, want)) in c.cameras.iter().zip(want).enumerate() {
-            let (mm, turn) = apart(camera, want);
+            let (mm, turn) = off(camera, want);
             assert!(mm < 0.001 && turn < 0.001, "camera {k}: {mm} mm, {turn}");
         }
     }
@@ -425,54 +456,149 @@ pub(super) mod tests {
         assert_eq!(c.cameras[3].size, [508, 508]);
     }
 
-    /// The links come in any order, and a camera none of them names is no camera.
+    /// What `of_headset` makes of `four()` with an edit, or the number it refuses.
+    fn edited(edit: impl FnOnce(&mut CameraCalibration)) -> Result<Calibration, &'static str> {
+        let mut h = headset(four());
+        edit(&mut h);
+        match Calibration::of_headset(&h, Some(&record(sent(&four()), 0.0))) {
+            Ok(c) => Ok(c),
+            Err(CalibrationError::Range(what)) => Err(what),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    type Edit = fn(&mut CameraCalibration);
+
     #[test]
-    fn the_links_join_all_four_or_none() {
-        let good = record(sent(&four()), 0.0);
-        let of = |edit: &dyn Fn(&mut CameraCalibration)| {
-            let mut h = headset(four());
-            edit(&mut h);
-            Calibration::of_headset(&h, Some(&good))
-        };
-        same_places(&of(&|h| h.links.reverse()).unwrap(), four());
-        same_places(&of(&|h| h.links.rotate_left(1)).unwrap(), four());
+    fn the_links_come_in_any_order() {
+        same_places(&edited(|h| h.links.reverse()).unwrap(), four());
+        same_places(&edited(|h| h.links.rotate_left(1)).unwrap(), four());
         let row = links(&four(), [(3, 2), (2, 1), (1, 0)]);
-        same_places(&of(&|h| h.links.clone_from(&row)).unwrap(), four());
-        type Edit = fn(&mut CameraCalibration);
+        same_places(&edited(|h| h.links = row).unwrap(), four());
+        // A link of a camera that is none of the four says nothing about them.
+        for (to, from) in [(4, 0), (0, 200)] {
+            let more = |h: &mut CameraCalibration| {
+                let rotation = [[0.0; 3]; 3];
+                let link = CameraLink {
+                    to,
+                    from,
+                    rotation,
+                    ..h.links[0].clone()
+                };
+                h.links.insert(0, link);
+            };
+            same_places(&edited(more).unwrap(), four());
+        }
+    }
+
+    #[test]
+    fn links_that_do_not_place_four_cameras_are_refused() {
         let edits: [Edit; 8] = [
             |h| h.links.truncate(2),
             |h| h.links[0].to = 4,
-            |h| h.links[0].from = 200,
             |h| h.links[1].rotation = [[0.0; 3]; 3],
             |h| h.links[1].rotation[2] = h.links[1].rotation[2].map(|v| -v),
             |h| h.links[1].rotation[0][1] = f32::NAN,
-            |h| h.lenses.truncate(3),
-            |h| h.lenses.push(h.lenses[0].clone()),
+            |h| h.links[1].translation[0] = f32::INFINITY,
+            |h| h.links[0].translation = [f32::NAN; 3],
+            |h| h.links.iter_mut().for_each(|l| l.translation = [0.0; 3]),
         ];
         for (k, edit) in edits.into_iter().enumerate() {
-            assert!(of(&edit).is_err(), "edit {k}");
+            assert_eq!(edited(edit).err(), Some("camera links"), "edit {k}");
+        }
+    }
+
+    /// A second link between two cameras, 1 mm or 0.1 degrees from the first, wherever it stands.
+    #[test]
+    fn a_link_that_disagrees_is_refused() {
+        let off = |mm: f64, turn: f64, pair: (usize, usize)| {
+            let moved = |at: usize| {
+                let mut h = headset(four());
+                let mut other = links(&four(), [pair; 3]).remove(0);
+                other.translation[1] += (mm * 1e-3) as f32;
+                let q = turn_of(other.rotation.map(|r| r.map(f64::from))).unwrap();
+                let [x, y, z, w] = qmul(q, degrees([turn, 0.0, 0.0]));
+                other.rotation = matrix([x, -y, -z, w]);
+                h.links.insert(at, other);
+                edited(|own| *own = h).err()
+            };
+            [moved(0), moved(3)]
+        };
+        for pair in [(0, 1), (1, 0), (3, 0), (1, 2)] {
+            assert_eq!(off(0.8, 0.0, pair), [None; 2], "{pair:?}");
+            assert_eq!(off(1.2, 0.0, pair), [Some("camera links"); 2], "{pair:?}");
+            assert_eq!(off(0.0, 0.08, pair), [None; 2], "{pair:?}");
+            assert_eq!(off(0.0, 0.12, pair), [Some("camera links"); 2], "{pair:?}");
+        }
+        // A camera beside itself, asked before the camera has a place.
+        let mut row = links(&four(), [(3, 2), (2, 1), (1, 0)]);
+        row.insert(
+            0,
+            CameraLink {
+                to: 3,
+                from: 3,
+                ..row[0].clone()
+            },
+        );
+        assert_eq!(edited(|h| h.links = row).err(), Some("camera links"));
+    }
+
+    /// Camera 1 `m` to the right of camera `beside`.
+    #[test]
+    fn cameras_at_one_point_or_far_apart_are_refused() {
+        for (beside, m, refused) in [
+            (0, 0.009, true),
+            (0, 0.011, false),
+            (3, 0.009, true),
+            (2, 0.29, false),
+            (2, 0.31, true),
+        ] {
+            let mut at = four();
+            at[1].p = at[beside].p;
+            at[1].p[0] += m;
+            let got = edited(|h| *h = headset(at)).err();
+            assert_eq!(got, refused.then_some("camera links"), "{m} from {beside}");
+        }
+    }
+
+    /// A camera takes the lens with its number, wherever it stands.
+    #[test]
+    fn each_camera_takes_its_own_lens() {
+        let numbered = |ids: &[u32]| {
+            edited(|h| {
+                let lens = |id: &u32| {
+                    let mut lens = h.lenses[0].clone();
+                    (lens.id, lens.matrix[0][2]) = (*id, 500.0 + *id as f32);
+                    lens
+                };
+                h.lenses = ids.iter().map(lens).collect();
+            })
+            .map(|c| c.cameras.map(|c| c.factory[2]))
+        };
+        let own = Ok([500.0, 501.0, 502.0, 503.0]);
+        assert_eq!(numbered(&[0, 1, 2, 3]), own);
+        assert_eq!(numbered(&[2, 0, 3, 1]), own);
+        assert_eq!(numbered(&[7, 0, 1, 2, 3]), own);
+        for ids in [
+            &[0, 0, 3, 2][..],
+            &[0, 1, 2],
+            &[1, 2, 3, 4],
+            &[0, 1, 2, 3, 1],
+        ] {
+            assert_eq!(numbered(ids), Err("cameras"), "{ids:?}");
         }
     }
 
     /// The checks of the file hold here too.
     #[test]
     fn factory_numbers_out_of_range_are_refused() {
-        type Edit = fn(&mut CameraCalibration);
-        let edits: [(&str, Edit); 5] = [
+        let edits: [(&str, Edit); 3] = [
             ("factory_lens", |h| h.lenses[0].matrix[0][0] = 0.0),
             ("factory_lens", |h| h.lenses[1].distortion[4] = f64::NAN),
             ("size", |h| h.lenses[2].width = 0),
-            ("in_head", |h| h.links[0].translation[1] = 3.0),
-            ("in_head", |h| h.links[1].translation[0] = f32::INFINITY),
         ];
         for (what, edit) in edits {
-            let mut h = headset(four());
-            edit(&mut h);
-            let refused = Calibration::of_headset(&h, None);
-            assert!(
-                matches!(refused, Err(CalibrationError::Range(w)) if w == what),
-                "{what}: {refused:?}"
-            );
+            assert_eq!(edited(edit).err(), Some(what));
         }
     }
 
@@ -509,7 +635,7 @@ pub(super) mod tests {
         at[2].p = [-0.06690, 0.05905, -0.10156];
         at[3].p = [0.06639, 0.05903, -0.10130];
         let c = Calibration::of_headset(&headset(at), Some(&first.data)).unwrap();
-        let (mm, turn) = apart(&c.cameras[0], at[0]);
+        let (mm, turn) = off(&c.cameras[0], at[0]);
         assert!(mm < 0.05 && turn < 0.05, "{mm} mm, {turn} degrees");
     }
 
@@ -557,7 +683,7 @@ pub(super) mod tests {
                 p: [-0.0364, -0.0106, -0.1076],
                 q: [-0.256178, 0.110912, -0.038096, 0.959489],
             };
-            let (mm, turn) = apart(&c.cameras[0], constant);
+            let (mm, turn) = off(&c.cameras[0], constant);
             assert!(mm < 1e-3 && turn < 1e-3, "{cause}: {mm} mm, {turn}");
         }
         // Half of that is a place read.
