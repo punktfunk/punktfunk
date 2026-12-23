@@ -115,9 +115,12 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
             let before = queue.borrow().len();
             let data: Rc<dyn Any> = match ev {
                 Did::Move(dir) => Rc::new(dir),
-                Did::Activate | Did::Focus | Did::Secondary | Did::Tertiary | Did::Back => {
-                    Rc::new(())
-                }
+                Did::Activate
+                | Did::Focus
+                | Did::Rest
+                | Did::Secondary
+                | Did::Tertiary
+                | Did::Back => Rc::new(()),
             };
             // The tree has chosen the node; the virtual DOM asks no other.
             runtime.handle_event(ev.name(), Event::new(data, false), ElementId(name));
@@ -514,6 +517,7 @@ pub(crate) mod dioxus_elements {
         onactivate: ()
         onmove: MenuDir
         onfocus: ()
+        onrest: ()
         onsecondary: ()
         ontertiary: ()
         onback: ()

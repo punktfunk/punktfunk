@@ -785,6 +785,56 @@ fn a_list_and_a_centred_row_jump_under_reduce_motion() {
     assert!(s.offset > 0.0 && !s.following());
 }
 
+/// The row tells the card it goes by when that card stands: once for each card, wherever focus
+/// has gone since, and never the ones it passes.
+#[test]
+fn a_carousel_tells_its_card_that_it_rests() {
+    use MenuDir::{Down, Right};
+    let (mut tree, [row, _], cards) = page(12, Follow::Start);
+    let kc = crate::anim::springs::FOCUS.kc();
+    for card in &cards {
+        tree.listen(*card, "rest", true);
+    }
+    let run = |tree: &mut Tree, frames: usize| {
+        let mut heard = Vec::new();
+        for _ in 0..frames {
+            frame_heard(tree, (400.0, 300.0), 1.0, &mut |name, ev| {
+                heard.push((name, ev));
+                true
+            });
+        }
+        heard
+    };
+    let rests = |card| (card, Event::Rest);
+    assert_eq!(
+        run(&mut tree, 60),
+        [rests(0)],
+        "the row stands from the start"
+    );
+    tree.menu(MenuEvent::Move(Right), &mut |_, _| false);
+    assert_eq!(run(&mut tree, 5), [], "it glides");
+    tree.menu(MenuEvent::Move(Right), &mut |_, _| false);
+    tree.menu(MenuEvent::Move(Down), &mut |_, _| false);
+    let heard = run(&mut tree, 90);
+    assert_eq!(heard, [rests(2), rests(13)], "and the verb");
+
+    // At the row's end nothing scrolls, and the card's own motion counts.
+    let last = cards[11];
+    tree.set(last, Attr::Send(Moves::Scale, Some(To(1.0, kc))));
+    tree.menu(MenuEvent::Move(MenuDir::Up), &mut |_, _| false);
+    for _ in 0..8 {
+        tree.menu(MenuEvent::Move(Right), &mut |_, _| false);
+    }
+    run(&mut tree, 90);
+    tree.menu(MenuEvent::Move(Right), &mut |_, _| false);
+    tree.set(last, Attr::Send(Moves::Scale, Some(To(1.1, kc))));
+    assert_eq!(run(&mut tree, 5), [], "it grows");
+    assert_eq!(run(&mut tree, 90), [rests(11)]);
+    tree.remove(last);
+    assert_eq!(run(&mut tree, 90), [rests(10)], "what took its place");
+    assert_eq!(tree.current(row), Some(cards[10]));
+}
+
 #[test]
 fn a_centred_row_goes_back_to_its_start_without_focus() {
     use MenuDir::{Down, Right, Up};

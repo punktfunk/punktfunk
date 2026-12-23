@@ -24,7 +24,7 @@ const BESIDE: f32 = 0.1;
 
 impl Tree {
     /// Draws the tree in `rect`, `dt` seconds after the last frame. `fire` hears where focus
-    /// lands when it has no target to rest on.
+    /// lands when it has no target to rest on, and what has come to rest.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn frame(
         &mut self,
@@ -54,6 +54,7 @@ impl Tree {
         let at = self.step(ui, dt);
         self.run(k, dt, self.fresh || ui.reduce_motion);
         self.paint(canvas, ui, fonts, k, dt, at);
+        self.rest_current(fire);
         self.fresh = false;
         self.done = std::mem::take(&mut self.work);
     }

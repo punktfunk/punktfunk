@@ -8,6 +8,7 @@
 //! read that.
 
 use super::tree::{Kind, Node, Tree};
+use super::{Event, Fire};
 use crate::anim::{entrances, Entrance, EntranceAt, Spring, BUMP_V, ENTER_RISE, ENTER_SCALE};
 use crate::el::Axis;
 use pf_client_core::menu_nav::MenuDir;
@@ -211,6 +212,25 @@ impl Tree {
             || self.targets().iter().any(|n| self.node(*n).lit != lit(n))
             || (self.moving().iter())
                 .any(|n| !self.node(*n).motion.as_ref().is_some_and(|m| m.still()))
+    }
+
+    /// Tells each scroll's current target that it has come to rest, once it has.
+    pub(super) fn rest_current(&mut self, fire: Fire) {
+        for i in 0..self.scrolls().len() {
+            let scroll = self.scrolls()[i];
+            let Kind::Scroll(s) = &self.node(scroll).kind else {
+                continue;
+            };
+            let Some((on, _)) = s.current.filter(|_| !s.rested) else {
+                continue;
+            };
+            let moves = (self.node(on).motion.as_ref()).is_some_and(|m| !m.still());
+            if moves || s.scroll.moving() || s.scroll.following() {
+                continue;
+            }
+            self.scrolled(scroll).expect("a scroll").rested = true;
+            self.fire(on, Event::Rest, fire);
+        }
     }
 
     /// A move `dir` from `from` was refused: the container that takes it is kicked back.

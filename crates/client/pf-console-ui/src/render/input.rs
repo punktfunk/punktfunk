@@ -239,7 +239,7 @@ impl Tree {
     }
 
     /// The scroll `node` stands in, laid out or not.
-    fn around(&self, node: NodeId) -> Option<NodeId> {
+    pub(super) fn around(&self, node: NodeId) -> Option<NodeId> {
         let mut up = std::iter::successors(self.nodes.parent(node), |n| self.nodes.parent(*n));
         up.find(|n| matches!(self.node(*n).kind, Kind::Scroll(_)))
     }
@@ -269,9 +269,31 @@ impl Tree {
     fn give(&mut self, to: NodeId, fire: Fire) {
         self.away = false;
         self.focus = Some(to);
+        self.make_current(to);
         // Now and not with the next frame: a second step can come before it.
         self.places.remember(self.focus.map(id));
         self.fire(to, Event::Focus, fire);
+    }
+
+    /// `node` has focus now, so its scroll goes by it.
+    fn make_current(&mut self, node: NodeId) {
+        let Some(scroll) = self.around(node) else {
+            return;
+        };
+        let mut held = (self.targets().iter()).filter(|t| self.around(**t) == Some(scroll));
+        let at = held.position(|t| *t == node).unwrap_or(0);
+        let s = self.scrolled(scroll).expect("a scroll");
+        s.rested &= s.current.is_some_and(|c| c.0 == node);
+        s.current = Some((node, at));
+    }
+
+    /// The target of `scroll` that has focus, or had it last.
+    #[cfg(test)]
+    pub(super) fn current(&self, scroll: NodeId) -> Option<NodeId> {
+        match &self.node(scroll).kind {
+            Kind::Scroll(s) => s.current.map(|c| c.0),
+            _ => None,
+        }
     }
 
     fn activate(&mut self, on: NodeId, fire: Fire) {
@@ -305,7 +327,7 @@ impl Tree {
         (0..self.nodes.child_count(node)).find_map(|i| self.listener(self.child(node, i), ev))
     }
 
-    fn fire(&self, node: NodeId, ev: Event, fire: Fire) -> bool {
+    pub(super) fn fire(&self, node: NodeId, ev: Event, fire: Fire) -> bool {
         let n = self.node(node);
         n.listens.contains(&ev.name()) && fire(n.name, ev)
     }

@@ -82,6 +82,10 @@ pub(crate) struct Scrolled {
     pub(super) axis: Axis,
     /// How deep its edges fade, px.
     pub(super) soft: f32,
+    /// The target in it that has focus, or had it last, and its place among the scroll's targets.
+    pub(super) current: Option<(NodeId, usize)>,
+    /// `current` has heard that it came to rest ([`super::Event::Rest`]).
+    pub(super) rested: bool,
 }
 
 impl Default for Scrolled {
@@ -92,6 +96,8 @@ impl Default for Scrolled {
             to: None,
             axis: Axis::Vertical,
             soft: 0.0,
+            current: None,
+            rested: false,
         }
     }
 }
@@ -659,8 +665,37 @@ impl Tree {
             let mut order = Order::default();
             self.list(self.root, &mut order);
             self.order = Some(order);
+            self.keep_current();
         }
         self.order.as_ref().expect("just listed")
+    }
+
+    /// Finds each scroll's current target again among the ones it holds now. Where it is gone, the
+    /// one that took its place is current.
+    fn keep_current(&mut self) {
+        for i in 0..self.scrolls().len() {
+            let scroll = self.scrolls()[i];
+            let Some((on, at)) = self.scrolled(scroll).and_then(|s| s.current) else {
+                continue;
+            };
+            let held = || {
+                self.targets()
+                    .iter()
+                    .copied()
+                    .filter(|t| self.around(*t) == Some(scroll))
+            };
+            let current = match held().position(|t| t == on) {
+                Some(at) => Some((on, at)),
+                None => held()
+                    .enumerate()
+                    .take(at + 1)
+                    .last()
+                    .map(|(at, t)| (t, at)),
+            };
+            let s = self.scrolled(scroll).expect("a scroll");
+            s.rested &= current.is_some_and(|c| c.0 == on);
+            s.current = current;
+        }
     }
 
     /// The focus targets in tree order, as last [`Self::listed`].
