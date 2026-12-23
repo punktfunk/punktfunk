@@ -1,10 +1,12 @@
 //! The driver's `resources` folder against [`SENSE`] and [`TOUCH`]: the input profile names what the
 //! driver creates, the remapping file turns each input into the one in its place and leaves no Touch
-//! name behind, and every path leads somewhere.
+//! name behind, each render model is one SteamVR can load and holds the profile's poses, and every
+//! path leads somewhere.
 //! `scripts/ci/check-steamvr-driver.sh` checks that a built driver folder holds these files.
 
 use super::tests::activated;
 use super::{Kind, HAPTIC, SENSE, TOUCH};
+use crate::pose::GRIP_IN_RAW;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -137,6 +139,28 @@ fn json(path: &Path) -> Value {
 
 fn profile() -> Value {
     json(&ours(SENSE.profile))
+}
+
+/// `hand`'s render model: its folder, and its component file.
+fn model(hand: usize) -> (PathBuf, Value) {
+    let name = SENSE.render_models[hand].strip_prefix("{punktfunk}");
+    let name = name.expect("a model of this driver");
+    let at = folder().join("rendermodels").join(name);
+    let components = json(&at.join(format!("{name}.json")));
+    (at, components)
+}
+
+/// What follows `key` on each line of the text file `path` that starts with it.
+fn lines(path: &Path, key: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    let after = |l: &str| Some(l.strip_prefix(key)?.strip_prefix(' ')?.to_string());
+    text.lines().filter_map(after).collect()
+}
+
+/// The numbers of an `.obj` line, `/` between them or a space.
+fn numbers<T: std::str::FromStr>(line: &str) -> Vec<T> {
+    let all = line.split([' ', '/']);
+    all.map(|n| n.parse().ok().expect("a number")).collect()
 }
 
 /// The names of the profile's inputs, poses and outputs `hand` has.
@@ -338,7 +362,76 @@ fn no_touch_name_is_left_behind() {
     }
 }
 
-/// Every path to a file names one, no file is in the folder unnamed, and each hand has its icons.
+/// SteamVR takes a pose from the render model's component of its name, and one without a component
+/// is the raw pose: a game would aim about 40 degrees off.
+#[test]
+fn each_model_holds_the_poses() {
+    let profile = profile();
+    for hand in [0, 1] {
+        let (_, model) = model(hand);
+        let mut posed = BTreeSet::new();
+        for (name, part) in model["components"].as_object().expect("components") {
+            if !part["filename"].is_null() {
+                only(part, &["filename"]);
+                continue;
+            }
+            only(part, &["component_local"]);
+            only(&part["component_local"], &["origin", "rotate_xyz"]);
+            posed.insert(format!("/pose/{name}"));
+        }
+        let poses = sources(&profile, hand).filter(|(_, s)| s["type"] == "pose");
+        for (pose, _) in poses.filter(|(pose, _)| *pose != "/pose/raw") {
+            assert!(posed.contains(pose), "{} {pose}", HANDS[hand]);
+        }
+        // The driver places the raw pose by the grip, so the two must agree on where the grip is.
+        let ([x, y, z], turn) = GRIP_IN_RAW;
+        let x = if hand == 0 { x } else { -x };
+        let grip = &model["components"]["openxr_grip"]["component_local"];
+        assert_eq!(grip["origin"], serde_json::json!([x, y, z]));
+        assert_eq!(grip["rotate_xyz"], serde_json::json!([turn, 0.0, 0.0]));
+    }
+}
+
+/// SteamVR loads one object of triangles with texture coordinates and at most 65,000 vertices, in
+/// metres. It makes a vertex of each different corner. The left model is the right one mirrored.
+#[test]
+fn each_model_is_one_steamvr_loads() {
+    let points = [0, 1].map(|hand| {
+        let (at, model) = model(hand);
+        let file = model["components"]["body"]["filename"].as_str();
+        let obj = at.join(file.expect("the body's file"));
+        assert_eq!(lines(&obj, "o").len(), 1);
+        let points: Vec<Vec<f64>> = lines(&obj, "v").iter().map(|l| numbers(l)).collect();
+        let counts = [
+            points.len(),
+            lines(&obj, "vt").len(),
+            lines(&obj, "vn").len(),
+        ];
+        let mut corners = BTreeSet::new();
+        for face in lines(&obj, "f") {
+            let face = numbers::<usize>(&face);
+            assert_eq!(face.len(), 9, "a triangle of point, texture and normal");
+            for corner in face.chunks(3) {
+                assert!(corner.iter().zip(counts).all(|(i, n)| (1..=n).contains(i)));
+                corners.insert(corner.to_vec());
+            }
+        }
+        assert!(corners.len() <= 65_000, "{} vertices", corners.len());
+        // A controller is 10 to 15 cm each way.
+        for axis in [0, 1, 2] {
+            let all = points.iter().map(|p| p[axis]);
+            let size = all.clone().fold(f64::MIN, f64::max) - all.fold(f64::MAX, f64::min);
+            assert!((0.10..0.15).contains(&size), "axis {axis}: {size} m");
+        }
+        points
+    });
+    let mirrored = |(l, r): (&Vec<f64>, &Vec<f64>)| l[0] == -r[0] && l[1..] == r[1..];
+    assert_eq!(points[0].len(), points[1].len());
+    assert!(points[0].iter().zip(&points[1]).all(mirrored));
+}
+
+/// Every path to a file names one, no file is in the folder unnamed, and each hand has its icons and
+/// its render model.
 #[test]
 fn every_path_leads_somewhere() {
     let icons = json(&folder().join("driver.vrresources"));
@@ -363,9 +456,35 @@ fn every_path_leads_somewhere() {
             named.insert(ours(s));
         }
     });
-    let found: BTreeSet<PathBuf> = ["", "input", "icons"]
+    let mut dirs = ["", "input", "icons", "rendermodels"]
+        .map(|d| folder().join(d))
+        .to_vec();
+    named.insert(folder().join("rendermodels/PROVENANCE.md"));
+    for hand in [0, 1] {
+        let (at, model) = model(hand);
+        named.insert(at.join(format!("{}.json", at.file_name().unwrap().display())));
+        for part in model["components"]
+            .as_object()
+            .expect("components")
+            .values()
+        {
+            let Some(obj) = part["filename"].as_str().map(|file| at.join(file)) else {
+                continue;
+            };
+            let mtl = lines(&obj, "mtllib")
+                .iter()
+                .map(|m| at.join(m))
+                .collect::<Vec<_>>();
+            let textures = mtl.iter().flat_map(|m| lines(m, "map_Kd"));
+            named.extend(textures.map(|t| at.join(t)).collect::<Vec<_>>());
+            named.extend(mtl);
+            named.insert(obj);
+        }
+        dirs.push(at);
+    }
+    let found: BTreeSet<PathBuf> = dirs
         .iter()
-        .flat_map(|dir| std::fs::read_dir(folder().join(dir)).expect("a folder"))
+        .flat_map(|dir| std::fs::read_dir(dir).expect("a folder"))
         .map(|entry| entry.expect("an entry").path())
         .filter(|path| path.is_file())
         .collect();
