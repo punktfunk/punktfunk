@@ -21,8 +21,8 @@ use taffy::{NodeId, TaffyTree};
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) struct To(pub(crate) f64, pub(crate) (f64, f64));
 
-/// How a node arrives, once, and its place in the order. Rows and cards arrive outward from the
-/// place of the focused one.
+/// How a node arrives, once, and its place in the order at that time. Rows and cards arrive outward
+/// from the place of the focused one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) enum Enter {
@@ -30,6 +30,7 @@ pub(crate) enum Enter {
     /// [`super::Look::arrived`].
     Row(usize),
     /// As a card ([`entrances::CARDS`]). The tree raises it to its size and place, and fades it in.
+    /// One that comes later than the first arrives on its own.
     Card(usize),
     /// As a cell of a grid ([`entrances::GRID`]), so many steps after the first. Its painter draws
     /// it coming, from [`super::Look::arrived`].
@@ -113,6 +114,10 @@ pub(super) struct Motion {
     /// By [`Moves`].
     tracks: [Option<Track>; 5],
     pub(super) enter: Option<Enter>,
+    /// Its arrival has begun, and until it is over, whose it is and the place it had then: one that
+    /// comes in ahead of it changes nothing.
+    begun: bool,
+    coming: Option<(Entrance, usize)>,
     pub(super) recoil: Option<Recoil>,
 }
 
@@ -129,7 +134,7 @@ impl Motion {
     }
 
     fn still(&self) -> bool {
-        self.tracks.iter().flatten().all(Track::still)
+        self.coming.is_none() && self.tracks.iter().flatten().all(Track::still)
     }
 
     /// Each value has less than [`LEFT`] of its way to go.
@@ -202,13 +207,14 @@ pub(super) fn stands(nodes: &TaffyTree<Node>, node: NodeId, within: Option<NodeI
 
 impl Tree {
     /// Lets the nodes with an [`Enter`] arrive, from the first frame that has any until the last
-    /// of them has. One that comes after that stands at once.
+    /// of them has. A row and a cell that come after that stand at once.
     pub(super) fn arrive(&mut self, dt: f64, reduced: bool) {
         self.age += dt;
         let place = |n: &Node| match n.motion.as_ref()?.enter? {
             Enter::Row(i) | Enter::Card(i) | Enter::Cell(i) => Some(i),
         };
-        if !self.came && self.moving().iter().any(|n| place(self.node(*n)).is_some()) {
+        let first = !self.came && self.moving().iter().any(|n| place(self.node(*n)).is_some());
+        if first {
             self.came = true;
             let mut up = std::iter::successors(self.focus, |n| self.nodes.parent(*n));
             let from = up.find_map(|n| place(self.node(n))).unwrap_or(0);
@@ -219,7 +225,26 @@ impl Tree {
                 new(entrances::GRID, 0),
             ]);
         }
-        self.entrance = (self.entrance).filter(|all| all.iter().any(|e| !e.done(self.age)));
+        let age = self.age;
+        self.entrance = (self.entrance).filter(|all| all.iter().any(|e| !e.done(age)));
+        let all = self.entrance;
+        for i in 0..self.moving().len() {
+            let n = self.moving()[i];
+            let motion = self.node_mut(n).motion.as_deref_mut();
+            let motion = motion.expect("listed as moving");
+            if let (Some(enter), false) = (motion.enter, motion.begun) {
+                motion.begun = true;
+                motion.coming = match enter {
+                    Enter::Row(i) => all.map(|e| (e[0], i)),
+                    Enter::Card(i) => Some(match all.filter(|_| first) {
+                        Some(e) => (e[1], i),
+                        None => (Entrance::new(entrances::CARDS, i, age, reduced), i),
+                    }),
+                    Enter::Cell(i) => all.map(|e| (e[2], i)),
+                };
+            }
+            motion.coming = motion.coming.filter(|(e, _)| !e.done(age));
+        }
     }
 
     /// Whether the next frame moves something though nobody acts: an arrival, a value on its way
@@ -328,7 +353,6 @@ impl Tree {
                 true => self.bump.pos,
                 false => 0.0,
             };
-            let entrance = self.entrance;
             let age = self.age;
             let n = self.node_mut(node);
             let motion = n.motion.as_deref_mut().expect("listed as moving");
@@ -344,11 +368,10 @@ impl Tree {
                 }
             }
             let (mut row, mut card) = (None, EntranceAt::SETTLED);
-            if let (Some(enter), Some([rows, cards, cells])) = (motion.enter, entrance) {
-                match enter {
-                    Enter::Cell(i) => row = Some(cells.at(i, age)),
-                    Enter::Row(i) => row = Some(rows.at(i, age)),
-                    Enter::Card(i) => card = cards.at(i, age),
+            if let Some((entrance, i)) = motion.coming {
+                match motion.enter {
+                    Some(Enter::Card(_)) => card = entrance.at(i, age),
+                    _ => row = Some(entrance.at(i, age)),
                 }
             }
             let (right, down) = match motion.recoil {

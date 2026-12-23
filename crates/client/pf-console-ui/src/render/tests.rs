@@ -605,11 +605,27 @@ fn a_node_with_a_place_arrives() {
     assert!(tree.entrance.is_none());
     assert_eq!(card(&tree, 5), motion::Moved::STILL);
 
-    let late = block(&mut tree, 50.0);
-    tree.set(late, Attr::Enter(Some(Enter::Card(6))));
-    tree.append(scroll, late);
+    let [row, late] = [Enter::Row(6), Enter::Card(7)].map(|enter| {
+        let late = block(&mut tree, 50.0);
+        tree.set(late, Attr::Enter(Some(enter)));
+        tree.append(scroll, late);
+        late
+    });
     frame(&mut tree);
-    assert_eq!(tree.node(late).moved, motion::Moved::STILL);
+    let now = |tree: &Tree| tree.node(late).moved;
+    assert_eq!(tree.node(row).moved, motion::Moved::STILL);
+    assert_eq!(now(&tree).opacity, 0.0, "a card arrives on its own");
+    frame(&mut tree);
+    let was = now(&tree);
+    assert!(was.opacity > 0.0 && was.scale < 1.0);
+    // One comes in ahead of it.
+    tree.set(late, Attr::Enter(Some(Enter::Card(8))));
+    frame(&mut tree);
+    assert!(now(&tree).opacity > was.opacity);
+    for _ in 0..60 {
+        frame(&mut tree);
+    }
+    assert_eq!(now(&tree), motion::Moved::STILL);
 }
 
 #[test]
