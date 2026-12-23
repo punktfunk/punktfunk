@@ -10,7 +10,7 @@
 
 use super::motion::{along, stands, Sliding, LEFT};
 use super::tree::{id, Kind, Node, Scrolled, Tree};
-use super::{Event, Fire, Follow};
+use super::{Event, Fire, Follow, Touched};
 use crate::anim::{SPRING_C, SPRING_K};
 use crate::el::places::nearest;
 use crate::el::Axis;
@@ -52,6 +52,9 @@ impl Tree {
     /// it to what lies behind.
     pub(crate) fn pointer(&mut self, p: Pointer, fire: Fire) -> bool {
         self.reseat(fire);
+        if self.touch(p, fire) {
+            return true;
+        }
         let hit = self.places.hit(p.x as f32, p.y as f32);
         let on = (self.targets().iter().copied()).find(|t| Some(id(*t)) == hit);
         match (p.kind, on) {
@@ -87,6 +90,71 @@ impl Tree {
             }
             _ => false,
         }
+    }
+
+    /// Offers `p` to the topmost node under it, and up from there, each in its own rectangle. The
+    /// one that takes a press gets focus, and has the pointer until it is released.
+    fn touch(&mut self, p: Pointer, fire: Fire) -> bool {
+        use PointerKind::{Cancel, Move, Press, Release};
+        let ends = matches!(p.kind, Release | Cancel);
+        if !ends && !matches!(p.kind, Move | Press) {
+            return false;
+        }
+        if let Some(on) = self
+            .pressed
+            .filter(|h| self.nodes.get_node_context(*h).is_some())
+        {
+            self.pressed = Some(on).filter(|_| !ends);
+            self.touches(on, p, fire);
+            return true;
+        }
+        let mut at = self.surface(p).filter(|_| !ends);
+        while let Some(node) = at.filter(|n| !self.touches(*n, p, fire)) {
+            at = self.nodes.parent(node);
+        }
+        if p.kind == Press {
+            self.pressed = at;
+            let mut up = std::iter::successors(at, |n| self.nodes.parent(*n));
+            let target = up.find(|n| self.targets().contains(n));
+            if let Some(to) = target.filter(|t| self.focus != Some(*t)) {
+                self.give(to, fire);
+            }
+        }
+        at.is_some()
+    }
+
+    /// The topmost node drawn under `p` that listens for a pointer or takes focus.
+    fn surface(&self, p: Pointer) -> Option<NodeId> {
+        let on = |r: &Rect| p.hits(*r);
+        let target = (self.places.placed.iter()).rposition(|t| t.focus.is_some() && on(&t.visible));
+        let over = self.surfaces.iter().rfind(|s| on(&s.visible));
+        match (over, target) {
+            (Some(s), Some(t)) if t >= s.after => Some(NodeId::from(self.places.placed[t].id.0)),
+            (Some(s), _) => Some(s.node),
+            // No listener is under the pointer, so none is around the target either.
+            (None, _) => None,
+        }
+    }
+
+    /// Hands `p` to `node` as that one meets it. `true` when it listens and acted.
+    fn touches(&self, node: NodeId, p: Pointer, fire: Fire) -> bool {
+        let Some(s) = self.surfaces.iter().find(|s| s.node == node) else {
+            return false;
+        };
+        let (rect, k) = (s.rect, f64::from(self.places.k));
+        let size = self.node(node).rect;
+        // As far across the node as it is drawn, whatever its motion made of its size.
+        let along = |at: f64, from: f32, drawn: f32, len: f32| {
+            (at - f64::from(from)) / f64::from(drawn.max(1.0)) * f64::from(len) / k
+        };
+        let touched = Touched {
+            kind: p.kind,
+            x: along(p.x, rect.left, rect.width(), size.width()),
+            y: along(p.y, rect.top, rect.height(), size.height()),
+            width: f64::from(size.width()) / k,
+            height: f64::from(size.height()) / k,
+        };
+        self.fire(node, Event::Pointer(touched), fire)
     }
 
     /// Focus stands in a sideways scroll, and nothing around it runs down: a wheel and a jump go

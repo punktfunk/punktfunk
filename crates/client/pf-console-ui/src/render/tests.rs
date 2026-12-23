@@ -635,6 +635,86 @@ fn an_open_field_takes_what_is_typed() {
     assert!(!tree.text("g", &mut |_, _| true) && tree.field().is_none());
 }
 
+/// A slider takes a press on the right half of it, and then has the pointer until the release. What
+/// it leaves is the tree's.
+#[test]
+fn a_node_meets_the_pointer_in_its_own_rectangle() {
+    use PointerKind::{Cancel, Move, Press, Release};
+    let (mut tree, scroll, blocks) = list(3);
+    tree.name(scroll, 9);
+    for node in [blocks[1], scroll] {
+        tree.listen(node, "pointer", true);
+    }
+    frame_at(&mut tree, (400.0, 300.0), 2.0);
+    let mut heard = Vec::new();
+    let mut go = |tree: &mut Tree, x, y, kind| {
+        heard.clear();
+        let taken = tree.pointer(at(x, y, kind), &mut |name, ev| {
+            let took = matches!(&ev, Event::Pointer(t) if name == 1 && t.x >= 100.0);
+            heard.push((name, ev));
+            took
+        });
+        (taken, std::mem::take(&mut heard))
+    };
+    let met = |name, kind, x, y, height| {
+        let (width, height) = (200.0, height);
+        let at = Touched {
+            kind,
+            x,
+            y,
+            width,
+            height,
+        };
+        (name, Event::Pointer(at))
+    };
+    // The second block lies from 100 to 200 px, and a design unit is 2 px.
+    let (_, first) = go(&mut tree, 40.0, 120.0, Move);
+    let up = [
+        met(1, Move, 20.0, 10.0, 50.0),
+        met(9, Move, 20.0, 60.0, 150.0),
+    ];
+    assert_eq!(first, up, "its own first, then around it");
+    assert_eq!(tree.focus, Some(blocks[1]), "a hover all the same");
+    let (_, left) = go(&mut tree, 40.0, 120.0, Press);
+    assert_eq!(
+        left[2],
+        (1, Event::Activate),
+        "it left the press to the tree"
+    );
+
+    go(&mut tree, 40.0, 20.0, Move);
+    assert_eq!(tree.focus, Some(blocks[0]));
+    let taken = (true, vec![met(1, Press, 150.0, 10.0, 50.0)]);
+    assert_eq!(go(&mut tree, 300.0, 120.0, Press), taken);
+    assert_eq!(tree.focus, Some(blocks[1]), "with focus, and no more");
+    let out = (true, vec![met(1, Move, -10.0, -40.0, 50.0)]);
+    assert_eq!(go(&mut tree, -20.0, 20.0, Move), out, "wherever it goes");
+    assert_eq!(go(&mut tree, 40.0, 20.0, Release).1.len(), 1);
+    go(&mut tree, 40.0, 20.0, Move);
+    assert_eq!(tree.focus, Some(blocks[0]), "it has let go");
+
+    for ends in [Cancel, Release] {
+        go(&mut tree, 300.0, 120.0, Press);
+        go(&mut tree, 0.0, 0.0, ends);
+        assert_eq!(go(&mut tree, 0.0, 0.0, ends), (false, vec![]));
+    }
+    // What lies over it takes its points.
+    let root = tree.root();
+    let over = cell(&mut tree, root);
+    let (x, y) = (Align::End, Align::Start);
+    tree.set(over, Attr::Pin(Some(Pin { x, y, air: 55.0 })));
+    frame_at(&mut tree, (400.0, 300.0), 2.0);
+    let (_, covered) = go(&mut tree, 280.0, 120.0, Press);
+    assert_eq!(covered, [(0, Event::Activate)], "the slider hears nothing");
+    assert_eq!(tree.focus, Some(over));
+    // A held node that goes lets go of the pointer.
+    go(&mut tree, 380.0, 110.0, Press);
+    assert_eq!(tree.pressed, Some(blocks[1]));
+    tree.remove(blocks[1]);
+    go(&mut tree, 40.0, 20.0, Move);
+    assert_eq!(tree.focus, Some(blocks[0]));
+}
+
 #[test]
 fn a_box_keeps_its_padding_at_every_side() {
     let mut tree = Tree::default();

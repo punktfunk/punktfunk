@@ -18,7 +18,7 @@
 use crate::el::Group;
 use crate::render::{
     Attr, Enter, Event as Did, Fire, Follow, Input, Kind, Moves, Painted, Pin, Recoil, Slide, Span,
-    To, Tree,
+    To, Touched, Tree,
 };
 use crate::theme::{Fonts, Frame, Tone, Type};
 use dioxus_core::{
@@ -121,6 +121,7 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
                 Did::Jump(by) => Rc::new(by),
                 Did::Range(span) => Rc::new(span),
                 Did::Key(key) => Rc::new(key),
+                Did::Pointer(at) => Rc::new(at),
                 Did::Text(words) | Did::Preedit(words) => Rc::new(words),
                 Did::Activate
                 | Did::Focus
@@ -477,7 +478,7 @@ values! { Painted Type Tone To Enter Recoil Slide Follow Pin Group Input }
 /// looks for a module of this name where it is used. [`Attr`] says what each attribute does.
 #[allow(dead_code, non_camel_case_types, non_upper_case_globals)]
 pub(crate) mod dioxus_elements {
-    use super::{Attribute, AttributeValue, Event, ListenerCallback, Span};
+    use super::{Attribute, AttributeValue, Event, ListenerCallback, Span, Touched};
     use crate::input::Key;
     use pf_client_core::menu_nav::MenuDir;
 
@@ -565,6 +566,7 @@ pub(crate) mod dioxus_elements {
         onkey: Key
         ontext: String
         onpreedit: String
+        onpointer: Touched
     }
 }
 
@@ -573,7 +575,9 @@ pub(crate) mod dioxus_elements {
 pub(super) mod exports {
     pub(crate) use super::{dioxus_elements, send};
     pub(crate) use crate::el::{Axis, Group};
-    pub(crate) use crate::render::{Align, Enter, Follow, Input, Pin, Recoil, Slide, Span, To};
+    pub(crate) use crate::render::{
+        Align, Enter, Follow, Input, Pin, Recoil, Slide, Span, To, Touched,
+    };
     pub(crate) use dioxus_core::{use_hook, Element, Event};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};
     pub(crate) use dioxus_hooks::{use_memo, use_signal};

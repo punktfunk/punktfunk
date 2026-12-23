@@ -7,7 +7,7 @@
 //! to takes it along. What lies wholly outside its scroll is not drawn.
 
 use super::motion::{stands, Recoil};
-use super::tree::{id, Follow, Kind, Leaving, Node, Scrolled, Tree};
+use super::tree::{id, Follow, Kind, Leaving, Node, Scrolled, Surface, Tree};
 use super::{Fire, Look};
 use crate::anim::{approach, Spring, BUMP_C, BUMP_K};
 use crate::el::layout::{hand_off, take_over};
@@ -236,6 +236,7 @@ impl Tree {
         self.places.k = k as f32;
         self.places.placed.clear();
         self.places.groups.clear();
+        self.surfaces.clear();
         self.painted.clear();
         self.typing = None;
         let root = self.root();
@@ -247,6 +248,7 @@ impl Tree {
             root,
             placed: &mut self.places.placed,
             groups: &mut self.places.groups,
+            surfaces: &mut self.surfaces,
             painted: &mut self.painted,
             typing: &mut self.typing,
             plate: &mut self.plate,
@@ -337,6 +339,7 @@ struct Walk<'a> {
     root: NodeId,
     placed: &'a mut Vec<Placed>,
     groups: &'a mut Vec<GroupBox>,
+    surfaces: &'a mut Vec<Surface>,
     painted: &'a mut Vec<IRect>,
     typing: &'a mut Option<(Rect, Option<f32>)>,
     plate: &'a mut Plate,
@@ -437,6 +440,15 @@ impl<'a> Walk<'a> {
                 axis: None,
                 focus: Some(corner * self.k as f32),
                 group: view.group,
+            });
+        }
+        if n.listens.contains(&"pointer") {
+            let shows = if shown { visible } else { Rect::new_empty() };
+            self.surfaces.push(Surface {
+                node,
+                rect: view.on_screen(rect),
+                visible: view.on_screen(shows),
+                after: self.placed.len(),
             });
         }
         let grouped = n.group.map(|kind| View {

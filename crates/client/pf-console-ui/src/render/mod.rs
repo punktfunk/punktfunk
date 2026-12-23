@@ -32,6 +32,7 @@ pub(crate) use window::Span;
 
 use crate::anim::EntranceAt;
 use crate::input::Key;
+use crate::pointer::PointerKind;
 use crate::theme::{Fonts, Frame};
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Canvas, Rect};
@@ -39,7 +40,7 @@ use std::any::Any;
 use std::rc::Rc;
 
 /// What happened to a node.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Event {
     /// OK or a tap on it.
     Activate,
@@ -72,6 +73,8 @@ pub(crate) enum Event {
     Text(String),
     /// An input method's text in progress, in place of the last. Empty ends it.
     Preedit(String),
+    /// The mouse or a finger's tap, before the tree acts on it.
+    Pointer(Touched),
 }
 
 impl Event {
@@ -92,8 +95,23 @@ impl Event {
             Event::Key(_) => "key",
             Event::Text(_) => "text",
             Event::Preedit(_) => "preedit",
+            Event::Pointer(_) => "pointer",
         }
     }
+}
+
+/// A pointer as one node meets it, for a slider's track or a ring. Design units, from the node's
+/// corner. A node that took a press gets every move until the release, also from outside of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Touched {
+    /// [`PointerKind::Press`], [`PointerKind::Move`], [`PointerKind::Release`] or
+    /// [`PointerKind::Cancel`].
+    pub(crate) kind: PointerKind,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    /// The node's size.
+    pub(crate) width: f64,
+    pub(crate) height: f64,
 }
 
 /// Hands an event to the listener of the node with this [`Tree::name`]. `true` when the

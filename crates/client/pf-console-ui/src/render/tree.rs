@@ -166,6 +166,16 @@ pub(super) struct Leaving {
     pub(super) opacity: f64,
 }
 
+/// Where a node that listens for a pointer was drawn, px on screen.
+pub(super) struct Surface {
+    pub(super) node: NodeId,
+    pub(super) rect: Rect,
+    /// The part of `rect` that shows.
+    pub(super) visible: Rect,
+    /// How many [`Places::placed`] were drawn before what it holds.
+    pub(super) after: usize,
+}
+
 impl Scrolled {
     /// Which way and how far its content is scrolled, px.
     pub(super) fn offset(&self) -> (f32, f32) {
@@ -411,6 +421,10 @@ pub(crate) struct Tree {
     pub(super) away: bool,
     pub(super) plate: Plate,
     pub(super) leaving: Vec<Leaving>,
+    /// The nodes that listen for a pointer, in paint order, as last drawn.
+    pub(super) surfaces: Vec<Surface>,
+    /// The one that has the pointer, from a press it took to the release.
+    pub(super) pressed: Option<NodeId>,
     /// The scroll a finger is dragging, or the node that slides.
     pub(super) dragging: Option<NodeId>,
     /// An input since the last frame moved a scroll, or lets one follow focus again.
@@ -469,6 +483,8 @@ impl Default for Tree {
             away: false,
             plate: Plate::default(),
             leaving: Vec::new(),
+            surfaces: Vec::new(),
+            pressed: None,
             dragging: None,
             steered: false,
             bump: Spring::rest(0.0),
