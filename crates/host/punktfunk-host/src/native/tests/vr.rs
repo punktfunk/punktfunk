@@ -987,7 +987,7 @@ fn a_vr_session_whose_driver_draws_nothing_ends() {
     assert!(client.vr().is_some());
     while client.next_frame(HANG).is_ok() {}
     let took = answered.elapsed();
-    assert!(took < AIM_WITHIN, "{took:?}");
+    assert!(took < RETURN_WITHIN + MARGIN, "{took:?}");
     assert_eq!(seen(&fake).0, 0, "a launch beside the owner's steamvr");
     drop(client);
     host.join().unwrap().unwrap();
