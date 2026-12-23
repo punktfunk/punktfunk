@@ -1,7 +1,8 @@
 use super::prelude::*;
 use super::Host;
+use crate::input::Key;
 use crate::pointer::{Pointer, PointerKind};
-use crate::render::Work;
+use crate::render::{Event as Did, Work};
 use crate::screens::Outbox;
 use crate::theme::{test_fonts, Fonts, Frame};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
@@ -271,6 +272,73 @@ fn a_screen_takes_focus_to_a_node_by_name() {
         assert_eq!(found, id == "3");
     }
     assert_eq!(got, [Msg::Reached(3)]);
+}
+
+/// Says each event it hears, and what comes with it.
+#[component]
+fn Hears(id: &'static str) -> Element {
+    fn say<T: std::fmt::Debug + 'static>(what: &'static str) -> impl FnMut(Event<T>) {
+        move |e| send(format!("{what} {:?}", e.data()))
+    }
+    rsx! {
+        row {
+            id,
+            onactivate: say("activate"),
+            onsecondary: say("secondary"),
+            ontertiary: say("tertiary"),
+            onmenu: say("menu"),
+            onmove: say("move"),
+            onjump: say("jump"),
+            onfocus: say("focus"),
+            onblur: say("blur"),
+            onrest: say("rest"),
+            onback: say("back"),
+            onkey: say("key"),
+            ontext: say("text"),
+            onpreedit: say("preedit"),
+            onrange: say("range"),
+            onpointer: say("pointer"),
+        }
+    }
+}
+
+#[test]
+fn each_event_reaches_its_listener_with_its_data() {
+    let mut host = Host::new(Hears);
+    host.show(HearsProps { id: "it" });
+    let name = host.tree().name_of("it").unwrap();
+    let (kind, x, y, width, height) = (PointerKind::Press, 1.0, 2.0, 3.0, 4.0);
+    let (at, span) = (
+        Touched {
+            kind,
+            x,
+            y,
+            width,
+            height,
+        },
+        Span::default(),
+    );
+    let all = [
+        (Did::Activate, "activate ()".to_owned()),
+        (Did::Secondary, "secondary ()".to_owned()),
+        (Did::Tertiary, "tertiary ()".to_owned()),
+        (Did::Menu, "menu ()".to_owned()),
+        (Did::Move(MenuDir::Left), "move Left".to_owned()),
+        (Did::Jump(-1), "jump -1".to_owned()),
+        (Did::Focus, "focus ()".to_owned()),
+        (Did::Blur, "blur ()".to_owned()),
+        (Did::Rest, "rest ()".to_owned()),
+        (Did::Back, "back ()".to_owned()),
+        (Did::Key(Key::Tab), "key Tab".to_owned()),
+        (Did::Text("a".into()), "text \"a\"".to_owned()),
+        (Did::Preedit("b".into()), "preedit \"b\"".to_owned()),
+        (Did::Range(span), format!("range {span:?}")),
+        (Did::Pointer(at), format!("pointer {at:?}")),
+    ];
+    for (ev, said) in all {
+        let (acted, sent) = host.input::<_, String>(|_, fire| fire(name, ev));
+        assert_eq!((acted, sent), (true, vec![said]));
+    }
 }
 
 /// Fails on 1 and, one component further in, on 2.
