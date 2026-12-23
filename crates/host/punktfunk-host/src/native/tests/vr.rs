@@ -1265,11 +1265,24 @@ fn a_plain_client_gets_the_same_server_hello_with_the_gate_on() {
     println!("SERVER_HELLO {}", hex::encode(sh.encode_v2()));
 }
 
+/// What the log says of each start of SteamVR.
+fn starts(log: &str) -> Vec<&str> {
+    const START: &str = "starting steamvr through steam";
+    let said = log.lines().filter_map(|line| line.split_once(START));
+    said.map(|(_, fields)| fields.trim()).collect()
+}
+
 /// A VR ask with SteamVR down starts it through Steam once, streams its driver's frames, and
-/// the user's stop has the driver quit SteamVR, which the host then does not signal.
+/// the user's stop has the driver quit SteamVR, which the host then does not signal. The log
+/// says that SteamVR's compositor lacks its capability, and nothing else comes of that.
 #[test]
 fn a_vr_ask_starts_steamvr_and_the_users_stop_quits_it() {
-    if child("a_vr_ask_starts_steamvr_and_the_users_stop_quits_it", true).is_some() {
+    if let Some(log) = child("a_vr_ask_starts_steamvr_and_the_users_stop_quits_it", true) {
+        assert_eq!(
+            starts(&log),
+            ["again=false kept_display=false sys_nice=false"]
+        );
+        assert!(!log.contains(NO_SERVER), "{log}");
         return;
     }
     let fake = fake_steamvr(SteamvrSetup::default());
@@ -3445,6 +3458,8 @@ fn a_setup_that_stalls_is_followed_by_a_second_launch() {
         let line = "question=false again=false running=[\"vrsetup.sh\", \"zenity\"] sys_nice=false";
         assert_eq!(log.matches(NO_SERVER).count(), 1, "{log}");
         assert!(log.contains(line), "{log}");
+        let again = [false, true].map(|a| format!("again={a} kept_display=false sys_nice=false"));
+        assert_eq!(starts(&log), again);
         return;
     }
     let fake = fake_steamvr(SteamvrSetup {

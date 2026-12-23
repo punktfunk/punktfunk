@@ -941,6 +941,8 @@ mod imp {
             let kept = ended.and_then(|o| o.kept);
             let compositor = desktop_compositor();
             let kept = kept.or_else(|| compositor.and_then(keep_display));
+            // For the log alone. It reads Steam's folders, which is slow too.
+            let sys_nice = self.steamvr.sys_nice();
             // Read again after the display, which takes seconds: a SteamVR the owner started
             // meanwhile is seen here, not claimed by the launch's window. The stop and the exit
             // are read last, so nothing slow sits between that read and the launch.
@@ -961,6 +963,8 @@ mod imp {
             tracing::info!(
                 again = run.stalled.is_some(),
                 kept_display = kept.is_some(),
+                sys_nice,
+                compositor = compositor.map(Compositor::label),
                 "starting steamvr through steam"
             );
             let at = Instant::now();
