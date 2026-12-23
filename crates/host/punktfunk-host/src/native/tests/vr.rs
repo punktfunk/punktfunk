@@ -1085,11 +1085,18 @@ fn a_withdrawn_gamepad_grant_silences_the_controllers() {
     host.join().unwrap().unwrap();
 }
 
-/// A host without the gate binds no driver socket, and answers a VR ask with a plain session and
-/// no VR bit.
+/// A host with `PUNKTFUNK_VR` off binds no driver socket, and answers a VR ask with a plain
+/// session and no VR bit.
 #[test]
 fn a_vr_ask_gets_a_plain_session_without_the_gate() {
-    if child("a_vr_ask_gets_a_plain_session_without_the_gate", false).is_some() {
+    const NAME: &str = "a_vr_ask_gets_a_plain_session_without_the_gate";
+    let off = |value| {
+        let set_up = |child: &mut std::process::Command, _: &std::path::Path| {
+            child.env("PUNKTFUNK_VR", value);
+        };
+        child_with(NAME, false, set_up).is_some()
+    };
+    if off("0") && off("off") {
         return;
     }
     let _host = host(19893, 0);
@@ -1358,9 +1365,7 @@ fn a_host_without_steamvr_refuses_vr() {
     let (reason, id) = refused(19904);
     assert_eq!(reason, punktfunk_core::reject::RejectReason::SetupFailed);
     assert_eq!(id, "close_vr_not_installed");
-    let offer = punktfunk_core::quic::v2::features::FeatureSet::default().with(FEATURE_VR_OFFER);
-    let sh = server_hello(19904, plain_hello(None, offer));
-    assert!(!sh.features.has(FEATURE_VR_OFFER));
+    assert!(!offers_vr(19904));
     assert_eq!(seen(&fake).0, 0);
 }
 
@@ -1392,15 +1397,12 @@ fn a_host_without_steamvr_does_nothing_for_vr() {
     std::fs::write(in_home("package").join(LIBRARY), "newer").unwrap();
     std::fs::remove_dir_all(in_home(".local/share/Steam")).unwrap();
     let fake = fake_steamvr(SteamvrSetup {
-        installed: files.installed(),
         files: Some(files),
         ..Default::default()
     });
     eprintln!("THE HOST STARTS");
     let _host = host(19987, 0);
-    let offer = punktfunk_core::quic::v2::features::FeatureSet::default().with(FEATURE_VR_OFFER);
-    let sh = server_hello(19987, plain_hello(None, offer));
-    assert!(!sh.features.has(FEATURE_VR_OFFER));
+    assert!(!offers_vr(19987));
     assert!(!listening() && seen(&fake).0 == 0);
     for task in std::fs::read_dir("/proc/self/task").unwrap() {
         let name = std::fs::read_to_string(task.unwrap().path().join("comm")).unwrap_or_default();
@@ -1516,20 +1518,92 @@ fn a_steamvr_without_the_driver_refuses_vr() {
         ..Default::default()
     });
     let _host = host(19905, 0);
+    assert!(offers_vr(19905));
     std::fs::create_dir_all(paths_file().parent().unwrap()).unwrap();
     std::fs::write(paths_file(), "{").unwrap();
     assert_eq!(refused(19905).1, "close_vr_driver_not_added");
     assert_eq!(std::fs::read(paths_file()).unwrap(), b"{");
     std::fs::remove_file(in_home("package").join(LIBRARY)).unwrap();
+    assert!(!offers_vr(19905), "offered with no driver to give");
     assert_eq!(refused(19905).1, "close_vr_driver_missing");
     assert_eq!(seen(&fake).0, 0);
 }
 
-/// The first VR ask gives SteamVR the driver before the host starts it, so that ask streams.
-/// Until then the host offers VR, and has no socket and wrote nothing but its own config.
+/// Whether the host on `port` says it serves VR, to a client that reads it.
+fn offers_vr(port: u16) -> bool {
+    let offer = punktfunk_core::quic::v2::features::FeatureSet::default().with(FEATURE_VR_OFFER);
+    let sh = server_hello(port, plain_hello(None, offer));
+    sh.features.has(FEATURE_VR_OFFER)
+}
+
+/// SteamVR that was away at the host's start, as on a disk mounted later, still holds the driver
+/// of an older package. The first ask renews it before SteamVR starts. A later ask does not: a
+/// package updated under the running host may hold a driver of another version.
+#[test]
+fn a_steamvr_that_appears_after_the_start_gets_the_packages_driver() {
+    const NAME: &str = "a_steamvr_that_appears_after_the_start_gets_the_packages_driver";
+    if child(NAME, true).is_some() {
+        return;
+    }
+    let files = steamvr_files();
+    assert_eq!(files.register_driver(), Ok(true));
+    std::fs::write(in_home("package").join(LIBRARY), "newer").unwrap();
+    let (steam, away) = (in_home(".local/share/Steam"), in_home("away"));
+    std::fs::rename(&steam, &away).unwrap();
+    let _fake = fake_steamvr(SteamvrSetup {
+        files: Some(files),
+        ..Default::default()
+    });
+    let _host = host(19937, 0);
+    assert!(!offers_vr(19937));
+    std::fs::rename(&away, &steam).unwrap();
+    assert!(offers_vr(19937));
+    let copy = in_home(".local/share/punktfunk/steamvr/punktfunk").join(LIBRARY);
+    assert_eq!(std::fs::read(&copy).unwrap(), b"library");
+    let client = dial(19937, Some(headset()));
+    assert_eq!(std::fs::read(&copy).unwrap(), b"newer");
+    trailed(&client, |n| n >= 10);
+    drop(client);
+    std::fs::write(in_home("package").join(LIBRARY), "newest").unwrap();
+    let client = dial(19937, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    assert_eq!(std::fs::read(&copy).unwrap(), b"newer");
+}
+
+/// A driver socket that does not bind costs its ask VR, not the session. The next ask tries again.
+#[test]
+fn an_ask_without_a_socket_is_a_plain_session() {
+    if let Some(out) = child("an_ask_without_a_socket_is_a_plain_session", true) {
+        assert_eq!(out.matches("vr driver socket not bound").count(), 1);
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        files: Some(steamvr_files()),
+        ..Default::default()
+    });
+    let _host = host(19938, 0);
+    // A file where the socket's folder goes.
+    std::fs::write(in_home(".local/state"), "").unwrap();
+    let client = dial(19938, Some(headset()));
+    assert_eq!(client.vr(), None);
+    client.next_frame(HANG).expect("the plain session streams");
+    assert!(!listening() && seen(&fake).0 == 0);
+    drop(client);
+    std::fs::remove_file(in_home(".local/state")).unwrap();
+    let client = dial(19938, Some(headset()));
+    trailed(&client, |n| n >= 10);
+}
+
+/// With `PUNKTFUNK_VR` unset, the first VR ask gives SteamVR the driver before the host starts it,
+/// so that ask streams. Until then the host offers VR, and has no socket and wrote nothing but its
+/// own config.
 #[test]
 fn the_first_ask_registers_the_driver_and_streams() {
-    if child("the_first_ask_registers_the_driver_and_streams", true).is_some() {
+    const NAME: &str = "the_first_ask_registers_the_driver_and_streams";
+    let unset = |child: &mut std::process::Command, _: &std::path::Path| {
+        child.env_remove("PUNKTFUNK_VR");
+    };
+    if child_with(NAME, true, unset).is_some() {
         return;
     }
     let fake = fake_steamvr(SteamvrSetup {
@@ -1539,9 +1613,7 @@ fn the_first_ask_registers_the_driver_and_streams() {
     let before = home_files();
     let host = host(19994, 2);
     assert!(wait_for(|| started_host().is_some()), "no vr host");
-    let offer = punktfunk_core::quic::v2::features::FeatureSet::default().with(FEATURE_VR_OFFER);
-    let sh = server_hello(19994, plain_hello(None, offer));
-    assert!(sh.features.has(FEATURE_VR_OFFER));
+    assert!(offers_vr(19994));
     assert!(!listening() && seen(&fake).0 == 0);
     let wrote = |path: &std::path::PathBuf| !path.starts_with("config") && !before.contains(path);
     assert_eq!(home_files().into_iter().find(wrote), None);

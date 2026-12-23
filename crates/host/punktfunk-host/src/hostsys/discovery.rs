@@ -14,8 +14,8 @@
 //! - `mgmt` — management API TCP port when served; omitted otherwise.
 //! - `mac` — wake-capable NIC MAC(s), comma-separated, routed NIC first; omitted when none.
 //! - `os` — OS identity chain (`linux/fedora/bazzite`; [`crate::osinfo`]).
-//! - `vr` — `2` on a host whose SteamVR is installed; omitted otherwise, and with
-//!   `PUNKTFUNK_VR=0`.
+//! - `vr` — `2` on a host that offers VR: SteamVR is installed, the driver is there and
+//!   `PUNKTFUNK_VR` is not off. Omitted otherwise.
 //! - `wire` — the punktfunk protocols this host answers, comma-separated (`2`).
 //! - `addr` — IPv4 this advert was registered for. The resolved A-set is a union polluted by
 //!   other per-interface responders; the picker uses this as a tie-break.

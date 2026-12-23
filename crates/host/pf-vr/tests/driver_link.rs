@@ -55,6 +55,22 @@ fn fake(path: &Path, tick_ms: u64) -> (Options, JoinHandle<Result<Report, String
     (opts, driver)
 }
 
+/// Two asks at once give the server one socket, which a driver reaches.
+#[test]
+fn two_listens_at_once_bind_one_socket() {
+    let path = sock_path();
+    let server = VrServer::new().expect("a server");
+    assert!(!server.listening() && !path.exists());
+    let began = std::thread::scope(|s| {
+        let calls = [0; 2].map(|_| s.spawn(|| server.listen(&path).expect("listen")));
+        calls.map(|call| call.join().unwrap())
+    });
+    assert_ne!(began[0], began[1]);
+    still_serves(&server, &path);
+    drop(server);
+    assert!(!path.exists());
+}
+
 fn within(ms: u64) -> FirstFrame {
     FirstFrame::Within(Duration::from_millis(ms))
 }

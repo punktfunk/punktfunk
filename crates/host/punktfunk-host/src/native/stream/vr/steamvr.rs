@@ -5,9 +5,9 @@
 //! SteamVR runs in Steam's container, which shows it the home folder and not the host's `/usr`.
 //! So the host puts a **copy** of its package's driver folder in the home, and names that folder
 //! in the **paths file**, `openvrpaths.vrpath`, where SteamVR looks up the drivers that are not
-//! its own. The first VR ask does both; the host's start only brings the copy up to the package.
-//! SteamVR reads the paths file once, as its server starts. The host never writes SteamVR's
-//! settings, so a driver that SteamVR or the user turned off there stays off.
+//! its own. The first VR ask does both. Once a host run a copy that is there is brought up to the
+//! package. SteamVR reads the paths file once, as its server starts. The host never writes
+//! SteamVR's settings, so a driver that SteamVR or the user turned off there stays off.
 
 use super::VrRefusal;
 use anyhow::{ensure, Context, Result};
@@ -65,6 +65,8 @@ const FLATPAK_HOME: &str = ".var/app/com.valvesoftware.Steam";
 /// What a VR session asks of SteamVR. A test puts a fake in its place.
 pub(crate) trait Steamvr: Send + Sync {
     fn installed(&self) -> bool;
+    /// Whether SteamVR has the Punktfunk driver, or the package has one to give it.
+    fn driver_available(&self) -> bool;
     /// Bring the copy up to the package's driver, where SteamVR lists the copy.
     fn renew_driver(&self);
     /// Whether the native SteamVR lists a Punktfunk driver that it can load.
@@ -240,8 +242,8 @@ impl Real {
     /// What is no regular file goes first, and so does what stands where a file or a folder of
     /// the package's goes. Then the files are written in the order of `package`, each whole: a
     /// new library is never beside older resources, and a SteamVR that runs keeps the library it
-    /// has open. The files the package dropped go last. The host's next start takes up a renewal
-    /// that was cut short.
+    /// has open. The files the package dropped go last. The next renewal takes up one that was
+    /// cut short.
     ///
     /// The folder is the host's alone. When it or the folder above it is a link, it is somebody
     /// else's, and that is an error. Links further up are followed: a home's data may be on
@@ -482,6 +484,11 @@ impl Steamvr for Real {
     /// would look there for the host's socket in a home of its own.
     fn installed(&self) -> bool {
         !self.installs().is_empty()
+    }
+
+    /// Read at every connect: the package's two needed files and no other.
+    fn driver_available(&self) -> bool {
+        self.package.as_deref().is_some_and(holds_driver) || self.driver_registered()
     }
 
     fn renew_driver(&self) {
@@ -1320,8 +1327,10 @@ mod tests {
         let (home, host) = with_steamvr();
         let theirs = home.path().join("theirs");
         driver_in(&theirs, DRIVER_NAME);
+        assert!(!real(home.path()).driver_available());
         let text = serde_json::json!({ "external_drivers": [theirs] });
         paths(&host, text.to_string().as_bytes());
+        assert!(real(home.path()).driver_available(), "without a package");
         let before = listing(home.path());
         assert_eq!(host.register_driver(), Ok(false));
         host.renew_driver();
@@ -2216,7 +2225,13 @@ pub(crate) mod fake {
 
     impl Steamvr for Fake {
         fn installed(&self) -> bool {
-            self.setup.installed
+            let files = self.setup.files.as_ref();
+            self.setup.installed && files.is_none_or(|files| files.installed())
+        }
+
+        fn driver_available(&self) -> bool {
+            let files = self.setup.files.as_ref();
+            files.is_none_or(|files| files.driver_available())
         }
 
         fn renew_driver(&self) {
