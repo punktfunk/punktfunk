@@ -474,6 +474,19 @@ impl Host {
                 }
             }
         }
+        self.share_path(id);
+    }
+
+    /// Tells a session's send thread whose frames it takes turns with: those of the other sessions
+    /// the host decides for on its path.
+    fn share_path(&self, id: u64) {
+        let Some(own) = self.sessions.get(&id).and_then(|s| s.ruled.as_ref()) else {
+            return;
+        };
+        let near = |&&other: &&u64| other != id && self.rule.one_path(id as u32, other as u32);
+        let others = self.sessions.keys().filter(near);
+        let others = others.filter_map(|other| self.sessions[other].ruled.as_ref());
+        own.decided.share_with(others.map(|r| &*r.decided));
     }
 }
 

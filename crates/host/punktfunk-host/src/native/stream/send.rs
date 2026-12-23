@@ -487,7 +487,7 @@ pub(super) fn send_loop(
         stats,
     };
     apply_fec_target(&mut lp.session, &lp.fec_target);
-    let mut sending = false;
+    let (mut sending, mut behind_turn) = (false, false);
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -499,9 +499,11 @@ pub(super) fn send_loop(
             Some(b) if lp.streamed.is_none() => b.next_due().min(IDLE_TICK),
             _ => IDLE_TICK,
         };
-        // A message already here after a turn that sent one came meanwhile.
+        // A message already here after a pass that sent one came meanwhile. The host is not late
+        // with it where a frame since the queue was last empty waited for another session's.
         let ready = frame_rx.try_recv();
-        lp.waited = std::mem::take(&mut sending) && ready.is_ok();
+        behind_turn = ready.is_ok() && (behind_turn || lp.pacer.turn_waited());
+        lp.waited = std::mem::take(&mut sending) && ready.is_ok() && !behind_turn;
         match ready.or_else(|_| frame_rx.recv_timeout(wait)) {
             Ok(send_msg) => {
                 sending = true;
@@ -646,6 +648,7 @@ impl SendLoop {
         if let Some(decided) = &stats.decided {
             let wake = shape == sp::Shape::Wake;
             self.pacer.decide(bitrate_kbps, decided.pace_kbps(), wake);
+            self.pacer.share(decided.turns());
             return;
         }
         let wall = sp::pinned_wall(stats.link_paced, reported, bitrate_kbps);
@@ -1372,6 +1375,41 @@ mod tests {
             (first_screen.0 + further.0, first_screen.1 + further.1)
         );
         assert!(sent[2].runs.len() >= 2, "{:?}", sent[2]);
+    }
+
+    /// A frame waits for the other session's turn. The host is not late with the frames that queue
+    /// behind it.
+    #[test]
+    fn a_frame_waits_for_another_sessions_turn() {
+        use std::time::Duration;
+        let (host_tp, client_tp) = punktfunk_core::transport::loopback_pair(0, 0);
+        let (record, sent) = crate::native::abr::for_test();
+        let decided = Arc::new(crate::native::abr::Decided::default());
+        decided.set(20_000, 30_000);
+        let other = crate::native::abr::Decided::default();
+        decided.share_with([&other].into_iter());
+        let (turns, _) = decided.turns().expect("the path is shared");
+        turns.take(std::time::Instant::now(), Duration::from_millis(150));
+        let shape = crate::send_pacing::Shape::Auto;
+        let (record, decided) = (Some(record), Some(decided));
+        let (frame_tx, _, stop, _, thread) =
+            spawn_recorded(Box::new(host_tp), shape, false, record, decided);
+        for index in 4..7 {
+            frame_tx.send(frame(index)).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(client_tp.recv().unwrap().is_none(), "the other's turn");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while client_tp.recv().unwrap().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(frame_tx);
+        thread.join().unwrap();
+        let queued: Vec<_> = sent().iter().map(|s| (s.index, s.queued)).collect();
+        assert_eq!(queued, [(4, false), (5, false), (6, false)]);
     }
 
     /// A client's NACK on the send thread: the frame went out whole, then the shards the

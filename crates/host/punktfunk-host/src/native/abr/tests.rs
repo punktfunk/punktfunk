@@ -635,6 +635,43 @@ fn a_decided_session_acts_on_its_facts_and_replays() {
     assert_eq!(replayed, timeline(&record));
 }
 
+/// Two sessions to one address take turns, and one to another address is on its own.
+#[test]
+fn sessions_to_one_address_take_turns() {
+    let (queue, facts) = sync_channel(64);
+    let mut host = Host::new(None);
+    let begin = |address| {
+        let (decided, opening) = (Arc::new(Decided::default()), (30_000, AskedBy::Host));
+        let config = Config {
+            width: 1920,
+            height: 1080,
+            refresh_mhz: 60_000,
+            control: Control::HostDecides,
+            ..Config::default()
+        };
+        let cell = Some(decided.clone());
+        let recorder = Recorder::on(queue.clone(), ("abc", address), config, opening, cell);
+        (recorder.unwrap(), decided)
+    };
+    let (first, a) = begin(HOME);
+    let (second, b) = begin(HOME);
+    let (_third, c) = begin(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let mut go_on = || {
+        first.rate(20_000, AskedBy::Host);
+        while let Ok(fact) = facts.try_recv() {
+            host.take(fact);
+        }
+    };
+    go_on();
+    let (of_a, of_b) = (a.turns().unwrap().0, b.turns().unwrap().0);
+    assert!(Arc::ptr_eq(&of_a, &of_b));
+    assert!(c.turns().is_none());
+    drop(second);
+    go_on();
+    go_on();
+    assert!(a.turns().is_none(), "alone again");
+}
+
 /// The user's own rate stands whatever the link does, and Automatic takes over where it left off.
 #[test]
 fn a_fixed_rate_is_never_lowered() {

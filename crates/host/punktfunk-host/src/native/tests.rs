@@ -1048,32 +1048,64 @@ pub(super) fn host_abr() -> Option<bool> {
 /// `SetBitrate`s that reached a host whose rule decides.
 pub(super) static RATE_ASKS: AtomicU32 = AtomicU32::new(0);
 
-/// What a test's link carries, kbps; `0` for all it is given.
-static LINK_KBPS: AtomicU32 = AtomicU32::new(0);
-
-/// The media bytes hosts put on such links.
-static LINK_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 type Media = Box<dyn punktfunk_core::transport::Transport>;
 
-/// A link that carries `kbps` and queues 100 ms, on its own thread. What finds the queue full is
-/// lost on the way.
-struct SlowLink {
+/// The link the next sessions' media goes over, when a test wants a slow one.
+static LINK: std::sync::Mutex<Option<Arc<Link>>> = std::sync::Mutex::new(None);
+
+/// A link that carries `kbps` for all its sessions together and queues 100 ms, on its own thread.
+/// What finds the queue full is lost on the way.
+struct Link {
     kbps: u32,
     free_at: std::sync::Mutex<std::time::Instant>,
-    queue: std::sync::mpsc::Sender<(std::time::Instant, Vec<u8>)>,
+    queue: std::sync::mpsc::Sender<(std::time::Instant, Arc<Media>, Vec<u8>)>,
+    /// The bytes each session put on the link, in the order the sessions began.
+    sent: std::sync::Mutex<Vec<Arc<AtomicU64>>>,
+    /// Packets that found the queue full.
+    lost: AtomicU32,
 }
 
-impl punktfunk_core::transport::Transport for SlowLink {
+impl Link {
+    fn new(kbps: u32) -> Arc<Link> {
+        let (queue, packets) =
+            std::sync::mpsc::channel::<(std::time::Instant, Arc<Media>, Vec<u8>)>();
+        std::thread::spawn(move || {
+            for (due, media, packet) in packets {
+                // Spun to the end: a late wake-up lets packets out faster than the link's rate.
+                let ahead = due.saturating_duration_since(std::time::Instant::now());
+                std::thread::sleep(ahead.saturating_sub(std::time::Duration::from_millis(2)));
+                while std::time::Instant::now() < due {
+                    std::hint::spin_loop();
+                }
+                let _ = media.send(&packet);
+            }
+        });
+        Arc::new(Link {
+            kbps,
+            free_at: std::time::Instant::now().into(),
+            queue,
+            sent: Default::default(),
+            lost: AtomicU32::new(0),
+        })
+    }
+}
+
+/// One session's end of a [`Link`].
+struct OverLink(Arc<Link>, Arc<Media>, Arc<AtomicU64>);
+
+impl punktfunk_core::transport::Transport for OverLink {
     fn send(&self, packet: &[u8]) -> std::io::Result<bool> {
-        LINK_BYTES.fetch_add(packet.len() as u64, Ordering::Relaxed);
+        self.2.fetch_add(packet.len() as u64, Ordering::Relaxed);
         let now = std::time::Instant::now();
-        let mut free_at = self.free_at.lock().unwrap();
+        let mut free_at = self.0.free_at.lock().unwrap();
         let from = now.max(*free_at);
         if from - now < std::time::Duration::from_millis(100) {
-            let us = packet.len() as u64 * 8_000 / u64::from(self.kbps);
+            let us = packet.len() as u64 * 8_000 / u64::from(self.0.kbps);
             *free_at = from + std::time::Duration::from_micros(us);
-            let _ = self.queue.send((*free_at, packet.to_vec()));
+            let packet = (*free_at, self.1.clone(), packet.to_vec());
+            let _ = self.0.queue.send(packet);
+        } else {
+            self.0.lost.fetch_add(1, Ordering::Relaxed);
         }
         Ok(true)
     }
@@ -1085,28 +1117,14 @@ impl punktfunk_core::transport::Transport for SlowLink {
 
 /// The session's media over the test's link.
 pub(super) fn over_the_link(media: Media) -> Media {
-    let kbps = LINK_KBPS.load(Ordering::Relaxed);
-    if kbps == 0 {
-        return media;
-    }
-    let (queue, packets) = std::sync::mpsc::channel::<(std::time::Instant, Vec<u8>)>();
-    std::thread::spawn(move || {
-        for (due, packet) in packets {
-            // Spun to the end: a late wake-up lets packets out faster than the link's rate.
-            let ahead = due.saturating_duration_since(std::time::Instant::now());
-            std::thread::sleep(ahead.saturating_sub(std::time::Duration::from_millis(2)));
-            while std::time::Instant::now() < due {
-                std::hint::spin_loop();
-            }
-            let _ = media.send(&packet);
+    match &*LINK.lock().unwrap_or_else(|p| p.into_inner()) {
+        Some(link) => {
+            let sent = Arc::new(AtomicU64::new(0));
+            link.sent.lock().unwrap().push(sent.clone());
+            Box::new(OverLink(link.clone(), Arc::new(media), sent))
         }
-    });
-    let free_at = std::time::Instant::now().into();
-    Box::new(SlowLink {
-        kbps,
-        free_at,
-        queue,
-    })
+        None => media,
+    }
 }
 
 /// The clipboard the next session shares, when a test scripts one.
@@ -1404,23 +1422,46 @@ fn a_keyframe_ask_rides_the_feedback_datagram() {
 }
 
 /// What [`decided_session`]'s link carries.
-const LINK: u32 = 12_000;
+const LINK_KBPS: u32 = 12_000;
 
-/// A session whose rate the host decides, over a link of [`LINK`] kbps, once it had three seconds
-/// to settle. Its encoder puts out `fill_pct` of the rate it is asked for.
-fn decided_session(
-    port: u16,
-    fill_pct: u32,
-) -> (
-    punktfunk_core::client::NativeClient,
-    std::thread::JoinHandle<anyhow::Result<()>>,
-    wiring::SessionShared,
-) {
-    let decides = |on: bool| {
-        *HOST_ABR.lock().unwrap_or_else(|p| p.into_inner()) = on.then_some(true);
-        LINK_KBPS.store(if on { LINK } else { 0 }, Ordering::Relaxed);
+/// One session whose rate the host decides.
+struct DecidedSession {
+    client: punktfunk_core::client::NativeClient,
+    host: std::thread::JoinHandle<anyhow::Result<()>>,
+    shared: wiring::SessionShared,
+    decided: Arc<abr::Decided>,
+    sent: Arc<AtomicU64>,
+}
+
+impl DecidedSession {
+    /// The client takes frames for `secs`, with a `look` after each. Returns the rate of its media
+    /// on the link meanwhile, kbps.
+    fn run(&self, secs: u64, mut look: impl FnMut()) -> u32 {
+        let (start, before) = (std::time::Instant::now(), self.sent.load(Ordering::Relaxed));
+        while start.elapsed() < std::time::Duration::from_secs(secs) {
+            let _ = self
+                .client
+                .next_frame(std::time::Duration::from_millis(100));
+            look();
+        }
+        let bytes = self.sent.load(Ordering::Relaxed) - before;
+        (bytes * 8 / start.elapsed().as_millis() as u64) as u32
+    }
+
+    fn end(self) {
+        drop(self.client);
+        self.host.join().unwrap().unwrap();
+    }
+}
+
+/// A session over `link`, from its first frame on. Its encoder puts out `fill_pct` of the rate it
+/// is asked for.
+fn decided_session(port: u16, fill_pct: u32, link: &Arc<Link>) -> DecidedSession {
+    let decides = |link: Option<Arc<Link>>| {
+        *HOST_ABR.lock().unwrap_or_else(|p| p.into_inner()) = link.is_some().then_some(true);
+        *LINK.lock().unwrap_or_else(|p| p.into_inner()) = link;
     };
-    decides(true);
+    decides(Some(link.clone()));
     RATE_ASKS.store(0, Ordering::Relaxed);
     let source = Punktfunk1Source::SyntheticAbr(SynthAbrShape {
         content: Content::Steady { fill_pct },
@@ -1430,24 +1471,28 @@ fn decided_session(
         bringup: std::time::Duration::from_millis(150),
         serve_ramp: false,
     });
-    let (client, host) = synthetic_session(port, source, |p| p);
+    // A device of its own: one device's second session retires its first.
+    let of = crate::identity::ephemeral().unwrap();
+    let identity = Some((of.cert_pem, of.key_pem));
+    let (client, host) = synthetic_session(port, source, |p| {
+        punktfunk_core::client::ConnectParams { identity, ..p }
+    });
     let connected = std::time::Instant::now();
     assert!(wait_for(|| {
         let wait = std::time::Duration::from_millis(100);
         client.next_frame(wait).is_ok()
     }));
     println!("first frame after {:?}", connected.elapsed());
-    decides(false);
-    take_frames(&client, 3, || ());
-    (client, host, take_wired().1)
-}
-
-/// The client takes frames for `secs`, with a `look` after each.
-fn take_frames(client: &punktfunk_core::client::NativeClient, secs: u64, mut look: impl FnMut()) {
-    let start = std::time::Instant::now();
-    while start.elapsed() < std::time::Duration::from_secs(secs) {
-        let _ = client.next_frame(std::time::Duration::from_millis(100));
-        look();
+    decides(None);
+    let shared = take_wired().1;
+    let decided = shared.decided.clone().expect("the host decides");
+    let sent = link.sent.lock().unwrap().last().unwrap().clone();
+    DecidedSession {
+        client,
+        host,
+        shared,
+        decided,
+        sent,
     }
 }
 
@@ -1455,9 +1500,9 @@ fn take_frames(client: &punktfunk_core::client::NativeClient, secs: u64, mut loo
 /// `most_pct` of the link.
 #[track_caller]
 fn fills_the_link(kbps: u32, most_pct: u32) {
-    println!("settled at {kbps} of {LINK} kbps");
-    assert!(kbps * 100 <= LINK * most_pct, "{kbps}");
-    assert!(kbps * 20 > LINK * 7, "{kbps}");
+    println!("settled at {kbps} of {LINK_KBPS} kbps");
+    assert!(kbps * 100 <= LINK_KBPS * most_pct, "{kbps}");
+    assert!(kbps * 20 > LINK_KBPS * 7, "{kbps}");
 }
 
 /// An encoder that puts out 30 % more than it is asked for still gives the link what the rule
@@ -1466,20 +1511,15 @@ fn fills_the_link(kbps: u32, most_pct: u32) {
 fn an_encoder_that_overshoots_leaves_the_link_its_share() {
     let _registry = crate::session_status::tests::registry_lock();
     let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let (client, host, shared) = decided_session(19826, 130);
-    let before = LINK_BYTES.load(Ordering::Relaxed);
-    let start = std::time::Instant::now();
-    take_frames(&client, 3, || ());
-    let bytes = LINK_BYTES.load(Ordering::Relaxed) - before;
-    let wire = (bytes * 8 / start.elapsed().as_millis() as u64) as u32;
-    let decided = shared.decided.expect("the host decides");
-    let (ask, line) = (decided.ask_kbps(), decided.line().unwrap());
+    let s = decided_session(19826, 130, &Link::new(LINK_KBPS));
+    s.run(3, || ());
+    let wire = s.run(3, || ());
+    let (ask, line) = (s.decided.ask_kbps(), s.decided.line().unwrap());
     println!("asked {ask:?}, line {line:?}");
     // An ask stands while it is within a tenth, which is up to 77 % of the link.
     fills_the_link(wire, 80);
     assert!(ask.unwrap() * 11 < line.bitrate_kbps * 10);
-    drop(client);
-    host.join().unwrap().unwrap();
+    s.end();
 }
 
 /// A host that decides the rate, over a slow link: the rate settles under what the link carries
@@ -1489,39 +1529,85 @@ fn an_encoder_that_overshoots_leaves_the_link_its_share() {
 fn the_host_decides_the_rate_of_a_whole_session() {
     let _registry = crate::session_status::tests::registry_lock();
     let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let (client, host, shared) = decided_session(19824, 100);
-    let decided = shared.decided.expect("the host decides");
-    let target = || decided.ask_kbps().unwrap_or(0);
+    let s = decided_session(19824, 100, &Link::new(LINK_KBPS));
+    let client = &s.client;
+    let target = || s.decided.ask_kbps().unwrap_or(0);
     // The rates the host ran while the client took frames for `secs`.
     let rates = |secs: u64| {
         let mut rates = Vec::new();
-        take_frames(&client, secs, || rates.push(target()));
+        s.run(secs, || rates.push(target()));
         rates.sort_unstable();
         rates
     };
+    s.run(3, || ());
     let settled = rates(3);
     // A twentieth more, for how evenly this machine lets packets through.
     fills_the_link(settled[settled.len() / 2], 75);
     assert_eq!(RATE_ASKS.load(Ordering::Relaxed), 0);
-    // The line follows a rate that may just have moved.
+    // The client shows the rule's rate, which may just have moved. The encoder can be asked for less.
     assert!(wait_for(|| {
         let _ = client.next_frame(std::time::Duration::from_millis(20));
-        client.current_bitrate_kbps() == target()
+        let line = s.decided.line().map(|l| l.bitrate_kbps);
+        Some(client.current_bitrate_kbps()) == line
     }));
 
     client.set_bitrate(3_000).unwrap();
     assert!(wait_for(|| target() == 3_000));
     let fixed = rates(1);
     assert_eq!((fixed[0], fixed[fixed.len() - 1]), (3_000, 3_000));
-    assert_eq!(shared.live_bitrate.load(Ordering::Relaxed), 3_000);
+    assert_eq!(s.shared.live_bitrate.load(Ordering::Relaxed), 3_000);
     client.set_bitrate(0).unwrap();
     assert!(wait_for(|| {
         let _ = client.next_frame(std::time::Duration::from_millis(20));
         target() > 3_300
     }));
     assert_eq!(RATE_ASKS.load(Ordering::Relaxed), 2);
-    drop(client);
-    host.join().unwrap().unwrap();
+    s.end();
+}
+
+/// What a link two sessions share carries.
+const SHARED_KBPS: u32 = 20_000;
+
+/// Two sessions to one address on one link, once they had three seconds to settle. Together they
+/// use 0.5 to 0.8 of the link and each gets a fifth of it, wide enough for a busy machine, and
+/// neither says that its encoder sets the rate. How they split is for the rule's own scenarios.
+#[test]
+fn two_automatic_sessions_share_a_link() {
+    use punktfunk_core::quic::RateReason as R;
+    // The child has the default display settings: under this machine's own the second session may
+    // end the first.
+    let test = "two_automatic_sessions_share_a_link";
+    if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), test) {
+        return;
+    }
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let link = Link::new(SHARED_KBPS);
+    let a = decided_session(19827, 100, &link);
+    let b = decided_session(19828, 100, &link);
+    let encoder = [R::Encoder, R::EncoderSlow, R::FixedEncoder].map(|r| r as u8);
+    let rate = |s: &DecidedSession| {
+        s.run(3, || ());
+        s.run(3, || {
+            let line = s.decided.line().unwrap();
+            assert!(!encoder.contains(&line.code), "{line:?}");
+        })
+    };
+    let rates = std::thread::scope(|s| {
+        let of_a = s.spawn(|| rate(&a));
+        let of_b = rate(&b);
+        [of_a.join().unwrap(), of_b]
+    });
+    let sum = rates[0] + rates[1];
+    let lines = [a.decided.line(), b.decided.line()];
+    println!("{rates:?}, together {sum} of {SHARED_KBPS} kbps, {lines:?}");
+    assert!(
+        (SHARED_KBPS / 2..=SHARED_KBPS * 4 / 5).contains(&sum),
+        "{rates:?}"
+    );
+    assert!(rates.iter().all(|r| *r >= SHARED_KBPS / 5), "{rates:?}");
+    a.end();
+    b.end();
 }
 
 /// With `PUNKTFUNK_HOST_ABR` unset the client keeps its own controller, though it can leave the
