@@ -230,13 +230,9 @@ impl Real {
     /// passed over: it may lead out of the package, to what Steam's container does not show.
     fn package_files(&self) -> Option<Vec<DriverFile>> {
         let package = self.package.as_ref()?;
-        let mut files = Vec::new();
-        for (name, regular) in walk(package).ok()? {
-            if regular {
-                let bytes = std::fs::read(package.join(&name)).ok()?;
-                files.push((name, bytes));
-            }
-        }
+        let found = walk(package).ok()?.into_iter();
+        let regular = found.filter_map(|(name, regular)| regular.then_some(name));
+        let mut files = read_all(package, regular).ok()?;
         let has = |file: &str| files.iter().any(|(name, _)| name == Path::new(file));
         if !DRIVER_FILES.into_iter().all(has) {
             return None;
@@ -247,7 +243,9 @@ impl Real {
 
     /// Make the copy hold the files of `package` and no other, and say whether it differed. Each
     /// file lands whole, and a SteamVR that runs keeps the library it has open. The folder is the
-    /// host's alone, unless somebody put a link to their own in its place: that one stays.
+    /// host's alone, unless somebody put a link to their own in its place: that one stays. A
+    /// renewal cut short keeps the old manifest, so SteamVR has a driver at any moment, and the
+    /// host's next start finishes it.
     fn copy_driver(&self, package: &[DriverFile]) -> Result<bool> {
         // The temporary file of another ask is no file of the package's.
         static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -434,6 +432,12 @@ fn walk(dir: &Path) -> std::io::Result<Vec<(PathBuf, bool)>> {
         }
     }
     Ok(found)
+}
+
+/// The files `names` of `dir`; an error when one can't be read, as half a package is none.
+fn read_all(dir: &Path, names: impl Iterator<Item = PathBuf>) -> std::io::Result<Vec<DriverFile>> {
+    let read = |name: PathBuf| Ok((name.clone(), std::fs::read(dir.join(name))?));
+    names.map(read).collect()
 }
 
 /// Whether `dir` holds a SteamVR install's server.
@@ -1026,6 +1030,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_file_that_cant_be_read_is_an_error() {
+        let (_home, host) = with_steamvr();
+        let package = host.package.as_ref().unwrap();
+        let read = |names: &[&str]| read_all(package, names.iter().map(PathBuf::from));
+        assert_eq!(read(&DRIVER_FILES).unwrap().len(), 2);
+        let below_a_file = format!("{}/x", DRIVER_FILES[1]);
+        assert!(read(&[DRIVER_FILES[0], &below_a_file]).is_err());
+    }
+
     /// The host's start makes the copy the same as the package: with a file the copy never had,
     /// one that differs, one the package has no longer, and what else is in the folder. A link in
     /// the copy goes, and where it leads nothing changes.
@@ -1039,14 +1053,16 @@ mod tests {
         host.renew_driver();
         assert!(copied(&host), "files the copy never had");
 
+        let differed = || {
+            let files = host.package_files().unwrap();
+            [(); 2].map(|()| host.copy_driver(&files).unwrap())
+        };
         std::fs::write(package.join(RESOURCES[1]), "newer").unwrap();
-        host.renew_driver();
+        assert_eq!(differed(), [true, false]);
         assert!(copied(&host), "one file differs");
 
         std::fs::remove_file(package.join(RESOURCES[0])).unwrap();
-        let files = host.package_files().unwrap();
-        let differed = [(); 2].map(|()| host.copy_driver(&files).unwrap());
-        assert_eq!(differed, [true, false]);
+        assert_eq!(differed(), [true, false]);
         assert!(copied(&host), "a file the package has no longer");
 
         std::fs::write(copy.join(".driver.vrdrivermanifest.1.tmp"), "half").unwrap();
@@ -1199,6 +1215,7 @@ mod tests {
     fn asks_at_once_leave_one_entry_and_a_whole_copy() {
         for _ in 0..20 {
             let (_home, host) = with_steamvr();
+            with_resources(&host);
             paths(&host, VALVES.as_bytes());
             let start = std::sync::Barrier::new(8);
             std::thread::scope(|s| {
