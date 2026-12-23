@@ -8,6 +8,7 @@
 
 mod dx;
 pub(crate) mod prelude;
+mod row;
 #[cfg(test)]
 mod tests;
 

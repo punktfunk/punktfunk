@@ -60,7 +60,6 @@ mod pad_art;
 pub mod palette;
 pub(crate) mod platform;
 pub(crate) mod pointer;
-#[allow(dead_code, unused_imports)] // No screen draws from it yet.
 mod render;
 // In-stream ring: the desktop overlay hosts it, and so does a GL shell (webOS) through
 // [`Ring`]. Android draws it only as the settings editor. The host-action cache is
@@ -81,7 +80,6 @@ mod stream_chrome;
 #[cfg(test)]
 mod textprobe;
 pub mod theme;
-#[allow(dead_code, unused_imports)] // No screen is a component yet.
 mod view;
 pub mod widgets;
 
