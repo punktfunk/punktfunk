@@ -495,6 +495,9 @@ impl<'a> Walk<'a> {
         self.pushed |= pushes;
         let mut visible = rect;
         let shown = view.clip.is_none_or(|c| visible.intersect(c));
+        if n.focusable.is_none() && look.recoil == 0.0 && self.leaf(node) {
+            look.recoil = self.share();
+        }
         if let Some(corner) = n.focusable {
             look = self.look(n, look);
             look.on = self.focus.is_some_and(|(on, _)| on == node);
@@ -773,16 +776,21 @@ impl<'a> Walk<'a> {
     /// The next target's look, standing in a node with the look `around`. One that leaves keeps the
     /// look it had, and is no target.
     fn look(&mut self, n: &Node, around: Look) -> Look<'a> {
-        let i = self.targets;
+        let recoil = self.share();
         self.targets += usize::from(!self.leaves);
         Look {
             focus: n.lit,
             arrived: around.arrived,
-            recoil: match self.focus.filter(|_| self.pushed && !self.leaves) {
-                Some((_, on)) => self.recoil * self.k * whip(i.abs_diff(on)),
-                None => 0.0,
-            },
+            recoil,
             ..Look::STILL
+        }
+    }
+
+    /// How far a refused move pushes the next target, px ([`Recoil::Each`]).
+    fn share(&self) -> f64 {
+        match self.focus.filter(|_| self.pushed && !self.leaves) {
+            Some((_, on)) => self.recoil * self.k * whip(self.targets.abs_diff(on)),
+            None => 0.0,
         }
     }
 }

@@ -892,3 +892,22 @@ fn a_step_that_changes_a_setting_swaps_it() {
     frame_reduced(&mut tree);
     assert_eq!(swap(), None);
 }
+
+/// A heading in a list that recoils goes with the row under it, and one outside it stays.
+#[test]
+fn a_heading_is_pushed_with_the_row_under_it() {
+    let (mut tree, scroll, blocks) = list(3);
+    let seen = [Seen::default(), Seen::default(), Seen::default()];
+    let mut painter = |i: usize| tree.create(Kind::Paint(Some(Painted::new(seen[i].clone()))));
+    let [row, heading, outside] = [0, 1, 2].map(&mut painter);
+    tree.set(row, Attr::Focusable(Some(4.0)));
+    tree.insert(blocks[1], row, true);
+    tree.insert(row, heading, false);
+    tree.insert(scroll, outside, false);
+    frame(&mut tree);
+    tree.menu(MenuEvent::Move(MenuDir::Up), &mut |_, _| false);
+    frame(&mut tree);
+    let [row, heading, outside] = [0, 1, 2].map(|i| seen[i].0.get().unwrap().recoil);
+    assert!(row > 0.0 && heading == row, "{heading} and {row}");
+    assert_eq!(outside, 0.0);
+}

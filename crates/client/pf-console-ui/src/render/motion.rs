@@ -84,7 +84,8 @@ const LEAVES_WITHIN: f64 = 0.6;
 #[allow(dead_code)] // A component names what it needs.
 pub(crate) enum Recoil {
     /// Each focus target takes its share, the focused one the most, and its painter draws it from
-    /// [`super::Look::recoil`]. The plate stays.
+    /// [`super::Look::recoil`]. What stands between two of them, as a heading does, takes that of
+    /// the next one. The plate stays.
     Each(Axis),
     /// All it holds goes as one, the plate with it.
     Whole(Axis),
