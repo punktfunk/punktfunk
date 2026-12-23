@@ -905,28 +905,50 @@ impl State {
             true => carried(place, at_ns - from_ns),
             false => place,
         };
-        let still_held = |g: Glide| Some((g.from_ns, choose(None, Some(g.held), own, parts)?));
-        let held = hand.glide.and_then(still_held);
+        let held = self.still_held(i, own);
         Some(Unglided { place, held })
     }
 
-    /// Hand `i` was shown at `shown` for the moment `at_ns`. When that is a held place and the library
-    /// has one for the moment now, the hand glides from the one to the other.
-    fn glide(&mut self, i: usize, (at_ns, arrival_ns, shown): (i64, Option<i64>, Place)) {
-        let found = |u: Unglided| u.place.tracked;
-        if shown.tracked || !self.unglided(i, at_ns, arrival_ns).is_some_and(found) {
-            return;
-        }
+    /// The start of hand `i`'s newest glide, and where the hand would be if it were still held, with
+    /// its own turn and rate `own`.
+    fn still_held(&self, i: usize, own: (Quat, Vec3)) -> Option<(i64, Place)> {
+        let glide = self.hands[i].glide?;
+        let parts = (self.rig.sensor_turn[i], self.rig.grip[i]);
+        Some((glide.from_ns, choose(None, Some(glide.held), own, parts)?))
+    }
+
+    /// `now` is the library's newest answer for hand `i`, for `arrival_ns`. When it has a place, and
+    /// `shown`, what was shown last, is a held one, the hand glides from there. The library is not
+    /// asked for the moment of `shown`: controller reports wait meanwhile.
+    fn glide(
+        &mut self,
+        i: usize,
+        shown: Option<(i64, Option<i64>, Place)>,
+        arrival_ns: Option<i64>,
+        now: Unglided,
+    ) -> Unglided {
         let hand = &mut self.hands[i];
-        let (own, _) = carried_turn(&hand.sense, arrival_ns);
+        let Some((from_ns, from_arrival_ns, shown)) = shown else {
+            return now;
+        };
+        let found = now.place.tracked && recent(from_ns, hand.status.seen_ns, hand.given_ns);
+        if shown.tracked || !found {
+            return now;
+        }
+        let (own, _) = carried_turn(&hand.sense, from_arrival_ns);
         let grip = shown.orientation.rotate(self.rig.grip[i]);
         hand.glide = Some(Glide {
-            from_ns: at_ns,
+            from_ns,
             held: Held {
                 position: sub(shown.position, grip),
                 align: (shown.sensor_orientation * own.conjugate()).normalized(),
             },
         });
+        let own = carried_turn(&hand.sense, arrival_ns);
+        Unglided {
+            held: self.still_held(i, own),
+            ..now
+        }
     }
 }
 
@@ -1184,15 +1206,14 @@ impl Hands {
     }
 
     /// The newest answers again, from the solver as it is now, for the moments asked last. A hand
-    /// shown as held until now starts its glide when the solver has it.
+    /// shown as held until now starts its glide when the solver has it. One question to the solver
+    /// per hand, because controller reports wait for this.
     fn refresh(&self, st: &mut State) {
         let asked = &mut *lock(&self.asked);
         for i in 0..2 {
-            if let Some(shown) = asked.shown[i] {
-                st.glide(i, shown);
-            }
             if let Some(a) = &mut asked.answers[i] {
-                a.place = st.unglided(i, a.at_ns, a.arrival_ns);
+                let now = st.unglided(i, a.at_ns, a.arrival_ns);
+                a.place = now.map(|now| st.glide(i, asked.shown[i], a.arrival_ns, now));
             }
         }
     }

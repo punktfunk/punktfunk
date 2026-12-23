@@ -1842,6 +1842,21 @@ fn a_glide_goes_on_while_the_solver_is_busy() {
     assert_eq!(found, 2);
 }
 
+/// 250 ms after a hand's last lights a moment is held and an earlier one is not yet. That is no find.
+#[test]
+fn a_hand_about_to_be_held_does_not_glide() {
+    let mut app = App::new();
+    app.s.made.play.held = [false; 2];
+    let mut between = 0;
+    for _ in 0..60 {
+        app.arrive();
+        let (later, now) = (app.ask(0, 2), app.ask(0, 0));
+        between += usize::from(now.tracked && !later.tracked);
+        assert!(lock(&app.s.hands.state).hands[0].glide.is_none());
+    }
+    assert!(between > 0);
+}
+
 /// Another tracker is put in while a hand glides, so the hand is lost and found again on its way. It
 /// is held where the solver had it, not where it was shown. The way there goes on in small steps, and
 /// the second glide starts from what was shown last.
