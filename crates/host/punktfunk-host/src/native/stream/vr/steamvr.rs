@@ -97,6 +97,8 @@ pub(crate) trait Steamvr: Send + Sync {
     /// This account's reapers of SteamVR's app: Steam's process above the app's tree, which
     /// lives while any process of the app does.
     fn reapers(&self) -> Vec<ProcRef>;
+    /// Whether Steam runs a game of this account now, flat or VR. SteamVR is none.
+    fn game_runs(&self) -> bool;
     /// Now, on the process-start clock ([`crate::procscan::launch_stamp`]).
     fn stamp(&self) -> Option<f64>;
     /// This account's SteamVR processes and reapers that started from `stamp` to `within` after
@@ -636,6 +638,12 @@ impl Steamvr for Real {
             .into_iter()
             .filter(reaper)
             .collect()
+    }
+
+    fn game_runs(&self) -> bool {
+        let steamvr = self.reapers();
+        let games = crate::procscan::Scanner::system().steam_games();
+        games.iter().any(|game| !steamvr.contains(game))
     }
 
     fn stamp(&self) -> Option<f64> {
@@ -1976,6 +1984,10 @@ pub(crate) mod fake {
         pub(crate) home_looks: AtomicU32,
         /// The number of the look for SteamVR Home that waits until this is another; 0 is none.
         pub(crate) home_held: AtomicU32,
+        /// Steam runs a game.
+        pub(crate) game: AtomicBool,
+        /// Looks for a game that Steam runs.
+        pub(crate) game_looks: AtomicU32,
     }
 
     impl Fake {
@@ -1999,6 +2011,8 @@ pub(crate) mod fake {
                 window: Mutex::new(None),
                 home_looks: AtomicU32::new(0),
                 home_held: AtomicU32::new(0),
+                game: AtomicBool::new(false),
+                game_looks: AtomicU32::new(0),
             });
             if fake.setup.owners {
                 fake.owner_starts();
@@ -2313,6 +2327,11 @@ pub(crate) mod fake {
                 self.owner_starts();
             }
             current
+        }
+
+        fn game_runs(&self) -> bool {
+            self.game_looks.fetch_add(1, Ordering::SeqCst);
+            self.game.load(Ordering::SeqCst)
         }
 
         fn stamp(&self) -> Option<f64> {

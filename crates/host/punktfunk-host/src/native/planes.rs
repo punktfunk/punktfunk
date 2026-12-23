@@ -341,6 +341,10 @@ pub(super) fn spawn_planes(
     )?;
     if let Some(vr) = &n.vr {
         vr.tell_of_games(wired.launch_outcome_tx.clone());
+        let shows_one = punktfunk_core::quic::v2::registry::FEATURE_SCREENS;
+        if n.features.has(shows_one) {
+            vr.look_for_flat_games(wired.launch_outcome_tx.clone());
+        }
     }
     // Handshake complete: CONNECTED. A client rejected earlier never emits either.
     emit_connected(

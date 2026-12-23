@@ -1,6 +1,6 @@
 //! Display + capture + encoder bring-up for one session: [`build_pipeline`] and its bounded
 //! retry, and the Welcome-time [`prepare_display`]. The encoder opens through
-//! [`open_session_encoder`], which every rebuild path (mode switch, capture loss, bitrate
+//! [`open_session_encoder_with`], which every rebuild path (mode switch, capture loss, bitrate
 //! fallback) goes through.
 
 use super::*;
@@ -9,7 +9,7 @@ use crate::capture::OutputLease;
 use crate::encode_recovery::{build_with_retry, first_frame, idd_retry_hold};
 use crate::native::bitrate::EncDerive;
 use crate::native::geometry::{Geometry, Intent};
-use crate::session_plan::open_session_encoder;
+use crate::session_plan::open_session_encoder_with;
 
 /// One built pipeline. `bitrate_kbps` is the rate the encoder actually opened at.
 pub(in crate::native) struct Pipeline {
@@ -538,7 +538,11 @@ fn attach_pipeline(
         t.mark("first_frame");
     }
     let price = |g: &Geometry| g.rate_kbps(bitrate_kbps, bitrate_auto, &plan, pyrowave_max_kbps);
-    let (enc, reframe) = open_session_encoder(
+    #[cfg(all(test, target_os = "linux"))]
+    let open_video = super::fake_desk::open_video;
+    #[cfg(not(all(test, target_os = "linux")))]
+    let open_video = crate::encode::open_video;
+    let (enc, reframe) = open_session_encoder_with(
         encoder,
         &plan,
         &*capturer,
@@ -549,6 +553,7 @@ fn attach_pipeline(
         bit_depth,
         client_hdr,
         wire_seq_base,
+        open_video,
     )
     .context("open video encoder")?;
     let geometry = built.reframed(intent, reframe);
@@ -593,7 +598,6 @@ mod tests {
     use super::*;
     use crate::capture::Capturer;
     use crate::native::bitrate::pyrowave_mode_kbps;
-    use crate::session_plan::open_session_encoder_with;
     use crate::session_plan::tests::plan;
     use pf_vdisplay::{Compositor, DisplayKind};
 

@@ -388,6 +388,10 @@ pub fn capture_virtual_output(
     if asked::kept(&request) {
         anyhow::bail!("a test keeps the request");
     }
+    #[cfg(test)]
+    if let Some(desk) = crate::native::fake_desk::capture(&vout) {
+        return Ok(desk);
+    }
     let VirtualCaptureRequest {
         output: want,
         codec,

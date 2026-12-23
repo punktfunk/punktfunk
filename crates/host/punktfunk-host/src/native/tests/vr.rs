@@ -6,6 +6,7 @@
 //! in `stream/vr/steamvr.rs`: the owner's, running, unless a test sets another.
 
 use super::*;
+use crate::native::fake_desk;
 use crate::native::stream::vr::{
     driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, with_steamvr,
     Fails, Steamvr, SteamvrFiles, SteamvrSetup, AGAIN_WITHIN, AIM_WITHIN, AU_LEN, END_WITHIN,
@@ -4688,4 +4689,179 @@ fn an_aim_after_a_hand_back_waits_no_longer_than_that_allows() {
         crate::inject::default_backend(),
         crate::inject::Backend::Libei
     );
+}
+
+/// A client that asks for a room screen, at a higher rate than the headset's.
+fn dial_room(port: u16) -> NativeClient {
+    use punktfunk_core::quic::v2::msg::Screen;
+    let screen = |index, mode| Screen {
+        index,
+        mode,
+        ..Default::default()
+    };
+    let room = punktfunk_core::Mode {
+        width: 1280,
+        height: 720,
+        refresh_hz: 120,
+        refresh_mhz: 0,
+    };
+    NativeClient::connect(ConnectParams {
+        vr: Some(headset()),
+        shows_screens: true,
+        screens: vec![screen(0, MODE), screen(1, room)],
+        ..ConnectParams::new("127.0.0.1", port, MODE, HANG)
+    })
+    .expect("the client connects")
+}
+
+/// Whether the host shows the room screen, as its layout tells the client.
+fn shown(client: &NativeClient) -> bool {
+    client.screen_layout().1.iter().any(|s| s.index == 1)
+}
+
+/// The VR stream runs until the room screen is there (`want`) or gone. How long that took.
+fn turns(client: &NativeClient, want: bool) -> Duration {
+    let from = Instant::now();
+    while shown(client) != want {
+        assert!(from.elapsed() < HANG, "the room screen never turned {want}");
+        trailed(client, |_| true);
+    }
+    from.elapsed()
+}
+
+/// The VR stream runs for `time`, and the room screen is there (`want`) or gone throughout.
+fn stays(client: &NativeClient, want: bool, time: Duration) {
+    let from = Instant::now();
+    trailed(client, |_| {
+        assert_eq!(shown(client), want, "after {:?}", from.elapsed());
+        from.elapsed() > time
+    });
+}
+
+/// The owner's SteamVR, running, beside a desk that has a picture.
+fn a_desk() -> Arc<crate::native::stream::vr::FakeSteamvr> {
+    fake_desk::UP.store(true, Ordering::SeqCst);
+    owners_steamvr()
+}
+
+/// The desk of a flat game streams beside the VR stream, at the headset's rate and its share of
+/// the bitrate, from the game's start until it ends or a VR game draws. The end of the VR game
+/// brings it back after three seconds. Before the flat game nothing looks for a desk.
+#[test]
+fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
+    let test = "a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws";
+    if child(test, true).is_some() {
+        return;
+    }
+    let fake = a_desk();
+    let served = host(19934, 1);
+    let (opts, _) = game(false);
+    let (vr_game, stop) = (opts.vr_game.clone(), opts.stop.clone());
+    let driver = drive(opts);
+    let client = dial_room(19934);
+    assert!(client.screens_on());
+
+    stays(&client, false, Duration::from_secs(3));
+    assert_eq!(fake_desk::LOOKS.load(Ordering::SeqCst), 0);
+
+    fake.game.store(true, Ordering::SeqCst);
+    turns(&client, true);
+    assert_eq!(fake_desk::CAPTURES.load(Ordering::SeqCst), 1);
+    // Its encoder opens at the asked size's share and moves to that of the size it encodes.
+    let whole = u64::from(client.current_bitrate_kbps()) * 1000;
+    let (w, h) = fake_desk::SIZE;
+    loop {
+        let picture = client.next_screen_frame(1, HANG).expect("the desk");
+        let words: Vec<u64> = picture
+            .data
+            .chunks_exact(8)
+            .map(|word| u64::from_le_bytes(word.try_into().expect("8 bytes")))
+            .collect();
+        assert_eq!(words[1..], [w.into(), h.into(), 90]);
+        if (1..whole / 5).contains(&words[0]) {
+            break;
+        }
+    }
+
+    vr_game.store(true, Ordering::SeqCst);
+    assert!(turns(&client, false) < Duration::from_secs(1), "at once");
+    assert!(wait_for(|| fake_desk::CAPTURES.load(Ordering::SeqCst) == 0));
+    stays(&client, false, Duration::from_secs(4));
+    vr_game.store(false, Ordering::SeqCst);
+    stays(&client, false, Duration::from_millis(2_500));
+    turns(&client, true);
+    client.next_screen_frame(1, HANG).expect("the desk again");
+
+    fake.game.store(false, Ordering::SeqCst);
+    turns(&client, false);
+    leaves(client);
+    stop.store(true, Ordering::SeqCst);
+    driver.join().expect("the driver");
+    served.join().expect("the host").expect("it served");
+}
+
+/// A flat game runs, and a client that asks for no room screen gets the VR stream alone: nothing
+/// looks for a game or a desk.
+#[test]
+fn a_client_that_asks_for_no_room_screen_costs_no_look() {
+    let test = "a_client_that_asks_for_no_room_screen_costs_no_look";
+    if child(test, true).is_some() {
+        return;
+    }
+    let fake = a_desk();
+    fake.game.store(true, Ordering::SeqCst);
+    let served = host(19935, 2);
+    let (opts, _) = game(false);
+    let stop = opts.stop.clone();
+    let driver = drive(opts);
+    for shows_screens in [false, true] {
+        let client = NativeClient::connect(ConnectParams {
+            vr: Some(headset()),
+            shows_screens,
+            ..ConnectParams::new("127.0.0.1", 19935, MODE, HANG)
+        })
+        .expect("the client connects");
+        assert_eq!(client.screens_on(), shows_screens);
+        stays(&client, false, Duration::from_secs(3));
+        leaves(client);
+    }
+    assert_eq!(fake.game_looks.load(Ordering::SeqCst), 0);
+    assert_eq!(fake_desk::LOOKS.load(Ordering::SeqCst), 0);
+    stop.store(true, Ordering::SeqCst);
+    driver.join().expect("the driver");
+    served.join().expect("the host").expect("it served");
+}
+
+/// A desk that goes takes the room screen with it and leaves the VR stream alone. The desk's
+/// return brings the screen back. A session that ends with the screen up ends its capture too,
+/// and the next session gets a screen of its own.
+#[test]
+fn the_room_screen_follows_its_desk_and_ends_with_the_session() {
+    let test = "the_room_screen_follows_its_desk_and_ends_with_the_session";
+    if child(test, true).is_some() {
+        return;
+    }
+    let fake = a_desk();
+    fake.game.store(true, Ordering::SeqCst);
+    let served = host(19936, 2);
+    let (opts, _) = game(false);
+    let stop = opts.stop.clone();
+    let driver = drive(opts);
+    let client = dial_room(19936);
+    turns(&client, true);
+    fake_desk::UP.store(false, Ordering::SeqCst);
+    turns(&client, false);
+    stays(&client, false, Duration::from_secs(1));
+    fake_desk::UP.store(true, Ordering::SeqCst);
+    turns(&client, true);
+    leaves(client);
+    assert!(wait_for(|| fake_desk::CAPTURES.load(Ordering::SeqCst) == 0));
+
+    let client = dial_room(19936);
+    turns(&client, true);
+    leaves(client);
+    stop.store(true, Ordering::SeqCst);
+    driver.join().expect("the driver");
+    served.join().expect("the host").expect("it served");
+    assert_eq!(fake_desk::CAPTURES.load(Ordering::SeqCst), 0);
 }

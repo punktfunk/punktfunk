@@ -465,10 +465,14 @@ impl StreamState {
     }
 
     /// Follow the further screens: the client's list, their layout, and the first screen's
-    /// share of the video at the size it encodes, which its encoder retargets to in place.
+    /// share of the video at the size it encodes, which its encoder retargets to in place. A VR
+    /// session's shows only while a flat game does.
     pub(super) fn on_screens(&mut self) {
         let g = &self.live.geometry;
         if let Some(set) = self.screens.as_mut() {
+            if let Some(vr) = &self.vr {
+                set.show(vr.room_screen_shows(set.wanted()));
+            }
             set.poll(g.delivered(), g.picture());
         }
         let share = self
@@ -519,6 +523,7 @@ impl StreamState {
             tell,
             wire: self.shared.screen_wire.clone(),
             life: self.facts.life.clone(),
+            desk: self.vr.as_ref().map(super::vr::VrSession::desk),
         };
         super::screens::ScreenSet::new(base, rx, asked)
     }
@@ -721,6 +726,10 @@ impl StreamState {
         let pipe = match (pipe, vr.as_mut()) {
             (Some(pipe), _) => pipe,
             (None, Some(vr)) => {
+                let asked = ctx.screens.as_deref().unwrap_or_default();
+                if let Some(room) = super::screens::room_mode(asked, intent.mode(), plan.codec) {
+                    vr.size_kept_display(room);
+                }
                 let req = first_request(
                     &display,
                     &facts,
