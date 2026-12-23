@@ -1292,10 +1292,11 @@ fn declare_pad(
 /// The session's one `read_datagram` loop (two would race): 0xCB mic, 0xCC rich, pen and
 /// touchpad, 0xC8 input, magics disjoint. Each is tested against the live grant mask before it
 /// is offered, and a full queue drops rather than block the mic and this reader. The client's
-/// feedback goes to the control task. A VR session's state goes into the pose plane here, its
-/// hands and controllers only under the gamepad grant; any other session drops it. A 0xCC
-/// datagram no decoder takes warns once with its bytes and is counted at the end. Ends with the
-/// connection.
+/// feedback goes to the control task, and its frame report to `reports`, which only a session
+/// that settled on one has. A VR session's state goes into the pose plane here, its hands and
+/// controllers only under the gamepad grant; any other session drops it. A 0xCC datagram no
+/// decoder takes warns once with its bytes and is counted at the end. Ends with the connection.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_datagram_reader(
     conn: super::link::SessionLink,
     grants: Arc<AtomicU32>,
@@ -1303,6 +1304,7 @@ pub(super) fn spawn_datagram_reader(
     mic_tx: std::sync::mpsc::SyncSender<crate::audio::MicFrame>,
     input_tx: std::sync::mpsc::SyncSender<ClientInput>,
     feedback_tx: tokio::sync::mpsc::Sender<punktfunk_core::quic::v2::dgram::Feedback>,
+    mut reports: Option<super::frame_report::FrameReports>,
     mut poses: Option<super::stream::vr::VrPoses>,
 ) {
     tokio::spawn(async move {
@@ -1328,6 +1330,12 @@ pub(super) fn spawn_datagram_reader(
                 super::link::Incoming::Plain(d) => d,
                 super::link::Incoming::Feedback(fb) => {
                     let _ = feedback_tx.try_send(fb);
+                    continue;
+                }
+                super::link::Incoming::FrameReport(report) => {
+                    if let Some(reports) = reports.as_mut() {
+                        reports.take(report);
+                    }
                     continue;
                 }
                 super::link::Incoming::VrState(seq, state) => {
@@ -1419,6 +1427,8 @@ pub(super) fn spawn_datagram_reader(
             mic = n.input_mic.load(Ordering::Relaxed),
             rich = n.input_rich.load(Ordering::Relaxed),
             undecoded,
+            frame_reports = reports.as_ref().map(|r| r.entries),
+            bad_frame_reports = reports.as_ref().map(|r| r.malformed),
             dropped = n.input_dropped.load(Ordering::Relaxed),
             denied = denied.summary().as_deref().unwrap_or("none"),
             "client datagram stream ended"
