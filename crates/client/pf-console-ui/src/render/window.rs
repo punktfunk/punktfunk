@@ -68,7 +68,7 @@ impl Tree {
         let Kind::Window(w) = &self.node(window).kind else {
             return None;
         };
-        let mut view = Rect::from_size(self.room_size()?);
+        let mut view = self.view()?;
         let mut around = self.node(window).scroll;
         while let Some(scroll) = around {
             if !view.intersect(stands(&self.nodes, scroll, None).0) {

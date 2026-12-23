@@ -135,6 +135,25 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         (did, sent.collect())
     }
 
+    /// Lays the view of `props` out in `size` px, for an owner that places it by what it holds.
+    pub(crate) fn lay_out(
+        &mut self,
+        props: P,
+        ui: &Frame,
+        fonts: &Fonts,
+        size: (f32, f32),
+        k: f64,
+    ) {
+        self.show(props);
+        self.to.tree.layout(ui, fonts, size, k);
+    }
+
+    /// Stands the view in what another drawing scrolls ([`Tree::within`]). Answers with the
+    /// messages of a window that needs other items there.
+    pub(crate) fn within<M: 'static>(&mut self, corner: (f32, f32), shows: Rect) -> Vec<M> {
+        self.input(|tree, fire| tree.within(corner, shows, fire)).1
+    }
+
     /// Draws the view of `props` in `rect`, `dt` seconds after its last frame. Answers with the
     /// messages of a focus that landed in it, for the screen to act on.
     #[allow(clippy::too_many_arguments)]

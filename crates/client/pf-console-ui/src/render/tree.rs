@@ -9,11 +9,11 @@
 //! node's rectangle lies in the content of the scroll around it, so scrolling moves no
 //! rectangle and needs no layout.
 
-use super::motion::{Enter, Motion, Moved, Moves, Recoil, To};
+use super::motion::{stands, Enter, Motion, Moved, Moves, Recoil, To};
 use super::window::Windowed;
-use super::Painted;
+use super::{Fire, Painted};
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K};
-use crate::el::places::Places;
+use crate::el::places::{Placed, Places};
 use crate::el::scroll::Scroll;
 use crate::el::{Axis, Id, Plate};
 use crate::theme::{Fonts, Frame, Tone, Type};
@@ -298,6 +298,8 @@ pub(crate) struct Tree {
     pub(super) places: Places,
     /// The root's corner in the last frame, px.
     pub(super) origin: (f32, f32),
+    /// The part of the screen it may draw in, px; `None` is all of it ([`Tree::within`]).
+    pub(super) shows: Option<Rect>,
     pub(super) focus: Option<NodeId>,
     /// What took the place of a focused node that is gone, in its scroll.
     pub(super) heir: Option<NodeId>,
@@ -349,6 +351,7 @@ impl Default for Tree {
             order: None,
             places: Places::default(),
             origin: (0.0, 0.0),
+            shows: None,
             focus: None,
             heir: None,
             away: false,
@@ -581,9 +584,46 @@ impl Tree {
         Some(Rect::from_ltrb(at.left, at.top, right, bottom))
     }
 
-    /// The size of the last layout, px.
-    pub(super) fn room_size(&self) -> Option<(f32, f32)> {
-        self.room.map(|r| r.size)
+    /// Puts the tree's corner at `corner` and has it draw only in `shows`, screen px: it stands in
+    /// what another drawing scrolls. A window in it asks for what shows there, before the frame
+    /// that draws it.
+    pub(crate) fn within(&mut self, corner: (f32, f32), shows: Rect, fire: Fire) {
+        (self.origin, self.shows) = (corner, Some(shows));
+        self.ask(fire);
+    }
+
+    /// The part of the tree that shows, px from its corner.
+    pub(super) fn view(&self) -> Option<Rect> {
+        let own = self.room.map(|r| Rect::from_size(r.size));
+        let shows = self
+            .shows
+            .map(|s| s.with_offset((-self.origin.0, -self.origin.1)));
+        shows.or(own)
+    }
+
+    /// How far down what the tree holds reaches, px, as last laid out. It may be further than the
+    /// tree is high.
+    pub(crate) fn reach(&self) -> f32 {
+        let root = self.nodes.layout(self.root).expect("a live node");
+        root.scrollable_overflow_rect.bottom()
+    }
+
+    /// Where the node called `id` was laid out, px from the tree's corner.
+    pub(crate) fn laid(&self, id: &str) -> Option<Rect> {
+        Some(stands(&self.nodes, self.find(self.root, id)?, None).0)
+    }
+
+    /// Where the node called `id` was last drawn, whole, if any of it showed.
+    pub(crate) fn drawn(&self, id: &str) -> Option<Rect> {
+        let node = super::tree::id(self.find(self.root, id)?);
+        self.places.visible(node)?;
+        self.places.rect(node)
+    }
+
+    /// The focus targets of which the last frame showed any, by their place in tree order.
+    pub(crate) fn shown(&self) -> impl Iterator<Item = usize> + '_ {
+        let shows = |(i, p): (usize, &Placed)| (!p.visible.is_empty()).then_some(i);
+        self.places.targets().enumerate().filter_map(shows)
     }
 
     pub(super) fn node(&self, node: NodeId) -> &Node {
@@ -641,7 +681,7 @@ impl Tree {
     }
 
     /// Lays the nodes out to fill `size` pixels, when an edit or the room asks for it.
-    pub(super) fn layout(&mut self, ui: &Frame, fonts: &Fonts, size: (f32, f32), k: f64) {
+    pub(crate) fn layout(&mut self, ui: &Frame, fonts: &Fonts, size: (f32, f32), k: f64) {
         let room = Room {
             size,
             k,

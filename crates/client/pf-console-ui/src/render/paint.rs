@@ -189,7 +189,7 @@ impl Tree {
             at: self.origin,
             // Places count from the tree's corner, so the plate goes where that goes.
             shift: (-self.origin.0, -self.origin.1),
-            clip: None,
+            clip: self.shows,
             scroll: None,
             group: None,
             moved: Matrix::new_identity(),
@@ -200,7 +200,8 @@ impl Tree {
                 let was = walk.plate.live();
                 walk.plate.lose(dt, Some(view.shift), ui);
                 hand_off(walk.plate, canvas, was, ui);
-                walk.plate.draw(canvas, None, k as f32, ui.reduced_ui, ui);
+                walk.plate
+                    .draw(canvas, view.clip, k as f32, ui.reduced_ui, ui);
             }
         }
         let still = Look {

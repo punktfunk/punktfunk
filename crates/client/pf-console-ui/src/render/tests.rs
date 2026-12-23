@@ -1509,3 +1509,61 @@ fn the_plate_goes_where_the_tree_goes() {
         }
     }
 }
+
+/// Another drawing scrolls the tree by, 200 px of it in view: it is as long as it holds, asks for
+/// what shows before it is drawn, and draws and takes a pointer nowhere else.
+#[test]
+fn a_tree_stands_in_what_another_drawing_scrolls() {
+    let mut tree = Tree::default();
+    let window = tree.create(Kind::Window(Default::default()));
+    tree.listen(window, "range", true);
+    tree.set(window, Attr::Count(1_000));
+    tree.set(window, Attr::Extent(Some(50.0)));
+    tree.set(window, Attr::Gap(Some(10.0)));
+    tree.append(tree.root(), window);
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    let (ui, fonts) = (Frame::default(), test_fonts(&[]));
+    tree.layout(&ui, &fonts, (300.0, 100.0), 1.0);
+    assert_eq!(tree.reach(), 1_000.0 * 60.0 - 10.0);
+
+    let shows = Rect::from_xywh(0.0, 50.0, 400.0, 200.0);
+    let corner = (20.0, 50.0 - 6_010.0);
+    let mut asked = Vec::new();
+    for _ in 0..2 {
+        tree.within(corner, shows, &mut |_, ev| {
+            asked.push(ev);
+            true
+        });
+    }
+    // Items 100 to 103 show, and 100 px more each way.
+    assert_eq!(asked, [Event::Range(Span { from: 98, to: 106 })]);
+
+    for i in 98..106 {
+        let item = block(&mut tree, 10.0);
+        tree.set(item, Attr::At(Some(i)));
+        tree.set(item, Attr::Id(Some(i.to_string())));
+        tree.append(window, item);
+    }
+    let rect = Rect::from_xywh(corner.0, corner.1, 300.0, 100.0);
+    surface.canvas().clear(skia_safe::Color::TRANSPARENT);
+    tree.frame(
+        surface.canvas(),
+        &ui,
+        &fonts,
+        rect,
+        1.0,
+        0.0,
+        &mut |_, _| false,
+    );
+    assert_eq!(tree.shown().collect::<Vec<_>>(), [2, 3, 4, 5]);
+    assert_eq!(tree.laid("100").unwrap().top, 6_000.0);
+    assert_eq!(tree.drawn("100").unwrap().top, 40.0, "whole, though cut");
+    assert_eq!(tree.drawn("99"), None);
+    let above = at(100.0, 45.0, PointerKind::Press);
+    assert!(!tree.pointer(above, &mut |_, _| true));
+    assert!(tree.pointer(at(100.0, 55.0, PointerKind::Press), &mut |_, _| true));
+    assert_eq!(
+        tree.targets().iter().position(|t| Some(*t) == tree.focus),
+        Some(2)
+    );
+}
