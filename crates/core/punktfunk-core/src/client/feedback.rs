@@ -607,4 +607,14 @@ mod tests {
             assert_eq!(fields(link), level, "a link change");
         }
     }
+
+    /// On the wire 0 means no window and no ask, so a number that wraps goes on to 1.
+    #[test]
+    fn a_number_that_wraps_skips_0() {
+        let mut out = FeedbackOut::default();
+        out.report.window = u32::MAX;
+        out.ask = u16::MAX;
+        assert_eq!(out.window(Feedback::default()).window, 1);
+        assert_eq!(out.ask(Some((5, 5)), false, Instant::now()).ask, 1);
+    }
 }
