@@ -66,10 +66,13 @@ struct JointCameraView
 
 /*!
  * Supplied by the caller of @ref joint_process. @ref joint_predict is the device's tracking source: its predicted
- * relation at a moment. @ref joint_push receives each confirmed pose.
+ * relation at a moment. @ref joint_down gives down as a unit vector in the device's axes, from its motion sensor and
+ * not from any fit; false if it can't for that moment. @ref joint_push receives each confirmed pose.
  */
 void
 joint_predict(void *owner, size_t device, int64_t when_ns, xrt_space_relation *out);
+bool
+joint_down(void *owner, size_t device, int64_t when_ns, xrt_vec3 *out);
 void
 joint_push(void *owner, size_t device, const t_constellation_tracker_sample &sample);
 

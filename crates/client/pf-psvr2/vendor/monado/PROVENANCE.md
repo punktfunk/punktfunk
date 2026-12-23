@@ -32,7 +32,7 @@ no Windows build compiles the solver.
   replaced by `<assert.h>`.
 - `src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp`: cut to
   `JointDeviceState`, without its `Loss` record. Added: `JointDevice`, `JointCameraView` and the
-  declarations of `joint_process`, `joint_predict` and `joint_push`, so the joint step runs
+  declarations of `joint_process`, `joint_predict`, `joint_down` and `joint_push`, so the joint step runs
   without the tracker object, its threads and its cameras.
 - `t_constellation_tracker_joint.cpp` beside it: cut to the order of work of one exposure, as
   `joint_process`: follow each device from its prediction, then search for the ones not found by
@@ -43,6 +43,8 @@ no Windows build compiles the solver.
   - B, `K_OWN`: a device found again within 0.1 s keeps its track if its turn is the motion
     sensor's within 10 degrees and it moved slower than 12 m/s.
   - D, `K_REALIGN`: the alignment of the motion sensor's turn is taken afresh at every exposure.
+  - `kTippedDeg`: a fit that puts down in another place than the motion sensor does is refused, in all three
+    steps, while the expected turn's down agrees with the sensor's (`kLevelDeg`).
 - `joint_pose_solver.hpp`: added `WorkBudget`, `budget_spend` and `budget_refine_steps`, the work
   one exposure's first-pose searches may do, in steps of about 1 ns on an Apple M-series core.
 - `stereo_bootstrap.cpp`, `.hpp` and `oriented_bootstrap.cpp`, `.hpp`: a budget pointer in the
@@ -80,11 +82,12 @@ table is the source of `../../src/hands/light_table.rs`, which says so.
 
 Diff the new commit against the one above for the paths listed, port what applies by hand and
 keep this list current. `cargo test -p pf-psvr2 --features hands` then checks the solver on
-made-up motion. Of the changes above it sees four: each of these, taken out, fails a test.
+made-up motion. Of the changes above it sees five: each of these, taken out, fails a test.
 
 - B, `K_OWN`, and D, `K_REALIGN`
 - a restart keeps how surely the biases are known
 - `gyro_noise_per_rate`
+- `kTippedDeg`
 
 It does not see F1, F2, F3, F4 and E: with any one of them taken out every test still passes. For
 those, run `tests/hands_sitting.rs` on a recording before and after, and compare the two outputs.

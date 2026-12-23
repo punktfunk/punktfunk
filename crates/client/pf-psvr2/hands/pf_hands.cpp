@@ -47,6 +47,8 @@ constexpr double kAskFarS = 0.25;
 constexpr int64_t kPlaceValidNs = 300'000'000;
 //! The controller's own turn is carried at most this far from a report, ns.
 constexpr int64_t kOwnTurnNs = 40'000'000;
+//! The same where only its down is asked, ns: a controller at rest stays checked while a few reports are lost.
+constexpr int64_t kDownNs = 100'000'000;
 //! Poses waiting for a motion report. Only a hand whose reports stop while its lights are solved fills this.
 constexpr int kWaiting = 64;
 //! Controller turns kept by exposure, for the tracker's look back (at most 200 ms) at 60 exposures a second.
@@ -327,15 +329,16 @@ add_turn(Hand &h, int64_t t, const xrt_quat &q)
 	h.turn_count = std::min(h.turn_count + 1, kTurns);
 }
 
-//! The controller's own turn at exposure t from the reports there, as the light frame's (see pf_hands_motion).
-void
-own_turn(Hand &h, int64_t t)
+//! The controller's own turn at t from the reports less than near_ns away, as the light frame's (see
+//! pf_hands_motion); false without one.
+bool
+own_turn(const Hand &h, int64_t t, int64_t near_ns, xrt_quat &out)
 {
 	// The reports kept are the newest, in time order; the first at or after t, if it has arrived.
 	const int n = h.report_count;
 	auto at = [&](int i) -> const Report & { return h.reports[(h.report_next - n + i + kReports) % kReports]; };
 	if (n == 0 || at(0).t >= t) {
-		return;
+		return false;
 	}
 	int after = n;
 	for (int i = 0; i < n; i++) {
@@ -347,16 +350,16 @@ own_turn(Hand &h, int64_t t)
 	Quat q;
 	if (after < n) {
 		const Report &a = at(after - 1), &b = at(after);
-		if (!a.have_q || !b.have_q || std::min(t - a.t, b.t - t) >= kOwnTurnNs) {
-			return;
+		if (!a.have_q || !b.have_q || std::min(t - a.t, b.t - t) >= near_ns) {
+			return false;
 		}
 		const double part = (double)(t - a.t) / (double)(b.t - a.t);
 		const Eigen::AngleAxisd step(a.q.inverse() * b.q);
 		q = a.q * Quat(Eigen::AngleAxisd(step.angle() * part, step.axis()));
 	} else {
 		const Report &a = at(n - 1);
-		if (!a.have_q || t - a.t >= kOwnTurnNs) {
-			return;
+		if (!a.have_q || t - a.t >= near_ns) {
+			return false;
 		}
 		const Vec3 turn = a.gyro * ((double)(t - a.t) * 1e-9);
 		const double angle = turn.norm();
@@ -364,7 +367,8 @@ own_turn(Hand &h, int64_t t)
 	}
 	const Quat to_led((double)h.imu_turn.w, (double)h.imu_turn.x, (double)h.imu_turn.y, (double)h.imu_turn.z);
 	const Quat led = q * to_led.conjugate();
-	add_turn(h, t, {(float)led.x(), (float)led.y(), (float)led.z(), (float)led.w()});
+	out = {(float)led.x(), (float)led.y(), (float)led.z(), (float)led.w()};
+	return true;
 }
 
 bool
@@ -485,6 +489,20 @@ joint_predict(void *owner, size_t device, int64_t when_ns, xrt_space_relation *o
 		out->pose.position = h.last.pose.position;
 		out->relation_flags = flags_of(out->relation_flags | XRT_SPACE_RELATION_POSITION_VALID_BIT);
 	}
+}
+
+// Down by the controller's own turn: both its world and the head pose's have gravity along -y.
+bool
+joint_down(void *owner, size_t device, int64_t when_ns, xrt_vec3 *out)
+{
+	xrt_quat own, back;
+	if (!own_turn(static_cast<pf_hands *>(owner)->hand[device], when_ns, kDownNs, own)) {
+		return false;
+	}
+	const xrt_vec3 down{0.0f, -1.0f, 0.0f};
+	math_quat_invert(&own, &back);
+	math_quat_rotate_vec3(&back, &down, out);
+	return true;
 }
 
 // A confirmed pose: it waits for the motion reading that covers its exposure. A second solve of an exposure already
@@ -689,7 +707,10 @@ pf_hands_lights(pf_hands *p, int64_t t_ns, pf_pose head, const pf_light *const l
 	try {
 		mend(p);
 		for (Hand &h : p->hand) {
-			own_turn(h, t_ns);
+			xrt_quat q;
+			if (own_turn(h, t_ns, kOwnTurnNs, q)) {
+				add_turn(h, t_ns, q);
+			}
 		}
 		p->have_exposure = true;
 		p->exposure_t = t_ns;

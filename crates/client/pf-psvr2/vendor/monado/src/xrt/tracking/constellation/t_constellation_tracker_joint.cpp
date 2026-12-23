@@ -34,15 +34,38 @@ constexpr float kOrientationPriorSigmaDeg = 3.0f;
 constexpr uint32_t kConfirmSolves = 3;
 /*!
  * Coverage a solve anchored to the IMU orientation must reach when oriented bootstrap is enabled. Coverage catches a
- * pose slipped round the ring, which the orientation prior already rules out (the LEDs are ~20 deg apart, the prior
- * 3-4 deg). At 0.8 a partly occluded ring was rejected with 12-21 matches over three or four cameras at 0.2-0.3 px.
+ * pose slipped round the ring, which the orientation prior of 3-4 deg doesn't rule out: a slip is ~14 deg (see
+ * kTippedDeg). At 0.8 a partly occluded ring was rejected with 12-21 matches over three or four cameras at 0.2-0.3 px.
  */
 constexpr float kOrientedMinCoverage = 0.5f;
+/*!
+ * A fit is refused when its down is this much further from the motion sensor's than the expected turn's down is:
+ * 7 deg at rest, and 2 deg more for each rad/s. In 37,000 recorded fits below 1 rad/s the right ones were at most
+ * 5.4 deg further off, the slips and flips 7.2 deg and more.
+ */
+constexpr float kTippedDeg = 7.0f;
+constexpr float kTippedDegPerRadS = 2.0f;
+/*!
+ * With the expected turn's down further than this from the sensor's, one of the two is wrong and no fit is refused.
+ * At rest 999 of 1,000 right turns are within it.
+ */
+constexpr float kLevelDeg = 10.0f;
 
 bool
 relation_has(const xrt_space_relation &relation, uint32_t flags)
 {
 	return (relation.relation_flags & flags) == flags;
+}
+
+//! Degrees between the world's down and @p down, which is in the axes of a device turned by @p Rcv_world_device.
+float
+off_down_deg(const xrt_quat &Rcv_world_device, const xrt_vec3 &down)
+{
+	xrt_pose cv{Rcv_world_device, {0.0f, 0.0f, 0.0f}}, world;
+	math_pose_convert_from_opencv(&cv, &world);
+	xrt_vec3 is;
+	math_quat_rotate_vec3(&world.orientation, &down, &is);
+	return std::acos(std::min(1.0f, std::max(-1.0f, -is.y))) * 57.29578f;
 }
 
 } // namespace
@@ -170,6 +193,23 @@ joint_process(int64_t timestamp_ns,
 		return true;
 	};
 
+	/*
+	 * Whether a fit has the device tipped over: a turn slipped round the ring, or flipped, puts down in a wrong
+	 * place, and the motion sensor knows down whatever was fitted before. A hand first found wrong isn't held
+	 * there: its expected turn is the one tipped over. A wrong turn about the vertical isn't seen here.
+	 */
+	auto tipped_over = [&](size_t device, const JointSolveResult &result) {
+		xrt_quat expected;
+		xrt_vec3 down;
+		if (!aligned_orientation(device, expected) || !joint_down(owner, device, timestamp_ns, &down)) {
+			return false;
+		}
+		const xrt_vec3 &w = predictions[device].angular_velocity;
+		const float off = off_down_deg(expected, down);
+		return off < kLevelDeg && off_down_deg(result.Tcv_world_device.orientation, down) >
+		                              off + kTippedDeg + kTippedDegPerRadS * std::hypot(w.x, w.y, w.z);
+	};
+
 	// Phase 1: devices being tracked refine from their predicted pose and claim their blobs first.
 	std::vector<size_t> need_bootstrap;
 	for (size_t device = 0; device < device_count; device++) {
@@ -234,7 +274,7 @@ joint_process(int64_t timestamp_ns,
 		} else {
 			ok = joint_solve_refine(cameras, *devices[device].led_model, prior, params, result);
 		}
-		if (ok) {
+		if (ok && !tipped_over(device, result)) {
 			commit(device, result, false);
 		} else {
 			need_bootstrap.push_back(device);
@@ -254,7 +294,8 @@ joint_process(int64_t timestamp_ns,
 			StereoBootstrapResult result;
 			StereoBootstrapParams stereo_params;
 			stereo_params.budget = budget;
-			bool ok = stereo_bootstrap(cameras, *devices[need_bootstrap[i]].led_model, stereo_params, result);
+			bool ok = stereo_bootstrap(cameras, *devices[need_bootstrap[i]].led_model, stereo_params, result) &&
+			          !tipped_over(need_bootstrap[i], result.refined);
 			// A ring in one camera, or partly occluded: re-acquire from the IMU orientation, carried into
 			// this world by the alignment from earlier solves.
 			xrt_quat orientation;
@@ -273,7 +314,8 @@ joint_process(int64_t timestamp_ns,
 				OrientedBootstrapParams oriented_params;
 				oriented_params.budget = budget;
 				ok = oriented_bootstrap(cameras, *devices[need_bootstrap[i]].led_model, orientation, oriented_params,
-				                        oriented_result, &rivals);
+				                        oriented_result, &rivals) &&
+				     !tipped_over(need_bootstrap[i], oriented_result.refined);
 				if (ok) {
 					result.refined = oriented_result.refined;
 				}
