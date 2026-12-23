@@ -1895,8 +1895,8 @@ mod tests {
     }
 
     /// The controller runs exactly when not both ends set both bits. Where they do, a whole
-    /// session over a bad link asks for no rate and no probe, reports the opening train once,
-    /// shows the rate the host names, and passes the user's own choice on.
+    /// session over a bad link asks for no rate and no probe, reports the opening train in
+    /// three datagrams, shows the rate the host names, and passes the user's own choice on.
     #[test]
     fn a_host_that_decides_gets_no_ask_from_the_client() {
         use crate::quic::v2::registry::{
@@ -1953,7 +1953,7 @@ mod tests {
             if decides {
                 assert_eq!(sent(MSG_PROBE_REQUEST).len(), 0);
                 assert_eq!((windows, shown), (0, 94_000));
-                assert_eq!(trains.collect::<Vec<_>>(), [Some(32)]);
+                assert_eq!(trains.collect::<Vec<_>>(), [Some(32); 3]);
                 chosen.unwrap();
                 let choice = SetBitrate {
                     bitrate_kbps: 50_000,
