@@ -11,11 +11,10 @@ use super::{Fire, Look};
 use crate::anim::{approach, EntranceAt, Spring, BUMP_C, BUMP_K};
 use crate::el::layout::{hand_off, take_over};
 use crate::el::places::{GroupBox, Placed};
-use crate::el::PLATE_SHADOW_REACH;
-use crate::el::{Axis, Group, Plate};
+use crate::el::{Axis, Group, Plate, PLATE_OUTSET, PLATE_SHADOW_REACH};
 use crate::theme::{fade, save_layer_alpha, Fonts, Frame};
 use crate::widgets::{rest, soft_scroll_by, whip, PLATE_AIR};
-use skia_safe::{Canvas, Matrix, Rect};
+use skia_safe::{Canvas, IRect, Matrix, Rect, RoundOut};
 use taffy::{NodeId, TaffyTree, TraversePartialTree};
 
 /// How much of the tree's width a sideways scroll draws past the tree's own side. A push shows a
@@ -35,6 +34,15 @@ impl Tree {
             || self.due(&room)
             || self.origin != (rect.left, rect.top)
             || self.animating()
+    }
+
+    /// What the last frame drew on, in the pixels of its surface and in paint order: a rectangle
+    /// each for a painter, a line of words and the focus plate with its shadow, and one for a
+    /// list that can scroll, whose soft edges draw anywhere in it. A painter counts with its
+    /// node's rectangle, whether it draws on less of it or past it.
+    #[cfg_attr(not(test), allow(dead_code))] // As above.
+    pub(crate) fn painted(&self) -> &[IRect] {
+        &self.painted
     }
 
     /// Draws the tree in `rect`, `dt` seconds after the last frame. `fire` hears where focus
@@ -181,12 +189,14 @@ impl Tree {
         self.places.k = k as f32;
         self.places.placed.clear();
         self.places.groups.clear();
+        self.painted.clear();
         let root = self.root();
         let mut walk = Walk {
             nodes: &self.nodes,
             root,
             placed: &mut self.places.placed,
             groups: &mut self.places.groups,
+            painted: &mut self.painted,
             plate: &mut self.plate,
             focus: self.focus.zip(at),
             recoil: self.bump.pos,
@@ -217,6 +227,7 @@ impl Tree {
                 walk.plate.lose(dt, Some(view.shift), ui);
                 hand_off(walk.plate, canvas, was, ui);
                 walk.plate.draw(canvas, None, k as f32, ui.reduced_ui, ui);
+                walk.drew_plate();
             }
         }
         let still = Look {
@@ -284,6 +295,7 @@ struct Walk<'a> {
     root: NodeId,
     placed: &'a mut Vec<Placed>,
     groups: &'a mut Vec<GroupBox>,
+    painted: &'a mut Vec<IRect>,
     plate: &'a mut Plate,
     /// The focused node, and its place among the targets.
     focus: Option<(NodeId, usize)>,
@@ -306,6 +318,22 @@ struct Walk<'a> {
 impl<'a> Walk<'a> {
     fn get(&self, node: NodeId) -> &'a Node {
         self.nodes.get_node_context(node).expect("a live node")
+    }
+
+    /// Notes a drawing in `rect`, in what the canvas draws in now.
+    fn drew(&mut self, rect: Rect) {
+        if !rect.is_empty() {
+            let on = self.canvas.local_to_device_as_3x3().map_rect(rect).0;
+            self.painted.push(reach(on));
+        }
+    }
+
+    /// Notes the plate as it was just drawn. Its shadow falls furthest.
+    fn drew_plate(&mut self) {
+        let out = (PLATE_OUTSET + PLATE_SHADOW_REACH) * self.k as f32;
+        if let Some((rect, _)) = self.plate.rect().filter(|_| self.plate.visible()) {
+            self.drew(rect.with_outset((out, out)));
+        }
     }
 
     /// Draws `node` and all it holds, moved and faded as its own motion has it.
@@ -388,6 +416,9 @@ impl<'a> Walk<'a> {
                 Axis::Horizontal => (by, 0.0),
                 Axis::Vertical => (0.0, by),
             };
+        }
+        if shown && self.leaf(node) {
+            self.drew(view.within(rect.with_offset(self.push)));
         }
         // Only the painter's drawing goes: what cuts it stays.
         let goes = self.leaf(node) && self.push != (0.0, 0.0);
@@ -509,6 +540,9 @@ impl<'a> Walk<'a> {
             group,
             moved: view.moved,
         };
+        if s.axis == Axis::Vertical && max > 0.0 {
+            self.drew(clip);
+        }
         let (canvas, ui, k) = (self.canvas, self.ui, self.k);
         let mut inside = || {
             self.plate(&inner);
@@ -549,6 +583,7 @@ impl<'a> Walk<'a> {
         // A plate still coming in from outside its viewport would be cut at its edge.
         let clip = view.clip.filter(|_| !self.plate.arriving());
         self.plate.draw(canvas, clip, k, ui.reduced_ui, ui);
+        self.drew_plate();
     }
 
     /// The next target's look, standing in a node with the look `around`.
@@ -566,4 +601,10 @@ impl<'a> Walk<'a> {
             number: None,
         }
     }
+}
+
+/// The pixels an anti-aliased fill of `r` can touch: `r` rounded out, plus 2 px. Skia's GPU
+/// analytic AA reaches half a pixel past the edge; the second pixel is slack.
+pub(crate) fn reach(r: Rect) -> IRect {
+    RoundOut::<IRect>::round_out(&r).with_outset((2, 2))
 }

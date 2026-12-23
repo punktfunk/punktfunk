@@ -18,7 +18,7 @@ use crate::el::scroll::Scroll;
 use crate::el::{Axis, Id, Plate};
 use crate::theme::{Fonts, Frame, Tone, Type};
 use crate::widgets::{PLATE_AIR, SOFT_EDGE};
-use skia_safe::Rect;
+use skia_safe::{IRect, Rect};
 use taffy::{
     AlignItems, AvailableSpace, Dimension, Display, FlexDirection, LengthPercentage,
     LengthPercentageAuto, NodeId, Overflow, Position, Size, Style, TaffyTree, TraversePartialTree,
@@ -306,6 +306,8 @@ pub(crate) struct Tree {
     /// The nodes a frame visits, in tree order; `None` once an edit moved one.
     pub(super) order: Option<Order>,
     pub(super) places: Places,
+    /// [`Tree::painted`]
+    pub(super) painted: Vec<IRect>,
     /// The root's corner in the last frame, px.
     pub(super) origin: (f32, f32),
     pub(super) focus: Option<NodeId>,
@@ -361,6 +363,7 @@ impl Default for Tree {
             dirty: true,
             order: None,
             places: Places::default(),
+            painted: Vec::new(),
             origin: (0.0, 0.0),
             focus: None,
             heir: None,

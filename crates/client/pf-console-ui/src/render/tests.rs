@@ -3,6 +3,7 @@ use crate::el::Axis;
 use crate::pointer::{Pointer, PointerKind};
 use crate::theme::{test_fonts, Tone, Type};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use skia_safe::{AlphaType, ColorType, Contains, IPoint, IRect, ImageInfo};
 use std::cell::Cell;
 use taffy::{NodeId, TraversePartialTree};
 
@@ -1322,6 +1323,100 @@ fn a_tree_asks_for_a_frame_only_when_one_would_differ() {
     pf_l10n::with_language("en-XA", || {
         assert!(on.needs(&tree), "another language");
     });
+}
+
+/// Draws `tree` on a surface with room around it, moved there as a part of a window is. Fails on
+/// a pixel with any ink outside every rectangle the tree names.
+fn assert_covered(tree: &mut Tree, k: f64, what: &str) {
+    const AIR: f32 = 80.0;
+    let (w, h) = (400.0 + 2.0 * AIR, 300.0 + 2.0 * AIR);
+    let of = |t| ImageInfo::new((w as i32, h as i32), t, AlphaType::Premul, None);
+    let mut surface = skia_safe::surfaces::raster(&of(ColorType::RGBAF16), None, None).unwrap();
+    let canvas = surface.canvas();
+    canvas.translate((AIR, AIR));
+    let (ui, fonts) = (Frame::default(), test_fonts(&[crate::theme::TEST_FALLBACK]));
+    let rect = Rect::from_wh(400.0, 300.0);
+    tree.frame(canvas, &ui, &fonts, rect, k, 1.0 / 60.0, &mut |_, _| false);
+    let row = w as usize * 16;
+    let mut px = vec![0_u8; row * h as usize];
+    assert!(surface.read_pixels(&of(ColorType::RGBAF32), &mut px, row, (0, 0)));
+    let mut ink = 0;
+    for (i, texel) in px.chunks_exact(16).enumerate() {
+        if f32::from_ne_bytes(texel[12..16].try_into().unwrap()) > 0.0 {
+            let at = IPoint::new((i % w as usize) as i32, (i / w as usize) as i32);
+            let named = tree.painted().iter().any(|r| r.contains(at));
+            assert!(named, "{what}: ink at {at:?} outside {:?}", tree.painted());
+            ink += 1;
+        }
+    }
+    assert!(ink > 0, "{what} draws");
+}
+
+/// Whatever moves, cuts or shades a node, the tree names each pixel it draws on, and no more
+/// than two past a painter's node.
+#[test]
+fn a_tree_names_the_rectangles_it_painted() {
+    let kc = crate::anim::springs::FOCUS.kc();
+    let mut tree = Tree::default();
+    let bare = block(&mut tree, 40.5);
+    tree.set(bare, Attr::Focusable(None));
+    tree.set(bare, Attr::Width(Some(100.0)));
+    tree.append(tree.root(), bare);
+    assert_covered(&mut tree, 1.0, "a block");
+    let named = tree.painted().to_vec();
+    assert_eq!(named, [IRect::new(78, 78, 182, 123)], "at (80, 80)");
+
+    for (moves, to) in [
+        (Moves::X, 33.3),
+        (Moves::Y, -20.0),
+        (Moves::Scale, 1.3),
+        (Moves::Opacity, 0.4),
+    ] {
+        tree.set(bare, Attr::Send(moves, Some(To(to, kc))));
+        assert_covered(&mut tree, 1.25, "a moved block");
+    }
+    for style in [Type::CAPTION, Type::BODY, Type::HERO] {
+        let mut tree = Tree::default();
+        let text = tree.create(Kind::Text(style, Tone::TEXT));
+        let said = "Ǻccéntéd ŶÿĴ ǅ gjpqy \u{e58a}";
+        let words = tree.create(Kind::Str(said.into(), style, Tone::TEXT));
+        tree.append(text, words);
+        tree.append(tree.root(), text);
+        assert_covered(&mut tree, 2.0, "words");
+    }
+
+    // The plate waits a frame, then shows. Its shadow falls past the list and past a cut, and a
+    // list's soft edge blurs its blocks into the gaps between them.
+    let (mut list, scroll, _) = list(8);
+    list.set(scroll, Attr::Gap(Some(30.0)));
+    let (mut row, _, _) = page(8, Follow::Start);
+    row.set(row.root(), Attr::Cut(true));
+    let (down, right) = (MenuDir::Down, MenuDir::Right);
+    for (tree, dir, what) in [(&mut list, down, "a list"), (&mut row, right, "a row")] {
+        for n in 0..40 {
+            if n % 8 == 3 {
+                tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+            }
+            if n == 20 {
+                tree.press();
+            }
+            assert_covered(tree, 1.0, what);
+        }
+    }
+    // Far enough under the focused block for its plate to cover none of it.
+    let (mut tree, scroll, _) = self::list(1);
+    tree.set(scroll, Attr::Recoil(Some(Recoil::Drawn)));
+    let air = tree.create(Kind::Column);
+    tree.set(air, Attr::Height(Some(100.0)));
+    tree.append(scroll, air);
+    let bare = block(&mut tree, 40.0);
+    tree.set(bare, Attr::Focusable(None));
+    tree.append(scroll, bare);
+    frame(&mut tree);
+    tree.menu(MenuEvent::Move(MenuDir::Up), &mut |_, _| false);
+    for _ in 0..6 {
+        assert_covered(&mut tree, 1.0, "a pushed block");
+    }
 }
 
 /// What a person sees of a pointer: it takes focus where it hovers, and a press dips the focused
