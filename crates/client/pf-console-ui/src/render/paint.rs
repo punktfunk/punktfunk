@@ -179,6 +179,7 @@ impl Tree {
             recoiling: self.recoiling,
             axis: self.bump_axis,
             pushed: false,
+            push: (0.0, 0.0),
             targets: 0,
             canvas,
             ui,
@@ -278,6 +279,8 @@ struct Walk<'a> {
     recoiling: Option<NodeId>,
     axis: Axis,
     pushed: bool,
+    /// How far [`Recoil::Drawn`] has what a painter draws here pushed, px.
+    push: (f32, f32),
     /// Targets walked so far.
     targets: usize,
     canvas: &'a Canvas,
@@ -365,14 +368,19 @@ impl<'a> Walk<'a> {
             self.canvas.save();
             self.canvas.clip_rect(clip, None, true);
         }
-        let drawn = self.recoiling == Some(node) && matches!(recoil, Some(Recoil::Drawn));
-        if drawn {
-            self.canvas.save();
+        let stood = self.push;
+        if self.recoiling == Some(node) && matches!(recoil, Some(Recoil::Drawn)) {
             let by = (self.recoil * self.k) as f32;
-            self.canvas.translate(match self.axis {
+            self.push = match self.axis {
                 Axis::Horizontal => (by, 0.0),
                 Axis::Vertical => (0.0, by),
-            });
+            };
+        }
+        // Only the painter's drawing goes: what cuts it stays.
+        let goes = self.leaf(node) && self.push != (0.0, 0.0);
+        if goes {
+            self.canvas.save();
+            self.canvas.translate(self.push);
         }
         match &n.kind {
             Kind::Paint(Some(p)) if shown => {
@@ -395,9 +403,10 @@ impl<'a> Walk<'a> {
             }
             _ => self.children(node, view, look),
         }
-        if drawn {
+        if goes {
             self.canvas.restore();
         }
+        self.push = stood;
         if cut.is_some() {
             self.canvas.restore();
         }
