@@ -1438,8 +1438,9 @@ mod tests {
         // Another thread may take the core between two calls, which is a pause too.
         assert!((1..=4).contains(&h.runs.len()), "{h:?}");
 
+        // Smooth alone leaves at the stream's own multiple: any other shape is at the floor.
         let slow = || {
-            let mut p = pacer(24_000, Shape::Auto);
+            let mut p = pacer(24_000, Shape::Smooth);
             p.begin(0);
             p
         };
