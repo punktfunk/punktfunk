@@ -361,10 +361,8 @@ package_punktfunk-host() {
   # The SteamVR driver folder, linked for glibc 2.31 by scripts/ci/build-steamvr-driver.sh in the
   # same job and handed over by path. An AUR build has none and ships no folder.
   if [ -n "${PF_PREBUILT_STEAMVR_DRIVER:-}" ]; then
-    install -Dm0644 "$PF_PREBUILT_STEAMVR_DRIVER/driver.vrdrivermanifest" \
-      "$pkgdir/usr/lib/punktfunk/steamvr/driver.vrdrivermanifest"
-    install -Dm0644 "$PF_PREBUILT_STEAMVR_DRIVER/bin/linux64/driver_punktfunk.so" \
-      "$pkgdir/usr/lib/punktfunk/steamvr/bin/linux64/driver_punktfunk.so"
+    install -d "$pkgdir/usr/lib/punktfunk"
+    cp -R "$PF_PREBUILT_STEAMVR_DRIVER" "$pkgdir/usr/lib/punktfunk/steamvr"
   fi
   install -Dm0644 "$R/LICENSE-MIT"    "$pkgdir/usr/share/licenses/punktfunk-host/LICENSE-MIT"
   install -Dm0644 "$R/LICENSE-APACHE" "$pkgdir/usr/share/licenses/punktfunk-host/LICENSE-APACHE"

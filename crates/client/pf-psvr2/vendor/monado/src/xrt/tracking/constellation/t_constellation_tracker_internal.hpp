@@ -1,0 +1,88 @@
+// Copyright 2026, Beyley Cardellio
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief  Internal ures for the constellation tracker.
+ * @author Beyley Cardellio <ep1cm1n10n123@gmail.com>
+ * @ingroup tracking
+ */
+
+#pragma once
+
+#include "tracking/t_constellation.h"
+#include "tracking/t_camera_models.h"
+
+#include "math/m_api.h"
+
+#include "joint_pose_solver.hpp"
+
+#include <cstddef>
+#include <cstdint>
+
+/*
+ *
+ * Joint multi-camera path (t_constellation_tracker_joint.cpp)
+ *
+ */
+
+//! Per-device state of the joint path, kept between exposures.
+struct JointDeviceState
+{
+	bool tracking{false};
+	//! Last joint solve, in the tracker's OpenCV-convention world.
+	xrt_pose Tcv_world_device{};
+	int64_t last_solved_ns{0};
+	uint32_t consecutive_failures{0};
+	//! Consecutive solves since the last bootstrap; poses are only pushed once this confirms the track.
+	uint32_t confirmations{0};
+	/*!
+	 * Rotation from the device's predicted-orientation world into this world, refreshed from every solve
+	 * (align = solved * predicted^-1). The predicted orientation is the device's IMU orientation, which need not be
+	 * in the optical world (the Sense driver's is not), but it rotates consistently between exposures.
+	 */
+	bool have_align{false};
+	xrt_quat align{0.0f, 0.0f, 0.0f, 1.0f};
+	//! Cameras used by the last solve.
+	uint32_t last_cameras_used{0};
+};
+
+//! One device of the joint path: its LED model, in the tracker's OpenCV convention, and its state.
+struct JointDevice
+{
+	const t_constellation_tracker_led_model *led_model;
+	JointDeviceState state;
+};
+
+//! One camera of an exposure: its pose in the world (OpenXR convention), its lens and its blobs.
+struct JointCameraView
+{
+	xrt_pose Txr_world_cam;
+	const t_camera_model_params *model;
+	int width;
+	int height;
+	const t_blob *blobs;
+	uint32_t blob_count;
+};
+
+/*!
+ * Supplied by the caller of @ref joint_process. @ref joint_predict is the device's tracking source: its predicted
+ * relation at a moment. @ref joint_push receives each confirmed pose.
+ */
+void
+joint_predict(void *owner, size_t device, int64_t when_ns, xrt_space_relation *out);
+void
+joint_push(void *owner, size_t device, const t_constellation_tracker_sample &sample);
+
+/*!
+ * One exposure of every camera, solved on the calling thread: tracked devices refine from their prediction and
+ * claim their blobs first, the rest bootstrap in a contest for the blobs left. The first-pose searches share
+ * @p budget (nullptr: no limit); a device whose search runs out of it is not found in this exposure.
+ */
+void
+joint_process(int64_t timestamp_ns,
+              const JointCameraView *views,
+              size_t view_count,
+              JointDevice *devices,
+              size_t device_count,
+              xrt::tracking::constellation::WorkBudget *budget,
+              void *owner);

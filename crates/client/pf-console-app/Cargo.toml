@@ -19,10 +19,9 @@ punktfunk-core = { path = "../../core/punktfunk-core", features = ["quic", "ureq
 pf-client-core = { path = "../pf-client-core", default-features = false, features = ["fetch"] }
 pf-console-ui = { path = "../pf-console-ui", default-features = false }
 pf-l10n = { path = "../../../l10n", features = ["client", "console", "host"] }
-# The management API over pinned HTTPS: the agent is core's `tls::ureq_agent`, and `rustls`
-# names the handshake failures a reply is sorted by.
+# A cover on a public address, and the log upload. Every other request to a host is
+# pf-client-core's.
 ureq = { workspace = true }
-rustls = { workspace = true }
 # Covers are cached as small JPEGs; a host sends JPEG or PNG.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # A client ships its third-party notices deflated; the Licences screen inflates them.
@@ -36,6 +35,8 @@ skia-safe = { version = "0.158", features = ["textlayout"] }
 [dev-dependencies]
 # `en-XA`, the pseudo-language the tests word in to find text that does not come from pf-l10n.
 pf-l10n = { path = "../../../l10n", features = ["pseudo"] }
+# The tests' host answers over TLS.
+rustls = { workspace = true }
 
 [lints]
 workspace = true

@@ -31,6 +31,7 @@ mod session_watch;
 mod state;
 mod swap;
 mod synth_abr;
+pub(super) mod train;
 pub(super) mod vr;
 pub(super) use self::pipeline::{spawn_display_prep, DisplayPrep, PrepHandle, PreparedDisplay};
 // `geometry.rs` derives the rate a build runs at.
@@ -493,7 +494,10 @@ fn paced_submit(
     pacer: &mut crate::send_pacing::Pacer,
     mut ring: Option<&mut recovery::ResendRing>,
 ) -> Result<PaceStat> {
-    pacer.begin(session.frame_wire_len(data, flags));
+    let mut to_send = session.frame_wire_len(data, flags);
+    pacer.begin(to_send);
+    let (pace_kbps, bitrate_kbps) = pacer.rates_kbps();
+    session.note_rates(pace_kbps, bitrate_kbps);
     session.drain_plaintext(|_| {});
     if let Some(r) = ring.as_deref_mut() {
         r.begin(frame_index);
@@ -502,7 +506,9 @@ fn paced_submit(
         session.seal_frame_chunks_at(data, pts_ns, flags, frame_index, &mut |chunk, send| {
             let mut refs: Vec<&[u8]> = chunk.iter().map(|w| w.as_slice()).collect();
             crate::send_pacing::inject_video_drop(&mut refs);
-            pacer.send(&refs, |g| send(g).map(|_| ()))
+            // With the first packets sealed: a frame uses its turn from its start.
+            pacer.take_turn(std::mem::take(&mut to_send));
+            pacer.send(&refs, |g| send(g))
         });
     let (stat, sock_ns) = pacer.finish();
     session.note_sock_ns(sock_ns);
@@ -522,7 +528,8 @@ fn pace_sealed(
 ) -> Result<()> {
     let mut refs: Vec<&[u8]> = wires.iter().map(|w| w.as_slice()).collect();
     crate::send_pacing::inject_video_drop(&mut refs);
-    let result = pacer.send(&refs, |g| session.send_sealed(g).map(|_| ()));
+    pacer.take_turn(refs.iter().map(|p| p.len()).sum());
+    let result = pacer.send(&refs, |g| session.send_sealed(g));
     drop(refs);
     session.reclaim_wires(wires);
     result.map_err(|e| anyhow!("send_sealed: {e:?}"))

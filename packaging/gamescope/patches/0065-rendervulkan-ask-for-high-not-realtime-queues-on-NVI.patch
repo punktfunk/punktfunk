@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Wed, 23 Dec 2026 02:57:11 +0100
+Subject: [PATCH] rendervulkan: ask for high, not realtime, queues on NVIDIA
+
+With CAP_SYS_NICE both queues ask for realtime global priority. When a
+second process opens realtime queues on NVIDIA, the driver can fault
+(Xid 51, BAD_TSG) and mark the GPU as needing a reset. Every later
+vkCreateDevice fails until then.
+
+A box whose own session runs gamescope already holds realtime queues, so
+the gamescope of a second session is that second process.
+
+Ask for high priority there. Other vendors keep realtime.
+---
+ src/rendervulkan.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+index b56620b..60c41a4 100644
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -616,7 +616,11 @@ bool CVulkanDevice::createDevice()
+ 	VkDeviceQueueGlobalPriorityCreateInfoEXT queueCreateInfoEXT = {
+ 		.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT,
+ 		.pNext = nullptr,
+-		.globalPriority = VK_QUEUE_GLOBAL_PRIORITY_REALTIME_EXT
++		// Two processes with realtime queues can fault NVIDIA's driver, and the GPU then refuses every
++		// new device until it is reset. Another gamescope on the box may hold the realtime one.
++		.globalPriority = m_uVendorID == 0x10DE /* NVIDIA */
++			? VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT
++			: VK_QUEUE_GLOBAL_PRIORITY_REALTIME_EXT
+ 	};
+ 
+ 	VkDeviceQueueCreateInfo queueCreateInfos[2] = 

@@ -204,12 +204,17 @@ impl Hub {
     }
 }
 
-/// The host's end of the driver socket, for as long as VR is offered.
+/// The host's end of the driver socket. It has no socket until [`Self::listen`].
 pub struct VrServer {
     hub: Arc<Hub>,
+    listener: Mutex<Option<Listener>>,
+}
+
+/// The bound socket and the thread that accepts on it.
+struct Listener {
     path: PathBuf,
     wake: OwnedFd,
-    accept: Option<std::thread::JoinHandle<()>>,
+    accept: std::thread::JoinHandle<()>,
 }
 
 impl VrServer {
@@ -218,14 +223,63 @@ impl VrServer {
         pf_vr_proto::default_socket().context("read HOME")
     }
 
-    /// Listen at `path`, mode 0600, for a driver running as this user.
+    /// A server for a driver running as this user, with no socket yet.
+    pub fn new() -> Result<VrServer> {
+        Self::new_for(rustix::process::geteuid().as_raw())
+    }
+
+    fn new_for(uid: u32) -> Result<VrServer> {
+        let hub = Arc::new(Hub {
+            state: Mutex::new(State {
+                driver: None,
+                session: None,
+                next_session: 1,
+                last_generation: 0,
+                haptics: VecDeque::new(),
+                health: None,
+                other_headset: false,
+                other_version: None,
+            }),
+            cond: Condvar::new(),
+            poses: Mutex::new(PoseWriter::create().context("create the pose plane")?),
+            uid,
+            heard: OnceLock::new(),
+        });
+        Ok(VrServer {
+            hub,
+            listener: Mutex::default(),
+        })
+    }
+
+    /// [`Self::new`], listening at `path`.
     pub fn bind(path: &Path) -> Result<VrServer> {
         Self::bind_for(path, rustix::process::geteuid().as_raw())
     }
 
     /// [`Self::bind`] for a driver running as `uid`. Any other uid is refused at connect.
     pub fn bind_for(path: &Path, uid: u32) -> Result<VrServer> {
+        let server = Self::new_for(uid)?;
+        server.listen(path)?;
+        Ok(server)
+    }
+
+    /// Whether the server has its socket.
+    pub fn listening(&self) -> bool {
+        self.listener().is_some()
+    }
+
+    fn listener(&self) -> MutexGuard<'_, Option<Listener>> {
+        self.listener.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Listen at `path`, mode 0600, and say whether this call began it: a server that listens
+    /// stays at its first path.
+    pub fn listen(&self, path: &Path) -> Result<bool> {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut at = self.listener();
+        if at.is_some() {
+            return Ok(false);
+        }
         if let Some(dir) = path.parent() {
             std::fs::DirBuilder::new()
                 .recursive(true)
@@ -245,37 +299,21 @@ impl VrServer {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .with_context(|| format!("chmod {}", path.display()))?;
         rustix::net::listen(&listener, 4).context("listen on the vr socket")?;
-        let hub = Arc::new(Hub {
-            state: Mutex::new(State {
-                driver: None,
-                session: None,
-                next_session: 1,
-                last_generation: 0,
-                haptics: VecDeque::new(),
-                health: None,
-                other_headset: false,
-                other_version: None,
-            }),
-            cond: Condvar::new(),
-            poses: Mutex::new(PoseWriter::create().context("create the pose plane")?),
-            uid,
-            heard: OnceLock::new(),
-        });
         let (wake_r, wake) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
             .context("create the vr accept pipe")?;
         let accept = std::thread::Builder::new()
             .name("pf-vr-accept".into())
             .spawn({
-                let hub = hub.clone();
+                let hub = self.hub.clone();
                 move || accept_loop(&hub, &listener, &wake_r)
             })
             .context("spawn the vr accept thread")?;
-        Ok(VrServer {
-            hub,
+        *at = Some(Listener {
             path: path.to_owned(),
             wake,
-            accept: Some(accept),
-        })
+            accept,
+        });
+        Ok(true)
     }
 
     /// Open the one VR session. It starts on the driver once one is connected.
@@ -401,14 +439,15 @@ impl VrServer {
 impl Drop for VrServer {
     /// The accept thread runs every handshake, so once it is joined no driver can be installed.
     fn drop(&mut self) {
-        let _ = rustix::io::write(&self.wake, &[1]);
-        if let Some(t) = self.accept.take() {
-            let _ = t.join();
-        }
+        let Some(listener) = self.listener().take() else {
+            return;
+        };
+        let _ = rustix::io::write(&listener.wake, &[1]);
+        let _ = listener.accept.join();
         if let Some(d) = self.hub.lock().driver.take() {
             d.conn.kill();
         }
-        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(&listener.path);
     }
 }
 

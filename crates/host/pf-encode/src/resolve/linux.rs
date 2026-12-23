@@ -231,6 +231,7 @@ pub(crate) fn open(
                 bit_depth,
                 hdr,
                 full_range,
+                p.slices,
                 knobs,
             ) {
                 Ok(e) => {
@@ -261,6 +262,7 @@ pub(crate) fn open(
             chroma,
             hdr,
             full_range,
+            p.slices,
             knobs,
         )
         .map(|e| (Box::new(e) as Box<dyn Encoder>, "vaapi-native"))

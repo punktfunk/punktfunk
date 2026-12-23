@@ -16,8 +16,6 @@ TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 # The macOS library is universal: Apple silicon and Intel. Simulators stay arm64-only.
 # MAC_TARGETS=aarch64-apple-darwin builds a library for Apple silicon alone.
 read -ra TARGETS_MAC <<< "${MAC_TARGETS:-aarch64-apple-darwin x86_64-apple-darwin}"
-# Extra cargo features for the macOS slices alone. `hands` also needs PF_HANDS_LIB_DIR.
-MAC_FEATURES="${MAC_FEATURES:-}"
 BUILD_IOS="${BUILD_IOS:-0}" # BUILD_IOS=1 adds iOS device + simulator slices (rustup targets aarch64-apple-ios{,-sim})
 BUILD_TVOS="${BUILD_TVOS:-0}" # BUILD_TVOS=1 adds tvOS slices, std built from rust-src with $NIGHTLY
 BUILD_VISIONOS="${BUILD_VISIONOS:-0}" # BUILD_VISIONOS=1 adds visionOS slices, same $NIGHTLY
@@ -130,8 +128,7 @@ fi
 # "object file was built for newer macOS version" warnings.
 skia_fetch "${TARGETS_MAC[@]}"
 for t in "${TARGETS_MAC[@]}"; do
-    MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p punktfunk-client-apple --target "$t" \
-        ${MAC_FEATURES:+--features "$MAC_FEATURES"}
+    MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p punktfunk-client-apple --target "$t"
 done
 if [[ "$BUILD_IOS" == "1" ]]; then
     skia_fetch aarch64-apple-ios aarch64-apple-ios-sim

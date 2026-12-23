@@ -49,6 +49,8 @@ pub(crate) use pairing::{pair_ceremony, PairWire, Tells};
 mod access;
 use access::{access_lifecycle, remaining_secs_wire};
 
+/// The facts of every session's frames, and each session's record of them.
+pub(crate) mod abr;
 mod audio;
 
 /// Bitrate and FEC policy: resolved rates, the PyroWave pin, the encoder ceiling, adaptive FEC.
@@ -338,7 +340,7 @@ pub(crate) async fn serve(
     // The door places every connect and runs no session, so it opens no audio, input or display
     // and the senders below reach nobody.
     let door = pf_paths::seat::role().is_door();
-    // The VR driver socket, for as long as the host serves. A door hands every stream on.
+    // VR, for as long as the host serves. A door hands every stream on.
     let vr = stream::vr::VrHost::start(HostKnobs::get().vr && !door);
     // Held for the host lifetime: dropping `_advert` unregisters.
     let offers_vr = vr.as_ref().is_some_and(|v| v.offered());
@@ -1126,6 +1128,10 @@ pub(crate) fn setup_failed_sentence(e: &anyhow::Error) -> Option<Said> {
         return Some(Said::new("close_gamescope_no_vulkan", n.user_message()));
     }
     #[cfg(target_os = "linux")]
+    if let Some(g) = e.downcast_ref::<pf_vdisplay::GpuNeedsReset>() {
+        return Some(Said::new("close_gamescope_gpu_reset", g.user_message()));
+    }
+    #[cfg(target_os = "linux")]
     if let Some(m) = e.downcast_ref::<pf_vdisplay::UmbrielIpcMismatch>() {
         return Some(Said::new("close_umbriel_mismatch", m.user_message()));
     }
@@ -1508,7 +1514,7 @@ pub(crate) struct SessionHost {
     pub(crate) host_fp: [u8; 32],
     /// SHA-256 of this host's ML-DSA-87 certificate: the pin a client holds once it rolled over.
     pub(crate) host_pq: [u8; 32],
-    /// The VR driver socket while `PUNKTFUNK_VR=1`; `None` on every other host.
+    /// The host's VR; `None` with `PUNKTFUNK_VR` off, on a door and off Linux.
     pub(crate) vr: Option<Arc<stream::vr::VrHost>>,
     /// The management API's port, which each `Welcome` names; `0` on a host without one.
     pub(crate) mgmt_port: u16,
@@ -1899,7 +1905,7 @@ async fn wire_session(
         control: control_ends,
         stream: stream_ends,
         shard,
-        shared,
+        mut shared,
     } = SessionWiring::new(
         &n.welcome,
         agreed.told.sinks(),
@@ -1910,6 +1916,11 @@ async fn wire_session(
             (n.client_link.kind, n.client_link.mbps),
         ),
     );
+    shared.decided = n.terms.host_decides.then(Arc::default);
+    if !n.probe_only {
+        let device = (who.fp_hex.as_deref(), conn.remote_address().ip());
+        shared.record = begin_record(n, device, shared.decided.clone());
+    }
     #[cfg(test)]
     tests::wired(&stream_ends.caps, &shared);
     // Shard renegotiation only if `Hello::max_shard_payload` and not PyroWave (PyroWave pins
@@ -1993,6 +2004,46 @@ async fn wire_session(
         input_tx: planes.input.0.clone(),
     };
     (wired, planes)
+}
+
+/// The record of a session of the device with fingerprint `fp_hex` at `address`, in a folder named
+/// by the fingerprint's first twelve digits, as the log names the device. The host's rule decides
+/// the rate of one with a `decided`.
+fn begin_record(
+    n: &handshake::Negotiated,
+    (fp_hex, address): (Option<&str>, std::net::IpAddr),
+    decided: Option<Arc<abr::Decided>>,
+) -> Option<abr::Recorder> {
+    use punktfunk_core::abr::record::{AskedBy, Config, Control};
+    let (mode, fixed) = (n.welcome.mode, !n.terms.bitrate_auto());
+    let format = punktfunk_core::quic::VideoFormat::of_welcome(&n.welcome);
+    let pin_kbps = n.terms.pyrowave_pin_kbps(&n.terms.intent.picture(), format);
+    let config = Config {
+        width: mode.width as u16,
+        height: mode.height as u16,
+        refresh_mhz: mode.millihz(),
+        codec: n.terms.codec.as_str().to_owned(),
+        encoder: String::new(),
+        client_os: n.client_os.clone(),
+        client_link: n.client_link,
+        host_link: punktfunk_core::quic::LinkFacts {
+            kind: n.host_link.iface_kind,
+            mbps: n.host_link.link_mbps,
+        },
+        stamp_error_us: n.stamp_error_us,
+        control: match (fixed, &decided) {
+            (true, _) => Control::Fixed,
+            (false, Some(_)) => Control::HostDecides,
+            (false, None) => Control::ClientAsks,
+        },
+        path: None,
+        upper_kbps: pin_kbps.or_else(|| abr::upper_kbps(mode, format)),
+        opening_kbps: Some(n.welcome.bitrate_kbps),
+    };
+    let by = if fixed { AskedBy::Fixed } else { AskedBy::Host };
+    let device = fp_hex.and_then(|fp| fp.get(..12)).unwrap_or("unpaired");
+    let opening = (n.welcome.bitrate_kbps, by);
+    abr::Recorder::begin((device, address), config, opening, decided)
 }
 
 /// The session's lanes beside [`SessionWiring`]'s, both ends, and the controls its management
@@ -2291,6 +2342,8 @@ async fn stream_session(
         clear,
         shared.offload_switch.clone(),
     )?;
+    #[cfg(test)]
+    let transport = tests::over_the_link(transport);
     let session = Session::new(welcome.session_config(Role::Host), media, transport)
         .map_err(|e| anyhow!("host session: {e:?}"))?;
     let common = StreamCommon {
@@ -2327,8 +2380,10 @@ async fn stream_session(
             crate::encode::ChromaFormat::Yuv420
         },
     };
-    // Explicit-rate PyroWave: the client's ramp closes with one lower pin.
-    let fit_pin = hello.bitrate_kbps != 0 && codec == crate::encode::Codec::PyroWave;
+    // Explicit-rate PyroWave: the client's ramp closes with one lower pin. No ramp where the host
+    // decides.
+    let fit_pin =
+        hello.bitrate_kbps != 0 && !n.terms.host_decides && codec == crate::encode::Codec::PyroWave;
     // A VR session streams the driver's frames, whatever the host's own source.
     let source = match n.vr {
         Some(_) => Punktfunk1Source::Virtual,
@@ -2771,8 +2826,9 @@ fn hold_over(
 }
 
 /// The stream thread's body. A probe-only session answers probes and builds nothing; otherwise
-/// `source` streams on `common`. The virtual source wraps `common` with `display`, and a display
-/// prep that started at Welcome (`prep`) takes that context over and streams it.
+/// `source` streams on `common`, after the opening train of a session whose rate the host decides.
+/// The virtual source wraps `common` with `display`, and a display prep that started at Welcome
+/// (`prep`) takes that context over and streams it.
 #[allow(clippy::too_many_arguments)]
 fn run_source(
     mut common: StreamCommon,
@@ -2791,6 +2847,9 @@ fn run_source(
         let probe_seq = common.probe_seq;
         return stream::probe_only_stream(&mut common, probe_seq);
     }
+    // Before any pipeline is built, so its report is here by the time video can leave.
+    let (record, decided) = (&common.shared.record, &common.shared.decided);
+    stream::train::send(&mut common.session, record.as_ref(), decided.as_deref());
     match source {
         Punktfunk1Source::Software => software_stream(
             &mut common.session,

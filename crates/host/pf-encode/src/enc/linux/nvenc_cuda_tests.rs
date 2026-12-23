@@ -3012,6 +3012,106 @@ fn nvenc_cuda_subframe_slice_probe() {
     enc.poll().expect("poll").expect("follow-up AU");
 }
 
+/// Hardware: how many slices NVENC cuts for each ask, per picture kind, and what the poll costs.
+/// Each row is one session of 12 frames, a wave from frame 6 on where the GPU has one. A run of
+/// equal pictures prints once: `I8 P8x5 W9x6`, then the median and worst poll of the P pictures.
+/// `--test-threads=1`.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver — run manually on an NVIDIA box"]
+fn nvenc_cuda_slice_count_table() {
+    pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+    const MODES: [(u32, u32, u32); 5] = [
+        (1280, 720, 60),
+        (1920, 1080, 60),
+        (2560, 1440, 60),
+        (3840, 2160, 60),
+        (3840, 2160, 120),
+    ];
+    println!("codec mode asked sub-frame split | slices per picture | poll p50/max us | chunks");
+    for (w, h, fps) in MODES {
+        let frames: Vec<_> = (0..2).map(|i| noise_nv12_frame(w, h, i, 8)).collect();
+        for codec in [Codec::H264, Codec::H265] {
+            for subframe in ["0", "1"] {
+                let _guard = env_guard(&[("PUNKTFUNK_NVENC_SUBFRAME", subframe)]);
+                for asked in [4, 8, 16, 32] {
+                    slice_count_row(codec, (w, h, fps), asked, &frames);
+                }
+            }
+        }
+    }
+}
+
+fn slice_count_row(
+    codec: Codec,
+    (w, h, fps): (u32, u32, u32),
+    asked: u32,
+    frames: &[CapturedFrame],
+) {
+    let mut enc = NvencCudaEncoder::open(
+        codec,
+        PixelFormat::Nv12,
+        w,
+        h,
+        fps,
+        50_000_000,
+        true,
+        8,
+        false,
+        ChromaFormat::Yuv420,
+        false,
+        asked,
+        true,
+        &Knobs::from_env(),
+    )
+    .expect("open NVENC CUDA session");
+    let mut runs: Vec<(char, u32, u32)> = Vec::new();
+    let (mut waits, mut chunks) = (Vec::new(), Vec::new());
+    for i in 0..12u32 {
+        if i == 6 {
+            enc.s.distrust();
+            enc.s.invalidate_ref_frames(5, 5);
+        }
+        let waving = enc.s.wave.is_some();
+        enc.submit_indexed(&frames[i as usize % frames.len()], i)
+            .expect("submit");
+        let t0 = std::time::Instant::now();
+        let (mut au, mut cuts, mut keyframe) = (Vec::new(), 0, false);
+        loop {
+            let c = enc.poll_chunk().expect("poll_chunk").expect("in flight");
+            au.extend_from_slice(&c.data);
+            cuts += 1;
+            if c.last {
+                keyframe |= c.keyframe;
+                break;
+            }
+        }
+        let kind = match (keyframe, waving) {
+            (true, _) => 'I',
+            (_, true) => 'W',
+            _ => 'P',
+        };
+        if kind == 'P' {
+            waits.push(t0.elapsed().as_micros() as u64);
+            chunks.push(cuts);
+        }
+        let slices = crate::parameter_sets::slice_count(codec, &au);
+        match runs.last_mut() {
+            Some((k, n, count)) if (*k, *n) == (kind, slices) => *count += 1,
+            _ => runs.push((kind, slices, 1)),
+        }
+    }
+    waits.sort_unstable();
+    let runs: Vec<_> = runs.iter().map(|(k, n, c)| format!("{k}{n}x{c}")).collect();
+    println!(
+        "{codec:?} {w}x{h}@{fps} asked={asked} sub={} split={} | {} | {}/{} | {chunks:?}",
+        enc.supports_chunked_poll(),
+        enc.s.split_mode,
+        runs.join(" "),
+        waits[waits.len() / 2],
+        waits[waits.len() - 1],
+    );
+}
+
 /// Annex-B NAL start code.
 fn starts_with_start_code(d: &[u8]) -> bool {
     d.starts_with(&[0, 0, 0, 1]) || d.starts_with(&[0, 0, 1])

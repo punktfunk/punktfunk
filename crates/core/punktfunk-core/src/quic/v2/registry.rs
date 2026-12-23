@@ -109,6 +109,9 @@ pub const MSG_START_STATUS: u64 = 0x3C;
 /// `host → client`: what the session may do on the compositor its stream runs on now
 /// (`SessionCaps`). Under [`FEATURE_LIVE_CAPS`].
 pub const MSG_SESSION_CAPS: u64 = 0x3D;
+/// `host → client`: the video rate in force and what sets it (`RateLine`). Under
+/// [`FEATURE_HOST_DECIDES`].
+pub const MSG_RATE_LINE: u64 = 0x3E;
 
 /// `client → host`, control stream: turn the shared clipboard on or off.
 pub const MSG_CLIP_CONTROL: u64 = 0x40;
@@ -191,6 +194,7 @@ pub const FRAMES: &[(&str, u64, usize, Reader)] = {
         ("MSG_CLOCK_ECHO", MSG_CLOCK_ECHO, 256, Client),
         ("MSG_START_STATUS", MSG_START_STATUS, 256, Client),
         ("MSG_SESSION_CAPS", MSG_SESSION_CAPS, 256, Client),
+        ("MSG_RATE_LINE", MSG_RATE_LINE, 256, Client),
         ("MSG_CLIP_CONTROL", MSG_CLIP_CONTROL, 256, Host),
         ("MSG_CLIP_STATE", MSG_CLIP_STATE, 256, Client),
         ("MSG_CLIP_OFFER", MSG_CLIP_OFFER, 8 * 1024, Both),
@@ -302,6 +306,9 @@ pub const DGRAM_HDR_META: u64 = 0x09;
 /// Client → host VR state ([`super::vr::State`]): head, hands, gaze and controllers. The host
 /// hands it to its VR driver, never to an injector. [`super::vr::NewestState`] orders it.
 pub const DGRAM_POSE: u64 = 0x0A;
+/// Client → host facts about each video frame ([`super::report`]). Under
+/// [`FEATURE_FRAME_REPORT`].
+pub const DGRAM_FRAME_REPORT: u64 = 0x0B;
 
 /// The clock a datagram's host stamp is mapped onto as it leaves ([`super::clock::SessionClock`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -464,6 +471,14 @@ pub const FEATURE_VR_OFFER: u32 = 51;
 /// compositor and the capabilities again after a change; a host sends `SessionCaps` only to a
 /// client that set it.
 pub const FEATURE_LIVE_CAPS: u32 = 52;
+/// Both ends: the client sends the frame report ([`super::report`], [`DGRAM_FRAME_REPORT`]) and
+/// the host reads it. It goes beside `Feedback`, which stays as it is.
+pub const FEATURE_FRAME_REPORT: u32 = 53;
+/// Both ends, and only beside [`FEATURE_FRAME_REPORT`]
+/// ([`FeatureSet::host_decides`](super::features::FeatureSet::host_decides)): the host decides
+/// the video rate from the frame report. It sends an opening train and `RateLine`; the client
+/// asks for no rate and measures no link. The user's own choice still goes out as `SetBitrate`.
+pub const FEATURE_HOST_DECIDES: u32 = 54;
 
 #[cfg(test)]
 mod tests {
@@ -491,6 +506,7 @@ mod tests {
         ("DGRAM_HOST_TIMING", DGRAM_HOST_TIMING),
         ("DGRAM_HDR_META", DGRAM_HDR_META),
         ("DGRAM_POSE", DGRAM_POSE),
+        ("DGRAM_FRAME_REPORT", DGRAM_FRAME_REPORT),
     ];
 
     /// Bit positions; the four `punktfunk/1` bytes are 8 wide each.
@@ -520,6 +536,8 @@ mod tests {
         ("FEATURE_VR", FEATURE_VR),
         ("FEATURE_VR_OFFER", FEATURE_VR_OFFER),
         ("FEATURE_LIVE_CAPS", FEATURE_LIVE_CAPS),
+        ("FEATURE_FRAME_REPORT", FEATURE_FRAME_REPORT),
+        ("FEATURE_HOST_DECIDES", FEATURE_HOST_DECIDES),
     ];
 
     const VR_MODELS: &[(&str, u16)] = &[
@@ -659,6 +677,7 @@ mod tests {
             ("USER_FLAG_SLICE_STREAM", USER_FLAG_SLICE_STREAM),
             ("USER_FLAG_REPEAT", USER_FLAG_REPEAT),
             ("USER_FLAG_RECOVERY_CLOSE", USER_FLAG_RECOVERY_CLOSE),
+            ("FLAG_TRAIN", FLAG_TRAIN),
             ("V2_LAST_BLOCK", V2_LAST_BLOCK as u32),
             ("FRAME_NEW_FORMAT", FRAME_NEW_FORMAT),
         ]

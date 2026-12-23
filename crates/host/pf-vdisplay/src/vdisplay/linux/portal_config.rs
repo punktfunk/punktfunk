@@ -259,7 +259,8 @@ pub(crate) fn ensure_key(path: &Path, block: Block<'_>, key: &str, value: &str) 
             ),
         }
     }
-    write_atomic(path, updated.as_bytes())?;
+    pf_paths::replace_through_link(path, updated.as_bytes())
+        .with_context(|| format!("write {}", path.display()))?;
     Ok(true)
 }
 
@@ -307,76 +308,9 @@ pub(crate) fn restore_key(path: &Path, block: Block<'_>, key: &str) -> Result<bo
     if updated == existing {
         return Ok(false);
     }
-    write_atomic(path, updated.as_bytes())?;
+    pf_paths::replace_through_link(path, updated.as_bytes())
+        .with_context(|| format!("write {}", path.display()))?;
     Ok(true)
-}
-
-/// Sibling temp file, then `rename` over `path`. Same directory: rename is
-/// atomic only within one filesystem. Copy the original's mode so 0600 does
-/// not come back at the umask. Do not `fs::write` — it truncates first, and a
-/// crash between truncate and fill leaves the user's config empty.
-///
-/// Follow a symlink first. `rename(2)` replaces the link itself; stow / chezmoi
-/// / home-manager keep `~/.config` files as repo links.
-///
-/// Do not paper over a read-only target (`/nix/store`): fail the write. Renaming
-/// over the link would detach a declaratively managed file.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::io::Write;
-    let resolved = follow_link(path);
-    let path = resolved.as_path();
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let stem = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "config".to_string());
-    // Per-process name: two hosts editing the same config must not fill one another's temp file.
-    let tmp = dir.join(format!(".{stem}.punktfunk-{}.tmp", std::process::id()));
-    let write = || -> Result<()> {
-        {
-            let mut f =
-                std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
-            f.write_all(bytes)
-                .with_context(|| format!("write {}", tmp.display()))?;
-            // The rename must not publish a name whose contents are still in the page cache only.
-            f.sync_all()
-                .with_context(|| format!("sync {}", tmp.display()))?;
-        } // closed before the rename — Windows is far happier renaming a file nobody holds open.
-        if let Ok(md) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(&tmp, md.permissions());
-        }
-        std::fs::rename(&tmp, path)
-            .with_context(|| format!("rename {} -> {}", tmp.display(), path.display()))
-    };
-    let r = write();
-    if r.is_err() {
-        // Never leave a half-written dotfile beside the user's config.
-        let _ = std::fs::remove_file(&tmp);
-    }
-    r
-}
-
-/// `path` itself when it is not a link, including when it does not exist yet.
-///
-/// `symlink_metadata`, not `metadata`: the question is what `path` is. A
-/// dangling link is resolved from its target text — `canonicalize` refuses a
-/// missing target, but `fs::write` through such a link creates it.
-fn follow_link(path: &Path) -> std::path::PathBuf {
-    match std::fs::symlink_metadata(path) {
-        Ok(md) if md.file_type().is_symlink() => std::fs::canonicalize(path)
-            .or_else(|_| {
-                std::fs::read_link(path).map(|target| {
-                    if target.is_absolute() {
-                        target
-                    } else {
-                        // A relative link is relative to the DIRECTORY holding it.
-                        path.parent().unwrap_or_else(|| Path::new(".")).join(target)
-                    }
-                })
-            })
-            .unwrap_or_else(|_| path.to_path_buf()),
-        _ => path.to_path_buf(),
-    }
 }
 
 #[cfg(test)]

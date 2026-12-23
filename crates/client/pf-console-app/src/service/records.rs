@@ -87,20 +87,8 @@ impl Service {
 
     /// Create or replace one profile in the document; the shell reads its catalog from there.
     pub(super) fn save_preset(&self, id: String, name: String, overrides: serde_json::Value) {
-        let overrides = serde_json::from_value(overrides).unwrap_or_default();
         self.store.edit(|state| {
-            match state.profiles.iter_mut().find(|p| p.id == id) {
-                Some(p) => {
-                    p.name = name;
-                    p.overrides = overrides;
-                }
-                None => {
-                    let mut p = pf_client_core::presets::StreamPreset::new(name);
-                    p.id = id;
-                    p.overrides = overrides;
-                    state.profiles.push(p);
-                }
-            }
+            pf_client_core::presets::put(&mut state.profiles, id, name, overrides);
             true
         });
     }

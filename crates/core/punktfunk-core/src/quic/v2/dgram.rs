@@ -24,6 +24,8 @@ pub enum Dgram<'a> {
     HostEvent(&'a [u8]),
     /// VR state ([`super::vr::State`]), for the host's VR driver.
     Pose(&'a [u8]),
+    /// The entries [`super::report::decode`] reads.
+    FrameReport(&'a [u8]),
 }
 
 /// The kind a datagram rides under, from its tag byte's row in [`TAGS`].
@@ -44,13 +46,15 @@ pub fn wrap(v1_datagram: &[u8]) -> Option<Vec<u8>> {
     kind_of(v1_datagram).map(|k| encode(k, v1_datagram))
 }
 
-/// `None` for an unknown kind, a payload whose tag its kind does not carry, or bad fields.
+/// `None` for an unknown kind, a payload whose tag its kind does not carry, or bad feedback
+/// fields. A frame report's entries are not read here.
 pub fn decode(b: &[u8]) -> Option<Dgram<'_>> {
     let (kind, n) = get_varint(b)?;
     let payload = &b[n..];
     match kind {
         DGRAM_MEDIA => Some(Dgram::Media(payload)),
         DGRAM_FEEDBACK => Feedback::from_fields(payload).ok().map(Dgram::Feedback),
+        DGRAM_FRAME_REPORT => Some(Dgram::FrameReport(payload)),
         _ => {
             if tag_kind(*payload.first()?) != Some(kind) {
                 return None;

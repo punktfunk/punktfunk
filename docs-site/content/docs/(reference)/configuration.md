@@ -37,6 +37,7 @@ restart to hand the setting back to the console. **Restart Punktfunk** applies t
 |---|---|---|---|---|
 | GameStream | `PUNKTFUNK_GAMESTREAM` | `on` · `off` | `off` | after a restart |
 | Browser streaming | `PUNKTFUNK_WEBTRANSPORT` | `on` · `off` | `off` | after a restart |
+| New Automatic bitrate | `PUNKTFUNK_HOST_ABR` | `on` · `off` | `off` | next session |
 | Shared clipboard | `PUNKTFUNK_CLIPBOARD` | `off` · `text` · `files` | `off` | next session |
 | Host name | `PUNKTFUNK_HOST_NAME` | text, up to 63 characters | — | after a restart |
 | GameStream encryption | `PUNKTFUNK_GAMESTREAM_ENCRYPT` | `supported` · `video` · `off` · `required` | `supported` | after a restart |
@@ -304,6 +305,8 @@ can't carry them stays at standard size. Native protocol only.
 | `PUNKTFUNK_PERF` | `1` | Log per-stage timing (capture, encode, send). |
 | `RUST_LOG` | `info` · `debug` · `trace` | Log detail. Windows logs go to `%ProgramData%\punktfunk\logs\`. |
 | `PUNKTFUNK_VIDEO_DROP` | `1`–`90` (percent) | Drop that share of video packets to test error correction. Testing only. |
+| `PUNKTFUNK_PACKET_LOG` | directory | Write a binary file per session with the send or receive time of every video packet. The host and the native clients read it. Testing only: the files grow by up to a few MB per second. |
+| `PUNKTFUNK_ABR_RECORD` | `0` | Keep no session records. By default the host writes one per streaming session: when each video frame left and arrived, its size, and every bitrate change. Records hold no address, name or title and stay on the host, at most 200 MB per device and 1 GB in all. [`abr-record`](/docs/host-cli#abr-record) prints one. |
 
 The host also reads debugging variables not listed here; they change between releases.
 
