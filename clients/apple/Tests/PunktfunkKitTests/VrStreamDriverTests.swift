@@ -335,6 +335,43 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertNil(t.says)
     }
 
+    /// While the room screen shows, every word is over it: it would hide the others. The screen's own
+    /// pictures are the ones waited for, also before the eyes' first.
+    func testOverTheRoomScreenEveryWordIsReadable() {
+        func over(_ words: VrWords) -> VrWords { VrWords(headline: words.headline, body: words.body, overGame: true) }
+        let t = told()
+        t.second(pictures: false)
+        XCTAssertEqual(t.says, starting)
+        t.fake.statsValue.present.roomScreenWaitS = 0.1
+        t.second(pictures: false)
+        XCTAssertNil(t.says, "the flat game shows")
+        t.fake.statsValue.present.roomScreenWaitS = 2.1
+        t.second()
+        XCTAssertEqual(t.says, over(waiting), "its picture stopped, not the eyes'")
+        t.fake.onState?(.reconnecting)
+        XCTAssertEqual(t.says, over(reconnecting))
+        t.fake.statsValue.present.roomScreenWaitS = nil // the session hides the screen as it ends
+        t.fake.onState?(.ending(.hostEnded))
+        XCTAssertEqual(t.says, VrWords(body: L10n.appleEndedByHost(host: "Desk")))
+    }
+
+    /// Below the headline over a room screen whose picture stopped, the notice does not lose its time.
+    func testANoticeKeepsItsTimeBelowAHeadlineOverTheRoomScreen() {
+        let t = told()
+        t.fake.statsValue.present.roomScreenWaitS = 0.1
+        t.notice = crash
+        t.second(5)
+        XCTAssertEqual(t.says, card)
+        t.fake.statsValue.present.roomScreenWaitS = 9
+        t.second(40)
+        XCTAssertEqual(t.says, VrWords(headline: waiting.headline, body: crash, overGame: true))
+        t.fake.statsValue.present.roomScreenWaitS = 0.1
+        t.second(5)
+        XCTAssertEqual(t.says, card)
+        t.second(10)
+        XCTAssertNil(t.says)
+    }
+
     /// The end's reason takes the place of a notice that covers the game, and is under no rule of 15 s.
     func testAnEndReplacesTheNotice() {
         let t = told()

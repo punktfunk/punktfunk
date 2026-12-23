@@ -254,7 +254,8 @@ of an eye a frame does not cover.
 **Flat game**: a game that draws one ordinary picture, not one for each eye.
 
 **Room screen**: the large flat screen the client stands in the room, straight ahead of the player,
-with a flat game's picture on it. The waiting room and SteamVR's frames show behind it, dimmed.
+with a flat game's picture on it. That picture is the VR session's screen 1, a second video stream
+beside the eyes'. The waiting room and SteamVR's frames show behind the room screen, dimmed.
 
 ## Controllers
 

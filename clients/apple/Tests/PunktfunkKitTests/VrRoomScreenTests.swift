@@ -514,10 +514,10 @@ final class VrRoomScreenTests: XCTestCase {
         var answers = true
         var time = CACurrentMediaTime()
 
-        init(hdr: VrHdr? = nil) throws {
+        init(hdr: VrHdr? = nil, tracker: Psvr2Tracker? = nil) throws {
             renderer = try XCTUnwrap(
                 VrRenderer(optics: VrPresenterTests.optics, meshes: VrPresenterTests.plainMeshes), "no Metal device")
-            presenter = VrPresenter(tracker: try XCTUnwrap(Psvr2Tracker()), renderer: renderer, hdr: hdr ?? .psvr2)
+            presenter = VrPresenter(tracker: try XCTUnwrap(tracker ?? Psvr2Tracker()), renderer: renderer, hdr: hdr ?? .psvr2)
             if hdr != nil {
                 presenter.follow { [unowned self] light, then in
                     asked.append(light)
@@ -540,6 +540,47 @@ final class VrRoomScreenTests: XCTestCase {
             let row = Int(-t.z / (t.w - t.z) * 256), column = Int(-t.x / (t.y - t.x) * 256)
             return (px[row * 512 + column].y, px[20 * 512 + 128].y, px)
         }
+    }
+
+    /// The poses come from a tracker fed as the headset's USB feeds it, turned to the left by so many
+    /// degrees. The headset's clock restarts at each step, so each is a new tracking generation. A
+    /// correction of 12° leaves the screen where it is, to the right of the middle; one of 52° moves it.
+    func testARefreshsHeadAndTrackingGenerationReachTheScreen() throws {
+        let tracker = try XCTUnwrap(Psvr2Tracker()), s = try Stage(tracker: tracker)
+        s.presenter.submitRoomScreen(try picture(s.renderer.device, 160, 90) { _, _ in .one })
+        s.presenter.setRoomScreen(.shown)
+        func bytes<T>(_ value: T) -> Data { withUnsafeBytes(of: value) { Data($0) } }
+        var ns = Int64(s.time * 1e9)
+        /// The middle of the screen in the left eye's middle row after half a second, in pixels.
+        func column(yaw deg: Float, clock: UInt32) throws -> Double {
+            var px: [SIMD3<Float>] = []
+            let q = roll(-90) * yaw(deg) // the headset's own axes lie on their side
+            for _ in 0..<25 {
+                for i in 0..<5 {
+                    ns += 4_000_000
+                    let us = bytes(UInt32(truncatingIfNeeded: ns / 1000) &+ clock)
+                    var motion = Data(count: 56), pose = Data(count: 512)
+                    motion[1] = 1
+                    motion.replaceSubrange(32..<36, with: us)
+                    motion.replaceSubrange(40..<42, with: bytes(Int16(8192))) // at rest under gravity
+                    motion[54] = 1
+                    _ = try? tracker.feedMotion(motion, arrivalNs: ns)
+                    pose.replaceSubrange(0..<4, with: Data("SLP\u{1}".utf8))
+                    pose.replaceSubrange(8..<12, with: us)
+                    for (i, v) in [q.real, -q.imag.y, -q.imag.x, q.imag.z].enumerated() {
+                        pose.replaceSubrange(28 + i * 4..<32 + i * 4, with: bytes(v))
+                    }
+                    if i == 0 { try? tracker.feedPose(pose, arrivalNs: ns) }
+                }
+                px = try s.run(0.02).all
+            }
+            let lit = (0..<256).filter { px[128 * 512 + $0] == .one }
+            return lit.isEmpty ? -1 : Double(lit.reduce(0, +)) / Double(lit.count)
+        }
+        let ahead = try column(yaw: 0, clock: 0)
+        XCTAssertGreaterThan(ahead, 0)
+        XCTAssertGreaterThan(try column(yaw: 12, clock: 10_000_000), ahead + 10)
+        XCTAssertEqual(try column(yaw: 52, clock: 20_000_000), ahead, accuracy: 1)
     }
 
     /// Shown, faded, shown, hidden, and shown for the next game: the picture comes with the first `shown`

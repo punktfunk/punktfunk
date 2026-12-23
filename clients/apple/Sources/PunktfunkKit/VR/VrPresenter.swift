@@ -324,8 +324,8 @@ public final class VrPresenter: @unchecked Sendable {
     }
 
     /// Fades the room screen out where it is and in again where the head looks then; a faded one stands
-    /// there when it is next `shown`. The caller has to call it when the player recentres in SteamVR:
-    /// nothing on this Mac hears of that. By itself the screen goes along when the floor moves, and is placed
+    /// there when it is next `shown`. For a player who recentres in SteamVR, which nothing on this Mac hears
+    /// of, so nothing calls it. By itself the screen goes along when the floor moves, and is placed
     /// again when a new tracking generation finds the head more than 0.2 m or 15° from where it was: the
     /// axes are new, or tracking was lost for over 100 ms. Any thread.
     public func placeRoomScreen() { change { $0.places += 1 } }
@@ -355,14 +355,6 @@ public final class VrPresenter: @unchecked Sendable {
     fileprivate func refresh(_ update: CAMetalDisplayLink.Update) {
         let now = CACurrentMediaTime()
         let target = update.targetPresentationTimestamp
-        let poseNs = Int64((target + Self.photonDelayRefreshes * period) * 1e9)
-        let pose = tracker.pose(at: poseNs)
-        if let pose {
-            view = VrView(position: pose.position, orientation: pose.orientation)
-            if room?.generation != pose.trackingGeneration {
-                room = (Self.roomCentre(under: pose.position), pose.trackingGeneration)
-            }
-        }
         guard let cb = renderer.queue.makeCommandBuffer() else { return }
         let drawable = update.drawable
         let drawn = draw(cb, into: drawable.texture, now: now, target: target)
@@ -370,6 +362,7 @@ public final class VrPresenter: @unchecked Sendable {
         cb.addCompletedHandler(completed)
         cb.present(drawable)
         cb.commit()
+        let (pose, poseNs) = drawn.head
         let nowNs = Int64(now * 1e9)
         tally.refreshed(
             at: now, deadline: update.targetTimestamp, target: target, drawable: drawable.drawableID, use: drawn.use,
@@ -393,11 +386,26 @@ public final class VrPresenter: @unchecked Sendable {
         return f.renderPose
     }
 
-    /// Encodes the refresh shown at `target`: the newest frame over the room, with the card and the room screen,
-    /// all in the codes of the light the panel is in, or black while the light changes. `shown` hears of its
-    /// present; `frame` is the newest frame, drawn unless `use` is the room alone.
+    /// The tracker's head at the moment a refresh shown at `target` is seen, and that moment in ns. The
+    /// refresh is drawn for it; without a pose, for the last one there was.
+    private func head(at target: CFTimeInterval) -> (pose: Psvr2Pose?, ns: Int64) {
+        let ns = Int64((target + Self.photonDelayRefreshes * period) * 1e9)
+        let pose = tracker.pose(at: ns)
+        if let pose {
+            view = VrView(position: pose.position, orientation: pose.orientation)
+            if room?.generation != pose.trackingGeneration {
+                room = (Self.roomCentre(under: pose.position), pose.trackingGeneration)
+            }
+        }
+        return (pose, ns)
+    }
+
+    /// Encodes the refresh shown at `target` for `head`: the newest frame over the room, with the card and
+    /// the room screen, all in the codes of the light the panel is in, or black while the light changes.
+    /// `shown` hears of its present; `frame` is the newest frame, drawn unless `use` is the room alone.
     func draw(_ cb: MTLCommandBuffer, into texture: MTLTexture, now: CFTimeInterval, target: CFTimeInterval)
-        -> (use: VrFrameRule.Use, shown: MTLDrawablePresentedHandler, frame: Frame?) {
+        -> (use: VrFrameRule.Use, shown: MTLDrawablePresentedHandler, frame: Frame?, head: (pose: Psvr2Pose?, ns: Int64)) {
+        let head = head(at: target)
         let (newest, asked) = newest.withLockUnchecked { $0 }
         let draw = Self.frameDraw(newest, seenAt: target, head: view.orientation, generation: room?.generation)
         let said = newestCard.withLock { $0 }
@@ -428,7 +436,7 @@ public final class VrPresenter: @unchecked Sendable {
             }
             renderer.encode(cb, into: texture, view: view, room: room?.centre ?? .zero,
                             white: white, frame: draw.frame, card: card, screen: shown)
-            return (draw.use, presented, newest)
+            return (draw.use, presented, newest, head)
         case .black(let ask):
             renderer.encodeBlack(cb, into: texture)
             if let ask {
@@ -437,7 +445,7 @@ public final class VrPresenter: @unchecked Sendable {
                     lights.withLock { $0.answered(taken, at: now) }
                 }
             }
-            return (.room, blackPresented, newest)
+            return (.room, blackPresented, newest, head)
         }
     }
 
