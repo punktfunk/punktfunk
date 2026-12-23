@@ -36,6 +36,8 @@ const ORIGIN_NS: i64 = 1_000_000_000;
 const TICK_NS: i64 = 8_333_333;
 const AHEAD_MS: [i64; 5] = [0, 15, 25, 35, 50];
 const SIDES: [Side; 2] = [Side::Left, Side::Right];
+/// How far ahead the app asks, on the arrivals' clock.
+const APP_AHEAD_NS: i64 = 35_000_000;
 /// What the solver gives on sitting-hands-3 with that headset's first calibration, whose light
 /// places are Sony's, unscaled; with places times 1.02 it is 93.0. A share in percent: of the fast
 /// part's exposures in which five lights of a hand show, the ones that placed that hand (a new
@@ -54,6 +56,8 @@ fn env(name: &str) -> String {
 pub struct Run {
     pub placed: [Vec<(i64, Place)>; 2],
     pub asked: Vec<(i64, [[Option<Place>; 5]; 2])>,
+    /// Beside each of `asked`: what `place_at` answers the app then, [`APP_AHEAD_NS`] ahead.
+    pub shown: Vec<[Option<Place>; 2]>,
     pub restarts: Vec<(i64, usize)>,
     pub lights_ms: Vec<f64>,
     pub motion_ms: Vec<f64>,
@@ -127,9 +131,13 @@ pub fn run(path: &str, headset: &Headset, hands: &Hands, first_tick: i64, paced:
                 let ask =
                     |h: usize| AHEAD_MS.map(|ms| hands.place(SIDES[h], next_tick + ms * 1_000_000));
                 out.asked.push((next_tick, [ask(0), ask(1)]));
+                let arrival = t - (now - next_tick);
+                let mut shown = [None; 2];
                 for side in SIDES {
                     let busy = hands.place_while_solving(side, next_tick);
-                    let free = hands.place_at(side, t - (now - next_tick));
+                    // Asked before `free`, whose answer is the one the next `busy` carries.
+                    shown[side as usize] = hands.place_at(side, arrival + APP_AHEAD_NS);
+                    let free = hands.place_at(side, arrival);
                     if let (Some(b), Some(f)) = (busy, free) {
                         if b.tracked && f.tracked {
                             let speed = f.linear_velocity.map(|v| v * TICK_NS as f32 * 1e-9);
@@ -138,6 +146,7 @@ pub fn run(path: &str, headset: &Headset, hands: &Hands, first_tick: i64, paced:
                         }
                     }
                 }
+                out.shown.push(shown);
                 next_tick += TICK_NS;
             }
         }
@@ -527,6 +536,8 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
         let mut before: Option<Place> = None;
         // The largest step a tick, from the held place to 150 ms after the return, and after it.
         let mut largest: [[Vec<f64>; 2]; 2] = Default::default();
+        // The same largest step in the answers the app is shown, cm.
+        let mut shown = Vec::new();
         for (i, (now, places)) in run.asked.iter().enumerate() {
             let p = places[h][0];
             match (before, p) {
@@ -539,7 +550,12 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
                     turns.push(angle(b.orientation, p.orientation));
                     long += usize::from(held_since.is_some_and(|s: i64| now - s > 1_000_000_000));
                     let ticks = (150_000_000 / TICK_NS) as usize;
-                    let after = &run.asked[i - 1..(i + ticks + 1).min(run.asked.len())];
+                    let until = (i + ticks + 1).min(run.asked.len());
+                    let steps_shown = run.shown[i - 1..until]
+                        .windows(2)
+                        .filter_map(|w| Some(apart_cm(w[0][h]?.position, w[1][h]?.position)));
+                    shown.push(steps_shown.fold(0.0, f64::max));
+                    let after = &run.asked[i - 1..until];
                     let steps: Vec<(f64, f64)> = after
                         .windows(2)
                         .filter_map(|w| Some((w[0].1[h][0]?, w[1].1[h][0]?)))
@@ -586,6 +602,12 @@ fn a_real_sitting_places_the_hands_as_the_proof_does() {
                 spread(degrees)
             );
         }
+        println!(
+            "{} hand: largest step between answers the app is shown ({} ms ahead) within 150 ms of a return, middle / worst tenth / largest: cm {}",
+            ["left", "right"][h],
+            APP_AHEAD_NS / 1_000_000,
+            spread(&mut shown)
+        );
     }
 
     let mut apart: Vec<f64> = run.clocks_apart.iter().map(|ns| ns / 1e6).collect();
