@@ -58,6 +58,16 @@ impl AppEntry {
             .is_some_and(|o| crate::library::hdr_off(&o))
     }
 
+    /// The controller `overrides` name for the entry's game, `Auto` where they name none.
+    pub(super) fn game_pad(
+        &self,
+        overrides: &crate::library::Overrides,
+    ) -> punktfunk_core::config::GamepadPref {
+        self.game_overrides(overrides)
+            .and_then(|o| o.gamepad_pref())
+            .unwrap_or_default()
+    }
+
     /// The mode the entry's game leaves of `asked`, by the rule a native connect is held to
     /// ([`crate::library::game_override_terms`]). `codec_max` is the longest side the codec takes.
     pub(super) fn game_mode(

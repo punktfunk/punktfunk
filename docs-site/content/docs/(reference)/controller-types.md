@@ -52,8 +52,10 @@ offer Automatic, Xbox One, DualSense and DualShock 4. The other types come only 
 
 ## From Moonlight
 
-A Moonlight app names each controller's maker and features, and the host builds the type that has
-them:
+A game's **Controller** on the host ([Stream settings for a
+game](/docs/game-library#stream-settings-for-a-game)) wins for every controller of the stream.
+Without one, the Moonlight app names each controller's maker and features, and the host builds the
+type that has them:
 
 | Controller in your hands | The host builds |
 |---|---|

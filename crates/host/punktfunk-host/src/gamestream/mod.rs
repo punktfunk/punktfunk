@@ -483,6 +483,9 @@ pub struct LaunchSession {
     /// client (subject to `mode_conflict`). `[u8; 32]` keeps [`LaunchSession`] `Copy`; `None`
     /// when the peer cert could not be read.
     pub owner_fp: Option<[u8; 32]>,
+    /// The controller its game's override names, which every pad of the session is; `Auto` names
+    /// none. Kept here so a resume, which names no game, keeps it too.
+    pub gamepad: punktfunk_core::config::GamepadPref,
 }
 
 /// The compat plane's media threads, by handle, and what one session's video and audio threads
@@ -1519,6 +1522,7 @@ mod session_tests {
             host_audio: false,
             peer_ip: None,
             owner_fp: None,
+            gamepad: Default::default(),
         });
         #[cfg(feature = "gamestream")]
         {
@@ -1604,6 +1608,7 @@ mod session_tests {
                     host_audio: false,
                     peer_ip: None,
                     owner_fp: None,
+                    gamepad: Default::default(),
                 });
             }
             let row = (video, audio, launch, quit);

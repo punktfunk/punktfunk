@@ -1081,6 +1081,7 @@ mod tests {
             host_audio: false,
             peer_ip: None,
             owner_fp: Some([0x5e; 32]),
+            gamepad: Default::default(),
         });
         *st.stream.lock().unwrap() = stream_config(&announce(&[]), None);
         // Already running, so PLAY opens no sound.
@@ -1561,6 +1562,7 @@ mod tests {
             host_audio: false,
             peer_ip: None,
             owner_fp: None,
+            gamepad: Default::default(),
         });
         for (fps, status, streams) in [("2000", "400", None), ("240", "200", Some(240))] {
             let body = format!(
@@ -1737,6 +1739,7 @@ mod tests {
             host_audio: false,
             peer_ip: None,
             owner_fp: None,
+            gamepad: Default::default(),
         });
         st.mint_av_ping();
         let ping = st.av_ping_payload();

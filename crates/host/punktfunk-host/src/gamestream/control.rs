@@ -20,7 +20,7 @@ use super::control_wire::{decrypt_control, encrypt_control, ControlMsg, Scheme};
 use super::GsState;
 use super::{LaunchSession, CONTROL_PORT};
 use crate::events::Plane;
-use crate::inject::pad_kind::{resolve_gamepad, steam_forced};
+use crate::inject::pad_kind::{steam_forced, SessionKind};
 use crate::inject::pad_pool::{PadIdentity, PadSlotMap};
 use crate::inject::pad_router::{subject, PadRouter, Placed};
 use crate::inject::{InputSender, Queued};
@@ -189,8 +189,8 @@ impl SessionAccess {
 /// is never the device's.
 struct SessionPads {
     router: PadRouter,
-    /// The kind of a pad whose client hasn't said, or can't, what it is.
-    session: GamepadPref,
+    /// What a pad is whose client hasn't said, or can't, and whether every pad is that.
+    session: SessionKind,
     /// Each present wire pad's last frame, written again when a buddy moves and when a pad's
     /// device is made anew ([`Self::follow_pointer`]).
     last: [Option<GamepadFrame>; MAX_PADS],
@@ -207,29 +207,32 @@ impl SessionPads {
     fn with_slots(slots: PadSlotMap<'static>) -> SessionPads {
         SessionPads {
             router: PadRouter::new(slots, GamepadPref::Xbox360),
-            session: GamepadPref::Xbox360,
+            session: SessionKind {
+                kind: GamepadPref::Xbox360,
+                pinned: false,
+            },
             last: [None; MAX_PADS],
             posts_seen: [0; MAX_PADS],
         }
     }
 
-    /// A session starts: its pads take `slots`, each a `kind` this host builds until its client
-    /// declares another.
-    fn begin(&mut self, slots: PadSlotMap<'static>, kind: GamepadPref) {
+    /// A session starts: its pads take `slots`, each what `session` says.
+    fn begin(&mut self, slots: PadSlotMap<'static>, session: SessionKind) {
         self.router.slots = slots;
-        self.router.kinds = [kind; MAX_PADS];
-        self.session = kind;
+        self.router.kinds = [session.kind; MAX_PADS];
+        self.session = session;
     }
 
     /// Wire pad `wire` is a `kind` to its client, `Auto` where that can't say. It counts from the
     /// pad's next device on, so an arrival after the pad's first state changes nothing until it
-    /// unplugs.
+    /// unplugs. It never counts where the game names the controller: Moonlight has no setting
+    /// for one pad of one game, so the host is the only place that choice can hold.
     fn declare(&mut self, wire: usize, kind: GamepadPref) {
-        if wire >= MAX_PADS {
+        if wire >= MAX_PADS || self.session.pinned {
             return;
         }
         let kind = if kind == GamepadPref::Auto {
-            self.session
+            self.session.kind
         } else {
             kind
         };
@@ -889,10 +892,9 @@ impl ControlPeer {
         }
     }
 
-    /// Make `id` the session's peer, its pads under the launch owner's player number. A pad its
-    /// client can't name is what a native client's undeclared pad is ([`resolve_gamepad`]). A
-    /// reconnect that replaces a tracked peer releases what that peer held: its late Disconnect
-    /// is ignored, so nothing else would.
+    /// Make `id` the session's peer, its pads under the launch owner's player number and the
+    /// controller its game names, if it names one. A reconnect that replaces a tracked peer
+    /// releases what that peer held: its late Disconnect is ignored, so nothing else would.
     fn track(&mut self, state: &GsState, id: PeerID, inj_tx: &InputSender) {
         if self.id == Some(id) {
             return;
@@ -900,8 +902,10 @@ impl ControlPeer {
         if self.id.is_some() {
             self.reset(inj_tx);
         }
-        let kind = resolve_gamepad(GamepadPref::Auto, steam_forced());
-        self.pads.begin(PadSlotMap::new(pad_identity(state)), kind);
+        let launch = *state.launch.lock().unwrap_or_else(|e| e.into_inner());
+        let named = launch.map(|l| l.gamepad).unwrap_or_default();
+        let slots = PadSlotMap::new(pad_identity(state));
+        self.pads.begin(slots, SessionKind::of_game(named));
         self.id = Some(id);
     }
 
@@ -1312,6 +1316,7 @@ mod tests {
             host_audio: false,
             peer_ip,
             owner_fp: None,
+            gamepad: Default::default(),
         })
     }
 
@@ -2762,7 +2767,11 @@ mod tests {
         let mut peer = super::ControlPeer::new();
         peer.pads = recording_pads(&[session, sony, nintendo]).0;
         let slots = std::mem::take(&mut peer.pads.router.slots);
-        peer.pads.begin(slots, session);
+        let undeclared = super::SessionKind {
+            kind: session,
+            pinned: false,
+        };
+        peer.pads.begin(slots, undeclared);
         let mut seq = 0;
         let mut after = |msg: &[u8]| {
             super::on_receive(&state, &client_seal(seq, msg), &mut peer, &tx, GRANT_ALL);
@@ -2778,6 +2787,37 @@ mod tests {
         assert_eq!(after(&arrival_msg(3)), Some(nintendo));
         assert_eq!(after(&gamepad_msg_with(0)), None);
         assert_eq!(after(&arrival_msg(0)), Some(session), "a pad it can't name");
+    }
+
+    /// The controller the launched game's override names holds for every pad of the session,
+    /// whatever its client declares and across an unplug, as the kind this host builds for it.
+    #[test]
+    fn a_games_controller_beats_what_each_pad_declares() {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        let (tx, _rx) = channel();
+        for named in [GamepadPref::SwitchPro, GamepadPref::SteamDeck] {
+            let want = built_for(named);
+            let state = launched_state();
+            if let Some(launch) = state.launch.lock().unwrap().as_mut() {
+                launch.gamepad = named;
+            }
+            let mut peer = super::ControlPeer::new();
+            peer.pads = recording_pads(&[want, built_for(GamepadPref::Xbox360)]).0;
+            peer.track(&state, rusty_enet::PeerID(0), &tx);
+            let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+            peer.pads.router.slots = PadSlotMap::with_pool(pool);
+            let mut seq = 0;
+            let mut after = |msg: &[u8]| {
+                super::on_receive(&state, &client_seal(seq, msg), &mut peer, &tx, GRANT_ALL);
+                seq += 1;
+                peer.pads.router.owner[0]
+            };
+            assert_eq!(after(&arrival_msg(1)), Some(want), "{named:?}, an Xbox pad");
+            assert_eq!(after(&gamepad_msg_with(0)), None);
+            assert_eq!(after(&arrival_msg(1)), Some(want), "{named:?}, again");
+            let kinds = peer.pads.router.kinds;
+            assert_eq!(kinds, [want; super::MAX_PADS], "{named:?}, every pad");
+        }
     }
 
     /// A client says what its pad is once, so an arrival counts though the pad may not play yet:
