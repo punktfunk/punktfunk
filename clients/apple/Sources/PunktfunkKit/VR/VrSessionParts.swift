@@ -3,7 +3,7 @@
 // budget. `VrStreamSessionTests` replaces each one with a fake.
 
 #if os(macOS)
-import Foundation
+import AppKit
 import os
 import PunktfunkCore
 
@@ -49,9 +49,13 @@ protocol VrPresenting: AnyObject {
     func submitRoomScreen(_ image: ReadyImage)
     func setRoomScreen(_ state: VrRoomScreenState)
     func stats() -> VrPresentStats
+    /// A view that shows what the wearer sees. Asked after the start; nil when there can be none.
+    @MainActor func makeMirror() -> NSView?
 }
 
-extension VrPresenter: VrPresenting {}
+extension VrPresenter: VrPresenting {
+    @MainActor func makeMirror() -> NSView? { VrMirrorView(presenter: self) }
+}
 
 /// A connection that came up, with its decoders and audio once started.
 protocol VrStreamLink: AnyObject, Sendable {

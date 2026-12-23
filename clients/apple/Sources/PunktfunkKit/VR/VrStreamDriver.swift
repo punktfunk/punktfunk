@@ -1,5 +1,5 @@
 // The Mac app's VR stream: whether one can start, the wait for its headset, the one that runs,
-// its window on the Mac with the stats overlay and a Disconnect button, and how it ends.
+// its window on the Mac with the mirror, the stats overlay and a Disconnect button, and how it ends.
 //
 // The Mac's mouse and keyboard are the game's while the stream runs and the headset is worn, with
 // no click: `input` captures them in the stream's window, as a flat stream's view does. Gamepads
@@ -14,6 +14,7 @@
 
 #if os(macOS)
 import AppKit
+import Combine
 import SwiftUI
 
 /// What the driver needs of a VR stream; `VrStreamSession` is one.
@@ -26,6 +27,8 @@ public protocol VrStreamControl: AnyObject {
     /// Shows `words` in the headset, nil for none.
     @MainActor func say(_ words: VrWords?)
     func stats() -> VrStreamStats
+    /// A view that shows what the wearer sees; nil until the headset shows something.
+    @MainActor func makeMirror() -> NSView?
 }
 
 extension VrStreamSession: VrStreamControl {}
@@ -41,6 +44,8 @@ public final class VrStreamStatus: ObservableObject {
     @Published public internal(set) var notice: String?
     /// What the headset says; nil when it says nothing.
     @Published public internal(set) var words: VrWords?
+    /// What the wearer sees, for as long as the headset shows anything.
+    @Published var mirror: NSView?
     /// Why the last stream ended, or did not start; nil when the player ended it.
     @Published public internal(set) var endMessage: String?
 }
@@ -92,7 +97,12 @@ public final class VrStreamDriver: ObservableObject {
     private let now: @MainActor () -> TimeInterval
     private let quitWaitS: Double
     private var watch: VrHeadsetWatch?
-    private var session: VrStreamControl? { didSet { holdScreen() } }
+    private var session: VrStreamControl? {
+        didSet {
+            holdScreen()
+            if session == nil { status.mirror = nil }
+        }
+    }
     /// Told whether to hold this Mac's screen awake, repeatedly; the app holds it.
     public var holdAwake: (Bool) -> Void = { _ in }
     /// Builds a session; nil once the stream may open the headset no more.
@@ -434,6 +444,7 @@ public final class VrStreamDriver: ObservableObject {
         }
         guard case .ended(let end) = state else {
             status.state = state
+            if status.mirror == nil { status.mirror = session?.makeMirror() }
             // The next link's pictures count anew. SteamVR runs already when the last link had some.
             if state == .reconnecting {
                 counted = session?.stats().framesReceived ?? 0
@@ -478,12 +489,14 @@ public final class VrStreamDriver: ObservableObject {
     }
 }
 
-/// The stream's window on the Mac: what it waits for or what runs, the stats, the button that ends
-/// it, and how it ended. Not restored at the next launch: a stream never outlives its process.
+/// The stream's window on the Mac: what it waits for or what runs, the mirror, the stats, the button
+/// that ends it, and how it ended. As large as its words until the mirror comes; then the player sizes
+/// it. Not restored at the next launch: a stream never outlives its process.
 @MainActor
 final class VrStreamWindow: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private weak var driver: VrStreamDriver?
+    private var mirror: AnyCancellable?
 
     /// Off screen until `show`.
     init(driver: VrStreamDriver) {
@@ -492,10 +505,22 @@ final class VrStreamWindow: NSObject, NSWindowDelegate {
             rootView: VrStreamView(driver: driver, status: driver.status)))
         super.init()
         window.title = String(localized: L10n.appleVrWindowTitle)
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.delegate = self
+        // A turn later: the content allows the new size once it has the mirror.
+        mirror = driver.status.$mirror.map { $0 != nil }.removeDuplicates().dropFirst().receive(on: DispatchQueue.main)
+            .sink { [weak self] shows in MainActor.assumeIsolated { self?.size(forMirror: shows) } }
+    }
+
+    /// Three quarters of the screen's height for the mirror, else the words' own size.
+    private func size(forMirror shows: Bool) {
+        guard !window.styleMask.contains(.fullScreen), let screen = window.screen ?? .main else { return }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let side = shows ? screen.visibleFrame.height * 0.75 : 0
+        window.setContentSize(NSSize(width: side, height: side))
+        window.center()
     }
 
     func show() {
@@ -524,13 +549,12 @@ final class VrStreamWindow: NSObject, NSWindowDelegate {
     }
 }
 
-/// The driver's capture view, over everything in the window: SwiftUI's own text views would take a
-/// captured scroll otherwise.
-private struct VrInput: NSViewRepresentable {
-    let view: StreamLayerView
+/// A view that somebody else made and keeps.
+private struct VrHosted<Hosted: NSView>: NSViewRepresentable {
+    let view: Hosted
 
-    func makeNSView(context: Context) -> StreamLayerView { view }
-    func updateNSView(_ view: StreamLayerView, context: Context) {}
+    func makeNSView(context: Context) -> Hosted { view }
+    func updateNSView(_ view: Hosted, context: Context) {}
 }
 
 struct VrStreamView: View {
@@ -538,6 +562,28 @@ struct VrStreamView: View {
     @ObservedObject var status: VrStreamStatus
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let mirror = status.mirror {
+                VrHosted(view: mirror)
+                    .frame(minWidth: 320, maxWidth: .infinity, minHeight: 300, maxHeight: .infinity)
+                    .id(ObjectIdentifier(mirror))
+            }
+            words
+        }
+        // Over everything: SwiftUI's own text views would take a captured scroll otherwise.
+        .overlay { VrHosted(view: driver.input) }
+        .font(.geist(13, relativeTo: .body))
+        .tint(.brand)
+        .alert(L10n.appleDialFailedTitle, isPresented: Binding(
+            get: { status.endMessage != nil }, set: { if !$0 { driver.dismissEnd() } })
+        ) {
+            Button(L10n.commonOk, role: .cancel) { driver.dismissEnd() }
+        } message: {
+            Text(status.endMessage ?? "")
+        }
+    }
+
+    private var words: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 if waits { ProgressView().controlSize(.small) }
@@ -568,16 +614,6 @@ struct VrStreamView: View {
         }
         .padding(20)
         .frame(minWidth: 380, alignment: .leading)
-        .overlay { VrInput(view: driver.input) }
-        .font(.geist(13, relativeTo: .body))
-        .tint(.brand)
-        .alert(L10n.appleDialFailedTitle, isPresented: Binding(
-            get: { status.endMessage != nil }, set: { if !$0 { driver.dismissEnd() } })
-        ) {
-            Button(L10n.commonOk, role: .cancel) { driver.dismissEnd() }
-        } message: {
-            Text(status.endMessage ?? "")
-        }
     }
 
     /// A fixed width: the window takes its size from its text, and would not wrap it.

@@ -970,6 +970,49 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertNil(p.driver.input.connection)
     }
 
+    /// The mirror comes with the first picture in the headset, stays through a lost link and an end the
+    /// headset shows, and goes with the session. The window grows for it, takes the player's size, and is
+    /// as large as its words again. The capture view lies over it.
+    func testTheMirrorIsInTheWindowWhileTheHeadsetShowsAnything() throws {
+        for shows in [true, false] {
+            let d = driver(), fake = start(d)
+            fake.onState?(.openingHeadset)
+            let stream = VrStreamWindow(driver: d)
+            try spin { d.input.bounds.width >= 380 && d.input.window?.contentView?.bounds.size == d.input.bounds.size }
+            let window = try XCTUnwrap(d.input.window), content = try XCTUnwrap(window.contentView)
+            let words = content.bounds.height
+            XCTAssertNil(d.status.mirror)
+            let mirror = NSView()
+            fake.mirror = shows ? mirror : nil
+            fake.onState?(.connecting)
+            guard shows else {
+                RunLoop.main.run(until: Date() + 0.2)
+                XCTAssertEqual(content.bounds.height, words, "a mirror that can't be made changes nothing")
+                stream.close()
+                continue
+            }
+            let high = try XCTUnwrap(window.screen ?? .main).visibleFrame.height * 0.75
+            try spin { mirror.window === window && abs(content.bounds.height - high) < 1 && abs(content.bounds.width - high) < 1 }
+            XCTAssertGreaterThan(mirror.bounds.height, content.bounds.height / 2)
+            XCTAssertEqual(mirror.bounds.width, content.bounds.width)
+            XCTAssertEqual(d.input.bounds.size, content.bounds.size)
+            window.setContentSize(NSSize(width: 700, height: 600))
+            // Ends without a message, so no alert comes up.
+            for state in [VrStreamState.streaming, .reconnecting, .streaming, .ending(.stopped)] {
+                fake.mirror = NSView()
+                fake.onState?(state)
+                d.tick()
+                XCTAssertTrue(d.status.mirror === mirror, "\(state)")
+            }
+            RunLoop.main.run(until: Date() + 0.2)
+            XCTAssertEqual(content.bounds.size, NSSize(width: 700, height: 600))
+            fake.onState?(.ended(.stopped))
+            XCTAssertNil(d.status.mirror)
+            try spin { mirror.window == nil && content.bounds.height < 2 * words && content.bounds.width < 500 }
+            stream.close()
+        }
+    }
+
     // MARK: Gamepads
 
     /// The gamepads' capture and feedback run on `p`'s side.
@@ -1554,5 +1597,7 @@ final class FakeVrControl: VrStreamControl {
     func waitForControllers() { stopsBeforeWait = stops }
     func say(_ words: VrWords?) { said.append(words) }
     func stats() -> VrStreamStats { statsValue }
+    var mirror: NSView?
+    func makeMirror() -> NSView? { mirror }
 }
 #endif
