@@ -1441,14 +1441,16 @@ mod imp {
             .and_then(|mut vd| {
                 vd.set_topology(Some(crate::vdisplay::policy::Topology::Extend));
                 let quit = Arc::new(AtomicBool::new(false));
-                let output = crate::vdisplay::registry::acquire(
-                    &mut vd,
-                    size,
-                    None,
-                    crate::vdisplay::Glass::default(),
-                    quit.clone(),
-                    None,
-                )?;
+                let output = at_size_or_kept_mode(size, |mode| {
+                    crate::vdisplay::registry::acquire(
+                        &mut vd,
+                        mode,
+                        None,
+                        crate::vdisplay::Glass::default(),
+                        quit.clone(),
+                        None,
+                    )
+                })?;
                 Ok(Kept {
                     output,
                     display: vd,
@@ -1457,6 +1459,22 @@ mod imp {
             });
         kept.map_err(|e| tracing::warn!(error = %format!("{e:#}"), "no display kept for steamvr"))
             .ok()
+    }
+
+    /// What `make` makes at `size`, else at [`KEPT_MODE`]: SteamVR needs a display more than it
+    /// needs the client's size, which the compositor may refuse.
+    fn at_size_or_kept_mode<T>(
+        size: punktfunk_core::Mode,
+        mut make: impl FnMut(punktfunk_core::Mode) -> Result<T>,
+    ) -> Result<T> {
+        make(size).or_else(|e| {
+            if size == KEPT_MODE {
+                return Err(e);
+            }
+            let error = format!("{e:#}");
+            tracing::warn!(?size, %error, "display for steamvr refused at the room screen's size");
+            make(KEPT_MODE)
+        })
     }
 
     /// What the driver is told of the headset. Which range it draws in is the pool's to say.
@@ -3175,6 +3193,32 @@ mod imp {
             let owned = run.owned.as_mut().expect("the host's run");
             let seen = owned.seen.as_mut().expect("SteamVR was seen");
             *seen = seen.checked_sub(more).expect("an earlier instant");
+        }
+
+        /// A display the compositor refuses at the client's size is asked for once more at the
+        /// size every SteamVR takes, and no further.
+        #[test]
+        fn a_kept_display_falls_back_to_the_common_size() {
+            let room = punktfunk_core::Mode {
+                width: 2560,
+                height: 1440,
+                refresh_hz: 90,
+                refresh_mhz: 0,
+            };
+            let asked = |size, takes: &[punktfunk_core::Mode]| {
+                let mut asks = Vec::new();
+                let made = at_size_or_kept_mode(size, |mode| {
+                    asks.push(mode);
+                    anyhow::ensure!(takes.contains(&mode), "refused");
+                    Ok(mode)
+                });
+                (made.ok(), asks)
+            };
+            assert_eq!(asked(room, &[room]), (Some(room), vec![room]));
+            let both = vec![room, KEPT_MODE];
+            assert_eq!(asked(room, &[KEPT_MODE]), (Some(KEPT_MODE), both.clone()));
+            assert_eq!(asked(room, &[]), (None, both));
+            assert_eq!(asked(KEPT_MODE, &[]), (None, vec![KEPT_MODE]));
         }
 
         /// While a question is open the setup's time stands still, and once it is answered the
