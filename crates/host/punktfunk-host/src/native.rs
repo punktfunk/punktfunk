@@ -38,9 +38,7 @@ pub(crate) mod accept;
 // The session's control connection, whichever transport carries it (quinn or WebTransport).
 pub(crate) mod link;
 use crate::compositor_route::resolve_compositor;
-
-mod gamepad;
-use gamepad::{resolve_gamepad, resolve_pad_kind, route_decision};
+use crate::inject::pad_kind::{resolve_gamepad, resolve_pad_kind};
 
 mod pairing;
 pub(crate) use pairing::{pair_ceremony, PairWire, Tells};

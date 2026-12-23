@@ -27,11 +27,13 @@ pub(crate) struct LaunchAsk {
     pub prep_env: Vec<(String, String)>,
 }
 
-/// The kind an undeclared pad starts as, and whether the session declares its pads.
+/// The kind an undeclared pad starts as, and whether a pad may be another. Either way an
+/// emulator's players are the pads on the session's feed.
 pub(crate) enum PadsAsk {
-    /// The session's pads are read from its feed and keyed by its device.
+    /// Each pad is what its client declares. With none on the feed yet, the players are the pads
+    /// the device brought last time.
     Declared(punktfunk_core::config::GamepadPref),
-    /// The session declares none: an emulator waits on no roster and binds no device.
+    /// Every pad is this kind, so what the device brought last time names no player.
     #[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
     Fixed(punktfunk_core::config::GamepadPref),
 }
@@ -70,9 +72,9 @@ impl SessionLaunch {
         gone: &dyn Fn() -> bool,
         after_exit: AfterExit,
     ) -> (SessionLaunch, Held, Option<LaunchOutcome>) {
-        let (kind, roster, device) = match ask.pads {
-            PadsAsk::Declared(kind) => (kind, Some(who.pads.clone()), who.fingerprint.clone()),
-            PadsAsk::Fixed(kind) => (kind, None, None),
+        let (kind, device) = match ask.pads {
+            PadsAsk::Declared(kind) => (kind, who.fingerprint.clone()),
+            PadsAsk::Fixed(kind) => (kind, None),
         };
         let owner = LaunchOwner {
             client: ask.client,
@@ -82,7 +84,7 @@ impl SessionLaunch {
             profile: who.profile.clone(),
             pads: Pads::Session {
                 kind,
-                roster,
+                roster: Some(who.pads.clone()),
                 device,
             },
             screen: Some(ask.screen),
@@ -277,7 +279,8 @@ impl LaunchOwner {
 pub(crate) enum Pads {
     /// A stream's: the kind an undeclared pad starts as, the pads its input thread knows
     /// ([`crate::pad_feed::PadFeed::roster`]), and the device's fingerprint, which keys the pads
-    /// it brought last time. `roster` is `None` on GameStream, which declares no pads.
+    /// it brought last time. `roster` is `None` outside a session, and `device` too where every
+    /// pad of the session is a `kind`.
     Session {
         kind: punktfunk_core::config::GamepadPref,
         roster: Option<std::sync::Arc<crate::pad_feed::PadFeed>>,
@@ -1459,8 +1462,8 @@ pub(crate) mod launch_rows {
                 preset: None,
                 profile: Some(PROFILE.into()),
                 pad_kind: Some(GamepadPref::Xbox360),
-                roster: false,
-                pad_device: None,
+                roster: true,
+                pad_device: Some(fp.into()),
                 screen: Some(SCREEN),
             },
             _ => seen::Owner {

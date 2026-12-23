@@ -9,7 +9,7 @@
       "wildcard_arms": 1,
       "byte_matches": 0
     },
-    "crates/host/punktfunk-host/src/native/gamepad.rs": {
+    "crates/host/punktfunk-host/src/inject/pad_kind.rs": {
       "wildcard_arms": 2,
       "byte_matches": 0
     }

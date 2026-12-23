@@ -321,7 +321,7 @@ Apple is one app across macOS, iOS, iPadOS, tvOS and visionOS. Android TV is the
 | iPhone · iPad | ✅ ¹ | ✅ | ✅ ² | ✅ ⁶ | ✅ | ⚠️ ⁷ |
 | Apple TV | ✅ ¹ | ✅ | ✅ ² | ❌ | ❌ | ⚠️ ⁸ |
 | Android · Android TV | ✅ ¹ | ⚠️ ⁹ | ⚠️ ¹⁰ | ✅ ¹¹ | ✅ ¹² | ✅ |
-| Moonlight | ✅ | ✅ | ❌ ¹³ | ⚠️ ¹⁴ | ⚠️ ¹⁵ | — |
+| Moonlight | ✅ | ✅ | ⚠️ ¹³ | ⚠️ ¹⁴ | ⚠️ ¹⁵ | — |
 
 1. Several controllers, each on a stable slot. The type each reaches games as, and which host
    builds which: [Controller types](/docs/controller-types). A 2015 Steam Controller on its cable, its dongle or Bluetooth reaches a Linux or Windows host
@@ -350,8 +350,8 @@ Apple is one app across macOS, iOS, iPadOS, tvOS and visionOS. Android TV is the
     over Bluetooth on Android 12 to 14, Android 16 QPR2, or Android 17 and newer.
 11. Stylus with eraser, both barrel buttons and hover.
 12. Not on Android TV.
-13. The host's GameStream plane takes controller events, not the motion, touchpad or trigger
-    extensions.
+13. The host takes motion and the touchpad and sends adaptive triggers; whether your Moonlight app
+    has them is up to it. See [From Moonlight](/docs/controller-types#from-moonlight).
 14. The host takes Moonlight's pen and touch extensions; whether your Moonlight app sends them is
     up to it.
 15. Pressure and contact area are dropped.
