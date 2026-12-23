@@ -249,6 +249,11 @@ impl ControlTask {
         // An ask answered with the live rate has nothing to apply. Sent on, it would undo a
         // step the stream thread took in the meantime.
         if want != live {
+            let by = match self.task.terms.bitrate_auto() {
+                true => AskedBy::Client,
+                false => AskedBy::Fixed,
+            };
+            self.record_rate(want, by);
             self.task.ends.bitrate_tx.send(want)?;
         }
         Ok(())
