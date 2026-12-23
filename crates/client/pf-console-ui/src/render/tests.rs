@@ -1816,6 +1816,51 @@ fn the_plate_goes_where_the_tree_goes() {
     }
 }
 
+/// Whatever moves a node takes along the plate that is on it: its own motion, and a layout. A plate
+/// still on its way to the node has as far to go as before.
+#[test]
+fn a_node_takes_its_plate_along() {
+    let mut tree = Tree::default();
+    let blocks = [(); 2].map(|()| {
+        let b = block(&mut tree, 50.0);
+        tree.append(tree.root(), b);
+        b
+    });
+    let on = |tree: &Tree, i| (tree.plate_rect().unwrap().0, tree.target_rect(i).unwrap());
+    rest_after(&mut tree, &[]);
+    tree.set(
+        blocks[0],
+        Attr::Send(Moves::Scale, Some(To(1.04, (200.0, 24.0)))),
+    );
+    tree.set(
+        blocks[0],
+        Attr::Send(Moves::Y, Some(To(40.0, (200.0, 24.0)))),
+    );
+    tree.set(blocks[0], Attr::Enter(Some(Enter::Card(0))));
+    for n in 0..60 {
+        if n == 20 {
+            let above = block(&mut tree, 30.0);
+            tree.insert(blocks[0], above, false);
+        }
+        frame(&mut tree);
+        let (plate, node) = on(&tree, usize::from(n >= 20));
+        let off = [
+            plate.left - node.left,
+            plate.top - node.top,
+            plate.bottom - node.bottom,
+        ];
+        assert!(off.iter().all(|d| d.abs() < 0.001), "frame {n}: {off:?}");
+    }
+    tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+    frame(&mut tree);
+    let left = |tree: &Tree| on(tree, 2).1.top - on(tree, 2).0.top;
+    let was = left(&tree);
+    tree.set(blocks[0], Attr::Painter(Some(Painted::new(Block(250.0)))));
+    frame(&mut tree);
+    let now = left(&tree);
+    assert!(now > 0.0 && now < was, "from {was} to go to {now}");
+}
+
 /// A plate that loses its target fades out in the row it was in: nothing puts it somewhere else.
 #[test]
 fn a_lost_plate_fades_out_where_it_was() {

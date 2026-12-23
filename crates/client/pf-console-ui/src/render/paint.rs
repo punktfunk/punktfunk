@@ -3,7 +3,8 @@
 //!
 //! A scroll keeps the focused node where its [`Follow`] says. One that runs down draws its
 //! children through soft edges. The focus plate goes under everything in the focused node's
-//! scroll, so it covers no neighbour. What lies wholly outside its scroll is not drawn.
+//! scroll, so it covers no neighbour. It travels from node to node; the node it is on or on its way
+//! to takes it along. What lies wholly outside its scroll is not drawn.
 
 use super::motion::{stands, Recoil};
 use super::tree::{id, Follow, Kind, Node, Scrolled, Tree};
@@ -600,6 +601,7 @@ impl<'a> Walk<'a> {
                     at.with_offset(content),
                     self.get(on).focusable.unwrap_or(0.0) * k * scale,
                 );
+                self.plate.ride(id(on), to, corner);
                 take_over(self.plate, canvas, space, view.shift, ui);
                 (self.plate).step(id(on), to, corner, self.dt, space, view.shift, ui);
             }

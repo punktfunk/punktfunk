@@ -281,13 +281,7 @@ impl Plate {
         self.space = space;
         self.shift = shift;
         let from = self.goal;
-        self.goal = [
-            f64::from(target.left),
-            f64::from(target.top),
-            f64::from(target.right),
-            f64::from(target.bottom),
-            f64::from(corner),
-        ];
+        self.goal = goal(target, corner);
         let reduced = ui.reduce_motion;
         self.reduced = reduced;
         let live = !ui.el.dormant();
@@ -331,6 +325,22 @@ impl Plate {
             self.rest_on(self.goal);
         }
         self.travel(dt, live);
+    }
+
+    /// The target `id` stands on `target` now: a plate that is on it or on its way there goes along,
+    /// and what it has left to travel stays the same.
+    pub(crate) fn ride(&mut self, id: super::Id, target: Rect, corner: f32) {
+        let (Some(edges), true) = (self.edges.as_mut(), self.to == Some(id)) else {
+            return;
+        };
+        let was = std::mem::replace(&mut self.goal, goal(target, corner));
+        let by: [f64; 5] = std::array::from_fn(|i| self.goal[i] - was[i]);
+        for (edge, by) in edges.iter_mut().zip(by) {
+            edge.pos += by;
+        }
+        for (i, size) in self.size.iter_mut().enumerate() {
+            size.pos += by[i + 2] - by[i];
+        }
     }
 
     /// Has the plate stretch along `axis` from here on. The axis says which edge a stretched plate
@@ -410,13 +420,7 @@ impl Plate {
         space: Option<super::Id>,
         shift: (f32, f32),
     ) {
-        let at = [
-            f64::from(rect.left),
-            f64::from(rect.top),
-            f64::from(rect.right),
-            f64::from(rect.bottom),
-            f64::from(corner),
-        ];
+        let at = goal(rect, corner);
         let (dx, dy) = (
             self.goal[0] + self.goal[2] - at[0] - at[2],
             self.goal[1] + self.goal[3] - at[1] - at[3],
@@ -617,6 +621,11 @@ impl Plate {
         canvas.draw_rrect(rr, &p);
         canvas.restore();
     }
+}
+
+/// Left, top, right, bottom and corner, as the edges spring to them.
+fn goal(on: Rect, corner: f32) -> [f64; 5] {
+    [on.left, on.top, on.right, on.bottom, corner].map(f64::from)
 }
 
 /// `clip` for the shadow of `plate`: grown by the shadow's reach on each side where the
