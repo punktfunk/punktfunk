@@ -21,4 +21,5 @@ Removing a client doesn't unpair it: unpair the device in the host's
 | Android, Android TV, Fire TV | Uninstall from Google Play, the Amazon Appstore or the device's app settings; leave the testing program on the Play listing if you joined canary | — |
 | Steam Deck (Decky) | Uninstall **Punktfunk** from Decky's plugin list ([Steam Deck → Uninstalling](/docs/steam-deck#uninstalling)) | The Steam shortcuts, the Steam Input template, the client and its settings: `~/.var/app/io.unom.punktfunk` for the Flatpak, `~/.config/punktfunk` for a native client |
 | LG webOS TV | Remove it from the TV's launcher | — |
+| Kodi | **Add-ons** → **My add-ons** → **Program add-ons** → **Punktfunk** → **Uninstall**, then the same for **Punktfunk repository** | The pairing and settings, unless you let Kodi delete the add-on's data |
 | Samsung TV | Delete it from the TV's **Apps** page | Its pairing: a reinstall on the same set picks it up ([Samsung TV](/docs/samsung-tv)) |

@@ -234,6 +234,7 @@ decoders, with openh264 and rav1d as the software floor on the desktop.
 | Steam Deck (Decky) | as Linux desktop ⁵ | H.264, HEVC, AV1 ² | ✅ | ⚠️ ⁴ |
 | macOS · iOS · tvOS · visionOS | VideoToolbox; Metal for PyroWave ⁶ | H.264, HEVC, AV1 ⁶ | ⚠️ ⁷ | ⚠️ ⁸ |
 | Android · Android TV | MediaCodec; Vulkan for PyroWave ⁹ | H.264, HEVC, AV1 ¹⁰ | ⚠️ ⁷ | ❌ |
+| Kodi (CoreELEC) | the box's Amlogic decoder | H.264, HEVC, up to 1080p60 | ❌ | ❌ |
 | Moonlight | your Moonlight app's | negotiated | ⚠️ ¹¹ | ⚠️ ¹³ |
 | LG webOS · Samsung TV · browser | ❓ ¹² | ❓ | ❓ | ❓ |
 
@@ -423,6 +424,7 @@ Either side can be the reason one of these didn't happen:
 | **Apple client** (macOS · iOS · iPadOS · tvOS · visionOS) | On the App Store for iPhone, iPad, Apple TV and Apple Vision Pro; the Mac has a notarized DMG. Betas for every platform on TestFlight. No microphone or clipboard on tvOS. |
 | **Android client** (phone · TV) | Google Play, with canary builds on its beta track, the Amazon Appstore for Fire TV and Fire tablets, and a sideloadable APK. |
 | **Decky plugin** (Steam Deck) | Installed from a URL, not the Decky store; updates itself and the client it launches. It starts the Linux client rather than streaming itself. |
+| **Kodi add-on** (CoreELEC boxes) | Installed from Punktfunk's own Kodi repository, which keeps it up to date ([Kodi](/docs/kodi)). No HDR, 4K output or microphone. |
 | **Web console** | Manages the host: devices and pairing, library, displays, profiles, automation, plugins, diagnostics, settings, updates and power. No speed test or bitrate setting — the client apps have those. |
 | **Plugins** | First-party launcher, ROM and USB plugins plus an SDK, installed from the console. See [Plugins](/docs/plugins). |
 | **`client-webos`** (LG TV) · Samsung TV · browser client | Separate repositories; ask those projects. |

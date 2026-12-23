@@ -84,6 +84,7 @@ uninstalling are [/docs/updating](https://docs.punktfunk.unom.io/docs/updating) 
 | Android phone or TV | The **Android app** on Google Play, or the Amazon Appstore on Fire TV |
 | Windows | Native **`punktfunk-client`** — signed installer (portable zip and MSIX too) |
 | LG webOS TV | **`client-webos`**, in its own repo |
+| TV box with Kodi (CoreELEC) | The [**Kodi add-on**](https://docs.punktfunk.unom.io/docs/kodi) |
 | Scripts and launchers | **`punktfunk`**, the headless CLI in the Linux client packages |
 | Anything else | **Moonlight** over GameStream |
 

@@ -17,6 +17,7 @@ Pick the app for the device you stream *to*. Install steps for each are on
 | An Android phone, tablet or TV | The [Android app](#android-app-phone--android-tv) |
 | An LG webOS TV | The [webOS app](#webos-app-lg-tv) |
 | A Samsung TV | The [Samsung TV app](/docs/samsung-tv) (preview) |
+| A TV box with Kodi on CoreELEC | The [Kodi add-on](/docs/kodi) |
 | A browser tab, with nothing to install | The [browser client](/docs/browser-client) (preview) |
 | Any other device | [Moonlight](#moonlight-anything-else) |
 | Scripts and home automation | The [`punktfunk` command](#scripting-the-punktfunk-cli) |

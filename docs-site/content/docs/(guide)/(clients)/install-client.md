@@ -22,6 +22,7 @@ The links below install the **stable** channel. For builds of `main`, see
 | Amazon Fire TV or Fire tablet | [Amazon Appstore](#android) |
 | LG webOS TV (webOS 5+; H.264 only on 3.5 to 4.x) | [Homebrew Channel](#lg-webos-tv-community) |
 | Samsung TV (2024+) | [Samsung TV](/docs/samsung-tv) (preview) |
+| Kodi on CoreELEC 21 or 22 | [Kodi](/docs/kodi) |
 | A browser | [Browser client](/docs/browser-client) (preview) |
 | Anything else | [Moonlight](/docs/moonlight) |
 
@@ -148,6 +149,7 @@ The Linux and Windows apps find a newer release themselves and
 | Android | Google Play or the Amazon Appstore. For the APK, install the newer one over it. |
 | Steam Deck (Decky) | The panel's update button: [Steam Deck → Updating](/docs/steam-deck#updating) |
 | LG webOS | The Homebrew Channel, or install the newer `.ipk` |
+| Kodi | Kodi updates the add-on by itself |
 
 ### Update from the app
 
