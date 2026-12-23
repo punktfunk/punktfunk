@@ -5,7 +5,9 @@
 #if os(macOS)
 import AppKit
 import Combine
+import PunktfunkCore
 import XCTest
+import os
 
 @testable import PunktfunkKit
 
@@ -332,6 +334,74 @@ final class VrStreamDriverTests: XCTestCase {
         t.second(15)
         XCTAssertEqual(t.says, VrWords(body: "Another one.", overGame: true))
         t.second()
+        XCTAssertNil(t.says)
+    }
+
+    /// While the room screen shows, every word is over it: it would hide the others. The screen's own
+    /// pictures are the ones waited for, also before the eyes' first.
+    func testOverTheRoomScreenEveryWordIsReadable() {
+        func over(_ words: VrWords) -> VrWords { VrWords(headline: words.headline, body: words.body, overGame: true) }
+        let t = told()
+        t.second(pictures: false)
+        XCTAssertEqual(t.says, starting)
+        t.fake.statsValue.present.roomScreenWaitS = 0.1
+        t.second(pictures: false)
+        XCTAssertNil(t.says, "the flat game shows")
+        t.fake.statsValue.present.roomScreenWaitS = 2.1
+        t.second()
+        XCTAssertEqual(t.says, over(waiting), "its picture stopped, not the eyes'")
+        t.fake.onState?(.reconnecting)
+        XCTAssertEqual(t.says, over(reconnecting))
+        t.fake.statsValue.present.roomScreenWaitS = nil // the session hides the screen as it ends
+        t.fake.onState?(.ending(.hostEnded))
+        XCTAssertEqual(t.says, VrWords(body: L10n.appleEndedByHost(host: "Desk")))
+    }
+
+    /// Over a real session: what the host's layout does to the room screen reaches the headset's words.
+    func testTheWordsFollowTheRoomScreenOfARealSession() throws {
+        let events = VrEvents(), link = FakeVrLink(), d = driver()
+        let presenter = FakeVrPresenter(events: events, fails: false)
+        link.events = events
+        d.start(hostID: host, hostName: "Desk", tier: .off, coreLines: { _ in [] }) {
+            VrStreamSession(
+                refreshHz: 90, headset: FakeVrHeadset(events: events), controllers: FakeVrControllers(events: events),
+                makePresenter: { _ in presenter }, dial: { _ in link }, redial: FakeVrRedial(waits: []), onState: $0)
+        }
+        func says(_ words: VrWords?, _ why: String) {
+            d.tick()
+            XCTAssertEqual(presenter.said.last, .some(words), why)
+        }
+        try spin(60) { d.status.state == .streaming }
+        says(starting, "the eyes' first picture is awaited")
+        link.tell(named: true)
+        try spin(60) { !link.roomScreens.isEmpty }
+        link.roomScreens[0].picture(FakeVrLink.image())
+        says(nil, "the flat game shows")
+        presenter.roomSince? -= VrRoomScreen.staleS
+        says(VrWords(headline: waiting.headline, overGame: true), "its picture stopped")
+        link.roomScreens[0].picture(FakeVrLink.image())
+        says(nil, "it goes on")
+        link.tell(named: false)
+        try spin(60) { events.all.last == "room.stop" }
+        says(starting, "the flat game is gone")
+        d.stop()
+        try spin(60) { d.live == nil }
+    }
+
+    /// Below the headline over a room screen whose picture stopped, the notice does not lose its time.
+    func testANoticeKeepsItsTimeBelowAHeadlineOverTheRoomScreen() {
+        let t = told()
+        t.fake.statsValue.present.roomScreenWaitS = 0.1
+        t.notice = crash
+        t.second(5)
+        XCTAssertEqual(t.says, card)
+        t.fake.statsValue.present.roomScreenWaitS = 9
+        t.second(40)
+        XCTAssertEqual(t.says, VrWords(headline: waiting.headline, body: crash, overGame: true))
+        t.fake.statsValue.present.roomScreenWaitS = 0.1
+        t.second(5)
+        XCTAssertEqual(t.says, card)
+        t.second(10)
         XCTAssertNil(t.says)
     }
 
@@ -1314,6 +1384,35 @@ final class VrStreamDriverTests: XCTestCase {
         desk.presetID = pyro.id
         XCTAssertEqual(dial(.inherit).preferredCodec, PunktfunkConnection.codecPyroWave)
         XCTAssertEqual(dial(.defaults).preferredCodec, PunktfunkConnection.codecHEVC)
+    }
+
+    /// The first dial and a redial name the profile the card shows, and none without a pick. The demo
+    /// host resolves whichever profile a connect asks for.
+    func testEveryDialPlaysAsTheProfileOnTheCard() throws {
+        let demo = try XCTUnwrap(punktfunk_demo_host_start(UInt8(PUNKTFUNK_CODEC_HEVC)))
+        defer { punktfunk_demo_host_stop(demo) }
+        var pin = [UInt8](repeating: 0, count: 32)
+        XCTAssertEqual(punktfunk_demo_host_fingerprint(demo, &pin), 0)
+        for pick in [nil, ProfilePick(id: "9a3f1c2b7e40", remember: true), ProfilePick(id: "9a3f1c2b7e40")] {
+            var desk = StoredHost(name: "Desk", address: "127.0.0.1", port: punktfunk_demo_host_port(demo))
+            (desk.pinnedSHA256, desk.pickedProfile) = (Data(pin), pick)
+            let played = OSAllocatedUnfairLock(initialState: [String?]())
+            let rig = VrRig([.success(FakeVrLink()), .success(FakeVrLink())], waits: [.zero])
+            rig.onDial = { [desk] headset in
+                let connection = try VrDial.connect(
+                    host: desk, settings: EffectiveSettings(), headset: headset, width: 2000, height: 1020,
+                    refreshMilliHz: 90_000, identity: nil, pq: nil)
+                played.withLock { $0.append(connection.resolvedProfileID) }
+                connection.close()
+            }
+            rig.session.start()
+            try rig.waitFor { rig.states.last == .streaming }
+            rig.link(0).onEnd?(.connectionLost)
+            try rig.waitFor { played.withLock { $0.count } == 2 && rig.states.last == .streaming }
+            XCTAssertEqual(played.withLock { $0 }, [pick?.id, pick?.id])
+            rig.session.stop()
+            try rig.waitForEnd()
+        }
     }
 
     /// The rate, the sound and 4:4:4 go out as a window session's would; the mode stays the

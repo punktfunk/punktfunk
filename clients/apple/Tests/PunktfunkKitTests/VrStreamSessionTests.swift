@@ -1244,6 +1244,8 @@ final class VrRig: @unchecked Sendable {
     var session: VrStreamSession!
     var presenterFails = false
     var presenterDrawsPanelCodes = true
+    /// Runs in each dial, and fails it when it throws.
+    var onDial: ((VrHeadset) throws -> Void)?
     /// Holds each dial until signalled.
     var dialGate: DispatchSemaphore?
     private(set) weak var presenter: FakeVrPresenter?
@@ -1288,6 +1290,7 @@ final class VrRig: @unchecked Sendable {
             asks.append(ask)
             return pending.isEmpty ? nil : pending.removeFirst()
         }
+        try onDial?(ask)
         guard let next else { throw PunktfunkClientError.connectFailed }
         let link = try next.get()
         link.events = events
@@ -1526,7 +1529,30 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
         events.add("presenter.submit")
     }
 
-    func stats() -> VrPresentStats { VrPresentStats() }
+    /// Holds each picture of the room screen until signalled, or for a minute.
+    var roomScreenGate: DispatchSemaphore?
+    func submitRoomScreen(_ image: ReadyImage) {
+        events.add("room.picture.begin")
+        _ = roomScreenGate?.wait(timeout: .now() + 60)
+        events.add("room.picture")
+        lock.withLock { roomSince = CACurrentMediaTime() }
+    }
+    /// When the room screen was shown or got its last picture, nil while it is hidden, as the presenter
+    /// keeps it. A test moves it back to let time pass.
+    var roomSince: TimeInterval?
+    /// Runs as the room screen is hidden.
+    var onHidden: (() -> Void)?
+    func setRoomScreen(_ state: VrRoomScreenState) {
+        events.add("room.\(state)")
+        lock.withLock { roomSince = state == .hidden ? nil : roomSince ?? CACurrentMediaTime() }
+        if state == .hidden { onHidden?() }
+    }
+
+    func stats() -> VrPresentStats {
+        var stats = VrPresentStats()
+        stats.roomScreenWaitS = lock.withLock { roomSince }.map { CACurrentMediaTime() - $0 }
+        return stats
+    }
 
     var submitted: [Submit] { lock.withLock { submits } }
 
@@ -1614,6 +1640,33 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
         events?.add("link.close")
     }
 
+    private var layout: (layout: UInt32, named: Bool)?
+    private var layoutReads = 0
+    /// The host's screen layout: whether it names the room screen; nil before one came.
+    func tell(named: Bool) { lock.withLock { layout = ((layout?.layout ?? 0) + 1, named) } }
+    /// How often the session has looked at the layout.
+    var looks: Int { lock.withLock { layoutReads } }
+    var roomScreen: (layout: UInt32, named: Bool)? {
+        lock.withLock {
+            layoutReads += 1
+            return layout
+        }
+    }
+    /// The callbacks of each decoder of the room screen's stream, the last one the newest.
+    var roomScreens: [(picture: @Sendable (ReadyImage) -> Void, end: @Sendable () -> Void)] { lock.withLock { decoders } }
+    private var decoders: [(picture: @Sendable (ReadyImage) -> Void, end: @Sendable () -> Void)] = []
+    var roomScreenFails = false
+
+    func startRoomScreen(onPicture: @escaping @Sendable (ReadyImage) -> Void,
+                         onEnd: @escaping @Sendable () -> Void) -> Bool {
+        events?.add("room.start")
+        if roomScreenFails { return false }
+        lock.withLock { decoders.append((onPicture, onEnd)) }
+        return true
+    }
+
+    func stopRoomScreen() { events?.add("room.stop") }
+
     var sent: [PunktfunkVrState] { lock.withLock { states } }
     /// The host's outputs not yet pulled.
     var outputs: [PunktfunkVrOutput] {
@@ -1630,10 +1683,12 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
     }
 
     /// One decoded frame, as a decoder's callback thread hands it on.
-    func frame(renderPose: VrRenderPose?) {
+    func frame(renderPose: VrRenderPose?) { onFrame?(Self.image(), renderPose) }
+
+    static func image() -> ReadyImage {
         var buffer: CVPixelBuffer?
         CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &buffer)
-        onFrame?(.video(buffer!, isHDR: false), renderPose)
+        return .video(buffer!, isHDR: false)
     }
 
     /// A frame whose trailer predicted it for `ns` on this Mac's uptime clock.
