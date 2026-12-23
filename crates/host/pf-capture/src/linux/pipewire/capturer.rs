@@ -1468,8 +1468,8 @@ mod status_reader_tests {
         const NODE: u32 = 0xF1A7;
         let (ended, order) = channel();
         let mut room = on_node(NODE, true, Some(ended.clone()));
-        let beside = on_node(NODE, true, Some(ended));
-        let elsewhere = on_node(NODE + 1, true, None);
+        let beside = on_node(NODE, true, Some(ended.clone()));
+        let elsewhere = on_node(NODE + 1, true, Some(ended));
         for r in [&room, &beside, &elsewhere] {
             assert!(enter(r).is_ok());
         }
@@ -1491,7 +1491,7 @@ mod status_reader_tests {
     }
 
     /// An ordinary open waits a bounded time for a stream that gives way and does not end, then
-    /// goes on. The next one that gives way is refused as before.
+    /// goes on. It waits for the thread, whose capturer may be gone already.
     #[test]
     fn an_open_waits_a_bounded_time_for_a_capture_that_gives_way() {
         const NODE: u32 = 0xF1A9;
@@ -1506,6 +1506,11 @@ mod status_reader_tests {
             "{waited:?}"
         );
         assert!(share::taken(NODE));
+
+        drop(room);
+        let from = Instant::now();
+        assert!(enter(&on_node(NODE, false, None)).is_ok());
+        assert!(from.elapsed() >= share::MAKE_WAY, "its thread runs on");
 
         let from = Instant::now();
         assert!(enter(&on_node(NODE + 1, false, None)).is_ok());
