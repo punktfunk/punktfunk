@@ -1117,6 +1117,17 @@ fn a_vr_ask_gets_a_plain_session_without_the_gate() {
     );
 }
 
+/// `PUNKTFUNK_VR` set to nothing is on, as it is unset.
+#[test]
+fn an_empty_vr_switch_is_on() {
+    let empty = |child: &mut std::process::Command, _: &std::path::Path| {
+        child.env("PUNKTFUNK_VR", "");
+    };
+    if child_with("an_empty_vr_switch_is_on", false, empty).is_none() {
+        assert!(HostKnobs::get().vr);
+    }
+}
+
 /// With the owner's SteamVR up and no driver on the socket, a VR ask is answered, then ends once
 /// the wait is over, saying the driver did not start. The host starts no SteamVR beside it.
 #[test]
@@ -1255,11 +1266,24 @@ fn a_plain_client_gets_the_same_server_hello_with_the_gate_on() {
     println!("SERVER_HELLO {}", hex::encode(sh.encode_v2()));
 }
 
+/// What the log says of each start of SteamVR.
+fn starts(log: &str) -> Vec<&str> {
+    const START: &str = "starting steamvr through steam";
+    let said = log.lines().filter_map(|line| line.split_once(START));
+    said.map(|(_, fields)| fields.trim()).collect()
+}
+
 /// A VR ask with SteamVR down starts it through Steam once, streams its driver's frames, and
-/// the user's stop has the driver quit SteamVR, which the host then does not signal.
+/// the user's stop has the driver quit SteamVR, which the host then does not signal. The log
+/// says that SteamVR's launcher lacks its capability, and the session streams all the same.
 #[test]
 fn a_vr_ask_starts_steamvr_and_the_users_stop_quits_it() {
-    if child("a_vr_ask_starts_steamvr_and_the_users_stop_quits_it", true).is_some() {
+    if let Some(log) = child("a_vr_ask_starts_steamvr_and_the_users_stop_quits_it", true) {
+        assert_eq!(
+            starts(&log),
+            ["again=false kept_display=false sys_nice=false"]
+        );
+        assert!(!log.contains(NO_SERVER), "{log}");
         return;
     }
     let fake = fake_steamvr(SteamvrSetup::default());
@@ -1370,8 +1394,22 @@ fn a_host_without_steamvr_refuses_vr() {
     assert_eq!(seen(&fake).0, 0);
 }
 
+/// Whether a thread of this process has a name that starts with `name`.
+fn thread_runs(name: &str) -> bool {
+    let mut tasks = std::fs::read_dir("/proc/self/task").unwrap();
+    tasks.any(|task| {
+        let comm = std::fs::read_to_string(task.unwrap().path().join("comm"));
+        comm.is_ok_and(|comm| comm.starts_with(name))
+    })
+}
+
+/// No read of the disk runs, so the next connect begins one of its own.
+fn no_read_runs() -> bool {
+    wait_for(|| !thread_runs("pf-vr-refresh"))
+}
+
 /// With `PUNKTFUNK_VR` unset, a host whose SteamVR was removed leaves the same home behind as one
-/// with VR turned off, runs no VR thread and logs nothing of VR, though a client connected and
+/// with VR turned off, keeps no VR thread and logs nothing of VR, though a client connected and
 /// the driver is still listed.
 #[test]
 fn a_host_without_steamvr_does_nothing_for_vr() {
@@ -1405,10 +1443,7 @@ fn a_host_without_steamvr_does_nothing_for_vr() {
     let _host = host(19987, 0);
     assert!(!offers_vr(19987));
     assert!(!listening() && seen(&fake).0 == 0);
-    for task in std::fs::read_dir("/proc/self/task").unwrap() {
-        let name = std::fs::read_to_string(task.unwrap().path().join("comm")).unwrap_or_default();
-        assert!(!name.starts_with("pf-vr"), "a thread {name}");
-    }
+    assert!(wait_for(|| !thread_runs("pf-vr")), "a vr thread stays");
     let copy = in_home(".local/share/punktfunk/steamvr/punktfunk").join(LIBRARY);
     assert_eq!(std::fs::read(copy).unwrap(), b"library", "renewed");
     println!("HOME {:?}", home_files());
@@ -1525,7 +1560,7 @@ fn a_steamvr_without_the_driver_refuses_vr() {
     assert_eq!(refused(19905).1, "close_vr_driver_not_added");
     assert_eq!(std::fs::read(paths_file()).unwrap(), b"{");
     std::fs::remove_file(in_home("package").join(LIBRARY)).unwrap();
-    assert!(!offers_vr(19905), "offered with no driver to give");
+    assert!(no_read_runs() && !offers_vr(19905));
     assert_eq!(refused(19905).1, "close_vr_driver_missing");
     assert_eq!(seen(&fake).0, 0);
 }
@@ -1535,6 +1570,34 @@ fn offers_vr(port: u16) -> bool {
     let offer = punktfunk_core::quic::v2::features::FeatureSet::default().with(FEATURE_VR_OFFER);
     let sh = server_hello(port, plain_hello(None, offer));
     sh.features.has(FEATURE_VR_OFFER)
+}
+
+/// SteamVR that appears between two connects, as on a disk that is mounted late, is offered at the
+/// very next one. So is no VR once it has gone again.
+#[test]
+fn a_steamvr_that_appears_is_offered_at_the_next_connect() {
+    if child(
+        "a_steamvr_that_appears_is_offered_at_the_next_connect",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    let (steam, away) = (in_home(".local/share/Steam"), in_home("away"));
+    let files = steamvr_files();
+    std::fs::rename(&steam, &away).unwrap();
+    let _fake = fake_steamvr(SteamvrSetup {
+        files: Some(files),
+        ..Default::default()
+    });
+    let _host = host(20030, 0);
+    for (from, to, there) in [(&away, &steam, true), (&steam, &away, false)] {
+        assert_eq!(offers_vr(20030), !there);
+        assert!(no_read_runs());
+        std::fs::rename(from, to).unwrap();
+        assert_eq!(offers_vr(20030), there);
+    }
 }
 
 /// SteamVR that was away at the host's start, as on a disk mounted later, still holds the driver
@@ -1556,7 +1619,7 @@ fn a_steamvr_that_appears_after_the_start_gets_the_packages_driver() {
         ..Default::default()
     });
     let _host = host(19937, 0);
-    assert!(!offers_vr(19937));
+    assert!(!offers_vr(19937) && no_read_runs());
     std::fs::rename(&away, &steam).unwrap();
     assert!(offers_vr(19937));
     let copy = in_home(".local/share/punktfunk/steamvr/punktfunk").join(LIBRARY);
@@ -1569,6 +1632,101 @@ fn a_steamvr_that_appears_after_the_start_gets_the_packages_driver() {
     let client = dial(19937, Some(headset()));
     trailed(&client, |n| n >= 10);
     assert_eq!(std::fs::read(&copy).unwrap(), b"newer");
+}
+
+/// A renewal that fails is tried again at the next ask, whether a file of the package could not be
+/// copied or SteamVR's list of drivers could not be read. After one that worked, a later ask leaves
+/// the copy alone.
+#[test]
+fn a_failed_renewal_is_tried_again_at_the_next_ask() {
+    if let Some(out) = child("a_failed_renewal_is_tried_again_at_the_next_ask", true) {
+        assert_eq!(out.matches("steamvr driver copy not renewed").count(), 2);
+        assert_eq!(out.matches("steamvr driver copy renewed").count(), 1);
+        return;
+    }
+    let files = steamvr_files();
+    assert_eq!(files.register_driver(), Ok(true));
+    let package = in_home("package");
+    std::fs::write(package.join(LIBRARY), "newer").unwrap();
+    // The longest name there is: the temporary file's is too long, so the copy fails before the
+    // library, as on a full disk.
+    let too_long = package.join("x".repeat(255));
+    std::fs::write(&too_long, "").unwrap();
+    let _fake = fake_steamvr(SteamvrSetup {
+        files: Some(files),
+        ..Default::default()
+    });
+    let _host = host(20029, 0);
+    let copy = in_home(".local/share/punktfunk/steamvr/punktfunk").join(LIBRARY);
+    let copied = || std::fs::read_to_string(&copy).unwrap();
+    assert!(offers_vr(20029) && copied() == "library");
+    std::fs::remove_file(&too_long).unwrap();
+    let listed = std::fs::read(paths_file()).unwrap();
+    std::fs::write(paths_file(), &listed[..listed.len() / 2]).unwrap();
+    assert_eq!(refused(20029).1, "close_vr_driver_not_added");
+    assert_eq!(copied(), "library");
+    std::fs::write(paths_file(), &listed).unwrap();
+    for package_has in ["newest", "newer still"] {
+        let client = dial(20029, Some(headset()));
+        trailed(&client, |n| n >= 10);
+        assert_eq!(copied(), "newer");
+        std::fs::write(package.join(LIBRARY), package_has).unwrap();
+    }
+}
+
+/// SteamVR is on a mount that hangs as the host starts. The host says so once, serves without it and
+/// offers no VR, and every connect finds the start's read under way. Once the mount answers, the
+/// host listens for the driver, renews SteamVR's copy of it, and offers VR. The read of a later
+/// connect renews nothing.
+#[test]
+fn a_disk_that_hangs_holds_no_start() {
+    if let Some(log) = child("a_disk_that_hangs_holds_no_start", true) {
+        assert_eq!(log.matches("steamvr check still running").count(), 1);
+        return;
+    }
+    let files = steamvr_files();
+    assert_eq!(files.register_driver(), Ok(true));
+    let library = in_home("package").join(LIBRARY);
+    std::fs::write(&library, "newer").unwrap();
+    let fake = fake_steamvr(SteamvrSetup {
+        files: Some(files),
+        ..Default::default()
+    });
+    fake.disk_hangs.store(true, Ordering::SeqCst);
+    let _host = host(20028, 0);
+    // The start holds its wait for longer than a dial does.
+    assert!(wait_for(|| started_host().is_some()), "no vr host");
+    assert!(!offers_vr(20028) && !offers_vr(20028));
+    assert_eq!(fake.disk_reads.load(Ordering::SeqCst), 1);
+    let copy = in_home(".local/share/punktfunk/steamvr/punktfunk").join(LIBRARY);
+    let copied = || std::fs::read_to_string(&copy).unwrap();
+    assert!(!listening() && copied() == "library");
+    fake.disk_hangs.store(false, Ordering::SeqCst);
+    assert!(wait_for(|| listening() && copied() == "newer") && no_read_runs());
+    std::fs::write(&library, "newest").unwrap();
+    assert!(offers_vr(20028));
+    assert_eq!(fake.disk_reads.load(Ordering::SeqCst), 2);
+    assert_eq!(copied(), "newer");
+}
+
+/// The host's start waits for a disk that answers: the advert and the first connect hear it.
+#[test]
+fn the_start_waits_for_a_disk_that_answers() {
+    if child("the_start_waits_for_a_disk_that_answers", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup::default());
+    fake.disk_hangs.store(true, Ordering::SeqCst);
+    let disk = std::thread::spawn({
+        let fake = fake.clone();
+        move || {
+            assert!(wait_for(|| fake.disk_reads.load(Ordering::SeqCst) == 1));
+            fake.disk_hangs.store(false, Ordering::SeqCst);
+        }
+    });
+    let vr = crate::native::stream::vr::VrHost::start(true).expect("a vr host");
+    assert!(vr.offer().load(Ordering::Relaxed));
+    disk.join().unwrap();
 }
 
 /// A driver socket that does not bind costs its ask VR, not the session. The next ask tries again.
@@ -3341,6 +3499,8 @@ fn a_setup_that_stalls_is_followed_by_a_second_launch() {
         let line = "question=false again=false running=[\"vrsetup.sh\", \"zenity\"] sys_nice=false";
         assert_eq!(log.matches(NO_SERVER).count(), 1, "{log}");
         assert!(log.contains(line), "{log}");
+        let again = [false, true].map(|a| format!("again={a} kept_display=false sys_nice=false"));
+        assert_eq!(starts(&log), again);
         return;
     }
     let fake = fake_steamvr(SteamvrSetup {
@@ -4765,11 +4925,11 @@ fn a_flat_game_shows_on_the_room_screen_unless_a_vr_game_draws() {
         return;
     }
     let fake = a_desk();
-    let served = host(19934, 1);
+    let served = host(19956, 1);
     let (opts, _) = game(false);
     let (vr_game, stop) = (opts.vr_game.clone(), opts.stop.clone());
     let driver = drive(opts);
-    let client = dial_room(19934);
+    let client = dial_room(19956);
     assert!(client.screens_on());
 
     stays(&client, false, Duration::from_secs(3));
@@ -4825,7 +4985,7 @@ fn a_client_that_asks_for_no_room_screen_costs_no_look() {
     }
     let fake = a_desk();
     fake.game.store(true, Ordering::SeqCst);
-    let served = host(19935, 2);
+    let served = host(19957, 2);
     let (opts, _) = game(false);
     let stop = opts.stop.clone();
     let driver = drive(opts);
@@ -4833,7 +4993,7 @@ fn a_client_that_asks_for_no_room_screen_costs_no_look() {
         let client = NativeClient::connect(ConnectParams {
             vr: Some(headset()),
             shows_screens,
-            ..ConnectParams::new("127.0.0.1", 19935, MODE, HANG)
+            ..ConnectParams::new("127.0.0.1", 19957, MODE, HANG)
         })
         .expect("the client connects");
         assert_eq!(client.screens_on(), shows_screens);
@@ -4858,11 +5018,11 @@ fn the_room_screen_follows_its_desk_and_ends_with_the_session() {
     }
     let fake = a_desk();
     fake.game.store(true, Ordering::SeqCst);
-    let served = host(19936, 2);
+    let served = host(19958, 2);
     let (opts, _) = game(false);
     let stop = opts.stop.clone();
     let driver = drive(opts);
-    let client = dial_room(19936);
+    let client = dial_room(19958);
     turns(&client, true);
     fake_desk::UP.store(false, Ordering::SeqCst);
     turns(&client, false);
@@ -4878,7 +5038,7 @@ fn the_room_screen_follows_its_desk_and_ends_with_the_session() {
     leaves(client);
     assert!(wait_for(|| fake_desk::CAPTURES.load(Ordering::SeqCst) == 0));
 
-    let client = dial_room(19936);
+    let client = dial_room(19958);
     turns(&client, true);
     leaves(client);
     stop.store(true, Ordering::SeqCst);

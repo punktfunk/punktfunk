@@ -345,7 +345,7 @@ pub(crate) async fn serve(
     // VR, for as long as the host serves. A door hands every stream on.
     let vr = stream::vr::VrHost::start(HostKnobs::get().vr && !door);
     // Held for the host lifetime: dropping `_advert` unregisters.
-    let offers_vr = vr.as_ref().is_some_and(|v| v.offered());
+    let offers_vr = vr.as_ref().map(|v| v.offer()).unwrap_or_default();
     let _advert = advertise(&opts, mgmt_port, [&fingerprint, &pq_fingerprint], offers_vr);
 
     // A sinkless capturer handed session to session (`AudioCapSlot`, `park_audio_capture`).
@@ -518,13 +518,13 @@ fn crossed_public_internet(incoming: &quinn::Incoming) -> bool {
     true
 }
 
-/// The `_punktfunk._udp` advert, with `vr=2` when the host `offers_vr`. None on a seat host,
+/// The `_punktfunk._udp` advert, with `vr=2` while the host `offers_vr`. None on a seat host,
 /// with `--no-mdns`, or when discovery fails: a client still connects by address.
 fn advertise(
     opts: &Punktfunk1Options,
     mgmt_port: u16,
     [fingerprint, pq_fingerprint]: [&[u8; 32]; 2],
-    offers_vr: bool,
+    offers_vr: Arc<AtomicBool>,
 ) -> Option<crate::discovery::Advert> {
     if pf_paths::seat::role().is_seat_host() {
         tracing::info!("seat host: no mDNS advertisement — clients arrive through the box");

@@ -43,6 +43,56 @@ final class VrHeadsetWaitTests: XCTestCase {
         XCTAssertEqual(wait.step(at: 20 + settled), .open)
     }
 
+    func testAPortIsStuckWithASuperSpeedLinkAndNoDevice() {
+        let cases: [(Int, Bool, Bool)] = [
+            (0x1400, false, true), (0x1405, false, true),  // USB-A, USB-C
+            (0x1400, true, false), (0x1300, false, false), (0, false, false),
+            (0x0400, false, false), (0x1C00, false, false),  // not enabled, resetting
+        ]
+        for (status, hasDevice, stuck) in cases {
+            XCTAssertEqual(UsbPort(status: status, hasDevice: hasDevice).stuck, stuck, String(status, radix: 16))
+        }
+    }
+
+    /// What this Mac sees, with one stuck port among healthy ones.
+    private func stuck(usb: Bool = false, _ display: VrDisplay.Place) -> VrHeadsetFacts {
+        var facts = VrHeadsetFacts(usb: usb, display: display)
+        facts.look { [UsbPort(status: 0x1300, hasDevice: true), UsbPort(status: 0x1400, hasDevice: false)] }
+        return facts
+    }
+
+    func testAStuckPortCountsOnlyForADisplayWithoutUsb() {
+        XCTAssertEqual(stuck(.desktop).missing, .port)
+        XCTAssertEqual(stuck(.offDesktop).missing, .port)
+        XCTAssertEqual(stuck(.nowhere), off)
+        for display in [VrDisplay.Place.nowhere, .offDesktop, .desktop] {
+            XCTAssertEqual(stuck(usb: true, display), VrHeadsetFacts(usb: true, display: display))
+        }
+
+        var facts = stuck(.desktop)
+        facts.look { [UsbPort(status: 0x1400, hasDevice: true), UsbPort(status: 0, hasDevice: false)] }
+        XCTAssertEqual(facts.missing, .usb, "the port made its device")
+        XCTAssertEqual(
+            VrHeadsetMissing.port.message,
+            "The USB port didn't connect the headset. Unplug the device in the port next to it, or unplug "
+                + "the headset and plug it back in.")
+    }
+
+    /// Every port that a device is plugged into looks stuck for a moment: only one that stays so is
+    /// told, and the headset opens once its USB is there.
+    func testAStuckPortIsToldOnceItStaysStuck() {
+        var wait = VrHeadsetWait()
+        wait.note(VrHeadsetFacts(display: .desktop), at: 0)
+        wait.begin()
+        XCTAssertEqual(wait.step(at: 9), .wait(.usb))
+        wait.note(stuck(.desktop), at: 10)
+        XCTAssertEqual(wait.step(at: 9.9 + settled), .wait(.usb))
+        XCTAssertEqual(wait.step(at: 10 + settled), .wait(.port))
+        wait.note(stuck(usb: true, .desktop), at: 20)
+        XCTAssertEqual(wait.step(at: 21), .wait(nil))
+        XCTAssertEqual(wait.step(at: 20 + settled), .open)
+    }
+
     /// macOS takes the display off the desktop again 0.4 s after it came: nothing opens.
     func testADisplayTakenOffTheDesktopAgainDoesNotOpen() {
         var wait = VrHeadsetWait()

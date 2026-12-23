@@ -36,18 +36,27 @@ struct VrHeadsetFacts: Equatable {
     /// Its USB interfaces are registered.
     var usb = false
     var display = VrDisplay.Place.nowhere
+    /// A USB port of this Mac is stuck, as `look` found it.
+    private(set) var portStuck = false
 
     /// A stream can open the headset and take its display.
     var complete: Bool { usb && display == .desktop }
     var seen: Bool { usb || display != .nowhere }
 
-    /// What to tell the player to see to; nil when `complete`. Without USB a display off the
-    /// desktop counts for nothing: the headset may be off.
+    /// Reads `ports` while the headset has a display but no USB: only then is a stuck port likely
+    /// the headset's.
+    mutating func look(at ports: () -> [UsbPort]) {
+        portStuck = !usb && display != .nowhere && ports().contains(where: \.stuck)
+    }
+
+    /// What to tell the player to see to; nil when `complete`. Without USB or a stuck port a
+    /// display off the desktop counts for nothing: the headset may be off.
     var missing: VrHeadsetMissing? {
         switch (usb, display) {
         case (true, .desktop): nil
         case (true, .offDesktop): .desktop
         case (true, .nowhere): .display
+        case (false, _) where portStuck: .port
         case (false, .desktop): .usb
         case (false, _): .headset
         }
@@ -60,6 +69,8 @@ public enum VrHeadsetMissing: Sendable, Equatable {
     case headset
     /// Its display is there, its USB is not.
     case usb
+    /// Its display is there, and the USB port it is probably in made no device of it.
+    case port
     /// Its USB is there, its display is not.
     case display
     /// macOS keeps its display off the desktop, where no app can draw on it.
@@ -69,6 +80,7 @@ public enum VrHeadsetMissing: Sendable, Equatable {
         switch self {
         case .headset: String(localized: L10n.appleVrWaitHeadsetBody)
         case .usb: String(localized: L10n.appleVrWaitUsbBody)
+        case .port: String(localized: L10n.appleVrWaitPortBody)
         case .display: String(localized: L10n.appleVrWaitDisplayBody)
         case .desktop: String(localized: L10n.appleVrWaitDesktopBody)
         }
@@ -180,10 +192,11 @@ final class VrHeadsetWatch {
         onChange(facts)
     }
 
-    /// Reads where the display is. macOS posts nothing for one it keeps off the desktop, so a
-    /// waiting stream asks.
+    /// Reads where the display is, and the USB ports. macOS posts nothing for a display it keeps
+    /// off the desktop or for a stuck port, so a waiting stream asks.
     func lookAgain() {
         facts.display = VrDisplay.place()
+        facts.look(at: UsbPort.all)
         onChange(facts)
     }
 }

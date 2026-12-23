@@ -306,6 +306,7 @@
 	"apple_vr_waiting": "Waiting for the headset…",
 	"apple_vr_wait_headset_body": "Turn the headset on and check that its cables are connected.",
 	"apple_vr_wait_usb_body": "The headset's display is connected, but its USB connection is missing. Check its USB cable.",
+	"apple_vr_wait_port_body": "The USB port didn't connect the headset. Unplug the device in the port next to it, or unplug the headset and plug it back in.",
 	"apple_vr_wait_display_body": "The headset is connected over USB, but its display isn't. Check its DisplayPort cable.",
 	"apple_vr_wait_desktop_body": "macOS is keeping the headset's display off the desktop. In Control Center → Screen Mirroring, set the headset to Extended Display.",
 	"apple_vr_starting": "Starting SteamVR on the host…",

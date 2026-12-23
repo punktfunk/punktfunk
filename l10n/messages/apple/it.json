@@ -294,6 +294,7 @@
 	"apple_vr_waiting": "In attesa del visore…",
 	"apple_vr_wait_headset_body": "Accendi il visore e controlla che i suoi cavi siano collegati.",
 	"apple_vr_wait_usb_body": "Il display del visore è collegato, ma manca la connessione USB. Controlla il cavo USB.",
+	"apple_vr_wait_port_body": "La porta USB non ha stabilito la connessione con il visore. Scollega il dispositivo dalla porta accanto, oppure scollega il visore e ricollegalo.",
 	"apple_vr_wait_display_body": "Il visore è collegato tramite USB, ma il suo display no. Controlla il cavo DisplayPort.",
 	"apple_vr_wait_desktop_body": "macOS tiene il display del visore fuori dalla scrivania. In Centro di Controllo → Duplica schermo, imposta il visore su Schermo esteso.",
 	"apple_vr_starting": "Avvio di SteamVR sull’host…",
