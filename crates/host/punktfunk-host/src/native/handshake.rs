@@ -467,6 +467,8 @@ pub(super) struct Negotiated {
     /// What the client calls itself; `None` from one that sent no label. Log only: two dialers
     /// from one device are told apart by that line.
     pub(super) client_label: Option<String>,
+    /// The client's operating system, by its id; empty from one that did not say.
+    pub(super) client_os: String,
     /// The settings preset the client dialled with.
     pub(super) preset: Option<crate::events::PresetRef>,
     /// The ABR wire features this client reads (`0` = none).
@@ -931,6 +933,7 @@ pub(super) async fn negotiate(
         terms,
         welcome: server_hello.welcome,
         client_label: n.first.client_label.clone(),
+        client_os: n.first.platform.clone().unwrap_or_default(),
         preset: n.first.preset.clone().map(Into::into),
         abr_features: n.first.abr_features,
         client_link: n.first.link,

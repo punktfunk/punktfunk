@@ -27,6 +27,7 @@ use crate::native::caps::{LiveCaps, ModeGates, ToldCaps};
 use crate::native::geometry::Picture;
 use pf_clipboard::ClipCoordCmd;
 use punktfunk_core::abr::governor::{ShareWindow, NO_SHARE_KBPS};
+use punktfunk_core::abr::record::AskedBy;
 use punktfunk_core::quic::v2::{dgram::Feedback, io as v2io, msg as v2msg};
 use punktfunk_core::quic::{AckReason, ClipControl, ClipOffer, ClipState};
 
@@ -818,6 +819,7 @@ impl ControlTask {
         let binds = self.task.counters.share.share_kbps() > 0;
         let live = self.task.shared.live_bitrate.load(Ordering::Relaxed);
         if binds && live > share {
+            self.record_rate(share, AskedBy::Share);
             self.task.ends.bitrate_tx.send(share)?;
         }
         let ack = bitrate_ack(share, AckReason::Governor, self.task.ack_reason);
@@ -827,6 +829,14 @@ impl ControlTask {
             self.send(&release).await?;
         }
         Ok(())
+    }
+
+    /// Every rate the session is given passes here: the client's ask, the share, and what the
+    /// stream thread tells the client of its own.
+    fn record_rate(&self, kbps: u32, by: AskedBy) {
+        if let Some(record) = &self.task.shared.record {
+            record.rate(kbps, by);
+        }
     }
 
     async fn on_probe_result(&mut self, result: Option<ProbeResult>) -> Step {
@@ -995,6 +1005,7 @@ impl ControlTask {
     /// stay on the old number.
     async fn on_retarget(&mut self, retarget: Option<(u32, AckReason)>) -> Step {
         let (kbps, why) = retarget.ok_or(Ended)?;
+        self.record_rate(kbps, AskedBy::Host);
         // An explicit re-resolve is the pin itself moving: the verdict bound follows it, or a
         // queued mode switch would let a stale pin admit a raise. Automatic bounds follow the
         // delivered mode.

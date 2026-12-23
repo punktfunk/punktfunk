@@ -1292,10 +1292,10 @@ fn declare_pad(
 /// The session's one `read_datagram` loop (two would race): 0xCB mic, 0xCC rich, pen and
 /// touchpad, 0xC8 input, magics disjoint. Each is tested against the live grant mask before it
 /// is offered, and a full queue drops rather than block the mic and this reader. The client's
-/// feedback goes to the control task, and its frame report to `reports`, which only a session
-/// that settled on one has. A VR session's state goes into the pose plane here, its hands and
-/// controllers only under the gamepad grant; any other session drops it. A 0xCC datagram no
-/// decoder takes warns once with its bytes and is counted at the end. Ends with the connection.
+/// feedback goes to the control task, and its frame report to `record`. A VR session's state
+/// goes into the pose plane here, its hands and controllers only under the gamepad grant; any
+/// other session drops it. A 0xCC datagram no decoder takes warns once with its bytes and is
+/// counted at the end. Ends with the connection.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_datagram_reader(
     conn: super::link::SessionLink,
@@ -1304,7 +1304,7 @@ pub(super) fn spawn_datagram_reader(
     mic_tx: std::sync::mpsc::SyncSender<crate::audio::MicFrame>,
     input_tx: std::sync::mpsc::SyncSender<ClientInput>,
     feedback_tx: tokio::sync::mpsc::Sender<punktfunk_core::quic::v2::dgram::Feedback>,
-    mut reports: Option<super::frame_report::FrameReports>,
+    record: Option<super::abr::Recorder>,
     mut poses: Option<super::stream::vr::VrPoses>,
 ) {
     tokio::spawn(async move {
@@ -1313,7 +1313,7 @@ pub(super) fn spawn_datagram_reader(
         let n = &*counters;
         let mut denied = crate::session_status::GrantDrops::new(conn.plane());
         let mic_source = crate::audio::mic_source_id();
-        let mut undecoded = 0u64;
+        let (mut undecoded, mut bad_reports) = (0u64, 0u64);
         // Full queue: drop, never block (would stall mic + this reader). Disconnected ends the loop.
         let offer = |tx: &std::sync::mpsc::SyncSender<ClientInput>, item: ClientInput| match tx
             .try_send(item)
@@ -1333,8 +1333,10 @@ pub(super) fn spawn_datagram_reader(
                     continue;
                 }
                 super::link::Incoming::FrameReport(report) => {
-                    if let Some(reports) = reports.as_mut() {
-                        reports.take(report);
+                    match (report, &record) {
+                        (Some(entries), Some(record)) => record.report(entries),
+                        (Some(_), None) => {}
+                        (None, _) => bad_reports += 1,
                     }
                     continue;
                 }
@@ -1427,8 +1429,7 @@ pub(super) fn spawn_datagram_reader(
             mic = n.input_mic.load(Ordering::Relaxed),
             rich = n.input_rich.load(Ordering::Relaxed),
             undecoded,
-            frame_reports = reports.as_ref().map(|r| r.entries),
-            bad_frame_reports = reports.as_ref().map(|r| r.malformed),
+            bad_reports,
             dropped = n.input_dropped.load(Ordering::Relaxed),
             denied = denied.summary().as_deref().unwrap_or("none"),
             "client datagram stream ended"

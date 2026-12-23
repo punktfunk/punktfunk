@@ -63,14 +63,14 @@ pub struct FrameTime {
 }
 
 /// Append the low `N` bytes of `v`, or all ones when `v` is `None` or does not fit.
-fn put<const N: usize>(out: &mut Vec<u8>, v: Option<impl Into<u64>>) {
+pub(crate) fn put<const N: usize>(out: &mut Vec<u8>, v: Option<impl Into<u64>>) {
     let none = u64::MAX >> (64 - 8 * N);
     let v = v.map(Into::into).filter(|&v| v < none).unwrap_or(none);
     out.extend_from_slice(&v.to_le_bytes()[..N]);
 }
 
 /// The integer in the first `N` bytes of `v`, which moves past them.
-fn front<const N: usize>(v: &mut &[u8]) -> Result<u64> {
+pub(crate) fn front<const N: usize>(v: &mut &[u8]) -> Result<u64> {
     let short = PunktfunkError::InvalidArg("short report entry");
     let (n, rest) = v.split_first_chunk::<N>().ok_or(short)?;
     *v = rest;
@@ -78,7 +78,7 @@ fn front<const N: usize>(v: &mut &[u8]) -> Result<u64> {
 }
 
 /// [`front`] as a measured value; `None` for all ones.
-fn take<const N: usize, T: TryFrom<u64>>(v: &mut &[u8]) -> Result<Option<T>> {
+pub(crate) fn take<const N: usize, T: TryFrom<u64>>(v: &mut &[u8]) -> Result<Option<T>> {
     let n = front::<N>(v)?;
     let measured = n != u64::MAX >> (64 - 8 * N);
     Ok(T::try_from(n).ok().filter(|_| measured))
@@ -87,7 +87,7 @@ fn take<const N: usize, T: TryFrom<u64>>(v: &mut &[u8]) -> Result<Option<T>> {
 impl Arrival {
     /// 23 bytes: `index u32 ‖ first_read u48 ‖ span u24 ‖ later_bytes u24 ‖ longest_gap u24 ‖
     /// packets u16 ‖ last_quarter u16`.
-    fn value(&self) -> Vec<u8> {
+    pub(crate) fn value(&self) -> Vec<u8> {
         let mut b = Vec::with_capacity(23);
         b.extend_from_slice(&self.index.to_le_bytes());
         put::<6>(&mut b, self.first_read_us);
@@ -99,7 +99,7 @@ impl Arrival {
         b
     }
 
-    fn from_value(mut v: &[u8]) -> Result<Arrival> {
+    pub(crate) fn from_value(mut v: &[u8]) -> Result<Arrival> {
         let v = &mut v;
         Ok(Arrival {
             index: front::<4>(v)? as u32,
@@ -115,13 +115,13 @@ impl Arrival {
 
 impl FrameTime {
     /// 10 bytes: `index u32 ‖ at u48`.
-    fn value(&self) -> Vec<u8> {
+    pub(crate) fn value(&self) -> Vec<u8> {
         let mut b = self.index.to_le_bytes().to_vec();
         put::<6>(&mut b, self.at_us);
         b
     }
 
-    fn from_value(mut v: &[u8]) -> Result<FrameTime> {
+    pub(crate) fn from_value(mut v: &[u8]) -> Result<FrameTime> {
         let v = &mut v;
         Ok(FrameTime {
             index: front::<4>(v)? as u32,

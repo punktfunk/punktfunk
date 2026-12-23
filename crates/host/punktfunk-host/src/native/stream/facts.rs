@@ -66,6 +66,8 @@ pub(super) struct Shared {
     pub(super) cursor_client_draws: Arc<AtomicBool>,
     /// [`crate::native::wiring::SessionShared::tenure`].
     pub(super) tenure: Arc<crate::native::geometry::TenureCell>,
+    /// [`crate::native::wiring::SessionShared::record`].
+    pub(super) record: Option<crate::native::abr::Recorder>,
 }
 
 /// The loop's ends of the control task's and the input thread's channels.

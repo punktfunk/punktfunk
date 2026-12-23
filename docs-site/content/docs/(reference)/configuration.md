@@ -305,6 +305,7 @@ can't carry them stays at standard size. Native protocol only.
 | `RUST_LOG` | `info` · `debug` · `trace` | Log detail. Windows logs go to `%ProgramData%\punktfunk\logs\`. |
 | `PUNKTFUNK_VIDEO_DROP` | `1`–`90` (percent) | Drop that share of video packets to test error correction. Testing only. |
 | `PUNKTFUNK_PACKET_LOG` | directory | Write a binary file per session with the send or receive time of every video packet. The host and the native clients read it. Testing only: the files grow by up to a few MB per second. |
+| `PUNKTFUNK_ABR_RECORD` | `0` | Keep no session records. By default the host writes one per streaming session: when each video frame left and arrived, its size, and every bitrate change. Records hold no address, name or title and stay on the host, at most 200 MB per device and 1 GB in all. [`abr-record`](/docs/host-cli#abr-record) prints one. |
 
 The host also reads debugging variables not listed here; they change between releases.
 

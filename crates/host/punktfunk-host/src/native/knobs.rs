@@ -49,6 +49,8 @@ pub(crate) struct HostKnobs {
     /// verdict for the ABR climb gate, and the encoder never escalates to pipelined retrieve.
     /// The encode headroom bounds the rate either way.
     pub(crate) idd_adaptive: bool,
+    /// `PUNKTFUNK_ABR_RECORD`, on by default. Off, no session leaves a record ([`super::abr`]).
+    pub(crate) abr_record: bool,
     /// `PUNKTFUNK_VR=1`, exactly: the host listens for the VR driver and answers a headset.
     pub(crate) vr: bool,
 }
@@ -80,6 +82,7 @@ impl HostKnobs {
                 _ => None,
             },
             idd_adaptive: pf_host_config::env_on("PUNKTFUNK_IDD_ADAPTIVE").unwrap_or(true),
+            abr_record: pf_host_config::env_on("PUNKTFUNK_ABR_RECORD").unwrap_or(true),
             vr: std::env::var("PUNKTFUNK_VR").as_deref() == Ok("1"),
         })
     }

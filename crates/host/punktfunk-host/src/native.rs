@@ -49,6 +49,8 @@ pub(crate) use pairing::{pair_ceremony, PairWire, Tells};
 mod access;
 use access::{access_lifecycle, remaining_secs_wire};
 
+/// The facts of every session's frames, and each session's record of them.
+pub(crate) mod abr;
 mod audio;
 
 /// Bitrate and FEC policy: resolved rates, the PyroWave pin, the encoder ceiling, adaptive FEC.
@@ -59,7 +61,6 @@ use bitrate::{adaptive_fec_for, audio_reserved_kbps};
 /// streamer per pad; Welcome advertises the cap via `pad_audio::host_cap`.
 mod pad_audio;
 
-mod frame_report;
 mod input;
 /// Per-pad motion inter-arrival ([`motion_cadence::MotionCadence`]), logged at session end.
 mod motion_cadence;
@@ -1904,7 +1905,7 @@ async fn wire_session(
         control: control_ends,
         stream: stream_ends,
         shard,
-        shared,
+        mut shared,
     } = SessionWiring::new(
         &n.welcome,
         agreed.told.sinks(),
@@ -1915,6 +1916,9 @@ async fn wire_session(
             (n.client_link.kind, n.client_link.mbps),
         ),
     );
+    if !n.probe_only {
+        shared.record = begin_record(n, who.fp_hex.as_deref(), conn.remote_address().ip());
+    }
     #[cfg(test)]
     tests::wired(&stream_ends.caps, &shared);
     // Shard renegotiation only if `Hello::max_shard_payload` and not PyroWave (PyroWave pins
@@ -1998,6 +2002,45 @@ async fn wire_session(
         input_tx: planes.input.0.clone(),
     };
     (wired, planes)
+}
+
+/// The record of a session of the device with fingerprint `fp_hex` at `address`, in a folder named
+/// by the fingerprint's first twelve digits, as the log names the device.
+fn begin_record(
+    n: &handshake::Negotiated,
+    fp_hex: Option<&str>,
+    address: std::net::IpAddr,
+) -> Option<abr::Recorder> {
+    use punktfunk_core::abr::record::{AskedBy, Config, Control};
+    let (mode, fixed) = (n.welcome.mode, !n.terms.bitrate_auto());
+    let config = Config {
+        width: mode.width as u16,
+        height: mode.height as u16,
+        refresh_mhz: mode.millihz(),
+        codec: n.terms.codec.as_str().to_owned(),
+        encoder: String::new(),
+        client_os: n.client_os.clone(),
+        client_link: n.client_link,
+        host_link: punktfunk_core::quic::LinkFacts {
+            kind: n.host_link.iface_kind,
+            mbps: n.host_link.link_mbps,
+        },
+        stamp_error_us: n.stamp_error_us,
+        control: if fixed {
+            Control::Fixed
+        } else {
+            Control::ClientAsks
+        },
+        path: None,
+        upper_kbps: abr::upper_kbps(
+            mode,
+            punktfunk_core::quic::VideoFormat::of_welcome(&n.welcome),
+        ),
+        opening_kbps: Some(n.welcome.bitrate_kbps),
+    };
+    let by = if fixed { AskedBy::Fixed } else { AskedBy::Host };
+    let device = fp_hex.and_then(|fp| fp.get(..12)).unwrap_or("unpaired");
+    abr::Recorder::begin((device, address), config, (n.welcome.bitrate_kbps, by))
 }
 
 /// The session's lanes beside [`SessionWiring`]'s, both ends, and the controls its management
