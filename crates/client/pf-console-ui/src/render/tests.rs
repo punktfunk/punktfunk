@@ -1028,6 +1028,41 @@ fn a_row_hangs_from_the_card_it_belongs_to() {
 }
 
 /// What a page slides out of its room does not show there, and takes no pointer.
+/// The cut is for what a node holds. The shadow of the plate falls past it, as past a scroll's
+/// edge.
+#[test]
+fn a_plates_shadow_falls_past_a_cut() {
+    let mut tree = Tree::default();
+    let room = tree.create(Kind::Column);
+    let card = block(&mut tree, 40.0);
+    tree.append(tree.root(), room);
+    tree.append(room, card);
+    let air = block(&mut tree, 14.0);
+    tree.set(air, Attr::Focusable(None));
+    tree.append(room, air);
+    tree.set(room, Attr::Cut(true));
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    let white = skia_safe::Color::WHITE;
+    let (ui, fonts) = (Frame::default(), test_fonts(&[]));
+    let rect = Rect::from_wh(400.0, 300.0);
+    for _ in 0..30 {
+        let canvas = surface.canvas();
+        canvas.clear(white);
+        tree.frame(canvas, &ui, &fonts, rect, 1.0, 1.0 / 60.0, &mut |_, _| {
+            false
+        });
+    }
+    let info = skia_safe::ImageInfo::new_n32_premul((1, 1), None);
+    for y in 0..90 {
+        let mut b = [0u8; 4];
+        surface.read_pixels(&info, &mut b, 4, (200, y));
+        print!("{y}:{} ", b[0]);
+    }
+    let mut below = [0; 4];
+    assert!(surface.read_pixels(&info, &mut below, 4, (200, 56)));
+    assert!(below[0] < 250, "{below:?}: 2 px past the cut");
+}
+
 #[test]
 fn a_cut_node_hides_what_slides_out_of_it() {
     let mut tree = Tree::default();

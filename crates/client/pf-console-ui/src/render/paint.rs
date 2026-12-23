@@ -343,6 +343,14 @@ impl<'a> Walk<'a> {
             self.canvas.scale((dip, dip));
             self.canvas.translate((-mid.0, -mid.1));
         }
+        // A scroll has cut the canvas for what it holds.
+        let cut = view
+            .clip
+            .filter(|_| shown && view.scroll.is_none() && self.leaf(node));
+        if let Some(clip) = cut {
+            self.canvas.save();
+            self.canvas.clip_rect(clip, None, true);
+        }
         match &n.kind {
             Kind::Paint(Some(p)) if shown => {
                 (p.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, &look);
@@ -354,23 +362,27 @@ impl<'a> Walk<'a> {
             }
             Kind::Scroll(s) => self.scroll(node, s, rect, view, look),
             _ if n.cut => {
-                let clip = view.within(self.across(rect, view));
-                self.canvas.save();
-                self.canvas.clip_rect(clip, None, true);
+                // Each scroll and painter in it cuts itself: a plate's shadow falls past the cut.
                 let inner = View {
-                    clip: Some(clip),
+                    clip: Some(view.within(self.across(rect, view))),
                     moved: view.moved,
                     ..*view
                 };
                 self.children(node, &inner, look);
-                self.canvas.restore();
             }
             _ => self.children(node, view, look),
+        }
+        if cut.is_some() {
+            self.canvas.restore();
         }
         if dip < 1.0 {
             self.canvas.restore();
         }
         self.pushed = was;
+    }
+
+    fn leaf(&self, node: NodeId) -> bool {
+        matches!(self.get(node).kind, Kind::Paint(_) | Kind::Str(..))
     }
 
     /// `rect` with a screen's width more at each side: a push shows a screen smaller than it is.
