@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use pf_fluent::{Palette, Shade};
 use windows_reactor::{Color, ColorScheme, EncodedImage};
 
-/// The brand's own tones (`web/public/favicon.svg`), where Windows names no accent.
+/// The brand's own tones (`web/src/components/brand-mark.tsx`), where Windows names no accent.
 const DEEP: Color = Color::rgb(0x6c, 0x5b, 0xf3);
 const LIGHT: Color = Color::rgb(0xa7, 0x9f, 0xf8);
 const PALE: Color = Color::rgb(0xd2, 0xc9, 0xfb);

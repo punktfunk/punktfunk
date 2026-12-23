@@ -43,6 +43,7 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 		links: [
 			{ rel: "stylesheet", href: appCss },
 			{ rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
+			{ rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
 			// Installable on a phone — this console is used from a couch as often as from a desk,
 			// and a home-screen launcher beats retyping a LAN IP. Standalone display, no service
 			// worker: an offline shell for a console whose every screen is live host state would
