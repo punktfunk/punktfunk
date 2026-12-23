@@ -217,7 +217,6 @@ impl Drop for Rig {
     }
 }
 
-/// Lights in all four cameras, moved by `k`.
 /// The left controller's report over Bluetooth, lying still.
 fn sense_report(ns: i64) -> [u8; 78] {
     let mut b = [0u8; 78];
@@ -231,6 +230,7 @@ fn sense_report(ns: i64) -> [u8; 78] {
     b
 }
 
+/// Lights in all four cameras, moved by `k`.
 fn light_report(ns: i64, k: u16) -> Vec<u8> {
     let mut b = vec![0u8; pf_psvr2::LIGHT_REPORT_SIZE];
     b[..2].copy_from_slice(b"LD");
