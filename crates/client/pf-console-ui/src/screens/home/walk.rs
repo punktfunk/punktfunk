@@ -2,7 +2,6 @@
 //! keeps: nothing jumps, the focus plate stays on its card, the page goes with a finger, and what
 //! rests stands on whole pixels.
 
-use super::drawn;
 use super::view::{verb_id, GAMES};
 use super::*;
 use crate::el::Id;
@@ -30,80 +29,8 @@ enum Act {
 /// One thing a frame drew: a name that stays its own between frames, where it is, its opacity.
 type Drew = (String, Rect, f32);
 
-trait Walked: ScreenView {
-    fn drew(&mut self) -> Vec<Drew>;
-    /// What the plate goes to: its name and where it is.
-    fn on(&mut self) -> Option<(String, Rect)>;
-    fn place(&mut self, name: &str) -> Option<Rect>;
-    fn plate_busy(&mut self) -> bool;
-    fn still(&mut self) -> bool;
-    /// The games, while they are drawn.
-    fn games(&mut self) -> Option<&LibraryScreen>;
-    /// The tile the row goes by.
-    fn key(&mut self) -> String;
-}
-
-impl Walked for drawn::HomeScreen {
-    fn drew(&mut self) -> Vec<Drew> {
-        let mut all: Vec<Drew> = Vec::new();
-        for k in &self.keys {
-            if let Some(r) = self.tree.rect(drawn::HomeScreen::tile_id(k)) {
-                all.push((k.clone(), r, 1.0));
-            }
-        }
-        let key = &self.keys[self.cursor as usize];
-        for i in 0..5 {
-            if let Some(r) = self.tree.rect(drawn::verb_id(i)) {
-                all.push((format!("verb{i} {key}"), r, 1.0));
-            }
-        }
-        all
-    }
-
-    fn on(&mut self) -> Option<(String, Rect)> {
-        let key = &self.keys[self.cursor as usize];
-        let (name, id) = match self.verb {
-            _ if self.below => return None,
-            Some(i) => (format!("verb{i} {key}"), drawn::verb_id(i)),
-            None => (key.clone(), drawn::HomeScreen::tile_id(key)),
-        };
-        Some((name, self.tree.rect(id)?))
-    }
-
-    fn place(&mut self, name: &str) -> Option<Rect> {
-        match name.strip_prefix("verb") {
-            Some(i) => self.tree.rect(drawn::verb_id(i.parse().unwrap())),
-            None if name == "games" => Some(self.shelf_rect),
-            None => self.tree.rect(drawn::HomeScreen::tile_id(name)),
-        }
-    }
-
-    fn plate_busy(&mut self) -> bool {
-        self.tree.plate_busy()
-    }
-
-    fn still(&mut self) -> bool {
-        self.anim.pos == f64::from(self.cursor)
-            && self.bump.pos == 0.0
-            && self.page.vel == 0.0
-            && !self.tree.plate_busy()
-    }
-
-    fn key(&mut self) -> String {
-        self.keys
-            .get(self.cursor as usize)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    fn games(&mut self) -> Option<&LibraryScreen> {
-        let key = &self.keys[self.cursor as usize];
-        self.shelf.as_deref().filter(|_| key == "b")
-    }
-}
-
-impl Walked for HomeScreen {
-    /// The verbs are the focused card's: another card's are other ones.
+impl HomeScreen {
+    /// What the frame drew. The verbs are the focused card's: another card's are other ones.
     fn drew(&mut self) -> Vec<Drew> {
         let key = self.focused_key().unwrap_or_default().to_string();
         let all = self.tree().stand().into_iter();
@@ -120,6 +47,7 @@ impl Walked for HomeScreen {
             .collect()
     }
 
+    /// What the plate goes to: its name and where it is.
     fn on(&mut self) -> Option<(String, Rect)> {
         let key = self.focused_key()?.to_string();
         let name = match self.verb() {
@@ -153,7 +81,8 @@ impl Walked for HomeScreen {
         self.focused_key().unwrap_or_default().to_string()
     }
 
-    fn games(&mut self) -> Option<&LibraryScreen> {
+    /// The games, while they are drawn.
+    fn titles(&mut self) -> Option<&LibraryScreen> {
         let on = self.focused_key() == Some("b");
         self.shelf_mut().filter(|_| on).map(|s| &*s)
     }
@@ -345,9 +274,8 @@ fn finger(from: (f32, f32), ways: &[(f64, f64, f64)], k: f64) -> Vec<PointerInpu
     all
 }
 
-/// Goes through `acts`, each followed by its wait, and lists what breaks a rule and how long each
-/// act takes to settle.
-fn walk(s: &mut dyn Walked, room: Room, acts: &[(Act, f64)]) -> (Broken, Vec<Option<f64>>) {
+/// Goes through `acts`, each followed by its wait, and lists what breaks a rule.
+fn walk(s: &mut HomeScreen, room: Room, acts: &[(Act, f64)]) -> Broken {
     crate::screens::settings::tests::fake_home();
     let fonts = crate::theme::test_fonts(&[]);
     let named = |keys: &[&str]| -> Vec<HostRow> { keys.iter().map(|k| host(k)).collect() };
@@ -373,7 +301,7 @@ fn walk(s: &mut dyn Walked, room: Room, acts: &[(Act, f64)]) -> (Broken, Vec<Opt
     let rect = Rect::from_ltrb(0.0, (64.0 * k) as f32, w, h - (40.0 * k) as f32);
     let canvas = skia_safe::utils::new_null_canvas();
     let (mut hosts, mut t, mut touch) = (0, 0.0, Touch::default());
-    let (mut broken, mut settled) = (Broken::new(), Vec::new());
+    let mut broken = Broken::new();
     // The last two frames, and what the plate rests on.
     let mut was: [BTreeMap<String, (Rect, f32)>; 2] = Default::default();
     let mut rests: Option<String> = None;
@@ -388,7 +316,7 @@ fn walk(s: &mut dyn Walked, room: Room, acts: &[(Act, f64)]) -> (Broken, Vec<Opt
             }
             _ => Vec::new(),
         };
-        let (mut still, key) = (None, s.key());
+        let (mut still, key) = (false, s.key());
         let y = |f: usize| match drag.get(f) {
             Some(PointerInput::Down { y, .. } | PointerInput::Move { y, .. }) => Some(*y),
             _ => None,
@@ -433,7 +361,7 @@ fn walk(s: &mut dyn Walked, room: Room, acts: &[(Act, f64)]) -> (Broken, Vec<Opt
                 .map(|(name, rect, opacity)| (name, (rect, opacity)))
                 .collect();
             // The games as they were laid out, wherever they are scrolled to.
-            if let (Some(room), Some(games)) = (s.place("games"), s.games()) {
+            if let (Some(room), Some(games)) = (s.place("games"), s.titles()) {
                 let by = games.grid.borrow().offset(Id::new(GRID, 0));
                 let top = Rect::from_xywh(room.left, room.top - by, room.width(), 1.0);
                 now.insert("the games".into(), (top, 1.0));
@@ -494,7 +422,7 @@ fn walk(s: &mut dyn Walked, room: Room, acts: &[(Act, f64)]) -> (Broken, Vec<Opt
             // The plate stays on what it came to rest on for as long as that has focus.
             let busy = |s: &LibraryScreen| s.grid.borrow().plate_busy();
             let on = s.on().or_else(|| {
-                let (_, on) = s.games()?.plate_vs_focus()?;
+                let (_, on) = s.titles()?.plate_vs_focus()?;
                 Some(("game".to_owned(), on))
             });
             if f == 0 && !matches!(act, Act::Finger(..)) {
@@ -508,20 +436,17 @@ fn walk(s: &mut dyn Walked, room: Room, acts: &[(Act, f64)]) -> (Broken, Vec<Opt
                 let off = off.fold(f32::MAX, f32::min);
                 if rests.is_some() && off > 0.01 {
                     say("the plate leaves its card".into(), off);
-                } else if !s.plate_busy() && !s.games().is_some_and(busy) {
+                } else if !s.plate_busy() && !s.titles().is_some_and(busy) {
                     rests = Some(name);
                 }
             }
 
-            match s.still() {
-                true => still = still.or(Some(f as f64 * DT)),
-                false => still = None,
-            }
+            still = s.still();
             was = [std::mem::take(&mut was[1]), now];
             ui = ui.next(ink, reduce, false, 0.0);
         }
         // What rests stands on whole pixels. The games round nothing.
-        if still.is_some() {
+        if still {
             let own = |n: &str| !n.starts_with("plate") && !n.starts_with("the ");
             for (name, (rect, _)) in was[1].iter().filter(|n| own(n.0)) {
                 let off = most(sides(*rect).map(|v| v - v.round()));
@@ -535,98 +460,51 @@ fn walk(s: &mut dyn Walked, room: Room, acts: &[(Act, f64)]) -> (Broken, Vec<Opt
         }
         // Focus is where the page came to rest.
         let top = was[1].get("the games").map(|g| g.0.top);
-        if let (Some(_), Some(top), Some(home)) = (still, top, home) {
+        if let (true, Some(top), Some(home)) = (still, top, home) {
             if (top < home - 100.0) != s.on().is_none() {
                 broken.push((i, "focus is out of view".into(), *wait, home - top));
             }
         }
-        settled.push(still);
     }
-    (broken, settled)
+    broken
 }
 
-fn all_acts() -> Vec<(Act, f64)> {
-    let mut acts = script();
-    acts.extend(touches());
-    acts
-}
-
-fn told(name: &str, room: Room, s: &mut dyn Walked) -> usize {
-    let acts = all_acts();
-    let (broken, settled) = walk(s, room, &acts);
-    println!("=== {name} {room:?}");
-    let mut worst: BTreeMap<(usize, String), (f32, f64, usize)> = BTreeMap::new();
-    for (act, what, at, by) in &broken {
-        let w = worst.entry((*act, what.clone())).or_default();
-        w.2 += 1;
-        if by.abs() > w.0 {
-            (w.0, w.1) = (by.abs(), *at);
-        }
-    }
-    for ((act, what), (by, at, times)) in &worst {
-        println!(
-            "  {act} {:?}: {what} by {by:.2} at {at:.3} s, {times} times",
-            acts[*act].0
-        );
-    }
-    println!("settled {settled:?}");
-    broken.len()
-}
-
-const ROOMS: [Room; 4] = [
-    Room {
-        size: (1280.0, 720.0),
-        k: 1.0,
-        reduce: false,
-    },
-    Room {
-        size: (1280.0, 720.0),
-        k: 1.35,
-        reduce: false,
-    },
-    Room {
-        size: (480.0, 760.0),
-        k: 1.0,
-        reduce: false,
-    },
-    Room {
-        size: (1280.0, 720.0),
-        k: 1.0,
-        reduce: true,
-    },
-];
-
-#[test]
-fn the_drawn_home() {
-    for room in ROOMS {
-        let mut s = drawn::HomeScreen::new();
-        s.set_shelf(LibraryScreen::embedded(&host("b")));
-        told("drawn", room, &mut s);
-    }
-}
-
-fn by_the_rules(room: Room) {
+fn by_the_rules(size: (f64, f64), k: f64, reduce: bool) {
+    let acts = [script(), touches()].concat();
     let mut s = HomeScreen::new();
     s.set_shelf(LibraryScreen::embedded(&host("b")));
-    assert_eq!(told("component", room, &mut s), 0);
+    let broken = walk(&mut s, Room { size, k, reduce }, &acts);
+    // The worst frame of each act, by what broke there.
+    let mut worst: BTreeMap<(usize, &str), (f32, f64)> = BTreeMap::new();
+    for (act, what, at, by) in &broken {
+        let w = worst.entry((*act, what)).or_default();
+        if by.abs() >= w.0 {
+            *w = (by.abs(), *at);
+        }
+    }
+    let told = worst.iter().map(|((act, what), (by, at))| {
+        let act = &acts[*act].0;
+        format!("{act:?}: {what} by {by:.2} px at {at:.3} s\n")
+    });
+    assert!(broken.is_empty(), "{}", told.collect::<String>());
 }
 
 #[test]
 fn home_moves_by_the_rules() {
-    by_the_rules(ROOMS[0]);
+    by_the_rules((1280.0, 720.0), 1.0, false);
 }
 
 #[test]
 fn home_moves_by_the_rules_at_another_scale() {
-    by_the_rules(ROOMS[1]);
+    by_the_rules((1280.0, 720.0), 1.35, false);
 }
 
 #[test]
 fn home_moves_by_the_rules_on_a_narrow_screen() {
-    by_the_rules(ROOMS[2]);
+    by_the_rules((480.0, 760.0), 1.0, false);
 }
 
 #[test]
 fn home_moves_by_the_rules_under_reduce_motion() {
-    by_the_rules(ROOMS[3]);
+    by_the_rules((1280.0, 720.0), 1.0, true);
 }
