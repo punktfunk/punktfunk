@@ -1360,6 +1360,17 @@ impl Long {
         all
     }
 
+    fn go(&mut self, dir: MenuDir) -> Option<MenuPulse> {
+        self.act(|tree, fire| tree.menu(MenuEvent::Move(dir), fire))
+    }
+
+    /// The owner takes focus to `item`, which it holds first.
+    fn jump(&mut self, item: usize) {
+        self.on = item;
+        self.hold();
+        assert!(self.act(|tree, fire| tree.focus_on(&item.to_string(), fire)));
+    }
+
     fn offset(&mut self) -> f32 {
         let scroll = self.tree.scrolls()[0];
         self.tree.scrolled(scroll).unwrap().scroll.offset
@@ -1416,4 +1427,57 @@ fn a_fling_runs_through_a_window() {
     assert!(crossed > 30.0 && most <= 14);
     assert!(((long.runs - runs) as f32) < crossed, "not one an item");
     assert_eq!(long.frames(30), Default::default(), "it rests");
+}
+
+#[test]
+fn focus_goes_to_an_item_the_window_did_not_hold() {
+    let mut long = Long::new(2_000);
+    long.frames(3);
+    long.jump(1_500);
+    long.frames(1);
+    assert!(long.held.contains_key(&1_500), "held before it shows");
+    long.frames(180);
+    assert_eq!((long.on, long.top(1_500)), (1_500, 125.0), "in the middle");
+    assert!(long.span.from <= 1_497 && long.span.to >= 1_504);
+    assert_eq!(
+        long.tree.plate_rect().unwrap().0,
+        long.tree.rect("1500").unwrap()
+    );
+}
+
+/// A finger takes the focused item far out of view, and the next step goes on from it.
+#[test]
+fn an_item_with_focus_stays_held_out_of_view() {
+    let mut long = Long::new(2_000);
+    long.frames(3);
+    long.jump(10);
+    long.frames(90);
+    for _ in 0..6 {
+        drag(&mut long.tree, -900.0);
+        long.frames(30);
+    }
+    assert!(long.span.from > 80, "{:?}", long.span);
+    assert_eq!(
+        long.held.keys().copied().take(3).collect::<Vec<_>>(),
+        [9, 10, 11]
+    );
+    assert!(matches!(long.go(MenuDir::Down), Some(MenuPulse::Move)));
+    long.frames(120);
+    assert_eq!((long.on, long.top(11)), (11, 125.0));
+}
+
+#[test]
+fn an_item_that_goes_hands_focus_to_the_one_in_its_place() {
+    let mut long = Long::new(40);
+    long.frames(3);
+    long.jump(39);
+    long.frames(90);
+    long.count = 39;
+    long.tree.set(long.window, Attr::Count(39));
+    let gone = long.held.remove(&39).unwrap();
+    long.tree.remove(gone);
+    long.frames(90);
+    assert_eq!(long.on, 38);
+    assert_eq!(long.top(38), 300.0 - 50.0, "the end closes up");
+    assert!(matches!(long.go(MenuDir::Down), Some(MenuPulse::Boundary)));
 }
