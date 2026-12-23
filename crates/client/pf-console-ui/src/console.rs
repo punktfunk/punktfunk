@@ -186,6 +186,9 @@ impl Console {
             shell.start_connect_covered(intent);
         }
         let fonts = crate::theme::build_fonts()?;
+        // Outside the macro: a build with no subscriber drops the macro's arguments.
+        let edits = std::hint::black_box(dioxus_probe());
+        tracing::debug!(edits, "virtual DOM probe built");
         Ok(Console { shell, fonts })
     }
 
@@ -512,9 +515,39 @@ fn already_showing(top: Option<&Screen>, entry: &ConsoleEntry) -> bool {
     }
 }
 
+/// The element vocabulary `rsx!` may name, one element wide.
+mod dioxus_elements {
+    pub mod elements {
+        pub mod column {
+            pub const TAG_NAME: &str = "column";
+            pub const NAME_SPACE: Option<&str> = None;
+        }
+    }
+    pub use elements::*;
+}
+
+/// Builds a virtual DOM of one element so that every client binary links `dioxus-core`.
+/// Returns the number of edits. Delete it once a screen builds a real one.
+fn dioxus_probe() -> usize {
+    fn root() -> dioxus_core::Element {
+        dioxus_core_macro::rsx! {
+            column {}
+        }
+    }
+    dioxus_core::VirtualDom::new(root)
+        .rebuild_to_vec()
+        .edits
+        .len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_virtual_dom_builds_edits() {
+        assert!(dioxus_probe() > 0);
+    }
 
     #[test]
     fn frame_cost_closes_once_a_window() {

@@ -25,6 +25,7 @@ members = [
     "crates/client/pf-presenter",
     "crates/client/pf-console-ui",
     "crates/client/pf-console-app",
+    "crates/client/subsecond-stub",
     "crates/client/pf-bluetooth",
     "crates/client/pf-psvr2",
     "crates/host/punktfunk-host",
@@ -118,6 +119,8 @@ rusty_enet = { path = "crates/host/vendor/rusty_enet" }
 # mdns-sd 0.22.0, patched: a daemon caches only the records it reads, its cache and timers are
 # capped, and every cached record expires. Its README.punktfunk.md lists the patches.
 mdns-sd = { path = "crates/core/vendor/mdns-sd" }
+# A stand-in for the hot-patcher `dioxus-core` depends on: no `dlopen`, `mmap` or `wasm-bindgen`.
+subsecond = { path = "crates/client/subsecond-stub" }
 
 [workspace.package]
 version = "0.49.0"
