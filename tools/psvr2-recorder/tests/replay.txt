@@ -37,6 +37,7 @@ camera calibration: 4 cameras, 3 links between them
   camera 2: 1016 x 1016, focal 400.5 and 401.5, centre 508.0 and 507.0
   camera 3: 1016 x 1016, focal 400.5 and 401.5, centre 508.0 and 507.0
   entries, kind (bytes): 0x11 (2048)
+vr camera fit: none, starts=0 refused=""
 left controller: 0 missed, 0 refused, calibration read
 right controller: 0 missed, 1 refused, calibration not read
 

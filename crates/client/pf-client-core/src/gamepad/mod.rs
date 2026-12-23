@@ -17,9 +17,8 @@
 //! `worker` owns SDL and the forwarded slots; `numbers` keeps the player numbers, and a slot's
 //! wire index is its number minus one; `route` decides where pad input goes, through each
 //! slot's [`crate::shortcuts::Engine`]; `feedback` decides what rumble and HID output a pad is
-//! told; `ds5` builds the DualSense effects packets.
+//! told; [`crate::ds5`] builds the DualSense effects packets.
 
-mod ds5;
 mod feedback;
 mod numbers;
 mod route;

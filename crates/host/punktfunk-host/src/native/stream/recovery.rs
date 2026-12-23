@@ -125,7 +125,8 @@ impl StreamState {
     /// The rate to move to: reconfigure in place when the encoder can, else rebuild it at the new
     /// rate ([`RebuildAsk::Bitrate`]), and tell the ceiling what the encoder made of it. It is the
     /// client's latest ask, or what the host's rule decided. A decided rate is tried once an epoch:
-    /// an encoder that applied less of it, or whose rebuild failed, would do so every tick.
+    /// an encoder that applied less of it, or whose rebuild failed, would do so every tick. One
+    /// that was rebuilt for its last rate waits until [`rebuild_due`].
     ///
     /// A client's ask arrives already resolved against the ceiling: the control task spends it
     /// there, so the ack and the encoder never disagree. Clamping again here would make an ack the
@@ -141,7 +142,13 @@ impl StreamState {
         let mut want_kbps = None;
         if let Some(decided) = &self.shared.decided {
             let target = decided.ask_kbps();
-            want_kbps = target.filter(|&k| self.asked != Some((k, self.live.epoch)));
+            let waits = |k| {
+                let since = self.rate_rebuilt.map(|at| at.elapsed());
+                since.is_some_and(|since| {
+                    !crate::native::abr::rebuild_due(self.live.bitrate_kbps, k, since)
+                })
+            };
+            want_kbps = target.filter(|&k| self.asked != Some((k, self.live.epoch)) && !waits(k));
         }
         while let Ok(k) = self.ends.bitrate_rx.try_recv() {
             want_kbps = Some(k);
@@ -152,7 +159,9 @@ impl StreamState {
         let Some(new_kbps) = want_kbps.filter(|&k| k != self.live.bitrate_kbps) else {
             return;
         };
+        self.rate_rebuilt = None;
         if !self.retarget_in_place(new_kbps) {
+            self.rate_rebuilt = Some(std::time::Instant::now());
             let from_kbps = self.live.bitrate_kbps;
             match self.rebuild(RebuildAsk::Bitrate(new_kbps)) {
                 Ok(Rebuilt::Built) => tracing::info!(

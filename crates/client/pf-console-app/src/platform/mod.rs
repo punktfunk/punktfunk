@@ -406,6 +406,25 @@ pub enum PadFeedback {
     Haptics(bool),
 }
 
+/// A key a TV remote has and a keyboard does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteKey {
+    Back,
+    Menu,
+}
+
+/// What a keyboard, a mouse or a TV remote did. A remote's arrows and OK are the keyboard's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KeyMouse {
+    /// A key by its wire code, a Windows virtual key. `repeat` is the system's own repeat of a
+    /// key that stays down.
+    Key { vk: u8, down: bool, repeat: bool },
+    /// The press; its release says nothing.
+    Remote(RemoteKey),
+    /// A move, a button or a scroll, as the wire carries it.
+    Mouse(punktfunk_core::input::InputEvent),
+}
+
 /// Every pad the console reports. Polled by the input thread.
 pub trait Pads: Send {
     /// Appends one sample per connected pad.
@@ -436,6 +455,10 @@ pub trait Pads: Send {
     fn touch_screen(&self) -> bool {
         false
     }
+
+    /// Appends what keyboards, mice and remotes did since the last call, in order. Nothing on a
+    /// console with pads alone.
+    fn keys(&mut self, _out: &mut Vec<KeyMouse>) {}
 }
 
 /// Where identity, settings, logs and bundles live.

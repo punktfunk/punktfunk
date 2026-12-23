@@ -294,6 +294,16 @@ pub enum LibraryError {
 }
 
 impl LibraryError {
+    /// Whether a shelf that failed offers Retry: the host was silent, slow or garbled, or failed
+    /// on its own side. A refusal and a certificate stay as they are however often it is asked.
+    pub fn can_retry(&self) -> bool {
+        match self {
+            Self::Unreachable(_) | Self::Timeout(_) | Self::BadReply(_) => true,
+            Self::Http(status) => *status >= 500,
+            Self::NotPaired | Self::PinMismatch | Self::Tls(_) | Self::Identity(_) => false,
+        }
+    }
+
     /// Whether the call ended without the host's verdict. `false` is a refusal, which stays
     /// one however often it is asked.
     #[cfg(any(fetch, test))]
@@ -2305,6 +2315,29 @@ mod tests {
             assert_eq!(e.to_string(), phrase, "{e:?}");
             let (_, asks, _) = open_script(None, (true, true), vec![Err(e), Ok(1)], None);
             assert_eq!(asks, 2);
+        }
+    }
+
+    /// Retry is offered where asking again could work. Every refusal is a 4xx, a locked
+    /// profile's included.
+    #[test]
+    fn a_failed_shelf_offers_retry_where_asking_again_could_work() {
+        let why = || "the cause".to_string();
+        let kinds = [
+            (LibraryError::Unreachable(why()), true),
+            (LibraryError::Timeout(why()), true),
+            (LibraryError::BadReply(why()), true),
+            (LibraryError::Http(500), true),
+            (LibraryError::Http(503), true),
+            (LibraryError::Http(404), false),
+            (LibraryError::Http(409), false),
+            (LibraryError::NotPaired, false),
+            (LibraryError::PinMismatch, false),
+            (LibraryError::Tls(why()), false),
+            (LibraryError::Identity(why()), false),
+        ];
+        for (error, retry) in kinds {
+            assert_eq!(error.can_retry(), retry, "{error:?}");
         }
     }
 

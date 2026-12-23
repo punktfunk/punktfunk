@@ -2,23 +2,25 @@
 //! keeps the presence pips, waking a host, its power actions and screens, the log upload, the
 //! speed test and the host's profiles. Each runs on a thread of its own and answers through the
 //! shell's model or a channel the tick drains.
-use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use pf_client_core::connect::{self, WakeOutcome, Woken};
 use pf_client_core::display_targets::{Pick, Targets};
 use pf_client_core::host_actions;
 use pf_client_core::host_list::same_host;
 use pf_client_core::library::{agent_within, fetch_host_art};
 use pf_client_core::profiles::{enumerate, start_seat};
 use pf_client_core::trust::{self, Answered, HostEdit};
+use pf_client_core::wol;
 use pf_console_ui::{
-    ConsoleHandles, HostRow, LibraryPhase, PairPhase, PairStatus, ProfilesAnswer, RequestKey,
-    SeatWake, SpeedPhase, Stale, WakeStatus,
+    LibraryPhase, PairPhase, PairStatus, ProfilesAnswer, RequestKey, SeatWake, SpeedPhase, Stale,
+    WakeStatus,
 };
 use punktfunk_core::client::{NativeClient, PairedHost, PqPin};
+use punktfunk_core::PunktfunkError;
 
 use super::logs::{upload_to_host, HostTarget};
 use super::{profiles, rows, Service};
@@ -28,12 +30,7 @@ use crate::services::library::{
 };
 use crate::services::power::{self, PowerRights};
 use crate::services::store::{self, shared};
-use crate::services::{budget, screens, wol};
-
-/// The wake loop's budget and cadence — the desktop's, so a host woken from the console and from a
-/// laptop give up at the same moment.
-const WAKE_TIMEOUT: Duration = Duration::from_secs(90);
-const WAKE_RESEND_EVERY: Duration = Duration::from_secs(6);
+use crate::services::{budget, screens};
 
 /// Max time per tick to adopt art. Half a 60 Hz frame; a burst costs a visible beat, not a stall.
 const ART_DRAIN_BUDGET: Duration = Duration::from_millis(8);
@@ -53,6 +50,12 @@ pub(super) struct PairOutcome {
     pub(super) os: String,
     pub(super) result: Result<PairedHost, String>,
 }
+
+/// The pairings that ended and are not saved yet. The [`Service`] that serves next saves them,
+/// so a client that makes a service per menu gives each the same list: a pairing can end while
+/// no menu is up, and its host already lists this console.
+#[derive(Clone, Default)]
+pub struct Pairings(pub(super) Arc<Mutex<Vec<PairOutcome>>>);
 
 /// One host the sweep will ask about. A struct rather than a tuple because five fields in a
 /// row is exactly where positional access stops being readable.
@@ -77,7 +80,7 @@ pub(super) struct Swept {
     pub(super) online: bool,
     pub(super) rights: Option<PowerRights>,
     pub(super) screens: Option<Option<Targets>>,
-    /// The record asked and where it answered, for [`Service::settle_sweep`].
+    /// The record asked and where it answered, for [`Service::settle`].
     pub(super) asked: trust::KnownHost,
     pub(super) found: Answered,
 }
@@ -129,11 +132,7 @@ impl Service {
         self.art = None;
         // Unpinned, this console's certificate and the covers' fetches go to whoever answers.
         let Some(name) = shared::parse_fp(fp_hex) else {
-            let phase = LibraryPhase::Error {
-                title: pf_l10n::client::lib_load_failed().into(),
-                body: sentence(&LibraryError::NotPaired),
-                can_retry: false,
-            };
+            let phase = shelf_error(&LibraryError::NotPaired);
             self.handles.library.set_phase(&req, phase);
             return;
         };
@@ -153,23 +152,7 @@ impl Service {
             Ok(games) => games,
             Err(e) => {
                 tracing::warn!("console: library fetch failed: {e:?}");
-                // Retry only what asking again could answer differently. A rejected certificate
-                // does not become acceptable by repeating the question, and neither does an
-                // identity this device can't load.
-                let can_retry = matches!(
-                    e,
-                    LibraryError::Unreachable(_)
-                        | LibraryError::Timeout(_)
-                        | LibraryError::BadReply(_)
-                );
-                self.handles.library.set_phase(
-                    &req,
-                    LibraryPhase::Error {
-                        title: pf_l10n::client::lib_load_failed().into(),
-                        body: sentence(&e),
-                        can_retry,
-                    },
-                );
+                self.handles.library.set_phase(&req, shelf_error(&e));
                 return;
             }
         };
@@ -230,27 +213,32 @@ impl Service {
         (name, mgmt_port, mac, os)
     }
 
-    /// Run one pairing on its own thread: `ask` is the PIN ceremony or a request for access.
-    /// Reports Busy under `req` now; [`Self::drain_pair`] reports Paired or Failed.
+    /// Run one pairing on its own thread: `ask` is the PIN ceremony or a request for access, and
+    /// `wording` says to the player why it failed. Reports Busy under `req` now;
+    /// [`Self::drain_pairings`] saves the host and reports Paired or Failed.
     pub(super) fn start_pair(
         &mut self,
         addr: String,
         port: u16,
         req: RequestKey,
-        ask: impl FnOnce(&str, u16, &(String, String)) -> Result<PairedHost, String> + Send + 'static,
+        wording: fn(&PunktfunkError) -> String,
+        ask: impl FnOnce(&str, u16, &(String, String)) -> Result<PairedHost, PunktfunkError>
+            + Send
+            + 'static,
     ) {
         let (name, mgmt_port, mac, os) = self.advert_facts(&addr, port);
         self.handles.console.set_pair(PairStatus {
             req: req.clone(),
             phase: PairPhase::Busy,
         });
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.pair = Some(rx);
+        let ended = self.pairings.clone();
         let identity = self.identity.clone();
         spawn("pf-console-pair", move || {
-            let result = ask(&addr, port, &identity);
-            // A failed send just means the ceremony was cancelled and nobody is listening.
-            let _ = tx.send(PairOutcome {
+            let result = ask(&addr, port, &identity).map_err(|e| {
+                tracing::warn!(error = %e, "console: pairing failed");
+                wording(&e)
+            });
+            ended.0.lock().unwrap().push(PairOutcome {
                 req,
                 name,
                 addr,
@@ -263,35 +251,35 @@ impl Service {
         });
     }
 
-    pub(super) fn drain_pair(&mut self) {
-        let Some(rx) = &self.pair else { return };
-        let Ok(outcome) = rx.try_recv() else { return };
-        self.pair = None;
-        let req = outcome.req.clone();
-        let paired = match &outcome.result {
-            Ok(paired) => *paired,
-            Err(e) => {
-                tracing::warn!("console: pairing failed: {e}");
-                let phase = PairPhase::Failed(e.clone());
+    /// Saves every pairing that ended with a pin, also one the player left before it ended. The
+    /// shell shows only the answer to its newest request.
+    pub(super) fn drain_pairings(&mut self) {
+        let ended = std::mem::take(&mut *self.pairings.0.lock().unwrap());
+        for outcome in ended {
+            let req = outcome.req.clone();
+            let phase = match outcome.result.clone() {
+                Ok(paired) => {
+                    tracing::info!("console: paired with {}:{}", outcome.addr, outcome.port);
+                    let key = self.remember_paired(outcome, paired);
+                    PairPhase::Paired { key }
+                }
+                Err(why) => PairPhase::Failed(why),
+            };
+            if self.handles.console.pair().req == req {
                 self.handles.console.set_pair(PairStatus { req, phase });
-                return;
             }
-        };
-        tracing::info!("console: paired with {}:{}", outcome.addr, outcome.port);
-        let key = self.remember_paired(outcome, paired);
-        let phase = PairPhase::Paired { key };
-        self.handles.console.set_pair(PairStatus { req, phase });
+        }
     }
 
     /// Pairs with `addr:port` on this thread and saves the host: a scripted run that carries the
-    /// host's PIN, with nobody at the pad to type it.
+    /// host's PIN, with nobody at the pad to type it. The error is for the run's log.
     pub fn pair_now(
         &mut self,
         addr: &str,
         port: u16,
         pin: &str,
         device_name: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), PunktfunkError> {
         let (name, mgmt_port, mac, os) = self.advert_facts(addr, port);
         let identity = (self.identity.0.as_str(), self.identity.1.as_str());
         let pq = store::pq_offer();
@@ -303,8 +291,7 @@ impl Service {
             pin,
             device_name,
             budget::HOST_WAIT,
-        )
-        .map_err(|e| crate::core::errors::pair_message(&e))?;
+        )?;
         tracing::info!("console: paired with {addr}:{port}");
         let outcome = PairOutcome {
             req: RequestKey::default(),
@@ -439,7 +426,8 @@ impl Service {
         }
         if done {
             self.sweep = None;
-            self.settle_sweep();
+            let swept = std::mem::take(&mut self.swept);
+            self.settle(swept);
         }
     }
 
@@ -462,33 +450,89 @@ impl Service {
         self.rows_dirty |= self.reachable.insert(key, online) != Some(online);
     }
 
-    /// Reports each tick under `req`, onto the card the shell raised as it sent the `Wake`.
+    /// Wakes the saved host of the row `key` and waits for it on a thread of its own, by the wait
+    /// every client shares ([`connect::wake_and_wait_with`]). Each tick lands under `req`, on the
+    /// card the shell raised as it sent the `Wake`. A host that came up goes to
+    /// [`Self::drain_woken`]; one that timed out leaves its card up for Retry, a new `Wake`.
     pub(super) fn start_wake(&mut self, key: &str, then_connect: bool, req: RequestKey) {
         self.stop();
         let Some(row) = self.rows().into_iter().find(|r| r.key == key) else {
             return;
         };
-        let state = self.store.snapshot();
-        let macs = shared::find_known(&state.known_hosts, key)
-            .map(|i| state.known_hosts[i].mac.clone())
-            .unwrap_or_default();
-        if macs.is_empty() {
-            self.notice(pf_l10n::console::console_dial_no_wake_address(&row.name));
+        let card = WakeStatus {
+            req,
+            key: row.key,
+            name: row.name,
+            seconds: 0,
+            timed_out: false,
+            online: false,
+            then_connect,
+        };
+        let saved = self.store.with(|s| {
+            let i = shared::find_known(&s.known_hosts, key)?;
+            Some(s.known_hosts[i].shared.clone())
+        });
+        let Some(host) = saved.filter(|h| !h.mac.is_empty()) else {
+            self.notice(pf_l10n::console::console_dial_no_wake_address(&card.name));
             // Nothing to send: end the card the shell opened.
             self.handles.console.set_wake(Some(WakeStatus {
-                req,
-                key: row.key,
-                name: row.name,
-                seconds: 0,
                 timed_out: true,
-                online: false,
-                then_connect,
+                ..card
             }));
             return;
-        }
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.wake_cancel = Some(cancel.clone());
-        spawn_wake(self.handles.clone(), row, macs, then_connect, req, cancel);
+        let (heard, advert) = std::sync::mpsc::channel();
+        if let Some(d) = self.adverts().find(|d| same_host(&host, d)) {
+            let _ = heard.send((d.addr.clone(), d.port));
+        }
+        self.waking = Some((host.clone(), heard));
+        let (console, woken) = (self.handles.console.clone(), self.woken_tx.clone());
+        spawn("pf-console-wake", move || {
+            let target = connect::HostTarget::from(&host);
+            // The wait sends its first packet after its first probe, and a host that sleeps spends
+            // all of that one.
+            wol::wake(&target.mac, target.addr.parse().ok());
+            let mut seconds = 0;
+            let each = |tick: &connect::WakeTick| {
+                // The shell closed a cancelled wake's card, so no later tick lands on one.
+                if cancel.load(Ordering::SeqCst) {
+                    return false;
+                }
+                seconds = tick.seconds as u32;
+                console.set_wake(Some(WakeStatus {
+                    seconds,
+                    timed_out: tick.outcome == Some(WakeOutcome::TimedOut),
+                    ..card.clone()
+                }));
+                true
+            };
+            let advert = || advert.try_iter().last();
+            let probe = budget::PROBE;
+            let ended = connect::wake_and_wait_with(&target, host.keep_addr, probe, advert, each);
+            if let Woken::At(at) = ended {
+                let found = Answered {
+                    at: Some((at.addr, at.port)),
+                    who: None,
+                };
+                let status = WakeStatus {
+                    seconds,
+                    online: true,
+                    ..card
+                };
+                let _ = woken.send((host, found, status));
+            }
+        });
+    }
+
+    /// Moves a woken host to where it answered. Its online status waits in [`Service::woke`] for
+    /// the rows that carry that address: the shell dials the row.
+    pub(super) fn drain_woken(&mut self) {
+        while let Ok((host, found, status)) = self.woken.try_recv() {
+            self.settle(vec![(host, found)]);
+            self.woke = Some(status);
+        }
     }
 
     pub(super) fn host_action(
@@ -520,7 +564,7 @@ impl Service {
                     ));
                 }
                 Err(e) => {
-                    let why = sentence(&e);
+                    let why = phrase(&sentence(&e));
                     tracing::warn!("console: {host_name} refused {action_id}: {why}");
                     console.set_notice(pf_l10n::client::hostcard_action_failed(&label, why));
                 }
@@ -674,65 +718,21 @@ impl Service {
     }
 }
 
+/// What the shelf shows for a library that did not load.
+fn shelf_error(e: &LibraryError) -> LibraryPhase {
+    LibraryPhase::Error {
+        title: pf_l10n::client::lib_load_failed().into(),
+        body: sentence(e),
+        can_retry: e.can_retry(),
+    }
+}
+
 /// Runs `work` on a thread named `name`. A thread that can't start drops its work.
 fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .name(name.into())
         .spawn(work)
         .ok();
-}
-
-/// The wake-and-wait loop: re-send the magic packet every 6 s, probe once a second, give up at
-/// 90 s. Each tick lands under `req`, so only this wake's card takes it; the shell reads
-/// `online`/`timed_out` and acts.
-///
-/// A cancelled worker writes nothing: the shell closed its card as it sent `CancelWake`, and a
-/// fresh `Wake` has a card of its own.
-fn spawn_wake(
-    handles: ConsoleHandles,
-    row: HostRow,
-    macs: Vec<String>,
-    then_connect: bool,
-    req: RequestKey,
-    cancel: Arc<AtomicBool>,
-) {
-    spawn("pf-console-wake", move || {
-        let last_ip = row.addr.parse::<Ipv4Addr>().ok();
-        let started = Instant::now();
-        let mut last_packet: Option<Instant> = None;
-        loop {
-            if cancel.load(Ordering::SeqCst) {
-                return;
-            }
-            let elapsed = started.elapsed();
-            let timed_out = elapsed >= WAKE_TIMEOUT;
-            if !timed_out && last_packet.is_none_or(|t| t.elapsed() >= WAKE_RESEND_EVERY) {
-                wol::wake_and_log(&macs, last_ip, &row.name);
-                last_packet = Some(Instant::now());
-            }
-            let online = NativeClient::probe(&row.addr, row.port, budget::PROBE);
-            // Again after the probe, which blocks for up to `budget::PROBE` — where a cancel
-            // against a sleeping host almost always lands.
-            if cancel.load(Ordering::SeqCst) {
-                return;
-            }
-            handles.console.set_wake(Some(WakeStatus {
-                req: req.clone(),
-                key: row.key.clone(),
-                name: row.name.clone(),
-                seconds: elapsed.as_secs() as u32,
-                timed_out,
-                online,
-                then_connect,
-            }));
-            if online || timed_out {
-                // Awake → the shell connects and cancels; timed out → the card waits for
-                // Retry, which spawns a fresh one. Either way this thread is done.
-                return;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-    });
 }
 
 /// Fetch every title's poster in the background and hand the shell its bytes. One agent for

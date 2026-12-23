@@ -153,6 +153,9 @@ public final class VrStreamSession: @unchecked Sendable {
     private let submitLock = NSLock()
     /// Frame shown to light leaving the panel, as the presenter predicts poses for it.
     private let photonLatencyUs: UInt32
+    /// Shows a flat game, as the live link's screen layout says. The screen stays while the link is lost
+    /// and goes when the next one lands or the stream ends. The control queue's.
+    private let roomScreen: VrRoomScreenFeed
     private var started = false // the control queue's
     private var ask: VrHeadset? // set before the first dial, read by every dial
 
@@ -227,6 +230,7 @@ public final class VrStreamSession: @unchecked Sendable {
         self.dial = dial
         self.redial = redial
         self.onState = onState
+        roomScreen = VrRoomScreenFeed(control: control) { [shared] in shared.withLockUnchecked { $0.presenter } }
         // A rate the panel has no mode for stays unmeasured here; the presenter refuses it at start.
         photonLatencyUs = VrDisplay.milliHz[refreshHz].map {
             UInt32((VrPresenter.photonDelayRefreshes / Double($0) * 1e9).rounded())
@@ -397,6 +401,7 @@ public final class VrStreamSession: @unchecked Sendable {
             return
         }
         redial.streamed()
+        roomScreen.hide()
         let codec = link.codec, offset = link.clockOffsetNs
         shared.withLockUnchecked { s in
             s.link = link
@@ -413,6 +418,7 @@ public final class VrStreamSession: @unchecked Sendable {
             signal.add(data: 1)
         })
         passOutputs(of: link)
+        followLayout(of: link)
         DispatchQueue.main.async { [self, weak link] in
             MainActor.assumeIsolated {
                 // An end since then closes the link from the teardown.
@@ -529,9 +535,19 @@ public final class VrStreamSession: @unchecked Sendable {
         }
     }
 
+    /// Looks at the host's screen layout every `VrRoomScreenFeed.lookS`, until the link is gone.
+    private func followLayout(of link: VrStreamLink) {
+        control.asyncAfter(deadline: .now() + VrRoomScreenFeed.lookS) { [weak self, weak link] in
+            guard let self, let link, shared.withLockUnchecked({ !$0.ended && $0.link === link }) else { return }
+            roomScreen.look(at: link)
+            followLayout(of: link)
+        }
+    }
+
     /// The control queue: the link ended by itself. A lost link is dialed again.
     private func streamEnded(_ link: VrStreamLink, _ how: VrStreamEnd) {
         guard parts.detachLink(if: link) != nil else { return }
+        roomScreen.linkLost()
         link.close(quit: false)
         if how == .connectionLost { redialAfterLoss() } else { end(how) }
     }
@@ -576,7 +592,7 @@ public final class VrStreamSession: @unchecked Sendable {
 
     private var parts: Parts {
         Parts(shared: shared, control: control, poseSignal: poseSignal, poseQueue: poseQueue,
-              submitLock: submitLock, headset: headset, levels: levels, controllers: controllers,
+              submitLock: submitLock, roomScreen: roomScreen, headset: headset, levels: levels, controllers: controllers,
               released: released, releaseWaitS: releaseWaitS, holdS: holdS, onState: onState)
     }
 
@@ -590,6 +606,7 @@ public final class VrStreamSession: @unchecked Sendable {
         let poseSignal: DispatchSourceUserDataAdd
         let poseQueue: DispatchQueue
         let submitLock: NSLock
+        let roomScreen: VrRoomScreenFeed
         let headset: VrHeadsetPort
         let levels: VrLevels
         let controllers: VrControllersPort?
@@ -618,6 +635,8 @@ public final class VrStreamSession: @unchecked Sendable {
         func teardown(_ reason: VrStreamEnd) {
             poseSignal.cancel()
             let link = detachLink()
+            // The end's words then stand in the waiting room, not on a game that is gone.
+            roomScreen.hide()
             // Again: a link that landed as the stream ended opens them after the end's close. Before
             // the link's close, which waits for its threads, so a motor stops at once.
             controllers?.close(in: released)

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<addon id="repository.punktfunk" name="Punktfunk repository" version="1.0.0" provider-name="unom">
+  <extension point="xbmc.addon.repository">
+    <dir>
+      <info>https://git.unom.io/api/packages/unom/generic/punktfunk-kodi/latest/addons.xml</info>
+      <checksum verify="sha256">https://git.unom.io/api/packages/unom/generic/punktfunk-kodi/latest/addons.xml.sha256</checksum>
+      <datadir>https://git.unom.io/api/packages/unom/generic/punktfunk-kodi</datadir>
+      <hashes>sha256</hashes>
+    </dir>
+  </extension>
+  <extension point="xbmc.addon.metadata">
+    <platform>all</platform>
+    <summary lang="en_GB">Installs Punktfunk and keeps it up to date</summary>
+    <license>MIT OR Apache-2.0</license>
+    <source>https://git.unom.io/unom/punktfunk</source>
+    <assets>
+      <icon>icon.png</icon>
+    </assets>
+  </extension>
+</addon>

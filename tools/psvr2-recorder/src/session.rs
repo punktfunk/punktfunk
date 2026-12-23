@@ -1006,7 +1006,7 @@ mod tests {
             .any(|(_, n)| n.starts_with("step=4.04 resumes")));
         assert_eq!(
             said(&rig, "The left controller is off. Press PS on it."),
-            []
+            [0u64; 0]
         );
         assert_eq!(said(&rig, "Left is on.").len(), 3, "the cold starts alone");
     }
