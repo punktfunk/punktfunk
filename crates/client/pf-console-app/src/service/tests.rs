@@ -24,6 +24,7 @@ use crate::services::store::shared::known_host_key;
 use crate::services::store::StateWriter;
 
 mod requests;
+mod wake;
 
 const PIN: [u8; 32] = [0xab; 32];
 const OTHER: [u8; 32] = [0x22; 32];
@@ -641,11 +642,10 @@ fn a_sweep_moves_a_host_where_it_answered_unless_its_address_is_kept() {
         at: Some((addr.into(), port)),
         who: None,
     };
-    run.service.swept = vec![
+    run.service.settle(vec![
         (desk.shared, at("100.64.0.2", 9800)),
         (study.shared, at("10.0.0.8", 9777)),
-    ];
-    run.service.settle_sweep();
+    ]);
     let doc = run.doc();
     let (desk, study) = (&doc.known_hosts[0], &doc.known_hosts[1]);
     assert_eq!((desk.addr.as_str(), desk.port), ("100.64.0.2", 9800));

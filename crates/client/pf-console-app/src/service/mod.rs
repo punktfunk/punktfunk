@@ -28,7 +28,7 @@ use pf_client_core::display_targets::{Pick, Targets};
 use pf_client_core::host_list::same_host;
 use pf_client_core::library::GameOverrides;
 use pf_client_core::trust::{self, Answered, HostEdit};
-use pf_console_ui::{ConsoleCmd, ConsoleHandles, RequestKey};
+use pf_console_ui::{ConsoleCmd, ConsoleHandles, RequestKey, WakeStatus};
 use punktfunk_core::client::{NativeClient, PqPin};
 use punktfunk_core::PunktfunkError;
 
@@ -135,6 +135,13 @@ pub struct Service {
     pair_cancel: Option<(RequestKey, Arc<AtomicBool>)>,
     /// Set for the wake worker to see; taking it is how a cancel or a second wake stops it.
     wake_cancel: Option<Arc<AtomicBool>>,
+    /// The host being woken, and where its worker hears of the addresses it advertises from.
+    waking: Option<(trust::KnownHost, Sender<(String, u16)>)>,
+    /// A woken host as it was saved, where it answered and its online status, from the worker.
+    woken_tx: Sender<(trust::KnownHost, Answered, WakeStatus)>,
+    woken: Receiver<(trust::KnownHost, Answered, WakeStatus)>,
+    /// A woken host's online status, until the rows with the address it answered at are out.
+    woke: Option<WakeStatus>,
     /// The console's input test is up: the menu loop feeds it the pads instead of menu moves.
     pad_test: bool,
 }
@@ -153,6 +160,7 @@ impl Service {
         let (picked_tx, picked) = std::sync::mpsc::channel();
         let (pq_kept_tx, pq_kept) = std::sync::mpsc::channel();
         let (typed_tx, typed) = std::sync::mpsc::channel();
+        let (woken_tx, woken) = std::sync::mpsc::channel();
         Self {
             handles,
             store,
@@ -180,6 +188,10 @@ impl Service {
             pairings: Pairings::default(),
             pair_cancel: None,
             wake_cancel: None,
+            waking: None,
+            woken_tx,
+            woken,
+            woke: None,
             pad_test: false,
         }
     }
@@ -204,10 +216,14 @@ impl Service {
             self.service();
         }
         self.publish_rows();
+        if let Some(status) = self.woke.take() {
+            self.handles.console.set_wake(Some(status));
+        }
     }
 
-    /// The background's answers, on the service cadence: adverts, sweeps, games, art, pairing,
-    /// the rows a screen pick read back, and the ML-DSA-87 pins a speed test's dial changed.
+    /// The background's answers, on the service cadence: adverts, sweeps, games, art, pairing, a
+    /// woken host, the rows a screen pick read back, and the ML-DSA-87 pins a speed test's dial
+    /// changed.
     fn service(&mut self) {
         self.hear_adverts();
         self.drain_sweep();
@@ -215,6 +231,7 @@ impl Service {
         self.drain_games();
         self.drain_art();
         self.drain_pairings();
+        self.drain_woken();
         for (key, rows) in self.picked.try_iter() {
             self.screens.insert(key, (Instant::now(), Some(rows)));
             self.rows_dirty = true;
@@ -225,13 +242,18 @@ impl Service {
         }
     }
 
-    /// Folds what the browse heard into the live adverts, and teaches each advert's saved host
-    /// what it carries.
+    /// Folds what the browse heard into the live adverts, teaches each advert's saved host what it
+    /// carries, and tells a wake where its host advertises from.
     fn hear_adverts(&mut self) {
         let Some(browse) = self.client.browse.as_mut() else {
             return;
         };
         let arrived = browse.poll();
+        if let Some((waking, heard)) = &self.waking {
+            for d in arrived.iter().filter(|d| same_host(waking, d)) {
+                let _ = heard.send((d.addr.clone(), d.port));
+            }
+        }
         for host in &arrived {
             self.store.edit(|state| {
                 let mut changed = false;
@@ -261,6 +283,7 @@ impl Service {
         if let Some(cancel) = self.wake_cancel.take() {
             cancel.store(true, Ordering::SeqCst);
         }
+        self.waking = None;
         self.keep_pq_pins();
     }
 

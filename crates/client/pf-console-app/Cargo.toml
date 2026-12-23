@@ -37,6 +37,8 @@ skia-safe = { version = "0.158", features = ["textlayout"] }
 pf-l10n = { path = "../../../l10n", features = ["pseudo"] }
 # The tests' host answers over TLS.
 rustls = { workspace = true }
+# The tests' host answers a QUIC handshake.
+tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [lints]
 workspace = true

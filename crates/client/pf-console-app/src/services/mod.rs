@@ -10,4 +10,3 @@ pub mod screens;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod test_host;
-pub mod wol;

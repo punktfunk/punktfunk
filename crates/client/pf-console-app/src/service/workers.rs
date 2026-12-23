@@ -2,21 +2,22 @@
 //! keeps the presence pips, waking a host, its power actions and screens, the log upload, the
 //! speed test and the host's profiles. Each runs on a thread of its own and answers through the
 //! shell's model or a channel the tick drains.
-use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use pf_client_core::connect::{self, WakeOutcome, Woken};
 use pf_client_core::display_targets::{Pick, Targets};
 use pf_client_core::host_actions;
 use pf_client_core::host_list::same_host;
 use pf_client_core::library::{agent_within, fetch_host_art};
 use pf_client_core::profiles::{enumerate, start_seat};
 use pf_client_core::trust::{self, Answered, HostEdit};
+use pf_client_core::wol;
 use pf_console_ui::{
-    ConsoleHandles, HostRow, LibraryPhase, PairPhase, PairStatus, ProfilesAnswer, RequestKey,
-    SeatWake, SpeedPhase, Stale, WakeStatus,
+    LibraryPhase, PairPhase, PairStatus, ProfilesAnswer, RequestKey, SeatWake, SpeedPhase, Stale,
+    WakeStatus,
 };
 use punktfunk_core::client::{NativeClient, PairedHost, PqPin};
 use punktfunk_core::PunktfunkError;
@@ -29,12 +30,7 @@ use crate::services::library::{
 };
 use crate::services::power::{self, PowerRights};
 use crate::services::store::{self, shared};
-use crate::services::{budget, screens, wol};
-
-/// The wake loop's budget and cadence — the desktop's, so a host woken from the console and from a
-/// laptop give up at the same moment.
-const WAKE_TIMEOUT: Duration = Duration::from_secs(90);
-const WAKE_RESEND_EVERY: Duration = Duration::from_secs(6);
+use crate::services::{budget, screens};
 
 /// Max time per tick to adopt art. Half a 60 Hz frame; a burst costs a visible beat, not a stall.
 const ART_DRAIN_BUDGET: Duration = Duration::from_millis(8);
@@ -84,7 +80,7 @@ pub(super) struct Swept {
     pub(super) online: bool,
     pub(super) rights: Option<PowerRights>,
     pub(super) screens: Option<Option<Targets>>,
-    /// The record asked and where it answered, for [`Service::settle_sweep`].
+    /// The record asked and where it answered, for [`Service::settle`].
     pub(super) asked: trust::KnownHost,
     pub(super) found: Answered,
 }
@@ -450,7 +446,8 @@ impl Service {
         }
         if done {
             self.sweep = None;
-            self.settle_sweep();
+            let swept = std::mem::take(&mut self.swept);
+            self.settle(swept);
         }
     }
 
@@ -473,33 +470,89 @@ impl Service {
         self.rows_dirty |= self.reachable.insert(key, online) != Some(online);
     }
 
-    /// Reports each tick under `req`, onto the card the shell raised as it sent the `Wake`.
+    /// Wakes the saved host of the row `key` and waits for it on a thread of its own, by the wait
+    /// every client shares ([`connect::wake_and_wait_with`]). Each tick lands under `req`, on the
+    /// card the shell raised as it sent the `Wake`. A host that came up goes to
+    /// [`Self::drain_woken`]; one that timed out leaves its card up for Retry, a new `Wake`.
     pub(super) fn start_wake(&mut self, key: &str, then_connect: bool, req: RequestKey) {
         self.stop();
         let Some(row) = self.rows().into_iter().find(|r| r.key == key) else {
             return;
         };
-        let state = self.store.snapshot();
-        let macs = shared::find_known(&state.known_hosts, key)
-            .map(|i| state.known_hosts[i].mac.clone())
-            .unwrap_or_default();
-        if macs.is_empty() {
-            self.notice(pf_l10n::console::console_dial_no_wake_address(&row.name));
+        let card = WakeStatus {
+            req,
+            key: row.key,
+            name: row.name,
+            seconds: 0,
+            timed_out: false,
+            online: false,
+            then_connect,
+        };
+        let saved = self.store.with(|s| {
+            let i = shared::find_known(&s.known_hosts, key)?;
+            Some(s.known_hosts[i].shared.clone())
+        });
+        let Some(host) = saved.filter(|h| !h.mac.is_empty()) else {
+            self.notice(pf_l10n::console::console_dial_no_wake_address(&card.name));
             // Nothing to send: end the card the shell opened.
             self.handles.console.set_wake(Some(WakeStatus {
-                req,
-                key: row.key,
-                name: row.name,
-                seconds: 0,
                 timed_out: true,
-                online: false,
-                then_connect,
+                ..card
             }));
             return;
-        }
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.wake_cancel = Some(cancel.clone());
-        spawn_wake(self.handles.clone(), row, macs, then_connect, req, cancel);
+        let (heard, advert) = std::sync::mpsc::channel();
+        if let Some(d) = self.adverts().find(|d| same_host(&host, d)) {
+            let _ = heard.send((d.addr.clone(), d.port));
+        }
+        self.waking = Some((host.clone(), heard));
+        let (console, woken) = (self.handles.console.clone(), self.woken_tx.clone());
+        spawn("pf-console-wake", move || {
+            let target = connect::HostTarget::from(&host);
+            // The wait sends its first packet after its first probe, and a host that sleeps spends
+            // all of that one.
+            wol::wake(&target.mac, target.addr.parse().ok());
+            let mut seconds = 0;
+            let each = |tick: &connect::WakeTick| {
+                // The shell closed a cancelled wake's card, so no later tick lands on one.
+                if cancel.load(Ordering::SeqCst) {
+                    return false;
+                }
+                seconds = tick.seconds as u32;
+                console.set_wake(Some(WakeStatus {
+                    seconds,
+                    timed_out: tick.outcome == Some(WakeOutcome::TimedOut),
+                    ..card.clone()
+                }));
+                true
+            };
+            let advert = || advert.try_iter().last();
+            let probe = budget::PROBE;
+            let ended = connect::wake_and_wait_with(&target, host.keep_addr, probe, advert, each);
+            if let Woken::At(at) = ended {
+                let found = Answered {
+                    at: Some((at.addr, at.port)),
+                    who: None,
+                };
+                let status = WakeStatus {
+                    seconds,
+                    online: true,
+                    ..card
+                };
+                let _ = woken.send((host, found, status));
+            }
+        });
+    }
+
+    /// Moves a woken host to where it answered. Its online status waits in [`Service::woke`] for
+    /// the rows that carry that address: the shell dials the row.
+    pub(super) fn drain_woken(&mut self) {
+        while let Ok((host, found, status)) = self.woken.try_recv() {
+            self.settle(vec![(host, found)]);
+            self.woke = Some(status);
+        }
     }
 
     pub(super) fn host_action(
@@ -691,59 +744,6 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
         .name(name.into())
         .spawn(work)
         .ok();
-}
-
-/// The wake-and-wait loop: re-send the magic packet every 6 s, probe once a second, give up at
-/// 90 s. Each tick lands under `req`, so only this wake's card takes it; the shell reads
-/// `online`/`timed_out` and acts.
-///
-/// A cancelled worker writes nothing: the shell closed its card as it sent `CancelWake`, and a
-/// fresh `Wake` has a card of its own.
-fn spawn_wake(
-    handles: ConsoleHandles,
-    row: HostRow,
-    macs: Vec<String>,
-    then_connect: bool,
-    req: RequestKey,
-    cancel: Arc<AtomicBool>,
-) {
-    spawn("pf-console-wake", move || {
-        let last_ip = row.addr.parse::<Ipv4Addr>().ok();
-        let started = Instant::now();
-        let mut last_packet: Option<Instant> = None;
-        loop {
-            if cancel.load(Ordering::SeqCst) {
-                return;
-            }
-            let elapsed = started.elapsed();
-            let timed_out = elapsed >= WAKE_TIMEOUT;
-            if !timed_out && last_packet.is_none_or(|t| t.elapsed() >= WAKE_RESEND_EVERY) {
-                wol::wake_and_log(&macs, last_ip, &row.name);
-                last_packet = Some(Instant::now());
-            }
-            let online = NativeClient::probe(&row.addr, row.port, budget::PROBE);
-            // Again after the probe, which blocks for up to `budget::PROBE` — where a cancel
-            // against a sleeping host almost always lands.
-            if cancel.load(Ordering::SeqCst) {
-                return;
-            }
-            handles.console.set_wake(Some(WakeStatus {
-                req: req.clone(),
-                key: row.key.clone(),
-                name: row.name.clone(),
-                seconds: elapsed.as_secs() as u32,
-                timed_out,
-                online,
-                then_connect,
-            }));
-            if online || timed_out {
-                // Awake → the shell connects and cancels; timed out → the card waits for
-                // Retry, which spawns a fresh one. Either way this thread is done.
-                return;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-    });
 }
 
 /// Fetch every title's poster in the background and hand the shell its bytes. One agent for
