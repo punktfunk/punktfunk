@@ -704,6 +704,34 @@ fn a_turn_the_sensor_missed_is_believed_soon() {
     }
 }
 
+/// The same with the hand moving on, at up to 3 rad/s: too fast for the sensor's down to come back.
+/// Its lights are back 0.1 s after they last placed it. From 0.25 s on every fit is taken, and
+/// three solves confirm one: 12 exposures.
+#[test]
+fn a_turn_missed_in_motion_is_believed_soon() {
+    for degrees in [15.0f64, 25.0, 40.0] {
+        let turn = |t: i64| 0.3 + 0.75 * (4.0 * (t - START_NS) as f64 * 1e-9).sin();
+        let missed = move |t: i64| turn(t) + degrees.to_radians();
+        let mut w = World::with(rig());
+        w.at = Box::new(move |side, t| at_rest(side, [turn(t), 0.0, 0.0]));
+        let mut run = |count: usize, at: &dyn Fn(i64) -> Option<f64>| {
+            let one = |w: &mut World| {
+                let t = w.exposed;
+                w.turned(1, |side, _| Some(at_rest(side, [at(t)?, 0.0, 0.0])));
+                (0..2).all(|side| w.tracker.pose(side, t).is_some_and(|h| h.seen_ns == t))
+            };
+            (0..count).position(|_| one(&mut w))
+        };
+        assert!(run(60, &|t| Some(turn(t))).is_some());
+        run(6, &|_| None);
+        let waited = run(60, &|t| Some(missed(t)));
+        assert!(
+            waited.is_some_and(|n| n <= 12),
+            "{degrees}: waited {waited:?}"
+        );
+    }
+}
+
 /// A swing at 12 rad/s of which the sensor tells a fifth too little while the lights are out of
 /// view for 0.07 s: the first exposure with lights places the hand.
 #[test]

@@ -44,7 +44,8 @@ no Windows build compiles the solver.
     sensor's within 10 degrees and it moved slower than 12 m/s.
   - D, `K_REALIGN`: the alignment of the motion sensor's turn is taken afresh at every exposure.
   - `kTippedDeg`: a fit that puts down in another place than the motion sensor does is refused, in all three
-    steps, while the expected turn's down agrees with the sensor's (`kLevelDeg`).
+    steps, while the expected turn's down agrees with the sensor's (`kLevelDeg`). After 0.25 s without a
+    solve only a device at rest is still refused one (`kCalmRadS`).
   - A device whose motion sensor is silent, its turn known but no longer tracked, is followed but not
     searched for.
 - `joint_pose_solver.hpp`: added `WorkBudget`, `budget_spend` and `budget_refine_steps`, the work

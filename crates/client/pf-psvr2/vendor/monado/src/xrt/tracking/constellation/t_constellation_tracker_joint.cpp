@@ -50,6 +50,12 @@ constexpr float kTippedDegPerRadS = 2.0f;
  * At rest 999 of 1,000 right turns are within it.
  */
 constexpr float kLevelDeg = 10.0f;
+/*!
+ * A device not solved for kTrackingTimeoutNs is held to its down only below this rate, rad/s. The motion sensor and
+ * the expected turn share one gyro and miss a turn alike; up to here the sensor's down comes back at full pace
+ * (CALM_RATE in sense.rs) and lets go of a right fit, above it may never. Recorded refusals that late: 0.12 at most.
+ */
+constexpr float kCalmRadS = 0.5f;
 
 bool
 relation_has(const xrt_space_relation &relation, uint32_t flags)
@@ -205,9 +211,13 @@ joint_process(int64_t timestamp_ns,
 			return false;
 		}
 		const xrt_vec3 &w = predictions[device].angular_velocity;
+		const float rate = std::hypot(w.x, w.y, w.z);
+		if (rate > kCalmRadS && timestamp_ns - devices[device].state.last_solved_ns >= kTrackingTimeoutNs) {
+			return false;
+		}
 		const float off = off_down_deg(expected, down);
 		return off < kLevelDeg && off_down_deg(result.Tcv_world_device.orientation, down) >
-		                              off + kTippedDeg + kTippedDegPerRadS * std::hypot(w.x, w.y, w.z);
+		                              off + kTippedDeg + kTippedDegPerRadS * rate;
 	};
 
 	// Phase 1: devices being tracked refine from their predicted pose and claim their blobs first.
