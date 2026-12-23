@@ -54,7 +54,12 @@ protocol VrPresenting: AnyObject {
 }
 
 extension VrPresenter: VrPresenting {
-    @MainActor func makeMirror() -> NSView? { VrMirrorView(presenter: self) }
+    @MainActor func makeMirror() -> NSView? {
+        let process = ProcessInfo.processInfo
+        guard VrMirrorRule.allowed(asked: process.environment["PUNKTFUNK_VR_MIRROR"],
+                                   osMajor: process.operatingSystemVersion.majorVersion) else { return nil }
+        return VrMirrorView(presenter: self)
+    }
 }
 
 /// A connection that came up, with its decoders and audio once started.

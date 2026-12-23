@@ -6,6 +6,7 @@ import AppKit
 import Metal
 import PunktfunkCore
 import QuartzCore
+import os
 import simd
 import XCTest
 @testable import PunktfunkKit
@@ -36,10 +37,22 @@ final class VrMirrorTests: XCTestCase {
         XCTAssertTrue(rule.draws(2, visible: true, busy: false, at: 2))
     }
 
+    /// macOS 27 and later, unless `PUNKTFUNK_VR_MIRROR` is 0. Any other value changes nothing.
+    func testTheSwitchAndAnOldMacOSLeaveItOut() throws {
+        for (asked, major, want) in [(nil, 27, true), ("1", 28, true), ("0", 27, false), (nil, 26, false), ("1", 26, false)] {
+            XCTAssertEqual(VrMirrorRule.allowed(asked: asked, osMajor: major), want, "\(asked ?? "unset") on \(major)")
+        }
+        let s = try Stage()
+        setenv("PUNKTFUNK_VR_MIRROR", "0", 1)
+        XCTAssertNil(s.presenter.makeMirror())
+        unsetenv("PUNKTFUNK_VR_MIRROR")
+        XCTAssertEqual(s.presenter.makeMirror() is VrMirrorView, ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27)
+    }
+
     // MARK: What it draws
 
     /// A presenter whose refreshes are drawn off screen at the real clock's time, and its mirror.
-    private final class Stage {
+    private final class Stage: @unchecked Sendable {
         let renderer: VrRenderer
         let presenter: VrPresenter
         let mirror: VrRenderer.Mirror
@@ -100,14 +113,14 @@ final class VrMirrorTests: XCTestCase {
     }
 
     /// Red is the left picture's u and green its v; the right eye's is all blue.
-    private func ramps(_ s: Stage) throws -> ReadyImage {
+    nonisolated private static func ramps(_ s: Stage) throws -> ReadyImage {
         .planar(try VrPresenterTests.frame(s.renderer.device, eye: 256) { eye, u, v in eye == 0 ? SIMD3(u, v, 0) : SIMD3(0, 0, 1) })
     }
 
     /// The whole left picture, upright and nothing of the right one, in the codes it came in.
     func testItShowsTheLeftEyeUprightAndWhole() throws {
         let s = try Stage()
-        s.presenter.submit(try ramps(s), renderPose: nil, trackingGeneration: nil)
+        s.presenter.submit(try Self.ramps(s), renderPose: nil, trackingGeneration: nil)
         try s.refresh()
         let at = try s.mirrored()
         for p in [SIMD2<Float>(0.03, 0.03), SIMD2(0.97, 0.03), SIMD2(0.03, 0.97), SIMD2(0.97, 0.97), SIMD2(0.5, 0.25)] {
@@ -123,7 +136,7 @@ final class VrMirrorTests: XCTestCase {
         var pose = PunktfunkVrRenderPose()
         pose.orientation = (1, 0, 0, 0)
         pose.position = (0, 1.6, 0)
-        s.presenter.submit(try ramps(s), renderPose: VrRenderPose(pose), trackingGeneration: 7)
+        s.presenter.submit(try Self.ramps(s), renderPose: VrRenderPose(pose), trackingGeneration: 7)
         let turned = VrView(position: SIMD3(0, 1.6, 0), orientation: simd_quatf(angle: 20 * .pi / 180, axis: SIMD3(0, 1, 0)))
         func scene(_ generation: UInt64, late: Double = 0) -> VrScene {
             VrScene(target: CACurrentMediaTime() + late, view: turned, room: (.zero, generation), card: nil, screen: nil)
@@ -235,41 +248,68 @@ final class VrMirrorTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.1)
     }
 
-    /// Every pixel of every refresh is the same with a mirror that draws after each one and without.
-    func testTheRefreshesAreTheSameWithAMirror() throws {
-        let alone = try Stage(), watched = try Stage()
-        let view = try XCTUnwrap(VrMirrorView(presenter: watched.presenter))
-        view.frame = NSRect(x: 0, y: 0, width: 210, height: 200)
-        for s in [alone, watched] {
+    /// Every pixel of every refresh is the same with a mirror and without. The mirror draws at the same
+    /// time on another thread and queue, as in a stream, at its largest size and without a pause, so the
+    /// two overlap on the GPU.
+    func testTheRefreshesAreTheSameWhileTheMirrorDraws() throws {
+        let unwatched = try Stage(), s = try Stage(), view = try XCTUnwrap(VrMirrorView(presenter: s.presenter))
+        for s in [unwatched, s] {
             s.presenter.submitRoomScreen(try s.flat(SIMD3(0.9, 0.3, 0.1)))
             s.presenter.setRoomScreen(.shown)
             s.presenter.say(VrWords(body: "HHHH", overGame: true))
         }
-        var time = CACurrentMediaTime(), mirrored = 0
-        for i in 0..<40 {
-            if i % 3 == 0 {
-                for s in [alone, watched] { s.presenter.submit(try ramps(s), renderPose: nil, trackingGeneration: nil) }
-            }
-            time += 0.02
-            let both = try [alone, watched].map { s in
-                try VrPresenterTests.draw(s.renderer, view: .origin, room: .zero, size: (512, 256)) { cb, target in
-                    _ = s.presenter.draw(cb, into: target, now: time, target: time)
-                }
-            }
-            XCTAssertTrue(both[0] == both[1], "refresh \(i)")
-            if let cb = view.draw(into: try target(watched.renderer), visible: true, at: time) {
-                mirrored += 1
-                cb.commit()
-                cb.waitUntilCompleted()
-                XCTAssertNil(cb.error)
-            }
+        let alone = try Self.refreshes(unwatched)
+        let target = try target(s.renderer, size: (1080, 1027)), drawn = Spans()
+        let watched = OSAllocatedUnfairLock<(pictures: [[SIMD3<Float>]], gpu: Spans)?>(uncheckedState: nil)
+        let done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            let all = try? Self.refreshes(s)
+            watched.withLockUnchecked { $0 = all }
+            done.signal()
         }
-        XCTAssertGreaterThan(mirrored, 30)
+        var time = 0.0, last: MTLCommandBuffer?
+        while done.wait(timeout: .now()) == .timedOut {
+            time += 1
+            guard let cb = view.draw(into: target, visible: true, at: time) else { continue }
+            drawn.note(cb)
+            cb.commit()
+            last = cb
+        }
+        last?.waitUntilCompleted()
+        XCTAssertNil(last?.error)
+        let both = try XCTUnwrap(watched.withLockUnchecked { $0 })
+        for (i, pair) in zip(alone.pictures, both.pictures).enumerated() { XCTAssertTrue(pair.0 == pair.1, "refresh \(i)") }
+        XCTAssertGreaterThan(drawn.all.filter { m in both.gpu.all.contains { $0.overlaps(m) } }.count, 5, "of \(drawn.all.count)")
     }
 
-    private func target(_ r: VrRenderer) throws -> MTLTexture {
+    /// 60 refreshes with a new frame at every third, a notice and the room screen; their pictures, and
+    /// when each was on the GPU.
+    nonisolated private static func refreshes(_ s: Stage) throws -> (pictures: [[SIMD3<Float>]], gpu: Spans) {
+        let gpu = Spans(), start = CACurrentMediaTime()
+        let pictures = try (0..<60).map { i in
+            if i % 3 == 0 { s.presenter.submit(try ramps(s), renderPose: nil, trackingGeneration: nil) }
+            return try VrPresenterTests.draw(s.renderer, view: .origin, room: .zero, size: (512, 256)) { cb, target in
+                let time = start + Double(i) * 0.02
+                _ = s.presenter.draw(cb, into: target, now: time, target: time)
+                gpu.note(cb)
+            }
+        }
+        return (pictures, gpu)
+    }
+
+    /// When command buffers were on the GPU.
+    private final class Spans: @unchecked Sendable {
+        private let lock = NSLock()
+        private var spans: [Range<CFTimeInterval>] = []
+        var all: [Range<CFTimeInterval>] { lock.withLock { spans } }
+        func note(_ cb: MTLCommandBuffer) {
+            cb.addCompletedHandler { cb in self.lock.withLock { self.spans.append(cb.gpuStartTime..<cb.gpuEndTime) } }
+        }
+    }
+
+    private func target(_ r: VrRenderer, size: (Int, Int) = (210, 200)) throws -> MTLTexture {
         let d = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: VrRenderer.pixelFormat, width: 210, height: 200, mipmapped: false)
+            pixelFormat: VrRenderer.pixelFormat, width: size.0, height: size.1, mipmapped: false)
         d.usage = .renderTarget
         d.storageMode = .private
         return try XCTUnwrap(r.device.makeTexture(descriptor: d))
@@ -277,8 +317,8 @@ final class VrMirrorTests: XCTestCase {
 
     // MARK: Its view
 
-    /// The picture keeps its shape in a view of any other, and has as many pixels as it covers. In a
-    /// window that is not on screen its display link stands still, and it leaves with the window.
+    /// The picture keeps its shape in a view of any other, and has as many pixels as it covers up to
+    /// 1080. In a window that is not on screen its display link stands still, and it leaves with the window.
     func testThePictureKeepsItsShape() throws {
         let s = try Stage(), view = try XCTUnwrap(VrMirrorView(presenter: s.presenter))
         XCTAssertNil(view.link)
@@ -290,7 +330,8 @@ final class VrMirrorTests: XCTestCase {
         XCTAssertEqual(view.link?.preferredFrameRateRange.maximum, 60)
         let shape = s.mirror.shape.width / s.mirror.shape.height
         XCTAssertEqual(shape, 1.05, accuracy: 0.01)
-        for (w, h) in [(1000.0, 400.0), (300, 700), (420, 400)] {
+        XCTAssertTrue(view.picture.displaySyncEnabled)
+        for (w, h) in [(1000.0, 400.0), (300, 700), (420, 400), (3000, 1692), (6016, 3384)] {
             view.frame = NSRect(x: 0, y: 0, width: w, height: h)
             window.contentView?.layoutSubtreeIfNeeded()
             let at = view.picture.frame
@@ -298,12 +339,104 @@ final class VrMirrorTests: XCTestCase {
             XCTAssertEqual(max(at.width / w, at.height / h), 1, accuracy: 1e-6, "as large as fits")
             XCTAssertEqual(at.midX, w / 2, accuracy: 1e-6)
             XCTAssertEqual(at.midY, h / 2, accuracy: 1e-6)
-            let scale = window.backingScaleFactor
-            XCTAssertEqual(view.picture.drawableSize.width, at.width * scale, accuracy: 0.51)
-            XCTAssertEqual(view.picture.drawableSize.height, at.height * scale, accuracy: 0.51)
+            let width = min(at.width * window.backingScaleFactor, 1080)
+            XCTAssertEqual(view.picture.drawableSize.width, width, accuracy: 0.51)
+            XCTAssertEqual(view.picture.drawableSize.height, width / shape, accuracy: 0.51)
         }
         view.removeFromSuperview()
         XCTAssertNil(view.link)
+    }
+
+    /// The real display link's callback, in a window that says it can be seen and is not on screen: it
+    /// presents a new scene once, stands still while the window is covered, is made anew for another
+    /// screen, and is gone with the window. Off screen nothing takes a presented picture, so a link stops
+    /// after three. That pictures keep coming, and reach the screen, shows only on one.
+    func testItsDisplayLinkPresents() throws {
+        let clock = Ticks()
+        RunLoop.main.run(until: Date() + 0.5)
+        guard clock.count > 5 else { throw XCTSkip("no display link runs on this Mac") }
+        let s = try Stage(), presents = try Presents(s.renderer.queue)
+        let post = { NotificationCenter.default.post(name: $0, object: $1) }
+        /// The presents that one refresh of the headset brings.
+        func presented() -> Int {
+            let before = presents.count, end = Date() + 0.3
+            s.presenter.lastScene.withLockUnchecked {
+                $0 = VrScene(target: CACurrentMediaTime(), view: .origin, room: nil, card: nil, screen: nil)
+            }
+            RunLoop.main.run(until: end)
+            return presents.count - before
+        }
+        weak var link: CAMetalDisplayLink?
+        try autoreleasepool {
+            let window = CoveredWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 400), styleMask: .borderless,
+                                       backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            let view = try XCTUnwrap(VrMirrorView(presenter: s.presenter))
+            window.contentView = view
+            link = view.link
+            XCTAssertEqual(link?.isPaused, true)
+            XCTAssertEqual(presented(), 0, "covered")
+            window.covered = false
+            post(NSWindow.didChangeOcclusionStateNotification, window)
+            XCTAssertEqual(link?.isPaused, false)
+            XCTAssertEqual(presented(), 1)
+            post(NSWindow.didChangeScreenNotification, window)
+            XCTAssertFalse(view.link === link)
+            link = view.link
+            XCTAssertEqual(presented(), 1, "by the new screen's link")
+            window.covered = true
+            post(NSWindow.didChangeOcclusionStateNotification, window)
+            XCTAssertEqual(link?.isPaused, true)
+        }
+        XCTAssertNil(link, "it would tick on for good")
+    }
+
+    private final class CoveredWindow: NSWindow {
+        var covered = true
+        override var occlusionState: NSWindow.OcclusionState { covered ? [] : .visible }
+    }
+
+    /// Counts what a display link of its own delivers.
+    private final class Ticks: NSObject, CAMetalDisplayLinkDelegate {
+        private(set) var count = 0
+        private let layer = CAMetalLayer()
+        private var link: CAMetalDisplayLink?
+
+        override init() {
+            super.init()
+            layer.device = MTLCreateSystemDefaultDevice()
+            layer.drawableSize = CGSize(width: 16, height: 16)
+            link = CAMetalDisplayLink(metalLayer: layer)
+            link?.delegate = self
+            link?.add(to: .main, forMode: .common)
+        }
+
+        func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+            count += 1
+            if count > 5 { link.invalidate() }
+        }
+    }
+
+    /// Counts the drawables that any command buffer is told to present. Metal reports a drawable that was
+    /// drawn into and dropped as it reports one presented off screen, so the calls are counted.
+    private final class Presents {
+        private(set) var count = 0
+        private let method: Method, original: IMP
+
+        init(_ queue: MTLCommandQueue) throws {
+            let present = #selector(MTLCommandBuffer.present(_:) as (MTLCommandBuffer) -> (MTLDrawable) -> Void)
+            method = try XCTUnwrap(class_getInstanceMethod(type(of: try XCTUnwrap(queue.makeCommandBuffer())), present))
+            original = method_getImplementation(method)
+            typealias Call = @convention(c) (AnyObject, Selector, AnyObject) -> Void
+            let call = unsafeBitCast(original, to: Call.self)
+            let counted: @convention(block) (AnyObject, AnyObject) -> Void = { [weak self] cb, drawable in
+                self?.count += 1
+                call(cb, present, drawable)
+            }
+            method_setImplementation(method, imp_implementationWithBlock(counted))
+        }
+
+        deinit { method_setImplementation(method, original) }
     }
 
     /// Nothing before the first refresh, nothing unseen, one picture at a time, and nothing once the

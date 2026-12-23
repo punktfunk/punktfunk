@@ -5,9 +5,10 @@
 // they are in the headset.
 //
 // The headset comes first. The mirror runs on the main thread, on the Mac screen's own display link, with
-// a Metal queue of its own and one picture on the GPU at a time. A refresh never waits for it: it leaves
-// its scene behind only when it finds the lock free. Decoded pictures are read where the refreshes read
-// them; Metal orders those reads after the conversion, across queues too (checked on macOS 27.3).
+// a Metal queue of its own and one picture on the GPU at a time. The two share two locks. A refresh leaves
+// its scene behind only when it finds that lock free. The one over the newest pictures it does wait for,
+// while the mirror copies a few references. Decoded pictures are read where the refreshes read them; Metal
+// orders those reads after the conversion, across queues too (checked on macOS 27.3).
 
 #if os(macOS)
 import AVFoundation
@@ -27,12 +28,20 @@ struct VrScene {
     let screen: (place: VrRoomScreenPlace, weight: Float)?
 }
 
-/// When the mirror draws.
+/// Whether there is a mirror, when it draws and how large.
 struct VrMirrorRule {
     /// Plenty for people who watch.
     static let maxHz = 60.0
+    /// The picture's longest side in pixels; the layer scales it up from there. At `maxHz` that is 7% of
+    /// the pixels the headset draws at 120 Hz, however large the window.
+    static let maxSide: CGFloat = 1080
     /// The display link's times are not exactly a period apart.
     static let slackS = 0.001
+
+    /// A synced present in a window waits for other changes on screen below macOS 27
+    /// (`Stage2Pipeline.displaySync`), and the mirror presents on the thread that takes the game's mouse.
+    /// `asked` is `PUNKTFUNK_VR_MIRROR`, a diagnostic switch: 0 for a stream without the mirror.
+    static func allowed(asked: String?, osMajor: Int) -> Bool { osMajor >= 27 && asked != "0" }
 
     private var drawnAt = -TimeInterval.infinity
     private var drawn: CFTimeInterval?
@@ -54,7 +63,7 @@ final class VrMirrorView: NSView, CAMetalDisplayLinkDelegate {
     private let queue: MTLCommandQueue
     let picture = CAMetalLayer()
     private(set) var link: CAMetalDisplayLink?
-    private var occlusion: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
     private var rule = VrMirrorRule()
     private let onGpu = OSAllocatedUnfairLock(uncheckedState: (busy: false, ms: VrTally.Histogram()))
 
@@ -70,6 +79,8 @@ final class VrMirrorView: NSView, CAMetalDisplayLinkDelegate {
         picture.device = renderer.device
         picture.pixelFormat = VrRenderer.pixelFormat
         picture.isOpaque = true
+        // Unsynced presents in a window have crashed a Mac's display driver.
+        picture.displaySyncEnabled = true
         // The pictures hold the headset's panel codes. With their colour space macOS shows the same colours here.
         picture.colorspace = renderer.panel.space
         wantsLayer = true
@@ -81,13 +92,13 @@ final class VrMirrorView: NSView, CAMetalDisplayLinkDelegate {
 
     override func layout() {
         super.layout()
-        let scale = window?.backingScaleFactor ?? 1
+        let at = AVMakeRect(aspectRatio: mirror.shape, insideRect: bounds)
+        let scale = min(window?.backingScaleFactor ?? 1, VrMirrorRule.maxSide / max(at.width, at.height, 1))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        picture.frame = AVMakeRect(aspectRatio: mirror.shape, insideRect: bounds)
+        picture.frame = at
         picture.contentsScale = scale
-        picture.drawableSize = CGSize(
-            width: max((picture.frame.width * scale).rounded(), 1), height: max((picture.frame.height * scale).rounded(), 1))
+        picture.drawableSize = CGSize(width: max((at.width * scale).rounded(), 1), height: max((at.height * scale).rounded(), 1))
         CATransaction.commit()
     }
 
@@ -96,18 +107,31 @@ final class VrMirrorView: NSView, CAMetalDisplayLinkDelegate {
         needsLayout = true
     }
 
+    /// Also called before the view goes, so nothing outlives it.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let occlusion { NotificationCenter.default.removeObserver(occlusion) }
-        link?.invalidate()
-        (occlusion, link) = (nil, nil)
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        relink()
         guard let window else {
             mirrorLog.info("vr mirror gpu_ms=\(onGpu.withLockUnchecked { $0.ms.spread }.logged)")
             return
         }
-        occlusion = NotificationCenter.default.addObserver(
-            forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.follow() } }
+        func on(_ name: NSNotification.Name, _ then: @escaping @MainActor (VrMirrorView) -> Void) {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) {
+                [weak self] _ in MainActor.assumeIsolated { if let self { then(self) } }
+            })
+        }
+        on(NSWindow.didChangeOcclusionStateNotification) { $0.follow() }
+        on(NSWindow.didChangeScreenNotification) { $0.relink() }
+    }
+
+    /// A display link for the screen the window is on; none without a window. One made on another screen
+    /// can keep that screen's clock.
+    private func relink() {
+        link?.invalidate()
+        link = nil
+        guard window != nil else { return }
         let link = CAMetalDisplayLink(metalLayer: picture)
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: Float(VrMirrorRule.maxHz), preferred: Float(VrMirrorRule.maxHz))
         link.delegate = self // held weakly
