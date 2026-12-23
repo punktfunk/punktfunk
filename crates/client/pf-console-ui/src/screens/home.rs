@@ -46,7 +46,15 @@ const GAMES_AIR: f64 = space::CARD_GAP;
 /// Air over the row for a group's caption, when the hosts are grouped.
 const GROUP_AIR: f64 = 24.0;
 
+#[cfg(test)]
+#[allow(dead_code)] // The shell asks it for more than its own tests do.
+mod next;
+#[cfg(test)]
+#[allow(dead_code)]
+mod state;
 mod tile;
+#[cfg(test)]
+mod view;
 use tile::*;
 
 // The device's host order, shared with the desktop shell through one settings file.
