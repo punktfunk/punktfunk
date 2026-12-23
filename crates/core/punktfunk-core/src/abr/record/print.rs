@@ -56,7 +56,7 @@ fn frames(record: &Record) -> Vec<Frame> {
             }
             Entry::Arrival(a) => a.index,
             Entry::HandedToDecoder(t) | Entry::PictureOut(t) => t.index,
-            Entry::Config(_) | Entry::Rate { .. } | Entry::Missing(_) | Entry::End => continue,
+            _ => continue,
         };
         let Some(&i) = newest.get(&index) else {
             continue;
@@ -93,6 +93,57 @@ fn link(l: LinkFacts) -> String {
     }
 }
 
+fn stage(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Link => "the link",
+        Stage::Encoder => "the encoder",
+        Stage::Decoder => "the decoder",
+        Stage::Mode => "the mode",
+        Stage::Fixed => "the user's fixed rate",
+    }
+}
+
+fn why(why: Why) -> Option<&'static str> {
+    Some(match why {
+        Why::NoReports => "no reports from the client",
+        Why::LinkTooSlow => "the link carries less than the mode needs",
+        Why::HostLate => "the host sends late",
+        Why::LinkBehind => "the link falls behind",
+        Why::LinkLoss => "the link loses packets",
+        Why::EncoderSlow => "the encoder is slower than the refresh",
+        Why::DecoderSlow => "the decoder is slower than the refresh",
+        Why::PictureNeedsNoMore => "the picture needs no more",
+        Why::Bound => return None,
+    })
+}
+
+fn decision(d: &Decision) -> String {
+    let asked = f64::from(d.rate_kbps) * f64::from(d.target) / f64::from(d.budget.max(1));
+    let mut out = format!(
+        "decision: {:.1} Mbit/s from {}, {:.1} asked of the encoder",
+        mbps(d.rate_kbps),
+        stage(d.stage),
+        asked / 1e3,
+    );
+    // A byte in `cost_ps` picoseconds is 8e6 / cost_ps Mbit/s.
+    if let (Some(pace), Some(cost)) = (d.pace_kbps, d.cost_ps) {
+        let _ = write!(
+            out,
+            ", pace {:.1} (factor {:.2} of {:.1})",
+            mbps(pace),
+            f64::from(d.factor_pct) / 100.0,
+            8e6 / f64::from(cost.max(1)),
+        );
+    }
+    if let Some(why) = why(d.why) {
+        let _ = write!(out, ", {why}");
+    }
+    if d.hold_video {
+        out.push_str(", video held");
+    }
+    out
+}
+
 /// What a line of its own says; `None` for a frame's entries.
 fn event(entry: &Entry) -> Option<String> {
     let or = |s: &str, none: &str| String::from(if s.is_empty() { none } else { s });
@@ -124,6 +175,7 @@ fn event(entry: &Entry) -> Option<String> {
                 AskedBy::Fixed => "the user",
             }
         ),
+        Entry::Decision(d) => decision(d),
         Entry::Missing(n) => format!("{n} entries missing: the writer was behind"),
         Entry::End => "session ended".into(),
         Entry::Sent(_) | Entry::Arrival(_) | Entry::HandedToDecoder(_) | Entry::PictureOut(_) => {
@@ -283,7 +335,7 @@ pub fn csv(record: &Record) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{every_kind, file};
+    use super::super::tests::{every_kind, file, DECISION};
     use super::*;
 
     /// Two frames a second for the seconds given, the reports 5 ms after each. Frame 2 lost
@@ -354,6 +406,12 @@ mod tests {
                 by: AskedBy::Client,
             },
         ));
+        let decision = Decision {
+            pace_kbps: Some(130_000),
+            hold_video: false,
+            ..DECISION
+        };
+        entries.push((1_300_000, Entry::Decision(decision)));
         entries.push((4_900_000, Entry::Missing(3)));
         entries.push((5_000_000, Entry::End));
         let mut f = file(&entries);
@@ -370,6 +428,7 @@ session of unix time 1766470000, file 3; transit, wait, decode: middle/worst
   0:00.000 rate: 20.0 Mbit/s, set by the host
   0:00     20.0      4.0      2        2      0       0.0/3.0     0.3/0.3    4.1/90.1
   0:01.250 rate: 12.0 Mbit/s, set by the client's controller
+  0:01.300 decision: 72.0 Mbit/s from the decoder, 67.2 asked of the encoder, pace 130.0 (factor 1.25 of 103.9), the picture needs no more
   0:01     20.0      4.0      2        1      3       0.0/0.0     0.3/0.3     4.1/4.1
   0:02 no frame sent for 2 s
   0:04.900 3 entries missing: the writer was behind

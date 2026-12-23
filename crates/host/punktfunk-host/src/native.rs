@@ -2027,6 +2027,9 @@ fn begin_record(n: &handshake::Negotiated, fp_hex: Option<&str>) -> Option<abr::
         } else {
             Control::ClientAsks
         },
+        path: None,
+        upper_kbps: None,
+        opening_kbps: Some(n.welcome.bitrate_kbps),
     };
     let by = if fixed { AskedBy::Fixed } else { AskedBy::Host };
     let device = fp_hex.and_then(|fp| fp.get(..12)).unwrap_or("unpaired");

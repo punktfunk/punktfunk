@@ -16,6 +16,7 @@
 //!
 //! A record holds timings, sizes and counts: no address, no name of a host or a device, no title.
 
+use super::frame_rule::{self, Stage, Why};
 use crate::error::{PunktfunkError, Result};
 use crate::quic::v2::report::{front, put, take, Arrival, FrameTime};
 use crate::transport::LinkFacts;
@@ -37,6 +38,7 @@ const KIND_HANDED: u8 = 4;
 const KIND_PICTURE: u8 = 5;
 const KIND_RATE: u8 = 6;
 const KIND_NOTE: u8 = 7;
+const KIND_DECISION: u8 = 8;
 
 const NOTE_MISSING: u8 = 1;
 const NOTE_END: u8 = 2;
@@ -64,6 +66,8 @@ pub enum Entry {
         kbps: u32,
         by: AskedBy,
     },
+    /// What the rule decided. Written when a part of it that is told changes.
+    Decision(Decision),
     /// This many facts are missing here: the writer was behind.
     Missing(u32),
     /// The session ended. A file without it was cut off, or the next part goes on.
@@ -87,6 +91,13 @@ pub struct Config {
     /// How far the client says its read stamps may be off.
     pub stamp_error_us: Option<u32>,
     pub control: Control,
+    /// The host's number for the address the session goes to: two sessions with one number share
+    /// a path. This and the rates below are `None` in a file of a host that did not write them.
+    pub path: Option<u16>,
+    /// The most this mode can use.
+    pub upper_kbps: Option<u32>,
+    /// The rate the session opened at. A fixed rate opens at itself.
+    pub opening_kbps: Option<u32>,
 }
 
 /// Who controls a session's rate.
@@ -144,6 +155,62 @@ impl Sent {
         self.runs.iter().map(|r| u64::from(r.bytes)).sum()
     }
 }
+
+/// The rule's [`Decision`](frame_rule::Decision) in whole numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Decision {
+    /// Bytes per frame the smallest stage passes, and those the encoder is asked for.
+    pub budget: u32,
+    pub target: u32,
+    /// The budget as a rate.
+    pub rate_kbps: u32,
+    /// Pace of the next frame. `None` while the link has no cost.
+    pub pace_kbps: Option<u32>,
+    /// Pace over the known speed, in hundredths.
+    pub factor_pct: u16,
+    /// The link's cost, picoseconds per byte.
+    pub cost_ps: Option<u32>,
+    pub stage: Stage,
+    pub why: Why,
+    /// Video waits for the opening train's report.
+    pub hold_video: bool,
+}
+
+impl From<&frame_rule::Decision> for Decision {
+    fn from(d: &frame_rule::Decision) -> Decision {
+        Decision {
+            budget: d.budget.round() as u32,
+            target: d.target.round() as u32,
+            rate_kbps: (d.rate_bps / 1e3).round() as u32,
+            pace_kbps: d.pace.map(|pace| (pace * 8e3).round() as u32),
+            factor_pct: (d.factor * 100.0).round() as u16,
+            cost_ps: d.cost.map(|cost| (cost * 1e6).round() as u32),
+            stage: d.stage,
+            why: d.why,
+            hold_video: d.hold_video,
+        }
+    }
+}
+
+/// The names behind a decision's two numbers, each at its own.
+const STAGES: [Stage; 5] = [
+    Stage::Link,
+    Stage::Encoder,
+    Stage::Decoder,
+    Stage::Mode,
+    Stage::Fixed,
+];
+const WHYS: [Why; 9] = [
+    Why::NoReports,
+    Why::LinkTooSlow,
+    Why::HostLate,
+    Why::LinkBehind,
+    Why::LinkLoss,
+    Why::EncoderSlow,
+    Why::DecoderSlow,
+    Why::Bound,
+    Why::PictureNeedsNoMore,
+];
 
 /// Bytes the host sent without a pause of its own: the pacer's waits are part of a run, an
 /// encoder's pause between slices and a stall of the host end it.
@@ -236,8 +303,12 @@ impl Config {
         for s in [&self.codec, &self.encoder, &self.client_os] {
             put_str(out, s);
         }
+        put::<2>(out, self.path);
+        put::<4>(out, self.upper_kbps);
+        put::<4>(out, self.opening_kbps);
     }
 
+    /// A value that ends after the names comes from a host without the last three.
     fn from_value(v: &mut &[u8]) -> Result<Config> {
         let link = |v: &mut &[u8]| -> Result<LinkFacts> {
             Ok(LinkFacts {
@@ -260,6 +331,9 @@ impl Config {
             codec: front_str(v)?,
             encoder: front_str(v)?,
             client_os: front_str(v)?,
+            path: if v.is_empty() { None } else { take::<2, _>(v)? },
+            upper_kbps: if v.is_empty() { None } else { take::<4, _>(v)? },
+            opening_kbps: if v.is_empty() { None } else { take::<4, _>(v)? },
         })
     }
 }
@@ -318,6 +392,44 @@ impl Sent {
     }
 }
 
+impl Decision {
+    /// 25 bytes: `budget u32 ‖ target u32 ‖ rate u32 ‖ pace u32 ‖ factor u16 ‖ cost u32 ‖ stage u8 ‖
+    /// why u8 ‖ hold u8`.
+    fn put(&self, out: &mut Vec<u8>) {
+        for n in [self.budget, self.target, self.rate_kbps] {
+            out.extend(n.to_le_bytes());
+        }
+        put::<4>(out, self.pace_kbps);
+        out.extend(self.factor_pct.to_le_bytes());
+        put::<4>(out, self.cost_ps);
+        out.extend([self.stage as u8, self.why as u8, self.hold_video.into()]);
+    }
+
+    /// `None` for a stage or a reason this build does not know.
+    fn from_value(v: &mut &[u8]) -> Result<Option<Decision>> {
+        let numbers = Decision {
+            budget: front::<4>(v)? as u32,
+            target: front::<4>(v)? as u32,
+            rate_kbps: front::<4>(v)? as u32,
+            pace_kbps: take::<4, _>(v)?,
+            factor_pct: front::<2>(v)? as u16,
+            cost_ps: take::<4, _>(v)?,
+            stage: Stage::Link,
+            why: Why::Bound,
+            hold_video: false,
+        };
+        let stage = STAGES.get(front::<1>(v)? as usize);
+        let why = WHYS.get(front::<1>(v)? as usize);
+        let hold_video = front::<1>(v)? != 0;
+        Ok(stage.zip(why).map(|(&stage, &why)| Decision {
+            stage,
+            why,
+            hold_video,
+            ..numbers
+        }))
+    }
+}
+
 impl Entry {
     /// Appends the entry, learned `at_us` microseconds into the session.
     pub fn encode(&self, at_us: u64, out: &mut Vec<u8>) {
@@ -349,6 +461,10 @@ impl Entry {
                 out.push(*by as u8);
                 KIND_RATE
             }
+            Entry::Decision(d) => {
+                d.put(out);
+                KIND_DECISION
+            }
             Entry::Missing(n) => {
                 out.push(NOTE_MISSING);
                 out.extend(n.to_le_bytes());
@@ -365,7 +481,7 @@ impl Entry {
         out[head + 3..head + 9].copy_from_slice(&at_us.to_le_bytes()[..6]);
     }
 
-    /// `None` for a kind or a note this build does not know.
+    /// `None` for a kind, or a name inside one, that this build does not know.
     fn decode(kind: u8, mut v: &[u8]) -> Result<Option<Entry>> {
         let v = &mut v;
         Ok(Some(match kind {
@@ -383,6 +499,10 @@ impl Entry {
                     3 => AskedBy::Fixed,
                     _ => return Ok(None),
                 },
+            },
+            KIND_DECISION => match Decision::from_value(v)? {
+                Some(d) => Entry::Decision(d),
+                None => return Ok(None),
             },
             KIND_NOTE => match front::<1>(v)? as u8 {
                 NOTE_MISSING => Entry::Missing(front::<4>(v)? as u32),
@@ -466,6 +586,18 @@ mod tests {
         runs
     }
 
+    pub(super) const DECISION: Decision = Decision {
+        budget: 150_000,
+        target: 140_000,
+        rate_kbps: 72_000,
+        pace_kbps: None,
+        factor_pct: 125,
+        cost_ps: Some(77_000),
+        stage: Stage::Decoder,
+        why: Why::PictureNeedsNoMore,
+        hold_video: true,
+    };
+
     pub(super) fn every_kind() -> Vec<(u64, Entry)> {
         let config = Config {
             width: 2560,
@@ -481,6 +613,9 @@ mod tests {
             },
             stamp_error_us: Some(384),
             control: Control::ClientAsks,
+            path: Some(2),
+            upper_kbps: Some(290_000),
+            opening_kbps: Some(20_000),
         };
         let sent = Sent {
             index: u32::MAX,
@@ -525,6 +660,7 @@ mod tests {
             (9_000, Entry::HandedToDecoder(at(Some(7_004_300)))),
             (12_000, Entry::PictureOut(at(None))),
             (12_001, Entry::Missing(7)),
+            (12_002, Entry::Decision(DECISION)),
             ((1 << 48) - 1, Entry::End),
         ]
     }
@@ -585,6 +721,34 @@ mod tests {
         assert_eq!(record.skipped, 3);
         assert_eq!(record.entries.len(), 2);
         assert_eq!(record.entries[1], (5, Entry::End));
+    }
+
+    /// A config entry that ends after its names, as version 1 files began with.
+    #[test]
+    fn a_file_without_the_later_config_fields_reads() {
+        let mut f = file(&every_kind()[..1]);
+        let old = f.len() - HEADER_LEN - ENTRY_HEAD - 10;
+        f.truncate(f.len() - 10);
+        f[HEADER_LEN + 1..HEADER_LEN + 3].copy_from_slice(&(old as u16).to_le_bytes());
+        let record = read(&f).unwrap();
+        let Entry::Config(config) = &record.entries[0].1 else {
+            unreachable!()
+        };
+        assert_eq!((record.skipped, record.cut_at), (0, None));
+        assert_eq!(config.client_os, "android");
+        assert_eq!((config.path, config.upper_kbps), (None, None));
+        assert_eq!(config.opening_kbps, None);
+    }
+
+    /// The numbers in a file are the places of the rule's own names.
+    #[test]
+    fn a_decisions_names_keep_their_numbers() {
+        assert!((0..).zip(STAGES).all(|(n, stage)| stage as u8 == n));
+        assert!((0..).zip(WHYS).all(|(n, why)| why as u8 == n));
+        let mut f = file(&[(0, Entry::Decision(DECISION))]);
+        let why = f.len() - 2;
+        f[why] = 200;
+        assert_eq!(read(&f).unwrap().skipped, 1);
     }
 
     #[test]
