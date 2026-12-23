@@ -39,7 +39,7 @@ pub enum Control {
 
 /// One row, rebuilt by the screen each frame. `..RowSpec::default()` fills what a row
 /// does not name.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct RowSpec {
     /// Header above this row; only the first row of a group carries it.
     pub header: Option<&'static str>,
@@ -121,6 +121,15 @@ impl RowSpec {
             label: label.into(),
             enabled,
             ..RowSpec::default()
+        }
+    }
+
+    /// The row as a screen reader speaks it: "label, value", or the label alone on an action
+    /// row.
+    pub(crate) fn spoken(&self) -> String {
+        match &self.value {
+            Some(value) => format!("{}, {value}", self.label),
+            None => self.label.clone(),
         }
     }
 
@@ -473,7 +482,7 @@ fn blurb_in(
 }
 
 /// The gutter a status dot takes at the end of every row's value field, when any row has one.
-fn dot_gutter(rows: &[RowSpec], k: f64) -> f64 {
+pub(crate) fn dot_gutter(rows: &[RowSpec], k: f64) -> f64 {
     if rows.iter().any(|r| r.dot) {
         16.0 * k
     } else {
@@ -534,7 +543,7 @@ const SLIP_MAX: f64 = 22.0;
 const ROW_RISE: f64 = 12.0;
 
 /// Room above a list's first row and left of its column for the plate's outset, design units.
-const PLATE_AIR: f64 = 12.0;
+pub(crate) const PLATE_AIR: f64 = 12.0;
 /// A scroller's soft edge, design units: where content hides past an edge, this much of
 /// the scroller fades and blurs toward it.
 pub(crate) const SOFT_EDGE: f64 = 40.0;
@@ -573,7 +582,7 @@ pub fn soft_scroll(
 
 /// [`soft_scroll`] with edges `soft` px deep.
 #[allow(clippy::too_many_arguments)]
-fn soft_scroll_by(
+pub(crate) fn soft_scroll_by(
     canvas: &Canvas,
     ui: &Frame,
     view: Rect,
@@ -720,24 +729,23 @@ fn soft_edges(
     }
 }
 
-/// Where a list rests around row `cursor` of `len`, and how deep its soft edges are, px. The
-/// focused row is centred with a whole row on each side where those three stand clear of the
-/// edges. Where they cannot, the focused row and the next one are centred, and the edges
-/// shrink to what is left: each takes at most the row past the pair, never a neighbour. A
-/// pair taller than `rect` rests with the focused row whole.
-fn rest(
-    frame: &crate::el::Frame,
+/// Where a list rests around row `cursor` of `len`, and how deep its soft edges are, px. `at`
+/// is a row's rect before scrolling. The focused row is centred with a whole row on each side
+/// where those three stand clear of the edges. Where they cannot, the focused row and the next
+/// one are centred, and the edges shrink to what is left: each takes at most the row past the
+/// pair, never a neighbour. A pair taller than `rect` rests with the focused row whole.
+pub(crate) fn rest(
+    at: impl Fn(usize) -> Option<Rect>,
     cursor: usize,
     len: usize,
     rect: Rect,
     k: f64,
 ) -> (Option<f32>, f32) {
     let soft = (SOFT_EDGE * k) as f32;
-    let at = |i: usize| frame.rect(row_id(i));
     let Some(c) = at(cursor) else {
         return (None, soft);
     };
-    let above = cursor.checked_sub(1).and_then(at).unwrap_or(c);
+    let above = cursor.checked_sub(1).and_then(&at).unwrap_or(c);
     let below = at(cursor + 1).unwrap_or(c);
     let left = |a: Rect, b: Rect| (rect.height() - (b.bottom - a.top)) / 2.0;
     if left(above, below) >= (space::ROW_GAP * k) as f32 {
@@ -755,7 +763,7 @@ fn rest(
     (Some(centre), soft.min(left(a, b)).max(0.0))
 }
 
-struct SlipPrev {
+pub(crate) struct SlipPrev {
     /// Index and [`RowSpec::id`] both: the screen rebuilds rows every frame, so an index
     /// alone would slide this text onto whichever row inherited it.
     row: usize,
@@ -1082,10 +1090,7 @@ impl MenuList {
         active: bool,
     ) {
         self.advance(ui, rows, dt, active);
-        self.spoken = (rows.get(self.cursor).filter(|_| active)).map(|r| match &r.value {
-            Some(value) => format!("{}, {value}", r.label),
-            None => r.label.clone(),
-        });
+        self.spoken = (rows.get(self.cursor).filter(|_| active)).map(RowSpec::spoken);
         self.lifted = self
             .lift
             .and(rows.iter().position(|r| r.caret).or(self.lifted))
@@ -1312,7 +1317,7 @@ impl MenuList {
         // a finger parks it until a move asks again.
         let (_, max) = frame.scroll(list).expect("the list is a scroll");
         this.reach.set(max);
-        let (centre, depth) = rest(&frame, this.cursor, rows.len(), rect, k);
+        let (centre, depth) = rest(|i| frame.rect(row_id(i)), this.cursor, rows.len(), rect, k);
         let target = centre.map_or(0.0, |y| (y - rect.center_y()).clamp(0.0, max));
         if this.follow.get() {
             tree.follow(list, target, snap || ui.reduce_motion);
@@ -1387,8 +1392,7 @@ impl MenuList {
             )
     }
 
-    /// One row at `cell`, its laid-out rect. Bump, entrance rise and focus scale move
-    /// the drawing, never the rect a pointer hits.
+    /// Row `i` at `cell`, as this frame's springs have it ([`RowLook::draw`]).
     #[allow(clippy::too_many_arguments)]
     fn paint_row(
         &self,
@@ -1401,16 +1405,62 @@ impl MenuList {
         k: f64,
         dot_gutter: f64,
     ) {
-        let f = self.state[i].1.focus;
+        // Gate on index AND id: an index is not identity across a rebuild.
+        let slip = (self.slip_prev.as_ref()).filter(|p| p.row == i && p.id == row.id);
+        let (_, st) = &self.state[i];
+        let look = RowLook {
+            focus: st.focus,
+            knob: st.knob,
+            arrived: self
+                .entrance
+                .map_or(EntranceAt::SETTLED, |e| e.at(i, self.age)),
+            recoil: self.bump.pos * whip(i.abs_diff(self.cursor)),
+            slip: slip.map(|p| (p, self.slip.pos)),
+            in_card: self.in_card,
+        };
+        look.draw(canvas, ui, fonts, row, cell, k, dot_gutter);
+    }
+}
+
+/// How much of the recoil a row takes, `steps` rows from the cursor. The rows nearest it move
+/// most, the far end least, so the list compresses like a spring rather than shifting as a
+/// block.
+pub(crate) fn whip(steps: usize) -> f64 {
+    1.0 / (1.0 + 0.12 * steps as f64)
+}
+
+/// What moves in a row this frame, beside the cell it lies in.
+#[derive(Clone, Copy)]
+pub(crate) struct RowLook<'a> {
+    /// How far the row's inks have gone to the focused ones, 0–1.
+    pub(crate) focus: f64,
+    /// Where the switch's knob stands, 0–1.
+    pub(crate) knob: f64,
+    pub(crate) arrived: EntranceAt,
+    /// Down by this much: the recoil of a refused step, design units.
+    pub(crate) recoil: f64,
+    /// The value a step is sliding out, and how far the slide has gone, design units.
+    pub(crate) slip: Option<(&'a SlipPrev, f64)>,
+    pub(crate) in_card: bool,
+}
+
+impl RowLook<'_> {
+    /// `row` at `cell`, its laid-out rect. Recoil, entrance rise and focus move the drawing,
+    /// never the rect a pointer hits.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw(
+        &self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        row: &RowSpec,
+        cell: Rect,
+        k: f64,
+        dot_gutter: f64,
+    ) {
+        let (f, ent) = (self.focus, self.arrived);
         let (x0, row_w) = (f64::from(cell.left), f64::from(cell.width()));
-        let ent = self
-            .entrance
-            .map_or(EntranceAt::SETTLED, |e| e.at(i, self.age));
-        // The recoil whips: rows nearer the cursor move most, the far end least, so the
-        // list compresses like a spring rather than shifting as a block.
-        let whip = 1.0 / (1.0 + 0.12 * (i as f64 - self.cursor as f64).abs());
-        let top =
-            f64::from(cell.top) + self.bump.pos * k * whip + (1.0 - ent.travel) * ROW_RISE * k;
+        let top = f64::from(cell.top) + self.recoil * k + (1.0 - ent.travel) * ROW_RISE * k;
         if let Some(header) = row.header {
             let (x, base) = (x0 + 16.0 * k, top - HEADER_RISE * k);
             super::heading::draw(canvas, ui, fonts, Kind::Group, None, header, x, base, k);
@@ -1495,8 +1545,8 @@ impl MenuList {
         };
         if row.value.is_some() {
             match row.control {
-                Control::Toggle(_) => self.paint_switch(canvas, ui, i, row, &fr),
-                _ => self.paint_value(canvas, ui, fonts, i, row, &fr),
+                Control::Toggle(_) => self.paint_switch(canvas, ui, row, &fr),
+                _ => self.paint_value(canvas, ui, fonts, row, &fr),
             }
         }
         if fading {
@@ -1518,7 +1568,7 @@ impl MenuList {
     }
 
     /// The switch at the value field's right end, its knob where the row's glide has it.
-    fn paint_switch(&self, canvas: &Canvas, ui: &Frame, i: usize, row: &RowSpec, fr: &RowFrame) {
+    fn paint_switch(&self, canvas: &Canvas, ui: &Frame, row: &RowSpec, fr: &RowFrame) {
         let RowFrame {
             x0,
             w: row_w,
@@ -1526,9 +1576,8 @@ impl MenuList {
             k,
             ..
         } = *fr;
-        let knob = self.state.get(i).map_or(0.0, |(_, st)| st.knob);
         let right = x0 + row_w - 16.0 * k;
-        super::switch(canvas, ui, (right, cy), knob, row.enabled, k);
+        super::switch(canvas, ui, (right, cy), self.knob, row.enabled, k);
     }
 
     /// The value field: slider track, the right-aligned readout with its slip crossfade,
@@ -1539,7 +1588,6 @@ impl MenuList {
         canvas: &Canvas,
         ui: &Frame,
         fonts: &Fonts,
-        i: usize,
         row: &RowSpec,
         fr: &RowFrame,
     ) {
@@ -1607,20 +1655,12 @@ impl MenuList {
         };
         let words = fonts.at(Type::VALUE, k);
         let place = |s: &str| val_right - f64::from(words.measure(s));
-        // Gate on index AND id: an index is not identity across a rebuild.
-        let slipping = self
-            .slip_prev
-            .as_ref()
-            .filter(|p| p.row == i && p.id == row.id);
-        let dx = if slipping.is_some() {
-            self.slip.pos * k
-        } else {
-            0.0
-        };
+        let slipping = self.slip.map(|(p, _)| p);
+        let dx = self.slip.map_or(0.0, |(_, pos)| pos * k);
         // Same row-gate as `dx`: one slip spring for the list, so an
         // ungated fade blanks every value. Signed, not `.abs()`, so
         // overshoot through zero does not fade the ghost back in.
-        let gone = slipping.map_or(0.0, |p| (self.slip.pos / p.arm).clamp(0.0, 1.0) as f32);
+        let gone = (self.slip).map_or(0.0, |(p, pos)| (pos / p.arm).clamp(0.0, 1.0) as f32);
         let alpha = |c: Color4f, a: f32| Color4f { a: c.a * a, ..c };
         // Truncate the head before placing: right-align the drawn string.
         // Measuring the untruncated one floats long values short of the edge.
