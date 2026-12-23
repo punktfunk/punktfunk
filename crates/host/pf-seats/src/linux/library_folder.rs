@@ -215,10 +215,12 @@ mod tests {
     }
 
     /// The attack this module is for: a set-user-ID file of the owner's in either folder a seat
-    /// writes. By its path on the drive the seat's user can't run it once the folder is closed;
-    /// the owner still can, and so can the seat's user after [`forget_user`]'s entry is gone.
+    /// writes. Once the folder is closed, the seat's user can't reach it by its path on the drive,
+    /// so it can't run it either; the owner still can, and so can the seat's user after
+    /// [`forget_user`]'s entry is gone. The check reads the file rather than running it: a CI
+    /// temp directory is often `noexec`, and no access at all is the stronger claim.
     #[test]
-    #[ignore = "needs root and setfacl: hands files to an owner, runs programs as a seat's user"]
+    #[ignore = "needs root and setfacl: hands files to an owner, reads them as a seat's user"]
     fn a_closed_library_keeps_the_seat_s_user_from_the_owner_s_files() {
         let temp = tempfile::tempdir().unwrap();
         let library = std::fs::canonicalize(temp.path()).unwrap().join("library");
@@ -226,7 +228,7 @@ mod tests {
         let planted = [library.join("steamapps/x"), seats.join("id/x")];
         for file in &planted {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::copy("/usr/bin/id", file).unwrap();
+            std::fs::write(file, "owner's set-user-ID binary").unwrap();
         }
         for path in [
             &library,
@@ -242,28 +244,22 @@ mod tests {
             std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o4755)).unwrap();
         }
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        // Through a shell: `setpriv` keeps root's capabilities up to its own exec.
-        let runs = |uid: u32, file: &Path| {
+        // Whether a process with `uid` can read the file by its path on the drive. No access at
+        // all is a stronger claim than can't-run, and it needs no exec of a planted binary.
+        let reaches = |uid: u32, file: &Path| {
             let uid = uid.to_string();
-            let args = [
-                "--reuid",
-                &uid,
-                "--regid",
-                &uid,
-                "--clear-groups",
-                "sh",
-                "-c",
-            ];
-            let shell = Command::new("setpriv")
+            let args = ["--reuid", &uid, "--regid", &uid, "--clear-groups", "cat"];
+            Command::new("setpriv")
                 .args(args)
-                .arg("exec \"$0\" -u")
                 .arg(file)
-                .output();
-            shell.unwrap().status.success()
+                .output()
+                .unwrap()
+                .status
+                .success()
         };
         assert!(
-            planted.iter().all(|file| runs(SEAT, file)),
-            "open to begin with"
+            planted.iter().all(|file| reaches(SEAT, file)),
+            "readable to begin with"
         );
 
         let paths = [library.to_string_lossy().into_owned()];
@@ -271,14 +267,14 @@ mod tests {
         close(&mut found, OWNER, &[SEAT]);
         assert!(found[0].denied);
         assert_eq!(mode(&seats), 0o700);
-        assert!(!planted.iter().any(|file| runs(SEAT, file)));
-        assert!(planted.iter().all(|file| runs(OWNER, file)));
+        assert!(!planted.iter().any(|file| reaches(SEAT, file)));
+        assert!(planted.iter().all(|file| reaches(OWNER, file)));
         assert!(
-            runs(SEAT + 1, &planted[0]),
+            reaches(SEAT + 1, &planted[0]),
             "another account keeps its access"
         );
 
         acl(&library, "-x", &format!("u:{SEAT}")).unwrap();
-        assert!(runs(SEAT, &planted[0]) && !runs(SEAT, &planted[1]));
+        assert!(reaches(SEAT, &planted[0]) && !reaches(SEAT, &planted[1]));
     }
 }
