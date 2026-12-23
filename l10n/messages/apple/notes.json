@@ -233,6 +233,7 @@
 	"apple_vr_waiting": "Headline of the VR window while a started VR stream waits for the headset to come up, beside a spinner. The text under it says what is missing.",
 	"apple_vr_wait_headset_body": "Under the VR window's waiting headline: this Mac sees nothing of the headset.",
 	"apple_vr_wait_usb_body": "Under the VR window's waiting headline: the Mac has the headset's display but not its USB connection.",
+	"apple_vr_wait_port_body": "Under the VR window's waiting headline: the Mac has the headset's display, and one of its USB ports holds a device that macOS doesn't see. \"Next to it\" means next to that port.",
 	"apple_vr_wait_display_body": "Under the VR window's waiting headline: the Mac has the headset's USB connection but not its display.",
 	"apple_vr_wait_desktop_body": "Under the VR window's waiting headline: the headset's display is connected, but macOS 27.3 shows no desktop on it. Control Center, Screen Mirroring and Extended Display are macOS's own labels; use the ones macOS shows in your language.",
 	"apple_vr_starting": "Headline in the headset and of the VR window: the connection to the host stands, and the host starts SteamVR, which can take over a minute. Goes when the first picture comes.",
