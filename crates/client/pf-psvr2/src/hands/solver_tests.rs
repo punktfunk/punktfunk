@@ -784,6 +784,27 @@ fn a_turn_missed_in_motion_is_believed_soon() {
     }
 }
 
+/// The reports of a hand never placed lag its exposures by 0.15 s, so none is within 0.1 s when an
+/// exposure is searched. The hand is found all the same: 9 exposures of lag, and three solves.
+#[test]
+fn a_hand_never_placed_does_not_wait_for_its_sensor() {
+    let turn = [0.3, 0.0, 0.0];
+    let mut w = World::at_rest(rig(), turn);
+    let shown = (0..60).position(|_| {
+        let t = w.exposed;
+        while w.reported <= t - 150 * MS {
+            for side in 0..2 {
+                w.report(side, w.reported);
+            }
+            w.reported += REPORT_NS;
+        }
+        w.expose(t, &drawn(&rig(), t, |side, _| Some(at_rest(side, turn))));
+        w.exposed += EXPOSURE_NS;
+        (0..2).all(|side| w.tracker.pose(side, t).is_some())
+    });
+    assert!(shown.is_some_and(|n| n <= 12), "shown after {shown:?}");
+}
+
 /// A hand first found in a swing of up to 18 rad/s, two reports missing at its third exposure: its
 /// own turn, carried on from the last one, is off by more than the limit at rest. It is placed all
 /// the same, wherever in the swing it was found.
