@@ -203,9 +203,12 @@ pub(crate) enum Attr {
     Grow(bool),
     /// Between two children.
     Gap(Option<f32>),
+    /// Between its sides and what it holds, the same at every side.
+    Padding(Option<f32>),
     /// Children stand in the middle of the cross axis.
     Center(bool),
-    /// Keeps the margin every screen shares at its left and right ([`Frame::edge`]).
+    /// Keeps the margin every screen shares at its left and right ([`Frame::edge`]), in place of its
+    /// padding there.
     Edge(bool),
     /// Nothing it holds shows above or below it. Its sides cut nothing.
     Cut(bool),
@@ -292,6 +295,7 @@ struct Lengths {
     max_share: Option<f32>,
     height: Option<f32>,
     gap: Option<f32>,
+    padding: Option<f32>,
     bleed: Option<f32>,
     /// [`Attr::At`]
     at: Option<usize>,
@@ -324,8 +328,11 @@ impl Lengths {
         let gap = LengthPercentage::length(self.gap.map_or(0.0, px));
         (style.gap.width, style.gap.height) = (gap, gap);
         style.margin.left = LengthPercentageAuto::length(-self.bleed.map_or(0.0, px));
-        let margin = LengthPercentage::length(if self.edge { edge } else { 0.0 });
-        (style.padding.left, style.padding.right) = (margin, margin);
+        let air = self.padding.map_or(0.0, px);
+        let side = LengthPercentage::length(if self.edge { edge } else { air });
+        let air = LengthPercentage::length(air);
+        (style.padding.left, style.padding.right) = (side, side);
+        (style.padding.top, style.padding.bottom) = (air, air);
         if let (Some(at), Some((extent, pitch))) = (self.at, window) {
             let none = LengthPercentageAuto::length(0.0);
             style.position = Position::Absolute;
@@ -636,6 +643,7 @@ impl Tree {
             Attr::Height(v) => self.measured(node, |l| l.height = v),
             Attr::Fill(on) => self.measured(node, |l| l.fill = on),
             Attr::Gap(v) => self.measured(node, |l| l.gap = v),
+            Attr::Padding(v) => self.measured(node, |l| l.padding = v),
             Attr::Edge(on) => self.measured(node, |l| l.edge = on),
             Attr::Bleed(v) => self.measured(node, |l| l.bleed = v),
             Attr::At(v) => self.measured(node, |l| l.at = v),

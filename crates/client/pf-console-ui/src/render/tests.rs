@@ -555,6 +555,24 @@ fn a_step_after_a_drag_brings_the_focused_node_back() {
 }
 
 #[test]
+fn a_box_keeps_its_padding_at_every_side() {
+    let mut tree = Tree::default();
+    let tile = tree.create(Kind::Column);
+    tree.set(tile, Attr::Padding(Some(12.0)));
+    tree.append(tree.root(), tile);
+    let inside = cell(&mut tree, tile);
+    frame_at(&mut tree, (400.0, 300.0), 2.0);
+    let rects = |tree: &Tree| (tree.node(tile).rect, tree.node(inside).rect);
+    let (outer, inner) = rects(&tree);
+    assert_eq!(outer, Rect::from_wh(400.0, 80.0 + 48.0));
+    assert_eq!(inner, Rect::from_xywh(24.0, 24.0, 200.0, 80.0));
+    tree.set(tile, Attr::Edge(true));
+    frame_at(&mut tree, (400.0, 300.0), 2.0);
+    let side = Frame::default().edge(2.0) as f32;
+    assert_eq!((rects(&tree).1.left, rects(&tree).1.top), (side, 24.0));
+}
+
+#[test]
 fn a_text_wraps_where_its_parent_ends() {
     let mut tree = Tree::default();
     let text = tree.create(Kind::Text(Type::BODY, Tone::TEXT));
