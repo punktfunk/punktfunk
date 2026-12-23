@@ -519,9 +519,22 @@ impl Work {
         let Some((level, _)) = self.waits.rise(c).filter(|_| !self.slow) else {
             return;
         };
-        let (size, _, part) = self.usual(c, bytes);
-        self.limit = self.limit.min(size * part).max(LEAST_BUDGET);
         self.waits.cut = Some((level, c.last_sent, 0));
+        let (size, _, part) = self.usual(c, bytes);
+        if self.fills(c, size) {
+            self.limit = self.limit.min(size * part).max(LEAST_BUDGET);
+        }
+    }
+
+    /// Whether frames of `size` are at least half of what the stage is known to take: its limit, or
+    /// the budget while the limit has no line and only grows. Smaller frames are no answer to a
+    /// delay of frames under that.
+    fn fills(&self, c: &Clock, size: f64) -> bool {
+        let known = match self.line {
+            Some(_) => self.limit,
+            None => self.limit.min(c.budget),
+        };
+        size >= 0.5 * known
     }
 
     /// Size and time of the newest frames, and the part of the size that the stage's share takes.
@@ -556,7 +569,7 @@ impl Work {
         self.hold_us = (2.0 * self.hold_us).max(c.window_us()).min(HOLD_MAX_US);
         self.hold_end_us = c.now_us + self.hold_us;
         let (size, time, part) = self.usual(c, 0.0);
-        if self.slow || part >= 1.0 {
+        if self.slow || part >= 1.0 || !self.fills(c, size) {
             return;
         }
         // Full all the time, a stage shows its work, so two sizes give its floor.
@@ -578,7 +591,7 @@ impl Work {
     /// Without a line only a bigger frame shows whether the stage takes it. It is tried where the
     /// stage's limit is the budget and the frames fill it.
     fn step_up(&mut self, c: &Clock) {
-        let fills = c.budget >= self.limit && self.usual(c, 0.0).0 >= 0.5 * self.limit;
+        let fills = c.budget >= self.limit && self.fills(c, self.usual(c, 0.0).0);
         let Some(line) = self.line.filter(|_| fills || self.slow) else {
             return;
         };

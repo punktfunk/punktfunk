@@ -119,6 +119,8 @@ pub(super) struct Scenario {
     encoder_latency_us: f64,
     /// The host reads how long a frame was in the encoder, and no more.
     encoder_unsplit: bool,
+    /// Extra time on a frame the encoder takes in then.
+    encoder_hitch_us: Spans,
     decode_floor_us: f64,
     decode_us_per_kb: f64,
     /// Least time from a frame's way into the decoder to its picture.
@@ -163,6 +165,7 @@ pub(super) fn scenario(id: &'static str, fps: f64, upper_mbps: f64, mbps: f64) -
         encode_us_per_kb: 0.0,
         encoder_latency_us: 0.0,
         encoder_unsplit: false,
+        encoder_hitch_us: vec![],
         decode_floor_us: 3e3,
         decode_us_per_kb: 10.0,
         decoder_latency_us: 0.0,
@@ -597,7 +600,7 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
         free[frame.1] = runs.last().map_or(start, |r| r.start_us + r.bytes / r.pace);
         let bytes = f64::from(packets) * PACKET;
         let work = sc.encode_floor_us + sc.encode_us_per_kb * bytes / 1e3;
-        let encode_us = work * world.rng.five_percent();
+        let encode_us = work * world.rng.five_percent() + value(&sc.encoder_hitch_us, ready);
         let done = v.encoder_free.max(ready) + encode_us;
         let (into, done) = match sc.encoder_latency_us {
             0.0 => (v.encoder_free.max(ready), done),
@@ -1538,6 +1541,28 @@ fn h3_the_rate_stays_over_the_codecs_floor() {
     assert!(least >= 61.9, "{least}");
     assert!(named > 0.9, "{named}");
     assert!(near(after, 0.7 * 245.0, 0.15), "{after}");
+}
+
+/// A loading screen, and one encode that takes 150 ms on it.
+fn h5(mut sc: Scenario) {
+    sc.encode_us_per_kb = 10.0;
+    sc.calm = vec![(3.0, 6.0, 0.0)];
+    sc.encoder_hitch_us = vec![(5.5, 5.5 + 1.0 / 60.0, 150e3)];
+    let rows = &run(&sc)[0];
+    let before = rates(rows, 5.0, 5.4);
+    let after = lowest(rows, 5.7, 6.5);
+    println!("{}: {before:.0} before, {after:.0} after", sc.id);
+    assert!(near(after, before, 0.1), "{before} before, {after} after");
+}
+
+#[test]
+fn h5_a_wait_on_tiny_frames_leaves_the_limit() {
+    h5(scenario("H5-wait", 60.0, P1080, 245.0));
+}
+
+#[test]
+fn h5_a_stay_on_tiny_frames_leaves_the_limit() {
+    h5(pipelined("H5-stay", true, 3e3, 10.0, 245.0));
 }
 
 #[test]
