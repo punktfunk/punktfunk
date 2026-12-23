@@ -1251,8 +1251,8 @@ fn the_slot_holds_one_exposure() {
     drop(gate);
 }
 
-/// Lamps and a moving head give the learner no work while no controller is there: none was heard,
-/// the last one was silent for 500 ms, or it was detached. One that reports is learned from.
+/// Lamps and a moving head give the learner and its tracker no work while no controller is there:
+/// none was heard, the last one was silent for 500 ms, or it was detached. One that reports does.
 #[test]
 fn lights_without_a_controller_are_not_learned_from() {
     let mut s = Session::new(made(0), None);
@@ -1274,6 +1274,13 @@ fn lights_without_a_controller_are_not_learned_from() {
     }
     s.heard = true;
     assert!(s.learn(60, Session::placed).is_some());
+    for (heard, solved) in [(false, 0), (true, 10)] {
+        s.heard = heard;
+        s.t += 1_000 * MS;
+        let before = s.hands.status().exposures;
+        s.learn(1, |_| false);
+        assert_eq!(s.hands.status().exposures - before, solved);
+    }
 }
 
 /// Packets of ten exposures a second, for a session that is closed at any moment.
@@ -1389,6 +1396,7 @@ fn solved_after_a_start(c: &crate::Controllers, s: &mut Session, dir: &Dir) -> u
     for _ in 0..10 {
         t.learner().settle();
         let _ = s.headset.feed_pose(&s.pose_record(), s.t);
+        t.hear(s.t);
         let _ = c.feed_lights(&s.packet(), s.t + LIGHTS_WAY_NS);
         s.t += EXPOSURE_NS;
     }

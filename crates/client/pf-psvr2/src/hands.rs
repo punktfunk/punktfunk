@@ -910,9 +910,8 @@ impl Hands {
     /// correction and the head's pose are worked out while the solver's lock is free. Never waits
     /// for the learner's thread.
     ///
-    /// The learner gets the lights only while a controller is connected and was heard in the last
-    /// [`SILENT_NS`]: without one each light is a lamp's. With no tracker either, the lens correction
-    /// is not worked out.
+    /// Without a calibration file the lights are worked on only while a controller is connected and
+    /// was heard in the last [`SILENT_NS`]: without one each light is a lamp's.
     pub fn lights(&self, packet: &[u8], arrival_ns: i64) -> Result<(), Refused> {
         let report = LightReport::parse(packet)?;
         let view = self.headset.hand_view();
@@ -941,7 +940,8 @@ impl Hands {
             let learning = (st.learning.as_ref())
                 .filter(|_| heard)
                 .map(|l| (l.factory.clone(), l.kept_turn, l.stored));
-            (st.rig.clone(), learning, st.tracker.is_some(), replaced)
+            let solves = st.tracker.is_some() && (heard || st.learning.is_none());
+            (st.rig.clone(), learning, solves, replaced)
         };
         replaced.finish();
         let head = head_at(&view.poses, time_us, rig.calibration.head_late_ns);
