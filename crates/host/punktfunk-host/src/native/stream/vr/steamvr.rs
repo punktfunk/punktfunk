@@ -525,7 +525,7 @@ impl Steamvr for Real {
         !self.installs().is_empty()
     }
 
-    /// Read at every connect: of the package its list of files and the manifest.
+    /// A connect has this read: of the package only its list of files and the manifest.
     fn driver_available(&self) -> bool {
         self.package.as_deref().is_some_and(gives_driver) || self.driver_registered()
     }
