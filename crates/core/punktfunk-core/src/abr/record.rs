@@ -161,8 +161,7 @@ pub struct Sent {
     /// From the frame's hand-over to the encoder, or from the last frame's way out where that is
     /// later, until its last byte came out.
     pub encode_us: Option<u32>,
-    /// From the hand-over, for a frame the encoder took while it still held the one before, or
-    /// one of the driver's, which has no `encode_us`.
+    /// From the hand-over, for a frame the encoder took while it still held the one before.
     pub encode_stay_us: Option<u32>,
     /// From the capture until that hand-over.
     pub encode_wait_us: Option<u32>,

@@ -274,13 +274,20 @@ pub(crate) fn encode_wait(
     }
 }
 
-/// A frame's whole time inside the encoder where that is not its service time: of one the host's
-/// encoder `held`, and of every one of the driver's, which measures nothing else.
-pub(crate) fn encode_stay(held: Option<u32>, driver: Option<DriverSample>) -> Option<u32> {
+/// `(service time, stay)` of a frame in the encoder, microseconds: `own` for the host's encoder.
+/// The driver's follow the same rule: the stay counts only where the frame before was still
+/// inside, and a repeated picture tells nothing. A driver without the split has neither.
+pub(crate) fn encode_times(
+    own: (Option<u32>, Option<u32>),
+    repeat: bool,
+    driver: Option<DriverSample>,
+) -> (Option<u32>, Option<u32>) {
     match driver {
-        Some(DriverSample::Split { encode, .. }) => Some(encode),
-        Some(DriverSample::Lump(_)) => None,
-        None => held,
+        Some(DriverSample::Split {
+            encode, service, ..
+        }) if !repeat => (Some(service), (encode > service).then_some(encode)),
+        Some(_) => (None, None),
+        None => own,
     }
 }
 

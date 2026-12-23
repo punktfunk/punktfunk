@@ -156,8 +156,7 @@ pub struct Sent {
     /// From the later of the frame's way into the encoder and the last frame's way out, to its own
     /// way out.
     pub encode_us: Option<f64>,
-    /// The whole time inside, of a frame that went in while the one before it was still there, or
-    /// of one with no other time.
+    /// The whole time inside, of a frame that went in while the one before it was still there.
     pub encode_stay_us: Option<f64>,
 }
 

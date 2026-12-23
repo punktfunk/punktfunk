@@ -117,8 +117,8 @@ pub(super) struct Scenario {
     /// Least time from a frame's way into the encoder to its last byte. With more than zero the
     /// next frame goes in while the last one is still inside.
     encoder_latency_us: f64,
-    /// The host reads how long a frame was in the encoder, and no more.
-    encoder_unsplit: bool,
+    /// Frames the encoder takes in before the next one waits. It works on one at a time.
+    encoder_slots: u32,
     /// Extra time on a frame the encoder takes in then.
     encoder_hitch_us: Spans,
     decode_floor_us: f64,
@@ -164,7 +164,7 @@ pub(super) fn scenario(id: &'static str, fps: f64, upper_mbps: f64, mbps: f64) -
         encode_floor_us: 3e3,
         encode_us_per_kb: 0.0,
         encoder_latency_us: 0.0,
-        encoder_unsplit: false,
+        encoder_slots: 1,
         encoder_hitch_us: vec![],
         decode_floor_us: 3e3,
         decode_us_per_kb: 10.0,
@@ -275,6 +275,8 @@ struct Viewer {
     sending: Option<Sending>,
     last_arrival: f64,
     encoder_free: f64,
+    /// When the frame before the encoder's last one came out.
+    encoder_freed: f64,
     /// Pictures out of the frames inside the decoder.
     pictures: VecDeque<f64>,
     recent: VecDeque<Report>,
@@ -455,6 +457,7 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
             sending: None,
             last_arrival: 0.0,
             encoder_free: 0.0,
+            encoder_freed: 0.0,
             pictures: VecDeque::new(),
             recent: VecDeque::new(),
             incomplete: None,
@@ -603,13 +606,14 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
         let encode_us = work * world.rng.five_percent() + value(&sc.encoder_hitch_us, ready);
         let done = v.encoder_free.max(ready) + encode_us;
         let (into, done) = match sc.encoder_latency_us {
+            0.0 if sc.encoder_slots > 1 => (v.encoder_freed.max(ready), done),
             0.0 => (v.encoder_free.max(ready), done),
             latency_us => (ready, done.max(ready + latency_us)),
         };
         let encode_stay_us = done - into;
         let encode_us = done - into.max(v.encoder_free);
         let encode_wait_us = into - ready;
-        v.encoder_free = done;
+        v.encoder_freed = std::mem::replace(&mut v.encoder_free, done);
         // Frames missed in a stall are ready together at its end.
         let stall = |c: f64| {
             let hit = sc.stalls.iter().find(|s| c >= s.0 * SEC && c < s.1 * SEC);
@@ -621,9 +625,8 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
             queued: !train && start > stall(v.cadence) + 1.0,
             packets,
             encode_wait_us: Some(encode_wait_us),
-            encode_us: Some(encode_us).filter(|_| !sc.encoder_unsplit),
-            encode_stay_us: Some(encode_stay_us)
-                .filter(|stay| sc.encoder_unsplit || *stay > encode_us),
+            encode_us: Some(encode_us),
+            encode_stay_us: Some(encode_stay_us).filter(|stay| *stay > encode_us),
         };
         host.step(v.id, now, Fact::Sent(&sent));
         if train {
@@ -1472,21 +1475,32 @@ fn h1_a_pipelined_encoder_that_falls_behind_is_answered() {
     h1_knee(with_gaps(sc("H1-knee-encoder-gaps")), true, 5.0 + 4.0);
 }
 
-/// Its cuts are blind, so the rate swings more.
+/// The Windows driver takes a second frame in while it encodes the first. It holds the rate the
+/// host's own encoder does at the same speed.
 #[test]
-fn h1_an_encoder_without_a_service_time_is_held_by_the_stay() {
-    let mut sc = pipelined("H1-unsplit-encoder", true, 4e3, 30.0, 1000.0);
-    sc.encoder_unsplit = true;
+fn h1_a_driver_that_limits_has_a_line() {
+    let mut sc = instant_decoder(scenario("H1-own-encoder", 60.0, P2160, 1000.0));
+    (sc.encode_floor_us, sc.encode_us_per_kb) = (4e3, 30.0);
+    let own = settled(&run(&sc)[0]);
+    (sc.id, sc.encoder_slots) = ("H1-driver", 2);
     let rows = &run(&sc)[0];
     let late = between(rows, 5.0, 30.0);
-    let worst = late.iter().map(|r| r.encoder_us).fold(0.0, f64::max) * sc.fps / SEC;
-    assert_eq!(share_of(rows, |d| d.why == Why::EncoderSlow), 0.0);
-    assert!(
-        (100.0..=203.0).contains(&settled(rows)),
-        "{}",
-        settled(rows)
+    let rate = |p| quantile(late.iter().map(mbps), p);
+    let named = share_of(late, |d| d.stage == Stage::Encoder);
+    println!(
+        "H1-driver: {own:.0} own, {:.0} driver, {:.0} to {:.0}, named {named:.2}",
+        settled(rows),
+        rate(0.0),
+        rate(1.0)
     );
-    assert!(worst < 5.0, "{worst}");
+    assert!(near(settled(rows), own, 0.1), "{own} and {}", settled(rows));
+    assert!(
+        rate(0.0) >= 0.75 * rate(1.0),
+        "{} to {}",
+        rate(0.0),
+        rate(1.0)
+    );
+    assert!(named > 0.95, "{named}");
 }
 
 /// One frame at a time, and `floor` intervals for the smallest ones.

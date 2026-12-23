@@ -802,12 +802,9 @@ impl SendLoop {
             return;
         };
         let encode_wait_us = crate::native::abr::encode_wait(m.queue_us, m.repeat, m.driver);
-        let encode_stay_us = crate::native::abr::encode_stay(
-            m.service_us
-                .filter(|_| m.held)
-                .map(|us| us.max(m.encode_us)),
-            m.driver,
-        );
+        let held = m.service_us.filter(|_| m.held);
+        let own = (m.service_us, held.map(|us| us.max(m.encode_us)));
+        let (encode_us, encode_stay_us) = crate::native::abr::encode_times(own, m.repeat, m.driver);
         let (pace_kbps, target_kbps) = self.pacer.rates_kbps();
         let sent = Sent {
             index: m.frame_index,
@@ -817,7 +814,7 @@ impl SendLoop {
             parity_pct: self.session.fec_percent(),
             pace_kbps,
             target_kbps,
-            encode_us: m.service_us,
+            encode_us,
             encode_stay_us,
             encode_wait_us,
             ..Sent::default()
