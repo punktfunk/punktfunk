@@ -2231,6 +2231,27 @@ fn assert_covered(tree: &mut Tree, k: f64, what: &str) {
 
 /// Whatever moves, cuts or shades a node, the tree names each pixel it draws on, and no more
 /// than two past a painter's node.
+/// A tree in the right half of a window names the same pixels, whether its owner hands it that
+/// half or moves the canvas there.
+#[test]
+fn what_was_painted_counts_from_the_surface() {
+    let painted = |moved: f32, left: f32| {
+        let (mut tree, _, _) = list(1);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((800, 300)).unwrap();
+        let (canvas, ui) = (surface.canvas(), Frame::default());
+        canvas.translate((moved, 0.0));
+        let rect = Rect::from_xywh(left, 0.0, 400.0, 300.0);
+        FONTS.with(|fonts| tree.frame(canvas, &ui, fonts, rect, 1.0, 0.0, &mut |_, _| false));
+        tree.painted().to_vec()
+    };
+    let right = painted(0.0, 400.0);
+    assert!(
+        !right.is_empty() && right.iter().all(|r| r.left > 300),
+        "{right:?}"
+    );
+    assert_eq!(painted(400.0, 0.0), right);
+}
+
 #[test]
 fn a_tree_names_the_rectangles_it_painted() {
     let kc = crate::anim::springs::FOCUS.kc();

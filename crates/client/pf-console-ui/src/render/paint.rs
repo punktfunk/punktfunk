@@ -40,10 +40,13 @@ impl Tree {
             || self.animating()
     }
 
-    /// What the last frame drew on, in the pixels of its surface and in paint order: a rectangle
-    /// each for a painter, a line of words and the focus plate with its shadow, and one for a
-    /// list that can scroll, whose soft edges draw anywhere in it. A painter counts with its
-    /// node's rectangle, whether it draws on less of it or past it.
+    /// What the last frame drew on, in paint order: a rectangle each for a painter, a line of
+    /// words and the focus plate with its shadow, and one for a list that can scroll, whose soft
+    /// edges draw anywhere in it. A painter counts with its node's rectangle, whether it draws on
+    /// less of it or past it.
+    ///
+    /// In pixels from the corner of the surface, as the presenter blends them, and not from the
+    /// corner of the part of it the tree fills.
     #[cfg(any(
         test,
         all(any(target_os = "linux", windows), feature = "vulkan-overlay")
