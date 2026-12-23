@@ -118,7 +118,7 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         let (props, state) = (self.now(ctx, fx), &mut self.state);
         let step = |msg, fx: &mut Outbox| state.step(msg, ctx, fx);
         let pulse = self.host.menu(props, ev, fx, step);
-        self.follow(ctx, fx);
+        self.catch_up(ctx, fx);
         pulse
     }
 
@@ -126,7 +126,7 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         let (props, state) = (self.now(ctx, fx), &mut self.state);
         let step = |msg, fx: &mut Outbox| state.step(msg, ctx, fx);
         let taken = self.host.pointer(props, p, fx, step);
-        self.follow(ctx, fx);
+        self.catch_up(ctx, fx);
         taken
     }
 
@@ -141,11 +141,14 @@ impl<S: Drawn> ScreenView for Hosted<S> {
         };
         let step = |msg, fx: &mut Outbox| state.step(msg, ctx, fx);
         let taken = self.host.act(props, act, fx, step);
-        self.follow(ctx, fx);
+        self.catch_up(ctx, fx);
         taken
     }
 
+    /// An input ends with it too: a second one can come before the next frame, and by then the
+    /// shell asks whether a field is open and what has focus.
     fn catch_up(&mut self, ctx: &mut Ctx, fx: &mut Outbox) {
+        self.follow(ctx, fx);
         let now = self.now(ctx, fx);
         self.host.show(now);
     }
