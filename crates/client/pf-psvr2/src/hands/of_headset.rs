@@ -23,8 +23,10 @@ const MOVED_ONTO: [f64; 8] = [190.4, 190.4, 254.2, 252.8, 0.0263, -0.0107, 0.004
 const PICTURE_PIXELS: u16 = 2;
 /// The head pose stamped 0.5 ms before an exposure belongs to it: measured on one headset.
 const HEAD_LATE_NS: f64 = -0.5e6;
-/// m/s²: the accelerometers' 8 g. The four axes seen at their end stop at 78.38 to 78.79.
-const ACCEL_END: f64 = 78.4;
+/// m/s²: an accelerometer reading this large is taken as clipped. The four axes seen at their end
+/// stop at 78.38 to 78.79, each a little elsewhere. This is 1 % under the lowest: too high lets a
+/// clipped reading pass as a true one, too low marks a true one a little early.
+const ACCEL_END: f64 = 77.6;
 /// Degrees a second. The gyroscope's end is not measured: the fastest swing recorded reads 3,170.
 const GYRO_END_DEGREES: f64 = 4000.0;
 /// Radians: a light shines into the half space it faces.
@@ -580,7 +582,7 @@ pub(super) mod tests {
                 lights: light_table::lights(side),
                 sensor_turn: light_table::SENSOR_TURN,
                 sensor_place: light_table::sensor_place(side),
-                accel_end: [78.4; 3],
+                accel_end: [ACCEL_END; 3],
                 gyro_end: 69.813_170_079_773_18,
                 light_half_angle: 90f64.to_radians(),
                 grip_place: [out * 0.02132, -0.0061309, -0.007592],
@@ -588,6 +590,16 @@ pub(super) mod tests {
                 motion_late_ns: 7_500_000.0,
             };
             assert_eq!(*hand, want);
+        }
+    }
+
+    /// The readings at which axes were seen to stop, m/s²: left x, y and z, right y. The constant
+    /// lies under all of them by half a percent or more, and by no more than three.
+    #[test]
+    fn a_reading_at_its_end_counts_as_one() {
+        for end in [78.566, 78.476, 78.786, 78.380] {
+            let part = ACCEL_END / end;
+            assert!((0.97..=0.995).contains(&part), "{part} of {end}");
         }
     }
 
