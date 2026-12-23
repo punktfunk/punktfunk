@@ -525,7 +525,7 @@ impl Steamvr for Real {
         !self.installs().is_empty()
     }
 
-    /// Read at every connect: of the package its list of files and the manifest.
+    /// A connect has this read: of the package only its list of files and the manifest.
     fn driver_available(&self) -> bool {
         self.package.as_deref().is_some_and(gives_driver) || self.driver_registered()
     }
@@ -2015,7 +2015,8 @@ pub(crate) mod fake {
         pub(crate) home_looks: AtomicU32,
         /// The number of the look for SteamVR Home that waits until this is another; 0 is none.
         pub(crate) home_held: AtomicU32,
-        /// Reads of whether SteamVR is installed that have begun.
+        /// Reads of Steam's folders that have begun: whether SteamVR is installed, and its
+        /// launcher's capability.
         pub(crate) disk_reads: AtomicU32,
         /// SteamVR's disk hangs: each of those reads waits until this is cleared.
         pub(crate) disk_hangs: AtomicBool,
@@ -2053,6 +2054,16 @@ pub(crate) mod fake {
 
         fn state(&self) -> std::sync::MutexGuard<'_, State> {
             self.state.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// Read Steam's folders, for as long as they hang.
+        fn read_disk(&self) {
+            self.disk_reads.fetch_add(1, Ordering::SeqCst);
+            let by = Instant::now() + Duration::from_secs(60);
+            while self.disk_hangs.load(Ordering::SeqCst) {
+                assert!(Instant::now() < by, "a caller waits for a disk that hangs");
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
 
         /// Microseconds into the fake's clock, `after` from now.
@@ -2270,12 +2281,7 @@ pub(crate) mod fake {
 
     impl Steamvr for Fake {
         fn installed(&self) -> bool {
-            self.disk_reads.fetch_add(1, Ordering::SeqCst);
-            let by = Instant::now() + Duration::from_secs(60);
-            while self.disk_hangs.load(Ordering::SeqCst) {
-                assert!(Instant::now() < by, "a caller waits for a disk that hangs");
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            self.read_disk();
             let files = self.setup.files.as_ref();
             self.setup.installed && files.is_none_or(|files| files.installed())
         }
@@ -2342,6 +2348,7 @@ pub(crate) mod fake {
         }
 
         fn sys_nice(&self) -> Option<bool> {
+            self.read_disk();
             Some(false)
         }
 
