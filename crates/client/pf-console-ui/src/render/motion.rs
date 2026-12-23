@@ -197,11 +197,12 @@ struct Track {
 
 impl Track {
     /// What the value adds to a node, where one more of it adds `px` pixels. `whole`: on its goal
-    /// that is whole pixels, and on the way there the same share of them.
+    /// that is whole pixels, and on the way there the same share of them. A new goal moves the
+    /// node by less than a pixel, however far away it still is.
     fn adds(&self, none: f64, px: f64, whole: bool) -> f64 {
         let (now, all) = ((self.now.pos - none) * px, (self.far - none) * px);
-        match whole && all.abs() >= 0.5 {
-            true => now * all.round() / all,
+        match whole && all != 0.0 {
+            true => now + (all.round() - all) * (now / all).clamp(0.0, 1.0),
             false => now,
         }
     }
@@ -481,7 +482,6 @@ impl Tree {
         let lit = |n: &NodeId| f64::from(u8::from(self.focus == Some(*n)));
         self.fresh
             || self.clock_shows
-            || self.entrance.is_some()
             || self.plate.busy()
             || self.bump.pos != 0.0
             || self.bump.vel != 0.0

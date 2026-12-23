@@ -1254,7 +1254,8 @@ impl Tree {
     }
 
     /// Has a new node that carries the [`Attr::Id`] of one that was removed and still leaves go on
-    /// from there, in its place.
+    /// from there, in its place. In a carousel, whose cards have closed up since, it sets out from
+    /// where the old one was.
     fn turn_back(&mut self) {
         fn called(tree: &Tree, at: NodeId, to: &mut Vec<NodeId>) {
             for i in 0..tree.nodes.child_count(at) {
@@ -1274,11 +1275,19 @@ impl Tree {
         for old in olds {
             let was = self.node(old);
             let same = |n: &Node| n.id == was.id && n.born == Some(self.age);
-            let (Some(new), lit) = (self.find(self.root, &same), was.lit) else {
+            let (Some(new), lit, scroll) = (self.find(self.root, &same), was.lit, was.scroll)
+            else {
                 continue;
             };
+            let glides = |s: &NodeId| {
+                self.nodes.parent(new) == scroll
+                    && matches!(&self.node(*s).kind, Kind::Scroll(s) if s.to == Some(Follow::Start))
+            };
+            let apart = (scroll.filter(glides))
+                .map_or(0.0, |s| self.in_scroll(old, s) - self.in_scroll(new, s));
             if let Some(motion) = self.node_mut(old).motion.take() {
                 self.motion(new).resume(&motion);
+                self.motion(new).behind.pos += f64::from(apart);
                 self.node_mut(new).lit = lit;
             }
             self.forget(old);

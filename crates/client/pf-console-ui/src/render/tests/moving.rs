@@ -1,6 +1,7 @@
 //! How the tree moves what it draws, frame by frame on a clock the test holds.
 
 use super::*;
+use crate::motionprobe::{Drew, Rules, DT};
 
 /// The spring the tests send things on.
 const KC: (f64, f64) = crate::anim::springs::FOCUS.kc();
@@ -52,6 +53,7 @@ fn clocked(spins: bool) -> (Tree, [NodeId; 2], Clock) {
 }
 
 /// A painter that reads the clock gets the time and its node's age, and costs no edit and no layout.
+/// Prints what a frame takes in which nothing else moves.
 #[test]
 fn a_painter_reads_the_clock() {
     let (mut tree, _, Clock { read, .. }) = clocked(true);
@@ -65,6 +67,17 @@ fn a_painter_reads_the_clock() {
         assert_eq!(tree.done, tree::Work::default());
     }
     assert!(tree.animating(), "it goes on");
+    let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
+    let mut surface = skia_safe::surfaces::raster_n32_premul((400, 300)).unwrap();
+    let start = std::time::Instant::now();
+    FONTS.with(|fonts| {
+        for _ in 0..500 {
+            tree.frame(surface.canvas(), &ui, fonts, rect, 1.0, DT, &mut |_, _| {
+                false
+            });
+        }
+    });
+    println!("a clock alone: {:?} a frame", start.elapsed() / 500);
 }
 
 /// Frames come for a clock only while a person can see it.
@@ -422,4 +435,371 @@ fn a_scroll_that_leaves_flies_on() {
         was = now;
     }
     assert!(!tree.pan(at(200.0, 100.0, PointerKind::Pan { dx: 0.0, dy: 30.0 })));
+}
+
+/// A tree drawn in steps of a millisecond. The first frame that breaks a rule ends the test.
+struct Walk {
+    tree: Tree,
+    rules: Rules,
+    k: f64,
+    ui: Frame,
+    reduced: bool,
+    /// What the last frame drew.
+    drew: Vec<Drew>,
+    ms: usize,
+}
+
+impl Walk {
+    /// `jolt`: how much a side may change its speed by from one frame to the next, design units.
+    fn new(mut tree: Tree, k: f64, reduced: bool, jolt: f32) -> Walk {
+        tree.rest_whole();
+        let ink = Frame::default().ink;
+        Walk {
+            tree,
+            rules: Rules::new(k, reduced, jolt),
+            k,
+            ui: Frame::new(ink, reduced, false, 0.0),
+            reduced,
+            drew: Vec::new(),
+            ms: 0,
+        }
+    }
+
+    fn run(&mut self, ms: usize) {
+        let canvas = skia_safe::utils::new_null_canvas();
+        let rect = Rect::from_wh((400.0 * self.k) as f32, (300.0 * self.k) as f32);
+        for _ in 0..ms {
+            self.ms += 1;
+            crate::el::frame_begins();
+            let (tree, ui, k) = (&mut self.tree, &self.ui, self.k);
+            FONTS.with(|fonts| tree.frame(&canvas, ui, fonts, rect, k, DT, &mut |_, _| false));
+            self.ui = self.ui.next(self.ui.ink, self.reduced, false, 0.0);
+            let drew = tree.stand().into_iter();
+            let drew: Vec<Drew> = drew
+                .map(|(node, called, rect, opacity)| match called.is_empty() {
+                    true => (node.to_string(), rect, opacity),
+                    false => (called, rect, opacity),
+                })
+                .collect();
+            let has = |all: &[Drew], name: &str| all.iter().any(|d| d.0 == name);
+            let come = drew
+                .iter()
+                .filter(|d| !has(&self.drew, &d.0) && self.ms > 1);
+            let gone = self.drew.iter().filter(|d| !has(&drew, &d.0));
+            // What comes and what goes is not there to see in its first and its last frame.
+            let seen = |d: &&Drew| d.2 > 0.05 && Rect::intersects(&d.1, rect);
+            let pops = come.chain(gone).find(seen);
+            assert!(pops.is_none(), "{pops:?} pops at {} ms", self.ms);
+            let mut broken = self.rules.frame(drew.iter().cloned());
+            let on = tree.focus.map(|f| (format!("{f:?}"), tree.on_screen(f)));
+            broken.extend(self.rules.plate(on, tree.plate_busy()));
+            assert!(broken.is_empty(), "{broken:?} at {} ms", self.ms);
+            self.drew = drew;
+        }
+    }
+
+    /// Draws until nothing moves, and answers how many milliseconds that took. What stands then
+    /// stands on whole pixels.
+    fn settle(&mut self) -> usize {
+        let from = self.ms;
+        while self.ms == from || self.tree.animating() {
+            self.run(1);
+            assert!(self.ms - from < 3000, "it settles");
+        }
+        let off = self.rules.rest(|n| !n.starts_with("plate"));
+        assert!(off.is_empty(), "{off:?}");
+        self.ms - from
+    }
+
+    fn act<T>(&mut self, act: impl FnOnce(&mut Tree) -> T) -> T {
+        self.rules.acted();
+        act(&mut self.tree)
+    }
+
+    fn go(&mut self, dir: MenuDir) {
+        self.act(|t| t.menu(MenuEvent::Move(dir), &mut |_, _| false));
+    }
+
+    fn send(&mut self, node: NodeId, moves: Moves, to: f64) {
+        self.tree.set(node, Attr::Send(moves, Some(To(to, KC))));
+    }
+}
+
+/// A value goes to its goal on a spring, and to another one from where it is and as fast as it was.
+/// What a node holds goes with it, and so does the plate.
+#[test]
+fn a_goal_keeps_the_rules() {
+    for (k, reduced) in [(1.0, false), (1.35, false), (1.0, true)] {
+        let (mut tree, scroll, _) = list(2);
+        let held = tree.create(Kind::Column);
+        tree.append(scroll, held);
+        let pair = [50.0, 30.0].map(|h| block(&mut tree, h));
+        for (node, id) in pair.iter().zip(["on", "under"]) {
+            tree.set(*node, Attr::Id(Some(id.into())));
+            tree.append(held, *node);
+        }
+        let start = [
+            (Moves::X, 0.0),
+            (Moves::Y, 0.0),
+            (Moves::Scale, 1.0),
+            (Moves::Opacity, 1.0),
+            (Moves::Number, 0.0),
+        ];
+        // Reduce Motion takes a value there at once.
+        let jolt = if reduced { f32::MAX } else { 0.5 };
+        let mut w = Walk::new(tree, k, reduced, jolt);
+        for (moves, to) in start {
+            w.send(held, moves, to);
+        }
+        w.run(1);
+        w.act(|t| assert!(t.focus_on("on", &mut |_, _| false)));
+        w.settle();
+        let goals = [
+            (90, [137.3, -80.6, 1.2, 0.5, 3.0]),
+            (60, [-112.0, 39.0, 0.9, 1.0, -1.0]),
+            // Inside a column at another size than its own no side is whole.
+            (0, [-7.3, 12.6, 1.0, 1.0, 2.0]),
+        ];
+        for (ms, to) in goals {
+            for ((moves, _), to) in start.iter().zip(to) {
+                w.send(held, *moves, to);
+            }
+            for _ in 0..ms {
+                w.run(1);
+                let [a, b] = pair.map(|n| w.tree.on_screen(n));
+                assert!(
+                    (a.bottom - b.top).abs() < 0.01 && a.left == b.left,
+                    "{a:?} {b:?}"
+                );
+            }
+        }
+        let ms = w.settle();
+        assert!(ms < 600 && (!reduced || ms < 3), "{ms} ms");
+        assert_eq!(w.tree.node(held).moved.number, Some(2.0));
+    }
+}
+
+/// The look of a focused, hovered or pressed node goes on from where it is, and the plate that shows
+/// focus travels to the node and stays on it.
+#[test]
+fn a_look_keeps_the_rules() {
+    for reduced in [false, true] {
+        let (mut tree, _, blocks) = list(5);
+        let seen: Vec<_> = blocks.iter().map(|_| Seen::default()).collect();
+        for (node, seen) in blocks.iter().zip(&seen) {
+            tree.set(*node, Attr::Painter(Some(Painted::new(seen.clone()))));
+        }
+        let mut w = Walk::new(tree, 1.0, reduced, 0.3);
+        w.settle();
+        let look = |i: usize| seen[i].0.get().unwrap().focus;
+        let mut was: Vec<_> = (0..5).map(look).collect();
+        let mut run = |w: &mut Walk, ms: usize| {
+            for _ in 0..ms {
+                w.run(1);
+                for (i, was) in was.iter_mut().enumerate() {
+                    let by = (look(i) - *was).abs();
+                    assert!(by < 0.02, "the look of {i} jumps by {by}");
+                    *was = look(i);
+                }
+            }
+        };
+        w.go(MenuDir::Down);
+        run(&mut w, 40);
+        // Back while it still comes, and on by the pointer.
+        w.go(MenuDir::Up);
+        run(&mut w, 30);
+        for (kind, ms) in [(PointerKind::Move, 50), (PointerKind::Press, 700)] {
+            let over = at(200.0, 175.0, kind);
+            w.act(|t| t.pointer(over, &mut |_, _| false));
+            // A press takes 3 in a hundred off its node at once, and gives them back on a spring.
+            w.rules.jolt = if kind == PointerKind::Press { 6.5 } else { 0.3 };
+            run(&mut w, 3);
+            w.rules.jolt = 0.3;
+            run(&mut w, ms);
+        }
+        assert!(!w.tree.animating(), "it settles");
+        let lit: Vec<_> = (0..5).map(look).collect();
+        assert_eq!(lit, [0.0, 0.0, 0.0, 1.0, 0.0]);
+    }
+}
+
+/// Clocks show one time, and it goes on by what a frame takes, seen or not.
+#[test]
+fn a_clock_keeps_the_rules() {
+    for reduced in [false, true] {
+        let (mut tree, [scroll, _], first) = clocked(true);
+        let second = Clock {
+            read: Rc::default(),
+            spins: true,
+        };
+        let node = block(&mut tree, 50.0);
+        tree.set(node, Attr::Painter(Some(Painted::new(second.clone()))));
+        tree.append(scroll, node);
+        let mut w = Walk::new(tree, 1.0, reduced, 0.5);
+        w.run(1);
+        let from = first.read.get().0;
+        let mut hidden = [0; 2];
+        for ms in 1..=1600 {
+            if ms % 60 == 0 {
+                w.go([MenuDir::Down, MenuDir::Up][usize::from(ms > 800)]);
+            }
+            for clock in [&first, &second] {
+                clock.read.set((0.0, 0.0));
+            }
+            w.run(1);
+            for (clock, hidden) in [&first, &second].into_iter().zip(&mut hidden) {
+                let t = clock.read.get().0;
+                *hidden += usize::from(t == 0.0);
+                assert!(t == 0.0 || (t - from - f64::from(ms) * DT).abs() < 1e-9);
+            }
+        }
+        assert!(
+            hidden.iter().all(|ms| (400..1400).contains(ms)),
+            "{hidden:?}"
+        );
+    }
+}
+
+/// A finger has a row by its own way, and lets go of it at the speed it had. The row comes to rest
+/// on a card, which has focus and the plate then.
+#[test]
+fn a_finger_keeps_the_rules() {
+    for (k, reduced) in [(1.0, false), (1.35, false), (1.0, true)] {
+        let (tree, [row, _], cards) = page(12, Follow::Start);
+        // The finger comes down and turns round at a stroke, and only the row's speed is its own.
+        let mut w = Walk::new(tree, k, reduced, 0.9);
+        w.settle();
+        let pan = |w: &mut Walk, kind| {
+            let p = at(200.0 * k, 25.0 * k, kind);
+            w.act(|t| assert!(t.pan(p)));
+        };
+        for (ways, ends) in [
+            (vec![(-0.8, 250)], -800.0),
+            (vec![(-0.4, 200), (0.4, 150)], 0.0),
+        ] {
+            pan(&mut w, PointerKind::PanStart { horizontal: true });
+            w.run(1);
+            for (dx, ms) in ways {
+                for _ in 0..ms {
+                    let was = w.tree.on_screen(cards[6]).left;
+                    pan(
+                        &mut w,
+                        PointerKind::Pan {
+                            dx: dx * k,
+                            dy: 0.0,
+                        },
+                    );
+                    w.run(1);
+                    let went = w.tree.on_screen(cards[6]).left - was;
+                    assert!((went - (dx * k) as f32).abs() < 0.01, "{went}");
+                }
+            }
+            pan(
+                &mut w,
+                PointerKind::Fling {
+                    vx: ends * k,
+                    vy: 0.0,
+                },
+            );
+            let ms = w.settle();
+            assert!(ms < 1200, "{ms} ms");
+            let on = w.tree.current(row).unwrap();
+            assert_eq!(w.tree.focus, Some(on));
+            let edge = Frame::default().edge(k) as f32;
+            assert_eq!(w.tree.on_screen(on).left, edge.round());
+        }
+    }
+}
+
+/// A row that is stepped along, jumped along and refused at its end. The verbs under it go with it.
+#[test]
+fn a_row_keeps_the_rules() {
+    use MenuDir::{Left, Right};
+    let (tree, _, cards) = page(9, Follow::Start);
+    // A refused move is a kick: a third of a unit a millisecond from one frame to the next.
+    let mut w = Walk::new(tree, 1.35, false, 0.45);
+    w.settle();
+    for (dir, ms) in [
+        (Right, 60),
+        (Right, 60),
+        (Left, 60),
+        (Right, 0),
+        (Left, 0),
+        (Left, 0),
+    ] {
+        w.go(dir);
+        w.run(ms);
+    }
+    w.go(Left);
+    assert!(w.settle() < 800);
+    assert_eq!(w.tree.focus, Some(cards[0]));
+}
+
+/// What arrives and leaves goes out of sight and comes from there, whenever its owner changes its
+/// mind, and what holds it closes up around the rest.
+#[test]
+fn what_comes_and_goes_keeps_the_rules() {
+    let ways = [Some(Enter::From(BELOW)), Some(Enter::Card(0)), None];
+    for (enter, reduced) in ways.into_iter().flat_map(|e| [(e, false), (e, true)]) {
+        let (mut tree, panel, _) = panelled(enter);
+        tree.set(panel, Attr::Exit(enter.is_none().then_some(BELOW)));
+        let mut w = Walk::new(tree, 1.0, reduced, 0.3);
+        // While it arrives, on its way out, on its way in, and to the end.
+        for (on, ms) in [
+            (true, 60),
+            (false, 40),
+            (true, 50),
+            (false, 0),
+            (true, 0),
+            (false, 90),
+        ] {
+            w.act(|t| t.set(panel, Attr::Shown(on)));
+            match ms {
+                0 => {
+                    let ms = w.settle();
+                    assert!(ms < 800, "{enter:?} {reduced} {on}: {ms} ms");
+                }
+                ms => w.run(ms),
+            }
+            assert!(w.tree.done.layouts == 0 || w.ms == 60);
+        }
+        w.act(|t| t.set(panel, Attr::Shown(true)));
+        w.act(|t| assert!(t.focus_on("key", &mut |_, _| false)));
+        w.settle();
+        // Removed with focus in it.
+        w.act(|t| t.remove(panel));
+        w.run(601);
+        assert!(w.tree.leaving.is_empty());
+        w.settle();
+    }
+}
+
+/// A card that leaves its row goes where it was while the others close up, and one that comes back
+/// before it has gone takes its place again.
+#[test]
+fn a_row_closes_up_by_the_rules() {
+    for at in [0, 2, 4] {
+        let (mut tree, [row, _], cards) = page(9, Follow::Start);
+        for (i, card) in cards[..9].iter().enumerate() {
+            tree.set(*card, Attr::Enter(Some(Enter::Card(i))));
+            tree.set(*card, Attr::Id(Some(format!("card {i}"))));
+        }
+        // The row and each card in it take a last quarter of a unit.
+        let mut w = Walk::new(tree, 1.0, false, 0.5);
+        w.settle();
+        for _ in 0..2 {
+            w.go(MenuDir::Right);
+        }
+        w.settle();
+        w.act(|t| t.remove(cards[at]));
+        w.run(80);
+        let new = block(&mut w.tree, 50.0);
+        w.tree.set(new, Attr::Width(Some(100.0)));
+        w.tree.set(new, Attr::Enter(Some(Enter::Card(at))));
+        w.tree.set(new, Attr::Id(Some(format!("card {at}"))));
+        w.act(|t| t.insert(cards[at + 1], new, false));
+        w.settle();
+        assert_eq!(w.tree.targets()[at], new);
+        assert!(w.tree.current(row).is_some() && w.tree.leaving.is_empty());
+    }
 }
