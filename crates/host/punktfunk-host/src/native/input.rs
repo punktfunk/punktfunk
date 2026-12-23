@@ -107,8 +107,7 @@ impl Drop for Held {
 /// Highest wire pad index (`flags` / snapshot `pad`). The uinput manager caps creation separately.
 const MAX_WIRE_PADS: usize = punktfunk_core::input::MAX_PADS;
 
-mod backends;
-use backends::PadBackends;
+use crate::inject::pad_backends::PadBackends;
 
 /// How long a declared Steam Controller waits for its identity ([`Pads::waits_for_identity`]).
 const IDENTITY_WAIT: std::time::Duration = std::time::Duration::from_secs(1);

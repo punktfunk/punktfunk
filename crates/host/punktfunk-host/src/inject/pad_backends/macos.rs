@@ -1,6 +1,6 @@
 //! The macOS virtual-pad managers behind [`PadBackends`](super::PadBackends): `IOHIDUserDevice`,
 //! one per identity. Xbox360 is the Xbox Wireless pad, built here so it heartbeats like the
-//! other Xbox identities; `Pads` never needs its own.
+//! other Xbox identities, and no caller needs its own.
 
 use super::*;
 use crate::inject::dualsense_macos::{DsMacProto, DualSenseMacManager};
