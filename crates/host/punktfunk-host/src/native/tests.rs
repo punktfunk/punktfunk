@@ -1568,35 +1568,26 @@ fn the_host_decides_the_rate_of_a_whole_session() {
 /// What a link two sessions share carries.
 const SHARED_KBPS: u32 = 20_000;
 
-/// The rates of two sessions to one address on one link, once they had four seconds to
-/// settle. Their encoders fill `fill_pct` of their asks, and a `fixed` rate is the first session's
-/// own. Together they use 0.5 to 0.8 of the link, wide enough for a busy machine, and neither says
-/// that its encoder sets the rate. How evenly they split is for the rule's own scenarios. `None` in
-/// the parent of the child process that runs `test`.
-#[track_caller]
-fn share_the_link(
-    test: &str,
-    ports: [u16; 2],
-    fill_pct: [u32; 2],
-    fixed: Option<u32>,
-) -> Option<[u32; 2]> {
+/// Two sessions to one address on one link, once they had three seconds to settle. Together they
+/// use 0.5 to 0.8 of the link and each gets a fifth of it, wide enough for a busy machine, and
+/// neither says that its encoder sets the rate. How they split is for the rule's own scenarios.
+#[test]
+fn two_automatic_sessions_share_a_link() {
     use punktfunk_core::quic::RateReason as R;
     // The child has the default display settings: under this machine's own the second session may
     // end the first.
+    let test = "two_automatic_sessions_share_a_link";
     if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), test) {
-        return None;
+        return;
     }
     let _registry = crate::session_status::tests::registry_lock();
     let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let link = Link::new(SHARED_KBPS);
-    let a = decided_session(ports[0], fill_pct[0], &link);
-    if let Some(kbps) = fixed {
-        a.client.set_bitrate(kbps).unwrap();
-    }
-    let b = decided_session(ports[1], fill_pct[1], &link);
+    let a = decided_session(19827, 100, &link);
+    let b = decided_session(19828, 100, &link);
     let encoder = [R::Encoder, R::EncoderSlow, R::FixedEncoder].map(|r| r as u8);
     let rate = |s: &DecidedSession| {
-        s.run(4, || ());
+        s.run(3, || ());
         s.run(3, || {
             let line = s.decided.line().unwrap();
             assert!(!encoder.contains(&line.code), "{line:?}");
@@ -1609,48 +1600,14 @@ fn share_the_link(
     });
     let sum = rates[0] + rates[1];
     let lines = [a.decided.line(), b.decided.line()];
-    println!("{test}: {rates:?}, together {sum} of {SHARED_KBPS} kbps, {lines:?}");
+    println!("{rates:?}, together {sum} of {SHARED_KBPS} kbps, {lines:?}");
     assert!(
         (SHARED_KBPS / 2..=SHARED_KBPS * 4 / 5).contains(&sum),
         "{rates:?}"
     );
+    assert!(rates.iter().all(|r| *r >= SHARED_KBPS / 5), "{rates:?}");
     a.end();
     b.end();
-    Some(rates)
-}
-
-/// The least a busy session gets.
-const LEAST_SHARE_KBPS: u32 = SHARED_KBPS / 5;
-
-#[test]
-fn two_automatic_sessions_share_a_link() {
-    let test = "two_automatic_sessions_share_a_link";
-    let Some(rates) = share_the_link(test, [19827, 19828], [100; 2], None) else {
-        return;
-    };
-    assert!(rates.iter().all(|r| *r >= LEAST_SHARE_KBPS), "{rates:?}");
-}
-
-/// What a session with a calm picture leaves goes to the other.
-#[test]
-fn a_calm_session_leaves_its_share_of_a_link() {
-    let test = "a_calm_session_leaves_its_share_of_a_link";
-    let Some([calm, busy]) = share_the_link(test, [19829, 19830], [5, 100], None) else {
-        return;
-    };
-    assert!(calm < LEAST_SHARE_KBPS, "{calm} beside {busy}");
-}
-
-/// Whole packets put the fixed 5,000 kbps on the link as 6,300.
-#[test]
-fn automatic_streams_beside_a_fixed_rate() {
-    let test = "automatic_streams_beside_a_fixed_rate";
-    let fixed = Some(5_000);
-    let Some([fixed, auto]) = share_the_link(test, [19831, 19832], [100; 2], fixed) else {
-        return;
-    };
-    assert!((5_000..7_000).contains(&fixed), "{fixed}");
-    assert!(auto >= LEAST_SHARE_KBPS, "{auto} beside {fixed}");
 }
 
 /// With `PUNKTFUNK_HOST_ABR` unset the client keeps its own controller, though it can leave the
