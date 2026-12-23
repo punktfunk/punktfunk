@@ -55,6 +55,7 @@ The patches here add the missing half, and nothing else. See
 | `0061-steamcompmgr-let-the-capture-push-schedule-fall-back.patch` | The push schedule of `0014` only moved later. After a compositor stall a game at exactly the consumer's rate sat ahead of it, and every frame from then on waited for the next vblank. Once a second an early frame is pushed and the schedule restarts from it | **No** — fixes `0014` |
 | `0063-steamcompmgr-move-the-framerate-limit-fallback-with-.patch` | `--framerate-limit` is the cap Steam's "Off" falls back to, and `0023` moved only the overrides when the mode changed. A kept display started at 120 Hz and moved to 175 Hz fell back to 120 fps. The fallback now follows the mode when it equals the refresh left behind; any other limit stays | **No** — fixes `0023` |
 | `0064-steamcompmgr-answer-a-no-op-ConfigureRequest-with-th.patch` | A ConfigureRequest that changes nothing is answered with a synthetic ConfigureNotify, and upstream 3.17.3 fills it from the window's cached geometry. The cache trails a resize of gamescope's own until that resize's ConfigureNotify is read, so a request already queued is answered with the size before the resize, after the real event. Steam's Big Picture window, created at 1280x800 and resized to the output, then lays its interface out at 1280x800. The no-op test and the reply read the geometry from the server | **Yes** — the reply states a size the window no longer has |
+| `0065-rendervulkan-ask-for-high-not-realtime-queues-on-NVI.patch` | With `CAP_SYS_NICE` gamescope asks for realtime GPU queues. When a second process opens realtime queues on NVIDIA, the driver can fault (Xid 51) and refuse every new Vulkan device until the GPU is reset. A seat's gamescope beside the owner's Game Mode is that second process. On NVIDIA the queues ask for high priority; other vendors keep realtime. |
 
 ### Why the headless patch matters
 
@@ -183,10 +184,11 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 | `+pfhdr50` | …the same source in 44 patches: each stamp and nine corrections are folded into the patches they belong to (no new capability) |
 | `+pfhdr51` | …on upstream 3.17.3 in 43 patches. Upstream carries the `--framerate-limit` cap, the Steam overlay repaint, the popup capture and the commit import order of `0060` itself; with `--pipewire-composite-external-overlay` the capture shows layer-shell overlays too (no new capability) |
 | `+pfhdr52` | …and a no-op ConfigureRequest is answered with the window's size on the server; on `+pfhdr51` Steam's interface can stay at 1280x800 in the top left corner of a larger display, seen with Steam's system composer on NVIDIA (no new capability) |
+| `+pfhdr53` | …and on NVIDIA the GPU queues ask for high priority; `+pfhdr52` asks for realtime, and beside another realtime gamescope that can leave the GPU refusing every new session until a restart (no new capability) |
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.3.pfhdr52-1`; its build checks the complete upstream version and capability level.
+`3.17.3.pfhdr53-1`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 The stamp is in `0005` alone: edit its `version_tag` line and add the level's comment line there.
@@ -305,7 +307,8 @@ The cleanup trap deletes the temp checkout on failure, taking `meson-logs/meson-
 so build with `--srcdir` when diagnosing, or the evidence is gone before you can read it.
 
 `gamescope` needs `CAP_SYS_NICE` for a high-priority GPU queue. Without it, on AMD, a game that fills
-the GPU slows the compositor and the capture with it. Every package grants it
+the GPU slows the compositor and the capture with it. On NVIDIA the queue is high, not realtime
+(`0065`). Every package grants it
 (`packaging/linux/capabilities.txt`). Grant it yourself if you install a build system-wide:
 
 ```sh

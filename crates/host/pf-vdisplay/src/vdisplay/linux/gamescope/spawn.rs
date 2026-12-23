@@ -679,6 +679,38 @@ impl NoVulkanDriver {
     }
 }
 
+/// What gamescope logs when the driver refuses it a device: `vkCreateDevice` returned
+/// `VK_ERROR_INITIALIZATION_FAILED`. NVIDIA answers so after a fault, until the GPU is reset.
+const DEVICE_REFUSED: &str = "vkCreateDevice failed (VkResult: -3)";
+
+/// The GPU lets no new program open it, so every gamescope exits as it starts.
+#[derive(Debug)]
+pub struct GpuNeedsReset;
+
+impl std::fmt::Display for GpuNeedsReset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the GPU refuses every new Vulkan device, so gamescope can't start — a driver fault \
+             is the usual cause (NVIDIA logs an Xid in the kernel log); restart the box",
+        )
+    }
+}
+
+impl std::error::Error for GpuNeedsReset {}
+
+impl GpuNeedsReset {
+    /// The sentence the client shows.
+    pub fn user_message(&self) -> &'static str {
+        "The host's graphics card has stopped responding, so the host can't start this stream. \
+         Restarting the host computer usually fixes it."
+    }
+
+    /// Whether the spawn that wrote `log` ended because the GPU refused it.
+    pub(super) fn ended(log: &std::path::Path) -> bool {
+        log_tail(log).contains(DEVICE_REFUSED)
+    }
+}
+
 impl Drop for GamescopeProc {
     fn drop(&mut self) {
         // The log is about to go, and a launch that died at once left its reason only there.
@@ -825,9 +857,9 @@ mod tests {
         );
     }
 
-    /// The end of a real log from a box whose Vulkan loader found no driver.
+    /// The ends of real logs: a Vulkan loader with no driver, then a GPU that refuses devices.
     #[test]
-    fn a_spawn_with_no_vulkan_driver_is_named() {
+    fn a_spawn_vulkan_refused_is_named() {
         let path = std::env::temp_dir().join(format!("pf-gs-novk-{}.log", std::process::id()));
         std::fs::write(
             &path,
@@ -838,8 +870,10 @@ mod tests {
         )
         .unwrap();
         assert!(NoVulkanDriver::ended(&path));
+        assert!(!GpuNeedsReset::ended(&path));
         std::fs::write(&path, "vulkan: vkCreateDevice failed (VkResult: -3)\n").unwrap();
         assert!(!NoVulkanDriver::ended(&path));
+        assert!(GpuNeedsReset::ended(&path));
         std::fs::remove_file(&path).unwrap();
         assert!(!NoVulkanDriver::ended(&path));
     }

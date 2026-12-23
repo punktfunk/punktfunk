@@ -11,7 +11,7 @@ use punktfunk_core::input::InputEvent;
 use punktfunk_core::quic::v2::dgram::{self, Dgram, Feedback, RetiredFeedback};
 use punktfunk_core::quic::v2::features::FeatureSet;
 use punktfunk_core::quic::v2::msg::{self, V2Message};
-use punktfunk_core::quic::v2::{field, registry as reg, vr};
+use punktfunk_core::quic::v2::{field, registry as reg, report, vr};
 use punktfunk_core::quic::*;
 use punktfunk_core::{discovery, fp, packet, wol};
 
@@ -139,6 +139,11 @@ fuzz_target!(|data: &[u8]| {
                 _ => None,
             };
             settle(b, fed, Feedback::encode);
+            let report = |b: &[u8]| match dgram::decode(b) {
+                Some(Dgram::FrameReport(p)) => report::decode(p).ok(),
+                _ => None,
+            };
+            settle(b, report, |e| report::encode(e));
             match dgram::decode(b) {
                 Some(
                     Dgram::Audio(p) | Dgram::InputState(p) | Dgram::HostEvent(p) | Dgram::Pose(p),

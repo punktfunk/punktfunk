@@ -189,6 +189,7 @@ let
         install -Dm0644 drivers/steamvr/driver.vrdrivermanifest "$out/driver.vrdrivermanifest"
         install -Dm0644 target/x86_64-unknown-linux-gnu/release/libdriver_punktfunk.so \
           "$out/bin/linux64/driver_punktfunk.so"
+        cp -R drivers/steamvr/resources "$out/"
       '';
       doInstallCheck = true;
       installCheckPhase = "sh scripts/ci/check-steamvr-driver.sh \"$out\"";

@@ -3,6 +3,8 @@
 //! says what the player sees. A sentence is compared to its message, never to its wording.
 use std::time::Duration;
 
+use pf_client_core::library::{agent_within, fetch_host_art, HostApi};
+use pf_client_core::profiles::start_seat;
 use pf_client_core::trust;
 use pf_console_ui::SnapshotStore;
 use pf_l10n::{client, console};
@@ -10,9 +12,9 @@ use punktfunk_core::quic::endpoint::{fingerprint_of_pem, generate_identity};
 use serde_json::json;
 
 use super::*;
-use crate::services::library::phrase;
+use crate::services::library::{host_api, phrase, IMAGE_TYPES};
 use crate::services::test_host::{json, reply, Asked, TestHost};
-use crate::services::{power, store};
+use crate::services::{budget, power, store};
 
 /// This console with one paired host, `Desk`, whose management port is `host`'s.
 struct Paired {
@@ -44,6 +46,14 @@ impl Paired {
 
     fn device(&self) -> [u8; 32] {
         fingerprint_of_pem(&self.me.0).expect("this console's fingerprint")
+    }
+
+    /// The host's management API as this console's workers call it.
+    fn management(&self) -> (HostApi, ureq::Agent) {
+        let (identity, pin) = store::mgmt_certs(&self.me, self.host.pin, None);
+        let limits = budget::limits(budget::REQUEST);
+        let https = agent_within(identity, pin, limits).expect("an agent");
+        (host_api("127.0.0.1", self.host.port, identity, pin), https)
     }
 
     /// Serves the console until `done` answers.
@@ -374,9 +384,9 @@ fn a_profile_picture_is_read_from_its_rows_path() {
     assert_eq!(accept, Some("image/jpeg,image/png,image/*;q=0.1"));
     assert_eq!(asked.device, Some(desk.device()));
 
-    let (identity, pin) = store::mgmt_certs(&desk.me, Some(desk.host.pin), None);
-    let (port, path) = (desk.host.port, "/api/v1/profiles/p1/avatar");
-    let read = super::super::profiles::fetch_picture("127.0.0.1", port, identity, pin, path);
+    let path = "/api/v1/profiles/p1/avatar";
+    let (api, https) = desk.management();
+    let read = fetch_host_art(&api, &https, path, &IMAGE_TYPES);
     assert_eq!(read.expect("the picture"), b"picture");
 }
 
@@ -403,8 +413,8 @@ fn a_seat_is_woken_by_an_empty_post() {
         assert_eq!(asked.len(), 1);
     }
     let desk = Paired::with(TestHost::start(|_| reply(202, "text/plain", "")));
-    let (identity, pin) = store::mgmt_certs(&desk.me, Some(desk.host.pin), None);
-    let woken = super::super::profiles::wake("127.0.0.1", desk.host.port, identity, pin, "p1");
+    let (api, https) = desk.management();
+    let woken = start_seat(&api, &https, "p1").and_then(|answer| answer.ok());
     assert!(woken.is_ok(), "{woken:?}");
 }
 
@@ -660,7 +670,7 @@ fn no_request_dials_the_stream_port() {
     desk.asked(9);
     desk.send_logs();
     desk.asked(10);
-    let (identity, pin) = store::mgmt_certs(&desk.me, Some(desk.host.pin), None);
+    let (identity, pin) = store::mgmt_certs(&desk.me, desk.host.pin, None);
     power::probe_rights("127.0.0.1", desk.host.port, identity, pin).expect("the actions");
 
     let row = trust::hex(&desk.device());

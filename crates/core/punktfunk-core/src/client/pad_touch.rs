@@ -4,7 +4,10 @@
 //! and the trackpads inside a Steam Controller 2's raw report. A single pad or a right pad moves
 //! the pointer and clicks left, or right with two fingers down; a left pad scrolls and clicks
 //! right. A landing finger moves nothing, and a tap never clicks: a thumb brushing the pad
-//! mid-game must not fire.
+//! mid-game must not fire. The pointer follows a slow finger finely and a fast one far
+//! ([`pointer_gain`]); scrolling stays in proportion.
+
+use std::time::Instant;
 
 use super::pad_mouse::{event, scroll_event, stream_height, take, MOUSE_LEFT, MOUSE_RIGHT};
 use crate::input::scroll::{ScrollPhase, ScrollSource, SCROLL_SCALE};
@@ -21,6 +24,22 @@ const RIGHT: usize = 2;
 const GAIN: [(f64, f64); 3] = [(1.5, 1080.0 / 1920.0), (0.8, 1.0), (0.8, 1.0)];
 /// Scroll distance ignores the stream mode, as the stick's does.
 const SCROLL_HEIGHT: f64 = 1080.0;
+/// A pointer speed in stream heights a second at gain 1, and the gain there. On a DualSense the
+/// two speeds are a finger at about 17 and 120 mm a second.
+const SLOW: (f64, f64) = (0.5, 0.5);
+const FAST: (f64, f64) = (3.5, 1.25);
+/// A finger's speed is its travel over about this long. Contacts arrive in bursts, so the gap
+/// between two of them is not a speed.
+const SPEED_WINDOW_S: f64 = 0.04;
+/// The shortest time a speed is taken over: about one contact of a pad.
+const SPEED_FLOOR_S: f64 = 0.004;
+
+/// The gain for a finger that would move the pointer `speed` stream heights a second at gain 1:
+/// [`SLOW`]'s below its speed, [`FAST`]'s above its speed, a line between.
+fn pointer_gain(speed: f64) -> f64 {
+    let t = ((speed - SLOW.0) / (FAST.0 - SLOW.0)).clamp(0.0, 1.0);
+    SLOW.1 + t * (FAST.1 - SLOW.1)
+}
 
 /// Steam Controller 2 state reports (SDL `ETritonReportIDTypes`). `0x47` (`TritonMTUNoQuat32TS_t`)
 /// puts a u16 trackpad timestamp at byte 18, so its pads sit 2 bytes later.
@@ -145,10 +164,23 @@ struct Surface {
     scrolling: [bool; 2],
     /// Sub-unit carry per axis.
     rem: [f64; 2],
+    /// When the lead finger last reported.
+    seen: Option<Instant>,
+    /// Stream heights the lead finger moved at gain 1 and the seconds that took, both fading
+    /// over [`SPEED_WINDOW_S`].
+    pace: (f64, f64),
 }
 
 impl Surface {
-    fn travel(&mut self, surface: usize, dx: f64, dy: f64, height: u32, evs: &mut Vec<InputEvent>) {
+    /// `dt` is the seconds since the lead finger's last contact.
+    fn travel(
+        &mut self,
+        surface: usize,
+        (dx, dy): (f64, f64),
+        dt: f64,
+        height: u32,
+        evs: &mut Vec<InputEvent>,
+    ) {
         let (gain, aspect) = GAIN[surface];
         if surface == LEFT {
             // Finger up and right are positive, as a touchscreen pan sends them.
@@ -171,7 +203,11 @@ impl Surface {
             }
             return;
         }
-        let px = gain * stream_height(height);
+        let keep = (-dt / SPEED_WINDOW_S).exp();
+        let heights = gain * dx.hypot(dy * aspect);
+        self.pace = (self.pace.0 * keep + heights, self.pace.1 * keep + dt);
+        let speed = self.pace.0 / self.pace.1.max(SPEED_FLOOR_S);
+        let px = gain * stream_height(height) * pointer_gain(speed);
         let mx = take(&mut self.rem[0], dx * px);
         let my = take(&mut self.rem[1], dy * aspect * px);
         if mx != 0 || my != 0 {
@@ -219,6 +255,17 @@ pub(super) struct Touchpads {
 impl Touchpads {
     /// Pointer, scroll and click edges for one contact. The lead finger steers until it lifts.
     pub(super) fn contact(&mut self, c: Contact, height: u32, grants: u32) -> Vec<InputEvent> {
+        self.contact_at(c, Instant::now(), height, grants)
+    }
+
+    /// [`Self::contact`] for a contact that arrived at `now`.
+    fn contact_at(
+        &mut self,
+        c: Contact,
+        now: Instant,
+        height: u32,
+        grants: u32,
+    ) -> Vec<InputEvent> {
         if c.raw {
             self.raw = true;
         } else if self.raw {
@@ -237,11 +284,19 @@ impl Touchpads {
             Some((f, ..)) if f != c.finger => {}
             Some((_, lx, ly)) if c.touch => {
                 s.lead = Some((c.finger, c.x, c.y));
+                let since = s
+                    .seen
+                    .replace(now)
+                    .map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64());
                 if grants & GRANT_POINTER != 0 {
-                    s.travel(surface, c.x - lx, c.y - ly, height, &mut evs);
+                    s.travel(surface, (c.x - lx, c.y - ly), since, height, &mut evs);
                 }
             }
-            None if c.touch => s.lead = Some((c.finger, c.x, c.y)),
+            None if c.touch => {
+                s.lead = Some((c.finger, c.x, c.y));
+                s.seen = Some(now);
+                s.pace = (0.0, 0.0);
+            }
             _ => {
                 s.lead = None;
                 s.end_scroll(ScrollPhase::End, &mut evs);
@@ -311,22 +366,43 @@ mod tests {
         evs.iter().map(|e| (e.kind, e.code)).collect()
     }
 
+    /// `ms` after one fixed instant.
+    fn at(ms: u64) -> Instant {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *START.get_or_init(Instant::now) + std::time::Duration::from_millis(ms)
+    }
+
+    /// The pointer's x travel for one stroke over the whole width of a single pad at 1080p,
+    /// in `steps` contacts `step_ms` apart.
+    fn full_stroke(steps: u32, step_ms: u64) -> i32 {
+        let mut t = Touchpads::default();
+        t.contact_at(single(0, true, 0.0, 0.5), at(0), 1080, GRANT_ALL);
+        (1..=steps)
+            .map(|i| {
+                let c = single(0, true, f64::from(i) / f64::from(steps), 0.5);
+                moved(&t.contact_at(c, at(u64::from(i) * step_ms), 1080, GRANT_ALL)).0
+            })
+            .sum()
+    }
+
     #[test]
     fn the_lead_finger_moves_the_pointer_like_a_trackpad() {
         let mut t = Touchpads::default();
         assert!(
-            t.contact(single(0, true, 0.2, 0.2), 1080, GRANT_ALL)
+            t.contact_at(single(0, true, 0.2, 0.2), at(0), 1080, GRANT_ALL)
                 .is_empty(),
             "landing"
         );
-        // A third of the width is half a stream height; y travel is scaled by the pad's aspect.
-        let (dx, dy) = moved(&t.contact(
+        // A third of the width is half a stream height, halved again at this slow pace; y travel
+        // is scaled by the pad's aspect.
+        let (dx, dy) = moved(&t.contact_at(
             single(0, true, 0.2 + 1.0 / 3.0, 0.2 + 1.0 / 3.0),
+            at(2000),
             1080,
             GRANT_ALL,
         ));
-        assert!((539..=540).contains(&dx), "{dx}");
-        assert!((303..=304).contains(&dy), "{dy}");
+        assert!((269..=270).contains(&dx), "{dx}");
+        assert!((151..=152).contains(&dy), "{dy}");
         assert!(
             t.contact(single(1, true, 0.9, 0.9), 1080, GRANT_ALL)
                 .is_empty(),
@@ -343,6 +419,33 @@ mod tests {
                 .is_empty(),
             "no pointer grant, no motion"
         );
+    }
+
+    #[test]
+    fn a_slow_finger_points_finely_and_a_fast_one_goes_far() {
+        // One width is 1.5 stream heights at gain 1, 1620 px here. 100 steps round down a little.
+        let slow = full_stroke(100, 100);
+        let even = full_stroke(100, 6);
+        let fast = full_stroke(100, 1);
+        assert!((805..=810).contains(&slow), "half as far over 10 s: {slow}");
+        assert!(
+            (1615..=1620).contains(&even),
+            "as far as the pad is wide at 2.5 heights a second: {even}"
+        );
+        assert!(
+            (2020..=2025).contains(&fast),
+            "a quarter further in 0.1 s: {fast}"
+        );
+    }
+
+    #[test]
+    fn contacts_that_arrive_together_are_not_a_fast_finger() {
+        let mut t = Touchpads::default();
+        t.contact_at(single(0, true, 0.0, 0.5), at(0), 1080, GRANT_ALL);
+        // Two contacts of a slow stroke, held up and delivered at one instant.
+        let first = moved(&t.contact_at(single(0, true, 0.1, 0.5), at(2000), 1080, GRANT_ALL)).0;
+        let second = moved(&t.contact_at(single(0, true, 0.2, 0.5), at(2000), 1080, GRANT_ALL)).0;
+        assert_eq!((first, second), (81, 81), "both at the slow gain");
     }
 
     #[test]
@@ -372,9 +475,13 @@ mod tests {
     #[test]
     fn a_steam_pad_points_right_and_scrolls_left() {
         let mut t = Touchpads::default();
-        t.contact(on(RIGHT, true, false, 0.5, 0.5), 1080, GRANT_ALL);
-        let (dx, _) = moved(&t.contact(on(RIGHT, true, false, 0.75, 0.5), 1080, GRANT_ALL));
-        assert_eq!(dx, 216, "a quarter of 0.8 heights");
+        t.contact_at(on(RIGHT, true, false, 0.5, 0.5), at(0), 1080, GRANT_ALL);
+        let slow = t.contact_at(on(RIGHT, true, false, 0.75, 0.5), at(2000), 1080, GRANT_ALL);
+        assert_eq!(
+            moved(&slow).0,
+            108,
+            "a quarter of 0.8 heights, halved at a slow pace"
+        );
         assert_eq!(
             kinds(&t.contact(on(RIGHT, true, true, 0.75, 0.5), 1080, GRANT_ALL)),
             [(InputKind::MouseButtonDown, MOUSE_LEFT)]

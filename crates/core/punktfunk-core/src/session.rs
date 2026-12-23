@@ -15,6 +15,7 @@ use crate::packet::{
     encode_v2, PacketHeader, Packetizer, Reassembler, ReassemblerLimits, StreamedAu, V2Stamp,
     MAX_DATAGRAM_BYTES,
 };
+use crate::packet_log::{ReadStamp, SessionLog};
 use crate::stats::{Stats, StatsCounters};
 use crate::transport::Transport;
 
@@ -117,6 +118,8 @@ pub struct Session {
     /// across [`poll_frame`](Self::poll_frame) calls from byte `recv_off`.
     recv_cur: Option<crate::transport::RecvBatch>,
     recv_off: usize,
+    /// Client: the last read [`Self::stamp_batch`] stamped.
+    read: ReadStamp,
     /// Host send pool. `seal_frame` seals in place here; the caller sends then returns the
     /// buffers via [`reclaim_wires`](Self::reclaim_wires). Each buffer keeps its capacity; the
     /// count follows the frame, so the lane split takes exactly the frame's back half.
@@ -141,6 +144,8 @@ pub struct Session {
     lane_scratch: Vec<Vec<u8>>,
     /// Copies of each packet's plaintext as it is staged, for [`Self::reseal`]. `None` off.
     plain_tap: Option<PlainTap>,
+    /// `PUNKTFUNK_PACKET_LOG`; `None` off.
+    log: Option<SessionLog>,
 }
 
 /// Staged plaintext since the last [`Session::drain_plaintext`]; buffers are reused.
@@ -204,6 +209,21 @@ fn stage_wire(
     }
 }
 
+/// The one call into the transport for media. The packet log, when on, times it.
+fn send_logged(
+    transport: &dyn Transport,
+    log: Option<&SessionLog>,
+    packets: &[&[u8]],
+) -> std::io::Result<usize> {
+    let Some(log) = log else {
+        return transport.send_gso(packets);
+    };
+    let t_ns = crate::stats::now_monotonic_ns();
+    let sent = transport.send_gso(packets);
+    log.sent(packets, t_ns, sent.as_ref().map_or(0, |n| *n));
+    sent
+}
+
 mod perf;
 mod replay;
 mod seal;
@@ -220,6 +240,10 @@ pub use seal::{set_lane_boost, SealSink, SendFn};
 
 /// Batches [`Session::flush_backlog`] discards at most: a line-rate sender cannot pin it.
 const FLUSH_BATCHES: usize = 128 * 1024;
+
+/// Packets of a session's opening train ([`Session::submit_train`]): enough to show a slow
+/// link's rate, few enough to cost a fast one a round trip at most.
+const TRAIN_PACKETS: usize = 32;
 
 /// How a received packet was opened.
 enum Opened {
@@ -248,7 +272,7 @@ impl Session {
             ReassemblerLimits::from_config(&config),
             media.clock_origin_ns,
         );
-        Ok(Session {
+        let mut session = Session {
             stamp: V2Stamp {
                 seq: 0,
                 epoch: 0,
@@ -268,6 +292,7 @@ impl Session {
             next_seq: 0,
             recv_cur: None,
             recv_off: 0,
+            read: ReadStamp::default(),
             wire_pool: Vec::new(),
             // Read once at construct; set `PUNKTFUNK_PERF` before connecting.
             perf: (crate::env_on("PUNKTFUNK_PERF") == Some(true)).then(PumpPerf::default),
@@ -281,8 +306,33 @@ impl Session {
                 .unwrap_or(true),
             lane_scratch: Vec::new(),
             plain_tap: None,
+            log: None,
             config,
-        })
+        };
+        if let Some(dir) = crate::packet_log::dir() {
+            session.open_packet_log(&dir);
+        }
+        Ok(session)
+    }
+
+    /// Log every media packet and frame of this session to a new file in `dir`
+    /// ([`crate::packet_log`]). Without a file the session runs unlogged.
+    pub(crate) fn open_packet_log(&mut self, dir: &std::path::Path) {
+        match SessionLog::open(dir, self.config.role) {
+            Ok(log) => {
+                self.reassembler.set_log(log.file());
+                self.log = Some(log);
+            }
+            Err(e) => tracing::warn!(error = %e, "packet log did not open"),
+        }
+    }
+
+    /// Host: the pacer's rate for the frame in hand and the stream's target bitrate, kbps, for
+    /// the packet log. `0` = unknown. No-op when the log is off.
+    pub fn note_rates(&self, pace_kbps: u32, bitrate_kbps: u32) {
+        if let Some(log) = &self.log {
+            log.set_rates(pace_kbps, bitrate_kbps);
+        }
     }
 
     /// Host: stamp `epoch` on every packet from the next frame on, after the `StreamConfig`
@@ -392,9 +442,18 @@ impl Session {
         user_flags: u32,
         frame_index: Option<u32>,
     ) -> Result<Vec<Vec<u8>>> {
+        self.log_frame_begins(false, data.len());
         self.seal_run(true, |p, coder, emit| {
             p.packetize_each(data, pts_ns, user_flags, frame_index, coder, emit)
         })
+    }
+
+    /// Host: the send path takes a frame up, `bytes` of it known.
+    fn log_frame_begins(&self, streamed: bool, bytes: usize) {
+        if let Some(log) = &self.log {
+            log.frame_begins(streamed);
+            log.frame_grows(bytes);
+        }
     }
 
     /// Bytes `frame` sent with `user_flags` puts on the wire at the current geometry
@@ -465,6 +524,7 @@ impl Session {
         sink: &mut SealSink<'_>,
     ) -> Result<()> {
         geo.check()?;
+        self.log_frame_begins(false, data.len());
         let perf_armed = self.seal_perf.is_some();
         let (stamp, clock) = (self.stamp, self.clock.clone());
         let Session {
@@ -479,15 +539,17 @@ impl Session {
             stats,
             seal_perf,
             plain_tap,
+            log,
             ..
         } = self;
+        let log = log.as_ref();
         let c = crypto.as_ref().expect("pipelined seal needs crypto");
         let lane = seal_lane.take().expect("pipelined seal needs the lane");
         let mut fec_lane = parity_lane
             .take()
             .expect("pipelined seal needs the parity lane");
         let mut send = |p: &[&[u8]]| -> Result<usize> {
-            let sent = transport.send_gso(p)?;
+            let sent = send_logged(transport.as_ref(), log, p)?;
             if sent < p.len() {
                 StatsCounters::add(&stats.packets_send_dropped, (p.len() - sent) as u64);
             }
@@ -532,6 +594,9 @@ impl Session {
             if let Some(t) = plain_tap.as_mut() {
                 t.copy(wire);
             }
+            if let Some(log) = log {
+                log.staged(*next_seq, wire);
+            }
             *next_seq = next_seq.wrapping_add(1);
             bytes += wire.len() as u64;
             if is_data && used - chunk_start >= SEAL_CHUNK_SHARDS {
@@ -568,6 +633,9 @@ impl Session {
             result = packetizer.emit_parity(&geo, pts_ns, user_flags, frame_index, &mut emit);
         }
         if result.is_ok() {
+            if let Some(log) = log {
+                log.frame_sealed(packetizer.fec_percent());
+            }
             // The tail seals here while the lane finishes the last chunk; wire order holds.
             let t0 = perf_armed.then(std::time::Instant::now);
             result = seal_wire_slice(c, &mut wires[chunk_start..used], chunk_seq);
@@ -636,6 +704,7 @@ impl Session {
                 "seal_frame called on a client session",
             ));
         }
+        self.log_frame_begins(true, 0);
         Ok(self
             .packetizer
             .begin_streamed(pts_ns, user_flags, Some(frame_index)))
@@ -650,6 +719,9 @@ impl Session {
         chunk: &[u8],
         slice_end: bool,
     ) -> Result<Vec<Vec<u8>>> {
+        if let Some(log) = &self.log {
+            log.frame_grows(chunk.len());
+        }
         self.seal_run(false, |p, coder, emit| {
             p.push_streamed(au, chunk, slice_end, coder, emit)
         })
@@ -695,8 +767,10 @@ impl Session {
             seal_lane,
             lane_scratch,
             plain_tap,
+            log,
             ..
         } = self;
+        let log = log.as_ref();
         // TimedCoder shims FEC into SealPerf; the seal phase times itself.
         let timed_coder;
         let coder_ref: &dyn ErasureCoder = if perf_armed {
@@ -735,6 +809,9 @@ impl Session {
                 if let Some(t) = plain_tap.as_mut() {
                     t.copy(wire);
                 }
+                if let Some(log) = log {
+                    log.staged(*next_seq, wire);
+                }
                 *next_seq = next_seq.wrapping_add(1);
                 Ok(())
             };
@@ -764,6 +841,9 @@ impl Session {
         }
         if count_frame {
             StatsCounters::add(&self.stats.frames_submitted, 1);
+            if let Some(log) = &self.log {
+                log.frame_sealed(self.packetizer.fec_percent());
+            }
         }
         let bytes: u64 = wires.iter().map(|w| w.len() as u64).sum();
         StatsCounters::add(&self.stats.packets_sent, wires.len() as u64);
@@ -804,6 +884,9 @@ impl Session {
         let seq = self.next_seq;
         self.next_seq = seq.wrapping_add(1);
         buf[1..V2_CLEAR_LEN].copy_from_slice(&(seq as u32).to_le_bytes());
+        if let Some(log) = &self.log {
+            log.staged(seq, &buf);
+        }
         if let Some(c) = &self.crypto {
             c.seal_wire(seq, &mut buf)?;
         }
@@ -820,7 +903,7 @@ impl Session {
     /// kernel accepted; the rest are send-buffer drops. Whole frame, or per paced chunk.
     pub fn send_sealed(&self, packets: &[&[u8]]) -> Result<usize> {
         // GSO where the transport has it, else a batch — same short-count drop contract.
-        let sent = self.transport.send_gso(packets)?;
+        let sent = send_logged(self.transport.as_ref(), self.log.as_ref(), packets)?;
         if sent < packets.len() {
             StatsCounters::add(
                 &self.stats.packets_send_dropped,
@@ -853,9 +936,26 @@ impl Session {
     /// Returns `(wire packets offered, packets the send buffer refused)`. A burst adds these
     /// up itself: video shares the send loop, so a [`Stats`] delta would count its shards too.
     pub fn submit_probe_frame(&mut self, data: &[u8], pts_ns: u64) -> Result<(u32, u32)> {
+        self.submit_probe(data, pts_ns, 0)
+    }
+
+    /// Host: seal and send the session's opening train, [`TRAIN_PACKETS`] packets of the shard
+    /// size back to back, for a client that measures it: call it once, before the first video
+    /// frame. No parity goes with it. Returns what [`Self::submit_probe_frame`] does.
+    pub fn submit_train(&mut self, pts_ns: u64) -> Result<(u32, u32)> {
+        let filler = vec![0u8; TRAIN_PACKETS * self.packetizer.shard_payload()];
+        let fec_percent = self.fec_percent();
+        self.set_fec_percent(0);
+        let sent = self.submit_probe(&filler, pts_ns, crate::packet::FLAG_TRAIN);
+        self.set_fec_percent(fec_percent);
+        sent
+    }
+
+    /// One frame of probe filler, `mark` beside its [`crate::packet::FLAG_PROBE`].
+    fn submit_probe(&mut self, data: &[u8], pts_ns: u64, mark: u32) -> Result<(u32, u32)> {
         let idx = self.packetizer.alloc_probe_index();
-        let wires =
-            self.seal_frame_inner(data, pts_ns, crate::packet::FLAG_PROBE as u32, Some(idx))?;
+        let flags = u32::from(crate::packet::FLAG_PROBE) | mark;
+        let wires = self.seal_frame_inner(data, pts_ns, flags, Some(idx))?;
         let refs: Vec<&[u8]> = wires.iter().map(|w| w.as_slice()).collect();
         let offered = refs.len() as u32;
         let t0 = self.seal_perf.is_some().then(std::time::Instant::now);
@@ -960,6 +1060,33 @@ impl Session {
         self.reassembler.take_short_tails()
     }
 
+    /// Client: note when each frame's packets came in, for [`Self::take_arrivals`].
+    pub fn set_note_arrivals(&mut self, on: bool) {
+        self.reassembler.set_note_arrivals(on);
+    }
+
+    /// Client: measure the session's opening train, for [`Self::take_train`]. Arrivals must be
+    /// noted too.
+    pub fn set_measure_train(&mut self, on: bool) {
+        self.reassembler.set_measure_train(on);
+    }
+
+    /// See [`Reassembler::take_train`].
+    pub fn take_train(&mut self) -> Option<crate::quic::v2::report::Arrival> {
+        self.reassembler
+            .take_train(crate::stats::now_monotonic_ns() / 1_000)
+    }
+
+    /// The opening train is arriving, so [`Self::take_train`] has a deadline to meet.
+    pub fn train_arriving(&self) -> bool {
+        self.reassembler.train_arriving()
+    }
+
+    /// See [`Reassembler::take_arrivals`].
+    pub fn take_arrivals(&mut self) -> Vec<crate::quic::v2::report::Arrival> {
+        self.reassembler.take_arrivals()
+    }
+
     /// See [`Reassembler::take_loss_positions`].
     pub fn take_loss_positions(&mut self) -> crate::packet::LossPositions {
         self.reassembler.take_loss_positions()
@@ -1014,8 +1141,23 @@ impl Session {
         if self.recv_cur.is_none() {
             self.recv_cur = self.transport.wait_owned(timeout)?;
             self.recv_off = 0;
+            self.stamp_batch();
         }
         Ok(self.recv_cur.is_some())
+    }
+
+    /// Client: stamp a batch whose transport took no stamp at its read, when the packet log or
+    /// the frame report reads it.
+    fn stamp_batch(&mut self) {
+        let wanted = self.log.is_some() || self.reassembler.notes_arrivals();
+        if let Some(batch) = self
+            .recv_cur
+            .as_mut()
+            .filter(|b| wanted && !b.read.is_set())
+        {
+            self.read = self.read.next();
+            batch.read = self.read;
+        }
     }
 
     /// Client: drain the transport until a whole access unit is recovered, or no more
@@ -1039,6 +1181,7 @@ impl Session {
                 // Dropping the spent batch hands its buffer back to the demux.
                 self.recv_cur = self.transport.recv_owned()?;
                 self.recv_off = 0;
+                self.stamp_batch();
                 if let (Some(p), Some(t0)) = (self.perf.as_mut(), t0) {
                     p.recv_ns += t0.elapsed().as_nanos() as u64;
                     p.batches += 1;
@@ -1105,14 +1248,25 @@ impl Session {
             if let (Some(p), Some(t)) = (self.perf.as_mut(), t_dec) {
                 p.decrypt_ns += t.elapsed().as_nanos() as u64;
             }
+            let arrival = self.log.as_ref().and_then(|log| {
+                let packet = match &opened {
+                    Opened::InPlace(r) => &batch.bytes(range.clone())[r.clone()],
+                    Opened::Placed(_) => batch.bytes(range.clone()),
+                };
+                log.arrival(packet, batch.read, len)
+            });
             // Reject a datagram whose authenticated sequence was already seen. Video also
             // dedups per-frame downstream; filtering here is uniform and cheap.
             if let (Some(w), Some(seq)) = (self.replay.as_mut(), seq) {
                 if !w.accept(seq) {
                     StatsCounters::add(&self.stats.packets_dropped, 1);
+                    if let (Some(log), Some(arrival)) = (&self.log, arrival) {
+                        log.received(arrival, true);
+                    }
                     continue;
                 }
             }
+            let read = batch.read;
             let wire = batch.bytes(range);
             let (pkt_len, placed) = match &opened {
                 Opened::InPlace(r) => (r.len(), false),
@@ -1121,6 +1275,14 @@ impl Session {
             StatsCounters::add(&self.stats.packets_received, 1);
             StatsCounters::add(&self.stats.bytes_received, pkt_len as u64);
             let t_push = self.perf.is_some().then(std::time::Instant::now);
+            let number = wire
+                .get(1..crate::packet::V2_CLEAR_LEN)
+                .and_then(|b| b.try_into().ok());
+            self.reassembler.arriving(crate::packet::Received {
+                read,
+                bytes: len as u32,
+                number: number.map_or(0, u32::from_le_bytes),
+            });
             let pushed = match opened {
                 Opened::InPlace(r) => {
                     self.reassembler
@@ -1131,6 +1293,9 @@ impl Session {
                         .push_placed(wire, body, self.coder.as_ref(), &self.stats)?
                 }
             };
+            if let (Some(log), Some(arrival)) = (&self.log, arrival) {
+                log.received(arrival, self.reassembler.take_ignored());
+            }
             if let (Some(p), Some(t)) = (self.perf.as_mut(), t_push) {
                 p.reasm_ns += t.elapsed().as_nanos() as u64;
                 // Datagrams that reached the reassembler (replay-rejected ones do not).
@@ -2098,6 +2263,53 @@ mod wire_equivalence_tests {
         host.submit_probe_frame(&pattern(500), origin).unwrap();
         let probe = client.poll_frame().unwrap();
         assert!(probe.flags & crate::packet::FLAG_PROBE as u32 != 0);
+    }
+
+    /// A train is its data packets alone, reported once. The stream's parity stands after it.
+    #[test]
+    fn an_opening_train_is_reported_once() {
+        let origin = 1_700_000_000_000_000_000;
+        let (mut host, mut client) = v2_pair(0);
+        client.set_note_arrivals(true);
+        client.set_measure_train(true);
+        host.submit_probe_frame(&pattern(9_000), origin).unwrap();
+        client.poll_frame().unwrap();
+        assert!(!client.train_arriving(), "a speed test's burst is no train");
+        assert_eq!(client.take_train(), None);
+
+        assert_eq!(host.submit_train(origin).unwrap(), (32, 0));
+        assert_eq!(host.fec_percent(), 25);
+        let filler = client.poll_frame().unwrap();
+        assert!(filler.flags & crate::packet::FLAG_PROBE as u32 != 0);
+        assert!(client.train_arriving());
+        let train = client.take_train().unwrap();
+        assert_eq!((train.packets, train.last_quarter), (Some(32), Some(8)));
+        host.submit_train(origin).unwrap();
+        client.poll_frame().unwrap();
+        assert_eq!(
+            (client.take_train(), client.train_arriving()),
+            (None, false)
+        );
+        assert_eq!(client.take_arrivals(), [], "no video frame came");
+    }
+
+    /// Once video has started, or without [`Session::set_measure_train`], a train is not
+    /// reported.
+    #[test]
+    fn a_train_behind_video_is_not_reported() {
+        let origin = 1_700_000_000_000_000_000;
+        for measured in [true, false] {
+            let (mut host, mut client) = v2_pair(0);
+            client.set_note_arrivals(true);
+            client.set_measure_train(measured);
+            if measured {
+                host.submit_frame(&pattern(5_000), origin, 0).unwrap();
+                client.poll_frame().unwrap();
+            }
+            host.submit_train(origin).unwrap();
+            client.poll_frame().unwrap();
+            assert_eq!(client.take_train(), None);
+        }
     }
 
     /// Parity repairs a dropped shard on the v2 wire.

@@ -180,7 +180,11 @@ mod tests {
     async fn frames_survive_a_cancelled_read_mid_frame() {
         let (mut tx, rx) = tokio::io::duplex(64);
         let mut reader = FrameReader::new(rx);
-        let a = SetBitrate { bitrate_kbps: 9 }.encode_v2();
+        let a = SetBitrate {
+            bitrate_kbps: 9,
+            by_user: None,
+        }
+        .encode_v2();
         let b = PipelineGap { gap_ms: 401 }.encode_v2();
         tx.write_all(&a[..3]).await.unwrap();
         let cancelled =
@@ -243,9 +247,15 @@ mod tests {
         tx.write_all(&unlock(UNLOCK_PASSWORD).encode())
             .await
             .unwrap();
-        tx.write_all(&SetBitrate { bitrate_kbps: 9 }.encode_v2())
-            .await
-            .unwrap();
+        tx.write_all(
+            &SetBitrate {
+                bitrate_kbps: 9,
+                by_user: None,
+            }
+            .encode_v2(),
+        )
+        .await
+        .unwrap();
         let (ty, _) = reader.read_frame().await.unwrap();
         assert_eq!(ty, SetBitrate::TYPE);
     }
@@ -257,9 +267,15 @@ mod tests {
         use std::io::ErrorKind;
         let (mut tx, rx) = tokio::io::duplex(4096);
         let mut reader = FrameReader::new(rx);
-        tx.write_all(&SetBitrate { bitrate_kbps: 9 }.encode_v2())
-            .await
-            .unwrap();
+        tx.write_all(
+            &SetBitrate {
+                bitrate_kbps: 9,
+                by_user: None,
+            }
+            .encode_v2(),
+        )
+        .await
+        .unwrap();
         let other = reader.read_profile_unlock(soon(1000)).await.unwrap_err();
         assert_eq!(other.kind(), ErrorKind::InvalidData);
 

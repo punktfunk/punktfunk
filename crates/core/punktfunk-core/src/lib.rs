@@ -26,6 +26,12 @@ pub mod au;
 pub mod audio;
 #[cfg(feature = "quic")]
 pub mod client;
+// What of `client` builds without quinn, for the browser client. cbindgen reads the module above,
+// which keeps these types behind `PUNKTFUNK_FEATURE_QUIC` in the C header.
+/// cbindgen:ignore
+#[cfg(not(feature = "quic"))]
+#[path = "client/without_quic.rs"]
+pub mod client;
 /// Client-side shared-clipboard transport: the per-session task that runs the fetch-stream accept
 /// loop, drives outbound fetches, and serves inbound ones — surfaced to the embedder as poll
 /// events. Wire codecs live in [`quic`]; the OS pasteboard integration lives in the native client.
@@ -55,6 +61,7 @@ pub mod input;
 /// cbindgen:ignore
 pub mod mgmt_routes;
 pub mod packet;
+mod packet_log;
 pub mod phase;
 /// cbindgen:ignore
 pub mod provenance;
@@ -120,11 +127,11 @@ fn env_value_on(value: &str) -> bool {
 ///
 /// The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 /// (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-pub const ABI_VERSION: u32 = 102;
+pub const ABI_VERSION: u32 = 103;
 /// FNV-1a of the generated `include/punktfunk_core.h` without comments or the version define.
 /// `gen-headers`'s `abi_header_hash` test fails on a change; update this beside `ABI_VERSION`.
 /// cbindgen:ignore
-pub const ABI_HEADER_HASH: u64 = 0x160d_592a_6b34_4b3b;
+pub const ABI_HEADER_HASH: u64 = 0x244c_0033_8d14_6b9f;
 
 #[cfg(test)]
 mod env_tests {

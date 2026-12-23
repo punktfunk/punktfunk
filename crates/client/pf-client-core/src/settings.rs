@@ -192,6 +192,17 @@ impl PresentPriority {
     }
 }
 
+/// What a client's stream fills. [`Settings::stream_mode`] reads the player's size and rate by it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StreamSurface {
+    /// A window on a desktop, fullscreen or not. Each axis of the size can be native alone,
+    /// render scale applies, and a native rate under 30 Hz reads 30.
+    Window,
+    /// The device's whole output, as on a console. The size is the output's or the one picked,
+    /// never scaled, and a native rate is the output's own, 24 Hz included.
+    Output,
+}
+
 /// App settings, persisted as JSON. Stringly-typed prefs so the file stays readable.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -568,21 +579,30 @@ fn default_pyrowave_bpp() -> f64 {
 }
 
 impl Settings {
-    /// The mode a connect asks for: a `0` size or refresh takes `native`'s (a refresh under 30
-    /// reads 30), then render scale. A `0` refresh takes the display's exact rate, 59.94 Hz
-    /// say; a picked one is whole hertz.
-    pub fn stream_mode(&self, native: punktfunk_core::Mode) -> punktfunk_core::Mode {
-        let (w, h) = self.stream_base(native);
-        let (width, height) = punktfunk_core::render_scale::apply(
-            w,
-            h,
-            self.render_scale,
-            punktfunk_core::render_scale::max_dimension(&self.codec),
-        );
+    /// The mode a connect asks for on `surface`, where `0` means `native`'s size or refresh. A
+    /// `0` refresh takes the display's exact rate, 59.94 Hz say; a picked one is whole hertz.
+    pub fn stream_mode(
+        &self,
+        native: punktfunk_core::Mode,
+        surface: StreamSurface,
+    ) -> punktfunk_core::Mode {
+        let (width, height) = match surface {
+            StreamSurface::Window => {
+                let (w, h) = self.stream_base(native);
+                let max = punktfunk_core::render_scale::max_dimension(&self.codec);
+                punktfunk_core::render_scale::apply(w, h, self.render_scale, max)
+            }
+            StreamSurface::Output if self.follows_output() => (native.width, native.height),
+            StreamSurface::Output => (self.width, self.height),
+        };
+        let native_hz = match surface {
+            StreamSurface::Window => native.refresh_hz.max(30),
+            StreamSurface::Output => native.refresh_hz,
+        };
         let whole = punktfunk_core::Mode {
             width,
             height,
-            refresh_hz: pick(self.refresh_hz, native.refresh_hz.max(30)),
+            refresh_hz: pick(self.refresh_hz, native_hz),
             refresh_mhz: 0,
         };
         if self.refresh_hz == 0 {
@@ -590,6 +610,12 @@ impl Settings {
         } else {
             whole
         }
+    }
+
+    /// Whether a [`StreamSurface::Output`] stream takes the output's size: an axis is `0`, or
+    /// the size follows a window, which an output does not have.
+    pub fn follows_output(&self) -> bool {
+        self.match_window || self.width == 0 || self.height == 0
     }
 
     /// The size [`Self::stream_mode`] shows the picture at, when render scale makes the mode
@@ -628,7 +654,7 @@ impl Settings {
         native: punktfunk_core::Mode,
         link: punktfunk_core::transport::LinkFacts,
     ) -> (String, Option<String>) {
-        let mode = self.stream_mode(native);
+        let mode = self.stream_mode(native, StreamSurface::Window);
         let (width, height) = self
             .stream_view(native)
             .unwrap_or((mode.width, mode.height));
@@ -676,7 +702,9 @@ pub fn native_refresh_label(native: punktfunk_core::Mode) -> String {
     if native.refresh_hz == 0 {
         return m::player_refresh_hz_native().into();
     }
-    let asked = Settings::default().stream_mode(native).millihz();
+    let asked = Settings::default()
+        .stream_mode(native, StreamSurface::Window)
+        .millihz();
     m::player_refresh_hz_native_rate(punktfunk_core::config::hz_label(asked))
 }
 
@@ -1364,20 +1392,73 @@ mod tests {
         assert!(s.pad_rumble);
     }
 
+    /// The mode a desktop client asks for. `pf-console-app` holds the same rows for a console, in
+    /// `a_console_asks_for_its_output_or_the_picked_size`.
+    #[test]
+    fn a_window_asks_for_each_axis_then_scales() {
+        use punktfunk_core::Mode;
+        const TV: Mode = Mode::exact(3840, 2160, 119_880);
+        const NTSC: Mode = Mode::exact(1920, 1080, 59_940);
+        const FILM: Mode = Mode::exact(1920, 1080, 24_000);
+        // The row, the stored size and rate, match_window, render scale, codec, the display, the
+        // mode asked for.
+        #[rustfmt::skip]
+        let rows = [
+            ("both axes native", (0, 0, 0), false, 1.0, "auto", TV, (3840, 2160, 119_880)),
+            ("width native", (0, 1080, 0), false, 1.0, "auto", TV, (3840, 1080, 119_880)),
+            ("height native", (1920, 0, 0), false, 1.0, "auto", TV, (1920, 2160, 119_880)),
+            ("match window", (0, 0, 0), true, 1.0, "auto", TV, (3840, 2160, 119_880)),
+            ("match window over a size", (1920, 1080, 0), true, 1.0, "auto", TV, (1920, 1080, 119_880)),
+            ("a size", (1920, 1080, 0), false, 1.0, "auto", TV, (1920, 1080, 119_880)),
+            ("half scale", (0, 0, 0), false, 0.5, "auto", TV, (1920, 1080, 119_880)),
+            ("scale under the codec limit", (1920, 1080, 0), false, 1.5, "h264", TV, (2880, 1620, 119_880)),
+            ("scale at the codec limit", (2560, 1440, 0), false, 2.0, "h264", TV, (4096, 2304, 119_880)),
+            ("size past the codec limit", (5120, 2880, 0), false, 1.0, "h264", TV, (4096, 2304, 119_880)),
+            ("odd size", (1367, 769, 0), false, 1.0, "auto", TV, (1366, 768, 119_880)),
+            ("native 59.94 Hz", (0, 0, 0), false, 1.0, "auto", NTSC, (1920, 1080, 59_940)),
+            ("native 24 Hz", (0, 0, 0), false, 1.0, "auto", FILM, (1920, 1080, 30_000)),
+            ("picked rate", (0, 0, 60), false, 1.0, "auto", TV, (3840, 2160, 60_000)),
+        ];
+        for (name, (width, height, refresh_hz), match_window, render_scale, codec, native, want) in
+            rows
+        {
+            let settings = Settings {
+                width,
+                height,
+                refresh_hz,
+                match_window,
+                render_scale,
+                codec: codec.into(),
+                ..Settings::default()
+            };
+            let asked = settings.stream_mode(native, StreamSurface::Window);
+            assert_eq!(asked, Mode::exact(want.0, want.1, want.2), "{name}");
+        }
+    }
+
     /// Native asks for the display's exact rate; a picked rate is whole hertz as picked.
     #[test]
     fn native_refresh_is_the_displays_exact_rate() {
         let native = punktfunk_core::Mode::exact(1920, 1080, 59_940);
         let auto = Settings::default();
-        assert_eq!(auto.stream_mode(native).millihz(), 59_940);
+        assert_eq!(
+            auto.stream_mode(native, StreamSurface::Window).millihz(),
+            59_940
+        );
         let picked = Settings {
             refresh_hz: 60,
             ..Settings::default()
         };
-        assert_eq!(picked.stream_mode(native).millihz(), 60_000);
+        assert_eq!(
+            picked.stream_mode(native, StreamSurface::Window).millihz(),
+            60_000
+        );
         // A display under 30 Hz reads 30, and its fraction goes with it.
         let film = punktfunk_core::Mode::exact(1920, 1080, 23_976);
-        assert_eq!(auto.stream_mode(film).millihz(), 30_000);
+        assert_eq!(
+            auto.stream_mode(film, StreamSurface::Window).millihz(),
+            30_000
+        );
 
         assert_eq!(native_refresh_label(native), "Native (59.94 Hz)");
         let whole = punktfunk_core::Mode::exact(2560, 1440, 144_000);

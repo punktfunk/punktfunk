@@ -6,13 +6,14 @@
 //! the device decides, whatever its source sets. A game's entry wins over its source's. A shared
 //! override that is gone, or values that fail validation, override nothing. A profile's layer
 //! holds a file of the same shape; its entry for a game or its source wins over the box's.
-//! [`GameEntry::overrides`] carries what each title resolves to; the handshake holds a client to
-//! the downward half, and a Moonlight launch to HDR off ([`hdr_off`]). Pin
-//! `library-overrides.json` in the tests below.
+//! [`GameEntry::overrides`] carries what each title resolves to; the native handshake holds a client to
+//! the downward half ([`game_override_terms`]), and a Moonlight launch to that half without the
+//! pad. Pin `library-overrides.json` in the tests below.
 
 use super::hidden::store_of;
 use super::*;
-use punktfunk_core::game_overrides::GameOverrides;
+use punktfunk_core::config::{GamepadPref, Mode};
+use punktfunk_core::game_overrides::{fit, GameOverrides};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
@@ -277,6 +278,31 @@ pub fn overrides_for(view: &View, id: &str) -> Option<GameOverrides> {
 /// Whether `o` switches HDR off for its game. HDR `true` is the client's to ask for.
 pub(crate) fn hdr_off(o: &GameOverrides) -> bool {
     o.hdr == Some(false)
+}
+
+/// The half of a game override the host holds a client to: a lower mode, the width keeping
+/// the request's aspect; HDR off; the pad it names. It never raises: no panel is known here.
+pub(crate) fn game_override_terms(
+    (mode, caps, pad): (Mode, u8, GamepadPref),
+    o: &GameOverrides,
+    codec_max: u32,
+) -> (Mode, u8, GamepadPref) {
+    let down = GameOverrides {
+        lines: o.lines.filter(|&l| l < mode.height),
+        hz: o.hz.filter(|&z| z < mode.refresh_hz),
+        ..GameOverrides::default()
+    };
+    let mode = if down.is_empty() {
+        mode
+    } else {
+        fit(mode, Mode::default(), &down, codec_max)
+    };
+    let caps = if hdr_off(o) {
+        caps & !punktfunk_core::quic::VIDEO_CAP_HDR
+    } else {
+        caps
+    };
+    (mode, caps, o.gamepad_pref().unwrap_or(pad))
 }
 
 /// Load `view`'s layer, change and save it under one lock, then one `library.changed` per source

@@ -127,6 +127,8 @@ pub(crate) enum Incoming {
     Plain(Vec<u8>),
     /// The client's receive state.
     Feedback(punktfunk_core::quic::v2::dgram::Feedback),
+    /// The client's frame report; `None` when its entries do not read.
+    FrameReport(Option<Vec<punktfunk_core::quic::v2::report::Entry>>),
     /// A client's VR state with its number, read and checked.
     VrState(u32, Box<punktfunk_core::quic::v2::vr::State>),
 }
@@ -140,6 +142,9 @@ fn incoming(b: &[u8]) -> Option<Incoming> {
             Some(Incoming::Plain(p.to_vec()))
         }
         Some(Dgram::Feedback(fb)) => Some(Incoming::Feedback(fb)),
+        Some(Dgram::FrameReport(p)) => Some(Incoming::FrameReport(
+            punktfunk_core::quic::v2::report::decode(p).ok(),
+        )),
         Some(Dgram::Pose(p)) => punktfunk_core::quic::v2::vr::State::decode(p)
             .map(|(seq, state)| Incoming::VrState(seq, Box::new(state))),
         _ => None,

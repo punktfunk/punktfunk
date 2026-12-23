@@ -121,7 +121,16 @@ impl ControlTask {
                         .encode_v2(),
                         CtrlRequest::Probe(p) => crate::quic::ProbeShaped::from(p).encode_v2(),
                         CtrlRequest::ProbeShaped(p) => p.encode_v2(),
-                        CtrlRequest::SetBitrate(k) => SetBitrate { bitrate_kbps: k }.encode_v2(),
+                        CtrlRequest::SetBitrate(bitrate_kbps) => SetBitrate {
+                            bitrate_kbps,
+                            by_user: None,
+                        }
+                        .encode_v2(),
+                        CtrlRequest::UserBitrate(bitrate_kbps) => SetBitrate {
+                            bitrate_kbps,
+                            by_user: Some(true),
+                        }
+                        .encode_v2(),
                         CtrlRequest::ClockResync => {
                             if clock_rtt_ns.is_none() {
                                 continue; // no connect-time handshake — host can't answer
@@ -273,11 +282,21 @@ impl ControlTask {
                             "host re-targeted encoder bitrate"
                         );
                         // 0 is a nonsense ack (controller ignores it too); don't
-                        // wipe the HUD's live target.
-                        if ack.bitrate_kbps > 0 {
+                        // wipe the HUD's live target. A host that decides names the rate in
+                        // its `RateLine`.
+                        if ack.bitrate_kbps > 0 && !shared.host_decides() {
                             live_bitrate.store(ack.bitrate_kbps, Ordering::Relaxed);
                         }
                         let _ = events.send(PumpEvent::BitrateAck(ack.bitrate_kbps, ack.reason));
+                    } else if let Some(line) = decode::<crate::quic::RateLine>(ty, &body)
+                        .ok()
+                        .filter(|_| shared.host_decides())
+                    {
+                        tracing::debug!(?line, reason = ?line.reason(), "the host's rate line");
+                        if line.bitrate_kbps > 0 {
+                            live_bitrate.store(line.bitrate_kbps, Ordering::Relaxed);
+                        }
+                        *shared.rate_line.lock().unwrap() = Some(line);
                     } else if let Ok(gap) = decode::<crate::quic::PipelineGap>(ty, &body) {
                         // Host rebuilt capture+encoder: the pump discards the in-flight
                         // report window (not congestion).

@@ -683,7 +683,8 @@ mod rikey_tests {
     }
 }
 
-/// The session `/launch` asks for, at the mode the cap of its `device` leaves of the asked one.
+/// The session `/launch` asks for, at the mode the cap of its `device`, then its game's overrides,
+/// leave of the asked one.
 fn launch(q: &HashMap<String, String>, device: Option<[u8; 32]>) -> Result<LaunchSession> {
     let (gcm_key, rikeyid) = parse_rikey(q)?;
     let asked = q
@@ -691,20 +692,29 @@ fn launch(q: &HashMap<String, String>, device: Option<[u8; 32]>) -> Result<Launc
         .and_then(|m| parse_mode(m))
         .unwrap_or((1920, 1080, 60));
     let fp = crate::vdisplay::policy::fp_hex(device);
-    let (width, height, fps) = crate::vdisplay::policy::prefs().cap_mode(fp.as_deref(), asked);
-    if (width, height, fps) != asked {
+    let capped = crate::vdisplay::policy::prefs().cap_mode(fp.as_deref(), asked);
+    if capped != asked {
         tracing::info!(
             requested = %format_args!("{}x{}@{}", asked.0, asked.1, asked.2),
-            granted = %format_args!("{width}x{height}@{fps}"),
+            granted = %format_args!("{}x{}@{}", capped.0, capped.1, capped.2),
             "per-device mode cap applied"
         );
     }
     let appid = asked_app(q);
     // A stale shortcut or cached tile must not quietly open the desktop instead.
-    anyhow::ensure!(
-        super::apps::by_id(appid).is_some(),
-        "appid {appid} is not in the catalog"
-    );
+    let app =
+        super::apps::by_id(appid).ok_or_else(|| anyhow!("appid {appid} is not in the catalog"))?;
+    let overrides = crate::library::Overrides::load(&crate::library::View::here());
+    // ANNOUNCE names the codec, so its largest side is applied there.
+    let (width, height, fps) = app.game_mode(&overrides, capped, u32::MAX);
+    if (width, height, fps) != capped {
+        tracing::info!(
+            game = app.library_id.as_deref(),
+            requested = %format_args!("{}x{}@{}", capped.0, capped.1, capped.2),
+            granted = %format_args!("{width}x{height}@{fps}"),
+            "game override applied"
+        );
+    }
     makeable((width, height, fps)).context("client-requested mode")?;
     Ok(LaunchSession {
         gcm_key,
@@ -1635,6 +1645,36 @@ mod tests {
                 .unwrap()
                 .map(|s| (s.width, s.height, s.fps));
             assert_eq!(mode, Some(granted));
+        }
+    }
+
+    /// A game's lines and rate lower the mode its launch asks for, as a native connect's, and
+    /// raise none. An app with no game launches as asked.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_launch_obeys_its_games_mode() {
+        use crate::session_launch::launch_rows;
+        if !launch_rows::in_scratch_child(module_path!(), "a_launch_obeys_its_games_mode") {
+            return;
+        }
+        let game = launch_rows::add_title("Couch", false, "true", &[]);
+        let set = serde_json::from_value(serde_json::json!({"lines": 1080, "hz": 60})).unwrap();
+        crate::library::set_game_overrides(&crate::library::View::here(), &game, set).unwrap();
+        let catalog = crate::gamestream::apps::catalog();
+        let entry = |a: &&crate::gamestream::apps::AppEntry| a.library_id.as_ref() == Some(&game);
+        let app = catalog.iter().find(entry).expect("the title is listed").id;
+        for (app, asked, granted) in [
+            (app, "3840x2160x120", (1920, 1080, 60)),
+            (app, "1280x720x30", (1280, 720, 30)),
+            (1, "3840x2160x120", (3840, 2160, 120)),
+        ] {
+            let q = HashMap::from([
+                ("rikey".to_string(), "11".repeat(16)),
+                ("appid".to_string(), app.to_string()),
+                ("mode".to_string(), asked.to_string()),
+            ]);
+            let s = launch(&q, None).unwrap();
+            assert_eq!((s.width, s.height, s.fps), granted, "{asked}");
         }
     }
 

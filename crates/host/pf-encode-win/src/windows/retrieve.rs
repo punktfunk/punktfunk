@@ -7,7 +7,8 @@
 //! timeout gets the same answer twice. Set and clear both happen under the queue's own mutex,
 //! which is what orders them against each other.
 
-use crate::EncodedFrame;
+use crate::parameter_sets::slice_count;
+use crate::{Codec, EncodedFrame};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -173,8 +174,9 @@ impl<P, X> AuQueue<P, X> {
     }
 
     /// [`Self::pop_ready`], waiting up to `wait_ms` on the signal for the source to produce one.
-    /// Logs the first AU since the open or the last [`Self::reset`].
-    pub fn take_ready(&self, wait_ms: u32) -> Result<Option<EncodedFrame>> {
+    /// Logs the first AU since the open or the last [`Self::reset`], with the slices counted in
+    /// it: what the hardware cut, whatever the encoder's own settings read back as.
+    pub fn take_ready(&self, wait_ms: u32, codec: Codec) -> Result<Option<EncodedFrame>> {
         let au = match self.pop_ready()? {
             None if self.have.wait(wait_ms) => self.pop_ready()?,
             au => au,
@@ -184,6 +186,7 @@ impl<P, X> AuQueue<P, X> {
                 tracing::info!(
                     bytes = au.data.len(),
                     keyframe = au.keyframe,
+                    slices = slice_count(codec, &au.data),
                     "{} produced its first AU on this session",
                     self.backend
                 );
@@ -294,11 +297,11 @@ mod tests {
         assert!(!q.have.wait(0));
         q.publish(&mut q.lock(), au());
         q.publish(&mut q.lock(), au());
-        assert!(q.take_ready(0).unwrap().is_some());
+        assert!(q.take_ready(0, Codec::H265).unwrap().is_some());
         assert!(q.have.wait(0), "one AU still queued");
-        assert!(q.take_ready(0).unwrap().is_some());
+        assert!(q.take_ready(0, Codec::H265).unwrap().is_some());
         assert!(!q.have.wait(0));
-        assert!(q.take_ready(0).unwrap().is_none());
+        assert!(q.take_ready(0, Codec::H265).unwrap().is_none());
     }
 
     #[test]
@@ -320,10 +323,10 @@ mod tests {
     #[test]
     fn a_reset_rearms_the_first_au_log() {
         let q: AuQueue<u32> = AuQueue::new("test").unwrap();
-        assert!(q.take_ready(0).unwrap().is_none());
+        assert!(q.take_ready(0, Codec::H265).unwrap().is_none());
         assert!(!q.delivered(), "no AU yet");
         q.publish(&mut q.lock(), au());
-        assert!(q.take_ready(0).unwrap().is_some());
+        assert!(q.take_ready(0, Codec::H265).unwrap().is_some());
         assert!(q.delivered());
         q.reset();
         assert!(!q.delivered());

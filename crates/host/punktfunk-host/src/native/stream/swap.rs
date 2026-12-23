@@ -603,6 +603,7 @@ pub(super) mod tests {
             ),
             au_done_ns: 0,
             stepped: false,
+            asked: None,
             fec: FecState {
                 requested: Arc::new(AtomicU8::new(20)),
                 target: Arc::new(AtomicU8::new(10)),
@@ -698,6 +699,8 @@ pub(super) mod tests {
                 client_packets_received: Default::default(),
                 cursor_client_draws: Default::default(),
                 tenure: Arc::new(crate::native::geometry::TenureCell::new(&own)),
+                record: None,
+                decided: None,
             },
             ends: LoopEnds {
                 cursor_shape_tx: tokio::sync::watch::channel(None).0,

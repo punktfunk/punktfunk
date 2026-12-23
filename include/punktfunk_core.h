@@ -648,7 +648,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 102
+#define PUNKTFUNK_ABI_VERSION 103
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -5216,6 +5216,20 @@ PunktfunkStatus punktfunk_connection_hud_text(const PunktfunkConnection *c,
 // # Safety
 // `c` is a valid connection handle.
 PunktfunkStatus punktfunk_connection_report_decode_us(const PunktfunkConnection *c, uint32_t us);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// The decoder gave the picture of frame `frame_index` (`PunktfunkFrame::frame_index`) back at
+// `decoded_ns`, client `CLOCK_REALTIME`: the stamp [`punktfunk_connection_hud_decoded`] takes.
+// Goes into the frame report the host's Automatic bitrate reads. Call it once per picture, from
+// any thread, whatever [`punktfunk_connection_wants_decode_latency`] says. A decoder that cannot
+// name the picture's frame calls nothing. A time more than a second old is not reported.
+//
+// # Safety
+// `c` is a valid connection handle.
+PunktfunkStatus punktfunk_connection_report_picture_out(const PunktfunkConnection *c,
+                                                        uint32_t frame_index,
+                                                        uint64_t decoded_ns);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

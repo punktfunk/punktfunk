@@ -153,6 +153,26 @@ host steps the rate down itself, and puts it back if the step bought no encode t
 next goes in (sync retrieve) and keeping two in flight (pipelined retrieve). Pipelined holds the
 frame rate on an encoder that misses its interval, and adds latency.
 
+**Frame report**: what a client says of each frame it got: when its packets came, when the decoder
+took it, when the picture came back.
+
+**Session record**: the file the host keeps of one session: how each frame left, the client's
+frame report of it, and each bitrate it was given. `abr-record` prints one.
+
+**Run**: bytes of one frame the host sent without a pause of its own. The pacer's waits are part of
+a run. An encoder that delivers a frame in slices parts it into several, and so does a host that
+stalls.
+
+**Rule**: the host's own Automatic. After each frame that leaves and each frame report it decides the
+bitrate and the pace of the next frame. `PUNKTFUNK_HOST_ABR` turns it on. A session it runs for is
+one whose rate the host decides.
+
+**Opening train**: 32 packets the host sends back to back before the first frame of a session whose
+rate it decides. How they arrive says what the link carries.
+
+**Overshoot**: bytes an encoder's frames put on the wire per byte it was asked for, over a second.
+Where the host decides the rate, an encoder over one is asked for less by as much.
+
 ## VR
 
 **VR session**: a session where both ends set the VR feature bit. The client has a headset; the

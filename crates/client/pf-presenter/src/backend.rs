@@ -429,11 +429,6 @@ mod presenter {
             each!(self, p => p.vblank_locked())
         }
 
-        /// D3D11 stamps a tearing present when its GPU work is done, never at a vblank.
-        pub(crate) fn tears_beside_a_vblank_waiter(&self) -> bool {
-            vk_or!(self, p => p.tears_beside_a_vblank_waiter(), false)
-        }
-
         pub(crate) fn take_presented_samples(&mut self) -> Vec<PresentedSample> {
             each!(self, p => p.take_presented_samples())
         }
