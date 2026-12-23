@@ -653,6 +653,17 @@ impl StreamState {
             });
     }
 
+    /// Put what the live pipeline delivers and encodes into the session's record.
+    pub(super) fn record_format(&self) {
+        let Some(record) = &self.shared.record else {
+            return;
+        };
+        // The host's newest encoder: another session that opens one at this moment names its own.
+        let encoder = pf_gpu::active().map_or("", |(gpu, _)| gpu.backend);
+        let mode = self.live.geometry.delivered();
+        record.streams(mode, self.plan.codec.as_str(), encoder);
+    }
+
     /// Epoch 0 is told when bring-up adopted an ask, or when the first build delivers or
     /// encodes other than the Welcome said. Only an adopted ask the display missed corrects a
     /// client that takes no configs.
@@ -869,6 +880,7 @@ impl StreamState {
             vr,
         };
         st.tell_connect(adopted);
+        st.record_format();
         let (rx, tell) = (c.ends.screens_rx, c.ends.screen_tell_tx);
         st.screens = ctx
             .screens
@@ -1249,6 +1261,7 @@ fn shared_handles(ctx: &SessionContext) -> (Shared, FecState) {
         client_packets_received: s.client_packets_received.clone(),
         cursor_client_draws: s.cursor_client_draws.clone(),
         tenure: s.tenure.clone(),
+        record: s.record.clone(),
     };
     let fec = FecState {
         requested: s.fec_requested.clone(),
@@ -1485,6 +1498,7 @@ fn start_send(
         driver_dropped: shared.driver_dropped.clone(),
         keyframe_left: shared.keyframe_left.clone(),
         counters: facts.counters.clone(),
+        record: shared.record.clone(),
     };
     let (session, probe_rx) = ramp.finish()?;
     let stop = facts.life.stop_flag().clone();
@@ -1793,6 +1807,7 @@ mod tests {
                 &crate::native::geometry::Tenure::of(None, false),
             )),
             sinks: Arc::default(),
+            record: None,
         };
         let common = StreamCommon {
             session,
@@ -2481,6 +2496,7 @@ mod tests {
                     terms: Arc::new(terms),
                     welcome,
                     client_label: None,
+                    client_os: String::new(),
                     preset: Some(crate::events::PresetRef {
                         id: launch_rows::PRESET.into(),
                         name: "Handheld".into(),

@@ -504,7 +504,7 @@ fn paced_submit(
         session.seal_frame_chunks_at(data, pts_ns, flags, frame_index, &mut |chunk, send| {
             let mut refs: Vec<&[u8]> = chunk.iter().map(|w| w.as_slice()).collect();
             crate::send_pacing::inject_video_drop(&mut refs);
-            pacer.send(&refs, |g| send(g).map(|_| ()))
+            pacer.send(&refs, |g| send(g))
         });
     let (stat, sock_ns) = pacer.finish();
     session.note_sock_ns(sock_ns);
@@ -524,7 +524,7 @@ fn pace_sealed(
 ) -> Result<()> {
     let mut refs: Vec<&[u8]> = wires.iter().map(|w| w.as_slice()).collect();
     crate::send_pacing::inject_video_drop(&mut refs);
-    let result = pacer.send(&refs, |g| session.send_sealed(g).map(|_| ()));
+    let result = pacer.send(&refs, |g| session.send_sealed(g));
     drop(refs);
     session.reclaim_wires(wires);
     result.map_err(|e| anyhow!("send_sealed: {e:?}"))

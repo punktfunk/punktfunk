@@ -10,6 +10,7 @@
 //! The frame-driven tick wait ([`wait_next_tick`]), `PUNKTFUNK_VIDEO_DROP` and the
 //! percentile helper live here too.
 
+use punktfunk_core::abr::record::Runs;
 use std::time::{Duration, Instant};
 
 /// A knob read and parsed once per process: one static per call site.
@@ -20,10 +21,34 @@ macro_rules! env_once {
     }};
 }
 
-/// Native feeds this to the PUNKTFUNK_PERF histogram (pacing tail per frame).
+/// How one frame left: its spread and whether the clock held it back, for the
+/// `PUNKTFUNK_PERF` histogram and the host timing, and its hand-off to the socket.
 pub(crate) struct PaceStat {
     pub(crate) spread_us: u32,
     pub(crate) paced: bool,
+    pub(crate) hand_off: HandOff,
+}
+
+/// One frame's hand-off to the socket, for the session's record.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct HandOff {
+    /// The start of its first send call; `None` for a frame of no packet.
+    pub(crate) started: Option<Instant>,
+    pub(crate) runs: Runs,
+    pub(crate) packets: u32,
+    /// Packets of a send call the socket did not take whole.
+    pub(crate) refused: u32,
+}
+
+impl HandOff {
+    /// Adds one send call of `packets`, of which the socket took `taken`.
+    fn add(&mut self, (from, to): (Instant, Instant), bytes: usize, packets: usize, taken: usize) {
+        let started = *self.started.get_or_insert(from);
+        let us = |at: Instant| at.duration_since(started).as_micros() as u32;
+        self.runs.add(us(from), us(to), bytes as u32);
+        self.packets += packets as u32;
+        self.refused += packets.saturating_sub(taken) as u32;
+    }
 }
 
 /// The frame interval of every thread that called [`raise_send_thread`], on every OS.
@@ -426,6 +451,7 @@ pub(crate) struct Pacer {
     started: Option<Instant>,
     paced: bool,
     sock_ns: u64,
+    hand_off: HandOff,
 }
 
 impl Pacer {
@@ -448,6 +474,7 @@ impl Pacer {
             started: None,
             paced: false,
             sock_ns: 0,
+            hand_off: HandOff::default(),
         }
     }
 
@@ -512,6 +539,7 @@ impl Pacer {
         self.started = None;
         self.paced = false;
         self.sock_ns = 0;
+        self.hand_off = HandOff::default();
     }
 
     /// The begun frame's pacing rate and the stream rate, kbps. A burst has no pacing rate: `0`.
@@ -523,12 +551,12 @@ impl Pacer {
         (pace, self.bitrate_kbps)
     }
 
-    /// Send `pkts` on the clock in groups within `G` and the frame's packet limit. A `send`
-    /// error ends the frame.
+    /// Send `pkts` on the clock in groups within `G` and the frame's packet limit. `send`
+    /// returns how many of its packets the socket took; an error ends the frame.
     pub(crate) fn send<T: AsRef<[u8]>, E>(
         &mut self,
         pkts: &[T],
-        mut send: impl FnMut(&[T]) -> Result<(), E>,
+        mut send: impl FnMut(&[T]) -> Result<usize, E>,
     ) -> Result<(), E> {
         self.started.get_or_insert_with(Instant::now);
         let mut rest = pkts;
@@ -541,13 +569,15 @@ impl Pacer {
             let n = group_len(rest, max, self.max_packets);
             let (group, tail) = rest.split_at(n);
             rest = tail;
+            let bytes: usize = group.iter().map(|p| p.as_ref().len()).sum();
             if self.shape != Shape::Burst {
-                let bytes: usize = group.iter().map(|p| p.as_ref().len()).sum();
                 self.paced |= self.clock.wait_or_spin(bytes, Instant::now());
             }
             let t0 = Instant::now();
-            send(group)?;
-            self.sock_ns += t0.elapsed().as_nanos() as u64;
+            let taken = send(group)?;
+            let t1 = Instant::now();
+            self.sock_ns += (t1 - t0).as_nanos() as u64;
+            self.hand_off.add((t0, t1), bytes, n, taken);
             if std::mem::take(&mut self.wake_first) {
                 self.clock.wake_gap(Instant::now());
             }
@@ -555,7 +585,7 @@ impl Pacer {
         Ok(())
     }
 
-    /// The frame's spread, first send to now, and the time spent inside `send`.
+    /// The frame's spread, first send to now, its hand-off, and the time spent inside `send`.
     pub(crate) fn finish(&mut self) -> (PaceStat, u64) {
         let spread_us = self
             .started
@@ -565,6 +595,7 @@ impl Pacer {
             PaceStat {
                 spread_us,
                 paced: self.paced,
+                hand_off: self.hand_off,
             },
             std::mem::take(&mut self.sock_ns),
         )
@@ -1069,7 +1100,7 @@ mod tests {
         let mut out = Vec::new();
         p.send(pkts, |g| {
             out.push((g.iter().map(|x| x.len()).sum(), Instant::now()));
-            Ok::<(), ()>(())
+            Ok::<_, ()>(g.len())
         })
         .unwrap();
         out
@@ -1334,6 +1365,42 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(5));
         assert_eq!(groups.len(), 4);
         assert!(!p.finish().0.paced);
+    }
+
+    /// A burst is one run, the clock's waits part a paced frame, and the encoder's pause parts a
+    /// sliced one. A frame begun next starts with none.
+    #[test]
+    fn a_frames_runs_part_at_its_pauses() {
+        let sent = |p: &mut Pacer| p.finish().0.hand_off;
+        let bytes = |h: &HandOff| h.runs.iter().map(|r| r.bytes as usize).sum::<usize>();
+        let mut p = pacer(24_000, Shape::Burst);
+        p.begin(0);
+        run(&mut p, &packets(200, 1_440));
+        let h = sent(&mut p);
+        assert_eq!((h.packets, h.refused, bytes(&h)), (200, 0, 200 * 1_440));
+        // Another thread may take the core between two calls, which is a pause too.
+        assert!((1..=4).contains(&h.runs.len()), "{h:?}");
+
+        // Half-millisecond groups.
+        let mut p = pacer(240_000, Shape::Auto);
+        p.begin(0);
+        let groups = run(&mut p, &packets(200, 1_440)).len();
+        let h = sent(&mut p);
+        assert_eq!(bytes(&h), 200 * 1_440);
+        // A thread that comes late to a group's turn sends it with the one before.
+        assert!((2..=groups).contains(&h.runs.len()), "{h:?}");
+
+        // Two slices, the second 2 ms after the first. The socket takes half of it.
+        let mut p = pacer(24_000, Shape::Burst);
+        p.begin(0);
+        run(&mut p, &packets(10, 1_440));
+        std::thread::sleep(Duration::from_millis(2));
+        p.send(&packets(10, 1_440), |_| Ok::<_, ()>(5)).unwrap();
+        let h = sent(&mut p);
+        assert_eq!((h.packets, h.refused, h.runs.len()), (20, 5, 2));
+        assert!(h.runs[1].start_us >= 2_000, "{h:?}");
+        p.begin(0);
+        assert!(sent(&mut p).started.is_none());
     }
 
     #[test]

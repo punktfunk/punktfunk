@@ -1470,7 +1470,7 @@ fn spawn_sender(
                 let r = pacer.send(&batch, |chunk| {
                     sendmmsg_all(&sock, chunk, &mut scratch)?;
                     sent += chunk.len() as u64;
-                    Ok::<(), std::io::Error>(())
+                    Ok::<_, std::io::Error>(chunk.len())
                 });
                 let (stat, _) = pacer.finish();
                 match r {

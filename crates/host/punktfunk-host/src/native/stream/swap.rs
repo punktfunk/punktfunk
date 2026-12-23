@@ -698,6 +698,7 @@ pub(super) mod tests {
                 client_packets_received: Default::default(),
                 cursor_client_draws: Default::default(),
                 tenure: Arc::new(crate::native::geometry::TenureCell::new(&own)),
+                record: None,
             },
             ends: LoopEnds {
                 cursor_shape_tx: tokio::sync::watch::channel(None).0,

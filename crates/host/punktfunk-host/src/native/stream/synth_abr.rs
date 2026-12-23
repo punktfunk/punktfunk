@@ -266,6 +266,7 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
                         resend,
                         link_kbps,
                         refuted,
+                        record,
                         ..
                     },
                 bitrate_kbps,
@@ -345,6 +346,7 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
         driver_dropped: Arc::new(AtomicU64::new(0)),
         keyframe_left: Default::default(),
         counters: counters.clone(),
+        record: record.clone(),
     };
     let send_thread = std::thread::Builder::new()
         .name("punktfunk-send".into())
@@ -373,6 +375,9 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
         })
         .context("spawn send thread")?;
 
+    if let Some(record) = record {
+        record.streams(mode, codec.as_str(), "synthetic");
+    }
     // The session's exact rate: 59.94 frames a second where the client asked for that.
     let interval = mode.frame_interval();
     let started = std::time::Instant::now();
