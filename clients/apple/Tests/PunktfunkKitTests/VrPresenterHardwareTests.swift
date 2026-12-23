@@ -1,8 +1,9 @@
 // The VR presenter on a plugged-in PS VR2, with no session:
 // `PUNKTFUNK_VR_SECONDS=600 swift test --filter VrPresenterHardwareTests` draws the waiting room
-// on the headset for that long and prints how the refreshes went. `PUNKTFUNK_VR_HZ` picks 90
-// (default) or 120. `PUNKTFUNK_VR_FRAME_LAG_MS=40` also feeds a test pattern drawn for the head
-// pose that many milliseconds old, turned to the newest pose like a game's frame.
+// on the headset for that long and prints how the refreshes went. It runs at the rate the app
+// picks, which `PUNKTFUNK_VR_HZ` sets to 90 or 120. `PUNKTFUNK_VR_FRAME_LAG_MS=40` also feeds a
+// test pattern drawn for the head pose that many milliseconds old, turned to the newest pose like
+// a game's frame.
 // `PUNKTFUNK_VR_TRACE=<file>` writes one CSV line a refresh there once the run is over.
 // `PUNKTFUNK_VR_RENEW=0` leaves the renewal of a kept mode out, to compare with.
 // `PUNKTFUNK_VR_RESTART=1` has another presenter draw for 3 s and stop before the run that is
@@ -27,15 +28,17 @@ final class VrPresenterHardwareTests: XCTestCase {
     static let sampleS = 2.0
     /// How often the app is checked again during a run.
     static let recheckS = 10.0
-    /// The most refreshes a run may miss, of all it had after its first second.
-    static let missedShare = 0.002
+    /// The most refreshes a run may miss at each rate, of all it had after its first second. At
+    /// 120 a good run misses up to 0.7 % on a quiet Mac, mostly pictures macOS shows a refresh
+    /// late. A display link that the headset does not time misses 1.3 to 6 %, and fails.
+    static let missedShare = [90: 0.002, 120: 0.01]
 
     func testHardwareDrawsOnTheHeadset() throws {
         let env = ProcessInfo.processInfo.environment
         guard let seconds = env["PUNKTFUNK_VR_SECONDS"].flatMap(Double.init) else {
             throw XCTSkip("set PUNKTFUNK_VR_SECONDS to draw on a plugged-in PS VR2")
         }
-        let hz = env["PUNKTFUNK_VR_HZ"].flatMap(Int.init) ?? 90
+        let hz = VrDisplay.refreshHz()
         let lagMs = env["PUNKTFUNK_VR_FRAME_LAG_MS"].flatMap(Double.init)
         let verdict = Self.appShare()
         print("vr: guard: Punktfunk app " + (verdict.map { String(format: "running, %.2f %% of one core", $0 * 100) } ?? "not running"))
@@ -169,7 +172,7 @@ final class VrPresenterHardwareTests: XCTestCase {
         print("vr: refresh CPU " + ms(s.cpuMs) + "; GPU " + ms(s.gpuMs))
         XCTAssertNil(feed.lock.withLock { feed.ended })
         XCTAssertGreaterThan(s.presented, 0)
-        XCTAssertNil(run.fault(seconds: seconds, allowed: Self.missedShare))
+        XCTAssertNil(run.fault(seconds: seconds, allowed: try XCTUnwrap(Self.missedShare[hz])))
     }
 
     /// Every online display's number, mode and place.

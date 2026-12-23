@@ -268,7 +268,7 @@ object SkiaConsole {
 
     /**
      * The console's entry screen: `{}` for the host list, `{"library": row}` for the default
-     * host's shelf, `{"stream": row}` to also dial its desktop. A [link] this console dials is
+     * host's shelf, `{"stream": row}` to also dial its desktop. A [link] this console opens is
      * its own entry. Once per process — this runs inside [ensure], which returns early on every
      * later call.
      */
@@ -278,9 +278,9 @@ object SkiaConsole {
         presets: List<StreamPreset>,
     ): JSONObject {
         if (link != null) {
-            val dial = linkAsk(link) as? LinkAsk.Dial ?: return JSONObject()
+            val ask = linkAsk(link) as? LinkAsk.Open ?: return JSONObject()
             state.now { entryLink = link }
-            return dial.entry
+            return ask.entry
         }
         val hosts = services.store.all()
         val start = StartScreen.resolve(s.startIn, s.defaultHost, hosts)
@@ -514,29 +514,29 @@ object SkiaConsole {
 
     /**
      * A `punktfunk://` link while the console is up: the console re-roots on the link's shelf
-     * and connects, as a press on that card would. The link [ensure] routed is skipped once.
+     * and connects, as a press on that card would, or opens Pair for a host not paired yet. The link [ensure] routed is skipped once.
      */
     fun handleDeepLink(url: String) {
         if (handle == 0L) return
         if (state.now { entryLink.also { entryLink = null } } == url) return
         when (val ask = linkAsk(url)) {
-            is LinkAsk.Dial -> NativeBridge.nativeConsolePush(handle, ConsolePush.NAVIGATE, ask.entry.toString())
+            is LinkAsk.Open -> NativeBridge.nativeConsolePush(handle, ConsolePush.NAVIGATE, ask.entry.toString())
             is LinkAsk.Notice -> notice(ask.text)
             null -> {}
         }
     }
 
-    /** What a link asks of the console: the entry that connects it, or why it does not. */
+    /** What a link asks of the console: the entry that connects or pairs it, or why it does not. */
     private sealed interface LinkAsk {
-        class Dial(val entry: JSONObject) : LinkAsk
+        class Open(val entry: JSONObject) : LinkAsk
         class Notice(val text: String) : LinkAsk
     }
 
     /**
      * [url] as the console takes it; null for a URL that is not ours. Named-by-id and pinned is
-     * the one-click contract. Anything that would need a trust decision — or that named the host
-     * by a guessable label or address — is a notice: a link may never establish trust, and the
-     * console's Pair screen is reached from the host's tile, not from a URL.
+     * the one-click contract. A host not paired yet opens the Pair screen, where the player
+     * decides: a link never establishes trust. A paired host named by a guessable label or
+     * address is a notice.
      */
     private fun linkAsk(url: String): LinkAsk? {
         val app = appContext ?: return null
@@ -563,20 +563,29 @@ object SkiaConsole {
                 val kh = resolved.host
                 when {
                     link.pinConflict(kh) -> no(R.string.link_pin_conflict, kh.name)
-                    kh.fpHex.isEmpty() || !kh.paired -> no(R.string.link_unpaired_host, kh.name)
+                    kh.fpHex.isEmpty() || !kh.paired -> pairAsk(kh.copy(fpHex = kh.fpHex.ifEmpty { link.fp.orEmpty() }))
                     resolved is HostResolution.Confirm -> no(R.string.android_link_by_id_only, kh.name)
-                    else -> LinkAsk.Dial(
+                    else -> LinkAsk.Open(
                         JSONObject()
                             .put("stream", ConsoleJson.hostRow(kh, pin, presetStore.all()))
                             .put("launch", link.launch ?: JSONObject.NULL),
                     )
                 }
             }
-            is HostResolution.Unknown -> no(R.string.android_link_host_unpaired)
+            is HostResolution.Unknown -> pairAsk(
+                KnownHost(
+                    address = resolved.address, port = resolved.port, name = resolved.name.orEmpty(),
+                    fpHex = resolved.fp.orEmpty(), paired = false,
+                ),
+            )
             HostResolution.Ambiguous -> no(R.string.link_ambiguous_host, link.hostRef)
             HostResolution.Unresolvable -> no(R.string.link_host_not_saved)
         }
     }
+
+    /** The console's Pair screen for [host], over Home; it saves nothing until the pairing lands. */
+    private fun pairAsk(host: KnownHost) =
+        LinkAsk.Open(JSONObject().put("pair", ConsoleJson.hostRow(host, null, presetStore.all())))
 
     /**
      * The connected controllers, for the chip + settings rows, plus pads with no `InputDevice`.
@@ -1406,7 +1415,12 @@ object SkiaConsole {
                         NativeBridge.nativeConsolePush(
                             handle,
                             ConsolePush.PAIR,
-                            ConsoleJson.pairFailed(req, (appContext ?: return@launch).getString(wording(paired.token))),
+                            ConsoleJson.pairFailed(
+                                req,
+                                paired.said.ifEmpty {
+                                    (appContext ?: return@launch).getString(wording(paired.token))
+                                },
+                            ),
                         )
                 }
             }

@@ -8,8 +8,6 @@
 	"apple_link_confirm_asks_library": "Un lien demande à ouvrir la bibliothèque de jeux de l’hôte {host}.",
 	"apple_link_open_library": "Ouvrir la bibliothèque",
 	"apple_link_unsaved_browse": "L’hôte {host} n’est pas encore enregistré sur cet appareil. Ajoutez-le avec le bouton + pour parcourir sa bibliothèque.",
-	"apple_link_unsaved_connect": "L’hôte {host} n’est pas encore enregistré sur cet appareil. Ajoutez-le avec le bouton +. Le lien pointe vers {address}.",
-	"apple_link_unsaved_connect_fp": "L’hôte {host} n’est pas encore enregistré sur cet appareil. Ajoutez-le avec le bouton +. Le lien pointe vers {address} et contient l’identité de l’hôte.",
 	"apple_pair_keychain_failed": "Impossible d’enregistrer l’identité de cet appareil dans le trousseau : l’association serait perdue au redémarrage de l’app. Déverrouillez le trousseau « session » et réessayez.",
 	"apple_trust_keychain_read_failed": "Impossible de lire l’identité de cet appareil dans le trousseau. Réessayez.",
 	"apple_trust_no_identity": "Cet appareil n’a pas encore d’identité. Connectez-vous une fois à un hôte pour en créer une.",

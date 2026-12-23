@@ -22,7 +22,7 @@ use super::stream::{self, StreamConfig};
 use super::GsState;
 use super::{LaunchSession, AUDIO_PORT, CONTROL_PORT, RTSP_PORT, VIDEO_PORT};
 use crate::encode::Codec;
-use crate::session_plan::NoHdr;
+use crate::session_plan::{No444, NoHdr};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -673,8 +673,8 @@ fn describe_sdp(codecs: u32) -> String {
 
 /// ANNOUNCE keys → [`StreamConfig`], carrying the encode resolution its HDR verdict read.
 /// `app` is the `/launch` entry and `device` the certificate that launched it: the route, the game
-/// and the device's screen decide HDR, and the device's cap the mode. Resolution and packetSize
-/// are required.
+/// and the device's screen decide HDR; the device's cap and the game decide the mode. Resolution
+/// and packetSize are required.
 fn stream_config(
     map: &HashMap<String, String>,
     app: Option<&super::apps::AppEntry>,
@@ -720,8 +720,9 @@ fn stream_config(
         Some("3") => Codec::PyroWave,
         _ => Codec::H264,
     };
-    // Stock Moonlight cannot decode 4:4:4; only PyroWave clients ask for it here, and
-    // `pyrowave_refusal` already turned away a 4:4:4 ask this host cannot serve.
+    // Stock Moonlight cannot decode 4:4:4; only PyroWave clients ask for it here. The stream
+    // keeps the ask and leaves `colour.chroma` unread: on a host that offers PyroWave neither HDR
+    // nor depth closes 4:4:4, so `pyrowave_refusal` turned away every ask that answer would.
     let chroma =
         if codec == Codec::PyroWave && parse_u("x-ss-video[0].chromaSamplingType") == Some(1) {
             crate::encode::ChromaFormat::Yuv444
@@ -733,8 +734,18 @@ fn stream_config(
     let encoder = crate::encode::resolve();
     let overrides = crate::library::Overrides::load(&crate::library::View::here());
     let game_hdr_off = app.is_some_and(|a| a.hdr_off(&overrides));
+    // The game's lines and rate under the device's cap, as `/launch` applied them.
+    let capped = (width, height, fps);
+    let (width, height, fps) = app.map_or(capped, |a| {
+        a.game_mode(&overrides, capped, codec.max_dimension())
+    });
+    let facts = crate::session_plan::ColourFacts {
+        asks_444: chroma.is_444(),
+        size: Some((width, height)),
+        ..super::colour_facts(hdr_requested, game_hdr_off)
+    };
     let colour = crate::session_plan::colour(
-        &super::colour_facts(hdr_requested, game_hdr_off),
+        &facts,
         || {
             super::colour_source(
                 app.and_then(|a| a.compositor),
@@ -938,14 +949,21 @@ fn pyrowave_refusal(map: &HashMap<String, String>, host_codecs: u32) -> Option<&
         return Some("PyroWave compression/Hybrid transports are not supported");
     }
     if parse_u("x-ss-video[0].chromaSamplingType") == Some(1) {
-        if host_codecs & super::SCM_PYROWAVE_444 == 0 {
-            return Some("4:4:4 is off on this host");
-        }
         let width = parse_u("x-nv-video[0].clientViewportWd").unwrap_or(0);
         let height = parse_u("x-nv-video[0].clientViewportHt").unwrap_or(0);
-        if !crate::encode::pyrowave_mode_fits_rdo(width, height, true) {
-            return Some("this mode is too large for PyroWave 4:4:4");
-        }
+        // The advert's bit is the colour rule's answer for this host, before a size is named.
+        let no_444 = if host_codecs & super::SCM_PYROWAVE_444 == 0 {
+            Some(No444::Host)
+        } else {
+            super::pyrowave_444(Some((width, height)), &crate::encode::resolve()).no_444
+        };
+        return no_444.map(|gate| match gate {
+            No444::Host => "4:4:4 is off on this host",
+            No444::Size => "this mode is too large for PyroWave 4:4:4",
+            No444::Codec | No444::MacSdr10 | No444::Ingest | No444::Gpu => {
+                "this host does not encode PyroWave 4:4:4"
+            }
+        });
     }
     None
 }
@@ -1590,6 +1608,40 @@ mod tests {
             (None, asked),
         ] {
             let cfg = super::stream_config(&announce(&[]), None, device).unwrap();
+            assert_eq!((cfg.width, cfg.height, cfg.fps), granted);
+        }
+    }
+
+    /// The stream runs at the mode the launched game leaves of the ask, never a larger one.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_announce_obeys_its_games_mode() {
+        const TEST: &str = "an_announce_obeys_its_games_mode";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let set = serde_json::from_value(serde_json::json!({"lines": 1080, "hz": 60})).unwrap();
+        crate::library::set_game_overrides(&crate::library::View::here(), "steam:570", set)
+            .unwrap();
+        let game = super::super::apps::AppEntry {
+            id: 1,
+            title: "t".into(),
+            compositor: None,
+            cmd: None,
+            library_id: Some("steam:570".into()),
+            icon: None,
+            prep: Vec::new(),
+        };
+        for (asked, granted) in [
+            (["3840", "2160", "120"], (1920, 1080, 60)),
+            (["1280", "720", "30"], (1280, 720, 30)),
+        ] {
+            let ask = announce(&[
+                ("x-nv-video[0].clientViewportWd", asked[0]),
+                ("x-nv-video[0].clientViewportHt", asked[1]),
+                ("x-nv-video[0].maxFPS", asked[2]),
+            ]);
+            let cfg = stream_config(&ask, Some(&game)).unwrap();
             assert_eq!((cfg.width, cfg.height, cfg.fps), granted);
         }
     }

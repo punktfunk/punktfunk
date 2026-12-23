@@ -357,6 +357,10 @@ fn classify_tls(e: &rustls::Error) -> LibraryError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::budget;
+    use crate::services::test_host::{json, reply, TestHost};
+    use punktfunk_core::quic::endpoint::generate_identity;
+    use std::time::Duration;
 
     /// The sentence for each failure comes from `pf-l10n`, not a literal.
     #[test]
@@ -489,49 +493,13 @@ mod tests {
         );
     }
 
-    /// Answers `n` loopback connections under `host`'s certificate with `{}`, and returns the port.
-    fn serve(host: &(String, String), n: usize) -> u16 {
-        use rustls::pki_types::pem::PemObject;
-        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-        use std::io::{Read as _, Write as _};
-        let cert =
-            CertificateDer::from_pem_slice(host.0.as_bytes()).expect("the host's certificate");
-        let key = PrivateKeyDer::from_pem_slice(host.1.as_bytes()).expect("the host's key");
-        let server = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert], key)
-            .expect("a server config");
-        let server = Arc::new(server);
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-        let port = listener.local_addr().expect("its address").port();
-        std::thread::spawn(move || {
-            for _ in 0..n {
-                let (tcp, _) = listener.accept().expect("a connection");
-                let conn = rustls::ServerConnection::new(server.clone()).expect("a server session");
-                let mut tls = rustls::StreamOwned::new(conn, tcp);
-                // A client that refuses the certificate ends the handshake, and this read fails.
-                if tls.read(&mut [0u8; 1024]).is_ok() {
-                    let reply =
-                        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
-                    let _ = tls.write_all(reply);
-                    tls.conn.send_close_notify();
-                    let _ = tls.flush();
-                }
-            }
-        });
-        port
-    }
-
     /// The pinned host answers through core's TLS agent, and a host under another certificate
     /// reads as a changed pin, never as a host that is down.
     #[test]
     fn a_changed_host_certificate_reads_as_a_changed_pin() {
-        use punktfunk_core::quic::endpoint::{fingerprint_of_pem, generate_identity};
-        punktfunk_core::tls::install_default_provider();
-        let host = generate_identity().expect("a host identity");
         let me = generate_identity().expect("this device's identity");
-        let port = serve(&host, 2);
-        let pin = fingerprint_of_pem(&host.0).expect("the host's pin");
+        let host = TestHost::start(|_| json(200, "{}"));
+        let (port, pin) = (host.port, host.pin);
         let budget = crate::services::budget::REQUEST;
         let get =
             |pin| get_json::<serde_json::Value>("127.0.0.1", port, &me, Some(pin), "/", budget);
@@ -558,6 +526,155 @@ mod tests {
                 matches!(fetched, Err(LibraryError::BadReply(_))),
                 "{path}: {fetched:?}"
             );
+        }
+    }
+
+    /// Every kind of failure ureq hands back, and the kind the console tells the player.
+    #[test]
+    fn each_transport_failure_has_its_kind() {
+        use rustls::{CertificateError, Error as Rustls};
+        use std::io::{Error as Io, ErrorKind};
+        use ureq::{Error, Timeout};
+        let io = |kind: ErrorKind| Error::Io(Io::from(kind));
+        let handshake = |e: Rustls| Error::Io(Io::new(ErrorKind::InvalidData, e));
+        let changed =
+            || Rustls::InvalidCertificate(CertificateError::ApplicationVerificationFailure);
+        let kind = |e: Error| match classify(e) {
+            LibraryError::NotPaired => "not paired".to_string(),
+            LibraryError::PinMismatch => "pin mismatch".into(),
+            LibraryError::Http(code) => format!("http {code}"),
+            LibraryError::Unreachable(_) => "unreachable".into(),
+            LibraryError::Timeout(_) => "timeout".into(),
+            LibraryError::BadReply(_) => "bad reply".into(),
+            LibraryError::Tls(_) => "tls".into(),
+            LibraryError::Identity(_) => "identity".into(),
+        };
+        let expired = Rustls::InvalidCertificate(CertificateError::Expired);
+        let no_scheme = ureq::http::Uri::builder()
+            .path_and_query("/x")
+            .scheme("https");
+        let table = [
+            (Error::StatusCode(401), "not paired"),
+            (Error::StatusCode(403), "not paired"),
+            (Error::StatusCode(404), "http 404"),
+            (Error::StatusCode(500), "http 500"),
+            (Error::Rustls(changed()), "pin mismatch"),
+            (handshake(changed()), "pin mismatch"),
+            (Error::Rustls(Rustls::DecryptError), "tls"),
+            (handshake(Rustls::DecryptError), "tls"),
+            (handshake(expired), "tls"),
+            (Error::Tls("no server name"), "tls"),
+            (io(ErrorKind::ConnectionRefused), "unreachable"),
+            (io(ErrorKind::ConnectionReset), "unreachable"),
+            (io(ErrorKind::UnexpectedEof), "unreachable"),
+            (Error::Timeout(Timeout::Resolve), "unreachable"),
+            (Error::Timeout(Timeout::Connect), "unreachable"),
+            (Error::Timeout(Timeout::Global), "timeout"),
+            (Error::Timeout(Timeout::PerCall), "timeout"),
+            (Error::Timeout(Timeout::SendRequest), "timeout"),
+            (Error::Timeout(Timeout::SendBody), "timeout"),
+            (Error::Timeout(Timeout::RecvResponse), "timeout"),
+            (Error::Timeout(Timeout::RecvBody), "timeout"),
+            (Error::Http(no_scheme.build().unwrap_err()), "unreachable"),
+            (Error::HostNotFound, "unreachable"),
+            (Error::ConnectionFailed, "unreachable"),
+            (Error::BadUri("x".into()), "unreachable"),
+            (Error::RedirectFailed, "unreachable"),
+            (Error::TooManyRedirects, "unreachable"),
+            (Error::BodyExceedsLimit(1), "unreachable"),
+            (Error::LargeResponseHeader(2, 1), "unreachable"),
+            (Error::TlsRequired, "unreachable"),
+        ];
+        for (error, want) in table {
+            let said = format!("{error:?}");
+            assert_eq!(kind(error), want, "{said}");
+        }
+    }
+
+    /// The limits a console sets: 9 s for a whole request, 3 s of it to connect, and 200 ms for
+    /// the action sent as the app quits, its connect included.
+    #[test]
+    fn a_request_has_its_budget() {
+        assert_eq!(budget::REQUEST, Duration::from_secs(9));
+        assert_eq!(budget::PROBE, Duration::from_secs(3));
+        assert_eq!(budget::EXIT_ACTION, Duration::from_millis(200));
+        punktfunk_core::tls::install_default_provider();
+        let me = generate_identity().expect("this device's identity");
+        let limits = |agent: Result<ureq::Agent, LibraryError>| {
+            let set = agent.expect("an agent").config().timeouts();
+            (set.global, set.connect)
+        };
+        let whole = limits(agent(&me, Some([7; 32])));
+        assert_eq!(whole, (Some(budget::REQUEST), Some(budget::PROBE)));
+        let quitting = limits(agent_within(&me, Some([7; 32]), budget::EXIT_ACTION));
+        let short = Some(budget::EXIT_ACTION);
+        assert_eq!(quitting, (short, short));
+    }
+
+    /// The largest cover a console reads.
+    const COVER_CAP: usize = 10 * 1024 * 1024;
+
+    /// What a cover that `answer` serves reads as: from the host, then from a public address.
+    fn covers(answer: impl Fn() -> Vec<u8> + Clone + Send + 'static) -> [CoverRead; 2] {
+        let me = generate_identity().expect("this device's identity");
+        let own = answer.clone();
+        let (host, cdn) = (
+            TestHost::start(move |_| own()),
+            TestHost::public(move |_| answer()),
+        );
+        let agent = agent(&me, Some(host.pin)).expect("an agent");
+        let public = format!("http://127.0.0.1:{}/cover", cdn.port);
+        ["/cover", &public].map(|path| fetch_art(&agent, "127.0.0.1", host.port, path))
+    }
+
+    type CoverRead = Result<Vec<u8>, LibraryError>;
+
+    /// A cover is read whole up to 10 MiB. One byte more is refused, never cut short.
+    #[test]
+    fn a_cover_is_read_up_to_its_cap() {
+        let whole = covers(|| reply(200, "image/png", vec![b'x'; COVER_CAP]));
+        for cover in whole {
+            assert_eq!(cover.expect("a cover at the cap").len(), COVER_CAP);
+        }
+        for cover in covers(|| reply(200, "image/png", vec![b'x'; COVER_CAP + 1])) {
+            assert!(past_the_cap(&cover));
+        }
+    }
+
+    /// The cap counts what a compressed cover inflates to.
+    #[test]
+    fn a_compressed_cover_is_capped_as_it_inflates() {
+        let deflated = miniz_oxide::deflate::compress_to_vec(&vec![0; COVER_CAP + 1], 6);
+        assert!(deflated.len() < COVER_CAP / 100);
+        let mut gzip = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+        gzip.extend_from_slice(&deflated);
+        let head = "HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\nconnection: close\r\n";
+        let length = format!("content-length: {}\r\n\r\n", gzip.len());
+        let answer = [head.as_bytes(), length.as_bytes(), &gzip].concat();
+        for cover in covers(move || answer.clone()) {
+            assert!(past_the_cap(&cover));
+        }
+    }
+
+    fn past_the_cap(cover: &CoverRead) -> bool {
+        let cause = ureq::Error::BodyExceedsLimit(COVER_CAP as u64).to_string();
+        matches!(cover, Err(LibraryError::BadReply(why)) if why.contains(&cause))
+    }
+
+    /// A cover arrives as sent. An image type this build can't decode is refused by its header;
+    /// any other type is read, and its bytes will tell.
+    #[test]
+    fn a_cover_this_build_cannot_decode_is_refused_by_its_type() {
+        for kind in ["image/jpeg", "Image/PNG; q=1", "application/octet-stream"] {
+            for cover in covers(move || reply(200, kind, "bytes")) {
+                assert_eq!(cover.expect(kind), b"bytes");
+            }
+        }
+        for cover in covers(|| reply(200, "image/webp", "bytes")) {
+            assert!(matches!(cover, Err(LibraryError::BadReply(_))));
+        }
+        for cover in covers(|| reply(404, "image/png", "bytes")) {
+            assert!(matches!(cover, Err(LibraryError::Http(404))));
         }
     }
 }

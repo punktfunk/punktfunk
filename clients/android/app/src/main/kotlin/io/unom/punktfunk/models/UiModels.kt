@@ -46,6 +46,8 @@ data class PendingTrust(
     val launch: String? = null,
     /** Opened by a link: pairing on its way continues into the link's connect. */
     val fromLink: Boolean = false,
+    /** Why a request for access came to the PIN instead: the host's words, over the PIN field. */
+    val said: String? = null,
 ) {
     enum class Kind { TRUST_NEW, FP_CHANGED, PAIR, REQUEST_ACCESS }
 }

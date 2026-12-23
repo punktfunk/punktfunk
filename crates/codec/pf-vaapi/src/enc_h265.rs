@@ -338,9 +338,10 @@ impl Default for VaEncSliceParameterBufferHEVC {
 /// `slice_fields`, measured: last_slice_of_pic at bit 0, slice_temporal_mvp at 4,
 /// sao luma/chroma at 5/6, num_ref_idx_active_override at 7,
 /// loop_filter_across_slices at **12** and collocated_from_l0 at 13 — one past
-/// where the header's field order suggests.
-pub fn slice_fields(is_idr: bool, f: &HevcFeatures) -> u32 {
-    1 | u32::from(f.temporal_mvp && !is_idr) << 4
+/// where the header's field order suggests. `last` marks the picture's last slice.
+pub fn slice_fields(is_idr: bool, last: bool, f: &HevcFeatures) -> u32 {
+    u32::from(last)
+        | u32::from(f.temporal_mvp && !is_idr) << 4
         | u32::from(f.sao) << 5
         | u32::from(f.sao) << 6
         | u32::from(!is_idr) << 7
@@ -459,16 +460,21 @@ mod tests {
         assert_eq!(p & 0x10, 0x10, "reference");
         assert_eq!(p & 0x1_0000, 0x1_0000, "loop filter across slices");
         assert_eq!(pic_fields(true, &f) & 0xf, 0x3, "IDR, coding_type 1");
-        let s = slice_fields(false, &f);
+        let s = slice_fields(false, true, &f);
         assert_eq!(s & 0x1, 1);
         assert_eq!(s & 0x10, 0x10, "tmvp");
         assert_eq!(s & 0x60, 0x60, "sao");
         assert_eq!(s & 0x80, 0x80, "override");
         assert_eq!(s & 0x3000, 0x3000, "lf across, collocated_from_l0");
         assert_eq!(
-            slice_fields(true, &f) & 0x90,
+            slice_fields(true, true, &f) & 0x90,
             0,
             "an IDR overrides and predicts nothing"
+        );
+        assert_eq!(
+            slice_fields(false, false, &f),
+            s & !0x1,
+            "only the last slice says so"
         );
     }
 }

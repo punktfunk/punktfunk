@@ -117,6 +117,12 @@ final class HostStore: ObservableObject {
         hosts.append(host)
     }
 
+    /// Save a host a link named, once the player chose to pair with it: `pin` needs its record,
+    /// and its card stays for the PIN to be typed later.
+    func keep(_ host: StoredHost) {
+        if !hosts.contains(where: { $0.id == host.id }) { add(host) }
+    }
+
     /// Save a host a person typed, after asking who answers at its address. A saved host that
     /// answers there is the same host: the address joins its card, no card is added, nothing
     /// pairs, and that host is returned. The handshake proves the answerer holds the

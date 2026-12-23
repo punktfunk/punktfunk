@@ -14,4 +14,6 @@ struct ApprovalRequest {
     /// A link's connect, run with the newly pinned host once pairing lands. Nil for every other
     /// way in: pairing alone never streams.
     var thenConnect: (@MainActor (StoredHost) -> Void)?
+    /// Why a request for access came back to this choice: the host takes a PIN instead.
+    var said: String?
 }

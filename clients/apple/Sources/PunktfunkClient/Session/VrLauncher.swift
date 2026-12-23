@@ -18,7 +18,7 @@ enum VrLauncher {
         var facts = PunktfunkConnection.HudFacts()
         facts.preset = settings.presetName
         let dialed = DialedConnection()
-        VrStreamDriver.shared.holdAwake = { $0 ? screen.acquire() : screen.release() }
+        VrStreamDriver.shared.holdAwake = { $0 ? screen.acquire() : screen.releaseAfterStream() }
         VrStreamDriver.shared.start(
             hostID: host.id, hostName: host.displayName,
             tier: StatsVerbosity(rawValue: settings.statsVerbosity) ?? .normal,
@@ -28,6 +28,7 @@ enum VrLauncher {
                 return connection.hudLines(tier: tier, advanced: advanced, facts: facts)
             },
             hostNotice: { dialed.connection?.launchNotice },
+            connection: { dialed.connection },
             make: { onState in
                 VrStreamSession(
                     dial: { headset, width, height, rate in
@@ -47,7 +48,8 @@ enum VrLauncher {
     private static let screen = DisplaySleepGuard()
 }
 
-/// The newest connection a VR stream dialed, for the stats overlay. Weak: the session owns it.
+/// The newest connection a VR stream dialed, for the stats overlay and the Mac's input. Weak: the
+/// session owns it.
 private final class DialedConnection: @unchecked Sendable {
     private let lock = NSLock()
     private weak var held: PunktfunkConnection?

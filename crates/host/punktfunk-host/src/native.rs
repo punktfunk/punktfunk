@@ -860,6 +860,43 @@ fn spawn_profile_watch(
     });
 }
 
+/// Close as pairing not armed, in `said`'s words. A client too old to read them words the code.
+async fn refuse_not_armed(conn: &link::SessionLink, said: Said) {
+    let code = punktfunk_core::reject::RejectReason::PairingNotArmed.close_code();
+    conn.refuse_said(code, &said).await;
+}
+
+/// Lists a device that asks for access from the internet, and says what it is told. Nobody can
+/// approve such a request, so it gets no wait: the console makes a PIN for the listed device.
+/// `None` for a device on the LAN, and on a seat, which lists nobody.
+fn list_internet_request(
+    np: &NativePairing,
+    label: &str,
+    fp_hex: &str,
+    peer: std::net::IpAddr,
+    profile: Option<&str>,
+) -> Option<Said> {
+    use crate::native_pairing::{classify_source, KnockSource, Via};
+    if np.pairing_refused() || classify_source(Some(peer)) != KnockSource::Wan {
+        return None;
+    }
+    np.note_pending(label, fp_hex, Some(peer), &Via::DIRECT, profile);
+    Some(Said::new(
+        "close_internet_listed",
+        "The host now lists this device. Get a PIN for it from the host's Devices page, then pair \
+         with that PIN.",
+    ))
+}
+
+/// A device on the internet tried a PIN that was not made for it.
+fn internet_pin() -> Said {
+    Said::new(
+        "close_internet_pin",
+        "Over the internet, this host only takes a PIN made for this device. Open the host's link \
+         on this device and request access first.",
+    )
+}
+
 /// Close with the typed reject code before the session task returns `Err`. A bare drop
 /// closes with code 0, which the client cannot tell from transport trouble.
 async fn close_rejected(conn: &link::SessionLink, reason: punktfunk_core::reject::RejectReason) {
@@ -1267,6 +1304,14 @@ async fn serve_session(
             );
             drop(permit);
             let asked = first.profile.as_deref();
+            let peer = conn.remote_address().ip();
+            if let Some(said) = list_internet_request(np, &label, &fp_hex, peer, asked) {
+                refuse_not_armed(&conn, said).await;
+                anyhow::bail!(
+                    "a request from the internet needs a PIN — click Pair with PIN on the row of \
+                     {label} ({fp_hex}) on the console's Devices page"
+                );
+            }
             let decision = if access_only {
                 wait_for_approval(&conn, Some(&mut send), np, &label, &fp_hex, asked)
                     .await?
@@ -1362,7 +1407,12 @@ where
     let pin = match np.pin_for_attempt(&client_fp_hex, source) {
         crate::native_pairing::PinAttempt::Pin(pin) => pin,
         crate::native_pairing::PinAttempt::Disarmed => {
-            close_rejected(conn, punktfunk_core::reject::RejectReason::PairingNotArmed).await;
+            // The same words as `UnboundForWan`: a stranger must not learn whether a window is open.
+            if source == crate::native_pairing::KnockSource::Wan {
+                refuse_not_armed(conn, internet_pin()).await;
+            } else {
+                close_rejected(conn, punktfunk_core::reject::RejectReason::PairingNotArmed).await;
+            }
             anyhow::bail!("pairing not armed (arm it in the console or with `ctl pair arm`)")
         }
         // Armed for a different device: reject without the ceremony so this does not burn the window.
@@ -1379,10 +1429,11 @@ where
         // An open window is for the device in the operator's hands. This one is on the
         // internet, so it reads as not armed and the window survives for its owner.
         crate::native_pairing::PinAttempt::UnboundForWan => {
-            close_rejected(conn, punktfunk_core::reject::RejectReason::PairingNotArmed).await;
+            refuse_not_armed(conn, internet_pin()).await;
             anyhow::bail!(
-                "a knock from {peer} needs a pairing window bound to its fingerprint \
-                 ({client_fp_hex}) — an open window does not answer the internet"
+                "a PIN for any device is refused from the internet — open this host's link on the \
+                 device ({client_fp_hex}), request access there, then click Pair with PIN on its \
+                 row on the console's Devices page"
             )
         }
     };

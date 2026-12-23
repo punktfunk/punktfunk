@@ -50,6 +50,9 @@ public enum DefaultsKey {
     /// Full Keyboard Access drove the keyboard when a stream last looked. An observation, not
     /// a setting: `FullKeyboardAccess.proven` writes it and nothing resets it by hand.
     public static let fullKeyboardAccess = "punktfunk.fullKeyboardAccess"
+    /// The hardware keyboard reports the keys left of 1 and left of Z the wrong way round. An
+    /// observation, not a setting: `ISOKeyboard` writes it.
+    public static let isoKeysReversed = "punktfunk.isoKeysReversed"
     /// Forward this device's controllers to the host at all (default true). Off is for a
     /// couch whose controller reaches the host another way — USB passthrough such as
     /// VirtualHere, or a pad plugged into the host — where forwarding as well would give the

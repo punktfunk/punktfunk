@@ -13,10 +13,10 @@
 use punktfunk_core::quic::HidOutput;
 use std::time::{Duration, Instant};
 
-/// Interval for re-emitting latched 0xCD state when the game's value has not changed.
+/// Interval for re-emitting all latched 0xCD state, changed or not.
 ///
 /// Dedup plus unreliable datagrams: a dropped change is never produced again.
-/// 1000 ms bounds the stale window; ≤6 datagrams/pad/s sits under rumble's ~120 ms refresh.
+/// 1000 ms bounds the stale window; ≤6 renewals/pad/s sits under rumble's ~120 ms refresh.
 const RENEW_EVERY: Duration = Duration::from_millis(1000);
 
 /// Last-forwarded 0xCD values. Value kinds dedup; `TrackpadHaptic` and `HidRaw` always fire.
@@ -29,7 +29,8 @@ pub struct HidoutDedup {
     trigger: [Option<Vec<u8>>; 2],
     audio_ctl: Option<(u8, [u8; 6])>,
     haptics_select_logged: bool,
-    last_sent: Option<Instant>,
+    /// Start of the current renewal window. A change never restarts it.
+    window_start: Option<Instant>,
 }
 
 impl HidoutDedup {
@@ -38,12 +39,12 @@ impl HidoutDedup {
         *self = HidoutDedup::default();
     }
 
-    /// `true` to send `h`. A forward stamps `now` so [`Self::renewals`] waits a full window.
-    /// A raw report renews no latched value, so it leaves the window as it was.
+    /// `true` to send `h`. The first forward starts the renewal window. A later one leaves it
+    /// running, so a field that keeps changing can't hold back another field's renewal.
     pub fn should_forward(&mut self, h: &HidOutput, now: Instant) -> bool {
         let fwd = self.decide(h);
-        if fwd && !matches!(h, HidOutput::HidRaw { .. }) {
-            self.last_sent = Some(now);
+        if fwd {
+            self.window_start.get_or_insert(now);
         }
         fwd
     }
@@ -54,12 +55,12 @@ impl HidoutDedup {
     /// is already refreshed by the device's own cadence.
     pub fn renewals(&mut self, pad: u8, now: Instant) -> Vec<HidOutput> {
         if self
-            .last_sent
+            .window_start
             .is_none_or(|t| now.duration_since(t) < RENEW_EVERY)
         {
             return Vec::new();
         }
-        self.last_sent = Some(now);
+        self.window_start = Some(now);
         let mut out = Vec::new();
         if let Some((r, g, b)) = self.led {
             out.push(HidOutput::Led { pad, r, g, b });
@@ -177,6 +178,31 @@ mod tests {
         assert_eq!(d.renewals(0, t0 + RENEW_EVERY), vec![lights]);
     }
 
+    /// A light bar animating every 100 ms leaves the latched trigger effect's renewal on time.
+    #[test]
+    fn an_animated_light_bar_does_not_hold_back_the_trigger_renewal() {
+        let t0 = Instant::now();
+        let mut d = HidoutDedup::default();
+        let trig = HidOutput::Trigger {
+            pad: 0,
+            which: 0,
+            effect: vec![0x02, 0x90],
+        };
+        assert!(d.should_forward(&trig, t0));
+        let renewed = (1..=10u8).any(|i| {
+            let now = t0 + Duration::from_millis(100) * u32::from(i);
+            let led = HidOutput::Led {
+                pad: 0,
+                r: i,
+                g: 0,
+                b: 0,
+            };
+            assert!(d.should_forward(&led, now));
+            d.renewals(0, now).contains(&trig)
+        });
+        assert!(renewed);
+    }
+
     #[test]
     fn hidout_dedup_forwards_only_changes() {
         let t = Instant::now();
@@ -261,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn renewal_covers_every_latched_plane_and_an_active_plane_defers_it() {
+    fn renewal_covers_every_latched_plane_and_a_change_does_not_defer_it() {
         let t = Instant::now();
         let mut d = HidoutDedup::default();
         assert!(d.should_forward(
@@ -322,10 +348,8 @@ mod tests {
             },
             later
         ));
-        assert!(d.renewals(0, later + Duration::from_millis(999)).is_empty());
-        assert!(!d
-            .renewals(0, later + Duration::from_millis(1000))
-            .is_empty());
+        assert!(d.renewals(0, t + Duration::from_millis(1999)).is_empty());
+        assert_eq!(d.renewals(0, t + Duration::from_millis(2000)).len(), 5);
     }
 
     #[test]
@@ -342,7 +366,7 @@ mod tests {
             count: 3,
         };
         assert!(d.should_forward(&pulse, t));
-        // Pulse stamps the clock but latches nothing; a replay would be a new pulse.
+        // Pulse starts the window but latches nothing; a replay would be a new pulse.
         assert!(d.renewals(0, t + Duration::from_millis(1000)).is_empty());
     }
 

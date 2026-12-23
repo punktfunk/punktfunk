@@ -138,6 +138,12 @@ class HostServicesTest {
         assertEquals(HostServices.Paired.Failed("denied"), services.requestAccess(ADDR, PORT, me, "", "Phone"))
         assertEquals(1, store.all().size)
         assertEquals(FP, store.byId(kh.id)?.fpHex)
+        // A host that takes a PIN instead: its words come along, and the shell opens the PIN.
+        native.tokens += "not-armed"
+        native.said = "Get a PIN for this device."
+        val listed = services.requestAccess(ADDR, PORT, me, "", "Phone") as HostServices.Paired.Failed
+        assertTrue(listed.needsPin)
+        assertEquals("Get a PIN for this device.", listed.said)
     }
 
     @Test
@@ -303,6 +309,8 @@ class HostServicesTest {
         }
 
         override fun lastError(): String = tokens.removeFirstOrNull() ?: ""
+        var said = ""
+        override fun lastSaid(): String = said
         override fun close(handle: Long) {
             closed += handle
         }

@@ -121,9 +121,8 @@ A link can do what clicking a card you already have does, and no more.
 - It can't pair. `punktfunk://pair/…` is refused; [pairing](/docs/pairing) stays manual.
 - Only the record id connects without asking. A name or an address, including `host=`, shows **Open
   this link?** first, naming the host and the game.
-- It never connects to a host you haven't saved. With an address, the Linux, Windows and Android
-  apps open the normal trust prompt, filled in with the address and any `fp`. The Apple apps and
-  Android's controller interface show a notice. Without an address, the link is refused.
+- It never connects to a host you haven't paired. With an address, the app opens its pairing prompt,
+  filled in with the address and any `fp`. Without an address, the link is refused.
 - An `fp` or `pq` that doesn't match the fingerprint pinned for the host is refused.
 - A `preset` that matches no preset, or two, is refused before anything connects. Without
   `preset`, the host's own preset applies.
@@ -166,7 +165,7 @@ launcher file.
    ```
 
 A launcher file is the game's link on one line, as **Copy link** gives it, so you can also write one
-in a text editor. The rules above apply: a link to a host you haven't paired shows a notice.
+in a text editor. The rules above apply: a link to a host you haven't paired asks you to pair first.
 
 From a script, use the [`punktfunk` command](/docs/clients#scripting-the-punktfunk-cli):
 

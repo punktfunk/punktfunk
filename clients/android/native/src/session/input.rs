@@ -256,7 +256,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSendTouch(
 
 /// `NativeBridge.nativeSendKey(handle, vk, down, flags)` — one key transition. `vk`: Windows
 /// Virtual-Key code (0 = unmapped → dropped). `down`: 1=press, 0=release. `flags`: the event's
-/// flags, `0` or `TAP_RELEASE` on the release of a press the client made up.
+/// flags: `TAP_RELEASE` on the release of a press the client made up, `KEY_BY_CHARACTER`, or `0`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSendKey(
     _env: EnvUnowned,

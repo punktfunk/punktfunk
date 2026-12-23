@@ -232,12 +232,15 @@ public enum ConsoleJSON {
         return string([stream ? "stream" : "library": row])
     }
 
-    /// `{"pair": HostRow}`: the console's Pair screen for this host, over Home.
-    public static func pairEntry(_ host: StoredHost, presets: [StreamPreset]) -> String {
-        string([
-            "pair": row(
-                host, advert: nil, online: true, presets: presets, hostActions: [:], running: [:]),
-        ])
+    /// `{"pair": HostRow}`: the console's Pair screen for this host, over Home. The screen
+    /// offers a request for access only on a row with a `fingerprint`.
+    public static func pairEntry(
+        _ host: StoredHost, fingerprint: Data? = nil, presets: [StreamPreset]
+    ) -> String {
+        var row = row(
+            host, advert: nil, online: true, presets: presets, hostActions: [:], running: [:])
+        if host.pinnedSHA256 == nil, let fingerprint { row["fp_hex"] = hex(fingerprint) }
+        return string(["pair": row])
     }
 
     /// A question the console asks in place of a system alert; `choices` lead with the default.

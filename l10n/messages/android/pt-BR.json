@@ -184,7 +184,6 @@
 	"android_save_dialog_failed": "Não foi possível abrir uma caixa de diálogo de salvamento neste dispositivo",
 	"android_link_file_unreadable": "Não foi possível ler um link do Punktfunk nesse arquivo",
 	"android_link_by_id_only": "Este link identifica {host} pelo nome ou endereço, que outro app poderia falsificar. Abra o host pela lista.",
-	"android_link_host_unpaired": "Esse link aponta para um host com o qual este dispositivo não está pareado.",
 	"android_overlay_app_capped": "⚠ app limitado a {rate} Hz pelo sistema",
 	"android_overlay_panel_rate": "⚠ painel a {rate} Hz, não {stream_rate} · verifique o limite de taxa de quadros do jogo",
 	"android_redial_gave_up": "A conexão com {host} foi perdida — o host pode estar suspenso. Ative o host para reconectar."

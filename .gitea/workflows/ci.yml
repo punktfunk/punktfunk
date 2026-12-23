@@ -367,6 +367,11 @@ jobs:
       - name: Clippy the console clients' shared crate
         run: cargo clippy -p pf-console-app --locked --all-targets --features skia-safe/vulkan,skia-safe/ganesh -- -D warnings
 
+      # Runs this crate's tests against the dependencies as a console gets them: without
+      # `desktop`, which the workspace test turns on for every member.
+      - name: Test the console clients' shared crate
+        run: cargo test -p pf-console-app --locked --features skia-safe/vulkan,skia-safe/ganesh
+
       # The browser client (punktfunk/client-web) builds these three for wasm; nothing else here
       # compiles that target, so this is where a native-only import into them fails.
       - name: Clippy the browser client's crates on wasm

@@ -1,0 +1,27 @@
+{
+  "jsonid": "vrresources",
+  "statusicons": {
+    "PlayStation VR2 Sense Left": {
+      "Prop_NamedIconPathDeviceOff_String": "{vrlink}/icons/left_psvr2_off.png",
+      "Prop_NamedIconPathDeviceSearching_String": "{vrlink}/icons/left_psvr2_searching.gif",
+      "Prop_NamedIconPathDeviceSearchingAlert_String": "{vrlink}/icons/left_psvr2_searching.gif",
+      "Prop_NamedIconPathDeviceReady_String": "{vrlink}/icons/left_psvr2_ready.png",
+      "Prop_NamedIconPathDeviceReadyAlert_String": "{vrlink}/icons/left_psvr2_info.png",
+      "Prop_NamedIconPathDeviceNotReady_String": "{vrlink}/icons/left_psvr2_error.png",
+      "Prop_NamedIconPathDeviceStandby_String": "{vrlink}/icons/left_psvr2_ready.png",
+      "Prop_NamedIconPathDeviceStandbyAlert_String": "{vrlink}/icons/left_psvr2_info.png",
+      "Prop_NamedIconPathDeviceAlertLow_String": "{vrlink}/icons/left_psvr2_ready_low.png"
+    },
+    "PlayStation VR2 Sense Right": {
+      "Prop_NamedIconPathDeviceOff_String": "{vrlink}/icons/right_psvr2_off.png",
+      "Prop_NamedIconPathDeviceSearching_String": "{vrlink}/icons/right_psvr2_searching.gif",
+      "Prop_NamedIconPathDeviceSearchingAlert_String": "{vrlink}/icons/right_psvr2_searching.gif",
+      "Prop_NamedIconPathDeviceReady_String": "{vrlink}/icons/right_psvr2_ready.png",
+      "Prop_NamedIconPathDeviceReadyAlert_String": "{vrlink}/icons/right_psvr2_info.png",
+      "Prop_NamedIconPathDeviceNotReady_String": "{vrlink}/icons/right_psvr2_error.png",
+      "Prop_NamedIconPathDeviceStandby_String": "{vrlink}/icons/right_psvr2_ready.png",
+      "Prop_NamedIconPathDeviceStandbyAlert_String": "{vrlink}/icons/right_psvr2_info.png",
+      "Prop_NamedIconPathDeviceAlertLow_String": "{vrlink}/icons/right_psvr2_ready_low.png"
+    }
+  }
+}

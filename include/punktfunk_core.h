@@ -646,7 +646,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 100
+#define PUNKTFUNK_ABI_VERSION 101
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -749,6 +749,13 @@
 // a key press or typed text takes every such key release first, a button press or a pointer
 // move every such button release. A release without the bit is never held back.
 #define PUNKTFUNK_TAP_RELEASE 1073741824
+
+// [`InputKind::KeyDown`] and [`InputKind::KeyUp`] `flags` bit: `code` names a character, the
+// one its key types unshifted on a US board, and not a place. The host presses the key that
+// types it on its own layout, so Ctrl and a typed `z` are Ctrl+Z on a German host too. A
+// character that layout types only with a modifier, or not at all, keeps its US place. A host
+// that predates the bit ignores it and presses the US place, so nothing needs negotiating.
+#define PUNKTFUNK_KEY_BY_CHARACTER 536870912
 
 // [`InputKind::GamepadArrival`] `flags` bit 8: this pad renders haptics
 // ([`PAD_AUDIO_KIND_HAPTICS`](crate::quic::PAD_AUDIO_KIND_HAPTICS)). Sent only toward
@@ -3507,10 +3514,11 @@ PunktfunkStatus punktfunk_locked_profile_unlock_message(const uint8_t *challenge
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// The sentence the host sent when it refused the last connect on this thread, for a caller
-// holding a `PUNKTFUNK_STATUS_REJECTED_*` status: a host can name what only it knows, such as
-// who holds the seat. Empty when it said nothing. Read on the connecting thread, right after
-// the failed connect. `INVALID_ARG` when `out` is null or `cap` too small for it and a NUL.
+// The sentence the host sent when it refused the last connect, pairing or request for
+// access on this thread, for a caller holding a `PUNKTFUNK_STATUS_REJECTED_*` status: a
+// host can name what only it knows, such as who holds the seat. Empty when it said nothing.
+// Read on the same thread, right after the failed call. `INVALID_ARG` when `out` is null or
+// `cap` too small for it and a NUL.
 //
 // # Safety
 // `out` is null or writable for `cap` bytes.

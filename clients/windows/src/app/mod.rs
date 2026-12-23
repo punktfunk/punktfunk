@@ -128,6 +128,8 @@ pub(crate) struct Shared {
     pub(crate) connect: Mutex<Option<Connect>>,
     /// The Pair page offers a request for access beside the PIN, as its opener said.
     pub(crate) pair_request: AtomicBool,
+    /// Why a request for access came to the Pair page instead: the host's words, over the PIN.
+    pub(crate) pair_said: Mutex<Option<String>>,
     /// Forces the app's single LAN browse to re-query — the hosts page's Scan again. Installed by
     /// `browse_hosts`; `None` until then (and if the browse never started, in which case Scan
     /// again is simply inert rather than a second, competing browse).

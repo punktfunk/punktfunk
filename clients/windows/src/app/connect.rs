@@ -409,6 +409,14 @@ pub(crate) fn request_access(props: &Svc, target: &ConnectRequest) {
         }
         let paired = match result {
             Ok(paired) => paired,
+            // The host takes a PIN from this device: the pair page says so, over its PIN field.
+            Err(e) if trust::request_needs_pin(&e) => {
+                let said = trust::access_error_message(&e);
+                *ctx.shared.pair_said.lock().unwrap() = Some(said);
+                ctx.shared.pair_request.store(false, Ordering::SeqCst);
+                ss.call(Screen::Pair);
+                return;
+            }
             Err(e) => {
                 st.call(trust::access_error_message(&e));
                 ss.call(Screen::Home);

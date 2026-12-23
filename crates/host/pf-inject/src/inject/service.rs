@@ -5,6 +5,7 @@
 //! decoded input here instead of injecting inline.
 
 use super::*;
+use punktfunk_core::input::KEY_BY_CHARACTER;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -107,6 +108,33 @@ struct InjectorSlot {
     /// Every lock ([`InputInjector::locks`]) a session switched on and nobody switched off
     /// since, with that session's end flag.
     locks: Vec<(u32, Arc<AtomicBool>)>,
+    by_character: ByCharacter,
+}
+
+/// The keys down that a client named by character ([`KEY_BY_CHARACTER`]): wire code → the
+/// position pressed for it. A release, flagged or not, lets go of the position its press took,
+/// whatever the layout is by then.
+#[derive(Default)]
+struct ByCharacter(std::collections::HashMap<u32, u32>);
+
+impl ByCharacter {
+    /// `ev` with its position in place of the character it names. `typed`
+    /// ([`InputInjector::typed_keys`]) is asked for a fresh press alone.
+    fn place(&mut self, ev: InputEvent, typed: impl FnOnce() -> Vec<(u8, char)>) -> InputEvent {
+        let code = match ev.kind {
+            InputKind::KeyDown if ev.flags & KEY_BY_CHARACTER != 0 => *self
+                .0
+                .entry(ev.code)
+                .or_insert_with(|| crate::keymap::key_by_character(ev.code as u8, &typed()).into()),
+            InputKind::KeyDown | InputKind::KeyUp => self.0.remove(&ev.code).unwrap_or(ev.code),
+            _ => return ev,
+        };
+        InputEvent {
+            code,
+            flags: ev.flags & !KEY_BY_CHARACTER,
+            ..ev
+        }
+    }
 }
 
 impl InjectorSlot {
@@ -227,6 +255,10 @@ impl InjectorSlot {
         };
         for q in batch.iter().filter(|q| q.admitted()) {
             let before = inj.locks();
+            let q = &Queued {
+                ev: self.by_character.place(q.ev, || inj.typed_keys()),
+                ended: q.ended.clone(),
+            };
             if let Err(e) = inj.inject_queued(q) {
                 self.fail(&e);
                 return;
@@ -407,6 +439,26 @@ mod tests {
     use punktfunk_core::input::{InputEvent, InputKind, SCROLL_FLAG_PRECISE};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+
+    #[test]
+    fn a_key_named_by_character_goes_up_where_it_went_down() {
+        let german = || vec![(0x59, 'z'), (0x5A, 'y')];
+        let ev = |kind, flags| InputEvent {
+            flags,
+            ..mk(kind, 0x5A, 0, 0)
+        };
+        let mut keys = ByCharacter::default();
+        let down = keys.place(ev(InputKind::KeyDown, KEY_BY_CHARACTER | 4), german);
+        assert_eq!((down.code, down.flags), (0x59, 4));
+        let asked = || panic!("a repeat keeps the first answer");
+        let repeat = keys.place(ev(InputKind::KeyDown, KEY_BY_CHARACTER), asked);
+        assert_eq!(repeat.code, 0x59);
+        // The release a session's end makes up carries no flag.
+        let up = keys.place(ev(InputKind::KeyUp, 0), asked);
+        assert_eq!(up.code, 0x59);
+        let plain = keys.place(ev(InputKind::KeyDown, 0), asked);
+        assert_eq!(plain.code, 0x5A, "a place stays a place");
+    }
 
     fn coalesced(events: Vec<InputEvent>, motion_reports: usize) -> Vec<InputEvent> {
         let events: Vec<_> = events.into_iter().map(Queued::without_session).collect();

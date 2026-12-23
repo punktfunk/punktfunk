@@ -488,7 +488,9 @@ public final class StreamViewController: StreamViewControllerBase {
     /// Feeds the press's key to `InputCapture`. True when the stream claims it: while captured,
     /// the `systemKeys` and every key that feed carries.
     private func takesPress(_ press: UIPress, down: Bool) -> Bool {
-        guard let key = press.key?.keyCode else { return false }
+        guard let pressed = press.key else { return false }
+        let key = pressed.keyCode
+        ISOKeyboard.saw(usage: key.rawValue, types: pressed.charactersIgnoringModifiers)
         let fed = inputCapture?.pressKey(usage: key.rawValue, down: down) ?? false
         return captured && (fed || Self.systemKeys.contains(key))
     }
@@ -1842,8 +1844,8 @@ final class StreamLayerUIView: UIView {
         guard visible, !cfg.rowHidden, !buttons.isEmpty else { return }
         let row = KeyRowView(buttons: buttons)
         row.client = keyRowClient
-        row.sendKey = { [weak self] vk, down, tap in
-            self?.onTouchEvent?(.key(vk, down: down, tapRelease: tap))
+        row.sendKey = { [weak self] vk, down, tap, typed in
+            self?.onTouchEvent?(.key(vk, down: down, tapRelease: tap, byCharacter: typed))
         }
         row.sendText = { [weak self] text in
             text.unicodeScalars.forEach { self?.onTouchEvent?(.text($0)) }
@@ -2459,11 +2461,9 @@ extension StreamLayerUIView {
 #endif
 
 #if os(iOS) || os(visionOS)
-// The soft keyboard's output → wire events. UIKeyInput is deliberately minimal (no UITextInput):
-// the stream needs keystrokes, not an editing buffer. Toward a text-capable host each character
-// goes as committed text, typed in the host's layout; Return and Tab stay keys. Otherwise
-// `SoftKeyMap` gives US-positional VKs, a capital wrapped in VK_LSHIFT, and drops the rest.
-// Events ride `onTouchEvent`, so the trust prompt gates them with the touch mouse.
+// The soft keyboard's output → wire events; `onTouchEvent` puts them behind the trust prompt.
+// A text-capable host gets each character as text, and Return and Tab as keys. Any other gets
+// `SoftKeyMap`'s US keys, a letter marked by character for the host to find on its own layout.
 extension StreamLayerUIView: UIKeyInput {
     // Keep the IME literal — no autocorrect/smart substitutions; a remote desktop is not prose,
     // and the host does its own text handling.
@@ -2495,8 +2495,8 @@ extension StreamLayerUIView: UIKeyInput {
             }
             guard let key = SoftKeyMap.vk(for: ch) else { continue }
             if key.shift { onTouchEvent?(.key(0xA0, down: true)) } // VK_LSHIFT
-            onTouchEvent?(.key(key.vk, down: true))
-            onTouchEvent?(.key(key.vk, down: false))
+            onTouchEvent?(.key(key.vk, down: true, byCharacter: ch.isLetter))
+            onTouchEvent?(.key(key.vk, down: false, byCharacter: ch.isLetter))
             if key.shift { onTouchEvent?(.key(0xA0, down: false)) }
             sentKey = true
         }

@@ -91,10 +91,13 @@ impl HevcParams {
         }
     }
 
-    /// Coding tree units in a picture: one slice covers them all.
-    pub fn ctus_per_picture(&self) -> u32 {
+    /// The picture in coding tree units, as `(width, rows)`.
+    pub fn ctu_grid(&self) -> (u32, u32) {
         let ctb = self.features.ctb_size();
-        self.coded_width().div_ceil(ctb) * self.coded_height().div_ceil(ctb)
+        (
+            self.coded_width().div_ceil(ctb),
+            self.coded_height().div_ceil(ctb),
+        )
     }
 
     /// `general_profile_idc`: 1 is Main, 2 is Main 10.
@@ -233,10 +236,11 @@ impl HevcParams {
         self.features.log2_ctb_minus3 - self.features.log2_min_cb_minus3
     }
 
-    /// One picture's slice segment header, whole picture, ending on the
-    /// `byte_alignment()` the syntax itself requires — so its bit length is exactly
-    /// its byte length times eight, for both drivers.
-    pub fn slice_header(&self, slice: HevcSlice) -> Vec<u8> {
+    /// The header of the picture's slice that starts at CTU `address`, 0 for its first. It
+    /// ends on the `byte_alignment()` the syntax itself requires — so its bit length is
+    /// exactly its byte length times eight, for both drivers. The reference picture set is
+    /// the picture's, so each of its slices repeats it.
+    pub fn slice_header(&self, slice: HevcSlice, address: u32) -> Vec<u8> {
         let f = &self.features;
         let nal_type = if slice.is_idr {
             NAL_IDR_W_RADL
@@ -244,13 +248,19 @@ impl HevcParams {
             NAL_TRAIL_R
         };
         nalu(nal_type, |w| {
-            w.write_f(1, 1u32)?; // first_slice_segment_in_pic_flag
+            w.write_f(1, u32::from(address == 0))?; // first_slice_segment_in_pic_flag
             if slice.is_idr {
                 w.write_f(1, 0u32)?; // no_output_of_prior_pics_flag
             }
             w.write_ue(0u32)?; // slice_pic_parameter_set_id
-                               // slice_type: 2 = I, 1 = P, 0 = B — a generalised-B P picture is a B
-                               // slice whose L1 is L0 again.
+            if address != 0 {
+                // slice_segment_address, in Ceil(Log2(PicSizeInCtbsY)) bits.
+                let (width, rows) = self.ctu_grid();
+                let bits = (width * rows).next_power_of_two().trailing_zeros();
+                w.write_f(bits as usize, address)?;
+            }
+            // slice_type: 2 = I, 1 = P, 0 = B — a generalised-B P picture is a B
+            // slice whose L1 is L0 again.
             let b_slice = !slice.is_idr && f.gpb;
             w.write_ue(if slice.is_idr {
                 2u32
@@ -452,6 +462,7 @@ mod tests {
                 initial_qp: 30,
                 vbv_frames: 1.0,
                 full_range: true,
+                slices: 1,
             },
             ten_bit,
             colour: if ten_bit {
@@ -593,7 +604,7 @@ mod tests {
         assert!(pps.deblocking_filter_control_present_flag);
         assert!(pps.loop_filter_across_slices_enabled_flag);
         assert_eq!(p.level_idc(), 123, "1080p60 is level 4.1");
-        assert_eq!(p.ctus_per_picture(), 30 * 17);
+        assert_eq!(p.ctu_grid(), (30, 17));
 
         let ten = params(true);
         let sps_bytes = ten.sps();
@@ -633,22 +644,28 @@ mod tests {
     #[test]
     fn slice_headers_carry_the_rps_the_decoder_keeps() {
         let p = params(false);
-        let idr = p.slice_header(HevcSlice {
-            is_idr: true,
-            poc: 0,
-            rps: &[],
-        });
+        let idr = p.slice_header(
+            HevcSlice {
+                is_idr: true,
+                poc: 0,
+                rps: &[],
+            },
+            0,
+        );
         assert_eq!(idr[4] >> 1, NAL_IDR_W_RADL);
         let header = parse(&p, &idr);
         assert!(header.first_slice_segment_in_pic_flag);
         assert_eq!(header.type_, SliceType::I);
         assert!(header.sao_luma_flag && header.sao_chroma_flag);
 
-        let recovery = p.slice_header(HevcSlice {
-            is_idr: false,
-            poc: 10,
-            rps: &[(7, true), (6, false), (5, false)],
-        });
+        let recovery = p.slice_header(
+            HevcSlice {
+                is_idr: false,
+                poc: 10,
+                rps: &[(7, true), (6, false), (5, false)],
+            },
+            0,
+        );
         assert_eq!(recovery[4] >> 1, NAL_TRAIL_R);
         let header = parse(&p, &recovery);
         assert_eq!(header.type_, SliceType::P);
@@ -668,11 +685,14 @@ mod tests {
         // Intel's shape: the same picture as a B slice whose L1 repeats L0.
         let mut gpb = p;
         gpb.features.gpb = true;
-        let recovery = gpb.slice_header(HevcSlice {
-            is_idr: false,
-            poc: 10,
-            rps: &[(7, true), (6, false), (5, false)],
-        });
+        let recovery = gpb.slice_header(
+            HevcSlice {
+                is_idr: false,
+                poc: 10,
+                rps: &[(7, true), (6, false), (5, false)],
+            },
+            0,
+        );
         let header = parse(&gpb, &recovery);
         assert_eq!(header.type_, SliceType::B);
         assert_eq!(header.num_ref_idx_l0_active_minus1, 0);
@@ -683,6 +703,55 @@ mod tests {
             &header.short_term_ref_pic_set.delta_poc_s0[..3],
             &[-3, -4, -5]
         );
+    }
+
+    /// Slice k of a picture differs from the first in its address and nothing else: the client's
+    /// parser reads the same type and reference picture set. 510 CTUs take a 9-bit address and
+    /// 512 take 9 too, 513 would take 10.
+    #[test]
+    fn every_slice_repeats_the_pictures_reference_picture_set() {
+        let pictures = [
+            HevcSlice {
+                is_idr: true,
+                poc: 0,
+                rps: &[],
+            },
+            HevcSlice {
+                is_idr: false,
+                poc: 10,
+                rps: &[(7, true), (6, false), (5, false)],
+            },
+        ];
+        for (width, height, gpb) in [
+            (1920, 1080, false),
+            (1920, 1080, true),
+            (3840, 2160, true),
+            (2048, 1024, false),
+            (1216, 1728, false),
+        ] {
+            let mut p = params(false);
+            (p.common.width, p.common.height) = (width, height);
+            p.features.gpb = gpb;
+            let (ctus, rows) = p.ctu_grid();
+            for picture in pictures {
+                let first = parse(&p, &p.slice_header(picture, 0));
+                for n in [4, 8, 16] {
+                    for span in crate::slices::cut_slices(ctus, rows, n, 32, 0x10) {
+                        let header = parse(&p, &p.slice_header(picture, span.first));
+                        assert_eq!(header.segment_address, span.first);
+                        assert_eq!(header.first_slice_segment_in_pic_flag, span.first == 0);
+                        let same = SliceHeader {
+                            segment_address: 0,
+                            first_slice_segment_in_pic_flag: true,
+                            header_bit_size: first.header_bit_size,
+                            n_emulation_prevention_bytes: first.n_emulation_prevention_bytes,
+                            ..header
+                        };
+                        assert_eq!(same, first, "{width}x{height}, CTU {}", span.first);
+                    }
+                }
+            }
+        }
     }
 
     /// Two SEI messages in one NAL, 24 and 4 bytes of payload. The luminance

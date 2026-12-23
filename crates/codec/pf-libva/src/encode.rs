@@ -5,13 +5,15 @@
 //! sets, the parameter buffers — comes from [`pf_vaapi`], which is pure and tested
 //! anywhere; this drives libva with it.
 //!
-//! Deliberately narrow: CBR, one slice per picture, one reference per picture. One
-//! is not a simplification we chose — `VAConfigAttribEncMaxRefFrames` is `l0=1` on
-//! radeonsi, so a second list entry would be advertised and ignored. Which one is
-//! the point: every reference lives in a slot, and a loss is answered by predicting
-//! from a slot the client still has, not by an IDR. H.264 keeps the slots as
-//! long-term pictures; HEVC lists them in every slice header's reference picture
-//! set.
+//! Deliberately narrow: CBR, one reference per picture. One is not a simplification
+//! we chose — `VAConfigAttribEncMaxRefFrames` is `l0=1` on radeonsi, so a second list
+//! entry would be advertised and ignored. Which one is the point: every reference
+//! lives in a slot, and a loss is answered by predicting from a slot the client still
+//! has, not by an IDR. H.264 keeps the slots as long-term pictures; HEVC lists them
+//! in every slice header's reference picture set.
+//!
+//! A picture is cut into the slices the client asks for, as far as the driver takes
+//! them. Every slice names the picture's one reference, so slices change no recovery.
 
 use std::collections::VecDeque;
 use std::os::raw::c_int;
@@ -29,12 +31,17 @@ use pf_vaapi::enc_h264 as vah;
 use pf_vaapi::enc_h265 as vahevc;
 use pf_vaapi::enc_h265::HevcFeatures;
 use pf_vaapi::enc_params::packed_slice_header;
+use pf_vaapi::enc_params::unescaped_long_header;
 use pf_vaapi::enc_params::va_pic_fields;
 use pf_vaapi::enc_params::PictureSlice;
 use pf_vaapi::enc_params::SessionParams;
 use pf_vaapi::hevc::HdrStatic;
 use pf_vaapi::hevc::HevcParams;
 use pf_vaapi::hevc::HevcSlice;
+use pf_vaapi::slices::cut_slices;
+use pf_vaapi::slices::SliceSpan;
+use pf_vaapi::slices::VA_CONFIG_ATTRIB_ENC_MAX_SLICES;
+use pf_vaapi::slices::VA_CONFIG_ATTRIB_ENC_SLICE_STRUCTURE;
 use pf_vaapi::vpp::rt_format_for;
 use pf_vaapi::vpp::VA_RT_FORMAT_RGB32;
 use pf_vaapi::vpp::VA_RT_FORMAT_RGB32_10;
@@ -190,6 +197,8 @@ pub struct Encoder {
     /// Where a picture's bytes land: a spare buffer, its contents stale ([`Self::set_au_buffers`]).
     au_buffer: fn() -> Vec<u8>,
     params: SessionParams,
+    /// Where each picture is cut, first slice first; never empty.
+    slices: Vec<SliceSpan>,
     /// Frames encoded since the last IDR; `frame_num` in the slice header.
     frame_num: u16,
     /// Toggled on every IDR, so two in a row are told apart.
@@ -289,6 +298,14 @@ impl Encoder {
                 kind: VA_CONFIG_ATTRIB_ENC_QUALITY_RANGE,
                 value: 0,
             },
+            VaConfigAttrib {
+                kind: VA_CONFIG_ATTRIB_ENC_MAX_SLICES,
+                value: 0,
+            },
+            VaConfigAttrib {
+                kind: VA_CONFIG_ATTRIB_ENC_SLICE_STRUCTURE,
+                value: 0,
+            },
         ];
         // SAFETY: `probe` is a live array of exactly `probe.len()` entries the call
         // fills in place; profile and entrypoint are libva enum values.
@@ -338,6 +355,25 @@ impl Encoder {
                 })
             }
         };
+        let (width, rows) = match codec {
+            Codec::H264 => (
+                u32::from(params.width_in_mbs()),
+                u32::from(params.height_in_mbs()),
+            ),
+            Codec::Hevc(hevc) => hevc.ctu_grid(),
+        };
+        let (max_slices, structure) = (probe[7].value, probe[8].value);
+        let slices = cut_slices(width, rows, params.slices, max_slices, structure);
+        if params.slices > 1 {
+            tracing::info!(
+                asked = params.slices,
+                cut = slices.len(),
+                rows,
+                max_slices,
+                structure = format_args!("{structure:#x}"),
+                "VAAPI slices per picture"
+            );
+        }
         // Both kinds are required: the session writes every header itself, and
         // radeonsi drops the packed SPS and PPS of a picture that brings no slice
         // header.
@@ -443,6 +479,7 @@ impl Encoder {
             debug_segments: std::env::var_os("PF_ENC_DEBUG").is_some(),
             au_buffer: Vec::new,
             params,
+            slices,
             frame_num: 0,
             idr_pic_id: 0,
             next_surface: 0,
@@ -464,6 +501,11 @@ impl Encoder {
     fn next_slot(&self, reference: Option<usize>) -> u8 {
         let held = self.slots.iter().map(|s| s.map(|s| s.wire));
         pick_slot(held, self.kept, reference, self.wire) as u8
+    }
+
+    /// Slices in every picture: what the client asked for, as far as the driver takes it.
+    pub fn slice_count(&self) -> usize {
+        self.slices.len()
     }
 
     /// Whether the session runs on the driver's low-power entrypoint.
@@ -948,8 +990,8 @@ impl Encoder {
     }
 
     /// Build and hand over every buffer this picture needs, in the order the
-    /// drivers parse them: sequence, packed parameter sets, picture, slice, then
-    /// the packed slice header — which Mesa reads against the sequence and picture
+    /// drivers parse them: sequence, packed parameter sets, picture, then each slice
+    /// with its packed header — which Mesa reads against the sequence and picture
     /// state the earlier buffers set.
     #[allow(clippy::too_many_arguments)]
     fn render_picture(
@@ -1019,7 +1061,6 @@ impl Encoder {
         self.render(owned, vah::VA_ENC_PICTURE_PARAMETER_BUFFER_TYPE, &pic)?;
 
         let mut va_slice = vah::VaEncSliceParameterBufferH264 {
-            num_macroblocks: self.params.mbs_per_picture(),
             slice_type: if is_idr { 2 } else { 0 },
             idr_pic_id: slice.idr_pic_id,
             num_ref_idx_active_override_flag: u8::from(!is_idr),
@@ -1030,19 +1071,26 @@ impl Encoder {
         } else if !is_idr {
             bail!("reference slot {:?} is not held", slice.reference_slot);
         }
-        self.render(owned, vah::VA_ENC_SLICE_PARAMETER_BUFFER_TYPE, &va_slice)?;
-        // After the slice: iHD parses buffers in order and its picture parser zeroes the picture
-        // parameters a rolling refresh writes into; Mesa stores it whenever it arrives.
-        self.render_stripe(owned, stripe)?;
-
-        // Neither driver writes a slice header of its own: radeonsi templates its
-        // from this one, iHD copies it.
-        let (header, bits) = packed_slice_header(sps, pps, slice);
-        self.render_packed(owned, vah::VA_ENC_PACKED_HEADER_TYPE_SLICE, &header, bits)
+        for span in &self.slices {
+            va_slice.macroblock_address = span.first;
+            va_slice.num_macroblocks = span.count;
+            self.render(owned, vah::VA_ENC_SLICE_PARAMETER_BUFFER_TYPE, &va_slice)?;
+            // After the first slice: iHD parses buffers in order and its picture parser zeroes
+            // the picture parameters a rolling refresh writes into; Mesa stores it whenever it
+            // arrives.
+            if span.first == 0 {
+                self.render_stripe(owned, stripe)?;
+            }
+            // Neither driver writes a slice header of its own: iHD copies each one, radeonsi
+            // templates every slice's from the first.
+            let (header, bits) = packed_slice_header(sps, pps, slice, span.first);
+            self.render_packed(owned, vah::VA_ENC_PACKED_HEADER_TYPE_SLICE, &header, bits)?;
+        }
+        Ok(())
     }
 
     /// The HEVC picture: sequence, rate control, the packed VPS/SPS/PPS (and HDR SEI)
-    /// on an IDR, then picture, slice and the packed slice header whose reference
+    /// on an IDR, then picture, and each slice with its packed header, whose reference
     /// picture set is every held slot, closest first, the reference marked used.
     #[allow(clippy::too_many_arguments)]
     fn render_picture_hevc(
@@ -1129,7 +1177,6 @@ impl Encoder {
 
         let b_slice = !is_idr && hevc.features.gpb;
         let mut va_slice = vahevc::VaEncSliceParameterBufferHEVC {
-            num_ctu_in_slice: hevc.ctus_per_picture(),
             slice_type: if is_idr {
                 2
             } else if b_slice {
@@ -1137,7 +1184,6 @@ impl Encoder {
             } else {
                 1
             },
-            slice_fields: vahevc::slice_fields(is_idr, &hevc.features),
             ..Default::default()
         };
         if let Some(entry) = reference_entry {
@@ -1148,18 +1194,28 @@ impl Encoder {
         } else if !is_idr {
             bail!("reference slot {:?} is not held", slice.reference_slot);
         }
-        self.render(owned, vah::VA_ENC_SLICE_PARAMETER_BUFFER_TYPE, &va_slice)?;
-        // After the slice: iHD parses buffers in order and its picture parser zeroes the picture
-        // parameters a rolling refresh writes into; Mesa stores it whenever it arrives.
-        self.render_stripe(owned, stripe)?;
-
-        let header = hevc.slice_header(HevcSlice {
+        let header = HevcSlice {
             is_idr,
             poc,
             rps: &rps,
-        });
-        let bits = (header.len() * 8) as u32;
-        self.render_packed(owned, vah::VA_ENC_PACKED_HEADER_TYPE_SLICE, &header, bits)
+        };
+        for (k, span) in self.slices.iter().enumerate() {
+            va_slice.slice_segment_address = span.first;
+            va_slice.num_ctu_in_slice = span.count;
+            let last = k + 1 == self.slices.len();
+            va_slice.slice_fields = vahevc::slice_fields(is_idr, last, &hevc.features);
+            self.render(owned, vah::VA_ENC_SLICE_PARAMETER_BUFFER_TYPE, &va_slice)?;
+            // After the first slice: iHD parses buffers in order and its picture parser zeroes
+            // the picture parameters a rolling refresh writes into; Mesa stores it whenever it
+            // arrives.
+            if k == 0 {
+                self.render_stripe(owned, stripe)?;
+            }
+            let packed = hevc.slice_header(header, span.first);
+            let bits = (packed.len() * 8) as u32;
+            self.render_packed(owned, vah::VA_ENC_PACKED_HEADER_TYPE_SLICE, &packed, bits)?;
+        }
+        Ok(())
     }
 
     /// The wave's intra stripe for this picture, when it carries one. Both drivers
@@ -1237,6 +1293,9 @@ impl Encoder {
     ///
     /// `bit_length` is exact, not `bytes.len() * 8`: a slice header ends mid-byte
     /// and the driver writes slice data from the very next bit.
+    ///
+    /// The bytes carry their emulation prevention, except a cut picture's slice header that is
+    /// too long for the driver to take escaped ([`unescaped_long_header`]).
     fn render_packed(
         &self,
         owned: &mut Vec<VaBufferId>,
@@ -1244,14 +1303,16 @@ impl Encoder {
         bytes: &[u8],
         bit_length: u32,
     ) -> Result<()> {
+        let raw = (kind == vah::VA_ENC_PACKED_HEADER_TYPE_SLICE)
+            .then(|| unescaped_long_header(self.slices.len(), bytes, bit_length))
+            .flatten();
         let desc = vah::VaEncPackedHeaderParameterBuffer {
             kind,
-            bit_length,
-            // Our synthesizer already inserted emulation prevention; asking the
-            // driver to insert it again would corrupt every 00 00 0x sequence.
-            has_emulation_bytes: 1,
+            bit_length: raw.as_ref().map_or(bit_length, |(_, bits)| *bits),
+            has_emulation_bytes: u8::from(raw.is_none()),
             va_reserved: [0; 4],
         };
+        let bytes = raw.as_ref().map_or(bytes, |(raw, _)| raw);
         let desc_buf = self.create(
             vah::VA_ENC_PACKED_HEADER_PARAMETER_BUFFER_TYPE,
             std::mem::size_of_val(&desc) as u32,

@@ -47,6 +47,12 @@ pub fn latest_log_file() -> Option<PathBuf> {
     sink::latest_log_file(FILES.get()?)
 }
 
+/// Names the log files of a test process, which opens none itself.
+#[cfg(test)]
+pub(crate) fn files_for_test(files: LogFiles) {
+    let _ = FILES.set(files);
+}
+
 /// Host-console bundle format: `<RFC3339-Z> <LEVEL> <target> <message>`.
 struct HostLogFormat;
 

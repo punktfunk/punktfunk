@@ -1330,7 +1330,7 @@ final class SessionModel: ObservableObject {
         watchLaunch()
         refreshStreamedGame()
         displaySleepGuard.acquire()
-        resources.add(displaySleepGuard, stop: displaySleepGuard.release)
+        resources.add(displaySleepGuard, stop: { [displaySleepGuard] in displaySleepGuard.releaseAfterStream() })
         noteStreamStart()
         #if !os(tvOS)
         // Opt-in per host, advertised by the host, and granted to this device (per-client access
