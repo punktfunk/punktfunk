@@ -675,12 +675,14 @@ fn a_hand_first_found_slipped_is_put_right() {
 }
 
 /// A controller turns and its sensor misses it, as past the end of its range. The sensor's down
-/// comes back at the pace of `GRAVITY_GAIN` in `vendor/halliday/sense.rs`. Long before it is
-/// there the lights are believed: within 0.25 s.
+/// comes back at the pace of `GRAVITY_GAIN` in `vendor/halliday/sense.rs`. The lights are believed
+/// once a right fit is under the limit or the expected turn's down is 10 degrees off. By that rule
+/// the longest wait is 0.32 s, after a turn of 27 degrees; with the solves that confirm the pose,
+/// 21 exposures.
 #[test]
 fn a_turn_the_sensor_missed_is_believed_soon() {
     let turn = [0.3, 0.0, 0.0];
-    for degrees in [30.0f64, 60.0, 90.0, 120.0] {
+    for degrees in [27.0f64, 30.0, 60.0, 90.0, 120.0] {
         let mut w = World::at_rest(rig(), turn);
         w.turned(60, |side, _| Some(at_rest(side, turn)));
         w.at = Box::new(move |side, _| slipped(side, turn, degrees));
@@ -700,7 +702,7 @@ fn a_turn_the_sensor_missed_is_believed_soon() {
             off.extend(w.turned(1, |side, _| Some(slipped(side, turn, degrees))));
         }
         let waited = until_right(&off);
-        assert!(waited <= 15, "{degrees}: waited {waited}");
+        assert!(waited <= 21, "{degrees}: waited {waited}");
     }
 }
 
