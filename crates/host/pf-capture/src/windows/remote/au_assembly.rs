@@ -39,11 +39,12 @@ impl Clocks {
         (self.now_ns)().saturating_sub((self.qpc_age_us)(qpc).saturating_mul(1000))
     }
 
-    /// The driver's stamps on one slot as a split. `None` from a driver that wrote none (a zero
+    /// The driver's stamps on one slot as a split, after an access unit published at `last_out`.
+    /// `None` from a driver that wrote none (a zero
     /// submit) or stamps out of order. A present stamp of `0`, or one past the submit (a head
     /// that names the vblank the frame is for), leaves the pool wait unmeasured rather than
     /// negative.
-    fn driver_split(&self, t: &Taken) -> Option<DriverSplit> {
+    fn driver_split(&self, t: &Taken, last_out: u64) -> Option<DriverSplit> {
         if t.qpc_submit == 0 || t.qpc_published < t.qpc_submit {
             return None;
         }
@@ -52,6 +53,7 @@ impl Clocks {
             pool: (t.qpc_pts != 0 && t.qpc_submit >= t.qpc_pts)
                 .then(|| span(t.qpc_submit - t.qpc_pts)),
             encode: span(t.qpc_published - t.qpc_submit),
+            service: span(t.qpc_published.saturating_sub(t.qpc_submit.max(last_out))),
             ipc: Duration::from_micros((self.qpc_age_us)(t.qpc_published)),
         })
     }
@@ -116,6 +118,8 @@ pub(crate) struct AuAssembly<'a> {
     pub(crate) last_arrival: Option<Duration>,
     /// The driver's own split of that span, when its slot carried the stamps.
     pub(crate) last_split: Option<DriverSplit>,
+    /// The driver's publish stamp of the last access unit's last chunk.
+    last_out: u64,
     /// Bitstream capture while `PUNKTFUNK_IDD_DIAG` is on; dropped on the first write error.
     dump: Option<AuDump>,
 }
@@ -138,6 +142,7 @@ impl<'a> AuAssembly<'a> {
             au_repeat: false,
             last_arrival: None,
             last_split: None,
+            last_out: 0,
             dump,
         }
     }
@@ -152,7 +157,10 @@ impl<'a> AuAssembly<'a> {
         self.last_source_seq = t.source_seq;
         self.last_arrival =
             (t.qpc_pts != 0).then(|| Duration::from_micros((self.clocks.qpc_age_us)(t.qpc_pts)));
-        self.last_split = self.clocks.driver_split(&t);
+        self.last_split = self.clocks.driver_split(&t, self.last_out);
+        if t.flags & au::AU_LAST != 0 {
+            self.last_out = t.qpc_published;
+        }
         let chunk = AuChunk {
             data: t.data,
             pts_ns: self.clocks.pts_ns(t.qpc_pts),
@@ -617,12 +625,31 @@ mod tests {
             (split.pool, split.encode, split.ipc),
             (Some(us(7)), us(4), us(3_000 - 11))
         );
+        assert_eq!(split.service, us(4), "the encoder was empty");
         // No present stamp: the arrival and the pool wait go unmeasured.
         drv.publish(b"b", 6, 10, 0, WHOLE);
         asm.poll(&mut no_wait).unwrap().unwrap();
         assert_eq!((asm.last_wire_seq, asm.last_arrival), (6, None));
         let split = asm.last_split.unwrap();
         assert_eq!((split.pool, split.encode), (None, us(4)));
+    }
+
+    /// A frame submitted 3 ticks before the one ahead of it came out, which then had two chunks.
+    #[test]
+    fn a_held_frame_is_served_from_the_last_way_out() {
+        let mut buf = section();
+        let mem = SectionView::over(&mut buf);
+        let mut drv = Producer::init(mem, 1, 5);
+        let mut asm = assembly(mem, 5);
+        let us = Duration::from_micros;
+        // The fake driver submits 7 ticks and publishes 11 after the present.
+        drv.publish(b"a", 5, 9, 1_000, au::AU_FIRST);
+        drv.publish(b"b", 5, 9, 1_001, au::AU_LAST);
+        asm.poll(&mut no_wait).unwrap().unwrap();
+        drv.publish(b"c", 6, 10, 1_003, WHOLE);
+        asm.poll(&mut no_wait).unwrap().unwrap();
+        let split = asm.last_split.unwrap();
+        assert_eq!((split.encode, split.service), (us(4), us(1)));
     }
 
     /// An access unit whose next chunk never lands fails the poll after the chunk wait, so the

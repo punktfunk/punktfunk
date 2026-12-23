@@ -19,7 +19,7 @@ mod decided;
 mod files;
 mod writer;
 
-pub(crate) use decided::Decided;
+pub(crate) use decided::{rebuild_due, Decided};
 
 use crate::send_pacing::HandOff;
 use crate::stats_recorder::DriverSample;
@@ -178,14 +178,14 @@ impl Recorder {
         };
     }
 
-    /// The session now streams `mode` in `format` out of `encoder`, a PyroWave stream at no more
-    /// than its `pin`.
+    /// The session now streams `mode` in `format` out of `encoder`, a PyroWave stream inside
+    /// its `bounds_kbps`.
     pub(crate) fn streams(
         &self,
         mode: Mode,
         format: VideoFormat,
         encoder: &str,
-        pin_kbps: Option<u32>,
+        bounds_kbps: Option<(u32, u32)>,
     ) {
         self.push(
             Instant::now(),
@@ -195,7 +195,8 @@ impl Recorder {
                 refresh_mhz: mode.millihz(),
                 codec: format.codec.as_str().to_owned(),
                 encoder: encoder.to_owned(),
-                upper_kbps: pin_kbps.or_else(|| upper_kbps(mode, format)),
+                upper_kbps: bounds_kbps.map_or_else(|| upper_kbps(mode, format), |b| Some(b.1)),
+                lower_kbps: bounds_kbps.map(|b| b.0),
                 ..self.0.config.clone()
             }),
         );
@@ -258,16 +259,35 @@ impl Drop for Inner {
     }
 }
 
-/// `(encode, wait before it)` of a frame, microseconds. `None` where nothing measured it: a
-/// driver without the split reports one span for both, and a repeated picture was not captured.
+/// A frame's wait before the encoder, microseconds. `None` where nothing measured it: a driver
+/// without the split reports one span for wait and encode, and a repeated picture was not
+/// captured.
+pub(crate) fn encode_wait(
+    queue_us: u32,
+    repeat: bool,
+    driver: Option<DriverSample>,
+) -> Option<u32> {
+    match driver {
+        Some(DriverSample::Split { pool, .. }) => pool,
+        Some(DriverSample::Lump(_)) => None,
+        None => (!repeat).then_some(queue_us),
+    }
+}
+
+/// `(service time, stay)` of a frame in the encoder, microseconds: `own` for the host's encoder.
+/// The driver's follow the same rule: the stay counts only where the frame before was still
+/// inside, and a repeated picture tells nothing. A driver without the split has neither.
 pub(crate) fn encode_times(
-    (encode_us, queue_us, repeat): (u32, u32, bool),
+    own: (Option<u32>, Option<u32>),
+    repeat: bool,
     driver: Option<DriverSample>,
 ) -> (Option<u32>, Option<u32>) {
     match driver {
-        Some(DriverSample::Split { pool, encode, .. }) => (Some(encode), pool),
-        Some(DriverSample::Lump(_)) => (None, None),
-        None => (Some(encode_us), (!repeat).then_some(queue_us)),
+        Some(DriverSample::Split {
+            encode, service, ..
+        }) if !repeat => (Some(service), (encode > service).then_some(encode)),
+        Some(_) => (None, None),
+        None => own,
     }
 }
 
@@ -585,7 +605,7 @@ impl Ruled {
         self.began |= matches!(entry, Entry::Train(_) | Entry::Sent(_));
         let fixed = config.control == Control::Fixed;
         let target = decided::target_kbps(&decision);
-        let ask = self.ask.rate(target, decision.trouble, fixed);
+        let ask = self.ask.rate(target, fixed);
         self.decided.decide(&decision, ask, self.began, fixed);
         self.told.take(&decision)
     }

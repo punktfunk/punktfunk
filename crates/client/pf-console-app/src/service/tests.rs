@@ -5,12 +5,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pf_client_core::display_targets::{DisplayTarget, Targets};
 use pf_client_core::library::GameOverrides;
 use pf_client_core::trust::{hex, Answered};
-use pf_console_ui::{ConsoleCmd, ConsoleHandles, LibraryPhase, RequestKey};
+use pf_console_ui::{ConsoleCmd, ConsoleHandles, LibraryPhase, PairPhase, RequestKey};
 use punktfunk_core::client::{PairedHost, PqPin};
 
 use super::workers::{PairOutcome, Swept};
@@ -24,6 +24,7 @@ use crate::services::store::shared::known_host_key;
 use crate::services::store::StateWriter;
 
 mod requests;
+mod wake;
 
 const PIN: [u8; 32] = [0xab; 32];
 const OTHER: [u8; 32] = [0x22; 32];
@@ -106,6 +107,34 @@ impl Run {
         self.service.tick();
     }
 
+    /// Serves the console until `done` holds.
+    fn until(&mut self, what: &str, done: impl Fn(&Run) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            self.serve();
+            if done(self) {
+                return;
+            }
+            assert!(Instant::now() < end, "{what} did not come");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Starts a pairing with `addr` under request `epoch`, whose host answers once the sender
+    /// it returns does.
+    fn pair_with(&mut self, addr: &str, epoch: u64) -> Sender<PairedHost> {
+        let req = RequestKey {
+            host: addr.into(),
+            epoch,
+        };
+        let (answer, answered) = channel();
+        let ask = move |_: &str, _: u16, _: &(String, String)| Ok(answered.recv().unwrap());
+        let wording = pf_client_core::trust::pair_error_message;
+        self.service
+            .start_pair(addr.into(), 9777, req, wording, ask);
+        answer
+    }
+
     fn doc(&self) -> Persisted {
         self.service.store.snapshot()
     }
@@ -169,8 +198,6 @@ fn advert(addr: &str, fp_hex: &str) -> DiscoveredHost {
 #[test]
 fn a_pairing_saves_the_host_under_the_pin_it_answered_with() {
     let mut run = Run::new(Persisted::default());
-    let (tx, rx) = channel();
-    run.service.pair = Some(rx);
     let pq = PqPin::Pending([0xcd; 32]);
     let outcome = PairOutcome {
         req: RequestKey::default(),
@@ -185,7 +212,7 @@ fn a_pairing_saves_the_host_under_the_pin_it_answered_with() {
             pq: Some(pq),
         }),
     };
-    tx.send(outcome).unwrap();
+    run.service.pairings.0.lock().unwrap().push(outcome);
     run.serve();
     let doc = run.doc();
     let [host] = doc.known_hosts.as_slice() else {
@@ -203,6 +230,41 @@ fn a_pairing_saves_the_host_under_the_pin_it_answered_with() {
     let doc = run.doc();
     assert!(!doc.known_hosts[0].is_paired());
     assert_eq!(doc.settings.default_host, None);
+}
+
+/// Two pairings run at once when the player leaves the first and pairs another host. Each is
+/// saved whichever answers last, and the shell keeps the phase of the newer one.
+#[test]
+fn a_pairing_that_answers_after_a_newer_one_is_saved() {
+    let host = |host| PairedHost { host, pq: None };
+    let mut run = Run::new(Persisted::default());
+    let first = run.pair_with("192.0.2.7", 1);
+    let second = run.pair_with("192.0.2.8", 2);
+    second.send(host(OTHER)).unwrap();
+    run.until("the second host", |run| run.doc().known_hosts.len() == 1);
+    first.send(host(PIN)).unwrap();
+    run.until("the first host", |run| run.doc().known_hosts.len() == 2);
+    let shown = run.handles.console.pair();
+    assert_eq!(shown.req.epoch, 2);
+    assert_eq!(shown.phase, PairPhase::Paired { key: hex(&OTHER) });
+}
+
+/// A stream ends the menu a pairing started in. The next menu saves what the pairing answered.
+#[test]
+fn a_pairing_that_answers_during_a_stream_is_saved_by_the_next_menu() {
+    let mut menu = Run::new(Persisted::default());
+    let answer = menu.pair_with("192.0.2.7", 1);
+    let pairings = menu.service.pairings.clone();
+    drop(menu);
+    answer
+        .send(PairedHost {
+            host: PIN,
+            pq: None,
+        })
+        .unwrap();
+    let mut menu = Run::new(Persisted::default());
+    menu.service.pairings = pairings;
+    menu.until("the host", |run| run.doc().known_hosts.len() == 1);
 }
 
 /// The card's edits change the record in place: a rename and a new address keep the pin, and
@@ -593,11 +655,10 @@ fn a_sweep_moves_a_host_where_it_answered_unless_its_address_is_kept() {
         at: Some((addr.into(), port)),
         who: None,
     };
-    run.service.swept = vec![
+    run.service.settle(vec![
         (desk.shared, at("100.64.0.2", 9800)),
         (study.shared, at("10.0.0.8", 9777)),
-    ];
-    run.service.settle_sweep();
+    ]);
     let doc = run.doc();
     let (desk, study) = (&doc.known_hosts[0], &doc.known_hosts[1]);
     assert_eq!((desk.addr.as_str(), desk.port), ("100.64.0.2", 9800));
@@ -633,7 +694,7 @@ fn the_host_connected_last_leads_the_recent_order() {
 fn an_advert_not_heard_again_leaves_the_carousel() {
     let mut run = Run::new(hosts(vec![paired("Desk", "100.64.0.7", PIN)]));
     let now = Instant::now();
-    let quiet = now - crate::services::discovery::ADVERT_FOR - std::time::Duration::from_secs(1);
+    let quiet = now - crate::services::discovery::ADVERT_FOR - Duration::from_secs(1);
     run.service.discovered = vec![
         (advert("192.0.2.7", &hex(&PIN)), quiet),
         (advert("192.0.2.8", &hex(&OTHER)), now),

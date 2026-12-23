@@ -277,13 +277,12 @@ impl VideoPump {
                     self.client
                         .recovery_on_decoded(self.stage.decoded(frame.flags));
                 }
-            }
-            SinkResult::Held => {}
-            SinkResult::NeedKeyframe => {
-                if let Err(e) = self.client.request_keyframe() {
-                    tracing::warn!("request_keyframe: {e:#}");
+                if self.stage.keyframe_due() {
+                    self.ask_keyframe();
                 }
             }
+            SinkResult::Held => {}
+            SinkResult::NeedKeyframe => self.ask_keyframe(),
             // Nothing in this loop can revive the decoder, so the session ends here.
             SinkResult::Dead => {
                 // Once, not per frame: the stage answers `Dead` to every delivery until the stream
@@ -296,6 +295,13 @@ impl VideoPump {
         // After the feed: the heartbeat's lines would otherwise delay the frame's release to the
         // decoder.
         self.heartbeat(false);
+    }
+
+    /// Core spaces the asks.
+    fn ask_keyframe(&self) {
+        if let Err(e) = self.client.request_keyframe() {
+            tracing::warn!("request_keyframe: {e:#}");
+        }
     }
 
     /// Close the measurement window: take-and-re-arm all figures and difference all session

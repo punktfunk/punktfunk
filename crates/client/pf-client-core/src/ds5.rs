@@ -1,10 +1,10 @@
-//! DualSense effects packets the worker hands to SDL's raw-effect call.
+//! DualSense effects packets, as SDL's raw-effect call takes them.
 
 /// DualSense effects packet (SDL `DS5EffectsState_t`, 47 bytes). Offsets are the USB
 /// output report **minus one**: SDL's payload has no leading report id. Deliberate
 /// second copy — `pf-inject` owns the layout and this crate cannot import it.
 /// [`ds5_offsets_track_the_usb_report`](ds5_feedback_tests) pins the `−1`.
-pub(super) struct Ds5Feedback;
+pub struct Ds5Feedback;
 
 impl Ds5Feedback {
     const REPORT_ID_LEN: usize = 1;
@@ -21,7 +21,7 @@ impl Ds5Feedback {
     /// Mode byte plus 10 parameters: the wire's trigger-effect clamp.
     const TRIGGER_LEN: usize = punktfunk_core::quic::TRIGGER_EFFECT_MAX;
 
-    pub(super) fn trigger_packet(which: u8, effect: &[u8]) -> [u8; 47] {
+    pub fn trigger_packet(which: u8, effect: &[u8]) -> [u8; 47] {
         let mut p = [0u8; 47];
         let (flag, off) = if which == 1 {
             (0x04, Self::RIGHT_TRIGGER)
@@ -34,7 +34,7 @@ impl Ds5Feedback {
         p
     }
 
-    pub(super) fn lightbar_packet(r: u8, g: u8, b: u8) -> [u8; 47] {
+    pub fn lightbar_packet(r: u8, g: u8, b: u8) -> [u8; 47] {
         let mut p = [0u8; 47];
         p[1] = 0x04; // valid_flag1 lightbar
         p[Self::LED_RGB] = r;
@@ -43,14 +43,14 @@ impl Ds5Feedback {
         p
     }
 
-    pub(super) fn player_packet(bits: u8) -> [u8; 47] {
+    pub fn player_packet(bits: u8) -> [u8; 47] {
         let mut p = [0u8; 47];
         p[1] = 0x10; // valid_flag1 player LEDs
         p[Self::PAD_LIGHTS] = bits & 0x1F;
         p
     }
 
-    pub(super) fn mic_led_packet(mode: u8) -> [u8; 47] {
+    pub fn mic_led_packet(mode: u8) -> [u8; 47] {
         let mut p = [0u8; 47];
         p[1] = 0x01; // valid_flag1 mic-mute LED
         p[Self::MIC_LED] = mode;
@@ -59,7 +59,7 @@ impl Ds5Feedback {
 
     /// All-zero packet: `ucEnableBits1` bits 0/1 stay clear. SDL's rumble path sets both
     /// ("enable rumble emulation" + "disable audio haptics"), which mutes the 0xD1 coils.
-    pub(super) fn audio_haptics_packet() -> [u8; 47] {
+    pub fn audio_haptics_packet() -> [u8; 47] {
         [0u8; 47]
     }
 
@@ -71,7 +71,7 @@ impl Ds5Feedback {
     /// Bits 0/1 stay clear (rumble-emulation / disable-audio-haptics mute the coils).
     /// The select persists across USB-audio restart; a later
     /// [`HidOutput::AudioCtl`](punktfunk_core::quic::HidOutput::AudioCtl) still overrides. `PUNKTFUNK_PAD_SPEAKER_PATH` / `_VOLUME` override per run.
-    pub(super) fn speaker_enable_packet(volume: u8, path: u8) -> [u8; 47] {
+    pub fn speaker_enable_packet(volume: u8, path: u8) -> [u8; 47] {
         let mut p = [0u8; 47];
         // bit5 = ucSpeakerVolume valid, bit7 = audio-control byte valid.
         p[0] = 0x20 | 0x80;
@@ -86,7 +86,7 @@ impl Ds5Feedback {
     /// report `0x02` bytes 5..=10 → offsets 4..=9.
     /// `flags` bits 1..4 become `p[0]` bits 4..7. Bit 0 is not replayed — bits 0/1 stay
     /// clear so audio haptics stay live ([`audio_haptics_packet`]).
-    pub(super) fn audio_ctl_packet(flags: u8, raw: &[u8; 6]) -> [u8; 47] {
+    pub fn audio_ctl_packet(flags: u8, raw: &[u8; 6]) -> [u8; 47] {
         let mut p = [0u8; 47];
         p[0] = (flags & 0x1E) << 3;
         p[Self::AUDIO..Self::AUDIO + 6].copy_from_slice(raw);

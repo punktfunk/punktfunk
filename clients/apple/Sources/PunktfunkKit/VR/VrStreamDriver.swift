@@ -362,7 +362,8 @@ public final class VrStreamDriver: ObservableObject {
         let next = tier == .off ? [] : coreLines(tier) + VrStatsLines.lines(stats, tier: tier)
         if next != status.lines { status.lines = next }
         let time = now()
-        if status.words?.overGame == true, session.worn { noticeLeftS -= time - tickedAt }
+        // Alone on its card: below a headline the notice waits with the picture.
+        if let words = status.words, words.overGame, words.headline == nil, session.worn { noticeLeftS -= time - tickedAt }
         tickedAt = time
         let notice = hostNotice()
         if notice != status.notice {
@@ -375,14 +376,17 @@ public final class VrStreamDriver: ObservableObject {
             pictures = .stopped
         }
         counted = stats.framesReceived
-        updateWords()
+        updateWords(stats.present)
     }
 
-    /// Hands the headset its words when they changed: each change is drawn once.
-    private func updateWords() {
+    /// Hands the headset its words when they changed: each change is drawn once. `present` is the
+    /// session's, when the caller has just read it.
+    private func updateWords(_ present: VrPresentStats? = nil) {
+        let present = present ?? session?.stats().present ?? VrPresentStats()
+        let roomScreen: VrPictures? = present.roomScreenWaitS == nil ? nil : present.roomScreenIsStale ? .stopped : .arriving
         let words = live.flatMap {
-            Self.words(status.state, pictures: pictures, notice: status.notice, overGame: noticeLeftS > 0,
-                       host: $0.hostName)
+            Self.words(status.state, pictures: pictures, roomScreen: roomScreen, notice: status.notice,
+                       overGame: noticeLeftS > 0, host: $0.hostName)
         }
         guard words != status.words else { return }
         status.words = words
@@ -391,9 +395,17 @@ public final class VrStreamDriver: ObservableObject {
 
     /// What the headset says; nil while no session holds it. Only the host's notice may cover pictures
     /// that arrive, while `overGame` allows it; without pictures it stands below the headline. An end
-    /// beats everything.
-    static func words(_ state: VrStreamState, pictures: VrPictures, notice: String?, overGame: Bool,
-                      host: String) -> VrWords? {
+    /// beats everything. While the room screen shows, `roomScreen` tells of its pictures: they are the
+    /// ones the player waits for, and it would hide every card that is not over it.
+    static func words(_ state: VrStreamState, pictures: VrPictures, roomScreen: VrPictures?, notice: String?,
+                      overGame: Bool, host: String) -> VrWords? {
+        var words = words(state, pictures: roomScreen ?? pictures, notice: notice, overGame: overGame, host: host)
+        if roomScreen != nil { words?.overGame = true }
+        return words
+    }
+
+    private static func words(_ state: VrStreamState, pictures: VrPictures, notice: String?, overGame: Bool,
+                              host: String) -> VrWords? {
         switch (state, pictures) {
         case (.openingHeadset, _), (.connecting, _): return VrWords(headline: L10n.dialConnectingTo(host: host))
         case (.streaming, .awaited): return VrWords(headline: String(localized: L10n.appleVrStarting), body: notice)

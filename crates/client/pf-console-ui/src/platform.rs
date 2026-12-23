@@ -7,8 +7,8 @@
 use crate::glyphs::GlyphStyle;
 use crate::screens::players::{PadAction, PadRow, Text};
 use crate::screens::settings::rows::{
-    device_keys, set_extra_bool, webos_keys, CODECS, CODECS_PS5, CODECS_TIZEN, CODECS_WEBOS,
-    CUSTOM_MAX_MBPS, PAD_TYPES, PAD_TYPES_KEPT,
+    device_keys, set_extra_bool, webos_keys, CODECS, CODECS_KODI, CODECS_PS5, CODECS_TIZEN,
+    CODECS_WEBOS, CUSTOM_MAX_MBPS, PAD_TYPES, PAD_TYPES_KEPT,
 };
 use pf_client_core::overlay_actions::RingPlatform;
 use pf_client_core::settings::Label;
@@ -43,13 +43,16 @@ pub enum Platform {
     /// The Switch homebrew title (`punktfunk/client-switch`): up to four pads, no touch, no window.
     /// Its shortcuts name the buttons in the Nintendo legend; otherwise it offers the PS5's rows.
     Switch,
+    /// The Kodi add-on on a CoreELEC box (`clients/kodi`): a TV remote, pads and a keyboard, no
+    /// touch, no window. The console draws on the CPU, over the box's hardware video plane.
+    Kodi,
 }
 
 impl Platform {
     /// Every variant. A platform absent from a universal row list offers no settings
     /// row at all, which is a blank screen rather than a missing control — walk this
     /// instead of retyping the set.
-    pub const ALL: [Platform; 8] = [
+    pub const ALL: [Platform; 9] = [
         Platform::Desktop,
         Platform::Android,
         Platform::WebOS,
@@ -58,6 +61,7 @@ impl Platform {
         Platform::Tizen,
         Platform::Ps5,
         Platform::Switch,
+        Platform::Kodi,
     ];
 
     /// Whether the app may close itself. A Mac is Apple and quits, which only the device
@@ -83,6 +87,7 @@ impl Platform {
             Platform::Tizen => &TIZEN,
             Platform::Ps5 => &PS5,
             Platform::Switch => &SWITCH,
+            Platform::Kodi => &KODI,
         }
     }
 }
@@ -148,6 +153,9 @@ pub(crate) struct PlatformFacts {
     pub reduce_ui: ByFlag,
     /// The reduced interface draws the backdrop smaller and leaves the surface alone.
     pub reduce_ui_backdrop_only: bool,
+    /// The CPU draws the interface. The field's shader costs it several frames, so the field
+    /// is rendered once per look and stands still.
+    pub cpu_drawn: bool,
     /// The interface the console falls back to is a cursor shell, not a touch home.
     pub cursor_shell: bool,
     /// Its players have a keyboard at hand, so a settings hint may name a key chord.
@@ -214,6 +222,7 @@ const DESKTOP: PlatformFacts = PlatformFacts {
     reduce_ui_key: device_keys::REDUCE_UI_RES,
     reduce_ui: ByFlag::both(false),
     reduce_ui_backdrop_only: false,
+    cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: true,
     fresh: |_| {},
@@ -255,6 +264,7 @@ const ANDROID: PlatformFacts = PlatformFacts {
         on: false,
     },
     reduce_ui_backdrop_only: false,
+    cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
     fresh: |s| {
@@ -307,6 +317,7 @@ const WEBOS: PlatformFacts = PlatformFacts {
     reduce_ui: ByFlag::both(true),
     // The compositor already hands a 1080p buffer.
     reduce_ui_backdrop_only: true,
+    cpu_drawn: false,
     cursor_shell: true,
     keyboard_at_hand: false,
     fresh: |_| {},
@@ -342,6 +353,7 @@ const WEB: PlatformFacts = PlatformFacts {
     reduce_ui_key: device_keys::REDUCE_UI_RES,
     reduce_ui: ByFlag::both(false),
     reduce_ui_backdrop_only: false,
+    cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: true,
     fresh: |_| {},
@@ -384,6 +396,7 @@ const APPLE: PlatformFacts = PlatformFacts {
     reduce_ui_key: device_keys::REDUCE_UI_RES,
     reduce_ui: ByFlag::both(false),
     reduce_ui_backdrop_only: false,
+    cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: MAC,
     fresh: |s| {
@@ -431,6 +444,7 @@ const TIZEN: PlatformFacts = PlatformFacts {
     // A TV set always is the weak GPU behind a large panel.
     reduce_ui: ByFlag::both(true),
     reduce_ui_backdrop_only: false,
+    cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
     fresh: |_| {},
@@ -467,6 +481,7 @@ const PS5: PlatformFacts = PlatformFacts {
     reduce_ui_key: device_keys::REDUCE_UI_RES,
     reduce_ui: ByFlag::both(false),
     reduce_ui_backdrop_only: false,
+    cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
     fresh: |_| {},
@@ -503,6 +518,7 @@ const SWITCH: PlatformFacts = PlatformFacts {
     reduce_ui_key: device_keys::REDUCE_UI_RES,
     reduce_ui: ByFlag::both(false),
     reduce_ui_backdrop_only: false,
+    cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
     fresh: |_| {},
@@ -517,6 +533,43 @@ const SWITCH: PlatformFacts = PlatformFacts {
     network_check: false,
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_controllers,
+    pair_opens_settings: false,
+    sides: 1,
+};
+
+const KODI: PlatformFacts = PlatformFacts {
+    // It runs the consoles' shared program, which reads the same settings.
+    rows_like: Platform::Ps5,
+    can_quit: true,
+    keys: GlyphStyle::Remote,
+    client: Client::Kodi,
+    ring: RingPlatform::Desktop,
+    windowed: false,
+    captures_pointer: false,
+    has_window: ByFlag::both(false),
+    safe_area: false,
+    bitrate_ceiling_kbps: CUSTOM_MAX_MBPS * 1_000,
+    codecs: CODECS_KODI,
+    pad_types: &PAD_TYPES_KEPT,
+    stats_corner: HudCorner::TopLeft,
+    reduce_ui_key: device_keys::REDUCE_UI_RES,
+    reduce_ui: ByFlag::both(true),
+    reduce_ui_backdrop_only: false,
+    cpu_drawn: true,
+    cursor_shell: false,
+    keyboard_at_hand: false,
+    fresh: |_| {},
+    steam_keyboard: false,
+    back_button: ByFlag::both(true),
+    pad_test: true,
+    pad_rumble: false,
+    pad_rows: &[],
+    launcher_files: ByFlag::both(false),
+    clipboard: CLIPBOARD_OFF_TV,
+    keep_address: false,
+    network_check: false,
+    player_rules: false,
+    pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
     sides: 1,
 };

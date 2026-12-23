@@ -566,6 +566,7 @@ final class SenseControllersTests: XCTestCase {
         XCTAssertEqual(waiting.opens, 0)
         try wait(5) { waiting.opens == 2 }
         try wait { holder.closes == 1 }
+        bus.settle()
         waiting.report(trigger: 0, at: t)
         XCTAssertNotNil(at(t, of: controllers).left)
     }
@@ -577,8 +578,9 @@ final class SenseControllersTests: XCTestCase {
         let holder = bus.connect(.left)
         Thread.sleep(forTimeInterval: 0.25)
         let new = bus.connect(.left, refuses: 1)
-        XCTAssertEqual(holder.closes, 1)
+        XCTAssertNoThrow(try wait { holder.closes == 1 }, "the silent holder was not closed")
         try wait(5) { new.opens == 2 }
+        bus.settle()
         new.report(trigger: 0, at: t)
         XCTAssertNotNil(at(t, of: controllers).left)
     }

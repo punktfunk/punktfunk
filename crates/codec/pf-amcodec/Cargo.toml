@@ -1,0 +1,25 @@
+[package]
+name = "pf-amcodec"
+description = "Amlogic's hardware video decoder on CoreELEC, driven through its own device nodes: access units go in, pictures land on the video plane under the UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+pf-video-codec = { path = "../../core/pf-video-codec" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+pf-bitstream = { path = "../pf-bitstream" }
+# `uapi`: the 64-bit `v4l2_buffer` and its request codes.
+pf-v4l2dec = { path = "../pf-v4l2dec" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The replay example splits a recorded stream into access units.
+pf-bitstream = { path = "../pf-bitstream", features = ["test-vectors"] }
+
+[lints]
+workspace = true

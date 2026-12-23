@@ -46,6 +46,8 @@ protocol VrPresenting: AnyObject {
     @MainActor func stop()
     @MainActor func say(_ words: VrWords?)
     func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?)
+    func submitRoomScreen(_ image: ReadyImage)
+    func setRoomScreen(_ state: VrRoomScreenState)
     func stats() -> VrPresentStats
 }
 
@@ -70,6 +72,16 @@ protocol VrStreamLink: AnyObject, Sendable {
     /// Waits up to 100 ms for the next change of what one hand's controller shall play; nil when
     /// none came. Throws once the session ended. One caller.
     func nextOutput() throws -> PunktfunkVrOutput?
+    /// The host's newest screen layout: a number that moves with each one, and whether it names the
+    /// room screen (`VrRoomScreenFeed.screen`). Nil before a layout came; a host that offers no further
+    /// screens with VR sends none.
+    var roomScreen: (layout: UInt32, named: Bool)? { get }
+    /// Decodes the room screen's stream until `stopRoomScreen` or `close`; false when the decoder found no
+    /// Metal device. `onPicture` runs on a decoder's callback thread, `onEnd` at most once, on the
+    /// stream's pump thread, when the stream ends by itself. Both calls block for the main thread.
+    func startRoomScreen(onPicture: @escaping @Sendable (ReadyImage) -> Void,
+                         onEnd: @escaping @Sendable () -> Void) -> Bool
+    func stopRoomScreen()
     /// Stops decode and audio, then closes the connection; `quit` first tells the host the user
     /// quit, so it holds no session for a redial. Blocks for the joins, part of them on the main
     /// thread, so never call it there.
@@ -203,13 +215,14 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
 }
 
 /// A `PunktfunkConnection` that asked for VR, decoded by a `Stage2Pipeline` that hands its frames
-/// on, with the session's audio. `start` and `close` take one lock, so a close that wins the race
-/// leaves `start` nothing to start.
+/// on, with the session's audio, and the room screen by a second one while it runs. The starts and
+/// `close` take one lock, so a close that wins the race leaves them nothing to start.
 final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
     let connection: PunktfunkConnection
     private let lock = NSLock()
     private var closed = false
     private var pipeline: Stage2Pipeline?
+    private var roomScreenPipeline: Stage2Pipeline?
     private var audio: SessionAudio?
     /// From a frame's hand-over to the decoder until its image was there. Logged at the close.
     private let decodeMs = OSAllocatedUnfairLock(uncheckedState: VrTally.Histogram())
@@ -256,6 +269,37 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
         return true
     }
 
+    var roomScreen: (layout: UInt32, named: Bool)? {
+        let (layout, screens) = connection.screenLayout()
+        return layout == 0 ? nil : (layout, screens.contains { $0.index == VrRoomScreenFeed.screen })
+    }
+
+    func startRoomScreen(onPicture: @escaping @Sendable (ReadyImage) -> Void,
+                         onEnd: @escaping @Sendable () -> Void) -> Bool {
+        DispatchQueue.main.sync {
+            MainActor.assumeIsolated {
+                lock.lock()
+                defer { lock.unlock() }
+                guard !closed, roomScreenPipeline == nil else { return true }
+                guard let pipeline = Stage2Pipeline(endToEndMeter: nil, onReady: { onPicture($0.image) }) else {
+                    partsLog.error("start vr room screen decode: no Metal device")
+                    return false
+                }
+                pipeline.start(connection: connection, onFrame: nil, onSessionEnd: onEnd, screen: VrRoomScreenFeed.screen)
+                roomScreenPipeline = pipeline
+                return true
+            }
+        }
+    }
+
+    func stopRoomScreen() {
+        lock.lock()
+        let pipeline = roomScreenPipeline
+        roomScreenPipeline = nil
+        lock.unlock()
+        if let pipeline { DispatchQueue.main.sync { MainActor.assumeIsolated { pipeline.stop() } } }
+    }
+
     /// How a stream ended by itself, in the classes `SessionEndRoute` reads a session's end in,
     /// so each says what a session's end says. A close a session says nothing about (a game's
     /// exit, this client's own close) reads as the host ending the stream.
@@ -280,6 +324,7 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
         self.pipeline = nil
         self.audio = nil
         lock.unlock()
+        stopRoomScreen()
         if let pipeline { DispatchQueue.main.sync { MainActor.assumeIsolated { pipeline.stop() } } }
         audio?.stop()
         partsLog.info("vr decode ms=\(decodeMs.withLockUnchecked { $0.spread }.logged)")

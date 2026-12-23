@@ -152,6 +152,9 @@ pub enum RowId {
     /// The TV's Game picture mode for the length of a stream. webOS only: the client sets the
     /// panel's own picture mode over its system bus.
     GamePicture,
+    /// A wired DualSense's microphone on the mic uplink. webOS only, apart from [`Self::Mic`]: a TV
+    /// has no microphone of its own, and an early release saved `mic_enabled` there unused.
+    PadMic,
     /// Action row: jumps to the Controllers tab.
     Controllers,
     /// Action row: opens `LicensesScreen`, which asks the host for its sections.
@@ -628,6 +631,12 @@ impl RowId {
                 store: Store::Extra(Extra::Bool(webos_keys::GAME_PICTURE, true)),
                 ..setting("tv", "game_picture")
             },
+            RowId::PadMic => RowFacts {
+                advanced: true,
+                on: TV_OWN,
+                store: Store::Extra(Extra::Bool(webos_keys::PAD_MIC, false)),
+                ..setting("mic", "pad_mic")
+            },
             RowId::Controllers => RowFacts {
                 // A pad list: real on a TV, and on Apple its Controllers screen.
                 on: &[Android, WebOS, Apple],
@@ -718,6 +727,7 @@ pub(crate) mod webos_keys {
     pub const AUDIO_ROUTE: &str = "webos.audio_route";
     pub const CURSOR_GESTURES: &str = "webos.cursor_gestures";
     pub const GAME_PICTURE: &str = "webos.game_picture";
+    pub const PAD_MIC: &str = "webos.pad_mic";
     pub const REDUCE_UI_RES: &str = "webos.reduce_ui_resolution";
 }
 
@@ -1100,6 +1110,7 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::SystemButtons,
             RowId::PadHaptics,
             RowId::PadSpeaker,
+            RowId::PadMic,
             RowId::Sc2Passthrough,
             RowId::DsCapture,
         ],
@@ -1314,6 +1325,10 @@ pub(crate) const CODECS_WEBOS: &[(&str, Label)] = CODECS.split_at(4).0;
 /// A Samsung set takes H.264 and HEVC: its WebCodecs says yes to AV1 without ever having been
 /// measured on one.
 pub(crate) const CODECS_TIZEN: &[(&str, Label)] = CODECS.split_at(3).0;
+
+/// A CoreELEC box takes H.264 and HEVC. Its newer chips decode AV1 too, which the client does
+/// not feed them yet.
+pub(crate) const CODECS_KODI: &[(&str, Label)] = CODECS.split_at(3).0;
 
 /// The codecs this platform decodes.
 pub(super) fn codecs(platform: crate::platform::Platform) -> &'static [(&'static str, Label)] {
@@ -2013,6 +2028,7 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
         RowId::AudioRoute => (None, m::player_audio_route(), extra()),
         RowId::CursorGestures => (None, m::player_cursor_gestures(), extra()),
         RowId::GamePicture => (None, m::player_game_picture(), extra()),
+        RowId::PadMic => (None, m::player_pad_mic(), extra()),
         RowId::GamepadUi => (None, m::player_gamepad_ui_enabled(), extra()),
         RowId::GamepadUiMode => (
             None,
@@ -2210,6 +2226,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
             m::player_cursor_gestures_hint(button_name(HintKey::Confirm, GlyphStyle::Remote)).into()
         }
         RowId::GamePicture => m::player_game_picture_hint().into(),
+        RowId::PadMic => m::player_pad_mic_hint().into(),
         // The other UI is named, not called "the other UI": the sentence has to tell
         // the reader where "off" lands, and that is a different place per client.
         RowId::GamepadUi if facts.cursor_shell => {

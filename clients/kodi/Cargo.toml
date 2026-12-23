@@ -1,0 +1,37 @@
+[package]
+name = "punktfunk-client-kodi"
+description = "punktfunk — the client for Kodi on CoreELEC: the console UI in the framebuffer, over the Amlogic video plane"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "punktfunk-kodi"
+path = "src/main.rs"
+
+[features]
+# What a box gets: SDL linked in, without the X11, Wayland or PulseAudio a TV box never has.
+bundled = ["sdl3/build-from-source-static", "sdl3/build-from-source-unix-console"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow = "1"
+libc = "0.2"
+tracing = "0.1"
+pf-amcodec = { path = "../../crates/codec/pf-amcodec" }
+pf-client-core = { path = "../../crates/client/pf-client-core", default-features = false, features = ["fetch"] }
+pf-console-app = { path = "../../crates/client/pf-console-app" }
+pf-console-ui = { path = "../../crates/client/pf-console-ui", default-features = false }
+punktfunk-core = { path = "../../crates/core/punktfunk-core", features = ["quic"] }
+# Pads and sound. SDL loads ALSA at run time, so nothing links it.
+sdl3 = { version = "0.23", features = ["hidapi"] }
+# pf-console-ui's line, so the prebuilt archive's key does not move.
+skia-safe = { version = "0.158", features = ["textlayout"] }
+
+[build-dependencies]
+miniz_oxide = "0.8"
+
+[lints]
+workspace = true
