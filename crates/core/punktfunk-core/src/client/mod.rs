@@ -1516,6 +1516,7 @@ impl NativeClient {
             rtt_us: self.rtt_us(),
             target_kbps: self.current_bitrate_kbps(),
             rate_cut: self.shared.rate_cut.load(Ordering::Relaxed),
+            rate_line: *self.shared.rate_line.lock().unwrap(),
             rfis_last_min: self
                 .shared
                 .recent_rfis
@@ -1571,9 +1572,13 @@ impl NativeClient {
         s
     }
 
-    /// The link line, and the quality floor while Automatic holds PyroWave at it.
+    /// The link line, and the quality floor while Automatic holds PyroWave at it. Neither when
+    /// the host decides the rate: this client then measures no link and knows no floor.
     #[cfg(any(test, feature = "l10n"))]
     fn push_link_extras(&self, s: &mut crate::hud::StatsSnapshot) {
+        if self.shared.host_decides() {
+            return;
+        }
         s.extras.push(crate::hud::Extra {
             role: crate::hud::Role::Muted,
             ..crate::hud::Extra::detail(self.link_line())

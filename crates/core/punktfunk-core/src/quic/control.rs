@@ -157,6 +157,7 @@ pub struct SetBitrate {
 /// `host → client`: the video rate in force and what sets it, each time either changes. Only
 /// from a host that decides the rate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RateLine {
     /// A [`RateReason`]. A code this build does not know leaves the rate to be shown alone.
     pub code: u8,
