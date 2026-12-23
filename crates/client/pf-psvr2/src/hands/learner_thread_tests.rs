@@ -1842,6 +1842,34 @@ fn a_glide_goes_on_while_the_solver_is_busy() {
     assert_eq!(found, 2);
 }
 
+/// The headset's clock starts over lower than a glide that is over, so each moment asked for lies far
+/// before its start. The hand stays at its newest place, not where it was held for that glide: before
+/// the light reports agree on the new clock, and while the first of them is solved.
+#[test]
+fn a_glide_that_is_over_stays_over_on_a_lower_clock() {
+    let mut app = App::new();
+    app.find(0, 60);
+    let mut last = app.refresh(true)[0];
+    for _ in 0..20 {
+        last = app.refresh(true)[0];
+    }
+    let hands = &app.s.hands;
+    let glide = lock(&hands.state).hands[0].glide.unwrap();
+    let held = glide.held.position;
+    assert!(crate::math::length(crate::math::sub(held, last.place.position)) > 0.1);
+    let lower = app.now + AHEAD_NS - 5_000 * MS;
+    let busy = {
+        let _solving = lock(&hands.state);
+        hands.place_at(Side::Left, lower).unwrap()
+    };
+    assert_eq!(bits(busy), bits(carried(last.solved, -CARRY_NS)));
+    let free = hands.place_at(Side::Left, lower).unwrap();
+    let at_ns = hands.exposure_clock(lower).unwrap();
+    assert!(at_ns < glide.from_ns - 1_000 * MS);
+    let solved = lock(&hands.state).place(0, at_ns, Some(lower)).unwrap();
+    assert_eq!(bits(free), bits(solved));
+}
+
 /// 250 ms after a hand's last lights a moment is held and an earlier one is not yet. That is no find.
 #[test]
 fn a_hand_about_to_be_held_does_not_glide() {

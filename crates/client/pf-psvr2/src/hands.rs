@@ -340,12 +340,15 @@ impl Unglided {
         let Some((from_ns, held)) = held else {
             return place;
         };
-        let done = ((at_ns - from_ns) as f32 / GLIDE_NS as f32).clamp(0.0, 1.0);
-        // Slow at both ends: at 120 Hz the first step is 2 % of the way, the longest 12.5 %.
-        let left = 1.0 - done * done * (3.0 - 2.0 * done);
-        if left == 0.0 {
+        let since = at_ns - from_ns;
+        // Over, or its start is on a clock that ended. A moment up to CARRY_NS before the start is one
+        // the app asks for now and then: the hand is still held there.
+        if !(-CARRY_NS..GLIDE_NS).contains(&since) {
             return place;
         }
+        let done = (since as f32 / GLIDE_NS as f32).max(0.0);
+        // Slow at both ends: at 120 Hz the first step is 2 % of the way, the longest 12.5 %.
+        let left = 1.0 - done * done * (3.0 - 2.0 * done);
         Place {
             position: add(
                 scale(place.position, 1.0 - left),
@@ -2194,6 +2197,8 @@ pub(crate) mod tests {
             .map(|k| hand.glided(T0 + k * GLIDE_NS / 12))
             .collect();
         assert_eq!(way[12], found);
+        // The start is on a clock that ended.
+        assert_eq!(hand.glided(T0 - 60 * MS), found);
         assert!(way
             .iter()
             .all(|p| p.linear_velocity == found.linear_velocity && p.tracked));
