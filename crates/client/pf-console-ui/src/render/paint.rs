@@ -289,7 +289,7 @@ struct View {
     shift: (f32, f32),
     clip: Option<Rect>,
     scroll: Option<NodeId>,
-    /// The row around it that keeps left and right, in [`Places::groups`].
+    /// The innermost group around it, in [`Places::groups`].
     group: Option<usize>,
     /// From here to where it is on screen.
     moved: Matrix,
@@ -436,6 +436,11 @@ impl<'a> Walk<'a> {
                 group: view.group,
             });
         }
+        let grouped = n.group.map(|kind| View {
+            group: Some(self.gather(node, kind, view.group)),
+            ..*view
+        });
+        let view = grouped.as_ref().unwrap_or(view);
         look.number = n.moved.number;
         look.arrived = n.moved.arrived.unwrap_or(look.arrived);
         // A press dips the focused node with its plate.
@@ -508,6 +513,16 @@ impl<'a> Walk<'a> {
         self.pushed = was;
     }
 
+    /// Notes `node` as a group inside `parent`, and answers its place in [`Places::groups`].
+    fn gather(&mut self, node: NodeId, kind: Group, parent: Option<usize>) -> usize {
+        self.groups.push(GroupBox {
+            id: Some(id(node)),
+            kind,
+            parent,
+        });
+        self.groups.len() - 1
+    }
+
     fn leaf(&self, node: NodeId) -> bool {
         matches!(self.get(node).kind, Kind::Paint(_) | Kind::Str(..))
     }
@@ -571,14 +586,7 @@ impl<'a> Walk<'a> {
         let by = s.offset();
         let group = match s.axis {
             Axis::Vertical => view.group,
-            Axis::Horizontal => {
-                self.groups.push(GroupBox {
-                    id: Some(id(node)),
-                    kind: Group::Row,
-                    parent: view.group,
-                });
-                Some(self.groups.len() - 1)
-            }
+            Axis::Horizontal => Some(self.gather(node, Group::Row, view.group)),
         };
         let inner = View {
             at: (view.at.0 - by.0, view.at.1 - by.1),

@@ -1,5 +1,5 @@
 use super::*;
-use crate::el::Axis;
+use crate::el::{Axis, Group};
 use crate::pointer::{Pointer, PointerKind};
 use crate::theme::{test_fonts, Tone, Type};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
@@ -301,6 +301,74 @@ fn a_node_hears_that_focus_landed_on_it() {
     tree.remove(blocks[2]);
     assert_eq!(landed(&mut tree), [], "nothing to land on");
     assert_eq!(tree.focus, None);
+}
+
+/// A block 100 wide and 40 high in `parent`.
+fn cell(tree: &mut Tree, parent: NodeId) -> NodeId {
+    let cell = block(tree, 40.0);
+    tree.set(cell, Attr::Width(Some(100.0)));
+    tree.append(parent, cell);
+    cell
+}
+
+/// Two rows of three cells, the lower one half a cell further right: straight up from its first
+/// lies the second of the upper one, and coming back goes to the one that was left.
+#[test]
+fn a_group_hands_focus_back_to_the_node_it_left() {
+    let left_at = |group: Option<Group>| {
+        let mut tree = Tree::default();
+        let rows = [0.0, 60.0].map(|air| {
+            let row = tree.create(Kind::Row);
+            tree.set(row, Attr::Group(group));
+            tree.append(tree.root(), row);
+            if air > 0.0 {
+                let gap = tree.create(Kind::Column);
+                tree.set(gap, Attr::Width(Some(air)));
+                tree.append(row, gap);
+            }
+            [0; 3].map(|_| cell(&mut tree, row))
+        });
+        frame(&mut tree);
+        let mut go = |dir| {
+            tree.menu(MenuEvent::Move(dir), &mut |_, _| false);
+            tree.focus.unwrap()
+        };
+        let (left, right) = (MenuDir::Left, MenuDir::Right);
+        assert_eq!(go(right), rows[0][1]);
+        assert_eq!(go(right), rows[0][2]);
+        assert_eq!(go(MenuDir::Down), rows[1][1], "nothing to go back to");
+        assert_eq!(go(left), rows[1][0]);
+        let up = go(MenuDir::Up);
+        rows[0].iter().position(|c| *c == up).unwrap()
+    };
+    assert_eq!(left_at(None), 1, "the nearest");
+    assert_eq!(left_at(Some(Group::Row)), 2, "the one it had");
+}
+
+/// A chip lies between two cells of a column, and is the nearest under the first.
+#[test]
+fn a_group_is_searched_before_what_lies_nearer() {
+    for (group, inside) in [
+        (None, false),
+        (Some(Group::Row), false),
+        (Some(Group::Column), true),
+        (Some(Group::Grid), true),
+    ] {
+        let mut tree = Tree::default();
+        let column = tree.create(Kind::Column);
+        tree.set(column, Attr::Gap(Some(100.0)));
+        tree.set(column, Attr::Group(group));
+        tree.append(tree.root(), column);
+        let cells = [0; 2].map(|_| cell(&mut tree, column));
+        let root = tree.root();
+        let chip = cell(&mut tree, root);
+        let (x, y) = (Align::Start, Align::Start);
+        tree.set(chip, Attr::Pin(Some(Pin { x, y, air: 60.0 })));
+        frame(&mut tree);
+        tree.menu(MenuEvent::Move(MenuDir::Down), &mut |_, _| false);
+        let to = if inside { cells[1] } else { chip };
+        assert_eq!(tree.focus, Some(to), "{group:?}");
+    }
 }
 
 /// The node that loses focus hears it before the one that gets it does. One that is gone hears

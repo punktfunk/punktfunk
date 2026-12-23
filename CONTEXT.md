@@ -312,6 +312,9 @@ a knob stands. A painter reads it.
 **Goal**: where a component wants a node's place, size, strength or number to be. A spring in the
 tree takes it there, and no component runs on the way.
 
+**Group**: a box whose focus targets a direction tries first, before what lies around the box. A step
+into it goes to the target that had focus last.
+
 **Current**: the node a list or a row goes by: the one in it that has focus, or had it last.
 
 **Rest**: a list or a row has come to rest once its current node has less than a twentieth of a step

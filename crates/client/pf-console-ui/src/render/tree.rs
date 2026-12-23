@@ -15,7 +15,7 @@ use super::Painted;
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K};
 use crate::el::places::Places;
 use crate::el::scroll::Scroll;
-use crate::el::{Axis, Id, Plate};
+use crate::el::{Axis, Group, Id, Plate};
 use crate::theme::{Fonts, Frame, Tone, Type};
 use crate::widgets::{PLATE_AIR, SOFT_EDGE};
 use skia_safe::{IRect, Matrix, Rect};
@@ -211,6 +211,9 @@ pub(crate) enum Attr {
     Cut(bool),
     /// Focus can rest on it, on a plate with this corner.
     Focusable(Option<f32>),
+    /// A direction it holds looks among its own focus targets first. A step into it from outside
+    /// goes to the one that had focus last. A sideways scroll is a [`Group::Row`] without this.
+    Group(Option<Group>),
     /// A press on it acts only while it is current in its scroll ([`Tree::current`]), or has focus
     /// where nothing scrolls it. Another press only brings focus to it.
     Aims(bool),
@@ -254,6 +257,8 @@ pub(super) struct Node {
     pub(super) name: usize,
     pub(super) listens: Vec<&'static str>,
     pub(super) focusable: Option<f32>,
+    /// [`Attr::Group`]
+    pub(super) group: Option<Group>,
     /// [`Attr::Cut`]
     pub(super) cut: bool,
     /// [`Attr::Aims`]
@@ -462,6 +467,7 @@ fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         name: 0,
         listens: Vec::new(),
         focusable: None,
+        group: None,
         cut: false,
         aims: false,
         label: None,
@@ -654,6 +660,7 @@ impl Tree {
                 self.node_mut(node).focusable = corner;
                 self.order = None;
             }
+            Attr::Group(group) => self.node_mut(node).group = group,
             Attr::Cut(on) => self.node_mut(node).cut = on,
             Attr::Aims(on) => self.node_mut(node).aims = on,
             Attr::Label(label) => self.node_mut(node).label = label,
