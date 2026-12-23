@@ -197,6 +197,79 @@ fn a_full_queue_drops_facts_and_the_file_counts_them() {
     assert_eq!((missing, sent.count()), (8, 3));
 }
 
+fn last(store: &Store, device: &str) -> Entry {
+    records(store, device).remove(0).entries.pop().unwrap().1
+}
+
+/// The drop returns although nothing takes from the full queue. The sweep ends the session, but
+/// only once the facts it left in the queue are in its file.
+#[test]
+fn a_session_dropped_on_a_full_queue_ends_at_the_next_sweep() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (recorder, facts) = begin("abc", 4);
+    for i in 0..5 {
+        send(&recorder, i);
+    }
+    drop(recorder);
+    let mut host = Host::new(store(tmp.path(), ROOMY));
+    host.take(facts.recv().unwrap());
+    host.sweep();
+    assert_eq!(host.sessions.len(), 1, "its facts are still queued");
+    for fact in &facts {
+        host.take(fact);
+    }
+    assert_eq!(host.sessions.len(), 1, "its end was lost");
+    // A session that begins sweeps too.
+    let (_next, begins) = begin("next", 4);
+    host.take(begins.recv().unwrap());
+    assert_eq!(host.sessions.len(), 1, "only the new one");
+    let entries = records(&host.store, "abc").remove(0).entries;
+    let sent = entries.iter().filter(|(_, e)| matches!(e, Entry::Sent(_)));
+    assert_eq!(sent.count(), 2);
+    let missing = entries.iter().filter(|(_, e)| *e == Entry::Missing(3));
+    assert_eq!(missing.count(), 1);
+    assert_eq!(last(&host.store, "abc"), Entry::End);
+}
+
+/// The sweep comes with another session's facts never a second apart, and puts that session's
+/// file on disk too.
+#[test]
+fn a_busy_session_does_not_hold_up_the_sweep() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (queue, facts) = sync_channel(4);
+    let begin = |device| {
+        let config = Config::default();
+        Recorder::on(queue.clone(), device, config, (1, AskedBy::Fixed)).unwrap()
+    };
+    let (busy, gone) = (begin("busy"), begin("gone"));
+    // Four facts fill the queue, so this end is lost.
+    drop(gone);
+    let host = Host::new(store(tmp.path(), ROOMY));
+    let thread = std::thread::spawn(move || host.run(&facts));
+    let start = Instant::now();
+    let store = store(tmp.path(), ROOMY);
+    // Empty until the first sweep, as nothing fills the write buffer before.
+    let ended = || {
+        std::fs::read_dir(store.root.join("gone")).is_ok_and(|mut f| f.next().is_some())
+            && files(&store, "gone")[0].metadata().unwrap().len() > 0
+    };
+    for i in 0.. {
+        assert!(start.elapsed() < Duration::from_secs(20), "never swept");
+        busy.rate(i, AskedBy::Host);
+        if ended() && last(&store, "gone") == Entry::End {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The other file follows in the same sweep.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(matches!(last(&store, "busy"), Entry::Rate { .. }));
+    drop((busy, begin));
+    drop(queue);
+    thread.join().unwrap();
+    assert_eq!(last(&store, "busy"), Entry::End);
+}
+
 #[test]
 fn a_full_file_gives_way_to_the_next_part() {
     let tmp = tempfile::tempdir().unwrap();

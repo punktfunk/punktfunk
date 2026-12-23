@@ -3,7 +3,8 @@
 //! A session's threads push what they learn through its [`Recorder`] into one queue and never
 //! wait on it. One thread for the whole host, started with the first session, takes the facts in
 //! order: [`Host::take`] is one fact for one session, with the state of every session at hand,
-//! and appends it to that session's file ([`files`]). Nothing here decides anything yet.
+//! and appends it to that session's file ([`files`]). Once a second it also ends the sessions
+//! whose end the full queue lost ([`Host::sweep`]). Nothing here decides anything yet.
 //!
 //! A client's report costs at most one entry of each kind for each frame the host sent
 //! ([`SentFrames`]), so a client cannot fill the disk.
@@ -17,9 +18,9 @@ use punktfunk_core::abr::record::{self, AskedBy, Config, Entry, Sent};
 use punktfunk_core::quic::v2::report;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Facts the queue holds: a second of four sessions at 240 Hz, about 1 MB.
 const QUEUE: usize = 4096;
@@ -27,6 +28,10 @@ const QUEUE: usize = 4096;
 /// Newest frames whose reports are still taken. Divides 2^32, so an index that wraps keeps its
 /// place in the table.
 const SENT_KEPT: usize = 4096;
+
+/// How often the thread looks for sessions that ended and puts the open files on disk. A host
+/// that dies loses at most this much of a record.
+const SWEEP_EVERY: Duration = Duration::from_secs(1);
 
 /// One thing a session learned, `at_us` microseconds after its start.
 struct Fact {
@@ -52,7 +57,18 @@ struct Begins {
     device: String,
     started_unix_ms: u64,
     config: Config,
-    missed: Arc<AtomicU32>,
+    shared: Arc<Shared>,
+}
+
+/// What a session's recorder tells the thread beside the queue.
+#[derive(Default)]
+struct Shared {
+    /// Facts the queue took after the session's begin.
+    pushed: AtomicU64,
+    /// Facts the full queue did not take.
+    missed: AtomicU32,
+    /// When the session ended, microseconds after its start. Set after its last push.
+    ended: OnceLock<u64>,
 }
 
 /// A session's end of the queue. The last clone's drop ends the session's record.
@@ -65,8 +81,7 @@ struct Inner {
     start: Instant,
     /// What the session began with. The mode, the codec and the encoder change after.
     config: Config,
-    /// Facts the full queue did not take.
-    missed: Arc<AtomicU32>,
+    shared: Arc<Shared>,
 }
 
 impl Recorder {
@@ -88,13 +103,13 @@ impl Recorder {
         (kbps, by): (u32, AskedBy),
     ) -> Option<Recorder> {
         static SESSIONS: AtomicU64 = AtomicU64::new(0);
-        let missed = Arc::new(AtomicU32::new(0));
+        let shared = Arc::new(Shared::default());
         let session = SESSIONS.fetch_add(1, Ordering::Relaxed);
         let begins = What::Begins(Box::new(Begins {
             device: device.to_owned(),
             started_unix_ms: crate::clock::unix_ms(),
             config: config.clone(),
-            missed: missed.clone(),
+            shared: shared.clone(),
         }));
         let begun = queue.try_send(Fact {
             session,
@@ -110,7 +125,7 @@ impl Recorder {
             session,
             start: Instant::now(),
             config,
-            missed,
+            shared,
         }));
         recorder.rate(kbps, by);
         Some(recorder)
@@ -122,9 +137,11 @@ impl Recorder {
             at_us: at.saturating_duration_since(self.0.start).as_micros() as u64,
             what,
         };
-        if self.0.queue.try_send(fact).is_err() {
-            self.0.missed.fetch_add(1, Ordering::Relaxed);
-        }
+        let shared = &self.0.shared;
+        match self.0.queue.try_send(fact) {
+            Ok(()) => shared.pushed.fetch_add(1, Ordering::Relaxed),
+            Err(_) => shared.missed.fetch_add(1, Ordering::Relaxed).into(),
+        };
     }
 
     /// The session now streams `mode` in `codec` out of `encoder`.
@@ -150,7 +167,7 @@ impl Recorder {
     /// A frame left as `hand_off`, which fills in `sent`'s packets and runs. Timed by the end of
     /// its last send call.
     pub(crate) fn sent(&self, hand_off: &HandOff, sent: Sent) {
-        let us = std::time::Duration::from_micros(hand_off.runs.end_us().into());
+        let us = Duration::from_micros(hand_off.runs.end_us().into());
         let left = hand_off
             .started
             .map_or_else(Instant::now, |start| start + us);
@@ -172,11 +189,14 @@ impl Recorder {
 }
 
 impl Drop for Inner {
-    /// Waits for a place in the queue: a lost end would leave the session's file open.
+    /// Never waits: it may run on an async worker while the disk stalls. An end the full queue
+    /// does not take is found by the next [`Host::sweep`].
     fn drop(&mut self) {
-        let _ = self.queue.send(Fact {
+        let at_us = self.start.elapsed().as_micros() as u64;
+        let _ = self.shared.ended.set(at_us);
+        let _ = self.queue.try_send(Fact {
             session: self.session,
-            at_us: self.start.elapsed().as_micros() as u64,
+            at_us,
             what: What::Ends,
         });
     }
@@ -246,10 +266,47 @@ impl Host {
         }
     }
 
+    /// Takes facts until every recorder is gone. The sweep keeps its own clock, since one busy
+    /// session never leaves the queue quiet.
     fn run(mut self, facts: &Receiver<Fact>) {
-        for fact in facts {
-            self.take(fact);
+        let mut swept = Instant::now();
+        loop {
+            let fact = if self.sessions.is_empty() {
+                facts.recv().map_err(RecvTimeoutError::from)
+            } else {
+                facts.recv_timeout(SWEEP_EVERY.saturating_sub(swept.elapsed()))
+            };
+            match fact {
+                Ok(fact) => self.take(fact),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if swept.elapsed() >= SWEEP_EVERY {
+                self.sweep();
+                swept = Instant::now();
+            }
         }
+        self.sweep();
+    }
+
+    /// Ends each session that is over and has no fact left in the queue, and puts what the
+    /// others wrote on disk.
+    fn sweep(&mut self) {
+        let store = &self.store;
+        self.sessions.retain(|_, session| {
+            let shared = &session.shared;
+            let drained = session.taken == shared.pushed.load(Ordering::Relaxed);
+            match shared.ended.get().copied() {
+                Some(at_us) if drained => {
+                    session.end(at_us, store);
+                    false
+                }
+                _ => {
+                    session.flush();
+                    true
+                }
+            }
+        });
     }
 
     /// One fact for one session.
@@ -261,6 +318,7 @@ impl Host {
         } = fact;
         let what = match what {
             What::Begins(b) => {
+                self.sweep();
                 self.sessions.insert(id, Session::begin(*b, &self.store));
                 return;
             }
@@ -269,10 +327,8 @@ impl Host {
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
-        let missed = session.missed.swap(0, Ordering::Relaxed);
-        if missed > 0 {
-            session.note(at_us, &Entry::Missing(missed), &self.store);
-        }
+        session.taken += 1;
+        session.missing(at_us, &self.store);
         match what {
             What::Begins(_) => {}
             What::Config(config) => session.config(at_us, config, &self.store),
@@ -293,7 +349,7 @@ impl Host {
                 }
             }
             What::Ends => {
-                session.note(at_us, &Entry::End, &self.store);
+                session.end(at_us, &self.store);
                 self.sessions.remove(&id);
             }
         }
@@ -305,7 +361,9 @@ struct Session {
     config: Config,
     rate_kbps: u32,
     frames: SentFrames,
-    missed: Arc<AtomicU32>,
+    /// Facts taken off the queue after the begin.
+    taken: u64,
+    shared: Arc<Shared>,
     /// `None` once a write failed: the session goes on without a record.
     file: Option<RecordFile>,
 }
@@ -320,7 +378,8 @@ impl Session {
             config: b.config,
             rate_kbps: 0,
             frames: SentFrames::default(),
-            missed: b.missed,
+            taken: 0,
+            shared: b.shared,
             file,
         };
         let config = Entry::Config(session.config.clone());
@@ -333,6 +392,26 @@ impl Session {
             self.config = config.clone();
             self.note(at_us, &Entry::Config(config), store);
         }
+    }
+
+    /// Notes the facts the queue did not take since the last note of them.
+    fn missing(&mut self, at_us: u64, store: &Store) {
+        let missed = self.shared.missed.swap(0, Ordering::Relaxed);
+        if missed > 0 {
+            self.note(at_us, &Entry::Missing(missed), store);
+        }
+    }
+
+    /// The last entries. The file closes with the session.
+    fn end(&mut self, at_us: u64, store: &Store) {
+        self.missing(at_us, store);
+        self.note(at_us, &Entry::End, store);
+        self.flush();
+    }
+
+    fn flush(&mut self) {
+        let flushed = self.file.as_mut().map_or(Ok(()), RecordFile::flush);
+        self.keep_file_if(flushed);
     }
 
     /// Appends `entry` to the session's file. A full file ends here, and the next one starts
@@ -348,6 +427,10 @@ impl Session {
             *file = file.next(store)?;
             file.write(at_us, &Entry::Config(self.config.clone()))
         });
+        self.keep_file_if(written);
+    }
+
+    fn keep_file_if(&mut self, written: std::io::Result<()>) {
         if let Err(error) = written {
             tracing::warn!(%error, "session record write");
             self.file = None;

@@ -14,9 +14,6 @@ const EXTENSION: &str = "pfar";
 
 const MB: u64 = 1_000_000;
 
-/// A host that dies loses at most this much of a record.
-const FLUSH_EVERY_US: u64 = 1_000_000;
-
 /// Bytes a file holds before the next begins, and what one device's files and all of them take.
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
@@ -60,7 +57,7 @@ impl Store {
         self.prune(&folder)?;
         // The names sort by age, across every device's folder.
         let name = format!(
-            "{:013}-{}.{EXTENSION}",
+            "{:013}-{:06}.{EXTENSION}",
             crate::clock::unix_ms(),
             OPENED.fetch_add(1, Ordering::Relaxed)
         );
@@ -72,7 +69,6 @@ impl Store {
             started_unix_ms,
             part,
             len: HEADER_LEN as u64,
-            flushed_us: 0,
             entry: Vec::new(),
         })
     }
@@ -123,7 +119,6 @@ pub(super) struct RecordFile {
     started_unix_ms: u64,
     part: u16,
     len: u64,
-    flushed_us: u64,
     /// One entry's bytes, kept for the next.
     entry: Vec<u8>,
 }
@@ -138,16 +133,16 @@ impl RecordFile {
         entry.encode(at_us, &mut self.entry);
         self.out.write_all(&self.entry)?;
         self.len += self.entry.len() as u64;
-        if at_us >= self.flushed_us + FLUSH_EVERY_US {
-            self.flushed_us = at_us;
-            self.out.flush()?;
-        }
         Ok(())
+    }
+
+    pub(super) fn flush(&mut self) -> Result<()> {
+        self.out.flush()
     }
 
     /// The session's next file, once this one is on disk.
     pub(super) fn next(&mut self, store: &Store) -> Result<RecordFile> {
-        self.out.flush()?;
+        self.flush()?;
         store.open(
             &self.device,
             self.started_unix_ms,
