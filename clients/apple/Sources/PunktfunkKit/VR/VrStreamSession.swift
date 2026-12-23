@@ -3,6 +3,7 @@
 // room shows from the first refresh and through every stall. A plain answer never reaches it.
 
 #if os(macOS)
+import CoreGraphics
 import Foundation
 import os
 import PunktfunkCore
@@ -79,6 +80,8 @@ public struct VrStreamStats: Equatable {
     /// in metres, above the floor the core assumed. It tells nothing of the player's own height,
     /// and counts a headset that nobody wears too.
     public var eyeHeightM = VrSpread()
+    /// The presenter's own numbers. They start anew when the panel changes its rate for a link, which
+    /// takes a new presenter.
     public var present = VrPresentStats()
 }
 
@@ -132,8 +135,8 @@ public final class VrStreamSession: @unchecked Sendable {
     static let holdS = 20.0
 
     /// The panel rates the stream may run at, in whole hertz: the one the presenter starts at, then
-    /// the lower ones. A session starts below 120 only where the display has no such mode, or where
-    /// `PUNKTFUNK_VR_HZ` says so, and then never goes above.
+    /// the lower ones the display offers. A session starts below 120 only where the display has no
+    /// such mode, or where `PUNKTFUNK_VR_HZ` says so, and then never goes above.
     private let panelRates: [Int]
     /// What the presenter runs with, once one was started. The main thread's.
     private var panel: (optics: Psvr2Optics, hz: Int)?
@@ -210,22 +213,23 @@ public final class VrStreamSession: @unchecked Sendable {
               let controllers = SenseControllers(tracker: headset.tracker)
         else { return nil }
         let (w, h) = (UInt32(VrDisplay.panelWidth), UInt32(VrDisplay.panelHeight))
+        let hz = VrDisplay.refreshHz()
         self.init(
-            refreshHz: VrDisplay.refreshHz(), headset: headset, controllers: controllers,
+            refreshHz: hz, lowerHz: VrDisplay.rates(below: hz), headset: headset, controllers: controllers,
             makePresenter: { VrPresenter(tracker: headset.tracker, optics: $0) },
             dial: { VrConnectionLink(try dial($0, w, h, $0.refreshMilliHz[0])) },
             redial: RedialBudget(), onState: onState)
     }
 
     init(
-        refreshHz: Int, headset: VrHeadsetPort, controllers: VrControllersPort? = nil,
+        refreshHz: Int, lowerHz: [Int] = [], headset: VrHeadsetPort, controllers: VrControllersPort? = nil,
         makePresenter: @escaping (Psvr2Optics) -> VrPresenting?,
         dial: @escaping (VrHeadset) throws -> VrStreamLink, redial: VrRedialPolicy,
         releaseWaitS: Double = VrStreamSession.releaseWaitS, holdS: Double = VrStreamSession.holdS,
         hdr: VrHdr = .psvr2,
         onState: @escaping @MainActor (VrStreamState) -> Void
     ) {
-        panelRates = [refreshHz] + VrDisplay.milliHz.keys.filter { $0 < refreshHz }.sorted(by: >)
+        panelRates = [refreshHz] + lowerHz
         self.releaseWaitS = releaseWaitS
         self.holdS = holdS
         self.headset = headset
@@ -774,6 +778,22 @@ public final class VrStreamSession: @unchecked Sendable {
         }
         if live { DispatchQueue.main.async { MainActor.assumeIsolated { self.onState(state) } } }
         return live
+    }
+}
+
+extension VrDisplay {
+    /// The panel's rates below `hz` that the headset's display offers now, the highest first.
+    static func rates(below hz: Int) -> [Int] {
+        let options = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
+        let modes = find().flatMap { CGDisplayCopyAllDisplayModes($0, options) as? [CGDisplayMode] } ?? []
+        return rates(below: hz, in: modes.map {
+            ModeFacts(pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight, width: $0.width,
+                      hz: $0.refreshRate, current: false)
+        })
+    }
+
+    static func rates(below hz: Int, in modes: [ModeFacts]) -> [Int] {
+        milliHz.keys.filter { $0 < hz && pick(modes, hz: $0) != nil }.sorted(by: >)
     }
 }
 

@@ -97,6 +97,26 @@ final class VrStreamSessionTests: XCTestCase {
         }
     }
 
+    /// A display without the lower mode lists one rate, and an uneven grant leaves its panel as it is.
+    func testADisplayWithoutTheLowerModeListsOneRate() throws {
+        func mode(_ w: Int, _ hz: Double) -> VrDisplay.ModeFacts {
+            VrDisplay.ModeFacts(pixelWidth: w, pixelHeight: 2040, width: w, hz: hz, current: false)
+        }
+        XCTAssertEqual(VrDisplay.rates(below: 120, in: [mode(4000, 120), mode(4000, 90)]), [90])
+        XCTAssertEqual(VrDisplay.rates(below: 120, in: [mode(4000, 89.91), mode(4000, 119.88)]), [90])
+        XCTAssertEqual(VrDisplay.rates(below: 90, in: [mode(4000, 120), mode(4000, 90)]), [])
+        for modes in [[mode(4000, 120)], [mode(4000, 120), mode(3840, 90), mode(4000, 60)], []] {
+            XCTAssertEqual(VrDisplay.rates(below: 120, in: modes), [], "\(modes)")
+        }
+        let rig = VrRig([.success(FakeVrLink(refreshMilliHz: 89_910))], refreshHz: 120, lowerHz: [])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        XCTAssertEqual(rig.asked.map(\.refreshMilliHz), [[119_880]])
+        XCTAssertEqual(shown(rig), ["presenter.start", "link.start"])
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
     func testThePanelRateForAStream() {
         let cases: [(milliHz: UInt32, now: Int, hz: Int)] = [
             (119_880, 120, 120), (89_910, 120, 90), (59_940, 120, 120), (44_955, 120, 90), (39_960, 120, 120),
@@ -1392,7 +1412,7 @@ final class VrRig: @unchecked Sendable {
 
     /// `releaseWaitS` is long here, so no test ends because it ran slowly. The session gets `real`
     /// in place of the fake controllers, if given.
-    init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], refreshHz: Int = 90,
+    init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], refreshHz: Int = 90, lowerHz: [Int]? = nil,
          releaseWaitS: Double = 60, holdS: Double = 60, hdr: VrHdr = .psvr2, events: VrEvents = VrEvents(),
          real: VrControllersPort? = nil) {
         self.events = events
@@ -1401,7 +1421,8 @@ final class VrRig: @unchecked Sendable {
         redial = FakeVrRedial(waits: waits)
         pending = links
         session = VrStreamSession(
-            refreshHz: refreshHz, headset: headset, controllers: real ?? controllers,
+            refreshHz: refreshHz, lowerHz: lowerHz ?? [90].filter { $0 < refreshHz }, headset: headset,
+            controllers: real ?? controllers,
             makePresenter: { [unowned self] _ in
                 let made = FakeVrPresenter(events: events, fails: presenterFails)
                 made.drawsPanelCodes = presenterDrawsPanelCodes
