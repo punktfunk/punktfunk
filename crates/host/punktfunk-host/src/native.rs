@@ -2380,8 +2380,10 @@ async fn stream_session(
             crate::encode::ChromaFormat::Yuv420
         },
     };
-    // Explicit-rate PyroWave: the client's ramp closes with one lower pin.
-    let fit_pin = hello.bitrate_kbps != 0 && codec == crate::encode::Codec::PyroWave;
+    // Explicit-rate PyroWave: the client's ramp closes with one lower pin. No ramp where the host
+    // decides.
+    let fit_pin =
+        hello.bitrate_kbps != 0 && !n.terms.host_decides && codec == crate::encode::Codec::PyroWave;
     // A VR session streams the driver's frames, whatever the host's own source.
     let source = match n.vr {
         Some(_) => Punktfunk1Source::Virtual,

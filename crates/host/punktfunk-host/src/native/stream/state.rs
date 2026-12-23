@@ -723,8 +723,10 @@ impl StreamState {
             facts.life.stop_flag().clone(),
             c.shared.ramp_open.clone(),
             // Explicit-rate PyroWave: the client's ramp closes with one lower pin, so the
-            // window lingers past pipeline-ready for it to cross.
-            !facts.terms.bitrate_auto() && c.codec == crate::encode::Codec::PyroWave,
+            // window lingers past pipeline-ready for it to cross. No ramp where the host decides.
+            !facts.terms.bitrate_auto()
+                && !facts.terms.host_decides
+                && c.codec == crate::encode::Codec::PyroWave,
         );
         let tenure = ctx.terms.tenure;
         let (mut display, pipe) = match vr {
