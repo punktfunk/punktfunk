@@ -645,6 +645,14 @@ pub(super) mod tests {
         );
         assert_eq!(of(&|h| h.lenses[3].id = 2), (false, None));
         assert_eq!(of(&|h| h.lenses.truncate(3)), (false, None));
+        // Every number of a lens counts.
+        for k in 0..29 {
+            let changed = |h: &mut CameraCalibration| match k {
+                0..9 => h.lenses[2].matrix[k / 3][k % 3] += 0.01,
+                _ => h.lenses[2].distortion[k - 9] += 1e-9,
+            };
+            assert!(!of(&changed).0, "number {k}");
+        }
     }
 
     /// The checks of the file hold here too.
