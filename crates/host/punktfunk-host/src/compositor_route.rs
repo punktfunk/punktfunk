@@ -109,7 +109,8 @@ pub(crate) fn session_is_isolated(
 /// The first steps of a connect, with a display or in VR. Drops a pending hand-back of Game
 /// Mode, so the box stays in the streamed session: keep-alive REUSE skips
 /// `create_managed_session`'s own cancel. Then points the host at the live session. Returns that
-/// session, and the compositor the `PUNKTFUNK_COMPOSITOR` pin names, else the live session's.
+/// session, the compositor the `PUNKTFUNK_COMPOSITOR` pin names, else the live session's, and
+/// whether a hand-back was running, which this waits for.
 /// `revive` as in [`resolve_compositor`].
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn follow_live_session(
@@ -117,8 +118,9 @@ fn follow_live_session(
 ) -> (
     crate::vdisplay::ActiveSession,
     Option<crate::vdisplay::Compositor>,
+    bool,
 ) {
-    crate::vdisplay::cancel_pending_tv_restore();
+    let handed_back = crate::vdisplay::cancel_pending_tv_restore();
     // Read under a pin too: a pin names a backend, not a running session, and
     // [`pinned_at_a_dead_session`] asks for this one.
     let active = live_session();
@@ -144,7 +146,7 @@ fn follow_live_session(
         );
         crate::vdisplay::compositor_for_kind(active.kind)
     };
-    (active, compositor)
+    (active, compositor, handed_back)
 }
 
 /// The session live on this box. In a test, `tests::LIVE` can name its kind.
@@ -174,18 +176,18 @@ fn steam_in_managed_session() -> bool {
 /// session outranks a live desktop beside it. A pin leaves the input backend to the operator.
 /// With no live session, input stays where it was. The socket goes first: a changed backend
 /// opens the one the file names. A seat's own host plays the seat's mode and never reads the
-/// box's sessions.
+/// box's sessions. `true` when a hand-back of Game Mode was running, which this waits for.
 #[cfg(target_os = "linux")]
-pub(crate) fn aim_vr_input() {
+pub(crate) fn aim_vr_input() -> bool {
     if crate::native::plays_seat_mode() {
         let (live, _) = crate::seats::session_switch::connect_route();
         tracing::info!(
             compositor = live.id(),
             "vr: input goes to the seat's session"
         );
-        return;
+        return false;
     }
-    let (active, mut compositor) = follow_live_session(true);
+    let (active, mut compositor, handed_back) = follow_live_session(true);
     // Read after the call above, which ends that session on a box that left it for its desktop.
     if steam_in_managed_session() {
         crate::vdisplay::point_injector_at_managed_session();
@@ -194,7 +196,7 @@ pub(crate) fn aim_vr_input() {
         crate::vdisplay::point_injector_at_game_mode();
     }
     if pf_host_config::config().compositor.is_some() {
-        return;
+        return handed_back;
     }
     match compositor {
         Some(live) => {
@@ -206,6 +208,7 @@ pub(crate) fn aim_vr_input() {
         }
         None => tracing::warn!("vr: no live graphical session, input not aimed"),
     }
+    handed_back
 }
 
 /// Blocking session probes around [`pick_compositor`]. Call off the async
@@ -243,7 +246,7 @@ pub(crate) fn resolve_compositor(
         let isolated = |c: Compositor, route: Option<&crate::vdisplay::GamescopeRoute>| {
             isolation_capable && session_is_isolated(c, route)
         };
-        let (active, detected) = follow_live_session(revive);
+        let (active, detected, _) = follow_live_session(revive);
         // Dedicated launch (`design/gamemode-and-dedicated-sessions.md`): force
         // a headless gamescope spawn at the client's mode. Env was already
         // retargeted above; pin the backend + input to the spawn. An operator

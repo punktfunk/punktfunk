@@ -225,7 +225,7 @@ mod imp {
     #[cfg(test)]
     pub(in crate::native) use tests::{
         driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, Fails,
-        AU_LEN, HANDED_OVER, HDR_OPENS,
+        AU_LEN, HANDED_OVER, HDR_OPENS, NO_SESSION,
     };
     #[cfg(test)]
     pub(in crate::native::stream) use tests::{open_video, session as vr_session};
@@ -615,6 +615,7 @@ mod imp {
                 reopened: None,
                 before: None,
                 reports: Arc::default(),
+                aim: Aim::Settled,
             };
             Ok(Some((answer, session)))
         }
@@ -1311,6 +1312,15 @@ mod imp {
         None
     }
 
+    /// Whether a desktop session is live for SteamVR to start in. A test sets
+    /// `tests::NO_SESSION`.
+    fn session_live() -> bool {
+        #[cfg(test)]
+        return !tests::NO_SESSION.load(Ordering::SeqCst);
+        #[cfg(not(test))]
+        desktop_compositor().is_some()
+    }
+
     /// A display for SteamVR on `compositor` when its desktop has no screen of its own. Game
     /// Mode is its own screen. Extends the desktop: the owner's monitors stay as they are. A
     /// desktop whose screens can't be read keeps none.
@@ -1448,6 +1458,19 @@ mod imp {
         before: Option<CapturedFrame>,
         /// Shared with this session's [`VrPoses`].
         reports: Arc<Mutex<[Reports; 2]>>,
+        /// What a start of SteamVR waits for ([`Self::aimed`]).
+        pub(in crate::native) aim: Aim,
+    }
+
+    /// Where a connect left the desktop session its game runs in, once it aimed the input there
+    /// ([`aim_vr_input`](crate::compositor_route::aim_vr_input)).
+    pub(in crate::native) enum Aim {
+        /// Nothing about it is about to change.
+        Settled,
+        /// Game Mode was handed back meanwhile: the box's own session may still be on its way up.
+        HandedBack,
+        /// The aim still waits: for Game Mode's hand-back, or for a Steam that closes a game.
+        Running(tokio::task::JoinHandle<bool>),
     }
 
     impl Drop for VrSession {
@@ -1496,10 +1519,12 @@ mod imp {
         /// one-second slices that check `stopping`: up to [`RETURN_WITHIN`], or [`Owned::by`] of
         /// a run of the host's, this session's or one under way. A slice starts SteamVR once when
         /// none of its processes runs: at bring-up, and once more after the session's first
-        /// frame. A launch whose setup stalls is ended and followed by one more
-        /// ([`VrHost::setup_stalled`]). Each slice applies the ownership rule. A dead source was
-        /// dropped first, which ended its session on the driver. A new one draws in the range the
-        /// request's plan streams. A source that does not start ends the session with its cause.
+        /// frame. A launch waits for the desktop session ([`Self::aimed`]), up to
+        /// [`RETURN_WITHIN`], and is then tried without it. A launch whose setup stalls is ended
+        /// and followed by one more ([`VrHost::setup_stalled`]). Each slice applies the ownership
+        /// rule. A dead source was dropped first, which ended its session on the driver. A new
+        /// one draws in the range the request's plan streams. A source that does not start ends
+        /// the session with its cause.
         pub(in crate::native::stream) fn start(
             &mut self,
             req: &BuildRequest,
@@ -1523,7 +1548,7 @@ mod imp {
                     if stopping() {
                         anyhow::bail!("the session stopped while its vr source started");
                     }
-                    if !launched && may {
+                    if !launched && may && (self.aimed() || Instant::now() >= deadline) {
                         if let Some((by, launch)) = self.host.ensure_running(&stopping)? {
                             launched = true;
                             self.relaunched |= self.streamed && launch;
@@ -1557,6 +1582,16 @@ mod imp {
                 }
                 drop(source);
                 std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        /// Whether the desktop session SteamVR starts in is there to stay: the aim is through, and
+        /// the session a hand-back of Game Mode brings back is live.
+        fn aimed(&self) -> bool {
+            match &self.aim {
+                Aim::Settled => true,
+                Aim::HandedBack => session_live(),
+                Aim::Running(aim) => aim.is_finished() && session_live(),
             }
         }
 
@@ -2092,6 +2127,9 @@ mod imp {
         pub(in crate::native) fn driver_connected() -> bool {
             started_host().is_some_and(|h| h.server.driver_connected())
         }
+
+        /// No desktop session is live.
+        pub(in crate::native) static NO_SESSION: AtomicBool = AtomicBool::new(false);
 
         /// Encoders this test process opened in HDR, or was asked to.
         pub(in crate::native) static HDR_OPENS: AtomicU32 = AtomicU32::new(0);
@@ -2717,6 +2755,7 @@ mod imp {
                 reopened: None,
                 before: None,
                 reports: Arc::default(),
+                aim: Aim::Settled,
             }
         }
 

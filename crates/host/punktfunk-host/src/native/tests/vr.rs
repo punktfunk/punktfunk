@@ -9,7 +9,7 @@ use super::*;
 use crate::native::stream::vr::{
     driver_connected, encoders_fail, fake_steamvr, listening, opened, started_host, Fails,
     SteamvrSetup, AGAIN_WITHIN, AU_LEN, END_WITHIN, HANDED_OVER, HDR_OPENS, KEEP_FOR, KILL_WITHIN,
-    LEFT_WITHIN, QUIT_WITHIN, RETURN_WITHIN, SETUP_WITHIN, START_WITHIN, TERM_WITHIN,
+    LEFT_WITHIN, NO_SESSION, QUIT_WITHIN, RETURN_WITHIN, SETUP_WITHIN, START_WITHIN, TERM_WITHIN,
 };
 use pf_vr::proto::VERSION;
 use punktfunk_core::client::{ConnectParams, NativeClient};
@@ -3450,7 +3450,8 @@ fn game_mode(
 }
 
 /// The [`game_mode`] whose `systemctl` holds a call that names `verb` until the test calls [`go`].
-/// The call itself leaves the file `held` in the home.
+/// The call itself leaves the file `held` in the home. It ends by itself after 20 s: it has the
+/// child's output open, and [`bounded`] reads that to its end.
 fn slow_game_mode(
     child: &mut std::process::Command,
     home: &std::path::Path,
@@ -3460,7 +3461,8 @@ fn slow_game_mode(
     let socket = game_mode(child, home, record);
     let script = format!(
         "#!/bin/sh\ncase \"$*\" in *{verb}*) : > \"$HOME/held\"\n\
-         while [ ! -e \"$HOME/go\" ]; do sleep 0.05; done;; esac\nexit 0\n"
+         i=0; while [ ! -e \"$HOME/go\" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done;; \
+         esac\nexit 0\n"
     );
     std::fs::write(home.join("bin/systemctl"), script).expect("a systemctl");
     socket
@@ -3761,4 +3763,135 @@ fn a_rebuild_releases_no_game_mode_left_behind() {
     assert_eq!(hand_back_planned(), Some(false), "still held");
     resolve(true);
     assert_eq!(hand_back_planned(), None, "nothing is held");
+}
+
+/// A VR connect whose aim is held at the release of a Game Mode left behind, on a host that has
+/// to start SteamVR: the client and that SteamVR. The aim goes on at [`go`].
+fn held_aim(port: u16) -> (NativeClient, Arc<crate::native::stream::vr::FakeSteamvr>) {
+    goes_live(crate::vdisplay::ActiveKind::DesktopKde);
+    crate::inject::set_backend_id("libei");
+    let fake = fake_steamvr(SteamvrSetup::default());
+    let _host = host(port, 0);
+    let client = dial(port, Some(headset()));
+    assert!(client.vr().is_some());
+    (client, fake)
+}
+
+/// SteamVR is started once a slow aim is through, not before, and the session streams.
+#[test]
+fn a_slow_aim_delays_the_steamvr_start() {
+    const NAME: &str = "a_slow_aim_delays_the_steamvr_start";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, LEFT, "unmask")
+    })
+    .is_some()
+    {
+        return;
+    }
+    let (client, fake) = held_aim(20018);
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(seen(&fake).0, 0, "launches while the aim runs");
+    go();
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 1);
+}
+
+/// A session stopped while its start waits for the aim ends within a slice of the wait, and
+/// starts no SteamVR.
+#[test]
+fn a_stop_ends_the_wait_for_a_slow_aim() {
+    use crate::inject::{default_backend, Backend};
+    const NAME: &str = "a_stop_ends_the_wait_for_a_slow_aim";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, LEFT, "unmask")
+    })
+    .is_some()
+    {
+        return;
+    }
+    let (client, fake) = held_aim(20019);
+    let quit = Instant::now();
+    client.disconnect_quit();
+    let ended = || started_host().is_some_and(|h| h.held().is_none());
+    assert!(by(quit + Duration::from_secs(2), ended));
+    assert_eq!(default_backend(), Backend::Libei, "the aim still runs");
+    std::thread::sleep(RETURN_WITHIN);
+    assert_eq!(seen(&fake).0, 0);
+    go();
+}
+
+/// A start waits [`RETURN_WITHIN`] for the aim, then starts SteamVR without it.
+#[test]
+fn a_start_goes_on_without_an_aim_that_takes_too_long() {
+    use crate::inject::{default_backend, Backend};
+    const NAME: &str = "a_start_goes_on_without_an_aim_that_takes_too_long";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, LEFT, "unmask")
+    })
+    .is_some()
+    {
+        return;
+    }
+    let (client, fake) = held_aim(20020);
+    let from = Instant::now();
+    trailed(&client, |n| n >= 1);
+    let waited = from.elapsed();
+    assert_eq!(seen(&fake).0, 1);
+    let least = RETURN_WITHIN - Duration::from_secs(1);
+    assert!(
+        (least..RETURN_WITHIN + MARGIN).contains(&waited),
+        "{waited:?}"
+    );
+    assert_eq!(default_backend(), Backend::Libei, "the aim still runs");
+    go();
+}
+
+/// A VR connect during a hand-back of Game Mode, which ends before the connect does or, `late`,
+/// after it. The box's own session is up only later: SteamVR is started then.
+fn session_after_hand_back(port: u16, late: bool) {
+    goes_live(crate::vdisplay::ActiveKind::Gaming);
+    let fake = fake_steamvr(SteamvrSetup::default());
+    let _host = host(port, 0);
+    adopted();
+    assert!(crate::vdisplay::release_managed_session(), "one is held");
+    assert!(wait_for(|| at_home("held").exists()), "it runs");
+    NO_SESSION.store(true, Ordering::SeqCst);
+    let client = std::thread::spawn(move || dial(port, Some(headset())));
+    assert!(wait_for(|| opened() == 1));
+    if !late {
+        std::thread::sleep(Duration::from_millis(500));
+        go();
+    }
+    let client = client.join().expect("the client");
+    assert!(client.vr().is_some());
+    go();
+    std::thread::sleep(Duration::from_millis(1_700));
+    assert_eq!(seen(&fake).0, 0, "launches with no session");
+    NO_SESSION.store(false, Ordering::SeqCst);
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 1);
+}
+
+#[test]
+fn a_start_after_a_hand_back_waits_for_the_session() {
+    const NAME: &str = "a_start_after_a_hand_back_waits_for_the_session";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_none()
+    {
+        session_after_hand_back(20021, false);
+    }
+}
+
+#[test]
+fn a_start_after_a_late_hand_back_waits_for_the_session() {
+    const NAME: &str = "a_start_after_a_late_hand_back_waits_for_the_session";
+    if child_with(NAME, true, |c, home| {
+        slow_game_mode(c, home, TAKEN, "unset-environment")
+    })
+    .is_none()
+    {
+        session_after_hand_back(20022, true);
+    }
 }

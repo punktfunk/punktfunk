@@ -741,14 +741,17 @@ pub fn watch_steam_game_exit(
     )
 }
 
-/// Cancel a pending TV-session restore: a client (re)connected. No-op off Linux.
+/// Cancel a pending TV-session restore: a client (re)connected. Waits for a running one, and
+/// says whether it did. No-op off Linux.
 #[cfg(target_os = "linux")]
-pub fn cancel_pending_tv_restore() {
-    gamescope::cancel_pending_restore();
+pub fn cancel_pending_tv_restore() -> bool {
+    gamescope::cancel_pending_restore()
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn cancel_pending_tv_restore() {}
+pub fn cancel_pending_tv_restore() -> bool {
+    false
+}
 
 /// Whether managed gamescope can stand a session up from nothing (SteamOS
 /// `gamescope-session` or Bazzite `gamescope-session-plus`). Lets connect

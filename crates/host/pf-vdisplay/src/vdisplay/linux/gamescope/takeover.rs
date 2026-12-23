@@ -1462,18 +1462,19 @@ fn watch_for_relogin_storm(before: Option<u64>) {
 
 /// Keep-alive reuse never calls `create_managed_session`; skip this and a reconnect inside the
 /// linger window restarts autologin under the live session. A running hand-back is waited out:
-/// racing past it brings Game Mode back under a fresh takeover.
-pub fn cancel_pending_restore() {
+/// racing past it brings Game Mode back under a fresh takeover. `true` when one was: the box's
+/// own session may still be on its way up.
+pub fn cancel_pending_restore() -> bool {
     let mut t = takeover();
     let mut told = false;
     loop {
         match t.hand_back.cancel() {
-            Cancel::Nothing => return,
+            Cancel::Nothing => return told,
             Cancel::Cancelled => {
                 tracing::info!(
                     "gamescope: client (re)connected — cancelled the pending TV-session restore"
                 );
-                return;
+                return told;
             }
             Cancel::Wait => {
                 if !std::mem::replace(&mut told, true) {

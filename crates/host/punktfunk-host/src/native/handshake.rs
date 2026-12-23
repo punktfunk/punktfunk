@@ -699,14 +699,18 @@ pub(super) async fn negotiate(
         .context("client-requested mode")?;
     crate::encode::validate_refresh(hello.mode.refresh_hz).context("client-requested mode")?;
 
-    let (mut compositor, mut gamescope_route) = match vr {
-        Some(_) => {
-            // No display, but the keys and the mouse need a session to go to. A miss costs them,
-            // never the connect.
-            #[cfg(target_os = "linux")]
-            aim_vr_input().await;
-            (None, None)
+    // No display, but the keys and the mouse need a session to go to. A miss costs them, never the
+    // connect.
+    #[cfg(target_os = "linux")]
+    let vr = match vr {
+        Some((answer, mut session)) => {
+            session.aim = aim_vr_input().await;
+            Some((answer, session))
         }
+        None => None,
+    };
+    let (mut compositor, mut gamescope_route) = match vr {
+        Some(_) => (None, None),
         None => negotiate_compositor(&n, &hello).await?,
     };
     // A joiner streams the owner's display, so it runs on the owner's compositor and route.
@@ -1812,17 +1816,26 @@ const VR_AIM_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// [`aim_vr_input`](crate::compositor_route::aim_vr_input) off the async thread, waited for at
 /// most [`VR_AIM_WITHIN`]: a running hand-back of Game Mode or a Steam that closes a game holds
-/// it for longer. It then finishes by itself, and input arrives once it has.
+/// it for longer. It then finishes by itself. Input arrives once it has, and the session starts
+/// SteamVR after it.
 #[cfg(target_os = "linux")]
-async fn aim_vr_input() {
-    let aim = tokio::task::spawn_blocking(crate::compositor_route::aim_vr_input);
-    match tokio::time::timeout(VR_AIM_WITHIN, aim).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => tracing::warn!(error = %e, "vr: input not aimed at the live session"),
-        Err(_) => tracing::warn!(
-            waited = ?VR_AIM_WITHIN,
-            "vr: input not aimed yet, the connect goes on without it"
-        ),
+async fn aim_vr_input() -> super::stream::vr::Aim {
+    use super::stream::vr::Aim;
+    let mut aim = tokio::task::spawn_blocking(crate::compositor_route::aim_vr_input);
+    match tokio::time::timeout(VR_AIM_WITHIN, &mut aim).await {
+        Ok(Ok(true)) => Aim::HandedBack,
+        Ok(Ok(false)) => Aim::Settled,
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "vr: input not aimed at the live session");
+            Aim::Settled
+        }
+        Err(_) => {
+            tracing::warn!(
+                waited = ?VR_AIM_WITHIN,
+                "vr: input not aimed yet, the connect goes on without it"
+            );
+            Aim::Running(aim)
+        }
     }
 }
 
