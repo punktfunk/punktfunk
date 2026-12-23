@@ -1,0 +1,142 @@
+//! A list of rows.
+//!
+//! A screen hands over its rows as data, in the order they stand in, and hears of a row by its
+//! place in them. What concerns every row is found in the data: the headings, the room for a dot,
+//! which of two rows with one id is which. The tree moves the rest: focus is the cursor, the scroll
+//! follows it, a finger drags and flings the rows, and a step past an end pushes them.
+//!
+//! A row's node is called by [`RowSpec::id`], so a step can take focus to it by that name. A row
+//! keeps its focus and its motion for as long as it keeps its id, wherever it goes in the list.
+
+use super::row::{Heading, Row};
+use crate::anim::springs;
+use crate::pointer::PointerKind;
+use crate::render::Painted;
+use crate::theme::{corner, space};
+use crate::view::prelude::*;
+use crate::widgets::{dot_gutter, row_key, track_at, Control, RowSpec, FOOT_DETAIL_H, ROW_MAX_W};
+use pf_client_core::menu_nav::MenuDir;
+
+/// The rows, in the form column. The list takes the height that is left on its screen.
+#[component]
+pub(crate) fn List(
+    rows: Vec<RowSpec>,
+    /// The row that has focus when the list comes. Without it that is the first one.
+    #[props(default)]
+    at: Option<usize>,
+    /// The list stands in a card that somebody else draws: its rows are as wide as that, and
+    /// have no outline of their own.
+    #[props(default)]
+    card: bool,
+    /// OK, a click or a tap on a row, also on one that is not enabled.
+    onpick: EventHandler<usize>,
+    /// Left (−1) or right (1) on a row. Without it such a step is refused.
+    onadjust: Option<EventHandler<(usize, i32)>>,
+    /// A press on a slider's track, and how far along it, 0–1.
+    onseek: Option<EventHandler<(usize, f32)>>,
+    /// Focus came to a row, also in a move whose pulse the screen's step then answers with. A row
+    /// that focus stays on says nothing when its place changes: keep which one it is.
+    onfocus: Option<EventHandler<usize>>,
+) -> Element {
+    let dots = dot_gutter(&rows, 1.0);
+    let keys: Vec<_> = (0..rows.len()).map(|i| key(&rows, i)).collect();
+    let nodes = rows.into_iter().zip(keys).enumerate();
+    let nodes = nodes.flat_map(|(i, (mut row, id))| {
+        let heading = row.header.take().map(|words| {
+            rsx! {
+                paint {
+                    key: "{id} heading",
+                    painter: Painted::new(Heading(words)),
+                    enter: Enter::Row(i),
+                }
+            }
+        });
+        let row = rsx! {
+            Line {
+                key: "{id}",
+                id, i, row, dots, card,
+                at: at == Some(i),
+                onpick, onadjust, onseek, onfocus,
+            }
+        };
+        heading.into_iter().chain([row])
+    });
+    rsx! {
+        scroll { grow: true, center: true, edge: !card,
+            column {
+                fill: true,
+                max_width: (!card).then_some(ROW_MAX_W),
+                gap: space::ROW_GAP,
+                group: Group::Column,
+                recoil: Recoil::Each(Axis::Vertical),
+                {nodes}
+            }
+        }
+    }
+}
+
+/// One row, which runs again only when something of its own changed.
+#[component]
+fn Line(
+    id: String,
+    i: usize,
+    row: RowSpec,
+    dots: f64,
+    card: bool,
+    at: bool,
+    onpick: EventHandler<usize>,
+    onadjust: Option<EventHandler<(usize, i32)>>,
+    onseek: Option<EventHandler<(usize, f32)>>,
+    onfocus: Option<EventHandler<usize>>,
+) -> Element {
+    let knob = match row.control {
+        Control::Toggle(on) => Some(To(f64::from(u8::from(on)), springs::FOCUS.kc())),
+        _ => None,
+    };
+    let track = row.clone();
+    rsx! {
+        paint {
+            id,
+            focusable: corner::BLOCK,
+            autofocus: at,
+            label: row.spoken(),
+            value: row.value.clone().filter(|_| row.adjustable),
+            number: knob,
+            painter: Painted::new(Row { spec: row, dots, card }),
+            enter: Enter::Row(i),
+            onactivate: move |_| onpick.call(i),
+            onfocus: move |_| onfocus.iter().for_each(|f| f.call(i)),
+            onmove: move |e: Event<MenuDir>| {
+                let by = match *e.data() {
+                    MenuDir::Left => -1,
+                    MenuDir::Right => 1,
+                    _ => return,
+                };
+                onadjust.iter().for_each(|f| f.call((i, by)));
+            },
+            onpointer: move |e: Event<Touched>| {
+                let at = e.data();
+                let on = track_at(&track, at.x, at.width, dots);
+                if let (PointerKind::Press, Some(f), Some(to)) = (at.kind, onseek, on) {
+                    f.call((i, to));
+                }
+            },
+        }
+    }
+}
+
+/// What finds row `i` again: its id, and for one with the id of a row above it how many there
+/// are, or its place.
+fn key(rows: &[RowSpec], i: usize) -> String {
+    match row_key(rows, i) {
+        (Some(id), 0) => id,
+        (id, n) => format!("{}#{n}", id.unwrap_or_default()),
+    }
+}
+
+/// The room of the line under a list, whose words the shell draws from
+/// [`ScreenState::foot`](crate::screens::ScreenState::foot).
+#[component]
+pub(crate) fn Foot() -> Element {
+    rsx! { column { height: FOOT_DETAIL_H } }
+}

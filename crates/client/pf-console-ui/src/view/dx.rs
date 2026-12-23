@@ -639,7 +639,7 @@ pub(super) mod exports {
     pub(crate) use crate::render::{
         Absent, Align, Enter, Follow, Input, Pin, Recoil, Slide, Span, To, Touched,
     };
-    pub(crate) use dioxus_core::{use_hook, Element, Event};
+    pub(crate) use dioxus_core::{use_hook, Element, Event, EventHandler};
     pub(crate) use dioxus_core_macro::{component, rsx, Props};
     pub(crate) use dioxus_hooks::{use_memo, use_signal};
     pub(crate) use dioxus_signals::{Memo, ReadableExt, Signal, WritableExt};

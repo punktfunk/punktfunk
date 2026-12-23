@@ -1,35 +1,17 @@
 //! What the choice of a preset looks like: a row for each, and one for none.
 
 use super::{BindPreset, Msg};
-use crate::render::Painted;
 use crate::screens::Ctx;
-use crate::theme::{corner, space};
+use crate::view::kit::{Foot, List};
 use crate::view::{prelude::*, Drawn};
-use crate::widgets::{RowSpec, FOOT_DETAIL_H, ROW_MAX_W};
+use crate::widgets::RowSpec;
 
-/// The choices in the form column, over the line of the foot.
+/// The choices, over the line of the foot.
 #[component]
 pub(crate) fn View(rows: Vec<RowSpec>) -> Element {
     rsx! {
-        scroll { grow: true, center: true, edge: true,
-            column {
-                fill: true,
-                max_width: ROW_MAX_W,
-                gap: space::ROW_GAP,
-                recoil: Recoil::Each(Axis::Vertical),
-                for (i, row) in rows.into_iter().enumerate() {
-                    paint {
-                        key: "{i}",
-                        focusable: corner::BLOCK,
-                        label: row.spoken(),
-                        painter: Painted::new(row),
-                        enter: Enter::Row(i),
-                        onactivate: move |_| send(Msg::Choose(i)),
-                    }
-                }
-            }
-        }
-        column { height: FOOT_DETAIL_H }
+        List { rows, onpick: |i| send(Msg::Choose(i)) }
+        Foot {}
     }
 }
 

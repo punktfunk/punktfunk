@@ -6,12 +6,13 @@
 //! to `step`. A frame has messages of its own, and they are taken before it paints.
 //!
 //! [`Host`] is under that: one component and the tree it is drawn in, for what is drawn from a
-//! component and is no screen, as the panel of stats over a stream.
+//! component and is no screen, as the panel of stats over a stream. [`kit`] is what the screens'
+//! components are made of.
 
 mod dx;
 mod hosted;
+pub(crate) mod kit;
 pub(crate) mod prelude;
-mod row;
 #[cfg(test)]
 mod tests;
 

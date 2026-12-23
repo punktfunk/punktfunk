@@ -406,8 +406,8 @@ impl Foot<'_> {
 
 /// A section header's band above its row, and its baseline's rise over the row: the text
 /// stays clear of the plate, stretched in flight, on the row below.
-const HEADER_H: f64 = 44.0;
-const HEADER_RISE: f64 = 18.0;
+pub(crate) const HEADER_H: f64 = 44.0;
+pub(crate) const HEADER_RISE: f64 = 18.0;
 pub const ROW_MAX_W: f64 = 620.0;
 /// The least height a list keeps when a tray takes the screen's foot, dp: two rows and the
 /// gap between them.
@@ -534,13 +534,24 @@ fn track_rect(cell: Rect, row: &RowSpec, k: f64, dot_gutter: f64) -> Rect {
     )
 }
 
+/// How far along its slider's track, 0–1, `x` is on `row`, `w` wide. A press as far as
+/// [`TRACK_REACH`] past an end is on that end. `None` beside it, and on any other row.
+/// `dot_gutter` is that of the list. Design units.
+pub(crate) fn track_at(row: &RowSpec, x: f64, w: f64, dot_gutter: f64) -> Option<f32> {
+    let cell = Rect::from_wh(w as f32, ROW_H as f32);
+    let track = track_rect(cell, row, 1.0, dot_gutter);
+    let (x, reach) = (x as f32, TRACK_REACH as f32);
+    let on = !track.is_empty() && x >= track.left - reach && x < track.right + reach;
+    on.then(|| ((x - track.left) / track.width()).clamp(0.0, 1.0))
+}
+
 /// How far a stepped value slips before springing back, design units.
 /// One sprung offset plus a crossfade: rows draw a single text run, not neighbouring values.
 const SLIP_DP: f64 = 14.0;
 /// Cap so a held repeat is one travel, not a value thrown off the row.
 const SLIP_MAX: f64 = 22.0;
 /// Mount rise, design units: the same as the carousel's `crate::anim::ENTER_RISE`.
-const ROW_RISE: f64 = 12.0;
+pub(crate) const ROW_RISE: f64 = 12.0;
 
 /// Room above a list's first row and left of its column for the plate's outset, design units.
 pub(crate) const PLATE_AIR: f64 = 12.0;
@@ -794,9 +805,9 @@ struct RowState {
 /// A row across frames: its [`RowSpec::id`] and how many rows above it carry the same id, or
 /// its place in the list where it has none. Never its label: one label can name two rows,
 /// and a label changes with the row's state and with the language.
-type RowKey = (Option<String>, usize);
+pub(crate) type RowKey = (Option<String>, usize);
 
-fn row_key(rows: &[RowSpec], i: usize) -> RowKey {
+pub(crate) fn row_key(rows: &[RowSpec], i: usize) -> RowKey {
     match &rows[i].id {
         Some(id) => {
             let twins = rows[..i]
