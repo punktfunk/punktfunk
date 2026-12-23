@@ -111,7 +111,8 @@ pf_hands_lever(pf_hands *hands, int side, const float lever[3]);
  * clock: the caller fits the controller's clock to it. gyro: rad/s, accel: m/s^2, both in the sensor's axes, as
  * reported. turn: the controller's own orientation from the same report (sensor axes, its own world with gravity
  * along -y), or NULL; it finds a hand before its first pose from the lights and refuses a pose that tips the
- * controller over. One more than 1 % from unit length counts as NULL.
+ * controller over: by more than 7 to 10 degrees at rest, by more still in motion. One more than 1 % from unit length
+ * counts as NULL.
  * A report with a number that is not finite is dropped. Against the report before it: up to 500 ms older, or less
  * than 1 ms later, it is dropped; more than 500 ms away either way, the hand starts again as in a new object and is
  * found again from the lights.

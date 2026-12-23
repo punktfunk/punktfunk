@@ -630,9 +630,6 @@ fn a_controller_at_rest_is_never_shown_turned_round() {
 /// 0.1 s before, and not while reports are lost: three, for which the solver goes by the last one,
 /// or eight and more, for which it does not, also where it was followed into that gap. The second
 /// right exposure places it again.
-///
-/// Not in the list: 15 or 20 degrees while the hand is followed. The follow step gets there in
-/// steps under the limit.
 #[test]
 fn a_slip_the_sensor_did_not_feel_is_refused() {
     let (level, askew) = ([0.3, 0.0, 0.0], [0.9, 0.4, 0.0]);
@@ -683,6 +680,36 @@ fn a_touch_lets_no_flip_in() {
     }
 }
 
+/// The follow step can walk to a slip of 15 to 25 degrees, each step under the limit. It gets no
+/// further than 10 degrees and is back within 0.35 s, 20 exposures. Not in the list: turned by
+/// [-0.4, 0.2, 0.0] it can still end up there.
+#[test]
+fn small_slips_do_not_add_up() {
+    for turn in [[0.3, 0.0, 0.0], [0.9, 0.4, 0.0]] {
+        for (degrees, gone) in [
+            (15.0, 0),
+            (20.0, 0),
+            (25.0, 0),
+            (15.0, 6),
+            (20.0, 6),
+            (25.0, 6),
+        ] {
+            let mut w = World::at_rest(rig(), turn);
+            w.turned(60, |side, _| Some(at_rest(side, turn)));
+            w.turned(gone, |_, _| None);
+            let off = w.turned(90, |side, _| Some(slipped(side, turn, degrees)));
+            let most = off
+                .iter()
+                .flatten()
+                .flatten()
+                .fold(0.0f64, |a, &b| a.max(b));
+            let slip = (turn, degrees, gone);
+            assert!(most < 10.0, "{slip:?}: shown turned by {most:.1}");
+            assert_eq!(wrong(&off[20..]), 0, "{slip:?}: still shown turned");
+        }
+    }
+}
+
 /// A hand first found slipped, and shown so for two seconds, is put right within 0.12 s of the
 /// first right exposure: the turn it had has no hold on it.
 #[test]
@@ -699,13 +726,13 @@ fn a_hand_first_found_slipped_is_put_right() {
 
 /// A controller turns and its sensor misses it, as past the end of its range. The sensor's down
 /// comes back at the pace of `GRAVITY_GAIN` in `vendor/halliday/sense.rs`. The lights are believed
-/// once a right fit is under the limit or the expected turn's down is 10 degrees off. By that rule
-/// the longest wait is 0.32 s, after a turn of 27 degrees; with the solves that confirm the pose,
-/// 21 exposures.
+/// once it is within 10 degrees of them or the expected turn's down is 12 degrees off. The follow
+/// step can keep the expected turn's nearer, after up to 30 degrees: 0.75 s then, and with the
+/// solves that confirm the pose, 47 exposures.
 #[test]
 fn a_turn_the_sensor_missed_is_believed_soon() {
     let turn = [0.3, 0.0, 0.0];
-    for degrees in [27.0f64, 30.0, 60.0, 90.0, 120.0] {
+    for degrees in [20.0f64, 27.0, 30.0, 60.0, 90.0, 120.0] {
         let mut w = World::at_rest(rig(), turn);
         w.turned(60, |side, _| Some(at_rest(side, turn)));
         w.at = Box::new(move |side, _| slipped(side, turn, degrees));
@@ -725,7 +752,7 @@ fn a_turn_the_sensor_missed_is_believed_soon() {
             off.extend(w.turned(1, |side, _| Some(slipped(side, turn, degrees))));
         }
         let waited = until_right(&off);
-        assert!(waited <= 21, "{degrees}: waited {waited}");
+        assert!(waited <= 47, "{degrees}: waited {waited}");
     }
 }
 

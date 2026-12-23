@@ -46,6 +46,8 @@ no Windows build compiles the solver.
   - `kTippedDeg`: a fit that puts down in another place than the motion sensor does is refused, in all three
     steps, while the expected turn's down agrees with the sensor's (`kLevelDeg`). A device that
     keeps turning for 0.25 s without a solve is let go (`kCalmRadS`).
+  - `kMostTippedDeg`: at rest no fit puts down further off than 10 degrees, so small slips don't add up. One
+    that tips the device by less passes, and in some attitudes a larger one still gets in by steps.
   - `joint_silent`: a device without a motion report within 100 ms of the exposure is followed, unchecked,
     but not searched for.
 - `joint_pose_solver.hpp`: added `WorkBudget`, `budget_spend` and `budget_refine_steps`, the work
@@ -86,12 +88,13 @@ table is the source of `../../src/hands/light_table.rs`, which says so.
 
 Diff the new commit against the one above for the paths listed, port what applies by hand and
 keep this list current. `cargo test -p pf-psvr2 --features hands` then checks the solver on
-made-up motion. Of the changes above it sees seven: each of these, taken out, fails a test.
+made-up motion. Of the changes above it sees eight: each of these, taken out, fails a test.
 
 - B, `K_OWN`, and D, `K_REALIGN`
 - a restart keeps how surely the biases are known
 - `gyro_noise_per_rate`
 - `kTippedDeg`
+- `kMostTippedDeg`
 - `joint_silent`
 - `kCalmRadS`
 
