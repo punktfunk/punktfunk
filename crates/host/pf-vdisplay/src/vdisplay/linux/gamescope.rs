@@ -1389,6 +1389,12 @@ impl SteamSession {
         SteamSession(Scope::Box)
     }
 
+    /// The kind a session that attaches to a gamescope has. A mirrored gamescope head is captured
+    /// under no gamescope rule, and this gamescope's reliable node needs them.
+    pub(crate) fn kind(self) -> crate::DisplayKind {
+        crate::DisplayKind::Own(crate::Compositor::Gamescope)
+    }
+
     /// This gamescope's node as an output: attach only. It keeps its mode, and input stays where
     /// it points. `asked` stands for a size or rate that the running gamescope does not name.
     pub(crate) fn output(self, asked: Mode) -> Result<VirtualOutput> {
