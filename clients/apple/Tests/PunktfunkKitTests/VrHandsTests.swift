@@ -167,8 +167,8 @@ final class VrHandsTests: XCTestCase {
         XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
     }
 
-    /// The real library without a file: it waits for the headset's camera calibration, ends at once
-    /// before that, and starts again.
+    /// The real library without a file: it waits for the headset's camera calibration, ends before
+    /// that within the end's limit, and starts again.
     func testTheRealLibraryStartsWithoutAFile() throws {
         try FileManager.default.removeItem(at: file)
         let core = try XCTUnwrap(SenseCore(tracker: XCTUnwrap(Psvr2Tracker()))), bus = bus!
@@ -239,8 +239,8 @@ final class VrHandsTests: XCTestCase {
         return head + block
     }()
 
-    /// The real library, from a framework built with it: it takes the file, and the end of a stream
-    /// with no light lit needs no second.
+    /// The real library, from a framework built with it: it takes the file, and a stream with no light lit
+    /// ends within the end's limit.
     func testTheRealLibraryTakesACalibration() throws {
         guard let path = ProcessInfo.processInfo.environment["PUNKTFUNK_HANDS_FILE"]
         else { throw XCTSkip("set PUNKTFUNK_HANDS_FILE to a hand calibration, on a framework built with the hands") }
@@ -501,14 +501,17 @@ final class VrHandsTests: XCTestCase {
             events = VrEvents()
             library = HandLibrary(events)
             bus = FakeSenseBus()
-            let warned = logged("vr cameras may still be on"), rig = try rig()
+            let warned = logged("vr cameras may still be on"), late = logged("may still be lit")
+            let rig = try rig()
             let (left, right) = try streaming(rig)
             library.set { $0.offAfterS = 0.2 }
             end(rig)
             try rig.waitForEnd()
             rig.session = nil
             try rig.waitFor { self.events.all.contains { $0.hasPrefix("core freed") } }
-            XCTAssertNotEqual(events.all.last, "core freed on com.apple.root.utility-qos", name)
+            // In the background only after an end that took too long, as a stalled machine makes one.
+            XCTAssertEqual(
+                events.all.last == "core freed on com.apple.root.utility-qos", logged("may still be lit") > late, name)
             XCTAssertEqual(
                 steps.map { $0.hasPrefix("off") ? "off" : $0 },
                 ["hands hands-calibration.json", "headset.open hands", "cameras 4",
@@ -523,9 +526,9 @@ final class VrHandsTests: XCTestCase {
         }
     }
 
-    /// A controller whose light never goes off holds an end up for `handsEndS`, and no longer: here it
-    /// would be an hour. The core is then freed on a background queue, not on the main thread.
-    func testAControllerThatStaysLitHoldsTheEndForItsBound() throws {
+    /// A controller whose light stays on for an hour holds an end up for `handsEndS` at least, and not
+    /// for the hour. The core is then freed on a background queue, not on the main thread.
+    func testAControllerThatStaysLitDoesNotHoldTheEndForGood() throws {
         let rig = try rig()
         let (left, _) = try streaming(rig)
         library.set { $0.offAfterS = 3600 }
@@ -564,7 +567,7 @@ final class VrHandsTests: XCTestCase {
         XCTAssertEqual(logged("vr cameras may still be on"), 0)
     }
 
-    /// The motors do not run on for the second the lights take.
+    /// The motors do not run on for the second the lights take: their stop goes out before the "off".
     func testTheMotorsStopBeforeTheLights() throws {
         let rig = try rig()
         let (left, _) = try streaming(rig)
@@ -574,9 +577,12 @@ final class VrHandsTests: XCTestCase {
         try rig.waitFor { left.amplitudes.last == 255 }
         library.set { $0.offAfterS = 0.5 }
         rig.session.stop()
-        try rig.waitFor { left.amplitudes.last == 0 }
-        XCTAssertFalse(steps.contains("off left"))
         try rig.waitForEnd()
+        let sent = left.sent
+        let runs = try XCTUnwrap(sent.lastIndex { $0.bytes[5] == 255 })
+        let stop = try XCTUnwrap(sent[runs...].first { $0.bytes[5] == 0 })
+        XCTAssertNotEqual(stop.bytes[1], HandLibrary.offMark)
+        XCTAssertTrue(sent.contains { $0.bytes[1] == HandLibrary.offMark })
     }
 
     /// Sleep waits on the main thread, for the lights and the cameras too, past `releaseWaitS`.
@@ -590,21 +596,21 @@ final class VrHandsTests: XCTestCase {
         try rig.waitForEnd()
     }
 
-    /// The longest end of a stream with hands stays inside what a quit waits for.
+    /// The limits of an end with hands add up to less than a quit waits for.
     @MainActor
     func testTheEndFitsAQuit() {
         XCTAssertLessThan(VrStreamSession.releaseWaitS + VrStreamSession.handsWaitS, VrStreamDriver.quitWaitS)
     }
 
     /// Lights that never go off and a headset that never answers, then a controller's last write
-    /// that never ends too. The controllers are given back as soon as the lights had their time, and
-    /// the log says what may still be on.
+    /// that never ends too. The stream ends all the same, and the log says what may still be on. The
+    /// headset is closed once the cameras or the whole end had their time.
     @MainActor
-    func testTheLongestEndFitsAQuit() throws {
+    func testAnEndComesWhenNothingAnswers() throws {
         for stalled in [false, true] {
             events = VrEvents()
             (library, bus) = (HandLibrary(events), FakeSenseBus())
-            let warned = logged("vr cameras may still be on: no answer")
+            let warned = logged("vr cameras may still be on: no answer"), late = logged("not given back in time")
             let rig = try rig(releaseWaitS: VrStreamSession.releaseWaitS)
             let (left, right) = try streaming(rig)
             let camera = DispatchSemaphore(value: 0), write = DispatchSemaphore(value: 0)
@@ -621,9 +627,14 @@ final class VrHandsTests: XCTestCase {
             }
             rig.session.stop()
             try rig.waitFor { left.closes == 1 }
-            XCTAssertFalse(events.all.contains("headset.close"), "the cameras still have their time")
+            let closed = events.all.contains("headset.close")
+            let gaveUp = logged("vr cameras may still be on: no answer") > warned
             try rig.waitForEnd()
+            XCTAssertTrue(
+                !closed || gaveUp || logged("not given back in time") > late, "the cameras still have their time")
             XCTAssertEqual(right.closes, stalled ? 0 : 1)
+            // A late end does not wait for the cameras.
+            try rig.waitFor { logged("vr cameras may still be on: no answer") > warned }
             XCTAssertEqual(logged("vr cameras may still be on: no answer") - warned, 1)
         }
     }

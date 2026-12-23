@@ -9,7 +9,7 @@ import PunktfunkCore
 /// a real-time one may call. `calibrate`, `handsStatus` and a transfer of the camera calibration
 /// wait for another call's solve: at most 15 ms of work, longer when the thread waits for a core
 /// (134 ms measured on a loaded Mac).
-/// Not final: a test answers for the hand library, which the usual framework is built without.
+/// Not final: a test answers in place of the hand library, which the Mac's framework is built with.
 class SenseCore: @unchecked Sendable {
     private let handle: OpaquePointer
     private let free: @Sendable (OpaquePointer) -> Void
