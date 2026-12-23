@@ -47,6 +47,16 @@ pub enum ConsoleEntry {
     Pair(Box<HostRow>),
 }
 
+/// Whether `screen` moves by itself: the tree of a screen that is drawn from a component knows. Any
+/// other screen counts as still.
+fn moves(screen: &Screen) -> bool {
+    match screen {
+        Screen::Home(s) => s.moves(),
+        Screen::BindPreset(s) => s.moves(),
+        _ => false,
+    }
+}
+
 /// Host-side models and the command bus. Built before [`Console`]: handles are `Clone` +
 /// thread-safe so the host can keep them on one thread and build the (not `Send`) console
 /// on the draw thread.
@@ -409,9 +419,10 @@ impl Console {
         self.shell.focus_announcement()
     }
 
-    /// No menu, pointer, key or text input for `IDLE_AFTER` (10 s).
+    /// No menu, pointer, key or text input for `IDLE_AFTER` (10 s), and the screen in front does not
+    /// move by itself.
     pub fn idle(&self) -> bool {
-        self.shell.idle()
+        self.shell.idle() && !self.shell.top().is_some_and(moves)
     }
 
     /// Console is off screen; the shell keeps its stack for return.
@@ -515,6 +526,7 @@ fn already_showing(top: Option<&Screen>, entry: &ConsoleEntry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pf_client_core::menu_nav::MenuDir;
 
     #[test]
     fn frame_cost_closes_once_a_window() {
@@ -660,6 +672,41 @@ mod tests {
             None,
             &[],
         );
+    }
+
+    /// A screen drawn from a component moves until its tree stands, whatever set it going. One that
+    /// moves is not idle.
+    #[test]
+    fn a_screen_says_when_it_moves() {
+        crate::textprobe::set_bare(true);
+        let (handles, mut console) = at_home();
+        console.shell.fake_clock = Some((100.0, 1.0 / 60.0));
+        let now = |console: &Console| console.shell.top().is_some_and(moves);
+        let stands = |console: &mut Console, what: &str| {
+            assert!(now(console), "{what}");
+            let frames = (0..200).find(|_| {
+                draw(console);
+                !now(console)
+            });
+            assert!(frames.is_some_and(|n| n > 2), "{what}: {frames:?} frames");
+        };
+        stands(&mut console, "the cards arrive");
+        draw(&mut console);
+        assert!(!now(&console), "a frame in which nothing changed");
+        console.menu(MenuEvent::Move(MenuDir::Right), InputSource::Pad);
+        stands(&mut console, "a step");
+        handles.console.set_hosts(vec![row()]);
+        draw(&mut console);
+        stands(&mut console, "a card leaves");
+        let presets = crate::screens::bind_preset::BindPresetScreen::new(
+            "aa".into(),
+            "Desk".into(),
+            vec![crate::store::PresetEntry::named("p1", "Work")],
+        );
+        console.shell.push_screen(Screen::BindPreset(presets));
+        stands(&mut console, "the rows arrive");
+        assert!(!console.idle(), "the last input is not ten seconds ago");
+        crate::textprobe::set_bare(false);
     }
 
     /// The library fetches waiting on the bus, by key.

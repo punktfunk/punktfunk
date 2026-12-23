@@ -134,6 +134,11 @@ pub(crate) struct BindPresetScreen {
 }
 
 impl BindPresetScreen {
+    /// Its list moves by itself ([`Host::restless`]).
+    pub(crate) fn moves(&self) -> bool {
+        self.list.restless()
+    }
+
     pub(crate) fn new(
         host_key: String,
         host_name: String,

@@ -217,9 +217,13 @@ impl<P: Clone + PartialEq + 'static> Host<P> {
         &mut self.to.tree
     }
 
-    /// Whether another frame moves something though nobody acts ([`Tree::animating`]). The console
-    /// draws every frame and asks no screen; a surface that draws only on a change would.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Whether another frame would differ from the last though nobody acts ([`Tree::restless`]).
+    pub(crate) fn restless(&self) -> bool {
+        self.to.tree.restless()
+    }
+
+    /// Whether another frame moves something ([`Tree::animating`]), an edit aside.
+    #[cfg(test)]
     pub(crate) fn animating(&self) -> bool {
         self.to.tree.animating()
     }

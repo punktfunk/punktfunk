@@ -92,6 +92,11 @@ impl HomeScreen {
         self.focused_key() == Some(ADD_KEY)
     }
 
+    /// Its row or what hangs from it moves by itself ([`Host::restless`]).
+    pub(crate) fn moves(&self) -> bool {
+        self.view.restless()
+    }
+
     #[cfg(test)]
     pub(super) fn tree(&mut self) -> &mut crate::render::Tree {
         self.view.tree()

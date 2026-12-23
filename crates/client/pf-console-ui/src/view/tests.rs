@@ -342,7 +342,7 @@ fn a_part_comes_and_goes_at_a_word_of_its_component() {
     let gone = parts(false, false, 9);
     let chip = host.tree().rect("chip").unwrap().center();
     draw(&mut host, gone.clone(), &canvas);
-    assert!(host.animating());
+    assert!(host.restless());
     assert_eq!(
         act(&mut host, gone.clone(), MenuEvent::Confirm),
         [Msg::Open(1)]
@@ -362,7 +362,7 @@ fn a_part_comes_and_goes_at_a_word_of_its_component() {
     for _ in 0..40 {
         draw(&mut host, gone.clone(), &canvas);
     }
-    assert!(!host.animating());
+    assert!(!host.restless());
 }
 
 /// A whole view that leaves is drawn as it was until it is gone, and takes nothing. One that comes
@@ -409,7 +409,7 @@ fn a_view_leaves_as_a_whole() {
                 break;
             }
         }
-        assert!(back_at.is_some() || (host.tree().painted().is_empty() && !host.animating()));
+        assert!(back_at.is_some() || (host.tree().painted().is_empty() && !host.restless()));
         host.come_back();
         for _ in 0..60 {
             draw(&mut host, props.clone(), &canvas);

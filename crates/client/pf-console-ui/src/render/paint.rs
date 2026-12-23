@@ -33,11 +33,13 @@ impl Tree {
     ))]
     pub(crate) fn needs_frame(&self, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64) -> bool {
         let room = super::tree::Room::new(ui, fonts, (rect.width(), rect.height()), k);
-        self.work.edits > 0
-            || self.steered
-            || self.due(&room)
-            || self.origin != self.corner(rect)
-            || self.animating()
+        self.restless() || self.due(&room) || self.origin != self.corner(rect)
+    }
+
+    /// [`Self::needs_frame`] for an owner that always draws in one place: an edit or an input waits
+    /// for a frame, or something moves by itself.
+    pub(crate) fn restless(&self) -> bool {
+        self.work.edits > 0 || self.steered || self.animating()
     }
 
     /// What the last frame drew on, in paint order: a rectangle each for a painter, a line of
