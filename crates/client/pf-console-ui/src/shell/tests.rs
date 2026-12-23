@@ -811,6 +811,64 @@ fn wake_gates_input_in_the_same_press() {
     assert!(s.handle_menu(MenuEvent::Move(MenuDir::Left)).is_some());
 }
 
+/// A game started off a sleeping host's shelf waits for the wake, through a Retry too, and is
+/// what connects once the host answers. Back on the card drops it.
+#[test]
+fn a_sleeping_hosts_game_wakes_it_and_then_starts() {
+    use crate::screens::ConnectIntent;
+    let host = hosts().remove(1);
+    let play = |s: &mut Shell| {
+        s.sync();
+        s.apply(Outbox {
+            connect: Some(ConnectIntent::to_host(&host, Some(("steam:570", "Dota 2")))),
+            ..Outbox::default()
+        });
+    };
+    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let answer = |timed_out, online| {
+        let card = console.wake().expect("a wake card is up");
+        console.set_wake(Some(WakeStatus {
+            timed_out,
+            online,
+            ..card
+        }));
+    };
+    play(&mut s);
+    assert_eq!(s.takeover(), Some(Takeover::Wake));
+    assert!(s.take_action().is_none(), "nothing dials a sleeping host");
+    answer(true, false);
+    s.sync();
+    s.handle_menu(MenuEvent::Confirm);
+    answer(false, true);
+    s.sync();
+    s.sync();
+    let launched: Vec<_> = std::iter::from_fn(|| s.take_action())
+        .filter_map(|a| match a {
+            OverlayAction::Launch { launch, .. } => Some(launch),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(launched, [Some("steam:570".to_string())]);
+
+    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    play(&mut s);
+    s.handle_menu(MenuEvent::Back);
+    s.sync();
+    assert!(s.waking.is_none() && console.wake().is_none());
+}
+
+/// The library's Desktop tile wakes a sleeping host as the host's own card does.
+#[test]
+fn the_desktop_tile_wakes_a_sleeping_host() {
+    let host = hosts().remove(1);
+    let (mut s, _console, library) = shell(vec![Screen::Library(LibraryScreen::new(&host))]);
+    library.set_games(&library.req(), Vec::new());
+    s.sync();
+    s.handle_menu(MenuEvent::Confirm);
+    assert_eq!(s.takeover(), Some(Takeover::Wake));
+    assert!(s.take_action().is_none());
+}
+
 /// With Auto-wake off, OK on a sleeping host dials at once: no wake card is raised and the
 /// service is asked for no wake.
 #[test]

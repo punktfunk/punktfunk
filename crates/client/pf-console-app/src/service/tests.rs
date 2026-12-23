@@ -277,8 +277,21 @@ fn game(id: &str, overrides: Option<GameOverrides>) -> GameEntry {
         title: id.into(),
         art: Default::default(),
         icon: None,
+        platform: None,
         overrides,
     }
+}
+
+/// Collections group by platform, so the string the host sends reaches the shelf; a title
+/// without one says nothing.
+#[test]
+fn a_games_platform_reaches_the_shelf() {
+    let wire = r#"[{"id":"custom:1","title":"Okami","platform":"PS2"},
+                   {"id":"steam:2","title":"Portal"}]"#;
+    let games: Vec<GameEntry> = serde_json::from_str(wire).unwrap();
+    let shelf = super::rows::to_model(&games);
+    let platforms: Vec<_> = shelf.iter().map(|g| g.platform.as_deref()).collect();
+    assert_eq!(platforms, [Some("PS2"), None]);
 }
 
 /// A loaded library reaches the shelf it was asked for, each title with what its host set for
