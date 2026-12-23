@@ -2246,7 +2246,7 @@ fn spawn_fetch(
                         let error = LibraryPhase::Error {
                             title: pf_l10n::client::lib_load_failed().into(),
                             body: e.to_string(),
-                            can_retry: true,
+                            can_retry: e.can_retry(),
                         };
                         shared.set_phase(&req, error);
                     }

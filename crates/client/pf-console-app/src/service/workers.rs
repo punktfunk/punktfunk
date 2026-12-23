@@ -132,11 +132,7 @@ impl Service {
         self.art = None;
         // Unpinned, this console's certificate and the covers' fetches go to whoever answers.
         let Some(name) = shared::parse_fp(fp_hex) else {
-            let phase = LibraryPhase::Error {
-                title: pf_l10n::client::lib_load_failed().into(),
-                body: sentence(&LibraryError::NotPaired),
-                can_retry: false,
-            };
+            let phase = shelf_error(&LibraryError::NotPaired);
             self.handles.library.set_phase(&req, phase);
             return;
         };
@@ -156,23 +152,7 @@ impl Service {
             Ok(games) => games,
             Err(e) => {
                 tracing::warn!("console: library fetch failed: {e:?}");
-                // Retry only what asking again could answer differently. A rejected certificate
-                // does not become acceptable by repeating the question, and neither does an
-                // identity this device can't load.
-                let can_retry = matches!(
-                    e,
-                    LibraryError::Unreachable(_)
-                        | LibraryError::Timeout(_)
-                        | LibraryError::BadReply(_)
-                );
-                self.handles.library.set_phase(
-                    &req,
-                    LibraryPhase::Error {
-                        title: pf_l10n::client::lib_load_failed().into(),
-                        body: sentence(&e),
-                        can_retry,
-                    },
-                );
+                self.handles.library.set_phase(&req, shelf_error(&e));
                 return;
             }
         };
@@ -735,6 +715,15 @@ impl Service {
                 console.set_seat_wake(&fp_hex, &id, answer);
             }
         });
+    }
+}
+
+/// What the shelf shows for a library that did not load.
+fn shelf_error(e: &LibraryError) -> LibraryPhase {
+    LibraryPhase::Error {
+        title: pf_l10n::client::lib_load_failed().into(),
+        body: sentence(e),
+        can_retry: e.can_retry(),
     }
 }
 

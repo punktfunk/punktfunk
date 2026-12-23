@@ -674,6 +674,33 @@ fn a_library_fetch_a_newer_fetch_outlived_writes_nothing() {
     });
 }
 
+/// A shelf this device is not paired for offers no Retry: the host refuses the same ask again.
+#[test]
+fn an_unpaired_shelf_offers_no_retry() {
+    let library = LibraryShared::default();
+    let svc = service(&library);
+    let req = RequestKey {
+        host: "10.0.0.3:9777".into(),
+        epoch: 1,
+    };
+    library.begin_for_test(&req);
+    // With no pin and no stream port nothing is dialled.
+    let worker = spawn_fetch(
+        library.clone(),
+        LOOPBACK.into(),
+        (0, 9),
+        svc.identity.clone(),
+        (String::new(), None),
+        Vec::new(),
+        req,
+    );
+    worker.expect("the worker starts").join().unwrap();
+    let LibraryPhase::Error { can_retry, .. } = library.shelf_for_test().0 else {
+        panic!("the shelf shows no error");
+    };
+    assert!(!can_retry);
+}
+
 /// A preset catalog this device can't read stays as it is: a save and a delete are refused, and
 /// the console says so.
 #[cfg(unix)]

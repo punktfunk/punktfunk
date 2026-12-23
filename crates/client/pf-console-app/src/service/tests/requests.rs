@@ -575,7 +575,7 @@ fn an_answer_that_fails_reads_as_its_kind() {
     let answers = [
         ("401", json(401, "{}"), not_paired, false),
         ("403", json(403, "{}"), not_paired, false),
-        ("500", json(500, "{}"), http.as_str(), false),
+        ("500", json(500, "{}"), http.as_str(), true),
         ("a cut body", cut, bad_reply, true),
         ("no HTTP", not_http, bad_reply, true),
         ("no JSON", json(200, "<html>"), bad_reply, true),
