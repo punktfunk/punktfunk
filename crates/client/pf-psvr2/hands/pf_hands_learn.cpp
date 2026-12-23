@@ -86,7 +86,7 @@ constexpr double kHuberPx = 1.0;
 constexpr int kRounds = 8;
 //! A light faces a camera squarely when the camera is within 53 degrees of its normal.
 constexpr double kFacing = 0.6;
-//! Steps one search may take: about 1.5 and 12 ms on an M-series Mac.
+//! Steps the searches in one exposure may take: under 6 and 20 ms on an M-series Mac.
 constexpr uint64_t kLooseSteps = 1'500'000;
 constexpr uint64_t kTightSteps = 12'000'000;
 //! A camera left out may have faced this part of the lights the others faced on average.
@@ -518,28 +518,6 @@ name_lights(const Model &m, const Cameras &g, int k, std::vector<View> &views)
 	return named < 24 ? 0 : (double)named / (double)expected.size();
 }
 
-//! Joins camera @p k to a rig, up to its turn: the shift is not the same all over the picture, so a part of the
-//! lights turns the camera, and then more are found. Returns the part named at last, 0 without joining it.
-double
-join(const Model &m, const Cameras &factory, Cameras &g, int k, std::vector<View> &views)
-{
-	Cameras turned = g;
-	for (int pass = 0; pass < 3; pass++) {
-		std::vector<View> named = views;
-		const double part = name_lights(m, turned, k, named);
-		if (part < 0.3) {
-			return 0;
-		}
-		fit(m, factory, turned, named, false, kJoinTurnSigma);
-		if (part >= 0.6) {
-			g = turned;
-			views = std::move(named);
-			return part;
-		}
-	}
-	return 0;
-}
-
 //! How far two rigs differ, px: points 0.25 to 0.6 m in front of camera 0, the worst camera's rms.
 double
 apart(const Cameras &a, const Cameras &b, uint32_t with)
@@ -629,10 +607,11 @@ enum class Stage
 	PairFit,   //        its own error is fitted away
 	PairCount, //        and it counts the lights it explains
 	JoinFind,  //        the cameras joined so far find the hands again
-	JoinFit,   //        and one more joins
+	Joined,    //        after Join: the camera that fits best joins
 	AllFind,   //        all exposures again with the limits of a good rig
 	AllFit,
 	Without, // refine: hands were not found: would they be without one camera?
+	Join,  // both: a pass that may join one of the cameras left out
 	Refit, // refine: all poses
 	HalfA, //         one half alone
 	HalfB, //         the other alone, and how far they differ
@@ -659,7 +638,7 @@ struct pf_hands_learn
 	std::vector<Sample> samples; // what the start works on
 	size_t at{0};
 	int pair{0}, pass{0};
-	size_t most{0};
+	size_t explained{0}, most{0}; // lights, by the pair at work and by the best one
 	uint32_t best_with{0}, with{0};
 	Cameras rig, best;
 	std::vector<View> views, half[2];
@@ -726,8 +705,8 @@ struct pf_hands_learn
 	static Cell
 	cell(const View &v)
 	{
-		return {v.hand, (int)std::floor(v.p.x() / kCellM), (int)std::floor(v.p.y() / kCellM),
-		        (int)std::floor(v.p.z() / kCellM)};
+		const auto of = [](double x) { return (int)std::floor(std::clamp(x / kCellM, -1e6, 1e6)); };
+		return {v.hand, of(v.p.x()), of(v.p.y()), of(v.p.z())};
 	}
 
 	//! Keeps the poses that tell something new. A full store gives up one from its fullest cell.
@@ -744,17 +723,18 @@ struct pf_hands_learn
 			if (views.size() >= kMostPoses) {
 				const auto fullest = std::max_element(cells.begin(), cells.end(),
 				                                      [](const auto &a, const auto &b) { return a.second < b.second; });
-				if (here != cells.end() && here->second >= fullest->second - 1) {
+				if (fullest == cells.end() || (here != cells.end() && here->second >= fullest->second - 1)) {
 					continue;
 				}
 				const Cell full = fullest->first;
 				const auto old = std::find_if(views.begin(), views.end(), [&](const View &o) { return cell(o) == full; });
-				if (old == views.end()) { // the fit moved it out of the cell it was counted in
-					cells.erase(fullest);
+				if (old == views.end()) {
 					continue;
 				}
-				fullest->second--;
 				views.erase(old);
+				if (--fullest->second == 0) {
+					cells.erase(fullest);
+				}
 			}
 			cells[c]++;
 			views.push_back(std::move(v));
@@ -834,16 +814,16 @@ struct pf_hands_learn
 		case Stage::PairFit:
 			rig = factory;
 			fit(model, factory, rig, views, false);
-			pass = 0; // here: the lights this pair explains
+			explained = 0;
 			stage = Stage::PairCount;
 			break;
 		case Stage::PairCount:
 			for (const View &v : find(model, rig, samples[at], kTight, kPairs[pair])) {
-				pass += (int)v.seen.size();
+				explained += v.seen.size();
 			}
 			if (++at == samples.size()) {
-				if ((size_t)pass > most) {
-					most = pass;
+				if (explained > most) {
+					most = explained;
 					best = rig;
 					best_with = kPairs[pair];
 				}
@@ -855,10 +835,14 @@ struct pf_hands_learn
 				views.push_back(std::move(v));
 			}
 			if (++at == samples.size()) {
-				stage = Stage::JoinFit;
+				stage = Stage::Joined;
+				if (views.size() >= 8) {
+					try_from(0);
+				}
 			}
 			break;
-		case Stage::JoinFit: join_one(); break;
+		case Stage::Joined: join_one(); break;
+		case Stage::Join: join_pass(); break;
 		case Stage::AllFind:
 			keep(find(model, rig, samples[at], kTight, with));
 			if (++at == samples.size()) {
@@ -944,7 +928,7 @@ struct pf_hands_learn
 		}
 		if (keep(std::move(v)) && ++grown >= kFitEvery) {
 			grown = 0;
-			stage = Stage::Refit;
+			try_from(0); // a camera left out joins as soon as it has seen enough
 		}
 	}
 
@@ -984,35 +968,60 @@ struct pf_hands_learn
 		return Stage::JoinFind;
 	}
 
+	//! Goes on to the first camera left out from @p c on, or past Join if there is none.
+	void
+	try_from(int c)
+	{
+		if (c == 0) {
+			joining.part = 0;
+			joining.best = -1;
+		}
+		while (c < kCameras && (with >> c & 1) != 0) {
+			c++;
+		}
+		joining.camera = c;
+		joining.pass = 0;
+		joining.turned = rig;
+		stage = c < kCameras ? Stage::Join : refining ? Stage::Refit : Stage::Joined;
+	}
+
+	//! One pass to join a camera, up to its turn: the shift is not the same all over the picture, so a part of the
+	//! lights turns the camera, and then more are found.
+	void
+	join_pass()
+	{
+		const int c = joining.camera;
+		std::vector<View> named = views;
+		const double part = name_lights(model, joining.turned, c, named);
+		if (part >= 0.3) {
+			fit(model, factory, joining.turned, named, false, kJoinTurnSigma);
+			if (part < 0.6 && ++joining.pass < 3) {
+				return;
+			}
+		}
+		if (part >= 0.6 && refining) {
+			rig = joining.turned;
+			views = std::move(named);
+			with |= 1u << c;
+		} else if (part >= 0.6 && part > joining.part) {
+			joining.part = part;
+			joining.best = c;
+			joining.joined = joining.turned;
+		}
+		try_from(c + 1);
+	}
+
 	void
 	join_one()
 	{
-		if (views.size() < 8) {
-			start_failed();
-			return;
-		}
-		double most_named = 0;
-		int camera = -1;
-		Cameras joined = rig;
-		for (int c = 0; c < kCameras; c++) {
-			if ((with >> c & 1) == 0) {
-				std::vector<View> v = views;
-				Cameras g = rig;
-				const double part = join(model, factory, g, c, v);
-				if (part > most_named) {
-					most_named = part;
-					camera = c;
-					joined = g;
-				}
-			}
-		}
-		if (camera < 0 && bits(with) < 3) {
+		const int camera = views.size() < 8 ? -1 : joining.best;
+		if (views.size() < 8 || (camera < 0 && bits(with) < 3)) {
 			start_failed();
 			return;
 		}
 		if (camera >= 0) {
 			with |= 1u << camera;
-			rig = joined;
+			rig = joining.joined;
 		}
 		views.clear();
 		cells.clear();
@@ -1059,26 +1068,17 @@ struct pf_hands_learn
 		std::fill(hidden, hidden + kCameras, 0);
 		samples.clear();
 		waiting.clear();
-		stage = Stage::Refit;
+		try_from(0);
 	}
 
 	void
 	refit()
 	{
-		// A camera left out joins as soon as it has seen enough.
-		for (int c = 0; c < kCameras; c++) {
-			if ((with >> c & 1) != 0) {
-				continue;
-			}
-			std::vector<View> v = views;
-			Cameras g = rig;
-			if (join(model, factory, g, c, v) > 0) {
-				rig = g;
-				views = std::move(v);
-				with |= 1u << c;
-			}
-		}
 		out.left_px = (float)fit(model, factory, rig, views, false);
+		cells.clear();
+		for (const View &v : views) {
+			cells[cell(v)]++;
+		}
 		for (std::vector<View> &h : half) {
 			h.clear();
 		}

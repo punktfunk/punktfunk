@@ -844,6 +844,47 @@ fn no_memory_costs_the_poses_and_not_the_rig() {
     assert_eq!(l.result().stale, 1);
 }
 
+/// Camera 0 looks 60 degrees further to the left and the hands stay to the right: it faces none, and
+/// the factory's numbers alone tie the others to its frame. The rig is within a degree, and camera 0
+/// joins when it sees a hand.
+#[test]
+fn a_rig_without_camera_0_passes_and_camera_0_joins() {
+    fn right(side: usize, s: f64) -> Rigid {
+        let mut h = wander(side, s);
+        let middle = if s < 60.0 { 0.2 } else { -0.2 };
+        h.p[0] = middle + 0.4 * h.p[0];
+        h
+    }
+    let left = Rigid {
+        p: [0.0; 3],
+        q: turn([0.0, 60.0, 0.0]),
+    };
+    let seen_from_there = |mut eyes: [Eye; 4]| {
+        for eye in &mut eyes[1..] {
+            eye.at = left.inverse().compose(eye.at);
+        }
+        eyes
+    };
+    let mut w = Play {
+        hands: right,
+        truth: seen_from_there(eyes()),
+        ..Play::default()
+    };
+    w.rig.camera0 = w.rig.camera0.compose(left);
+    let mut l = learner(&seen_from_there(spoiled(&USUAL)), None);
+    w.watch(&mut l, 0.0, 60.0, TAKEN);
+    let r = l.result();
+    let (deg, mm) = away(&r, &w.truth);
+    println!("without camera 0: {deg:.3} degrees, {mm:.2} mm");
+    assert_eq!((r.version, r.learned, r.cameras[0].width), (1, 0b1110, 1));
+    assert!(deg < 1.0, "{deg:.3} degrees");
+    w.watch(&mut l, 60.0, 180.0, |r| r.learned == 0b1111);
+    let r = l.result();
+    let (deg, mm) = away(&r, &w.truth);
+    println!("with it: {deg:.3} degrees, {mm:.2} mm");
+    assert!(r.learned == 0b1111 && deg < 0.15 && mm < 1.0);
+}
+
 /// The library takes no camera, light or controller that cannot be.
 #[test]
 fn a_rig_that_cannot_be_is_refused() {
@@ -968,16 +1009,59 @@ fn lamps(t: i64, n: usize, out: &mut [Vec<sys::Light>; 4]) {
     }
 }
 
-/// No piece takes longer than 150 ms of processor time: about 40 on an M-series Mac, the rest is
-/// for slower machines. The worst is a fit over a full store; lamps make the searches long.
+/// Fits move the poses that are kept. The places they fill are counted where they are now: never more
+/// than the hands have been in.
+#[test]
+fn places_are_counted_where_the_poses_are_now() {
+    let mut known = eyes();
+    known.iter_mut().for_each(|eye| eye.size = 1.008);
+    let w = Play {
+        hands: |side, s| wander(side, (s * 2.5).floor() % 20.0 / 2.5),
+        ..Play::default()
+    };
+    let mut l = learner(&spoiled(&USUAL), Some(&known));
+    let mut been = std::collections::HashSet::new();
+    for t in (0..1_200).map(|k| k * STEP_NS) {
+        for side in 0..2 {
+            let hand = (w.hands)(side, t as f64 * 1e-9);
+            let p = w.rig.camera0.inverse().compose(hand).p;
+            been.insert((side, p.map(|v| (v / 0.06).floor() as i32)));
+        }
+        if l.add(t, &w.lights(t)) {
+            while l.work() {}
+        }
+        let r = l.result();
+        assert!(
+            r.cells <= been.len() as u32,
+            "{} of {}",
+            r.cells,
+            been.len()
+        );
+    }
+}
+
+/// No piece takes longer than 150 ms of processor time: under 55 on an M-series Mac, the rest is
+/// for slower machines. A fit over a full store and a search among lamps are the longest.
 #[test]
 fn a_piece_of_work_is_short() {
-    for (n, covered, seconds) in [(0, 0, 90), (60, 0, 30), (60, 15, 30), (61, 0, 5)] {
-        let w = Play {
-            covered,
-            ..Play::default()
-        };
-        let mut l = learner(&spoiled(&USUAL), None);
+    let play = |covered, missed| Play {
+        covered,
+        missed,
+        ..Play::default()
+    };
+    // What is seen, lamps a camera, seconds, and whether the rig is known.
+    let rows = [
+        ("a full store", play(0, 0.0), 0, 90, false),
+        ("a camera that only half joins", play(0, 0.5), 0, 120, false),
+        ("hands among lamps", play(0, 0.0), 60, 30, false),
+        ("lamps alone", play(15, 0.0), 60, 30, false),
+        ("lamps alone, a known rig", play(15, 0.0), 60, 30, true),
+        ("more lamps than are searched", play(0, 0.0), 61, 5, false),
+    ];
+    let mut full = f64::MAX; // the first row's longest piece
+    for (name, w, n, seconds, known) in rows {
+        let mut l = learner(&spoiled(&USUAL), known.then_some(&eyes()));
+        l.ignore(check::CAMERAS);
         let (mut longest, mut all, mut add) = (0.0f64, 0.0, 0.0f64);
         for t in (0..10 * seconds).map(|k| k * STEP_NS) {
             let mut lights = w.lights(t);
@@ -995,11 +1079,14 @@ fn a_piece_of_work_is_short() {
         }
         let r = l.result();
         println!(
-            "{n} lights a camera, {covered} covered: longest piece {longest:.1} ms, all {all:.0} ms, \
-             longest add {add:.3} ms, {} poses, {} starts",
-            r.poses, r.starts
+            "{name}: longest piece {longest:.1} ms, all {all:.0} ms, longest add {add:.3} ms, \
+             {} poses, {} starts, learned {:04b}",
+            r.poses, r.starts, r.learned
         );
         assert!(longest < 150.0 && add < 5.0);
+        // One fit or one search, never several in a row.
+        assert!(longest < 1.7 * full, "{name}");
+        full = if full == f64::MAX { longest } else { full };
         assert!(n > 0 || r.poses == 400);
         assert!(n <= 60 || r.starts == 0);
     }

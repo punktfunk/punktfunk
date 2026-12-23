@@ -79,7 +79,8 @@ pf_hands_learn_add(pf_hands_learn *learn, int64_t t_ns, const pf_light *const li
 /*
  * One piece of the work that is due: one search in one exposure, or one fit. Returns whether more is due. Between
  * two pieces the object may take an exposure, be asked for its result or be freed. The longest piece is a fit over
- * 400 poses, under 45 ms of processor time on an M-series Mac; a search is at most 7 ms.
+ * 400 poses, under 55 ms of processor time on an M-series Mac; a search is under 20 ms. When memory runs out, the
+ * poses collected are lost and the result stays.
  */
 bool
 pf_hands_learn_work(pf_hands_learn *learn);
