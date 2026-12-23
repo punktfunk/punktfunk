@@ -12,6 +12,9 @@ use punktfunk_core::input::GamepadFrame;
 
 #[cfg(test)]
 pub(crate) mod fake_pads;
+// The pad census keys this file by its path, so it stays under `native/`.
+#[path = "native/gamepad.rs"]
+pub(crate) mod pad_kind;
 
 /// The head's mode as the pointer warp's extent ([`set_stream_extent`]), in pixels. A display
 /// mode never exceeds `u16`; anything that does is not one, so it publishes nothing.

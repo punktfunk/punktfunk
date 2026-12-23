@@ -224,7 +224,7 @@ impl PadBackends {
 
 #[cfg(test)]
 mod tests {
-    use crate::native::gamepad::pick_gamepad;
+    use crate::inject::pad_kind::pick_gamepad;
     use punktfunk_core::config::GamepadPref;
 
     /// The kind of each row of a `MANAGERS` table, read from its source: a row opens with
